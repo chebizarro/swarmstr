@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"metiq/internal/agent"
@@ -67,7 +69,7 @@ func (c agentRunController) runContext() context.Context {
 	return context.Background()
 }
 
-func (c agentRunController) emit(event string, payload any) {
+func (c agentRunController) Emit(event string, payload any) {
 	if c.emitEvent != nil {
 		c.emitEvent(event, payload)
 		return
@@ -316,10 +318,10 @@ type agentRunAttemptResult struct {
 }
 
 func runAgentTurnWithFallbacks(baseCtx context.Context, req methods.AgentRequest, primary agent.Runtime, fallbacks []agent.Runtime, runtimeLabels []string, memoryIndex memory.Store) agentRunAttemptResult {
-	return currentAgentRunController().runAgentTurnWithFallbacks(baseCtx, req, primary, fallbacks, runtimeLabels, memoryIndex)
+	return currentAgentRunController().runAgentTurnWithFallbacks(baseCtx, req, primary, fallbacks, runtimeLabels, memoryIndex, nil)
 }
 
-func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, req methods.AgentRequest, primary agent.Runtime, fallbacks []agent.Runtime, runtimeLabels []string, memoryIndex memory.Store) agentRunAttemptResult {
+func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, req methods.AgentRequest, primary agent.Runtime, fallbacks []agent.Runtime, runtimeLabels []string, memoryIndex memory.Store, output *gatewayws.RuntimeChatProjection) agentRunAttemptResult {
 	if primary == nil {
 		return agentRunAttemptResult{Err: fmt.Errorf("agent runtime not configured")}
 	}
@@ -330,22 +332,16 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	ctx, cancel := context.WithTimeout(baseCtx, timeout)
 	defer cancel()
 
-	agentID := ""
-	if c.sessionRouter != nil {
-		agentID = c.sessionRouter.Get(req.SessionID)
-	}
-	if agentID == "" {
-		agentID = "main"
-	}
+	agentID := c.runAgentID(req.SessionID)
 
-	c.emit(gatewayws.EventAgentStatus, gatewayws.AgentStatusPayload{
+	c.Emit(gatewayws.EventAgentStatus, gatewayws.AgentStatusPayload{
 		TS:      time.Now().UnixMilli(),
 		AgentID: agentID,
 		Status:  "thinking",
 		Session: req.SessionID,
 	})
 	defer func() {
-		c.emit(gatewayws.EventAgentStatus, gatewayws.AgentStatusPayload{
+		c.Emit(gatewayws.EventAgentStatus, gatewayws.AgentStatusPayload{
 			TS:      time.Now().UnixMilli(),
 			AgentID: agentID,
 			Status:  "idle",
@@ -364,6 +360,7 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	prepared := buildAgentRunTurn(ctx, req, memoryIndex, scopeCtx, workspaceDirForAgent(cfg, agentID), c.sessionStore)
 	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools})
 	turn := prepared.Turn
+	toolMayHaveRun := trackTurnToolActivity(&turn)
 	var result *agent.TurnResult
 	var lastErr error
 	attempt := agentRunAttemptResult{}
@@ -372,8 +369,15 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 		if rt == nil {
 			continue
 		}
+		if lastErr != nil {
+			if ctx.Err() != nil {
+				lastErr = ctx.Err()
+				break
+			}
+			output.ResetAttempt()
+		}
 		var r agent.TurnResult
-		r, lastErr = rt.ProcessTurn(ctx, turn)
+		r, lastErr = processTurnWithChatOutput(ctx, rt, turn, output)
 		if lastErr == nil {
 			if i > 0 {
 				attempt.FallbackUsed = true
@@ -391,7 +395,13 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 			}
 			break
 		}
-		if i < len(runtimesToTry)-1 && isRetryableAgentError(lastErr) {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			break
+		}
+		partial, _ := agent.PartialTurnResult(lastErr)
+		if i < len(runtimesToTry)-1 && !toolMayHaveRun.Load() && len(r.ToolTraces) == 0 && len(partial.ToolTraces) == 0 &&
+			!errors.Is(lastErr, context.Canceled) && !errors.Is(lastErr, context.DeadlineExceeded) && isRetryableAgentError(lastErr) {
 			log.Printf("executeAgentRun session=%s fallback attempt %d/%d err=%v", req.SessionID, i+1, len(runtimesToTry)-1, lastErr)
 			if attempt.FallbackReason == "" {
 				attempt.FallbackReason = strings.TrimSpace(lastErr.Error())
@@ -404,7 +414,7 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	if lastErr != nil {
 		turnTelemetry := buildTurnTelemetry("", turnStartedAt, time.Now(), agent.TurnResult{}, lastErr, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
 		persistTurnTelemetry(c.sessionStore, req.SessionID, turnTelemetry)
-		c.emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
+		c.Emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
 		attempt.Err = lastErr
 		return attempt
 	}
@@ -412,7 +422,7 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 		err := fmt.Errorf("all runtimes returned nil result")
 		turnTelemetry := buildTurnTelemetry("", turnStartedAt, time.Now(), agent.TurnResult{}, err, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
 		persistTurnTelemetry(c.sessionStore, req.SessionID, turnTelemetry)
-		c.emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
+		c.Emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
 		attempt.Err = err
 		return attempt
 	}
@@ -436,7 +446,7 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	}
 	turnTelemetry := buildTurnTelemetry("", turnStartedAt, time.Now(), *result, nil, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
 	persistTurnTelemetry(c.sessionStore, req.SessionID, turnTelemetry)
-	c.emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
+	c.Emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
 	attempt.Result = result
 	return attempt
 }
@@ -446,11 +456,14 @@ func executeAgentRunWithFallbacks(baseCtx context.Context, runID string, req met
 }
 
 func (c agentRunController) executeAgentRunWithFallbacks(baseCtx context.Context, runID string, req methods.AgentRequest, primary agent.Runtime, fallbacks []agent.Runtime, runtimeLabels []string, memoryIndex memory.Store, jobs *agentJobRegistry) {
+	var output *gatewayws.RuntimeChatProjection
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("panic in executeAgentRun runID=%s panic=%v", runID, r)
+			err := fmt.Errorf("agent runtime panic: %v", r)
+			output.Finish(agent.TurnResult{}, err)
 			if jobs != nil {
-				jobs.Finish(runID, "", fmt.Errorf("agent runtime panic: %v", r))
+				jobs.Finish(runID, "", err)
 			}
 		}
 	}()
@@ -465,19 +478,62 @@ func (c agentRunController) executeAgentRunWithFallbacks(baseCtx context.Context
 		baseCtx = context.Background()
 	}
 	baseCtx = agent.ContextWithRunID(baseCtx, runID)
-	attempt := c.runAgentTurnWithFallbacks(baseCtx, req, primary, fallbacks, runtimeLabels, memoryIndex)
+	agentID := c.runAgentID(req.SessionID)
+	output = gatewayws.NewRuntimeChatProjection(gatewayws.NewChatStream(c, runID, req.SessionID, agentID), c, agentID)
+	output.Start()
+	attempt := c.runAgentTurnWithFallbacks(baseCtx, req, primary, fallbacks, runtimeLabels, memoryIndex, output)
 	if attempt.FallbackUsed {
 		jobs.SetFallback(runID, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason)
 	}
 	if attempt.Err != nil {
+		output.Finish(agent.TurnResult{}, attempt.Err)
 		jobs.Finish(runID, "", attempt.Err)
 		return
 	}
 	if attempt.Result == nil {
-		jobs.Finish(runID, "", fmt.Errorf("all runtimes returned nil result"))
+		err := fmt.Errorf("all runtimes returned nil result")
+		output.Finish(agent.TurnResult{}, err)
+		jobs.Finish(runID, "", err)
 		return
 	}
+	output.Finish(*attempt.Result, nil)
 	jobs.Finish(runID, attempt.Result.Text, nil)
+}
+
+func (c agentRunController) runAgentID(sessionID string) string {
+	if c.sessionRouter != nil {
+		if id := c.sessionRouter.Get(sessionID); id != "" {
+			return id
+		}
+	}
+	return "main"
+}
+
+// A started tool may have changed external state even if it returned an error
+// or the runtime never produced a completed trace. Fail closed on replay.
+func trackTurnToolActivity(turn *agent.Turn) *atomic.Bool {
+	var started atomic.Bool
+	next := turn.ToolEventSink
+	turn.ToolEventSink = func(evt agent.ToolLifecycleEvent) {
+		switch evt.Type {
+		case agent.ToolLifecycleEventStart, agent.ToolLifecycleEventResult, agent.ToolLifecycleEventError:
+			started.Store(true)
+		}
+		if next != nil {
+			next(evt)
+		}
+	}
+	return &started
+}
+
+func processTurnWithChatOutput(ctx context.Context, rt agent.Runtime, turn agent.Turn, output *gatewayws.RuntimeChatProjection) (agent.TurnResult, error) {
+	if output != nil {
+		turn.RuntimeEventSink = output.RuntimeEventSink()
+		if sr, ok := rt.(agent.StreamingRuntime); ok {
+			return sr.ProcessTurnStreaming(ctx, turn, output.LegacyDelta)
+		}
+	}
+	return rt.ProcessTurn(ctx, turn)
 }
 
 func runtimeLabelAt(labels []string, idx int) string {

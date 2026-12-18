@@ -467,6 +467,7 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 	emitStreamLifecycleRuntimeEvent(turn, RuntimeEventStreamStart, nil)
 	var gen ProviderResult
 	var lastStreamUsage ProviderUsage
+	var singleShotStream, streamedText bool
 
 	startedAt := time.Now()
 	if asp, ok := r.provider.(StreamingAgenticProvider); ok {
@@ -485,6 +486,7 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 		gen, err = asp.GenerateStreaming(ctx, turn, streamedDelta)
 		emitProviderRoundtripSpan(ctx, "stream_agentic", turn, startedAt, err)
 	} else if sp, ok := r.provider.(EventStreamingProvider); ok {
+		singleShotStream = true
 		var normalizer *toolrepair.StreamNormalizer
 		if len(turn.Tools) > 0 {
 			defs := make([]toolrepair.ToolDefinition, 0, len(turn.Tools))
@@ -500,6 +502,7 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 			if text == "" {
 				return
 			}
+			streamedText = true
 			normalizedText.WriteString(text)
 			if onChunk != nil {
 				onChunk(text)
@@ -549,12 +552,19 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 		}
 		emitProviderRoundtripSpan(ctx, "stream_events", turn, startedAt, err)
 	} else if sp, ok := r.provider.(StreamingProvider); ok {
-		gen, err = sp.Stream(ctx, turn, runtimeEventStreamingCallback(turn, onChunk))
+		singleShotStream = true
+		publish := runtimeEventStreamingCallback(turn, onChunk)
+		gen, err = sp.Stream(ctx, turn, func(text string) {
+			if text != "" && publish != nil {
+				streamedText = true
+				publish(text)
+			}
+		})
 		emitProviderRoundtripSpan(ctx, "stream", turn, startedAt, err)
 	} else {
 		gen, err = r.provider.Generate(ctx, turn)
 		emitProviderRoundtripSpan(ctx, "stream_generate", turn, startedAt, err)
-		if err == nil && onChunk != nil {
+		if err == nil && (onChunk != nil || turn.RuntimeEventSink != nil) {
 			runtimeEventStreamingCallback(turn, onChunk)(gen.Text)
 		}
 	}
@@ -572,7 +582,8 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 	// model synthesis → repeat) and produces a real answer. Only do this when
 	// nothing user-visible was streamed (blank text) so we never duplicate
 	// streamed text or re-execute tools the caller already saw.
-	if len(gen.ToolCalls) > 0 && strings.TrimSpace(gen.Text) == "" && turn.Executor != nil {
+	if singleShotStream && !streamedText && ctx.Err() == nil && len(gen.ToolTraces) == 0 && len(gen.HistoryDelta) == 0 &&
+		len(gen.ToolCalls) > 0 && strings.TrimSpace(gen.Text) == "" && turn.Executor != nil {
 		log.Printf("agent: streamed round returned %d tool call(s) without text; running agentic loop session=%s turn=%s", len(gen.ToolCalls), turn.SessionID, turn.TurnID)
 		streamedGen := gen
 		lastStreamUsage = ProviderUsage{}
@@ -606,7 +617,7 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 	result, err = r.buildResult(ctx, turn, gen, trackedTools)
 	if err != nil {
 		emitStreamLifecycleRuntimeEvent(turn, RuntimeEventStreamError, err)
-		return TurnResult{}, err
+		return result, err
 	}
 	if !hasProviderUsage(lastStreamUsage) || !providerUsageEqual(lastStreamUsage, gen.Usage) {
 		emitTurnUsageRuntimeEvent(turn, result.Usage)
@@ -650,7 +661,7 @@ func runtimeEventStreamingCallback(turn Turn, onChunk func(text string)) func(st
 		if onChunk != nil {
 			onChunk(text)
 		}
-		if strings.TrimSpace(text) == "" {
+		if text == "" {
 			return
 		}
 		emitRuntimeEvent(turn.RuntimeEventSink, RuntimeEvent{
@@ -778,6 +789,9 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 		},
 	}
 	for _, call := range gen.ToolCalls {
+		if ctx.Err() != nil {
+			break
+		}
 		descriptor, _ := ToolDescriptorForExecutor(tools, call.Name)
 		trace := ToolTrace{
 			Call:       NewToolRedactor().RedactToolCall(call, descriptor),
@@ -798,6 +812,11 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 		result.ToolTraces = append(result.ToolTraces, trace)
 	}
 
+	if err := ctx.Err(); err != nil {
+		result.Outcome = TurnOutcomeAborted
+		result.StopReason = TurnStopReasonCancelled
+		return result, &TurnExecutionError{Cause: turnCancellationCause(ctx, err), Partial: result}
+	}
 	if result.Text == "" && len(result.ToolTraces) == 0 {
 		return TurnResult{}, fmt.Errorf("provider returned empty response")
 	}

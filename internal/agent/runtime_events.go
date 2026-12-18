@@ -39,6 +39,7 @@ type RuntimeEvent struct {
 	ToolName          string            `json:"tool_name,omitempty"`
 	ContentBlockIndex int               `json:"content_block_index,omitempty"`
 	Delta             string            `json:"delta,omitempty"`
+	Replace           bool              `json:"replace,omitempty"` // AssistantDelta replaces the visible draft, even when empty.
 	ToolCall          ToolCall          `json:"tool_call,omitempty"`
 	Message           *AssistantMessage `json:"message,omitempty"`
 	Result            string            `json:"result,omitempty"`

@@ -47,8 +47,13 @@ consuming `chat.chunk` or `turn.*`.
 
 ## Runtime integration boundary
 
-Gateway producers use the existing `agent.StreamingRuntime` text callback and
-do not change provider/runtime interfaces. Provider-neutral structured runtime
-events and authoritative replacement deltas remain tracked in the runtime
-workstream; the gateway contract is ready to accept them through
-`ChatStream.Delta(text, replace)`.
+The gateway projects the existing `agent.Turn.RuntimeEventSink` onto a single
+`ChatStream` per run. Assistant deltas append by default and can explicitly
+replace the draft. The text callback remains supported for callback-only
+runtimes.
+
+Provider stream end and error events describe an attempt, not the chat run.
+The outer run emits the terminal state using the final turn result, including
+any commitment-guard corrections. Before a permitted fallback, the run clears
+its previous draft with a replacement. A managed run does not automatically
+replay after tool execution may have begun or when the turn is canceled.
