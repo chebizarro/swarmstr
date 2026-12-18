@@ -81,8 +81,17 @@ jobs:
       - name: Build daemon (linux/arm64)
         run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/metiqd
 
-      - name: Build daemon (darwin/arm64)
-        run: CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/metiqd
+      - name: Build CLI and daemon (Windows and macOS)
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          for os in windows darwin; do
+            for arch in amd64 arm64; do
+              echo "Building metiq and metiqd ($os/$arch)"
+              GOOS="$os" GOARCH="$arch" go build -trimpath ./cmd/metiq ./cmd/metiqd
+            done
+          done
 
   parity:
     name: Parity gate
