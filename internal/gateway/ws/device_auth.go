@@ -2,10 +2,8 @@ package ws
 
 import (
 	"crypto/ed25519"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"strings"
@@ -17,7 +15,7 @@ func verifyDeviceSignatureForConnect(device *protocol.ConnectDevice, connect pro
 	if device == nil {
 		return false
 	}
-	payloadV3 := buildDeviceAuthPayloadV3(device, connect, role, token)
+	payloadV3 := protocol.DeviceAuthPayloadV3(device, connect, role)
 	if verifyDeviceSignature(device.PublicKey, payloadV3, device.Signature) {
 		return true
 	}
@@ -40,46 +38,12 @@ func buildDeviceAuthPayloadV2(device *protocol.ConnectDevice, connect protocol.C
 	}, "|")
 }
 
-func buildDeviceAuthPayloadV3(device *protocol.ConnectDevice, connect protocol.ConnectParams, role string, token string) string {
-	scopes := strings.Join(connect.Scopes, ",")
-	return strings.Join([]string{
-		"v3",
-		strings.TrimSpace(device.ID),
-		strings.TrimSpace(connect.Client.ID),
-		strings.TrimSpace(connect.Client.Mode),
-		strings.TrimSpace(role),
-		scopes,
-		fmt.Sprintf("%d", device.SignedAt),
-		token,
-		strings.TrimSpace(device.Nonce),
-		normalizeDeviceMetadataForAuth(connect.Client.Platform),
-		normalizeDeviceMetadataForAuth(connect.Client.DeviceFamily),
-	}, "|")
-}
-
-func normalizeDeviceMetadataForAuth(v string) string {
-	trimmed := strings.TrimSpace(v)
-	if trimmed == "" {
-		return ""
-	}
-	out := make([]rune, 0, len(trimmed))
-	for _, r := range trimmed {
-		if r >= 'A' && r <= 'Z' {
-			out = append(out, r+('a'-'A'))
-			continue
-		}
-		out = append(out, r)
-	}
-	return string(out)
-}
-
 func deriveDeviceIDFromPublicKey(publicKey string) (string, error) {
 	raw, err := devicePublicKeyRawBytes(publicKey)
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
+	return protocol.DeviceIDFromRawPublicKey(raw), nil
 }
 
 func verifyDeviceSignature(publicKey string, payload string, signature string) bool {
