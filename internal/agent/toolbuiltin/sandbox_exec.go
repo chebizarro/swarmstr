@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"metiq/internal/agent"
@@ -208,9 +207,11 @@ func runSandboxLimits(ctx context.Context, cmd, dir, stdinStr string) (string, s
 		proc.Stdin = strings.NewReader(stdinStr)
 	}
 	// Create a new process group so we can kill the entire tree on timeout.
-	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := setToolProcessGroup(proc); err != nil {
+		return "", "", 0, err
+	}
 	proc.Cancel = func() error {
-		return syscall.Kill(-proc.Process.Pid, syscall.SIGKILL)
+		return killToolProcessGroup(proc.Process.Pid)
 	}
 	proc.WaitDelay = 2 * time.Second
 

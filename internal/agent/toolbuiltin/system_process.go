@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"metiq/internal/agent"
@@ -193,7 +192,10 @@ func (r *ProcessRegistry) spawn(_ context.Context, sessionID, command, dir strin
 		cmd.Dir = dir
 	}
 	// Start in own process group so we can kill the entire tree.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := setToolProcessGroup(cmd); err != nil {
+		procCancel()
+		return "", fmt.Errorf("process_spawn: %w", err)
+	}
 
 	stdoutRing := newOutputRing(64 * 1024) // 64KB per stream
 	stderrRing := newOutputRing(64 * 1024)
@@ -295,7 +297,7 @@ func (r *ProcessRegistry) kill(id string) (map[string]any, error) {
 	if !entry.exited.Load() {
 		// Kill the entire process group (not just the shell).
 		if entry.cmd.Process != nil {
-			_ = syscall.Kill(-entry.cmd.Process.Pid, syscall.SIGKILL)
+			_ = killToolProcessGroup(entry.cmd.Process.Pid)
 		}
 		entry.stdin.Close()
 		entry.cancel()

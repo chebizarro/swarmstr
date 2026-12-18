@@ -213,7 +213,7 @@ func daemonStart(bin, pidFile, logFile, bootstrapPath string, extraArgs []string
 	cmd.Stdout = lf
 	cmd.Stderr = lf
 	// Detach from this process group so the child survives our exit.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	detachDaemonProcess(cmd)
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start metiqd: %w", err)
