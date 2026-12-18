@@ -3,10 +3,14 @@
 The checked-in gateway and CLI snapshots are generated from OpenClaw's static
 descriptor catalogs:
 
+- `baseline.json` — frozen comparison commits and Git blob IDs, with explicit
+  provenance limits for Hermes and the FIPS development pin.
 - `gateway-method-parity.json` — advertised gateway methods plus Metiq's
-  current implementation status and Phase 1 triage.
-- `cli-parity.json` — top-level core/sub-CLI descriptors plus explicit Metiq
-  classifications.
+  declaration status and family triage.
+- `cli-parity.json` — top-level core/sub-CLI declarations and classifications.
+- [`behavioral-gap-matrix.md`](behavioral-gap-matrix.md) — per-row dispositions,
+  evidence limits, and the CLI registry audit. An `implemented` declaration
+  in either snapshot is not a behavioral parity result.
 
 The human-maintained inputs are:
 
@@ -25,10 +29,24 @@ OPENCLAW_ROOT=/path/to/openclaw bash scripts/refresh-parity.sh
 Verify that the checked-in output matches that checkout:
 
 ```bash
-OPENCLAW_ROOT=/path/to/openclaw bash scripts/refresh-parity.sh --check
+OPENCLAW_ROOT=/path/to/openclaw bash scripts/refresh-parity.sh \
+  --openclaw-rev 6462ce248aba93d1c858816d05a02969c28e2b1c --check
 ```
 
-The generator records the OpenClaw commit, commit date, and descriptor hashes.
+The generator resolves `--openclaw-rev` (default `HEAD`) once and reads
+committed blobs only; it ignores worktree edits. `--gateway-only` skips CLI
+loading and generation. The generated snapshots record SHA-256 content
+hashes for consulted sources; `baseline.json` records Git blob IDs.
 It fails if a new descriptor lacks triage/classification or if a stale
 classification no longer matches a descriptor. The Go verifier reads the docs
 gateway snapshot directly; there is no verifier fixture copy to synchronize.
+
+The checked-in CLI projection fixture was produced by OpenClaw's own
+projection functions (private QA enabled to include all declared rows).
+Node is optional and used only to independently reproduce that fixture:
+
+```bash
+node cmd/paritygen/testdata/project-openclaw.mjs /path/to/pinned/openclaw \
+  | diff - cmd/paritygen/testdata/openclaw-6462ce248-cli.json
+OPENCLAW_ROOT=/path/to/pinned/openclaw go test ./cmd/paritygen/...
+```
