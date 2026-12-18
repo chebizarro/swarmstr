@@ -1,6 +1,8 @@
 package ws
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"metiq/internal/agent"
@@ -19,6 +21,10 @@ func TestRuntimeChatProjectionReplacementUsageAndDedicatedEvents(t *testing.T) {
 	sink(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantToolCallDelta, TS: 11, SessionID: "session-1", TurnID: "run-1", ToolCallID: "call-1", ToolName: "lookup", Delta: `{"q":"x"}`})
 	sink(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantMessage, Message: &agent.AssistantMessage{Content: "hello"}})
 	sink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamEnd})
+	if capture.Count() != 5 {
+		t.Fatalf("provider stream end emitted an event: %#v", capture.payloads)
+	}
+	projection.Finish(agent.TurnResult{Text: "hello", Usage: agent.TurnUsage{OutputTokens: 2}}, nil)
 
 	if capture.Count() != 6 {
 		t.Fatalf("event count=%d events=%#v payloads=%#v", capture.Count(), capture.events, capture.payloads)
@@ -62,6 +68,7 @@ func TestRuntimeChatProjectionLegacyCallbackDeduplicatesStructuredDelta(t *testi
 	projection.HandleRuntimeEvent(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantDelta, Delta: "lo"})
 	projection.HandleRuntimeEvent(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantMessage, Message: &agent.AssistantMessage{Content: "hello"}})
 	projection.HandleRuntimeEvent(agent.RuntimeEvent{Type: agent.RuntimeEventStreamEnd})
+	projection.Finish(agent.TurnResult{Text: "hello"}, nil)
 
 	if capture.Count() != 5 {
 		t.Fatalf("event count=%d payloads=%#v", capture.Count(), capture.payloads)
@@ -104,6 +111,11 @@ func TestRuntimeChatProjectionCancellationIsAbortedAndTerminal(t *testing.T) {
 	sink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamStart})
 	sink(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantDelta, Delta: "partial"})
 	sink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamError, Error: "context canceled"})
+	if capture.Count() != 2 {
+		t.Fatalf("provider stream error emitted an event: %#v", capture.payloads)
+	}
+	projection.Finish(agent.TurnResult{}, context.Canceled)
+	projection.Finish(agent.TurnResult{Text: "late"}, nil)
 	sink(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantDelta, Delta: "late"})
 	sink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamEnd})
 
@@ -132,11 +144,11 @@ func TestRuntimeChatProjectionNormalizesErrors(t *testing.T) {
 		t.Run(tc.stopReason, func(t *testing.T) {
 			capture := &captureEmitter{}
 			projection := NewRuntimeChatProjection(NewChatStream(capture, "run", "session", "main"), capture, "main")
-			projection.HandleRuntimeEvent(agent.RuntimeEvent{Type: agent.RuntimeEventStreamError, Error: tc.message, Usage: agent.TurnUsage{OutputTokens: 9}})
-			if capture.Count() != 1 {
+			projection.Finish(agent.TurnResult{}, errors.New(tc.message))
+			if capture.Count() != 2 {
 				t.Fatalf("event count=%d", capture.Count())
 			}
-			got := capture.payloads[0].(ChatErrorEvent)
+			got := capture.payloads[1].(ChatErrorEvent)
 			if got.ErrorKind != tc.kind || got.StopReason != tc.stopReason || got.ErrorMessage != tc.message {
 				t.Fatalf("error=%+v", got)
 			}

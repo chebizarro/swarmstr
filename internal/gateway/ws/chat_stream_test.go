@@ -127,6 +127,78 @@ func TestChatDeltaCoalescingReplaceSemantics(t *testing.T) {
 	}
 }
 
+func TestChatEmptyDeltaDelivery(t *testing.T) {
+	for _, mode := range []struct {
+		name     string
+		interval time.Duration
+	}{{"immediate", 0}, {"coalesced", time.Hour}} {
+		t.Run(mode.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name     string
+				replace  bool
+				terminal bool
+			}{{"empty_append", false, false}, {"empty_replace", true, false}, {"replace_then_terminal", true, true}} {
+				t.Run(tc.name, func(t *testing.T) {
+					c := &client{id: "c1", subscriptions: map[string]struct{}{EventChat: {}}, eventQueue: make(chan any, 4), eventDone: make(chan struct{})}
+					r := &Runtime{opts: RuntimeOptions{DeltaCoalesceInterval: mode.interval}, clients: map[string]*client{"c1": c}, chatCoalesce: map[string]*chatChunkCoalescer{}}
+					stream := NewChatStream(NewRuntimeEmitter(r), "run", "session", "main")
+					key := chatChunkCoalesceKey("session", "run")
+					t.Cleanup(func() { r.flushCoalescedChatChunk(key) })
+					seq := 0
+					if tc.terminal {
+						stream.Delta("discard this draft", false)
+						seq++
+						if mode.interval == 0 {
+							if len(c.eventQueue) != 1 {
+								t.Fatal("expected the immediate draft before the clear")
+							}
+							<-c.eventQueue
+						}
+					}
+					stream.Delta("", tc.replace)
+					if tc.terminal {
+						stream.Final(nil, nil, "model_text", false)
+					} else {
+						r.flushCoalescedChatChunk(key)
+					}
+					want := 0
+					if tc.replace {
+						want++
+					}
+					if tc.terminal {
+						want++
+					}
+					if got := len(c.eventQueue); got != want {
+						t.Fatalf("queued %d events, want %d", got, want)
+					}
+					if !tc.replace {
+						stream.Status(ChatPhaseStartingModel)
+						if len(c.eventQueue) != 1 {
+							t.Fatal("expected only the status frame")
+						}
+						status := (<-c.eventQueue).(map[string]any)["payload"].(ChatStatusEvent)
+						if status.Seq != 0 {
+							t.Fatalf("empty append consumed a sequence number: status=%+v", status)
+						}
+						return
+					}
+					first := (<-c.eventQueue).(map[string]any)["payload"]
+					clear, ok := first.(ChatDeltaEvent)
+					if !ok || !clear.Replace || clear.DeltaText != "" || clear.Seq != seq {
+						t.Fatalf("expected empty replacement at seq %d, got %#v", seq, first)
+					}
+					if tc.terminal {
+						second := (<-c.eventQueue).(map[string]any)["payload"]
+						if terminal, ok := second.(ChatFinalEvent); !ok || terminal.Seq != seq+1 {
+							t.Fatalf("expected final after replacement, got %#v", second)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestChatTerminalFlushesPendingDeltaFirst(t *testing.T) {
 	c := &client{id: "c1", subscriptions: map[string]struct{}{EventChat: {}}, eventQueue: make(chan any, 4), eventDone: make(chan struct{})}
 	r := &Runtime{opts: RuntimeOptions{DeltaCoalesceInterval: time.Hour}, clients: map[string]*client{"c1": c}, chatCoalesce: map[string]*chatChunkCoalescer{}}

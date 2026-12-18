@@ -59,6 +59,33 @@ func TestProviderRuntime_ProcessTurn(t *testing.T) {
 	}
 }
 
+func TestProviderRuntimeStreamingCanceledToolIsNotReportedComplete(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tools := NewToolRegistry()
+	tools.Register("mcp_demo_echo", func(toolCtx context.Context, _ map[string]any) (string, error) {
+		cancel()
+		if !errors.Is(toolCtx.Err(), context.Canceled) {
+			t.Fatalf("tool context did not inherit cancellation: %v", toolCtx.Err())
+		}
+		return "", toolCtx.Err()
+	})
+	rt, err := NewProviderRuntime(&mutatingToolProvider{}, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []RuntimeEventType
+	result, err := rt.ProcessTurnStreaming(ctx, Turn{UserText: "hello", RuntimeEventSink: func(evt RuntimeEvent) {
+		events = append(events, evt.Type)
+	}}, nil)
+	if !errors.Is(err, context.Canceled) || result.Outcome != TurnOutcomeAborted || result.Text != "" {
+		t.Fatalf("canceled turn: result=%+v err=%v", result, err)
+	}
+	if len(events) != 4 || events[0] != RuntimeEventStreamStart || events[1] != RuntimeEventToolStart || events[2] != RuntimeEventToolError || events[3] != RuntimeEventStreamError {
+		t.Fatalf("canceled tool events=%v", events)
+	}
+}
+
 func TestProviderRuntime_ProcessTurn_RunsPostSamplingHooks(t *testing.T) {
 	rt, _ := NewProviderRuntime(EchoProvider{}, nil)
 	done := make(chan string, 1)

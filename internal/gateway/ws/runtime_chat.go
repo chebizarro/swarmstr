@@ -1,6 +1,8 @@
 package ws
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -36,9 +38,7 @@ func (p *RuntimeChatProjection) RuntimeEventSink() agent.RuntimeEventSink {
 	return p.HandleRuntimeEvent
 }
 
-// Start establishes the initial chat state synchronously. Runtime stream-start
-// events are idempotent with this call so callback-only and structured runtimes
-// share the same ordering contract.
+// Start publishes the status owned by the outer run.
 func (p *RuntimeChatProjection) Start() {
 	if p == nil || p.stream == nil {
 		return
@@ -86,9 +86,14 @@ func (p *RuntimeChatProjection) HandleRuntimeEvent(evt agent.RuntimeEvent) {
 	}
 
 	switch evt.Type {
-	case agent.RuntimeEventStreamStart:
-		p.startLocked()
 	case agent.RuntimeEventAssistantDelta:
+		if evt.Replace {
+			p.startLocked()
+			p.legacyPending = nil
+			p.text = evt.Delta
+			p.stream.Delta(evt.Delta, true)
+			return
+		}
 		if evt.Delta == "" {
 			return
 		}
@@ -103,9 +108,10 @@ func (p *RuntimeChatProjection) HandleRuntimeEvent(evt agent.RuntimeEvent) {
 		if evt.Message == nil {
 			return
 		}
-		// The terminal assistant message is authoritative after stream
-		// normalization/tool-call repair, so refresh the visible content even
-		// when it differs from the raw deltas already delivered.
+		// This snapshot can correct stream normalization, but it is still a
+		// draft until the outer run supplies its result.
+		p.startLocked()
+		p.legacyPending = nil
 		p.text = evt.Message.Content
 		p.stream.DeltaWithMetadata(p.text, true, ChatAssistantMessage(p.text), chatUsageFromTurnUsage(p.usage))
 	case agent.RuntimeEventUsage:
@@ -129,19 +135,69 @@ func (p *RuntimeChatProjection) HandleRuntimeEvent(evt agent.RuntimeEvent) {
 				},
 			})
 		}
-	case agent.RuntimeEventStreamEnd:
-		p.ended = true
-		p.stream.Final(ChatAssistantMessage(p.text), chatUsageFromTurnUsage(p.usage), "", false)
-	case agent.RuntimeEventStreamError:
-		p.ended = true
-		aborted, kind, stopReason := classifyRuntimeChatError(evt.Error)
-		message := ChatAssistantMessage(p.text)
-		if aborted {
-			p.stream.Aborted(message, evt.Error, stopReason)
-			return
-		}
-		p.stream.Error(message, evt.Error, kind, chatUsageFromTurnUsage(p.usage), stopReason)
 	}
+}
+
+// ResetAttempt discards the outgoing draft before a permitted retry begins.
+func (p *RuntimeChatProjection) ResetAttempt() {
+	if p == nil || p.stream == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ended {
+		return
+	}
+	p.legacyPending = nil
+	p.usage = agent.TurnUsage{}
+	if p.text != "" {
+		p.text = ""
+		p.stream.Delta("", true)
+	}
+}
+
+// Finish publishes the outer run's result. Provider stream end/error events
+// are attempt-local and never terminate the chat run.
+func (p *RuntimeChatProjection) Finish(result agent.TurnResult, err error) {
+	if p == nil || p.stream == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ended {
+		return
+	}
+	p.startLocked()
+	p.ended = true
+	p.legacyPending = nil
+	usage := chatUsageFromTurnUsage(result.Usage)
+	stopReason := string(result.StopReason)
+	if err == nil {
+		if p.text != "" && p.text != result.Text {
+			p.stream.Delta(result.Text, true)
+		}
+		p.stream.Final(ChatAssistantMessage(result.Text), usage, stopReason, false)
+		return
+	}
+	if usage == nil {
+		usage = chatUsageFromTurnUsage(p.usage)
+	}
+	aborted, kind, classifiedReason := classifyRuntimeChatError(err.Error())
+	switch {
+	case errors.Is(err, context.Canceled):
+		aborted, classifiedReason = true, "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		aborted, kind, stopReason = false, ChatErrorTimeout, "timeout"
+	}
+	message := ChatAssistantMessage(p.text)
+	if aborted {
+		p.stream.Aborted(message, err.Error(), classifiedReason)
+		return
+	}
+	if stopReason == "" {
+		stopReason = classifiedReason
+	}
+	p.stream.Error(message, err.Error(), kind, usage, stopReason)
 }
 
 func runtimeSessionID(evt agent.RuntimeEvent, stream *ChatStream) string {

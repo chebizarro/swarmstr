@@ -5018,19 +5018,10 @@ func main() {
 			DeferredTools:        deferredTools,
 		}
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
-		suppressStreamEnd := suppressStreamEnd
-		if sr, ok := activeRuntime.(agent.StreamingRuntime); ok {
-			projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
-			projection.Start()
-			baseTurn.RuntimeEventSink = projection.RuntimeEventSink()
-			if planningOnlyContinuation {
-				baseTurn.RuntimeEventSink = suppressStreamEnd(baseTurn.RuntimeEventSink)
-			}
-			turnResult, turnErr = sr.ProcessTurnStreaming(turnCtx, baseTurn, projection.LegacyDelta)
-		} else {
-			chatStream.Status(gatewayws.ChatPhaseStartingModel)
-			turnResult, turnErr = activeRuntime.ProcessTurn(turnCtx, baseTurn)
-		}
+		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
+		projection.Start()
+		toolMayHaveRun := trackTurnToolActivity(&baseTurn)
+		turnResult, turnErr = processTurnWithChatOutput(turnCtx, activeRuntime, baseTurn, projection)
 		if turnErr != nil {
 			stopHeartbeat()
 			if controlPresenceHeartbeat38 != nil {
@@ -5059,15 +5050,7 @@ func main() {
 				}
 				updateSessionTaskState(sessionStore, sessionID, partial.ToolTraces, partial.HistoryDelta, true)
 			}
-			if errors.Is(turnErr, context.Canceled) {
-				chatStream.Aborted(nil, turnErr.Error(), "canceled")
-			} else {
-				kind := gatewayws.ChatErrorUnknown
-				if errors.Is(turnErr, context.DeadlineExceeded) {
-					kind = gatewayws.ChatErrorTimeout
-				}
-				chatStream.Error(nil, turnErr.Error(), kind, gatewayws.ChatUsage(turnResult.Usage.InputTokens, turnResult.Usage.OutputTokens), string(turnResult.StopReason))
-			}
+			projection.Finish(turnResult, turnErr)
 			switch {
 			case errors.Is(turnErr, context.DeadlineExceeded):
 				log.Printf("agent turn timed out session=%s timeout_secs=%d", sessionID, turnTimeoutSecs)
@@ -5099,24 +5082,19 @@ func main() {
 
 		// ── Planning-only continuation ─────────────────────────────────────
 		planningOnlyContinuationUsed := false
-		if planningOnlyContinuation {
+		if planningOnlyContinuation && !toolMayHaveRun.Load() && len(turnResult.ToolTraces) == 0 {
 			commitState := agent.BuildCommitmentStateFromTraces(turnResult.ToolTraces)
 			if agent.ShouldRetryPlanningOnly(turnResult.Text, commitState, 0, 1) {
 				continuation := agent.BuildPlanningOnlyContinuation(baseTurn, turnResult.Text)
-				var continuationResult agent.TurnResult
-				var continuationErr error
-				if sr, ok := activeRuntime.(agent.StreamingRuntime); ok {
-					contProjection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
-					contProjection.Start()
-					continuation.RuntimeEventSink = contProjection.RuntimeEventSink()
-					continuation.RuntimeEventSink = suppressStreamEnd(continuation.RuntimeEventSink)
-					continuationResult, continuationErr = sr.ProcessTurnStreaming(turnCtx, continuation, contProjection.LegacyDelta)
-				} else {
-					continuationResult, continuationErr = activeRuntime.ProcessTurn(turnCtx, continuation)
-				}
+				projection.ResetAttempt()
+				continuationResult, continuationErr := processTurnWithChatOutput(turnCtx, activeRuntime, continuation, projection)
 				if continuationErr == nil {
 					planningOnlyContinuationUsed = true
 					turnResult = continuationResult
+				} else if turnCtx.Err() != nil {
+					turnErr = turnCtx.Err()
+					projection.Finish(continuationResult, turnErr)
+					return
 				} else {
 					log.Printf("planning-only continuation failed; falling back to original session=%s err=%v", sessionID, continuationErr)
 				}
@@ -5216,7 +5194,7 @@ func main() {
 		// The model turn is complete independently of downstream channel delivery.
 		// Emit the terminal chat state before hooks/reply transport so every run
 		// terminates even when delivery is suppressed, rejected, or fails.
-		chatStream.Final(gatewayws.ChatAssistantMessage(turnResult.Text), gatewayws.ChatUsage(turnResult.Usage.InputTokens, turnResult.Usage.OutputTokens), string(turnResult.StopReason), false)
+		projection.Finish(turnResult, nil)
 
 		if replyFn != nil {
 			sendSuppressed := false
@@ -5828,10 +5806,10 @@ func main() {
 			onboarding:         onboarding,
 			cronExecutorMu:     &controlCronExecutorMu,
 		},
-		runtimeConfig:  controlRuntimeConfig,
-		docsRepo:          docsRepo,
-		transcriptRepo:    transcriptRepo,
-		nostrRefResolver:  nostrRefResolver,
+		runtimeConfig:    controlRuntimeConfig,
+		docsRepo:         docsRepo,
+		transcriptRepo:   transcriptRepo,
+		nostrRefResolver: nostrRefResolver,
 		tasks: taskRuntimeServices{
 			store:         taskStore,
 			ledger:        taskLedger,
@@ -6559,15 +6537,9 @@ func main() {
 		var turnResult agent.TurnResult
 		turnStartedAt := time.Now()
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
-		if sr, ok := activeRuntime.(agent.StreamingRuntime); ok {
-			projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
-			projection.Start()
-			chBaseTurn.RuntimeEventSink = projection.RuntimeEventSink()
-			turnResult, turnErr = sr.ProcessTurnStreaming(turnCtx, chBaseTurn, projection.LegacyDelta)
-		} else {
-			chatStream.Status(gatewayws.ChatPhaseStartingModel)
-			turnResult, turnErr = activeRuntime.ProcessTurn(turnCtx, chBaseTurn)
-		}
+		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
+		projection.Start()
+		turnResult, turnErr = processTurnWithChatOutput(turnCtx, activeRuntime, chBaseTurn, projection)
 
 		stopTyping()
 
@@ -6605,15 +6577,10 @@ func main() {
 				}
 				updateSessionTaskState(sessionStore, sessionID, partial.ToolTraces, partial.HistoryDelta, true)
 			}
+			projection.Finish(turnResult, turnErr)
 			if errors.Is(turnErr, context.Canceled) {
-				chatStream.Aborted(nil, turnErr.Error(), "canceled")
 				log.Printf("channel agent aborted session=%s", sessionID)
 			} else {
-				kind := gatewayws.ChatErrorUnknown
-				if errors.Is(turnErr, context.DeadlineExceeded) {
-					kind = gatewayws.ChatErrorTimeout
-				}
-				chatStream.Error(nil, turnErr.Error(), kind, gatewayws.ChatUsage(turnResult.Usage.InputTokens, turnResult.Usage.OutputTokens), string(turnResult.StopReason))
 				log.Printf("channel agent error session=%s err=%v", sessionID, turnErr)
 			}
 			turnTelemetry := buildTurnTelemetry(eventID, turnStartedAt, time.Now(), turnResult, turnErr, false, "", "", "", false)
@@ -6622,7 +6589,7 @@ func main() {
 			return turnErr
 		}
 
-		chatStream.Final(gatewayws.ChatAssistantMessage(turnResult.Text), gatewayws.ChatUsage(turnResult.Usage.InputTokens, turnResult.Usage.OutputTokens), string(turnResult.StopReason), false)
+		projection.Finish(turnResult, nil)
 
 		inlineSteering := drainedSteering.Snapshot()
 		persistAndIngestInlineChannelSteering(ctx, docsRepo, transcriptRepo, controlServices.session.contextEngine, sessionID, chID, threadIDFromSessionID(sessionID), senderID, inlineSteering)
@@ -9420,21 +9387,6 @@ func persistToolTraces(
 		}
 	}
 	return firstErr
-}
-
-// suppressStreamEnd wraps a RuntimeEventSink to drop RuntimeEventStreamEnd events.
-// Used in the planning-only continuation path to prevent the first turn's
-// stream-end from terminating the shared chatStream before the continuation resolves.
-func suppressStreamEnd(sink agent.RuntimeEventSink) agent.RuntimeEventSink {
-	if sink == nil {
-		return nil
-	}
-	return func(evt agent.RuntimeEvent) {
-		if evt.Type == agent.RuntimeEventStreamEnd {
-			return
-		}
-		sink(evt)
-	}
 }
 
 func mediaGenerationOutputDir(cfg state.ConfigDoc, kind string) string {
