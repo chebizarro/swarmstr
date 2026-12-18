@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -194,14 +193,9 @@ func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage,
 	// Make the API call.
 	resp, err := p.client.Messages.New(ctx, params, reqOpts...)
 	if err != nil {
-		// Dump the raw request/response for debugging invalid_request_error.
 		var apierr *anthropic.Error
 		if errors.As(err, &apierr) {
-			if f, ferr := os.OpenFile("/tmp/strand-api-debug.txt", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); ferr == nil {
-				fmt.Fprintf(f, "=== REQUEST ===\n%s\n\n=== RESPONSE ===\n%s\n", apierr.DumpRequest(true), apierr.DumpResponse(true))
-				f.Close()
-			}
-			log.Printf("anthropic DEBUG: request/response dumped to /tmp/strand-api-debug.txt")
+			log.Printf("anthropic: API request failed (HTTP status=%d)", apierr.StatusCode)
 		}
 		return nil, fmt.Errorf("anthropic API: %w", err)
 	}
