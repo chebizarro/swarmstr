@@ -60,11 +60,9 @@ the name rather than reaching a stub. Nearby implementations:
   No mapped CLI path exists for durable OpenClaw users/email, managed
   worktree lifecycle, or attach. Gateway announcements do not change that.
 
-The existing `cmd/metiq/cli_parity_test.go` still asserts the older
-70-command catalog and checks obsolete names. It is outside the assigned
-write scope. The independent OpenClaw projection and the in-scope generator
-test check the frozen 72-name split instead; the failing CLI gate is not
-waived.
+`cmd/metiq/cli_parity_test.go` checks the catalog against the frozen
+OpenClaw projection, the authored classifications, and the Metiq registry.
+A loadable handler is registry evidence, not behavioral equivalence.
 
 ## Gateway
 
