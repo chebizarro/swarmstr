@@ -505,7 +505,7 @@ func (s *ChatStream) Delta(text string, replace bool) {
 // provider-neutral runtime can correct normalized output without a second
 // provider-specific transport path.
 func (s *ChatStream) DeltaWithMetadata(text string, replace bool, message, usage any) {
-	if text == "" && message == nil && usage == nil {
+	if text == "" && !replace && message == nil && usage == nil {
 		return
 	}
 	s.emit(func(base ChatEventBase) any {

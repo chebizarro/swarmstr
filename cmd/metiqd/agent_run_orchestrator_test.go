@@ -33,20 +33,43 @@ func newTestAgentRunController(t *testing.T) (agentRunController, *state.Session
 	return ctrl, sessionStore, jobs, subagents
 }
 
-func TestAgentRunControllerExecuteAgentRunWithFallbacks_PersistsFallbackState(t *testing.T) {
+func TestAgentRunControllerExecuteAgentRunWithFallbacks_ClearsDraftAndPersistsFallbackState(t *testing.T) {
 	ctrl, ss, jobs, _ := newTestAgentRunController(t)
 	runID := "run-fallback"
 	req := methods.AgentRequest{SessionID: "session-fallback", Message: "hello", TimeoutMS: 1000}
 	_ = jobs.Begin(runID, req.SessionID)
 
-	primary := runtimeFunc(func(context.Context, agent.Turn) (agent.TurnResult, error) {
+	var events []any
+	ctrl.emitEvent = func(event string, payload any) {
+		if event == gatewayws.EventChat {
+			events = append(events, payload)
+		}
+	}
+	primary := runtimeFunc(func(_ context.Context, turn agent.Turn) (agent.TurnResult, error) {
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantDelta, Delta: "discarded"})
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamError, Error: "429 rate limit"})
 		return agent.TurnResult{}, fmt.Errorf("429 rate limit")
 	})
-	fallback := runtimeFunc(func(context.Context, agent.Turn) (agent.TurnResult, error) {
+	fallback := runtimeFunc(func(_ context.Context, turn agent.Turn) (agent.TurnResult, error) {
+		if len(events) != 3 {
+			t.Fatalf("expected status, draft, and clear before fallback starts: %#v", events)
+		}
+		if clear, ok := events[2].(gatewayws.ChatDeltaEvent); !ok || !clear.Replace || clear.DeltaText != "" || clear.Seq != 2 {
+			t.Fatalf("clear=%#v", events[2])
+		}
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamStart})
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantDelta, Delta: "ok"})
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamEnd})
 		return agent.TurnResult{Text: "ok"}, nil
 	})
 
 	ctrl.executeAgentRunWithFallbacks(context.Background(), runID, req, primary, []agent.Runtime{fallback}, []string{"claude-sonnet", "claude-haiku"}, nil, jobs)
+	if len(events) != 5 {
+		t.Fatalf("expected one terminal after the fallback draft: %#v", events)
+	}
+	if final, ok := events[4].(gatewayws.ChatFinalEvent); !ok || final.RunID != runID || final.Seq != 4 {
+		t.Fatalf("terminal=%#v", events[4])
+	}
 
 	se, ok := ss.Get(req.SessionID)
 	if !ok {

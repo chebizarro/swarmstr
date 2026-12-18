@@ -31,7 +31,9 @@ wins; later terminal attempts are ignored.
 The WebSocket runtime may coalesce adjacent delta events. A coalesced append
 concatenates text and carries the newest sequence. A replacement discards
 earlier buffered append text; subsequent append deltas extend that replacement
-snapshot while retaining `replace: true`.
+snapshot while retaining `replace: true`. An empty replacement clears the
+visible draft, with or without coalescing; an empty append without metadata
+is a no-op. Pending deltas flush before the terminal event for their run.
 
 ## Admission and clients
 

@@ -478,7 +478,7 @@ func (r *Runtime) flushCoalescedChatChunkLocked(key string) {
 	if entry.timer != nil {
 		entry.timer.Stop()
 	}
-	if entry.payload.DeltaText != "" {
+	if entry.payload.Replace || entry.payload.DeltaText != "" {
 		r.broadcastImmediate(EventChat, entry.payload)
 	}
 }
