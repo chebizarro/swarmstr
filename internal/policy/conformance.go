@@ -118,7 +118,7 @@ func checkSandboxDriver(cfg state.ConfigDoc) ConformanceFinding {
 	sandbox := extraMap(cfg.Extra, "sandbox")
 	driver := strings.ToLower(strings.TrimSpace(firstNonEmptyString(stringValue(sandbox, "driver"), stringValue(sandbox, "backend"))))
 	if driver == "" {
-		return ConformanceFinding{ID: "sandbox-driver", Status: ConformanceWarn, Message: "sandbox driver is not explicitly configured", Remediation: "Configure a real sandbox driver such as nsjail, firecracker, docker, or seatbelt."}
+		return ConformanceFinding{ID: "sandbox-driver", Status: ConformanceWarn, Message: "sandbox driver is not explicitly configured", Remediation: "Configure an enforcing sandbox driver such as docker; use security doctor to check runtime availability."}
 	}
 	if driver == "nop" || driver == "none" || driver == "disabled" {
 		return ConformanceFinding{ID: "sandbox-driver", Status: ConformanceFail, Message: "unsafe sandbox driver configured: " + driver, Remediation: "Replace nop/none with an enforcing sandbox driver."}
