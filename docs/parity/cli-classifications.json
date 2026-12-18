@@ -8,7 +8,6 @@
     "onboard": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
     "configure": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
     "config": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
-    "claws": {"status": "deviation", "rationale": "Experimental OpenClaw Claws are an OpenClaw-specific package concept and are not exposed as a Metiq command group."},
     "backup": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
     "migrate": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
     "doctor": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
@@ -24,8 +23,6 @@
     "health": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
     "audit": {"status": "missing", "rationale": "Metiq has security and task audit surfaces but no equivalent top-level lifecycle audit browser."},
     "sessions": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
-    "commitments": {"status": "implemented", "metiq_entry": "cmd/metiq/commitments_cmd.go"},
-    "tasks": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
     "acp": {"status": "implemented", "metiq_entry": "cmd/metiq/acp_cmd.go"},
     "gateway": {"status": "deviation", "metiq_command": "gw", "metiq_entry": "cmd/metiq/registry.go", "rationale": "Metiq names the generic gateway passthrough group gw; daemon lifecycle remains a separate daemon group."},
     "daemon": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
@@ -44,7 +41,6 @@
     "node": {"status": "deviation", "rationale": "OpenClaw node runs a headless node-host service; Metiq's node alias manages remote nodes and is not semantically equivalent."},
     "worker": {"status": "deviation", "rationale": "OpenClaw's restricted cloud-worker runtime is not a Metiq local CLI responsibility."},
     "sandbox": {"status": "implemented", "metiq_entry": "cmd/metiq/sandbox_cmd.go"},
-    "fleet": {"status": "deviation", "rationale": "OpenClaw tenant-cell fleet provisioning differs from Metiq's Nostr-native agent and Soul Factory lifecycle."},
     "worktrees": {"status": "missing", "rationale": "Managed worktree lifecycle is deferred with the WS-A/A7 workspace surface."},
     "attach": {"status": "missing", "rationale": "Claude Code session attachment is deferred until the protocol-v4 session surface is established."},
     "tui": {"status": "deviation", "rationale": "OpenClaw's terminal UI is a separate interactive client subsystem."},
@@ -67,6 +63,17 @@
     "secrets": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
     "skills": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
     "update": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
-    "completion": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"}
+    "completion": {"status": "implemented", "metiq_entry": "cmd/metiq/registry.go"},
+    "automations": {"status": "implemented", "metiq_command": "cron", "metiq_entry": "cmd/metiq/cron_cmd.go", "rationale": "Registry alias for cron; upstream feature coverage is not implied."},
+    "connect": {"status": "missing", "rationale": "Node enrollment commands do not implement the foreground OpenClaw node client."},
+    "database": {"status": "missing", "rationale": "No top-level database compatibility, ownership or migration utility."},
+    "id": {"status": "deviation", "rationale": "OpenClaw ID remote access is outside Metiq’s Nostr-based identity contract."},
+    "pair": {"status": "missing", "rationale": "Browser pairing-code approval is not exposed by a matching Metiq CLI command."},
+    "resume": {"status": "missing", "rationale": "Session listing and export do not resume an interactive terminal conversation."},
+    "storage": {"status": "missing", "rationale": "No top-level storage-location management command."},
+    "telemetry": {"status": "missing", "rationale": "No matching anonymous usage telemetry management command."},
+    "templates": {"status": "missing", "rationale": "Template authoring and installation have no matching top-level command."},
+    "tools": {"status": "missing", "rationale": "Learned-tool usage management has no matching top-level command."},
+    "triage": {"status": "deviation", "metiq_command": "diagnostics", "metiq_entry": "cmd/metiq/diagnostics_cmd.go", "rationale": "Alias for local diagnostics export; does not launch a repair coding agent."}
   }
 }

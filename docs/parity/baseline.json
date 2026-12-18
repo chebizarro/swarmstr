@@ -14,7 +14,9 @@
       "src/cli/command-startup-policy.ts": "9a995971667d6ebea20ffaa56f845067f2dd1d1c",
       "src/cli/program/core-command-descriptors.ts": "60742651e3036b5b2fe95538d8b81f29f6d9ecbe",
       "src/cli/program/subcli-command-metadata.ts": "45a74c2c82ef9944b53d31f40129bd872d5f5525",
-      "src/cli/program/command-group-descriptors.ts": "265d9c421ec252724e5af4e442cf57745f20bacd"
+      "src/cli/program/command-group-descriptors.ts": "265d9c421ec252724e5af4e442cf57745f20bacd",
+      "src/gateway/methods/core-descriptor-options.ts": "2e97835c62d6dbbb48e324adf6785c6df25930de",
+      "src/cli/program/subcli-descriptors.ts": "210359d61b1f8fb8869eed02c003716cad6c1407"
     },
     "absent_at_pin": [
       "src/cli/command-catalog-policies.ts"
