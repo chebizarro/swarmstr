@@ -35,6 +35,10 @@ func TestChannelConformance(t *testing.T) {
 			req.Header.Set("X-Telegram-Bot-Api-Secret-Token", deriveTelegramWebhookSecret("fixture", ct.ChannelID))
 			return req
 		},
+		Typing:   []ct.Request{{Method: "POST", Path: "/botfixture/sendChatAction", BodyContains: `"action":"typing"`, Response: `{"ok":true}`}},
+		Thread:   []ct.Request{{Method: "POST", Path: "/botfixture/sendMessage", BodyContains: `"message_thread_id":7`, Response: `{"ok":true,"result":{"message_id":78}}`}},
+		Media:    []ct.Request{{Method: "POST", Path: "/botfixture/sendDocument", BodyContains: ct.MediaBytes, Response: `{"ok":true}`}},
+		Audio:    []ct.Request{{Method: "POST", Path: "/botfixture/sendAudio", BodyContains: ct.AudioBytes, Response: `{"ok":true}`}},
 		Want:     sdk.InboundChannelMessage{SenderID: "321", Text: "hello", EventID: "tg-77", CreatedAt: 1712300100, ThreadID: "7", ReplyToEventID: "tg-76"},
 		Setup:    []ct.Request{{Method: "POST", Path: "/botfixture/setWebhook", BodyContains: "https://example.test/telegram", Response: `{"ok":true}`}},
 		Teardown: []ct.Request{{Method: "POST", Path: "/botfixture/deleteWebhook", Response: `{"ok":true}`}},

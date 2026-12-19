@@ -1,7 +1,10 @@
 package channels
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -63,5 +66,20 @@ func TestHostAllowed_Wildcards(t *testing.T) {
 	}
 	if hostAllowed("example.net", []string{"*.example.com"}) {
 		t.Fatal("expected different suffix denied")
+	}
+}
+
+func TestFetchMediaSniffsAndBoundsBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write([]byte("\x89PNG\r\n\x1a\n"))
+	}))
+	defer srv.Close()
+	blob, err := fetchMedia(context.Background(), srv.Client(), srv.URL, nil, 8)
+	if err != nil || blob.MIME != "image/png" || len(blob.Data) != 8 {
+		t.Fatalf("blob = %+v, err = %v", blob, err)
+	}
+	if _, err := fetchMedia(context.Background(), srv.Client(), srv.URL, nil, 7); err == nil || !strings.Contains(err.Error(), "exceeds 7 bytes") {
+		t.Fatalf("limit error = %v", err)
 	}
 }

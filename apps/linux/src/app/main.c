@@ -1,5 +1,8 @@
 #include <adwaita.h>
 #include "controller.h"
+#ifdef METIQ_HAVE_SIGNER
+#include "signer-panel.h"
+#endif
 #ifdef METIQ_HAVE_PORTAL
 #include <libportal/portal.h>
 #endif
@@ -15,6 +18,7 @@ typedef struct {
     AdwApplication *app;
     AppController *controller;
     MetiqProfileStore *store;
+    MetiqVault *vault;
     GPtrArray *rows;
     json_t *profile;
     GtkBuilder *ui;
@@ -409,6 +413,9 @@ static void profile_menu(Desktop *w)
 
 static void connect_profile(Desktop *w, json_t *row, json_t *auth)
 {
+#ifdef METIQ_HAVE_SIGNER
+    if (w->profile != row) app_signer_reset(w->window);
+#endif
     w->profile = row;
     if (w->selected_path &&
         !g_file_set_contents_full(w->selected_path, app_string(row, "id"), -1,
@@ -416,6 +423,10 @@ static void connect_profile(Desktop *w, json_t *row, json_t *auth)
         toast(w, "Could not remember the selected daemon");
     adw_navigation_split_view_set_show_content(ADW_NAVIGATION_SPLIT_VIEW(UI(w, "split")), TRUE);
     set_action(w, "pair", !g_strcmp0(app_string(row, "transport"), "local"));
+    set_action(w, "device-key", !g_strcmp0(app_string(row, "transport"), "local"));
+#ifdef METIQ_HAVE_SIGNER
+    set_action(w, "nostr-signer", TRUE);
+#endif
     gtk_editable_set_text(GTK_EDITABLE(UI(w, "message")), "");
     app_controller_connect(w->controller, row, auth, auth != NULL);
 }
@@ -426,6 +437,7 @@ typedef struct {
     AdwPasswordEntryRow *code;
     json_t *existing;
     AppFence fence;
+    gboolean rotate;
 } Setup;
 
 static void setup_free(gpointer data)
@@ -454,15 +466,15 @@ static void setup_response(AdwAlertDialog *dialog, const char *response, gpointe
 {
     Setup *s = data;
     Desktop *w = s->w;
-    if (strcmp(response, "pair") || w->quitting ||
+    if (strcmp(response, "pair") || w->quitting || g_object_get_data(G_OBJECT(w->window), "deleting-device") ||
         s->fence.owner != app_controller_fence(w->controller).owner) return;
     g_autoptr(GError) error = NULL;
     const char *ep = gtk_editable_get_text(GTK_EDITABLE(s->endpoint));
-    g_autoptr(json_t) row = s->existing ? json_incref(s->existing) : app_local_profile(ep);
+    g_autoptr(json_t) row = s->existing && !s->rotate ? json_incref(s->existing) : app_local_profile(ep);
     g_autofree char *code = g_strdup(gtk_editable_get_text(GTK_EDITABLE(s->code)));
     gtk_editable_set_text(GTK_EDITABLE(s->code), "");
     if (!row || !pair_profile(w, row, gtk_editable_get_text(GTK_EDITABLE(s->path)),
-                              code, s->existing != NULL, &error)) {
+                              code, s->existing && !s->rotate, &error)) {
         const char *body = g_error_matches(error, METIQ_ERROR, METIQ_ERROR_TRUST) ?
             "Select the daemon’s same-user, private bootstrap.json file, or ask an authorized operator for a setup code." :
             "Enter a literal loopback address and check that the profile store is writable.";
@@ -474,14 +486,16 @@ static void setup_response(AdwAlertDialog *dialog, const char *response, gpointe
     (void)dialog;
 }
 
-static void present_setup(Desktop *w, json_t *existing)
+static void present_setup_full(Desktop *w, json_t *existing, gboolean rotate)
 {
     if (!w->store) { toast(w, "The profile store is not available"); return; }
     Setup *s = g_new0(Setup, 1);
     s->w = w;
     s->existing = json_incref(existing);
+    s->rotate = rotate;
     s->fence = app_controller_fence(w->controller);
-    AdwDialog *dialog = adw_alert_dialog_new("Trust This Daemon?",
+    AdwDialog *dialog = adw_alert_dialog_new(rotate ? "Rotate and Pair Device Key?" : "Trust This Daemon?",
+        rotate ? "A new device key and profile will be paired with this daemon. This does not revoke the old device; remove its pairing separately when the new connection is ready." :
         "Confirm the address and the daemon’s bootstrap file before pairing. Pairing grants this device access to chats, questions and command approvals.");
     adw_dialog_set_content_width(dialog, 480);
     AdwAlertDialog *alert = ADW_ALERT_DIALOG(dialog);
@@ -511,7 +525,93 @@ static void present_setup(Desktop *w, json_t *existing)
     adw_dialog_present(dialog, GTK_WIDGET(w->window));
 }
 
+static void present_setup(Desktop *w, json_t *existing) { present_setup_full(w, existing, FALSE); }
 static void add_profile(Desktop *w) { present_setup(w, NULL); }
+
+typedef struct { Desktop *desktop; json_t *profile; guint64 owner; } DeviceDialog;
+
+static void device_dialog_free(gpointer data)
+{
+    DeviceDialog *d = data;
+    json_decref(d->profile);
+    g_free(d);
+}
+
+static void fingerprint_work(GTask *task, gpointer source G_GNUC_UNUSED, gpointer data, GCancellable *cancel)
+{
+    MetiqVault *vault = g_object_get_data(G_OBJECT(task), "vault");
+    g_autoptr(GError) error = NULL;
+    char *fingerprint = metiq_vault_device_fingerprint(vault, data, cancel, &error);
+    if (fingerprint) g_task_return_pointer(task, fingerprint, g_free);
+    else g_task_return_error(task, g_steal_pointer(&error));
+}
+
+static void fingerprint_ready(GObject *source, GAsyncResult *result, gpointer data G_GNUC_UNUSED)
+{
+    g_autofree char *fingerprint = g_task_propagate_pointer(G_TASK(result), NULL);
+    gtk_label_set_text(GTK_LABEL(source), fingerprint ? fingerprint : "Device key missing, locked, or unavailable");
+}
+
+static void device_deleted(GObject *source G_GNUC_UNUSED, GAsyncResult *result, gpointer data)
+{
+    GtkWindow *window = data;
+    g_object_set_data(G_OBJECT(window), "deleting-device", NULL);
+    gboolean ok = g_task_propagate_boolean(G_TASK(result), NULL);
+    if (gtk_widget_get_visible(GTK_WIDGET(window))) {
+        AdwDialog *notice = adw_alert_dialog_new(ok ? "Device Key Deleted" : "Could Not Delete Device Key",
+            ok ? "Pair again to use this profile. Delete the old pairing on the daemon to revoke access there." :
+                 "The profile is disconnected. Check Secret Service before trying again; credentials may be partially removed.");
+        adw_alert_dialog_add_response(ADW_ALERT_DIALOG(notice), "close", "Close");
+        adw_dialog_present(notice, GTK_WIDGET(window));
+    }
+    g_object_unref(window);
+}
+
+static void device_response(AdwAlertDialog *dialog G_GNUC_UNUSED, const char *response, gpointer data)
+{
+    DeviceDialog *d = data;
+    Desktop *w = d->desktop;
+    if (w->quitting || d->profile != w->profile || d->owner != app_controller_fence(w->controller).owner) return;
+    if (!strcmp(response, "rotate")) present_setup_full(w, d->profile, TRUE);
+    else if (!strcmp(response, "delete-confirmed")) {
+        g_object_set_data(G_OBJECT(w->window), "deleting-device", GINT_TO_POINTER(1));
+        app_controller_delete_device(w->controller, d->profile, device_deleted, g_object_ref(w->window));
+    }
+    else if (!strcmp(response, "delete")) {
+        AdwAlertDialog *confirm = ADW_ALERT_DIALOG(adw_alert_dialog_new("Delete Device Key?",
+            "Metiq will disconnect and remove this profile’s local device key and token. You must pair again. This does not revoke the old device on the daemon."));
+        adw_alert_dialog_add_responses(confirm, "cancel", "_Cancel", "delete-confirmed", "_Delete Key", NULL);
+        adw_alert_dialog_set_response_appearance(confirm, "delete-confirmed", ADW_RESPONSE_DESTRUCTIVE);
+        adw_alert_dialog_set_close_response(confirm, "cancel");
+        DeviceDialog *next = g_new(DeviceDialog, 1);
+        *next = (DeviceDialog){w, json_incref(d->profile), d->owner};
+        g_object_set_data_full(G_OBJECT(confirm), "device", next, device_dialog_free);
+        g_signal_connect(confirm, "response", G_CALLBACK(device_response), next);
+        adw_dialog_present(ADW_DIALOG(confirm), GTK_WIDGET(w->window));
+    }
+}
+
+static void present_device_key(Desktop *w)
+{
+    DeviceDialog *d = g_new(DeviceDialog, 1);
+    *d = (DeviceDialog){w, json_incref(w->profile), app_controller_fence(w->controller).owner};
+    AdwAlertDialog *dialog = ADW_ALERT_DIALOG(adw_alert_dialog_new("Gateway Device Key",
+        "This Ed25519 fingerprint identifies the selected device to the daemon. It is separate from your Nostr identity."));
+    GtkLabel *fingerprint = GTK_LABEL(gtk_label_new("Reading device fingerprint…"));
+    gtk_label_set_wrap(fingerprint, TRUE);
+    gtk_label_set_wrap_mode(fingerprint, PANGO_WRAP_CHAR);
+    gtk_label_set_selectable(fingerprint, TRUE);
+    adw_alert_dialog_set_extra_child(dialog, GTK_WIDGET(fingerprint));
+    adw_alert_dialog_add_responses(dialog, "close", "_Close", "rotate", "_Rotate and Pair…", "delete", "_Delete Key…", NULL);
+    adw_alert_dialog_set_close_response(dialog, "close");
+    g_object_set_data_full(G_OBJECT(dialog), "device", d, device_dialog_free);
+    g_signal_connect(dialog, "response", G_CALLBACK(device_response), d);
+    g_autoptr(GTask) task = g_task_new(fingerprint, NULL, fingerprint_ready, NULL);
+    g_task_set_task_data(task, app_profile_slot(w->profile), g_free);
+    g_object_set_data_full(G_OBJECT(task), "vault", metiq_vault_ref(w->vault), (GDestroyNotify)metiq_vault_unref);
+    g_task_run_in_thread(task, fingerprint_work);
+    adw_dialog_present(ADW_DIALOG(dialog), GTK_WIDGET(w->window));
+}
 
 static void diag_closed(AdwDialog *dialog G_GNUC_UNUSED, Desktop *w)
 {
@@ -552,6 +652,9 @@ static void preview_setting(AdwSwitchRow *row, GParamSpec *pspec G_GNUC_UNUSED, 
 static void finish_quit(Desktop *w)
 {
     if (app_controller_state(w->controller) != APP_STOPPED) return;
+#ifdef METIQ_HAVE_SIGNER
+    if (app_signer_busy(w->window)) return;
+#endif
 #ifdef METIQ_HAVE_PORTAL
     if (w->portal_pending) return;
 #endif
@@ -675,10 +778,26 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
 #endif
 }
 
+#ifdef METIQ_HAVE_SIGNER
+static gboolean signer_idle(gpointer data)
+{
+    finish_quit(data);
+    return G_SOURCE_REMOVE;
+}
+#endif
+
 static void quit(Desktop *w)
 {
     if (w->quitting) return;
     w->quitting = TRUE;
+#ifdef METIQ_HAVE_SIGNER
+    app_signer_on_idle(w->window, signer_idle, w);
+    app_signer_reset(w->window);
+    if (app_signer_busy(w->window) && !w->held) {
+        g_application_hold(G_APPLICATION(w->app));
+        w->held = TRUE;
+    }
+#endif
 #ifdef METIQ_HAVE_PORTAL
     g_cancellable_cancel(w->portal_cancel);
 #endif
@@ -701,10 +820,21 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
     Desktop *w = data;
     if (!w->window || w->quitting) return;
     const char *name = g_action_get_name(G_ACTION(action));
+    if (g_object_get_data(G_OBJECT(w->window), "deleting-device") && strcmp(name, "quit") && strcmp(name, "close")) {
+        toast(w, "Wait for the device key deletion to finish");
+        return;
+    }
     if (!strcmp(name, "quit")) quit(w);
     else if (!strcmp(name, "close")) gtk_window_close(w->window);
     else if (!strcmp(name, "add")) add_profile(w);
     else if (!strcmp(name, "pair") && w->profile) present_setup(w, w->profile);
+    else if (!strcmp(name, "device-key") && w->profile) present_device_key(w);
+#ifdef METIQ_HAVE_SIGNER
+    else if (!strcmp(name, "nostr-signer") && w->profile) {
+        g_autofree char *slot = app_profile_slot(w->profile);
+        app_signer_present(w->window, slot);
+    }
+#endif
     else if (!strcmp(name, "reconnect") && w->profile) connect_profile(w, w->profile, NULL);
     else if (!strcmp(name, "profile")) {
         const char *id = g_variant_get_string(target, NULL);
@@ -825,6 +955,12 @@ static void activate(GApplication *app, gpointer data)
     g_autoptr(GMenu) menu = g_menu_new();
     g_menu_append(menu, "New Chat", "app.new");
     g_menu_append(menu, "Daemon Status", "app.diagnostics");
+    g_menu_append(menu, "Gateway Device Key…", "app.device-key");
+#ifdef METIQ_HAVE_SIGNER
+    g_menu_append(menu, "Nostr Signer…", "app.nostr-signer");
+    set_action(w, "nostr-signer", FALSE);
+#endif
+    set_action(w, "device-key", FALSE);
     g_autoptr(GMenu) end = g_menu_new();
     g_menu_append(end, "Preferences", "app.preferences");
     g_menu_append(end, "About Metiq", "app.about");
@@ -838,6 +974,7 @@ static void activate(GApplication *app, gpointer data)
     g_autoptr(MetiqVault) vault = metiq_vault_new_secret_service();
     load_profiles(w);
 #endif
+    w->vault = metiq_vault_ref(vault);
     w->controller = app_controller_new(vault, change, w);
     profile_menu(w);
     set_action(w, "pair", FALSE);
@@ -878,7 +1015,11 @@ int main(int argc, char **argv)
     const GActionEntry actions[] = {
         ACTION("add", NULL), ACTION("pair", NULL), ACTION("profile", "s"), ACTION("reconnect", NULL),
         ACTION("new", NULL), ACTION("send", NULL), ACTION("stop", NULL), ACTION("close", NULL),
-        ACTION("quit", NULL), ACTION("about", NULL), ACTION("diagnostics", NULL), ACTION("preferences", NULL)
+        ACTION("quit", NULL), ACTION("about", NULL), ACTION("diagnostics", NULL), ACTION("preferences", NULL),
+        ACTION("device-key", NULL),
+#ifdef METIQ_HAVE_SIGNER
+        ACTION("nostr-signer", NULL),
+#endif
     };
     g_action_map_add_action_entries(G_ACTION_MAP(app), actions, G_N_ELEMENTS(actions), &w);
     gtk_application_set_accels_for_action(GTK_APPLICATION(app), "app.new", (const char *[]){"<Primary>n", NULL});
@@ -905,6 +1046,7 @@ int main(int argc, char **argv)
     g_clear_object(&w.selection);
     g_clear_pointer(&w.rows, g_ptr_array_unref);
     metiq_profile_store_free(w.store);
+    metiq_vault_unref(w.vault);
     g_free(w.selected_path);
     g_free(w.selected_id);
 #ifdef METIQ_HAVE_PORTAL

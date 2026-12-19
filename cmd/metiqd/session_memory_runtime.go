@@ -40,7 +40,7 @@ type sessionMemoryRuntime struct {
 	memoryIndex    memory.Store
 
 	mu       sync.Mutex
-	inFlight map[string]time.Time
+	inFlight map[string]chan struct{}
 }
 
 type sessionMemoryUpdateResult struct {
@@ -53,7 +53,7 @@ func newSessionMemoryRuntime(sessionStore *state.SessionStore, transcriptRepo *s
 	return &sessionMemoryRuntime{
 		sessionStore:   sessionStore,
 		transcriptRepo: transcriptRepo,
-		inFlight:       map[string]time.Time{},
+		inFlight:       map[string]chan struct{}{},
 	}
 }
 
@@ -92,19 +92,13 @@ func (r *sessionMemoryRuntime) ObserveTurn(cfg state.ConfigDoc, generator sessio
 }
 
 func (r *sessionMemoryRuntime) WaitForExtraction(sessionID string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		r.mu.Lock()
-		_, busy := r.inFlight[sessionID]
-		r.mu.Unlock()
-		if !busy {
-			return true
-		}
-		if timeout > 0 && time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(10 * time.Millisecond)
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
+	return r.waitForIdleContext(ctx, sessionID) == nil
 }
 
 func (r *sessionMemoryRuntime) InFlightCount() int {
@@ -183,28 +177,31 @@ func (r *sessionMemoryRuntime) tryStartExtraction(sessionID string) bool {
 	if _, ok := r.inFlight[sessionID]; ok {
 		return false
 	}
-	r.inFlight[sessionID] = time.Now()
+	r.inFlight[sessionID] = make(chan struct{})
 	return true
 }
 
 func (r *sessionMemoryRuntime) finishExtraction(sessionID string) {
 	r.mu.Lock()
-	delete(r.inFlight, sessionID)
+	if done := r.inFlight[sessionID]; done != nil {
+		delete(r.inFlight, sessionID)
+		close(done)
+	}
 	r.mu.Unlock()
 }
 
 func (r *sessionMemoryRuntime) waitForIdleContext(ctx context.Context, sessionID string) error {
 	for {
 		r.mu.Lock()
-		_, busy := r.inFlight[sessionID]
+		done := r.inFlight[sessionID]
 		r.mu.Unlock()
-		if !busy {
+		if done == nil {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("wait for session memory extraction: %w", ctx.Err())
-		case <-time.After(10 * time.Millisecond):
+		case <-done:
 		}
 	}
 }

@@ -1177,11 +1177,16 @@ func BuildProviderWithOverride(model string, override ProviderOverride) (Provide
 		ring := override.KeyRing
 		base := override
 		base.KeyRing = nil
-		return NewRotatingProvider(ring, func(apiKey string) (Provider, error) {
+		rotating, err := NewRotatingProvider(ring, func(apiKey string) (Provider, error) {
 			attempt := base
 			attempt.APIKey = apiKey
 			return BuildProviderWithOverride(model, attempt)
 		})
+		if err != nil {
+			return nil, err
+		}
+		rotating.calibrationRoute = model + "\x00" + base.Model + "\x00" + base.BaseURL
+		return rotating, nil
 	}
 	overrideBaseURL := strings.TrimSpace(override.BaseURL)
 	overrideAPIKey := strings.TrimSpace(override.APIKey)

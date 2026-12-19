@@ -40,17 +40,35 @@ func NewSSRFClient(opts SafeHTTPOptions) *http.Client {
 	// CONNECT/proxy tunneling to internal hosts.
 	transport.Proxy = nil
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, _, err := net.SplitHostPort(address)
+		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			host = address
 		}
-		if err := validateSafeHost(ctx, host, opts.AllowedHosts); err != nil {
+		ips, err := resolveSafeHost(ctx, host, opts.AllowedHosts)
+		if err != nil {
 			return nil, err
 		}
-		return (&net.Dialer{Timeout: opts.Timeout}).DialContext(ctx, network, address)
+		if port == "" {
+			return nil, fmt.Errorf("safe fetch: missing destination port")
+		}
+		// Dial the vetted addresses, not the hostname (which could resolve
+		// differently on a second lookup).
+		dialer := &net.Dialer{Timeout: opts.Timeout}
+		var dialErr error
+		for _, ip := range ips {
+			var conn net.Conn
+			conn, dialErr = dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+		}
+		return nil, dialErr
 	}
 	client := &http.Client{Timeout: opts.Timeout, Transport: transport}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("safe fetch: too many redirects")
+		}
 		if err := ValidateSafeURL(req.URL.String(), opts); err != nil {
 			return err
 		}
@@ -67,7 +85,10 @@ func FetchSafe(ctx context.Context, rawURL string, headers map[string]string, op
 	if err := ValidateSafeURL(rawURL, opts); err != nil {
 		return MediaBlob{}, err
 	}
-	client := NewSSRFClient(opts)
+	return fetchMedia(ctx, NewSSRFClient(opts), rawURL, headers, opts.MaxBytes)
+}
+
+func fetchMedia(ctx context.Context, client *http.Client, rawURL string, headers map[string]string, max int64) (MediaBlob, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return MediaBlob{}, err
@@ -83,7 +104,6 @@ func FetchSafe(ctx context.Context, rawURL string, headers map[string]string, op
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return MediaBlob{}, fmt.Errorf("safe fetch: status %d", resp.StatusCode)
 	}
-	max := opts.MaxBytes
 	if max <= 0 {
 		max = 25 << 20
 	}
@@ -94,7 +114,7 @@ func FetchSafe(ctx context.Context, rawURL string, headers map[string]string, op
 	if int64(len(data)) > max {
 		return MediaBlob{}, fmt.Errorf("safe fetch: body exceeds %d bytes", max)
 	}
-	return MediaBlob{URL: resp.Request.URL.String(), MIME: resp.Header.Get("Content-Type"), Data: data}, nil
+	return MediaBlob{URL: resp.Request.URL.String(), MIME: http.DetectContentType(data), Data: data}, nil
 }
 
 func ValidateSafeURL(rawURL string, opts SafeHTTPOptions) error {
@@ -116,32 +136,37 @@ func ValidateSafeURL(rawURL string, opts SafeHTTPOptions) error {
 }
 
 func validateSafeHost(ctx context.Context, host string, allowed []string) error {
+	_, err := resolveSafeHost(ctx, host, allowed)
+	return err
+}
+
+func resolveSafeHost(ctx context.Context, host string, allowed []string) ([]net.IPAddr, error) {
 	host = strings.Trim(strings.ToLower(host), ".")
 	if host == "" {
-		return fmt.Errorf("empty host")
+		return nil, fmt.Errorf("empty host")
 	}
 	if len(allowed) > 0 && !hostAllowed(host, allowed) {
-		return fmt.Errorf("host %q not allowed", host)
+		return nil, fmt.Errorf("host %q not allowed", host)
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if !isPublicIP(ip) {
-			return fmt.Errorf("host %q resolves to private address", host)
+			return nil, fmt.Errorf("host %q resolves to private address", host)
 		}
-		return nil
+		return []net.IPAddr{{IP: ip}}, nil
 	}
 	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(ips) == 0 {
-		return fmt.Errorf("host %q has no addresses", host)
+		return nil, fmt.Errorf("host %q has no addresses", host)
 	}
 	for _, addr := range ips {
 		if !isPublicIP(addr.IP) {
-			return fmt.Errorf("host %q resolves to private address %s", host, addr.IP)
+			return nil, fmt.Errorf("host %q resolves to private address %s", host, addr.IP)
 		}
 	}
-	return nil
+	return ips, nil
 }
 
 func hostAllowed(host string, allowed []string) bool {

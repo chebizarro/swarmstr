@@ -88,7 +88,7 @@ func (p *BlueBubblesPlugin) ConfigSchema() map[string]any {
 }
 
 func (p *BlueBubblesPlugin) Capabilities() sdk.ChannelCapabilities {
-	return sdk.ChannelCapabilities{Reactions: true, Media: true, DirectTextMedia: true, MultiAccount: true}
+	return sdk.ChannelCapabilities{Typing: true, Reactions: true, Media: true, DirectTextMedia: true, MultiAccount: true}
 }
 
 func (p *BlueBubblesPlugin) GatewayMethods() []sdk.GatewayMethod {
@@ -583,6 +583,24 @@ func (b *bbBot) handleSocketPacket(p []byte) {
 // Send posts a text message to the BlueBubbles chat via REST API.
 func (b *bbBot) Send(ctx context.Context, text string) error {
 	return b.sendText(ctx, b.chatGUID, text)
+}
+
+// SendTyping uses the bridge's private-API start-typing endpoint.
+func (b *bbBot) SendTyping(ctx context.Context, _ int) error {
+	endpoint := b.serverURL + "/api/v1/chat/" + url.PathEscape(b.chatGUID) + "/typing?password=" + url.QueryEscape(b.password)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("bluebubbles typing: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("bluebubbles typing: HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func (b *bbBot) sendText(ctx context.Context, chatGUID, text string) error {

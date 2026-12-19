@@ -36,7 +36,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"sync"
@@ -95,9 +97,9 @@ func (d *DiscordPlugin) ConfigSchema() map[string]any {
 func (d *DiscordPlugin) Capabilities() sdk.ChannelCapabilities {
 	return sdk.ChannelCapabilities{
 		Typing:          true,
+		Audio:           true,
 		Reactions:       true,
 		Threads:         true,
-		Audio:           false,
 		Edit:            true,
 		MultiAccount:    true,
 		Media:           true,
@@ -567,17 +569,72 @@ func (b *discordBot) SendInThread(ctx context.Context, threadID, text string) er
 	return err
 }
 
-// SendAudio is intentionally unsupported: the Discord REST API has no raw-audio
-// message primitive (voice is a real-time voice-channel feature outside the
-// sdk.AudioHandle shape), and silently posting a text placeholder would drop the
-// caller's audio bytes. The plugin therefore advertises Audio:false and returns
-// an explicit error so callers fail loudly instead of losing data. To deliver
-// hosted audio, use the discord.send_media gateway method with a media_url.
-func (b *discordBot) SendAudio(_ context.Context, _ []byte, format string) error {
-	if strings.TrimSpace(format) == "" {
-		format = "audio"
+// ResolveMedia downloads an attachment only from Discord's public CDN.
+func (b *discordBot) ResolveMedia(ctx context.Context, ref string) (channels.MediaBlob, error) {
+	u, err := url.Parse(ref)
+	if err != nil || u == nil || u.Scheme != "https" || u.User != nil || u.Port() != "" ||
+		(!strings.EqualFold(u.Hostname(), "cdn.discordapp.com") && !strings.EqualFold(u.Hostname(), "media.discordapp.net")) ||
+		!strings.HasPrefix(u.Path, "/attachments/") {
+		return channels.MediaBlob{}, fmt.Errorf("discord: invalid CDN attachment reference")
 	}
-	return fmt.Errorf("discord %s: raw %s audio delivery is not supported; use the discord.send_media gateway method with a hosted media_url", b.channelID, format)
+	return channels.FetchSafe(ctx, ref, nil, channels.SafeHTTPOptions{
+		AllowedHosts: []string{"cdn.discordapp.com", "media.discordapp.net"}, MaxBytes: channels.DefaultMaxMediaBytes,
+	})
+}
+
+// SendAudio uploads an ordinary Discord audio attachment. Voice notes require
+// duration and waveform metadata, which the SDK audio contract does not carry.
+func (b *discordBot) SendAudio(ctx context.Context, audio []byte, format string) error {
+	const maxBytes = 10 << 20
+	if len(audio) == 0 || len(audio) > maxBytes {
+		return fmt.Errorf("discord: audio must be between 1 and %d bytes", maxBytes)
+	}
+	format = strings.ToLower(strings.TrimSpace(format))
+	mime := http.DetectContentType(audio)
+	switch {
+	case format == "mp3" && mime == "audio/mpeg":
+	case format == "wav" && mime == "audio/wave":
+	case format == "ogg" && mime == "application/ogg":
+		mime = "audio/ogg"
+	default:
+		return fmt.Errorf("discord: unsupported or mismatched audio format %q (%s)", format, mime)
+	}
+	filename := "audio." + format
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("payload_json", fmt.Sprintf(`{"attachments":[{"id":0,"filename":%q}]}`, filename)); err != nil {
+		return err
+	}
+	headers := textproto.MIMEHeader{}
+	headers.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files[0]"; filename=%q`, filename))
+	headers.Set("Content-Type", mime)
+	part, err := writer.CreatePart(headers)
+	if err != nil {
+		return err
+	}
+	if _, err := part.Write(audio); err != nil {
+		return err
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	endpoint := fmt.Sprintf("%s/channels/%s/messages", discordAPIBase, b.discordChannelID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", b.token)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	resp, err := discordDo(ctx, b.client(30*time.Second), b.restScheduler, req)
+	if err != nil {
+		return fmt.Errorf("discord audio: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("discord audio: HTTP %d: %s", resp.StatusCode, raw)
+	}
+	return nil
 }
 
 func (b *discordBot) runGateway(ctx context.Context) {

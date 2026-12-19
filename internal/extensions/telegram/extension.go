@@ -756,19 +756,7 @@ func (b *telegramBot) SendTyping(ctx context.Context, _ int) error {
 	if chatID == "" {
 		return nil // no chat known yet
 	}
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendChatAction", b.token)
-	body, _ := json.Marshal(map[string]any{"chat_id": chatID, "action": "typing"})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.client(10 * time.Second).Do(req)
-	if err != nil {
-		return fmt.Errorf("telegram sendChatAction: %w", err)
-	}
-	resp.Body.Close()
-	return nil
+	return telegramPostJSON(ctx, b.client(10*time.Second), b.token, "sendChatAction", map[string]any{"chat_id": chatID, "action": "typing"})
 }
 
 // ─── EditHandle ──────────────────────────────────────────────────────────────

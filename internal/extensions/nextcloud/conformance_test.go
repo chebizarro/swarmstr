@@ -21,6 +21,8 @@ func TestChannelConformance(t *testing.T) {
 		Inbound: func(bool) *http.Request {
 			return httptest.NewRequest("POST", "/nextcloud", strings.NewReader(`{"id":123,"actorId":"user","message":" hello ","timestamp":1712300100}`))
 		},
+		Media: []ct.Request{{Method: "PUT", Path: "/remote.php/dav/files/bot/Talk/*", BodyContains: ct.MediaBytes},
+			{Method: "POST", Path: "/ocs/v2.php/apps/files_sharing/api/v1/shares", BodyContains: "shareWith=room"}},
 		Want: sdk.InboundChannelMessage{SenderID: "user", Text: "hello", EventID: "123", CreatedAt: 1712300100},
 		Send: []ct.Request{{Method: "POST", Path: "/ocs/v2.php/apps/spreed/api/v1/chat/room", BodyContains: ct.Text}},
 	})

@@ -404,13 +404,13 @@ func TestFindLSPProjectRoot_NoMarker(t *testing.T) {
 	if err := os.MkdirAll(sub, 0755); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(sub, "main.go")
-	if err := os.WriteFile(file, []byte("package main\n"), 0644); err != nil {
+	file := filepath.Join(sub, "main.rs")
+	if err := os.WriteFile(file, []byte("fn main() {}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	root := findLSPProjectRoot(file, "go")
-	// No go.mod found, should fall back to file's directory.
+	// Use Rust so an in-worktree TMPDIR cannot inherit Metiq's go.mod.
+	root := findLSPProjectRoot(file, "rust")
 	if root != sub {
 		t.Errorf("findLSPProjectRoot = %q, want %q (file dir fallback)", root, sub)
 	}

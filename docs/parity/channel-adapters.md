@@ -56,14 +56,14 @@ request as appropriate. All endpoints and credentials are fakes.
 | SMS | Pass; already deduplicated by message SID. |
 | Synology Chat | Pass for text delivery and lifecycle; current normalized webhook has no native message ID, so dedup is not exercised. |
 | BlueBubbles / iMessage | Fixed worker shutdown; both kinds run the Socket.IO seed/backfill, GUID replay and Tapback wire fixture. |
-| Discord | Fixed gateway worker shutdown, replay by message ID, concurrent heartbeat writes, and typing rejection handling. No audio claim. |
+| Discord | Fixed gateway worker shutdown, replay by message ID, concurrent heartbeat writes, and typing rejection handling. The feature deltas below add audio attachments. |
 | Email | Fixed UID fetch and Message-ID replay admission, RFC message/sender normalization, and IDLE worker shutdown; exercises SMTP send and threading. |
 | Feishu | Fixed dedup by message ID rather than envelope ID and joins the credential worker on close. |
 | IRC | Fixed worker shutdown; scripted registration, JOIN, PING/PONG and PRIVMSG. Base IRC has no guaranteed message ID; identical text is not a replay key. |
 | Matrix | Fixed cancellation/join of outstanding sync, dedup by event ID and redaction of the reaction (not the target message). |
 | Mattermost | Fixed post-ID dedup and worker shutdown. |
 | QQ Bot | Fixed dispatch dedup and connection-scoped heartbeat shutdown. Typing is tested for c2c only; other target types are explicitly rejected. |
-| Signal | Fixed replay admission by sender/timestamp and worker shutdown. Reply remains unadvertised. |
+| Signal | Fixed replay admission by sender/timestamp and worker shutdown. The feature deltas below add quotes. |
 | Twitch | Fixed tagged message-ID replay, joined shutdown, exponential reconnects, synchronous send errors and sender-to-room routing. |
 | WhatsApp Web | Fixed joined shutdown, failed-connect session cleanup and repeated reconnect backoff. The scripted sidecar verifies one start/stop, opaque reaction refs and group delivery. |
 | Zalo OA | Fixed message-ID replay and credential worker shutdown. |
@@ -86,10 +86,98 @@ request as appropriate. All endpoints and credentials are fakes.
 - **BlueBubbles** uses REST once to seed history and once per successful
   connection for catch-up; those reads are not periodic polls.
 
-The stream fixtures also exercise typing and threading where advertised;
-media remains covered by the adapter-specific wire tests, not by the shared
-runner. Provider-specific native behavior (including Tapback semantics and
-bridge interoperability) is not proved by the fakes. This tranche does not
-implement remaining plan features such as Signal replies, Discord audio, or
-additional media support. Matrix reaction receipts are handle-local; a new
-handle cannot remove reactions whose receipt it did not record.
+## Feature deltas (swarmstr-wtxi)
+
+The shared runner invokes each advertised wire operation, checks the native
+request and checks that rejection is surfaced. The multi-account flag describes
+instance topology, not a wire operation; the separate account-runtime suite
+covers account lifecycle and isolated credentials. No fixture uses a vendor
+account or claims live interoperability.
+
+### Capability vocabulary
+
+| Capability | Meaning |
+| --- | --- |
+| Typing | Send a real transient typing indication to a supported destination; a duration is a hint. An assistant-thread status may serve as the indication where that is the vendor mechanism. |
+| Reactions | Add **and** remove an emoji reaction using the native message identity. |
+| Reply | Attach a native reply/quote to a specific message. Does not imply threads. |
+| Threads | Send inside a native thread rooted at a message or topic. A group chat alone is not a thread. |
+| Edit | Update a previously sent message by native message ID. |
+| Audio | Upload raw audio bytes as playable audio; does not imply a vendor-specific voice-note format. |
+| Media / DirectTextMedia | Outbound text plus media via the shared `SendMedia` contract. Formats and whether local bytes or vendor-rendered URLs are supported vary by adapter. Neither flag claims inbound download. |
+| MultiAccount | Multiple independently configured account instances; not multi-recipient send. |
+| E2EEncryption | SDK NIP-44 wrapping opt-in, not a claim about the vendor's transport. None of these adapters sets it. |
+
+### Advertised SDK features
+
+All rows deliver base text. `M` means both outbound media flags. **Bold**
+indicates new coverage with a new implementation; the other wire capabilities
+are exercised by the same shared harness.
+
+| Adapter | Typing | Reactions | Reply | Threads | Edit | Audio | M | MultiAccount |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| BlueBubbles | **yes** | yes | — | — | — | — | yes | yes |
+| Discord | yes | yes | — | yes | yes | **yes** | yes | yes |
+| Email | — | — | — | yes | — | — | **yes** | yes |
+| Feishu | — | yes | — | yes | — | — | yes | — |
+| Google Chat | — | — | — | yes | — | — | — | yes |
+| iMessage | **yes** | yes | — | — | — | — | yes | yes |
+| IRC | — | — | — | — | — | — | — | yes |
+| LINE | yes | — | — | — | — | — | — | yes |
+| Matrix | yes | yes | — | yes | yes | — | yes | yes |
+| Mattermost | **yes** | yes | — | yes | yes | — | yes | yes |
+| MS Teams | yes | yes | — | yes | yes | — | **yes** | — |
+| Nextcloud Talk | — | — | — | — | — | — | yes | yes |
+| QQ Bot | yes, c2c only | — | — | — | — | — | — | yes |
+| Signal | yes | yes | **yes** | — | — | — | yes | yes |
+| Slack | yes, assistant threads | yes | — | yes | yes | — | yes | yes |
+| SMS | — | — | — | — | — | — | — | yes |
+| Synology Chat | — | — | — | — | — | — | — | — |
+| Telegram | yes | yes | — | yes | yes | yes | yes | yes |
+| Twitch | — | — | — | — | — | — | — | — |
+| WhatsApp Business | yes, after inbound | yes | yes | — | — | — | yes | yes |
+| WhatsApp Web | yes | yes | — | — | — | — | **yes** | yes |
+| Zalo OA | — | — | — | — | — | — | — | — |
+| Zalo Personal | yes | yes | — | — | — | — | — | yes |
+
+### Qualification and remaining gaps
+
+- **Typing:** BlueBubbles and iMessage use the bridge's Private API; the
+  helper has to be enabled and working on the Mac. Mattermost uses the
+  authenticated user's typing REST endpoint (server 5.26+). SMTP/IMAP and
+  Twilio SMS do not offer recipient-facing typing. No supported bot typing
+  operation was established for Google Chat or Feishu; reactions and placeholder
+  messages are not typing. Base IRC and Twitch IRC do not guarantee a supported
+  typing capability; no unnegotiated IRC tag is sent.
+- **Media send:** Teams supports bounded staged inline PNG/JPEG/GIF images,
+  not Teams file-consent uploads. Email sends bounded MIME attachments without
+  fetching URLs. WhatsApp Web sends staged documents through the bundled bridge
+  (1 MiB per file); the Baileys call receives a Buffer, not an arbitrary path or
+  URL. Google Chat's `media.upload` requires user authorization, which the
+  service-account `chat.bot` adapter does not have.
+- **Media receive:** Discord attachments map to the inbound envelope. Its
+  optional resolver restricts downloads to the Discord CDN under the shared
+  HTTPS policy (validated addresses, redirect checks, byte limit, and MIME
+  sniffing). The shared fixture exercises attachment ingress, not a live CDN;
+  local gateway tests cover byte limits and MIME sniffing. The runtime does not
+  yet consume that resolver. Teams emits attachment references only; authenticated
+  inline image and OneDrive/SharePoint file reads need separate credential and
+  host qualification. Email does not stage inbound MIME parts as SDK attachments.
+  WhatsApp Web emits captions/placeholders but does not retrieve or decrypt
+  inbound media. No adapter advertises inbound-byte delivery via the outbound
+  media flags.
+- **Telegram native commands:** No `setMyCommands` registration. The daemon's
+  `autoreply.Router` is populated in `cmd/metiqd`, outside the edit scope,
+  and no command registry is passed to channel Connect. Native sync needs that
+  host integration (including handling addressed commands such as
+  `/help@botname`); copying the registry into the adapter would drift.
+- **Signal:** Quotes carry the original author and sent timestamp on
+  `POST /v2/send`. This is independent of threads and only qualifies outbound
+  quote delivery against the REST sidecar fake.
+- **Discord:** Raw MP3/WAV/Ogg uploads are ordinary audio attachments. Native
+  voice-note objects are not claimed: Discord requires accurate duration and
+  waveform metadata not carried by `AudioHandle`.
+- **Matrix:** The homeserver is the durable receipt source. A fresh handle
+  finds reactions through paginated relations and can only look up its own
+  matching annotation for redaction. Transaction IDs do not restart at 1.
+- **Manual:** Live Slack threaded-reply verification remains outstanding.

@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 )
@@ -120,14 +119,30 @@ func TestHybridRankingDebugWhyAndDiagnostics(t *testing.T) {
 func TestMemoryHealthWarnsOnLargeReindexBacklog(t *testing.T) {
 	ctx := context.Background()
 	b := newUnifiedTestSQLiteBackend(t)
-	for i := 0; i < 10001; i++ {
-		mustWriteRecord(t, b, MemoryRecord{ID: fmt.Sprintf("backlog-%d", i), Type: MemoryRecordTypeFact, Scope: MemoryRecordScopeProject, Subject: "backlog", Text: fmt.Sprintf("backlog item %d", i), Confidence: 0.5, Salience: 0.2})
+	// Seed the actual diagnostic boundary in one transaction. Public writes
+	// also maintain provenance, counters and notifications, none of which
+	// participates in the backlog query. Use a valid supersession chain:
+	// superseded (but not deleted) records still count toward reindexing.
+	// Only one active candidate keeps the unrelated pairwise supersession
+	// diagnostic from dominating this fixture.
+	if err := b.ensureUnifiedSchema(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.ExecContext(ctx, `
+		WITH RECURSIVE backlog(n) AS (
+			VALUES(1) UNION ALL SELECT n + 1 FROM backlog WHERE n < 10001
+		)
+		INSERT INTO memory_records (id, type, scope, text, created_at, updated_at, superseded_by)
+		SELECT 'backlog-' || n, 'fact', 'project', 'backlog item', 1, 1,
+			CASE WHEN n < 10001 THEN 'backlog-' || (n + 1) END FROM backlog
+	`); err != nil {
+		t.Fatal(err)
 	}
 	health, err := b.MemoryHealth(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if health.IssueCounts["reindex_backlog"] <= 10000 {
+	if health.Status != "warn" || health.IssueCounts["reindex_backlog"] != 10001 {
 		t.Fatalf("expected reindex backlog warning threshold, got %#v", health.IssueCounts)
 	}
 	samples := health.IssueSamples["reindex_backlog"]

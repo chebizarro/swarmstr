@@ -30,14 +30,19 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
+	"mime/multipart"
 	"net"
+	"net/http"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"metiq/internal/extensions/channelmedia"
 	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
@@ -73,12 +78,14 @@ func (e *EmailPlugin) ConfigSchema() map[string]any {
 // Capabilities declares the features supported by the Email channel.
 func (e *EmailPlugin) Capabilities() sdk.ChannelCapabilities {
 	return sdk.ChannelCapabilities{
-		Typing:       false,
-		Reactions:    false,
-		Threads:      true, // email supports threading via In-Reply-To header
-		Audio:        false,
-		Edit:         false,
-		MultiAccount: true,
+		Typing:          false,
+		Reactions:       false,
+		Threads:         true, // email supports threading via In-Reply-To header
+		Audio:           false,
+		Edit:            false,
+		MultiAccount:    true,
+		Media:           true,
+		DirectTextMedia: true,
 	}
 }
 
@@ -193,6 +200,79 @@ func (b *emailBot) Send(ctx context.Context, text string) error {
 	}
 	return sendEmail(b.smtpHost, b.smtpUser, b.smtpPass, b.fromAddr, to,
 		"Re: metiq reply", text)
+}
+
+// SendMedia sends staged local attachments. MIME is sniffed from the
+// actual bytes; attachment URLs never trigger an SMTP adapter download.
+func (b *emailBot) SendMedia(ctx context.Context, payload sdk.DirectTextMediaPayload) error {
+	if err := channelmedia.Validate(payload.Media, channels.MediaLimits{}); err != nil {
+		return err
+	}
+	to := strings.TrimSpace(payload.To)
+	if to == "" {
+		b.mu.Lock()
+		to = replyTargetFromContextOrLast(ctx, b.lastReplyTo)
+		b.mu.Unlock()
+	}
+	recipient, err := mail.ParseAddress(to)
+	if err != nil {
+		return fmt.Errorf("email: invalid media recipient: %w", err)
+	}
+	from, err := mail.ParseAddress(b.fromAddr)
+	if err != nil {
+		return fmt.Errorf("email: invalid sender: %w", err)
+	}
+	var parts bytes.Buffer
+	writer := multipart.NewWriter(&parts)
+	add := func(headers textproto.MIMEHeader, data []byte) error {
+		headers.Set("Content-Transfer-Encoding", "base64")
+		part, err := writer.CreatePart(headers)
+		if err != nil {
+			return err
+		}
+		enc := base64.StdEncoding.EncodeToString(data)
+		for len(enc) > 0 {
+			n := min(76, len(enc))
+			if _, err := io.WriteString(part, enc[:n]+"\r\n"); err != nil {
+				return err
+			}
+			enc = enc[n:]
+		}
+		return nil
+	}
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	if err := add(h, []byte(payload.Text)); err != nil {
+		return err
+	}
+	remaining := int64(channels.DefaultMaxMediaBytes)
+	for _, item := range payload.Media {
+		if remaining <= 0 {
+			return fmt.Errorf("email: attachments exceed aggregate byte limit")
+		}
+		data, name, _, err := channelmedia.ReadLocalFile(item, remaining)
+		if err != nil {
+			return err
+		}
+		remaining -= int64(len(data))
+		h := textproto.MIMEHeader{}
+		h.Set("Content-Type", http.DetectContentType(data))
+		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+		if err := add(h, data); err != nil {
+			return err
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	var msg bytes.Buffer
+	fmt.Fprintf(&msg, "From: %s\r\nTo: %s\r\nSubject: Re: metiq reply\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=%q\r\n\r\n", from.String(), recipient.String(), writer.Boundary())
+	msg.Write(parts.Bytes())
+	host, _, err := net.SplitHostPort(b.smtpHost)
+	if err != nil {
+		host = b.smtpHost
+	}
+	return smtp.SendMail(b.smtpHost, smtp.PlainAuth("", b.smtpUser, b.smtpPass, host), from.Address, []string{recipient.Address}, msg.Bytes())
 }
 
 // SendTo sends an email to an explicit recipient address.

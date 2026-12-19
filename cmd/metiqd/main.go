@@ -439,6 +439,10 @@ func prepopulateACPPeersFromConfig(reg *acppkg.PeerRegistry, cfg state.ConfigDoc
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Printf("metiqd %s (%s)\n", version, commit)
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if !platformService(ctx, os.Args[1:]) {
@@ -4562,6 +4566,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 	// dmRunAgentTurn is the core DM agent-dispatch logic, called either directly
 	// from dmOnMessage (no debounce) or from the dmDebouncer flush.
+	compactionCtx := ctx
 	var runInboundTurn func(
 		ctx context.Context,
 		sessionID, senderID, combinedText, eventID string,
@@ -4751,7 +4756,21 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			go runInboundTurn(ctx, sessionID, latest.SenderID, latest.Text, latest.EventID, pendingTurnCreatedAt(latest), replyFn, latest.AgentID, turnToolConstraints{ToolProfile: latest.ToolProfile, EnabledTools: append([]string(nil), latest.EnabledTools...)}, nextHandoffToken, inboundTurnMeta{})
 		}()
 
-		defer releaseTurnSlot()
+		var offTurnCompact func()
+		defer func() {
+			releaseTurnSlot()
+			if offTurnCompact != nil && nextHandoffToken == 0 && compactionCtx.Err() == nil {
+				agentRunMu.Lock()
+				if !agentRunClosed {
+					agentRunWG.Add(1)
+					go func() {
+						defer agentRunWG.Done()
+						offTurnCompact()
+					}()
+				}
+				agentRunMu.Unlock()
+			}
+		}()
 		defer func() {
 			if sessionDMQ.Len() > 0 || steeringMailboxLen(steeringMailboxes, sessionID) > 0 {
 				nextHandoffToken = turnHandoffs.Reserve(sessionID)
@@ -4901,9 +4920,13 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		staticSystemPrompt = promptEnvelope.StaticSystemPrompt
 		turnContext = promptEnvelope.Context
 		inlineTools, deferredTools := partitionTurnTools(turnExecutor, promptEnvelope.ContextWindowTokens)
+		var admittedTurn agent.Turn
 		var turnHistory []agent.ConversationMessage
 		{
 			probe := agent.Turn{SessionID: sessionID, TurnID: eventID, StaticSystemPrompt: staticSystemPrompt, Context: turnContext, UserText: combinedText, Tools: inlineTools, ContextWindowTokens: promptEnvelope.ContextWindowTokens}
+			if runtime, ok := activeRuntime.(interface{ PrepareContextBudget(*agent.Turn) }); ok {
+				runtime.PrepareContextBudget(&probe)
+			}
 			projected, err := admitConversation(turnCtx, controlContextEngine, sessionID, entryID, probe, func(turn *agent.Turn) error {
 				return preparePluginTurn(turnCtx, controlHookInvoker, activeAgentID, turn)
 			}, func(budget ctxengine.ContextBudget) error {
@@ -4933,6 +4956,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				}
 				return
 			}
+			admittedTurn = projected
 			turnContext, turnHistory = projected.Context, projected.History
 		}
 
@@ -5173,10 +5197,26 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 		// Persist the full tool-call/tool-result history so future turns can
 		// see prior tool usage — fixes the "announce and forget" behaviour.
-		// The returned entry IDs are intentionally ignored (swarmstr-sxq0): a DM
-		// turn has no task-result record to link them to, unlike the ACP/task_runner
-		// paths which wire them into a TaskResultRef.
-		persistAndIngestTurnHistory(ctx, transcriptRepo, controlContextEngine, sessionID, eventID, turnResult.HistoryDelta, turnResultMetadataPtr(turnResult, nil))
+		entryIDs, committed := persistCommittedTurnHistory(ctx, transcriptRepo, controlContextEngine, sessionID, eventID, turnResult.HistoryDelta, turnResultMetadataPtr(turnResult, nil))
+		if committed && sessionStore != nil {
+			graph, _, _ := sessionStore.TranscriptGraph(sessionID)
+			if graph.ActiveLeafID == entryIDs[len(entryIDs)-1] {
+				committedTurn := admittedTurn
+				committedTurn.UserText = ""
+				committedTurn.History = nil
+				offTurnCompact = func() {
+					cfg := configState.Get()
+					result, err := compactCommittedConversation(compactionCtx, controlContextEngine, sessionStore, transcriptRepo, committedTurn, graph.Revision, controlHookInvoker, func() (sessionMemoryLifecycleOutcome, error) {
+						return ensureSessionMemoryCurrent(compactionCtx, cfg, sessionID, sessionStore)
+					})
+					if err == nil && result.Compacted {
+						runPostCompactCleanup(sessionID)
+					} else if err != nil && !errors.Is(err, state.ErrTranscriptRevisionConflict) && !errors.Is(err, ctxengine.ErrCompactionConflict) && compactionCtx.Err() == nil {
+						log.Printf("off-turn compaction session=%s: %v", sessionID, err)
+					}
+				}
+			}
+		}
 		// Session-memory runtime updates feed extraction thresholds and may be read
 		// by the next same-session turn, so keep this synchronous even in deferred mode.
 		sessionMemoryRuntime.ObserveTurn(configState.Get(), runtimeSessionMemoryGenerator{runtime: activeRuntime}, sessionID, activeAgentID, sessionMemoryWorkspaceDir(scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID)), resolveAgentContextWindow(configState.Get(), activeAgentID), turnResult.HistoryDelta)
