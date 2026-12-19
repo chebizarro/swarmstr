@@ -7,14 +7,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"metiq/internal/agent"
 	"metiq/internal/gateway/methods"
+	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/sessioncoord"
 	"metiq/internal/gateway/userprofiles"
 	gatewayws "metiq/internal/gateway/ws"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
+	"metiq/pkg/metiqclient"
 )
 
 func TestTargetedSteeringAdmissionRetirementAndRecovery(t *testing.T) {
@@ -129,5 +132,122 @@ func TestTargetedSteeringAdmissionRetirementAndRecovery(t *testing.T) {
 	}
 	if _, err := call("alice", methods.MethodSessionsSteerActive, first); err == nil {
 		t.Fatal("stale physical session accepted")
+	}
+}
+
+// Exercise the terminal's target/submit sequence over the real v4 socket,
+// including DeviceAuth and the profile gate. The bound turn needs no provider
+// or relay: its drain is the same handoff used by the active turn runner.
+func TestGatewayTerminalSteeringRequiresSignedInProfile(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg := minimalOpenCfg()
+	cfg.Control.RequireAuth = true
+	cfg.Extra = map[string]any{"gateway": map[string]any{"sessionControl": map[string]any{"steeringEnabled": true}}}
+	config := newRuntimeConfigStore(cfg)
+	docs := newParityDocs()
+	sessions, err := state.NewSessionStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.Put("logical", state.SessionEntry{SessionID: "physical"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := docs.PutSession(ctx, "logical", state.SessionDoc{SessionID: "logical"}); err != nil {
+		t.Fatal(err)
+	}
+	runs := newChatAbortRegistry()
+	sharing := sessioncoord.New(docs, sessions)
+	steering := targetedSteering{runs: runs, docs: docs, sessions: sessions, sharing: sharing, config: config}
+	var turn agent.Turn
+	defer steering.bind(ctx, &turn, "logical", "physical", "live-run", "main")()
+	h := newControlRPCHandler(controlRPCDeps{docsRepo: docs, configState: config, userProfiles: userprofiles.NewManager(), sessionStore: sessions, sessionCoordinator: sharing, chatCancels: runs})
+	names := gatewayWSMethods(cfg)
+	rt, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{
+		Addr: "127.0.0.1:0", Token: "shared-local-secret",
+		Methods: names, MethodDescriptors: methods.MethodDescriptors(names),
+		ValidateDeviceToken:  gatewayDeviceTokenValidator(config),
+		RedeemBootstrapToken: gatewayBootstrapRedeemer(config, docs),
+		HandleRequest:        gatewayWSControlHandler(h.Handle),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := rt.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	f := bootstrapFixture{ctx: ctx, url: "ws://" + rt.Addr() + "/ws", config: config, docs: docs}
+	scopes := []string{protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite}
+	signer := bootstrapFixtureSigner(72)
+	issuer, err := f.dial(signer, []string{
+		protocol.MethodScopeOperatorAdmin, protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite,
+	}, metiqclient.Credentials{Token: "shared-local-secret"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer issuer.Close()
+	code := f.issue(t, issuer, scopes...)
+	var token string
+	paired, err := f.dial(signer, scopes, metiqclient.Credentials{BootstrapToken: code}, func(_ context.Context, value string) error {
+		token = value
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paired.Close()
+	if token == "" {
+		t.Fatal("missing paired device credential")
+	}
+	client, err := f.dial(signer, scopes, metiqclient.Credentials{DeviceToken: token}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	targetParams := json.RawMessage(`{"sessionKey":"logical"}`)
+	submit := json.RawMessage(`{"sessionKey":"logical","sessionId":"physical","runId":"live-run","idempotencyKey":"input","message":"steer this turn"}`)
+	for method, params := range map[string]json.RawMessage{
+		methods.MethodSessionsSteerTarget: targetParams,
+		methods.MethodSessionsSteerActive: submit,
+	} {
+		_, err := client.Call(ctx, method, params)
+		var rejected *metiqclient.GatewayError
+		if !errors.As(err, &rejected) || !strings.Contains(rejected.Message, "a signed-in operator profile is required") {
+			t.Fatalf("%s without profile: %v", method, err)
+		}
+	}
+	if got := turn.SteeringDrain(ctx); len(got) != 0 {
+		t.Fatalf("denied input reached the turn: %v", got)
+	}
+
+	if _, err := client.Call(ctx, methods.MethodUsersSelf, json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	var target struct {
+		Target struct{ SessionID, RunID string }
+	}
+	raw, err := client.Call(ctx, methods.MethodSessionsSteerTarget, targetParams)
+	if err != nil || json.Unmarshal(raw, &target) != nil || target.Target.SessionID != "physical" || target.Target.RunID != "live-run" {
+		t.Fatalf("steering target: %s, %v", raw, err)
+	}
+	submit, err = json.Marshal(map[string]string{
+		"sessionKey": "logical", "sessionId": target.Target.SessionID, "runId": target.Target.RunID,
+		"idempotencyKey": "input", "message": "steer this turn",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt struct {
+		Status           string
+		ReceiptPersisted bool
+	}
+	raw, err = client.Call(ctx, methods.MethodSessionsSteerActive, submit)
+	if err != nil || json.Unmarshal(raw, &receipt) != nil || receipt.Status != "accepted" || !receipt.ReceiptPersisted {
+		t.Fatalf("steering receipt: %s, %v", raw, err)
+	}
+	if got := turn.SteeringDrain(ctx); len(got) != 1 || !strings.Contains(got[0].Content, "steer this turn") {
+		t.Fatalf("turn drain: %v", got)
 	}
 }

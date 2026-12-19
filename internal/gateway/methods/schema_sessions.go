@@ -97,10 +97,11 @@ type ChatSendRequest struct {
 }
 
 type ChatHistoryRequest struct {
-	SessionID  string           `json:"session_id"`
-	Limit      int              `json:"limit,omitempty"`
-	Cursor     string           `json:"cursor,omitempty"`
-	KnownState ChatHistoryState `json:"knownState,omitempty"`
+	SessionID    string           `json:"session_id"`
+	Limit        int              `json:"limit,omitempty"`
+	Cursor       string           `json:"cursor,omitempty"`
+	BeforeCursor string           `json:"beforeCursor,omitempty"`
+	KnownState   ChatHistoryState `json:"knownState,omitempty"`
 }
 
 // ChatHistoryState lets callers reuse unchanged projections on delta replies.
@@ -429,6 +430,9 @@ func (r ChatHistoryRequest) Normalize() (ChatHistoryRequest, error) {
 	r.SessionID = strings.TrimSpace(r.SessionID)
 	if r.SessionID == "" {
 		return r, fmt.Errorf("session_id is required")
+	}
+	if r.BeforeCursor != "" && (r.Cursor != "" || r.KnownState != (ChatHistoryState{})) {
+		return r, fmt.Errorf("beforeCursor cannot be combined with cursor or knownState")
 	}
 	r.Limit = normalizeLimit(r.Limit, 50, 500)
 	return r, nil
@@ -832,6 +836,7 @@ func DecodeChatHistoryParams(params json.RawMessage) (ChatHistoryRequest, error)
 		Key            string           `json:"key,omitempty"`
 		Limit          int              `json:"limit,omitempty"`
 		Cursor         string           `json:"cursor,omitempty"`
+		BeforeCursor   string           `json:"beforeCursor,omitempty"`
 		KnownState     ChatHistoryState `json:"knownState,omitempty"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(params))
@@ -850,7 +855,7 @@ func DecodeChatHistoryParams(params json.RawMessage) (ChatHistoryRequest, error)
 	if sessionID == "" {
 		sessionID = strings.TrimSpace(compat.Key)
 	}
-	return ChatHistoryRequest{SessionID: sessionID, Limit: compat.Limit, Cursor: compat.Cursor, KnownState: compat.KnownState}, nil
+	return ChatHistoryRequest{SessionID: sessionID, Limit: compat.Limit, Cursor: compat.Cursor, BeforeCursor: compat.BeforeCursor, KnownState: compat.KnownState}, nil
 }
 
 func DecodeChatAbortParams(params json.RawMessage) (ChatAbortRequest, error) {

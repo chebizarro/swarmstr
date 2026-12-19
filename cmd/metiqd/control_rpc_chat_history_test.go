@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"metiq/internal/autoreply"
@@ -78,5 +79,61 @@ func TestChatHistoryDeltaCursor(t *testing.T) {
 	appendEntry("one", "assistant", 1)
 	if got := fetch("session", delta["deltaCursor"].(string), nil); got["kind"] != "full" {
 		t.Fatalf("accepted stale cursor after edit: %#v", got)
+	}
+}
+
+func TestChatHistoryBackwardPages(t *testing.T) {
+	entries := []state.TranscriptEntryDoc{
+		{EntryID: "a"}, {EntryID: "b"}, {EntryID: "c"}, {EntryID: "d"}, {EntryID: "e"},
+	}
+	fetch := func(raw string, entries []state.TranscriptEntryDoc) (map[string]any, error) {
+		t.Helper()
+		req, err := methods.DecodeChatHistoryParams(json.RawMessage(raw))
+		if err != nil {
+			return nil, err
+		}
+		req, err = req.Normalize()
+		if err != nil {
+			return nil, err
+		}
+		return projectChatHistory(req, entries, nil, nil)
+	}
+	check := func(raw string, entries []state.TranscriptEntryDoc, want ...string) string {
+		t.Helper()
+		res, err := fetch(raw, entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs := res["messages"].([]state.TranscriptEntryDoc)
+		if res["kind"] != "full" || len(msgs) != len(want) {
+			t.Fatalf("unexpected page: %v", res)
+		}
+		for i, id := range want {
+			if msgs[i].EntryID != id {
+				t.Fatalf("messages[%d] = %q, want %q", i, msgs[i].EntryID, id)
+			}
+		}
+		older, _ := res["olderCursor"].(string)
+		return older
+	}
+	params := func(session, cursor string) string {
+		return fmt.Sprintf(`{"sessionKey":%q,"limit":2,"beforeCursor":%q}`, session, cursor)
+	}
+	cursor := check(`{"sessionKey":"s","limit":2,"cursor":"invalid"}`, entries, "d", "e")
+	// An append must not shift either page boundary.
+	entries = append(entries, state.TranscriptEntryDoc{EntryID: "f"})
+	older := check(params("s", cursor), entries, "b", "c")
+	if next := check(params("s", older), entries, "a"); next != "" {
+		t.Fatalf("unexpected cursor after oldest entry: %q", next)
+	}
+	if _, err := fetch(params("different", cursor), entries); err == nil {
+		t.Fatal("accepted cursor for a different session")
+	}
+	entries[3].Text = "edited boundary"
+	if _, err := fetch(params("s", cursor), entries); err == nil {
+		t.Fatal("accepted cursor after boundary was edited")
+	}
+	if _, err := fetch(fmt.Sprintf(`{"sessionKey":"s","cursor":"delta","beforeCursor":%q}`, older), entries); err == nil {
+		t.Fatal("accepted both cursor types")
 	}
 }
