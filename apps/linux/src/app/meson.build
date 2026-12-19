@@ -10,8 +10,14 @@ if host_machine.system() == 'linux'
     desktop_deps += [portal]
   endif
 endif
+desktop_links = []
+if get_option('relay_chat').enabled()
+  # Ship the relay transport without enabling it in the UI or requiring shared nostrc.
+  desktop_links += [relay_chat]
+  desktop_deps += chat_deps
+endif
 executable('metiq-desktop', 'main.c', app_sources, app_ui,
-  dependencies: desktop_deps, c_args: desktop_args, install: true)
+  dependencies: desktop_deps, link_whole: desktop_links, c_args: desktop_args, install: true)
 install_data('../../data/org.metiq.Desktop.desktop', install_dir: get_option('datadir') / 'applications')
 install_data('../../data/org.metiq.Desktop.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 

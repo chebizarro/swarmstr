@@ -1,0 +1,252 @@
+name: Release producer
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_REF: ${{ github.event_name == 'push' && github.ref_name || '--dry-run' }}
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  release-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release identity and tag protection
+        run: |
+          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF_PROTECTED != true ]]; then
+            echo 'Release tags must be protected by a tag ruleset' >&2
+            exit 1
+          fi
+          python3 scripts/release/metadata.py identity -- "$RELEASE_REF"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: |
+          python3 scripts/release/test_metadata.py
+          go build ./...
+          go vet ./...
+          go test ./cmd/metiq ./cmd/metiqd ./internal/daemonservice
+
+  release-build:
+    needs: release-tests
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-amd64, runner: ubuntu-24.04, linux: true }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm, linux: true }
+          - { target: darwin-amd64, runner: macos-15-intel, macos: true }
+          - { target: darwin-arm64, runner: macos-15, macos: true }
+          - { target: windows-amd64, runner: ubuntu-24.04 }
+          - { target: windows-arm64, runner: ubuntu-24.04 }
+    env:
+      RELEASE_RUN: ci
+      RELEASE_TARGET: ${{ matrix.target }}
+      RELEASE_LINUX_FORMAT: ${{ matrix.linux && 'deb' || '' }}
+      RELEASE_REPRO_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - if: matrix.linux
+        uses: actions/checkout@v4
+        with:
+          repository: chebizarro/nostrc
+          ref: e56af6891c4337e0f78ed6327a5d5f6afefbe2de
+          path: dist/nostrc
+          submodules: recursive
+          persist-credentials: false
+      - if: matrix.linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake meson ninja-build pkg-config dpkg-dev \
+            libgtk-4-dev libadwaita-1-dev libglib2.0-dev libsoup-3.0-dev libjansson-dev \
+            libsodium-dev libsecret-1-dev libportal-dev libsecp256k1-dev libwebsockets-dev \
+            libssl-dev libcurl4-openssl-dev libjson-glib-dev
+          echo "RELEASE_NOSTRC_SOURCE=$GITHUB_WORKSPACE/dist/nostrc" >> "$GITHUB_ENV"
+      - if: matrix.macos
+        run: |
+          echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
+      - if: matrix.macos
+        run: |
+          xcodebuild -version
+          swift test --package-path "$PWD/apps/macos" --scratch-path "$PWD/dist/swift-test"
+      - run: bash scripts/release/assemble.sh "$RELEASE_REF"
+      - if: matrix.macos
+        run: bash scripts/release/verify-macos.sh "$RELEASE_REF" "${RELEASE_TARGET#*-}" "$PWD/dist/release/ci"
+      - if: matrix.linux
+        run: |
+          identity=$(python3 scripts/release/metadata.py identity -- "$RELEASE_REF")
+          read -r tag _ commit _ <<< "$identity"
+          bin="$PWD/dist/release/ci/stage/bin"
+          [[ $("$bin/metiq" --no-color version) == "metiq version $tag" ]]
+          [[ $("$bin/metiqd" --version) == "metiqd $tag ($commit)" ]]
+      - if: startsWith(matrix.target, 'windows-')
+        run: |
+          machine=x86-64
+          if [[ $RELEASE_TARGET == windows-arm64 ]]; then machine=Aarch64; fi
+          for exe in dist/release/ci/stage/bin/*.exe; do
+            file "$exe" | grep -E "PE32[+].*$machine"
+          done
+      - name: Stage signing input (preserve executable modes)
+        if: github.event_name == 'push' && !matrix.linux && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
+        run: COPYFILE_DISABLE=1 tar -cf "$PWD/dist/signing-input.tar" -C "$PWD/dist/release/ci/stage" .
+      - if: github.event_name == 'push' && !matrix.linux && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signing-input-${{ matrix.target }}
+          path: dist/signing-input.tar
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: |
+            dist/release/ci/assets/*.tar.gz
+            dist/release/ci/assets/*.zip
+            dist/release/ci/assets/*.dmg
+            dist/release/ci/assets/*.deb
+          if-no-files-found: error
+
+  linux-rpm:
+    needs: release-tests
+    runs-on: ${{ matrix.runner }}
+    container: fedora:43
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-amd64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_RUN: rpm
+      RELEASE_TARGET: ${{ matrix.target }}
+      RELEASE_LINUX_FORMAT: rpm
+    steps:
+      - run: |
+          dnf install -y git tar gzip xz findutils file binutils gcc gcc-c++ make cmake meson ninja-build \
+            rpm-build python3 pkgconf-pkg-config gtk4-devel libadwaita-devel glib2-devel libsoup3-devel \
+            jansson-devel libsodium-devel libsecret-devel libportal-devel libsecp256k1-devel \
+            libwebsockets-devel openssl-devel libcurl-devel json-glib-devel
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/checkout@v4
+        with:
+          repository: chebizarro/nostrc
+          ref: e56af6891c4337e0f78ed6327a5d5f6afefbe2de
+          path: dist/nostrc
+          submodules: recursive
+          persist-credentials: false
+      - run: RELEASE_NOSTRC_SOURCE="$PWD/dist/nostrc" bash scripts/release/assemble.sh "$RELEASE_REF"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-rpm-${{ matrix.target }}
+          path: dist/release/rpm/assets/*.rpm
+          if-no-files-found: error
+
+  release-sign:
+    needs: [release-build, linux-rpm]
+    if: github.event_name == 'push' && github.ref_protected && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
+    environment: release-signing
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-amd64, runner: macos-15-intel, macos: true }
+          - { target: darwin-arm64, runner: macos-15, macos: true }
+          - { target: windows-amd64, runner: ubuntu-24.04 }
+          - { target: windows-arm64, runner: ubuntu-24.04 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: signing-input-${{ matrix.target }}
+          path: dist/signing
+      - name: Unpack tested stage
+        run: |
+          mkdir -p "$PWD/dist/signing/stage" "$PWD/dist/signing/assets"
+          tar -xf "$PWD/dist/signing/signing-input.tar" -C "$PWD/dist/signing/stage"
+      - name: Optional platform signing and notarization (8.3 adapters)
+        env:
+          TARGET: ${{ matrix.target }}
+          METIQ_MAC_SIGN_CREDENTIALS: ${{ matrix.macos && secrets.METIQ_MAC_SIGN_CREDENTIALS || '' }}
+          METIQ_MAC_NOTARY_CREDENTIALS: ${{ matrix.macos && secrets.METIQ_MAC_NOTARY_CREDENTIALS || '' }}
+          METIQ_WINDOWS_SIGN_CREDENTIALS: ${{ !matrix.macos && secrets.METIQ_WINDOWS_SIGN_CREDENTIALS || '' }}
+        run: bash scripts/release/finish.sh "$RELEASE_REF" "$TARGET" "$PWD/dist/signing/stage" "$PWD/dist/signing/assets" --sign
+      - if: matrix.macos
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash scripts/release/verify-macos.sh "$RELEASE_REF" "${TARGET#*-}" "$PWD/dist/signing"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finalized-${{ matrix.target }}
+          path: dist/signing/assets/*
+          if-no-files-found: error
+
+  release-manifest:
+    needs: [release-build, linux-rpm, release-sign]
+    if: ${{ !cancelled() && needs.release-build.result == 'success' && needs.linux-rpm.result == 'success' && (needs.release-sign.result == 'skipped' || needs.release-sign.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: needs.release-sign.result == 'skipped'
+        run: echo 'Protected signing job skipped; all assets are unsigned.'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: unsigned-*
+          path: dist/release/final
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        if: needs.release-sign.result == 'success'
+        with:
+          pattern: finalized-*
+          path: dist/release/platform-finalized
+          merge-multiple: true
+      - name: Hash the final bytes and require the complete matrix
+        run: |
+          if [[ -d "$PWD/dist/release/platform-finalized" ]]; then
+            for file in "$PWD/dist/release/platform-finalized/"*; do
+              dest="$PWD/dist/release/final/$(basename -- "$file")"
+              test -f "$dest"
+              cp -- "$file" "$dest"
+            done
+          fi
+          python3 scripts/release/metadata.py manifest --complete -- "$RELEASE_REF" "$PWD/dist/release/final"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate
+          path: dist/release/final/*
+          if-no-files-found: error

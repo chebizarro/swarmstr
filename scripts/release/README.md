@@ -1,0 +1,103 @@
+# Metiq release producer (8.2)
+
+This workflow builds **candidates**, not public releases. Use GitHub Actions
+**Run workflow** to rehearse the entire unsigned matrix. A push of a protected
+stable `vMAJOR.MINOR.PATCH` tag builds from that exact commit; tag creation and
+protection are owner operations. The older Docker workflow still handles
+container images separately. It no longer publishes standalone binaries to a
+GitHub Release on the same tag.
+
+## Local unsigned build
+
+From a native macOS or Linux checkout, with `bash`, `git`, Go, and Python ≥3.11:
+
+```sh
+bash scripts/release/assemble.sh --dry-run
+# Or supply an existing stable tag at a clean HEAD:
+bash scripts/release/assemble.sh v1.2.3
+```
+
+On macOS use Xcode with Swift 6 (CI selects Xcode 26.2); the app requires macOS
+15+. The bundle and its mounted DMG can be inspected without launching the app,
+using a daemon profile, or invoking Keychain:
+
+```sh
+bash scripts/release/verify-macos.sh --dry-run arm64 "$PWD/dist/release/v0.0.0-darwin-arm64"
+```
+
+Pass `amd64` and the corresponding output directory on Intel. The verifier
+checks the tag/commit in the plist, the architecture, archive/helper byte
+identity, and executable version output under a scratch HOME. A dry run stamps
+`v0.0.0` and the current HEAD; it is a rehearsal and can include local edits.
+Linux packaging uses Ubuntu 24.04 (deb) and Fedora 43 (rpm) in CI. For a native
+Linux build set `RELEASE_NOSTRC_SOURCE` to an absolute clean checkout of
+`e56af6891c4337e0f78ed6327a5d5f6afefbe2de` with its recursive submodules, and
+install the build dependencies listed in `release.yml` ahead of time. Set
+`RELEASE_LINUX_FORMAT=none` for a CLI-only build without native dependencies.
+The scripts do not install packages, change services, or publish artifacts.
+
+Output is under ignored `dist/release/<tag>-<os>-<arch>/` (`RELEASE_RUN` may
+set a different new directory name). `stage/` holds the loose binaries and,
+on macOS, `image/Metiq.app`; only `assets/` holds distributable bytes. Delete
+that run directory to clean up. `RELEASE_REPRO_CHECK=1` recompiles both Go
+binaries and compares executable and archive bytes. Go is selected from the
+exact `go.mod` directive; builds use `CGO_ENABLED=0`, `-trimpath`, tag/commit
+linker values and no implicit working-tree stamp. Tar and gzip use the
+commit `SOURCE_DATE_EPOCH`; ZIP uses a fixed portable timestamp. Linux builds
+normalize paths and package timestamps where supported. Distro dependency
+updates, Xcode/SDK differences, DMG filesystem metadata, and signing/notary
+services are **not** covered by the CLI reproducibility claim.
+
+Run `python3 -B scripts/release/test_metadata.py` for the version, archive and
+manifest contract tests.
+
+## Candidate assets (16 files, plus metadata)
+
+| Target | Assets per architecture |
+| --- | --- |
+| Linux amd64 / arm64 | CLI + daemon `.tar.gz`; `metiq` and `metiq-desktop` each as `.deb` and `.rpm` |
+| Darwin amd64 / arm64 | CLI + daemon `.tar.gz`; `.dmg` containing `Metiq.app` and the matching `Contents/Helpers/{metiq,metiqd}` |
+| Windows amd64 / arm64 | CLI + daemon `.zip` with both `.exe` files; no desktop app |
+
+Linux desktop packages declare the native library requirements and an exact
+version dependency on `metiq`. The GTK binary incorporates the existing relay
+transport and its nostrc dependencies statically; GTK, GLib and other system
+libraries remain shared. The producer checks the linked symbols and rejects
+private shared dependencies. This does **not** enable relay chat in the GTK
+UI. Packages contain no service activation scripts. `LicenseRef-Metiq` in RPM
+metadata is a project-license placeholder pending owner confirmation; included
+nostrc and nsync notices are carried in the desktop package. Older distro
+compatibility beyond the build baselines is not asserted without install tests.
+
+`release-candidate` is an Actions artifact containing the complete 16-file
+matrix, `SHA256SUMS` and `manifest.unsigned.json`. The latter has the 8.3
+schema (`schema_version`, `tag`, `commit`, and an ordered array of name, OS,
+arch, component, byte size and SHA-256). It is **not** a trust assertion or
+install authority. CI fails if a required asset is missing or unexpected.
+Hashes are taken after any protected platform finalization.
+
+## 8.3 adapter boundary
+
+The workflow has no publishing permission. `workflow_dispatch` and local
+assembly never use secrets. On protected tag pushes only, the repository
+variable `METIQ_RELEASE_SIGNING_ENABLED=true` enables a separate job using the
+`release-signing` environment. Configure that environment with release tag
+restrictions and required reviewers before enabling it. Its inputs are the
+tested unsigned build stages; it does not rebuild the executables. The job
+only passes the relevant platform credential to the adapter step. Missing
+credentials log a skip. A present credential with a missing adapter or an
+adapter failure is a hard error, not a successful signature.
+
+8.3 supplies the executable behavior behind these shell adapters under
+`scripts/release/hooks/` and defines the opaque secret format for each:
+
+| Environment secret | Adapter arguments and responsibility |
+| --- | --- |
+| `METIQ_MAC_SIGN_CREDENTIALS` | `macos-sign.sh BIN_DIR APP_PATH`: sign standalone helpers, copy the signed bytes into `Contents/Helpers`, sign and verify the app inside-out with Developer ID and the necessary entitlements. Use a disposable signing keychain on the runner. |
+| `METIQ_MAC_NOTARY_CREDENTIALS` | `macos-notarize.sh DMG`: after Developer ID signing and image creation, submit, require acceptance, staple and validate the final image. |
+| `METIQ_WINDOWS_SIGN_CREDENTIALS` | `windows-sign.sh METIQ_EXE METIQD_EXE`: apply and verify Authenticode in place before ZIP creation. This adapter runs on Linux; use a compatible tool/service or move the signing lane to Windows in 8.3. |
+
+Release-manifest signatures cover all platforms, including Linux. The release
+owner, key provisioning, signed manifest, appcast, publication gate and
+installer/updater remain 8.3/8.4 work. No candidate here is promoted to
+`latest` or installed by these scripts.
