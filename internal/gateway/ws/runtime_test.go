@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1042,5 +1043,81 @@ func writeJSON(t *testing.T, ctx context.Context, conn *websocket.Conn, value an
 	}
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatalf("write frame: %v", err)
+	}
+}
+
+func TestConnectToleratesUnknownAuthTokens(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r, err := Start(ctx, RuntimeOptions{Addr: "127.0.0.1:0", Token: "shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Shutdown(ctx)
+	for _, tc := range []struct {
+		name string
+		auth map[string]any
+		want bool
+	}{
+		{"optional", map[string]any{"token": "shared", "approvalRuntimeToken": "ignored-a", "agentRuntimeIdentityToken": "ignored-b"}, true},
+		{"unsupported_only", map[string]any{"approvalRuntimeToken": "shared", "agentRuntimeIdentityToken": "shared"}, false},
+		{"typo", map[string]any{"token": "shared", "agentRuntimeTokenTypo": "ignored"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := dialWS(t, ctx, "http://"+r.Addr()+"/ws")
+			defer conn.CloseNow()
+			nonce := readChallengeNonce(t, ctx, conn)
+			params := baseNodeConnectParams(nonce)
+			params["role"] = "operator"
+			tc.auth["nonce"] = nonce
+			params["auth"] = tc.auth
+			writeConnectCustom(t, ctx, conn, params)
+			if response := readUntilResponse(t, ctx, conn); response["ok"] != tc.want {
+				t.Fatalf("connect response: %#v", response)
+			}
+		})
+	}
+}
+
+func TestBootstrapConnectRejectsMixedCredentialsAndMissingProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var redemptions atomic.Int64
+	r, err := Start(ctx, RuntimeOptions{Addr: "127.0.0.1:0", Token: "shared", RedeemBootstrapToken: func(context.Context, protocol.ConnectParams) (string, error) {
+		redemptions.Add(1)
+		return "should-not-be-issued", nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Shutdown(ctx)
+	for _, mixed := range []bool{false, true} {
+		conn := dialWS(t, ctx, "http://"+r.Addr()+"/ws")
+		nonce := readChallengeNonce(t, ctx, conn)
+		token := "fixture-code"
+		params := protocol.ConnectParams{
+			MinProtocol: 1, MaxProtocol: 4, Role: "operator", Scopes: []string{"operator.read"},
+			Client: protocol.ConnectClient{ID: "fixture", Version: "test", Platform: "test", Mode: "app"},
+			Auth:   &protocol.ConnectAuth{BootstrapToken: &token, Nonce: nonce},
+		}
+		if mixed {
+			params.Auth.Token = "shared"
+			key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+			pub := key.Public().(ed25519.PublicKey)
+			params.Device = &protocol.ConnectDevice{
+				ID: protocol.DeviceIDFromRawPublicKey(pub), PublicKey: base64.RawURLEncoding.EncodeToString(pub),
+				Nonce: nonce, SignedAt: time.Now().UnixMilli(),
+			}
+			params.Device.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(protocol.DeviceAuthPayloadV3(params.Device, params, params.Role))))
+		}
+		writeJSON(t, ctx, conn, map[string]any{"type": "req", "id": "connect", "method": "connect", "params": params})
+		response := readUntilResponse(t, ctx, conn)
+		conn.CloseNow()
+		if response["ok"] != false {
+			t.Fatalf("invalid bootstrap connect: mixed=%v", mixed)
+		}
+	}
+	if redemptions.Load() != 0 {
+		t.Fatal("invalid handshake reached redemption")
 	}
 }

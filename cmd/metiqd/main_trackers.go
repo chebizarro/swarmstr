@@ -64,11 +64,12 @@ func ensureControlCheckpoint(ctx context.Context, repo *state.DocsRepository) (s
 // ---------------------------------------------------------------------------
 
 type runtimeConfigStore struct {
-	mu       sync.RWMutex
-	cfg      state.ConfigDoc
-	managed  configpkg.ManagedSettings
-	onChange func(state.ConfigDoc) // optional: called after each Set
-	changed  chan struct{}
+	deviceBootstrap deviceBootstrapCodes
+	mu              sync.RWMutex
+	cfg             state.ConfigDoc
+	managed         configpkg.ManagedSettings
+	onChange        func(state.ConfigDoc) // optional: called after each Set
+	changed         chan struct{}
 }
 
 func newRuntimeConfigStore(cfg state.ConfigDoc) *runtimeConfigStore {

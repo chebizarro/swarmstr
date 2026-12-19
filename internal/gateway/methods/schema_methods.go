@@ -280,6 +280,7 @@ const (
 	MethodNodePairReject              = "node.pair.reject"
 	MethodNodePairRemove              = "node.pair.remove"
 	MethodNodePairVerify              = "node.pair.verify"
+	MethodDevicePairCode              = "device.pair.code"
 	MethodDevicePairList              = "device.pair.list"
 	MethodDevicePairApprove           = "device.pair.approve"
 	MethodDevicePairReject            = "device.pair.reject"

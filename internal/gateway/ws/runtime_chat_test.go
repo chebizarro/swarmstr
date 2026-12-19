@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"metiq/internal/agent"
+	"metiq/internal/store/state"
 )
 
 func TestRuntimeChatProjectionReplacementUsageAndDedicatedEvents(t *testing.T) {
@@ -128,7 +129,7 @@ func TestRuntimeChatProjectionCancellationIsAbortedAndTerminal(t *testing.T) {
 	}
 }
 
-func TestRuntimeChatProjectionNormalizesErrors(t *testing.T) {
+func TestChatErrorKindMapping(t *testing.T) {
 	tests := []struct {
 		message    string
 		kind       ChatErrorKind
@@ -151,6 +152,38 @@ func TestRuntimeChatProjectionNormalizesErrors(t *testing.T) {
 			got := capture.payloads[1].(ChatErrorEvent)
 			if got.ErrorKind != tc.kind || got.StopReason != tc.stopReason || got.ErrorMessage != tc.message {
 				t.Fatalf("error=%+v", got)
+			}
+		})
+	}
+}
+
+func TestChatAdditiveTerminalFields(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result agent.TurnResult
+		err    error
+	}{
+		{"yielded", agent.TurnResult{Text: "partial work", Yielded: true}, nil},
+		{"local", agent.TurnResult{LocalModelMayStillBeFinishing: true}, context.Canceled},
+		{"legacy-local", agent.TurnResult{LocalModelMayStillBeFinishing: true}, errors.New("generation interrupted")},
+		{"contention", agent.TurnResult{}, state.ErrTranscriptRevisionConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &captureEmitter{}
+			NewRuntimeChatProjection(NewChatStream(capture, "run", "session", "main"), capture, "main").Finish(tc.result, tc.err)
+			switch tc.name {
+			case "yielded":
+				if got := capture.payloads[1].(ChatFinalEvent); !got.Yielded {
+					t.Fatal(got)
+				}
+			case "local", "legacy-local":
+				if got := capture.payloads[1].(ChatAbortedEvent); !got.LocalModelMayStillBeFinishing || got.ErrorMessage == "" {
+					t.Fatal(got)
+				}
+			case "contention":
+				if got := capture.payloads[1].(ChatErrorEvent); got.ErrorKind != ChatErrorStateContention {
+					t.Fatal(got)
+				}
 			}
 		})
 	}

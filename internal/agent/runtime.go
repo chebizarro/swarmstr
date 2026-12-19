@@ -150,10 +150,14 @@ type ImageRef struct {
 }
 
 type TurnResult struct {
-	Text       string
-	ToolTraces []ToolTrace
-	Outcome    TurnOutcome
-	StopReason TurnStopReason
+	// Yielded indicates an intentional successful yield, not a provider failure.
+	Yielded bool `json:"-"`
+	// LocalModelMayStillBeFinishing must be set by a runtime that knows cancellation did not stop generation.
+	LocalModelMayStillBeFinishing bool `json:"-"`
+	Text                          string
+	ToolTraces                    []ToolTrace
+	Outcome                       TurnOutcome
+	StopReason                    TurnStopReason
 	// HistoryDelta is the ordered sequence of conversation messages produced
 	// during this turn.  On a plain text turn it contains one assistant message.
 	// On tool turns it contains assistant tool-call messages, tool result

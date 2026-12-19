@@ -61,25 +61,42 @@ func DecodeDeviceScopeUpgradeParams(raw json.RawMessage) (DeviceScopeUpgradeRequ
 	if err != nil {
 		return req, err
 	}
-	seen := map[string]bool{}
-	if len(req.Scopes) == 0 {
-		return req, fmt.Errorf("scopes are required")
-	}
 	for i, scope := range req.Scopes {
-		scope = strings.TrimSpace(scope)
+		req.Scopes[i] = strings.TrimSpace(scope)
+	}
+	return req, ValidateDeviceOperatorScopes(req.Scopes)
+}
+
+type DevicePairCodeRequest struct {
+	Scopes []string `json:"scopes"`
+}
+
+func DecodeDevicePairCodeParams(raw json.RawMessage) (DevicePairCodeRequest, error) {
+	req, err := decodeMethodParams[DevicePairCodeRequest](raw)
+	if err != nil {
+		return req, err
+	}
+	return req, ValidateDeviceOperatorScopes(req.Scopes)
+}
+
+func ValidateDeviceOperatorScopes(scopes []string) error {
+	seen := map[string]bool{}
+	if len(scopes) == 0 {
+		return fmt.Errorf("scopes are required")
+	}
+	for _, scope := range scopes {
 		switch scope {
 		case protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite, protocol.MethodScopeOperatorAdmin,
 			protocol.MethodScopeOperatorApprovals, protocol.MethodScopeOperatorPairing, protocol.MethodScopeOperatorQuestions:
 		default:
-			return req, fmt.Errorf("invalid operator scope %q", scope)
+			return fmt.Errorf("invalid operator scope %q", scope)
 		}
 		if seen[scope] {
-			return req, fmt.Errorf("duplicate operator scope %q", scope)
+			return fmt.Errorf("duplicate operator scope %q", scope)
 		}
 		seen[scope] = true
-		req.Scopes[i] = scope
 	}
-	return req, nil
+	return nil
 }
 
 func DecodeDeviceScopeUpgradeWaitParams(raw json.RawMessage) (DeviceScopeUpgradeWaitRequest, error) {

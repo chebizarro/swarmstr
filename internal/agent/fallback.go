@@ -368,6 +368,9 @@ func warnIfFallbackPromptCacheProfileMismatch(primary PromptCacheProfile, candid
 // classifyError classifies an error into a failover reason.
 // Context.Canceled returns reasonUnknown (non-retriable by convention).
 // Context.DeadlineExceeded returns reasonTimeout.
+// FailoverReason reports the provider failure category without exposing credentials or diagnostic text.
+func FailoverReason(err error) string { return string(classifyError(err)) }
+
 func classifyError(err error) failoverReason {
 	if err == nil {
 		return reasonUnknown

@@ -7091,6 +7091,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			TrustedProxies:          trustedProxies,
 			AllowInsecureControlUI:  gatewayWSAllowInsecureControlUI,
 			ValidateDeviceToken:     gatewayDeviceTokenValidator(configState),
+			RedeemBootstrapToken:    gatewayBootstrapRedeemer(configState, docsRepo),
 			OnDisconnect: func(disconnectCtx context.Context, info gatewayws.ConnectionInfo) {
 				if controlTerminalManager != nil {
 					controlTerminalManager.DropConnection(info.ID)

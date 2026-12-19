@@ -51,11 +51,14 @@ func TestAgentRunControllerExecuteAgentRunWithFallbacks_ClearsDraftAndPersistsFa
 		return agent.TurnResult{}, fmt.Errorf("429 rate limit")
 	})
 	fallback := runtimeFunc(func(_ context.Context, turn agent.Turn) (agent.TurnResult, error) {
-		if len(events) != 3 {
-			t.Fatalf("expected status, draft, and clear before fallback starts: %#v", events)
+		if len(events) != 4 {
+			t.Fatalf("expected status, draft, retry, and clear before fallback starts: %#v", events)
 		}
-		if clear, ok := events[2].(gatewayws.ChatDeltaEvent); !ok || !clear.Replace || clear.DeltaText != "" || clear.Seq != 2 {
-			t.Fatalf("clear=%#v", events[2])
+		if status, ok := events[2].(gatewayws.ChatStatusEvent); !ok || status.Retry == nil || status.Retry.Attempt != 2 || status.Retry.MaxAttempts != 2 || status.Retry.Reason != "rate_limit" || status.Retry.RetryAt <= 0 {
+			t.Fatalf("retry=%#v", events[2])
+		}
+		if clear, ok := events[3].(gatewayws.ChatDeltaEvent); !ok || !clear.Replace || clear.DeltaText != "" || clear.Seq != 3 {
+			t.Fatalf("clear=%#v", events[3])
 		}
 		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamStart})
 		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantDelta, Delta: "ok"})
@@ -64,11 +67,11 @@ func TestAgentRunControllerExecuteAgentRunWithFallbacks_ClearsDraftAndPersistsFa
 	})
 
 	ctrl.executeAgentRunWithFallbacks(context.Background(), runID, req, primary, []agent.Runtime{fallback}, []string{"claude-sonnet", "claude-haiku"}, nil, jobs)
-	if len(events) != 5 {
+	if len(events) != 6 {
 		t.Fatalf("expected one terminal after the fallback draft: %#v", events)
 	}
-	if final, ok := events[4].(gatewayws.ChatFinalEvent); !ok || final.RunID != runID || final.Seq != 4 {
-		t.Fatalf("terminal=%#v", events[4])
+	if final, ok := events[5].(gatewayws.ChatFinalEvent); !ok || final.RunID != runID || final.Seq != 5 {
+		t.Fatalf("terminal=%#v", events[5])
 	}
 
 	se, ok := ss.Get(req.SessionID)

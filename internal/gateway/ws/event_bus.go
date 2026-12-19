@@ -384,11 +384,12 @@ const (
 type ChatErrorKind string
 
 const (
-	ChatErrorRefusal       ChatErrorKind = "refusal"
-	ChatErrorTimeout       ChatErrorKind = "timeout"
-	ChatErrorRateLimit     ChatErrorKind = "rate_limit"
-	ChatErrorContextLength ChatErrorKind = "context_length"
-	ChatErrorUnknown       ChatErrorKind = "unknown"
+	ChatErrorRefusal         ChatErrorKind = "refusal"
+	ChatErrorTimeout         ChatErrorKind = "timeout"
+	ChatErrorRateLimit       ChatErrorKind = "rate_limit"
+	ChatErrorContextLength   ChatErrorKind = "context_length"
+	ChatErrorStateContention ChatErrorKind = "state_contention"
+	ChatErrorUnknown         ChatErrorKind = "unknown"
 )
 
 // ChatEventBase is shared by every member of the closed protocol-v4 chat union.
@@ -400,7 +401,15 @@ type ChatEventBase struct {
 	Seq        int    `json:"seq"`
 }
 
+type ChatRetryInfo struct {
+	Attempt     int    `json:"attempt"`
+	MaxAttempts int    `json:"maxAttempts"`
+	Reason      string `json:"reason"`
+	RetryAt     int64  `json:"retryAt,omitempty"`
+}
+
 type ChatStatusEvent struct {
+	Retry *ChatRetryInfo `json:"retry,omitempty"`
 	ChatEventBase
 	State ChatState           `json:"state"`
 	Phase ChatRunStartupPhase `json:"phase"`
@@ -425,6 +434,7 @@ type ChatFinalEvent struct {
 }
 
 type ChatAbortedEvent struct {
+	LocalModelMayStillBeFinishing bool `json:"localModelMayStillBeFinishing,omitempty"`
 	ChatEventBase
 	State        ChatState `json:"state"`
 	Message      any       `json:"message,omitempty"`
@@ -490,9 +500,11 @@ func (s *ChatStream) emit(build func(ChatEventBase) any, terminal bool) {
 	s.emitter.Emit(EventChat, payload)
 }
 
-func (s *ChatStream) Status(phase ChatRunStartupPhase) {
+func (s *ChatStream) Status(phase ChatRunStartupPhase) { s.status(phase, nil) }
+
+func (s *ChatStream) status(phase ChatRunStartupPhase, retry *ChatRetryInfo) {
 	s.emit(func(base ChatEventBase) any {
-		return ChatStatusEvent{ChatEventBase: base, State: ChatStateStatus, Phase: phase}
+		return ChatStatusEvent{ChatEventBase: base, State: ChatStateStatus, Phase: phase, Retry: retry}
 	}, false)
 }
 
@@ -520,8 +532,12 @@ func (s *ChatStream) Final(message, usage any, stopReason string, yielded bool) 
 }
 
 func (s *ChatStream) Aborted(message any, errorMessage, stopReason string) {
+	s.aborted(message, errorMessage, stopReason, false)
+}
+
+func (s *ChatStream) aborted(message any, errorMessage, stopReason string, localModelMayStillBeFinishing bool) {
 	s.emit(func(base ChatEventBase) any {
-		return ChatAbortedEvent{ChatEventBase: base, State: ChatStateAborted, Message: message, ErrorMessage: strings.TrimSpace(errorMessage), StopReason: strings.TrimSpace(stopReason)}
+		return ChatAbortedEvent{ChatEventBase: base, State: ChatStateAborted, LocalModelMayStillBeFinishing: localModelMayStillBeFinishing, Message: message, ErrorMessage: strings.TrimSpace(errorMessage), StopReason: strings.TrimSpace(stopReason)}
 	}, true)
 }
 
