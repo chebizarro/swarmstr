@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"metiq/internal/agent"
+	subagentstore "metiq/internal/agent/subagent"
 	"metiq/internal/gateway/methods"
 	gatewayws "metiq/internal/gateway/ws"
 	"metiq/internal/memory"
@@ -147,28 +148,6 @@ func (c agentRunController) applySessionsSpawn(ctx context.Context, req methods.
 	if removed := c.subagents.CleanupStale(time.Now()); removed > 0 {
 		log.Printf("subagent registry stale cleanup removed=%d", removed)
 	}
-	maxLiveSubagents := resolveMaxLiveSubagents(cfg)
-
-	parentDepth := 0
-	if req.ParentSessionID != "" {
-		parentDepth = c.subagents.DepthOf(req.ParentSessionID)
-	}
-	childDepth := parentDepth + 1
-	if childDepth > maxSubagentDepth {
-		return nil, fmt.Errorf("subagent depth limit %d exceeded", maxSubagentDepth)
-	}
-
-	runID := fmt.Sprintf("spawn-%d", time.Now().UnixNano())
-	sessionID := fmt.Sprintf("spawn-sess-%d", time.Now().UnixNano())
-
-	rec, ok := c.subagents.Spawn(runID, sessionID, req.ParentSessionID, childDepth, req.Message, maxLiveSubagents)
-	if !ok {
-		if childDepth > maxSubagentDepth {
-			return nil, fmt.Errorf("subagent depth limit %d exceeded", maxSubagentDepth)
-		}
-		return nil, fmt.Errorf("subagent live count limit %d exceeded", maxLiveSubagents)
-	}
-
 	var rt agent.Runtime
 	if c.agentRegistry != nil && req.AgentID != "" {
 		rt = c.agentRegistry.Get(req.AgentID)
@@ -180,9 +159,43 @@ func (c agentRunController) applySessionsSpawn(ctx context.Context, req methods.
 		return nil, fmt.Errorf("agent runtime not configured")
 	}
 
-	rt = applyAgentProfileFilter(ctx, rt, sessionID, cfg, docsRepo)
-
 	resolvedAgentID := defaultAgentID(req.AgentID)
+	var parentRunID string
+	if c.sessionStore != nil {
+		if parent, ok := c.sessionStore.Get(req.ParentSessionID); ok {
+			parentRunID = parent.ActiveRunID
+		}
+	}
+	orch := &subagentstore.Orchestrator{}
+	rec, err := orch.SpawnManaged(ctx, subagentstore.SpawnRequest{
+		AgentID: resolvedAgentID, ParentSessionID: req.ParentSessionID, Task: req.Message,
+	}, subagentstore.ManagedLifecycle{
+		Admit: func(record subagentstore.SubagentRunRecord) (subagentstore.SubagentRunRecord, error) {
+			record.ParentRunID = parentRunID
+			admitted, err := c.subagents.admit(record, resolveMaxLiveSubagents(cfg))
+			if err == nil {
+				record.Depth, record.StartedAt = admitted.Depth, admitted.StartedAt
+			}
+			return record, err
+		},
+		Launch: func(record subagentstore.SubagentRunRecord) error {
+			return c.launchSubagent(ctx, record, req, cfg, docsRepo, memoryIndex, rt)
+		},
+		Refuse: func(runID string, err error) { c.subagents.Finish(runID, "", err.Error()) },
+	})
+	if err != nil {
+		return nil, err
+	}
+	return methods.ApplyCompatResponseAliases(map[string]any{
+		"run_id": rec.RunID, "session_id": rec.ChildSessionKey,
+		"parent_session_id": rec.RequesterSessionKey, "depth": rec.Depth,
+		"status": "accepted", "accepted_at": rec.StartedAt,
+	}), nil
+}
+
+func (c agentRunController) launchSubagent(ctx context.Context, record subagentstore.SubagentRunRecord, req methods.SessionsSpawnRequest, cfg state.ConfigDoc, docsRepo *state.DocsRepository, memoryIndex memory.Store, rt agent.Runtime) error {
+	runID, sessionID, resolvedAgentID := record.RunID, record.ChildSessionKey, record.AgentID
+	rt = applyAgentProfileFilter(ctx, rt, sessionID, cfg, docsRepo)
 	agentReq := methods.AgentRequest{
 		SessionID:   sessionID,
 		Message:     req.Message,
@@ -202,29 +215,19 @@ func (c agentRunController) applySessionsSpawn(ctx context.Context, req methods.
 			}
 		}
 		if putErr := c.sessionStore.Put(sessionID, se); putErr != nil {
-			log.Printf("session store put failed session=%s: %v", sessionID, putErr)
+			return fmt.Errorf("persist child session %s: %w", sessionID, putErr)
 		}
 	}
 
 	jobs := c.jobs
 	subagents := c.subagents
-	snapshot := jobs.Begin(runID, sessionID)
-	if err := c.launchManagedRun(runID, agentReq, rt, nil, nil, memoryIndex, jobs, func(final agentJobSnapshot, found bool) {
-		if found && subagents != nil {
-			subagents.Finish(runID, final.Result, final.Err)
+	jobs.Begin(runID, sessionID)
+	return c.launchManagedRun(runID, agentReq, rt, nil, nil, memoryIndex, jobs, func(final agentJobSnapshot, found bool) {
+		if !found {
+			final.Err = "subagent worker outcome unavailable"
 		}
-	}); err != nil {
-		return nil, err
-	}
-
-	return methods.ApplyCompatResponseAliases(map[string]any{
-		"run_id":            runID,
-		"session_id":        sessionID,
-		"parent_session_id": rec.ParentSessionID,
-		"depth":             rec.Depth,
-		"status":            "accepted",
-		"accepted_at":       snapshot.StartedAt,
-	}), nil
+		subagents.Finish(runID, final.Result, final.Err)
+	})
 }
 
 type agentRunFinalizer func(final agentJobSnapshot, found bool)

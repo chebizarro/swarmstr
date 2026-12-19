@@ -3635,62 +3635,40 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		return string(b), nil
 	})
 
-	// session_spawn: run a fresh agent session and optionally wait for result.
 	tools.Register("session_spawn", func(ctx context.Context, args map[string]any) (string, error) {
-		instructions := agent.ArgString(args, "instructions")
-		if instructions == "" {
-			return "", fmt.Errorf("session_spawn: instructions is required")
+		parent := agent.SessionIDFromContext(ctx)
+		if parent == "" {
+			return "", fmt.Errorf("session_spawn: parent session required")
 		}
-		waitFor := args["wait"] == true
-		timeoutSec := agent.ArgInt(args, "timeout_seconds", 60)
-		memoryScope := state.NormalizeAgentMemoryScope(agent.ArgString(args, "memory_scope"))
-		spawnAgentID := agent.ArgString(args, "agent_id")
-
-		sessionID := generateSessionID()
-		sessionTurns.Track(sessionID, spawnAgentID)
-		persistSessionMemoryScope(sessionStore, sessionID, spawnAgentID, memoryScope)
-
-		runTurn := func(ctx context.Context) (string, error) {
-			releaseTurn, acquired := sessionTurns.TryAcquire(sessionID)
-			if !acquired {
-				return "", fmt.Errorf("session_spawn: session %q is busy", sessionID)
-			}
-			defer releaseTurn()
-			scopeCtx := resolveMemoryScopeContext(ctx, configState.Get(), docsRepo, sessionStore, sessionID, spawnAgentID, memoryScope)
-			turnCtx := contextWithMemoryScope(ctx, scopeCtx)
-			prepared := buildAgentRunTurn(turnCtx, methods.AgentRequest{SessionID: sessionID, Message: instructions}, memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), spawnAgentID), sessionStore)
-			filteredRuntime, turnExecutor, turnTools := resolveAgentTurnToolSurface(turnCtx, configState.Get(), docsRepo, sessionID, spawnAgentID, agentRuntime, tools, turnToolConstraints{})
-			prepared.Turn.Tools = turnTools
-			prepared.Turn.Executor = turnExecutor
-			prepared.Turn.ToolEventSink = toolLifecyclePersistenceSink(controlServices.session.sessionStore, sessionID, toolLifecycleEmitter(runtimeEventEmitterFunc(emitControlWSEvent), spawnAgentID))
-			prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: configState.Get(), SessionID: sessionID, AgentID: spawnAgentID, Channel: "nostr", SelfPubkey: pubkey, SelfNPub: toolbuiltin.NostrNPubFromHex(pubkey), StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
-			result, err := filteredRuntime.ProcessTurn(turnCtx, prepared.Turn)
+		timeout := agent.ArgInt(args, "timeout_seconds", 60)
+		if timeout <= 0 || timeout > 86400 {
+			return "", fmt.Errorf("session_spawn: invalid timeout")
+		}
+		ctrl := currentAgentRunController()
+		out, err := ctrl.applySessionsSpawn(ctx, methods.SessionsSpawnRequest{
+			ParentSessionID: parent, Message: agent.ArgString(args, "instructions"),
+			AgentID: agent.ArgString(args, "agent_id"), TimeoutMS: timeout * 1000,
+			MemoryScope: state.NormalizeAgentMemoryScope(agent.ArgString(args, "memory_scope")),
+		}, configState.Get(), docsRepo, memoryIndex)
+		if err != nil {
+			return "", err
+		}
+		if args["wait"] == true {
+			waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+			defer cancel()
+			record, err := ctrl.subagents.Wait(waitCtx, out["run_id"].(string))
 			if err != nil {
 				return "", err
 			}
-			commitMemoryRecallArtifacts(sessionStore, sessionID, prepared.Turn.TurnID, prepared.MemoryRecallSample, prepared.SurfacedFileMemory)
-			return result.Text, nil
+			if record.Error != "" {
+				return "", fmt.Errorf("session_spawn: %s", record.Error)
+			}
+			out["result"], out["status"] = record.Result, record.Status
+		} else {
+			out["running"] = true
 		}
-
-		if !waitFor {
-			go func() {
-				tctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
-				defer cancel()
-				//nolint:errcheck
-				runTurn(tctx)
-			}()
-			b, _ := json.Marshal(map[string]any{"session_id": sessionID, "running": true})
-			return string(b), nil
-		}
-
-		tctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
-		defer cancel()
-		text, err := runTurn(tctx)
-		if err != nil {
-			return "", fmt.Errorf("session_spawn: %w", err)
-		}
-		b, _ := json.Marshal(map[string]any{"session_id": sessionID, "result": text})
-		return string(b), nil
+		b, err := json.Marshal(out)
+		return string(b), err
 	})
 
 	// session_send: run a turn in an existing named session.
