@@ -157,7 +157,9 @@ locally enabled commands; these declarations do not expand the approved
 allowlist. The local runtime checks consent again for each invocation. Nodes
 may subscribe only to `node.invoke.request` and `node.invoke.cancel`. Subscribe
 to both after verifying the advertised progress, result and upload methods.
-The subscription makes the connection eligible for targeted delivery.
+The subscription makes the connection eligible for targeted delivery. Operator
+requests also require the configured control-admin ACL; node replies are bound
+to the paired connection rather than granted operator privileges.
 
 | Surface | Parameters or payload |
 |---|---|

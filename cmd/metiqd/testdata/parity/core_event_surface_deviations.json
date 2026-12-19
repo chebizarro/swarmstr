@@ -13,6 +13,7 @@
     "node.invoke.cancel",
     "node.invoke.input",
     "node.invoke.progress",
+    "node.invoke.result",
     "node.presence",
     "node.runnerInventory.changed",
     "cron.result",

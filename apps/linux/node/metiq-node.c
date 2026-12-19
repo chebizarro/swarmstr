@@ -8,6 +8,7 @@ typedef struct {
     GCancellable *cancel;
     GSource *deadline_source;
     gint64 deadline;
+    gsize size;
     MetiqNodeCapture capture;
 } Invocation;
 
@@ -204,7 +205,8 @@ static void uploaded(GObject *src, GAsyncResult *async, gpointer data)
     if (!json_is_true(json_object_get(frame, "ok")) || !id || !*id ||
         g_strcmp0(str(receipt, "node_id"), self->id) ||
         g_strcmp0(str(receipt, "run_id"), inv->run) ||
-        g_strcmp0(str(receipt, "sha256"), inv->digest)) report(self, "artifact upload failed");
+        g_strcmp0(str(receipt, "sha256"), inv->digest) ||
+        json_integer_value(json_object_get(receipt, "size_bytes")) != (json_int_t)inv->size) report(self, "artifact upload failed");
     else {
         inv->artifact = g_strdup(id);
         report(self, NULL);
@@ -255,6 +257,7 @@ static void captured(GObject *src, GAsyncResult *async, gpointer data)
         report(self, error ? "capture failed" : NULL);
         return;
     }
+    inv->size = g_bytes_get_size(bytes);
     inv->digest = g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, bytes);
     g_autoptr(json_t) params = json_pack("{s:s,s:s,s:s,s:s}", "node_id", self->id,
         "run_id", inv->run, "mime_type", inv->mime, "sha256", inv->digest);

@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // ErrNotFound reports a lookup for an unknown artifact id or an artifact that
@@ -262,8 +264,8 @@ func (s *Store) Put(req PutRequest) (Summary, error) {
 
 // writeRootFile writes atomically inside the contained root via temp+rename.
 func writeRootFile(root *os.Root, name string, data []byte) error {
-	tmp := name + ".tmp"
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	tmp := name + "." + uuid.NewString() + ".tmp"
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

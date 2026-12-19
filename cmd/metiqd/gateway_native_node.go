@@ -17,6 +17,7 @@ import (
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/ws"
+	"metiq/internal/policy"
 	"metiq/internal/workspace"
 
 	"github.com/google/uuid"
@@ -47,7 +48,7 @@ func decodeNativeNode(raw []byte, dst any) error {
 }
 
 func validNodeRef(value string) bool {
-	return value != "" && len(value) <= 128 && strings.TrimSpace(value) == value
+	return value != "" && len(value) <= 128 && strings.TrimSpace(value) == value && strings.IndexByte(value, 0) < 0
 }
 
 func nativeNodeGateway(reg *nodeInvocationRegistry, config *runtimeConfigStore, fallback ws.RequestHandler) ws.RequestHandler {
@@ -106,6 +107,16 @@ func nativeNodeGateway(reg *nodeInvocationRegistry, config *runtimeConfigStore, 
 			// Pair admission is checked again at dispatch, including after live removal.
 			credential := ""
 			cfg := config.Get()
+			if operator {
+				// Scope admission complements, rather than replaces, the
+				// configured control-admin ACL used by the legacy dispatcher.
+				in := gatewayControlRPCInbound(principal, frame)
+				if decision := policy.EvaluateControlCall(in.FromPubKey, in.Method, in.Authenticated, cfg); !decision.Allowed {
+					return fmt.Errorf("forbidden: %s", decision.Reason)
+				}
+			}
+			// Node-only lifecycle methods authorize the paired identity and
+			// exact invocation connection, never the operator admin list.
 			for _, record := range toRecordSlice(pairingData(cfg)["node_paired"]) {
 				if getString(record, "node_id") == ref.NodeID {
 					credential = deviceCredentialID(getString(record, "token"))

@@ -23,6 +23,7 @@ import (
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/protocol/contractfixture"
 	"metiq/internal/gateway/ws"
+	"metiq/internal/store/state"
 	"metiq/pkg/metiqclient"
 )
 
@@ -46,6 +47,9 @@ func newNativeNodeFixture(t *testing.T, approved bool) nativeNodeFixture {
 	pub, _ := signer.PublicKey(context.Background())
 	id := protocol.DeviceIDFromRawPublicKey(pub)
 	cfg := minimalOpenCfg()
+	opSigner := bootstrapFixtureSigner(8)
+	opPublicKey, _ := opSigner.PublicKey(context.Background())
+	cfg.Control.Admins = []state.ControlAdmin{{PubKey: protocol.DeviceIDFromRawPublicKey(opPublicKey)}}
 	cfg.Extra = map[string]any{"workspace_dir": path, "pairing": map[string]any{
 		"node_pending": []map[string]any{{"node_id": id}},
 	}}
@@ -93,7 +97,7 @@ func newNativeNodeFixture(t *testing.T, approved bool) nativeNodeFixture {
 	}
 	t.Cleanup(func() { _ = rt.Shutdown(ctx) })
 	f := nativeNodeFixture{ctx: ctx, nodeID: id, path: path, url: "ws://" + rt.Addr() + "/ws", signer: signer, reg: reg, ws: rt, results: results, progress: progress}
-	f.operator, err = f.dial("operator", "fixture-shared-token", nil)
+	f.operator, err = f.dial("operator", "fixture-shared-token", opSigner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +198,16 @@ func TestNodeDuplicateInvokeDoesNotCaptureTwice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	unlisted, err := f.dial("operator", "fixture-shared-token", bootstrapFixtureSigner(9))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlisted.Close()
+	if _, err := unlisted.Call(f.ctx, methods.MethodNodeInvoke, nodeParams(map[string]any{
+		"node_id": f.nodeID, "command": "fixture.capture",
+	})); err == nil || !strings.Contains(err.Error(), "not an admin") {
+		t.Fatalf("control ACL bypass: %v", err)
+	}
 	first := f.invoke(t, "first", false)
 	if repeat := f.invoke(t, "first", false); string(first) != string(repeat) {
 		t.Fatalf("replayed invoke changed receipt: %s", repeat)
@@ -259,6 +273,9 @@ func TestNodeDuplicateInvokeDoesNotCaptureTwice(t *testing.T) {
 }
 
 func TestNativeNodeRunners(t *testing.T) {
+	if os.Getenv("METIQ_CONFORMANCE_NATIVE") == "" && os.Getenv("METIQ_CONFORMANCE_SWIFT") == "" {
+		t.Skip("native executables are supplied by client-conformance.sh")
+	}
 	for _, runner := range []string{"c", "swift"} {
 		if os.Getenv(map[string]string{"c": "METIQ_CONFORMANCE_NATIVE", "swift": "METIQ_CONFORMANCE_SWIFT"}[runner]) == "" {
 			continue
