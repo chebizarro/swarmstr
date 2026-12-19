@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+package="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+output="${1:-$package/.build/Metiq.app}"
+case "$output" in
+  /*/Metiq.app) ;;
+  *) echo 'Output must be an absolute path ending in /Metiq.app' >&2; exit 2 ;;
+esac
+swift build --package-path "$package" --product MetiqApp
+bin="$(swift build --package-path "$package" --show-bin-path)"
+mkdir -p -- "$(dirname -- "$output")"
+# Refuse to overwrite an existing bundle or write through a bundle symlink.
+mkdir -- "$output"
+mkdir -p -- "$output/Contents/MacOS"
+cp -- "$bin/MetiqApp" "$output/Contents/MacOS/MetiqApp"
+cp -- "$package/Info.plist" "$output/Contents/Info.plist"
+plutil -lint "$output/Contents/Info.plist"
+printf '%s\n' "$output"
