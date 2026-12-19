@@ -755,10 +755,11 @@ func TestMetadataValidationFailure(t *testing.T) {
 		t.Fatalf("invalid signature reason = %q", reason)
 	}
 
+	// Leave room for signing and second-resolution timestamp truncation.
 	future := mustSignedMetadataEvent(t,
 		"1111111111111111111111111111111111111111111111111111111111111111",
 		10002,
-		nostr.Timestamp(time.Now().Unix()+31),
+		nostr.Timestamp(time.Now().Add(inboundEventMaxFutureSkew+time.Minute).Unix()),
 		nostr.Tags{{"r", "wss://future.example"}},
 	)
 	if reason := metadataValidationFailure(future, valid.PubKey, 10002); reason != "created_at_future" {

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	relaypublish "metiq/internal/nostr/publish"
 	"sort"
 	"strings"
 	"time"
@@ -27,7 +28,8 @@ import (
 	nostr "fiatjaf.com/nostr"
 	cascadia "git.sharegap.net/cascadia/cascadia-go"
 	casctx "git.sharegap.net/cascadia/cascadia-go/contextvm"
-	casnostr "git.sharegap.net/cascadia/cascadia-go/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // Event kinds come from cascadia-go. This package keeps swarmstr-specific
@@ -130,7 +132,7 @@ type nip04Decrypter interface {
 
 var sendContextVMRequest = sendRequest
 
-func executeJSONRPC(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, msg map[string]any, encryption string) (json.RawMessage, error) {
+func executeJSONRPC(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, msg map[string]any, encryption string) (json.RawMessage, error) {
 	respRaw, err := sendContextVMRequest(ctx, pool, keyer, relays, serverPubKey, msg, encryption)
 	if err != nil {
 		return nil, err
@@ -154,7 +156,7 @@ func executeJSONRPC(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, re
 }
 
 // DiscoverServers fetches ContextVM server announcements (kind 11316) from relays.
-func DiscoverServers(ctx context.Context, pool *nostr.Pool, relays []string, limit int) ([]ServerInfo, error) {
+func DiscoverServers(ctx context.Context, pool *relaypool.Pool, relays []string, limit int) ([]ServerInfo, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -186,7 +188,7 @@ func DiscoverServers(ctx context.Context, pool *nostr.Pool, relays []string, lim
 }
 
 // ListTools sends a tools/list MCP request to a ContextVM server and returns the tool list.
-func ListTools(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, encryption string) ([]ToolDef, error) {
+func ListTools(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, encryption string) ([]ToolDef, error) {
 	msg := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -216,7 +218,7 @@ func ListTools(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays 
 }
 
 // ListResources sends a resources/list MCP request to a ContextVM server.
-func ListResources(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, encryption string) ([]map[string]any, error) {
+func ListResources(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, encryption string) ([]map[string]any, error) {
 	resultRaw, err := executeJSONRPC(ctx, pool, keyer, relays, serverPubKey, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      3,
@@ -242,7 +244,7 @@ func ListResources(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, rel
 }
 
 // ReadResource sends a resources/read MCP request to a ContextVM server.
-func ReadResource(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, uri string, encryption string) (map[string]any, error) {
+func ReadResource(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, uri string, encryption string) (map[string]any, error) {
 	resultRaw, err := executeJSONRPC(ctx, pool, keyer, relays, serverPubKey, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      4,
@@ -263,7 +265,7 @@ func ReadResource(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, rela
 }
 
 // ListPrompts sends a prompts/list MCP request to a ContextVM server.
-func ListPrompts(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, encryption string) ([]map[string]any, error) {
+func ListPrompts(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, encryption string) ([]map[string]any, error) {
 	resultRaw, err := executeJSONRPC(ctx, pool, keyer, relays, serverPubKey, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      5,
@@ -289,7 +291,7 @@ func ListPrompts(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relay
 }
 
 // GetPrompt sends a prompts/get MCP request to a ContextVM server.
-func GetPrompt(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, name string, args map[string]any, encryption string) (map[string]any, error) {
+func GetPrompt(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, name string, args map[string]any, encryption string) (map[string]any, error) {
 	params := map[string]any{"name": name}
 	if len(args) > 0 {
 		params["arguments"] = args
@@ -314,7 +316,7 @@ func GetPrompt(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays 
 }
 
 // CallTool calls an MCP tool on a ContextVM server via kind 25910.
-func CallTool(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, serverPubKey, toolName string, toolArgs map[string]any, encryption string) (*CallResult, error) {
+func CallTool(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, serverPubKey, toolName string, toolArgs map[string]any, encryption string) (*CallResult, error) {
 	return CallToolWithTimeout(ctx, pool, keyer, relays, serverPubKey, toolName, toolArgs, 0, encryption)
 }
 
@@ -322,7 +324,7 @@ func CallTool(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays [
 //
 // Deprecated: timeout is ignored. ContextVM completion is driven by a response
 // event referencing the request event; use ctx cancellation/deadlines to abort.
-func CallToolWithTimeout(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, serverPubKey, toolName string, toolArgs map[string]any, _ time.Duration, encryption string) (*CallResult, error) {
+func CallToolWithTimeout(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, serverPubKey, toolName string, toolArgs map[string]any, _ time.Duration, encryption string) (*CallResult, error) {
 	msg := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -345,7 +347,7 @@ func CallToolWithTimeout(ctx context.Context, pool *nostr.Pool, keyer nostr.Keye
 
 // SendRaw sends an arbitrary stringified JSON-RPC MCP message to a server
 // and returns the raw response content.
-func SendRaw(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, msg map[string]any, encryption string) (json.RawMessage, error) {
+func SendRaw(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, msg map[string]any, encryption string) (json.RawMessage, error) {
 	return sendRequest(ctx, pool, keyer, relays, serverPubKey, msg, encryption)
 }
 
@@ -354,7 +356,7 @@ func SendRaw(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []
 // sendRequest publishes a kind 25910 MCP message to the server and completes
 // only when a valid response event references the signed request event ID.
 // Per the spec: request has p-tag = server pubkey; response has e-tag = request event ID.
-func sendRequest(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, msg map[string]any, encryption string) (json.RawMessage, error) {
+func sendRequest(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, serverPubKey string, msg map[string]any, encryption string) (json.RawMessage, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("contextvm request: nostr pool is required")
 	}
@@ -407,18 +409,15 @@ func sendRequest(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relay
 	defer cancelResp()
 	respCh, closedCh := pool.SubscribeManyNotifyClosed(respCtx, relays, respFilter, nostr.SubscriptionOptions{})
 
-	accepted, err := casnostr.PublishWithPool(ctx, pool, relays, evt)
+	_, err = relaypublish.PublishToAny(ctx, pool, relays, evt)
 	if err != nil {
 		return nil, fmt.Errorf("contextvm publish request: %w", err)
-	}
-	if accepted == 0 {
-		return nil, fmt.Errorf("contextvm publish request: no relay accepted request")
 	}
 
 	return awaitContextVMCompletion(ctx, keyer, serverPK, requestID, respCh, closedCh)
 }
 
-func awaitContextVMCompletion(ctx context.Context, keyer nostr.Keyer, serverPK nostr.PubKey, requestID string, respCh <-chan nostr.RelayEvent, closedCh <-chan nostr.RelayClosed) (json.RawMessage, error) {
+func awaitContextVMCompletion(ctx context.Context, keyer nostr.Keyer, serverPK nostr.PubKey, requestID string, respCh <-chan nostr.RelayEvent, closedCh <-chan relaypool.RelayClosed) (json.RawMessage, error) {
 	var lastContentErr error
 	var closedReasons []string
 	for {
@@ -509,7 +508,7 @@ func eventReferencesRequest(ev nostr.Event, requestID string) bool {
 	return false
 }
 
-func formatRelayClosed(closed nostr.RelayClosed) string {
+func formatRelayClosed(closed relaypool.RelayClosed) string {
 	relay := "unknown relay"
 	if closed.Relay != nil && strings.TrimSpace(closed.Relay.URL) != "" {
 		relay = closed.Relay.URL

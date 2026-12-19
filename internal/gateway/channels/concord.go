@@ -23,6 +23,8 @@ import (
 	nostrmeta "metiq/internal/nostr/metadata"
 	okpublish "metiq/internal/nostr/publish"
 	nostruntime "metiq/internal/nostr/runtime"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 const (
@@ -415,7 +417,7 @@ type ConcordChannel struct {
 	channelName           string
 	channelID             string
 	relays                []string
-	pool                  *nostr.Pool
+	pool                  *relaypool.Pool
 	publisher             okpublish.Publisher
 	ownsPool              bool
 	keyer                 nostr.Keyer
@@ -464,7 +466,7 @@ func NewConcordChannel(parent context.Context, opts ConcordChannelOptions) (*Con
 		return nil, fmt.Errorf("at least one relay is required for concord channel")
 	}
 	var keyer nostr.Keyer
-	var pool *nostr.Pool
+	var pool *relaypool.Pool
 	ownsPool := false
 	if opts.Hub != nil {
 		keyer, pool = opts.Hub.Keyer(), opts.Hub.Pool()

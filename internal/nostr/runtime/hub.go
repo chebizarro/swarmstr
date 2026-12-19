@@ -18,6 +18,8 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // DefaultSinceJitter is the duration subtracted from the Since timestamp
@@ -28,7 +30,7 @@ const DefaultSinceJitter = 30 * time.Second
 // NewHub and pass it to every subsystem (channels, tools, buses) so they all
 // share the same WebSocket connections.
 type NostrHub struct {
-	pool     *nostr.Pool
+	pool     *relaypool.Pool
 	keyer    nostr.Keyer
 	pubkey   nostr.PubKey
 	selector *RelaySelector
@@ -101,7 +103,7 @@ func NewHub(ctx context.Context, keyer nostr.Keyer, selector *RelaySelector) (*N
 
 // Pool returns the shared Pool.  Subsystems that need low-level access (e.g.
 // DM buses doing NIP-17 gift wrapping) can use this directly.
-func (h *NostrHub) Pool() *nostr.Pool { return h.pool }
+func (h *NostrHub) Pool() *relaypool.Pool { return h.pool }
 
 // Keyer returns the hub's signing keyer.
 func (h *NostrHub) Keyer() nostr.Keyer { return h.keyer }
@@ -296,7 +298,7 @@ func (h *NostrHub) Subscriptions() []SubInfo {
 
 // Publish publishes an event to the given relays using the shared pool.
 // The event should already be signed.  Returns results as they arrive.
-func (h *NostrHub) Publish(ctx context.Context, relays []string, evt nostr.Event) <-chan nostr.PublishResult {
+func (h *NostrHub) Publish(ctx context.Context, relays []string, evt nostr.Event) <-chan relaypool.PublishResult {
 	if len(relays) == 0 {
 		relays = h.WriteRelays()
 	}

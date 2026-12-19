@@ -11,14 +11,12 @@ import (
 	"sync"
 	"time"
 
-	nostr "fiatjaf.com/nostr"
-
 	"metiq/internal/agent"
+	"metiq/internal/nostr/relaypool"
 )
 
-var ensureRelay = func(pool *nostr.Pool, relayURL string) error {
-	_, err := pool.EnsureRelay(relayURL)
-	return err
+var ensureRelay = func(pool *relaypool.Pool, relayURL string) error {
+	return pool.CheckRelay(context.Background(), relayURL)
 }
 
 // NostrRelayToolOpts holds the relay tool configuration.
@@ -59,7 +57,7 @@ func NostrRelayPingTool() agent.ToolFunc {
 		ctx2, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 
-		pool := nostr.NewPool()
+		pool := relaypool.NewPool()
 		defer pool.Close("ping done")
 
 		ensureRelayFn := ensureRelay
@@ -191,7 +189,7 @@ func NostrRelayScoreTool() agent.ToolFunc {
 
 		// Use a single shared pool for all relay dials to avoid creating
 		// 20 heavyweight pools concurrently.
-		pool := nostr.NewPool()
+		pool := relaypool.NewPool()
 		defer pool.Close("relay_score done")
 
 		// Limit concurrency to 5 simultaneous dials.
@@ -230,7 +228,7 @@ func NostrRelayScoreTool() agent.ToolFunc {
 //   - Latency bonus: up to 30 points (≤100ms=30, ≤500ms=20, ≤1s=10, ≤3s=5, >3s=0)
 //   - NIP-11 available: 10 points
 //   - NIP count bonus: up to 20 points (1 point per supported NIP, capped at 20)
-func scoreRelay(ctx context.Context, pool *nostr.Pool, relayURL string, httpClient *http.Client) relayScoreResult {
+func scoreRelay(ctx context.Context, pool *relaypool.Pool, relayURL string, httpClient *http.Client) relayScoreResult {
 	result := relayScoreResult{URL: relayURL}
 
 	// Ping: WebSocket connect with enforced timeout via select.
@@ -240,7 +238,7 @@ func scoreRelay(ctx context.Context, pool *nostr.Pool, relayURL string, httpClie
 
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := pool.EnsureRelay(relayURL)
+		err := pool.CheckRelay(pingCtx, relayURL)
 		errCh <- err
 	}()
 

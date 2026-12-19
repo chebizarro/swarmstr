@@ -25,6 +25,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/plugins/installer"
 )
@@ -74,13 +75,13 @@ type PluginEntry struct {
 // Registry provides search, fetch, verify, and install operations for
 // Nostr-native plugins.
 type Registry struct {
-	pool   *nostr.Pool
+	pool   *relaypool.Pool
 	relays []string
 }
 
 // NewRegistry creates a Registry using a fresh pool pointed at relays.
 func NewRegistry(relays []string) *Registry {
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	return &Registry{pool: pool, relays: relays}
 }
 

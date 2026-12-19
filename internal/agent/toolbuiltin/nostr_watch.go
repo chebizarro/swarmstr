@@ -16,6 +16,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 
 	"metiq/internal/agent"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
@@ -72,43 +73,43 @@ type WatchDelivery func(sessionID, name string, event map[string]any)
 // WatchSpec is a JSON-serializable snapshot of a watch subscription.
 // It captures everything needed to restart the watch after a daemon restart.
 type WatchSpec struct {
-	Name      string         `json:"name"`
-	SessionID string         `json:"session_id"`
-	FilterRaw map[string]any `json:"filter"` // original args for buildNostrFilter
-	Relays    []string       `json:"relays"`
-	ExplicitRelays bool      `json:"explicit_relays,omitempty"`
-	TTLSec    int            `json:"ttl_seconds"`
-	MaxEvents int            `json:"max_events"`
-	Received  int            `json:"received"`
-	CreatedAt int64          `json:"created_at"` // unix seconds
-	Deadline  int64          `json:"deadline"`   // unix seconds, when TTL expires
+	Name           string         `json:"name"`
+	SessionID      string         `json:"session_id"`
+	FilterRaw      map[string]any `json:"filter"` // original args for buildNostrFilter
+	Relays         []string       `json:"relays"`
+	ExplicitRelays bool           `json:"explicit_relays,omitempty"`
+	TTLSec         int            `json:"ttl_seconds"`
+	MaxEvents      int            `json:"max_events"`
+	Received       int            `json:"received"`
+	CreatedAt      int64          `json:"created_at"` // unix seconds
+	Deadline       int64          `json:"deadline"`   // unix seconds, when TTL expires
 }
 
 // watchEntry is a single active subscription.
 type watchEntry struct {
-	name      string
-	sessionID string
-	cancel    context.CancelFunc
-	done      chan struct{}
-	createdAt time.Time
-	mu        sync.Mutex
-	maxEvents int
-	received  int
-	filterRaw map[string]any // original filter args for persistence
-	relays    []string       // resolved relays for persistence
-	relaysMu  sync.RWMutex   // protects relays during rebind
-	explicitRelays bool      // true if the watch was created with explicit relays
-	rebindCh  chan struct{}  // signals the watch loop to restart with new relays
-	ttlSec    int            // original TTL for persistence
-	deadline  time.Time      // absolute expiry
+	name           string
+	sessionID      string
+	cancel         context.CancelFunc
+	done           chan struct{}
+	createdAt      time.Time
+	mu             sync.Mutex
+	maxEvents      int
+	received       int
+	filterRaw      map[string]any // original filter args for persistence
+	relays         []string       // resolved relays for persistence
+	relaysMu       sync.RWMutex   // protects relays during rebind
+	explicitRelays bool           // true if the watch was created with explicit relays
+	rebindCh       chan struct{}  // signals the watch loop to restart with new relays
+	ttlSec         int            // original TTL for persistence
+	deadline       time.Time      // absolute expiry
 }
 
 // WatchRegistry manages active named subscriptions.
 type WatchRegistry struct {
-	mu      sync.Mutex
-	entries map[string]*watchEntry // key: name
+	mu       sync.Mutex
+	entries  map[string]*watchEntry   // key: name
 	stopping map[string]chan struct{} // key: name -> done channel
-	hubFunc func() *nostruntime.NostrHub
+	hubFunc  func() *nostruntime.NostrHub
 }
 
 // NewWatchRegistry creates an empty WatchRegistry.
@@ -160,18 +161,18 @@ func (r *WatchRegistry) start(
 	now := time.Now()
 	subCtx, cancel := context.WithTimeout(ctx, ttl)
 	entry := &watchEntry{
-		name:      name,
-		sessionID: sessionID,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		createdAt: now,
-		maxEvents: maxEvents,
-		filterRaw: filterRaw,
-		relays:    relays,
+		name:           name,
+		sessionID:      sessionID,
+		cancel:         cancel,
+		done:           make(chan struct{}),
+		createdAt:      now,
+		maxEvents:      maxEvents,
+		filterRaw:      filterRaw,
+		relays:         relays,
 		explicitRelays: explicitRelays,
-		rebindCh:  make(chan struct{}, 1),
-		ttlSec:    int(ttl.Seconds()),
-		deadline:  now.Add(ttl),
+		rebindCh:       make(chan struct{}, 1),
+		ttlSec:         int(ttl.Seconds()),
+		deadline:       now.Add(ttl),
 	}
 	r.entries[name] = entry
 
@@ -289,16 +290,16 @@ func (r *WatchRegistry) Specs() []WatchSpec {
 		explicit := e.explicitRelays
 		e.mu.Unlock()
 		out = append(out, WatchSpec{
-			Name:      name,
-			SessionID: sessionID,
-			FilterRaw: filterRaw,
-			Relays:    relays,
+			Name:           name,
+			SessionID:      sessionID,
+			FilterRaw:      filterRaw,
+			Relays:         relays,
 			ExplicitRelays: explicit,
-			TTLSec:    ttlSec,
-			MaxEvents: maxEvents,
-			Received:  received,
-			CreatedAt: createdAt,
-			Deadline:  deadline,
+			TTLSec:         ttlSec,
+			MaxEvents:      maxEvents,
+			Received:       received,
+			CreatedAt:      createdAt,
+			Deadline:       deadline,
 		})
 	}
 	return out
@@ -362,19 +363,19 @@ func (r *WatchRegistry) startRestored(
 
 	subCtx, cancel := context.WithTimeout(ctx, ttl)
 	entry := &watchEntry{
-		name:      spec.Name,
-		sessionID: spec.SessionID,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		createdAt: time.Unix(spec.CreatedAt, 0),
-		maxEvents: spec.MaxEvents,
-		received:  spec.Received,
-		filterRaw: spec.FilterRaw,
-		relays:    spec.Relays,
+		name:           spec.Name,
+		sessionID:      spec.SessionID,
+		cancel:         cancel,
+		done:           make(chan struct{}),
+		createdAt:      time.Unix(spec.CreatedAt, 0),
+		maxEvents:      spec.MaxEvents,
+		received:       spec.Received,
+		filterRaw:      spec.FilterRaw,
+		relays:         spec.Relays,
 		explicitRelays: spec.ExplicitRelays,
-		rebindCh:  make(chan struct{}, 1),
-		ttlSec:    spec.TTLSec,
-		deadline:  time.Unix(spec.Deadline, 0),
+		rebindCh:       make(chan struct{}, 1),
+		ttlSec:         spec.TTLSec,
+		deadline:       time.Unix(spec.Deadline, 0),
 	}
 	r.entries[spec.Name] = entry
 
@@ -434,7 +435,7 @@ func applyWatchSinceJitter(filter nostr.Filter) nostr.Filter {
 // back to raw pool.SubscribeMany.
 func (r *WatchRegistry) runWatchLoop(
 	ctx context.Context,
-	pool *nostr.Pool,
+	pool *relaypool.Pool,
 	entry *watchEntry,
 	filter nostr.Filter,
 	relays []string,
@@ -476,7 +477,7 @@ func (r *WatchRegistry) runWatchLoop(
 
 func (r *WatchRegistry) runRawWatch(
 	ctx context.Context,
-	pool *nostr.Pool,
+	pool *relaypool.Pool,
 	entry *watchEntry,
 	filter nostr.Filter,
 	relays []string,

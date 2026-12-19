@@ -53,6 +53,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip29"
 
+	"metiq/internal/nostr/relaypool"
 	runtime "metiq/internal/nostr/runtime"
 	identity "metiq/internal/session/identity"
 	"metiq/internal/store/state"
@@ -268,7 +269,7 @@ func TestParityMatrix_TaskEchoSuppression(t *testing.T) {
 // R3 ACK conversion, reference: ocn-te2. Rooms convert targeted ACKs by
 // default; ackAsReaction=false opts out, and substantive text remains chat.
 func TestParityMatrix_ACKConversion(t *testing.T) {
-	publisher := &channelFakePublisher{results: []nostr.PublishResult{{RelayURL: "wss://relay.test"}}}
+	publisher := &channelFakePublisher{results: []relaypool.PublishResult{{RelayURL: "wss://relay.test"}}}
 	defaultPolicy := ResolveNostrRoomPolicy(nil)
 	ch := &NIP29GroupChannel{
 		gad:           nip29.GroupAddress{Relay: "wss://relay.test", ID: "room"},
@@ -301,7 +302,7 @@ func TestParityMatrix_ACKConversion(t *testing.T) {
 // unbacked/fabricated promise is rewritten while a concrete handle that
 // resolves against live room state is durably correlated and preserved.
 func TestParityMatrix_CommitmentEnforcement(t *testing.T) {
-	publisher := &channelFakePublisher{results: []nostr.PublishResult{{RelayURL: "wss://relay.test"}}}
+	publisher := &channelFakePublisher{results: []relaypool.PublishResult{{RelayURL: "wss://relay.test"}}}
 	policy := ResolveNostrRoomPolicy(map[string]any{"taskFlows": true})
 	if !policy.CommitmentEnforcement || ResolveNostrRoomPolicy(map[string]any{"taskFlows": true, "commitmentEnforcement": false}).CommitmentEnforcement {
 		t.Fatal("R4: taskFlows rooms must enforce by default with an explicit opt-out")

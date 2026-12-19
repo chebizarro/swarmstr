@@ -19,6 +19,8 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // ProfilePublisherOptions configures the profile publisher.
@@ -26,7 +28,7 @@ type ProfilePublisherOptions struct {
 	// Keyer is used to sign kind:0 events. Required.
 	Keyer nostr.Keyer
 	// Pool is the shared relay pool. If nil, a dedicated pool is created.
-	Pool *nostr.Pool
+	Pool *relaypool.Pool
 	// Relays is the initial set of relay URLs to publish to.
 	Relays []string
 	// Profile is the initial desired profile fields (from config extra.profile).
@@ -41,7 +43,7 @@ type ProfilePublisherOptions struct {
 // ProfilePublisher manages routine kind:0 profile metadata publishing.
 type ProfilePublisher struct {
 	mu        sync.Mutex
-	pool      *nostr.Pool
+	pool      *relaypool.Pool
 	ownsPool  bool
 	keyer     nostr.Keyer
 	pubkey    nostr.PubKey

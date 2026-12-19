@@ -12,6 +12,8 @@ import (
 
 	nostrmeta "metiq/internal/nostr/metadata"
 	nostruntime "metiq/internal/nostr/runtime"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // Communikey event kinds from NIP-CAS-0007. They are kept local because the
@@ -482,7 +484,7 @@ type CommunikeyChannel struct {
 	id           string
 	community    string
 	relays       []string
-	pool         *nostr.Pool
+	pool         *relaypool.Pool
 	ownsPool     bool
 	chat         *NIP29GroupChannel
 	auth         *communikeyAuthorization
@@ -516,7 +518,7 @@ func NewCommunikeyChannel(parent context.Context, opts CommunikeyChannelOptions)
 	}
 
 	var keyer nostr.Keyer
-	var pool *nostr.Pool
+	var pool *relaypool.Pool
 	ownsPool := false
 	if opts.Hub != nil {
 		keyer = opts.Hub.Keyer()

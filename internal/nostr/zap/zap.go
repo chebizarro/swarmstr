@@ -26,6 +26,8 @@ import (
 	"github.com/btcsuite/btcd/btcutil/bech32"
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/lightningnetwork/lnd/zpay32"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // ─── LNURL-pay helpers ────────────────────────────────────────────────────────
@@ -270,7 +272,7 @@ func StartReceiver(ctx context.Context, opts ReceiveOpts) (context.CancelFunc, e
 	}
 
 	ctx2, cancel := context.WithCancel(ctx)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	f := nostr.Filter{
 		Kinds: []nostr.Kind{9735},

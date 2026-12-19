@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"metiq/internal/nostr/events"
 	"metiq/internal/nostr/publish"
+	"metiq/internal/nostr/relaypool"
 	"metiq/internal/testutil"
 )
 
@@ -21,10 +22,12 @@ func TestNIP01LimitZeroAndEmptyFilters(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	kp := testutil.NewTestKeyPair(t)
-	relay := testutil.MustRelayConnect(t, testutil.NewTestRelay(t))
+	url := testutil.NewTestRelay(t)
+	pool := relaypool.NewPool()
+	defer pool.Close("test done")
 	old := nostr.Event{Kind: nostr.KindTextNote, CreatedAt: nostr.Now(), Content: "stored"}
 	kp.SignEvent(t, &old)
-	if err := relay.Publish(ctx, old); err != nil {
+	if err := pool.PublishRelay(ctx, url, old).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, raw := range []string{`{"kinds":[]}`, `{"authors":[]}`, `{"ids":[]}`, `{"#p":[]}`} {
@@ -36,10 +39,7 @@ func TestNIP01LimitZeroAndEmptyFilters(t *testing.T) {
 			t.Fatalf("%s matched stored event", raw)
 		}
 	}
-	sub, err := relay.Subscribe(ctx, nostr.Filter{Kinds: []nostr.Kind{nostr.KindTextNote}, Authors: []nostr.PubKey{kp.PublicKey}, LimitZero: true}, nostr.SubscriptionOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sub := pool.SubscribeRelay(ctx, url, nostr.Filter{Kinds: []nostr.Kind{nostr.KindTextNote}, Authors: []nostr.PubKey{kp.PublicKey}, LimitZero: true})
 	defer sub.Unsub()
 	select {
 	case ev := <-sub.Events:
@@ -50,7 +50,7 @@ func TestNIP01LimitZeroAndEmptyFilters(t *testing.T) {
 	}
 	live := nostr.Event{Kind: nostr.KindTextNote, CreatedAt: nostr.Now(), Content: "live"}
 	kp.SignEvent(t, &live)
-	if err := relay.Publish(ctx, live); err != nil {
+	if err := pool.PublishRelay(ctx, url, live).Error; err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -85,7 +85,7 @@ func TestNIP01OKAndClosedReasons(t *testing.T) {
 	}
 }
 
-// This fixture verifies the pinned client's reactive AUTH fallback, not pre-AUTH privacy.
+// This fixture verifies the pool's reactive AUTH fallback, not pre-AUTH privacy.
 func TestNIP42ChallengeBoundNIP78Retry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -169,7 +169,6 @@ func TestNIP42ChallengeBoundNIP78Retry(t *testing.T) {
 		t.Fatalf("relay info: %+v, %v", info, err)
 	}
 	pool := NewPoolNIP42(kp.Keyer)
-	pool.RelayOptions.AuthHandler = nil // isolate the on-rejection path from eager AUTH
 	defer pool.Close("test done")
 	report, err := publish.PublishToAny(ctx, pool, []string{url}, evt)
 	if err != nil || report.Accepted != 1 {
@@ -182,7 +181,7 @@ func TestNIP92ProfileImageMetadataWire(t *testing.T) {
 	defer cancel()
 	url := testutil.NewTestRelay(t)
 	kp := testutil.NewTestKeyPair(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	defer pool.Close("test done")
 	const image = "https://example.test/picture"
 	ev := nostr.Event{Kind: nostr.KindProfileMetadata, CreatedAt: nostr.Now() - 1, Content: `{"picture":"` + image + `"}`}

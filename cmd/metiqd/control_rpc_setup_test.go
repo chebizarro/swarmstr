@@ -16,6 +16,7 @@ import (
 	"metiq/internal/config"
 	"metiq/internal/gateway/methods"
 	gatewayws "metiq/internal/gateway/ws"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
 )
@@ -43,11 +44,11 @@ func testOnboardingOptions(t *testing.T) (onboardingServiceOptions, *atomic.Int3
 		ProbeRelay: func(_ context.Context, relay string) nostruntime.RelayHealthResult {
 			return nostruntime.RelayHealthResult{URL: relay, Reachable: true}
 		},
-		PublishNIP65: func(context.Context, *nostr.Pool, nostr.Keyer, []string, []string, []string) (string, error) {
+		PublishNIP65: func(context.Context, *relaypool.Pool, nostr.Keyer, []string, []string, []string) (string, error) {
 			nip65Calls.Add(1)
 			return strings.Repeat("1", 64), nil
 		},
-		PublishAdvert: func(context.Context, *nostr.Pool, nostr.Keyer, []string, nostruntime.FIPSOverlayAdvert) (string, error) {
+		PublishAdvert: func(context.Context, *relaypool.Pool, nostr.Keyer, []string, nostruntime.FIPSOverlayAdvert) (string, error) {
 			advertCalls.Add(1)
 			return strings.Repeat("2", 64), nil
 		},

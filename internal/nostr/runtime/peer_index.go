@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	nostr "fiatjaf.com/nostr"
+	"metiq/internal/nostr/relaypool"
 )
 
 // PeerAgentVerdict is the index's answer for a pubkey.
@@ -432,7 +432,7 @@ func (idx *PeerAgentIndex) Close() {
 // FetchIdentityBoundProfile. It reads a member's identity-bound kind:0 and
 // reports whether they self-attest as a bot. Returns (nil, nil) when no valid
 // profile is published (member stays Unknown / negative in the index).
-func NewRelayProfileFetcher(pool *nostr.Pool, relays []string, timeout time.Duration) func(string) (*PeerProfileFacts, error) {
+func NewRelayProfileFetcher(pool *relaypool.Pool, relays []string, timeout time.Duration) func(string) (*PeerProfileFacts, error) {
 	if timeout <= 0 {
 		timeout = defaultRelayProfileTimeout
 	}

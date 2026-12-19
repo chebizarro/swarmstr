@@ -10,6 +10,7 @@ import (
 
 	"fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip22"
+	"metiq/internal/nostr/relaypool"
 	"metiq/internal/testutil"
 
 	"metiq/internal/agent"
@@ -42,15 +43,11 @@ func TestNIP09DeleteRequestWire(t *testing.T) {
 	owner := testutil.NewTestKeyPair(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	defer pool.Close("test done")
-	relay, err := pool.EnsureRelay(url)
-	if err != nil {
-		t.Fatal(err)
-	}
 	target := nostr.Event{Kind: nostr.KindTextNote, CreatedAt: nostr.Now() - 1, Content: "fixture target"}
 	owner.SignEvent(t, &target)
-	if err := relay.Publish(ctx, target); err != nil {
+	if err := pool.PublishRelay(ctx, url, target).Error; err != nil {
 		t.Fatal(err)
 	}
 	fetch := func(filter nostr.Filter) []nostr.Event {
@@ -69,7 +66,7 @@ func TestNIP09DeleteRequestWire(t *testing.T) {
 	}
 	tools := agent.NewToolRegistry()
 	RegisterNIPTools(tools, NostrToolOpts{Keyer: owner.Keyer, Relays: []string{url}})
-	_, err = tools.Execute(ctx, agent.ToolCall{Name: "nostr_event_delete", Args: map[string]any{"ids": []any{target.ID.Hex()}, "reason": "fixture removal"}})
+	_, err := tools.Execute(ctx, agent.ToolCall{Name: "nostr_event_delete", Args: map[string]any{"ids": []any{target.ID.Hex()}, "reason": "fixture removal"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +90,7 @@ func TestNIP22KindOneReplyWire(t *testing.T) {
 	if p, ok := nip22.GetThreadRoot(legacy).(nostr.EventPointer); !ok || p.ID != root.ID {
 		t.Fatal("legacy root ID no longer readable")
 	}
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	defer pool.Close("test done")
 	tools := agent.NewToolRegistry()
 	RegisterNIPTools(tools, NostrToolOpts{Keyer: author.Keyer, Relays: []string{url}})

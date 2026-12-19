@@ -80,19 +80,18 @@ func TestPeerIndex_NoProfileIsUnknownNotBot(t *testing.T) {
 
 func TestPeerIndex_FetchErrorIsUnknown(t *testing.T) {
 	key := hexPub()
-	var errCount int32
+	reported := make(chan struct{})
 	idx, _ := NewPeerAgentIndex(PeerAgentIndexOptions{
 		FetchProfile: func(string) (*PeerProfileFacts, error) { return nil, fmt.Errorf("relay down") },
-		OnError:      func(error, string) { atomic.AddInt32(&errCount, 1) },
+		OnError:      func(error, string) { close(reported) },
 	})
 	defer idx.Close()
 
 	if v := idx.Resolve(key); v != VerdictUnknown {
 		t.Errorf("fetch error: got %v, want unknown", v)
 	}
-	if atomic.LoadInt32(&errCount) == 0 {
-		t.Error("expected OnError to be reported")
-	}
+	// Resolve unblocks before the worker invokes the asynchronous OnError.
+	receiveBeforeTestDeadline(t, reported, "peer-index OnError")
 }
 
 // A once-bot key that later goes stale must degrade to Unknown, not stay Bot.

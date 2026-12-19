@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // Subscription is a long-lived event stream. Closed reports relay CLOSED
@@ -22,15 +24,13 @@ type Transport interface {
 	Publish(context.Context, []string, nostr.Event) error
 }
 
-// PoolTransport adapts a nostr.Pool and verifies relay OK results.
-type PoolTransport struct{ Pool *nostr.Pool }
+// PoolTransport adapts a relaypool.Pool and verifies relay OK results.
+type PoolTransport struct{ Pool *relaypool.Pool }
 
-func NewPoolTransport(pool *nostr.Pool, clientKey nostr.SecretKey) *PoolTransport {
+func NewPoolTransport(pool *relaypool.Pool, clientKey nostr.SecretKey) *PoolTransport {
 	if pool == nil {
-		pool = nostr.NewPool()
-		pool.StartPenaltyBox()
+		pool = relaypool.NewPool()
 		pool.AuthRequiredHandler = func(_ context.Context, event *nostr.Event) error { return event.Sign(clientKey) }
-		pool.RelayOptions.AuthHandler = func(_ context.Context, _ *nostr.Relay, event *nostr.Event) error { return event.Sign(clientKey) }
 	}
 	return &PoolTransport{Pool: pool}
 }
@@ -68,7 +68,8 @@ func (t *PoolTransport) Subscribe(ctx context.Context, relays []string, filter n
 				}
 				select {
 				case errs <- fmt.Errorf("NIP-46 subscription CLOSED by %s: %s", relay, rc.Reason):
-				default:
+				case <-ctx.Done():
+					return
 				}
 			case <-ctx.Done():
 				return

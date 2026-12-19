@@ -3,7 +3,7 @@ package runtime
 import (
 	"context"
 
-	nostr "fiatjaf.com/nostr"
+	"metiq/internal/nostr/relaypool"
 )
 
 // ControlRequestRelayCandidates returns the deterministic relay set for a
@@ -13,7 +13,7 @@ import (
 //   - publish to the caller's write relays
 //   - also publish to the target's read relays
 //   - fall back to the configured query relays when NIP-65 data is unavailable
-func ControlRequestRelayCandidates(ctx context.Context, selector *RelaySelector, pool *nostr.Pool, queryRelays []string, callerPubKey, targetPubKey string) []string {
+func ControlRequestRelayCandidates(ctx context.Context, selector *RelaySelector, pool *relaypool.Pool, queryRelays []string, callerPubKey, targetPubKey string) []string {
 	return mergeControlRelayGroups(
 		controlAuthorPublishRelays(ctx, selector, pool, queryRelays, callerPubKey),
 		controlTargetReadRelays(ctx, selector, pool, queryRelays, targetPubKey),
@@ -28,7 +28,7 @@ func ControlRequestRelayCandidates(ctx context.Context, selector *RelaySelector,
 //   - then publish to the responder's write relays
 //   - then to the requester's read relays
 //   - fall back to the configured query relays when NIP-65 data is unavailable
-func ControlResponseRelayCandidates(ctx context.Context, selector *RelaySelector, pool *nostr.Pool, queryRelays []string, responderPubKey, requesterPubKey, preferredRelay string) []string {
+func ControlResponseRelayCandidates(ctx context.Context, selector *RelaySelector, pool *relaypool.Pool, queryRelays []string, responderPubKey, requesterPubKey, preferredRelay string) []string {
 	base := mergeControlRelayGroups(
 		controlAuthorPublishRelays(ctx, selector, pool, queryRelays, responderPubKey),
 		controlTargetReadRelays(ctx, selector, pool, queryRelays, requesterPubKey),
@@ -39,7 +39,7 @@ func ControlResponseRelayCandidates(ctx context.Context, selector *RelaySelector
 // ControlResponseListenRelayCandidates returns the relays a requester should
 // listen on for a control response from responderPubKey after publishing the
 // request on requestRelays.
-func ControlResponseListenRelayCandidates(ctx context.Context, selector *RelaySelector, pool *nostr.Pool, queryRelays []string, responderPubKey, requesterPubKey string, requestRelays []string) []string {
+func ControlResponseListenRelayCandidates(ctx context.Context, selector *RelaySelector, pool *relaypool.Pool, queryRelays []string, responderPubKey, requesterPubKey string, requestRelays []string) []string {
 	return mergeControlRelayGroups(
 		requestRelays,
 		controlAuthorPublishRelays(ctx, selector, pool, queryRelays, responderPubKey),
@@ -47,7 +47,7 @@ func ControlResponseListenRelayCandidates(ctx context.Context, selector *RelaySe
 	)
 }
 
-func controlAuthorPublishRelays(ctx context.Context, selector *RelaySelector, pool *nostr.Pool, queryRelays []string, authorPubKey string) []string {
+func controlAuthorPublishRelays(ctx context.Context, selector *RelaySelector, pool *relaypool.Pool, queryRelays []string, authorPubKey string) []string {
 	if selector == nil {
 		return sanitizeRelayList(queryRelays)
 	}
@@ -62,7 +62,7 @@ func controlAuthorPublishRelays(ctx context.Context, selector *RelaySelector, po
 	return sanitizeRelayList(selector.RelaysForPublishingAsAuthor(ctx, pool, queryRelays, authorPubKey))
 }
 
-func controlTargetReadRelays(ctx context.Context, selector *RelaySelector, pool *nostr.Pool, queryRelays []string, targetPubKey string) []string {
+func controlTargetReadRelays(ctx context.Context, selector *RelaySelector, pool *relaypool.Pool, queryRelays []string, targetPubKey string) []string {
 	if selector == nil {
 		return sanitizeRelayList(queryRelays)
 	}
