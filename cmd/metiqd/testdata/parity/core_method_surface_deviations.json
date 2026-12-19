@@ -3,6 +3,8 @@
   "captured_at": "2026-12-18",
   "accepted_missing_methods": [],
   "accepted_additional_methods": [
+    "operator.input.list",
+    "operator.input.resolve",
     "acp.dispatch",
     "acp.manager.status",
     "acp.peers",

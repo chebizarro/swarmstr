@@ -90,6 +90,7 @@ func (h controlRPCHandler) handleAgentRPC(ctx context.Context, in nostruntime.Co
 		runID := fmt.Sprintf("run-%d", time.Now().UnixNano())
 		snapshot := agentJobs.Begin(runID, req.SessionID)
 		ctrl := currentAgentRunController()
+		ctrl.inputOwner = gatewayws.CaptureOperatorInputOwner(ctx)
 		if ctrl.jobs == nil {
 			ctrl.jobs = agentJobs
 		}

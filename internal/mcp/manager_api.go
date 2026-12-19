@@ -94,6 +94,12 @@ func (m *Manager) CallTool(ctx context.Context, serverName, toolName string, arg
 	}
 	defer m.wg.Done()
 
+	if ctx != nil && conn.callbackConfig != nil {
+		if opts, ok := ctx.Value(callbackOptionsKey{}).(CallbackOptions); ok {
+			opts.Identity.Server, opts.Identity.Tool = serverName, toolName
+			return m.callAttended(ctx, *conn.callbackConfig, arguments, opts, false)
+		}
+	}
 	result, err := conn.callTool(ctx, &mcp.CallToolParams{
 		Name:      toolName,
 		Arguments: arguments,

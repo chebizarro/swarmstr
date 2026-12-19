@@ -554,6 +554,7 @@ var adminDispatchRegistry = []struct {
 		MethodMcpAppListResourceTpls,
 		MethodMcpAppReadResource,
 		MethodMcpAppCallTool,
+		MethodOperatorInputList, MethodOperatorInputResolve,
 		MethodMcpAppUpdateModelContext,
 		MethodConversationsList,
 		MethodConversationsSend,
