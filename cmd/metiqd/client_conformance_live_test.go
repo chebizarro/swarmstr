@@ -1,0 +1,285 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"metiq/internal/gateway/protocol"
+	"metiq/internal/gateway/protocol/contractfixture"
+	"metiq/pkg/metiqclient"
+)
+
+// Process startup barrier with a bounded diagnostic tail. No probe loop.
+type conformanceDaemonLog struct {
+	mu    sync.Mutex
+	tail  []byte
+	ready chan struct{}
+	once  sync.Once
+}
+
+func (b *conformanceDaemonLog) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tail = append(b.tail, p...)
+	if bytes.Contains(b.tail, []byte("metiqd running pubkey=")) {
+		b.once.Do(func() { close(b.ready) })
+	}
+	if len(b.tail) > 32768 {
+		b.tail = append([]byte(nil), b.tail[len(b.tail)-32768:]...)
+	}
+	return len(p), nil
+}
+func (b *conformanceDaemonLog) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.tail)
+}
+
+func TestLiveGatewayClientConformance(t *testing.T) {
+	bin := os.Getenv("METIQ_CONFORMANCE_DAEMON")
+	if bin == "" {
+		t.Skip("run scripts/client-conformance.sh go to build and exercise metiqd")
+	}
+	if !filepath.IsAbs(bin) {
+		t.Fatal("fixture daemon binary must be absolute")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	t.Cleanup(cancel)
+	relay := newLocalNostrRelay(t)
+	t.Cleanup(relay.Close)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct{ Stream bool }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.Stream {
+			http.Error(w, "expected streaming fixture request", 400)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"contract \"},\"finish_reason\":null}]}\n\n")
+		w.(http.Flusher).Flush()
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(provider.Close)
+	root := filepath.Join(t.TempDir(), "metiq-parity-agent=w2-gateway-families")
+	for _, dir := range []string{"home/.metiq", "config", "state", "cache", "workspace"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signer := bootstrapFixtureSigner(42)
+	pub, err := signer.PublicKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deviceID := protocol.DeviceIDFromRawPublicKey(pub)
+	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	bootPath := filepath.Join(root, "home/.metiq/bootstrap.json")
+	cfgPath := filepath.Join(root, "home/.metiq/config.json")
+	boot, err := json.Marshal(map[string]any{"private_key": randomSecretKeyHex(t), "relays": []string{relay.URL()}, "admin_listen_addr": "127.0.0.1:0", "gateway_ws_listen_addr": addr, "gateway_ws_token": "contract-fixture-shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bootPath, boot, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := liveHarnessConfigJSONWithApprovals(relay.URL(), "lmstudio/contract-test", filepath.Join(root, "workspace"), true, deviceID, nil, []string{"my_identity"})
+	cfg = strings.Replace(cfg, "http://localhost:1234/v1", provider.URL+"/v1", 1)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	log := &conformanceDaemonLog{ready: make(chan struct{})}
+	cmd := exec.CommandContext(ctx, bin, "--bootstrap", bootPath, "--config", cfgPath)
+	cmd.Dir = root
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + filepath.Join(root, "home"), "XDG_CONFIG_HOME=" + filepath.Join(root, "config"), "XDG_STATE_HOME=" + filepath.Join(root, "state"), "XDG_CACHE_HOME=" + filepath.Join(root, "cache"), "LANG=C", "METIQ_AGENT_PROVIDER=http", "METIQ_AGENT_HTTP_URL=" + provider.URL + "/unexpected-provider", "LMSTUDIO_BASE_URL=" + provider.URL + "/v1"}
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	process := make(chan struct{})
+	var processErr error
+	go func() { processErr = cmd.Wait(); close(process) }()
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		select {
+		case <-process:
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-process
+		}
+		if t.Failed() {
+			t.Logf("daemon tail: %s", log)
+		}
+	})
+	select {
+	case <-log.ready:
+	case <-process:
+		t.Fatalf("daemon exited before readiness: %v", processErr)
+	case <-ctx.Done():
+		t.Fatal("daemon did not announce readiness")
+	}
+	grants := []string{protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite, protocol.MethodScopeOperatorApprovals}
+	dial := func(creds metiqclient.Credentials, scopes []string, store func(context.Context, string) error, versions ...[2]int) *metiqclient.Client {
+		t.Helper()
+		var minProtocol, maxProtocol int
+		if len(versions) > 0 {
+			minProtocol, maxProtocol = versions[0][0], versions[0][1]
+		}
+		c, err := metiqclient.Dial(ctx, metiqclient.Options{
+			MinProtocol: minProtocol, MaxProtocol: maxProtocol,
+			Endpoint: "ws://" + addr + "/ws", Client: metiqclient.ClientMetadata{ID: "contract-live", Version: "test", Platform: "test", Mode: "cli"},
+			Role: "operator", Scopes: scopes, DeviceSigner: signer, Credentials: func(context.Context) (metiqclient.Credentials, error) { return creds, nil }, StoreDeviceToken: store,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	call := func(c *metiqclient.Client, method string, params any) json.RawMessage {
+		t.Helper()
+		raw, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.Call(ctx, method, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	issuer := dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+	validate := func(name string, out json.RawMessage) json.RawMessage {
+		t.Helper()
+		schema, err := contractfixture.Schema(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire any
+		if err := json.Unmarshal(out, &wire); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(wire); err != nil {
+			t.Fatalf("%s rejected live payload: %v", name, err)
+		}
+		return out
+	}
+	var pair struct{ Code string }
+	if err := json.Unmarshal(validate("PairCodeResult", call(issuer, "device.pair.code", map[string]any{"scopes": grants})), &pair); err != nil || pair.Code == "" {
+		t.Fatal("pairing code missing")
+	}
+	vault := filepath.Join(root, "device-fixture.token")
+	c := dial(metiqclient.Credentials{BootstrapToken: pair.Code}, grants, func(_ context.Context, token string) error { return os.WriteFile(vault, []byte(token), 0600) })
+	got := c.Features().Scopes
+	if len(got) != len(grants) {
+		t.Fatalf("unexpected device grants %v", got)
+	}
+	for _, s := range grants {
+		if !slices.Contains(got, s) {
+			t.Fatalf("missing grant %s", s)
+		}
+	}
+	if _, err := c.Call(ctx, "device.pair.code", json.RawMessage(`{"scopes":["operator.read"]}`)); err == nil {
+		t.Fatal("paired client acquired admin scope")
+	} else {
+		var rejection *metiqclient.GatewayError
+		if !errors.As(err, &rejection) || !strings.Contains(string(rejection.Details), "METHOD_SCOPE_REQUIRED") {
+			t.Fatalf("unexpected method rejection: %v", err)
+		}
+	}
+	names := []string{"chat", "exec.approval.requested", "exec.approval.resolved"}
+	subscribe := func(c *metiqclient.Client) *metiqclient.Subscription {
+		t.Helper()
+		sub, err := c.Subscribe(ctx, metiqclient.SubscriptionSpec{Events: names})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sub
+	}
+	events := subscribe(c)
+	var accepted struct {
+		RunID string `json:"run_id"`
+	}
+	if err := json.Unmarshal(call(c, "agent", map[string]any{"session_id": "contract-live", "message": "Say contract ok"}), &accepted); err != nil || accepted.RunID == "" {
+		t.Fatal("agent did not accept run")
+	}
+	var preview metiqclient.ChatPreview
+	for !preview.Terminal {
+		select {
+		case ev, ok := <-events.Events:
+			if !ok {
+				t.Fatalf("stream closed: %+v", events.State())
+			}
+			if ev.Name != "chat" {
+				continue
+			}
+			validate("Chat", ev.Payload)
+			chat, err := metiqclient.DecodeChatEvent(ev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if chat.RunID == accepted.RunID {
+				preview.Apply(chat)
+			}
+		case <-ctx.Done():
+			t.Fatal("no chat terminal")
+		}
+	}
+	if preview.Last.State != "final" || preview.Text != "contract ok" {
+		t.Fatalf("unexpected chat preview %+v", preview)
+	}
+	c.Close()
+	var requested struct{ ID string }
+	if err := json.Unmarshal(call(issuer, "exec.approval.request", map[string]any{"command": "/bin/echo fixture", "command_argv": []string{"/bin/echo", "fixture"}, "timeout_ms": 30000}), &requested); err != nil || requested.ID == "" {
+		t.Fatal("missing server-assigned approval ID")
+	}
+	approval := requested.ID
+	token, err := os.ReadFile(vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c = dial(metiqclient.Credentials{DeviceToken: string(token)}, grants, nil)
+	events = subscribe(c)
+	var pending []struct{ ID string }
+	if err := json.Unmarshal(validate("ApprovalListResult", call(c, "exec.approval.list", map[string]any{})), &pending); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(pending, func(p struct{ ID string }) bool { return p.ID == approval }) {
+		t.Fatal("reconnect omitted offline approval")
+	}
+	validate("ApprovalResolveResult", call(c, "exec.approval.resolve", map[string]any{"id": approval, "decision": "deny"}))
+	select {
+	case ev, ok := <-events.Events:
+		if !ok || ev.Name != "exec.approval.resolved" {
+			t.Fatalf("missing resolve event: %s", ev.Name)
+		}
+		validate("ApprovalResolved", ev.Payload)
+		var p struct{ ID, Decision string }
+		if err := json.Unmarshal(ev.Payload, &p); err != nil || p.ID != approval || p.Decision != "deny" {
+			t.Fatalf("wrong resolve event: %s", ev.Payload)
+		}
+	case <-ctx.Done():
+		t.Fatal("no approval resolution")
+	}
+	validate("SessionsListResult", call(c, "sessions.list", map[string]any{"limit": 10}))
+	legacy := dial(metiqclient.Credentials{DeviceToken: string(token)}, grants, nil, [2]int{1, 3})
+	if legacy.Features().Protocol != 3 {
+		t.Fatal("daemon no longer negotiates legacy CLI v3")
+	}
+	validate("SessionsListResult", call(legacy, "sessions.list", map[string]any{"limit": 10}))
+}
