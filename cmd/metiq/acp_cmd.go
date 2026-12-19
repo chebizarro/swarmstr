@@ -1,15 +1,22 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
+	"os"
+	"os/signal"
+
+	"metiq/internal/editoracp"
 )
 
 func runACP(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("acp subcommands: dispatch, pipeline, status")
+		return fmt.Errorf("acp subcommands: serve, dispatch, pipeline, status")
 	}
 	switch args[0] {
+	case "serve":
+		return runACPServe(args[1:])
 	case "dispatch":
 		return runACPDispatch(args[1:])
 	case "pipeline":
@@ -17,8 +24,27 @@ func runACP(args []string) error {
 	case "status":
 		return runACPStatus(args[1:])
 	default:
-		return fmt.Errorf("unknown acp sub-command %q (dispatch|pipeline|status)", args[0])
+		return fmt.Errorf("unknown acp sub-command %q (serve|dispatch|pipeline|status)", args[0])
 	}
+}
+
+func runACPServe(args []string) error {
+	fs := flag.NewFlagSet("acp serve", flag.ContinueOnError)
+	endpoint := fs.String("ws-url", "", "local gateway websocket URL")
+	bootstrap := fs.String("bootstrap", "", "daemon bootstrap config path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("usage: metiq acp serve [--ws-url URL] [--bootstrap PATH]")
+	}
+	url, token, err := resolveGatewayWSURL(*endpoint, "", *bootstrap)
+	if err != nil {
+		return fmt.Errorf("editor ACP needs a configured local websocket gateway and operator token")
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	return editoracp.Bridge(ctx, url, token, os.Stdin, os.Stdout)
 }
 
 func runACPDispatch(args []string) error {

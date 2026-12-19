@@ -419,7 +419,14 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	persistSessionMemoryScope(c.sessionStore, req.SessionID, agentID, scopeCtx.Scope)
 	ctx = contextWithMemoryScope(ctx, scopeCtx)
 	prepared := buildAgentRunTurn(ctx, req, memoryIndex, scopeCtx, workspace, c.sessionStore)
-	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools})
+	channel, thinking := "nostr", ""
+	if editor, ok := ctx.Value(editorTurnKey{}).(editorTurn); ok {
+		channel, thinking = "editor-acp", editor.session.Thinking
+		for _, msg := range editor.session.History {
+			prepared.Turn.History = append(prepared.Turn.History, agent.ConversationMessage{Role: msg.Role, Content: msg.Text})
+		}
+	}
+	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, AgentID: agentID, Channel: channel, SessionThinkingLevel: thinking, StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools})
 	turn := prepared.Turn
 	if c.subagentTurn != nil {
 		c.subagentTurn.decorateTurn(&turn, agent.RunIDFromContext(ctx))
