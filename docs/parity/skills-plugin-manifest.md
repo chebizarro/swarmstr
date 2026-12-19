@@ -27,3 +27,25 @@ The private staging tree is linted and published together with `skill.lock.json`
 Set `METIQ_SKILL_INSTALL_POLICY` in the operator's CLI or daemon environment to the absolute path of a trusted executable. It reads one bounded JSON request on stdin (`event: before_install`, `protocolVersion: 1`) and must return `{"decision":"allow"}` on stdout to approve. Ingestion calls it after pin and lint checks but before publishing; dependency installation calls it before launching the selected installer. Imported skills cannot execute dependency installers without it. The policy process inherits no environment or arguments, and the executable and its parent directories are checked for ownership and write permissions. Malformed output, refusal, warnings (there is no warning acknowledgement flow), timeouts and execution errors deny the operation. On platforms without verified executable ownership, configured policies fail closed.
 
 Private ClawHub artifacts, publisher identity verification and hub-specific discovery are not implemented here.
+
+### Gateway skill library
+
+The gateway library stores immutable trees with `skill.lock.json` beside a
+daemon-owned atomic index. Publication requires an authenticated personal
+profile and scans the exact bytes; a configured `METIQ_SKILL_INSTALL_POLICY`
+must allow them. No uploaded executable bits or dependencies are activated.
+
+For `skills.library.import`, provision an operator-owned pin under
+`extra.skills.libraryImports.<source-slug>` with `origin` (credential-free
+HTTPS), `version`, and `sha256` (the 4.5 tree digest). An optional absolute
+`mirrorDir` supplies bytes offline without replacing the provenance check.
+A selector with no version uses that configured pin, not a mutable "latest".
+The staged release must have the expected ClawHub skill key.
+
+Native differences: publication does not auto-attach a private skill to new
+sessions; attach an exact revision explicitly. Next-turn consumption is in
+the managed run path and is prompt-only. Command dispatch, automatic dependency
+installation, and executable support files do not acquire execution authority.
+Revoking visibility or disabling a skill makes its affected pins ineligible;
+a stale or modified revision is never replaced with the latest bytes. Upload
+handles are bounded, profile-scoped, and process-local.

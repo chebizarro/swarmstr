@@ -30,3 +30,7 @@ desktop_glib = dependency('glib-2.0', version: '>=2.80', required: get_option('d
 if gtk.found() and adw.found() and desktop_glib.found()
   subdir('src/app')
 endif
+
+if get_option('relay_chat').enabled()
+  subdir('src/relaychat')
+endif

@@ -30,6 +30,7 @@ import (
 	"metiq/internal/cron"
 	"metiq/internal/daemonservice"
 	"metiq/internal/editoracp"
+	artifactspkg "metiq/internal/gateway/artifacts"
 	attachpkg "metiq/internal/gateway/attach"
 	boardpkg "metiq/internal/gateway/board"
 	"metiq/internal/gateway/channels"
@@ -7099,6 +7100,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			ValidateDeviceToken:     gatewayDeviceTokenValidator(configState),
 			RedeemBootstrapToken:    gatewayBootstrapRedeemer(configState, docsRepo),
 			OnDisconnect: func(disconnectCtx context.Context, info gatewayws.ConnectionInfo) {
+				sessionFileGrants.Drop(info.ID)
 				if controlTerminalManager != nil {
 					controlTerminalManager.DropConnection(info.ID)
 				}
@@ -7123,6 +7125,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			},
 			StaticHandler: webui.Handler(wsPath, gatewayWSToken),
 			ExtraHandlers: map[string]http.Handler{
+				artifactspkg.SessionFileGrantPrefix: &sessionFileGrants,
 				// Board widget frame host: view-ticket-authorized, sandboxed
 				// widget HTML (internal/gateway/board/framehost.go).
 				boardpkg.HTTPPathPrefix: boardpkg.NewFrameHandler(controlBoardStore),
@@ -9384,6 +9387,9 @@ func persistToolTraces(
 			Text:      text,
 			Unix:      nowUnix,
 			Meta:      meta,
+		}
+		if receipt := trace.FileReceipt; receipt != nil && trace.Error == "" {
+			entry.FileWorkspaceRoot, entry.FileWorkspaceName = receipt.Root, receipt.Name
 		}
 		if _, err := transcriptRepo.PutEntry(ctx, entry); err != nil && firstErr == nil {
 			firstErr = err

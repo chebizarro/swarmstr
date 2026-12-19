@@ -22,6 +22,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/policy"
 )
@@ -399,6 +400,11 @@ func (r *Runtime) broadcastImmediate(event string, payload any) {
 			if !c.isSubscribed(name) {
 				continue
 			}
+			if name == EventSessionReaction && (c.principal.Role != "operator" ||
+				(c.principal.ScopesEnforced && !scopeAllowed(protocol.MethodScopeOperatorSessionsRead, c.principal.Scopes)) ||
+				r.opts.EventAuthorizer == nil) {
+				continue
+			}
 			if isSessionMessageEvent(name) && !c.acceptsSessionMessagePayload(emitPayload) {
 				continue
 			}
@@ -748,7 +754,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			})
 			continue
 		}
-		if shape := r.admitMethod(c, principal, reqFrame.Method); shape != nil {
+		if shape := r.admitMethod(c, principal, reqFrame.Method, reqFrame.Params); shape != nil {
 			c.bumpUnauthorized(shape)
 			_ = c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": shape})
 			if c.shouldClose(r.opts.UnauthorizedBurstMax) {
@@ -1488,7 +1494,7 @@ func (r *Runtime) listMethodDescriptors() []protocol.MethodDescriptor {
 	return out
 }
 
-func (r *Runtime) admitMethod(c *client, principal ControlPrincipal, method string) *protocol.ErrorShape {
+func (r *Runtime) admitMethod(c *client, principal ControlPrincipal, method string, params ...json.RawMessage) *protocol.ErrorShape {
 	if r == nil || len(r.methodDescriptors) == 0 {
 		return nil
 	}
@@ -1508,8 +1514,16 @@ func (r *Runtime) admitMethod(c *client, principal ControlPrincipal, method stri
 		if !principal.Authenticated && descriptor.Scope != protocol.MethodScopeOperatorRead {
 			return protocol.NewError(protocol.ErrorCodeInvalidRequest, "authentication required", map[string]any{"code": "METHOD_AUTH_REQUIRED", "method": descriptor.Name})
 		}
-		if descriptor.Scope != protocol.MethodScopeDynamic && principal.ScopesEnforced && !scopeAllowed(descriptor.Scope, principal.Scopes) {
-			return protocol.NewError(protocol.ErrorCodeInvalidRequest, "missing scope: "+descriptor.Scope, map[string]any{"code": "METHOD_SCOPE_REQUIRED", "method": descriptor.Name, "scope": descriptor.Scope})
+		scope := descriptor.Scope
+		if scope == protocol.MethodScopeDynamic && descriptor.Name == methods.MethodSessionsMove {
+			var raw json.RawMessage
+			if len(params) > 0 {
+				raw = params[0]
+			}
+			scope = methods.SessionsMoveScope(raw)
+		}
+		if scope != protocol.MethodScopeDynamic && principal.ScopesEnforced && !scopeAllowed(scope, principal.Scopes) {
+			return protocol.NewError(protocol.ErrorCodeInvalidRequest, "missing scope: "+scope, map[string]any{"code": "METHOD_SCOPE_REQUIRED", "method": descriptor.Name, "scope": scope})
 		}
 	}
 	if descriptor.Startup == protocol.MethodStartupUnavailableUntilSidecars && r.opts.StartupReady != nil && !r.opts.StartupReady() {
@@ -1801,7 +1815,7 @@ func containsSessionMessageEvent(events []string) bool {
 }
 
 func isSessionMessageEvent(event string) bool {
-	return event == EventChat || event == EventChatMessage
+	return event == EventChat || event == EventChatMessage || event == EventSessionReaction
 }
 
 func (c *client) setAllSessionMessages(enabled bool) {
@@ -1873,6 +1887,8 @@ func sessionMessagePayloadKey(payload any) string {
 		return p.SessionKey
 	case ChatMessagePayload:
 		return p.SessionID
+	case interface{ SessionMessageKey() string }:
+		return p.SessionMessageKey()
 	default:
 		return ""
 	}

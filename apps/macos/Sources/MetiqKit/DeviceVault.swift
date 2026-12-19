@@ -147,18 +147,22 @@ package struct SignedDevice: Codable, Sendable, Equatable {
     package static func sign(key: Curve25519.Signing.PrivateKey, client: ClientMetadata, role: GatewayRole,
                              scopes: [String], signedAt: Int64, auth: GatewayCredentials, nonce: String) throws -> Self {
         let pub = key.publicKey.rawRepresentation
-        let id = SHA256.hash(data: pub).map { String(format: "%02x", $0) }.joined()
+        let id = gatewayDeviceID(pub)
         let bytes = preimage(id: id, client: client, role: role, scopes: scopes, signedAt: signedAt, auth: auth, nonce: nonce)
         return Self(id: id, publicKey: base64url(pub), signature: base64url(try key.signature(for: bytes)),
                     signedAt: signedAt, nonce: nonce)
     }
 }
 
+package func gatewayDeviceID(_ rawPublicKey: Data) -> String {
+    SHA256.hash(data: rawPublicKey).map { String(format: "%02x", $0) }.joined()
+}
+
 func asciiLower(_ string: String) -> String {
     String(decoding: string.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
 }
 
-func wireTrim(_ string: String) -> String {
+package func wireTrim(_ string: String) -> String {
     let scalars = string.unicodeScalars
     func space(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {

@@ -41,6 +41,7 @@ const (
 	EventSessionSharing = "session.sharing"
 	// EventSessionSuggestion reports suggestion add/resolve transitions.
 	EventSessionSuggestion = "session.suggestion"
+	EventSessionReaction   = "session.reaction"
 	// EventSessionTyping reports connection-scoped collaborator typing state.
 	EventSessionTyping = "session.typing"
 
@@ -186,6 +187,7 @@ var AllPushEvents = []string{
 	EventSessionsChanged,
 	EventSessionSharing,
 	EventSessionSuggestion,
+	EventSessionReaction,
 	EventSessionTyping,
 	EventCronTick,
 	EventCronResult,

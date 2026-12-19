@@ -72,8 +72,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	releaseSSE := func() { finishOnce.Do(func() { close(finishSSE) }) }
 	defer releaseSSE()
 	swift := os.Getenv("METIQ_CONFORMANCE_SWIFT")
+	macApp := os.Getenv("METIQ_MACOS_APP_SMOKE")
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if swift != "" && r.Method == "GET" && r.URL.Path == "/fixture/release-model" {
+		if (swift != "" || macApp != "") && r.Method == "GET" && r.URL.Path == "/fixture/release-model" {
 			releaseSSE()
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -180,6 +181,19 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}
 	if smoke := os.Getenv("METIQ_GTK_SMOKE"); smoke != "" {
 		runGTKSmoke(t, ctx, smoke, "ws://"+addr+"/ws", bootPath, cmd.Env, releaseSSE)
+		return
+	}
+	if macApp != "" {
+		if !filepath.IsAbs(macApp) {
+			t.Fatal("macOS app executable path must be absolute")
+		}
+		app := exec.CommandContext(ctx, macApp, "--isolated-smoke", "ws://"+addr+"/ws", bootPath, provider.URL+"/fixture/release-model")
+		app.Dir, app.Env = root, cmd.Env
+		out, err := app.CombinedOutput()
+		if err != nil {
+			t.Fatalf("macOS app smoke: %v\n%s", err, out)
+		}
+		t.Logf("%s", out)
 		return
 	}
 	if os.Getenv("METIQ_CONFORMANCE_NATIVE") != "" {

@@ -6,6 +6,9 @@ type SessionPlacementDoc struct {
 	Version           int    `json:"version"`
 	SessionID         string `json:"session_id"`
 	State             string `json:"state"`
+	ConversationID    string `json:"conversation_id,omitempty"`
+	EnvironmentID     string `json:"environmentId,omitempty"`
+	OwnerEpoch        uint64 `json:"activeOwnerEpoch,omitempty"`
 	Generation        uint64 `json:"generation"`
 	AgentID           string `json:"agent_id,omitempty"`
 	Backend           string `json:"backend,omitempty"`
