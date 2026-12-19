@@ -21,6 +21,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -500,13 +501,7 @@ func (b *NIP17Bus) publishNIP17Rumor(ctx context.Context, rumor nostr.Event, rec
 		if ephemeral {
 			modify = func(evt *nostr.Event) { evt.Kind = nostr.Kind(21059) }
 		}
-		wrap, err := nip59.GiftWrap(
-			rumor,
-			recipient,
-			func(plaintext string) (string, error) { return b.kr.Encrypt(ctx, plaintext, recipient) },
-			func(evt *nostr.Event) error { return b.kr.SignEvent(ctx, evt) },
-			modify,
-		)
+		wrap, err := wrapPrivateRumor(ctx, b.kr, recipient, rumor, modify)
 		if err != nil {
 			return fmt.Errorf("gift wrap for %s: %w", recipient.Hex(), err)
 		}
@@ -1001,8 +996,33 @@ func (b *NIP17Bus) validateRumorEvent(rumor nostr.Event, now time.Time) error {
 	return validateNIP17RumorKind(rumor)
 }
 
+func wrapPrivateRumor(ctx context.Context, keyer nostr.Keyer, recipient nostr.PubKey, rumor nostr.Event, modify func(*nostr.Event)) (nostr.Event, error) {
+	return nip59.GiftWrap(rumor, recipient,
+		func(plaintext string) (string, error) { return keyer.Encrypt(ctx, plaintext, recipient) },
+		func(evt *nostr.Event) error { return keyer.SignEvent(ctx, evt) }, modify)
+}
+
+// unwrapApplicationRumor validates the original seal and rumor before any
+// canonicalization. Generic DM ingress retains its own compatibility behavior.
+func unwrapApplicationRumor(ctx context.Context, keyer nostr.Keyer, wrap nostr.Event, validSealTime func(nostr.Timestamp) bool) (nostr.Event, error) {
+	var seal, rumor nostr.Event
+	plain, err := keyer.Decrypt(ctx, wrap.Content, wrap.PubKey)
+	if err != nil || json.Unmarshal([]byte(plain), &seal) != nil || seal.Kind != nostr.KindSeal || len(seal.Tags) != 0 || !validSealTime(seal.CreatedAt) || !seal.CheckID() || !seal.VerifySignature() {
+		return rumor, fmt.Errorf("invalid application seal")
+	}
+	plain, err = keyer.Decrypt(ctx, seal.Content, seal.PubKey)
+	if err != nil || json.Unmarshal([]byte(plain), &rumor) != nil || rumor.PubKey != seal.PubKey || !rumor.CheckID() || rumor.Sig != [64]byte{} {
+		return nostr.Event{}, fmt.Errorf("invalid application rumor")
+	}
+	return rumor, nil
+}
+
 func validateNIP17RumorKind(rumor nostr.Event) error {
 	switch rumor.Kind {
+	case KindRemoteChatInput, KindRemoteChatRun:
+		// Only the separate application subscription opts into these kinds;
+		// validateRumorEvent's legacy DM allowlist stays unchanged.
+		return validateRemoteChatRumor(rumor)
 	case nostr.KindDirectMessage:
 		return nil
 	case nostr.KindFileMessage:
