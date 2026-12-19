@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 
 	"metiq/internal/config"
 	"metiq/internal/policy"
+	"metiq/internal/sandbox"
 )
 
 func runSecurityDoctor(args []string) error {
@@ -31,6 +33,19 @@ func runSecurityDoctor(args []string) error {
 		return fmt.Errorf("load config for security doctor: %w", err)
 	}
 	report := policy.CheckPolicyConformance(doc)
+	sandboxConfig, _ := doc.Extra["sandbox"].(map[string]any)
+	driver, _ := sandboxConfig["driver"].(string)
+	if strings.TrimSpace(driver) == "" {
+		driver = sandbox.DefaultDriver
+	}
+	if !strings.EqualFold(strings.TrimSpace(driver), "nop") {
+		finding := policy.ConformanceFinding{ID: "sandbox-runtime", Status: policy.ConformancePass, Message: "sandbox backend probe succeeded: " + driver}
+		if err := sandbox.CheckBackendAvailability(context.Background(), driver); err != nil {
+			finding.Status = policy.ConformanceFail
+			finding.Message = err.Error()
+		}
+		report.Findings = append(report.Findings, finding)
+	}
 	if jsonOut {
 		pass, warn, fail := report.Summary()
 		return printJSON(map[string]any{"config_path": configPath, "summary": map[string]int{"pass": pass, "warn": warn, "fail": fail}, "findings": report.Findings})
