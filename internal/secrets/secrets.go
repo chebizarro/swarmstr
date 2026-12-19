@@ -246,8 +246,17 @@ func (s *Store) PutMCPCredential(key string, cred MCPAuthCredential) error {
 	if s.mcpAuth == nil {
 		s.mcpAuth = map[string]MCPAuthCredential{}
 	}
+	previous, hadPrevious := s.mcpAuth[key]
 	s.mcpAuth[key] = normalizeMCPAuthCredential(cred)
-	return s.saveMCPAuthLocked()
+	if err := s.saveMCPAuthLocked(); err != nil {
+		if hadPrevious {
+			s.mcpAuth[key] = previous
+		} else {
+			delete(s.mcpAuth, key)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Store) DeleteMCPCredential(key string) (bool, error) {
@@ -257,11 +266,16 @@ func (s *Store) DeleteMCPCredential(key string) (bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.mcpAuth[key]; !ok {
+	previous, ok := s.mcpAuth[key]
+	if !ok {
 		return false, nil
 	}
 	delete(s.mcpAuth, key)
-	return true, s.saveMCPAuthLocked()
+	if err := s.saveMCPAuthLocked(); err != nil {
+		s.mcpAuth[key] = previous
+		return false, err
+	}
+	return true, nil
 }
 
 // Resolution is the result of resolving a single reference.
@@ -385,6 +399,10 @@ func (s *Store) loadMCPAuthLocked() error {
 		if err == nil && found {
 			return s.loadMCPAuthJSONLocked([]byte(raw))
 		}
+		if isNativeVaultFailure(err) {
+			s.mcpAuth = map[string]MCPAuthCredential{}
+			return err
+		}
 		if err != nil && !errors.Is(err, errSecretNotFound) {
 			s.warnings = append(s.warnings, fmt.Sprintf("secret backend %s unavailable, using plaintext fallback: %v", s.backend.Name(), err))
 		}
@@ -407,6 +425,9 @@ func (s *Store) loadMCPAuthLocked() error {
 	if s.backend != nil {
 		if err := s.backend.Set(mcpAuthBackendKey, raw); err == nil {
 			s.warnings = append(s.warnings, "mcp auth migrated to OS-backed secret storage; plaintext fallback file remains for rollback")
+		} else if isNativeVaultFailure(err) {
+			s.mcpAuth = map[string]MCPAuthCredential{}
+			return err
 		}
 	}
 	return nil
@@ -440,6 +461,8 @@ func (s *Store) saveMCPAuthLocked() error {
 				_ = s.fallback.Delete(mcpAuthBackendKey)
 			}
 			return nil
+		} else if isNativeVaultFailure(err) {
+			return err
 		} else {
 			s.warnings = append(s.warnings, fmt.Sprintf("secret backend %s unavailable, using plaintext fallback: %v", s.backend.Name(), err))
 		}

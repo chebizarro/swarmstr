@@ -98,6 +98,12 @@ The `nop` driver executes directly on the host and is never implicit. It require
 
 See [Sandboxing](/gateway/sandboxing).
 
+## Native vaults
+
+The daemon and CLI use macOS Keychain or the Linux Secret Service by default. Linux needs a local Unix session bus and a running or bus-activatable Secret Service with a default collection; there is no `secret-tool` or cgo dependency. A locked vault or an operation requiring interaction is not treated as a missing secret. Native backend errors do not trigger plaintext credential persistence. Use explicit env/file references for headless setups when appropriate.
+
+On macOS, the daemon writes through `/usr/bin/security` over stdin. Its interactive command buffer limits a write to roughly 2 KiB of secret bytes, depending on account length; larger writes fail before invoking the helper. Existing larger Keychain values remain readable.
+
 ## External content handling
 
 metiq treats several content sources as explicitly untrusted prompt inputs:
