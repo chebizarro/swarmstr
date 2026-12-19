@@ -21,7 +21,7 @@ const (
 	reconnectMin        = 250 * time.Millisecond
 	reconnectMax        = 30 * time.Second
 	subscriptionBuffer  = 2048
-	maxQueuedFrameBytes = 16 << 20
+	maxQueuedFrameBytes = 4 << 20
 )
 
 type endpoint struct {
@@ -129,7 +129,7 @@ func (e *endpoint) connect(a *dialAttempt, delay time.Duration) {
 	ctx, cancel = context.WithCancel(e.pool.ctx)
 	c := &connection{endpoint: e, socket: wire.conn, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		writeSlot: make(chan struct{}, 1), pending: make(map[nostr.ID]*pendingOK),
-		subs: make(map[string]chan subFrame), challengeChanged: make(chan struct{}),
+		subs: make(map[string]*subMailbox), challengeChanged: make(chan struct{}),
 		auth: make(map[string]*authAttempt)}
 	c.armIdle()
 	e.conn = c
@@ -192,11 +192,10 @@ type connection struct {
 
 	mu               sync.Mutex
 	pending          map[nostr.ID]*pendingOK
-	subs             map[string]chan subFrame
+	subs             map[string]*subMailbox
 	challenge        string
 	challengeChanged chan struct{}
 	auth             map[string]*authAttempt
-	queuedBytes      int // guarded by mu, including all subscription mailboxes
 	users            int
 	idle             *time.Timer
 	idleGeneration   uint64
@@ -261,6 +260,34 @@ type subFrame struct {
 	size   int
 }
 
+// Mailbox accounting and overflow retirement are protected by connection.mu.
+// Closing frames is the overflow signal: the consumer sees it only after
+// receiving every frame that fit in the mailbox.
+type subMailbox struct {
+	frames      chan subFrame
+	queuedBytes int
+	closeSent   chan struct{} // non-nil once the overflow CLOSE has been queued
+}
+
+// ErrSubscriptionOverflow means the relay sent more frames than a subscription
+// could buffer before it completed its backfill.
+var ErrSubscriptionOverflow = errors.New("subscription receive buffer full")
+
+func (c *connection) overflow(id string, target *subMailbox) {
+	target.closeSent = make(chan struct{})
+	close(target.frames)
+	// The reader never waits for socket writes. Use the same serialized writer
+	// as REQ/EVENT; this worker owns the one CLOSE for this mailbox.
+	if !c.endpoint.pool.start(func() {
+		defer close(target.closeSent)
+		cleanup, cancel := context.WithTimeout(c.ctx, ioWatchdog)
+		defer cancel()
+		_ = c.write(cleanup, nostr.CloseEnvelope(id))
+	}) {
+		close(target.closeSent)
+	}
+}
+
 func (c *connection) readLoop() error {
 	for {
 		label, fields, err := readFrame(c.ctx, c.socket)
@@ -305,15 +332,13 @@ func (c *connection) readLoop() error {
 				size += len(field)
 			}
 			c.mu.Lock()
-			if target := c.subs[id]; target != nil {
-				if c.queuedBytes+size > maxQueuedFrameBytes || len(target) == cap(target) {
-					c.mu.Unlock()
-					// Never block the shared reader behind an application handler or
-					// silently drop a frame. Live subscriptions replay from their cursor.
-					return fmt.Errorf("subscription %s receive buffer full", id)
+			if target := c.subs[id]; target != nil && target.closeSent == nil {
+				if target.queuedBytes+size > maxQueuedFrameBytes || len(target.frames) == cap(target.frames) {
+					c.overflow(id, target)
+				} else {
+					target.frames <- subFrame{label, fields, size}
+					target.queuedBytes += size
 				}
-				target <- subFrame{label, fields, size}
-				c.queuedBytes += size
 			}
 			c.mu.Unlock()
 		}
@@ -479,24 +504,29 @@ func (c *connection) signChallenge(ctx context.Context, challenge string, a *aut
 
 func (c *connection) subscribe(ctx context.Context, f nostr.Filter, receive func(*nostr.Event) bool) error {
 	id := fmt.Sprintf("sub:%d", c.nextID.Add(1))
-	frames := make(chan subFrame, subscriptionBuffer)
+	mailbox := &subMailbox{frames: make(chan subFrame, subscriptionBuffer)}
 	c.mu.Lock()
 	if c.ctx.Err() != nil {
 		c.mu.Unlock()
 		return c.disconnectError()
 	}
-	c.subs[id] = frames
+	c.subs[id] = mailbox
 	c.mu.Unlock()
 	sendClose := false
 	defer func() {
 		c.mu.Lock()
 		delete(c.subs, id)
-		// Only the reader and this cleanup touch the mailbox and both
-		// serialize registration, enqueue and retirement under mu.
-		for len(frames) > 0 {
-			c.queuedBytes -= (<-frames).size
-		}
+		closeSent := mailbox.closeSent
 		c.mu.Unlock()
+		if closeSent != nil {
+			// A replacement REQ must follow retirement of the old ID.
+			select {
+			case <-closeSent:
+			case <-ctx.Done():
+			case <-c.ctx.Done():
+			}
+			return
+		}
 		if sendClose && c.ctx.Err() == nil {
 			cleanup, cancel := context.WithTimeout(c.ctx, ioWatchdog)
 			defer cancel()
@@ -509,8 +539,11 @@ func (c *connection) subscribe(ctx context.Context, f nostr.Filter, receive func
 	sendClose = true
 	var eose bool
 	for {
-		frame, err := c.nextFrame(ctx, frames)
+		frame, err := c.nextFrame(ctx, mailbox)
 		if err != nil {
+			if errors.Is(err, ErrSubscriptionOverflow) {
+				return fmt.Errorf("subscription %s: %w", id, err)
+			}
 			return err
 		}
 		switch frame.label {
@@ -530,31 +563,34 @@ func (c *connection) subscribe(ctx context.Context, f nostr.Filter, receive func
 	}
 }
 
-func (c *connection) nextFrame(ctx context.Context, frames <-chan subFrame) (subFrame, error) {
+func (c *connection) nextFrame(ctx context.Context, mailbox *subMailbox) (subFrame, error) {
 	if err := ctx.Err(); err != nil {
 		return subFrame{}, err
 	}
 	select {
-	case frame := <-frames:
-		return c.takeFrame(frame), nil
+	case frame, ok := <-mailbox.frames:
+		return c.takeFrame(mailbox, frame, ok)
 	case <-ctx.Done():
 		return subFrame{}, ctx.Err()
 	case <-c.done:
-		// Preserve frames read before EOF, including an explicit CLOSED.
+		// Preserve frames read before EOF, including an explicit CLOSED or overflow.
 		select {
-		case frame := <-frames:
-			return c.takeFrame(frame), nil
+		case frame, ok := <-mailbox.frames:
+			return c.takeFrame(mailbox, frame, ok)
 		default:
 			return subFrame{}, c.err
 		}
 	}
 }
 
-func (c *connection) takeFrame(frame subFrame) subFrame {
+func (c *connection) takeFrame(mailbox *subMailbox, frame subFrame, ok bool) (subFrame, error) {
+	if !ok {
+		return subFrame{}, ErrSubscriptionOverflow
+	}
 	c.mu.Lock()
-	c.queuedBytes -= frame.size
+	mailbox.queuedBytes -= frame.size
 	c.mu.Unlock()
-	return frame
+	return frame, nil
 }
 
 func (c *connection) disconnected() bool { return c.ctx.Err() != nil }

@@ -208,21 +208,23 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 	originalSince := filter.Since
 	latest, pruneAt := nostr.Timestamp(0), nostr.Timestamp(0)
 	seen := make(map[nostr.ID]nostr.Timestamp)
+	requestEOSE := false
 	deliver := func(evt *nostr.Event) bool {
 		if evt == nil {
+			requestEOSE = true
 			return receive(nil)
 		}
 		if _, duplicate := seen[evt.ID]; duplicate {
 			return true
 		}
+		seen[evt.ID] = evt.CreatedAt
 		if !receive(evt) {
 			return false
 		}
-		seen[evt.ID] = evt.CreatedAt
 		// Do not let a future-dated event push the reconnect cursor ahead
 		// of wall time and suppress otherwise valid catch-up events.
 		latest = max(latest, min(evt.CreatedAt, nostr.Now()))
-		if live && latest >= pruneAt {
+		if live && requestEOSE && latest >= pruneAt {
 			for id, createdAt := range seen {
 				if createdAt < latest-60 {
 					delete(seen, id)
@@ -231,6 +233,19 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 			pruneAt = latest + 30
 		}
 		return true
+	}
+	resume := func() {
+		// A partial backfill may be newest-first. Keep its filter until EOSE
+		// rather than advancing past older events that haven't been delivered.
+		if requestEOSE && latest > 0 {
+			filter.Since = max(originalSince, latest-2)
+			filter.LimitZero = false
+			for id, createdAt := range seen {
+				if createdAt < filter.Since {
+					delete(seen, id)
+				}
+			}
+		}
 	}
 	for ctx.Err() == nil {
 		r, err := endpoint.acquire(ctx)
@@ -250,6 +265,7 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 		retry := 0
 	generation:
 		for {
+			requestEOSE = false
 			err = r.subscribe(ctx, filter, deliver)
 			if err == nil || ctx.Err() != nil {
 				return
@@ -280,23 +296,20 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 						continue
 					}
 				}
-			} else if live && r.disconnected() {
-				break
+			} else if live {
+				if r.disconnected() {
+					break
+				}
+				if errors.Is(err, ErrSubscriptionOverflow) {
+					resume()
+					log.Printf("relay %s subscription: %v (reissuing REQ)", url, err)
+					continue
+				}
 			}
 			report(err, false)
 			return
 		}
-		// Only advance the cursor after the consumer accepted a verified event.
-		// Keep an overlap for out-of-order events and same-second arrivals.
-		if latest > 0 {
-			filter.Since = max(originalSince, latest-2)
-			filter.LimitZero = false
-			for id, createdAt := range seen {
-				if createdAt < filter.Since {
-					delete(seen, id)
-				}
-			}
-		}
+		resume()
 		log.Printf("relay %s subscription: %v (reconnecting)", url, err)
 		r.release()
 		lease = nil

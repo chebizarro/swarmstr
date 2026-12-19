@@ -13,8 +13,11 @@ a two-second overlap, bounded below by the original `since`; event IDs suppress
 replayed events. In-flight publishes fail rather than being resent ambiguously.
 Sockets with no active operations are retained for one minute for reuse.
 `Pool.Close` cancels connection IO and waits for its workers. The reader never
-waits for a subscription consumer: if delivery buffers fill, it disconnects with
-an explicit error so live subscriptions can replay from their cursors.
+waits for a subscription consumer. A full mailbox retires only that subscription
+ID and queues its CLOSE without blocking the reader. After draining queued
+frames, a live consumer reissues its REQ on the same socket and a fetch reports
+`ErrSubscriptionOverflow`. Before EOSE, a reissued REQ keeps the existing filter
+so a partial newest-first backfill cannot skip older events.
 
 - `auth-required:`: sign the challenge for that relay on the same connection,
   wait for the matching positive AUTH OK, and reissue the operation once.

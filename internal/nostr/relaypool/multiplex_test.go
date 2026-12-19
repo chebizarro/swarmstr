@@ -269,6 +269,11 @@ func TestPoolReconnectResubscribesFromEachCursor(t *testing.T) {
 	}
 	for i, sub := range subs {
 		checkEvent(t, ctx, sub, first[i])
+		select {
+		case <-sub.EndOfStoredEvents:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
 	}
 	pending := p.PublishMany(ctx, []string{url}, fixtureEvent(t, 3, ts, "unacknowledged"))
 	select {
