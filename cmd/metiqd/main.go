@@ -1478,6 +1478,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			if memory.HasSessionTombstones(baseMemoryIndex) && !strings.EqualFold(memoryBackendName, "json-fts") {
 				log.Fatalf("restore memory tombstones: configured backend unavailable: %v", beErr)
 			}
+			// Read fallback does not authorize a receipt that omits the configured backend.
+			controlMemoryProjection = nil
 			log.Printf("memory backend %q not available (%v); using json-fts", memoryBackendName, beErr)
 		} else {
 			log.Printf("memory backend: %s path=%q", memoryBackendName, memoryBackendPath)
