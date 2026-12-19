@@ -19,6 +19,7 @@ let package = Package(
         .executableTarget(name: "MetiqApp", dependencies: ["MetiqKit", "MetiqIdentity"]),
         .testTarget(name: "MetiqAppTests", dependencies: ["MetiqApp", "MetiqKit"]),
         .target(name: "MetiqNode", dependencies: ["MetiqKit"]),
+        .testTarget(name: "MetiqNodeTests", dependencies: ["MetiqNode", "MetiqKit"]),
         .executableTarget(name: "MetiqConformance", dependencies: ["MetiqKit", "MetiqNode"]),
         .testTarget(name: "MetiqKitTests", dependencies: ["MetiqKit"]),
     ]

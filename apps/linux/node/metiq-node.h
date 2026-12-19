@@ -15,6 +15,11 @@ typedef struct {
     const gchar *capability, *command;
     MetiqNodeCapture capture;
 } MetiqNodeAdapter;
+/* Probe the session's interactive Screenshot portal before advertising. This
+ * does not request permission; the portal handles consent on each capture.
+ * May block on D-Bus; call off the UI thread. */
+gboolean metiq_node_portal_screenshot_adapter(MetiqNodeAdapter *, GCancellable *, GError **);
+
 typedef gboolean (*MetiqNodeConsent)(const gchar *command, gpointer);
 
 /* One node-only connection. Uses the vault's approved node device token.
