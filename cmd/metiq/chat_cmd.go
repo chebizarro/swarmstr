@@ -85,6 +85,7 @@ type terminalChat struct {
 	client    *metiqclient.Client
 	features  metiqclient.FeatureSet
 	history   *metiqclient.ChatHistory
+	lastEntry string
 	active    string
 	preview   metiqclient.ChatPreview
 	completed map[string]string // run ID -> terminal text, or empty for non-success
@@ -368,13 +369,13 @@ func (t *terminalChat) input(ctx context.Context, line string) error {
 				}
 				if len(args) == 1 && args[0] != t.key {
 					next := *t
-					next.key, next.history, next.replay = args[0], nil, true
+					next.key, next.history, next.lastEntry, next.replay = args[0], nil, "", true
 					next.approvals, next.questions = nil, nil
 					next.seen, next.completed = make(map[string]bool), make(map[string]string)
 					if err := next.syncHistory(ctx); err != nil {
 						return err
 					}
-					t.key, t.history, t.active, t.replay = next.key, next.history, next.active, next.replay
+					t.key, t.history, t.lastEntry, t.active, t.replay = next.key, next.history, next.lastEntry, next.active, next.replay
 					t.seen, t.completed, t.preview = next.seen, next.completed, metiqclient.ChatPreview{}
 					t.approvals, t.questions = nil, nil
 				} else if err := t.syncHistory(ctx); err != nil {
