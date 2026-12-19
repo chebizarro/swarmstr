@@ -1241,3 +1241,19 @@ func (r *DocsRepository) GetCronRunIndex(ctx context.Context, key string) (json.
 	}
 	return raw, err
 }
+
+// Pending input documents use the same envelope as other private gateway
+// state. They are not chat transcript entries and may not be projected as such.
+func (r *DocsRepository) PutSteeringInputs(ctx context.Context, id string, raw json.RawMessage) error {
+	_, err := r.putStateDoc(ctx, "metiq:steering_inputs:"+id, "steering_inputs", raw)
+	return err
+}
+
+func (r *DocsRepository) GetSteeringInputs(ctx context.Context, id string) (json.RawMessage, error) {
+	var raw json.RawMessage
+	err := r.getStateDoc(ctx, "metiq:steering_inputs:"+id, &raw)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	return raw, err
+}

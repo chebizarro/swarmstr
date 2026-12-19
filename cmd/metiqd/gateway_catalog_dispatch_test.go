@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"metiq/internal/agent"
 	"metiq/internal/canvas"
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
@@ -72,6 +73,30 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	mem.Add(state.MemoryDoc{MemoryID: "catalog-record", Text: "catalog memory"})
+	cfg.Extra["gateway"] = map[string]any{"sessionControl": map[string]any{"steeringEnabled": true}}
+	configState := newRuntimeConfigStore(cfg)
+	sessions, err := state.NewSessionStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.Put("catalog-steer", state.SessionEntry{SessionID: "physical"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.PutSession(ctx, "catalog-steer", state.SessionDoc{SessionID: "catalog-steer"}); err != nil {
+		t.Fatal(err)
+	}
+	sharing := sessioncoord.New(repo, sessions)
+	runs := newChatAbortRegistry()
+	steer := targetedSteering{runs: runs, sessions: sessions, sharing: sharing, docs: repo, config: configState}
+	var turn agent.Turn
+	defer steer.bind(ctx, &turn, "catalog-steer", "physical", "live-run", "main")()
+	if err := steer.save(ctx, "catalog-steer", "physical", []targetedSteeringInput{
+		{ID: "queued", RunID: "live-run", Incarnation: runs.projected["catalog-steer"]["live-run"].incarnation, Profile: hex.EncodeToString(id[:]), Text: "queued", State: "queued", AcceptedAt: 1},
+		{ID: "retired", RunID: "past-run", Profile: hex.EncodeToString(id[:]), Text: "only mine", State: "queued", AcceptedAt: 2},
+		{ID: "discard", RunID: "past-run", Profile: hex.EncodeToString(id[:]), Text: "obsolete", State: "queued", AcceptedAt: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	transcripts := state.NewTranscriptRepository(store, "catalog-fixture")
 	cronJobs := newCronRegistry()
 	cronJob := cronJobs.Add(methods.CronAddRequest{ID: "catalog-cron", Method: methods.MethodAgent})
@@ -86,12 +111,17 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		params, field string
 		value         any
 	}{
-		methods.MethodCronHistory:            {`{"id":"catalog-cron","runId":"catalog-run"}`, "messages.0.content", "catalog cron"},
-		methods.MethodCronAcknowledgeFailure: {`{"id":"catalog-cron","failedAtMs":123}`, "acknowledgedAtMs", float64(123)},
-		methods.MethodMemoryGet:              {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
-		methods.MethodMemoryStatus:           {`{}`, "status", "ready"},
+		methods.MethodChatSteerNow:             {`{"sessionKey":"catalog-steer","sessionId":"physical","runId":"queued"}`, "status", "idle"},
+		methods.MethodChatPendingInputsOwn:     {`{"sessionKey":"catalog-steer","inputId":"retired"}`, "text", "only mine"},
+		methods.MethodChatPendingInputsDismiss: {`{"sessionKey":"catalog-steer","sessionId":"physical","inputIds":["discard"]}`, "dismissedIds", []any{"discard"}},
+		methods.MethodSessionsSteerTarget:      {`{"sessionKey":"catalog-steer"}`, "target", map[string]any{"sessionId": "physical", "runId": "live-run"}},
+		methods.MethodSessionsSteerActive:      {`{"sessionKey":"catalog-steer","sessionId":"physical","runId":"live-run","message":"steer","idempotencyKey":"new-input"}`, "status", "accepted"},
+		methods.MethodCronHistory:              {`{"id":"catalog-cron","runId":"catalog-run"}`, "messages.0.content", "catalog cron"},
+		methods.MethodCronAcknowledgeFailure:   {`{"id":"catalog-cron","failedAtMs":123}`, "acknowledgedAtMs", float64(123)},
+		methods.MethodMemoryGet:                {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
+		methods.MethodMemoryStatus:             {`{}`, "status", "ready"},
 	}
-	h := newControlRPCHandler(controlRPCDeps{cronJobs: cronJobs, sessionCoordinator: sessioncoord.New(repo, nil), memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: newRuntimeConfigStore(cfg), docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
+	h := newControlRPCHandler(controlRPCDeps{cronJobs: cronJobs, sessionCoordinator: sharing, sessionStore: sessions, chatCancels: runs, memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: configState, docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
 	names := gatewayWSMethods(cfg)
 	descriptors := methods.MethodDescriptors(names)
 	var dispatched atomic.Int64

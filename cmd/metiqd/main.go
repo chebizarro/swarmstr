@@ -5021,7 +5021,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
-		defer chatCancels.trackProjectedChatRun(sessionID, eventID, activeAgentID)()
+		defer (targetedSteering{runs: chatCancels, sessions: sessionStore, sharing: sessionCoordinator, docs: docsRepo, transcripts: transcriptRepo, config: configState}).bind(turnCtx, &baseTurn, sessionID, sessionSettings.SessionID, eventID, activeAgentID)()
 		projection.Start()
 		toolMayHaveRun := trackTurnToolActivity(&baseTurn)
 		usage := &agent.UsageRecorder{}
@@ -6555,7 +6555,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		turnStartedAt := time.Now()
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
-		defer chatCancels.trackProjectedChatRun(sessionID, eventID, activeAgentID)()
+		defer (targetedSteering{runs: chatCancels, sessions: sessionStore, sharing: sessionCoordinator, docs: docsRepo, transcripts: transcriptRepo, config: configState}).bind(turnCtx, &chBaseTurn, sessionID, sessionSettings.SessionID, eventID, activeAgentID)()
 		replyStream := newChannelReplyStream(turnCtx, handle, threadIDFromSessionID(sessionID), projection)
 		defer replyStream.discard(chID, sessionID)
 		projection.Start()

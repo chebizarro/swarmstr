@@ -224,6 +224,15 @@
     "sessions.patchMany": "defer"
   },
   "method_notes": {
+    "cron.history": "Pages an exact retained native agent execution by runId or runAtMs, never the entire shared session. Non-chat and legacy runs have no transcript binding.",
+    "memory.get": "Version-2 exact metiq provider references over stored records; foreign, stale and unsupported fragments do not fall back to another source. Private content requires admin on shared gateways.",
+    "memory.status": "Version-2 memory provider health; authenticated operator, no private record data.",
+    "chat.pendingInputs.dismiss": "Session-write and physical-session fenced dismissal. Rejects live queued inputs; does not reveal another caller’s inputs.",
+    "chat.steerNow": "Controls a caller-owned admitted steering input by its client run ID. Only a fully interruptible native tool batch is cancelled; the parent run continues.",
+    "sessions.steerTarget": "Opt-in lookup of a unique current physical session and steerable active run, or null.",
+    "sessions.steerActive": "Opt-in, exact target and durable idempotent mailbox receipt; consumes at a native model boundary, never transfers to a later run.",
+    "cron.acknowledgeFailure": "Durably advances the authenticated profile dismissal for an exact failure, or adopts the current mark.",
+    "chat.pendingInputs.own": "Lists, recovers, or bulk-dismisses only the caller’s retired inputs, including after access revocation. No standalone recover RPC at the pin.",
     "device.pair.code": "Metiq D8 native issuance shape: an authorized operator selects scopes and receives a single-use, ten-minute bootstrap credential. The pinned upstream hidden RPC instead signals or decides a pending short-code request; the wire contracts are not interchangeable.",
     "chat.inject": "Intentionally unadvertised: the hidden upstream injection path bypasses Metiq's authenticated Nostr/session ingress and its event-driven routing and admission rules.",
     "exec.approvals.native.commit": "Deferred to 7.3/6.2. At the pinned revision this admin method fences the current execution state owner with expectedOwnerId, validates current policy or approval provenance, and atomically commits matched-rule usage and any allow-always grants before returning authorized:true. It is not exec.approval.resolve or a native client acknowledgment.",

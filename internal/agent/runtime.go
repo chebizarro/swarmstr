@@ -129,7 +129,8 @@ type Turn struct {
 
 	// SteeringDrain non-blockingly returns additional user input that arrived
 	// while this turn was active. Agentic loops drain it at model boundaries.
-	SteeringDrain func(context.Context) []InjectedUserInput
+	SteeringDrain   func(context.Context) []InjectedUserInput
+	SteeringControl *RunSteeringControl
 
 	// DeferredTools holds tool definitions that are deferred from inline
 	// sending. When non-nil and non-empty, the agentic loop registers a

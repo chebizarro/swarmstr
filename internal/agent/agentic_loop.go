@@ -88,7 +88,8 @@ type AgenticLoopConfig struct {
 
 	// SteeringDrain non-blockingly returns additional user input to inject at
 	// safe model boundaries. The drain must not wait for future input.
-	SteeringDrain func(context.Context) []InjectedUserInput
+	SteeringDrain   func(context.Context) []InjectedUserInput
+	SteeringControl *RunSteeringControl
 
 	// DeferredTools holds tool definitions that are NOT sent inline with every
 	// API request. When non-nil, the loop automatically registers a tool_search
@@ -366,7 +367,9 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 		// concurrency-safe calls run together, others run serially.
 		toolCtx := ContextWithToolPolicy(ctx, cfg.ToolPolicy, cfg.ToolPolicyAgentID)
 		rounds.afterTools = true
+		toolCtx, finishTools := cfg.SteeringControl.beginTools(toolCtx, cfg.Executor, calls)
 		results := executeToolBatches(toolCtx, cfg.Executor, calls, cfg.SessionID, cfg.TurnID, cfg.ToolEventSink, cfg.Trace, cfg.HookInvoker)
+		finishTools()
 
 		// Append tool results and check for loop blocking.
 		for i, r := range results {
@@ -1136,6 +1139,10 @@ func executeToolBatchSerial(ctx context.Context, executor ToolExecutor, calls []
 func executeSingleToolCall(ctx context.Context, executor ToolExecutor, call ToolCall, sessionID, turnID string, sink ToolLifecycleSink, trace TraceContext, hooksOpt ...*pluginhooks.HookInvoker) ToolExecResult {
 	hooks := hookInvokerFromOptions(hooksOpt)
 	result := ToolExecResult{ToolCallID: call.ID}
+	if err := ctx.Err(); err != nil {
+		result.Content = "error: " + err.Error()
+		return result
+	}
 	if sessionID == "" {
 		sessionID = SessionIDFromContext(ctx)
 	}
@@ -1410,7 +1417,9 @@ func forceSummary(ctx context.Context, cfg AgenticLoopConfig, messages []LLMMess
 		})
 
 		toolCtx := ContextWithToolPolicy(ctx, cfg.ToolPolicy, cfg.ToolPolicyAgentID)
+		toolCtx, finishTools := cfg.SteeringControl.beginTools(toolCtx, cfg.Executor, pendingCalls)
 		results := executeToolBatches(toolCtx, cfg.Executor, pendingCalls, cfg.SessionID, cfg.TurnID, cfg.ToolEventSink, cfg.Trace, cfg.HookInvoker)
+		finishTools()
 		for i, r := range results {
 			messages = append(messages, LLMMessage{
 				Role:       "tool",
@@ -1592,6 +1601,7 @@ func generateWithAgenticLoopOpts(ctx context.Context, provider ChatProvider, tur
 		ToolPolicy:           turn.ToolPolicy,
 		ToolPolicyAgentID:    turn.ToolPolicyAgentID,
 		SteeringDrain:        turn.SteeringDrain,
+		SteeringControl:      turn.SteeringControl,
 		TurnCheckpointSink:   turn.TurnCheckpointSink,
 		ResumeCheckpoint:     turn.ResumeCheckpoint,
 		ResumeCheckpointSafe: turn.ResumeCheckpointSafe,

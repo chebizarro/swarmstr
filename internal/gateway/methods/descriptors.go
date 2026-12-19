@@ -124,6 +124,11 @@ var exactMethodScopes = map[string]string{
 	MethodExecApprovalsNodeGet:       protocol.MethodScopeOperatorAdmin,
 	MethodExecApprovalsNodeSet:       protocol.MethodScopeOperatorAdmin,
 	MethodSupportedMethods:           protocol.MethodScopeOperatorRead,
+	MethodChatSteerNow:               protocol.MethodScopeOperatorWrite,
+	MethodChatPendingInputsOwn:       protocol.MethodScopeOperatorSessionsRead,
+	MethodChatPendingInputsDismiss:   protocol.MethodScopeOperatorWrite,
+	MethodSessionsSteerTarget:        protocol.MethodScopeOperatorWrite,
+	MethodSessionsSteerActive:        protocol.MethodScopeOperatorWrite,
 	MethodDiagnosticsCapabilities:    protocol.MethodScopeOperatorRead,
 	MethodHealth:                     protocol.MethodScopeOperatorRead,
 	// setup.* performs its own fail-closed local-WS setup-token admission. Read
