@@ -1,3 +1,4 @@
+#include <signal.h>
 #include "metiq-node.h"
 #include <glib/gstdio.h>
 
@@ -79,14 +80,61 @@ static void finished(GObject *object, GAsyncResult *result, gpointer data)
     g_main_loop_quit(data);
 }
 
+/* GTestDBus forks a watcher copy of this binary that, on macOS, outlives the
+ * test and keeps meson's stdout pipe open. Own the private bus instead. */
+typedef struct {
+    GSubprocess *daemon;
+    gchar *dir;
+    gchar *address;
+} PrivateBus;
+
+static void private_bus_up(PrivateBus *bus, const gchar *daemon)
+{
+    g_autoptr(GError) error = NULL;
+    bus->dir = g_dir_make_tmp("portal-bus-XXXXXX", &error);
+    g_assert_no_error(error);
+    g_autofree gchar *config = g_build_filename(bus->dir, "bus.conf", NULL);
+    /* Like GTestDBus, listen in /tmp: TMPDIR may exceed the unix socket path limit. */
+    const gchar *xml = "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>"
+        "<policy context='default'><allow send_destination='*' eavesdrop='true'/><allow eavesdrop='true'/>"
+        "<allow own='*'/></policy></busconfig>";
+    g_assert_true(g_file_set_contents(config, xml, -1, &error));
+    g_autofree gchar *config_arg = g_strdup_printf("--config-file=%s", config);
+    bus->daemon = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &error,
+        daemon, config_arg, "--nofork", "--print-address=1", NULL);
+    g_assert_no_error(error);
+    g_autoptr(GDataInputStream) out = g_data_input_stream_new(g_subprocess_get_stdout_pipe(bus->daemon));
+    bus->address = g_data_input_stream_read_line(out, NULL, NULL, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(bus->address);
+    g_strstrip(bus->address);
+    g_setenv("DBUS_SESSION_BUS_ADDRESS", bus->address, TRUE);
+}
+
+static void private_bus_down(PrivateBus *bus)
+{
+    g_subprocess_send_signal(bus->daemon, SIGTERM); /* lets the daemon unlink its socket */
+    g_assert_true(g_subprocess_wait(bus->daemon, NULL, NULL));
+    g_clear_object(&bus->daemon);
+    g_unsetenv("DBUS_SESSION_BUS_ADDRESS");
+    g_autoptr(GDir) entries = g_dir_open(bus->dir, 0, NULL);
+    for (const gchar *name; entries && (name = g_dir_read_name(entries));) {
+        g_autofree gchar *child = g_build_filename(bus->dir, name, NULL);
+        g_remove(child);
+    }
+    g_rmdir(bus->dir);
+    g_clear_pointer(&bus->dir, g_free);
+    g_clear_pointer(&bus->address, g_free);
+}
+
 static void interactive_screenshot(void)
 {
     g_autofree gchar *daemon = g_find_program_in_path("dbus-daemon");
     if (!daemon) { g_test_skip("dbus-daemon unavailable"); return; }
-    g_autoptr(GTestDBus) dbus = g_test_dbus_new(G_TEST_DBUS_NONE);
-    g_test_dbus_up(dbus);
+    PrivateBus dbus = {0};
+    private_bus_up(&dbus, daemon);
     g_autoptr(GError) error = NULL;
-    g_autoptr(GDBusConnection) service = g_dbus_connection_new_for_address_sync(g_test_dbus_get_bus_address(dbus),
+    g_autoptr(GDBusConnection) service = g_dbus_connection_new_for_address_sync(dbus.address,
         G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
         NULL, NULL, &error);
     g_assert_no_error(error);
@@ -121,7 +169,7 @@ static void interactive_screenshot(void)
     g_main_loop_run(loop);
     g_dbus_connection_unregister_object(service, id);
     g_assert_true(g_dbus_connection_close_sync(service, NULL, &error));
-    g_test_dbus_down(dbus);
+    private_bus_down(&dbus);
     g_assert_cmpuint(fixture.requests, ==, 2);
     g_assert_cmpint(g_remove(input), ==, 0);
     g_assert_cmpint(g_remove(staging), ==, 0);
