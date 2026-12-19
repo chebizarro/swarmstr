@@ -125,6 +125,7 @@ type RuntimeOptions struct {
 }
 
 type Runtime struct {
+	inputs   inputBroker
 	opts     RuntimeOptions
 	srv      *http.Server
 	listener net.Listener
@@ -150,9 +151,10 @@ type chatChunkCoalescer struct {
 }
 
 type client struct {
-	id        string
-	conn      *websocket.Conn
-	connected protocol.ConnectParams
+	attendedInput atomic.Bool
+	id            string
+	conn          *websocket.Conn
+	connected     protocol.ConnectParams
 
 	subMu              sync.RWMutex
 	subscriptions      map[string]struct{}
@@ -817,7 +819,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		if binary != nil {
 			reqCtx = context.WithValue(reqCtx, nodeArtifactKey{}, binary)
 		}
-		if r.methodDescriptors[strings.TrimSpace(reqFrame.Method)].Observation {
+		if r.methodDescriptors[strings.TrimSpace(reqFrame.Method)].Observation || (c.attendedInput.Load() && attendedInputMethod(strings.TrimSpace(reqFrame.Method))) {
 			// Keep reading frames so the peer's close cancels the observation.
 			select {
 			case observation <- struct{}{}:
@@ -868,6 +870,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 
 func (r *Runtime) handleInternalRequest(c *client, req protocol.RequestFrame) (bool, any, *protocol.ErrorShape) {
 	switch strings.TrimSpace(req.Method) {
+	case methods.MethodOperatorInputList, methods.MethodOperatorInputResolve:
+		payload, shape := r.handleOperatorInput(c, req)
+		return true, payload, shape
 	case MethodEventsList:
 		return true, map[string]any{"events": c.listSubscriptions()}, nil
 	case MethodEventsSubscribe:

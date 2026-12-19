@@ -361,7 +361,8 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 				}
 				return
 			case gatewayws.MethodEventsSubscribe, gatewayws.MethodEventsUnsubscribe, gatewayws.MethodSessionsViewersSet,
-				gatewayws.MethodSessionsMessagesSubscribe, gatewayws.MethodSessionsMessagesUnsubscribe:
+				gatewayws.MethodSessionsMessagesSubscribe, gatewayws.MethodSessionsMessagesUnsubscribe,
+				methods.MethodOperatorInputList, methods.MethodOperatorInputResolve:
 				var invalid *metiqclient.GatewayError
 				if dispatched.Load() != before || !errors.As(err, &invalid) || invalid.Code != string(protocol.ErrorCodeInvalidRequest) {
 					t.Fatalf("WebSocket-owned route did not reject malformed params: %v", err)

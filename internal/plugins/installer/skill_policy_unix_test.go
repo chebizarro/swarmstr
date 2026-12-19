@@ -3,6 +3,7 @@
 package installer
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,5 +58,31 @@ func TestSkillInstallPolicyFailsClosed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSkillInstallPolicyWarningRequiresAcknowledgement(t *testing.T) {
+	command := filepath.Join(t.TempDir(), "policy")
+	if err := os.WriteFile(command, []byte(`#!/bin/sh
+printf '%s' '{"decision":"warn","reason":"review demo"}'
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	req := SkillInstallPolicyRequest{TargetName: "demo", Operation: "dependency"}
+	for _, accept := range []bool{false, true} {
+		calls := 0
+		ctx := WithSkillWarningAcknowledgement(t.Context(), func(_ context.Context, got SkillInstallPolicyRequest, warning string) bool {
+			calls++
+			if got.TargetName != req.TargetName || got.Operation != req.Operation || warning != "review demo" {
+				t.Fatalf("wrong warning: %+v %q", got, warning)
+			}
+			return accept
+		})
+		if err := CheckSkillInstallPolicy(ctx, command, req); (err == nil) != accept || calls != 1 {
+			t.Fatalf("accept=%v calls=%d err=%v", accept, calls, err)
+		}
+	}
+	if err := CheckSkillInstallPolicy(t.Context(), command, req); err == nil {
+		t.Fatal("unattended warning allowed")
 	}
 }
