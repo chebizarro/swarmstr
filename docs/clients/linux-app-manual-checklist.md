@@ -19,7 +19,10 @@ then `meson compile -C apps/linux/build` and
 `meson test -C apps/linux/build --print-errorlogs`. Launch
 `apps/linux/build/src/app/metiq-desktop` inside that disposable session.
 The separate `metiq-gtk-smoke` binary uses a synthetic in-memory vault; do
-not use it to qualify Secret Service.
+not use it to qualify Secret Service. For signer QA, stage the pinned nostrc
+build as in `linux-native`, install libqrencode, and add
+`-Drelay_chat=enabled`. Keep the private bus and home in place for the entire
+run. Do not connect to an existing local signer or a public relay.
 
 ## Scenarios
 
@@ -38,6 +41,17 @@ not use it to qualify Secret Service.
 | Quit | Press Ctrl+Q during a run, then reconnect from another client. | Operator connection closes; the daemon-owned run is not implicitly aborted. Node capture cancellation is a separate 7.4 acceptance check. |
 | Version skew | Connect to a daemon without gateway v4 and one with an older optional feature set. | No protocol downgrade, invented actions, or unconditional invocation of an unsupported method. |
 
+## Identity scenarios
+
+| Area | Exercise | Expected |
+|---|---|---|
+| Local signer | On the private bus, use a disposable Grotto identity. Open **Nostr Signer**, choose **Local Signer**, deny an approval, then reconnect and approve. Stop or replace Grotto and explicitly reconnect. | Denied, expired and no-approval-agent states are not connections; the approved public `npub` matches Grotto. A replacement owner is not silently used. |
+| Remote signer | Paste a fixture `bunker://` URI; exercise an `auth_url` with the fake signer. Disconnect, then choose **Remote Signer (QR Invitation)** and scan into the fixture signer. Use a fresh invitation after disconnect. | Requested permissions appear before connection. Browser authorization is explicit and HTTPS-only. The QR is private and disappears after pairing/cancellation. A wrong secret, rejected publish, denial or relay close never reports connected. No gateway credential is sent. |
+| Switching and cancellation | Cancel while Grotto is waiting for approval or before the invitation is scanned. Repeat while closing the dialog, switching daemon profiles or quitting. | The old result cannot set a signer on the new profile. Disconnect clears the active identity; signer-side grants must be revoked in the signer. |
+| Device Nostr key | Choose **Device Nostr Key (Secret Service)** in a disposable vault. Connect twice, cancel a rotation, then confirm rotation. Repeat for another daemon profile and with a locked vault. | The same profile reuses its key until an explicit rotation; another profile gets a distinct key, and a locked key is never replaced. The displayed `npub` is not the gateway device fingerprint. |
+| Gateway device | Compare **Gateway Device Key** to the daemon's device ID. Cancel rotation, then rotate with the D8 prompt and re-pair. Inspect both registrations; revoke the old one independently. Confirm **Delete Key** on a disposable profile and reconnect. | Cancellation changes nothing; rotation has a new fingerprint and no reused token. Deletion removes the local key and token after disconnect; it does not revoke the daemon registration or delete the Nostr key. Reconnect requires explicit pairing. |
+| Identity HIG | Use the signer and device dialogs at narrow widths, with keyboard, Orca and high contrast. Exercise long npubs, URL host labels, and the QR. | Focus is visible, status and public identifiers are legible/selectable, instructions do not depend on color, and destructive deletion is not the default response. |
+
 ## Human HIG review
 
 | Check | What to verify |
@@ -49,8 +63,10 @@ not use it to qualify Secret Service.
 | [Writing style](https://developer.gnome.org/hig/guidelines/writing-style.html) | Headings and actions use header capitalization; prompts, descriptions, toasts and banner messages read naturally. Server text is treated as plain text, not markup. |
 | [Dialogs](https://developer.gnome.org/hig/patterns/feedback/dialogs.html) | The trust decision names the daemon and the source of authority; cancel is safe, controls fit a narrow view, and focus is visible. Approvals require deliberate action. |
 
-7.5-linux owns signer identities and CLI/service controls. 7.4 owns node
-runtime/capture capabilities and cancellation receipts. 6.5's relay-chat
-library is independent of this app; this UI does not use it. The native
-gateway client does not yet admit FIPS transport. Linux package-version
-pinning and previous-daemon skew qualification remain release work.
+7.4 owns node runtime/capture capabilities and cancellation receipts.
+The signer adapters implement 6.5's signer seam; the GTK gateway chat view
+still uses gateway v4 and does not enable provisional relay-chat kinds.
+Remote NIP-46 pairing is session-only and uses the first relay in a bunker URI.
+The native gateway client does not yet admit FIPS transport. CLI/service
+controls, Linux package-version pinning and previous-daemon skew qualification
+are separate from these identity checks.

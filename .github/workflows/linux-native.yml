@@ -22,11 +22,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y meson ninja-build libgtk-4-dev libadwaita-1-dev \
             libglib2.0-dev libsoup-3.0-dev libjansson-dev libsodium-dev libsecret-1-dev \
-            libportal-dev dbus-x11 xvfb xauth
-      - name: Build and test GTK app
+            libportal-dev dbus-x11 xvfb xauth gnome-keyring libqrencode-dev \
+            cmake libsecp256k1-dev libwebsockets-dev libssl-dev libcurl4-openssl-dev libnsync-dev libjson-glib-dev
+      - name: Check out pinned nostrc
+        uses: actions/checkout@v4
+        with:
+          repository: chebizarro/nostrc
+          ref: e56af6891c4337e0f78ed6327a5d5f6afefbe2de
+          path: .ci-nostrc
+          submodules: recursive
+          persist-credentials: false
+      - name: Build nostrc for relay chat and identity
         run: |
-          meson setup "$PWD/apps/linux/build-native" "$PWD/apps/linux" -Ddesktop=enabled
+          cmake -S .ci-nostrc -B "$RUNNER_TEMP/nostrc-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/nostrc-stage" -DCMAKE_INSTALL_LIBDIR=lib \
+            -DBUILD_TESTING=OFF -DBUILD_NOSTR_GTK=OFF -DBUILD_NOSTR_GOBJECT=OFF -DBUILD_APPS=OFF \
+            -DBUILD_RELAYD=OFF -DSIGNET_ENABLE=OFF -DWITH_NOSTRDB=OFF -DBUILD_FIPS=OFF \
+            -DBUILD_LIBHANAMI=OFF -DBUILD_LIBMARMOT=OFF -DBUILD_MARMOT_GOBJECT=OFF \
+            -DBUILD_LIBBLOSSOM=OFF -DBUILD_LIBVAULT=OFF -DBUILD_LIBPORTHOME=OFF
+          cmake --build "$RUNNER_TEMP/nostrc-build" --parallel 4
+          cmake --install "$RUNNER_TEMP/nostrc-build"
+      - name: Build and test GTK app and private signer fixtures
+        run: |
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/nostrc-stage/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          meson setup "$PWD/apps/linux/build-native" "$PWD/apps/linux" -Ddesktop=enabled -Drelay_chat=enabled
           meson compile -C "$PWD/apps/linux/build-native"
+          meson test -C "$PWD/apps/linux/build-native" --list | grep -F 'NIP-55L private session bus'
+          meson test -C "$PWD/apps/linux/build-native" --list | grep -F 'libsecret private session collection'
           meson test -C "$PWD/apps/linux/build-native" --print-errorlogs
       - name: Smoke-test D8 and streaming with an isolated daemon
         run: |

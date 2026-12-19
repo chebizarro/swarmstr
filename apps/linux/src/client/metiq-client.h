@@ -30,6 +30,13 @@ typedef gboolean (*MetiqVaultStore)(gpointer, const gchar *profile, const gchar 
 MetiqVault *metiq_vault_new(MetiqVaultLoad load, MetiqVaultStore store,
                            gpointer data, GDestroyNotify destroy);
 MetiqVault *metiq_vault_new_secret_service(void);
+/* Explicit collection path, intended for isolated test Secret Services. */
+MetiqVault *metiq_vault_new_secret_collection(const gchar *collection_path);
+/* SHA-256 of the Ed25519 public key (the gateway device ID). Never creates a key. */
+gchar *metiq_vault_device_fingerprint(MetiqVault *, const gchar *binding, GCancellable *, GError **);
+/* Secret Service only; caller must first drain clients using this binding.
+ * Local deletion does not revoke the daemon-side device registration. */
+gboolean metiq_vault_delete_device(MetiqVault *, const gchar *binding, GCancellable *, GError **);
 MetiqVault *metiq_vault_ref(MetiqVault *vault);
 void metiq_vault_unref(MetiqVault *vault);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(MetiqVault, metiq_vault_unref)
