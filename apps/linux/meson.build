@@ -1,0 +1,24 @@
+project('metiq-client', 'c', version: '0.1.0', default_options: ['c_std=c11', 'warning_level=2'])
+gio = dependency('gio-2.0', version: '>=2.76')
+soup = dependency('libsoup-3.0', version: '>=3.4')
+jansson = dependency('jansson', version: '>=2.14')
+sodium = dependency('libsodium')
+secret = dependency('libsecret-1')
+contract = '../../docs/protocols/schema/gateway-v4'
+schema = custom_target('embedded gateway schema',
+  input: contract / 'gateway.schema.json',
+  output: 'gateway-schema.inc',
+  command: [find_program('python3'), files('embed-schema.py'), '@INPUT@', '@OUTPUT@'])
+client_inc = include_directories('src/client')
+client = library('metiq-client', schema,
+  'src/client/client.c', 'src/client/codec.c', 'src/client/identity.c', 'src/client/vault.c', 'src/client/read-model.c',
+  include_directories: client_inc,
+  dependencies: [gio, soup, jansson, sodium, secret], install: true)
+install_headers('src/client/metiq-client.h', subdir: 'metiq')
+import('pkgconfig').generate(client, requires: [gio, jansson])
+client_dep = declare_dependency(link_with: client, include_directories: client_inc,
+  dependencies: [gio, jansson, sodium])
+vectors = executable('metiq-vectors', 'tests/vectors.c', dependencies: client_dep)
+test('gateway-v4 vectors and codec', vectors, args: meson.project_source_root() / contract)
+worker = executable('metiq-conformance', 'tests/worker.c',
+  dependencies: [client_dep, dependency('gio-unix-2.0')])
