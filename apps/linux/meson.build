@@ -21,5 +21,10 @@ client_dep = declare_dependency(link_with: client, include_directories: client_i
   dependencies: [gio, jansson, sodium])
 vectors = executable('metiq-vectors', 'tests/vectors.c', dependencies: client_dep)
 test('gateway-v4 vectors and codec', vectors, args: meson.project_source_root() / contract)
+
+node = library('metiq-node', 'node/metiq-node.c',
+  include_directories: include_directories('node'), dependencies: client_dep, install: true)
+install_headers('node/metiq-node.h', subdir: 'metiq')
 worker = executable('metiq-conformance', 'tests/worker.c',
+  include_directories: include_directories('node'), link_with: node,
   dependencies: [client_dep, dependency('gio-unix-2.0')])

@@ -189,6 +189,19 @@ func (c *Client) acquire(ctx context.Context, gate chan struct{}) error {
 // waiting, not server execution. A lost connection after writing is
 // ErrIndeterminate; even a write error can mean the server received the call.
 func (c *Client) Call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+	return c.call(ctx, method, params, nil)
+}
+
+// UploadNodeArtifact sends one binary node.artifact.upload request. Metadata
+// carries the invocation ID, MIME type and lowercase SHA-256 digest.
+func (c *Client) UploadNodeArtifact(ctx context.Context, params json.RawMessage, artifact []byte) (json.RawMessage, error) {
+	if len(artifact) == 0 || len(artifact) > protocol.NodeArtifactMaxBytes {
+		return nil, fmt.Errorf("invalid node artifact length")
+	}
+	return c.call(ctx, "node.artifact.upload", params, artifact)
+}
+
+func (c *Client) call(ctx context.Context, method string, params json.RawMessage, artifact []byte) (json.RawMessage, error) {
 	if strings.TrimSpace(method) == "" || (len(params) != 0 && !json.Valid(params)) {
 		return nil, fmt.Errorf("%s: invalid request", method)
 	}
@@ -214,6 +227,18 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	// Copy before handing ownership to the writer. Call may return on cancellation
 	// while the admitted write is still using its private copy.
 	params = slices.Clone(params)
+	var binary []byte
+	if artifact != nil {
+		var err error
+		binary, err = protocol.EncodeNodeArtifactFrame(protocol.RequestFrame{Type: protocol.FrameTypeRequest, ID: id, Method: method, Params: params}, artifact)
+		if err != nil {
+			c.mu.Lock()
+			delete(c.pending, id)
+			c.mu.Unlock()
+			<-c.writer
+			return nil, err
+		}
+	}
 	written := make(chan error, 1)
 	go func() {
 		defer func() { <-c.writer }()
@@ -227,7 +252,13 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 		// Canceling a waiter must not interrupt the shared socket mid-frame.
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if err := writeRequest(writeCtx, c.conn, id, method, params); err != nil {
+		var err error
+		if binary != nil {
+			err = c.conn.Write(writeCtx, websocket.MessageBinary, binary)
+		} else {
+			err = writeRequest(writeCtx, c.conn, id, method, params)
+		}
+		if err != nil {
 			c.end(err, true)
 			written <- outcomeError(method, "write request", err)
 			return

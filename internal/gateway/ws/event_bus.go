@@ -86,6 +86,7 @@ const (
 	EventNodePairResolved = "node.pair.resolved"
 	// EventNodeInvokeProgress delivers accepted invocation chunks in sequence order.
 	EventNodeInvokeProgress = "node.invoke.progress"
+	EventNodeInvokeResult   = "node.invoke.result"
 	// Current node-runner lifecycle events used by gateway protocol clients.
 	EventNodePresence               = "node.presence"
 	EventNodeRunnerInventoryChanged = "node.runnerInventory.changed"
@@ -204,6 +205,7 @@ var AllPushEvents = []string{
 	EventNodePairRequested,
 	EventNodePairResolved,
 	EventNodeInvokeProgress,
+	EventNodeInvokeResult,
 	EventNodePresence,
 	EventNodeRunnerInventoryChanged,
 	EventNodeInvokeRequest,

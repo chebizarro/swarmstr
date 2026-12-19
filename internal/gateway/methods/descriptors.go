@@ -73,6 +73,8 @@ var exactMethodScopes = map[string]string{
 	MethodExecApprovalGrantsList:     protocol.MethodScopeOperatorApprovals,
 	MethodExecApprovalGrantsRevoke:   protocol.MethodScopeOperatorApprovals,
 	MethodNodeInvoke:                 protocol.MethodScopeOperatorAdmin,
+	MethodNodeInvokeCancel:           protocol.MethodScopeOperatorAdmin,
+	MethodNodeArtifactUpload:         protocol.MethodScopeNode,
 	MethodSessionsCreate:             protocol.MethodScopeOperatorAdmin,
 	MethodSessionsDispatch:           protocol.MethodScopeOperatorAdmin,
 	MethodSessionsReclaim:            protocol.MethodScopeOperatorAdmin,

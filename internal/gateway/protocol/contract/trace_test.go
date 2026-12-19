@@ -37,6 +37,7 @@ type traceStep struct {
 	Scopes, Events                                                       []string
 	Params, Payload                                                      json.RawMessage
 	Terminal, Interrupted                                                bool
+	Binary                                                               *string
 }
 
 func parseTrace(t *testing.T, data []byte) (map[int][]traceStep, []traceStep) {
@@ -81,9 +82,7 @@ func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen
 	ids := map[string]string{}
 	descriptors := methods.MethodDescriptors(methodsOnSocket)
 	for i := range descriptors {
-		// The fixture deliberately sends unsupported cancel through to the
-		// server instead of treating its advertised name as implementation.
-		if descriptors[i].Name == "node.invoke.cancel" || descriptors[i].Name == "events.subscribe" && slices.Contains(methodsOnSocket, "node.pending.pull") {
+		if descriptors[i].Name == "events.subscribe" && slices.Contains(methodsOnSocket, "node.pending.pull") {
 			descriptors[i].Scope = protocol.MethodScopeNode
 		}
 	}
@@ -98,18 +97,23 @@ func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen
 				Params           json.RawMessage
 			}
 			err = func() error {
-				if !native {
-					return wsjson.Read(ctx, ws, &req)
-				}
 				kind, raw, err := ws.Read(ctx)
 				if err != nil {
 					return err
 				}
-				if kind != websocket.MessageText {
+				if s.Binary != nil {
+					header, data, splitErr := protocol.SplitNodeArtifactFrame(raw)
+					if kind != websocket.MessageBinary || splitErr != nil || string(data) != *s.Binary {
+						return fmt.Errorf("invalid binary artifact fixture frame")
+					}
+					raw = header
+				} else if kind != websocket.MessageText {
 					return fmt.Errorf("request was not a text frame")
 				}
-				if err := validateNativeRequest(raw, s.Method); err != nil {
-					return err
+				if native {
+					if err := validateNativeRequest(raw, s.Method); err != nil {
+						return err
+					}
 				}
 				return json.Unmarshal(raw, &req)
 			}()
@@ -474,7 +478,13 @@ func driveGoTrace(t *testing.T, ctx context.Context, endpoint string, steps []tr
 				t.Fatal(ctx.Err())
 			}
 		case "call":
-			raw, err := c.Call(ctx, s.Method, s.Params)
+			var raw json.RawMessage
+			var err error
+			if s.Binary != nil {
+				raw, err = c.UploadNodeArtifact(ctx, s.Params, []byte(*s.Binary))
+			} else {
+				raw, err = c.Call(ctx, s.Method, s.Params)
+			}
 			traceWantError(t, s.Error, err)
 			if s.Payload != nil && !sameJSON(raw, s.Payload) {
 				t.Fatalf("step %d: got %s, want %s", i, raw, s.Payload)

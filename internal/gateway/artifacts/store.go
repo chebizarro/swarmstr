@@ -111,6 +111,8 @@ type PutRequest struct {
 	AgentID    string
 	Source     string
 	Data       []byte
+	// BindInvocation keeps identical bytes in different invocations from sharing metadata.
+	BindInvocation bool
 }
 
 // Store is an on-disk, content-addressed artifact store rooted at one
@@ -219,6 +221,14 @@ func (s *Store) Put(req PutRequest) (Summary, error) {
 		Source:      strings.TrimSpace(req.Source),
 		CreatedAtMs: s.now().UnixMilli(),
 	}
+	if req.BindInvocation {
+		if rec.RunID == "" || rec.AgentID == "" {
+			return Summary{}, fmt.Errorf("artifact invocation and node are required")
+		}
+		key, _ := json.Marshal([3]string{rec.RunID, rec.AgentID, hash})
+		scopedHash := sha256.Sum256(key)
+		rec.ID = artifactIDForHash(hex.EncodeToString(scopedHash[:]))
+	}
 	meta, err := json.Marshal(rec)
 	if err != nil {
 		return Summary{}, fmt.Errorf("encode artifact metadata: %w", err)
@@ -253,7 +263,7 @@ func (s *Store) Put(req PutRequest) (Summary, error) {
 // writeRootFile writes atomically inside the contained root via temp+rename.
 func writeRootFile(root *os.Root, name string, data []byte) error {
 	tmp := name + ".tmp"
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

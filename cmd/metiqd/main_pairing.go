@@ -53,7 +53,7 @@ func gatewayDeviceTokenValidator(configState *runtimeConfigStore) gatewayws.Devi
 				if !constantTokenEqual(token, getString(record, "token")) {
 					return gatewayws.DeviceTokenDecision{Reason: "device_token_mismatch", Code: "DEVICE_AUTH_TOKEN_MISMATCH"}
 				}
-				return gatewayws.DeviceTokenDecision{OK: true, Role: "node", Subject: deviceID}
+				return gatewayws.DeviceTokenDecision{OK: true, Role: "node", Subject: deviceID, CredentialID: deviceCredentialID(token)}
 			}
 			return gatewayws.DeviceTokenDecision{Reason: "device_not_paired", Code: "DEVICE_AUTH_NOT_PAIRED"}
 		}

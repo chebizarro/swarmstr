@@ -54,6 +54,7 @@ typedef struct {
     const gchar *role; /* NULL defaults to operator */
     const gchar * const *scopes;
     gboolean create_device; /* explicit consent to create a missing key */
+    const gchar * const *caps, * const *commands; /* optional connect declarations */
 } MetiqClientOptions;
 
 /* Construct and use on one thread with its thread-default GMainContext.
@@ -84,6 +85,8 @@ const json_t *metiq_client_hello(MetiqClient *); /* borrowed; excludes device to
  * the waiter, not the server operation. Use is_current before applying callbacks. */
 void metiq_client_call_async(MetiqClient *, guint64 generation, const gchar *method,
                              const json_t *params, GCancellable *, GAsyncReadyCallback, gpointer);
+void metiq_client_upload_node_artifact_async(MetiqClient *, guint64 generation, const json_t *params,
+    GBytes *artifact, GCancellable *, GAsyncReadyCallback, gpointer);
 json_t *metiq_client_call_finish(MetiqClient *, GAsyncResult *, GError **);
 
 /* After the capture adapter has completed cancellation, report it over the

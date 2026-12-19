@@ -22,6 +22,8 @@ func check(_ ok: Bool, _ context: String) throws {
                 throw CheckFailure("expected a trace client-step range")
             }
             try await runTrace(endpoint: endpoint, path: args[2], start: start, end: end)
+        case "node-test":
+            try await runNodeFixture(endpoint: endpoint, token: args[2])
         case "live":
             guard args.count == 3, let control = URL(string: args[2]), control.scheme == "http", control.host() == "127.0.0.1" else {
                 throw CheckFailure("expected a loopback model control endpoint")
@@ -59,6 +61,7 @@ struct TraceStep: Decodable, Sendable {
     let scopes, events: [String]?
     let role: GatewayRole?
     let params, payload: JSONValue?
+    let binary: String?
     let terminal, interrupted: Bool?
 }
 
@@ -193,7 +196,7 @@ func runTrace(endpoint: URL, path: String, start: Int, end: Int) async throws {
                     try check(step.payload == nil || got == step.payload, "wrong response payload")
                 case "call":
                     guard let method = step.method else { throw CheckFailure("missing method") }
-                    let got = try await expect(step.error) { try await c.request(method, params: step.params) }
+                    let got = try await expect(step.error) { try await c.request(method, params: step.params, artifact: step.binary.map { Data($0.utf8) }) }
                     try check(step.payload == nil || got == step.payload, "wrong response payload")
                 case "event":
                     guard let event = try await events?.next() else { throw CheckFailure("missing event") }

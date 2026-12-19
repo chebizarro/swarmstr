@@ -31,7 +31,7 @@ struct _MetiqClient {
     SoupWebsocketConnection *ws;
     MetiqVault *vault;
     gchar *url, *profile;
-    json_t *metadata, *scopes, *hello, *override;
+    json_t *metadata, *scopes, *caps, *commands, *hello, *override;
     gchar *role;
     gboolean create_device, redeeming;
     GHashTable *pending;
@@ -193,6 +193,8 @@ static void metiq_client_finalize(GObject *object)
     metiq_vault_unref(self->vault);
     json_decref(self->metadata);
     json_decref(self->scopes);
+    json_decref(self->caps);
+    json_decref(self->commands);
     g_hash_table_unref(self->pending);
     g_free(self->url);
     g_free(self->profile);
@@ -254,6 +256,12 @@ MetiqClient *metiq_client_new(const MetiqClientOptions *opt, MetiqVault *vault, 
     self->create_device = opt->create_device;
     self->metadata = g_steal_pointer(&metadata);
     self->scopes = g_steal_pointer(&scopes);
+    self->caps = json_array();
+    self->commands = json_array();
+    for (guint i = 0; opt->caps && opt->caps[i]; i++)
+        json_array_append_new(self->caps, json_string(opt->caps[i]));
+    for (guint i = 0; opt->commands && opt->commands[i]; i++)
+        json_array_append_new(self->commands, json_string(opt->commands[i]));
     self->vault = metiq_vault_ref(vault);
     return self;
 }
@@ -374,6 +382,9 @@ static void challenge(MetiqClient *self, json_t *frame)
         "minProtocol", 4, "maxProtocol", 4, "client", self->metadata, "role", self->role,
         "scopes", self->scopes, "auth", auth, "device", "signedAt",
         (json_int_t)(g_get_real_time() / G_TIME_SPAN_MILLISECOND), "nonce", nonce);
+    if (json_array_size(self->caps)) json_object_set(job->connect, "caps", self->caps);
+    if (json_array_size(self->commands)) json_object_set(job->connect, "commands", self->commands);
+
     self->phase = SIGNING;
     run_vault(self, job);
 }
@@ -389,6 +400,8 @@ static void receive_hello(MetiqClient *self, json_t *frame)
         /* The server message may embed credential material. Expose only its code,
          * bounded to the gateway's symbolic spelling. */
         const char *code = str(get(frame, "error"), "code");
+        if (!strcmp(self->role, "node") && !g_strcmp0(str(get(get(frame, "error"), "details"), "code"), "DEVICE_AUTH_NOT_PAIRED"))
+            code = "DEVICE_AUTH_NOT_PAIRED";
         fail(self, METIQ_ERROR_AUTH,
             code && strlen(code) <= 80 && strspn(code, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == strlen(code)
                 ? code : "gateway denied connect");
@@ -422,6 +435,8 @@ static const char *result_schema(const char *method)
         {"sessions.list", "SessionsListResult"}, {"exec.approval.list", "ApprovalListResult"},
         {"exec.approval.resolve", "ApprovalResolveResult"}, {"device.pair.code", "PairCodeResult"},
         {"events.subscribe", "EventSubscriptions"}, {"events.unsubscribe", "EventSubscriptions"},
+        {"node.artifact.upload", "NodeArtifactReceipt"},
+        {"node.invoke.result", "NodeResultReceipt"},
         {"node.pending.pull", "NodePullResult"}, {"node.pending.ack", "NodePendingReceipt"},
     };
     for (guint i = 0; i < G_N_ELEMENTS(schemas); i++)
@@ -729,6 +744,8 @@ static gboolean pending_cancelled(GCancellable *cancel G_GNUC_UNUSED, gpointer d
 
 static gboolean scope_granted(MetiqClient *self, const char *method)
 {
+    if (!strcmp(self->role, "node") &&
+        (!strcmp(method, "events.subscribe") || !strcmp(method, "events.unsubscribe"))) return TRUE;
     const json_t *features = get(self->hello, "features"), *auth = get(self->hello, "auth");
     const json_t *scopes = get(auth, "scopes");
     size_t i;
@@ -746,7 +763,7 @@ static gboolean scope_granted(MetiqClient *self, const char *method)
 }
 
 static gboolean send_call(MetiqClient *self, guint64 generation, const char *method,
-    const json_t *params, MetiqSubscription *sub, GCancellable *cancel, GAsyncReadyCallback callback, gpointer data)
+    const json_t *params, MetiqSubscription *sub, GBytes *artifact, GCancellable *cancel, GAsyncReadyCallback callback, gpointer data)
 {
     g_autoptr(GTask) task = g_task_new(self, cancel, callback, data);
     if (g_task_return_error_if_cancelled(task)) return FALSE;
@@ -774,7 +791,15 @@ static gboolean send_call(MetiqClient *self, guint64 generation, const char *met
         g_task_return_error(task, g_steal_pointer(&error));
         return FALSE;
     }
-    gsize size = strlen(wire);
+    gsize header = strlen(wire), size = header;
+    gsize bytes = artifact ? g_bytes_get_size(artifact) : 0;
+    if (artifact) {
+        if (!bytes || bytes > (512u << 10) || header > 4096) {
+            g_task_return_new_error(task, METIQ_ERROR, METIQ_ERROR_LIMIT, "invalid artifact frame size");
+            return FALSE;
+        }
+        size += bytes + 1;
+    }
     json_int_t max = json_integer_value(get(get(self->hello, "policy"), "maxPayload"));
     if ((max > 0 && (guint64)max < size) || size > FRAME_MAX - self->pending_bytes) {
         g_task_return_new_error(task, METIQ_ERROR, METIQ_ERROR_LIMIT, "outbound payload limit");
@@ -797,7 +822,13 @@ static gboolean send_call(MetiqClient *self, guint64 generation, const char *met
         g_source_attach(pending->cancel, self->context);
     }
     g_hash_table_insert(self->pending, g_steal_pointer(&id), pending);
-    soup_websocket_connection_send_text(self->ws, wire);
+    if (artifact) {
+        g_autofree guint8 *binary = g_malloc(size);
+        memcpy(binary, wire, header);
+        binary[header] = '\n';
+        memcpy(binary + header + 1, g_bytes_get_data(artifact, NULL), bytes);
+        soup_websocket_connection_send_binary(self->ws, binary, size);
+    } else soup_websocket_connection_send_text(self->ws, wire);
     return TRUE;
 }
 
@@ -812,7 +843,14 @@ void metiq_client_call_async(MetiqClient *self, guint64 generation, const gchar 
                                 "use the dedicated handshake/subscription API");
         return;
     }
-    send_call(self, generation, method, params, NULL, cancel, callback, data);
+    send_call(self, generation, method, params, NULL, NULL, cancel, callback, data);
+}
+
+void metiq_client_upload_node_artifact_async(MetiqClient *self, guint64 generation, const json_t *params,
+    GBytes *artifact, GCancellable *cancel, GAsyncReadyCallback cb, gpointer data)
+{
+    g_return_if_fail(artifact != NULL);
+    send_call(self, generation, "node.artifact.upload", params, NULL, artifact, cancel, cb, data);
 }
 
 json_t *metiq_client_call_finish(MetiqClient *self, GAsyncResult *result, GError **error)
@@ -853,7 +891,7 @@ void metiq_client_subscribe_async(MetiqClient *self, guint64 generation, const g
     self->sub->capacity = buffer ? buffer : 32;
     self->sub->names = json_incref(names);
     g_autoptr(json_t) params = json_pack("{s:O}", "events", names);
-    if (!send_call(self, generation, "events.subscribe", params, self->sub, cancel, callback, data))
+    if (!send_call(self, generation, "events.subscribe", params, self->sub, NULL, cancel, callback, data))
         g_clear_object(&self->sub);
 }
 
