@@ -15,6 +15,7 @@ const (
 
 // NostrChannelConfig describes a single Nostr transport subscription.
 type SessionDoc struct {
+	Revision           string                     `json:"lifecycleRevision,omitempty"` // Authoritative document revision (projection event ID).
 	Version            int                        `json:"version"`
 	SessionID          string                     `json:"session_id"`
 	PeerPubKey         string                     `json:"peer_pubkey"`

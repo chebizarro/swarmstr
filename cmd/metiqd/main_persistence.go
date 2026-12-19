@@ -818,6 +818,7 @@ func updateExistingSessionDoc(
 func replaceSessionDoc(ctx context.Context, docsRepo *state.DocsRepository, sessionID string, doc state.SessionDoc) error {
 	return updateSessionDoc(ctx, docsRepo, sessionID, doc.PeerPubKey, func(session *state.SessionDoc) error {
 		replacement := doc
+		replacement.Revision = session.Revision
 		if replacement.Version == 0 {
 			replacement.Version = 1
 		}
@@ -895,6 +896,9 @@ func mutateSessionDoc(
 	if err := mutate(&session); err != nil {
 		return state.SessionDoc{}, err
 	}
-	_, err = docsRepo.PutSession(ctx, sessionID, session)
+	event, err := docsRepo.PutSession(ctx, sessionID, session)
+	if session.Revision != "" && err == nil {
+		session.Revision = event.ID
+	}
 	return session, err
 }
