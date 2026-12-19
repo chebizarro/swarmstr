@@ -21,6 +21,7 @@ const (
 
 var recognizedBootstrapFiles = map[string]bool{
 	"AGENTS.md":    true,
+	"CLAUDE.md":    true,
 	"SOUL.md":      true,
 	"TOOLS.md":     true,
 	"IDENTITY.md":  true,
@@ -32,7 +33,7 @@ var recognizedBootstrapFiles = map[string]bool{
 }
 
 func DefaultBootstrapFileNames() []string {
-	return []string{"BOOTSTRAP.md", "SOUL.md", "IDENTITY.md", "USER.md", "AGENTS.md"}
+	return []string{"BOOTSTRAP.md", "SOUL.md", "IDENTITY.md", "USER.md", "AGENTS.md", "CLAUDE.md"}
 }
 
 type WorkspaceBootstrapFile struct {
@@ -76,18 +77,7 @@ func IsRecognizedBootstrapFile(name string) bool {
 }
 
 func LoadWorkspaceBootstrapFiles(workspaceDir string, names []string) ([]WorkspaceBootstrapFile, []string) {
-	if len(names) == 0 {
-		names = DefaultBootstrapFileNames()
-	}
-	resolved := make([]string, 0, len(names))
-	for _, name := range names {
-		base := filepath.Base(strings.TrimSpace(name))
-		if base == "" || !IsRecognizedBootstrapFile(base) {
-			continue
-		}
-		resolved = append(resolved, filepath.Join(workspaceDir, base))
-	}
-	return LoadResolvedBootstrapFiles(workspaceDir, resolved)
+	return LoadProjectBootstrapFiles(workspaceDir, "", names)
 }
 
 func LoadResolvedBootstrapFiles(workspaceDir string, resolvedPaths []string) ([]WorkspaceBootstrapFile, []string) {

@@ -675,14 +675,16 @@ func (m *PromotionManager) promoteSummarizedGroup(topic, summary string, candida
 	if len(promotedIDs) == 0 {
 		return nil, nil
 	}
-	rec, err := m.backend.insertMemoryDocWithExecutor(tx, memoryDocFromIndexed(consolidatedMem))
-	if err != nil {
+	if _, err := m.backend.insertMemoryDocWithExecutor(tx, memoryDocFromIndexed(consolidatedMem)); err != nil {
+		return nil, err
+	}
+	if err := bumpMemoryWriteCounters(tx, 1); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	m.backend.bumpMemoryWriteCountersLocked(rec.UpdatedAt)
+	m.backend.maintenanceWakeup.Notify()
 	m.backend.clearCacheLocked()
 	return promotedIDs, nil
 }
