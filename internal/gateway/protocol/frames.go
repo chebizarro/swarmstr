@@ -65,14 +65,15 @@ type ServerInfo struct {
 }
 
 const (
-	MethodScopeOperatorRead      = "operator.read"
-	MethodScopeOperatorWrite     = "operator.write"
-	MethodScopeOperatorAdmin     = "operator.admin"
-	MethodScopeOperatorApprovals = "operator.approvals"
-	MethodScopeOperatorQuestions = "operator.questions"
-	MethodScopeOperatorPairing   = "operator.pairing"
-	MethodScopeNode              = "node"
-	MethodScopeDynamic           = "dynamic"
+	MethodScopeOperatorRead         = "operator.read"
+	MethodScopeOperatorSessionsRead = "operator.sessions.read"
+	MethodScopeOperatorWrite        = "operator.write"
+	MethodScopeOperatorAdmin        = "operator.admin"
+	MethodScopeOperatorApprovals    = "operator.approvals"
+	MethodScopeOperatorQuestions    = "operator.questions"
+	MethodScopeOperatorPairing      = "operator.pairing"
+	MethodScopeNode                 = "node"
+	MethodScopeDynamic              = "dynamic"
 
 	MethodStartupUnavailableUntilSidecars = "unavailable-until-sidecars"
 )

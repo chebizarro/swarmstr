@@ -1,0 +1,102 @@
+#pragma once
+
+#include <gio/gio.h>
+#include <jansson.h>
+
+G_BEGIN_DECLS
+
+#define METIQ_TYPE_CLIENT (metiq_client_get_type())
+G_DECLARE_FINAL_TYPE(MetiqClient, metiq_client, METIQ, CLIENT, GObject)
+#define METIQ_TYPE_SUBSCRIPTION (metiq_subscription_get_type())
+G_DECLARE_FINAL_TYPE(MetiqSubscription, metiq_subscription, METIQ, SUBSCRIPTION, GObject)
+
+#define METIQ_ERROR (metiq_error_quark())
+GQuark metiq_error_quark(void);
+typedef enum {
+    METIQ_ERROR_PROTOCOL, METIQ_ERROR_TRANSPORT, METIQ_ERROR_TRUST,
+    METIQ_ERROR_AUTH, METIQ_ERROR_VAULT, METIQ_ERROR_CLOSED,
+    METIQ_ERROR_OVERFLOW, METIQ_ERROR_INDETERMINATE, METIQ_ERROR_LIMIT,
+    METIQ_ERROR_UNSUPPORTED, METIQ_ERROR_SCOPE, METIQ_ERROR_BUSY
+} MetiqError;
+
+typedef struct _MetiqVault MetiqVault;
+/* Called on a worker thread. Implementations shared across clients must be thread-safe.
+ * load returns a g_free-compatible string, or NULL (missing unless error is set).
+ * Slots are "seed" (32 bytes hex) and "device-token". Store must report durability. */
+typedef gchar *(*MetiqVaultLoad)(gpointer, const gchar *profile, const gchar *slot,
+                                GCancellable *, GError **);
+typedef gboolean (*MetiqVaultStore)(gpointer, const gchar *profile, const gchar *slot,
+                                    const gchar *value, GCancellable *, GError **);
+MetiqVault *metiq_vault_new(MetiqVaultLoad load, MetiqVaultStore store,
+                           gpointer data, GDestroyNotify destroy);
+MetiqVault *metiq_vault_new_secret_service(void);
+MetiqVault *metiq_vault_ref(MetiqVault *vault);
+void metiq_vault_unref(MetiqVault *vault);
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(MetiqVault, metiq_vault_unref)
+
+typedef struct {
+    const gchar *endpoint, *profile;
+    const gchar *client_id, *version, *platform, *device_family, *mode;
+    const gchar *role; /* NULL defaults to operator */
+    const gchar * const *scopes;
+    gboolean create_device; /* explicit consent to create a missing key */
+} MetiqClientOptions;
+
+/* Construct and use on one thread with its thread-default GMainContext.
+ * Close before dropping the owning reference. Input JSON is borrowed only for
+ * the duration of each call; returned JSON (except hello) is transfer full.
+ * Plain WS requires a literal loopback address. WSS uses system PKI.
+ * The endpoint/profile binding is immutable; use a different credential ref
+ * when changing trust identity. */
+MetiqClient *metiq_client_new(const MetiqClientOptions *options, MetiqVault *vault,
+                              GError **error);
+/* Optional one-dial override: {token:...}, {password:...}, or {bootstrapToken:...}.
+ * Otherwise fetch the current device token on each dial. Does not retain overrides
+ * across dials; a bootstrap dial succeeds only after vault token persistence. */
+void metiq_client_open_async(MetiqClient *, const json_t *auth, GCancellable *,
+                             GAsyncReadyCallback, gpointer);
+gboolean metiq_client_open_finish(MetiqClient *, GAsyncResult *, GError **);
+void metiq_client_close(MetiqClient *);
+/* "closed" signal: (generation: uint64, reason: GError). Non-zero retry delay
+ * only after transient transport loss; the owner chooses whether to dial again.
+ * Explicit open applies the remaining backoff; there is no implicit replay. */
+guint metiq_client_retry_delay_ms(MetiqClient *);
+guint64 metiq_client_generation(MetiqClient *);
+gboolean metiq_client_is_current(MetiqClient *, guint64 generation);
+const json_t *metiq_client_hello(MetiqClient *); /* borrowed; excludes device token */
+
+/* Returns a full response envelope, including a well-formed gateway rejection.
+ * Transport failures after send have INDETERMINATE outcome. Cancellation abandons
+ * the waiter, not the server operation. Use is_current before applying callbacks. */
+void metiq_client_call_async(MetiqClient *, guint64 generation, const gchar *method,
+                             const json_t *params, GCancellable *, GAsyncReadyCallback, gpointer);
+json_t *metiq_client_call_finish(MetiqClient *, GAsyncResult *, GError **);
+
+/* One aggregate subscription per generation, installed before the request goes
+ * out. "available" notifies after ACK; drain with pop (also check immediately
+ * after finish). On close/overflow all queued pushes are invalidated. */
+void metiq_client_subscribe_async(MetiqClient *, guint64 generation, const gchar * const *events,
+                                  guint buffer_size, GCancellable *, GAsyncReadyCallback, gpointer);
+MetiqSubscription *metiq_client_subscribe_finish(MetiqClient *, GAsyncResult *, GError **);
+json_t *metiq_subscription_pop(MetiqSubscription *);
+guint64 metiq_subscription_generation(MetiqSubscription *);
+
+/* Public-key derivation only (no FIPS routing, DNS priming or peer admission). */
+GInetAddress *metiq_fips_address(const gchar *npub, GError **error);
+
+/* A caller-owned preview for a single (generation, sessionKey, runId).
+ * Initialize to zero, then reset/clear when the selected run changes. */
+typedef struct {
+    guint64 generation;
+    gchar *session, *run, *text, *state;
+    gint64 seq;
+    gboolean terminal, interrupted;
+} MetiqChatPreview;
+gboolean metiq_chat_preview_apply(MetiqChatPreview *, guint64 generation, const json_t *payload);
+void metiq_chat_preview_interrupt(MetiqChatPreview *);
+void metiq_chat_preview_clear(MetiqChatPreview *);
+/* Construct a canonical request from the current capability and prior same-session
+ * cursor/revision. The returned object is transfer full. */
+json_t *metiq_history_params(MetiqClient *, const gchar *session, const json_t *previous);
+
+G_END_DECLS

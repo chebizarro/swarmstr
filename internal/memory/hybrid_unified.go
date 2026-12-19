@@ -45,24 +45,14 @@ func (h *HybridIndex) GetMemoryRecord(ctx context.Context, id string) (MemoryRec
 		return MemoryRecord{}, false, fmt.Errorf("memory hybrid index is nil")
 	}
 	if backend, ok := h.backend.(MemoryRecordStore); ok {
-		rec, found, err := backend.GetMemoryRecord(ctx, id)
-		if err == nil && found {
-			return rec, true, nil
-		}
-		if err != nil && h.Index == nil {
-			return MemoryRecord{}, false, err
-		}
+		// The lexical cache is not an authority for an exact reference: it may
+		// still contain a record that has been removed from the primary store.
+		return backend.GetMemoryRecord(ctx, id)
 	}
 	if h.Index == nil {
 		return MemoryRecord{}, false, nil
 	}
-	h.Index.mu.RLock()
-	defer h.Index.mu.RUnlock()
-	mem, ok := h.Index.docs[id]
-	if !ok {
-		return MemoryRecord{}, false, nil
-	}
-	return MemoryRecordFromIndexed(mem), true, nil
+	return h.Index.GetMemoryRecord(ctx, id)
 }
 
 func (h *HybridIndex) UpdateMemoryRecord(ctx context.Context, id string, patch map[string]any) (MemoryRecord, error) {

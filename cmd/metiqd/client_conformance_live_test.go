@@ -58,7 +58,7 @@ func (b *conformanceDaemonLog) String() string {
 func TestLiveGatewayClientConformance(t *testing.T) {
 	bin := os.Getenv("METIQ_CONFORMANCE_DAEMON")
 	if bin == "" {
-		t.Skip("run scripts/client-conformance.sh go to build and exercise metiqd")
+		t.Skip("run scripts/client-conformance.sh go or c to build and exercise metiqd")
 	}
 	if !filepath.IsAbs(bin) {
 		t.Fatal("fixture daemon binary must be absolute")
@@ -71,7 +71,13 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	var finishOnce sync.Once
 	releaseSSE := func() { finishOnce.Do(func() { close(finishSSE) }) }
 	defer releaseSSE()
+	swift := os.Getenv("METIQ_CONFORMANCE_SWIFT")
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if swift != "" && r.Method == "GET" && r.URL.Path == "/fixture/release-model" {
+			releaseSSE()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
 			return
@@ -93,7 +99,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 	root := filepath.Join(t.TempDir(), "metiq-parity-agent=w2-gateway-families")
-	for _, dir := range []string{"home/.metiq", "config", "state", "cache", "workspace"} {
+	for _, dir := range []string{"home/.metiq", "config", "state", "cache", "data", "tmp", "workspace"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +134,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	log := &conformanceDaemonLog{ready: make(chan struct{})}
 	cmd := exec.CommandContext(ctx, bin, "--bootstrap", bootPath, "--config", cfgPath)
 	cmd.Dir = root
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + filepath.Join(root, "home"), "XDG_CONFIG_HOME=" + filepath.Join(root, "config"), "XDG_STATE_HOME=" + filepath.Join(root, "state"), "XDG_CACHE_HOME=" + filepath.Join(root, "cache"), "LANG=C", "METIQ_AGENT_PROVIDER=http", "METIQ_AGENT_HTTP_URL=" + provider.URL + "/unexpected-provider", "LMSTUDIO_BASE_URL=" + provider.URL + "/v1"}
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + filepath.Join(root, "home"), "XDG_CONFIG_HOME=" + filepath.Join(root, "config"), "XDG_STATE_HOME=" + filepath.Join(root, "state"), "XDG_CACHE_HOME=" + filepath.Join(root, "cache"), "XDG_DATA_HOME=" + filepath.Join(root, "data"), "TMPDIR=" + filepath.Join(root, "tmp"), "LANG=C", "METIQ_AGENT_PROVIDER=http", "METIQ_AGENT_HTTP_URL=" + provider.URL + "/unexpected-provider", "LMSTUDIO_BASE_URL=" + provider.URL + "/v1"}
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -171,6 +177,19 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	addr := log.addr
 	if addr == "" {
 		t.Fatal("daemon did not report its WebSocket address")
+	}
+	if os.Getenv("METIQ_CONFORMANCE_NATIVE") != "" {
+		runNativeLive(t, ctx, "ws://"+addr+"/ws", releaseSSE)
+		return
+	}
+	if swift != "" {
+		if !filepath.IsAbs(swift) {
+			t.Fatal("Swift runner path must be absolute")
+		}
+		if out, err := exec.CommandContext(ctx, swift, "live", "ws://"+addr+"/ws", provider.URL+"/fixture/release-model").CombinedOutput(); err != nil {
+			t.Fatalf("Swift live gate: %v\n%s", err, out)
+		}
+		return
 	}
 	grants := []string{protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite, protocol.MethodScopeOperatorApprovals}
 	dial := func(creds metiqclient.Credentials, scopes []string, store func(context.Context, string) error, versions ...[2]int) *metiqclient.Client {

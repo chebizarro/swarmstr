@@ -1438,14 +1438,15 @@ func buildMethodDescriptors(descriptors []protocol.MethodDescriptor, methods []s
 		return out, nil
 	}
 	validScopes := map[string]bool{
-		protocol.MethodScopeOperatorRead:      true,
-		protocol.MethodScopeOperatorWrite:     true,
-		protocol.MethodScopeOperatorAdmin:     true,
-		protocol.MethodScopeOperatorApprovals: true,
-		protocol.MethodScopeOperatorQuestions: true,
-		protocol.MethodScopeOperatorPairing:   true,
-		protocol.MethodScopeNode:              true,
-		protocol.MethodScopeDynamic:           true,
+		protocol.MethodScopeOperatorRead:         true,
+		protocol.MethodScopeOperatorSessionsRead: true,
+		protocol.MethodScopeOperatorWrite:        true,
+		protocol.MethodScopeOperatorAdmin:        true,
+		protocol.MethodScopeOperatorApprovals:    true,
+		protocol.MethodScopeOperatorQuestions:    true,
+		protocol.MethodScopeOperatorPairing:      true,
+		protocol.MethodScopeNode:                 true,
+		protocol.MethodScopeDynamic:              true,
 	}
 	for _, descriptor := range descriptors {
 		name := strings.TrimSpace(descriptor.Name)
@@ -1579,13 +1580,14 @@ func defaultOperatorScopes() []string {
 		protocol.MethodScopeOperatorPairing,
 		protocol.MethodScopeOperatorQuestions,
 		protocol.MethodScopeOperatorRead,
+		protocol.MethodScopeOperatorSessionsRead,
 		protocol.MethodScopeOperatorWrite,
 	}
 }
 
 func scopeAllowed(required string, scopes []string) bool {
 	for _, scope := range scopes {
-		if scope == required || (required == protocol.MethodScopeOperatorRead && scope == protocol.MethodScopeOperatorWrite) {
+		if scope == required || (required == protocol.MethodScopeOperatorRead && scope == protocol.MethodScopeOperatorWrite) || (required == protocol.MethodScopeOperatorSessionsRead && (scope == protocol.MethodScopeOperatorRead || scope == protocol.MethodScopeOperatorWrite)) {
 			return true
 		}
 	}

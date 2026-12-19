@@ -157,6 +157,9 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 		cost := usageState.Cost()
 		result := map[string]any{"ok": true, "total_usd": cost["total_usd"], "estimate": cost, "filtered": false}
 		return nostruntime.ControlRPCResult{Result: result}, true, nil
+	case methods.MethodMemoryGet, methods.MethodMemoryStatus:
+		out, err := h.handleMemoryProvider(ctx, in, method)
+		return out, true, err
 	case methods.MethodMemorySearch:
 		req, err := methods.DecodeMemorySearchParams(in.Params)
 		if err != nil {
@@ -324,11 +327,18 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
+		if _, isWS := gatewayws.PrincipalFromContext(ctx); isWS && !in.Internal {
+			out, err := h.runCronFromGateway(ctx, req)
+			return out, true, err
+		}
 		out, err := applyCronRun(h.deps.cronJobs, req)
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: methods.ApplyCompatResponseAliases(out)}, true, nil
+	case methods.MethodCronHistory, methods.MethodCronAcknowledgeFailure:
+		out, err := h.handleCronHistory(ctx, in, method)
+		return out, true, err
 	case methods.MethodCronRuns:
 		req, err := methods.DecodeCronRunsParams(in.Params)
 		if err != nil {

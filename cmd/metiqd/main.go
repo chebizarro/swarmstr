@@ -4996,7 +4996,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
-		defer chatCancels.trackProjectedChatRun(sessionID, eventID, activeAgentID)()
+		defer (targetedSteering{runs: chatCancels, sessions: sessionStore, sharing: sessionCoordinator, docs: docsRepo, transcripts: transcriptRepo, config: configState}).bind(turnCtx, &baseTurn, sessionID, sessionSettings.SessionID, eventID, activeAgentID)()
 		projection.Start()
 		toolMayHaveRun := trackTurnToolActivity(&baseTurn)
 		usage := &agent.UsageRecorder{}
@@ -6530,7 +6530,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		turnStartedAt := time.Now()
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
-		defer chatCancels.trackProjectedChatRun(sessionID, eventID, activeAgentID)()
+		defer (targetedSteering{runs: chatCancels, sessions: sessionStore, sharing: sessionCoordinator, docs: docsRepo, transcripts: transcriptRepo, config: configState}).bind(turnCtx, &chBaseTurn, sessionID, sessionSettings.SessionID, eventID, activeAgentID)()
 		replyStream := newChannelReplyStream(turnCtx, handle, threadIDFromSessionID(sessionID), projection)
 		defer replyStream.discard(chID, sessionID)
 		projection.Start()
@@ -8021,6 +8021,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if err != nil {
 			return nil, err
 		}
+		if res.Error != "" {
+			return nil, errors.New(res.Error)
+		}
 		return res.Result, nil
 	}
 	controlServices.handlers.cronExecutorMu.Unlock()
@@ -8065,25 +8068,18 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					started := time.Now()
 					jobCtx, cancel := context.WithTimeout(ctx, cfgTimeouts.CronJobExec(configState.Get().CronCfg))
 					defer cancel()
-					_, execErr := func() (any, error) {
-						controlServices.handlers.cronExecutorMu.RLock()
-						exec := controlCronExecutor
-						controlServices.handlers.cronExecutorMu.RUnlock()
-						if exec == nil {
-							return nil, fmt.Errorf("cron executor not ready")
-						}
-						return exec(jobCtx, jobCopy.Method, jobCopy.Params)
-					}()
-					status := "ok"
+					controlServices.handlers.cronExecutorMu.RLock()
+					exec := controlCronExecutor
+					controlServices.handlers.cronExecutorMu.RUnlock()
+					run, execErr := executeRetainedCronRun(ctx, jobCtx, controlServices.session.cronJobs, docsRepo, transcriptRepo, controlAgentJobs, jobCopy, exec)
 					if execErr != nil {
-						status = "error"
 						log.Printf("cron job %s (%s) failed: %v", jobCopy.ID, jobCopy.Method, execErr)
 					}
-					controlServices.session.cronJobs.RecordRun(jobCopy.ID, status, time.Since(started).Milliseconds())
+
 					emitControlWSEvent(gatewayws.EventCronResult, gatewayws.CronResultPayload{
 						TS:         time.Now().UnixMilli(),
 						JobID:      jobCopy.ID,
-						Succeeded:  status == "ok",
+						Succeeded:  run.Status == "ok" && execErr == nil,
 						DurationMS: time.Since(started).Milliseconds(),
 					})
 				}()

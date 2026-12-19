@@ -1,0 +1,14 @@
+{"generation":1,"side":"server","op":"push","event":"connect.challenge","payload":{"nonce":"trace-challenge","ts":1000}}
+{"generation":1,"side":"server","op":"expect","method":"connect","id":"connect"}
+{"generation":1,"side":"server","op":"hello","id":"connect","events":[],"scopes":["operator.read"]}
+{"generation":1,"side":"server","op":"expect","method":"sessions.list","id":"cancelled"}
+{"generation":1,"side":"server","op":"expect","method":"sessions.list","id":"current"}
+{"generation":1,"side":"server","op":"reply","id":"cancelled","payload":{"sessions":[{"key":"old"}]}}
+{"generation":1,"side":"server","op":"reply","id":"current","payload":{"sessions":[{"key":"current"}]}}
+{"side":"client","op":"dial","scopes":["operator.read"]}
+{"side":"client","op":"start","id":"cancelled","method":"sessions.list"}
+{"side":"client","op":"seen","id":"cancelled"}
+{"side":"client","op":"cancel","id":"cancelled"}
+{"side":"client","op":"await","id":"cancelled","error":"cancelled"}
+{"side":"client","op":"call","method":"sessions.list","payload":{"sessions":[{"key":"current"}]}}
+{"side":"client","op":"close"}

@@ -170,7 +170,7 @@ var adminDispatchRegistry = []struct {
 		MethodCronUpdate,
 		MethodCronRemove,
 		MethodCronRun,
-		MethodCronRuns,
+		MethodCronRuns, MethodCronHistory, MethodCronAcknowledgeFailure,
 	}},
 	{AdminDispatchExec, []string{
 		MethodExecApprovalsGet,
@@ -406,6 +406,7 @@ var adminDispatchRegistry = []struct {
 	{AdminDispatchSystem, []string{
 		MethodSupportedMethods,
 		MethodDiagnosticsCapabilities,
+		MethodChatSteerNow, MethodChatPendingInputsOwn, MethodChatPendingInputsDismiss, MethodSessionsSteerTarget, MethodSessionsSteerActive,
 		MethodHealth,
 		// Metiq-native first-run onboarding. These names are intentionally not
 		// openclaw.setup.* aliases; handler admission additionally requires the
@@ -420,6 +421,7 @@ var adminDispatchRegistry = []struct {
 		MethodStatusAlias,
 		MethodUsageStatus,
 		MethodMemorySearch,
+		MethodMemoryGet, MethodMemoryStatus,
 		MethodMemoryCompact,
 		MethodChatAbort,
 		MethodSandboxRun,

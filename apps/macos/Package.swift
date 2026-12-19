@@ -1,0 +1,13 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "MetiqKit",
+    platforms: [.macOS(.v15)],
+    products: [.library(name: "MetiqKit", targets: ["MetiqKit"])],
+    targets: [
+        .target(name: "MetiqKit"),
+        .executableTarget(name: "MetiqConformance", dependencies: ["MetiqKit"]),
+        .testTarget(name: "MetiqKitTests", dependencies: ["MetiqKit"]),
+    ]
+)
