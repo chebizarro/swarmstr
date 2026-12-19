@@ -265,16 +265,17 @@ type botFrameworkActivity struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"recipient"`
-	ReplyToID   string `json:"replyToId,omitempty"`
-	ChannelID   string `json:"channelId"`
-	Attachments []struct {
-		ContentType string `json:"contentType,omitempty"`
-		ContentURL  string `json:"contentUrl,omitempty"`
-		Name        string `json:"name,omitempty"`
-	} `json:"attachments,omitempty"`
+	ReplyToID   string            `json:"replyToId,omitempty"`
+	ChannelID   string            `json:"channelId"`
+	Name        string            `json:"name,omitempty"`
+	Value       json.RawMessage   `json:"value,omitempty"`
+	Attachments []teamsAttachment `json:"attachments,omitempty"`
 }
 
 type teamsBot struct {
+	fileMu         sync.Mutex
+	pendingFiles   map[string]pendingFile
+	uploadDo       func(*http.Request) (*http.Response, error)
 	mediaFetch     func(context.Context, string, map[string]string, channels.SafeHTTPOptions) (channels.MediaBlob, error)
 	seenMessages   *channels.SeenCache
 	channelID      string
@@ -298,6 +299,9 @@ type teamsBot struct {
 func (b *teamsBot) ID() string { return b.channelID }
 
 func (b *teamsBot) Close() {
+	b.fileMu.Lock()
+	defer b.fileMu.Unlock()
+	clear(b.pendingFiles)
 	select {
 	case <-b.done:
 	default:
@@ -548,13 +552,16 @@ func (b *teamsBot) handleActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Only handle message activities.
-	if activity.Type != "message" {
+	if len(b.allowedSenders) > 0 && !b.allowedSenders[activity.From.ID] {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 
-	if len(b.allowedSenders) > 0 && !b.allowedSenders[activity.From.ID] {
+	if activity.Type == "invoke" && activity.Name == "fileConsent/invoke" {
+		w.WriteHeader(b.handleFileConsent(r.Context(), activity))
+		return
+	}
+	if activity.Type != "message" {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -566,13 +573,42 @@ func (b *teamsBot) handleActivity(w http.ResponseWriter, r *http.Request) {
 	mediaURL := ""
 	mediaMIME := ""
 	if attachment, ok := teamsAttachmentFromActivity(activity); ok {
-		mediaURL = attachment.ContentURL
-		mediaMIME = attachment.ContentType
+		if !strings.EqualFold(attachment.ContentType, fileDownloadInfo) {
+			mediaURL = attachment.ContentURL
+			mediaMIME = attachment.ContentType
+		}
 		if text == "" {
 			text = attachment.Name
 		}
 	}
 	for _, att := range activity.Attachments {
+		if strings.EqualFold(att.ContentType, fileDownloadInfo) {
+			var info struct {
+				DownloadURL string `json:"downloadUrl"`
+			}
+			if len(att.Content) != 0 && json.Unmarshal(att.Content, &info) != nil {
+				continue
+			}
+			ref := info.DownloadURL
+			if ref == "" {
+				ref = att.ContentURL
+			}
+			if ref == "" {
+				continue
+			}
+			// Do not expose signed URLs as generic media references.
+			mediaURL, mediaMIME = "", ""
+			loadAttachment = func(ctx context.Context) (sdk.InboundAttachment, error) {
+				return b.downloadFile(ctx, ref, att.Name)
+			}
+			if text == "" {
+				text = att.Name
+				if text == "" {
+					text = "[Teams file attachment]"
+				}
+			}
+			break
+		}
 		if strings.HasPrefix(strings.ToLower(att.ContentType), "image/") && att.ContentURL != "" {
 			attachment := teamsAttachment{ContentType: att.ContentType, ContentURL: att.ContentURL, Name: att.Name}
 			mediaURL, mediaMIME = att.ContentURL, att.ContentType

@@ -7,7 +7,9 @@ package testutil
 
 import (
 	"encoding/hex"
+	"iter"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	nostr "fiatjaf.com/nostr"
@@ -27,14 +29,39 @@ func NewTestRelay(t *testing.T) string {
 	t.Helper()
 
 	relay := khatru.NewRelay()
-	store := &slicestore.SliceStore{}
-	store.Init()
+	store := &testRelayStore{}
+	if err := store.Init(); err != nil {
+		t.Fatalf("initialize relay store: %v", err)
+	}
 	relay.UseEventstore(store, 400)
 
 	server := httptest.NewServer(relay)
 	t.Cleanup(server.Close)
 
 	return "ws" + server.URL[4:] // http://… → ws://…
+}
+
+// SliceStore locks writes internally, but its query iterator and count read
+// the same slice without locking. Snapshot under its mutex before yielding to
+// relay callbacks, which may perform other store operations.
+type testRelayStore struct{ slicestore.SliceStore }
+
+func (s *testRelayStore) QueryEvents(filter nostr.Filter, limit int) iter.Seq[nostr.Event] {
+	return func(yield func(nostr.Event) bool) {
+		var events []nostr.Event
+		func() {
+			s.Lock()
+			defer s.Unlock()
+			events = slices.Collect(s.SliceStore.QueryEvents(filter, limit))
+		}()
+		slices.Values(events)(yield)
+	}
+}
+
+func (s *testRelayStore) CountEvents(filter nostr.Filter) (uint32, error) {
+	s.Lock()
+	defer s.Unlock()
+	return s.SliceStore.CountEvents(filter)
 }
 
 // TestKeyPair holds a secret key and its corresponding public key for testing.

@@ -371,11 +371,7 @@ func TestSend_PostsActivity(t *testing.T) {
 
 func TestTeamsAttachmentFromActivity(t *testing.T) {
 	act := makeActivity("u1", "")
-	act.Attachments = append(act.Attachments, struct {
-		ContentType string `json:"contentType,omitempty"`
-		ContentURL  string `json:"contentUrl,omitempty"`
-		Name        string `json:"name,omitempty"`
-	}{ContentType: "image/png", ContentURL: "https://files.example/a.png", Name: "a.png"})
+	act.Attachments = append(act.Attachments, teamsAttachment{ContentType: "image/png", ContentURL: "https://files.example/a.png", Name: "a.png"})
 	att, ok := teamsAttachmentFromActivity(act)
 	if !ok || att.ContentURL != "https://files.example/a.png" || att.ContentType != "image/png" || att.Name != "a.png" {
 		t.Fatalf("unexpected attachment ok=%v att=%+v", ok, att)

@@ -149,8 +149,9 @@ are exercised by the same shared harness.
   operation was established for Google Chat or Feishu; reactions and placeholder
   messages are not typing. Base IRC and Twitch IRC do not guarantee a supported
   typing capability; no unnegotiated IRC tag is sent.
-- **Media send:** Teams supports bounded staged inline PNG/JPEG/GIF images,
-  not Teams file-consent uploads. Email sends bounded MIME attachments without
+- **Media send:** Teams supports bounded staged inline PNG/JPEG/GIF images and
+  file-consent uploads in personal chats. A consent card does not mean the file
+  was delivered: only an accepted invoke triggers upload and a file info card. Email sends bounded MIME attachments without
   fetching URLs. WhatsApp Web sends staged documents through the bundled bridge
   (1 MiB per file); the Baileys call receives a Buffer, not an arbitrary path or
   URL. Google Chat's `media.upload` requires user authorization, which the
@@ -171,7 +172,7 @@ are exercised by the same shared harness.
 | Adapter | Qualified by shared fakes | Remaining boundary |
 | --- | --- | --- |
 | Discord | Runtime consumes the first CDN attachment after admission. Voice notes use the voice-message flag and single multipart audio attachment with real duration and base64 waveform; PCM16 WAV replies supply measured metadata. Plain audio uploads remain supported. | Multi-attachment ingress and metadata extraction for compressed audio are not qualified. Missing metadata falls back to a plain attachment. |
-| MS Teams | First supported inline image download uses the Bot Framework bearer token only on a pinned Bot Framework attachment host, with sniffed image bytes. | OneDrive/SharePoint file downloads and outbound file consent need separate tenant credential and consent lifecycle support; outbound media remains inline images only. |
+| MS Teams | Downloads the first supported inline image or Teams file after channel admission. Bot Framework attachment endpoints use the bot bearer token; SharePoint/OneDrive file URLs use preauthorized links, never the connector token. Uploads use Teams-provided preauthorized URLs after a matching one-time consent invoke. | Personal-chat file consent only. Pending files are bounded and held in memory; consent expires after 15 minutes or on restart. The client-secret configuration does not support the new storage-host token flow required when Microsoft removes preauthorized URLs; see [Microsoft Teams file authentication](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4#authenticate-bot-file-requests). |
 | Email | IMAP IDLE fixture stages decoded MIME parts, kept separate from the message's plain-text body. Claimed MIME is not trusted. | HTML-only bodies are not rendered. The existing 4 MiB IMAP literal bound applies. |
 | WhatsApp Web | Bridge event carries the direct-path descriptor; the daemon fetches bounded ciphertext from the pinned WhatsApp CDN, authenticates and decrypts it, and sniffs the plaintext. | Limited to ordinary supported media with a CDN direct path, up to 1 MiB; view-once and ephemeral media are not staged. |
 | Telegram | Publishes the daemon's slash-command registry with `setMyCommands` on startup and registry changes. Own-bot `/command@botname` is normalized after `getMe` identifies the bot. | Default command scope only. Failures are logged, with the next publish driven by a registry change or account restart. |
