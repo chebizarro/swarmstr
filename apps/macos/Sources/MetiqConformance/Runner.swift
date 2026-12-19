@@ -14,12 +14,16 @@ func check(_ ok: Bool, _ context: String) throws {
 @main struct Runner {
     static func main() async throws {
         let args = Array(CommandLine.arguments.dropFirst())
-        guard args.count == 3, let endpoint = URL(string: args[1]), endpoint.scheme == "ws",
+        guard args.count >= 3, let endpoint = URL(string: args[1]), endpoint.scheme == "ws",
               endpoint.host() == "127.0.0.1" else { throw CheckFailure("expected a loopback fixture endpoint") }
         switch args[0] {
-        case "trace": try await runTrace(endpoint: endpoint, path: args[2])
+        case "trace":
+            guard args.count == 5, let start = Int(args[3]), let end = Int(args[4]) else {
+                throw CheckFailure("expected a trace client-step range")
+            }
+            try await runTrace(endpoint: endpoint, path: args[2], start: start, end: end)
         case "live":
-            guard let control = URL(string: args[2]), control.scheme == "http", control.host() == "127.0.0.1" else {
+            guard args.count == 3, let control = URL(string: args[2]), control.scheme == "http", control.host() == "127.0.0.1" else {
                 throw CheckFailure("expected a loopback model control endpoint")
             }
             try await runLive(endpoint: endpoint, releaseModel: control)
@@ -76,7 +80,7 @@ func expect<T>(_ errorName: String?, operation: () async throws -> T) async thro
     }
 }
 
-func runTrace(endpoint: URL, path: String) async throws {
+func runTrace(endpoint: URL, path: String, start: Int, end: Int) async throws {
     let lines = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n")
     let steps = try lines.map { try JSONDecoder().decode(TraceStep.self, from: Data($0.utf8)) }.filter { $0.side == "client" }
     var connection: GatewayConnection?
@@ -84,11 +88,39 @@ func runTrace(endpoint: URL, path: String) async throws {
     var events: AsyncThrowingStream<GatewayEvent, any Error>.Iterator?
     var preview: ChatPreview?
     var history: ChatHistorySnapshot?
-    var dialNumber = 0
+    try check(start >= 0 && end >= start && end <= steps.count, "invalid trace range")
+    var dialNumber = steps.prefix(start).filter { $0.op == "dial" }.count
     var calls: [String: Task<JSONValue?, any Error>] = [:]
+    let profiles = NativeProfileStore()
+    var capture: (node: String, run: String, generation: UUID, task: Task<Bool, Never>,
+                  source: AsyncStream<Void>.Continuation)?
     do {
-        for (i, step) in steps.enumerated() {
+        for i in start..<end {
+            let step = steps[i]
             do {
+                if step.op == "profileSave" {
+                    guard let record = step.params else { throw CheckFailure("missing profile") }
+                    do {
+                        let profile = try JSONDecoder().decode(NativeProfile.self, from: JSONEncoder().encode(record))
+                        try await profiles.save(profile)
+                    } catch {
+                        if step.error == "profile", error is NativeProfileError || error is DecodingError { continue }
+                        throw error
+                    }
+                    try check(step.error == nil, "invalid profile was accepted")
+                    continue
+                }
+                if step.op == "profileLoad" || step.op == "profileRemove" {
+                    guard let id = step.id.flatMap(UUID.init(uuidString:)) else { throw CheckFailure("missing profile ID") }
+                    if step.op == "profileRemove" { try await profiles.remove(id); continue }
+                    if let profile = try await profiles.load(id) {
+                        let row = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(profile))
+                        try check(step.error == nil && row == step.payload, "unexpected stored profile")
+                    } else {
+                        try check(step.error == "profile-not-found", "missing profile")
+                    }
+                    continue
+                }
                 if step.op == "dial" {
                     dialNumber += 1
                     let role = step.role ?? .operator
@@ -118,6 +150,26 @@ func runTrace(endpoint: URL, path: String) async throws {
                 if step.op == "close", connection == nil { continue } // Legacy half of the skew trace.
                 guard let c = connection else { throw CheckFailure("step needs a live connection") }
                 switch step.op {
+                case "capture":
+                    guard capture == nil, c.grant.role == .node, let node = step.params?["node_id"]?.string,
+                          let run = step.params?["run_id"]?.string else { throw CheckFailure("invalid fixture capture") }
+                    let (stream, source) = AsyncStream.makeStream(of: Void.self)
+                    let task = Task {
+                        var frames = stream.makeAsyncIterator()
+                        _ = await frames.next()
+                        return Task.isCancelled
+                    }
+                    capture = (node, run, c.generation, task, source)
+                case "quitCapture":
+                    guard let active = capture, active.generation == c.generation else {
+                        throw CheckFailure("no active capture at Quit")
+                    }
+                    active.task.cancel()
+                    let cancelled = await active.task.value
+                    try check(cancelled, "capture did not finish as cancelled")
+                    capture = nil
+                    try await c.reportCancelledCapture(nodeID: active.node, runID: active.run)
+                    await c.close()
                 case "subscribe":
                     events = try await c.subscribe(step.events ?? [], buffer: step.buffer ?? 32, checkAdmission: false).makeAsyncIterator()
                 case "start":
@@ -163,6 +215,7 @@ func runTrace(endpoint: URL, path: String) async throws {
                     try check(preview?.interrupted == step.interrupted, "wrong interrupt state")
                 case "closed":
                     let reason = await c.waitForClose()
+                    if step.error == "closed" { try check(reason == .closed, "wrong local close reason") }
                     if step.error == "overflow" || step.error == "resync" { try check(reason == .overflow, "wrong resync reason: \(reason)") }
                 case "stale":
                     guard let first else { throw CheckFailure("no old generation") }
@@ -177,8 +230,11 @@ func runTrace(endpoint: URL, path: String) async throws {
             } catch { throw CheckFailure("trace step \(i + 1) \(step.op): \(error)") }
         }
         try check(calls.isEmpty, "trace left unawaited calls")
+        try check(capture == nil, "trace left an active capture")
         await connection?.close()
     } catch {
+        capture?.task.cancel()
+        _ = await capture?.task.value
         for task in calls.values { task.cancel() }
         await connection?.close()
         for task in calls.values { _ = await task.result }

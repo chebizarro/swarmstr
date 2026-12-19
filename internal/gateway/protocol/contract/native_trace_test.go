@@ -22,11 +22,24 @@ func driveNativeTrace(t *testing.T, ctx context.Context, endpoint string, steps 
 	n := contractfixture.StartNative(t, ctx, strings.Repeat("00", 32))
 	calls := map[string]int{}
 	generation := 0
-	defer n.Close()
+	defer func() { n.Close() }()
 	for i, s := range steps {
 		want := s.Error
 		var r contractfixture.NativeReply
 		switch s.Op {
+		case "profileSave", "profileLoad", "profileRemove":
+			r = n.Do(s.Op, map[string]any{"params": s.Params, "id": s.ID})
+			if s.Payload != nil && !sameJSON(s.Payload, r.Value) {
+				t.Fatalf("step %d: wanted profile %s, got %s", i, s.Payload, r.Value)
+			}
+		case "restart":
+			if len(calls) != 0 {
+				t.Fatal("restart with unawaited calls")
+			}
+			n.Close()
+			n = contractfixture.StartNative(t, ctx, strings.Repeat("00", 32))
+		case "capture", "quitCapture":
+			r = n.Do(s.Op, map[string]any{"params": s.Params})
 		case "dial":
 			generation++
 			role, scopes := s.Role, []string{"operator.read", "operator.admin", "operator.approvals", "operator.write"}
@@ -60,6 +73,7 @@ func driveNativeTrace(t *testing.T, ctx context.Context, endpoint string, steps 
 		case "start", "call", "await":
 			if s.Op == "await" {
 				r = n.Await(calls[s.ID])
+				delete(calls, s.ID)
 			} else {
 				args := map[string]any{"method": s.Method}
 				if s.Params != nil {

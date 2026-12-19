@@ -276,6 +276,20 @@ public actor GatewayConnection {
               Set(names).isSubset(of: Set(events.compactMap(\.string))) else { throw GatewayFailure.protocolViolation }
     }
 
+    /// Report a finished adapter cancellation on its original node connection.
+    /// The shutdown owner must await this before closing; never replay on reconnect.
+    public func reportCancelledCapture(nodeID: String, runID: String) async throws {
+        guard grant.role == .node, !nodeID.isEmpty, !runID.isEmpty else { throw GatewayFailure.invalidRequest }
+        guard grant.methods.contains("node.invoke.result") else { throw GatewayFailure.unsupported }
+        let receipt = try await request("node.invoke.result", params: .object([
+            "node_id": .string(nodeID), "run_id": .string(runID),
+            "status": .string("cancelled"), "error": .string("cancelled"),
+        ]))
+        guard receipt?["ok"]?.bool == true, receipt?["node_id"]?.string == nodeID,
+              receipt?["run_id"]?.string == runID, receipt?["status"]?.string == "cancelled",
+              receipt?["error"]?.string == "cancelled" else { throw GatewayFailure.protocolViolation }
+    }
+
     public func waitForClose() async -> GatewayFailure {
         await reader?.value
         return closeReason ?? .closed

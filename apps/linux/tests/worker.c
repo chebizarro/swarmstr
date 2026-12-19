@@ -14,6 +14,10 @@ typedef struct {
     MetiqClient *client;
     MetiqSubscription *sub;
     MetiqVault *vault;
+    MetiqProfileStore *profiles;
+    GCancellable *capture;
+    json_t *capture_ids;
+    guint64 capture_generation;
     gchar *closed;
     guint64 first;
     json_t *await_event, *await_close, *history;
@@ -173,6 +177,24 @@ static void called(GObject *src, GAsyncResult *result, gpointer data)
     done(op);
 }
 
+static void capture_reported(GObject *src, GAsyncResult *result, gpointer data)
+{
+    Operation *op = data;
+    Worker *w = op->worker;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(json_t) frame = metiq_client_call_finish(METIQ_CLIENT(src), result, &error);
+    const json_t *receipt = get(frame, "payload");
+    gboolean ok = json_is_true(get(frame, "ok")) && json_is_true(get(receipt, "ok")) &&
+        !g_strcmp0(str(receipt, "node_id"), str(w->capture_ids, "node_id")) &&
+        !g_strcmp0(str(receipt, "run_id"), str(w->capture_ids, "run_id")) &&
+        !g_strcmp0(str(receipt, "status"), "cancelled") && !g_strcmp0(str(receipt, "error"), "cancelled");
+    g_clear_pointer(&w->capture_ids, json_decref);
+    g_clear_object(&w->capture);
+    metiq_client_close(w->client);
+    emit(op->cmd, NULL, error ? error_name(error) : ok ? NULL : "invalid cancellation receipt");
+    done(op);
+}
+
 static void subscribed(GObject *src, GAsyncResult *result, gpointer data)
 {
     Operation *op = data;
@@ -197,6 +219,16 @@ static gchar **strings(const json_t *array)
 static void command(Worker *w, json_t *cmd)
 {
     const char *op = str(cmd, "op");
+    if (!g_strcmp0(op, "profileSave") || !g_strcmp0(op, "profileLoad") || !g_strcmp0(op, "profileRemove")) {
+        g_autoptr(GError) error = NULL;
+        g_autoptr(json_t) row = NULL;
+        if (!g_strcmp0(op, "profileSave")) metiq_profile_store_save(w->profiles, get(cmd, "params"), &error);
+        else if (!g_strcmp0(op, "profileLoad")) row = metiq_profile_store_load(w->profiles, str(cmd, "id"), &error);
+        else metiq_profile_store_remove(w->profiles, str(cmd, "id"), &error);
+        emit(cmd, row, !error ? NULL : g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)
+            ? "profile-not-found" : "profile");
+        return;
+    }
     if (!g_strcmp0(op, "dial")) {
         g_clear_object(&w->sub);
         g_clear_pointer(&w->closed, g_free);
@@ -216,7 +248,23 @@ static void command(Worker *w, json_t *cmd)
     }
     if (!w->client) { emit(cmd, NULL, "not dialed"); return; }
     guint64 gen = metiq_client_generation(w->client);
-    if (!g_strcmp0(op, "subscribe")) {
+    if (!g_strcmp0(op, "capture")) {
+        const json_t *ids = get(cmd, "params");
+        if (w->capture || !str(ids, "node_id") || !str(ids, "run_id")) {
+            emit(cmd, NULL, "invalid fixture capture");
+            return;
+        }
+        w->capture = g_cancellable_new();
+        w->capture_ids = json_incref((json_t *)ids);
+        w->capture_generation = gen;
+        emit(cmd, NULL, NULL);
+    } else if (!g_strcmp0(op, "quitCapture") && w->capture && !g_cancellable_is_cancelled(w->capture)) {
+        /* Synthetic platform adapter: cancellation completes synchronously,
+         * then the report uses its own, uncancelled RPC lifetime. */
+        g_cancellable_cancel(w->capture);
+        metiq_client_report_cancelled_capture_async(w->client, w->capture_generation, str(w->capture_ids, "node_id"),
+            str(w->capture_ids, "run_id"), NULL, capture_reported, operation(w, cmd));
+    } else if (!g_strcmp0(op, "subscribe")) {
         g_auto(GStrv) events = strings(get(cmd, "events"));
         metiq_client_subscribe_async(w->client, gen, (const gchar * const *)events,
             json_integer_value(get(cmd, "buffer")), NULL, subscribed, operation(w, cmd));
@@ -294,6 +342,7 @@ int main(void)
     w->loop = g_main_loop_new(NULL, FALSE);
     w->cancellables = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
     w->vault = metiq_vault_new(load, store, vault, vault_free);
+    w->profiles = metiq_profile_store_new_memory();
     g_autoptr(GInputStream) fd = g_unix_input_stream_new(0, FALSE);
     g_autoptr(GDataInputStream) stream = g_data_input_stream_new(fd);
     g_data_input_stream_read_line_async(stream, G_PRIORITY_DEFAULT, NULL, input, w);
@@ -302,6 +351,9 @@ int main(void)
     if (w->client) g_signal_handlers_disconnect_by_data(w->client, w);
     g_clear_object(&w->client);
     metiq_vault_unref(w->vault);
+    metiq_profile_store_free(w->profiles);
+    g_clear_object(&w->capture);
+    json_decref(w->capture_ids);
     g_main_loop_unref(w->loop);
     g_hash_table_unref(w->cancellables);
     metiq_chat_preview_clear(&w->preview);

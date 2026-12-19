@@ -81,6 +81,12 @@ authorization.
 
 ## Generation and read models
 
+The [native app-state contract](../clients/native-app-state.md) specifies
+per-daemon profiles, D8 trust, UI selection fences, approval restart
+reconciliation and the launch/background/Quit lifecycle. Its
+[profile schema](schema/gateway-v4/native-profile.schema.json) is a local
+storage format and is not a gateway frame or authorization grant.
+
 - Keep a single reader per socket. Dispatch responses only to the pending
   request with the same ID and dispatch pushes in receive order. Serialize
   writes. IDs, waiters, subscriptions and queued UI callbacks belong to one
@@ -161,6 +167,9 @@ Do not advertise native node commands based on these fixtures alone. The node
 trace covers progress, result, queue receipt and unsupported cancel, not
 end-to-end node execution. Nostr DM invocation is outside this WS trace
 runner. An invocation receipt is not evidence of delivery to the node.
+On explicit Quit a node reports cancelled captures with both `status` and
+`error` set to `"cancelled"` and no result, then waits for the receipt
+before closing the healthy node connection.
 
 ## Conformance artifacts and runner
 
@@ -190,6 +199,15 @@ runner. An invocation receipt is not evidence of delivery to the node.
   generation, `history` checks reconciliation kind/count, and `close`
   checks idempotent local shutdown. No case depends on sleeps or random
   ordering; deadlines only fail a stalled fixture.
+- App-state traces: `NativeProfileStorage` uses `profileSave`, `profileLoad`
+  and `profileRemove` against the v1 schema and native in-memory stores.
+  `ApprovalsSurviveClientRestart` uses `restart` after closing to discard
+  client state (a fresh process for C and Swift) without restarting the
+  fixture daemon side; it re-lists after an approval race. The existing
+  reconnect trace checks an old generation cannot accept new work.
+  `QuitDuringCaptureReportsCancelled` starts an admitted fixture adapter
+  with `capture`; `quitCapture` cancels it and waits for the cancellation
+  report before closing. The server rejects missing or out-of-order frames.
 - Run `bash scripts/client-conformance.sh go` for the Go gate. A built
   `metiqd` runs against a loopback fixture relay and scripted local SSE
   model, in a private temporary profile. The fixture explicitly disables the
