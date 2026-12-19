@@ -22,6 +22,7 @@ var skillDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // SkillSource pins the selected tree independently of the transport.
 type SkillSource struct {
 	Kind, Origin, Name, Revision, Digest string
+	PolicyCommand                        string // optional operator-configured before_install executable
 	// Verify is an optional managed pre-activation policy. Errors deny activation.
 	Verify func(context.Context, skills.InstallRecord) error
 }
@@ -68,6 +69,15 @@ func InstallSkill(ctx context.Context, source SkillSource, root string) (skills.
 		return result, fmt.Errorf("skill lint verification failed")
 	}
 	result = skills.InstallRecord{Version: 1, Source: source.Kind, Origin: origin, Revision: revision, Digest: digest, Trust: "untrusted", Scan: "lint-passed"}
+	if source.PolicyCommand != "" {
+		if err := CheckSkillInstallPolicy(ctx, source.PolicyCommand, SkillInstallPolicyRequest{TargetName: source.Name, SourcePath: stage, Operation: "ingest", Provenance: result}); err != nil {
+			return skills.InstallRecord{}, err
+		}
+		// An approval only applies to the pinned bytes already scanned.
+		if got, err := skills.SnapshotSkillTree(stage, ""); err != nil || got != digest {
+			return skills.InstallRecord{}, fmt.Errorf("staged skill changed during verification")
+		}
+	}
 	if source.Verify != nil {
 		if err := source.Verify(ctx, result); err != nil {
 			return skills.InstallRecord{}, fmt.Errorf("before_install denied skill: %w", err)

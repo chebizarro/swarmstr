@@ -14,7 +14,11 @@ import (
 
 func runSkillsIngest(args []string) error {
 	fs := flag.NewFlagSet("skills ingest", flag.ContinueOnError)
-	source := installer.SkillSource{}
+	command, configured := os.LookupEnv(installer.SkillInstallPolicyEnv)
+	if configured && command == "" {
+		return fmt.Errorf("%s is set but empty", installer.SkillInstallPolicyEnv)
+	}
+	source := installer.SkillSource{PolicyCommand: command}
 	fs.StringVar(&source.Kind, "source", "local", "local, git, marketplace, or clawhub")
 	fs.StringVar(&source.Origin, "origin", "", "source directory or credential-free HTTPS URL")
 	fs.StringVar(&source.Name, "name", "", "skill directory or registry slug")
