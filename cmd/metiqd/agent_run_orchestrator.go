@@ -419,7 +419,7 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	persistSessionMemoryScope(c.sessionStore, req.SessionID, agentID, scopeCtx.Scope)
 	ctx = contextWithMemoryScope(ctx, scopeCtx)
 	prepared := buildAgentRunTurn(ctx, req, memoryIndex, scopeCtx, workspace, c.sessionStore)
-	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools})
+	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, WorkingDir: sessionPromptWorkingDir(c.sessionStore, req.SessionID), AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools})
 	turn := prepared.Turn
 	if c.subagentTurn != nil {
 		c.subagentTurn.decorateTurn(&turn, agent.RunIDFromContext(ctx))

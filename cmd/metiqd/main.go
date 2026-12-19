@@ -2373,6 +2373,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			turnContext = joinPromptSections(turnContext, metaBlock)
 		}
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
+			WorkingDir:         sessionPromptWorkingDir(sessionStore, sessionID),
 			Config:             configState.Get(),
 			SessionID:          sessionID,
 			AgentID:            sessionRouter.Get(sessionID),
@@ -3696,7 +3697,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		filteredRuntime, turnExecutor, turnTools := resolveAgentTurnToolSurface(turnCtx, configState.Get(), docsRepo, sessionID, activeAgentID, agentRuntime, tools, turnToolConstraints{})
 		prepared.Turn.Tools = turnTools
 		prepared.Turn.Executor = turnExecutor
-		prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: configState.Get(), SessionID: sessionID, AgentID: activeAgentID, Channel: "nostr", SelfPubkey: pubkey, SelfNPub: toolbuiltin.NostrNPubFromHex(pubkey), StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
+		prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: configState.Get(), SessionID: sessionID, WorkingDir: sessionPromptWorkingDir(sessionStore, sessionID), AgentID: activeAgentID, Channel: "nostr", SelfPubkey: pubkey, SelfNPub: toolbuiltin.NostrNPubFromHex(pubkey), StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
 		result, err := filteredRuntime.ProcessTurn(turnCtx, prepared.Turn)
 		if err != nil {
 			return "", fmt.Errorf("session_send: %w", err)
@@ -4839,6 +4840,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 		}
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
+			WorkingDir:           sessionPromptWorkingDir(sessionStore, sessionID),
 			Config:               configState.Get(),
 			SessionID:            sessionID,
 			AgentID:              activeAgentID,
@@ -6458,6 +6460,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 		// ── Run agent turn ──────────────────────────────────────────
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
+			WorkingDir:         sessionPromptWorkingDir(sessionStore, sessionID),
 			Config:             configState.Get(),
 			SessionID:          sessionID,
 			AgentID:            activeAgentID,
@@ -8690,7 +8693,7 @@ func handleACPMessage(
 			prepared.Turn.Tools = turnTools
 			prepared.Turn.Executor = turnExecutor
 			prepared.Turn.ToolEventSink = toolLifecyclePersistenceSink(controlServices.session.sessionStore, sessionID, toolLifecycleEmitter(runtimeEventEmitterFunc(emitControlWSEvent), agentID))
-			prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: sessionID, AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
+			prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: sessionID, WorkingDir: sessionPromptWorkingDir(controlServices.session.sessionStore, sessionID), AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
 			prepared.Turn.TurnID = msg.TaskID
 			if len(seedHistory) > 0 {
 				mergedHistory := make([]agent.ConversationMessage, 0, len(prepared.Turn.History)+len(seedHistory))

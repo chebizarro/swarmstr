@@ -14,6 +14,7 @@ import (
 )
 
 type turnPromptBuilderParams struct {
+	WorkingDir           string // from the caller's captured session state
 	Config               state.ConfigDoc
 	SessionID            string
 	AgentID              string
@@ -40,16 +41,20 @@ func applyPromptEnvelopeToPreparedTurn(prepared preparedAgentRunTurn, params tur
 	return prepared
 }
 
+func sessionPromptWorkingDir(sessions *state.SessionStore, sessionID string) string {
+	if sessions != nil && sessionID != "" {
+		if entry, ok := sessions.Get(sessionID); ok {
+			return entry.SpawnedWorkspace
+		}
+	}
+	return ""
+}
+
 func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 	agentID := defaultAgentID(params.AgentID)
 	currentGen := promptConfigGeneration.Load()
 	wsDir, agentSystemPrompt, agentModel, agentThinkingLevel := resolvePromptAgentConfig(params.Config, agentID)
-	workingDir := ""
-	if controlSessionStore != nil && params.SessionID != "" {
-		if entry, ok := controlSessionStore.Get(params.SessionID); ok {
-			workingDir = strings.TrimSpace(entry.SpawnedWorkspace)
-		}
-	}
+	workingDir := strings.TrimSpace(params.WorkingDir)
 	// The cached stable prompt bakes the effective thinking level into its
 	// Runtime section (the slow path folds SessionThinkingLevel into the stable
 	// context below). Key the cache on the session thinking level so a
