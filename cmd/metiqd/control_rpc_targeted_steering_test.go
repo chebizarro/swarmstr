@@ -141,8 +141,17 @@ func TestTargetedSteeringAdmissionRetirementAndRecovery(t *testing.T) {
 func TestGatewayTerminalSteeringRequiresSignedInProfile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	signer := bootstrapFixtureSigner(72)
+	pub, err := signer.PublicKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := minimalOpenCfg()
 	cfg.Control.RequireAuth = true
+	cfg.Control.Admins = []state.ControlAdmin{{
+		PubKey:  protocol.DeviceIDFromRawPublicKey(pub),
+		Methods: []string{methods.MethodUsersSelf, methods.MethodSessionsSteerTarget, methods.MethodSessionsSteerActive},
+	}}
 	cfg.Extra = map[string]any{"gateway": map[string]any{"sessionControl": map[string]any{"steeringEnabled": true}}}
 	config := newRuntimeConfigStore(cfg)
 	docs := newParityDocs()
@@ -180,7 +189,6 @@ func TestGatewayTerminalSteeringRequiresSignedInProfile(t *testing.T) {
 	}()
 	f := bootstrapFixture{ctx: ctx, url: "ws://" + rt.Addr() + "/ws", config: config, docs: docs}
 	scopes := []string{protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite}
-	signer := bootstrapFixtureSigner(72)
 	issuer, err := f.dial(signer, []string{
 		protocol.MethodScopeOperatorAdmin, protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite,
 	}, metiqclient.Credentials{Token: "shared-local-secret"}, nil)
