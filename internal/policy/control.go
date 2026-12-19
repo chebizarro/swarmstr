@@ -155,7 +155,7 @@ func IsSensitiveControlMethod(method string) bool {
 		return true
 	case "channels.logout", "channels.join", "channels.leave", "channels.send":
 		return true
-	case "chat.send", "sessions.patch", "sessions.reset", "sessions.delete", "sessions.compact", "sessions.prune", "sessions.spawn", "chat.abort", "memory.compact":
+	case "chat.send", "sessions.patch", "sessions.patchmany", "sessions.reset", "sessions.delete", "sessions.compact", "sessions.prune", "sessions.spawn", "chat.abort", "memory.compact":
 		return true
 	case "tasks.create", "tasks.cancel", "tasks.resume", "tasks.audit_export":
 		return true
