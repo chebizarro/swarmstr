@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Metiq
+Comment=Chat with agents on a Metiq daemon
+Exec=metiq-desktop
+Icon=org.metiq.Desktop
+Type=Application
+Terminal=false
+Categories=Utility;
+StartupNotify=true
