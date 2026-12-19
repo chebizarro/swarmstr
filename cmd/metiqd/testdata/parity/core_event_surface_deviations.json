@@ -28,6 +28,7 @@
     "session.operation",
     "session.placement",
     "session.sharing",
+    "session.reaction",
     "session.suggestion",
     "session.tool",
     "session.typing",

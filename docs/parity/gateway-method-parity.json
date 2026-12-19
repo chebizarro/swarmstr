@@ -2982,16 +2982,18 @@
     },
     {
       "method": "session.reactions.set",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "session.reactions.set",
+      "notes": "Native current-transcript reaction projection, physically session-fenced with durable actor attribution. Channel mirroring is skipped without a native delivery binding.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
     },
     {
       "method": "session.reactions.list",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "session.reactions.list",
+      "notes": "Native current-transcript reaction projection, physically session-fenced with durable actor attribution. Channel mirroring is skipped without a native delivery binding.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"

@@ -406,6 +406,7 @@ var adminDispatchRegistry = []struct {
 	{AdminDispatchSystem, []string{
 		MethodSupportedMethods,
 		MethodDiagnosticsCapabilities,
+		MethodSessionReactionsList, MethodSessionReactionsSet,
 		MethodChatSteerNow, MethodChatPendingInputsOwn, MethodChatPendingInputsDismiss, MethodSessionsSteerTarget, MethodSessionsSteerActive,
 		MethodHealth,
 		// Metiq-native first-run onboarding. These names are intentionally not

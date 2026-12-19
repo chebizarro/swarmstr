@@ -98,6 +98,9 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	transcripts := state.NewTranscriptRepository(store, "catalog-fixture")
+	if _, err := transcripts.PutEntry(ctx, state.TranscriptEntryDoc{SessionID: "physical", EntryID: "reaction-message", Role: "user", Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
 	cronJobs := newCronRegistry()
 	cronJob := cronJobs.Add(methods.CronAddRequest{ID: "catalog-cron", Method: methods.MethodAgent})
 	cronRun := cronRunRecord{RunID: "catalog-run", JobID: cronJob.ID, Status: "error", Started: 123, SessionKey: "catalog-chat", TranscriptID: "catalog-transcript"}
@@ -118,6 +121,8 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		methods.MethodSessionsSteerActive:      {`{"sessionKey":"catalog-steer","sessionId":"physical","runId":"live-run","message":"steer","idempotencyKey":"new-input"}`, "status", "accepted"},
 		methods.MethodCronHistory:              {`{"id":"catalog-cron","runId":"catalog-run"}`, "messages.0.content", "catalog cron"},
 		methods.MethodCronAcknowledgeFailure:   {`{"id":"catalog-cron","failedAtMs":123}`, "acknowledgedAtMs", float64(123)},
+		methods.MethodSessionReactionsList:     {`{"sessionKey":"catalog-steer"}`, "sessionId", "physical"},
+		methods.MethodSessionReactionsSet:      {`{"sessionKey":"catalog-steer","messageId":"reaction-message","emoji":"👍"}`, "messageId", "reaction-message"},
 		methods.MethodMemoryGet:                {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
 		methods.MethodMemoryStatus:             {`{}`, "status", "ready"},
 	}

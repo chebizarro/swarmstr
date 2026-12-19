@@ -53,6 +53,23 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 	}
 
 	switch method {
+	case methods.MethodSessionReactionsList, methods.MethodSessionReactionsSet:
+		req, err := methods.DecodeSessionReactionsParams(method, in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if _, err := authenticatedGatewayOperator(ctx); err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		args := sessioncoord.ReactionRequest{Key: req.SessionKey}
+		if req.AgentID != nil {
+			args.AgentID = *req.AgentID
+		}
+		if req.MessageID != nil {
+			args.MessageID, args.Emoji, args.Remove = *req.MessageID, *req.Emoji, req.Remove != nil && *req.Remove
+		}
+		result, err := sessionCoordinator.Reactions(ctx, transcriptRepo, args, sessionCollabActor(ctx))
+		return nostruntime.ControlRPCResult{Result: result}, true, err
 	case methods.MethodSessionsGet:
 		req, err := methods.DecodeSessionsGetParams(in.Params)
 		if err != nil {

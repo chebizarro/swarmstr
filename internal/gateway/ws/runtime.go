@@ -399,6 +399,11 @@ func (r *Runtime) broadcastImmediate(event string, payload any) {
 			if !c.isSubscribed(name) {
 				continue
 			}
+			if name == EventSessionReaction && (c.principal.Role != "operator" ||
+				(c.principal.ScopesEnforced && !scopeAllowed(protocol.MethodScopeOperatorSessionsRead, c.principal.Scopes)) ||
+				r.opts.EventAuthorizer == nil) {
+				continue
+			}
 			if isSessionMessageEvent(name) && !c.acceptsSessionMessagePayload(emitPayload) {
 				continue
 			}
@@ -1801,7 +1806,7 @@ func containsSessionMessageEvent(events []string) bool {
 }
 
 func isSessionMessageEvent(event string) bool {
-	return event == EventChat || event == EventChatMessage
+	return event == EventChat || event == EventChatMessage || event == EventSessionReaction
 }
 
 func (c *client) setAllSessionMessages(enabled bool) {
@@ -1873,6 +1878,8 @@ func sessionMessagePayloadKey(payload any) string {
 		return p.SessionKey
 	case ChatMessagePayload:
 		return p.SessionID
+	case interface{ SessionMessageKey() string }:
+		return p.SessionMessageKey()
 	default:
 		return ""
 	}

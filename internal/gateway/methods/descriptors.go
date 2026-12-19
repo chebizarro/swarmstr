@@ -127,6 +127,8 @@ var exactMethodScopes = map[string]string{
 	MethodChatSteerNow:               protocol.MethodScopeOperatorWrite,
 	MethodChatPendingInputsOwn:       protocol.MethodScopeOperatorSessionsRead,
 	MethodChatPendingInputsDismiss:   protocol.MethodScopeOperatorWrite,
+	MethodSessionReactionsList:       protocol.MethodScopeOperatorRead,
+	MethodSessionReactionsSet:        protocol.MethodScopeOperatorWrite,
 	MethodSessionsSteerTarget:        protocol.MethodScopeOperatorWrite,
 	MethodSessionsSteerActive:        protocol.MethodScopeOperatorWrite,
 	MethodDiagnosticsCapabilities:    protocol.MethodScopeOperatorRead,

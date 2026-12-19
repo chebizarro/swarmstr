@@ -586,9 +586,19 @@ func (s *Service) DropConnection(connectionID string) {
 // always allowed; admins see everything.
 func (s *Service) AllowEventDelivery(actor Actor, event string, payload any) bool {
 	switch event {
-	case EventSessionSharing, EventSessionSuggestion, EventSessionTyping:
+	case EventSessionSharing, EventSessionSuggestion, EventSessionTyping, EventSessionReaction:
 	default:
 		return true
+	}
+	if event == EventSessionReaction {
+		p, ok := payload.(ReactionEvent)
+		if !ok || s == nil || s.store == nil {
+			return false
+		}
+		entry, ok := s.store.Get(p.SessionKey)
+		if !ok || entry.SessionID != p.SessionID {
+			return false
+		}
 	}
 	if s == nil || s.repo == nil || actor.Admin {
 		return true
@@ -625,6 +635,8 @@ func (s *Service) AllowEventDelivery(actor Actor, event string, payload any) boo
 
 func collaborationEventScope(event string, payload any) (sessionKey, authorID string) {
 	switch p := payload.(type) {
+	case ReactionEvent:
+		return p.SessionKey, p.Actor.ID
 	case SessionSharingEventPayload:
 		return p.SessionKey, ""
 	case SessionSuggestionEventPayload:

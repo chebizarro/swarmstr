@@ -1257,3 +1257,20 @@ func (r *DocsRepository) GetSteeringInputs(ctx context.Context, id string) (json
 	}
 	return raw, err
 }
+
+type SessionReactionsDoc map[string]map[string][]string
+
+func (r *DocsRepository) GetSessionReactions(ctx context.Context, key, id string) (SessionReactionsDoc, error) {
+	var doc SessionReactionsDoc
+	err := r.getStateDoc(ctx, sessionReactionAddress(key, id), &doc)
+	return doc, err
+}
+
+func (r *DocsRepository) PutSessionReactions(ctx context.Context, key, id string, doc SessionReactionsDoc) error {
+	_, err := r.putStateDoc(ctx, sessionReactionAddress(key, id), "session_reactions", doc)
+	return err
+}
+
+func sessionReactionAddress(key, id string) string {
+	return fmt.Sprintf("metiq:session_reactions:%d:%s:%s", len(key), key, id)
+}
