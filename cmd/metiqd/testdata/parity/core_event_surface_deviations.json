@@ -21,6 +21,8 @@
     "device.pair.setup.completed",
     "device.pair.setup.deliveryUncertain",
     "dm.health",
+    "plugin.approval.requested",
+    "plugin.approval.resolved",
     "plugin.loaded",
     "presence.updated",
     "relay.health",

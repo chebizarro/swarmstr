@@ -30,6 +30,16 @@ import (
 	"metiq/internal/store/state"
 )
 
+func publishPluginApprovalTransition(emit func(string, any)) func(pluginapprovalpkg.Record) {
+	return func(rec pluginapprovalpkg.Record) {
+		event := gatewayws.EventPluginApprovalResolved
+		if rec.Status == pluginapprovalpkg.StatusPending {
+			event = gatewayws.EventPluginApprovalRequested
+		}
+		emit(event, rec)
+	}
+}
+
 func (h controlRPCHandler) pluginApprovalManager() (*pluginapprovalpkg.Manager, error) {
 	if h.deps.pluginApprovals == nil {
 		return nil, fmt.Errorf("plugin approval surface is not available")

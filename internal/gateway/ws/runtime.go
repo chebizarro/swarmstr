@@ -400,6 +400,11 @@ func (r *Runtime) broadcastImmediate(event string, payload any) {
 			if !c.isSubscribed(name) {
 				continue
 			}
+			if (name == EventPluginApprovalRequested || name == EventPluginApprovalResolved) &&
+				(!c.principal.Authenticated || c.principal.Role != "operator" ||
+					(c.principal.ScopesEnforced && !scopeAllowed(protocol.MethodScopeOperatorApprovals, c.principal.Scopes))) {
+				continue
+			}
 			if name == EventSessionReaction && (c.principal.Role != "operator" ||
 				(c.principal.ScopesEnforced && !scopeAllowed(protocol.MethodScopeOperatorSessionsRead, c.principal.Scopes)) ||
 				r.opts.EventAuthorizer == nil) {

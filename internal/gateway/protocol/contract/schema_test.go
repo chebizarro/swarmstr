@@ -13,6 +13,7 @@ import (
 	"metiq/internal/agent"
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/nodepending"
+	"metiq/internal/gateway/pluginapproval"
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/protocol/contractfixture"
 	"metiq/internal/gateway/ws"
@@ -68,6 +69,8 @@ func TestGatewaySchemaServerEncoders(t *testing.T) {
 
 	emit(ws.EventExecApprovalRequested, ws.ExecApprovalRequestedPayload{ID: "approval", TS: 1})
 	emit(ws.EventExecApprovalResolved, ws.ExecApprovalResolvedPayload{ID: "approval", TS: 2, Decision: "deny"})
+	emit(ws.EventPluginApprovalRequested, pluginapproval.Record{ID: "plugin-approval", Action: "network.fetch", CreatedAtMs: 1, ExpiresAtMs: 5, Status: pluginapproval.StatusPending})
+	emit(ws.EventPluginApprovalResolved, pluginapproval.Record{ID: "plugin-approval", Action: "network.fetch", CreatedAtMs: 1, ExpiresAtMs: 5, Status: pluginapproval.StatusExpired, ResolvedAtMs: 5})
 	emit(ws.EventNodeInvokeProgress, ws.NodeInvokeProgressPayload{InvokeID: "run", NodeID: "node", Seq: 1, TS: 3, Chunk: "progress"})
 	queue := nodepending.New()
 	pull, err := queue.Pull("node")

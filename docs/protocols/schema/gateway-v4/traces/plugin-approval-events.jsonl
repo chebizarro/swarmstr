@@ -1,0 +1,12 @@
+{"generation":1,"side":"server","op":"push","event":"connect.challenge","payload":{"nonce":"trace-challenge","ts":1000}}
+{"generation":1,"side":"server","op":"expect","method":"connect","id":"connect"}
+{"generation":1,"side":"server","op":"hello","id":"connect","events":["plugin.approval.requested","plugin.approval.resolved"],"scopes":["operator.read","operator.approvals"]}
+{"generation":1,"side":"server","op":"expect","method":"events.subscribe","id":"subscribe","params":{"events":["plugin.approval.requested","plugin.approval.resolved"]}}
+{"generation":1,"side":"server","op":"reply","id":"subscribe","payload":{"events":["plugin.approval.requested","plugin.approval.resolved"]}}
+{"generation":1,"side":"server","op":"push","event":"plugin.approval.requested","payload":{"id":"approval-1","action":"network.fetch","createdAtMs":1000,"expiresAtMs":5000,"status":"pending"}}
+{"generation":1,"side":"server","op":"push","event":"plugin.approval.resolved","payload":{"id":"approval-1","action":"network.fetch","createdAtMs":1000,"expiresAtMs":5000,"status":"denied","decision":"deny","resolvedAtMs":2000}}
+{"side":"client","op":"dial","scopes":["operator.read","operator.approvals"]}
+{"side":"client","op":"subscribe","events":["plugin.approval.requested","plugin.approval.resolved"]}
+{"side":"client","op":"event","event":"plugin.approval.requested","payload":{"id":"approval-1","action":"network.fetch","createdAtMs":1000,"expiresAtMs":5000,"status":"pending"}}
+{"side":"client","op":"event","event":"plugin.approval.resolved","payload":{"id":"approval-1","action":"network.fetch","createdAtMs":1000,"expiresAtMs":5000,"status":"denied","decision":"deny","resolvedAtMs":2000}}
+{"side":"client","op":"close"}
