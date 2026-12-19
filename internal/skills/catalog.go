@@ -473,7 +473,7 @@ func EvaluateRequirements(req Requirements, ctx RequirementEvalContext) (Require
 	if len(req.OS) > 0 {
 		matched := false
 		for _, osName := range req.OS {
-			if strings.EqualFold(strings.TrimSpace(osName), currentOS) {
+			if normalizeSkillOS(osName) == normalizeSkillOS(currentOS) {
 				matched = true
 				break
 			}
@@ -517,7 +517,7 @@ func resolveSkill(skill *Skill, source SkillSourceKind, config SkillConfigEntry,
 	}
 	blocked := isBundledSource(source) && len(allowBundled) > 0 && !isSkillAllowed(skill, allowBundled)
 	always := skill.Always()
-	promptEligible := !disabled && !blocked && (eligible || always)
+	promptEligible := !disabled && !blocked && (eligible || (always && len(missing.OS) == 0))
 	status := "missing_requirements"
 	switch {
 	case blocked:
@@ -915,6 +915,16 @@ func stringFromMap(m map[string]any, key string) string {
 	return strings.TrimSpace(fmt.Sprintf("%v", m[key]))
 }
 
+func normalizeSkillOS(name string) string {
+	switch name = strings.ToLower(strings.TrimSpace(name)); name {
+	case "macos":
+		return "darwin"
+	case "win32":
+		return "windows"
+	}
+	return name
+}
+
 func runtimeOS() string {
 	return runtime.GOOS
 }
@@ -925,7 +935,7 @@ func PromptVisibleSkills(catalog *SkillCatalog) []*ResolvedSkill {
 	}
 	out := make([]*ResolvedSkill, 0, len(catalog.Skills))
 	for _, skill := range catalog.Skills {
-		if skill == nil || skill.Skill == nil || !skill.PromptEligible || skill.DisableModelInvocation {
+		if skill == nil || skill.Skill == nil || !skill.PromptEligible || skill.DisableModelInvocation || skill.Skill.Manifest.Paths != nil || skill.Skill.Manifest.AllowedTools != nil {
 			continue
 		}
 		out = append(out, skill)

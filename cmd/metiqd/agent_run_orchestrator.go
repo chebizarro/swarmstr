@@ -459,6 +459,11 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	}
 	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, AgentID: agentID, Channel: channel, StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools, SessionThinkingLevel: thinking, SessionModel: pinnedModel})
 	turn := prepared.Turn
+	if c.subagentTurn == nil {
+		if err := applySkillInvocation(&turn, cfg, agentID, workspace); err != nil {
+			return agentRunAttemptResult{Err: err}
+		}
+	}
 	turn.Reasoning = sessionReasoningPolicy(cfg, agentID, entry)
 	if c.subagentTurn != nil {
 		c.subagentTurn.decorateTurn(&turn, agent.RunIDFromContext(ctx))

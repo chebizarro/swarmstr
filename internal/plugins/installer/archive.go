@@ -136,6 +136,10 @@ func extractTarGz(sourcePath, destDir string) error {
 
 // extractZip extracts a .zip archive to destDir with zip-slip protection.
 func extractZip(sourcePath, destDir string) error {
+	return extractZipLayout(sourcePath, destDir, true)
+}
+
+func extractZipLayout(sourcePath, destDir string, stripRoot bool) error {
 	r, err := zip.OpenReader(sourcePath)
 	if err != nil {
 		return fmt.Errorf("open zip: %w", err)
@@ -148,7 +152,12 @@ func extractZip(sourcePath, destDir string) error {
 	}
 
 	for _, f := range r.File {
-		stripped := stripTopLevel(f.Name)
+		stripped := f.Name
+		if stripRoot {
+			stripped = stripTopLevel(stripped)
+		} else if !f.FileInfo().IsDir() && !f.Mode().IsRegular() {
+			return fmt.Errorf("unsupported zip entry %q", f.Name)
+		}
 		if stripped == "" {
 			continue
 		}

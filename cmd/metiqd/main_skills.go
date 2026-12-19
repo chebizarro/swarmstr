@@ -240,7 +240,6 @@ func applySkillsBins(cfg state.ConfigDoc) map[string]any {
 	return map[string]any{"bins": bins}
 }
 
-
 var execCommandContext = exec.CommandContext
 
 // findInstallSpec searches the merged skill catalog for the install spec with the
@@ -260,6 +259,11 @@ func findInstallSpec(cfg state.ConfigDoc, agentID, name, installID string) (*ski
 		skillName := strings.ToLower(strings.TrimSpace(resolved.Skill.Manifest.Name))
 		if skillName != nameNorm && strings.ToLower(resolved.Skill.SkillKey) != nameNorm {
 			continue
+		}
+		// Imported manifests cannot run dependency installers without a managed
+		// before_install decision. Until that hook is wired, deny this path.
+		if resolved.Skill.Provenance.Version != 0 || resolved.Disabled || resolved.BlockedByAllowlist || len(resolved.Missing.OS) != 0 {
+			return nil, nil, false
 		}
 		for _, spec := range resolved.Skill.InstallSpecs() {
 			if strings.ToLower(spec.ID) == idNorm {

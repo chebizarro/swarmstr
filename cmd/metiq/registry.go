@@ -60,6 +60,8 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 		"skills check       check skill readiness",
 		"skills info <id>   show one skill in detail",
 		"skills install     install a skill option",
+		"skills ingest      import a pinned skill with provenance",
+		"skills digest      calculate a skill tree pin",
 		"skills enable <id> enable a skill",
 		"skills disable <id> disable a skill",
 		"skills lint <path>  lint skill manifests for CI/editor use",
