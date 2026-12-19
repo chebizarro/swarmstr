@@ -89,6 +89,7 @@ type ProviderDescriptor struct {
 	ListModels              ModelCatalogFunc
 	TokenAccountantForModel func(model string) TokenAccountant
 	Factory                 ProviderFactory
+	documentedChatRoute     bool
 }
 
 func (d ProviderDescriptor) normalizedID() string { return strings.ToLower(strings.TrimSpace(d.ID)) }
@@ -151,6 +152,7 @@ type providerPrepareRoundTripper struct {
 
 func (t providerPrepareRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.prepare != nil {
+		req = req.Clone(req.Context())
 		if err := t.prepare(req); err != nil {
 			return nil, err
 		}
@@ -220,6 +222,14 @@ func (r *ProviderRegistry) Match(model string) (ProviderDescriptor, bool) {
 	norm := strings.ToLower(strings.TrimSpace(model))
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	// Qualified routes outrank legacy model-family prefixes (e.g. kimi-*).
+	if id, _, qualified := strings.Cut(norm, "/"); qualified {
+		if desc, ok := r.descriptors[id]; ok && desc.documentedChatRoute {
+			return desc, true
+		}
+	} else if desc, ok := r.descriptors[norm]; ok && desc.documentedChatRoute {
+		return ProviderDescriptor{}, false // a route ID is not a model ID
+	}
 	for _, id := range r.order {
 		desc := r.descriptors[id]
 		if desc.matches(norm) {
@@ -496,7 +506,7 @@ func builtinProviderDescriptors() []ProviderDescriptor {
 		return &AnthropicVertexProvider{Model: model, ProjectID: project, Region: strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION")), AccessToken: credential, BaseURL: baseURL}, nil
 	}
 
-	return []ProviderDescriptor{
+	return append([]ProviderDescriptor{
 		openaiDesc,
 		anthropicDesc,
 		geminiDesc,
@@ -524,7 +534,7 @@ func builtinProviderDescriptors() []ProviderDescriptor {
 		mkOpenAICompat("cerebras", "Cerebras", []string{"cerebras"}, []string{"cerebras/"}, "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY", "CEREBRAS_BASE_URL"),
 		mkOpenAICompat("cohere", "Cohere", []string{"cohere"}, []string{"cohere/", "command-"}, "https://api.cohere.ai/compatibility/v1", "COHERE_API_KEY", "COHERE_BASE_URL"),
 		mkOpenAICompat("vercel-ai-gateway", "Vercel AI Gateway", []string{"vercel-ai-gateway", "vercel"}, []string{"vercel-ai-gateway/", "vercel/", "ai-gateway/"}, "https://ai-gateway.vercel.sh/v1", "AI_GATEWAY_API_KEY", "AI_GATEWAY_BASE_URL"),
-	}
+	}, documentedChatDescriptors()...)
 }
 
 func buildOpenAICompatibleProvider(model string, override ProviderOverride, desc ProviderDescriptor) (Provider, error) {
@@ -550,6 +560,13 @@ func buildOpenAICompatibleProvider(model string, override ProviderOverride, desc
 
 func normalizeProviderModelID(model string, desc ProviderDescriptor) string {
 	trimmed := strings.TrimSpace(model)
+	if desc.documentedChatRoute {
+		id, modelID, ok := strings.Cut(trimmed, "/")
+		if !ok || strings.ToLower(id) != desc.ID {
+			return ""
+		}
+		return strings.TrimSpace(modelID)
+	}
 	lower := strings.ToLower(trimmed)
 	for _, prefix := range desc.Prefixes {
 		prefix = strings.TrimSpace(prefix)

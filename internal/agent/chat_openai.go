@@ -23,11 +23,12 @@ import (
 
 // OpenAIChatProviderChat makes a single OpenAI Chat Completions API call.
 type OpenAIChatProviderChat struct {
-	BaseURL     string
-	APIKey      string
-	Model       string
-	Client      *http.Client
-	PromptCache *PromptCacheProfile
+	requireLegacyMaxTokens bool
+	BaseURL                string
+	APIKey                 string
+	Model                  string
+	Client                 *http.Client
+	PromptCache            *PromptCacheProfile
 	// ContextWindowTokens is passed as num_ctx to Ollama-compatible endpoints
 	// to override the default 2048 context window. Zero means use provider default.
 	ContextWindowTokens int
@@ -95,6 +96,7 @@ func (p *OpenAIChatProviderChat) Chat(ctx context.Context, messages []LLMMessage
 		Model:    shared.ChatModel(model),
 		Messages: sdkMsgs,
 	}
+	applyRequiredChatMaxTokens(&params, p.requireLegacyMaxTokens, opts.MaxTokens)
 	if err := applyOpenAIChatReasoning(baseURL, &params, opts); err != nil {
 		return nil, err
 	}
@@ -169,6 +171,7 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 		Messages:      openAISDKMessages(messages),
 		StreamOptions: openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)},
 	}
+	applyRequiredChatMaxTokens(&params, p.requireLegacyMaxTokens, opts.MaxTokens)
 	if err := applyOpenAIChatReasoning(baseURL, &params, opts); err != nil {
 		return nil, err
 	}
@@ -285,6 +288,17 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 }
 
 var _ StreamingChatProvider = (*OpenAIChatProviderChat)(nil)
+
+// A few compatible APIs require the legacy max_tokens field even though it is
+// optional on other routes. Keep that wire requirement out of generic requests.
+func applyRequiredChatMaxTokens(params *openai.ChatCompletionNewParams, required bool, limit int) {
+	if required {
+		if limit <= 0 {
+			limit = 4096
+		}
+		params.MaxTokens = openai.Int(int64(limit))
+	}
+}
 
 func applyOpenAIChatReasoning(baseURL string, params *openai.ChatCompletionNewParams, opts ChatOptions) error {
 	api := ""

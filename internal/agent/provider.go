@@ -422,11 +422,12 @@ func isAnthropicAuthError(err error) bool {
 // Also compatible with Ollama and other OpenAI-compatible endpoints.
 // Set OPENAI_API_KEY (or ANTHROPIC_API_KEY is not used for this provider).
 type OpenAIChatProvider struct {
-	BaseURL     string // defaults to https://api.openai.com
-	APIKey      string
-	Model       string
-	Client      *http.Client
-	PromptCache *PromptCacheProfile
+	requireLegacyMaxTokens bool
+	BaseURL                string // defaults to https://api.openai.com
+	APIKey                 string
+	Model                  string
+	Client                 *http.Client
+	PromptCache            *PromptCacheProfile
 	// KeepAlive is an Ollama-specific parameter controlling how long the model
 	// stays loaded in memory after a request (e.g. "30m", "1h"). Empty means
 	// use the Ollama server default (typically 5m).
@@ -460,15 +461,16 @@ func (p *OpenAIChatProvider) chatProvider(turn Turn) *OpenAIChatProviderChat {
 		store = true
 	}
 	return &OpenAIChatProviderChat{
-		BaseURL:              p.BaseURL,
-		APIKey:               p.resolveAPIKey(),
-		Model:                p.resolveModel(),
-		Client:               p.Client,
-		ContextWindowTokens:  turn.ContextWindowTokens,
-		KeepAlive:            keepAlive,
-		Store:                store,
-		ToolSchemaNormalizer: p.ToolSchemaNormalizer,
-		PromptCache:          promptCacheProfilePtr(p.PromptCacheProfile()),
+		BaseURL:                p.BaseURL,
+		APIKey:                 p.resolveAPIKey(),
+		Model:                  p.resolveModel(),
+		Client:                 p.Client,
+		ContextWindowTokens:    turn.ContextWindowTokens,
+		KeepAlive:              keepAlive,
+		Store:                  store,
+		ToolSchemaNormalizer:   p.ToolSchemaNormalizer,
+		requireLegacyMaxTokens: p.requireLegacyMaxTokens,
+		PromptCache:            promptCacheProfilePtr(p.PromptCacheProfile()),
 	}
 }
 
@@ -546,7 +548,9 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, turn Turn, onChunk func
 		Messages:      sdkMsgs,
 		StreamOptions: openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)},
 	}
-	if err := applyOpenAIChatReasoning(baseURL, &params, chatOptionsFromTurn(turn, profile)); err != nil {
+	opts := chatOptionsFromTurn(turn, profile)
+	applyRequiredChatMaxTokens(&params, p.requireLegacyMaxTokens, opts.MaxTokens)
+	if err := applyOpenAIChatReasoning(baseURL, &params, opts); err != nil {
 		return ProviderResult{}, err
 	}
 	if len(turn.Tools) > 0 {
