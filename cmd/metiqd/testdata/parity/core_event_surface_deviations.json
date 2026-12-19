@@ -55,5 +55,6 @@
     "question.resolved",
     "task",
     "task.suggestion"
-  ]
+  ],
+  "notes": "Meeting transcripts add no events: imports occur at startup and archive access is request/response only."
 }
