@@ -178,6 +178,10 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	if addr == "" {
 		t.Fatal("daemon did not report its WebSocket address")
 	}
+	if smoke := os.Getenv("METIQ_GTK_SMOKE"); smoke != "" {
+		runGTKSmoke(t, ctx, smoke, "ws://"+addr+"/ws", bootPath, cmd.Env, releaseSSE)
+		return
+	}
 	if os.Getenv("METIQ_CONFORMANCE_NATIVE") != "" {
 		runNativeLive(t, ctx, "ws://"+addr+"/ws", releaseSSE)
 		return

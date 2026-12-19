@@ -23,3 +23,10 @@ vectors = executable('metiq-vectors', 'tests/vectors.c', dependencies: client_de
 test('gateway-v4 vectors and codec', vectors, args: meson.project_source_root() / contract)
 worker = executable('metiq-conformance', 'tests/worker.c',
   dependencies: [client_dep, dependency('gio-unix-2.0')])
+
+gtk = dependency('gtk4', version: '>=4.14', required: get_option('desktop'))
+adw = dependency('libadwaita-1', version: '>=1.5', required: get_option('desktop'))
+desktop_glib = dependency('glib-2.0', version: '>=2.80', required: get_option('desktop'))
+if gtk.found() and adw.found() and desktop_glib.found()
+  subdir('src/app')
+endif

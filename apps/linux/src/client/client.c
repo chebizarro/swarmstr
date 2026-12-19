@@ -33,11 +33,13 @@ struct _MetiqClient {
     gchar *url, *profile;
     json_t *metadata, *scopes, *hello, *override;
     gchar *role;
-    gboolean create_device, redeeming;
+    gboolean create_device, redeeming, require_device_token;
     GHashTable *pending;
     gsize pending_bytes;
     MetiqSubscription *sub;
     GTask *opening;
+    GQueue closing;
+    guint io_pending;
     GCancellable *attempt;
     GSource *dial, *watchdog, *open_cancel;
     Phase phase;
@@ -126,6 +128,51 @@ static void metiq_client_init(MetiqClient *self)
     soup_session_remove_feature_by_type(self->session, SOUP_TYPE_WEBSOCKET_EXTENSION_MANAGER);
 }
 
+/* Signal-driven drain: counting transport/vault completions separately from
+ * RPC waiters lets the owner wait for I/O as well as generation invalidation. */
+static void complete_close(MetiqClient *self)
+{
+    if (self->io_pending || self->phase != CLOSED) return;
+    GQueue tasks = self->closing;
+    g_queue_init(&self->closing);
+    GTask *task;
+    while ((task = g_queue_pop_head(&tasks))) {
+        g_task_return_boolean(task, TRUE);
+        g_object_unref(task);
+    }
+}
+
+static void io_done(MetiqClient *self)
+{
+    g_assert(self->io_pending > 0);
+    self->io_pending--;
+    complete_close(self);
+}
+
+static void close_unref(gpointer data, GClosure *closure G_GNUC_UNUSED)
+{
+    g_object_unref(data);
+}
+
+static void transport_drained(SoupWebsocketConnection *ws, MetiqClient *self)
+{
+    g_autoptr(MetiqClient) keep = g_object_ref(self);
+    g_signal_handlers_disconnect_by_func(ws, transport_drained, self);
+    io_done(keep);
+    g_object_unref(ws);
+}
+
+static void close_transport(MetiqClient *self, SoupWebsocketConnection *ws)
+{
+    SoupWebsocketState ws_state = soup_websocket_connection_get_state(ws);
+    if (ws_state == SOUP_WEBSOCKET_STATE_CLOSED) return;
+    self->io_pending++;
+    g_object_ref(ws); /* retain the transport until its closed signal */
+    g_signal_connect_data(ws, "closed", G_CALLBACK(transport_drained), g_object_ref(self), close_unref, 0);
+    if (ws_state == SOUP_WEBSOCKET_STATE_OPEN)
+        soup_websocket_connection_close(ws, SOUP_WEBSOCKET_CLOSE_NORMAL, NULL);
+}
+
 static void end_generation(MetiqClient *self, GError *error, gboolean notify)
 {
     if (self->phase == CLOSED) return;
@@ -138,9 +185,10 @@ static void end_generation(MetiqClient *self, GError *error, gboolean notify)
     g_clear_object(&self->attempt);
     if (self->ws) {
         g_signal_handlers_disconnect_by_data(self->ws, self);
-        if (soup_websocket_connection_get_state(self->ws) == SOUP_WEBSOCKET_STATE_OPEN)
-            soup_websocket_connection_close(self->ws, SOUP_WEBSOCKET_CLOSE_NORMAL, NULL);
-        g_clear_object(&self->ws);
+        g_autoptr(SoupWebsocketConnection) ws = g_steal_pointer(&self->ws);
+        if (notify) close_transport(self, ws);
+        else if (soup_websocket_connection_get_state(ws) == SOUP_WEBSOCKET_STATE_OPEN)
+            soup_websocket_connection_close(ws, SOUP_WEBSOCKET_CLOSE_NORMAL, NULL);
     }
     if (self->sub) subscription_reset(self->sub);
     g_clear_object(&self->sub);
@@ -158,8 +206,8 @@ static void end_generation(MetiqClient *self, GError *error, gboolean notify)
     }
     self->pending_bytes = 0;
     if (self->opening) {
-        g_task_return_error(self->opening, g_error_copy(error));
-        g_clear_object(&self->opening);
+        g_autoptr(GTask) opening = g_steal_pointer(&self->opening);
+        g_task_return_error(opening, g_error_copy(error));
     }
     if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_TRANSPORT)) {
         self->retry_ms = self->retry_ms ? MIN(30000, 2 * self->retry_ms) : 250;
@@ -252,6 +300,7 @@ MetiqClient *metiq_client_new(const MetiqClientOptions *opt, MetiqVault *vault, 
     self->profile = g_strdup(opt->profile);
     self->role = g_strdup(role);
     self->create_device = opt->create_device;
+    self->require_device_token = opt->require_device_token;
     self->metadata = g_steal_pointer(&metadata);
     self->scopes = g_steal_pointer(&scopes);
     self->vault = metiq_vault_ref(vault);
@@ -288,6 +337,11 @@ static void vault_job(GTask *task, gpointer source, gpointer data, GCancellable 
     if (json_object_size(auth) == 1) {
         gchar *token = vault_load(self->vault, self->profile, "device-token", cancel, &error);
         if (token && *token) json_object_set_new(auth, "deviceToken", json_string(token));
+        else if (!error && self->require_device_token) {
+            wipe_free(token);
+            g_task_return_new_error(task, METIQ_ERROR, METIQ_ERROR_UNPAIRED, "device token is missing");
+            return;
+        }
         wipe_free(token);
     }
     unsigned char seed[32] = {0};
@@ -318,11 +372,12 @@ static void ready(MetiqClient *self)
     drop_source(&self->open_cancel);
     self->phase = READY;
     self->retry_at = self->retry_ms = 0;
-    g_task_return_boolean(self->opening, TRUE);
-    g_clear_object(&self->opening);
+    /* A completion on the owning context can close this client immediately. */
+    g_autoptr(GTask) opening = g_steal_pointer(&self->opening);
+    g_task_return_boolean(opening, TRUE);
 }
 
-static void vault_done(GObject *source, GAsyncResult *result, gpointer unused G_GNUC_UNUSED)
+static void vault_result(GObject *source, GAsyncResult *result)
 {
     MetiqClient *self = METIQ_CLIENT(source);
     GTask *task = G_TASK(result);
@@ -350,11 +405,18 @@ static void vault_done(GObject *source, GAsyncResult *result, gpointer unused G_
     wipe_free(encoded);
 }
 
+static void vault_done(GObject *source, GAsyncResult *result, gpointer unused G_GNUC_UNUSED)
+{
+    vault_result(source, result);
+    io_done(METIQ_CLIENT(source));
+}
+
 static void run_vault(MetiqClient *self, VaultJob *job)
 {
     job->generation = self->generation;
     g_autoptr(GTask) task = g_task_new(self, self->attempt, vault_done, NULL);
     g_task_set_task_data(task, job, (GDestroyNotify)job_free);
+    self->io_pending++;
     g_task_run_in_thread(task, vault_job);
 }
 
@@ -579,13 +641,15 @@ static void dial_done(GObject *source, GAsyncResult *result, gpointer data)
     guint64 generation = d->generation;
     g_free(d);
     if (self->generation != generation || self->phase != DIALING) {
-        if (ws) soup_websocket_connection_close(ws, SOUP_WEBSOCKET_CLOSE_NORMAL, NULL);
+        if (ws) close_transport(self, ws);
+        io_done(self);
         return;
     }
     if (!ws) {
         if (error->domain == G_TLS_ERROR) fail(self, METIQ_ERROR_TRUST, "gateway TLS verification failed");
         else if (error->domain == SOUP_WEBSOCKET_ERROR) fail(self, METIQ_ERROR_PROTOCOL, "gateway rejected WebSocket upgrade");
         else fail(self, METIQ_ERROR_TRANSPORT, "gateway dial failed");
+        io_done(self);
         return;
     }
     self->ws = g_steal_pointer(&ws);
@@ -596,6 +660,7 @@ static void dial_done(GObject *source, GAsyncResult *result, gpointer data)
     g_signal_connect_object(self->ws, "message", G_CALLBACK(message), self, 0);
     g_signal_connect_object(self->ws, "closed", G_CALLBACK(socket_closed), self, 0);
     g_signal_connect_object(self->ws, "error", G_CALLBACK(socket_error), self, 0);
+    io_done(self);
 }
 
 static gboolean begin_dial(gpointer data)
@@ -610,6 +675,7 @@ static gboolean begin_dial(gpointer data)
     soup_message_add_flags(req, SOUP_MESSAGE_NO_REDIRECT);
     Dial *d = g_new(Dial, 1);
     *d = (Dial){g_object_ref(self), self->generation};
+    self->io_pending++;
     soup_session_websocket_connect_async(self->session, req, NULL, NULL,
         G_PRIORITY_DEFAULT, self->attempt, dial_done, d);
     return G_SOURCE_REMOVE;
@@ -646,7 +712,7 @@ void metiq_client_open_async(MetiqClient *self, const json_t *auth, GCancellable
 {
     g_autoptr(GTask) task = g_task_new(self, cancel, callback, data);
     if (g_task_return_error_if_cancelled(task)) return;
-    if (!valid_override(auth) || self->phase != CLOSED) {
+    if (!valid_override(auth) || self->phase != CLOSED || !g_queue_is_empty(&self->closing)) {
         g_task_return_new_error(task, METIQ_ERROR, METIQ_ERROR_BUSY, "active connection or invalid credential override");
         return;
     }
@@ -680,6 +746,20 @@ gboolean metiq_client_open_finish(MetiqClient *self, GAsyncResult *result, GErro
 void metiq_client_close(MetiqClient *self)
 {
     fail(self, METIQ_ERROR_CLOSED, "closed");
+}
+
+void metiq_client_close_async(MetiqClient *self, GAsyncReadyCallback cb, gpointer data)
+{
+    GTask *task = g_task_new(self, NULL, cb, data);
+    g_queue_push_tail(&self->closing, task);
+    metiq_client_close(self);
+    complete_close(self);
+}
+
+gboolean metiq_client_close_finish(MetiqClient *self, GAsyncResult *result, GError **error)
+{
+    g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+    return g_task_propagate_boolean(G_TASK(result), error);
 }
 
 void metiq_client_report_cancelled_capture_async(MetiqClient *self, guint64 generation,
