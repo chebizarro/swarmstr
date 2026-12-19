@@ -31,7 +31,12 @@ func editorACPHandler(ctx context.Context, token string, config *runtimeConfigSt
 	if defaultModel == "" {
 		defaultModel = strings.TrimSpace(bootConfig.Agent.DefaultModel)
 	}
-	settings := editoracp.Settings{DefaultModel: defaultModel, ThinkingLevels: []string{"off", "minimal", "low", "medium", "high", "xhigh"}}
+	settings := editoracp.Settings{DefaultModel: defaultModel}
+	// The existing prompt builder gives an operator-set agent level
+	// precedence over the session setting. Don't offer a no-op selector.
+	if strings.TrimSpace(mainConfig.ThinkingLevel) == "" {
+		settings.ThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh"}
+	}
 	// Only models explicitly configured for the main agent may be selected.
 	if defaultModel != "" {
 		settings.Models = append(settings.Models, defaultModel)
@@ -77,7 +82,13 @@ func editorACPHandler(ctx context.Context, token string, config *runtimeConfigSt
 		if allowed == nil || allowed["bash_exec"] {
 			editorAllowed["bash_exec"] = true
 		}
-		rt = filterRuntimeByAllowedTools(rt, editorAllowed)
+		filterable, ok := rt.(interface {
+			Filtered(map[string]bool) agent.Runtime
+		})
+		if !ok {
+			return "", errors.New("main runtime cannot confine editor tools")
+		}
+		rt = filterable.Filtered(editorAllowed)
 		ctx = context.WithValue(ctx, editorTurnKey{}, editorTurn{session, ask})
 		ctx = agent.ContextWithRunID(ctx, uuid.NewString())
 		attempt := ctrl.runAgentTurnWithFallbacks(ctx, methods.AgentRequest{SessionID: session.ID, Message: prompt}, rt, nil, nil, index, nil)

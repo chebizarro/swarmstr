@@ -1848,7 +1848,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		log.Printf("acp flow store init failed (non-fatal): %v", acpFlowStoreErr)
 	}
 	acpFlowRegistry := acppkg.NewFlowRegistry(acpFlowStore)
-	acpManager := acppkg.NewManager(nil, acpSessionStore, nil, acpDispatcher, acppkg.ManagerOptions{ContextEngine: controlContextEngine, FlowRegistry: acpFlowRegistry})
+	acpBackends, stopEditorBackends := configureEditorACPBackends(ctx, configState.Get(), execApprovals)
+	defer stopEditorBackends()
+	acpManager := acppkg.NewManager(acpBackends, acpSessionStore, nil, acpDispatcher, acppkg.ManagerOptions{ContextEngine: controlContextEngine, FlowRegistry: acpFlowRegistry})
 	controlACPPeers = acpPeers
 	controlACPDispatcher = acpDispatcher
 	controlACPManager = acpManager
@@ -2113,7 +2115,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 				}
 				runID := agent.RunIDFromContext(ctx)
-				req := permissions.NewToolRequest(call.Name, permissionCategoryForTool(tools, call.Name)).
+				category := permissionCategoryForTool(tools, call.Name)
+				if editorCall {
+					category = permissions.CategoryExec
+				}
+				req := permissions.NewToolRequest(call.Name, category).
 					WithContent(argsStr).
 					WithContext("", "", agentID, agent.SessionIDFromContext(ctx)).
 					WithExecution(runID, runID)
@@ -2209,7 +2215,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 			approvalMode := "allow_once"
 			allowAlwaysReason := "requires an exact, safe command signature"
-			if analysis.AllowAlways && binding != nil {
+			allowAlways := !editorCall && analysis.AllowAlways && binding != nil
+			if allowAlways {
 				approvalMode = "allow_once_or_always"
 				allowAlwaysReason = "safe-bin command with context-bound argv"
 			}
@@ -2220,7 +2227,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				AnalysisWarnings:     analysis.Warnings,
 				AnalysisSummary:      analysis.Summary,
 				AnalysisSignature:    analysis.Signature,
-				AllowAlwaysAvailable: analysis.AllowAlways && binding != nil,
+				AllowAlwaysAvailable: allowAlways,
 				AllowAlwaysReason:    allowAlwaysReason,
 				ApprovalMode:         approvalMode,
 				TimeoutMS:            policyDecision.Effective.TimeoutMS,

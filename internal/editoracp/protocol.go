@@ -157,25 +157,32 @@ func (p *Peer) Call(ctx context.Context, method string, params, result any) erro
 	if err := p.send(Frame{ID: json.RawMessage(id), Method: method, Params: b}); err != nil {
 		return err
 	}
+	var f Frame
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-p.Done():
-		return io.ErrClosedPipe
-	case f := <-ch:
-		if err := ctx.Err(); err != nil {
-			return err
+		// A peer is allowed to send its terminal reply and exit immediately.
+		// Prefer a fully decoded reply over the subsequent EOF.
+		select {
+		case f = <-ch:
+		default:
+			return io.ErrClosedPipe
 		}
-		if f.Error != nil {
-			return f.Error
-		}
-		if result != nil {
-			if err := json.Unmarshal(f.Result, result); err != nil {
-				return fmt.Errorf("invalid ACP result for %s: %w", method, err)
-			}
-		}
-		return nil
+	case f = <-ch:
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if f.Error != nil {
+		return f.Error
+	}
+	if result != nil {
+		if err := json.Unmarshal(f.Result, result); err != nil {
+			return fmt.Errorf("invalid ACP result for %s: %w", method, err)
+		}
+	}
+	return nil
 }
 
 type Text struct {
