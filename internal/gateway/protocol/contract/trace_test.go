@@ -11,9 +11,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -94,15 +96,25 @@ func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen
 				Type, ID, Method string
 				Params           json.RawMessage
 			}
-			if err = wsjson.Read(ctx, ws, &req); err == nil {
+			err = func() error {
+				if !native {
+					return wsjson.Read(ctx, ws, &req)
+				}
+				kind, raw, err := ws.Read(ctx)
+				if err != nil {
+					return err
+				}
+				if kind != websocket.MessageText {
+					return fmt.Errorf("request was not a text frame")
+				}
+				if err := validateNativeRequest(raw, s.Method); err != nil {
+					return err
+				}
+				return json.Unmarshal(raw, &req)
+			}()
+			if err == nil {
 				if req.Type != "req" || req.ID == "" || req.Method != s.Method || (s.Params != nil && !sameJSON(req.Params, s.Params)) {
 					return fmt.Errorf("step %d: expected %s %s; got %s %s", i, s.Method, s.Params, req.Method, req.Params)
-				}
-				if native && req.Method == "connect" {
-					var bounds struct{ MinProtocol, MaxProtocol int }
-					if json.Unmarshal(req.Params, &bounds) != nil || bounds.MinProtocol != 4 || bounds.MaxProtocol != 4 {
-						return fmt.Errorf("native client must request [4,4]")
-					}
 				}
 				if _, exists := ids[s.ID]; s.ID == "" || exists {
 					return fmt.Errorf("step %d: empty or duplicate fixture binding %q", i, s.ID)
@@ -155,6 +167,28 @@ func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen
 	return nil
 }
 
+func validateNativeRequest(raw []byte, method string) error {
+	var request any
+	if err := json.Unmarshal(raw, &request); err != nil {
+		return err
+	}
+	schema, err := contractfixture.Schema("Request")
+	if err != nil {
+		return err
+	}
+	if err := schema.Validate(request); err != nil {
+		return fmt.Errorf("native request violated gateway schema: %w", err)
+	}
+	if method == "connect" {
+		obj, _ := request.(map[string]any)
+		params, _ := obj["params"].(map[string]any)
+		if params["minProtocol"] != float64(4) || params["maxProtocol"] != float64(4) {
+			return fmt.Errorf("native client did not request protocol [4,4]")
+		}
+	}
+	return nil
+}
+
 func traceWantError(t *testing.T, want string, err error) {
 	t.Helper()
 	switch want {
@@ -192,7 +226,7 @@ func (s traceDeviceSigner) Sign(_ context.Context, data []byte) ([]byte, error) 
 	return ed25519.Sign(s.key, data), nil
 }
 
-func runClientTrace(t *testing.T, server map[int][]traceStep, steps []traceStep, native bool) {
+func runClientTrace(t *testing.T, path string, server map[int][]traceStep, steps []traceStep, native bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -212,7 +246,27 @@ func runClientTrace(t *testing.T, server map[int][]traceStep, steps []traceStep,
 		err        error
 	}
 	done := make(chan serverOutcome, len(server)+len(steps)+1)
+	swift := ""
+	if !native {
+		swift = os.Getenv("METIQ_CONFORMANCE_SWIFT")
+	}
 	httpd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if swift != "" && r.URL.Path == "/seen" {
+			generation, _ := strconv.Atoi(r.URL.Query().Get("generation"))
+			seen := observations[generation][r.URL.Query().Get("id")]
+			if seen == nil {
+				http.NotFound(w, r)
+				return
+			}
+			select {
+			case <-seen:
+				w.WriteHeader(http.StatusNoContent)
+			case <-ctx.Done():
+				http.Error(w, "fixture observation deadline", http.StatusGatewayTimeout)
+			case <-r.Context().Done():
+			}
+			return
+		}
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
@@ -227,7 +281,7 @@ func runClientTrace(t *testing.T, server map[int][]traceStep, steps []traceStep,
 			done <- serverOutcome{generation, fmt.Errorf("unexpected generation")}
 			return
 		}
-		err = serveTrace(ctx, conn, script, observations[generation], native)
+		err = serveTrace(ctx, conn, script, observations[generation], native || swift != "")
 		if err == nil {
 			// The client has to close the final scripted socket. Any extra
 			// frame (in particular a replay) must fail before reporting success.
@@ -242,7 +296,20 @@ func runClientTrace(t *testing.T, server map[int][]traceStep, steps []traceStep,
 	}))
 	defer func() { cancel(); httpd.Close() }()
 	endpoint := "ws" + strings.TrimPrefix(httpd.URL, "http")
-	if native {
+	if swift != "" {
+		if !filepath.IsAbs(swift) {
+			t.Fatal("Swift runner path must be absolute")
+		}
+		out, err := exec.CommandContext(ctx, swift, "trace", "ws"+strings.TrimPrefix(httpd.URL, "http"), path).CombinedOutput()
+		if err != nil {
+			select {
+			case o := <-done:
+				t.Logf("server generation %d: %v", o.generation, o.err)
+			default:
+			}
+			t.Fatalf("Swift trace: %v\n%s", err, out)
+		}
+	} else if native {
 		driveNativeTrace(t, ctx, endpoint, steps, observations)
 	} else {
 		driveGoTrace(t, ctx, endpoint, steps, observations)
@@ -435,14 +502,17 @@ func runBehaviourTraces(t *testing.T, native bool) {
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("trace inventory: %v", err)
 	}
+	if !native && os.Getenv("METIQ_CONFORMANCE_SWIFT") != "" {
+		paths = append(paths, "../../../../apps/macos/Tests/Fixtures/cancel-late-reply.jsonl")
+	}
 	for _, path := range paths {
 		t.Run(strings.TrimSuffix(filepath.Base(path), ".jsonl"), func(t *testing.T) {
-			raw, err := contractfixture.Read("traces/" + filepath.Base(path))
+			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			server, client := parseTrace(t, raw)
-			runClientTrace(t, server, client, native)
+			runClientTrace(t, path, server, client, native)
 		})
 	}
 }

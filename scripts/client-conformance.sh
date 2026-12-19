@@ -3,10 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 runner="${1:-go}"
 case "$runner" in
-  go|c) ;;
+  go|c|swift) ;;
   *) echo "No runner registered for $runner" >&2; exit 2 ;;
 esac
-unset METIQ_CONFORMANCE_NATIVE
+unset METIQ_CONFORMANCE_NATIVE METIQ_CONFORMANCE_SWIFT
 # Keep all build artifacts and private profiles inside this checkout.
 scratch="$(mktemp -d "$PWD/apps/linux/.conformance.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
@@ -23,6 +23,13 @@ mkdir -p -- "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG
 go build -o "$scratch/metiqd" ./cmd/metiqd
 if [[ "$runner" == c ]]; then
   go test -race -count=1 -v -run '^TestNativeGatewayClient' ./internal/gateway/protocol/contract
+elif [[ "$runner" == swift ]]; then
+  swift test --package-path apps/macos
+  swift build --package-path apps/macos --product MetiqConformance
+  METIQ_CONFORMANCE_SWIFT="$(swift build --package-path apps/macos --show-bin-path)/MetiqConformance"
+  export METIQ_CONFORMANCE_SWIFT
+  test -x "$METIQ_CONFORMANCE_SWIFT"
+  go test -v -count=1 -run '^TestGatewayClientBehaviourTraces$' ./internal/gateway/protocol/contract
 else
   go test -race ./internal/gateway/protocol/contract ./internal/gateway/ws ./pkg/metiqclient
 fi

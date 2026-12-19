@@ -28,3 +28,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y meson ninja-build pkg-config libglib2.0-dev libsoup-3.0-dev libjansson-dev libsodium-dev libsecret-1-dev
       - run: bash scripts/client-conformance.sh "${{ matrix.client }}"
+
+  swift-client-conformance:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64 }
+          - { runner: macos-15-intel, arch: x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: test "$(uname -m)" = '${{ matrix.arch }}'
+      - run: bash scripts/client-conformance.sh swift
