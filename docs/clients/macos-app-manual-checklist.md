@@ -1,4 +1,4 @@
-# Metiq macOS developer app — manual qualification (7.2)
+# Metiq macOS developer app — manual qualification (7.2 and 7.5-macos)
 
 Record macOS/Xcode versions, architecture, app and daemon commits, and PASS, FAIL,
 BLOCKED, or NOT RUN per numbered check. Do not record tokens, answers, or real
@@ -55,7 +55,8 @@ terminal output. It does not open any normal app windows or Keychain.
 3. **Isolation.** Pair a second fixture daemon. Switch profiles while the first
    is producing output, then repeat across sessions on the same daemon. Verify
    that no old reply, draft, tool status, or approval can populate or act in the
-   new selection. Confirm the app never starts a daemon or loads a signer.
+   new selection. Confirm the app never starts a daemon or contacts a signer
+   just because a profile is selected.
 4. **Conversation.** Open a session from the sidebar or open a fresh key. Send
    with Command–Return; observe provisional text, tool start/result, and final
    output. Exercise an empty replace delta and an aborted run with the fixture.
@@ -84,12 +85,48 @@ See Apple's [keyboards](https://developer.apple.com/design/human-interface-guide
 and [accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)
 guidance for the manual checks.
 
+## Identity and Keychain (7.5-macos)
+
+8. **Device custody and trust.** With a signed build using the intended Keychain
+   access group, compare the displayed SHA-256 fingerprint with the gateway's
+   device ID. Relaunch and confirm it is unchanged. Lock or deny Keychain access:
+   confirm there is no fallback and no silent replacement. Confirm a second
+   profile and a different access group cannot read the first device's items.
+   Check both supported architectures and the release bundle's entitlements.
+9. **Rotate, delete and re-pair.** Cancel each destructive prompt and confirm
+   nothing changes. Rotate, confirm the fingerprint changes and the connection
+   stops, then re-pair with explicit local trust or a fresh single-use setup
+   code; verify device-token-only reconnect. Delete and restart: no key/token
+   should be recreated until consent to pair again. Revoke the prior device on
+   the daemon; deleting a local credential is not remote revocation.
+10. **Real signer interoperability.** With disposable accounts, real bunker
+    apps and an isolated relay, try a `bunker://` link and scan the generated
+    `nostrconnect://` QR with a separate device. Verify the `npub` is the signer’s
+    user key (which may differ from its transport key). Exercise approval,
+    denial, and an `auth_url` challenge; verify nothing opens automatically,
+    the displayed site is correct, and browser completion alone does not grant
+    anything. Verify the requested permissions are shown, and `sign_event:1`
+    is confirmed only after a correct signature; no test note is published
+    by Metiq. Check QR expiry/cancel and switch profiles during an open challenge.
+11. **Signer reconnect and removal.** Restart with a saved connection and verify
+    explicit reconnect confirms the same `npub`, not a silent identity change.
+    Rotate and pair again using a fresh client connection key. Disconnect and
+    verify no saved identity returns after restart. Revoke the old connection
+    at the signer; local deletion is not signer-side revocation.
+
+The loopback suite covers scripted bunker/QR, relay NIP-42 AUTH, EOSE/backfill,
+positive and negative OK, deduplication, signer `auth_url`, and a Go-generated
+`nostrconnect` response. The default vault test is in memory. Set
+`METIQ_TEST_FILE_KEYCHAIN=1` for `swift test --package-path apps/macos` to run
+legacy file-Keychain CRUD in a disposable temporary keychain. It is not
+signed-app Data Protection Keychain/access-group evidence.
+
 ## Known scope boundaries
 
 This developer bundle supports local gateway profiles. FIPS and relay-chat
 profiles are not opened by this app: host FIPS routing and transport admission,
 and relay chat/identity integration are separate from the local operator flow.
 No native capture commands, canvas surfaces, system notification actions,
-NIP-46/local signer UI, or service controls are installed. Signed/bundled helpers,
+local Nostr private-key signing, or service controls are installed. Signed/bundled helpers,
 verified self-install and updates remain release work. No transcript, approvals,
 questions, or previews are persisted by the app.
