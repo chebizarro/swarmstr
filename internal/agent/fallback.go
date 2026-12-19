@@ -166,6 +166,7 @@ func (fc *FallbackChain) chatCandidateWithRetry(ctx context.Context, candidate F
 		candidateTools := normalizeToolsForProvider(candidate.Provider, tools)
 		resp, err := candidate.Provider.Chat(callCtx, messages, candidateTools, chatOptionsForCandidate(opts, candidate.Provider))
 		cancel()
+		recordChatUsage(ctx, resp, err)
 		if err == nil {
 			if attempt > 0 {
 				log.Printf("fallback: %s/%s succeeded after provider retry %d", candidate.Name, candidate.Model, attempt)

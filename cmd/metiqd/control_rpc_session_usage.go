@@ -14,16 +14,18 @@ import (
 )
 
 type durableTurnUsage struct {
-	EntryID            string `json:"entryId"`
-	Timestamp          int64  `json:"timestamp"`
-	Role               string `json:"role"`
-	Outcome            string `json:"outcome,omitempty"`
-	StopReason         string `json:"stopReason,omitempty"`
-	InputTokens        int64  `json:"inputTokens"`
-	OutputTokens       int64  `json:"outputTokens"`
-	CacheReadTokens    int64  `json:"cacheReadTokens"`
-	CacheCreationToken int64  `json:"cacheCreationTokens"`
-	TotalTokens        int64  `json:"totalTokens"`
+	EntryID            string               `json:"entryId"`
+	Timestamp          int64                `json:"timestamp"`
+	Role               string               `json:"role"`
+	Outcome            string               `json:"outcome,omitempty"`
+	StopReason         string               `json:"stopReason,omitempty"`
+	InputTokens        int64                `json:"inputTokens"`
+	OutputTokens       int64                `json:"outputTokens"`
+	CacheReadTokens    int64                `json:"cacheReadTokens"`
+	CacheCreationToken int64                `json:"cacheCreationTokens"`
+	TotalTokens        int64                `json:"totalTokens"`
+	TurnID             string               `json:"turnId,omitempty"`
+	Attempts           []state.UsageAttempt `json:"attempts,omitempty"`
 }
 
 type usageTotals struct {
@@ -151,18 +153,42 @@ func sessionUsageRecords(ctx context.Context, transcripts *state.TranscriptRepos
 	if err != nil {
 		return nil, usageTotals{}, err
 	}
+	terminal, err := transcripts.ListTerminalUsage(ctx, sessionID)
+	if err != nil {
+		return nil, usageTotals{}, fmt.Errorf("session accounting unavailable: %w", err)
+	}
+	byTurn := make(map[string]state.TerminalUsage, len(terminal))
+	for _, row := range terminal {
+		byTurn[row.TurnID] = row
+	}
+	seen := make(map[string]bool, len(terminal))
 	records := make([]durableTurnUsage, 0)
 	var totals usageTotals
-	for _, entry := range entries {
-		if entry.Unix < start || entry.Unix > end {
-			continue
+	add := func(record durableTurnUsage) {
+		if record.Timestamp >= start && record.Timestamp <= end {
+			records = append(records, record)
+			addUsageTotals(&totals, record)
 		}
-		record, ok := extractDurableTurnUsage(entry)
+	}
+	for _, entry := range entries {
+		legacy, ok := extractDurableTurnUsage(entry)
 		if !ok {
 			continue
 		}
-		records = append(records, record)
-		addUsageTotals(&totals, record)
+		turnID, _ := entry.Meta["request_event_id"].(string)
+		if row, ok := byTurn[turnID]; ok {
+			if !seen[turnID] {
+				add(projectTerminalUsage(row, legacy))
+				seen[turnID] = true
+			}
+		} else {
+			add(legacy)
+		}
+	}
+	for _, row := range terminal {
+		if !seen[row.TurnID] {
+			add(projectTerminalUsage(row, durableTurnUsage{EntryID: "turn:" + row.TurnID + ":usage", Role: "assistant", Timestamp: row.Unix}))
+		}
 	}
 	sort.Slice(records, func(i, j int) bool {
 		if records[i].Timestamp != records[j].Timestamp {

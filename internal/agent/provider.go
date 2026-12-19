@@ -41,7 +41,8 @@ type ProviderResult struct {
 	// It intentionally stays internal and is never projected into agent output.
 	responseID string
 	// Usage reports token consumption, populated by providers that support it.
-	Usage ProviderUsage `json:"usage,omitempty"`
+	Usage      ProviderUsage       `json:"usage,omitempty"`
+	Accounting *state.UsageAttempt `json:"-"`
 	// HistoryDelta carries the ordered tool-call/tool-result history from
 	// an agentic loop.  Propagated to TurnResult.HistoryDelta.
 	HistoryDelta []ConversationMessage `json:"-"`

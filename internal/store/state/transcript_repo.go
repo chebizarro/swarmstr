@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"metiq/internal/nostr/events"
@@ -17,6 +18,7 @@ type TranscriptRepository struct {
 	author       string
 	codec        secure.EnvelopeCodec
 	sessionStore *SessionStore
+	usageMu      sync.Mutex
 }
 
 const transcriptSessionPageLimit = 1024

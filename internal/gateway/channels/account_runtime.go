@@ -184,14 +184,16 @@ func (r *AccountRuntime) Start(ctx context.Context, provider, accountID string) 
 		entry.snapshot.LastTransitionAtMS = time.Now().UnixMilli()
 		return entry.snapshot, fmt.Errorf("channel provider %q returned a nil handle", account.Provider)
 	}
+	var capabilities sdk.ChannelCapabilities
 	if cp, ok := plugin.(sdk.ChannelPluginWithCapabilities); ok {
-		if err := sdk.ValidateChannelCapabilityContract(cp.Capabilities(), handle); err != nil {
+		capabilities = cp.Capabilities()
+		if err := sdk.ValidateChannelCapabilityContract(capabilities, handle); err != nil {
 			cancel()
 			handle.Close()
 			return fail(err)
 		}
 	}
-	connection := AccountConnection{Handle: &ExtensionHandle{handle: handle}, RawHandle: handle}
+	connection := AccountConnection{Handle: &ExtensionHandle{handle: handle, edits: capabilities.Edit}, RawHandle: handle}
 	entry.connection = connection
 	entry.cancel = cancel
 	entry.activeGeneration.Store(generation)

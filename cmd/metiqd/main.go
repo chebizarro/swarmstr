@@ -2662,9 +2662,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 							}
 						}
 					}
-					result, _, turnErr := runTurnWithPlanningContinuation(enabled, prepared.Turn, func(t agent.Turn) (agent.TurnResult, error) {
-						return filteredRuntime.ProcessTurn(prepared.TurnCtx, t)
-					})
+					result, turnErr := runTurnWithPlanningUsage(prepared.TurnCtx, transcriptRepo, filteredRuntime, enabled, prepared.Turn, msg.EventID)
 					if turnErr != nil {
 						log.Printf("auto-join channel agent turn error channel=%s agent=%s err=%v", msg.ChannelID, activeAgentID, turnErr)
 						return
@@ -2900,9 +2898,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 								}
 							}
 						}
-						result, _, turnErr := runTurnWithPlanningContinuation(enabled, prepared.Turn, func(t agent.Turn) (agent.TurnResult, error) {
-							return filteredRuntime.ProcessTurn(prepared.TurnCtx, t)
-						})
+						result, turnErr := runTurnWithPlanningUsage(prepared.TurnCtx, transcriptRepo, filteredRuntime, enabled, prepared.Turn, msg.EventID)
 						if turnErr != nil {
 							log.Printf("auto-join nip28 agent turn error channel=%s agent=%s err=%v", msg.ChannelID, activeAgentID, turnErr)
 							return
@@ -2999,9 +2995,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 								}
 							}
 						}
-						result, _, turnErr := runTurnWithPlanningContinuation(enabled, prepared.Turn, func(t agent.Turn) (agent.TurnResult, error) {
-							return filteredRuntime.ProcessTurn(prepared.TurnCtx, t)
-						})
+						result, turnErr := runTurnWithPlanningUsage(prepared.TurnCtx, transcriptRepo, filteredRuntime, enabled, prepared.Turn, msg.EventID)
 						if turnErr != nil {
 							log.Printf("auto-join chat agent turn error channel=%s agent=%s err=%v", msg.ChannelID, activeAgentID, turnErr)
 							return
@@ -5085,7 +5079,12 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
 		projection.Start()
 		toolMayHaveRun := trackTurnToolActivity(&baseTurn)
-		turnResult, turnErr = processTurnWithChatOutput(turnCtx, activeRuntime, baseTurn, projection)
+		usage := &agent.UsageRecorder{}
+		usageCtx := agent.WithUsageRecorder(turnCtx, usage)
+		turnResult, turnErr = processTurnWithChatOutput(usageCtx, activeRuntime, baseTurn, projection)
+		defer func() {
+			recordTerminalUsage(ctx, transcriptRepo, sessionID, eventID, time.Now(), turnResult, turnErr, usage)
+		}()
 		if turnErr != nil {
 			stopHeartbeat()
 			if controlPresenceHeartbeat38 != nil {
@@ -5151,7 +5150,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			if agent.ShouldRetryPlanningOnly(turnResult.Text, commitState, 0, 1) {
 				continuation := agent.BuildPlanningOnlyContinuation(baseTurn, turnResult.Text)
 				projection.ResetAttempt()
-				continuationResult, continuationErr := processTurnWithChatOutput(turnCtx, activeRuntime, continuation, projection)
+				continuationResult, continuationErr := processTurnWithChatOutput(usageCtx, activeRuntime, continuation, projection)
 				if continuationErr == nil {
 					planningOnlyContinuationUsed = true
 					turnResult = continuationResult
@@ -6602,8 +6601,17 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		turnStartedAt := time.Now()
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
+		replyStream := newChannelReplyStream(turnCtx, handle, threadIDFromSessionID(sessionID), projection)
+		defer replyStream.discard(chID, sessionID)
 		projection.Start()
-		turnResult, turnErr = processTurnWithChatOutput(turnCtx, activeRuntime, chBaseTurn, projection)
+		usage := &agent.UsageRecorder{}
+		turnResult, turnErr = processTurnWithChatOutput(agent.WithUsageRecorder(turnCtx, usage), activeRuntime, chBaseTurn, projection)
+		defer func() {
+			recordTerminalUsage(ctx, transcriptRepo, sessionID, eventID, time.Now(), turnResult, turnErr, usage)
+		}()
+		if turnErr == nil {
+			turnErr = turnCtx.Err()
+		}
 
 		stopTyping()
 
@@ -6681,6 +6689,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		mediaSent := false
 		mediaPath, isMedia := extractMediaOutputPath(turnResult.Text)
 		if isMedia {
+			replyStream.discard(chID, sessionID)
 			dispatch := dispatchChannelMediaReply(turnCtx, rawHandle, senderID, mediaPath)
 			if dispatch.err != nil {
 				log.Printf("channel media send error channel=%s session=%s path=%s err=%v", chID, sessionID, mediaPath, dispatch.err)
@@ -6730,7 +6739,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					receipt = &published
 				}
 			} else {
-				sendErr = handle.Send(turnCtx, outboundText)
+				sendErr = replyStream.sendText(turnCtx, handle, outboundText)
 			}
 			if sendErr != nil {
 				emitPluginMessageSent(turnCtx, pluginhooks.MessageSentEvent{ChannelID: chID, SenderID: activeAgentID, Recipient: senderID, Text: outboundText, SessionID: sessionID, AgentID: activeAgentID, Success: false, Error: sendErr.Error()})

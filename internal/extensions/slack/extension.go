@@ -377,6 +377,15 @@ func (b *slackBot) RemoveReaction(ctx context.Context, eventID, emoji string) er
 
 // ─── EditHandle ──────────────────────────────────────────────────────────────
 
+// DraftTextLimit is a conservative single-edit budget. Configured root blocks
+// change the normal delivery shape, while the thread sender is text-only.
+func (b *slackBot) DraftTextLimit(threadID string) int {
+	if threadID == "" && len(b.defaultBlocks) != 0 {
+		return 0
+	}
+	return 4000
+}
+
 // EditMessage updates the text of a previously sent Slack message.
 // eventID must be of the form "slack-{ts}".
 func (b *slackBot) EditMessage(ctx context.Context, eventID, newText string) error {

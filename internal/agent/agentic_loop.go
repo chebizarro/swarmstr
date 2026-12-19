@@ -684,6 +684,10 @@ func chatWithTurnSpan(ctx context.Context, cfg AgenticLoopConfig, phase string, 
 	} else {
 		resp, err = provider.Chat(ctx, messages, normalizedTools, opts)
 	}
+	// FallbackChain observes its own individual candidate calls.
+	if _, ownsAttempts := provider.(*FallbackChain); !ownsAttempts {
+		recordChatUsage(ctx, resp, err)
+	}
 	fields := map[string]any{
 		"phase":          phase,
 		"iteration":      iter,

@@ -12,8 +12,8 @@ import (
 	"metiq/internal/gateway/methods"
 	gatewayws "metiq/internal/gateway/ws"
 	metricspkg "metiq/internal/metrics"
-	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/nostr/refresolve"
+	nostruntime "metiq/internal/nostr/runtime"
 	pluginhooks "metiq/internal/plugins/hooks"
 	"metiq/internal/store/state"
 )
@@ -277,9 +277,7 @@ func (h controlRPCHandler) handleChannelRPC(ctx context.Context, in nostruntime.
 					HookInvoker:         controlHookInvoker,
 					Context:             ctxBlock,
 				}
-				result, _, turnErr := runTurnWithPlanningContinuation(enabled, turn, func(t agent.Turn) (agent.TurnResult, error) {
-					return filteredRuntime.ProcessTurn(turnCtx, t)
-				})
+				result, turnErr := runTurnWithPlanningUsage(turnCtx, controlServices.transcriptRepo, filteredRuntime, enabled, turn, msg.EventID)
 				if turnErr != nil {
 					log.Printf("channel agent turn error channel=%s err=%v", msg.ChannelID, turnErr)
 					return
