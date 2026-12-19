@@ -4394,29 +4394,12 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// /compact — compact conversation history via the context engine.
 	// Tries LLM-free session memory compaction first; falls back to regular compact.
 	slashRouter.Register("compact", func(cmdCtx context.Context, cmd autoreply.Command) (string, error) {
-		if controlContextEngine == nil {
-			return "⚠️  No context engine active.", nil
-		}
-		flushOutcome, err := ensureSessionMemoryCurrent(cmdCtx, configState.Get(), cmd.SessionID, sessionStore)
-		if err != nil {
-			return fmt.Sprintf("⚠️  Session memory flush failed: %v", err), nil
-		}
-		// Try LLM-free session memory compaction first.
-		if smCR, smOK := trySessionMemoryCompact(cmdCtx, controlContextEngine, cmd.SessionID, flushOutcome.Path, sessionMemoryLastEntryID(sessionStore, cmd.SessionID)); smOK {
-			recordSessionCompaction(sessionStore, cmd.SessionID, true, time.Now())
-			runPostCompactCleanup(cmd.SessionID)
-			saved := smCR.TokensBefore - smCR.TokensAfter
-			if saved > 0 {
-				return fmt.Sprintf("✓ Compacted (session memory). %d tokens freed.", saved), nil
-			}
-			return "✓ Compacted (session memory).", nil
-		}
-		// Fall back to regular compaction.
-		cr, cErr := controlContextEngine.Compact(cmdCtx, cmd.SessionID)
+		cfg := configState.Get()
+		budget, _ := agent.TurnContextBudget(agent.Turn{ContextWindowTokens: maxContextTokensForAgent(cfg, sessionRouter.Get(cmd.SessionID))})
+		cr, cErr := compactConversation(cmdCtx, controlContextEngine, cfg, sessionStore, transcriptRepo, cmd.SessionID, budget)
 		if cErr != nil {
 			return fmt.Sprintf("⚠️  Compact failed: %v", cErr), nil
 		}
-		recordSessionCompaction(sessionStore, cmd.SessionID, strings.TrimSpace(flushOutcome.Path) != "", time.Now())
 		if !cr.Compacted {
 			return "Nothing to compact yet.", nil
 		}
@@ -4843,81 +4826,6 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			turnContext = joinPromptSections(turnContext, taskCtx)
 		}
 		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID))
-		// turnHistory carries prior conversation turns for multi-turn LLM context.
-		var turnHistory []agent.ConversationMessage
-		if controlContextEngine != nil {
-			maxCtxTokens := 100_000
-			if activeAgentID != "" {
-				for _, ac := range configState.Get().Agents {
-					if ac.ID == activeAgentID && ac.MaxContextTokens > 0 {
-						maxCtxTokens = ac.MaxContextTokens
-						break
-					}
-				}
-			}
-			assembled, asmErr := assembleContextWithTurnSpan(turnCtx, controlContextEngine, sessionID, maxCtxTokens, "initial")
-			if asmErr == nil {
-				threshold := int(float64(maxCtxTokens) * 0.80)
-				if assembled.EstimatedTokens > 0 && threshold > 0 && assembled.EstimatedTokens > threshold {
-					// Circuit breaker: skip compaction after too many consecutive failures.
-					if controlAutoCompactState.ShouldSkipCompaction(sessionID) {
-						log.Printf("context engine auto-compact circuit-breaker open session=%s failures=%d", sessionID, controlAutoCompactState.ConsecutiveFailures(sessionID))
-					} else {
-						compacted := false
-						flushOutcome, flushErr := ensureSessionMemoryCurrent(turnCtx, configState.Get(), sessionID, sessionStore)
-						if flushErr != nil {
-							log.Printf("context engine auto-compact skipped session=%s session_memory_err=%v", sessionID, flushErr)
-							controlAutoCompactState.RecordFailure(sessionID)
-						} else {
-							// Try LLM-free session memory compaction first.
-							smCR, smOK := trySessionMemoryCompact(turnCtx, controlContextEngine, sessionID, flushOutcome.Path, sessionMemoryLastEntryID(sessionStore, sessionID))
-							if smOK {
-								recordSessionCompaction(sessionStore, sessionID, true, time.Now())
-								log.Printf("context engine auto-compact (session-memory) session=%s tokens_before=%d tokens_after=%d", sessionID, smCR.TokensBefore, smCR.TokensAfter)
-								assembled, _ = assembleContextWithTurnSpan(turnCtx, controlContextEngine, sessionID, maxCtxTokens, "after_session_memory_compact")
-								compacted = true
-								runPostCompactCleanup(sessionID)
-							} else if cr, cErr := controlContextEngine.Compact(turnCtx, sessionID); cErr == nil && cr.Compacted {
-								// Fall back to regular compaction.
-								recordSessionCompaction(sessionStore, sessionID, strings.TrimSpace(flushOutcome.Path) != "", time.Now())
-								log.Printf("context engine auto-compact session=%s tokens_before=%d tokens_after=%d", sessionID, cr.TokensBefore, cr.TokensAfter)
-								assembled, _ = assembleContextWithTurnSpan(turnCtx, controlContextEngine, sessionID, maxCtxTokens, "after_compact")
-								compacted = true
-								runPostCompactCleanup(sessionID)
-							}
-						}
-						if compacted {
-							controlAutoCompactState.RecordSuccess(sessionID)
-						} else if flushErr == nil {
-							controlAutoCompactState.RecordFailure(sessionID)
-						}
-					}
-				}
-				if assembled.SystemPromptAddition != "" {
-					turnContext = joinPromptSections(turnContext, assembled.SystemPromptAddition)
-				}
-				// Convert assembled.Messages → turn.History.
-				// Exclude the last message if it is the current user turn (just ingested)
-				// to avoid duplication with turn.UserText.
-				msgs := assembled.Messages
-				if n := len(msgs); n > 0 {
-					last := msgs[n-1]
-					if last.Role == "user" && strings.TrimSpace(last.Content) == strings.TrimSpace(combinedText) {
-						msgs = msgs[:n-1]
-					}
-				}
-				for _, m := range msgs {
-					cm := conversationMessageFromContext(m)
-					turnHistory = append(turnHistory, cm)
-				}
-				if len(turnHistory) > 0 {
-					log.Printf("context engine history session=%s messages=%d", sessionID, len(turnHistory))
-				}
-			} else {
-				log.Printf("context engine assemble session=%s err=%v", sessionID, asmErr)
-			}
-		}
-
 		// Inject Nostr message metadata block (if available).
 		if meta.renderedBlock != "" {
 			turnContext = joinPromptSections(turnContext, meta.renderedBlock)
@@ -4952,6 +4860,35 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		})
 		staticSystemPrompt = promptEnvelope.StaticSystemPrompt
 		turnContext = promptEnvelope.Context
+		inlineTools, deferredTools := partitionTurnTools(turnExecutor, promptEnvelope.ContextWindowTokens)
+		var turnHistory []agent.ConversationMessage
+		if controlContextEngine != nil {
+			probe := agent.Turn{StaticSystemPrompt: staticSystemPrompt, Context: turnContext, UserText: combinedText, Tools: inlineTools, ContextWindowTokens: promptEnvelope.ContextWindowTokens}
+			projected, err := admitConversation(turnCtx, controlContextEngine, sessionID, entryID, probe, func(budget ctxengine.ContextBudget) error {
+				if controlAutoCompactState.ShouldSkipCompaction(sessionID) {
+					return fmt.Errorf("compaction circuit breaker open")
+				}
+				result, err := compactConversation(turnCtx, controlContextEngine, configState.Get(), sessionStore, transcriptRepo, sessionID, budget)
+				if err != nil || !result.Compacted {
+					controlAutoCompactState.RecordFailure(sessionID)
+					if err != nil {
+						return err
+					}
+					return fmt.Errorf("no compactable history")
+				}
+				controlAutoCompactState.RecordSuccess(sessionID)
+				runPostCompactCleanup(sessionID)
+				return nil
+			})
+			if err != nil {
+				log.Printf("context admission session=%s err=%v", sessionID, err)
+				if replyFn != nil && turnCtx.Err() == nil {
+					_ = replyFn(turnCtx, "This request could not fit without losing conversation history. Try /compact, a shorter message, or a new session.")
+				}
+				return
+			}
+			turnContext, turnHistory = projected.Context, projected.History
+		}
 
 		lastActivityAt := time.Now().UnixMilli()
 		wsEmitter.Emit(gatewayws.EventAgentStatus, gatewayws.AgentStatusPayload{
@@ -5032,7 +4969,6 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		// Partition tools into inline and deferred sets. Deferred tools are
 		// not sent with every API request — the model discovers them via
 		// tool_search when needed, saving context budget.
-		inlineTools, deferredTools := partitionTurnTools(turnExecutor, promptEnvelope.ContextWindowTokens)
 		if deferredTools != nil && deferredTools.Count() > 0 {
 			log.Printf("turn tools: %d inline, %d deferred (session=%s)",
 				len(inlineTools), deferredTools.Count(), sessionID)

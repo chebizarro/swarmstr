@@ -104,11 +104,7 @@ func EnforceTotalContextBudgetWithAccountant(
 		reservedOutputTokens = 0
 	}
 
-	profile := ProfileFromContextWindowTokens(contextWindowTokens)
-	budgetTokens := ctxengine.AvailableTokens(profile.EffectiveInputTokens(), reservedOutputTokens, preflightSafetyMargin, 0)
-	if budgetTokens < 512 {
-		budgetTokens = 512
-	}
+	budgetTokens := requestContextBudget(contextWindowTokens, reservedOutputTokens).InputLimit()
 
 	result := PreflightResult{
 		Messages:         messages,
@@ -508,6 +504,26 @@ func dropLargestTools(tools []ToolDefinition, criticalSet map[string]bool, targe
 	}
 }
 
+func requestContextBudget(window, reserve int) ctxengine.ContextBudget {
+	profile := ProfileFromContextWindowTokens(window)
+	return ctxengine.ContextBudget{
+		WindowTokens: window, OutputReserveTokens: max(reserve, profile.ReserveOutputTokens),
+		InputFraction: preflightSafetyMargin,
+	}
+}
+
+// TurnContextBudget measures the fixed lanes with the same estimator as
+// preflight, leaving the conversation as a separately measured projection.
+func TurnContextBudget(turn Turn) (ctxengine.ContextBudget, int) {
+	budget := requestContextBudget(turn.ContextWindowTokens, 0)
+	fixed := turn
+	fixed.History = nil
+	profile := disabledPromptCacheProfile()
+	budget.FixedInputTokens = estimateTotalTokens(buildLLMMessagesFromTurnWithProfile(fixed, "", profile), turn.Tools)
+	total := estimateTotalTokens(buildLLMMessagesFromTurnWithProfile(turn, "", profile), turn.Tools)
+	return budget, max(0, total-budget.FixedInputTokens)
+}
+
 // EstimateTurnTokens is a convenience that estimates the total token cost
 // of a Turn's content before it's converted to LLM messages.
 func EstimateTurnTokens(turn Turn) int {
@@ -533,9 +549,8 @@ func MustFitContext(turn Turn) bool {
 	if turn.ContextWindowTokens <= 0 {
 		return true
 	}
-	profile := ProfileFromContextWindowTokens(turn.ContextWindowTokens)
-	budget := ctxengine.AvailableTokens(profile.EffectiveInputTokens(), 0, preflightSafetyMargin, 0)
-	return EstimateTurnTokens(turn) <= budget
+	budget, conversation := TurnContextBudget(turn)
+	return !budget.NeedsCompaction(conversation)
 }
 
 // contextPreflightLogSummary builds a one-line summary of what the preflight did.

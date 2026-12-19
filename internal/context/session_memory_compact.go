@@ -53,6 +53,13 @@ type SessionMemoryCompactConfig struct {
 	MaxSummaryStages            int
 	MaxOverflowRetries          int
 	SummaryGenerator            SummaryGenerator
+	// AdmissionBudget, when set, sizes the retained tail for the actual next
+	// request, independently of the summarizer's window and overhead.
+	AdmissionBudget *ContextBudget
+	// PreparePublication stages recovery data without the engine lock. The
+	// returned function is a local compare-and-commit, called after checking
+	// the engine snapshot and before replacing its projection.
+	PreparePublication func(summary string, coveredThrough Message, plan CompactionPlan) (commit func() error, err error)
 }
 
 // DefaultSessionMemoryCompactConfig provides safe defaults matching the
@@ -180,63 +187,33 @@ func calculateMessagesToKeepIndex(messages []Message, lastSummarizedIndex int, c
 	return adjustIndexToPreserveToolPairs(messages, startIndex)
 }
 
-// adjustIndexToPreserveToolPairs moves the start index backwards to include
-// any assistant messages whose tool_use blocks are referenced by tool_result
-// messages in the kept range. This prevents orphaned tool_results that would
-// cause API errors.
-//
-// Example: if kept messages include a tool result referencing tool_use ID "tc-1",
-// but the assistant message with that tool_use is before the cut point, the
-// index is moved backwards to include it.
+// adjustIndexToPreserveToolPairs keeps open calls and never splits a linked
+// exchange across the cut, including when exchanges overlap.
 func adjustIndexToPreserveToolPairs(messages []Message, startIndex int) int {
-	if startIndex <= 0 || startIndex >= len(messages) {
+	if startIndex <= 0 || startIndex > len(messages) {
 		return startIndex
 	}
-
-	// Collect tool_call_ids (tool results) from all kept messages.
-	toolResultIDs := make(map[string]bool)
-	for i := startIndex; i < len(messages); i++ {
-		if messages[i].Role == "tool" && messages[i].ToolCallID != "" {
-			toolResultIDs[messages[i].ToolCallID] = true
+	results := make(map[string]bool)
+	for _, msg := range messages {
+		if msg.Role == "tool" && msg.ToolCallID != "" {
+			results[msg.ToolCallID] = true
 		}
 	}
-	if len(toolResultIDs) == 0 {
-		return startIndex
-	}
-
-	// Collect tool_use IDs already present in the kept range.
-	toolUseIDsInKept := make(map[string]bool)
-	for i := startIndex; i < len(messages); i++ {
-		for _, tc := range messages[i].ToolCalls {
-			toolUseIDsInKept[tc.ID] = true
-		}
-	}
-
-	// Determine which tool_use IDs we need from before the cut point.
-	needed := make(map[string]bool)
-	for id := range toolResultIDs {
-		if !toolUseIDsInKept[id] {
-			needed[id] = true
-		}
-	}
-	if len(needed) == 0 {
-		return startIndex
-	}
-
-	// Scan backwards for assistant messages containing the needed tool_use IDs.
-	adjusted := startIndex
-	for i := startIndex - 1; i >= 0 && len(needed) > 0; i-- {
-		for _, tc := range messages[i].ToolCalls {
-			if needed[tc.ID] {
-				if i < adjusted {
-					adjusted = i
-				}
-				delete(needed, tc.ID)
+	for i, msg := range messages[:startIndex] {
+		for _, call := range msg.ToolCalls {
+			if !results[call.ID] {
+				startIndex = min(startIndex, i)
 			}
 		}
 	}
-
-	return adjusted
+	groups := linkedMessageGroups(messages)
+	for i := len(groups) - 1; i >= 0; i-- {
+		group := groups[i]
+		if group[len(group)-1] >= startIndex {
+			startIndex = min(startIndex, group[0])
+		}
+	}
+	return startIndex
 }
 
 func resolveLastSummarizedIndex(messages []Message, state *SessionMemoryCompactState, sessionID string) int {
@@ -400,6 +377,9 @@ func (e *SmallWindowEngine) CompactWithSessionMemoryState(ctx stdctx.Context, se
 	}
 
 	lastSummarizedIndex := resolveLastSummarizedIndex(messages, state, sessionID)
+	if config.PreparePublication != nil && config.SummaryGenerator == nil && lastSummarizedIndex < 0 {
+		return CompactResult{OK: true}, nil
+	}
 	plan := planSessionMemoryCompaction(messages, existingSummary, sessionMemory, lastSummarizedIndex, config)
 	mergedSummary, planning, err := resolveCompactionSummary(ctx, messages, existingSummary, sessionMemory, plan.AdjustedCutPoint, config)
 	if err != nil {
@@ -407,15 +387,30 @@ func (e *SmallWindowEngine) CompactWithSessionMemoryState(ctx stdctx.Context, se
 	}
 	plan.SummaryTokens = estimateTextTokens(mergedSummary)
 	plan.TokensAfter = plan.KeptTokens + plan.SummaryTokens
-	if plan.AdjustedCutPoint == 0 && existingSummary == mergedSummary {
+	if plan.AdjustedCutPoint == 0 && (existingSummary == mergedSummary || config.PreparePublication != nil) {
 		return CompactResult{OK: true, Compacted: false}, nil
+	}
+	var commit func() error
+	if config.PreparePublication != nil {
+		commit, err = config.PreparePublication(mergedSummary, messages[plan.AdjustedCutPoint-1], plan)
+		if err != nil {
+			return CompactResult{}, err
+		}
 	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	sess = e.getOrCreateSession(sessionID)
+	if err := ctx.Err(); err != nil {
+		return CompactResult{}, err
+	}
 	if sess.summary != existingSummary || !reflect.DeepEqual(sess.messages, messages) {
 		return CompactResult{}, ErrCompactionConflict
+	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			return CompactResult{}, err
+		}
 	}
 	kept := append([]Message(nil), messages[plan.AdjustedCutPoint:]...)
 	pruned := len(messages) - len(kept)
@@ -447,6 +442,9 @@ func (e *WindowedEngine) CompactWithSessionMemoryState(ctx stdctx.Context, sessi
 	}
 
 	lastSummarizedIndex := resolveLastSummarizedIndex(messages, state, sessionID)
+	if config.PreparePublication != nil && config.SummaryGenerator == nil && lastSummarizedIndex < 0 {
+		return CompactResult{OK: true}, nil
+	}
 	plan := planSessionMemoryCompaction(messages, existingSummary, sessionMemory, lastSummarizedIndex, config)
 	mergedSummary, planning, err := resolveCompactionSummary(ctx, messages, existingSummary, sessionMemory, plan.AdjustedCutPoint, config)
 	if err != nil {
@@ -454,14 +452,29 @@ func (e *WindowedEngine) CompactWithSessionMemoryState(ctx stdctx.Context, sessi
 	}
 	plan.SummaryTokens = estimateTextTokens(mergedSummary)
 	plan.TokensAfter = plan.KeptTokens + plan.SummaryTokens
-	if plan.AdjustedCutPoint == 0 && existingSummary == mergedSummary {
+	if plan.AdjustedCutPoint == 0 && (existingSummary == mergedSummary || config.PreparePublication != nil) {
 		return CompactResult{OK: true, Compacted: false}, nil
+	}
+	var commit func() error
+	if config.PreparePublication != nil {
+		commit, err = config.PreparePublication(mergedSummary, messages[plan.AdjustedCutPoint-1], plan)
+		if err != nil {
+			return CompactResult{}, err
+		}
 	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return CompactResult{}, err
+	}
 	if e.summaries[sessionID] != existingSummary || !reflect.DeepEqual(e.sessions[sessionID], messages) {
 		return CompactResult{}, ErrCompactionConflict
+	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			return CompactResult{}, err
+		}
 	}
 	kept := append([]Message(nil), messages[plan.AdjustedCutPoint:]...)
 	pruned := len(messages) - len(kept)
