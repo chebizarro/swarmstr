@@ -30,10 +30,14 @@ func TestChannelConformance(t *testing.T) {
 			payload := fmt.Sprintf(`{"type":"event_callback","event_id":%q,"event":{"type":"message","channel":"C1","user":"U1","text":" hello ","ts":"1712300100.000002","thread_ts":"1712300100.000001"}}`, envelope)
 			return httptest.NewRequest("POST", "/slack", strings.NewReader(payload))
 		},
-		Want:    sdk.InboundChannelMessage{SenderID: "U1", Text: "hello", EventID: "slack-1712300100.000002", CreatedAt: 1712300100, ThreadID: "1712300100.000001", ReplyToEventID: "slack-1712300100.000001"},
-		Send:    []ct.Request{{Method: "POST", Path: "/api/chat.postMessage", BodyContains: ct.Text, Response: `{"ok":true,"ts":"1712300100.000003"}`}},
-		Edit:    []ct.Request{{Method: "POST", Path: "/api/chat.update", BodyContains: ct.Edit, Response: `{"ok":true}`}},
-		React:   []ct.Request{{Method: "POST", Path: "/api/reactions.add", BodyContains: "thumbsup", Response: `{"ok":true}`}},
-		Unreact: []ct.Request{{Method: "POST", Path: "/api/reactions.remove", BodyContains: "thumbsup", Response: `{"ok":true}`}},
+		RemoteMedia: true,
+		Typing:      []ct.Request{{Method: "POST", Path: "/api/assistant.threads.setStatus", BodyContains: `"thread_ts":"1712300100.000001"`, Response: `{"ok":true}`}},
+		Thread:      []ct.Request{{Method: "POST", Path: "/api/chat.postMessage", BodyContains: `"thread_ts":"1712300100.000001"`, Response: `{"ok":true,"ts":"1712300100.000003"}`}},
+		Media:       []ct.Request{{Method: "POST", Path: "/api/chat.postMessage", BodyContains: ct.MediaURL, Response: `{"ok":true,"ts":"1712300100.000003"}`}},
+		Want:        sdk.InboundChannelMessage{SenderID: "U1", Text: "hello", EventID: "slack-1712300100.000002", CreatedAt: 1712300100, ThreadID: "1712300100.000001", ReplyToEventID: "slack-1712300100.000001"},
+		Send:        []ct.Request{{Method: "POST", Path: "/api/chat.postMessage", BodyContains: ct.Text, Response: `{"ok":true,"ts":"1712300100.000003"}`}},
+		Edit:        []ct.Request{{Method: "POST", Path: "/api/chat.update", BodyContains: ct.Edit, Response: `{"ok":true}`}},
+		React:       []ct.Request{{Method: "POST", Path: "/api/reactions.add", BodyContains: "thumbsup", Response: `{"ok":true}`}},
+		Unreact:     []ct.Request{{Method: "POST", Path: "/api/reactions.remove", BodyContains: "thumbsup", Response: `{"ok":true}`}},
 	})
 }
