@@ -1,1 +1,2 @@
+option('desktop', type: 'feature', value: 'auto', description: 'Build native GTK desktop app')
 option('relay_chat', type: 'feature', value: 'disabled', description: 'Build provisional nostrc relay-chat library and fixtures')

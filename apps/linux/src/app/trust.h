@@ -1,0 +1,12 @@
+#pragma once
+#include "metiq-client.h"
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(json_t, json_decref)
+
+#define METIQ_APP_ID "org.metiq.Desktop"
+
+json_t *app_local_profile(const char *endpoint);
+char *app_profile_slot(const json_t *profile);
+json_t *app_local_bootstrap(const char *path, GError **error);
+void app_wipe_entry_copy(char *text);
+const char *app_string(const json_t *object, const char *key);
+gboolean app_contains(const json_t *array, const char *string);
