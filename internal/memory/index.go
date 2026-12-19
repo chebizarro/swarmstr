@@ -675,3 +675,17 @@ func queryTokens(s string) []string {
 	}
 	return out
 }
+
+// GetMemoryRecord resolves an exact ID without tokenizing it as a search query.
+func (i *Index) GetMemoryRecord(ctx context.Context, id string) (MemoryRecord, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return MemoryRecord{}, false, err
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	item, ok := i.docs[id]
+	if !ok || (item.MemStatus != "" && item.MemStatus != state.MemStatusActive) {
+		return MemoryRecord{}, false, nil
+	}
+	return MemoryRecordFromIndexed(item), true, nil
+}

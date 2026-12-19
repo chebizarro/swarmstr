@@ -156,3 +156,31 @@ code is still spent. An authorized operator can recover by rotating that
 device's token with `device.token.rotate` and handing it over securely, or by
 removing the device with `device.pair.remove` and issuing a fresh pairing code.
 Ordinary redemption never overwrites a previously paired identity.
+
+### Exact-run steering and retired inputs
+
+Set `extra.gateway.sessionControl.steeringEnabled: true` in the Metiq daemon config to enable
+`sessions.steerTarget` and `sessions.steerActive`. The target is a physical
+`sessionId` plus the current `runId`; a stale physical ID is rejected, and
+an ended or ambiguous run is not steerable. Supply an `idempotencyKey` for
+each input; conflicting reuse is rejected. Metiq's accepted receipt means
+durable admission to that run's mailbox, not that a model consumed the text.
+The mailbox only drains at model boundaries, and targeted input never falls
+back to a subsequent turn. When a run settles or authority is lost, unconsumed
+inputs become retired and are never re-enqueued automatically.
+
+`chat.steerNow` identifies the submitted input by its client idempotency key
+(the source `runId`). It can cancel a native tool batch only if every planned
+call declares cancellation safe. It does not abort the parent turn. An idle
+run consumes queued text at its next normal model boundary. `retryQueued: true`
+queries/retries admission of the same source without duplicating it.
+
+`chat.pendingInputs.own` uses `operator.sessions.read` and a signed-in
+profile. It lists retired caller-owned inputs, recovers text with `inputId`,
+or dismisses retired IDs through `inputIds`. Recovery is available after
+write access is revoked; it does not reveal the session or any other caller's
+inputs. `chat.pendingInputs.dismiss` additionally requires current session
+write access and the exact physical session ID. Neither operation dismisses
+active inputs. Pending text survives a daemon restart for its physical
+session; the bounded mailbox reclaims inputs older than 24 hours on admission
+and never evicts a current pending input to admit another.

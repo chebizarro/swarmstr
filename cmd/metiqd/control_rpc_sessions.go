@@ -228,6 +228,9 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: map[string]any{"ok": true}}, true, nil
+	case methods.MethodChatSteerNow, methods.MethodChatPendingInputsOwn, methods.MethodChatPendingInputsDismiss, methods.MethodSessionsSteerTarget, methods.MethodSessionsSteerActive:
+		out, err := h.handleTargetedSteering(ctx, in, method, cfg)
+		return out, true, err
 	case methods.MethodChatHistory:
 		req, err := methods.DecodeChatHistoryParams(in.Params)
 		if err != nil {

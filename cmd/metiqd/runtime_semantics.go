@@ -1194,13 +1194,14 @@ func (r *nodeInvocationRegistry) SetResult(req methods.NodeResultRequest) (nodeI
 }
 
 type cronJobRecord struct {
-	ID       string          `json:"id"`
-	Schedule string          `json:"schedule"`
-	Method   string          `json:"method"`
-	Params   json.RawMessage `json:"params,omitempty"`
-	Enabled  bool            `json:"enabled"`
-	Created  int64           `json:"created_at"`
-	Updated  int64           `json:"updated_at"`
+	Generation string          `json:"generation,omitempty"`
+	ID         string          `json:"id"`
+	Schedule   string          `json:"schedule"`
+	Method     string          `json:"method"`
+	Params     json.RawMessage `json:"params,omitempty"`
+	Enabled    bool            `json:"enabled"`
+	Created    int64           `json:"created_at"`
+	Updated    int64           `json:"updated_at"`
 }
 
 const cronScratchMaxBytes = 262144
@@ -1225,11 +1226,13 @@ type cronPersistedState struct {
 }
 
 type cronRunRecord struct {
-	RunID    string `json:"run_id"`
-	JobID    string `json:"job_id"`
-	Status   string `json:"status"`
-	Started  int64  `json:"started_at"`
-	Finished int64  `json:"finished_at"`
+	TranscriptID string `json:"transcriptId,omitempty"`
+	SessionKey   string `json:"sessionKey,omitempty"`
+	RunID        string `json:"run_id"`
+	JobID        string `json:"job_id"`
+	Status       string `json:"status"`
+	Started      int64  `json:"started_at"`
+	Finished     int64  `json:"finished_at"`
 }
 
 var errCronPersistenceUnavailable = errors.New("cron persistence backend unavailable")
@@ -1294,7 +1297,7 @@ func (r *cronRegistry) Add(req methods.CronAddRequest) cronJobRecord {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	rec := cronJobRecord{ID: id, Schedule: req.Schedule, Method: req.Method, Params: req.Params, Enabled: enabled, Created: now, Updated: now}
+	rec := cronJobRecord{Generation: fmt.Sprintf("%d", time.Now().UnixNano()), ID: id, Schedule: req.Schedule, Method: req.Method, Params: req.Params, Enabled: enabled, Created: now, Updated: now}
 	if _, exists := r.jobs[id]; !exists {
 		r.order = append(r.order, id)
 	}
@@ -1404,22 +1407,6 @@ func (r *cronRegistry) Run(id string) (cronRunRecord, error) {
 	return run, nil
 }
 
-// RecordRun appends a run result for the given job ID.
-// Used by the cron scheduler to record actual execution outcomes.
-func (r *cronRegistry) RecordRun(id, status string, durationMS int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	now := time.Now().UnixMilli()
-	run := cronRunRecord{
-		RunID:    fmt.Sprintf("cron-run-%d", time.Now().UnixNano()),
-		JobID:    id,
-		Status:   status,
-		Started:  now - durationMS,
-		Finished: now,
-	}
-	r.runsByID[id] = append(r.runsByID[id], run)
-}
-
 func (r *cronRegistry) Runs(id string, limit int) []cronRunRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1497,7 +1484,7 @@ func (r *cronRegistry) MutatePersisted(ctx context.Context, repo *state.DocsRepo
 }
 
 // Save persists cron jobs and their scratch documents to the DocsRepository so
-// they survive daemon restarts. Runs are intentionally not persisted.
+// they survive daemon restarts. Run indexes are stored per job generation.
 func (r *cronRegistry) Save(ctx context.Context, repo *state.DocsRepository) error {
 	if repo == nil {
 		return fmt.Errorf("%w: docs repository is nil", errCronPersistenceUnavailable)
@@ -1554,9 +1541,18 @@ func (r *cronRegistry) Load(ctx context.Context, repo *state.DocsRepository) err
 		return fmt.Errorf("unmarshal cron state: %w", err)
 	}
 
+	indexes := make(map[string][]cronRunRecord, len(persisted.Jobs))
+	for _, job := range persisted.Jobs {
+		runs, err := readCronRunIndex(ctx, repo, job)
+		if err != nil {
+			return fmt.Errorf("get cron run index: %w", err)
+		}
+		indexes[job.ID] = runs
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, job := range persisted.Jobs {
+		r.runsByID[job.ID] = indexes[job.ID]
 		if _, exists := r.jobs[job.ID]; !exists {
 			r.order = append(r.order, job.ID)
 		}

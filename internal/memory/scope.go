@@ -125,3 +125,17 @@ func FilterByScope(items []IndexedMemory, scope ScopedContext) []IndexedMemory {
 	}
 	return out
 }
+
+// RecordAgent matches the stored namespace, not a substring of a caller's
+// reference. Contradictory tags never resolve to a namespace.
+func RecordAgent(record MemoryRecord) (id string, valid bool) {
+	for _, kw := range record.Keywords {
+		if agent, ok := strings.CutPrefix(kw, memoryScopeAgentKeyword); ok {
+			if agent == "" || (id != "" && id != agent) {
+				return "", false
+			}
+			id = agent
+		}
+	}
+	return id, true
+}
