@@ -255,8 +255,11 @@ type SessionsSpawnRequest struct {
 	AgentID string `json:"agent_id,omitempty"`
 	// MemoryScope carries the explicit worker memory scope contract.
 	MemoryScope state.AgentMemoryScope `json:"memory_scope,omitempty"`
-	// Context is extra system context to inject into the child session.
-	Context string `json:"context,omitempty"`
+	// Context selects isolated (default) or a snapshot fork of parent history.
+	Context      string          `json:"context,omitempty"`
+	Sandbox      string          `json:"sandbox,omitempty"`
+	OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
+	Definition   string          `json:"definition,omitempty"`
 	// TimeoutMS limits how long the caller will wait via agent.wait.
 	TimeoutMS int `json:"timeout_ms,omitempty"`
 }

@@ -22,7 +22,7 @@ func TestClassifierClassify(t *testing.T) {
 		{"edit_file", CategoryFilesystem},
 		{"http_get", CategoryNetwork},
 		{"fetch_url", CategoryNetwork},
-		{"agent_spawn", CategoryRemoteAgent},
+		{"session_spawn", CategoryRemoteAgent},
 		{"unknown_tool", CategoryBuiltin}, // Default
 	}
 

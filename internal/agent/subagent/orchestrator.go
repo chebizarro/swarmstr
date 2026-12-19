@@ -227,7 +227,38 @@ func (h *Handle) Wait(ctx context.Context) (Result, error) {
 	}
 }
 
-// Orchestrator owns typed definitions and active child runs.
+// ManagedLifecycle delegates admission and execution to the daemon's owners.
+// Launch returns an error only when it has refused to start the worker.
+type ManagedLifecycle struct {
+	Admit  func(SubagentRunRecord) (SubagentRunRecord, error)
+	Launch func(SubagentRunRecord) error
+	Refuse func(runID string, err error)
+}
+
+// SpawnManaged does not allocate a registry, counters, or a worker of its own.
+func (o *Orchestrator) SpawnManaged(ctx context.Context, req SpawnRequest, lifecycle ManagedLifecycle) (SubagentRunRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return SubagentRunRecord{}, err
+	}
+	if strings.TrimSpace(req.Task) == "" || strings.TrimSpace(req.AgentID) == "" {
+		return SubagentRunRecord{}, errors.New("subagent id and task are required")
+	}
+	runID := newRunID()
+	rec, err := lifecycle.Admit(SubagentRunRecord{
+		RunID: runID, ChildSessionKey: "spawn-sess-" + runID,
+		RequesterSessionKey: req.ParentSessionID, AgentID: req.AgentID, Task: req.Task,
+	})
+	if err != nil {
+		return SubagentRunRecord{}, err
+	}
+	if err := lifecycle.Launch(rec); err != nil {
+		lifecycle.Refuse(rec.RunID, err)
+		return SubagentRunRecord{}, err
+	}
+	return rec, nil
+}
+
+// Orchestrator owns typed definitions and active child runs in standalone mode.
 type Orchestrator struct {
 	mu           sync.Mutex
 	config       Config
