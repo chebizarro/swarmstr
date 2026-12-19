@@ -785,6 +785,9 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: result}, true, nil
+	case methods.MethodSessionsCatalogStartTerminal:
+		result, err := h.handleCatalogStartTerminal(ctx, in, cfg)
+		return result, true, err
 	case methods.MethodSessionsMove:
 		req, err := methods.DecodeSessionsMoveParams(in.Params)
 		if err != nil {

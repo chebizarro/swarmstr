@@ -323,7 +323,7 @@ var adminDispatchRegistry = []struct {
 		MethodSessionsFilesGet,
 		MethodSessionsFilesSet,
 		MethodSessionsFilesReveal,
-		MethodSessionsCatalogList,
+		MethodSessionsCatalogList, MethodSessionsCatalogStartTerminal,
 		MethodSessionsCatalogRead,
 		MethodSessionsCatalogContinue,
 		MethodSessionsCatalogArchive,

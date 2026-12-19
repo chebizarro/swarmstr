@@ -20,6 +20,7 @@ import (
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/sessioncoord"
+	"metiq/internal/gateway/terminal"
 	userprofilespkg "metiq/internal/gateway/userprofiles"
 	gatewayws "metiq/internal/gateway/ws"
 	mcppkg "metiq/internal/mcp"
@@ -74,6 +75,13 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	}
 	mem.Add(state.MemoryDoc{MemoryID: "catalog-record", Text: "catalog memory"})
 	cfg.Extra["gateway"] = map[string]any{"sessionControl": map[string]any{"steeringEnabled": true}}
+	workspaceDir, cliHome, cliBinary := testCatalogTerminalCLI(t)
+	cfg.Extra["workspace"] = map[string]any{"dir": workspaceDir}
+	g := cfg.Extra["gateway"].(map[string]any)
+	g["cliAgents"] = map[string]any{"enabled": true, "catalogs": map[string]any{"codex": map[string]any{"executable": cliBinary, "home": cliHome}}}
+	g["terminal"] = map[string]any{"enabled": true, "allowUnconfinedCatalog": true}
+	terminalManager := terminal.NewManager(terminal.Options{})
+	t.Cleanup(terminalManager.Shutdown)
 	configState := newRuntimeConfigStore(cfg)
 	sessions, err := state.NewSessionStore(filepath.Join(t.TempDir(), "sessions.json"))
 	if err != nil {
@@ -123,20 +131,21 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		params, field string
 		value         any
 	}{
-		methods.MethodChatSteerNow:             {`{"sessionKey":"catalog-steer","sessionId":"physical","runId":"queued"}`, "status", "idle"},
-		methods.MethodChatPendingInputsOwn:     {`{"sessionKey":"catalog-steer","inputId":"retired"}`, "text", "only mine"},
-		methods.MethodChatPendingInputsDismiss: {`{"sessionKey":"catalog-steer","sessionId":"physical","inputIds":["discard"]}`, "dismissedIds", []any{"discard"}},
-		methods.MethodSessionsSteerTarget:      {`{"sessionKey":"catalog-steer"}`, "target", map[string]any{"sessionId": "physical", "runId": "live-run"}},
-		methods.MethodSessionsSteerActive:      {`{"sessionKey":"catalog-steer","sessionId":"physical","runId":"live-run","message":"steer","idempotencyKey":"new-input"}`, "status", "accepted"},
-		methods.MethodCronHistory:              {`{"id":"catalog-cron","runId":"catalog-run"}`, "messages.0.content", "catalog cron"},
-		methods.MethodCronAcknowledgeFailure:   {`{"id":"catalog-cron","failedAtMs":123}`, "acknowledgedAtMs", float64(123)},
-		methods.MethodSessionReactionsList:     {`{"sessionKey":"catalog-steer"}`, "sessionId", "physical"},
-		methods.MethodSessionReactionsSet:      {`{"sessionKey":"catalog-steer","messageId":"reaction-message","emoji":"👍"}`, "messageId", "reaction-message"},
-		methods.MethodSessionsMove:             {`{"key":"catalog-move","expected":{"generation":1,"environmentId":"fixture-backend","ownerEpoch":1},"target":{"kind":"gateway"}}`, "sessionId", "move-physical"},
-		methods.MethodMemoryGet:                {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
-		methods.MethodMemoryStatus:             {`{}`, "status", "ready"},
+		methods.MethodChatSteerNow:                 {`{"sessionKey":"catalog-steer","sessionId":"physical","runId":"queued"}`, "status", "idle"},
+		methods.MethodChatPendingInputsOwn:         {`{"sessionKey":"catalog-steer","inputId":"retired"}`, "text", "only mine"},
+		methods.MethodChatPendingInputsDismiss:     {`{"sessionKey":"catalog-steer","sessionId":"physical","inputIds":["discard"]}`, "dismissedIds", []any{"discard"}},
+		methods.MethodSessionsSteerTarget:          {`{"sessionKey":"catalog-steer"}`, "target", map[string]any{"sessionId": "physical", "runId": "live-run"}},
+		methods.MethodSessionsSteerActive:          {`{"sessionKey":"catalog-steer","sessionId":"physical","runId":"live-run","message":"steer","idempotencyKey":"new-input"}`, "status", "accepted"},
+		methods.MethodCronHistory:                  {`{"id":"catalog-cron","runId":"catalog-run"}`, "messages.0.content", "catalog cron"},
+		methods.MethodCronAcknowledgeFailure:       {`{"id":"catalog-cron","failedAtMs":123}`, "acknowledgedAtMs", float64(123)},
+		methods.MethodSessionReactionsList:         {`{"sessionKey":"catalog-steer"}`, "sessionId", "physical"},
+		methods.MethodSessionReactionsSet:          {`{"sessionKey":"catalog-steer","messageId":"reaction-message","emoji":"👍"}`, "messageId", "reaction-message"},
+		methods.MethodSessionsMove:                 {`{"key":"catalog-move","expected":{"generation":1,"environmentId":"fixture-backend","ownerEpoch":1},"target":{"kind":"gateway"}}`, "sessionId", "move-physical"},
+		methods.MethodSessionsCatalogStartTerminal: {fmt.Sprintf(`{"catalogId":"codex","agentId":"main","cwd":%q,"initialMessage":"fixture"}`, workspaceDir), "title", "codex"},
+		methods.MethodMemoryGet:                    {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
+		methods.MethodMemoryStatus:                 {`{}`, "status", "ready"},
 	}
-	h := newControlRPCHandler(controlRPCDeps{cronJobs: cronJobs, sessionCoordinator: sharing, sessionStore: sessions, chatCancels: runs, memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: configState, docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
+	h := newControlRPCHandler(controlRPCDeps{terminalManager: terminalManager, cronJobs: cronJobs, sessionCoordinator: sharing, sessionStore: sessions, chatCancels: runs, memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: configState, docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
 	names := gatewayWSMethods(cfg)
 	descriptors := methods.MethodDescriptors(names)
 	var dispatched atomic.Int64

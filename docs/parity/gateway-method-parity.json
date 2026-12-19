@@ -3094,8 +3094,9 @@
     },
     {
       "method": "sessions.catalog.startTerminal",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.catalog.startTerminal",
+      "notes": "Admin-only local Codex and Claude launch plans with explicit CLI executable/home and unconfined opt-in, workspace containment and connection-owned PTY. Node catalog launch is not supported.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
