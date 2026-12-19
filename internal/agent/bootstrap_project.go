@@ -16,27 +16,20 @@ const (
 	maxBootstrapPaths        = 256
 )
 
-// LoadProjectBootstrapFiles walks only within the configured workspace, not
-// above it and never from the daemon process's own working directory. Root
-// bootstrap names retain their existing lexical precedence. Included files are
-// separate prompt sections so their canonical provenance is retained.
-func LoadProjectBootstrapFiles(workspaceDir, workingDir string, names []string) ([]WorkspaceBootstrapFile, []string) {
+// ResolveProjectBootstrapPaths validates the workspace and cwd before a
+// caller reuses cached project guidance. An empty workspace disables loading.
+func ResolveProjectBootstrapPaths(workspaceDir, workingDir string) (string, string, error) {
 	if strings.TrimSpace(workspaceDir) == "" {
-		return nil, nil
+		return "", "", nil
 	}
 	base, err := filepath.Abs(workspaceDir)
 	if err != nil {
-		return nil, []string{err.Error()}
+		return "", "", err
 	}
 	base, err = filepath.EvalSymlinks(base)
 	if err != nil {
-		return nil, []string{fmt.Sprintf("bootstrap workspace unavailable: %v", err)}
+		return "", "", fmt.Errorf("bootstrap workspace unavailable: %w", err)
 	}
-	root, err := os.OpenRoot(base)
-	if err != nil {
-		return nil, []string{fmt.Sprintf("bootstrap workspace unavailable: %v", err)}
-	}
-	defer root.Close()
 	if workingDir == "" {
 		workingDir = base
 	} else if !filepath.IsAbs(workingDir) {
@@ -44,8 +37,32 @@ func LoadProjectBootstrapFiles(workspaceDir, workingDir string, names []string) 
 	}
 	workingDir, err = filepath.EvalSymlinks(workingDir)
 	if err != nil || !pathWithinRoot(workingDir, base) {
-		return nil, []string{"bootstrap working directory is outside or unavailable in the trusted workspace"}
+		return "", "", fmt.Errorf("bootstrap working directory is outside or unavailable in the trusted workspace")
 	}
+	info, err := os.Stat(workingDir)
+	if err != nil || !info.IsDir() {
+		return "", "", fmt.Errorf("bootstrap working directory is not a directory")
+	}
+	return base, workingDir, nil
+}
+
+// LoadProjectBootstrapFiles walks only within the configured workspace, not
+// above it and never from the daemon process's own working directory. Root
+// bootstrap names retain their existing lexical precedence. Included files are
+// separate prompt sections so their canonical provenance is retained.
+func LoadProjectBootstrapFiles(workspaceDir, workingDir string, names []string) ([]WorkspaceBootstrapFile, []string) {
+	base, workingDir, err := ResolveProjectBootstrapPaths(workspaceDir, workingDir)
+	if err != nil {
+		return nil, []string{err.Error()}
+	}
+	if base == "" {
+		return nil, nil
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("bootstrap workspace unavailable: %v", err)}
+	}
+	defer root.Close()
 	relative, err := filepath.Rel(base, workingDir)
 	if err != nil {
 		return nil, []string{err.Error()}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 	"metiq/internal/workspace"
 )
 
-func newSessionSearchHandler(cfg *runtimeConfigStore, docs *state.DocsRepository, sessions *state.SessionStore, index memory.Store) agent.ToolFunc {
+func newSessionSearchHandler(cfg *runtimeConfigStore, docs *state.DocsRepository, sessions *state.SessionStore, transcripts *state.TranscriptRepository, index memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
 		scope := agent.MemoryScopeFromContext(ctx)
 		lifecycle, _ := agent.ToolLifecycleFromContext(ctx)
@@ -30,7 +31,7 @@ func newSessionSearchHandler(cfg *runtimeConfigStore, docs *state.DocsRepository
 			// A delegated tool call cannot inherit a different turn's scope.
 			return `{"results":[]}`, nil
 		}
-		if current == "" || cfg == nil || docs == nil || sessions == nil || index == nil {
+		if current == "" || cfg == nil || docs == nil || sessions == nil || transcripts == nil || index == nil {
 			return `{"results":[]}`, nil
 		}
 		principal, hasPrincipal := gatewayws.PrincipalFromContext(ctx)
@@ -43,7 +44,7 @@ func newSessionSearchHandler(cfg *runtimeConfigStore, docs *state.DocsRepository
 		scoped := memory.ScopedContextFromAgent(scope)
 		activeEntry, hasActive := sessions.Get(current)
 		activeRoot := ""
-		if cross && hasActive && activeEntry.AgentID != "" {
+		if cross && hasActive && activeEntry.AgentID != "" && activeEntry.MemoryScope != state.AgentMemoryScopeLocal {
 			activeRoot = canonicalSessionSearchWorkspace(config, activeEntry)
 		}
 		cross = cross && activeRoot != ""
@@ -60,6 +61,15 @@ func newSessionSearchHandler(cfg *runtimeConfigStore, docs *state.DocsRepository
 		currentCandidate := candidate(currentDoc)
 		if currentDoc.SessionID != current || currentCandidate.Incognito || currentCandidate.Ephemeral || toolbuiltin.IsPrivateSessionSearchKey(current) {
 			return `{"results":[]}`, nil
+		}
+		// The tool result enters the destination conversation. An authorized
+		// viewer of the source cannot move that text into a shared audience.
+		if cross {
+			sharing, err := docs.GetSessionSharing(ctx, current)
+			if err != nil && !errors.Is(err, state.ErrNotFound) {
+				return "", err
+			}
+			cross = err == nil && sharing.Visibility == sessioncoord.VisibilityDraft && sharing.OwnerSubject == principal.Subject
 		}
 		return toolbuiltin.NewSessionSearchTool(toolbuiltin.SessionSearchSource{
 			Candidates: func(ctx context.Context) ([]toolbuiltin.SessionSearchCandidate, error) {
@@ -89,11 +99,25 @@ func newSessionSearchHandler(cfg *runtimeConfigStore, docs *state.DocsRepository
 			},
 			Search: func(ctx context.Context, key, query string, limit int) ([]memory.IndexedMemory, error) {
 				hits := memory.SearchSessionDocs(ctx, index, key, query, limit)
+				if len(hits) == 0 {
+					return nil, ctx.Err()
+				}
+				entries, err := transcripts.ListSessionAll(ctx, key)
+				if err != nil {
+					return nil, err
+				}
+				live := make(map[string]state.TranscriptEntryDoc, len(entries))
+				for _, entry := range entries {
+					if entry.SessionID == key && !entry.Deleted && (entry.Role == "user" || entry.Role == "assistant") {
+						live[entry.EntryID] = entry
+					}
+				}
 				out := make([]memory.IndexedMemory, 0, len(hits))
 				for _, hit := range hits {
 					if hit.SessionID != key || !memory.MatchScope(hit, scoped) || hit.SupersededBy != "" || hit.InvalidatedAt != 0 || (hit.ExpiresAt > 0 && hit.ExpiresAt <= time.Now().Unix()) {
 						continue
 					}
+					entryID := ""
 					if records, ok := index.(interface {
 						GetMemoryRecord(context.Context, string) (memory.MemoryRecord, bool, error)
 					}); ok {
@@ -104,7 +128,25 @@ func newSessionSearchHandler(cfg *runtimeConfigStore, docs *state.DocsRepository
 						if !found || rec.Source.SessionID != key || rec.DeletedAt != nil || rec.SupersededBy != "" || (rec.ValidUntil != nil && !rec.ValidUntil.After(time.Now())) {
 							continue
 						}
+						entryID = strings.TrimSpace(rec.Source.Ref)
 					}
+					if entryID == "" {
+						// Older indexes only preserve the deterministic ID from
+						// ExtractFromTurnWithProvenance, not its SourceRef field.
+						raw, ok := strings.CutPrefix(hit.MemoryID, key+":")
+						if !ok {
+							continue
+						}
+						entryID, ok = strings.CutSuffix(raw, ":"+strconv.FormatInt(hit.Unix, 10))
+						if !ok {
+							continue
+						}
+					}
+					entry, ok := live[entryID]
+					if !ok || entry.Role != hit.Role {
+						continue
+					}
+					hit.MemoryID, hit.Text, hit.Unix = entry.EntryID, entry.Text, entry.Unix
 					out = append(out, hit)
 				}
 				return out, ctx.Err()
