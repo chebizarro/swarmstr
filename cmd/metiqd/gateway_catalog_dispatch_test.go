@@ -17,8 +17,10 @@ import (
 	"metiq/internal/canvas"
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
+	userprofilespkg "metiq/internal/gateway/userprofiles"
 	gatewayws "metiq/internal/gateway/ws"
 	mcppkg "metiq/internal/mcp"
+	"metiq/internal/memory"
 	secretspkg "metiq/internal/secrets"
 	"metiq/internal/store/state"
 	"metiq/pkg/metiqclient"
@@ -56,7 +58,20 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	if err := secrets.PutMCPCredential(mcppkg.CredentialKey(remote.ServerConfig), secretspkg.MCPAuthCredential{AccessToken: "fixture-token-never-return"}); err != nil {
 		t.Fatal(err)
 	}
-	h := newControlRPCHandler(controlRPCDeps{mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: newRuntimeConfigStore(cfg), docsRepo: repo, transcriptRepo: state.NewTranscriptRepository(store, "catalog-fixture"), canvasHost: canvas.NewHost()})
+	profiles := userprofilespkg.NewManager()
+	if _, err := profiles.EnsureForIdentity(hex.EncodeToString(id[:])); err != nil {
+		t.Fatal(err)
+	}
+	mem, err := memory.OpenIndex(filepath.Join(t.TempDir(), "memory.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem.Add(state.MemoryDoc{MemoryID: "catalog-record", Text: "catalog memory"})
+	paritySuccess := map[string]struct{ params, field, value string }{
+		methods.MethodMemoryGet:    {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
+		methods.MethodMemoryStatus: {`{}`, "status", "ready"},
+	}
+	h := newControlRPCHandler(controlRPCDeps{memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: newRuntimeConfigStore(cfg), docsRepo: repo, transcriptRepo: state.NewTranscriptRepository(store, "catalog-fixture"), canvasHost: canvas.NewHost()})
 	names := gatewayWSMethods(cfg)
 	descriptors := methods.MethodDescriptors(names)
 	var dispatched atomic.Int64
@@ -148,6 +163,18 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 				t.Fatalf("wrong scope/role: %v (%+v)", err, rejection)
 			}
 			payload, err := client.Call(ctx, d.Name, params)
+			if success, ok := paritySuccess[d.Name]; ok {
+				var invalid *metiqclient.GatewayError
+				if !errors.As(err, &invalid) || invalid.Code != string(protocol.ErrorCodeInvalidRequest) || dispatched.Load() != before+1 {
+					t.Fatalf("malformed request: %s, %v", payload, err)
+				}
+				payload, err = client.Call(ctx, d.Name, json.RawMessage(success.params))
+				var result map[string]any
+				if err != nil || json.Unmarshal(payload, &result) != nil || result[success.field] != success.value || dispatched.Load() != before+2 {
+					t.Fatalf("success: %s, %v", payload, err)
+				}
+				return
+			}
 			if d.Name == methods.MethodMCPAuthStatus {
 				if err == nil || !strings.Contains(err.Error(), "accepts only empty params") || dispatched.Load() != before+1 {
 					t.Fatalf("invalid MCP status params: %s, %v", payload, err)

@@ -634,3 +634,26 @@ func collaborationEventScope(event string, payload any) (sessionKey, authorID st
 	}
 	return "", ""
 }
+
+// WithSessionWriteAccess serializes a short admission or mutation with changes
+// to sharing policy. The callback must not call back into this service.
+func (s *Service) WithSessionWriteAccess(ctx context.Context, key string, actor Actor, action func() error) error {
+	if s == nil || s.repo == nil || strings.TrimSpace(key) == "" {
+		return ErrForbidden
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !actor.Admin {
+		doc, err := s.sharingDocLocked(ctx, key)
+		if err != nil {
+			return err
+		}
+		if !canMutateSession(s.resolveRoleLocked(ctx, key, doc, actor), normalizeVisibility(doc.Visibility)) {
+			return ErrForbidden
+		}
+	}
+	return action()
+}

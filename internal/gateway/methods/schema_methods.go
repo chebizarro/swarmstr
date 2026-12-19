@@ -27,6 +27,8 @@ const (
 	MethodUsageStatus            = "usage.status"
 	MethodUsageCost              = "usage.cost"
 	MethodMemorySearch           = "memory.search"
+	MethodMemoryGet              = "memory.get"
+	MethodMemoryStatus           = "memory.status"
 	MethodMemoryCompact          = "memory.compact"
 	// Memory-maintenance long tail (swarmstr-wvwk). doctor.memory.* diagnostic/
 	// consolidation ops + migrations.memory.* versioned-store maintenance,

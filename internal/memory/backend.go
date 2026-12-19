@@ -653,3 +653,7 @@ func (b *IndexBackend) Compact(maxEntries int) int {
 	b.idx.rebuildTokenMapLocked()
 	return toRemove
 }
+
+func (b *IndexBackend) GetMemoryRecord(ctx context.Context, id string) (MemoryRecord, bool, error) {
+	return b.idx.GetMemoryRecord(ctx, id)
+}

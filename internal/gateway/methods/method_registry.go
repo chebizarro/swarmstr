@@ -420,6 +420,7 @@ var adminDispatchRegistry = []struct {
 		MethodStatusAlias,
 		MethodUsageStatus,
 		MethodMemorySearch,
+		MethodMemoryGet, MethodMemoryStatus,
 		MethodMemoryCompact,
 		MethodChatAbort,
 		MethodSandboxRun,

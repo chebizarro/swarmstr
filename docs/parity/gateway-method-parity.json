@@ -4157,16 +4157,18 @@
     },
     {
       "method": "memory.get",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "memory.get",
+      "notes": "Version-2 exact metiq provider references over stored records; foreign, stale and unsupported fragments do not fall back to another source. Private content requires admin on shared gateways.",
       "triage": "implement",
       "triage_group": "memory-health",
       "workstream": "WS-C"
     },
     {
       "method": "memory.status",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "memory.status",
+      "notes": "Version-2 memory provider health; authenticated operator, no private record data.",
       "triage": "implement",
       "triage_group": "memory-health",
       "workstream": "WS-C"

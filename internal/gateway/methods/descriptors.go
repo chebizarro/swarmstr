@@ -157,6 +157,8 @@ var exactMethodScopes = map[string]string{
 	MethodRuntimeObserve:                     protocol.MethodScopeOperatorRead,
 	MethodRelayPolicyGet:                     protocol.MethodScopeOperatorRead,
 	MethodSecurityAudit:                      protocol.MethodScopeOperatorRead,
+	MethodMemoryGet:                          protocol.MethodScopeOperatorRead,
+	MethodMemoryStatus:                       protocol.MethodScopeOperatorRead,
 	MethodMemorySearch:                       protocol.MethodScopeOperatorRead,
 	MethodSystemPresence:                     protocol.MethodScopeOperatorRead,
 	MethodLastHeartbeat:                      protocol.MethodScopeOperatorRead,
