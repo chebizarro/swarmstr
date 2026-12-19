@@ -64,7 +64,7 @@ func TestGatewayMethodParityMatrixIsConsistent(t *testing.T) {
 	}
 
 	supported := map[string]struct{}{}
-	for _, method := range SupportedMethods() {
+	for _, method := range WithMeetingTranscriptMethods(SupportedMethods()) {
 		supported[method] = struct{}{}
 	}
 

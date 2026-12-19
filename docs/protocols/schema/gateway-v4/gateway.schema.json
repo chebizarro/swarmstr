@@ -2556,6 +2556,76 @@
               "params"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "transcripts.list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/TranscriptsList"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "transcripts.get"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/TranscriptsGet"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "transcripts.export"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/TranscriptsExport"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "transcripts.status"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/TranscriptsStatus"
+              }
+            }
+          }
         }
       ]
     },
@@ -2905,6 +2975,512 @@
         "error",
         "updated_at"
       ]
+    },
+    "TranscriptSource": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "posthoc-transcript"
+        },
+        "accountId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "providerId",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptSession": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string",
+          "maxLength": 512,
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "providerName": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/TranscriptSource"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "stoppedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastUtteranceAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "activeSubscription": {
+          "type": "boolean"
+        },
+        "utteranceCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "participants": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hasSummary": {
+          "type": "boolean"
+        },
+        "agentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "summarySource": {
+          "enum": [
+            "model",
+            "heuristic"
+          ]
+        },
+        "overview": {
+          "type": "string",
+          "maxLength": 280
+        }
+      },
+      "required": [
+        "selector",
+        "sessionId",
+        "providerId",
+        "providerName",
+        "source",
+        "startedAt",
+        "stoppedAt",
+        "updatedAt",
+        "lastUtteranceAt",
+        "active",
+        "activeSubscription",
+        "utteranceCount",
+        "participants",
+        "hasSummary",
+        "agentId"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptUtterance": {
+      "type": "object",
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "speakerLabel": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "final": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sequence",
+        "id",
+        "speakerLabel",
+        "text",
+        "final"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptSummary": {
+      "type": "object",
+      "properties": {
+        "generatedAt": {
+          "type": "string"
+        },
+        "overview": {
+          "type": "string"
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "actionItems": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "risks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "participants": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "markdown": {
+          "type": "string"
+        },
+        "utteranceCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source": {
+          "enum": [
+            "model",
+            "heuristic"
+          ]
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "generatedAt",
+        "overview",
+        "decisions",
+        "actionItems",
+        "risks",
+        "participants",
+        "markdown",
+        "utteranceCount"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptProvider": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "availability": {
+          "const": "enabled"
+        },
+        "sourceKinds": {
+          "type": "array",
+          "items": {
+            "const": "posthoc-transcript"
+          }
+        },
+        "canImport": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "providerId",
+        "name",
+        "availability",
+        "sourceKinds",
+        "canImport"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsList": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 1024,
+          "minLength": 1
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "providerId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "accountId": {
+          "type": "string",
+          "maxLength": 256,
+          "minLength": 1
+        },
+        "agentId": {
+          "type": "string",
+          "maxLength": 256,
+          "minLength": 1
+        },
+        "startedAfter": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "startedBefore": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "TranscriptsGet": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string",
+          "maxLength": 512,
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 1024,
+          "minLength": 1
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "includeUtterances": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "selector"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsExport": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string",
+          "maxLength": 512,
+          "minLength": 1
+        },
+        "format": {
+          "enum": [
+            "markdown",
+            "jsonl"
+          ]
+        }
+      },
+      "required": [
+        "selector",
+        "format"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsStatus": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "TranscriptsListResult": {
+      "type": "object",
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TranscriptSession"
+          },
+          "maxItems": 200
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 1024,
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessions",
+        "nextCursor"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsGetResult": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/TranscriptSession"
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 1024,
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "$ref": "#/$defs/TranscriptSummary"
+        },
+        "utterances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TranscriptUtterance"
+          },
+          "maxItems": 2000
+        }
+      },
+      "required": [
+        "session",
+        "nextCursor"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsExportResult": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string",
+          "maxLength": 512,
+          "minLength": 1
+        },
+        "filename": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "encoding": {
+          "const": "base64"
+        },
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304
+        }
+      },
+      "required": [
+        "selector",
+        "filename",
+        "mimeType",
+        "encoding",
+        "data",
+        "sizeBytes"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsStatusResult": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TranscriptProvider"
+          }
+        },
+        "configuredSources": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "active": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "latestTranscript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptSession"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "omitted": {
+          "type": "object",
+          "properties": {
+            "providers": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "configuredSources": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "active": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "providers",
+            "configuredSources",
+            "active"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "enabled",
+        "providers",
+        "configuredSources",
+        "active",
+        "latestTranscript",
+        "omitted"
+      ],
+      "additionalProperties": false
     }
   }
 }

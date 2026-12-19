@@ -113,7 +113,7 @@ func extensionGatewayMethods(cfg state.ConfigDoc) []string {
 	seen := map[string]struct{}{}
 	push := func(v string) {
 		v = strings.TrimSpace(v)
-		if v == "" {
+		if v == "" || methods.IsMeetingTranscriptMethod(v) {
 			return
 		}
 		if _, ok := seen[v]; ok {

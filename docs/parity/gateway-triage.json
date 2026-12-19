@@ -224,6 +224,10 @@
     "sessions.patchMany": "defer"
   },
   "method_notes": {
+    "transcripts.list": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
+    "transcripts.get": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
+    "transcripts.export": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
+    "transcripts.status": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
     "cron.history": "Pages an exact retained native agent execution by runId or runAtMs, never the entire shared session. Non-chat and legacy runs have no transcript binding.",
     "memory.get": "Version-2 exact metiq provider references over stored records; foreign, stale and unsupported fragments do not fall back to another source. Private content requires admin on shared gateways.",
     "memory.status": "Version-2 memory provider health; authenticated operator, no private record data.",

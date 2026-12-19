@@ -47,6 +47,7 @@ import (
 	talkpkg "metiq/internal/gateway/talk"
 	tasksuggestionspkg "metiq/internal/gateway/tasksuggestions"
 	terminalpkg "metiq/internal/gateway/terminal"
+	"metiq/internal/gateway/transcripts"
 	userprofilespkg "metiq/internal/gateway/userprofiles"
 	worktreespkg "metiq/internal/gateway/worktrees"
 	gatewayws "metiq/internal/gateway/ws"
@@ -461,6 +462,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	var gatewayWSAddr string
 	var gatewayWSToken string
 	var gatewayWSPath string
+	var transcriptsImportDir string
 	var gatewayWSAllowedOrigins string
 	var gatewayWSTrustedProxies string
 	var gatewayWSAllowInsecureControlUI bool
@@ -471,6 +473,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	fs.StringVar(&adminToken, "admin-token", "", "optional bearer token for admin API")
 	fs.StringVar(&gatewayWSAddr, "gateway-ws-addr", "", "optional gateway websocket listen address, e.g. 127.0.0.1:8788")
 	fs.StringVar(&gatewayWSToken, "gateway-ws-token", "", "optional gateway websocket token")
+	fs.StringVar(&transcriptsImportDir, "transcripts-import-dir", "", "import meeting transcript JSON files from an absolute directory at startup")
 	fs.StringVar(&gatewayWSPath, "gateway-ws-path", "", "optional gateway websocket path (default /ws)")
 	fs.StringVar(&gatewayWSAllowedOrigins, "gateway-ws-allowed-origins", "", "optional comma-separated websocket Origin allowlist")
 	fs.StringVar(&gatewayWSTrustedProxies, "gateway-ws-trusted-proxies", "", "optional comma-separated trusted proxy CIDRs/IPs for proxy-auth mode")
@@ -505,6 +508,14 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		os.Exit(daemonservice.ExitConfig)
 	}
 	defer releaseState()
+	var meetingArchive *transcripts.Archive
+	if transcriptsImportDir != "" {
+		meetingArchive, err = transcripts.Open(ctx, daemonservice.StateDir(homeDir), transcripts.DirectoryProvider{Dir: transcriptsImportDir})
+		if err != nil {
+			log.Printf("open meeting transcript archive: %v", err)
+			os.Exit(daemonservice.ExitConfig)
+		}
+	}
 	if serviceLog != "" {
 		if !supervised || !filepath.IsAbs(serviceLog) {
 			log.Fatal("--service-log requires supervised mode and an absolute path")
@@ -7122,6 +7133,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 	if gatewayWSAddr != "" {
 		wsMethods := gatewayWSMethods(configState.Get())
+		if meetingArchive != nil {
+			wsMethods = methods.WithMeetingTranscriptMethods(wsMethods)
+		}
 		wsDescriptors := methods.MethodDescriptors(wsMethods)
 		wsPath := strings.TrimSpace(gatewayWSPath)
 		if wsPath == "" {
@@ -7181,9 +7195,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				boardpkg.HTTPPathPrefix: boardpkg.NewFrameHandler(controlBoardStore),
 				editoracp.OperatorPath:  editorACPHandler(ctx, gatewayWSToken, configState, docsRepo, controlToolRegistry, memoryIndex),
 			},
-			HandleRequest: nativeNodeGateway(nodeInvocations, configState, gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
+			HandleRequest: nativeNodeGateway(nodeInvocations, configState, meetingTranscriptGateway(meetingArchive, gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
 				return handleControlRPCRequest(ctx, in, bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)
-			})),
+			}))),
 		})
 		if err != nil {
 			log.Fatalf("start gateway ws runtime: %v", err)

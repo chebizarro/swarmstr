@@ -262,3 +262,32 @@ with any v4 wire change. Additive optional response fields are permitted;
 requests remain strict. Run the Go and available native conformance gates
 on the same contract revision. Do not claim C/Swift, FIPS transport, or
 native-node conformance from a passing Go run.
+
+### Meeting transcripts (optional)
+
+`transcripts.list`, `transcripts.get`, `transcripts.export`, and
+`transcripts.status` are WebSocket methods requiring an authenticated operator
+with `operator.read` (or its write/admin implication). Discover them in
+`hello-ok.features.methods`; they are absent unless a meeting provider was
+configured at startup. There are no transcript events.
+
+- **list** returns newest-first `sessions` and nullable `nextCursor`. The
+  default page is 50 (max 200). Filters are exact `providerId`, `accountId`,
+  `agentId`, inclusive `startedAfter`, exclusive `startedBefore`, and
+  case-insensitive `query` over title, selector and saved summary.
+- **get** takes the opaque `selector` returned by list and returns `session`,
+  optional stored `summary`, and nullable `nextCursor`. Set
+  `includeUtterances: true` to receive utterances. Explicit `limit` (1–100),
+  `cursor`, or `query` selects full-text paging (default 50); without those
+  parameters the recent window is capped at 2,000 rows and 4,000 characters per row.
+  List and get responses are capped at 1 MiB; use smaller pages if necessary.
+- **export** takes `selector` and `format` (`markdown` or `jsonl`), and returns
+  `selector`, `filename`, `mimeType`, `encoding: "base64"`, `data`, and
+  decoded `sizeBytes` (max 4 MiB).
+- **status** takes no parameters. It reports provider capability and the latest
+  saved transcript (or null). The manual provider has no active captures or
+  configured live sources.
+
+Keep filters fixed when reusing a cursor. Selectors and cursors are not portable
+between gateway implementations. See [meeting transcript archive](../parity/meeting-transcripts.md)
+for provider configuration and storage.
