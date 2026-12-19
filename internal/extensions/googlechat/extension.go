@@ -57,6 +57,7 @@ import (
 	"sync"
 	"time"
 
+	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
 
@@ -158,6 +159,7 @@ func (p *GoogleChatPlugin) Connect(
 		inboundJWKSURL:   googleChatJWKSURL,
 		inboundJWKSCache: newInboundJWKSCache(),
 		onMessage:        onMessage,
+		seenMessages:     channels.NewSeenCache(),
 		done:             make(chan struct{}),
 		httpClient:       &http.Client{Timeout: 15 * time.Second},
 	}
@@ -276,6 +278,7 @@ func HandleWebhook(channelID string, w http.ResponseWriter, r *http.Request) {
 // ─── Bot implementation ───────────────────────────────────────────────────────
 
 type gchatBot struct {
+	seenMessages     *channels.SeenCache
 	channelID        string
 	spaceName        string
 	sa               *serviceAccount
@@ -603,6 +606,11 @@ func (b *gchatBot) handlePush(w http.ResponseWriter, r *http.Request) {
 	senderID := ev.Message.Sender.Email
 	if senderID == "" {
 		senderID = ev.Message.Sender.Name
+	}
+
+	if ev.Message.Name != "" && b.seenMessages != nil && b.seenMessages.Add(ev.Message.Name) {
+		w.WriteHeader(http.StatusOK)
+		return
 	}
 
 	b.onMessage(sdk.InboundChannelMessage{

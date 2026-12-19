@@ -757,6 +757,23 @@ func ChannelConstructors() map[string]func() ChannelPlugin {
 	return out
 }
 
+// ChannelConstructorsWithAliases returns the accepted configuration spellings
+// for the channel constructors compiled into the current process.
+func ChannelConstructorsWithAliases() map[string]func() ChannelPlugin {
+	ctors := ChannelConstructors()
+	if ctor, ok := ctors["nextcloud-talk"]; ok {
+		if _, exists := ctors["nextcloud"]; !exists {
+			ctors["nextcloud"] = ctor
+		}
+	}
+	if ctor, ok := ctors["nextcloud"]; ok {
+		if _, exists := ctors["nextcloud-talk"]; !exists {
+			ctors["nextcloud-talk"] = ctor
+		}
+	}
+	return ctors
+}
+
 // ChannelPlugin is the factory interface for an external channel integration.
 //
 // Built-in implementations register a constructor via

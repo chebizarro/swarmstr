@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	nostruntime "metiq/internal/nostr/runtime"
+	"metiq/internal/plugins/sdk"
 	"metiq/internal/store/state"
 )
 
@@ -176,12 +177,13 @@ var validNostrChannelKinds = map[string]bool{
 }
 
 func validateNostrChannels(channels state.NostrChannelsConfig) error {
+	constructors := sdk.ChannelConstructorsWithAliases()
 	for name, ch := range channels {
 		if ch.Kind == "" {
 			return fmt.Errorf("nostr_channels.%s: kind is required", name)
 		}
-		if !validNostrChannelKinds[ch.Kind] {
-			return fmt.Errorf("nostr_channels.%s: unknown kind %q (valid: dm, nip28, nip29, communikey, concord, chat, relay-filter, nip34-inbox)", name, ch.Kind)
+		if !validNostrChannelKinds[ch.Kind] && constructors[ch.Kind] == nil {
+			return fmt.Errorf("nostr_channels.%s: unknown kind %q (not a native kind or a compiled channel extension)", name, ch.Kind)
 		}
 		switch ch.Kind {
 		case state.NostrChannelKindNIP29:
