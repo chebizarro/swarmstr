@@ -9,6 +9,7 @@
 package lancedb
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,9 +17,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // VectorDocument is a vector-indexed memory document.
@@ -67,7 +70,7 @@ func New(opts Options) (*EmbeddedBackend, error) {
 			}
 		}
 	}
-	b := &EmbeddedBackend{path: path, docs: map[string]VectorDocument{}}
+	b := &EmbeddedBackend{path: path, docs: map[string]VectorDocument{}, updates: make(chan struct{}, 1)}
 	if err := b.load(); err != nil {
 		return nil, err
 	}
@@ -76,10 +79,12 @@ func New(opts Options) (*EmbeddedBackend, error) {
 
 // EmbeddedBackend is a local JSON-backed cosine vector store.
 type EmbeddedBackend struct {
-	mu         sync.RWMutex
-	path       string
-	generation uint64
-	docs       map[string]VectorDocument
+	mu          sync.RWMutex
+	path        string
+	generation  uint64
+	docs        map[string]VectorDocument
+	maintenance MaintenanceState
+	updates     chan struct{}
 }
 
 // StaleGenerationError reports an attempted replacement by an older publisher.
@@ -128,7 +133,19 @@ func (b *EmbeddedBackend) Upsert(ctx context.Context, docs []VectorDocument) err
 		}
 		doc.ID = id
 		doc.Vector = vec
+		candidate := cloneDoc(doc)
+		if current, ok := next[id]; ok {
+			if candidate.Generation == 0 {
+				candidate.Generation = current.Generation
+			}
+			if sameVectorDocument(current, candidate) {
+				continue
+			}
+		}
 		next[id] = cloneDoc(doc)
+	}
+	if reflect.DeepEqual(b.docs, next) {
+		return nil
 	}
 	for id, doc := range next {
 		if doc.Generation == 0 {
@@ -136,12 +153,7 @@ func (b *EmbeddedBackend) Upsert(ctx context.Context, docs []VectorDocument) err
 			next[id] = doc
 		}
 	}
-	if err := b.saveStateLocked(next, commitGeneration); err != nil {
-		return err
-	}
-	b.docs = next
-	b.generation = commitGeneration
-	return nil
+	return b.commitMutationLocked(next, commitGeneration)
 }
 
 // Delete atomically publishes removals as a new generation.
@@ -164,16 +176,24 @@ func (b *EmbeddedBackend) Delete(ctx context.Context, ids []string) error {
 		return nil
 	}
 	generation := b.generation + 1
-	if err := b.saveStateLocked(next, generation); err != nil {
-		return err
-	}
-	b.docs = next
-	b.generation = generation
-	return nil
+	return b.commitMutationLocked(next, generation)
 }
 
 // Search returns the nearest documents by cosine similarity.
 func (b *EmbeddedBackend) Search(ctx context.Context, vector []float32, limit int) ([]VectorDocument, error) {
+	return b.search(ctx, "", vector, limit)
+}
+
+// SearchSession filters the candidate set before ranking, not after a global
+// top-k that other sessions could crowd out.
+func (b *EmbeddedBackend) SearchSession(ctx context.Context, sessionID string, vector []float32, limit int) ([]VectorDocument, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, nil
+	}
+	return b.search(ctx, sessionID, vector, limit)
+}
+
+func (b *EmbeddedBackend) search(ctx context.Context, sessionID string, vector []float32, limit int) ([]VectorDocument, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -192,6 +212,9 @@ func (b *EmbeddedBackend) Search(ctx context.Context, vector []float32, limit in
 	for _, doc := range b.docs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if sessionID != "" && doc.Metadata["session_id"] != sessionID {
+			continue
 		}
 		if len(doc.Vector) != len(query) {
 			continue
@@ -257,9 +280,67 @@ func (b *EmbeddedBackend) Close() error {
 	return b.saveLocked()
 }
 
+// MaintenanceState lives in the same atomic snapshot as the vector records.
+type MaintenanceState struct {
+	WritesSinceCompact   int       `json:"writes_since_compact"`
+	LastCompactedAt      time.Time `json:"last_compacted_at,omitempty"`
+	LastWriteAt          time.Time `json:"last_write_at,omitempty"`
+	DirtySince           time.Time `json:"dirty_since,omitempty"`
+	LastDailyCompactDate string    `json:"last_daily_compact_date,omitempty"`
+}
+
+func (b *EmbeddedBackend) MaintenanceWakeups() <-chan struct{} { return b.updates }
+
+func (b *EmbeddedBackend) MaintenanceSnapshot() (MaintenanceState, int) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.maintenance, len(b.docs)
+}
+
+func (b *EmbeddedBackend) commitMutationLocked(next map[string]VectorDocument, generation uint64) error {
+	state := b.maintenance
+	state.LastWriteAt = time.Now().UTC()
+	if state.WritesSinceCompact == 0 {
+		state.DirtySince = state.LastWriteAt
+	}
+	state.WritesSinceCompact++
+	if err := b.saveStateLocked(next, generation, state); err != nil {
+		return err
+	}
+	b.docs, b.generation, b.maintenance = next, generation, state
+	select {
+	case b.updates <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// CompactMaintenance rewrites the live snapshot and acknowledges exactly the
+// writes it contains. Unlike count-based eviction, this keeps all live records.
+func (b *EmbeddedBackend) CompactMaintenance(ctx context.Context, now time.Time, dailyDate string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	state := b.maintenance
+	state.WritesSinceCompact = 0
+	state.DirtySince = time.Time{}
+	state.LastCompactedAt = now
+	if dailyDate != "" {
+		state.LastDailyCompactDate = dailyDate
+	}
+	if err := b.saveStateLocked(b.docs, b.generation, state); err != nil {
+		return err
+	}
+	b.maintenance = state
+	return nil
+}
+
 type diskState struct {
-	Generation uint64           `json:"generation"`
-	Docs       []VectorDocument `json:"docs"`
+	Generation  uint64           `json:"generation"`
+	Docs        []VectorDocument `json:"docs"`
+	Maintenance MaintenanceState `json:"maintenance"`
 }
 
 func (b *EmbeddedBackend) load() error {
@@ -275,6 +356,7 @@ func (b *EmbeddedBackend) load() error {
 		return fmt.Errorf("local vector store: parse %s: %w", b.path, err)
 	}
 	b.generation = state.Generation
+	b.maintenance = state.Maintenance
 	for _, doc := range state.Docs {
 		if strings.TrimSpace(doc.ID) == "" || strings.TrimSpace(doc.Text) == "" {
 			continue
@@ -293,10 +375,10 @@ func (b *EmbeddedBackend) load() error {
 }
 
 func (b *EmbeddedBackend) saveLocked() error {
-	return b.saveStateLocked(b.docs, b.generation)
+	return b.saveStateLocked(b.docs, b.generation, b.maintenance)
 }
 
-func (b *EmbeddedBackend) saveStateLocked(docMap map[string]VectorDocument, generation uint64) error {
+func (b *EmbeddedBackend) saveStateLocked(docMap map[string]VectorDocument, generation uint64, maintenance MaintenanceState) error {
 	if err := os.MkdirAll(filepath.Dir(b.path), 0o700); err != nil {
 		return err
 	}
@@ -305,7 +387,7 @@ func (b *EmbeddedBackend) saveStateLocked(docMap map[string]VectorDocument, gene
 		docs = append(docs, cloneDoc(doc))
 	}
 	sort.Slice(docs, func(i, j int) bool { return docs[i].ID < docs[j].ID })
-	raw, err := json.MarshalIndent(diskState{Generation: generation, Docs: docs}, "", "  ")
+	raw, err := json.MarshalIndent(diskState{Generation: generation, Docs: docs, Maintenance: maintenance}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -339,6 +421,23 @@ func (b *EmbeddedBackend) saveStateLocked(docMap map[string]VectorDocument, gene
 		return err
 	}
 	return nil
+}
+
+func sameVectorDocument(a, b VectorDocument) bool {
+	if a.ID != b.ID || a.Text != b.Text || a.Generation != b.Generation || len(a.Vector) != len(b.Vector) {
+		return false
+	}
+	for i := range a.Vector {
+		// Loading re-normalizes float32 vectors; ignore rounding drift.
+		if !(math.Abs(float64(a.Vector[i])-float64(b.Vector[i])) <= 1e-7) {
+			return false
+		}
+	}
+	// Compare the persisted representation: a JSON round-trip decodes
+	// integers and typed arrays into float64 and []any, respectively.
+	aMeta, aErr := json.Marshal(a.Metadata)
+	bMeta, bErr := json.Marshal(b.Metadata)
+	return aErr == nil && bErr == nil && bytes.Equal(aMeta, bMeta)
 }
 
 func cloneDoc(doc VectorDocument) VectorDocument {

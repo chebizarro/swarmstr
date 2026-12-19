@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -53,6 +55,34 @@ func TestBuildTurnPromptEnvelope_SessionThinkingLevelAppliesAfterCacheWarm(t *te
 	}
 	if strings.Contains(second.StaticSystemPrompt, "thinking=off") {
 		t.Fatalf("stale thinking=off leaked after level change: %q", second.StaticSystemPrompt)
+	}
+}
+
+func TestBootstrapWarmCacheRevalidatesWorkingDirectory(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	nested := filepath.Join(root, "inside")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "CLAUDE.md"), []byte("only the inside project guidance"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "work")
+	if err := os.Symlink(nested, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	params := turnPromptBuilderParams{Config: state.ConfigDoc{Agents: []state.AgentConfig{{ID: "bootstrap-cache-test", WorkspaceDir: root}}}, AgentID: "bootstrap-cache-test", WorkingDir: link}
+	if got := buildTurnPromptEnvelope(params); !strings.Contains(got.StaticSystemPrompt, "only the inside project guidance") {
+		t.Fatal("nested project guidance missing")
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := buildTurnPromptEnvelope(params); strings.Contains(got.StaticSystemPrompt, "only the inside project guidance") {
+		t.Fatal("cache injected guidance for a no-longer-contained directory")
 	}
 }
 

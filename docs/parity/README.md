@@ -11,6 +11,8 @@ descriptor catalogs:
 - [`behavioral-gap-matrix.md`](behavioral-gap-matrix.md) — per-row dispositions,
   evidence limits, and the CLI registry audit. An `implemented` declaration
   in either snapshot is not a behavioral parity result.
+- [`memory-feature-dispositions.md`](memory-feature-dispositions.md) — Phase
+  1.10 behavior review and verification criteria for deferred memory features.
 
 The human-maintained inputs are:
 

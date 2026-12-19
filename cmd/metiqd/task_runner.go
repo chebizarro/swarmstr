@@ -457,7 +457,7 @@ func (r *taskRunner) executeQueuedRun(ctx context.Context, queued taskRunnerQueu
 	prepared.Turn.Executor = wrapTaskBudgetToolExecutor(turnExecutor, budgetGuard)
 	prepared.Turn.Trace = trace
 	prepared.Turn.ToolEventSink = toolLifecyclePersistenceSink(r.sessionStore, queued.SessionID, toolLifecycleEmitter(r.emitter, queued.AgentID))
-	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: queued.SessionID, AgentID: queued.AgentID, Channel: "task", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
+	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: queued.SessionID, WorkingDir: sessionPromptWorkingDir(r.sessionStore, queued.SessionID), AgentID: queued.AgentID, Channel: "task", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
 	prepared.Turn.TurnID = queued.Run.RunID
 	prepared.Turn.Trace = trace
 

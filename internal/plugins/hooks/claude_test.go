@@ -32,19 +32,30 @@ func (s *recordingHookSandbox) Run(ctx context.Context, cmd, env []string, dir s
 
 func TestMapClaudeHookEventAndExpansion(t *testing.T) {
 	tests := map[string]registry.HookEvent{
-		"PreToolUse":       registry.HookBeforeToolCall,
-		"PostToolUse":      registry.HookAfterToolCall,
-		"Stop":             registry.HookAgentEnd,
-		"UserPromptSubmit": registry.HookAgentTurnPrepare,
+		"PreToolUse":    registry.HookBeforeToolCall,
+		"PostToolUse":   registry.HookAfterToolCall,
+		"Stop":          registry.HookAgentEnd,
+		"SessionStart":  registry.HookSessionStart,
+		"SessionEnd":    registry.HookSessionEnd,
+		"SubagentStart": registry.HookSubagentSpawned,
+		"SubagentStop":  registry.HookSubagentEnded,
 	}
 	for in, want := range tests {
-		got, ok := MapClaudeHookEvent(in)
-		if !ok || got != want {
-			t.Fatalf("MapClaudeHookEvent(%q)=(%q,%v), want (%q,true)", in, got, ok, want)
+		got, err := MapClaudeHookEvent(in)
+		if err != nil || got != want {
+			t.Fatalf("MapClaudeHookEvent(%q)=(%q,%v), want (%q,nil)", in, got, err, want)
 		}
 	}
 	if got := ExpandClaudePluginRoot("${CLAUDE_PLUGIN_ROOT}/hooks/a.sh", "/tmp/plugin"); got != "/tmp/plugin/hooks/a.sh" {
 		t.Fatalf("expanded=%q", got)
+	}
+}
+
+func TestUnknownClaudeHookDiagnostic(t *testing.T) {
+	for _, name := range []string{"UnknownHook", "PreCompact", "PostCompact", "PermissionRequest", "UserPromptSubmit"} {
+		if got, err := MapClaudeHookEvent(name); got != "" || err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("%s: event=%q error=%v", name, got, err)
+		}
 	}
 }
 

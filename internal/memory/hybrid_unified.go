@@ -99,7 +99,9 @@ func (h *HybridIndex) ForgetMemoryRecord(ctx context.Context, id string, mode st
 }
 
 func (h *HybridIndex) CompactMemoryRecords(ctx context.Context, cfg CompactionConfig) (CompactionResult, error) {
-	if backend, ok := h.backend.(MemoryRecordStore); ok {
+	if backend, ok := h.backend.(interface {
+		CompactMemoryRecords(context.Context, CompactionConfig) (CompactionResult, error)
+	}); ok {
 		return backend.CompactMemoryRecords(ctx, cfg)
 	}
 	removed := h.Compact(0)

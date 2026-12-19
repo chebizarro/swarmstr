@@ -5,12 +5,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"metiq/internal/store/state"
@@ -84,6 +86,10 @@ type PreCompactionFlusher interface {
 }
 
 func DefaultIndexPath() (string, error) {
+	if testing.Testing() {
+		// Never resolve the operator's real index from a test binary.
+		return "", errors.New("memory: default index path is disabled under test; pass an explicit path")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err

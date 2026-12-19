@@ -5,7 +5,35 @@ import (
 	"log"
 
 	pluginhooks "metiq/internal/plugins/hooks"
+	pluginregistry "metiq/internal/plugins/registry"
 )
+
+// emitManagedSubagentHook receives only committed registry transitions. Task
+// text, results and raw errors are deliberately not sent to plugin observers.
+func emitManagedSubagentHook(ctx context.Context, invoker *pluginhooks.HookInvoker, record SubagentRecord) {
+	base := pluginhooks.BaseEvent{SessionID: record.SessionID}
+	var event pluginregistry.HookEvent
+	var payload any
+	switch record.Status {
+	case "running":
+		event = pluginregistry.HookSubagentSpawned
+		payload = pluginhooks.SubagentSpawnedEvent{BaseEvent: base, RunID: record.RunID}
+	case "done", "error":
+		event = pluginregistry.HookSubagentEnded
+		outcome := "ok"
+		if record.Status == "error" {
+			outcome = "error"
+		}
+		payload = pluginhooks.SubagentEndedEvent{BaseEvent: base, RunID: record.RunID, Outcome: outcome}
+	default:
+		return
+	}
+	// The terminal state already exists even if the originating worker was
+	// canceled. Emit still enforces its normal per-handler deadline.
+	if _, err := invoker.Emit(context.WithoutCancel(ctx), event, payload, pluginhooks.EmitOptions{HandlerTimeout: pluginhooks.DefaultHookTimeout}); err != nil {
+		log.Printf("%s hook error run=%s: %v", event, record.RunID, err)
+	}
+}
 
 func emitPluginMessageReceived(ctx context.Context, event pluginhooks.MessageReceivedEvent) {
 	if controlHookInvoker == nil {
