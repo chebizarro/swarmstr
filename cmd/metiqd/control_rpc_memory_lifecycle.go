@@ -45,6 +45,8 @@ func (h controlRPCHandler) handleMemoryForget(ctx context.Context, in nostruntim
 	if err != nil {
 		return nostruntime.ControlRPCResult{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
 	var reply nostruntime.ControlRPCResult
 	err = withExclusiveSessionTurn(ctx, req.SessionKey, 0, func() error {
 		entry, err := h.memoryLifecycleSession(req, cfg)
@@ -65,7 +67,21 @@ func (h controlRPCHandler) handleMemoryForget(ctx context.Context, in nostruntim
 		receipt, err := memory.ForgetSession(ctx, h.deps.memoryIndex, memory.ForgetSessionRequest{
 			AgentID: req.AgentID, SessionID: req.SessionID, Owner: owner, Aliases: []string{req.SessionKey}, Workspaces: roots,
 			ClearRuntime: func() error {
-				for _, key := range slices.Compact([]string{req.SessionKey, req.SessionID}) {
+				ids := slices.Compact([]string{req.SessionKey, req.SessionID})
+				if err := eraseOwnedTranscriptArchives(ctx, h.deps.memoryArchiveDir, ids); err != nil {
+					return err
+				}
+				for _, key := range ids {
+					if h.deps.memoryArchiveDir != "" && entry.SessionFile == sessionTranscriptPath(key) {
+						parent := filepath.Dir(entry.SessionFile)
+						resolved, err := filepath.EvalSymlinks(parent)
+						if err == nil && resolved != parent {
+							return fmt.Errorf("session transcript directory is not canonical")
+						}
+						if err := removeOwnedSessionArtifact(entry.SessionFile); err != nil {
+							return err
+						}
+					}
 					if err := resetContextEngineForRotatedSession(ctx, h.deps.contextEngine, key, nil); err != nil {
 						return err
 					}

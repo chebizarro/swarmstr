@@ -143,6 +143,9 @@ func ClaimStandingIntents(store Store, scope IntentScope, turnID, prompt string,
 	}
 	var keys []string
 	for k, intent := range i.lifecycle.Intents {
+		if intent.Scope == scope && slices.Contains(intent.TurnIDs, turnID) {
+			return nil, nil
+		}
 		if intent.Scope == scope && intent.State == "armed" {
 			keys = append(keys, k)
 		}

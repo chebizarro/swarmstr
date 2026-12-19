@@ -27,12 +27,13 @@ type ForgetReceipt struct {
 
 type forgetEntry struct {
 	ForgetReceipt
-	Aliases      []string
-	Files        []string
-	DurableRoots []string
-	IDs          []string
-	Addresses    []string
-	Inventoried  bool
+	Aliases        []string
+	Files          []string
+	DurableRoots   []string
+	IDs            []string
+	Addresses      []string
+	Inventoried    bool
+	DeletionCursor int
 }
 
 type lifecycleDisk struct {
@@ -360,13 +361,14 @@ func ForgetSession(ctx context.Context, store Store, req ForgetSessionRequest, p
 					return err
 				}
 				entry.Files = append(entry.Files, path)
+				entry.IDs = append(entry.IDs, StableMemoryRecordID("session-summary", path))
 			}
 		}
 		ids, err := projectionIDs(ctx, b, i, entry.Aliases)
 		if err != nil {
 			return err
 		}
-		entry.IDs = ids
+		entry.IDs = append(entry.IDs, ids...)
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		for _, existing := range i.lifecycle.Forgotten {
@@ -453,7 +455,18 @@ func ForgetSession(ctx context.Context, store Store, req ForgetSessionRequest, p
 		}
 	}
 	if err := stage("nostr-deletion-acknowledged", func() error {
-		return projection.DeleteMemoryAddresses(ctx, entry.Addresses, entry.StartedAt)
+		const batchSize = 16
+		for entry.DeletionCursor < len(entry.Addresses) {
+			end := min(entry.DeletionCursor+batchSize, len(entry.Addresses))
+			if err := projection.DeleteMemoryAddresses(ctx, entry.Addresses[entry.DeletionCursor:end], entry.StartedAt); err != nil {
+				return err
+			}
+			entry.DeletionCursor = end
+			if err := persist(); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return entry.ForgetReceipt, err
 	}

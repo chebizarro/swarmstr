@@ -77,6 +77,9 @@ func TestSessionForgetRestartAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Legacy backfill could attribute the same managed file to a different
+	// session. The stable file record ID must also be purged from the JSON fallback.
+	store.Index.Add(state.MemoryDoc{MemoryID: StableMemoryRecordID("session-summary", summaryPath), SessionID: "wrong-legacy-attribution", Text: doc.Text})
 	if err := writeFileAtomic(summaryPath, []byte(doc.Text), 0600); err != nil {
 		t.Fatal(err)
 	}

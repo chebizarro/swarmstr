@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -8578,6 +8579,7 @@ func handleControlRPCRequest(
 		transcriptRepo:    transcriptRepo,
 		memoryIndex:       memoryIndex,
 		memoryProjection:  controlMemoryProjection,
+		memoryArchiveDir:  defaultSessionArchiveDir(),
 		configState:       configState,
 		tools:             tools,
 		pluginMgr:         pluginMgr,

@@ -83,10 +83,10 @@ func (r *TranscriptRepository) ListSessionGraphAll(ctx context.Context, sessionI
 }
 
 func (r *TranscriptRepository) GetEntry(ctx context.Context, sessionID, entryID string) (TranscriptEntryDoc, error) {
+	sessionID, entryID = strings.TrimSpace(sessionID), strings.TrimSpace(entryID)
 	if r.sessionForgotten(sessionID) {
 		return TranscriptEntryDoc{}, ErrNotFound
 	}
-	sessionID, entryID = strings.TrimSpace(sessionID), strings.TrimSpace(entryID)
 	if sessionID == "" || entryID == "" {
 		return TranscriptEntryDoc{}, fmt.Errorf("session_id and entry_id are required")
 	}
@@ -98,7 +98,7 @@ func (r *TranscriptRepository) GetEntry(ctx context.Context, sessionID, entryID 
 	if err != nil {
 		return TranscriptEntryDoc{}, err
 	}
-	if entry.Deleted {
+	if entry.Deleted || r.sessionForgotten(sessionID) {
 		return TranscriptEntryDoc{}, ErrNotFound
 	}
 	return entry, nil
@@ -236,6 +236,9 @@ func (r *TranscriptRepository) ReadSnapshot(ctx context.Context, snapshotID, ses
 	}
 	if len(entries) > 0 && entries[len(entries)-1].EntryID != manifest.LeafID {
 		return nil, fmt.Errorf("%w: leaf mismatch", ErrTranscriptSnapshotCorrupt)
+	}
+	if r.sessionForgotten(sessionID) {
+		return nil, ErrTranscriptSnapshotNotFound
 	}
 	return entries, nil
 }

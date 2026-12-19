@@ -59,6 +59,7 @@ type controlRPCDeps struct {
 	transcriptRepo    *state.TranscriptRepository
 	memoryIndex       memory.Store
 	memoryProjection  memory.ForgetProjection
+	memoryArchiveDir  string
 
 	configState   *runtimeConfigStore
 	tools         *agent.ToolRegistry
