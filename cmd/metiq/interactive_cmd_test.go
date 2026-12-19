@@ -41,6 +41,7 @@ func TestGatewayCommandHelpGolden(t *testing.T) {
 }
 
 func TestGatewayCommandsOverV4(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	for _, tc := range []struct {
 		group, sub, slash, method, scope string
 		args                             []string
@@ -53,6 +54,8 @@ func TestGatewayCommandsOverV4(t *testing.T) {
 		{"models", "auth-status", "", "models.authStatus", "read", []string{"provider"}, map[string]string{"provider": "provider"}},
 		{"tools", "profile", "/permissions", "tools.profile.get", "read", []string{"main"}, map[string]string{"agent_id": "main"}},
 		{"status", "gateway", "/status", "status.get", "read", nil, nil},
+		{"diagnostics", "capabilities", "", "diagnostics.capabilities", "read", nil, nil},
+		{"mcp", "auth-status", "", "mcp.authStatus", "read", nil, nil},
 		{"agent", "submit", "", "agent", "write", []string{"s", "hello world"}, map[string]string{"session_id": "s", "message": "hello world"}},
 		{"audit", "list", "", "audit.activity.list", "read", []string{"s"}, map[string]string{"session_id": "s"}},
 		{"devices", "list", "", "device.pair.list", "pairing", nil, nil},
@@ -92,6 +95,7 @@ func TestGatewayCommandsOverV4(t *testing.T) {
 }
 
 func TestSlashCommandsFailClosed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	for _, name := range []string{"/resume", "/diff", "/review"} {
 		handled, err := dispatchSlash(context.Background(), []string{name}, io.Discard)
 		if !handled || err == nil || !strings.Contains(err.Error(), "unsupported") {

@@ -26,6 +26,8 @@ var gatewayCommands = []gatewayCommand{
 	{slash: "resume", summary: "terminal resume is deferred to 2.2b"},
 	{slash: "diff", summary: "no authorized workspace diff operation is available"},
 	{slash: "review", summary: "no authorized workspace review operation is available"},
+	{"diagnostics", "capabilities", "", methods.MethodDiagnosticsCapabilities, "", "", "show daemon diagnostics capabilities"},
+	{"mcp", "auth-status", "", methods.MethodMCPAuthStatus, "", "", "show MCP authentication status"},
 	{"agent", "submit", "", methods.MethodAgent, "session_id message", "", "submit an agent turn and return its run ID"},
 	{"audit", "list", "", methods.MethodAuditActivityList, "", "session_id", "list lifecycle activity"},
 	{"devices", "list", "", methods.MethodDevicePairList, "", "", "list pending and paired gateway devices"},
