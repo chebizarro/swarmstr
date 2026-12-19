@@ -751,6 +751,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	tools := agent.NewToolRegistry()
 	controlToolRegistry = tools
 	var configState *runtimeConfigStore
+	tools.RegisterWithDef("session_search", func(ctx context.Context, args map[string]any) (string, error) {
+		return newSessionSearchHandler(configState, docsRepo, sessionStore, memoryIndex)(ctx, args)
+	}, toolbuiltin.SessionSearchDef)
 	tools.RegisterWithDef("memory_query", func(ctx context.Context, args map[string]any) (string, error) {
 		return toolbuiltin.MemoryQueryTool(memoryIndex)(ctx, args)
 	}, toolbuiltin.MemoryQueryDef)

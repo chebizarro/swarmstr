@@ -180,6 +180,19 @@ func (b *EmbeddedBackend) Delete(ctx context.Context, ids []string) error {
 
 // Search returns the nearest documents by cosine similarity.
 func (b *EmbeddedBackend) Search(ctx context.Context, vector []float32, limit int) ([]VectorDocument, error) {
+	return b.search(ctx, "", vector, limit)
+}
+
+// SearchSession filters the candidate set before ranking, not after a global
+// top-k that other sessions could crowd out.
+func (b *EmbeddedBackend) SearchSession(ctx context.Context, sessionID string, vector []float32, limit int) ([]VectorDocument, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, nil
+	}
+	return b.search(ctx, sessionID, vector, limit)
+}
+
+func (b *EmbeddedBackend) search(ctx context.Context, sessionID string, vector []float32, limit int) ([]VectorDocument, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -198,6 +211,9 @@ func (b *EmbeddedBackend) Search(ctx context.Context, vector []float32, limit in
 	for _, doc := range b.docs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if sessionID != "" && doc.Metadata["session_id"] != sessionID {
+			continue
 		}
 		if len(doc.Vector) != len(query) {
 			continue

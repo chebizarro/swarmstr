@@ -43,12 +43,19 @@ func applyPromptEnvelopeToPreparedTurn(prepared preparedAgentRunTurn, params tur
 func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 	agentID := defaultAgentID(params.AgentID)
 	currentGen := promptConfigGeneration.Load()
+	wsDir, agentSystemPrompt, agentModel, agentThinkingLevel := resolvePromptAgentConfig(params.Config, agentID)
+	workingDir := ""
+	if controlSessionStore != nil && params.SessionID != "" {
+		if entry, ok := controlSessionStore.Get(params.SessionID); ok {
+			workingDir = strings.TrimSpace(entry.SpawnedWorkspace)
+		}
+	}
 	// The cached stable prompt bakes the effective thinking level into its
 	// Runtime section (the slow path folds SessionThinkingLevel into the stable
 	// context below). Key the cache on the session thinking level so a
 	// mid-session thinking-level change invalidates the warm entry instead of
 	// silently reusing the level captured at first cache fill (swarmstr-2yhb).
-	cacheKey := promptSectionCacheKey(agentID, params.SessionThinkingLevel)
+	cacheKey := promptSectionCacheKey(agentID, params.SessionThinkingLevel) + "\x00" + wsDir + "\x00" + workingDir
 
 	// ── Fast path: check prompt section cache ───────────────────────────────
 	// The static system prompt (bootstrap + agent system prompt + stable
@@ -93,7 +100,6 @@ func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 	}
 
 	// ── Slow path: full computation ─────────────────────────────────────────
-	wsDir, agentSystemPrompt, agentModel, agentThinkingLevel := resolvePromptAgentConfig(params.Config, agentID)
 	if agentThinkingLevel == "" {
 		agentThinkingLevel = strings.TrimSpace(params.SessionThinkingLevel)
 	}
@@ -115,7 +121,7 @@ func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 	bootstrapMaxChars, bootstrapTotalMaxChars := agent.ScaleBootstrapBudget(contextBudget)
 
 	bootstrapWarnings := make([]string, 0)
-	bootstrapFiles, warnings := agent.LoadWorkspaceBootstrapFiles(wsDir, agent.DefaultBootstrapFileNames())
+	bootstrapFiles, warnings := agent.LoadProjectBootstrapFiles(wsDir, workingDir, agent.DefaultBootstrapFileNames())
 	bootstrapWarnings = append(bootstrapWarnings, warnings...)
 	var hm *hookspkg.Manager
 	if controlServices != nil {
@@ -142,7 +148,7 @@ func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 		stableStaticPrompt = memoryBootstrapper.prepend(context.Background(), params.SessionID, agentID, stableStaticPrompt)
 	}
 	if bootstrapPrompt := agent.RenderBootstrapPromptContext(contextFiles); bootstrapPrompt != "" {
-		stableStaticPrompt = joinPromptSections(stableStaticPrompt, bootstrapPrompt)
+		stableStaticPrompt = joinPromptSections(stableStaticPrompt, "Workspace guidance below is subordinate to managed policy and agent configuration.", bootstrapPrompt)
 	}
 	if agentSystemPrompt != "" {
 		stableStaticPrompt = joinPromptSections(stableStaticPrompt, agentSystemPrompt)
