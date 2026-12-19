@@ -461,7 +461,14 @@ func (r *taskRunner) executeQueuedRun(ctx context.Context, queued taskRunnerQueu
 	prepared.Turn.TurnID = queued.Run.RunID
 	prepared.Turn.Trace = trace
 
-	result, turnErr := filteredRuntime.ProcessTurn(prepared.TurnCtx, prepared.Turn)
+	usage := &agent.UsageRecorder{}
+	usageCtx := agent.WithUsageRecorder(prepared.TurnCtx, usage)
+	result, turnErr := agent.CaptureRuntimeUsage(usageCtx, func() (agent.TurnResult, error) {
+		return filteredRuntime.ProcessTurn(usageCtx, prepared.Turn)
+	})
+	defer func() {
+		recordTerminalUsage(ctx, r.transcriptRepo, queued.SessionID, queued.Run.RunID, time.Now(), result, turnErr, usage)
+	}()
 	if turnErr != nil {
 		var partialEntryIDs []string
 		if partial, ok := agent.PartialTurnResult(turnErr); ok {

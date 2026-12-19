@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+
+	"metiq/internal/store/state"
 )
 
 // ─── Unified LLM types ───────────────────────────────────────────────────────
@@ -60,6 +62,7 @@ type LLMResponse struct {
 	Content    string     `json:"content"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	Usage      ProviderUsage
+	Accounting *state.UsageAttempt `json:"-"`
 	Outcome    TurnOutcome
 	StopReason TurnStopReason
 
@@ -274,6 +277,7 @@ func llmResponseToProviderResult(resp *LLMResponse) ProviderResult {
 		ToolCalls:    resp.ToolCalls,
 		ToolTraces:   resp.ToolTraces,
 		Usage:        resp.Usage,
+		Accounting:   resp.Accounting,
 		HistoryDelta: resp.HistoryDelta,
 		Outcome:      resp.Outcome,
 		StopReason:   resp.StopReason,
@@ -287,6 +291,7 @@ func providerResultToLLMResponse(res ProviderResult) *LLMResponse {
 		Content:          res.Text,
 		ToolCalls:        res.ToolCalls,
 		Usage:            res.Usage,
+		Accounting:       res.Accounting,
 		Outcome:          res.Outcome,
 		StopReason:       res.StopReason,
 		NeedsToolResults: len(res.ToolCalls) > 0,

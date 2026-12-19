@@ -133,7 +133,12 @@ func (p *RotatingProvider) Generate(ctx context.Context, turn Turn) (ProviderRes
 		if err != nil {
 			return ProviderResult{}, err
 		}
+		usage := usageRecorder(ctx)
+		before := usage.count()
 		result, err := provider.Generate(ctx, turn)
+		if usage.count() == before {
+			usage.record(providerUsageToTurnUsage(result.Usage), result.Accounting, err)
+		}
 		if err == nil {
 			return result, nil
 		}
@@ -168,12 +173,17 @@ func (p *RotatingProvider) Stream(ctx context.Context, turn Turn, onChunk func(s
 			return provider.Generate(ctx, turn)
 		}
 		chunks := 0
+		usage := usageRecorder(ctx)
+		before := usage.count()
 		result, err := streaming.Stream(ctx, turn, func(text string) {
 			chunks++
 			if onChunk != nil {
 				onChunk(text)
 			}
 		})
+		if usage.count() == before {
+			usage.record(providerUsageToTurnUsage(result.Usage), result.Accounting, err)
+		}
 		if err == nil {
 			return result, nil
 		}

@@ -2598,9 +2598,7 @@ func main() {
 							}
 						}
 					}
-					result, _, turnErr := runTurnWithPlanningContinuation(enabled, prepared.Turn, func(t agent.Turn) (agent.TurnResult, error) {
-						return filteredRuntime.ProcessTurn(prepared.TurnCtx, t)
-					})
+					result, turnErr := runTurnWithPlanningUsage(prepared.TurnCtx, transcriptRepo, filteredRuntime, enabled, prepared.Turn, msg.EventID)
 					if turnErr != nil {
 						log.Printf("auto-join channel agent turn error channel=%s agent=%s err=%v", msg.ChannelID, activeAgentID, turnErr)
 						return
@@ -2836,9 +2834,7 @@ func main() {
 								}
 							}
 						}
-						result, _, turnErr := runTurnWithPlanningContinuation(enabled, prepared.Turn, func(t agent.Turn) (agent.TurnResult, error) {
-							return filteredRuntime.ProcessTurn(prepared.TurnCtx, t)
-						})
+						result, turnErr := runTurnWithPlanningUsage(prepared.TurnCtx, transcriptRepo, filteredRuntime, enabled, prepared.Turn, msg.EventID)
 						if turnErr != nil {
 							log.Printf("auto-join nip28 agent turn error channel=%s agent=%s err=%v", msg.ChannelID, activeAgentID, turnErr)
 							return
@@ -2935,9 +2931,7 @@ func main() {
 								}
 							}
 						}
-						result, _, turnErr := runTurnWithPlanningContinuation(enabled, prepared.Turn, func(t agent.Turn) (agent.TurnResult, error) {
-							return filteredRuntime.ProcessTurn(prepared.TurnCtx, t)
-						})
+						result, turnErr := runTurnWithPlanningUsage(prepared.TurnCtx, transcriptRepo, filteredRuntime, enabled, prepared.Turn, msg.EventID)
 						if turnErr != nil {
 							log.Printf("auto-join chat agent turn error channel=%s agent=%s err=%v", msg.ChannelID, activeAgentID, turnErr)
 							return
@@ -5021,7 +5015,12 @@ func main() {
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
 		projection.Start()
 		toolMayHaveRun := trackTurnToolActivity(&baseTurn)
-		turnResult, turnErr = processTurnWithChatOutput(turnCtx, activeRuntime, baseTurn, projection)
+		usage := &agent.UsageRecorder{}
+		usageCtx := agent.WithUsageRecorder(turnCtx, usage)
+		turnResult, turnErr = processTurnWithChatOutput(usageCtx, activeRuntime, baseTurn, projection)
+		defer func() {
+			recordTerminalUsage(ctx, transcriptRepo, sessionID, eventID, time.Now(), turnResult, turnErr, usage)
+		}()
 		if turnErr != nil {
 			stopHeartbeat()
 			if controlPresenceHeartbeat38 != nil {
@@ -5087,7 +5086,7 @@ func main() {
 			if agent.ShouldRetryPlanningOnly(turnResult.Text, commitState, 0, 1) {
 				continuation := agent.BuildPlanningOnlyContinuation(baseTurn, turnResult.Text)
 				projection.ResetAttempt()
-				continuationResult, continuationErr := processTurnWithChatOutput(turnCtx, activeRuntime, continuation, projection)
+				continuationResult, continuationErr := processTurnWithChatOutput(usageCtx, activeRuntime, continuation, projection)
 				if continuationErr == nil {
 					planningOnlyContinuationUsed = true
 					turnResult = continuationResult
@@ -6541,7 +6540,11 @@ func main() {
 		replyStream := newChannelReplyStream(turnCtx, handle, threadIDFromSessionID(sessionID), projection)
 		defer replyStream.discard(chID, sessionID)
 		projection.Start()
-		turnResult, turnErr = processTurnWithChatOutput(turnCtx, activeRuntime, chBaseTurn, projection)
+		usage := &agent.UsageRecorder{}
+		turnResult, turnErr = processTurnWithChatOutput(agent.WithUsageRecorder(turnCtx, usage), activeRuntime, chBaseTurn, projection)
+		defer func() {
+			recordTerminalUsage(ctx, transcriptRepo, sessionID, eventID, time.Now(), turnResult, turnErr, usage)
+		}()
 		if turnErr == nil {
 			turnErr = turnCtx.Err()
 		}

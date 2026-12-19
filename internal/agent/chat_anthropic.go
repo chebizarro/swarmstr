@@ -12,6 +12,8 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
+
+	"metiq/internal/store/state"
 )
 
 // ─── Anthropic ChatProvider (using official SDK) ─────────────────────────────
@@ -295,10 +297,19 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 	var maxToolIndex int64 = -1
 	var textBuf strings.Builder
 	var usage ProviderUsage
+	var accounting state.UsageAttempt
 
 	for stream.Next() {
 		evt := stream.Current()
 		switch evt.Type {
+		case "message_start":
+			message := evt.AsMessageStart().Message
+			accounting = anthropicUsageAccounting(message)
+			// The start frame does not know the eventual output count.
+			accounting.OutputTokens = nil
+			usage.InputTokens = message.Usage.InputTokens
+			usage.CacheReadTokens = message.Usage.CacheReadInputTokens
+			usage.CacheCreationTokens = message.Usage.CacheCreationInputTokens
 		case "content_block_start":
 			start := evt.AsContentBlockStart()
 			blockTypes[start.Index] = start.ContentBlock.Type
@@ -342,11 +353,14 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 		case "message_delta":
 			md := evt.AsMessageDelta()
 			usage.OutputTokens = int64(md.Usage.OutputTokens)
+			if md.Usage.JSON.OutputTokens.Valid() {
+				accounting.OutputTokens = reportedCount(usage.OutputTokens, true)
+			}
 			emitRuntimeEvent(sink, RuntimeEvent{Type: RuntimeEventUsage, SessionID: sessionID, TurnID: turnID, Usage: TurnUsage{OutputTokens: usage.OutputTokens}})
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return ProviderResult{}, fmt.Errorf("anthropic stream: %w", err)
+		return ProviderResult{Usage: usage, Accounting: &accounting}, fmt.Errorf("anthropic stream: %w", err)
 	}
 
 	var toolCalls []ToolCall
@@ -361,16 +375,13 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 		}
 		toolCalls = append(toolCalls, ToolCall{ID: acc.ID, Name: acc.Name, Args: args})
 	}
-	return ProviderResult{Text: textBuf.String(), ToolCalls: toolCalls, Usage: usage}, nil
+	return ProviderResult{Text: textBuf.String(), ToolCalls: toolCalls, Usage: usage, Accounting: &accounting}, nil
 }
 
 // ChatStream implements StreamingChatProvider for the Anthropic ChatProvider.
 func (p *AnthropicChatProvider) ChatStream(ctx context.Context, messages []LLMMessage, tools []ToolDefinition, opts ChatOptions, onDelta func(text string)) (*LLMResponse, error) {
 	res, err := p.StreamMessages(ctx, messages, tools, opts, "", "", nil, onDelta)
-	if err != nil {
-		return nil, err
-	}
-	return providerResultToLLMResponse(res), nil
+	return providerResultToLLMResponse(res), err
 }
 
 var _ StreamingChatProvider = (*AnthropicChatProvider)(nil)
@@ -482,6 +493,17 @@ func buildAnthropicBetaHeader(opts ChatOptions) string {
 	return strings.Join(headers, ",")
 }
 
+func anthropicUsageAccounting(message anthropic.Message) state.UsageAttempt {
+	u := message.Usage
+	return state.UsageAttempt{
+		Model:               string(message.Model),
+		InputTokens:         reportedCount(u.InputTokens, u.JSON.InputTokens.Valid()),
+		OutputTokens:        reportedCount(u.OutputTokens, u.JSON.OutputTokens.Valid()),
+		CacheReadTokens:     reportedCount(u.CacheReadInputTokens, u.JSON.CacheReadInputTokens.Valid()),
+		CacheCreationTokens: reportedCount(u.CacheCreationInputTokens, u.JSON.CacheCreationInputTokens.Valid()),
+	}
+}
+
 // parseAnthropicSDKResponse converts an SDK response to an LLMResponse.
 func parseAnthropicSDKResponse(resp *anthropic.Message) *LLMResponse {
 	return parseAnthropicSDKResponseWithOptions(resp, ChatOptions{})
@@ -526,7 +548,9 @@ func parseAnthropicSDKResponseWithOptions(resp *anthropic.Message, opts ChatOpti
 	usage.CacheReadTokens = int64(resp.Usage.CacheReadInputTokens)
 	usage.CacheCreationTokens = int64(resp.Usage.CacheCreationInputTokens)
 
+	accounting := anthropicUsageAccounting(*resp)
 	return &LLMResponse{
+		Accounting:       &accounting,
 		Content:          content.String(),
 		ToolCalls:        toolCalls,
 		Usage:            usage,
