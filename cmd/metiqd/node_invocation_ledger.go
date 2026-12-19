@@ -66,6 +66,9 @@ func openNodeInvocationRegistry(dir string) (*nodeInvocationRegistry, error) {
 		default:
 			return nil, fmt.Errorf("invalid node ledger status")
 		}
+		if rec.Args == nil {
+			rec.Args = map[string]any{}
+		}
 		rec.nativeConnection, rec.nativeCredential = restoredNodeRun, row.Credential
 		r.runs[rec.RunID] = rec
 		r.order = append(r.order, rec.RunID)

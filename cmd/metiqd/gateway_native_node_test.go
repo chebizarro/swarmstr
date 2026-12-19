@@ -194,6 +194,19 @@ func TestNodeRejectsPendingPairing(t *testing.T) {
 
 func TestNativeNodeInvocationRestart(t *testing.T) {
 	stateDir := t.TempDir()
+	invoke := func(t *testing.T, f nativeNodeFixture, run string) json.RawMessage {
+		t.Helper()
+		if run != "interrupted" {
+			return f.invoke(t, run, false)
+		}
+		response, err := f.operator.Call(f.ctx, methods.MethodNodeInvoke, nodeParams(map[string]any{
+			"node_id": f.nodeID, "run_id": run, "command": "fixture.capture",
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
 	run := func(t *testing.T) {
 		f := reopenNativeNodeFixture(t, true, stateDir)
 		node, err := f.dial("node", fixtureNodeToken, f.signer)
@@ -206,7 +219,7 @@ func TestNativeNodeInvocationRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, id := range []string{"done", "interrupted"} {
-			f.invoke(t, id, false)
+			invoke(t, f, id)
 			select {
 			case event := <-sub.Events:
 				var ref nodeRunRef
@@ -236,7 +249,7 @@ func TestNativeNodeInvocationRestart(t *testing.T) {
 			{"interrupted", "status", `"error"`},
 		} {
 			var receipt map[string]json.RawMessage
-			if err := json.Unmarshal(f.invoke(t, tc.id, false), &receipt); err != nil || string(receipt[tc.field]) != tc.value {
+			if err := json.Unmarshal(invoke(t, f, tc.id), &receipt); err != nil || string(receipt[tc.field]) != tc.value {
 				t.Fatalf("%s: %s = %s, want %s (%v)", tc.id, tc.field, receipt[tc.field], tc.value, err)
 			}
 		}
@@ -255,7 +268,7 @@ func TestNativeNodeInvocationRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.invoke(t, "done", false)
-		f.invoke(t, "interrupted", false)
+		invoke(t, f, "interrupted")
 		f.invoke(t, "fresh", false)
 		select {
 		case event := <-sub.Events:
