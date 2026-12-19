@@ -1226,3 +1226,18 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
+
+// PutCronRunIndex persists a bounded run index for one job generation.
+func (r *DocsRepository) PutCronRunIndex(ctx context.Context, key string, raw json.RawMessage) error {
+	_, err := r.putStateDoc(ctx, "metiq:cron_runs:"+key, "cron_runs", raw)
+	return err
+}
+
+func (r *DocsRepository) GetCronRunIndex(ctx context.Context, key string) (json.RawMessage, error) {
+	var raw json.RawMessage
+	err := r.getStateDoc(ctx, "metiq:cron_runs:"+key, &raw)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	return raw, err
+}

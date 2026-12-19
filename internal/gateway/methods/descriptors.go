@@ -309,6 +309,8 @@ var exactMethodScopes = map[string]string{
 	MethodCronGet:                     protocol.MethodScopeOperatorRead,
 	MethodCronList:                    protocol.MethodScopeOperatorRead,
 	MethodCronStatus:                  protocol.MethodScopeOperatorRead,
+	MethodCronHistory:                 protocol.MethodScopeOperatorRead,
+	MethodCronAcknowledgeFailure:      protocol.MethodScopeOperatorRead,
 	MethodCronRuns:                    protocol.MethodScopeOperatorRead,
 	MethodChannelsStatus:              protocol.MethodScopeOperatorRead,
 	MethodChannelsStart:               protocol.MethodScopeOperatorAdmin,

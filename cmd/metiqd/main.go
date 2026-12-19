@@ -8046,6 +8046,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if err != nil {
 			return nil, err
 		}
+		if res.Error != "" {
+			return nil, errors.New(res.Error)
+		}
 		return res.Result, nil
 	}
 	controlServices.handlers.cronExecutorMu.Unlock()
@@ -8090,25 +8093,18 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					started := time.Now()
 					jobCtx, cancel := context.WithTimeout(ctx, cfgTimeouts.CronJobExec(configState.Get().CronCfg))
 					defer cancel()
-					_, execErr := func() (any, error) {
-						controlServices.handlers.cronExecutorMu.RLock()
-						exec := controlCronExecutor
-						controlServices.handlers.cronExecutorMu.RUnlock()
-						if exec == nil {
-							return nil, fmt.Errorf("cron executor not ready")
-						}
-						return exec(jobCtx, jobCopy.Method, jobCopy.Params)
-					}()
-					status := "ok"
+					controlServices.handlers.cronExecutorMu.RLock()
+					exec := controlCronExecutor
+					controlServices.handlers.cronExecutorMu.RUnlock()
+					run, execErr := executeRetainedCronRun(ctx, jobCtx, controlServices.session.cronJobs, docsRepo, transcriptRepo, controlAgentJobs, jobCopy, exec)
 					if execErr != nil {
-						status = "error"
 						log.Printf("cron job %s (%s) failed: %v", jobCopy.ID, jobCopy.Method, execErr)
 					}
-					controlServices.session.cronJobs.RecordRun(jobCopy.ID, status, time.Since(started).Milliseconds())
+
 					emitControlWSEvent(gatewayws.EventCronResult, gatewayws.CronResultPayload{
 						TS:         time.Now().UnixMilli(),
 						JobID:      jobCopy.ID,
-						Succeeded:  status == "ok",
+						Succeeded:  run.Status == "ok" && execErr == nil,
 						DurationMS: time.Since(started).Milliseconds(),
 					})
 				}()

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"metiq/internal/canvas"
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
+	"metiq/internal/gateway/sessioncoord"
 	userprofilespkg "metiq/internal/gateway/userprofiles"
 	gatewayws "metiq/internal/gateway/ws"
 	mcppkg "metiq/internal/mcp"
@@ -58,7 +60,10 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	if err := secrets.PutMCPCredential(mcppkg.CredentialKey(remote.ServerConfig), secretspkg.MCPAuthCredential{AccessToken: "fixture-token-never-return"}); err != nil {
 		t.Fatal(err)
 	}
-	profiles := userprofilespkg.NewManager()
+	profiles, err := userprofilespkg.NewManagerAt(filepath.Join(t.TempDir(), "profiles.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := profiles.EnsureForIdentity(hex.EncodeToString(id[:])); err != nil {
 		t.Fatal(err)
 	}
@@ -67,11 +72,26 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	mem.Add(state.MemoryDoc{MemoryID: "catalog-record", Text: "catalog memory"})
-	paritySuccess := map[string]struct{ params, field, value string }{
-		methods.MethodMemoryGet:    {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
-		methods.MethodMemoryStatus: {`{}`, "status", "ready"},
+	transcripts := state.NewTranscriptRepository(store, "catalog-fixture")
+	cronJobs := newCronRegistry()
+	cronJob := cronJobs.Add(methods.CronAddRequest{ID: "catalog-cron", Method: methods.MethodAgent})
+	cronRun := cronRunRecord{RunID: "catalog-run", JobID: cronJob.ID, Status: "error", Started: 123, SessionKey: "catalog-chat", TranscriptID: "catalog-transcript"}
+	if _, err := transcripts.PutEntry(ctx, state.TranscriptEntryDoc{SessionID: cronRun.TranscriptID, EntryID: "input", Role: "user", Text: "catalog cron"}); err != nil {
+		t.Fatal(err)
 	}
-	h := newControlRPCHandler(controlRPCDeps{memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: newRuntimeConfigStore(cfg), docsRepo: repo, transcriptRepo: state.NewTranscriptRepository(store, "catalog-fixture"), canvasHost: canvas.NewHost()})
+	if err := cronJobs.retainRun(ctx, repo, cronJob, cronRun); err != nil {
+		t.Fatal(err)
+	}
+	paritySuccess := map[string]struct {
+		params, field string
+		value         any
+	}{
+		methods.MethodCronHistory:            {`{"id":"catalog-cron","runId":"catalog-run"}`, "messages.0.content", "catalog cron"},
+		methods.MethodCronAcknowledgeFailure: {`{"id":"catalog-cron","failedAtMs":123}`, "acknowledgedAtMs", float64(123)},
+		methods.MethodMemoryGet:              {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
+		methods.MethodMemoryStatus:           {`{}`, "status", "ready"},
+	}
+	h := newControlRPCHandler(controlRPCDeps{cronJobs: cronJobs, sessionCoordinator: sessioncoord.New(repo, nil), memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: newRuntimeConfigStore(cfg), docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
 	names := gatewayWSMethods(cfg)
 	descriptors := methods.MethodDescriptors(names)
 	var dispatched atomic.Int64
@@ -170,7 +190,16 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 				}
 				payload, err = client.Call(ctx, d.Name, json.RawMessage(success.params))
 				var result map[string]any
-				if err != nil || json.Unmarshal(payload, &result) != nil || result[success.field] != success.value || dispatched.Load() != before+2 {
+				decodeErr := json.Unmarshal(payload, &result)
+				actual := result[success.field]
+				if success.field == "messages.0.content" {
+					if msgs, ok := result["messages"].([]any); ok && len(msgs) == 1 {
+						if msg, ok := msgs[0].(map[string]any); ok {
+							actual = msg["content"]
+						}
+					}
+				}
+				if err != nil || decodeErr != nil || !reflect.DeepEqual(actual, success.value) || dispatched.Load() != before+2 {
 					t.Fatalf("success: %s, %v", payload, err)
 				}
 				return

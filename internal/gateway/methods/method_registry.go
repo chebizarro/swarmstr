@@ -170,7 +170,7 @@ var adminDispatchRegistry = []struct {
 		MethodCronUpdate,
 		MethodCronRemove,
 		MethodCronRun,
-		MethodCronRuns,
+		MethodCronRuns, MethodCronHistory, MethodCronAcknowledgeFailure,
 	}},
 	{AdminDispatchExec, []string{
 		MethodExecApprovalsGet,

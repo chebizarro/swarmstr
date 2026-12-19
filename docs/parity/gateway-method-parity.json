@@ -3973,8 +3973,9 @@
     },
     {
       "method": "cron.history",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "cron.history",
+      "notes": "Pages an exact retained native agent execution by runId or runAtMs, never the entire shared session. Non-chat and legacy runs have no transcript binding.",
       "triage": "implement",
       "triage_group": "gateway-lifecycle",
       "workstream": "WS-A"
@@ -4680,8 +4681,9 @@
     },
     {
       "method": "cron.acknowledgeFailure",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "cron.acknowledgeFailure",
+      "notes": "Durably advances the authenticated profile dismissal for an exact failure, or adopts the current mark.",
       "triage": "implement",
       "triage_group": "gateway-lifecycle",
       "workstream": "WS-A"

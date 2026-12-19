@@ -327,11 +327,18 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
+		if _, isWS := gatewayws.PrincipalFromContext(ctx); isWS {
+			out, err := h.runCronFromGateway(ctx, req)
+			return out, true, err
+		}
 		out, err := applyCronRun(h.deps.cronJobs, req)
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: methods.ApplyCompatResponseAliases(out)}, true, nil
+	case methods.MethodCronHistory, methods.MethodCronAcknowledgeFailure:
+		out, err := h.handleCronHistory(ctx, in, method)
+		return out, true, err
 	case methods.MethodCronRuns:
 		req, err := methods.DecodeCronRunsParams(in.Params)
 		if err != nil {

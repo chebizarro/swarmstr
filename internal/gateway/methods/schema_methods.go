@@ -325,6 +325,8 @@ const (
 	MethodCronRemove               = "cron.remove"
 	MethodCronRun                  = "cron.run"
 	MethodCronRuns                 = "cron.runs"
+	MethodCronHistory              = "cron.history"
+	MethodCronAcknowledgeFailure   = "cron.acknowledgeFailure"
 	MethodExecApprovalsGet         = "exec.approvals.get"
 	MethodExecApprovalsSet         = "exec.approvals.set"
 	MethodExecApprovalsNodeGet     = "exec.approvals.node.get"
