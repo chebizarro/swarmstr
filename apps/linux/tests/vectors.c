@@ -1,4 +1,5 @@
 #include "private.h"
+#include <glib/gstdio.h>
 #include <sodium.h>
 #include <string.h>
 
@@ -85,6 +86,32 @@ static void codec(void)
     g_assert_null(metiq_client_new(&(MetiqClientOptions){.endpoint = "ws://192.0.2.1/ws"}, NULL, NULL));
 }
 
+static void persistent_profiles(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree gchar *dir = g_dir_make_tmp("metiq-profiles-XXXXXX", &error);
+    g_assert_no_error(error);
+    const gchar *id = "01b79de5-8b9e-448e-a12a-8449bc42dca0";
+    g_autoptr(json_t) row = json_pack("{s:i,s:s,s:s,s:s,s:s}", "schema_version", 1,
+        "id", id, "transport", "local", "endpoint", "ws://[::1]:1338", "credential_ref",
+        "42c3d06f-a731-42af-9012-9ef28856ba00");
+    g_autoptr(MetiqProfileStore) store = metiq_profile_store_new_directory(dir, &error);
+    g_assert_no_error(error);
+    g_assert_true(metiq_profile_store_save(store, row, &error));
+    g_assert_no_error(error);
+    g_clear_pointer(&store, metiq_profile_store_free);
+    store = metiq_profile_store_new_directory(dir, &error);
+    g_assert_no_error(error);
+    g_autoptr(json_t) reloaded = metiq_profile_store_load(store, id, &error);
+    g_assert_no_error(error);
+    g_assert_true(json_equal(row, reloaded));
+    g_assert_true(metiq_profile_store_remove(store, id, &error));
+    g_assert_no_error(error);
+    g_assert_null(metiq_profile_store_load(store, id, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -93,5 +120,6 @@ int main(int argc, char **argv)
     g_test_add_func("/v4/vectors/device-v3", signing);
     g_test_add_func("/v4/vectors/fips", fips);
     g_test_add_func("/v4/codec", codec);
+    g_test_add_func("/v4/profile-store/persistent", persistent_profiles);
     return g_test_run();
 }

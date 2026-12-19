@@ -34,6 +34,20 @@ MetiqVault *metiq_vault_ref(MetiqVault *vault);
 void metiq_vault_unref(MetiqVault *vault);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(MetiqVault, metiq_vault_unref)
 
+/* Non-secret native-profile.schema.json records. Use on one owning thread.
+ * The file backend requires an absolute app-private directory. JSON inputs
+ * are borrowed, loaded records owned by caller; missing is G_IO_ERROR_NOT_FOUND.
+ * Saves are insert-or-identical; a new trust binding requires a new ID.
+ * Removing a profile does not remove credentials or revoke pairing. */
+typedef struct _MetiqProfileStore MetiqProfileStore;
+MetiqProfileStore *metiq_profile_store_new_memory(void);
+MetiqProfileStore *metiq_profile_store_new_directory(const gchar *, GError **);
+void metiq_profile_store_free(MetiqProfileStore *);
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(MetiqProfileStore, metiq_profile_store_free)
+gboolean metiq_profile_store_save(MetiqProfileStore *, const json_t *, GError **);
+json_t *metiq_profile_store_load(MetiqProfileStore *, const gchar *id, GError **);
+gboolean metiq_profile_store_remove(MetiqProfileStore *, const gchar *id, GError **);
+
 typedef struct {
     const gchar *endpoint, *profile;
     const gchar *client_id, *version, *platform, *device_family, *mode;
@@ -71,6 +85,12 @@ const json_t *metiq_client_hello(MetiqClient *); /* borrowed; excludes device to
 void metiq_client_call_async(MetiqClient *, guint64 generation, const gchar *method,
                              const json_t *params, GCancellable *, GAsyncReadyCallback, gpointer);
 json_t *metiq_client_call_finish(MetiqClient *, GAsyncResult *, GError **);
+
+/* After the capture adapter has completed cancellation, report it over the
+ * original node generation. Use call_finish and check the receipt before close.
+ * Do not pass the capture's already-cancelled cancellable to this report. */
+void metiq_client_report_cancelled_capture_async(MetiqClient *, guint64 generation,
+    const gchar *node_id, const gchar *run_id, GCancellable *, GAsyncReadyCallback, gpointer);
 
 /* One aggregate subscription per generation, installed before the request goes
  * out. "available" notifies after ACK; drain with pop (also check immediately

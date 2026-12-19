@@ -114,6 +114,7 @@ static void pending_free(Pending *p)
     g_clear_object(&p->sub);
     g_free(p);
 }
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(Pending, pending_free)
 
 static void metiq_client_init(MetiqClient *self)
 {
@@ -447,17 +448,24 @@ static gboolean history_legacy(const char *method, const json_t *payload)
 static void response(MetiqClient *self, json_t *frame)
 {
     const char *id = str(frame, "id");
-    Pending *pending = g_hash_table_lookup(self->pending, id);
-    if (!pending) {
+    gpointer key = NULL, entry = NULL;
+    if (!g_hash_table_steal_extended(self->pending, id, &key, &entry)) {
         fail(self, METIQ_ERROR_PROTOCOL, "unexpected response ID; resync required");
         return;
     }
+    g_free(key);
+    g_autoptr(Pending) pending = entry;
+    self->pending_bytes -= pending->bytes;
+    drop_source(&pending->cancel);
+    guint64 generation = self->generation;
+    /* GTask may run the completion on this context immediately. In
+     * particular, Quit closes from a result callback: do not leave its
+     * completed task in the generation's table for close to fail again. */
     if (pending->task && g_task_return_error_if_cancelled(pending->task)) {
-        g_clear_object(&pending->task);
-        if (pending->sub) {
+        if (pending->sub && metiq_client_is_current(self, generation)) {
             fail(self, METIQ_ERROR_PROTOCOL, "subscription outcome unknown; resync required");
-            return;
         }
+        return;
     }
     if (pending->task) {
         const char *method = g_task_get_task_data(pending->task);
@@ -466,6 +474,8 @@ static void response(MetiqClient *self, json_t *frame)
         const json_t *payload = get(frame, "payload");
         if (ok && schema && !valid(schema, payload) && !history_legacy(method, payload)) {
             fail(self, METIQ_ERROR_PROTOCOL, "invalid response payload; resync required");
+            g_task_return_new_error(pending->task, METIQ_ERROR, METIQ_ERROR_INDETERMINATE,
+                                    "request sent; outcome indeterminate");
             return;
         }
         if (!pending->sub) {
@@ -476,6 +486,8 @@ static void response(MetiqClient *self, json_t *frame)
                                     "gateway rejected subscription");
         } else if (!subscription_ack(pending->sub, get(payload, "events"))) {
             fail(self, METIQ_ERROR_PROTOCOL, "subscription acknowledgement mismatch; resync required");
+            g_task_return_new_error(pending->task, METIQ_ERROR, METIQ_ERROR_INDETERMINATE,
+                                    "subscription sent; outcome indeterminate");
             return;
         } else {
             /* Record the ACK on receipt, before another push can invalidate
@@ -484,8 +496,6 @@ static void response(MetiqClient *self, json_t *frame)
             g_task_return_pointer(pending->task, g_object_ref(pending->sub), g_object_unref);
         }
     }
-    self->pending_bytes -= pending->bytes;
-    g_hash_table_remove(self->pending, id);
 }
 
 static void event(MetiqClient *self, json_t *frame, gsize bytes)
@@ -672,6 +682,19 @@ void metiq_client_close(MetiqClient *self)
     fail(self, METIQ_ERROR_CLOSED, "closed");
 }
 
+void metiq_client_report_cancelled_capture_async(MetiqClient *self, guint64 generation,
+    const gchar *node_id, const gchar *run_id, GCancellable *cancel, GAsyncReadyCallback cb, gpointer data)
+{
+    if (!node_id || !*node_id || !run_id || !*run_id) {
+        g_autoptr(GTask) task = g_task_new(self, cancel, cb, data);
+        g_task_return_new_error(task, METIQ_ERROR, METIQ_ERROR_PROTOCOL, "capture result requires node and run IDs");
+        return;
+    }
+    g_autoptr(json_t) params = json_pack("{s:s,s:s,s:s,s:s}", "node_id", node_id,
+                                        "run_id", run_id, "status", "cancelled", "error", "cancelled");
+    metiq_client_call_async(self, generation, "node.invoke.result", params, cancel, cb, data);
+}
+
 guint metiq_client_retry_delay_ms(MetiqClient *self)
 {
     return (guint)MAX(0, (self->retry_at - g_get_monotonic_time() + 999) / 1000);
@@ -693,9 +716,11 @@ static gboolean pending_cancelled(GCancellable *cancel G_GNUC_UNUSED, gpointer d
     drop_source(&p->cancel);
     if (p->task) {
         g_autoptr(MetiqClient) self = g_object_ref(p->client);
-        g_task_return_new_error(p->task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "waiter cancelled after send");
-        g_clear_object(&p->task);
-        if (p->sub)
+        guint64 generation = self->generation;
+        gboolean subscription = p->sub != NULL;
+        g_autoptr(GTask) task = g_steal_pointer(&p->task);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "waiter cancelled after send");
+        if (subscription && metiq_client_is_current(self, generation))
             fail(self, METIQ_ERROR_PROTOCOL, "subscription outcome unknown; resync required");
     }
     /* Keep a bounded tombstone until the server answers. */

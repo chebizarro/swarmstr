@@ -12,6 +12,7 @@ schema = custom_target('embedded gateway schema',
 client_inc = include_directories('src/client')
 client = library('metiq-client', schema,
   'src/client/client.c', 'src/client/codec.c', 'src/client/identity.c', 'src/client/vault.c', 'src/client/read-model.c',
+  'src/client/profile-store.c',
   include_directories: client_inc,
   dependencies: [gio, soup, jansson, sodium, secret], install: true)
 install_headers('src/client/metiq-client.h', subdir: 'metiq')

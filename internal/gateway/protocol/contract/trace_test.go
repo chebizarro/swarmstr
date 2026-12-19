@@ -23,6 +23,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/google/jsonschema-go/jsonschema"
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/protocol/contractfixture"
@@ -300,15 +301,27 @@ func runClientTrace(t *testing.T, path string, server map[int][]traceStep, steps
 		if !filepath.IsAbs(swift) {
 			t.Fatal("Swift runner path must be absolute")
 		}
-		out, err := exec.CommandContext(ctx, swift, "trace", "ws"+strings.TrimPrefix(httpd.URL, "http"), path).CombinedOutput()
-		if err != nil {
-			select {
-			case o := <-done:
-				t.Logf("server generation %d: %v", o.generation, o.err)
-			default:
+		// Each restart boundary ends the first runner process. Only fixture
+		// indices (not app state or generation-owned data) cross the boundary.
+		run := func(start, end int) {
+			out, err := exec.CommandContext(ctx, swift, "trace", endpoint, path, strconv.Itoa(start), strconv.Itoa(end)).CombinedOutput()
+			if err != nil {
+				select {
+				case o := <-done:
+					t.Logf("server generation %d: %v", o.generation, o.err)
+				default:
+				}
+				t.Fatalf("Swift trace: %v\n%s", err, out)
 			}
-			t.Fatalf("Swift trace: %v\n%s", err, out)
 		}
+		start := 0
+		for i, step := range steps {
+			if step.Op == "restart" {
+				run(start, i)
+				start = i + 1
+			}
+		}
+		run(start, len(steps))
 	} else if native {
 		driveNativeTrace(t, ctx, endpoint, steps, observations)
 	} else {
@@ -346,6 +359,14 @@ func driveGoTrace(t *testing.T, ctx context.Context, endpoint string, steps []tr
 		err error
 	}
 	calls := map[string]<-chan callOutcome{}
+	profiles := map[string]json.RawMessage{}
+	var captureCancel context.CancelFunc
+	var capture context.Context
+	var captureOwner *metiqclient.Client
+	var captureIDs struct {
+		Node string `json:"node_id"`
+		Run  string `json:"run_id"`
+	}
 	defer func() {
 		if c != nil {
 			c.Close()
@@ -354,6 +375,41 @@ func driveGoTrace(t *testing.T, ctx context.Context, endpoint string, steps []tr
 	generation := 0
 	for i, s := range steps {
 		switch s.Op {
+		case "profileSave", "profileLoad", "profileRemove":
+			checkProfileStep(t, profiles, s)
+		case "restart":
+			if c == nil || c.State().Err == nil || len(calls) != 0 {
+				t.Fatal("restart requires a closed connection and no pending calls")
+			}
+			c, first, sub, previous = nil, nil, nil, nil
+			preview = metiqclient.ChatPreview{}
+			clear(profiles)
+		case "capture":
+			if capture != nil || c.Features().Role != "node" || json.Unmarshal(s.Params, &captureIDs) != nil ||
+				captureIDs.Node == "" || captureIDs.Run == "" {
+				t.Fatal("invalid fixture capture")
+			}
+			capture, captureCancel = context.WithCancel(ctx)
+			captureOwner = c
+			defer captureCancel()
+		case "quitCapture":
+			if capture == nil || capture.Err() != nil || captureOwner != c {
+				t.Fatal("no active capture at Quit")
+			}
+			captureCancel()
+			<-capture.Done()
+			params, err := json.Marshal(methods.NodeResultRequest{
+				NodeID: captureIDs.Node, RunID: captureIDs.Run, Status: "cancelled", Error: "cancelled",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := c.Call(ctx, "node.invoke.result", params)
+			traceWantError(t, "", err)
+			checkCancelledCaptureReceipt(t, raw, captureIDs.Node, captureIDs.Run)
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
 		case "dial":
 			generation++
 			role := s.Role
@@ -409,6 +465,7 @@ func driveGoTrace(t *testing.T, ctx context.Context, endpoint string, steps []tr
 		case "await":
 			select {
 			case result := <-calls[s.ID]:
+				delete(calls, s.ID)
 				traceWantError(t, s.Error, result.err)
 				if s.Payload != nil && !sameJSON(result.raw, s.Payload) {
 					t.Fatalf("step %d: got %s, want %s", i, result.raw, s.Payload)
@@ -464,6 +521,9 @@ func driveGoTrace(t *testing.T, ctx context.Context, endpoint string, steps []tr
 			if s.Error == "resync" && !errors.Is(c.State().Err, metiqclient.ErrResync) {
 				t.Fatalf("expected resync: %+v", c.State())
 			}
+			if s.Error == "closed" && !errors.Is(c.State().Err, metiqclient.ErrClosed) {
+				t.Fatalf("expected local close: %+v", c.State())
+			}
 			if s.Error == "overflow" && (!errors.Is(c.State().Err, metiqclient.ErrResync) || !errors.Is(c.State().Err, metiqclient.ErrOverflow)) {
 				t.Fatalf("expected overflow/resync: %+v", c.State())
 			}
@@ -482,6 +542,62 @@ func driveGoTrace(t *testing.T, ctx context.Context, endpoint string, steps []tr
 		default:
 			t.Fatalf("unknown client op %q", s.Op)
 		}
+	}
+}
+
+func checkCancelledCaptureReceipt(t *testing.T, raw json.RawMessage, node, run string) {
+	t.Helper()
+	var receipt struct {
+		OK bool
+		methods.NodeResultRequest
+	}
+	if json.Unmarshal(raw, &receipt) != nil || !receipt.OK || receipt.RunID != run ||
+		receipt.NodeID != node || receipt.Status != "cancelled" || receipt.Error != "cancelled" {
+		t.Fatalf("invalid cancellation receipt: %s", raw)
+	}
+}
+
+// Go is a schema reference here, not a third desktop profile store.
+func checkProfileStep(t *testing.T, profiles map[string]json.RawMessage, s traceStep) {
+	t.Helper()
+	got := ""
+	switch s.Op {
+	case "profileSave":
+		raw, err := contractfixture.Read("native-profile.schema.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema jsonschema.Schema
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := schema.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var row any
+		if json.Unmarshal(s.Params, &row) != nil || resolved.Validate(row) != nil {
+			got = "profile"
+		} else {
+			id := row.(map[string]any)["id"].(string)
+			if previous := profiles[id]; previous != nil && !sameJSON(previous, s.Params) {
+				got = "profile"
+			} else {
+				profiles[id] = s.Params
+			}
+		}
+	case "profileLoad":
+		row, ok := profiles[s.ID]
+		if !ok {
+			got = "profile-not-found"
+		} else if !sameJSON(row, s.Payload) {
+			t.Fatalf("profile load: want %s, got %s", s.Payload, row)
+		}
+	case "profileRemove":
+		delete(profiles, s.ID)
+	}
+	if got != s.Error {
+		t.Fatalf("%s: want %q, got %q", s.Op, s.Error, got)
 	}
 }
 
