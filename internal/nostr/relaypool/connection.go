@@ -1,0 +1,562 @@
+package relaypool
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	nostr "fiatjaf.com/nostr"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+)
+
+const (
+	idleLifetime        = time.Minute
+	ioWatchdog          = 10 * time.Second
+	reconnectMin        = 250 * time.Millisecond
+	reconnectMax        = 30 * time.Second
+	subscriptionBuffer  = 2048
+	maxQueuedFrameBytes = 16 << 20
+)
+
+type endpoint struct {
+	pool     *Pool
+	url      string
+	mu       sync.Mutex
+	conn     *connection
+	dialing  *dialAttempt
+	failures int
+	retryAt  time.Time
+}
+
+type dialAttempt struct {
+	done chan struct{}
+	conn *connection
+	err  error
+}
+
+func (p *Pool) endpoint(url string) *endpoint {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e := p.endpoints[url]; e != nil {
+		return e
+	}
+	e := &endpoint{pool: p, url: url}
+	p.endpoints[url] = e
+	return e
+}
+
+func (e *endpoint) acquire(ctx context.Context) (*connection, error) {
+	for {
+		e.mu.Lock()
+		if err := e.pool.ctx.Err(); err != nil {
+			e.mu.Unlock()
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			e.mu.Unlock()
+			return nil, err
+		}
+		c := e.conn
+		if c == nil {
+			a := e.dialing
+			if a == nil {
+				a = &dialAttempt{done: make(chan struct{})}
+				e.dialing = a
+				delay := time.Until(e.retryAt)
+				if !e.pool.start(func() { e.connect(a, delay) }) {
+					e.dialing = nil
+					e.mu.Unlock()
+					return nil, e.pool.ctx.Err()
+				}
+			}
+			e.mu.Unlock()
+			select {
+			case <-a.done:
+				if a.err != nil {
+					return nil, a.err
+				}
+				c = a.conn
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-e.pool.ctx.Done():
+				return nil, e.pool.ctx.Err()
+			}
+		} else {
+			e.mu.Unlock()
+		}
+		if c.retain() {
+			return c, nil
+		}
+		select {
+		case <-c.done: // The slot is retired before attempting another dial.
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-e.pool.ctx.Done():
+			return nil, e.pool.ctx.Err()
+		}
+	}
+}
+
+// The slot has exactly one dialing attempt or one active socket. A replacement
+// is not published until the old reader has closed its socket and retired it.
+func (e *endpoint) connect(a *dialAttempt, delay time.Duration) {
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-e.pool.ctx.Done():
+		}
+	}
+	ctx, cancel := context.WithTimeout(e.pool.ctx, ioWatchdog)
+	wire, err := dial(ctx, e.url)
+	cancel()
+	e.mu.Lock()
+	e.dialing = nil
+	if err != nil {
+		a.err = fmt.Errorf("connect relay %s: %w", e.url, err)
+		e.scheduleRetry()
+		close(a.done)
+		e.mu.Unlock()
+		return
+	}
+	ctx, cancel = context.WithCancel(e.pool.ctx)
+	c := &connection{endpoint: e, socket: wire.conn, ctx: ctx, cancel: cancel, done: make(chan struct{}),
+		writeSlot: make(chan struct{}, 1), pending: make(map[nostr.ID]*pendingOK),
+		subs: make(map[string]chan subFrame), challengeChanged: make(chan struct{}),
+		auth: make(map[string]*authAttempt)}
+	c.armIdle()
+	e.conn = c
+	a.conn = c
+	close(a.done)
+	e.mu.Unlock()
+
+	connectedAt := time.Now()
+	err = c.readLoop()
+	c.cancel()
+	_ = c.socket.CloseNow()
+	c.mu.Lock()
+	if c.idle != nil {
+		c.idle.Stop()
+	}
+	idleClose := c.idleClose
+	c.err = fmt.Errorf("relay %s disconnected: %w", e.url, err)
+	for _, pending := range c.pending {
+		pending.err = c.err
+		close(pending.done)
+	}
+	clear(c.pending)
+	clear(c.subs)
+	c.mu.Unlock()
+
+	e.mu.Lock()
+	e.conn = nil
+	// A healthy generation resets the connection's failure streak. Short
+	// connect/drop cycles keep backing off even if a relay sent EOSE first.
+	if idleClose {
+		e.failures = 0
+		e.retryAt = time.Time{}
+	} else {
+		if time.Since(connectedAt) >= reconnectMax {
+			e.failures = 0
+		}
+		e.scheduleRetry()
+	}
+	close(c.done)
+	e.mu.Unlock()
+}
+
+// Called with endpoint.mu held. Full jitter within the upper half of each
+// exponential interval avoids synchronized reconnects and zero-delay loops.
+func (e *endpoint) scheduleRetry() {
+	ceiling := min(reconnectMax, reconnectMin<<min(e.failures, 8))
+	e.failures = min(e.failures+1, 8)
+	e.retryAt = time.Now().Add(ceiling/2 + rand.N(ceiling/2))
+}
+
+type connection struct {
+	endpoint  *endpoint
+	socket    *websocket.Conn
+	ctx       context.Context
+	cancel    context.CancelFunc
+	done      chan struct{}
+	err       error // set before done closes
+	nextID    atomic.Uint64
+	writeSlot chan struct{}
+
+	mu               sync.Mutex
+	pending          map[nostr.ID]*pendingOK
+	subs             map[string]chan subFrame
+	challenge        string
+	challengeChanged chan struct{}
+	auth             map[string]*authAttempt
+	queuedBytes      int // guarded by mu, including all subscription mailboxes
+	users            int
+	idle             *time.Timer
+	idleGeneration   uint64
+	idleClose        bool
+}
+
+func (c *connection) retain() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		return false
+	}
+	c.users++
+	if c.idle != nil {
+		c.idleGeneration++
+		c.idle.Stop()
+		c.idle = nil
+	}
+	return true
+}
+
+func (c *connection) release() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.users--
+	if c.users == 0 && c.ctx.Err() == nil {
+		c.armIdle()
+	}
+}
+
+// Called before publication or under mu. The generation fences a timer whose
+// callback was already scheduled when a new operation stopped the timer.
+func (c *connection) armIdle() {
+	c.idleGeneration++
+	generation := c.idleGeneration
+	c.idle = time.AfterFunc(idleLifetime, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.idleGeneration == generation && c.users == 0 && c.ctx.Err() == nil {
+			c.idleClose = true
+			c.cancel()
+		}
+	})
+}
+
+type pendingOK struct {
+	done    chan struct{}
+	ack     nostr.OKEnvelope
+	err     error
+	waiters int // guarded by connection.mu
+}
+
+type authAttempt struct {
+	done   chan struct{}
+	err    error
+	cancel context.CancelFunc
+}
+
+type subFrame struct {
+	label  string
+	fields []json.RawMessage
+	size   int
+}
+
+func (c *connection) readLoop() error {
+	for {
+		label, fields, err := readFrame(c.ctx, c.socket)
+		if err != nil {
+			return err
+		}
+		switch label {
+		case "OK":
+			ack, err := readProtectedOK(fields)
+			if err != nil {
+				return err
+			}
+			c.mu.Lock()
+			if p := c.pending[ack.EventID]; p != nil {
+				delete(c.pending, ack.EventID)
+				p.ack = ack
+				close(p.done)
+			}
+			c.mu.Unlock()
+		case "AUTH":
+			challenge, err := readChallenge(fields)
+			if err != nil {
+				return err
+			}
+			c.mu.Lock()
+			if c.challenge != challenge {
+				if attempt := c.auth[c.challenge]; attempt != nil {
+					attempt.cancel()
+				}
+				c.challenge = challenge
+				close(c.challengeChanged)
+				c.challengeChanged = make(chan struct{})
+			}
+			c.mu.Unlock()
+		case "EVENT", "EOSE", "CLOSED":
+			var id string
+			if len(fields) < 2 || json.Unmarshal(fields[1], &id) != nil {
+				continue
+			}
+			size := len(fields) * 24
+			for _, field := range fields {
+				size += len(field)
+			}
+			c.mu.Lock()
+			if target := c.subs[id]; target != nil {
+				if c.queuedBytes+size > maxQueuedFrameBytes || len(target) == cap(target) {
+					c.mu.Unlock()
+					// Never block the shared reader behind an application handler or
+					// silently drop a frame. Live subscriptions replay from their cursor.
+					return fmt.Errorf("subscription %s receive buffer full", id)
+				}
+				target <- subFrame{label, fields, size}
+				c.queuedBytes += size
+			}
+			c.mu.Unlock()
+		}
+	}
+}
+
+func (c *connection) write(ctx context.Context, frame any) error {
+	// A canceled caller waiting for the writer must not close the shared
+	// socket. Only socket IO uses the connection-scoped failure watchdog.
+	select {
+	case c.writeSlot <- struct{}{}:
+	case <-c.ctx.Done():
+		return c.disconnectError()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-c.writeSlot }()
+	if c.ctx.Err() != nil {
+		return c.disconnectError()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	wireCtx, cancel := context.WithTimeout(c.ctx, ioWatchdog)
+	defer cancel()
+	if err := wsjson.Write(wireCtx, c.socket, frame); err != nil {
+		c.cancel()
+		return fmt.Errorf("write relay %s: %w", c.endpoint.url, err)
+	}
+	return nil
+}
+
+func (c *connection) disconnectError() error {
+	<-c.done
+	return c.err
+}
+
+func (c *connection) exchange(ctx context.Context, id nostr.ID, frame any) (nostr.OKEnvelope, error) {
+	if err := ctx.Err(); err != nil {
+		return nostr.OKEnvelope{}, err
+	}
+	c.mu.Lock()
+	if c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return nostr.OKEnvelope{}, c.disconnectError()
+	}
+	p := c.pending[id]
+	leader := p == nil
+	if leader {
+		p = &pendingOK{done: make(chan struct{})}
+		c.pending[id] = p
+	}
+	p.waiters++
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		p.waiters--
+		if p.waiters == 0 && c.pending[id] == p {
+			delete(c.pending, id)
+		}
+		c.mu.Unlock()
+	}()
+	if leader {
+		// Concurrent callers publishing the very same event share its single OK.
+		// Don't let the first caller cancel a write that another still needs.
+		writeCtx := c.ctx
+		if _, auth := frame.(nostr.AuthEnvelope); auth {
+			writeCtx = ctx
+		}
+		if err := c.write(writeCtx, frame); err != nil {
+			c.mu.Lock()
+			if c.pending[id] == p {
+				delete(c.pending, id)
+				p.err = err
+				close(p.done)
+			}
+			c.mu.Unlock()
+		}
+	}
+	select {
+	case <-p.done:
+		return p.ack, p.err
+	case <-ctx.Done():
+		// An ACK already read wins over concurrent cancellation.
+		select {
+		case <-p.done:
+			return p.ack, p.err
+		default:
+			return nostr.OKEnvelope{}, ctx.Err()
+		}
+	}
+}
+
+func (c *connection) authenticate(ctx context.Context, sign func(context.Context, *nostr.Event) error) error {
+	ctx, cancel := context.WithTimeout(ctx, ioWatchdog)
+	defer cancel()
+	for {
+		c.mu.Lock()
+		challenge, changed := c.challenge, c.challengeChanged
+		var attempt *authAttempt
+		if challenge != "" {
+			attempt = c.auth[challenge]
+			if attempt == nil {
+				authCtx, stop := context.WithTimeout(c.ctx, ioWatchdog)
+				attempt = &authAttempt{done: make(chan struct{}), cancel: stop}
+				c.auth[challenge] = attempt
+				if !c.endpoint.pool.start(func() { c.signChallenge(authCtx, challenge, attempt, sign) }) {
+					stop()
+					attempt.err = context.Canceled
+					close(attempt.done)
+				}
+			}
+		}
+		c.mu.Unlock()
+		if attempt == nil {
+			select {
+			case <-changed:
+				continue
+			case <-c.done:
+				return c.err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		select {
+		case <-changed:
+			continue
+		case <-c.done:
+			return c.err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-attempt.done:
+			// A newer challenge observed while this exchange was outstanding
+			// invalidates the old outcome for reissuing application frames.
+			select {
+			case <-changed:
+				continue
+			default:
+				return attempt.err
+			}
+		}
+	}
+}
+
+func (c *connection) signChallenge(ctx context.Context, challenge string, a *authAttempt, sign func(context.Context, *nostr.Event) error) {
+	defer close(a.done)
+	defer a.cancel()
+	evt := nostr.Event{Kind: nostr.KindClientAuthentication, CreatedAt: nostr.Now(),
+		Tags: nostr.Tags{{"relay", c.endpoint.url}, {"challenge", challenge}}}
+	if err := sign(ctx, &evt); err != nil {
+		a.err = fmt.Errorf("sign AUTH: %w", err)
+		return
+	}
+	ack, err := c.exchange(ctx, evt.ID, nostr.AuthEnvelope{Event: evt})
+	if err != nil {
+		a.err = err
+		return
+	}
+	if !ack.OK {
+		a.err = fmt.Errorf("relay AUTH rejected: %s", ack.Reason)
+	}
+}
+
+func (c *connection) subscribe(ctx context.Context, f nostr.Filter, receive func(*nostr.Event) bool) error {
+	id := fmt.Sprintf("sub:%d", c.nextID.Add(1))
+	frames := make(chan subFrame, subscriptionBuffer)
+	c.mu.Lock()
+	if c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return c.disconnectError()
+	}
+	c.subs[id] = frames
+	c.mu.Unlock()
+	sendClose := false
+	defer func() {
+		c.mu.Lock()
+		delete(c.subs, id)
+		// Only the reader and this cleanup touch the mailbox and both
+		// serialize registration, enqueue and retirement under mu.
+		for len(frames) > 0 {
+			c.queuedBytes -= (<-frames).size
+		}
+		c.mu.Unlock()
+		if sendClose && c.ctx.Err() == nil {
+			cleanup, cancel := context.WithTimeout(c.ctx, ioWatchdog)
+			defer cancel()
+			_ = c.write(cleanup, nostr.CloseEnvelope(id))
+		}
+	}()
+	if err := c.write(ctx, nostr.ReqEnvelope{SubscriptionID: id, Filters: []nostr.Filter{f}}); err != nil {
+		return err
+	}
+	sendClose = true
+	var eose bool
+	for {
+		frame, err := c.nextFrame(ctx, frames)
+		if err != nil {
+			return err
+		}
+		switch frame.label {
+		case "CLOSED":
+			sendClose = false
+			return readClosed(id, frame.fields)
+		case "EOSE":
+			if !eose && !receive(nil) {
+				return nil
+			}
+			eose = true
+		case "EVENT":
+			if evt := readMatchingEvent(frame.fields, f); evt != nil && !receive(evt) {
+				return nil
+			}
+		}
+	}
+}
+
+func (c *connection) nextFrame(ctx context.Context, frames <-chan subFrame) (subFrame, error) {
+	if err := ctx.Err(); err != nil {
+		return subFrame{}, err
+	}
+	select {
+	case frame := <-frames:
+		return c.takeFrame(frame), nil
+	case <-ctx.Done():
+		return subFrame{}, ctx.Err()
+	case <-c.done:
+		// Preserve frames read before EOF, including an explicit CLOSED.
+		select {
+		case frame := <-frames:
+			return c.takeFrame(frame), nil
+		default:
+			return subFrame{}, c.err
+		}
+	}
+}
+
+func (c *connection) takeFrame(frame subFrame) subFrame {
+	c.mu.Lock()
+	c.queuedBytes -= frame.size
+	c.mu.Unlock()
+	return frame
+}
+
+func (c *connection) disconnected() bool { return c.ctx.Err() != nil }
+
+var errPoolClosed = errors.New("relay pool closed")

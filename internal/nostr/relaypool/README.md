@@ -1,10 +1,20 @@
 # Relay outcomes
 
 Metiq's pool uses the same wire parser as its protected NIP-78 connection.
-Ordinary pool operations own a socket per relay and operation; they do not call
-the pinned `nostr.Relay.Publish` or `Auth`. There is no shared OK callback map
-to reset on disconnect. NIP-77 still uses the pinned client for NEG negotiation
-only; its ordinary transfers use this transport.
+Each pool shares one socket per normalized relay URL across ordinary REQs and
+publishes. A single reader routes subscription frames by subscription ID and OKs
+by event ID. Disconnect resolves and clears pending OKs under the same mutex as
+the reader; the pinned `nostr.Relay.Publish` and `Auth` are not used. NIP-77 still
+uses the pinned client for NEG negotiation only.
+
+After a disconnect, a shared dial attempt uses capped, jittered exponential
+backoff. Live subscriptions re-REQ with their own last delivered timestamp minus
+a two-second overlap, bounded below by the original `since`; event IDs suppress
+replayed events. In-flight publishes fail rather than being resent ambiguously.
+Sockets with no active operations are retained for one minute for reuse.
+`Pool.Close` cancels connection IO and waits for its workers. The reader never
+waits for a subscription consumer: if delivery buffers fill, it disconnects with
+an explicit error so live subscriptions can replay from their cursors.
 
 - `auth-required:`: sign the challenge for that relay on the same connection,
   wait for the matching positive AUTH OK, and reissue the operation once.

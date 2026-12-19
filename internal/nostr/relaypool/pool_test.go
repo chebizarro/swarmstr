@@ -97,6 +97,7 @@ func TestExtendedClosedAuthRetry(t *testing.T) {
 	if _, ok := <-events; ok {
 		t.Fatal("unexpected event")
 	}
+	p.Close("finish fixture")
 	<-script
 }
 

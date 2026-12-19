@@ -273,7 +273,7 @@ func TestConnectBunkerSurvivesHandshakeContextCancellation(t *testing.T) {
 }
 
 func TestNostrConnectFlowValidatesSecretAndDiscoversSigner(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	handler := newLocalKeyer(nostr.Generate())
 	user := newLocalKeyer(nostr.Generate())
@@ -290,11 +290,6 @@ func TestNostrConnectFlowValidatesSecretAndDiscoversSigner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, response, err := server.HandleNostrConnectURL(ctx, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	result := make(chan *Client, 1)
 	errCh := make(chan error, 1)
 	go func() {
@@ -305,9 +300,21 @@ func TestNostrConnectFlowValidatesSecretAndDiscoversSigner(t *testing.T) {
 		}
 		result <- client
 	}()
-	<-transport.subscribed
+	select {
+	case <-transport.subscribed:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Sign only after the subscription's since boundary exists. Preparing
+	// this response earlier can miss the filter across a clock-second edge.
+	_, response, err := server.HandleNostrConnectURL(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
 	transport.Inject(response)
 	select {
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	case err := <-errCh:
 		t.Fatal(err)
 	case client := <-result:

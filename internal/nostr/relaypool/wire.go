@@ -155,33 +155,14 @@ func (r *ProtectedRelay) subscribe(ctx context.Context, id string, filter nostr.
 		}
 		switch label {
 		case "CLOSED":
-			if len(fields) < 3 || len(fields) > 4 {
-				return fmt.Errorf("invalid CLOSED frame")
-			}
-			c := &RelayClosedError{Subscription: sub}
-			var reason *string
-			if err := json.Unmarshal(fields[2], &reason); err != nil || reason == nil {
-				return fmt.Errorf("invalid CLOSED reason")
-			}
-			c.Reason = *reason
-			if prefix, _, ok := strings.Cut(c.Reason, ":"); ok {
-				c.Prefix = prefix
-			}
-			if len(fields) == 4 {
-				c.Parameter = fields[3]
-			}
-			return c
+			return readClosed(sub, fields)
 		case "EOSE":
 			if !eose && !receive(nil) {
 				return finish()
 			}
 			eose = true
 		case "EVENT":
-			var evt nostr.Event
-			if len(fields) != 3 || json.Unmarshal(fields[2], &evt) != nil || !evt.CheckID() || !evt.VerifySignature() || !filter.Matches(evt) {
-				continue
-			}
-			if !receive(&evt) {
+			if evt := readMatchingEvent(fields, filter); evt != nil && !receive(evt) {
 				return finish()
 			}
 		}
@@ -189,22 +170,58 @@ func (r *ProtectedRelay) subscribe(ctx context.Context, id string, filter nostr.
 }
 
 func (r *ProtectedRelay) read(ctx context.Context) (string, []json.RawMessage, error) {
+	label, fields, err := readFrame(ctx, r.conn)
+	if err == nil && label == "AUTH" {
+		r.challenge, err = readChallenge(fields)
+	}
+	return label, fields, err
+}
+
+func readFrame(ctx context.Context, conn *websocket.Conn) (string, []json.RawMessage, error) {
 	var fields []json.RawMessage
-	if err := wsjson.Read(ctx, r.conn, &fields); err != nil {
+	if err := wsjson.Read(ctx, conn, &fields); err != nil {
 		return "", nil, err
 	}
 	var label string
 	if len(fields) == 0 || json.Unmarshal(fields[0], &label) != nil {
 		return "", nil, fmt.Errorf("invalid relay frame")
 	}
-	if label == "AUTH" {
-		var challenge string
-		if len(fields) != 2 || json.Unmarshal(fields[1], &challenge) != nil || challenge == "" {
-			return "", nil, fmt.Errorf("invalid AUTH challenge")
-		}
-		r.challenge = challenge
-	}
 	return label, fields, nil
+}
+
+func readChallenge(fields []json.RawMessage) (string, error) {
+	var challenge string
+	if len(fields) != 2 || json.Unmarshal(fields[1], &challenge) != nil || challenge == "" {
+		return "", fmt.Errorf("invalid AUTH challenge")
+	}
+	return challenge, nil
+}
+
+func readClosed(sub string, fields []json.RawMessage) error {
+	if len(fields) < 3 || len(fields) > 4 {
+		return fmt.Errorf("invalid CLOSED frame")
+	}
+	c := &RelayClosedError{Subscription: sub}
+	var reason *string
+	if err := json.Unmarshal(fields[2], &reason); err != nil || reason == nil {
+		return fmt.Errorf("invalid CLOSED reason")
+	}
+	c.Reason = *reason
+	if prefix, _, ok := strings.Cut(c.Reason, ":"); ok {
+		c.Prefix = prefix
+	}
+	if len(fields) == 4 {
+		c.Parameter = fields[3]
+	}
+	return c
+}
+
+func readMatchingEvent(fields []json.RawMessage, filter nostr.Filter) *nostr.Event {
+	var evt nostr.Event
+	if len(fields) != 3 || json.Unmarshal(fields[2], &evt) != nil || !evt.CheckID() || !evt.VerifySignature() || !filter.Matches(evt) {
+		return nil
+	}
+	return &evt
 }
 
 func readProtectedOK(fields []json.RawMessage) (nostr.OKEnvelope, error) {

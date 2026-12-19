@@ -507,6 +507,10 @@ func Subscribe(ctx context.Context, pool *relaypool.Pool, store *ListStore, rela
 		return
 	}
 
+	go subscribe(ctx, pool, store, relays, pubkeys, kinds)
+}
+
+func subscribe(ctx context.Context, pool *relaypool.Pool, store *ListStore, relays []string, pubkeys []string, kinds []int) {
 	authors := make([]nostr.PubKey, 0, len(pubkeys))
 	for _, pk := range pubkeys {
 		p, err := nostr.PubKeyFromHex(pk)
@@ -530,29 +534,27 @@ func Subscribe(ctx context.Context, pool *relaypool.Pool, store *ListStore, rela
 		Authors: authors,
 	}
 
-	go func() {
-		allowedAuthors := make(map[nostr.PubKey]struct{}, len(authors))
-		for _, author := range authors {
-			allowedAuthors[author] = struct{}{}
+	allowedAuthors := make(map[nostr.PubKey]struct{}, len(authors))
+	for _, author := range authors {
+		allowedAuthors[author] = struct{}{}
+	}
+	allowedKinds := make(map[nostr.Kind]struct{}, len(nostrKinds))
+	for _, kind := range nostrKinds {
+		allowedKinds[kind] = struct{}{}
+	}
+	for re := range pool.SubscribeMany(ctx, relays, filter, nostr.SubscriptionOptions{}) {
+		if _, ok := allowedAuthors[re.Event.PubKey]; !ok {
+			continue
 		}
-		allowedKinds := make(map[nostr.Kind]struct{}, len(nostrKinds))
-		for _, kind := range nostrKinds {
-			allowedKinds[kind] = struct{}{}
+		if _, ok := allowedKinds[re.Event.Kind]; !ok {
+			continue
 		}
-		for re := range pool.SubscribeMany(ctx, relays, filter, nostr.SubscriptionOptions{}) {
-			if _, ok := allowedAuthors[re.Event.PubKey]; !ok {
-				continue
-			}
-			if _, ok := allowedKinds[re.Event.Kind]; !ok {
-				continue
-			}
-			if reason := validationFailure(re.Event, re.Event.PubKey, int(re.Event.Kind)); reason != "" {
-				continue
-			}
-			l := DecodeEvent(re.Event)
-			store.Set(l)
+		if reason := validationFailure(re.Event, re.Event.PubKey, int(re.Event.Kind)); reason != "" {
+			continue
 		}
-	}()
+		l := DecodeEvent(re.Event)
+		store.Set(l)
+	}
 }
 
 // AddEntry adds an entry to a list (loading from relays first if needed).

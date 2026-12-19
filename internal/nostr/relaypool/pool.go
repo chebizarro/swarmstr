@@ -1,6 +1,6 @@
 // Package relaypool fans out Nostr operations without using the pinned
-// nostr.Relay.Publish or Auth code. Its disconnect branch resets okCallbacks
-// outside the mutex; operation-owned sockets need no callback registry.
+// nostr.Relay.Publish or Auth code. Each endpoint owns its socket and correlates OKs
+// without the upstream disconnect callback race.
 package relaypool
 
 import (
@@ -18,37 +18,47 @@ import (
 type Pool struct {
 	ctx                 context.Context
 	cancel              context.CancelFunc
+	mu                  sync.Mutex
+	workers             sync.WaitGroup
+	endpoints           map[string]*endpoint
 	AuthRequiredHandler func(context.Context, *nostr.Event) error
 }
 
 func NewPool() *Pool {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Pool{ctx: ctx, cancel: cancel}
+	return &Pool{ctx: ctx, cancel: cancel, endpoints: make(map[string]*endpoint)}
 }
 
-func (p *Pool) Close(string) { p.cancel() }
+// Close cancels all connection IO, AUTH, backoff and stream workers and
+// waits for pool-owned goroutines. It is safe to call more than once.
+func (p *Pool) Close(string) {
+	p.mu.Lock()
+	p.cancel()
+	p.mu.Unlock()
+	p.workers.Wait()
+}
 
-func (p *Pool) operation(ctx context.Context, url string) (context.Context, *ProtectedRelay, func(), error) {
+func (p *Pool) start(fn func()) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ctx.Err() != nil {
+		return false
+	}
+	p.workers.Go(fn)
+	return true
+}
+
+func (p *Pool) operationContext(ctx context.Context) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(p.ctx, cancel)
-	done := func() { stop(); cancel() }
-	if p.ctx.Err() != nil {
-		done()
-		return ctx, nil, done, p.ctx.Err()
-	}
-	dialCtx, endDial := context.WithTimeout(ctx, 10*time.Second)
-	defer endDial()
-	r, err := dial(dialCtx, url)
-	if err != nil {
-		done()
-		return ctx, nil, done, err
-	}
-	return ctx, r, func() { done(); r.Close() }, nil
+	return ctx, func() { stop(); cancel() }
 }
 
 func (p *Pool) CheckRelay(ctx context.Context, url string) error {
-	_, _, done, err := p.operation(ctx, nostr.NormalizeURL(url))
-	defer done()
+	c, err := p.endpoint(nostr.NormalizeURL(url)).acquire(ctx)
+	if err == nil {
+		c.release()
+	}
 	return err
 }
 
@@ -75,26 +85,21 @@ func backoff(ctx context.Context, retry int) bool {
 	}
 }
 
-// An AUTH deadline is a failure watchdog, never a successful completion signal.
-func (p *Pool) authenticate(ctx context.Context, r *ProtectedRelay, url string) error {
-	authCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return r.authenticate(authCtx, url, p.AuthRequiredHandler)
-}
-
 const rateRetries = 3
 
 func (p *Pool) publish(ctx context.Context, url string, evt nostr.Event) PublishResult {
 	out := PublishResult{RelayURL: url}
-	ctx, r, done, err := p.operation(ctx, url)
+	ctx, done := p.operationContext(ctx)
 	defer done()
+	r, err := p.endpoint(url).acquire(ctx)
 	if err != nil {
 		out.Error = err
 		return out
 	}
+	defer r.release()
 	authed := false
 	for retry := 0; ; {
-		ack, err := r.Publish(ctx, evt)
+		ack, err := r.exchange(ctx, evt.ID, nostr.EventEnvelope{Event: evt})
 		if err != nil {
 			out.Error = err
 			return out
@@ -115,7 +120,7 @@ func (p *Pool) publish(ctx context.Context, url string, evt nostr.Event) Publish
 			}
 			authed = true
 			log.Printf("relay %s OK=false: %s", url, ack.Reason)
-			if err := p.authenticate(ctx, r, url); err != nil {
+			if err := r.authenticate(ctx, p.AuthRequiredHandler); err != nil {
 				out.Error = errors.Join(out.Error, err)
 				return out
 			}
@@ -138,13 +143,19 @@ func (p *Pool) publish(ctx context.Context, url string, evt nostr.Event) Publish
 func (p *Pool) PublishMany(ctx context.Context, urls []string, evt nostr.Event) chan PublishResult {
 	urls = unique(urls)
 	ch := make(chan PublishResult, len(urls))
-	var wg sync.WaitGroup
-	for _, url := range urls {
-		wg.Go(func() {
-			ch <- p.PublishRelay(ctx, url, evt)
-		})
+	if !p.start(func() {
+		defer close(ch)
+		var wg sync.WaitGroup
+		for _, url := range urls {
+			wg.Go(func() { ch <- p.PublishRelay(ctx, url, evt) })
+		}
+		wg.Wait()
+	}) {
+		for _, url := range urls {
+			ch <- PublishResult{RelayURL: url, Error: errPoolClosed}
+		}
+		close(ch)
 	}
-	go func() { wg.Wait(); close(ch) }()
 	return ch
 }
 
@@ -162,7 +173,7 @@ func unique(urls []string) []string {
 }
 
 // A relay value on an event or CLOSED notification is endpoint metadata only;
-// application I/O always goes through the operation-owned websocket.
+// application I/O always goes through the endpoint-owned websocket.
 type RelayClosed struct {
 	Reason      string
 	Relay       *nostr.Relay
@@ -171,7 +182,7 @@ type RelayClosed struct {
 	Err         error
 }
 
-func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Filter, receive func(*nostr.Event) bool, closed func(RelayClosed)) {
+func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Filter, live bool, receive func(*nostr.Event) bool, closed func(RelayClosed)) {
 	meta := &nostr.Relay{URL: url}
 	report := func(err error, handled bool) {
 		var detail *RelayClosedError
@@ -185,46 +196,110 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 		log.Printf("relay %s subscription: %s (handled=%t)", url, reason, handled)
 		closed(RelayClosed{Relay: meta, Reason: reason, HandledAuth: handled, Detail: detail, Err: err})
 	}
-	ctx, r, done, err := p.operation(ctx, url)
+	ctx, done := p.operationContext(ctx)
 	defer done()
-	if err != nil {
-		if ctx.Err() == nil || !errors.Is(err, context.Canceled) {
-			report(err, false)
+	endpoint := p.endpoint(url)
+	var lease *connection
+	defer func() {
+		if lease != nil {
+			lease.release()
 		}
-		return
+	}()
+	originalSince := filter.Since
+	latest, pruneAt := nostr.Timestamp(0), nostr.Timestamp(0)
+	seen := make(map[nostr.ID]nostr.Timestamp)
+	deliver := func(evt *nostr.Event) bool {
+		if evt == nil {
+			return receive(nil)
+		}
+		if _, duplicate := seen[evt.ID]; duplicate {
+			return true
+		}
+		if !receive(evt) {
+			return false
+		}
+		seen[evt.ID] = evt.CreatedAt
+		// Do not let a future-dated event push the reconnect cursor ahead
+		// of wall time and suppress otherwise valid catch-up events.
+		latest = max(latest, min(evt.CreatedAt, nostr.Now()))
+		if live && latest >= pruneAt {
+			for id, createdAt := range seen {
+				if createdAt < latest-60 {
+					delete(seen, id)
+				}
+			}
+			pruneAt = latest + 30
+		}
+		return true
 	}
-	authed := false
-	for attempt, retry := 0, 0; ; attempt++ {
-		err := r.subscribe(ctx, fmt.Sprintf("sub:%d", attempt), filter, receive)
-		if err == nil || ctx.Err() != nil {
-			return
+	for ctx.Err() == nil {
+		r, err := endpoint.acquire(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if !live {
+				report(err, false)
+				return
+			}
+			log.Printf("relay %s: %v (reconnecting)", url, err)
+			continue
 		}
-		var detail *RelayClosedError
-		if errors.As(err, &detail) {
-			switch detail.Prefix {
-			case "auth-required":
-				if !authed && p.AuthRequiredHandler != nil {
-					authed = true
-					if authErr := p.authenticate(ctx, r, url); authErr == nil {
-						report(err, true)
+		lease = r
+		authed := false
+		retry := 0
+	generation:
+		for {
+			err = r.subscribe(ctx, filter, deliver)
+			if err == nil || ctx.Err() != nil {
+				return
+			}
+			var detail *RelayClosedError
+			if errors.As(err, &detail) {
+				switch detail.Prefix {
+				case "auth-required":
+					if !authed && p.AuthRequiredHandler != nil {
+						authed = true
+						if authErr := r.authenticate(ctx, p.AuthRequiredHandler); authErr == nil {
+							report(err, true)
+							continue
+						} else {
+							err = errors.Join(err, authErr)
+							if live && r.disconnected() {
+								break generation
+							}
+						}
+					}
+				case "rate-limited":
+					if retry < rateRetries {
+						log.Printf("relay %s CLOSED: %s", url, detail.Reason)
+						if !backoff(ctx, retry) {
+							return
+						}
+						retry++
 						continue
-					} else {
-						err = errors.Join(err, authErr)
 					}
 				}
-			case "rate-limited":
-				if retry < rateRetries {
-					log.Printf("relay %s CLOSED: %s", url, detail.Reason)
-					if !backoff(ctx, retry) {
-						return
-					}
-					retry++
-					continue
+			} else if live && r.disconnected() {
+				break
+			}
+			report(err, false)
+			return
+		}
+		// Only advance the cursor after the consumer accepted a verified event.
+		// Keep an overlap for out-of-order events and same-second arrivals.
+		if latest > 0 {
+			filter.Since = max(originalSince, latest-2)
+			filter.LimitZero = false
+			for id, createdAt := range seen {
+				if createdAt < filter.Since {
+					delete(seen, id)
 				}
 			}
 		}
-		report(err, false)
-		return
+		log.Printf("relay %s subscription: %v (reconnecting)", url, err)
+		r.release()
+		lease = nil
 	}
 }
 
@@ -232,7 +307,7 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 // event. Unlike an events-only stream, it returns the terminal relay error.
 func (p *Pool) FetchRelay(ctx context.Context, url string, f nostr.Filter, receive func(nostr.Event) bool) error {
 	var failure error
-	p.runSubscription(ctx, nostr.NormalizeURL(url), f, func(evt *nostr.Event) bool {
+	p.runSubscription(ctx, nostr.NormalizeURL(url), f, false, func(evt *nostr.Event) bool {
 		return evt != nil && receive(*evt)
 	}, func(rc RelayClosed) {
 		if !rc.HandledAuth {
@@ -274,24 +349,22 @@ func (p *Pool) subscribeMany(ctx context.Context, urls []string, filter nostr.Fi
 		seen[id] = now
 		return ok
 	}
-	for _, url := range urls {
-		workers.Go(func() {
-			var reached bool
-			defer func() {
-				if !reached {
-					store.Done()
-				}
-			}()
-			relay := &nostr.Relay{URL: url}
-			for reconnect := 0; ; {
-				reconnectNeeded := false
-				p.runSubscription(ctx, url, filter, func(evt *nostr.Event) bool {
+	if !p.start(func() {
+		for _, url := range urls {
+			workers.Go(func() {
+				var reached bool
+				defer func() {
+					if !reached {
+						store.Done()
+					}
+				}()
+				relay := &nostr.Relay{URL: url}
+				p.runSubscription(ctx, url, filter, !fetch, func(evt *nostr.Event) bool {
 					if evt == nil {
 						if !reached {
 							reached = true
 							store.Done()
 						}
-						reconnect = 0
 						return !fetch
 					}
 					if opts.CheckDuplicate != nil {
@@ -310,10 +383,6 @@ func (p *Pool) subscribeMany(ctx context.Context, urls []string, filter nostr.Fi
 						return false
 					}
 				}, func(reason RelayClosed) {
-					if !fetch && reason.Detail == nil {
-						reconnectNeeded = true
-						return
-					}
 					if notify {
 						select {
 						case closed <- reason:
@@ -322,26 +391,19 @@ func (p *Pool) subscribeMany(ctx context.Context, urls []string, filter nostr.Fi
 						}
 					}
 				})
-				if !reconnectNeeded {
-					return
-				}
-				timer := time.NewTimer(time.Second << min(reconnect, 8))
-				select {
-				case <-timer.C:
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case <-p.ctx.Done():
-					timer.Stop()
-					return
-				}
-				reconnect++
-			}
-
-		})
+			})
+		}
+		eoseDone := make(chan struct{})
+		go func() { store.Wait(); close(eose); close(eoseDone) }()
+		workers.Wait()
+		<-eoseDone
+		close(closed)
+		close(events)
+	}) {
+		close(eose)
+		close(closed)
+		close(events)
 	}
-	go func() { store.Wait(); close(eose) }()
-	go func() { workers.Wait(); close(closed); close(events) }()
 	return events, closed, eose
 }
 
@@ -412,11 +474,11 @@ func (p *Pool) SubscribeRelay(ctx context.Context, url string, f nostr.Filter) *
 	events := make(chan nostr.Event)
 	eose := make(chan struct{})
 	closed := make(chan string)
-	go func() {
+	if !p.start(func() {
 		defer close(events)
 		defer cancel()
 		reached := false
-		p.runSubscription(ctx, nostr.NormalizeURL(url), f, func(evt *nostr.Event) bool {
+		p.runSubscription(ctx, nostr.NormalizeURL(url), f, true, func(evt *nostr.Event) bool {
 			if evt == nil {
 				if !reached {
 					reached = true
@@ -442,7 +504,10 @@ func (p *Pool) SubscribeRelay(ctx context.Context, url string, f nostr.Filter) *
 			case <-p.ctx.Done():
 			}
 		})
-	}()
+	}) {
+		cancel()
+		close(events)
+	}
 	return &Subscription{events, eose, closed, cancel}
 }
 

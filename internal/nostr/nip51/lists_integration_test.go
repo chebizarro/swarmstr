@@ -2,10 +2,16 @@ package nip51
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+
 	"metiq/internal/nostr/relaypool"
 	"metiq/internal/testutil"
 )
@@ -280,45 +286,89 @@ func TestPublish_EntryWithRelayAndPetname(t *testing.T) {
 // ─── Subscribe live updates ──────────────────────────────────────────────────
 
 func TestSubscribe_LiveUpdates(t *testing.T) {
-	url := testutil.NewTestRelay(t)
 	kp := testutil.NewTestKeyPair(t)
-
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	pool := relaypool.NewPool()
-
-	store := NewListStore()
-
-	// Start subscription in background.  There is no explicit "ready" signal
-	// from Subscribe, but the polling loop below tolerates subscription
-	// setup delay without needing a sleep guard.
-	go Subscribe(ctx, pool, store, []string{url}, []string{kp.PubKeyHex()}, []int{10000})
-
-	// Publish a mute list
-	list := &List{
-		Kind:    10000,
-		Entries: []ListEntry{{Tag: "p", Value: "cccc01234567890abcdef01234567890abcdef01234567890abcdef01234567"}},
-	}
-	_, err := Publish(ctx, pool, kp.Keyer, []string{url}, list)
-	if err != nil {
-		t.Fatalf("publish: %v", err)
-	}
-
-	// Poll store until the subscription delivers the published list.
-	// The poll interval (50ms) is a scheduling yield, not a protocol
-	// wait — the test is bounded by the 10s context deadline.
-	for {
-		if got, ok := store.Get(kp.PubKeyHex(), 10000, ""); ok {
-			if len(got.Entries) == 1 && got.Entries[0].Value == "cccc01234567890abcdef01234567890abcdef01234567890abcdef01234567" {
-				return // success
+	ready := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		var req []json.RawMessage
+		if err := wsjson.Read(ctx, conn, &req); err != nil {
+			t.Error(err)
+			return
+		}
+		var f nostr.Filter
+		if len(req) != 3 || string(req[0]) != `"REQ"` || json.Unmarshal(req[2], &f) != nil ||
+			len(f.Authors) != 1 || f.Authors[0] != kp.PublicKey || len(f.Kinds) != 1 || f.Kinds[0] != 10000 {
+			t.Errorf("wrong list REQ: %s", req)
+			return
+		}
+		send := func(frame ...any) bool {
+			if err := wsjson.Write(ctx, conn, frame); err != nil {
+				t.Error(err)
+				return false
 			}
+			return true
 		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("timeout waiting for store to receive list update")
-		case <-time.After(50 * time.Millisecond):
-			// keep polling
+		if !send("EOSE", req[1]) {
+			return
 		}
+		close(ready)
+		var published []json.RawMessage
+		if err := wsjson.Read(ctx, conn, &published); err != nil {
+			t.Error(err)
+			return
+		}
+		var evt nostr.Event
+		if len(published) != 2 || string(published[0]) != `"EVENT"` || json.Unmarshal(published[1], &evt) != nil {
+			t.Errorf("wrong list EVENT: %s", published)
+			return
+		}
+		if !send("OK", evt.ID.Hex(), true, "") || !send("EVENT", req[1], evt) ||
+			!send("CLOSED", req[1], "restricted: fixture complete") {
+			return
+		}
+		// Keep the shared socket open until the pool closes it.
+		var extra []json.RawMessage
+		if err := wsjson.Read(ctx, conn, &extra); err == nil {
+			t.Errorf("unexpected frame: %s", extra)
+		}
+	}))
+	defer srv.Close()
+	url := "ws" + srv.URL[4:]
+	pool := relaypool.NewPool()
+	defer pool.Close("test done")
+	store := NewListStore()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		subscribe(ctx, pool, store, []string{url}, []string{kp.PubKeyHex()}, []int{10000})
+	}()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	const entry = "cccc01234567890abcdef01234567890abcdef01234567890abcdef01234567"
+	list := &List{Kind: 10000, Entries: []ListEntry{{Tag: "p", Value: entry}}}
+	id, err := Publish(ctx, pool, kp.Keyer, []string{url}, list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	got, ok := store.Get(kp.PubKeyHex(), 10000, "")
+	if !ok || got.EventID != id || len(got.Entries) != 1 || got.Entries[0].Value != entry {
+		t.Fatalf("store did not receive live list update: %+v", got)
 	}
 }
 
