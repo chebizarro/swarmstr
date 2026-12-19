@@ -192,7 +192,9 @@ runner. An invocation receipt is not evidence of delivery to the node.
   ordering; deadlines only fail a stalled fixture.
 - Run `bash scripts/client-conformance.sh go` for the Go gate. A built
   `metiqd` runs against a loopback fixture relay and scripted local SSE
-  model, in a private temporary profile. This exercises real daemon pairing,
+  model, in a private temporary profile. The fixture explicitly disables the
+  OS secret backend; a temporary HOME alone does not isolate a login vault.
+  This exercises real daemon pairing,
   admission, subscription, streaming, approval reconciliation, reconnect and
   legacy v3 negotiation with the current executable,
   not a remote relay, production provider, or previous-version daemon. The

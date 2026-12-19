@@ -107,7 +107,13 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 
 	bootPath := filepath.Join(root, "home/.metiq/bootstrap.json")
 	cfgPath := filepath.Join(root, "home/.metiq/config.json")
-	boot, err := json.Marshal(map[string]any{"private_key": randomSecretKeyHex(t), "relays": []string{relay.URL()}, "admin_listen_addr": "127.0.0.1:0", "gateway_ws_listen_addr": "127.0.0.1:0", "gateway_ws_token": "contract-fixture-shared"})
+	// The built subprocess is not a Go test binary. HOME isolates its files,
+	// but does not isolate the macOS login Keychain or Linux Secret Service.
+	boot, err := json.Marshal(map[string]any{
+		"private_key": randomSecretKeyHex(t), "relays": []string{relay.URL()},
+		"admin_listen_addr": "127.0.0.1:0", "gateway_ws_listen_addr": "127.0.0.1:0",
+		"gateway_ws_token": "contract-fixture-shared", "secret_backend": map[string]string{"type": "none"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
