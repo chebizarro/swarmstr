@@ -159,6 +159,12 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 		cost := usageState.Cost()
 		result := map[string]any{"ok": true, "total_usd": cost["total_usd"], "estimate": cost, "filtered": false}
 		return nostruntime.ControlRPCResult{Result: result}, true, nil
+	case methods.MethodMemoryForget:
+		out, err := h.handleMemoryForget(ctx, in, cfg)
+		return out, true, err
+	case methods.MethodMemoryIntentArm, methods.MethodMemoryIntentCancel:
+		out, err := h.handleMemoryIntent(ctx, in, method, cfg)
+		return out, true, err
 	case methods.MethodMemoryGet, methods.MethodMemoryStatus:
 		out, err := h.handleMemoryProvider(ctx, in, method)
 		return out, true, err

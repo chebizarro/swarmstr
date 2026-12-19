@@ -236,6 +236,10 @@ func openSQLiteBackendWithoutRecovery(path string) (*SQLiteBackend, error) {
 		db.Close()
 		return nil, fmt.Errorf("init unified schema: %w", err)
 	}
+	if err := backend.initForgetSchema(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := backend.BackfillUnifiedFromChunks(context.Background()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("backfill unified schema: %w", err)

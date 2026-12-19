@@ -125,6 +125,7 @@ var (
 	controlSessionStore         *state.SessionStore
 	controlSessionCoordinator   *sessioncoord.Service
 	controlSessionMemoryRuntime *sessionMemoryRuntime
+	controlMemoryProjection     memory.ForgetProjection
 	controlExecApprovals        *execApprovalsRegistry
 	controlChannelAccounts      *channels.AccountRuntime
 	controlChannelPairing       *channels.PairingStore
@@ -720,6 +721,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			log.Printf("memory index save on shutdown failed: %v", err)
 		}
 	}()
+	transcriptRepo.BindMemoryErasure(baseMemoryIndex.IsSessionForgotten, baseMemoryIndex.WithSessionSourceWrite)
+	sessionMemoryRuntime.memoryIndex = baseMemoryIndex
+	controlMemoryProjection = store
 	var memoryIndex memory.Store = baseMemoryIndex
 	var sqliteMemoryBackend *memory.SQLiteBackend
 
@@ -1433,13 +1437,29 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			if home, homeErr := os.UserHomeDir(); homeErr == nil {
 				rebuildRoots = append(rebuildRoots, filepath.Join(home, ".metiq", "agent-memory"))
 			}
+			var sessionSources []memory.SessionMemorySource
+			if sessionStore != nil {
+				for key, entry := range sessionStore.List() {
+					if baseMemoryIndex.IsSessionForgotten(key) || baseMemoryIndex.IsSessionForgotten(entry.SessionID) {
+						continue
+					}
+					if path := entry.SessionMemoryFile; filepath.IsAbs(path) {
+						root := filepath.Dir(filepath.Dir(filepath.Dir(path)))
+						for _, session := range slices.Compact([]string{key, entry.SessionID}) {
+							if expected, err := memory.SessionMemoryFilePath(root, session); err == nil && expected == path {
+								sessionSources = append(sessionSources, memory.SessionMemorySource{WorkspaceDir: root, SessionID: session})
+							}
+						}
+					}
+				}
+			}
 			sqliteOpts := memory.SQLiteRecoveryOptions{
-				BackupEnabled:        backupEnabled,
-				BackupEnabledSet:     true,
-				BackupRetentionWeeks: backupRetentionWeeks,
-				RebuildDurableRoots:  rebuildRoots,
-				RebuildWorkspaceDir:  workspaceDir,
-				Logf:                 log.Printf,
+				BackupEnabled:         backupEnabled,
+				BackupEnabledSet:      true,
+				BackupRetentionWeeks:  backupRetentionWeeks,
+				RebuildDurableRoots:   rebuildRoots,
+				RebuildSessionSources: sessionSources,
+				Logf:                  log.Printf,
 			}
 			sqliteMemoryBackend, beErr = memory.OpenSQLiteBackendWithRecoveryOptions(memoryBackendPath, sqliteOpts)
 			if sqliteMemoryBackend != nil {
@@ -1450,9 +1470,16 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			be, beErr = memory.OpenBackend(memoryBackendName, memoryBackendPath)
 		}
 		if beErr != nil {
+			if memory.HasSessionTombstones(baseMemoryIndex) && !strings.EqualFold(memoryBackendName, "json-fts") {
+				log.Fatalf("restore memory tombstones: configured backend unavailable: %v", beErr)
+			}
 			log.Printf("memory backend %q not available (%v); using json-fts", memoryBackendName, beErr)
 		} else {
 			log.Printf("memory backend: %s path=%q", memoryBackendName, memoryBackendPath)
+			memoryIndex = memory.NewHybridIndex(baseMemoryIndex, be)
+			if err := memory.RestoreSessionTombstones(memoryIndex); err != nil {
+				log.Fatalf("restore memory tombstones: %v", err)
+			}
 			if migrator, ok := be.(interface{ MigrateFromJSONIndex(string) error }); ok {
 				if jsonPath, pathErr := memory.DefaultIndexPath(); pathErr == nil {
 					if migErr := migrator.MigrateFromJSONIndex(jsonPath); migErr != nil {
@@ -1460,7 +1487,6 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 				}
 			}
-			memoryIndex = memory.NewHybridIndex(baseMemoryIndex, be)
 			if sqliteMemoryBackend != nil {
 				// Publish dream-diary outbox payloads encrypted to the node's own
 				// key (NIP-44 self), mirroring the encrypted memory outbox pattern
@@ -4606,6 +4632,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			return release, true
 		}
 		releaseTurnSlot, acquired := acquireTurnSlot()
+		if acquired && memory.SessionForgotten(memoryIndex, sessionID) {
+			releaseTurnSlot()
+			return
+		}
 		if !acquired {
 			switch queueSettings.Mode {
 			case "steer":
@@ -4829,6 +4859,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 
 		turnContext, surfacedFileMemory, memoryRecallSample := buildDynamicMemoryRecallContext(turnCtx, memoryIndex, scopeCtx, sessionID, combinedText, workspaceDirForAgent(configState.Get(), activeAgentID), sessionStore, 0)
+		turnContext = joinPromptSections(turnContext, standingIntentPrompt(memoryIndex, memory.IntentScope{Agent: activeAgentID, Conversation: sessionID, Sender: senderID}, eventID, combinedText))
 		// Inject structured task state for context rehydration.
 		if taskCtx := buildTaskStateContextBlock(sessionStore, sessionID); taskCtx != "" {
 			turnContext = joinPromptSections(turnContext, taskCtx)
@@ -6367,6 +6398,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		rawHandle sdk.ChannelHandle,
 		queueSettings queueRuntimeSettings,
 	) (turnErr error) {
+		if memory.SessionForgotten(memoryIndex, sessionID) {
+			return memory.ErrSessionForgotten
+		}
 		// ── Session start hook (fires once per session) ───────────────────
 		if _, seen := seenChannelSessions.LoadOrStore(sessionID, struct{}{}); !seen {
 			fireHookEvent(controlServices.handlers.hooksMgr, "session:start", sessionID, map[string]any{
@@ -8503,6 +8537,7 @@ func handleControlRPCRequest(
 		taskService:       svc.tasks.service,
 		transcriptRepo:    transcriptRepo,
 		memoryIndex:       memoryIndex,
+		memoryProjection:  controlMemoryProjection,
 		configState:       configState,
 		tools:             tools,
 		pluginMgr:         pluginMgr,

@@ -107,7 +107,11 @@ func TestSessionSummaryIsSearchable(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "sess-123.md"), []byte("# Session Title\nModel context window investigation\n\n# Learnings\nGemma supports about 131072 tokens."), 0o600); err != nil {
+	path, err := SessionMemoryFilePath(workspace, "sess-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("# Session Title\nModel context window investigation\n\n# Learnings\nGemma supports about 131072 tokens."), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	count, err := IngestSessionMemoryFiles(ctx, b, workspace, "sess-123")

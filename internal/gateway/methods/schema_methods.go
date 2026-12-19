@@ -29,6 +29,9 @@ const (
 	MethodMemorySearch           = "memory.search"
 	MethodMemoryGet              = "memory.get"
 	MethodMemoryStatus           = "memory.status"
+	MethodMemoryForget           = "memory.forget"
+	MethodMemoryIntentArm        = "memory.intents.arm"
+	MethodMemoryIntentCancel     = "memory.intents.cancel"
 	MethodMemoryCompact          = "memory.compact"
 	// Memory-maintenance long tail (swarmstr-wvwk). doctor.memory.* diagnostic/
 	// consolidation ops + migrations.memory.* versioned-store maintenance,

@@ -58,10 +58,12 @@ type controlRPCDeps struct {
 	taskService       *taskspkg.Service
 	transcriptRepo    *state.TranscriptRepository
 	memoryIndex       memory.Store
-	configState       *runtimeConfigStore
-	tools             *agent.ToolRegistry
-	pluginMgr         *pluginmanager.GojaPluginManager
-	pluginSurface     *pluginsurface.Registry
+	memoryProjection  memory.ForgetProjection
+
+	configState   *runtimeConfigStore
+	tools         *agent.ToolRegistry
+	pluginMgr     *pluginmanager.GojaPluginManager
+	pluginSurface *pluginsurface.Registry
 	// surfaceDispatch invokes resolved plugin surface verbs in the owning
 	// plugin's sandboxed runtime (production: pluginMgr; tests inject a fake).
 	surfaceDispatch pluginSurfaceDispatcher

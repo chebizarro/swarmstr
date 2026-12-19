@@ -406,6 +406,9 @@ func runAgentTurnWithFallbacks(baseCtx context.Context, req methods.AgentRequest
 }
 
 func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, req methods.AgentRequest, primary agent.Runtime, fallbacks []agent.Runtime, runtimeLabels []string, memoryIndex memory.Store, output *gatewayws.RuntimeChatProjection) agentRunAttemptResult {
+	if memory.SessionForgotten(memoryIndex, req.SessionID) {
+		return agentRunAttemptResult{Err: memory.ErrSessionForgotten}
+	}
 	if primary == nil {
 		return agentRunAttemptResult{Err: fmt.Errorf("agent runtime not configured")}
 	}

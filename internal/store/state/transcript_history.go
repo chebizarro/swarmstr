@@ -83,6 +83,9 @@ func (r *TranscriptRepository) ListSessionGraphAll(ctx context.Context, sessionI
 }
 
 func (r *TranscriptRepository) GetEntry(ctx context.Context, sessionID, entryID string) (TranscriptEntryDoc, error) {
+	if r.sessionForgotten(sessionID) {
+		return TranscriptEntryDoc{}, ErrNotFound
+	}
 	sessionID, entryID = strings.TrimSpace(sessionID), strings.TrimSpace(entryID)
 	if sessionID == "" || entryID == "" {
 		return TranscriptEntryDoc{}, fmt.Errorf("session_id and entry_id are required")
@@ -153,6 +156,11 @@ func (r *TranscriptRepository) ListSessionPath(ctx context.Context, sessionID, l
 }
 
 func (r *TranscriptRepository) WriteSnapshot(ctx context.Context, snapshotID, sessionID string, entries []TranscriptEntryDoc) error {
+	_, err := r.withMemoryWrite(strings.TrimSpace(sessionID), func() (Event, error) { return Event{}, r.writeSnapshot(ctx, snapshotID, sessionID, entries) })
+	return err
+}
+
+func (r *TranscriptRepository) writeSnapshot(ctx context.Context, snapshotID, sessionID string, entries []TranscriptEntryDoc) error {
 	snapshotID, sessionID = strings.TrimSpace(snapshotID), strings.TrimSpace(sessionID)
 	if snapshotID == "" || sessionID == "" {
 		return fmt.Errorf("snapshot_id and session_id are required")
@@ -189,6 +197,9 @@ func (r *TranscriptRepository) WriteSnapshot(ctx context.Context, snapshotID, se
 }
 
 func (r *TranscriptRepository) ReadSnapshot(ctx context.Context, snapshotID, sessionID string) ([]TranscriptEntryDoc, error) {
+	if r.sessionForgotten(sessionID) {
+		return nil, ErrTranscriptSnapshotNotFound
+	}
 	evt, err := r.store.GetLatestReplaceable(ctx, Address{Kind: events.KindAppData, PubKey: r.author, DTag: snapshotManifestDTag(sessionID, snapshotID)})
 	if errors.Is(err, ErrNotFound) {
 		return nil, ErrTranscriptSnapshotNotFound

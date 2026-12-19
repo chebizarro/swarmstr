@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -9,11 +10,18 @@ func (h *HybridIndex) WriteMemoryRecord(ctx context.Context, rec MemoryRecord) e
 	if h == nil {
 		return fmt.Errorf("memory hybrid index is nil")
 	}
+	if h.Index != nil {
+		h.Index.ingestMu.RLock()
+		defer h.Index.ingestMu.RUnlock()
+	}
+	if h.Index != nil && h.Index.blocked(rec.Source.SessionID, rec.ID) {
+		return ErrSessionForgotten
+	}
 	if backend, ok := h.backend.(MemoryRecordStore); ok {
 		if err := backend.WriteMemoryRecord(ctx, rec); err == nil {
 			h.Index.Add(rec.ToDoc())
 			return nil
-		} else if h.Index == nil {
+		} else if h.Index == nil || errors.Is(err, ErrSessionForgotten) {
 			return err
 		}
 	}
@@ -31,7 +39,7 @@ func (h *HybridIndex) QueryMemoryRecords(ctx context.Context, q MemoryQuery) ([]
 	if backend, ok := h.backend.(MemoryRecordStore); ok {
 		cards, err := backend.QueryMemoryRecords(ctx, q)
 		if err == nil && len(cards) > 0 {
-			return cards, nil
+			return filterForgotten(h.Index, cards, func(c MemoryCard) (string, string) { return c.Source.SessionID, c.ID }), nil
 		}
 		if err != nil && h.Index == nil {
 			return nil, err
@@ -47,7 +55,11 @@ func (h *HybridIndex) GetMemoryRecord(ctx context.Context, id string) (MemoryRec
 	if backend, ok := h.backend.(MemoryRecordStore); ok {
 		// The lexical cache is not an authority for an exact reference: it may
 		// still contain a record that has been removed from the primary store.
-		return backend.GetMemoryRecord(ctx, id)
+		rec, found, err := backend.GetMemoryRecord(ctx, id)
+		if found && h.Index != nil && h.Index.blocked(rec.Source.SessionID, id) {
+			return MemoryRecord{}, false, nil
+		}
+		return rec, found, err
 	}
 	if h.Index == nil {
 		return MemoryRecord{}, false, nil
@@ -104,6 +116,7 @@ func (h *HybridIndex) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (Me
 	}); ok {
 		explain, err := backend.ExplainMemoryQuery(ctx, q)
 		if err == nil && len(explain.Results) > 0 {
+			explain.Results = filterForgotten(h.Index, explain.Results, func(c MemoryCard) (string, string) { return c.Source.SessionID, c.ID })
 			return explain, nil
 		}
 		if err != nil && h.Index == nil {

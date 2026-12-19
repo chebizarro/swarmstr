@@ -57,6 +57,10 @@ type IndexedMemory struct {
 type Index struct {
 	mu                  sync.RWMutex
 	saveMu              sync.Mutex
+	sourceMu            sync.RWMutex
+	ingestMu            sync.RWMutex
+	forgetMu            sync.Mutex
+	lifecycle           lifecycleDisk
 	path                string
 	generation          uint64
 	persistedGeneration uint64
@@ -115,6 +119,9 @@ func OpenIndex(path string) (*Index, error) {
 	if err := idx.load(); err != nil {
 		return nil, err
 	}
+	if err := idx.loadLifecycle(); err != nil {
+		return nil, err
+	}
 	return idx, nil
 }
 
@@ -168,7 +175,7 @@ func (i *Index) Add(doc state.MemoryDoc) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
-	if strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
+	if i.blockedLocked(doc.SessionID, doc.MemoryID) || strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
 		return
 	}
 	im := IndexedMemory{
