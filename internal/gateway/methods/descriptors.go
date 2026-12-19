@@ -74,6 +74,7 @@ var exactMethodScopes = map[string]string{
 	MethodExecApprovalGrantsRevoke:   protocol.MethodScopeOperatorApprovals,
 	MethodNodeInvoke:                 protocol.MethodScopeOperatorAdmin,
 	MethodSessionsCreate:             protocol.MethodScopeOperatorAdmin,
+	MethodSessionsMove:               protocol.MethodScopeDynamic,
 	MethodSessionsDispatch:           protocol.MethodScopeOperatorAdmin,
 	MethodSessionsReclaim:            protocol.MethodScopeOperatorAdmin,
 	MethodSessionsRecover:            protocol.MethodScopeOperatorWrite,
@@ -485,6 +486,7 @@ func hasAnyPrefix(value string, prefixes ...string) bool {
 }
 
 var startupUnavailableMethods = map[string]bool{
+	MethodSessionsMove:            true,
 	MethodAgent:                   true,
 	MethodAgentWait:               true,
 	MethodChatHistory:             true,
@@ -505,6 +507,7 @@ var startupUnavailableMethods = map[string]bool{
 }
 
 var controlPlaneWriteMethods = map[string]bool{
+	MethodSessionsMove:            true,
 	MethodSetupAuthStart:          true,
 	MethodSetupPrepareStart:       true,
 	MethodSetupVerify:             true,

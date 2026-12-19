@@ -86,6 +86,15 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	sharing := sessioncoord.New(repo, sessions)
+	if _, err := repo.PutSession(ctx, "catalog-move", state.SessionDoc{SessionID: "catalog-move"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.Put("catalog-move", state.SessionEntry{SessionID: "move-physical"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sharing.Dispatch(ctx, sessioncoord.DispatchRequest{Key: "catalog-move", Backend: "fixture-backend", ConnectionID: "fixture-owner"}); err != nil {
+		t.Fatal(err)
+	}
 	runs := newChatAbortRegistry()
 	steer := targetedSteering{runs: runs, sessions: sessions, sharing: sharing, docs: repo, config: configState}
 	var turn agent.Turn
@@ -123,6 +132,7 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		methods.MethodCronAcknowledgeFailure:   {`{"id":"catalog-cron","failedAtMs":123}`, "acknowledgedAtMs", float64(123)},
 		methods.MethodSessionReactionsList:     {`{"sessionKey":"catalog-steer"}`, "sessionId", "physical"},
 		methods.MethodSessionReactionsSet:      {`{"sessionKey":"catalog-steer","messageId":"reaction-message","emoji":"👍"}`, "messageId", "reaction-message"},
+		methods.MethodSessionsMove:             {`{"key":"catalog-move","expected":{"generation":1,"environmentId":"fixture-backend","ownerEpoch":1},"target":{"kind":"gateway"}}`, "sessionId", "move-physical"},
 		methods.MethodMemoryGet:                {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
 		methods.MethodMemoryStatus:             {`{}`, "status", "ready"},
 	}
@@ -151,9 +161,9 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	dial := func(tb *testing.T, role, scope string) *metiqclient.Client {
+	dial := func(tb *testing.T, role, scope string, additional ...string) *metiqclient.Client {
 		tb.Helper()
-		c, err := metiqclient.Dial(ctx, metiqclient.Options{Endpoint: "ws://" + rt.Addr() + "/ws", Client: metiqclient.ClientMetadata{ID: "metiq-catalog-test", Version: "test", Mode: "cli", Platform: "test"}, Role: role, Scopes: []string{scope}, DeviceSigner: signer, Credentials: func(context.Context) (metiqclient.Credentials, error) {
+		c, err := metiqclient.Dial(ctx, metiqclient.Options{Endpoint: "ws://" + rt.Addr() + "/ws", Client: metiqclient.ClientMetadata{ID: "metiq-catalog-test", Version: "test", Mode: "cli", Platform: "test"}, Role: role, Scopes: append([]string{scope}, additional...), DeviceSigner: signer, Credentials: func(context.Context) (metiqclient.Credentials, error) {
 			return metiqclient.Credentials{Token: "catalog-test-token"}, nil
 		}})
 		if err != nil {
@@ -201,7 +211,9 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 			if d.Scope == protocol.MethodScopeNode {
 				denial = "METHOD_NODE_ROLE_REQUIRED"
 			}
-			if d.Scope == protocol.MethodScopeDynamic {
+			if d.Name == methods.MethodSessionsMove {
+				client = dial(t, "operator", protocol.MethodScopeOperatorAdmin, protocol.MethodScopeOperatorWrite)
+			} else if d.Scope == protocol.MethodScopeDynamic {
 				denied = node
 				denial = "METHOD_OPERATOR_ROLE_REQUIRED"
 			}

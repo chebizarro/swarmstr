@@ -51,6 +51,7 @@ type DispatchRequest struct {
 type ReclaimRequest struct {
 	Key, ConnectionID, Reason string
 	Force                     bool
+	moveToGateway             bool
 }
 
 func New(repo *state.DocsRepository, store *state.SessionStore) *Service {
@@ -121,14 +122,19 @@ func (s *Service) Dispatch(ctx context.Context, req DispatchRequest) (state.Sess
 	if created == 0 {
 		created = now
 	}
+	conversationID := entry.SessionID
+	if conversationID == "" {
+		conversationID = req.Key
+	}
 	placement := state.SessionPlacementDoc{
+		ConversationID: conversationID, EnvironmentID: req.Backend, OwnerEpoch: prior.Generation + 1,
 		Version: 1, SessionID: req.Key, State: "active", Generation: prior.Generation + 1,
 		AgentID: req.AgentID, Backend: req.Backend, OwnerConnectionID: req.ConnectionID,
 		OwnerSubject: req.Subject, PreviousAgentID: entry.AgentID, PreviousBackend: entry.ProviderOverride,
 		CreatedAtMS: created, UpdatedAtMS: now, StateChangedAtMS: now,
 	}
 	if s.store != nil {
-		entry.SessionID = req.Key
+		entry.SessionID = conversationID
 		entry.AgentID = req.AgentID
 		entry.ProviderOverride = req.Backend
 		if err := s.store.Put(req.Key, entry); err != nil {
@@ -187,6 +193,12 @@ func (s *Service) reclaimLocked(ctx context.Context, req ReclaimRequest) (state.
 	prior := placement
 	now := time.Now().UnixMilli()
 	placement.State = "reclaimed"
+	if req.moveToGateway {
+		placement.State = "local"
+		placement.EnvironmentID = ""
+		placement.OwnerEpoch = 0
+		placement.OwnerSubject = ""
+	}
 	placement.Generation++
 	placement.UpdatedAtMS, placement.StateChangedAtMS = now, now
 	placement.ReclaimReason = req.Reason
@@ -194,7 +206,14 @@ func (s *Service) reclaimLocked(ctx context.Context, req ReclaimRequest) (state.
 	if _, err := s.repo.PutSessionPlacement(ctx, req.Key, placement); err != nil {
 		return state.SessionPlacementDoc{}, err
 	}
-	if s.store != nil {
+	if req.moveToGateway {
+		if err := s.store.RestoreMovedSessionRoute(req.Key, prior); err != nil {
+			if _, rollbackErr := s.repo.PutSessionPlacement(context.WithoutCancel(ctx), req.Key, prior); rollbackErr != nil {
+				return state.SessionPlacementDoc{}, fmt.Errorf("restore session route: %w (placement rollback failed: %v)", err, rollbackErr)
+			}
+			return state.SessionPlacementDoc{}, err
+		}
+	} else if s.store != nil {
 		if entry, ok := s.store.Get(req.Key); ok {
 			entry.AgentID, entry.ProviderOverride = prior.PreviousAgentID, prior.PreviousBackend
 			if err := s.store.Put(req.Key, entry); err != nil {

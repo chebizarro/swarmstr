@@ -1466,3 +1466,15 @@ func (s *SessionStore) WithSessionID(key, id string, action func(SessionEntry) e
 	}
 	return true, action(cloneSessionEntry(entry))
 }
+
+// RestoreMovedSessionRoute changes only the previously dispatched route. It
+// never replaces a rolled-over, archived, or independently edited entry.
+func (s *SessionStore) RestoreMovedSessionRoute(key string, p SessionPlacementDoc) error {
+	return s.mutateEntryAndJournal(key, func(e *SessionEntry) error {
+		if e.SessionID != p.ConversationID || e.Archived || e.AgentID != p.AgentID || e.ProviderOverride != p.Backend {
+			return fmt.Errorf("invalid request: session route changed during move")
+		}
+		e.AgentID, e.ProviderOverride = p.PreviousAgentID, p.PreviousBackend
+		return nil
+	})
+}

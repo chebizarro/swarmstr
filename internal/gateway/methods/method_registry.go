@@ -336,7 +336,7 @@ var adminDispatchRegistry = []struct {
 		MethodSessionsRewind,
 		MethodSessionsFork,
 		MethodSessionsSearch,
-		MethodSessionsDispatch,
+		MethodSessionsDispatch, MethodSessionsMove,
 		MethodSessionsReclaim,
 		MethodSessionsGroupsList,
 		MethodSessionsGroupsDefaults,

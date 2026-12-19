@@ -3261,8 +3261,9 @@
     },
     {
       "method": "sessions.move",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.move",
+      "notes": "Native move-to-gateway preserves the key and physical conversation and compares placement generation, backend/environment identity and owner epoch. Profile/device migration and source abandonment are unavailable.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"

@@ -785,6 +785,34 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: result}, true, nil
+	case methods.MethodSessionsMove:
+		req, err := methods.DecodeSessionsMoveParams(in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if _, err = authenticatedGatewayOperator(ctx); err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if req.Target.Kind != "gateway" || req.AbandonSource {
+			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("session placement transfer mode unavailable")
+		}
+		conn, _ := gatewayws.ConnectionIDFromContext(ctx)
+		var placement state.SessionPlacementDoc
+		var id string
+		err = withExclusiveSessionTurn(ctx, req.Key, 0, func() error {
+			var moveErr error
+			placement, id, moveErr = sessionCoordinator.MoveToGateway(ctx, sessioncoord.MoveToGatewayRequest{
+				Key: req.Key, AgentID: req.AgentID, ConnectionID: conn, EnvironmentID: req.Expected.EnvironmentID, Generation: req.Expected.Generation, OwnerEpoch: req.Expected.OwnerEpoch,
+			}, sessionCollabActor(ctx))
+			if errors.Is(moveErr, sessioncoord.ErrPlacementConflict) {
+				return fmt.Errorf("invalid request: source placement changed or belongs to another connection")
+			}
+			return moveErr
+		})
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		return nostruntime.ControlRPCResult{Result: map[string]any{"ok": true, "key": req.Key, "sessionId": id, "placement": map[string]any{"state": placement.State, "generation": placement.Generation}}}, true, nil
 	case methods.MethodSessionsDispatch:
 		if sessionCoordinator == nil {
 			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("session placement service unavailable")
