@@ -1303,56 +1303,63 @@
     },
     {
       "method": "skills.library.list",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.list",
+      "notes": "Profile-visible personal/shared/team entries and exact session selections.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.read",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.read",
+      "notes": "Returns validated immutable revisions and support files; session selectors must match a selected revision.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.save",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.save",
+      "notes": "Revision-fenced publish with strict bundle bounds, lint, before_install, lockfile and atomic index publication.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.mutate",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.mutate",
+      "notes": "Expected-revision ownership-gated sharing, team transfer, enable/disable, removal and rollback.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.activate",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.activate",
+      "notes": "Session-write and physical-conversation fenced pins; applies vetted prompt content and only narrows tools on the next managed turn.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.import",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.import",
+      "notes": "ClawHub release and tree SHA-256 must be explicitly operator-pinned. Uses the established installer, including optional verified local mirror.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.upload",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.upload",
+      "notes": "Profile-owned sized chunks and digest-checked archive commit through the same policy and provenance pipeline.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"

@@ -27,6 +27,7 @@ import (
 	mcppkg "metiq/internal/mcp"
 	"metiq/internal/memory"
 	secretspkg "metiq/internal/secrets"
+	"metiq/internal/skills"
 	"metiq/internal/store/state"
 	"metiq/pkg/metiqclient"
 )
@@ -88,6 +89,18 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	terminalManager := terminal.NewManager(terminal.Options{})
 	t.Cleanup(terminalManager.Shutdown)
 	cfg.Extra["extensions"] = map[string]any{"installs": map[string]any{"fixture-plugin": map[string]any{"source": "path", "installPath": workspaceDir, "version": "1.0.0"}}}
+	fixtureSkill := "---\nname: Catalog fixture\ndescription: Tests a fixture skill.\n---\n\nA catalog fixture skill.\n"
+	sourceDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sourceDir, "SKILL.md"), []byte(fixtureSkill), 0600); err != nil {
+		t.Fatal(err)
+	}
+	treeDigest, err := skills.SnapshotSkillTree(sourceDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Extra["skills"] = map[string]any{"libraryImports": map[string]any{"catalog-source": map[string]any{
+		"version": "1.0.0", "origin": "https://example.invalid", "mirrorDir": sourceDir, "sha256": treeDigest,
+	}}}
 	configState := newRuntimeConfigStore(cfg)
 	sessions, err := state.NewSessionStore(filepath.Join(t.TempDir(), "sessions.json"))
 	if err != nil {
@@ -137,6 +150,14 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	profileID := hex.EncodeToString(id[:])
+	lib := sessionSkillLibrary(sessions)
+	fixture, err := lib.Save(ctx, skills.LibraryActor{Profile: profileID, Authority: func() error { return nil }}, skills.LibrarySaveRequest{Slug: "catalog-skill", Content: fixtureSkill}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	libraryID, libraryRevision := fixture.Entry.ID, fixture.Entry.Revision
+	saveParams, _ := json.Marshal(map[string]any{"slug": "catalog-saved", "content": fixtureSkill, "expectedRevision": nil})
 	paritySuccess := map[string]struct {
 		params, field string
 		value         any
@@ -161,6 +182,13 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		methods.MethodSessionsCompanionAsk:         {`{"sessionKey":"catalog-steer","question":"fixture?"}`, "answer", "ack: fixture?"},
 		methods.MethodSessionsCompanionState:       {`{"sessionKey":"catalog-steer"}`, "defaultModel", nil},
 		methods.MethodSessionsCompanionReset:       {`{"sessionKey":"catalog-steer"}`, "ok", true},
+		methods.MethodSkillsLibraryList:            {`{}`, "profileId", profileID},
+		methods.MethodSkillsLibraryRead:            {fmt.Sprintf(`{"skillId":%q,"revision":%q}`, libraryID, libraryRevision), "content", fixtureSkill},
+		methods.MethodSkillsLibrarySave:            {string(saveParams), "state", "published"},
+		methods.MethodSkillsLibraryMutate:          {fmt.Sprintf(`{"skillId":%q,"expectedRevision":%q,"action":"share"}`, libraryID, libraryRevision), "state", "published"},
+		methods.MethodSkillsLibraryActivate:        {fmt.Sprintf(`{"sessionKey":"catalog-steer","skillId":%q,"revision":%q,"action":"attach"}`, libraryID, libraryRevision), "sessionActivation", "next-turn"},
+		methods.MethodSkillsLibraryImport:          {`{"slug":"catalog-imported","source":{"kind":"clawhub","slug":"catalog-source","version":"1.0.0"}}`, "state", "published"},
+		methods.MethodSkillsLibraryUpload:          {fmt.Sprintf(`{"action":"begin","slug":"catalog-upload","sizeBytes":1,"sha256":%q}`, treeDigest), "offset", float64(0)},
 		methods.MethodMemoryGet:                    {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
 		methods.MethodMemoryStatus:                 {`{}`, "status", "ready"},
 	}

@@ -272,6 +272,8 @@ var adminDispatchRegistry = []struct {
 		// Plugin-surface long tail (swarmstr-zzin). Control-RPC tooling
 		// surface only; merged installed/loaded listing + config-backed
 		// enable toggle + manager reload + durable plugin.approval.* ledger.
+		MethodSkillsLibraryList, MethodSkillsLibraryRead, MethodSkillsLibrarySave, MethodSkillsLibraryMutate,
+		MethodSkillsLibraryActivate, MethodSkillsLibraryImport, MethodSkillsLibraryUpload,
 		MethodPluginsList, MethodPluginsInspect,
 		MethodPluginsSearch,
 		MethodPluginsSetEnabled,
