@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"syscall"
@@ -34,7 +35,9 @@ func TestSandboxDriverFailsClosed(t *testing.T) {
 			t.Fatalf("accepted unsupported profile: %+v", cfg)
 		}
 	}
-	d := nativeDriver{name: "missing-launcher", run: func(context.Context, Config, []string, string) (Result, error) { return Result{}, os.ErrNotExist }}
+	d := nativeDriver{name: "missing-launcher", run: func(context.Context, Config, []string, string, func(*exec.Cmd) (Result, error)) (Result, error) {
+		return Result{}, os.ErrNotExist
+	}}
 	if runner, err := d.New(Config{}); err == nil || runner != nil {
 		t.Fatal("unavailable launcher fell back")
 	}

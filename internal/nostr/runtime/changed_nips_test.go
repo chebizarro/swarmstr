@@ -154,7 +154,13 @@ func TestNIP42ChallengeBoundNIP78Retry(t *testing.T) {
 			t.Error("wrong authenticated EVENT")
 			return
 		}
-		send("OK", evt.ID.Hex(), true, "")
+		if !send("OK", evt.ID.Hex(), true, "") {
+			return
+		}
+		// Hold the connection open until the client closes it, so the final OK
+		// is consumed before teardown (no server-initiated close racing the OK).
+		var drain []json.RawMessage
+		_ = wsjson.Read(ctx, conn, &drain)
 	}))
 	defer srv.Close()
 	url := "ws" + srv.URL[4:]

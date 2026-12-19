@@ -925,7 +925,9 @@ func (m *Manager) routeApprovalRequest(ctx context.Context, workerSessionKey, re
 func (m *Manager) ensureRuntimeState(ctx context.Context, key, requestedBackend, requestedAgent string) (*managerRuntimeState, error) {
 	if cached := m.getCached(key); cached != nil {
 		requestedBackendID := normalizeBackendID(requestedBackend)
-		if requestedBackendID == "" || requestedBackendID == cached.Backend {
+		validator, validates := cached.Runtime.(LiveHandleValidator)
+		live := !validates || validator.HandleAlive(cached.Handle)
+		if live && (requestedBackendID == "" || requestedBackendID == cached.Backend) {
 			m.mu.Lock()
 			m.counters.RuntimeCacheHits++
 			m.mu.Unlock()
@@ -1080,8 +1082,10 @@ func (m *Manager) sessionStatusFromRecord(ctx context.Context, key string, rec *
 	if cached := m.getCached(key); cached != nil {
 		status.Cached = true
 		h := cached.Handle
-		h.BackendSessionID = firstNonEmpty(h.BackendSessionID, meta.BackendSessionID, meta.AcpxRecordID, h.AcpxRecordID, h.RuntimeSessionName, h.SessionKey)
-		h.AgentSessionID = firstNonEmpty(h.AgentSessionID, meta.AgentSessionID, h.RuntimeSessionName, h.BackendSessionID)
+		if !h.ExplicitSessionIdentity {
+			h.BackendSessionID = firstNonEmpty(h.BackendSessionID, meta.BackendSessionID, meta.AcpxRecordID, h.AcpxRecordID, h.RuntimeSessionName, h.SessionKey)
+			h.AgentSessionID = firstNonEmpty(h.AgentSessionID, meta.AgentSessionID, h.RuntimeSessionName, h.BackendSessionID)
+		}
 		status.RuntimeHandle = &h
 		status.Backend = firstNonEmpty(status.Backend, cached.Backend)
 		status.Agent = firstNonEmpty(status.Agent, cached.Agent)
@@ -1379,6 +1383,9 @@ func normalizeHandle(handle RuntimeHandle, sessionKey, backend, cwd string) Runt
 	}
 	if handle.CWD == "" {
 		handle.CWD = strings.TrimSpace(cwd)
+	}
+	if handle.ExplicitSessionIdentity {
+		return handle
 	}
 	if handle.BackendSessionID == "" {
 		handle.BackendSessionID = firstNonEmpty(handle.AcpxRecordID, handle.RuntimeSessionName, handle.SessionKey)

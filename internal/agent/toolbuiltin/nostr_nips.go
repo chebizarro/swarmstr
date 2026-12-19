@@ -14,6 +14,7 @@ package toolbuiltin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -22,7 +23,40 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/nostr/events"
+	nostruntime "metiq/internal/nostr/runtime"
 )
+
+// visitAppDataRelays intentionally requires an AUTH ACK on every relay used.
+// An OK from one relay cannot authorize sending to another.
+func visitAppDataRelays(ctx context.Context, relays []string, keyer nostr.Keyer, visit func(context.Context, *nostruntime.ProtectedRelay) error) error {
+	if len(relays) == 0 {
+		return fmt.Errorf("no app-data relays configured")
+	}
+	var failures error
+	var success bool
+	for _, url := range relays {
+		if ctx.Err() != nil {
+			failures = errors.Join(failures, ctx.Err())
+			break
+		}
+		attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+		conn, err := nostruntime.DialProtectedRelay(attempt, url, keyer)
+		if err == nil {
+			err = visit(attempt, conn)
+			conn.Close()
+		}
+		cancel()
+		if err == nil {
+			success = true
+		} else {
+			failures = errors.Join(failures, fmt.Errorf("relay %s: %w", url, err))
+		}
+	}
+	if success {
+		return nil
+	}
+	return failures
+}
 
 // RegisterNIPTools registers additional NIP protocol tools.
 func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
@@ -416,11 +450,27 @@ func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
 			Tags:      nostr.Tags{{"d", dTag}},
 			Content:   value,
 		}
-		evID, err := publishEvent(ctx, evt, relays)
+		if err := opts.checkOutboundEvent(&evt); err != nil {
+			return "", err
+		}
+		keyer := opts.ResolveKeyer()
+		if keyer == nil {
+			return "", fmt.Errorf("nostr_appdata_set: signing keyer not configured")
+		}
+		if err := keyer.SignEvent(ctx, &evt); err != nil {
+			return "", fmt.Errorf("sign app data: %w", err)
+		}
+		err := visitAppDataRelays(ctx, relays, keyer, func(ctx context.Context, conn *nostruntime.ProtectedRelay) error {
+			ack, err := conn.Publish(ctx, evt)
+			if err == nil && !ack.OK {
+				err = fmt.Errorf("EVENT rejected: %s", ack.Reason)
+			}
+			return err
+		})
 		if err != nil {
 			return "", err
 		}
-		out, _ := json.Marshal(map[string]any{"ok": true, "event_id": evID, "app_id": appID, "key": key})
+		out, _ := json.Marshal(map[string]any{"ok": true, "event_id": evt.ID.Hex(), "app_id": appID, "key": key})
 		return string(out), nil
 	}, NostrAppDataSetDef)
 
@@ -433,16 +483,16 @@ func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
 		if appID == "" || key == "" {
 			return "", fmt.Errorf("nostr_appdata_get: app_id and key are required")
 		}
+		keyer := opts.ResolveKeyer()
+		if keyer == nil {
+			return "", fmt.Errorf("nostr_appdata_get: signing keyer not configured")
+		}
+		owner, err := keyer.GetPublicKey(ctx)
+		if err != nil {
+			return "", fmt.Errorf("nostr_appdata_get: get pubkey: %w", err)
+		}
 		if author == "" {
-			keyer := opts.ResolveKeyer()
-			if keyer == nil {
-				return "", fmt.Errorf("nostr_appdata_get: author required: signing keyer not configured")
-			}
-			pk, err := keyer.GetPublicKey(ctx)
-			if err != nil {
-				return "", fmt.Errorf("nostr_appdata_get: get pubkey: %w", err)
-			}
-			author = pk.Hex()
+			author = owner.Hex()
 		}
 
 		dTag := appID + ":" + key
@@ -455,19 +505,30 @@ func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
 		if err != nil {
 			return "", fmt.Errorf("nostr_appdata_get: invalid author: %w", err)
 		}
+		if pk != owner {
+			return "", fmt.Errorf("nostr_appdata_get: author must match authenticated owner")
+		}
 		filter.Authors = []nostr.PubKey{pk}
 
-		pool, releasePool := opts.AcquirePool("appdata_get done")
-		defer releasePool()
-		ctx2, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-
 		var best *nostr.Event
-		for re := range pool.FetchMany(ctx2, relays, filter, nostr.SubscriptionOptions{}) {
-			if best == nil || re.Event.CreatedAt > best.CreatedAt {
-				ev := re.Event
-				best = &ev
+		err = visitAppDataRelays(ctx, relays, keyer, func(ctx context.Context, conn *nostruntime.ProtectedRelay) error {
+			var candidate *nostr.Event
+			err := conn.Subscribe(ctx, filter, func(ev *nostr.Event) bool {
+				if ev == nil {
+					return false // EOSE completes this backfill-only query.
+				}
+				if candidate == nil || ev.CreatedAt > candidate.CreatedAt || ev.CreatedAt == candidate.CreatedAt && ev.ID.Hex() < candidate.ID.Hex() {
+					candidate = ev
+				}
+				return true
+			})
+			if err == nil && candidate != nil && (best == nil || candidate.CreatedAt > best.CreatedAt || candidate.CreatedAt == best.CreatedAt && candidate.ID.Hex() < best.ID.Hex()) {
+				best = candidate
 			}
+			return err
+		})
+		if err != nil {
+			return "", err
 		}
 		if best == nil {
 			out, _ := json.Marshal(map[string]any{"found": false, "app_id": appID, "key": key})

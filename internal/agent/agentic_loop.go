@@ -370,12 +370,14 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 
 		// Append tool results and check for loop blocking.
 		for i, r := range results {
+			modelContent := r.Content
 			if i < len(calls) {
+				modelContent = WrapExternalToolResultPromptData(calls[i].Name, r.Content)
 				collectedToolTraces = append(collectedToolTraces, toolTraceFromExecResult(cfg.Executor, calls[i], r))
 			}
 			messages = append(messages, LLMMessage{
 				Role:       "tool",
-				Content:    r.Content,
+				Content:    modelContent,
 				ToolCallID: r.ToolCallID,
 			})
 			historyDelta = append(historyDelta, ConversationMessage{
@@ -1409,10 +1411,10 @@ func forceSummary(ctx context.Context, cfg AgenticLoopConfig, messages []LLMMess
 
 		toolCtx := ContextWithToolPolicy(ctx, cfg.ToolPolicy, cfg.ToolPolicyAgentID)
 		results := executeToolBatches(toolCtx, cfg.Executor, pendingCalls, cfg.SessionID, cfg.TurnID, cfg.ToolEventSink, cfg.Trace, cfg.HookInvoker)
-		for _, r := range results {
+		for i, r := range results {
 			messages = append(messages, LLMMessage{
 				Role:       "tool",
-				Content:    r.Content,
+				Content:    WrapExternalToolResultPromptData(pendingCalls[i].Name, r.Content),
 				ToolCallID: r.ToolCallID,
 			})
 			summaryDelta = append(summaryDelta, ConversationMessage{

@@ -447,7 +447,17 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	persistSessionMemoryScope(c.sessionStore, req.SessionID, agentID, scopeCtx.Scope)
 	ctx = contextWithMemoryScope(ctx, scopeCtx)
 	prepared := buildAgentRunTurn(ctx, req, memoryIndex, scopeCtx, workspace, c.sessionStore)
-	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools, SessionThinkingLevel: entry.ThinkingLevel, SessionModel: pinnedModel})
+	channel, thinking := "nostr", entry.ThinkingLevel
+	if editor, ok := ctx.Value(editorTurnKey{}).(editorTurn); ok {
+		channel = "editor-acp"
+		if editor.session.Thinking != "" {
+			thinking = editor.session.Thinking
+		}
+		for _, msg := range editor.session.History {
+			prepared.Turn.History = append(prepared.Turn.History, agent.ConversationMessage{Role: msg.Role, Content: msg.Text})
+		}
+	}
+	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, WorkingDir: sessionPromptWorkingDir(c.sessionStore, req.SessionID), AgentID: agentID, Channel: channel, StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools, SessionThinkingLevel: thinking, SessionModel: pinnedModel})
 	turn := prepared.Turn
 	turn.Reasoning = sessionReasoningPolicy(cfg, agentID, entry)
 	if c.subagentTurn != nil {

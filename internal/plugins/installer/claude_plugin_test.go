@@ -77,7 +77,7 @@ func TestClaudePluginParsingMarketplaceDiscoveryAndNormalize(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	hooksJSON := `{"description":"test","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/pre.py","timeout":10}]}],"PostToolUse":[{"hooks":[{"type":"command","command":"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/post.py"}]}],"Stop":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/hooks/stop.sh"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/hooks/prompt.sh"}]}]}}`
+	hooksJSON := `{"description":"test","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/pre.py","timeout":10}]}],"PostToolUse":[{"hooks":[{"type":"command","command":"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/post.py"}]}],"Stop":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/hooks/stop.sh"}]}],"SessionEnd":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/hooks/end.sh"}]}]}}`
 	if err := os.WriteFile(filepath.Join(dir, "hooks", "hooks.json"), []byte(hooksJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -98,6 +98,13 @@ func TestClaudePluginParsingMarketplaceDiscoveryAndNormalize(t *testing.T) {
 	}
 	if mf.ID != "hookify" || len(mf.Capabilities.Hooks) != 4 || len(mf.Capabilities.Skills) != 2 || len(mf.Capabilities.Tools) != 1 {
 		t.Fatalf("unexpected normalized manifest: %+v", mf)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "hooks", "hooks.json"), []byte(`{"hooks":{"UnknownHook":[]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NormalizeClaudePlugin(dir); err == nil || !strings.Contains(err.Error(), `hooks/hooks.json: unsupported Claude hook event "UnknownHook"`) {
+		t.Fatalf("missing unsupported hook diagnostic: %v", err)
 	}
 
 	marketplacePath := filepath.Join(dir, ".claude-plugin", "marketplace.json")

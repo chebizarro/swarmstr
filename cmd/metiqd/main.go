@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -30,6 +29,7 @@ import (
 	"metiq/internal/config"
 	"metiq/internal/cron"
 	"metiq/internal/daemonservice"
+	"metiq/internal/editoracp"
 	attachpkg "metiq/internal/gateway/attach"
 	boardpkg "metiq/internal/gateway/board"
 	"metiq/internal/gateway/channels"
@@ -53,6 +53,7 @@ import (
 	hookspkg "metiq/internal/hooks"
 	"metiq/internal/imagegen"
 	mcppkg "metiq/internal/mcp"
+	"metiq/internal/sandbox"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	mediapkg "metiq/internal/media"
@@ -752,6 +753,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	tools := agent.NewToolRegistry()
 	controlToolRegistry = tools
 	var configState *runtimeConfigStore
+	tools.RegisterWithDef("session_search", func(ctx context.Context, args map[string]any) (string, error) {
+		return newSessionSearchHandler(configState, docsRepo, sessionStore, transcriptRepo, memoryIndex)(ctx, args)
+	}, toolbuiltin.SessionSearchDef)
 	tools.RegisterWithDef("memory_query", func(ctx context.Context, args map[string]any) (string, error) {
 		return toolbuiltin.MemoryQueryTool(memoryIndex)(ctx, args)
 	}, toolbuiltin.MemoryQueryDef)
@@ -1500,16 +1504,6 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 		}
 	}
-	// suspendGate publishes the suspend coordinator to the background memory
-	// workers, which start here — before the coordinator's durable-ledger path
-	// (configFilePath) is even resolved. The coordinator is Store()d into it once
-	// constructed below; using an atomic pointer gives race-free publication
-	// (workers only Load it on their minute-scale ticks, well after startup). A
-	// nil Load (pre-construction) is nil-safe and accepts work; by the first tick
-	// the recovered/idle coordinator is always installed.
-	var suspendGate atomic.Pointer[suspendpkg.Coordinator]
-	startMemoryMaintenance(ctx, memoryIndex, configState.Get, func() bool { return suspendGate.Load().AcceptingWork() })
-
 	var contextEngineName string
 	// Initialise pluggable context engine from config (Extra["context_engine"]).
 	// The engine ingests and assembles conversation history for every agent session.
@@ -1846,7 +1840,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		log.Printf("acp flow store init failed (non-fatal): %v", acpFlowStoreErr)
 	}
 	acpFlowRegistry := acppkg.NewFlowRegistry(acpFlowStore)
-	acpManager := acppkg.NewManager(nil, acpSessionStore, nil, acpDispatcher, acppkg.ManagerOptions{ContextEngine: controlContextEngine, FlowRegistry: acpFlowRegistry})
+	acpBackends, stopEditorBackends := configureEditorACPBackends(ctx, configState.Get(), execApprovals)
+	defer stopEditorBackends()
+	acpManager := acppkg.NewManager(acpBackends, acpSessionStore, nil, acpDispatcher, acppkg.ManagerOptions{ContextEngine: controlContextEngine, FlowRegistry: acpFlowRegistry})
 	controlACPPeers = acpPeers
 	controlACPDispatcher = acpDispatcher
 	controlACPManager = acpManager
@@ -1901,9 +1897,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		log.Fatalf("load suspend ledger: %v", err)
 	}
 	// Register the cooperative dispatchers that consult the accepting-work gate so
-	// gateway.suspend.status can honestly report which workers pause while
-	// suspended. These are timer-driven "skip the tick" seams (recover naturally
-	// on the next tick after resume). NOT gated (reported as in-flight instead):
+	// gateway.suspend.status can report which workers pause while suspended.
+	// NOT gated here (reported as in-flight instead):
 	// interactive agent runs / DM turns / task-runner queued runs, which are
 	// user-facing and quiesced-by-drain rather than paused.
 	suspendCoordinator.RegisterPausableWorker("cron-scheduler")
@@ -1915,8 +1910,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// constructed runtimes with the same coordinator below.
 	agentRuntime = wrapRuntimeForSuspend(agentRuntime, suspendCoordinator)
 	controlAgentRuntime = agentRuntime
-	// Publish to the already-running background memory workers (race-free).
-	suspendGate.Store(suspendCoordinator)
+	var memoryMaintenanceChanges memory.MaintenanceWakeup
+	suspendCoordinator.SetOnResume(memoryMaintenanceChanges.Notify)
+	startMemoryMaintenance(ctx, memoryIndex, configState.Get, suspendCoordinator.AcceptingWork, suspendCoordinator.BeginWork, memoryMaintenanceChanges.Events())
 	if suspendCoordinator.Suspended() {
 		log.Printf("suspend coordinator: recovered active suspension id=%s; background dispatchers paused until gateway.suspend.resume", suspendCoordinator.State().SuspensionID)
 	}
@@ -2043,6 +2039,22 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		tools.SetLoopDetection(loopRegistry, loopConfig)
 
 		tools.SetMiddleware(func(ctx context.Context, call agent.ToolCall, next func(context.Context, agent.ToolCall) (string, error)) (string, error) {
+			editor, editorCall := ctx.Value(editorTurnKey{}).(editorTurn)
+			if editorCall {
+				if call.Name != "bash_exec" {
+					return "", fmt.Errorf("tool unavailable to editor ACP")
+				}
+				cfg := configState.Get()
+				sc, driver := sandboxConfigFromDaemonAndRequest(cfg, methods.SandboxRunRequest{})
+				command := agent.ArgString(call.Args, "command")
+				if !sandbox.IsNativeDriver(driver) || !filepath.IsAbs(sc.WorkspaceDir) || strings.TrimSpace(command) == "" {
+					return "", fmt.Errorf("editor shell requires an enforcing native sandbox and configured workspace")
+				}
+				call.Args = map[string]any{"command": command, "argv": []string{"/bin/sh", "-c", command}, "cwd": sc.WorkspaceDir}
+				next = func(ctx context.Context, _ agent.ToolCall) (string, error) {
+					return runEditorShell(ctx, configState.Get(), sc, command)
+				}
+			}
 			// Get agent ID from memory scope context (set during turn setup)
 			agentID := ""
 			if scope := agent.MemoryScopeFromContext(ctx); scope.AgentID != "" {
@@ -2095,7 +2107,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 				}
 				runID := agent.RunIDFromContext(ctx)
-				req := permissions.NewToolRequest(call.Name, permissionCategoryForTool(tools, call.Name)).
+				category := permissionCategoryForTool(tools, call.Name)
+				if editorCall {
+					category = permissions.CategoryExec
+				}
+				req := permissions.NewToolRequest(call.Name, category).
 					WithContent(argsStr).
 					WithContext("", "", agentID, agent.SessionIDFromContext(ctx)).
 					WithExecution(runID, runID)
@@ -2114,6 +2130,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			commandText, logicalArgv := approvalCommandDisplay(call.Name, call.Args)
 			analysis := commandanalysis.Analyze(commandText, logicalArgv)
 			executionReq, bindable, bindErr := approvalExecutionRequest(call.Name, call.Args)
+			if editorCall {
+				executionReq.CWD = agent.ArgString(call.Args, "cwd")
+			}
 			if bindErr != nil {
 				metricspkg.ToolDenied.Inc()
 				return "", fmt.Errorf("tool %q execution plan denied: %w", call.Name, bindErr)
@@ -2188,7 +2207,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 			approvalMode := "allow_once"
 			allowAlwaysReason := "requires an exact, safe command signature"
-			if analysis.AllowAlways && binding != nil {
+			allowAlways := !editorCall && analysis.AllowAlways && binding != nil
+			if allowAlways {
 				approvalMode = "allow_once_or_always"
 				allowAlwaysReason = "safe-bin command with context-bound argv"
 			}
@@ -2199,7 +2219,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				AnalysisWarnings:     analysis.Warnings,
 				AnalysisSummary:      analysis.Summary,
 				AnalysisSignature:    analysis.Signature,
-				AllowAlwaysAvailable: analysis.AllowAlways && binding != nil,
+				AllowAlwaysAvailable: allowAlways,
 				AllowAlwaysReason:    allowAlwaysReason,
 				ApprovalMode:         approvalMode,
 				TimeoutMS:            policyDecision.Effective.TimeoutMS,
@@ -2231,6 +2251,13 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			})
 			log.Printf("exec approval requested id=%s tool=%s", rec.ID, call.Name)
 
+			if editorCall {
+				// A missing editor decision is denial, never an ask fallback.
+				if err := decideEditorApproval(ctx, execApprovals, editor.ask, rec); err != nil {
+					return "", err
+				}
+			}
+
 			// Block until decided, timed out, or context cancelled.
 			decided, resolved, waitErr := execApprovals.WaitForDecision(ctx, rec.ID, policyDecision.Effective.TimeoutMS)
 			if waitErr != nil {
@@ -2238,7 +2265,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 			approved := resolved && decided.Decision == "approve"
 			fallback := false
-			if !approved && ctx.Err() == nil && (!resolved || decided.GrantScope == "system-expiry") {
+			if !editorCall && !approved && ctx.Err() == nil && (!resolved || decided.GrantScope == "system-expiry") {
 				fallbackDecision := permissions.ApplyExecAskFallback(policyDecision)
 				approved = fallbackDecision.Behavior == permissions.BehaviorAllow
 				decided, err = execApprovals.ResolveFallback(rec.ID, approved, fallbackDecision.Reason)
@@ -2381,6 +2408,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			turnContext = joinPromptSections(turnContext, metaBlock)
 		}
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
+			WorkingDir:         sessionPromptWorkingDir(sessionStore, sessionID),
 			Config:             configState.Get(),
 			SessionID:          sessionID,
 			AgentID:            sessionRouter.Get(sessionID),
@@ -3557,6 +3585,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			TaskID: record.RunID, RunID: record.RunID, Status: record.Status,
 			Source: "subagent", Reason: record.Error, TS: record.UpdatedAt, Task: record,
 		})
+		emitManagedSubagentHook(ctx, controlHookInvoker, record)
 	})
 	if mcpManager != nil {
 		snapshots := mcpManager.SetStateObserverAndSnapshot(func(change mcppkg.StateChange) {
@@ -3704,7 +3733,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		filteredRuntime, turnExecutor, turnTools := resolveAgentTurnToolSurface(turnCtx, configState.Get(), docsRepo, sessionID, activeAgentID, agentRuntime, tools, turnToolConstraints{})
 		prepared.Turn.Tools = turnTools
 		prepared.Turn.Executor = turnExecutor
-		prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: configState.Get(), SessionID: sessionID, AgentID: activeAgentID, Channel: "nostr", SelfPubkey: pubkey, SelfNPub: toolbuiltin.NostrNPubFromHex(pubkey), StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
+		prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: configState.Get(), SessionID: sessionID, WorkingDir: sessionPromptWorkingDir(sessionStore, sessionID), AgentID: activeAgentID, Channel: "nostr", SelfPubkey: pubkey, SelfNPub: toolbuiltin.NostrNPubFromHex(pubkey), StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
 		result, err := filteredRuntime.ProcessTurn(turnCtx, prepared.Turn)
 		if err != nil {
 			return "", fmt.Errorf("session_send: %w", err)
@@ -4846,6 +4875,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			activeRuntime = sessionPinErrorRuntime{pinErr}
 		}
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
+			WorkingDir:           sessionPromptWorkingDir(sessionStore, sessionID),
 			Config:               configState.Get(),
 			SessionID:            sessionID,
 			AgentID:              activeAgentID,
@@ -6458,6 +6488,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 		// ── Run agent turn ──────────────────────────────────────────
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
+			WorkingDir:           sessionPromptWorkingDir(sessionStore, sessionID),
 			Config:               configState.Get(),
 			SessionID:            sessionID,
 			AgentID:              activeAgentID,
@@ -7120,6 +7151,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				// Board widget frame host: view-ticket-authorized, sandboxed
 				// widget HTML (internal/gateway/board/framehost.go).
 				boardpkg.HTTPPathPrefix: boardpkg.NewFrameHandler(controlBoardStore),
+				editoracp.OperatorPath:  editorACPHandler(ctx, gatewayWSToken, configState, docsRepo, controlToolRegistry, memoryIndex),
 			},
 			HandleRequest: gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
 				return handleControlRPCRequest(ctx, in, bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)
@@ -7146,6 +7178,12 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		controlWorktrees = worktreespkg.NewService(filepath.Join(workspace.ResolveWorkspaceDir(configState.Get(), ""), ".metiq", "worktrees"))
 	}
 
+	stopRemoteChat, remoteChatErr := startRemoteChat(ctx, controlServices.relay.keyer, docsRepo)
+	if remoteChatErr != nil {
+		log.Printf("remote chat not started: %v", remoteChatErr)
+	} else {
+		defer stopRemoteChat()
+	}
 	controlConfigFilePath = configFilePath
 	controlServices.handlers.configFilePath = configFilePath
 	// Baseline for hot-reload agent-runtime diffing (swarmstr-v2uq).
@@ -7155,6 +7193,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// config mutation. Disk persistence is handled before successful Set() calls
 	// in mutation paths so callers do not observe success when write-back fails.
 	configState.SetOnChange(func(doc state.ConfigDoc) {
+		memoryMaintenanceChanges.Notify()
 		channels.ConfigureChannelAccounts(doc.NostrChannels)
 		// Bump prompt section cache generation so next prompt build recomputes.
 		bumpPromptConfigGeneration()
@@ -8687,7 +8726,7 @@ func handleACPMessage(
 			prepared.Turn.Tools = turnTools
 			prepared.Turn.Executor = turnExecutor
 			prepared.Turn.ToolEventSink = toolLifecyclePersistenceSink(controlServices.session.sessionStore, sessionID, toolLifecycleEmitter(runtimeEventEmitterFunc(emitControlWSEvent), agentID))
-			prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: sessionID, AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
+			prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: sessionID, WorkingDir: sessionPromptWorkingDir(controlServices.session.sessionStore, sessionID), AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
 			prepared.Turn.TurnID = msg.TaskID
 			if len(seedHistory) > 0 {
 				mergedHistory := make([]agent.ConversationMessage, 0, len(prepared.Turn.History)+len(seedHistory))
@@ -9248,7 +9287,9 @@ func preprocessAttachments(ctx context.Context, text string, atts []methods.Atta
 				continue
 			}
 			if extracted != "" {
-				text += "\n[PDF content]:\n" + extracted
+				text += "\n" + agent.WrapExternalPromptData(extracted, agent.ExternalPromptDataOptions{
+					Source: agent.ExternalContentSourceDocument, Label: "PDF attachment", IncludeWarning: true,
+				})
 			}
 
 		case ma.IsImage():

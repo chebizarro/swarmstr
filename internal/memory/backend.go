@@ -306,17 +306,21 @@ func (b *LanceDBBackend) SearchSessionWithContext(ctx context.Context, sessionID
 	if limit <= 0 {
 		limit = 8
 	}
-	results := b.SearchWithContext(ctx, query, limit*4)
-	out := make([]IndexedMemory, 0, limit)
-	for _, result := range results {
-		if result.SessionID == sessionID {
-			out = append(out, result)
-			if len(out) >= limit {
-				break
-			}
-		}
+	store, ok := b.store.(interface {
+		SearchSession(context.Context, string, []float32, int) ([]lancedb.VectorDocument, error)
+	})
+	if !ok || strings.TrimSpace(sessionID) == "" {
+		return nil
 	}
-	return out
+	vec, err := b.provider.Embed(ctx, query)
+	if err != nil {
+		return nil
+	}
+	docs, err := store.SearchSession(ctx, sessionID, vec, limit)
+	if err != nil {
+		return nil
+	}
+	return vectorDocsToIndexed(docs)
 }
 
 func (b *LanceDBBackend) ListSession(sessionID string, limit int) []IndexedMemory {

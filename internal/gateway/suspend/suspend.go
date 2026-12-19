@@ -84,6 +84,7 @@ type Coordinator struct {
 	pausableWorkers []string
 	now             func() int64
 	activeWork      int
+	onResume        func()
 }
 
 // NewCoordinator returns an in-memory coordinator (tests, ephemeral runtimes).
@@ -322,6 +323,14 @@ func (c *Coordinator) Prepare(reason string) (Record, error) {
 	return c.rec, nil
 }
 
+// SetOnResume registers a notification for a durably reopened gate. The
+// callback runs outside the coordinator lock.
+func (c *Coordinator) SetOnResume(fn func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onResume = fn
+}
+
 // Resume clears the active suspension and re-opens the accepting-work gate. When
 // suspensionID is non-empty it must match the active suspension. It transitions
 // suspended -> resuming -> idle, persisting at each step. Rejects when no
@@ -331,7 +340,13 @@ func (c *Coordinator) Resume(suspensionID string) (Record, error) {
 		return Record{}, fmt.Errorf("suspend coordinator unavailable")
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	var notify func()
+	defer func() {
+		c.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+	}()
 	if c.rec.State != StateSuspended && c.rec.State != StatePreparing {
 		return c.rec, fmt.Errorf("cannot resume: no active suspension (state %q)", c.rec.State)
 	}
@@ -352,6 +367,7 @@ func (c *Coordinator) Resume(suspensionID string) (Record, error) {
 		return c.rec, err
 	}
 	c.rec = idle
+	notify = c.onResume
 	return c.rec, nil
 }
 
