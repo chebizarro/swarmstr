@@ -44,11 +44,15 @@ var _ pluginInstance = (*runtime.NodePlugin)(nil)
 
 // GojaPluginManager loads and manages Goja JS (and Node.js compat) plugins.
 type GojaPluginManager struct {
-	mu             sync.RWMutex
-	host           *sdk.Host
-	plugins        map[string]pluginInstance // pluginID → plugin
-	packageDigests map[string]string         // pluginID → algorithm:full-package-hash
-	log            *slog.Logger
+	mu                   sync.RWMutex
+	host                 *sdk.Host
+	plugins              map[string]pluginInstance // pluginID → plugin
+	generation           uint64
+	generations          map[string]*pluginGeneration
+	retiring             map[*pluginGeneration]bool
+	retainedCallSequence uint64
+	packageDigests       map[string]string // pluginID → algorithm:full-package-hash
+	log                  *slog.Logger
 }
 
 // New creates a GojaPluginManager. host is the SDK host bundle shared by all
@@ -61,6 +65,8 @@ func New(host *sdk.Host) *GojaPluginManager {
 		host:           host,
 		plugins:        map[string]pluginInstance{},
 		packageDigests: map[string]string{},
+		generations:    map[string]*pluginGeneration{},
+		retiring:       map[*pluginGeneration]bool{},
 		log:            slog.Default().With("component", "plugin-manager"),
 	}
 }
@@ -75,10 +81,7 @@ func (m *GojaPluginManager) Load(ctx context.Context, cfg state.ConfigDoc) error
 	cfg = lc.ApplyToConfig(cfg)
 	entries := pluginEntries(cfg)
 	if len(entries) == 0 {
-		m.mu.Lock()
-		m.plugins = map[string]pluginInstance{}
-		m.packageDigests = map[string]string{}
-		m.mu.Unlock()
+		m.swapRegistry(map[string]pluginInstance{}, map[string]string{}, nil)
 		return nil
 	}
 
@@ -86,6 +89,7 @@ func (m *GojaPluginManager) Load(ctx context.Context, cfg state.ConfigDoc) error
 	sandboxCfg, sandboxEnabled := pluginSandboxConfig(rawExt)
 	next := map[string]pluginInstance{}
 	nextDigests := map[string]string{}
+	nextTrust := map[string]trust.Level{}
 	var issues []string
 
 	for pluginID, entry := range entries {
@@ -118,6 +122,7 @@ func (m *GojaPluginManager) Load(ctx context.Context, cfg state.ConfigDoc) error
 		}
 		identity := trust.NewSourceIdentity(snapshot.Algorithm, snapshot.Hash)
 		pluginTrust := resolvePluginTrust(rawExt, identity)
+		nextTrust[pluginID] = pluginTrust
 		requireProvenance := pluginSourceRequiresProvenance(rawExt, pluginID, entry)
 		if err := installer.VerifyPluginIntegrityWithPolicy(installPath, installer.IntegrityPolicy{RequireRecord: requireProvenance, RequireProvenance: requireProvenance}); err != nil {
 			issues = append(issues, fmt.Sprintf("%s: %v", pluginID, err))
@@ -222,10 +227,7 @@ func (m *GojaPluginManager) Load(ctx context.Context, cfg state.ConfigDoc) error
 		m.log.Info("loaded goja plugin", "plugin", pluginID, "tools", len(p.Manifest().Tools), "trust", pluginTrust, "sandbox", "in-process-deny-sensitive")
 	}
 
-	m.mu.Lock()
-	m.plugins = next
-	m.packageDigests = nextDigests
-	m.mu.Unlock()
+	m.swapRegistry(next, nextDigests, nextTrust)
 
 	if len(issues) > 0 {
 		return fmt.Errorf("plugin load issues: %s", strings.Join(issues, "; "))
@@ -243,7 +245,15 @@ func (m *GojaPluginManager) RegisterTools(registry *agent.ToolRegistry) {
 		pid := pluginID
 		for _, tool := range p.Manifest().Tools {
 			toolName := pluginToolName(pid, tool.Name)
-			toolFn := makeToolFunc(plugin, pid, tool.Name)
+			invoke := makeToolFunc(plugin, pid, tool.Name)
+			generation := m.generations[pid]
+			toolFn := func(ctx context.Context, args map[string]any) (string, error) {
+				m.mu.Lock()
+				release := m.retainCallLocked(ctx, generation)
+				m.mu.Unlock()
+				defer release()
+				return invoke(ctx, args)
+			}
 			registry.RegisterWithDescriptor(toolName, toolFn, descriptorFromPluginTool(pid, tool))
 			m.log.Debug("registered plugin tool", "tool", toolName)
 		}
@@ -318,9 +328,11 @@ func (m *GojaPluginManager) RegisterCapabilities(unified *registry.UnifiedRegist
 // capability's handler methods. It mirrors the tool-dispatch path but targets
 // media/search/memory provider handlers instead of tools.
 func (m *GojaPluginManager) InvokeProvider(ctx context.Context, pluginID, capType, providerID, method string, args map[string]any) (any, error) {
-	m.mu.RLock()
+	m.mu.Lock()
 	p, ok := m.plugins[pluginID]
-	m.mu.RUnlock()
+	release := m.retainCallLocked(ctx, m.generations[pluginID])
+	m.mu.Unlock()
+	defer release()
 	if !ok {
 		return nil, fmt.Errorf("plugin %q not loaded", pluginID)
 	}
@@ -401,9 +413,11 @@ func (m *GojaPluginManager) PluginIDs() []string {
 // already verified an operator grant (board.widget.grant) authorizing the id
 // before calling this; the registry only resolves id → pluginID.
 func (m *GojaPluginManager) InvokeSurface(ctx context.Context, pluginID, verb string, args, meta map[string]any) (any, error) {
-	m.mu.RLock()
+	m.mu.Lock()
 	p, ok := m.plugins[pluginID]
-	m.mu.RUnlock()
+	release := m.retainCallLocked(ctx, m.generations[pluginID])
+	m.mu.Unlock()
+	defer release()
 	if !ok {
 		return nil, fmt.Errorf("plugin %q not loaded", pluginID)
 	}

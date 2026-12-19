@@ -18,6 +18,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"metiq/internal/gateway/protocol"
+	"slices"
 	"sort"
 	"strings"
 
@@ -195,6 +197,21 @@ func pluginSearchScore(rec map[string]any, query string) int {
 
 func (h controlRPCHandler) handlePluginSurfaceRPC(ctx context.Context, in nostruntime.ControlRPCInbound, method string, cfg state.ConfigDoc) (nostruntime.ControlRPCResult, bool, error) {
 	switch method {
+	case methods.MethodPluginsInspect:
+		req, err := methods.DecodePluginInspect(in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		principal, err := authenticatedGatewayOperator(ctx)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if req.RemotePackage != "" {
+			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("remote plugin inspection unavailable on this gateway")
+		}
+		retention := slices.Contains(principal.Scopes, protocol.MethodScopeOperatorAdmin)
+		result, err := h.deps.pluginMgr.InspectLocal(cfg, req.PluginID, retention)
+		return nostruntime.ControlRPCResult{Result: result}, true, err
 	case methods.MethodPluginsList:
 		req, err := methods.DecodePluginsListParams(in.Params)
 		if err != nil {

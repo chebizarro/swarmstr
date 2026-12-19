@@ -136,10 +136,11 @@ type ToolCall struct {
 }
 
 type ToolTrace struct {
-	Call       ToolCall       `json:"call"`
-	Result     string         `json:"result,omitempty"`
-	Error      string         `json:"error,omitempty"`
-	Descriptor ToolDescriptor `json:"-"`
+	FileReceipt *ToolFileReceipt `json:"-"`
+	Call        ToolCall         `json:"call"`
+	Result      string           `json:"result,omitempty"`
+	Error       string           `json:"error,omitempty"`
+	Descriptor  ToolDescriptor   `json:"-"`
 }
 
 type ToolExecutor interface {

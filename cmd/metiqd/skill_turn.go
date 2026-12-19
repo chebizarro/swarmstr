@@ -42,3 +42,52 @@ func applySkillInvocation(turn *agent.Turn, cfg state.ConfigDoc, agentID, worksp
 	}
 	return nil
 }
+
+// Session pins are prompt-only; neither import nor activation invokes a
+// dependency installer, registers tools, or grants their use.
+func applySessionLibrarySkills(turn *agent.Turn, store *state.SessionStore, entry state.SessionEntry, cfg state.ConfigDoc, workspace string) error {
+	if len(entry.SkillLibrarySelections) == 0 {
+		return nil
+	}
+	if entry.SpawnedWorkspace != "" {
+		workspace = entry.SpawnedWorkspace
+	}
+	selected, err := sessionSkillLibrary(store).LoadSelections(entry.SkillLibrarySelections)
+	if err != nil {
+		return fmt.Errorf("session skill revision unavailable: %w", err)
+	}
+	budget := 16000
+	for _, sk := range selected {
+		m := sk.Manifest
+		if m.DisableModelInvocation != nil && *m.DisableModelInvocation {
+			continue
+		}
+		if m.Paths != nil {
+			parts := strings.Fields(turn.UserText)
+			if len(parts) < 3 || parts[0] != "/"+sk.SkillKey || parts[1] != "--path" || !m.MatchesPaths(workspace, parts[2]) {
+				continue
+			}
+		}
+		// A managed dependency/requirement is not granted by pinning. Builds
+		// without an eligible native manifest leave the skill out of the prompt.
+		if !skills.LibraryPromptEligible(sk, cfg) {
+			continue
+		}
+		if len(m.Body) > budget {
+			continue
+		}
+		budget -= len(m.Body)
+		turn.Context = joinPromptSections(turn.Context, "Attached skill "+sk.SkillKey+":\n"+m.Body)
+		if m.AllowedTools != nil {
+			if turn.SkillTools == nil {
+				turn.SkillTools = make(map[string]bool, len(m.AllowedTools))
+				for _, name := range m.AllowedTools {
+					turn.SkillTools[name] = true
+				}
+			} else {
+				turn.SkillTools = m.RestrictTools(turn.SkillTools)
+			}
+		}
+	}
+	return nil
+}
