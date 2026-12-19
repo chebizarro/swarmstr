@@ -94,7 +94,7 @@ func gatewayWSMethods(cfg state.ConfigDoc) []string {
 			out = append(out, name)
 		}
 	}
-	return append(out, gatewayws.MethodEventsList, gatewayws.MethodEventsSubscribe, gatewayws.MethodEventsUnsubscribe)
+	return append(out, methods.MethodNodeInvokeCancel, methods.MethodNodeArtifactUpload, gatewayws.MethodEventsList, gatewayws.MethodEventsSubscribe, gatewayws.MethodEventsUnsubscribe)
 }
 
 func extensionGatewayMethods(cfg state.ConfigDoc) []string {

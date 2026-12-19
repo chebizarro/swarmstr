@@ -175,6 +175,7 @@ public struct GatewayGrant: Sendable {
         guard methods.contains(method) else { throw GatewayFailure.unsupported }
         // These methods are implemented and advertised by the WS layer, which
         // does not always supply a corresponding RPC method descriptor.
+        if role == .node && ["events.subscribe", "events.unsubscribe"].contains(method) { return }
         let scope = methodScopes[method] ?? Self.desktopScopes[method]
         switch (role, scope) {
         case (.node, "node"): return

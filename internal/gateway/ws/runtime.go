@@ -106,6 +106,7 @@ type RuntimeOptions struct {
 	// only after setup.activate has received its acknowledgement.
 	AfterResponse        func(context.Context, protocol.RequestFrame, bool)
 	ValidateDeviceToken  DeviceTokenValidator
+	RequirePairedNodes   bool
 	RedeemBootstrapToken func(context.Context, protocol.ConnectParams) (string, error)
 	OnDisconnect         func(context.Context, ConnectionInfo)
 	// StartupReady reports whether sidecar-backed methods may be dispatched.
@@ -388,6 +389,9 @@ func (r *Runtime) IsConnectionActive(connID string) bool {
 }
 
 func (r *Runtime) broadcastImmediate(event string, payload any) {
+	if event == EventNodeInvokeRequest || event == EventNodeInvokeCancel {
+		return
+	}
 	r.mu.RLock()
 	clients := make([]*client, 0, len(r.clients))
 	for _, c := range r.clients {
@@ -667,6 +671,10 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 	if issuedToken != "" {
 		principal.Method = "device-token"
 	}
+	if r.opts.RequirePairedNodes && principal.Role == "node" && principal.Method != "device-token" {
+		_ = writeFrame(req.Context(), conn, map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": protocol.NewError(protocol.ErrorCodeInvalidRequest, "approved node pairing required", map[string]any{"code": "DEVICE_AUTH_NOT_PAIRED"})})
+		return
+	}
 	connect.Auth = nil // Credentials are handshake-only.
 
 	c := &client{
@@ -736,9 +744,17 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 	}()
 	observation := make(chan struct{}, 1)
 	for {
-		_, data, err := conn.Read(connectionCtx)
+		kind, data, err := conn.Read(connectionCtx)
 		if err != nil {
 			return
+		}
+		var binary []byte
+		if kind == websocket.MessageBinary {
+			data, binary, err = protocol.SplitNodeArtifactFrame(data)
+			if err != nil {
+				_ = conn.Close(websocket.StatusUnsupportedData, "invalid artifact frame")
+				return
+			}
 		}
 		frameAny, err := protocol.ParseGatewayFrame(data)
 		if err != nil {
@@ -753,6 +769,10 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		reqFrame, ok := frameAny.(protocol.RequestFrame)
 		if !ok {
 			continue
+		}
+		if binary != nil && reqFrame.Method != methods.MethodNodeArtifactUpload {
+			_ = conn.Close(websocket.StatusUnsupportedData, "invalid binary method")
+			return
 		}
 		if !r.isMethodAllowed(reqFrame.Method) {
 			_ = c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{
@@ -793,6 +813,10 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			contextWithControlConnection(contextWithControlPrincipal(connectionCtx, principal), c.id),
 			isLoopbackRemote(remoteIP),
 		)
+		reqCtx = context.WithValue(reqCtx, nodeRuntimeKey{}, r)
+		if binary != nil {
+			reqCtx = context.WithValue(reqCtx, nodeArtifactKey{}, binary)
+		}
 		if r.methodDescriptors[strings.TrimSpace(reqFrame.Method)].Observation {
 			// Keep reading frames so the peer's close cancels the observation.
 			select {
@@ -854,6 +878,13 @@ func (r *Runtime) handleInternalRequest(c *client, req protocol.RequestFrame) (b
 		normalized, err := normalizeEventList(sub.Events, r.opts.Events)
 		if err != nil {
 			return true, nil, protocol.NewError(protocol.ErrorCodeInvalidRequest, err.Error(), nil)
+		}
+		if c.principal.Role == "node" {
+			for _, name := range normalized {
+				if name != EventNodeInvokeRequest && name != EventNodeInvokeCancel {
+					return true, nil, protocol.NewError(protocol.ErrorCodeInvalidRequest, "node event not allowed", nil)
+				}
+			}
 		}
 		c.addSubscriptions(normalized)
 		if containsSessionMessageEvent(normalized) {
@@ -1067,7 +1098,7 @@ func LocalConnectionFromContext(ctx context.Context) bool {
 func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams) authDecision {
 	token := connectAuthCredential(connect.Auth)
 	role := normalizedConnectRole(connect.Role)
-	if r.isTrustedProxyAuth(req) {
+	if !(r.opts.RequirePairedNodes && role == "node") && r.isTrustedProxyAuth(req) {
 		scopes := normalizedScopes(connect.Scopes)
 		if role == "operator" && len(scopes) == 0 {
 			scopes = defaultOperatorScopes()
@@ -1076,7 +1107,7 @@ func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams
 	}
 
 	configuredToken := strings.TrimSpace(r.opts.Token)
-	if configuredToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(configuredToken)) == 1 {
+	if !(r.opts.RequirePairedNodes && role == "node") && configuredToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(configuredToken)) == 1 {
 		scopes := normalizedScopes(connect.Scopes)
 		if role == "operator" && len(scopes) == 0 {
 			scopes = defaultOperatorScopes()
@@ -1512,6 +1543,12 @@ func (r *Runtime) admitMethod(c *client, principal ControlPrincipal, method stri
 		return protocol.NewError(protocol.ErrorCodeInvalidRequest, "method descriptor unavailable", map[string]any{"code": "METHOD_DESCRIPTOR_MISSING"})
 	}
 	role := normalizedConnectRole(principal.Role)
+	if role == "node" && principal.Method == "device-token" {
+		switch descriptor.Name {
+		case MethodEventsSubscribe, MethodEventsUnsubscribe, MethodEventsList:
+			return nil // node event names are constrained in handleInternalRequest
+		}
+	}
 	if descriptor.Scope == protocol.MethodScopeNode {
 		if role != "node" || !principal.Authenticated {
 			return protocol.NewError(protocol.ErrorCodeInvalidRequest, "node role required", map[string]any{"code": "METHOD_NODE_ROLE_REQUIRED", "method": descriptor.Name})

@@ -79,6 +79,9 @@ func driveNativeTrace(t *testing.T, ctx context.Context, endpoint string, steps 
 				if s.Params != nil {
 					args["params"] = s.Params
 				}
+				if s.Binary != nil {
+					args["binary"] = *s.Binary
+				}
 				id := n.Send("call", args)
 				if s.Op == "start" {
 					calls[s.ID] = id
