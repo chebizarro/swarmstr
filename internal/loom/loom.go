@@ -21,6 +21,8 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // Event kinds.
@@ -109,7 +111,7 @@ type JobResult struct {
 }
 
 // ListWorkers fetches available Loom workers (kind 10100).
-func ListWorkers(ctx context.Context, pool *nostr.Pool, relays []string, limit int) ([]Worker, error) {
+func ListWorkers(ctx context.Context, pool *relaypool.Pool, relays []string, limit int) ([]Worker, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -139,7 +141,7 @@ func ListWorkers(ctx context.Context, pool *nostr.Pool, relays []string, limit i
 
 // SubmitJob publishes a Loom job request (kind 5100) and returns the event ID.
 // The event ID serves as the job identifier for status and result queries.
-func SubmitJob(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, req JobRequest) (string, error) {
+func SubmitJob(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, req JobRequest) (string, error) {
 	if req.WorkerPubKey == "" {
 		return "", fmt.Errorf("loom: worker pubkey is required")
 	}
@@ -180,7 +182,7 @@ func SubmitJob(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays 
 }
 
 // GetJobStatus fetches the latest status update for a job (kind 30100).
-func GetJobStatus(ctx context.Context, pool *nostr.Pool, relays []string, jobRequestID string) (*JobStatus, error) {
+func GetJobStatus(ctx context.Context, pool *relaypool.Pool, relays []string, jobRequestID string) (*JobStatus, error) {
 	filter := nostr.Filter{
 		Kinds: []nostr.Kind{nostr.Kind(KindJobStatus)},
 		Tags:  nostr.TagMap{"e": []string{jobRequestID}},
@@ -197,7 +199,7 @@ func GetJobStatus(ctx context.Context, pool *nostr.Pool, relays []string, jobReq
 }
 
 // WaitForResult waits for a Loom job result (kind 5101).
-func WaitForResult(ctx context.Context, pool *nostr.Pool, relays []string, jobRequestID string, timeout time.Duration) (*JobResult, error) {
+func WaitForResult(ctx context.Context, pool *relaypool.Pool, relays []string, jobRequestID string, timeout time.Duration) (*JobResult, error) {
 	filter := nostr.Filter{
 		Kinds: []nostr.Kind{nostr.Kind(KindJobResult)},
 		Tags:  nostr.TagMap{"e": []string{jobRequestID}},
@@ -214,7 +216,7 @@ func WaitForResult(ctx context.Context, pool *nostr.Pool, relays []string, jobRe
 }
 
 // CancelJob publishes a Loom job cancellation request (kind 5102).
-func CancelJob(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, jobRequestID, workerPubKey string) (string, error) {
+func CancelJob(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, jobRequestID, workerPubKey string) (string, error) {
 	tags := nostr.Tags{
 		{"e", jobRequestID},
 		{"p", workerPubKey},
@@ -344,7 +346,7 @@ func decodeJobResultEvent(ev nostr.Event) *JobResult {
 	return r
 }
 
-func publishEvent(ctx context.Context, pool *nostr.Pool, relays []string, evt nostr.Event) (string, error) {
+func publishEvent(ctx context.Context, pool *relaypool.Pool, relays []string, evt nostr.Event) (string, error) {
 	published := false
 	var lastErr error
 	for result := range pool.PublishMany(ctx, relays, evt) {

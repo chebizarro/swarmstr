@@ -27,6 +27,7 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 )
 
 const (
@@ -99,7 +100,7 @@ type PR struct {
 }
 
 // AnnounceRepo publishes a NIP-34 repository announcement event.
-func AnnounceRepo(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, r Repo) (string, error) {
+func AnnounceRepo(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, r Repo) (string, error) {
 	if r.ID == "" {
 		return "", fmt.Errorf("grasp: repo ID (d-tag) is required")
 	}
@@ -151,7 +152,7 @@ func AnnounceRepo(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, rela
 
 // ListRepos fetches NIP-34 repository announcement events from relays.
 // If pubkey is empty, fetches from all authors.
-func ListRepos(ctx context.Context, pool *nostr.Pool, relays []string, pubkey string, limit int) ([]Repo, error) {
+func ListRepos(ctx context.Context, pool *relaypool.Pool, relays []string, pubkey string, limit int) ([]Repo, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -187,7 +188,7 @@ func ListRepos(ctx context.Context, pool *nostr.Pool, relays []string, pubkey st
 }
 
 // CreateIssue publishes a NIP-34 issue event.
-func CreateIssue(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, issue Issue) (string, error) {
+func CreateIssue(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, issue Issue) (string, error) {
 	if err := ValidateRepoAddr(issue.RepoAddr); err != nil {
 		return "", fmt.Errorf("grasp: issue: %w", err)
 	}
@@ -220,7 +221,7 @@ func CreateIssue(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relay
 }
 
 // ListIssues fetches NIP-34 issue events for a repository.
-func ListIssues(ctx context.Context, pool *nostr.Pool, relays []string, repoAddr string, limit int) ([]Issue, error) {
+func ListIssues(ctx context.Context, pool *relaypool.Pool, relays []string, repoAddr string, limit int) ([]Issue, error) {
 	if err := ValidateRepoAddr(repoAddr); err != nil {
 		return nil, fmt.Errorf("grasp: list issues: %w", err)
 	}
@@ -253,7 +254,7 @@ func ListIssues(ctx context.Context, pool *nostr.Pool, relays []string, repoAddr
 }
 
 // SubmitPatch publishes a NIP-34 patch event.
-func SubmitPatch(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, patch Patch) (string, error) {
+func SubmitPatch(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, patch Patch) (string, error) {
 	if err := ValidateRepoAddr(patch.RepoAddr); err != nil {
 		return "", fmt.Errorf("grasp: patch: %w", err)
 	}
@@ -287,7 +288,7 @@ func SubmitPatch(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relay
 }
 
 // CreatePR publishes a NIP-34 pull request event.
-func CreatePR(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, pr PR) (string, error) {
+func CreatePR(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, pr PR) (string, error) {
 	if err := ValidateRepoAddr(pr.RepoAddr); err != nil {
 		return "", fmt.Errorf("grasp: PR: %w", err)
 	}
@@ -432,7 +433,7 @@ func extractAddrPubkey(addr string) string {
 	return ""
 }
 
-func publishEvent(ctx context.Context, pool *nostr.Pool, relays []string, evt nostr.Event) (string, error) {
+func publishEvent(ctx context.Context, pool *relaypool.Pool, relays []string, evt nostr.Event) (string, error) {
 	if len(relays) == 0 {
 		return "", fmt.Errorf("no relays configured — set relays in config or pass relay URLs explicitly")
 	}

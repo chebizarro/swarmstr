@@ -17,6 +17,8 @@ import (
 	"fiatjaf.com/nostr/nip04"
 
 	metricspkg "metiq/internal/metrics"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 var (
@@ -86,7 +88,7 @@ type DMBusOptions struct {
 }
 
 type DMBus struct {
-	pool     *nostr.Pool
+	pool     *relaypool.Pool
 	hub      *NostrHub
 	ownsPool bool
 	// authKeyer is used for NIP-42 relay AUTH signing (PoolOptsNIP42).
@@ -742,60 +744,31 @@ func (b *DMBus) runPoolSubscription(filter nostr.Filter) bool {
 }
 
 func (b *DMBus) runDMRelaySubscription(ctx context.Context, relayURL string, filter nostr.Filter, generation int, emitEvent func(nostr.RelayEvent) bool, emitEOSE func(dmRelayEOSE), emitClosed func(dmRelayClose)) {
-	relay, err := b.pool.EnsureRelay(relayURL)
-	if err != nil {
-		emitClosed(dmRelayClose{relayURL: relayURL, reason: fmt.Sprintf("connect: %v", err), generation: generation})
-		return
-	}
+	sub := b.pool.SubscribeRelay(ctx, relayURL, filter)
+	defer sub.Unsub()
 
-	hasAuthed := false
+	eose := sub.EndOfStoredEvents
 	for {
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
+			sub.Unsub()
 			return
-		}
-		sub, err := relay.Subscribe(ctx, filter, nostr.SubscriptionOptions{})
-		if err != nil {
-			emitClosed(dmRelayClose{relayURL: relayURL, reason: fmt.Sprintf("subscribe: %v", err), generation: generation})
-			return
-		}
-
-		eose := sub.EndOfStoredEvents
-		for {
-			select {
-			case <-ctx.Done():
-				sub.Unsub()
-				return
-			case evt, ok := <-sub.Events:
-				if !ok {
-					emitClosed(dmRelayClose{relayURL: relayURL, reason: "event stream ended", generation: generation})
-					return
-				}
-				if !emitEvent(nostr.RelayEvent{Event: evt, Relay: relay}) {
-					sub.Unsub()
-					return
-				}
-			case <-eose:
-				emitEOSE(dmRelayEOSE{relayURL: relayURL, generation: generation})
-				eose = nil
-			case reason := <-sub.ClosedReason:
-				if strings.HasPrefix(reason, "auth-required:") && b.authKeyer != nil && !hasAuthed {
-					if err := relay.Auth(ctx, func(authCtx context.Context, evt *nostr.Event) error {
-						return b.authKeyer.SignEvent(authCtx, evt)
-					}); err == nil {
-						hasAuthed = true
-						emitClosed(dmRelayClose{relayURL: relayURL, reason: reason, generation: generation, handledAuth: true})
-						if b.subHealth != nil {
-							b.subHealth.RecordReconnect()
-						}
-						sub.Unsub()
-						goto resubscribe
-					}
-				}
-				emitClosed(dmRelayClose{relayURL: relayURL, reason: reason, generation: generation})
+		case evt, ok := <-sub.Events:
+			if !ok {
+				emitClosed(dmRelayClose{relayURL: relayURL, reason: "event stream ended", generation: generation})
 				return
 			}
+			if !emitEvent(nostr.RelayEvent{Event: evt, Relay: &nostr.Relay{URL: relayURL}}) {
+				sub.Unsub()
+				return
+			}
+		case <-eose:
+			emitEOSE(dmRelayEOSE{relayURL: relayURL, generation: generation})
+			eose = nil
+		case reason := <-sub.ClosedReason:
+			emitClosed(dmRelayClose{relayURL: relayURL, reason: reason, generation: generation})
+			return
 		}
-	resubscribe:
 	}
 }
 
@@ -1015,11 +988,11 @@ type NIP04Encrypter interface {
 	EncryptNIP04(ctx context.Context, plaintext string, recipient nostr.PubKey) (string, error)
 }
 
-func publishEncryptedDM(ctx context.Context, pool *nostr.Pool, ks nostr.Keyer, relays []string, to nostr.PubKey, text string) (string, error) {
+func publishEncryptedDM(ctx context.Context, pool *relaypool.Pool, ks nostr.Keyer, relays []string, to nostr.PubKey, text string) (string, error) {
 	return publishEncryptedDMWithRetry(ctx, pool, ks, ks, relays, to, text, nil)
 }
 
-func publishEncryptedDMWithRetry(ctx context.Context, pool *nostr.Pool, signer nostr.Keyer, crypto nostr.Keyer, relays []string, to nostr.PubKey, text string, health *RelayHealthTracker) (string, error) {
+func publishEncryptedDMWithRetry(ctx context.Context, pool *relaypool.Pool, signer nostr.Keyer, crypto nostr.Keyer, relays []string, to nostr.PubKey, text string, health *RelayHealthTracker) (string, error) {
 	if pool == nil {
 		return "", fmt.Errorf("publish dm: pool is required")
 	}

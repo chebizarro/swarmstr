@@ -13,6 +13,8 @@ import (
 	"fiatjaf.com/nostr/keyer"
 
 	runtime "metiq/internal/nostr/runtime"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 func TestCompatibilityConfigFromExtraFailsClosed(t *testing.T) {
@@ -287,11 +289,11 @@ func TestDVMResubscribeWindowIs10Minutes(t *testing.T) {
 // ── handleJob / publishResult / publishStatus ─────────────────────────────
 
 type dvmFakePublisher struct {
-	results []nostr.PublishResult
+	results []relaypool.PublishResult
 }
 
-func (f dvmFakePublisher) PublishMany(context.Context, []string, nostr.Event) chan nostr.PublishResult {
-	ch := make(chan nostr.PublishResult, len(f.results))
+func (f dvmFakePublisher) PublishMany(context.Context, []string, nostr.Event) chan relaypool.PublishResult {
+	ch := make(chan relaypool.PublishResult, len(f.results))
 	for _, result := range f.results {
 		ch <- result
 	}
@@ -315,7 +317,7 @@ func testPublishHandler(t *testing.T, publisher dvmFakePublisher) *Handler {
 }
 
 func TestPublishResultReturnsErrorWhenAllRelaysReject(t *testing.T) {
-	h := testPublishHandler(t, dvmFakePublisher{results: []nostr.PublishResult{
+	h := testPublishHandler(t, dvmFakePublisher{results: []relaypool.PublishResult{
 		{RelayURL: "wss://relay.test", Error: errors.New("msg: blocked: invalid event")},
 	}})
 
@@ -334,7 +336,7 @@ func TestPublishResultReturnsErrorWhenAllRelaysReject(t *testing.T) {
 }
 
 func TestPublishStatusSucceedsWhenRelayAccepts(t *testing.T) {
-	h := testPublishHandler(t, dvmFakePublisher{results: []nostr.PublishResult{
+	h := testPublishHandler(t, dvmFakePublisher{results: []relaypool.PublishResult{
 		{RelayURL: "wss://relay.test"},
 	}})
 

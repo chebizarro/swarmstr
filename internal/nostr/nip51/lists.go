@@ -23,6 +23,8 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // Kind constants for current NIP-51 standard lists and sets.
@@ -246,7 +248,7 @@ func validationFailure(ev nostr.Event, expectedAuthor nostr.PubKey, expectedKind
 
 // Fetch retrieves a NIP-51 list from relays and stores it.
 // For kind 10000 (mute list) set dtag = "".
-func Fetch(ctx context.Context, pool *nostr.Pool, relays []string, pubkey string, kind int, dtag string) (*List, error) {
+func Fetch(ctx context.Context, pool *relaypool.Pool, relays []string, pubkey string, kind int, dtag string) (*List, error) {
 	filter := nostr.Filter{
 		Kinds:   []nostr.Kind{nostr.Kind(kind)},
 		Authors: []nostr.PubKey{},
@@ -265,18 +267,21 @@ func Fetch(ctx context.Context, pool *nostr.Pool, relays []string, pubkey string
 	defer cancel()
 
 	var best *nostr.Event
-	for re := range pool.FetchMany(ctx2, relays, filter, nostr.SubscriptionOptions{}) {
+	fetchErr := pool.Backfill(ctx2, relays, filter, func(re nostr.RelayEvent) {
 		if reason := validationFailure(re.Event, pk, kind); reason != "" {
 			log.Printf("nip51.Fetch: dropped invalid event reason=%s", reason)
-			continue
+			return
 		}
 		if best == nil || re.Event.CreatedAt > best.CreatedAt ||
 			(re.Event.CreatedAt == best.CreatedAt && re.Event.ID.Hex() < best.ID.Hex()) {
 			ev := re.Event
 			best = &ev
 		}
-	}
+	})
 	if best == nil {
+		if fetchErr != nil {
+			return nil, fmt.Errorf("nip51: %w", fetchErr)
+		}
 		return nil, fmt.Errorf("nip51: list not found (kind=%d dtag=%q pubkey=%s)", kind, dtag, pubkey)
 	}
 
@@ -463,7 +468,7 @@ func BuildListEvent(ctx context.Context, keyer nostr.Keyer, list *List) (nostr.E
 }
 
 // Publish creates or replaces a NIP-51 list event on the given relays.
-func Publish(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, list *List) (string, error) {
+func Publish(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, list *List) (string, error) {
 	evt, err := BuildListEvent(ctx, keyer, list)
 	if err != nil {
 		return "", err
@@ -497,7 +502,7 @@ func Publish(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []
 
 // Subscribe watches for list updates and keeps the store current.
 // It fetches existing lists and subscribes to replaceable updates.
-func Subscribe(ctx context.Context, pool *nostr.Pool, store *ListStore, relays []string, pubkeys []string, kinds []int) {
+func Subscribe(ctx context.Context, pool *relaypool.Pool, store *ListStore, relays []string, pubkeys []string, kinds []int) {
 	if len(pubkeys) == 0 || len(relays) == 0 {
 		return
 	}
@@ -551,7 +556,7 @@ func Subscribe(ctx context.Context, pool *nostr.Pool, store *ListStore, relays [
 }
 
 // AddEntry adds an entry to a list (loading from relays first if needed).
-func AddEntry(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string,
+func AddEntry(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string,
 	pubkey string, kind int, dtag string, entry ListEntry) (string, error) {
 
 	existing, err := Fetch(ctx, pool, relays, pubkey, kind, dtag)
@@ -572,7 +577,7 @@ func AddEntry(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays [
 }
 
 // RemoveEntry removes an entry from a list.
-func RemoveEntry(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string,
+func RemoveEntry(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string,
 	pubkey string, kind int, dtag string, entryTag, entryValue string) (string, error) {
 
 	existing, err := Fetch(ctx, pool, relays, pubkey, kind, dtag)

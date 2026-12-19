@@ -4,13 +4,14 @@ import (
 	"context"
 	"testing"
 
-	nostr "fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip29"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 func TestNIP29CommitmentEnforcement(t *testing.T) {
 	newChannel := func(enabled bool) (*NIP29GroupChannel, *channelFakePublisher) {
-		publisher := &channelFakePublisher{results: []nostr.PublishResult{{RelayURL: "wss://relay.test"}}}
+		publisher := &channelFakePublisher{results: []relaypool.PublishResult{{RelayURL: "wss://relay.test"}}}
 		return &NIP29GroupChannel{
 			gad:                   nip29.GroupAddress{Relay: "wss://relay.test", ID: "group"},
 			keyer:                 testKeyer(t),

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 func mustSecretKey(t *testing.T, skHex string) nostr.SecretKey {
@@ -214,7 +216,7 @@ func TestPublishEncryptedDMWithRetryRequiresPool(t *testing.T) {
 }
 
 func TestPublishEncryptedDMWithRetryRequiresSigner(t *testing.T) {
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	keyer := newNIP04KeyerAdapter(nostr.Generate())
 	_, err := publishEncryptedDMWithRetry(context.Background(), pool, nil, keyer, []string{"wss://relay.example"}, nostr.GetPublicKey(nostr.Generate()), "hello", nil)
 	if err == nil || err.Error() != "publish dm: signer is required" {

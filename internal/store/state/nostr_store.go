@@ -8,11 +8,12 @@ import (
 	nostr "fiatjaf.com/nostr"
 
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
 type NostrStore struct {
-	pool   *nostr.Pool
+	pool   *relaypool.Pool
 	relays []string
 	keyer  nostr.Keyer
 	pub    nostr.PubKey
@@ -247,7 +248,7 @@ func (s *NostrStore) addressAuthor(addr Address) (nostr.PubKey, error) {
 	return nostruntime.ParsePubKey(addr.PubKey)
 }
 
-func publishAtLeastOnce(ctx context.Context, pool *nostr.Pool, relays []string, evt nostr.Event) error {
+func publishAtLeastOnce(ctx context.Context, pool *relaypool.Pool, relays []string, evt nostr.Event) error {
 	published := false
 	var lastErr error
 	for result := range pool.PublishMany(ctx, relays, evt) {

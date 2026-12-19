@@ -18,6 +18,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/contextvm"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
@@ -30,7 +31,7 @@ type ContextVMToolOpts struct {
 
 // AcquirePool returns the hub pool (release is a no-op) or an ephemeral pool
 // that release closes.
-func (o ContextVMToolOpts) AcquirePool(reason string) (*nostr.Pool, func()) {
+func (o ContextVMToolOpts) AcquirePool(reason string) (*relaypool.Pool, func()) {
 	return NostrToolOpts{HubFunc: o.HubFunc, Keyer: o.Keyer}.AcquirePool(reason)
 }
 

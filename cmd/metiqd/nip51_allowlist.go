@@ -24,6 +24,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 	"metiq/internal/agent/toolbuiltin"
 	"metiq/internal/nostr/nip51"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
 	"metiq/internal/workspace"
@@ -373,7 +374,7 @@ func fleetWorkspaceDirFromConfig(cfg state.ConfigDoc) string {
 	return workspace.ResolveWorkspaceDir(cfg, "")
 }
 
-func startNIP51AllowlistWatcher(ctx context.Context, pool *nostr.Pool, cfg state.ConfigDoc) {
+func startNIP51AllowlistWatcher(ctx context.Context, pool *relaypool.Pool, cfg state.ConfigDoc) {
 	wsDir := fleetWorkspaceDirFromConfig(cfg)
 	setFleetWorkspaceDir(wsDir)
 	if len(cfg.DM.AllowFromLists) == 0 {
@@ -392,7 +393,7 @@ func startNIP51AllowlistWatcher(ctx context.Context, pool *nostr.Pool, cfg state
 var nip51EOSEReady = make(chan struct{})
 var nip51EOSEOnce sync.Once
 
-func watchNIP51List(ctx context.Context, pool *nostr.Pool, ref state.AllowFromListRef, fallbackRelays []string, wsDir string) {
+func watchNIP51List(ctx context.Context, pool *relaypool.Pool, ref state.AllowFromListRef, fallbackRelays []string, wsDir string) {
 	ownerPK, err := nostruntime.ParsePubKey(ref.Pubkey)
 	if err != nil {
 		log.Printf("nip51: invalid pubkey for list %q: %v", ref.D, err)
@@ -468,7 +469,7 @@ func buildRelayList(hintRelay string, defaults []string) []string {
 // syncAgentList fetches Strand's own kind:30000 list (identified by cfg.AgentList.DTag),
 // merges it with the current static + dynamic allowlist, and publishes an updated
 // event if anything changed.  Called once at startup when auto_sync is true.
-func syncAgentList(ctx context.Context, pool *nostr.Pool, cfg state.ConfigDoc) {
+func syncAgentList(ctx context.Context, pool *relaypool.Pool, cfg state.ConfigDoc) {
 	alCfg := cfg.AgentList
 	if alCfg == nil || !alCfg.AutoSync || alCfg.DTag == "" {
 		return

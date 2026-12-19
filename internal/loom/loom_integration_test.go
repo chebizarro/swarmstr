@@ -7,11 +7,12 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+	"metiq/internal/nostr/relaypool"
 	"metiq/internal/testutil"
 )
 
 // publishWorkerAd publishes a kind 10100 worker advertisement event to the test relay.
-func publishWorkerAd(t *testing.T, pool *nostr.Pool, url string, kp testutil.TestKeyPair, name, description string) string {
+func publishWorkerAd(t *testing.T, pool *relaypool.Pool, url string, kp testutil.TestKeyPair, name, description string) string {
 	t.Helper()
 
 	content, _ := json.Marshal(map[string]any{
@@ -47,7 +48,7 @@ func publishWorkerAd(t *testing.T, pool *nostr.Pool, url string, kp testutil.Tes
 
 func TestListWorkers_Integration(t *testing.T) {
 	url := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	kp1 := testutil.NewTestKeyPair(t)
 	kp2 := testutil.NewTestKeyPair(t)
@@ -80,7 +81,7 @@ func TestListWorkers_Integration(t *testing.T) {
 
 func TestListWorkers_Empty(t *testing.T) {
 	url := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -96,7 +97,7 @@ func TestListWorkers_Empty(t *testing.T) {
 
 func TestListWorkers_DefaultLimit(t *testing.T) {
 	url := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -113,7 +114,7 @@ func TestListWorkers_DefaultLimit(t *testing.T) {
 
 func TestSubmitJob_Integration(t *testing.T) {
 	url := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	kp := testutil.NewTestKeyPair(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -140,7 +141,7 @@ func TestSubmitJob_Integration(t *testing.T) {
 
 func TestGetJobStatus_Integration(t *testing.T) {
 	url := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	kp := testutil.NewTestKeyPair(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -184,7 +185,7 @@ func TestGetJobStatus_Integration(t *testing.T) {
 
 func TestGetJobStatus_NotFound(t *testing.T) {
 	url := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -199,7 +200,7 @@ func TestGetJobStatus_NotFound(t *testing.T) {
 
 func TestWaitForResult_Integration(t *testing.T) {
 	url := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	kp := testutil.NewTestKeyPair(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -241,7 +242,7 @@ func TestWaitForResult_Integration(t *testing.T) {
 
 func TestWaitForResult_Timeout(t *testing.T) {
 	url := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -256,7 +257,7 @@ func TestWaitForResult_Timeout(t *testing.T) {
 
 func TestCancelJob_Integration(t *testing.T) {
 	url := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	kp := testutil.NewTestKeyPair(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -278,7 +279,7 @@ func TestCancelJob_Integration(t *testing.T) {
 
 func TestPublishEvent_Integration(t *testing.T) {
 	url := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	kp := testutil.NewTestKeyPair(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

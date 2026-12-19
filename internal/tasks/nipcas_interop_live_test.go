@@ -12,6 +12,7 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 
+	"metiq/internal/nostr/relaypool"
 	"metiq/internal/testutil"
 )
 
@@ -66,7 +67,7 @@ func TestNIPCAS0006OpenClawNostrLiveRelayInterop(t *testing.T) {
 	}
 
 	relayURL := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	defer pool.Close("NIP-CAS-0006 interop test complete")
 
 	goAuthor := testTaskSigner()
@@ -172,7 +173,7 @@ func TestNIPCAS0006OpenClawNostrLiveRelayInterop(t *testing.T) {
 	}
 }
 
-func publishInteropEvent(t *testing.T, pool *nostr.Pool, relayURL string, event nostr.Event) {
+func publishInteropEvent(t *testing.T, pool *relaypool.Pool, relayURL string, event nostr.Event) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

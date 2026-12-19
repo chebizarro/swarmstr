@@ -15,6 +15,7 @@ import (
 	"metiq/internal/grasp"
 	"metiq/internal/nostr/events"
 	"metiq/internal/nostr/nip51"
+	"metiq/internal/nostr/relaypool"
 	"metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
 )
@@ -228,7 +229,7 @@ func loadInitialRepoBookmarks(ctx context.Context, keyer nostr.Keyer, cfg state.
 	nip34RepoBookmarks.Replace(addrs, updatedAt, true)
 }
 
-func startRepoBookmarkWatcher(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, cfg state.ConfigDoc) {
+func startRepoBookmarkWatcher(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, cfg state.ConfigDoc) {
 	if pool == nil || keyer == nil {
 		return
 	}
@@ -261,7 +262,7 @@ func startRepoBookmarkWatcher(ctx context.Context, pool *nostr.Pool, keyer nostr
 	}()
 }
 
-func fetchRepoBookmarkAddrs(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string) ([]string, int64, error) {
+func fetchRepoBookmarkAddrs(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string) ([]string, int64, error) {
 	pk, err := keyer.GetPublicKey(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("get public key: %w", err)

@@ -7,6 +7,7 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 	"metiq/internal/testutil"
 )
 
@@ -312,7 +313,7 @@ func TestCapabilityValidationFailureRejectsInvalidSignature(t *testing.T) {
 
 func TestCapabilityMonitorStartIsIdempotent(t *testing.T) {
 	url := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	kp := testutil.NewTestKeyPair(t)
 	published := make(chan string, 2)
 

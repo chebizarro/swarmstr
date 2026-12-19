@@ -6,11 +6,13 @@ import (
 	"strings"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
-// Publisher is the subset of nostr.Pool used for OK-aware publishing.
+// Publisher provides per-relay EVENT acknowledgments.
 type Publisher interface {
-	PublishMany(context.Context, []string, nostr.Event) chan nostr.PublishResult
+	PublishMany(context.Context, []string, nostr.Event) chan relaypool.PublishResult
 }
 
 // RelayResult records the relay OK outcome observed for one publish attempt.
@@ -59,8 +61,8 @@ func (e *AllRejectedError) Error() string {
 }
 
 // PublishToAny publishes evt to relays and succeeds only when at least one relay
-// returns an OK acceptance. OK=false responses are surfaced by the nostr library
-// as PublishResult.Error values whose text is the relay OK message.
+// returns an OK acceptance. Report retains the relay OK text; an unfolded
+// transport or AUTH failure remains available on the rejected result.
 func PublishToAny(ctx context.Context, publisher Publisher, relays []string, evt nostr.Event) (Report, error) {
 	if publisher == nil {
 		return Report{}, fmt.Errorf("publish: publisher is nil")
@@ -83,7 +85,10 @@ func PublishToAny(ctx context.Context, publisher Publisher, relays []string, evt
 		if result.Error != nil {
 			relayResult.Message = result.Error.Error()
 		} else {
-			relayResult.Message = "OK accepted"
+			relayResult.Message = result.Message
+			if relayResult.Message == "" {
+				relayResult.Message = "OK accepted"
+			}
 			report.Accepted++
 		}
 		report.Results = append(report.Results, relayResult)

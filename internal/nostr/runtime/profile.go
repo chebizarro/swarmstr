@@ -13,6 +13,8 @@ import (
 	"fmt"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // ProfileContent mirrors NIP-01 kind:0 metadata content plus the NIP-24 `bot`
@@ -97,8 +99,8 @@ func selectIdentityBoundProfile(events []nostr.Event, pubkey nostr.PubKey) (nost
 // Returns (profile, true, nil) when a valid matching event was found;
 // (_, false, nil) when no valid matching event was returned by any relay —
 // callers treat this as an "unknown" verdict (fail-open, never a bot verdict);
-// (_, false, err) only on a setup error (nil pool / no relays).
-func FetchIdentityBoundProfile(ctx context.Context, pool *nostr.Pool, relays []string, pubkey nostr.PubKey) (BoundProfile, bool, error) {
+// (_, false, err) on a setup failure or relay failure without a valid result.
+func FetchIdentityBoundProfile(ctx context.Context, pool *relaypool.Pool, relays []string, pubkey nostr.PubKey) (BoundProfile, bool, error) {
 	if pool == nil {
 		return BoundProfile{}, false, fmt.Errorf("fetch profile: pool is required")
 	}
@@ -113,13 +115,13 @@ func FetchIdentityBoundProfile(ctx context.Context, pool *nostr.Pool, relays []s
 	}
 
 	var candidates []nostr.Event
-	for re := range pool.FetchMany(ctx, relays, f, nostr.SubscriptionOptions{}) {
+	err := pool.Backfill(ctx, relays, f, func(re nostr.RelayEvent) {
 		candidates = append(candidates, re.Event)
-	}
+	})
 
 	best, ok := selectIdentityBoundProfile(candidates, pubkey)
 	if !ok {
-		return BoundProfile{}, false, nil
+		return BoundProfile{}, false, err
 	}
 
 	// Content parse failures do not undo identity binding: a signature-valid

@@ -35,9 +35,6 @@ func TestNewPoolNIP42_NilKeyer(t *testing.T) {
 	if pool.AuthRequiredHandler != nil {
 		t.Fatal("expected nil AuthRequiredHandler for nil keyer")
 	}
-	if pool.RelayOptions.AuthHandler != nil {
-		t.Fatal("expected nil AuthHandler for nil keyer")
-	}
 	pool.Close("test done")
 }
 
@@ -48,9 +45,6 @@ func TestNewPoolNIP42_WithKeyer(t *testing.T) {
 	}
 	if pool.AuthRequiredHandler == nil {
 		t.Fatal("expected non-nil AuthRequiredHandler")
-	}
-	if pool.RelayOptions.AuthHandler == nil {
-		t.Fatal("expected non-nil AuthHandler")
 	}
 	pool.Close("test done")
 }

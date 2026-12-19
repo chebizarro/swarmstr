@@ -21,6 +21,8 @@ import (
 	nostrmeta "metiq/internal/nostr/metadata"
 	okpublish "metiq/internal/nostr/publish"
 	nostruntime "metiq/internal/nostr/runtime"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 func parseNIP29GroupAddress(addr string) (nip29.GroupAddress, error) {
@@ -344,7 +346,7 @@ type NIP29GroupChannel struct {
 	roomKey               string
 	gad                   nip29.GroupAddress
 	hub                   *nostruntime.NostrHub // non-nil when using shared hub
-	pool                  *nostr.Pool           // non-nil only in legacy (no-hub) mode
+	pool                  *relaypool.Pool       // non-nil only in legacy (no-hub) mode
 	publisher             okpublish.Publisher   // publish path; defaults to pool
 	ownsPool              bool                  // true when we created the pool ourselves
 	keyer                 nostr.Keyer
@@ -463,7 +465,7 @@ func NewNIP29GroupChannel(parent context.Context, opts NIP29GroupChannelOptions)
 
 	// Resolve keyer and pool from hub or opts.
 	var keyer nostr.Keyer
-	var pool *nostr.Pool
+	var pool *relaypool.Pool
 	var hub *nostruntime.NostrHub
 	ownsPool := false
 
@@ -742,7 +744,7 @@ func (c *NIP29GroupChannel) subscribeLoop(ctx context.Context) {
 	}
 }
 
-func (c *NIP29GroupChannel) consumeSubscription(ctx context.Context, events <-chan nostr.RelayEvent, closedCh <-chan nostr.RelayClosed) (processed bool) {
+func (c *NIP29GroupChannel) consumeSubscription(ctx context.Context, events <-chan nostr.RelayEvent, closedCh <-chan relaypool.RelayClosed) (processed bool) {
 	for {
 		select {
 		case ev, ok := <-events:
@@ -935,7 +937,7 @@ func (c *NIP29GroupChannel) recordLastSeen(ts nostr.Timestamp) {
 	}
 }
 
-func (c *NIP29GroupChannel) reportClosed(rc nostr.RelayClosed) {
+func (c *NIP29GroupChannel) reportClosed(rc relaypool.RelayClosed) {
 	if c.onErr == nil || rc.HandledAuth {
 		return
 	}
@@ -967,7 +969,7 @@ type NIP28PublicChannel struct {
 	channelID string
 	keyer     nostr.Keyer
 	relays    []string
-	pool      *nostr.Pool
+	pool      *relaypool.Pool
 	ownsPool  bool
 	cancel    context.CancelFunc
 	onMsg     func(InboundMessage)
@@ -989,7 +991,7 @@ func NewNIP28PublicChannel(parent context.Context, opts NIP28PublicChannelOption
 	}
 
 	var keyer nostr.Keyer
-	var pool *nostr.Pool
+	var pool *relaypool.Pool
 	ownsPool := false
 
 	if opts.Hub != nil {
@@ -1122,7 +1124,7 @@ func (c *NIP28PublicChannel) subscribeLoop(ctx context.Context) {
 	}
 }
 
-func (c *NIP28PublicChannel) consumeSubscription(ctx context.Context, events <-chan nostr.RelayEvent, closedCh <-chan nostr.RelayClosed) (processed bool) {
+func (c *NIP28PublicChannel) consumeSubscription(ctx context.Context, events <-chan nostr.RelayEvent, closedCh <-chan relaypool.RelayClosed) (processed bool) {
 	for {
 		select {
 		case ev, ok := <-events:
@@ -1209,7 +1211,7 @@ func (c *NIP28PublicChannel) recordLastSeen(ts nostr.Timestamp) {
 	}
 }
 
-func (c *NIP28PublicChannel) reportClosed(rc nostr.RelayClosed) {
+func (c *NIP28PublicChannel) reportClosed(rc relaypool.RelayClosed) {
 	if c.onErr == nil || rc.HandledAuth {
 		return
 	}
@@ -1218,9 +1220,9 @@ func (c *NIP28PublicChannel) reportClosed(rc nostr.RelayClosed) {
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
-type channelSubscribeFunc func(context.Context, *nostr.Pool, []string, nostr.Filter, nostr.SubscriptionOptions) (<-chan nostr.RelayEvent, <-chan nostr.RelayClosed)
+type channelSubscribeFunc func(context.Context, *relaypool.Pool, []string, nostr.Filter, nostr.SubscriptionOptions) (<-chan nostr.RelayEvent, <-chan relaypool.RelayClosed)
 
-var channelSubscribeManyNotifyClosed channelSubscribeFunc = func(ctx context.Context, pool *nostr.Pool, relays []string, filter nostr.Filter, opts nostr.SubscriptionOptions) (<-chan nostr.RelayEvent, <-chan nostr.RelayClosed) {
+var channelSubscribeManyNotifyClosed channelSubscribeFunc = func(ctx context.Context, pool *relaypool.Pool, relays []string, filter nostr.Filter, opts nostr.SubscriptionOptions) (<-chan nostr.RelayEvent, <-chan relaypool.RelayClosed) {
 	return pool.SubscribeManyNotifyClosed(ctx, relays, filter, opts)
 }
 
@@ -1271,7 +1273,7 @@ func validChannelEvent(ev nostr.Event, kind nostr.Kind, tagName, tagValue string
 	return true
 }
 
-func formatChannelClosed(kind string, rc nostr.RelayClosed) error {
+func formatChannelClosed(kind string, rc relaypool.RelayClosed) error {
 	relayURL := "<unknown>"
 	if rc.Relay != nil && rc.Relay.URL != "" {
 		relayURL = rc.Relay.URL

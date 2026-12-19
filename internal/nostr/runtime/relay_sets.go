@@ -18,6 +18,7 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 	"metiq/internal/nostr/nip51"
+	"metiq/internal/nostr/relaypool"
 )
 
 // RelaySetEntry holds the current state of one relay set.
@@ -193,7 +194,7 @@ type RelaySetSyncOptions struct {
 	// Keyer is used to resolve the agent's pubkey.
 	Keyer nostr.Keyer
 	// Pool is the Nostr connection pool.
-	Pool *nostr.Pool
+	Pool *relaypool.Pool
 	// Relays to subscribe on.
 	Relays []string
 	// Registry receives decoded relay set updates.
@@ -294,7 +295,7 @@ func RelaySetSelfSync(ctx context.Context, opts RelaySetSyncOptions) error {
 // ── Publishing ───────────────────────────────────────────────────────────────
 
 // PublishRelaySet publishes a kind:30002 relay set event.
-func PublishRelaySet(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, publishRelays []string, dtag string, relays []string) (string, error) {
+func PublishRelaySet(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, publishRelays []string, dtag string, relays []string) (string, error) {
 	if pool == nil {
 		return "", fmt.Errorf("publish relay set: pool is required")
 	}

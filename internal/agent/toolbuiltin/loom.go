@@ -19,6 +19,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/loom"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
@@ -31,7 +32,7 @@ type LoomToolOpts struct {
 
 // AcquirePool returns the hub pool (release is a no-op) or an ephemeral pool
 // that release closes.
-func (o LoomToolOpts) AcquirePool(reason string) (*nostr.Pool, func()) {
+func (o LoomToolOpts) AcquirePool(reason string) (*relaypool.Pool, func()) {
 	return NostrToolOpts{HubFunc: o.HubFunc, Keyer: o.Keyer}.AcquirePool(reason)
 }
 

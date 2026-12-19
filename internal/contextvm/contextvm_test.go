@@ -9,6 +9,8 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 func TestListResourcesUsesResourcesListMethod(t *testing.T) {
@@ -18,7 +20,7 @@ func TestListResourcesUsesResourcesListMethod(t *testing.T) {
 	var gotMsg map[string]any
 	var gotServerPubKey string
 	var gotEncryption string
-	sendContextVMRequest = func(_ context.Context, _ *nostr.Pool, _ nostr.Keyer, _ []string, serverPubKey string, msg map[string]any, encryption string) (json.RawMessage, error) {
+	sendContextVMRequest = func(_ context.Context, _ *relaypool.Pool, _ nostr.Keyer, _ []string, serverPubKey string, msg map[string]any, encryption string) (json.RawMessage, error) {
 		gotMsg = msg
 		gotServerPubKey = serverPubKey
 		gotEncryption = encryption
@@ -48,7 +50,7 @@ func TestGetPromptSendsArgumentsAndParsesResult(t *testing.T) {
 	defer func() { sendContextVMRequest = prev }()
 
 	var gotParams map[string]any
-	sendContextVMRequest = func(_ context.Context, _ *nostr.Pool, _ nostr.Keyer, _ []string, _ string, msg map[string]any, _ string) (json.RawMessage, error) {
+	sendContextVMRequest = func(_ context.Context, _ *relaypool.Pool, _ nostr.Keyer, _ []string, _ string, msg map[string]any, _ string) (json.RawMessage, error) {
 		if msg["method"] != "prompts/get" {
 			t.Fatalf("method = %#v, want prompts/get", msg["method"])
 		}
@@ -81,7 +83,7 @@ func TestListPromptsSurfacesServerError(t *testing.T) {
 	prev := sendContextVMRequest
 	defer func() { sendContextVMRequest = prev }()
 
-	sendContextVMRequest = func(_ context.Context, _ *nostr.Pool, _ nostr.Keyer, _ []string, _ string, _ map[string]any, _ string) (json.RawMessage, error) {
+	sendContextVMRequest = func(_ context.Context, _ *relaypool.Pool, _ nostr.Keyer, _ []string, _ string, _ map[string]any, _ string) (json.RawMessage, error) {
 		return json.RawMessage(`{"jsonrpc":"2.0","error":{"message":"boom"}}`), nil
 	}
 
@@ -93,14 +95,14 @@ func TestListPromptsSurfacesServerError(t *testing.T) {
 
 // ─── mockRequestFn helper ─────────────────────────────────────────────────────
 
-func mockRequestFn(resp string) func(context.Context, *nostr.Pool, nostr.Keyer, []string, string, map[string]any, string) (json.RawMessage, error) {
-	return func(_ context.Context, _ *nostr.Pool, _ nostr.Keyer, _ []string, _ string, _ map[string]any, _ string) (json.RawMessage, error) {
+func mockRequestFn(resp string) func(context.Context, *relaypool.Pool, nostr.Keyer, []string, string, map[string]any, string) (json.RawMessage, error) {
+	return func(_ context.Context, _ *relaypool.Pool, _ nostr.Keyer, _ []string, _ string, _ map[string]any, _ string) (json.RawMessage, error) {
 		return json.RawMessage(resp), nil
 	}
 }
 
-func mockRequestErr(errMsg string) func(context.Context, *nostr.Pool, nostr.Keyer, []string, string, map[string]any, string) (json.RawMessage, error) {
-	return func(_ context.Context, _ *nostr.Pool, _ nostr.Keyer, _ []string, _ string, _ map[string]any, _ string) (json.RawMessage, error) {
+func mockRequestErr(errMsg string) func(context.Context, *relaypool.Pool, nostr.Keyer, []string, string, map[string]any, string) (json.RawMessage, error) {
+	return func(_ context.Context, _ *relaypool.Pool, _ nostr.Keyer, _ []string, _ string, _ map[string]any, _ string) (json.RawMessage, error) {
 		return nil, fmt.Errorf("%s", errMsg)
 	}
 }
@@ -314,7 +316,7 @@ func TestCallTool_Success(t *testing.T) {
 
 	var gotMethod string
 	var gotParams map[string]any
-	sendContextVMRequest = func(_ context.Context, _ *nostr.Pool, _ nostr.Keyer, _ []string, _ string, msg map[string]any, _ string) (json.RawMessage, error) {
+	sendContextVMRequest = func(_ context.Context, _ *relaypool.Pool, _ nostr.Keyer, _ []string, _ string, msg map[string]any, _ string) (json.RawMessage, error) {
 		gotMethod, _ = msg["method"].(string)
 		gotParams, _ = msg["params"].(map[string]any)
 		return json.RawMessage(`{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"hi"}],"isError":false}}`), nil
@@ -343,7 +345,7 @@ func TestCallToolWithTimeout_IgnoresDeprecatedTimeout(t *testing.T) {
 	defer func() { sendContextVMRequest = prev }()
 
 	called := false
-	sendContextVMRequest = func(_ context.Context, _ *nostr.Pool, _ nostr.Keyer, _ []string, _ string, _ map[string]any, _ string) (json.RawMessage, error) {
+	sendContextVMRequest = func(_ context.Context, _ *relaypool.Pool, _ nostr.Keyer, _ []string, _ string, _ map[string]any, _ string) (json.RawMessage, error) {
 		called = true
 		return json.RawMessage(`{"jsonrpc":"2.0","result":{"content":[],"isError":false}}`), nil
 	}
@@ -366,7 +368,7 @@ func TestAwaitContextVMCompletionCompletesOnResponseEvent(t *testing.T) {
 
 	respCh := make(chan nostr.RelayEvent, 1)
 	respCh <- nostr.RelayEvent{Event: ev}
-	closedCh := make(chan nostr.RelayClosed)
+	closedCh := make(chan relaypool.RelayClosed)
 
 	raw, err := awaitContextVMCompletion(context.Background(), nil, ev.PubKey, reqID, respCh, closedCh)
 	if err != nil {
@@ -386,7 +388,7 @@ func TestAwaitContextVMCompletionIgnoresNonCompletionEvents(t *testing.T) {
 	respCh := make(chan nostr.RelayEvent, 2)
 	respCh <- nostr.RelayEvent{Event: wrongReq}
 	respCh <- nostr.RelayEvent{Event: complete}
-	closedCh := make(chan nostr.RelayClosed)
+	closedCh := make(chan relaypool.RelayClosed)
 
 	raw, err := awaitContextVMCompletion(context.Background(), nil, complete.PubKey, reqID, respCh, closedCh)
 	if err != nil {
@@ -598,7 +600,7 @@ func TestGetPrompt_NoArgs(t *testing.T) {
 	defer func() { sendContextVMRequest = prev }()
 
 	var gotParams map[string]any
-	sendContextVMRequest = func(_ context.Context, _ *nostr.Pool, _ nostr.Keyer, _ []string, _ string, msg map[string]any, _ string) (json.RawMessage, error) {
+	sendContextVMRequest = func(_ context.Context, _ *relaypool.Pool, _ nostr.Keyer, _ []string, _ string, msg map[string]any, _ string) (json.RawMessage, error) {
 		gotParams, _ = msg["params"].(map[string]any)
 		return json.RawMessage(`{"jsonrpc":"2.0","result":{"messages":[]}}`), nil
 	}

@@ -11,6 +11,8 @@ import (
 	"fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/keyer"
 	"fiatjaf.com/nostr/nip29"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // ─── Registry ─────────────────────────────────────────────────────────────────
@@ -191,15 +193,15 @@ func TestNewNIP29GroupChannel_badAddress(t *testing.T) {
 }
 
 type channelFakePublisher struct {
-	results []nostr.PublishResult
+	results []relaypool.PublishResult
 	relays  []string
 	event   nostr.Event
 }
 
-func (f *channelFakePublisher) PublishMany(_ context.Context, relays []string, event nostr.Event) chan nostr.PublishResult {
+func (f *channelFakePublisher) PublishMany(_ context.Context, relays []string, event nostr.Event) chan relaypool.PublishResult {
 	f.relays = append([]string(nil), relays...)
 	f.event = event
-	ch := make(chan nostr.PublishResult, len(f.results))
+	ch := make(chan relaypool.PublishResult, len(f.results))
 	for _, result := range f.results {
 		ch <- result
 	}
@@ -208,7 +210,7 @@ func (f *channelFakePublisher) PublishMany(_ context.Context, relays []string, e
 }
 
 func TestNIP29GroupChannelSendReturnsRelayRejection(t *testing.T) {
-	publisher := &channelFakePublisher{results: []nostr.PublishResult{
+	publisher := &channelFakePublisher{results: []relaypool.PublishResult{
 		{RelayURL: "wss://relay.test", Error: errors.New("msg: restricted: not a member")},
 	}}
 	ch := &NIP29GroupChannel{
@@ -230,7 +232,7 @@ func TestNIP29GroupChannelSendReturnsRelayRejection(t *testing.T) {
 }
 
 func TestNIP29GroupChannelSendSucceedsWhenRelayAccepts(t *testing.T) {
-	publisher := &channelFakePublisher{results: []nostr.PublishResult{
+	publisher := &channelFakePublisher{results: []relaypool.PublishResult{
 		{RelayURL: "wss://relay.test"},
 	}}
 	ch := &NIP29GroupChannel{
@@ -248,7 +250,7 @@ func TestNIP29GroupChannelSendSucceedsWhenRelayAccepts(t *testing.T) {
 
 type scriptedSubscription struct {
 	events chan nostr.RelayEvent
-	closed chan nostr.RelayClosed
+	closed chan relaypool.RelayClosed
 }
 
 type subscriptionCall struct {
@@ -271,11 +273,11 @@ func newScriptedSubscriber() *scriptedSubscriber {
 func newScriptedSubscription() scriptedSubscription {
 	return scriptedSubscription{
 		events: make(chan nostr.RelayEvent, 8),
-		closed: make(chan nostr.RelayClosed, 8),
+		closed: make(chan relaypool.RelayClosed, 8),
 	}
 }
 
-func (s *scriptedSubscriber) subscribe(ctx context.Context, _ *nostr.Pool, relays []string, filter nostr.Filter, _ nostr.SubscriptionOptions) (<-chan nostr.RelayEvent, <-chan nostr.RelayClosed) {
+func (s *scriptedSubscriber) subscribe(ctx context.Context, _ *relaypool.Pool, relays []string, filter nostr.Filter, _ nostr.SubscriptionOptions) (<-chan nostr.RelayEvent, <-chan relaypool.RelayClosed) {
 	call := subscriptionCall{
 		relays: append([]string(nil), relays...),
 		filter: filter,
@@ -300,8 +302,8 @@ func closedEventStream() <-chan nostr.RelayEvent {
 	return ch
 }
 
-func closedRelayClosedStream() <-chan nostr.RelayClosed {
-	ch := make(chan nostr.RelayClosed)
+func closedRelayClosedStream() <-chan relaypool.RelayClosed {
+	ch := make(chan relaypool.RelayClosed)
 	close(ch)
 	return ch
 }
@@ -556,7 +558,7 @@ func TestNIP28PublicChannel_nonAuthClosedTriggersReconnectAndDedupesReplay(t *te
 		t.Fatalf("unexpected initial message: %+v", msg)
 	}
 
-	firstStream.closed <- nostr.RelayClosed{Reason: "rate-limited", Relay: &nostr.Relay{URL: "wss://relay.one"}}
+	firstStream.closed <- relaypool.RelayClosed{Reason: "rate-limited", Relay: &nostr.Relay{URL: "wss://relay.one"}}
 	if err := waitChannelError(t, errs); err == nil || !strings.Contains(err.Error(), "rate-limited") {
 		t.Fatalf("expected CLOSED reason to be surfaced, got %v", err)
 	}
@@ -581,7 +583,7 @@ func TestNIP28PublicChannel_nonAuthClosedTriggersReconnectAndDedupesReplay(t *te
 func TestNIP28PublicChannel_handledAuthClosedIsNotReportedAsError(t *testing.T) {
 	errs := make(chan error, 1)
 	ch := &NIP28PublicChannel{onErr: func(err error) { errs <- err }}
-	ch.reportClosed(nostr.RelayClosed{
+	ch.reportClosed(relaypool.RelayClosed{
 		Reason:      "auth-required: challenge accepted",
 		Relay:       &nostr.Relay{URL: "wss://relay.one"},
 		HandledAuth: true,

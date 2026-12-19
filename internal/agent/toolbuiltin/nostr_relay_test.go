@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	nostr "fiatjaf.com/nostr"
+	"metiq/internal/nostr/relaypool"
 )
 
 // TestNostrRelayListTool returns configured relay lists.
@@ -44,7 +44,7 @@ func TestNostrRelayPingTool_MissingURL(t *testing.T) {
 // TestNostrRelayPingTool_Timeout verifies timeout path is respected.
 func TestNostrRelayPingTool_Timeout(t *testing.T) {
 	origEnsureRelay := ensureRelay
-	ensureRelay = func(_ *nostr.Pool, _ string) error {
+	ensureRelay = func(_ *relaypool.Pool, _ string) error {
 		time.Sleep(200 * time.Millisecond)
 		return nil
 	}
@@ -85,8 +85,8 @@ func TestNostrRelayInfoTool_MockServer(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/nostr+json")
 		json.NewEncoder(w).Encode(map[string]any{
-			"name":        "Test Relay",
-			"description": "A test relay",
+			"name":           "Test Relay",
+			"description":    "A test relay",
 			"supported_nips": []int{1, 9, 11},
 		})
 	}))

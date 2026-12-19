@@ -19,6 +19,7 @@ import (
 
 	"metiq/internal/nostr/events"
 	okpublish "metiq/internal/nostr/publish"
+	"metiq/internal/nostr/relaypool"
 	runtime "metiq/internal/nostr/runtime"
 )
 
@@ -125,7 +126,7 @@ type Handler struct {
 	opts      HandlerOpts
 	keyer     nostr.Keyer
 	pubkey    nostr.PubKey
-	pool      *nostr.Pool
+	pool      *relaypool.Pool
 	publisher okpublish.Publisher
 	ctx       context.Context
 	jobSem    chan struct{}

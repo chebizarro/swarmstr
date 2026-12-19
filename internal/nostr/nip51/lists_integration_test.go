@@ -6,13 +6,14 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+	"metiq/internal/nostr/relaypool"
 	"metiq/internal/testutil"
 )
 
 func TestChangedNIP51Wire(t *testing.T) {
 	url := testutil.NewTestRelay(t)
 	kp := testutil.NewTestKeyPair(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	defer pool.Close("test done")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -40,11 +41,7 @@ func TestChangedNIP51Wire(t *testing.T) {
 			if err := kp.Keyer.SignEvent(ctx, &ev); err != nil {
 				t.Fatal(err)
 			}
-			relay, err := pool.EnsureRelay(url)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := relay.Publish(ctx, ev); err != nil {
+			if err := pool.PublishRelay(ctx, url, ev).Error; err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -64,7 +61,7 @@ func TestPublishAndFetch_RoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	list := &List{
 		Kind:  10000, // mute list
@@ -125,7 +122,7 @@ func TestPublishAndFetch_WithDTag(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	list := &List{
 		Kind: 30000, // categorized people list
@@ -160,7 +157,7 @@ func TestFetch_NotFound(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	_, err := Fetch(ctx, pool, []string{url}, kp.PubKeyHex(), 10000, "")
 	if err == nil {
@@ -175,7 +172,7 @@ func TestFetch_InvalidPubKey(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	_, err := Fetch(ctx, pool, []string{url}, "not-a-hex-pubkey", 10000, "")
 	if err == nil {
@@ -191,7 +188,7 @@ func TestPublish_ReplaceableOverwrites(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	// Publish first version
 	list1 := &List{
@@ -243,7 +240,7 @@ func TestPublish_EntryWithRelayAndPetname(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	list := &List{
 		Kind: 30000,
@@ -288,7 +285,7 @@ func TestSubscribe_LiveUpdates(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 
 	store := NewListStore()
 
