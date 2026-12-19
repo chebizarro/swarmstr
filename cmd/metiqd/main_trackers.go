@@ -68,6 +68,7 @@ type runtimeConfigStore struct {
 	cfg      state.ConfigDoc
 	managed  configpkg.ManagedSettings
 	onChange func(state.ConfigDoc) // optional: called after each Set
+	changed  chan struct{}
 }
 
 func newRuntimeConfigStore(cfg state.ConfigDoc) *runtimeConfigStore {
@@ -93,11 +94,25 @@ func (s *runtimeConfigStore) Set(cfg state.ConfigDoc) {
 	cfg = policy.NormalizeConfig(cfg)
 	s.mu.Lock()
 	s.cfg = cfg
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
 	onChange := s.onChange
 	s.mu.Unlock()
 	if onChange != nil {
 		onChange(cfg)
 	}
+}
+
+// pairingSnapshot obtains the state and its next-change signal atomically.
+func (s *runtimeConfigStore) pairingSnapshot() (state.ConfigDoc, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.cfg, s.changed
 }
 
 // SetOnChange registers a callback invoked after every Set.

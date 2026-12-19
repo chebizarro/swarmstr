@@ -50,7 +50,8 @@ func MethodDescriptor(name string) protocol.MethodDescriptor {
 	if startupUnavailableMethods[name] {
 		d.Startup = protocol.MethodStartupUnavailableUntilSidecars
 	}
-	if controlPlaneWriteMethods[name] {
+	d.Observation = name == MethodDeviceScopesWaitUpgrade
+	if controlPlaneWriteMethods[name] || name == MethodDeviceScopesRequestUpgrade {
 		d.ControlPlaneWrite = true
 	}
 	return d

@@ -82,6 +82,7 @@ type MethodDescriptor struct {
 	Since             string `json:"since,omitempty"`
 	Startup           string `json:"startup,omitempty"`
 	ControlPlaneWrite bool   `json:"controlPlaneWrite,omitempty"`
+	Observation       bool   `json:"observation,omitempty"`
 }
 
 type FeatureSet struct {

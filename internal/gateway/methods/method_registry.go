@@ -230,6 +230,8 @@ var adminDispatchRegistry = []struct {
 		MethodDevicePairReject,
 		MethodDevicePairRemove,
 		MethodDevicePairRename,
+		MethodDeviceScopesRequestUpgrade,
+		MethodDeviceScopesWaitUpgrade,
 		MethodDeviceTokenRotate,
 		MethodDeviceTokenRevoke,
 		MethodNodeList,
