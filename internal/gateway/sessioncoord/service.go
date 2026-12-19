@@ -42,6 +42,7 @@ type Service struct {
 	discussion          DiscussionProvider
 	observerAskProvider ObserverAskProvider
 	observerAsk         observerAskState
+	companions          map[companionKey]*companionThread
 }
 
 type DispatchRequest struct {

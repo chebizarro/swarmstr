@@ -50,7 +50,7 @@ func MethodDescriptor(name string) protocol.MethodDescriptor {
 	if startupUnavailableMethods[name] {
 		d.Startup = protocol.MethodStartupUnavailableUntilSidecars
 	}
-	d.Observation = name == MethodDeviceScopesWaitUpgrade
+	d.Observation = name == MethodDeviceScopesWaitUpgrade || name == MethodSessionsCompanionAsk
 	if controlPlaneWriteMethods[name] || name == MethodDeviceScopesRequestUpgrade || name == MethodDevicePairCode {
 		d.ControlPlaneWrite = true
 	}
@@ -58,6 +58,9 @@ func MethodDescriptor(name string) protocol.MethodDescriptor {
 }
 
 var exactMethodScopes = map[string]string{
+	MethodSessionsCompanionAsk:         protocol.MethodScopeOperatorRead,
+	MethodSessionsCompanionState:       protocol.MethodScopeOperatorRead,
+	MethodSessionsCompanionReset:       protocol.MethodScopeOperatorWrite,
 	MethodSessionsFilesStat:            protocol.MethodScopeOperatorRead,
 	MethodSessionsFilesDownload:        protocol.MethodScopeOperatorRead,
 	MethodSessionsFilesAssets:          protocol.MethodScopeOperatorRead,
@@ -514,6 +517,7 @@ var startupUnavailableMethods = map[string]bool{
 }
 
 var controlPlaneWriteMethods = map[string]bool{
+	MethodSessionsCompanionReset:  true,
 	MethodSessionsMove:            true,
 	MethodSetupAuthStart:          true,
 	MethodSetupPrepareStart:       true,

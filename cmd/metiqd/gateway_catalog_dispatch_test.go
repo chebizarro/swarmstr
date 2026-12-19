@@ -133,6 +133,10 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	if err := cronJobs.retainRun(ctx, repo, cronJob, cronRun); err != nil {
 		t.Fatal(err)
 	}
+	companionRuntime, err := agent.NewProviderRuntime(agent.EchoProvider{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	paritySuccess := map[string]struct {
 		params, field string
 		value         any
@@ -154,10 +158,13 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		methods.MethodSessionsFilesPreview:         {`{"sessionKey":"catalog-steer","path":"note.html","html":"<p>fixture</p>","allowScripts":false}`, "status", "ready"},
 		methods.MethodSessionsFilesPreviewRelease:  {`{"sessionKey":"catalog-steer","path":"note.html","previewId":"not-owned"}`, "released", false},
 		methods.MethodPluginsInspect:               {`{"pluginId":"fixture-plugin"}`, "ok", true},
+		methods.MethodSessionsCompanionAsk:         {`{"sessionKey":"catalog-steer","question":"fixture?"}`, "answer", "ack: fixture?"},
+		methods.MethodSessionsCompanionState:       {`{"sessionKey":"catalog-steer"}`, "defaultModel", nil},
+		methods.MethodSessionsCompanionReset:       {`{"sessionKey":"catalog-steer"}`, "ok", true},
 		methods.MethodMemoryGet:                    {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
 		methods.MethodMemoryStatus:                 {`{}`, "status", "ready"},
 	}
-	h := newControlRPCHandler(controlRPCDeps{terminalManager: terminalManager, cronJobs: cronJobs, sessionCoordinator: sharing, sessionStore: sessions, chatCancels: runs, memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: configState, docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
+	h := newControlRPCHandler(controlRPCDeps{agentRuntime: companionRuntime, terminalManager: terminalManager, cronJobs: cronJobs, sessionCoordinator: sharing, sessionStore: sessions, chatCancels: runs, memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: configState, docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
 	names := gatewayWSMethods(cfg)
 	descriptors := methods.MethodDescriptors(names)
 	var dispatched atomic.Int64

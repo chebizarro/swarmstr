@@ -788,6 +788,9 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 	case methods.MethodSessionsFilesStat, methods.MethodSessionsFilesDownload, methods.MethodSessionsFilesAssets, methods.MethodSessionsFilesPreview, methods.MethodSessionsFilesPreviewRelease:
 		result, err := h.handleSessionFileRead(ctx, in, method, cfg)
 		return result, true, err
+	case methods.MethodSessionsCompanionAsk, methods.MethodSessionsCompanionState, methods.MethodSessionsCompanionReset:
+		result, err := h.handleCompanion(ctx, in, method)
+		return result, true, err
 	case methods.MethodSessionsCatalogStartTerminal:
 		result, err := h.handleCatalogStartTerminal(ctx, in, cfg)
 		return result, true, err

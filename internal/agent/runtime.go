@@ -391,6 +391,12 @@ func (r *ProviderRuntime) WithProvider(provider Provider) Runtime {
 	return &ProviderRuntime{provider: provider, tools: r.tools, lifecycle: r.lifecycle}
 }
 
+// IsolatedCompletion creates a tool-free runtime without the source runtime's
+// lifecycle hooks. Utility completions must not act on a backing session.
+func (r *ProviderRuntime) IsolatedCompletion() *ProviderRuntime {
+	return &ProviderRuntime{provider: r.provider, lifecycle: newRuntimeLifecycleState()}
+}
+
 // Filtered returns a Runtime that only permits tool calls in the allowed set.
 // If allowed is nil, all tools are permitted (equivalent to the original runtime).
 // A non-nil empty map means deny-all (strict fail-closed).

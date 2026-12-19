@@ -3010,24 +3010,27 @@
     },
     {
       "method": "sessions.companion.ask",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.companion.ask",
+      "notes": "Profile-owned, bounded tool-free completion from the current physical conversation. Configured runtime only; no attachments, model or reasoning overrides.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
     },
     {
       "method": "sessions.companion.state",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.companion.state",
+      "notes": "Reads completed exchanges for the requesting authenticated profile and physical conversation.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
     },
     {
       "method": "sessions.companion.reset",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.companion.reset",
+      "notes": "Cancels an exact caller-owned ask or clears the caller-owned thread.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
