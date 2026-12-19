@@ -489,8 +489,14 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 		}
 		turn.ToolEventSink = toolLifecycleEmitter(c, agentID)
 	}
+	if err := preparePluginTurn(ctx, controlHookInvoker, agentID, &turn); err != nil {
+		return agentRunAttemptResult{Err: err}
+	}
 	if c.subagentTurn == nil {
 		if err := applySkillInvocation(&turn, cfg, agentID, workspace); err != nil {
+			return agentRunAttemptResult{Err: err}
+		}
+		if err := applySessionLibrarySkills(&turn, c.sessionStore, entry, cfg, workspace); err != nil {
 			return agentRunAttemptResult{Err: err}
 		}
 		defer c.steering.bind(ctx, &turn, req.SessionID, entry.SessionID, agent.RunIDFromContext(ctx), agentID)()

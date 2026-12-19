@@ -1,0 +1,289 @@
+#include "controller.h"
+#include <glib/gstdio.h>
+#include <unistd.h>
+
+typedef struct {
+    gchar *method;
+    json_t *params;
+    GCancellable *cancel;
+    AppReply reply;
+    gpointer data;
+} Request;
+
+typedef struct {
+    GQueue requests;
+    AppState state;
+    guint notices;
+} Fake;
+
+static void enqueue(gpointer data, guint64 generation, const char *method, json_t *params,
+                    GCancellable *cancel, AppReply reply, gpointer closure)
+{
+    Fake *f = data;
+    g_assert_cmpuint(generation, >, 0);
+    Request *r = g_new(Request, 1);
+    *r = (Request){g_strdup(method), json_incref(params), g_object_ref(cancel), reply, closure};
+    g_queue_push_tail(&f->requests, r);
+}
+
+static Request *take(Fake *f, const char *method)
+{
+    for (GList *i = f->requests.head; i; i = i->next) {
+        Request *r = i->data;
+        if (!strcmp(r->method, method)) {
+            g_queue_delete_link(&f->requests, i);
+            return r;
+        }
+    }
+    g_error("Unobserved fake call: %s", method);
+}
+
+static void reply(Request *r, json_t *payload)
+{
+    g_autoptr(json_t) envelope = json_pack("{s:b,s:o}", "ok", payload != NULL,
+                                          "payload", payload ? payload : json_null());
+    r->reply(envelope, NULL, r->data);
+    g_object_unref(r->cancel);
+    json_decref(r->params);
+    g_free(r->method);
+    g_free(r);
+}
+
+static void observe(AppController *c, AppChange change, const char *notice G_GNUC_UNUSED, gpointer data)
+{
+    Fake *f = data;
+    if (change == APP_STATE) f->state = app_controller_state(c);
+    if (change == APP_NOTICE) f->notices++;
+}
+
+static void ready(AppController *c, guint64 gen)
+{
+    const char * const names[] = {"sessions.list", "chat.history", "agent", "chat.abort",
+        "exec.approval.list", "exec.approval.resolve", "question.list", "question.resolve"};
+    g_autoptr(json_t) methods = json_array();
+    g_autoptr(json_t) descriptors = json_array();
+    for (guint i = 0; i < G_N_ELEMENTS(names); i++) {
+        json_array_append_new(methods, json_string(names[i]));
+        json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", names[i], "scope", "operator.write"));
+    }
+    g_autoptr(json_t) hello = json_pack("{s:{s:s,s:[s]},s:{s:O,s:O}}",
+        "auth", "role", "operator", "scopes", "operator.write", "features", "methods", methods,
+        "methodDescriptors", descriptors);
+    app_controller_fake_ready(c, gen, hello);
+}
+
+static void shutdown_and_free(AppController *c, Fake *f)
+{
+    app_controller_quit(c);
+    Request *r;
+    while ((r = g_queue_pop_head(&f->requests))) {
+        g_assert_true(g_cancellable_is_cancelled(r->cancel));
+        reply(r, NULL);
+    }
+    g_assert_cmpint(f->state, ==, APP_STOPPED);
+    app_controller_free(c);
+}
+
+static void event(AppController *c, guint64 gen, const char *name, json_t *payload)
+{
+    g_autoptr(json_t) e = json_pack("{s:s,s:o}", "event", name, "payload", payload);
+    app_controller_event(c, gen, e);
+}
+
+static json_t *history(const char *session, const char *text)
+{
+    return json_pack("{s:s,s:s,s:[{s:s,s:s}],s:s}", "sessionKey", session, "kind", "full",
+                     "messages", "role", "assistant", "text", text, "deltaCursor", "cursor");
+}
+
+static void selection_fence(void)
+{
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    ready(c, 1);
+    app_controller_select(c, "alpha");
+    Request *old = take(&f, "chat.history");
+    app_controller_select(c, "beta");
+    app_controller_select(c, "alpha");
+    Request *beta = take(&f, "chat.history");
+    Request *alpha = take(&f, "chat.history");
+    g_assert_true(g_cancellable_is_cancelled(old->cancel));
+    g_assert_true(g_cancellable_is_cancelled(beta->cancel));
+    reply(alpha, history("alpha", "current"));
+    reply(old, history("alpha", "stale same session"));
+    reply(beta, history("beta", "stale different session"));
+    g_assert_cmpstr(app_string(json_array_get(app_controller_messages(c), 0), "text"), ==, "current");
+    app_controller_send(c, "new turn");
+    Request *send = take(&f, "agent");
+    g_assert_cmpstr(app_string(send->params, "session_id"), ==, "alpha");
+    app_controller_select(c, "beta");
+    reply(send, NULL);
+    g_assert_cmpuint(f.notices, ==, 0);
+    shutdown_and_free(c, &f);
+}
+
+static json_t *approval(void)
+{
+    return json_pack("[{s:s,s:s,s:[s,s],s:I},{s:s,s:s,s:[s],s:I}]",
+        "id", "a", "status", "pending", "allowedDecisions", "allow-once", "deny",
+        "expiresAtMs", (json_int_t)(g_get_real_time()/1000 + 100000),
+        "id", "a", "status", "pending", "allowedDecisions", "deny",
+        "expiresAtMs", (json_int_t)(g_get_real_time()/1000 + 100000));
+}
+
+static void approval_restart(void)
+{
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    ready(c, 1);
+    reply(take(&f, "exec.approval.list"), approval());
+    g_assert_cmpuint(json_array_size(app_controller_approvals(c)), ==, 1);
+    shutdown_and_free(c, &f);
+
+    c = app_controller_new_fake(enqueue, &f, observe, &f);
+    ready(c, 1);
+    Request *before = take(&f, "exec.approval.list");
+    event(c, 1, "exec.approval.resolved", json_object());
+    reply(before, json_array()); /* overlap cannot certify empty */
+    g_assert_null(app_controller_approvals(c));
+    reply(take(&f, "exec.approval.list"), approval());
+    g_assert_cmpuint(json_array_size(app_controller_approvals(c)), ==, 1);
+    AppFence fence = app_controller_fence(c);
+    app_controller_approve(c, fence, "a", "allow-always");
+    reply(take(&f, "exec.approval.list"), approval());
+    app_controller_approve(c, fence, "a", "allow-once");
+    Request *decide = take(&f, "exec.approval.resolve");
+    g_assert_null(app_controller_approvals(c));
+    reply(decide, NULL);
+    reply(take(&f, "exec.approval.list"), json_array());
+    g_assert_cmpuint(f.notices, ==, 1);
+    g_assert_cmpuint(json_array_size(app_controller_approvals(c)), ==, 0);
+    shutdown_and_free(c, &f);
+}
+
+static void switch_during_decision(void)
+{
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    ready(c, 1);
+    reply(take(&f, "exec.approval.list"), approval());
+    AppFence previous = app_controller_fence(c);
+    app_controller_approve(c, previous, "a", "deny");
+    Request *mutation = take(&f, "exec.approval.resolve");
+    app_controller_select(c, "other");
+    g_assert_true(g_cancellable_is_cancelled(mutation->cancel));
+    reply(mutation, NULL); /* No old-session notice or mutation replay. */
+    g_assert_cmpuint(f.notices, ==, 0);
+    g_autoptr(json_t) rows = approval();
+    json_object_set_new(json_array_get(rows, 0), "expiresAtMs",
+                        json_integer(g_get_real_time()/1000 - 1));
+    json_array_remove(rows, 1);
+    reply(take(&f, "exec.approval.list"), json_incref(rows));
+    g_assert_cmpuint(json_array_size(app_controller_approvals(c)), ==, 0);
+    app_controller_approve(c, previous, "a", "deny");
+    for (GList *i = f.requests.head; i; i = i->next)
+        g_assert_cmpstr(((Request *)i->data)->method, !=, "exec.approval.resolve");
+    shutdown_and_free(c, &f);
+}
+
+static void questions_restart(void)
+{
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    ready(c, 1);
+    g_autoptr(json_t) pending = json_pack("{s:[{s:s,s:s,s:I}]}", "questions", "id", "q",
+        "status", "pending", "expiresAtMs", (json_int_t)(g_get_real_time()/1000 + 100000));
+    reply(take(&f, "question.list"), json_incref(pending));
+    AppFence old = app_controller_fence(c);
+    ready(c, 1); /* a replacement client can reuse the same wire generation */
+    reply(take(&f, "question.list"), json_incref(pending));
+    g_autoptr(json_t) answers = json_pack("{s:[s]}", "choice", "yes");
+    app_controller_answer(c, old, "q", answers);
+    g_assert_cmpuint(json_array_size(app_controller_questions(c)), ==, 1);
+    app_controller_answer(c, app_controller_fence(c), "q", answers);
+    Request *r = take(&f, "question.resolve");
+    g_assert_true(json_equal(json_object_get(json_object_get(r->params, "answers"), "answers"), answers));
+    reply(r, json_pack("{s:s}", "status", "answered"));
+    reply(take(&f, "question.list"), json_pack("{s:[]}", "questions"));
+    g_assert_cmpuint(json_array_size(app_controller_questions(c)), ==, 0);
+    shutdown_and_free(c, &f);
+}
+
+static void delta(AppController *c, guint64 g, int seq, const char *text, gboolean replace)
+{
+    event(c, g, "chat", json_pack("{s:s,s:s,s:s,s:i,s:s,s:b}", "sessionKey", "s", "runId", "r",
+                                 "state", "delta", "seq", seq, "deltaText", text, "replace", replace));
+}
+
+static void streaming_and_quit(void)
+{
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    ready(c, 1);
+    app_controller_select(c, "s");
+    delta(c, 1, 1, "original", FALSE);
+    delta(c, 1, 2, "", TRUE);
+    delta(c, 1, 1, "duplicate", FALSE);
+    g_assert_cmpstr(app_controller_preview(c)->text, ==, "");
+    delta(c, 1, 3, "replacement", FALSE);
+    g_assert_cmpstr(app_controller_preview(c)->text, ==, "replacement");
+    ready(c, 2);
+    g_assert_cmpstr(app_controller_run_status(c), ==, "Reply interrupted; checking history");
+    delta(c, 1, 4, "old generation", FALSE);
+    g_assert_null(app_controller_preview(c)->text);
+    delta(c, 2, 1, "new generation", FALSE);
+    g_assert_true(app_controller_busy(c));
+    guint requests = f.requests.length;
+    app_controller_quit(c);
+    g_assert_cmpuint(f.requests.length, ==, requests); /* no implicit chat.abort or decision */
+    delta(c, 2, 2, "late", FALSE);
+    g_assert_null(app_controller_preview(c)->text);
+    shutdown_and_free(c, &f);
+}
+
+static void private_bootstrap(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("metiq-trust-XXXXXX", &error);
+    g_assert_no_error(error);
+    /* Darwin's TMPDIR and /var have aliases; use the physical path. */
+    g_autoptr(GFile) file = g_file_new_for_path(dir);
+    g_autofree char *path = g_build_filename(dir, "bootstrap.json", NULL);
+    g_autofree char *link = g_build_filename(dir, "link.json", NULL);
+    g_autofree char *uri = g_file_get_path(file);
+#ifdef __APPLE__
+    g_autofree char *physical = g_str_has_prefix(uri, "/var/") ? g_strconcat("/private", path, NULL) : g_strdup(path);
+#else
+    g_autofree char *physical = g_strdup(path);
+#endif
+    g_assert_true(g_file_set_contents_full(path, "{\"gateway_ws_token\":\"fixture\"}", -1, 0, 0600, &error));
+    g_assert_no_error(error);
+    g_autoptr(json_t) auth = app_local_bootstrap(physical, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(app_string(auth, "token"), ==, "fixture");
+    g_autoptr(GFile) symlink = g_file_new_for_path(link);
+    g_assert_true(g_file_make_symbolic_link(symlink, path, NULL, &error));
+    g_autoptr(json_t) rejected = app_local_bootstrap(link, &error);
+    g_assert_null(rejected);
+    g_assert_error(error, METIQ_ERROR, METIQ_ERROR_TRUST);
+    g_clear_error(&error);
+    g_assert_cmpint(g_chmod(path, 0644), ==, 0);
+    rejected = app_local_bootstrap(physical, &error);
+    g_assert_null(rejected);
+    g_assert_error(error, METIQ_ERROR, METIQ_ERROR_TRUST);
+    g_assert_cmpint(g_remove(link), ==, 0);
+    g_assert_cmpint(g_remove(path), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/app/selection-fence", selection_fence);
+    g_test_add_func("/app/approval-restart", approval_restart);
+    g_test_add_func("/app/questions-restart", questions_restart);
+    g_test_add_func("/app/decision-selection-fence", switch_during_decision);
+    g_test_add_func("/app/streaming-and-quit", streaming_and_quit);
+    g_test_add_func("/app/private-bootstrap", private_bootstrap);
+    return g_test_run();
+}

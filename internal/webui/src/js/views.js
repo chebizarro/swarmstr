@@ -534,6 +534,7 @@
 
   async function showCronView(token) {
     const { grid } = beginManagementView('Cron', 'Scheduled jobs: list, add, run, and remove.');
+    showCronOperator(grid, token);
     const [listRes, runsRes] = await Promise.all([callSafe('cron.list', {}), callSafe('cron.runs', {})]);
     if (!isViewCurrent('cron', token)) return;
     const jobs = resultItems(listRes, 'jobs');
@@ -841,6 +842,7 @@
     closeSidebarOnMobile();
     mainView = view;
     const token = ++viewSeq;
+    resetChatOperator();
     if (Object.hasOwn(operatorRoutes, view)) return showOperatorView(view);
     if (view === 'conversations') return showConversationsView(token);
     if (view === 'artifacts') return showArtifactsView(token);

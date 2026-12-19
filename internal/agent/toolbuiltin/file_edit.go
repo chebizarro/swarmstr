@@ -20,22 +20,23 @@ type editOperation struct {
 }
 
 type fileEditResult struct {
-	Path       string `json:"path"`
-	Edits      int    `json:"edits_applied"`
-	BytesBefore int   `json:"bytes_before"`
-	BytesAfter  int   `json:"bytes_after"`
+	Path        string `json:"path"`
+	Edits       int    `json:"edits_applied"`
+	BytesBefore int    `json:"bytes_before"`
+	BytesAfter  int    `json:"bytes_after"`
 }
 
 // FileEditTool returns a ToolFunc that performs search-and-replace edits on a file.
 // Supports single or multiple operations in one call. Each operation finds
 // exact text and replaces it, preserving the rest of the file.
 func FileEditTool(opts FilesystemOpts) agent.ToolFunc {
-	return func(_ context.Context, args map[string]any) (string, error) {
+	return func(ctx context.Context, args map[string]any) (string, error) {
 		path := agent.ArgString(args, "path")
 		if strings.TrimSpace(path) == "" {
 			return "", fmt.Errorf("file_edit: 'path' is required")
 		}
-		resolved, err := opts.resolvePath(path)
+		root := opts.workspaceDir()
+		resolved, err := resolveFilesystemPath(root, path)
 		if err != nil {
 			return "", fmt.Errorf("file_edit: %v", err)
 		}
@@ -88,6 +89,7 @@ func FileEditTool(opts FilesystemOpts) agent.ToolFunc {
 			BytesBefore: bytesBefore,
 			BytesAfter:  len(content),
 		}
+		agent.RecordToolFileReceipt(ctx, root, path)
 		out, _ := json.Marshal(result)
 		return string(out), nil
 	}

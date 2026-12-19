@@ -105,6 +105,7 @@
 
   async function loadSessionHistory(sid) {
     if (sessionID !== sid || mainView !== 'chat') return;
+    mountChatOperator(sid);
     const previousEvents = historyLoadingSessionID === sid ? bufferedLiveEvents : [];
     cancelSessionHistory();
     const controller = sessionHistoryRequest = new AbortController();

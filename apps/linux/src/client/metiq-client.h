@@ -16,7 +16,7 @@ typedef enum {
     METIQ_ERROR_PROTOCOL, METIQ_ERROR_TRANSPORT, METIQ_ERROR_TRUST,
     METIQ_ERROR_AUTH, METIQ_ERROR_VAULT, METIQ_ERROR_CLOSED,
     METIQ_ERROR_OVERFLOW, METIQ_ERROR_INDETERMINATE, METIQ_ERROR_LIMIT,
-    METIQ_ERROR_UNSUPPORTED, METIQ_ERROR_SCOPE, METIQ_ERROR_BUSY
+    METIQ_ERROR_UNSUPPORTED, METIQ_ERROR_SCOPE, METIQ_ERROR_BUSY, METIQ_ERROR_UNPAIRED
 } MetiqError;
 
 typedef struct _MetiqVault MetiqVault;
@@ -54,6 +54,7 @@ typedef struct {
     const gchar *role; /* NULL defaults to operator */
     const gchar * const *scopes;
     gboolean create_device; /* explicit consent to create a missing key */
+    gboolean require_device_token; /* refuse a credential-free dial unless using an override */
     const gchar * const *caps, * const *commands; /* optional connect declarations */
 } MetiqClientOptions;
 
@@ -72,6 +73,10 @@ void metiq_client_open_async(MetiqClient *, const json_t *auth, GCancellable *,
                              GAsyncReadyCallback, gpointer);
 gboolean metiq_client_open_finish(MetiqClient *, GAsyncResult *, GError **);
 void metiq_client_close(MetiqClient *);
+/* Also await transport close and in-progress dial/vault completions. This
+ * confirms local drain, not a gateway receipt or a peer's graceful ACK. */
+void metiq_client_close_async(MetiqClient *, GAsyncReadyCallback, gpointer);
+gboolean metiq_client_close_finish(MetiqClient *, GAsyncResult *, GError **);
 /* "closed" signal: (generation: uint64, reason: GError). Non-zero retry delay
  * only after transient transport loss; the owner chooses whether to dial again.
  * Explicit open applies the remaining backoff; there is no implicit replay. */

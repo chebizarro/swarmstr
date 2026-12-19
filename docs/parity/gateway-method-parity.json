@@ -14,9 +14,9 @@
     "openclaw_defined_count": 589,
     "openclaw_method_count": 562,
     "hidden_method_count": 27,
-    "implemented": 333,
+    "implemented": 353,
     "partial": 0,
-    "missing": 229,
+    "missing": 209,
     "triage_category_counts": {
       "accepted-deviation": 49,
       "defer": 2,
@@ -1240,8 +1240,9 @@
     },
     {
       "method": "sessions.files.download",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.files.download",
+      "notes": "One-use, bounded HTTP attachment grant revalidates session access, incarnation, workspace and file digest at redemption.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -1302,56 +1303,63 @@
     },
     {
       "method": "skills.library.list",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.list",
+      "notes": "Profile-visible personal/shared/team entries and exact session selections.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.read",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.read",
+      "notes": "Returns validated immutable revisions and support files; session selectors must match a selected revision.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.save",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.save",
+      "notes": "Revision-fenced publish with strict bundle bounds, lint, before_install, lockfile and atomic index publication.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.mutate",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.mutate",
+      "notes": "Expected-revision ownership-gated sharing, team transfer, enable/disable, removal and rollback.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.activate",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.activate",
+      "notes": "Session-write and physical-conversation fenced pins; applies vetted prompt content and only narrows tools on the next managed turn.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.import",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.import",
+      "notes": "ClawHub release and tree SHA-256 must be explicitly operator-pinned. Uses the established installer, including optional verified local mirror.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     },
     {
       "method": "skills.library.upload",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "skills.library.upload",
+      "notes": "Profile-owned sized chunks and digest-checked archive commit through the same policy and provenance pipeline.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
@@ -2982,16 +2990,18 @@
     },
     {
       "method": "session.reactions.set",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "session.reactions.set",
+      "notes": "Native current-transcript reaction projection, physically session-fenced with durable actor attribution. Channel mirroring is skipped without a native delivery binding.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
     },
     {
       "method": "session.reactions.list",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "session.reactions.list",
+      "notes": "Native current-transcript reaction projection, physically session-fenced with durable actor attribution. Channel mirroring is skipped without a native delivery binding.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -3007,24 +3017,27 @@
     },
     {
       "method": "sessions.companion.ask",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.companion.ask",
+      "notes": "Profile-owned, bounded tool-free completion from the current physical conversation. Configured runtime only; no attachments, model or reasoning overrides.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
     },
     {
       "method": "sessions.companion.state",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.companion.state",
+      "notes": "Reads completed exchanges for the requesting authenticated profile and physical conversation.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
     },
     {
       "method": "sessions.companion.reset",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.companion.reset",
+      "notes": "Cancels an exact caller-owned ask or clears the caller-owned thread.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -3092,8 +3105,9 @@
     },
     {
       "method": "sessions.catalog.startTerminal",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.catalog.startTerminal",
+      "notes": "Admin-only local Codex and Claude launch plans with explicit CLI executable/home and unconfined opt-in, workspace containment and connection-owned PTY. Node catalog launch is not supported.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -3259,8 +3273,9 @@
     },
     {
       "method": "sessions.move",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.move",
+      "notes": "Native move-to-gateway preserves the key and physical conversation and compares placement generation, backend/environment identity and owner epoch. Profile/device migration and source abandonment are unavailable.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -3357,8 +3372,9 @@
     },
     {
       "method": "plugins.inspect",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "plugins.inspect",
+      "notes": "Local ID/catalog selectors project persisted registry data and exact admission-time package trust. Admin-only manager custody and in-flight predecessor retention. No remote ClawHub catalog inspection.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
@@ -3462,7 +3478,7 @@
     {
       "method": "transcripts.list",
       "status": "missing",
-      "notes": "",
+      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"
@@ -3470,7 +3486,7 @@
     {
       "method": "transcripts.get",
       "status": "missing",
-      "notes": "",
+      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"
@@ -3550,7 +3566,7 @@
     {
       "method": "transcripts.export",
       "status": "missing",
-      "notes": "",
+      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"
@@ -3558,7 +3574,7 @@
     {
       "method": "transcripts.status",
       "status": "missing",
-      "notes": "",
+      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"
@@ -4176,8 +4192,9 @@
     },
     {
       "method": "sessions.files.assets",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.files.assets",
+      "notes": "Bounded base64 workspace-relative assets. No external URI or workspace escape.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -4522,16 +4539,18 @@
     },
     {
       "method": "sessions.files.preview",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.files.preview",
+      "notes": "Static HTML only, sandboxed HTTP lease with inlined raster assets. Active HTML and upstream script/stylesheet preview are unsupported.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
     },
     {
       "method": "sessions.files.preview.release",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.files.preview.release",
+      "notes": "Releases a preview grant only for its creating connection and exact file binding.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -4653,8 +4672,9 @@
     },
     {
       "method": "sessions.files.stat",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.files.stat",
+      "notes": "Classifies native workspace paths. Historical references need an exact native tool receipt in the currently authorized workspace.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"

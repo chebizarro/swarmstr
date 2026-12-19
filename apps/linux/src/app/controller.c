@@ -1,0 +1,708 @@
+#include "controller.h"
+
+typedef enum { SESSIONS, HISTORY, APPROVALS, QUESTIONS, STATUS, N_READS, SEND = N_READS, ABORT,
+               DECIDE, ANSWER, ISSUE } Operation;
+
+static const char * const methods[] = {
+    "sessions.list", "chat.history", "exec.approval.list", "question.list",
+    "diagnostics.capabilities", "agent", "chat.abort", "exec.approval.resolve",
+    "question.resolve", "device.pair.code"
+};
+static const AppChange changes[] = {APP_SESSIONS, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS};
+static const char * const events[] = {
+    "chat", "tool.start", "tool.progress", "tool.result", "tool.error", "sessions.changed",
+    "exec.approval.requested", "exec.approval.resolved", "question.requested", "question.resolved", NULL
+};
+static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
+static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
+                                             "operator.questions", "operator.admin", NULL};
+
+typedef struct {
+    json_t *value;
+    gboolean pending, dirty;
+} Read;
+struct AppController {
+    MetiqVault *vault;
+    MetiqClient *client;
+    MetiqSubscription *subscription;
+    GCancellable *connection, *selection;
+    AppChanged changed;
+    gpointer user;
+    AppCall fake_call;
+    gpointer fake;
+    AppFence fence;
+    AppState state;
+    guint pending;
+    gboolean quitting, pairing, issuing, submitting, aborting, draining;
+    gboolean deciding[2];
+    json_t *profile, *hello, *messages;
+    Read reads[N_READS];
+    char *session, *tool, *run_status, *accepted;
+    gboolean daemon_busy;
+    GQueue terminal_runs;
+    MetiqChatPreview preview;
+};
+typedef struct {
+    AppController *app;
+    AppFence fence;
+    Operation op;
+    gboolean reopen;
+    json_t *bootstrap;
+} Ticket;
+
+static void read_model(AppController *, Operation);
+static void open_client(AppController *, const json_t *);
+static void subscribed(GObject *, GAsyncResult *, gpointer);
+static gboolean make_client(AppController *, gboolean);
+
+static void change(AppController *c, AppChange which, const char *detail)
+{
+    if (!c->quitting || which == APP_STATE)
+        c->changed(c, which, detail, c->user);
+}
+
+static void state(AppController *c, AppState value, const char *detail)
+{
+    c->state = value;
+    change(c, APP_STATE, detail);
+}
+
+static void finished(AppController *c)
+{
+    if (c->quitting && !c->pending && c->state != APP_STOPPED)
+        state(c, APP_STOPPED, NULL);
+}
+
+static Ticket *ticket(AppController *c, Operation op)
+{
+    Ticket *t = g_new(Ticket, 1);
+    *t = (Ticket){.app = c, .fence = c->fence, .op = op};
+    c->pending++;
+    return t;
+}
+
+static void done(Ticket *t)
+{
+    AppController *c = t->app;
+    json_decref(t->bootstrap);
+    g_free(t);
+    c->pending--;
+    finished(c);
+}
+
+static gboolean current(AppController *c, AppFence f, gboolean selection)
+{
+    return !c->quitting && f.owner == c->fence.owner &&
+           f.generation == c->fence.generation &&
+           (!selection || f.selection == c->fence.selection);
+}
+
+static gboolean selected_op(Operation op)
+{
+    return op != ISSUE;
+}
+
+static void clear_selection(AppController *c)
+{
+    c->fence.selection++;
+    if (c->selection) g_cancellable_cancel(c->selection);
+    g_clear_object(&c->selection);
+    c->selection = g_cancellable_new();
+    g_clear_pointer(&c->reads[HISTORY].value, json_decref);
+    c->reads[HISTORY] = (Read){0};
+    g_clear_pointer(&c->messages, json_decref);
+    g_clear_pointer(&c->tool, g_free);
+    g_clear_pointer(&c->run_status, g_free);
+    g_clear_pointer(&c->accepted, g_free);
+    g_queue_clear_full(&c->terminal_runs, g_free);
+    c->daemon_busy = FALSE;
+    metiq_chat_preview_clear(&c->preview);
+    c->submitting = c->aborting = FALSE;
+}
+
+static void reset_wire(AppController *c, gboolean preserve_interrupted)
+{
+    gboolean interrupted = app_controller_busy(c);
+    c->fence.owner++;
+    c->fence.generation = 0;
+    clear_selection(c);
+    if (preserve_interrupted && interrupted) c->run_status = g_strdup("Reply interrupted; checking history");
+    if (c->connection) g_cancellable_cancel(c->connection);
+    g_clear_object(&c->connection);
+    c->connection = g_cancellable_new();
+    if (c->subscription) g_signal_handlers_disconnect_by_data(c->subscription, c);
+    g_clear_object(&c->subscription);
+    g_clear_pointer(&c->hello, json_decref);
+    for (guint i = 0; i < N_READS; i++) {
+        g_clear_pointer(&c->reads[i].value, json_decref);
+        c->reads[i] = (Read){0};
+    }
+    c->deciding[0] = c->deciding[1] = FALSE;
+}
+
+static void drained(GObject *source, GAsyncResult *res, gpointer data)
+{
+    Ticket *t = data;
+    AppController *c = t->app;
+    g_autoptr(GError) error = NULL;
+    gboolean ok = metiq_client_close_finish(METIQ_CLIENT(source), res, &error);
+    if (t->reopen && current(c, t->fence, FALSE)) {
+        if (!ok) state(c, APP_FAILED, "Could not close the pairing connection");
+        else if (make_client(c, FALSE)) open_client(c, t->bootstrap);
+    }
+    done(t);
+}
+
+static void retire_client(AppController *c, gboolean reopen, json_t *bootstrap)
+{
+    if (!c->client) return;
+    g_autoptr(MetiqClient) old = g_steal_pointer(&c->client);
+    g_signal_handlers_disconnect_by_data(old, c);
+    Ticket *t = ticket(c, 0);
+    t->reopen = reopen;
+    t->bootstrap = json_incref(bootstrap);
+    metiq_client_close_async(old, drained, t);
+}
+
+static void drop_client(AppController *c) { retire_client(c, FALSE, NULL); }
+
+AppController *app_controller_new(MetiqVault *vault, AppChanged cb, gpointer user)
+{
+    AppController *c = g_new0(AppController, 1);
+    c->vault = vault ? metiq_vault_ref(vault) : NULL;
+    c->changed = cb;
+    c->user = user;
+    reset_wire(c, FALSE);
+    return c;
+}
+
+AppController *app_controller_new_fake(AppCall call, gpointer fake, AppChanged cb, gpointer user)
+{
+    AppController *c = app_controller_new(NULL, cb, user);
+    c->fake_call = call;
+    c->fake = fake;
+    return c;
+}
+
+void app_controller_quit(AppController *c)
+{
+    if (c->quitting) return;
+    c->quitting = TRUE;
+    reset_wire(c, FALSE);
+    /* No node runtime in 7.1. Operator runs and pending decisions are daemon-owned. */
+    drop_client(c);
+    finished(c);
+}
+
+void app_controller_free(AppController *c)
+{
+    if (!c) return;
+    g_assert(c->quitting && !c->pending);
+    g_clear_object(&c->selection);
+    g_clear_object(&c->connection);
+    g_clear_pointer(&c->profile, json_decref);
+    g_clear_pointer(&c->vault, metiq_vault_unref);
+    g_free(c->session);
+    g_free(c);
+}
+
+gboolean app_controller_allows(AppController *c, const char *method)
+{
+    const json_t *features = json_object_get(c->hello, "features");
+    const json_t *auth = json_object_get(c->hello, "auth");
+    const json_t *grants = json_object_get(auth, "scopes");
+    if (g_strcmp0(app_string(auth, "role"), "operator") ||
+        !app_contains(json_object_get(features, "methods"), method)) return FALSE;
+    size_t i;
+    json_t *d;
+    json_array_foreach(json_object_get(features, "methodDescriptors"), i, d) {
+        const char *scope = app_string(d, "scope");
+        if (!scope || g_strcmp0(app_string(d, "name"), method)) continue;
+        return !strcmp(scope, "dynamic") || app_contains(grants, scope) ||
+               (!strcmp(scope, "operator.read") && app_contains(grants, "operator.write"));
+    }
+    return FALSE;
+}
+
+static void error_state(AppController *c, const GError *e)
+{
+    if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_UNPAIRED))
+        state(c, APP_UNPAIRED, "Pair this profile before connecting");
+    else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_VAULT))
+        state(c, APP_LOCKED, "Unlock the credential vault or pair this profile again");
+    else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_SCOPE) ||
+             g_error_matches(e, METIQ_ERROR, METIQ_ERROR_AUTH))
+        state(c, APP_DENIED, "The daemon did not grant access");
+    else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_UNSUPPORTED) ||
+             g_error_matches(e, METIQ_ERROR, METIQ_ERROR_PROTOCOL))
+        state(c, APP_UNSUPPORTED, "A compatible gateway v4 daemon is required");
+    else
+        state(c, APP_FAILED, c->pairing ? "Pairing did not complete" : "Could not connect to the daemon");
+}
+
+static void history_result(AppController *c, json_t *payload)
+{
+    const char *session = app_string(payload, "sessionKey");
+    if (!session) session = app_string(payload, "session_id");
+    if (session && g_strcmp0(session, c->session)) return;
+    json_t *entries = json_object_get(payload, "messages");
+    if (!json_is_array(entries)) entries = json_object_get(payload, "entries");
+    if (!json_is_array(entries)) return;
+    if (!c->messages || g_strcmp0(app_string(payload, "kind"), "delta")) {
+        g_clear_pointer(&c->messages, json_decref);
+        c->messages = json_array();
+    }
+    json_array_extend(c->messages, entries);
+    while (json_array_size(c->messages) > 200) json_array_remove(c->messages, 0);
+    const json_t *in_flight = json_object_get(payload, "inFlightRun");
+    if (in_flight || g_strcmp0(app_string(payload, "kind"), "delta"))
+        c->daemon_busy = json_is_object(in_flight);
+    if (c->daemon_busy && !c->preview.run && !c->accepted)
+        c->accepted = g_strdup(app_string(in_flight, "runId"));
+    if (c->preview.terminal) {
+        size_t i;
+        json_t *e;
+        json_array_foreach(entries, i, e) {
+            if (!g_strcmp0(app_string(json_object_get(e, "meta"), "run_id"), c->preview.run) &&
+                !g_strcmp0(app_string(e, "role"), "assistant")) {
+                /* Keep the terminal fence; hide the preview now in history. */
+                g_clear_pointer(&c->preview.text, g_free);
+                break;
+            }
+        }
+    }
+}
+
+static json_t *prompt_rows(json_t *array)
+{
+    g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
+    json_t *rows = json_array();
+    size_t i;
+    json_t *row;
+    json_array_foreach(array, i, row) {
+        const char *id = app_string(row, "id");
+        if (id && *id && !g_strcmp0(app_string(row, "status"), "pending") &&
+            json_integer_value(json_object_get(row, "expiresAtMs")) > g_get_real_time()/1000 &&
+            g_hash_table_add(seen, (gpointer)id))
+            json_array_append(rows, row);
+    }
+    return rows;
+}
+
+static void wire_reply(json_t *reply, const GError *error, gpointer data)
+{
+    Ticket *t = data;
+    AppController *c = t->app;
+    Operation op = t->op;
+    if (!current(c, t->fence, selected_op(op))) {
+        done(t);
+        return;
+    }
+    json_t *payload = json_is_true(json_object_get(reply, "ok")) ? json_object_get(reply, "payload") : NULL;
+    if (op < N_READS) {
+        Read *r = &c->reads[op];
+        r->pending = FALSE;
+        if (r->dirty) {
+            read_model(c, op);
+        } else {
+            if (payload && op == HISTORY) history_result(c, payload);
+            g_clear_pointer(&r->value, json_decref);
+            if (op == APPROVALS || op == QUESTIONS)
+                r->value = payload ? prompt_rows(op == APPROVALS ? payload : json_object_get(payload, "questions")) : NULL;
+            else
+                r->value = json_incref(payload);
+            change(c, changes[op], payload ? NULL : "Could not refresh this view");
+        }
+    } else if (op == ISSUE) {
+        const char *code = app_string(payload, "code");
+        if (code && *code) {
+            g_autoptr(json_t) bootstrap = json_pack("{s:s}", "bootstrapToken", code);
+            c->issuing = FALSE;
+            reset_wire(c, FALSE);
+            /* End the shared-token generation before redeeming the bound code. */
+            retire_client(c, TRUE, bootstrap);
+        } else {
+            drop_client(c);
+            if (error) error_state(c, error);
+            else state(c, APP_DENIED, "The daemon did not issue a setup code");
+        }
+    } else if (op == SEND || op == ABORT) {
+        if (op == SEND) c->submitting = FALSE;
+        else c->aborting = FALSE;
+        if (!payload || (op == SEND && !app_string(payload, "run_id")))
+            change(c, APP_NOTICE, "The daemon did not confirm the request; checking history");
+        else if (op == SEND) {
+            const char *run = app_string(payload, "run_id");
+            if (!g_queue_find_custom(&c->terminal_runs, run, (GCompareFunc)g_strcmp0)) {
+                g_free(c->accepted);
+                c->accepted = g_strdup(run);
+                if (!c->preview.run) {
+                    g_free(c->run_status);
+                    c->run_status = g_strdup("Waiting for a reply…");
+                }
+            }
+        }
+        read_model(c, HISTORY);
+        change(c, APP_CHAT, NULL);
+    } else {
+        Operation read = op == DECIDE ? APPROVALS : QUESTIONS;
+        c->deciding[op == ANSWER] = FALSE;
+        if (!payload) change(c, APP_NOTICE, "Decision not confirmed; refreshing pending requests");
+        read_model(c, read);
+    }
+    done(t);
+}
+
+static void real_reply(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(json_t) reply = metiq_client_call_finish(METIQ_CLIENT(source), result, &error);
+    Ticket *t = data;
+    if (source != G_OBJECT(t->app->client) ||
+        !metiq_client_is_current(METIQ_CLIENT(source), t->fence.generation)) {
+        done(t);
+        return;
+    }
+    wire_reply(reply, error, t);
+}
+
+static void call(AppController *c, Operation op, json_t *params)
+{
+    Ticket *t = ticket(c, op);
+    GCancellable *cancel = selected_op(op) ? c->selection : c->connection;
+    if (c->fake_call)
+        c->fake_call(c->fake, c->fence.generation, methods[op], params, cancel, wire_reply, t);
+    else
+        metiq_client_call_async(c->client, c->fence.generation, methods[op], params, cancel, real_reply, t);
+}
+
+static void read_model(AppController *c, Operation op)
+{
+    if (c->state != APP_READY || !app_controller_allows(c, methods[op]) ||
+        (op == HISTORY && !c->session)) return;
+    Read *r = &c->reads[op];
+    if (r->pending) { r->dirty = TRUE; return; }
+    r->dirty = FALSE;
+    r->pending = TRUE;
+    g_autoptr(json_t) params = json_object();
+    if (op == HISTORY) {
+        g_clear_pointer(&params, json_decref);
+        params = c->client ? metiq_history_params(c->client, c->session, r->value) :
+                            json_pack("{s:s}", "sessionKey", c->session);
+        json_object_set_new(params, "limit", json_integer(100));
+    }
+    call(c, op, params);
+}
+
+static void invalidate(AppController *c, Operation op)
+{
+    if (op == APPROVALS || op == QUESTIONS) {
+        g_clear_pointer(&c->reads[op].value, json_decref);
+        change(c, changes[op], NULL);
+    }
+    c->reads[op].dirty = TRUE;
+    if (!c->draining) read_model(c, op);
+}
+
+void app_controller_event(AppController *c, guint64 generation, const json_t *event)
+{
+    if (c->quitting || c->state != APP_READY || generation != c->fence.generation) return;
+    const char *name = app_string(event, "event");
+    const json_t *p = json_object_get(event, "payload");
+    if (!name) return;
+    if (!strcmp(name, "chat") && c->session && !g_strcmp0(c->session, app_string(p, "sessionKey"))) {
+        const char *run = app_string(p, "runId");
+        if (!run || (c->accepted && g_strcmp0(c->accepted, run)) ||
+            g_queue_find_custom(&c->terminal_runs, run, (GCompareFunc)g_strcmp0))
+            return;
+        if (c->preview.terminal) metiq_chat_preview_clear(&c->preview);
+        if (metiq_chat_preview_apply(&c->preview, generation, p)) {
+            const char *s = c->preview.state;
+            if (c->preview.terminal) {
+                g_queue_push_tail(&c->terminal_runs, g_strdup(run));
+                if (c->terminal_runs.length > 64) g_free(g_queue_pop_head(&c->terminal_runs));
+                g_clear_pointer(&c->accepted, g_free);
+                c->daemon_busy = FALSE;
+                const char *text = app_string(json_object_get(p, "message"), "text");
+                if (text && !strcmp(s, "final")) {
+                    g_free(c->preview.text);
+                    c->preview.text = g_strdup(text);
+                }
+                invalidate(c, HISTORY);
+                invalidate(c, SESSIONS);
+            }
+            g_free(c->run_status);
+            c->run_status = g_strdup(!strcmp(s, "final") ? "Reply complete" :
+                !strcmp(s, "aborted") ? "Reply cancelled" : !strcmp(s, "error") ? "Reply failed" :
+                json_is_object(json_object_get(p, "retry")) ? "Retrying reply…" :
+                "Reply in progress…");
+            change(c, APP_CHAT, NULL);
+        }
+    } else if (g_str_has_prefix(name, "tool.") && c->session &&
+               !g_strcmp0(c->session, app_string(p, "session_id"))) {
+        const char *tool = app_string(p, "tool_name");
+        if (tool) {
+            g_free(c->tool);
+            c->tool = g_strdup_printf("%s: %s", !strcmp(name, "tool.error") ? "Tool failed" :
+                         !strcmp(name, "tool.result") ? "Tool completed" : "Running tool", tool);
+            change(c, APP_CHAT, NULL);
+        }
+    } else if (g_str_has_prefix(name, "exec.approval.")) invalidate(c, APPROVALS);
+    else if (g_str_has_prefix(name, "question.")) invalidate(c, QUESTIONS);
+    else if (!strcmp(name, "sessions.changed")) invalidate(c, SESSIONS);
+}
+
+static void drain(MetiqSubscription *sub, AppController *c)
+{
+    guint64 generation = metiq_subscription_generation(sub);
+    if (sub != c->subscription || generation != c->fence.generation || c->quitting) return;
+    c->draining = TRUE;
+    json_t *e;
+    while ((e = metiq_subscription_pop(sub))) {
+        app_controller_event(c, generation, e);
+        json_decref(e);
+    }
+    c->draining = FALSE;
+    for (guint i = 0; i < N_READS; i++)
+        if (c->reads[i].dirty && !c->reads[i].pending) read_model(c, i);
+}
+
+static void load_views(AppController *c)
+{
+    for (guint i = 0; i < STATUS; i++)
+        if (!c->reads[i].pending && !c->reads[i].value) read_model(c, i);
+}
+
+static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
+{
+    Ticket *t = data;
+    AppController *c = t->app;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(MetiqSubscription) sub = metiq_client_subscribe_finish(METIQ_CLIENT(source), res, &error);
+    if (current(c, t->fence, FALSE) && source == G_OBJECT(c->client)) {
+        if (!sub) error_state(c, error);
+        else {
+            c->subscription = g_steal_pointer(&sub);
+            g_signal_connect(c->subscription, "available", G_CALLBACK(drain), c);
+            state(c, APP_READY, NULL);
+            drain(c->subscription, c);
+            load_views(c);
+        }
+    }
+    done(t);
+}
+
+static void start_subscription(AppController *c)
+{
+    const json_t *available = json_object_get(json_object_get(c->hello, "features"), "events");
+    const char *names[G_N_ELEMENTS(events)] = {0};
+    guint n = 0;
+    for (guint i = 0; events[i]; i++)
+        if (app_contains(available, events[i])) names[n++] = events[i];
+    const json_t *advertised = json_object_get(json_object_get(c->hello, "features"), "methods");
+    if (!app_contains(advertised, "events.subscribe") || !app_contains(available, "chat")) {
+        state(c, APP_UNSUPPORTED, "Update the daemon to enable desktop chat");
+        return;
+    }
+    if (!app_controller_allows(c, "events.subscribe")) {
+        state(c, APP_DENIED, "Event subscription is not available for this device");
+        return;
+    }
+    metiq_client_subscribe_async(c->client, c->fence.generation, names, 32, c->connection,
+                                 subscribed, ticket(c, 0));
+}
+
+static void opened(GObject *source, GAsyncResult *res, gpointer data)
+{
+    Ticket *t = data;
+    AppController *c = t->app;
+    g_autoptr(GError) error = NULL;
+    gboolean ok = metiq_client_open_finish(METIQ_CLIENT(source), res, &error);
+    if (source == G_OBJECT(c->client) && current(c, t->fence, FALSE)) {
+        if (!ok) error_state(c, error);
+        else if (c->pairing && !c->issuing) {
+            c->pairing = FALSE;
+            reset_wire(c, FALSE);
+            retire_client(c, TRUE, NULL);
+        } else {
+            c->hello = json_incref((json_t *)metiq_client_hello(c->client));
+            if (c->issuing) {
+                g_autoptr(json_t) requested = json_array();
+                for (guint i = 0; scopes[i]; i++) json_array_append_new(requested, json_string(scopes[i]));
+                g_autoptr(json_t) params = json_pack("{s:O}", "scopes", requested);
+                call(c, ISSUE, params);
+            } else start_subscription(c);
+        }
+    }
+    done(t);
+}
+
+static void open_client(AppController *c, const json_t *auth)
+{
+    Ticket *t = ticket(c, 0);
+    metiq_client_open_async(c->client, auth, c->connection, opened, t);
+    c->fence.generation = t->fence.generation = metiq_client_generation(c->client);
+}
+
+static void closed(MetiqClient *client, guint64 generation, GError *error, AppController *c)
+{
+    if (c->quitting || client != c->client || generation != c->fence.generation) return;
+    reset_wire(c, TRUE);
+    if (!c->pairing && metiq_client_retry_delay_ms(client)) {
+        state(c, APP_RECONNECTING, "Connection lost. Reconnecting…");
+        open_client(c, NULL); /* Client owns the backoff source. */
+    } else error_state(c, error);
+}
+
+static gboolean make_client(AppController *c, gboolean create)
+{
+    g_autofree char *slot = app_profile_slot(c->profile);
+    MetiqClientOptions options = {
+        .endpoint = app_string(c->profile, "endpoint"), .profile = slot,
+        .client_id = "metiq-gtk", .version = "0.1.0", .platform = "linux", .mode = "ui",
+        .device_family = "desktop", .scopes = c->issuing ? issuer_scopes : c->pairing ? scopes : NULL, .create_device = create,
+        .require_device_token = TRUE
+    };
+    g_autoptr(GError) error = NULL;
+    c->client = metiq_client_new(&options, c->vault, &error);
+    if (!c->client) { error_state(c, error); return FALSE; }
+    g_signal_connect(c->client, "closed", G_CALLBACK(closed), c);
+    return TRUE;
+}
+
+void app_controller_connect(AppController *c, const json_t *profile, json_t *auth, gboolean create)
+{
+    if (c->quitting) return;
+    reset_wire(c, FALSE);
+    drop_client(c);
+    g_clear_pointer(&c->session, g_free);
+    g_clear_pointer(&c->profile, json_decref);
+    c->profile = json_deep_copy(profile);
+    c->pairing = auth != NULL;
+    c->issuing = json_object_get(auth, "token") != NULL;
+    if (g_strcmp0(app_string(profile, "transport"), "local")) {
+        state(c, APP_UNSUPPORTED, "This transport is not supported by the desktop client");
+        return;
+    }
+    if (!make_client(c, create && c->pairing)) return;
+    state(c, c->pairing ? APP_PAIRING : APP_LOADING, NULL);
+    open_client(c, auth);
+}
+
+void app_controller_fake_ready(AppController *c, guint64 generation, json_t *hello)
+{
+    g_assert(c->fake_call);
+    reset_wire(c, TRUE);
+    c->hello = json_deep_copy(hello);
+    c->fence.generation = generation;
+    state(c, APP_READY, NULL);
+    load_views(c);
+}
+
+void app_controller_select(AppController *c, const char *session)
+{
+    if (c->quitting || !g_strcmp0(c->session, session)) return;
+    g_autofree char *key = g_strdup(session);
+    gboolean refresh_status = c->reads[STATUS].pending || c->reads[STATUS].value;
+    clear_selection(c);
+    for (guint i = 0; i < N_READS; i++) {
+        if (i != SESSIONS) g_clear_pointer(&c->reads[i].value, json_decref);
+        c->reads[i].pending = c->reads[i].dirty = FALSE;
+    }
+    c->deciding[0] = c->deciding[1] = FALSE;
+    g_free(c->session);
+    c->session = g_steal_pointer(&key);
+    change(c, APP_HISTORY, NULL);
+    change(c, APP_APPROVALS, NULL);
+    change(c, APP_QUESTIONS, NULL);
+    for (guint i = 0; i < STATUS; i++) read_model(c, i);
+    if (refresh_status) read_model(c, STATUS);
+}
+
+void app_controller_send(AppController *c, const char *message)
+{
+    if (c->quitting || c->state != APP_READY || !c->session || !message || !*message ||
+        app_controller_busy(c) || !app_controller_allows(c, "agent")) return;
+    c->submitting = TRUE;
+    metiq_chat_preview_clear(&c->preview);
+    g_clear_pointer(&c->tool, g_free);
+    g_free(c->run_status);
+    c->run_status = g_strdup("Sending…");
+    g_autoptr(json_t) params = json_pack("{s:s,s:s,s:b}", "session_id", c->session, "message", message,
+                                        "deliver", 0);
+    change(c, APP_CHAT, NULL);
+    call(c, SEND, params);
+}
+
+void app_controller_abort(AppController *c)
+{
+    if (c->quitting || c->state != APP_READY || !c->session || c->aborting || !app_controller_busy(c) ||
+        !app_controller_allows(c, "chat.abort")) return;
+    c->aborting = TRUE;
+    g_autoptr(json_t) params = json_pack("{s:s}", "session_id", c->session);
+    call(c, ABORT, params);
+}
+
+void app_controller_diagnostics(AppController *c) { read_model(c, STATUS); }
+
+static json_t *pending_prompt(AppController *c, AppFence fence, Operation op, const char *id)
+{
+    if (!current(c, fence, TRUE) || c->state != APP_READY || c->reads[op].pending) return NULL;
+    size_t i;
+    json_t *row;
+    json_array_foreach(c->reads[op].value, i, row)
+        if (!g_strcmp0(app_string(row, "id"), id) &&
+            json_integer_value(json_object_get(row, "expiresAtMs")) > g_get_real_time()/1000)
+            return row;
+    return NULL;
+}
+
+static void decide(AppController *c, Operation op, Operation read, json_t *params)
+{
+    if (c->deciding[op == ANSWER]) return;
+    c->deciding[op == ANSWER] = TRUE;
+    g_clear_pointer(&c->reads[read].value, json_decref);
+    change(c, changes[read], NULL);
+    call(c, op, params);
+}
+
+void app_controller_approve(AppController *c, AppFence fence, const char *id, const char *decision)
+{
+    if (!current(c, fence, TRUE)) return;
+    json_t *row = pending_prompt(c, fence, APPROVALS, id);
+    if (!row || !app_contains(json_object_get(row, "allowedDecisions"), decision) ||
+        !app_controller_allows(c, "exec.approval.resolve")) {
+        invalidate(c, APPROVALS);
+        return;
+    }
+    g_autoptr(json_t) params = json_pack("{s:s,s:s}", "id", id, "decision", decision);
+    decide(c, DECIDE, APPROVALS, params);
+}
+
+void app_controller_answer(AppController *c, AppFence fence, const char *id, json_t *answers)
+{
+    if (!current(c, fence, TRUE)) return;
+    if (!pending_prompt(c, fence, QUESTIONS, id) || !app_controller_allows(c, "question.resolve")) {
+        invalidate(c, QUESTIONS);
+        return;
+    }
+    g_autoptr(json_t) params = json_pack("{s:s,s:{s:O}}", "id", id, "answers", "answers", answers);
+    decide(c, ANSWER, QUESTIONS, params);
+}
+
+AppFence app_controller_fence(AppController *c) { return c->fence; }
+AppState app_controller_state(AppController *c) { return c->state; }
+const char *app_controller_session(AppController *c) { return c->session; }
+const char *app_controller_tool(AppController *c) { return c->tool; }
+const char *app_controller_run_status(AppController *c) { return c->run_status; }
+gboolean app_controller_busy(AppController *c)
+{
+    return c->submitting || c->accepted || c->daemon_busy ||
+           (c->preview.run && !c->preview.terminal);
+}
+const MetiqChatPreview *app_controller_preview(AppController *c) { return &c->preview; }
+const json_t *app_controller_messages(AppController *c) { return c->messages; }
+const json_t *app_controller_approvals(AppController *c) { return c->reads[APPROVALS].value; }
+const json_t *app_controller_questions(AppController *c) { return c->reads[QUESTIONS].value; }
+const json_t *app_controller_sessions(AppController *c) { return c->reads[SESSIONS].value; }
+const json_t *app_controller_status(AppController *c) { return c->reads[STATUS].value; }

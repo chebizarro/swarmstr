@@ -75,14 +75,15 @@ type Emitter interface {
 
 // OpenRequest describes one PTY session to spawn.
 type OpenRequest struct {
-	ConnID  string
-	AgentID string
-	Shell   string
-	Args    []string
-	Cwd     string
-	Env     []string
-	Cols    int
-	Rows    int
+	ConnID      string
+	AgentID     string
+	Shell       string
+	Args        []string
+	Cwd         string
+	Env         []string
+	IsolatedEnv bool // Do not inherit daemon credentials for a managed launch plan.
+	Cols        int
+	Rows        int
 }
 
 // OpenResult reports the facts a client renders in its terminal header.
@@ -238,6 +239,9 @@ func (m *Manager) Open(req OpenRequest) (OpenResult, error) {
 	cmd := exec.Command(shell, req.Args...)
 	cmd.Dir = cwd
 	cmd.Env = terminalEnv(req.Env)
+	if req.IsolatedEnv {
+		cmd.Env = append([]string{"TERM=xterm-256color", "COLORTERM=truecolor"}, req.Env...)
+	}
 	winsize := &pty.Winsize{
 		Cols: uint16(clampDimension(req.Cols)),
 		Rows: uint16(clampDimension(req.Rows)),
@@ -250,6 +254,13 @@ func (m *Manager) Open(req OpenRequest) (OpenResult, error) {
 		return OpenResult{}, fmt.Errorf("terminal spawn failed: %w", err)
 	}
 	s.mu.Lock()
+	if s.done {
+		s.mu.Unlock()
+		_ = ptmx.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return OpenResult{}, fmt.Errorf("terminal connection closed during spawn")
+	}
 	s.ptmx = ptmx
 	s.cmd = cmd
 	s.mu.Unlock()

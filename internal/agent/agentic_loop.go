@@ -117,6 +117,7 @@ type InjectedUserInput struct {
 
 // ToolExecResult holds the outcome of a single tool execution.
 type ToolExecResult struct {
+	FileReceipt *ToolFileReceipt
 	ToolCallID  string
 	Content     string
 	LoopBlocked bool // true if loop detection returned CRITICAL
@@ -730,8 +731,9 @@ func chatWithTurnSpan(ctx context.Context, cfg AgenticLoopConfig, phase string, 
 func toolTraceFromExecResult(executor ToolExecutor, call ToolCall, res ToolExecResult) ToolTrace {
 	descriptor, _ := ToolDescriptorForExecutor(executor, call.Name)
 	trace := ToolTrace{
-		Call:       NewToolRedactor().RedactToolCall(call, descriptor),
-		Descriptor: descriptor,
+		FileReceipt: res.FileReceipt,
+		Call:        NewToolRedactor().RedactToolCall(call, descriptor),
+		Descriptor:  descriptor,
 	}
 	if strings.HasPrefix(res.Content, "error: ") {
 		trace.Error = strings.TrimPrefix(res.Content, "error: ")
@@ -1286,7 +1288,13 @@ func executeSingleToolCall(ctx context.Context, executor ToolExecutor, call Tool
 
 	execCtx := contextWithMutationTrackingSuppressed(ctx)
 	execCtx = ContextWithToolLifecycle(execCtx, ToolLifecycleContext{Sink: sink, SessionID: sessionID, TurnID: turnID, ToolCallID: call.ID, ToolName: call.Name, Trace: trace})
-	value, execErr := executor.Execute(execCtx, call)
+	capture := &toolFileCapture{}
+	value, execErr := executor.Execute(context.WithValue(execCtx, toolFileReceiptKey{}, capture), call)
+	if execErr == nil {
+		capture.mu.Lock()
+		result.FileReceipt = capture.receipt
+		capture.mu.Unlock()
+	}
 	if execErr != nil {
 		errMsg := execErr.Error()
 		var duplicateErr *DuplicateToolMutationError

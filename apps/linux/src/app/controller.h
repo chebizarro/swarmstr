@@ -1,0 +1,49 @@
+#pragma once
+#include "trust.h"
+
+typedef struct AppController AppController;
+typedef enum {
+    APP_DISCONNECTED, APP_LOADING, APP_PAIRING, APP_READY, APP_RECONNECTING,
+    APP_DENIED, APP_UNSUPPORTED, APP_LOCKED, APP_UNPAIRED, APP_FAILED, APP_STOPPED
+} AppState;
+typedef enum {
+    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE
+} AppChange;
+typedef struct {
+    guint64 owner, generation, selection;
+} AppFence;
+typedef void (*AppChanged)(AppController *, AppChange, const char *notice, gpointer);
+
+/* RPC seam. The production path uses MetiqClient; tests can control replies
+ * and events independently without a socket or desktop session. */
+typedef void (*AppReply)(json_t *envelope, const GError *error, gpointer);
+typedef void (*AppCall)(gpointer, guint64, const char *, json_t *, GCancellable *,
+                         AppReply, gpointer);
+
+AppController *app_controller_new(MetiqVault *, AppChanged, gpointer);
+AppController *app_controller_new_fake(AppCall, gpointer, AppChanged, gpointer);
+void app_controller_free(AppController *);
+void app_controller_connect(AppController *, const json_t *profile, json_t *auth, gboolean create);
+void app_controller_quit(AppController *);
+void app_controller_select(AppController *, const char *session);
+void app_controller_send(AppController *, const char *message);
+void app_controller_abort(AppController *);
+void app_controller_diagnostics(AppController *);
+void app_controller_approve(AppController *, AppFence, const char *id, const char *decision);
+void app_controller_answer(AppController *, AppFence, const char *id, json_t *answers);
+void app_controller_fake_ready(AppController *, guint64, json_t *hello);
+void app_controller_event(AppController *, guint64, const json_t *event);
+
+AppFence app_controller_fence(AppController *);
+AppState app_controller_state(AppController *);
+const char *app_controller_session(AppController *);
+const char *app_controller_tool(AppController *);
+const char *app_controller_run_status(AppController *);
+gboolean app_controller_busy(AppController *);
+gboolean app_controller_allows(AppController *, const char *method);
+const MetiqChatPreview *app_controller_preview(AppController *);
+const json_t *app_controller_messages(AppController *);
+const json_t *app_controller_approvals(AppController *);
+const json_t *app_controller_questions(AppController *);
+const json_t *app_controller_sessions(AppController *);
+const json_t *app_controller_status(AppController *);

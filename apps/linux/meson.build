@@ -28,3 +28,14 @@ install_headers('node/metiq-node.h', subdir: 'metiq')
 worker = executable('metiq-conformance', 'tests/worker.c',
   include_directories: include_directories('node'), link_with: node,
   dependencies: [client_dep, dependency('gio-unix-2.0')])
+
+gtk = dependency('gtk4', version: '>=4.14', required: get_option('desktop'))
+adw = dependency('libadwaita-1', version: '>=1.5', required: get_option('desktop'))
+desktop_glib = dependency('glib-2.0', version: '>=2.80', required: get_option('desktop'))
+if gtk.found() and adw.found() and desktop_glib.found()
+  subdir('src/app')
+endif
+
+if get_option('relay_chat').enabled()
+  subdir('src/relaychat')
+endif

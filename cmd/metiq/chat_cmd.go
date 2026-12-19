@@ -359,8 +359,9 @@ func (t *terminalChat) input(ctx context.Context, line string) error {
 	}
 	if strings.HasPrefix(line, "/") {
 		ctx = context.WithValue(ctx, slashCallerKey{}, slashCaller{
-			call:     t.call,
-			operator: func() error { return t.operatorInput(ctx, line) },
+			sessionKey: t.key,
+			call:       t.call,
+			operator:   func() error { return t.operatorInput(ctx, line) },
 			resume: func(args []string) error {
 				if len(args) > 1 || t.active != "" && len(args) == 1 && args[0] != t.key {
 					return fmt.Errorf("usage: /resume [SESSION]; cannot switch while a run is active")

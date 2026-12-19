@@ -20,6 +20,7 @@ import (
 	"metiq/internal/gateway/sessioncoord"
 	gatewayws "metiq/internal/gateway/ws"
 	nostruntime "metiq/internal/nostr/runtime"
+	pluginhooks "metiq/internal/plugins/hooks"
 	"metiq/internal/store/state"
 )
 
@@ -53,6 +54,23 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 	}
 
 	switch method {
+	case methods.MethodSessionReactionsList, methods.MethodSessionReactionsSet:
+		req, err := methods.DecodeSessionReactionsParams(method, in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if _, err := authenticatedGatewayOperator(ctx); err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		args := sessioncoord.ReactionRequest{Key: req.SessionKey}
+		if req.AgentID != nil {
+			args.AgentID = *req.AgentID
+		}
+		if req.MessageID != nil {
+			args.MessageID, args.Emoji, args.Remove = *req.MessageID, *req.Emoji, req.Remove != nil && *req.Remove
+		}
+		result, err := sessionCoordinator.Reactions(ctx, transcriptRepo, args, sessionCollabActor(ctx))
+		return nostruntime.ControlRPCResult{Result: result}, true, err
 	case methods.MethodSessionsGet:
 		req, err := methods.DecodeSessionsGetParams(in.Params)
 		if err != nil {
@@ -442,11 +460,6 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 			if _, err := docsRepo.GetSession(ctx, req.SessionID); err != nil {
 				return err
 			}
-			flushOutcome, err := ensureSessionMemoryCurrent(ctx, configState.Get(), req.SessionID, sessionStore)
-			if err != nil {
-				return fmt.Errorf("sessions.compact session memory flush: %w", err)
-			}
-			_ = flushOutcome
 			graph, err := transcriptRepo.EnsureGraph(ctx, req.SessionID, req.SessionID)
 			if err != nil {
 				return err
@@ -455,9 +468,20 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 			if err != nil {
 				return err
 			}
-			dropped := len(entries) - req.Keep
-			if dropped < 0 {
-				dropped = 0
+			dropped := max(0, len(entries)-req.Keep)
+			hookBase := pluginhooks.BaseEvent{SessionID: req.SessionID}
+			pre, err := preCompact(ctx, controlHookInvoker, pluginhooks.BeforeCompactionEvent{
+				BaseEvent: hookBase, Trigger: "manual", Reason: "manual", MessageCount: len(entries), CompactingCount: dropped,
+			})
+			if err != nil {
+				return err
+			}
+			if pre.Reject {
+				compactResult = map[string]any{"ok": false, "session_id": req.SessionID, "reason": compactionBlockedByHook}
+				return nil
+			}
+			if _, err := ensureSessionMemoryCurrent(ctx, configState.Get(), req.SessionID, sessionStore); err != nil {
+				return fmt.Errorf("sessions.compact session memory flush: %w", err)
 			}
 			checkpointID := uuid.NewString()
 			snapshotID := "snapshot-" + checkpointID
@@ -556,10 +580,17 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 				PreCompaction:  map[string]any{"session_id": req.SessionID, "leaf_id": graph.ActiveLeafID},
 				PostCompaction: map[string]any{"session_id": req.SessionID, "leaf_id": newLeaf},
 			}
+			if pre.Annotation != "" {
+				checkpoint.PostCompaction["annotation"] = pre.Annotation
+			}
 			heads := state.ReplaceTranscriptHead(graph.BranchHeads, graph.ActiveLeafID, newLeaf, dropped > 0)
 			if _, err := sessionStore.CommitTranscriptGraph(req.SessionID, graph.Revision, state.TranscriptGraphMutation{ActiveLeafID: newLeaf, BranchHeads: heads, Checkpoint: &checkpoint, CompactionDelta: 1}); err != nil {
 				return err
 			}
+			postCompact(ctx, controlHookInvoker, pluginhooks.AfterCompactionEvent{
+				BaseEvent: hookBase, Trigger: "manual", Reason: "manual", Compacted: true,
+				MessageCount: len(entries) - dropped, CompactedCount: dropped, CompactSummary: summaryText,
+			})
 			if _, err := updateExistingSessionDoc(ctx, docsRepo, req.SessionID, "", func(session *state.SessionDoc) error {
 				session.Meta = mergeSessionMeta(session.Meta, map[string]any{"compacted_at": time.Now().Unix(), "compacted_keep": req.Keep, "compacted_from_entries": len(entries), "compacted_dropped_entries": dropped, "compacted_summary": summaryGenerated, "compaction_checkpoint_id": checkpointID})
 				return nil
@@ -768,6 +799,43 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: result}, true, nil
+	case methods.MethodSessionsFilesStat, methods.MethodSessionsFilesDownload, methods.MethodSessionsFilesAssets, methods.MethodSessionsFilesPreview, methods.MethodSessionsFilesPreviewRelease:
+		result, err := h.handleSessionFileRead(ctx, in, method, cfg)
+		return result, true, err
+	case methods.MethodSessionsCompanionAsk, methods.MethodSessionsCompanionState, methods.MethodSessionsCompanionReset:
+		result, err := h.handleCompanion(ctx, in, method)
+		return result, true, err
+	case methods.MethodSessionsCatalogStartTerminal:
+		result, err := h.handleCatalogStartTerminal(ctx, in, cfg)
+		return result, true, err
+	case methods.MethodSessionsMove:
+		req, err := methods.DecodeSessionsMoveParams(in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if _, err = authenticatedGatewayOperator(ctx); err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if req.Target.Kind != "gateway" || req.AbandonSource {
+			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("session placement transfer mode unavailable")
+		}
+		conn, _ := gatewayws.ConnectionIDFromContext(ctx)
+		var placement state.SessionPlacementDoc
+		var id string
+		err = withExclusiveSessionTurn(ctx, req.Key, 0, func() error {
+			var moveErr error
+			placement, id, moveErr = sessionCoordinator.MoveToGateway(ctx, sessioncoord.MoveToGatewayRequest{
+				Key: req.Key, AgentID: req.AgentID, ConnectionID: conn, EnvironmentID: req.Expected.EnvironmentID, Generation: req.Expected.Generation, OwnerEpoch: req.Expected.OwnerEpoch,
+			}, sessionCollabActor(ctx))
+			if errors.Is(moveErr, sessioncoord.ErrPlacementConflict) {
+				return fmt.Errorf("invalid request: source placement changed or belongs to another connection")
+			}
+			return moveErr
+		})
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		return nostruntime.ControlRPCResult{Result: map[string]any{"ok": true, "key": req.Key, "sessionId": id, "placement": map[string]any{"state": placement.State, "generation": placement.Generation}}}, true, nil
 	case methods.MethodSessionsDispatch:
 		if sessionCoordinator == nil {
 			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("session placement service unavailable")

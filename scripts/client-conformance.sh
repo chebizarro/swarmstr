@@ -3,10 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 runner="${1:-go}"
 case "$runner" in
-  go|c|swift) ;;
+  go|c|swift|macos-app) ;;
   *) echo "No runner registered for $runner" >&2; exit 2 ;;
 esac
-unset METIQ_CONFORMANCE_NATIVE METIQ_CONFORMANCE_SWIFT
+unset METIQ_CONFORMANCE_NATIVE METIQ_CONFORMANCE_SWIFT METIQ_MACOS_APP_SMOKE
 # Keep all build artifacts and private profiles inside this checkout.
 scratch="$(mktemp -d "$PWD/apps/linux/.conformance.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
@@ -30,6 +30,10 @@ elif [[ "$runner" == swift ]]; then
   export METIQ_CONFORMANCE_SWIFT
   test -x "$METIQ_CONFORMANCE_SWIFT"
   go test -v -count=1 -run '^TestGatewayClientBehaviourTraces$' ./internal/gateway/protocol/contract
+elif [[ "$runner" == macos-app ]]; then
+  swift test --package-path "$PWD/apps/macos"
+  bash "$PWD/apps/macos/build-app.sh" "$scratch/Metiq.app"
+  export METIQ_MACOS_APP_SMOKE="$scratch/Metiq.app/Contents/MacOS/MetiqApp"
 else
   go test -race ./internal/gateway/protocol/contract ./internal/gateway/ws ./pkg/metiqclient
 fi
