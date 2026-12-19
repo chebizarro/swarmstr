@@ -168,10 +168,10 @@ func (p *ZaloUserPlugin) Connect(ctx context.Context, channelID string, cfg map[
 		cancel()
 		return nil, fmt.Errorf("zalouser channel %q: connect bridge event stream: %w", channelID, err)
 	}
-	bot.connMu.Lock()
-	bot.conn = conn
-	bot.connMu.Unlock()
-	go bot.run(runCtx, conn)
+	go func() {
+		defer close(bot.done)
+		bot.run(runCtx, conn)
+	}()
 	return bot, nil
 }
 
@@ -189,7 +189,6 @@ type bridgeEvent struct {
 
 type zaloUserBot struct {
 	mu             sync.Mutex
-	connMu         sync.Mutex
 	channelID      string
 	account        bridgeAccount
 	allowedSenders map[string]bool
@@ -197,7 +196,6 @@ type zaloUserBot struct {
 	done           chan struct{}
 	cancel         context.CancelFunc
 	httpClient     *http.Client
-	conn           *websocket.Conn
 	seen           map[string]struct{}
 	seenOrder      []string
 	messageRefs    map[string]string
@@ -208,16 +206,7 @@ func (b *zaloUserBot) ID() string { return b.channelID }
 
 func (b *zaloUserBot) Close() {
 	b.cancel()
-	b.connMu.Lock()
-	if b.conn != nil {
-		_ = b.conn.Close(websocket.StatusNormalClosure, "shutdown")
-	}
-	b.connMu.Unlock()
-	select {
-	case <-b.done:
-	default:
-		close(b.done)
-	}
+	<-b.done
 }
 
 func (b *zaloUserBot) dial(ctx context.Context) (*websocket.Conn, error) {
@@ -242,8 +231,12 @@ func (b *zaloUserBot) dial(ctx context.Context) (*websocket.Conn, error) {
 func (b *zaloUserBot) run(ctx context.Context, conn *websocket.Conn) {
 	backoff := time.Second
 	for {
+		start := time.Now()
 		err := b.readEvents(ctx, conn)
-		_ = conn.Close(websocket.StatusNormalClosure, "reconnect")
+		_ = conn.CloseNow()
+		if time.Since(start) >= 30*time.Second {
+			backoff = time.Second
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -254,26 +247,15 @@ func (b *zaloUserBot) run(ctx context.Context, conn *websocket.Conn) {
 			case <-ctx.Done():
 				timer.Stop()
 				return
-			case <-b.done:
-				timer.Stop()
-				return
 			case <-timer.C:
 			}
+			backoff = min(backoff*2, 30*time.Second)
 			next, dialErr := b.dial(ctx)
 			if dialErr == nil {
 				conn = next
-				b.connMu.Lock()
-				b.conn = next
-				b.connMu.Unlock()
-				backoff = time.Second
 				break
 			}
-			if backoff < 30*time.Second {
-				backoff *= 2
-				if backoff > 30*time.Second {
-					backoff = 30 * time.Second
-				}
-			}
+
 		}
 	}
 }

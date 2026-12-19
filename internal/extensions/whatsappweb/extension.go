@@ -200,11 +200,9 @@ func (p *Plugin) Connect(ctx context.Context, channelID string, cfg map[string]a
 	conn, err := bot.dial(runCtx)
 	if err != nil {
 		cancel()
+		bot.stopSession()
 		return nil, fmt.Errorf("whatsappweb channel %q: connect event stream: %w", channelID, err)
 	}
-	bot.connMu.Lock()
-	bot.conn = conn
-	bot.connMu.Unlock()
 	go bot.run(runCtx, conn)
 	return bot, nil
 }
@@ -224,14 +222,12 @@ type bridgeEvent struct {
 
 type bot struct {
 	mu           sync.Mutex
-	connMu       sync.Mutex
 	closeOnce    sync.Once
 	channelID    string
 	account      bridgeAccount
 	onMessage    func(sdk.InboundChannelMessage)
 	httpClient   *http.Client
 	cancel       context.CancelFunc
-	conn         *websocket.Conn
 	done         chan struct{}
 	seen         map[string]struct{}
 	seenOrder    []string
@@ -264,8 +260,12 @@ func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 	defer close(b.done)
 	backoff := time.Second
 	for {
+		start := time.Now()
 		err := b.readEvents(ctx, conn)
-		_ = conn.Close(websocket.StatusNormalClosure, "reconnect")
+		_ = conn.CloseNow()
+		if time.Since(start) >= 30*time.Second {
+			backoff = time.Second
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -278,23 +278,17 @@ func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 				return
 			case <-timer.C:
 			}
+			backoff = min(backoff*2, 30*time.Second)
 			_, startErr := bridgePost(ctx, b.httpClient, b.account, "session/start", map[string]any{})
+			if startErr != nil {
+				continue
+			}
 			next, dialErr := b.dial(ctx)
-			if startErr == nil && dialErr == nil {
+			if dialErr == nil {
 				conn = next
-				b.connMu.Lock()
-				b.conn = next
-				b.connMu.Unlock()
-				backoff = time.Second
 				break
 			}
-			if next != nil {
-				_ = next.Close(websocket.StatusNormalClosure, "start failed")
-			}
-			backoff *= 2
-			if backoff > 30*time.Second {
-				backoff = 30 * time.Second
-			}
+
 		}
 	}
 }
@@ -431,19 +425,15 @@ func (b *bot) react(ctx context.Context, eventID, emoji string, remove bool) err
 func (b *bot) Close() {
 	b.closeOnce.Do(func() {
 		b.cancel()
-		b.connMu.Lock()
-		if b.conn != nil {
-			_ = b.conn.Close(websocket.StatusNormalClosure, "shutdown")
-		}
-		b.connMu.Unlock()
-		select {
-		case <-b.done:
-		case <-time.After(2 * time.Second):
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = bridgePost(ctx, b.httpClient, b.account, "session/stop", map[string]any{})
+		<-b.done
+		b.stopSession()
 	})
+}
+
+func (b *bot) stopSession() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = bridgePost(ctx, b.httpClient, b.account, "session/stop", map[string]any{})
 }
 
 func bridgePost(ctx context.Context, client *http.Client, account bridgeAccount, endpoint string, input any) (map[string]any, error) {
@@ -484,7 +474,7 @@ func bridgePost(ctx context.Context, client *http.Client, account bridgeAccount,
 	}
 	if len(strings.TrimSpace(string(body))) > 0 {
 		if err := json.Unmarshal(body, &envelope); err != nil {
-			return nil, fmt.Errorf("Baileys bridge response: %w", err)
+			return nil, fmt.Errorf("Baileys bridge HTTP %d: invalid response: %w", resp.StatusCode, err)
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !envelope.OK {

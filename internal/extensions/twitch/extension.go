@@ -39,6 +39,7 @@ import (
 	"sync"
 	"time"
 
+	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
 
@@ -50,15 +51,16 @@ const (
 	twitchIRCAddr  = "irc-ws.chat.twitch.tv:6697"
 	reconnectDelay = 5 * time.Second
 	maxReconnects  = 20
-	pingInterval   = 4 * time.Minute
 )
 
-var twitchDialTLS = func(addr string, cfg *tls.Config) (net.Conn, error) {
-	return tls.DialWithDialer(&net.Dialer{Timeout: 15 * time.Second}, "tcp", addr, cfg)
+var twitchDialTLS = func(ctx context.Context, addr string, cfg *tls.Config) (net.Conn, error) {
+	return (&tls.Dialer{NetDialer: &net.Dialer{Timeout: 15 * time.Second}, Config: cfg}).DialContext(ctx, "tcp", addr)
 }
 
 // TwitchPlugin is the factory for Twitch chat channel instances.
-type TwitchPlugin struct{}
+type TwitchPlugin struct {
+	dial func(context.Context, string, *tls.Config) (net.Conn, error)
+}
 
 func (p *TwitchPlugin) ID() string   { return "twitch" }
 func (p *TwitchPlugin) Type() string { return "Twitch" }
@@ -138,7 +140,9 @@ func (p *TwitchPlugin) Connect(
 
 	requireMention, _ := cfg["require_mention"].(bool)
 
+	runCtx, cancel := context.WithCancel(ctx)
 	bot := &twitchBot{
+		dial: p.dial, cancel: cancel, done: make(chan struct{}), seen: channels.NewSeenCache(),
 		channelID:      channelID,
 		oauthToken:     oauthToken,
 		nick:           strings.ToLower(nick),
@@ -146,8 +150,7 @@ func (p *TwitchPlugin) Connect(
 		allowedSenders: allowedSenders,
 		requireMention: requireMention,
 		onMessage:      onMessage,
-		ctx:            ctx,
-		sendCh:         make(chan string, 64),
+		ctx:            runCtx,
 	}
 
 	go bot.run()
@@ -165,7 +168,11 @@ type twitchBot struct {
 	requireMention bool
 	onMessage      func(sdk.InboundChannelMessage)
 	ctx            context.Context
-	sendCh         chan string
+	dial           func(context.Context, string, *tls.Config) (net.Conn, error)
+	cancel         context.CancelFunc
+	done           chan struct{}
+	writeMu        sync.Mutex
+	seen           *channels.SeenCache
 
 	mu   sync.Mutex
 	conn net.Conn
@@ -174,16 +181,17 @@ type twitchBot struct {
 func (b *twitchBot) ID() string { return b.channelID }
 
 func (b *twitchBot) Close() {
-	b.mu.Lock()
-	if b.conn != nil {
-		b.conn.Close()
+	if b.cancel != nil {
+		b.cancel()
+		<-b.done
 	}
-	b.mu.Unlock()
 }
 
 // run maintains the IRC connection with reconnect logic.
 func (b *twitchBot) run() {
+	defer close(b.done)
 	reconnects := 0
+	backoff := reconnectDelay
 	for {
 		select {
 		case <-b.ctx.Done():
@@ -201,23 +209,26 @@ func (b *twitchBot) run() {
 		select {
 		case <-b.ctx.Done():
 			return
-		case <-time.After(reconnectDelay):
+		case <-time.After(backoff):
+			backoff = min(backoff*2, time.Minute)
 		}
 	}
 }
 
 func (b *twitchBot) connect() error {
 	tlsCfg := &tls.Config{ServerName: "irc-ws.chat.twitch.tv"}
-	conn, err := twitchDialTLS(twitchIRCAddr, tlsCfg)
+	dial := b.dial
+	if dial == nil {
+		dial = twitchDialTLS
+	}
+	conn, err := dial(b.ctx, twitchIRCAddr, tlsCfg)
 	if err != nil {
 		return fmt.Errorf("dial: %w", err)
 	}
-	b.mu.Lock()
-	b.conn = conn
-	b.mu.Unlock()
-	connDone := make(chan struct{})
+	stop := context.AfterFunc(b.ctx, func() { _ = conn.Close() })
+	defer stop()
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	defer func() {
-		close(connDone)
 		conn.Close()
 		b.mu.Lock()
 		b.conn = nil
@@ -239,41 +250,25 @@ func (b *twitchBot) connect() error {
 	scanner := bufio.NewScanner(conn)
 	joined := false
 
-	// Start sender goroutine.
-	go func() {
-		pingTicker := time.NewTicker(pingInterval)
-		defer pingTicker.Stop()
-		for {
-			select {
-			case <-connDone:
-				return
-			case <-b.ctx.Done():
-				conn.Close()
-				return
-			case <-pingTicker.C:
-				if _, err := fmt.Fprintf(conn, "PING :tmi.twitch.tv\r\n"); err != nil {
-					return
-				}
-			case msg := <-b.sendCh:
-				if _, err := fmt.Fprintf(conn, "%s\r\n", msg); err != nil {
-					return
-				}
-			}
-		}
-	}()
-
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.HasPrefix(line, "PING") {
-			fmt.Fprintf(conn, "PONG :tmi.twitch.tv\r\n")
+			if err := b.writeLine(b.ctx, conn, "PONG"+strings.TrimPrefix(line, "PING")); err != nil {
+				return err
+			}
 			continue
 		}
 		// Join after welcome.
-		if !joined && strings.Contains(line, "001") {
+		if fields := strings.Fields(line); !joined && len(fields) > 1 && fields[1] == "001" {
 			for _, ch := range b.joinChannels {
-				fmt.Fprintf(conn, "JOIN %s\r\n", ch)
+				if err := b.writeLine(b.ctx, conn, "JOIN "+ch); err != nil {
+					return err
+				}
 			}
 			joined = true
+			b.mu.Lock()
+			b.conn = conn
+			b.mu.Unlock()
 			log.Printf("twitch channel=%s joined %v", b.channelID, b.joinChannels)
 			continue
 		}
@@ -295,7 +290,13 @@ func (b *twitchBot) handleLine(line string) {
 		tags = line[1:idx]
 		line = line[idx+1:]
 	}
-	_ = tags
+	eventID := ""
+	for _, tag := range strings.Split(tags, ";") {
+		if id, ok := strings.CutPrefix(tag, "id="); ok {
+			eventID = id
+			break
+		}
+	}
 
 	parts := strings.SplitN(line, " ", 4)
 	if len(parts) < 4 {
@@ -340,12 +341,16 @@ func (b *twitchBot) handleLine(line string) {
 		return
 	}
 
+	if eventID != "" && b.seen != nil && b.seen.Add(eventID) {
+		return
+	}
 	channel := parts[2] // e.g. #channelname
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID: b.channelID,
 		SenderID:  nick,
 		Text:      text,
 		ThreadID:  channel,
+		EventID:   eventID,
 	})
 }
 
@@ -360,15 +365,32 @@ func (b *twitchBot) Send(ctx context.Context, text string) error {
 	}
 	// Send to the first channel by default; use ThreadID for multi-channel routing.
 	target := b.joinChannels[0]
-	if t := sdk.ChannelReplyTarget(ctx); t != "" {
+	if t := sdk.ChannelReplyTarget(ctx); strings.HasPrefix(t, "#") {
 		target = t
 	}
-	select {
-	case b.sendCh <- fmt.Sprintf("PRIVMSG %s :%s", target, text):
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(5 * time.Second):
-		return fmt.Errorf("twitch: send channel full")
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	b.mu.Lock()
+	conn := b.conn
+	b.mu.Unlock()
+	if conn == nil {
+		return fmt.Errorf("twitch: not connected")
+	}
+	return b.writeLine(ctx, conn, fmt.Sprintf("PRIVMSG %s :%s", target, text))
+}
+
+func (b *twitchBot) writeLine(ctx context.Context, conn net.Conn, line string) error {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = conn.SetWriteDeadline(deadline)
+	_, err := fmt.Fprintf(conn, "%s\r\n", line)
+	return err
 }

@@ -95,33 +95,8 @@ import (
 	ratelimitpkg "metiq/internal/ratelimit"
 	"metiq/internal/webui"
 
-	// Built-in channel extensions — each init() registers a lightweight
-	// constructor; no plugin instances are created until
-	// extensions.RegisterConfigured() matches them against the live config.
-	// Remove an import to exclude that extension from the binary entirely.
 	"metiq/internal/extensions"
-	_ "metiq/internal/extensions/bluebubbles"
-	_ "metiq/internal/extensions/discord"
-	_ "metiq/internal/extensions/email"
-	_ "metiq/internal/extensions/feishu"
-	_ "metiq/internal/extensions/googlechat"
-	_ "metiq/internal/extensions/imessage"
-	_ "metiq/internal/extensions/irc"
-	_ "metiq/internal/extensions/line"
-	_ "metiq/internal/extensions/matrix"
-	_ "metiq/internal/extensions/mattermost"
-	_ "metiq/internal/extensions/msteams"
-	_ "metiq/internal/extensions/nextcloud"
-	_ "metiq/internal/extensions/signal"
-	_ "metiq/internal/extensions/slack"
-	_ "metiq/internal/extensions/sms"
-	_ "metiq/internal/extensions/synology"
-	_ "metiq/internal/extensions/telegram"
-	_ "metiq/internal/extensions/twitch"
-	_ "metiq/internal/extensions/whatsapp"
-	_ "metiq/internal/extensions/whatsappweb"
-	_ "metiq/internal/extensions/zalo"
-	_ "metiq/internal/extensions/zalouser"
+	_ "metiq/internal/extensions/builtin"
 )
 
 // version and commit are set at build time via -ldflags:
