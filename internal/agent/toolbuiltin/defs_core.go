@@ -103,7 +103,7 @@ var SessionsListDef = agent.ToolDefinition{
 // SessionSpawnDef is the ToolDefinition for session_spawn.
 var SessionSpawnDef = agent.ToolDefinition{
 	Name:        "session_spawn",
-	Description: "Spawn a new child agent session with custom instructions or a different model, creating an isolated context for a sub-task. Returns the new session ID.",
+	Description: "Spawn an owned local child run. Returns session ID, run ID, and generation. Use subagents to control the child.",
 	Parameters: agent.ToolParameters{
 		Type: "object",
 		Properties: map[string]agent.ToolParamProp{
@@ -111,10 +111,13 @@ var SessionSpawnDef = agent.ToolDefinition{
 				Type:        "string",
 				Description: "System instructions for the new session (sets its persona / task scope).",
 			},
-			"model": {
-				Type:        "string",
-				Description: "LLM model for this session (e.g. \"gpt-4o\", \"claude-3-5-sonnet-20241022\"). Defaults to parent's model.",
-			},
+			"agent_id":        {Type: "string", Description: "Configured agent ID; defaults to the parent agent."},
+			"context":         {Type: "string", Enum: []string{"isolated", "fork"}},
+			"sandbox":         {Type: "string", Enum: []string{"inherit", "require"}},
+			"outputSchema":    {Type: "object", Description: "JSON Schema for the child's final result."},
+			"definition":      {Type: "string", Description: "Load a trusted workspace agents/<name>.md definition."},
+			"wait":            {Type: "boolean", Description: "Await the terminal result without polling."},
+			"timeout_seconds": {Type: "integer"},
 			"memory_scope": {
 				Type:        "string",
 				Description: "Optional child memory scope. One of: user, project, local.",
@@ -127,7 +130,7 @@ var SessionSpawnDef = agent.ToolDefinition{
 // SessionSendDef is the ToolDefinition for session_send.
 var SessionSendDef = agent.ToolDefinition{
 	Name:        "session_send",
-	Description: "Send a message to a specific agent session and wait for its reply. Use after session_spawn to communicate with a child agent.",
+	Description: "Send a message to a specific agent session and wait for its reply. For managed children, use subagents with a run ID and generation instead.",
 	Parameters: agent.ToolParameters{
 		Type: "object",
 		Properties: map[string]agent.ToolParamProp{

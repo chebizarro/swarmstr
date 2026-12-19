@@ -3627,6 +3627,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	tools.SetDefinition("sessions_list", toolbuiltin.SessionsListDef)
 	tools.SetDefinition("session_spawn", toolbuiltin.SessionSpawnDef)
 	tools.SetDefinition("session_send", toolbuiltin.SessionSendDef)
+	registerSubagentControls(tools, configState, docsRepo, memoryIndex)
 
 	// sessions_list: return all tracked session IDs.
 	tools.Register("sessions_list", func(_ context.Context, _ map[string]any) (string, error) {
@@ -3645,10 +3646,20 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			return "", fmt.Errorf("session_spawn: invalid timeout")
 		}
 		ctrl := currentAgentRunController()
+		var schema json.RawMessage
+		if raw, present := args["outputSchema"]; present {
+			var err error
+			schema, err = json.Marshal(raw)
+			if err != nil {
+				return "", err
+			}
+		}
 		out, err := ctrl.applySessionsSpawn(ctx, methods.SessionsSpawnRequest{
 			ParentSessionID: parent, Message: agent.ArgString(args, "instructions"),
 			AgentID: agent.ArgString(args, "agent_id"), TimeoutMS: timeout * 1000,
-			MemoryScope: state.NormalizeAgentMemoryScope(agent.ArgString(args, "memory_scope")),
+			MemoryScope: state.AgentMemoryScope(agent.ArgString(args, "memory_scope")),
+			Context:     agent.ArgString(args, "context"), Sandbox: agent.ArgString(args, "sandbox"),
+			Definition: agent.ArgString(args, "definition"), OutputSchema: schema,
 		}, configState.Get(), docsRepo, memoryIndex)
 		if err != nil {
 			return "", err
@@ -3677,6 +3688,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		text := agent.ArgString(args, "text")
 		if sessionID == "" || text == "" {
 			return "", fmt.Errorf("session_send: session_id and text are required")
+		}
+		if entry, ok := sessionStore.Get(sessionID); ok && entry.SpawnedBy == "sessions.spawn" {
+			return "", fmt.Errorf("session_send: use subagents with the child run ID and generation")
 		}
 		if !sessionTurns.IsKnown(sessionID) {
 			return "", fmt.Errorf("session_send: unknown session %q", sessionID)

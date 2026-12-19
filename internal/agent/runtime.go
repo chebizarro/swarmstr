@@ -419,6 +419,7 @@ func (r *ProviderRuntime) ProcessTurn(ctx context.Context, turn Turn) (result Tu
 	if turn.Executor == nil {
 		turn.Executor = trackedTools
 	}
+	ctx = withDelegationTools(ctx, turn.Executor)
 	gen, err := r.provider.Generate(ctx, turn)
 	if err != nil {
 		return TurnResult{}, turnCancellationCause(ctx, err)
@@ -431,6 +432,12 @@ func (r *ProviderRuntime) ProcessTurn(ctx context.Context, turn Turn) (result Tu
 	runContextAfterTurn(ctx, turn, result)
 	runPostSamplingHooks(ctx, turn, result)
 	return result, nil
+}
+
+// SupportsSteering reports whether this runtime drains input at model boundaries.
+func (r *ProviderRuntime) SupportsSteering() bool {
+	_, ok := r.provider.(StreamingAgenticProvider)
+	return ok
 }
 
 // ProcessTurnStreaming processes a turn with incremental text delivery.
@@ -463,6 +470,7 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 	if turn.Executor == nil {
 		turn.Executor = trackedTools
 	}
+	ctx = withDelegationTools(ctx, turn.Executor)
 
 	emitStreamLifecycleRuntimeEvent(turn, RuntimeEventStreamStart, nil)
 	var gen ProviderResult
