@@ -7,8 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"metiq/internal/plugins/sdk"
 )
@@ -24,50 +27,177 @@ type Request struct {
 
 type Fixture struct {
 	// Reaction is the platform-specific reaction value. Blank means Unicode 👍.
-	Reaction     string
+	Reaction string
+	// Thread exercises the thread operation for newer webhook fixtures.
+	Thread       []Request
 	Plugin       sdk.ChannelPluginWithCapabilities
 	Config       map[string]any
 	Capabilities sdk.ChannelCapabilities
 	// Install routes outbound requests to the fake before Connect or via the
 	// returned binder (only for adapters that don't use HTTP during Connect).
 	Install func(*http.Client) func(sdk.ChannelHandle)
-	Webhook func(string, http.ResponseWriter, *http.Request)
+	// AsyncSetup waits for the final startup response body to be closed.
+	AsyncSetup bool
+	Webhook    func(string, http.ResponseWriter, *http.Request)
 	// A replay has the same message ID, not necessarily the same envelope ID.
 	Inbound                                                      func(replay bool) *http.Request
 	Want                                                         sdk.InboundChannelMessage
 	Setup, InboundRequests, Teardown, Send, Edit, React, Unreact []Request
 }
 
-func Run(t *testing.T, f Fixture) {
+// StreamFixture supplies the protocol side of the same contract as Fixture.
+// Deliver releases an initial message and, when a Barrier is set, an ordered
+// replay followed by a distinct message. The distinct message is the receipt
+// that proves the adapter processed the replay, without a negative time wait.
+// Use NoMessageID only for protocols without a stable inbound identifier.
+type StreamFixture struct {
+	Plugin       sdk.ChannelPluginWithCapabilities
+	Config       map[string]any
+	Capabilities sdk.ChannelCapabilities
+	Want         sdk.InboundChannelMessage
+	Barrier      *sdk.InboundChannelMessage
+	NoMessageID  string
+	Reaction     string
+	Deliver      func(context.Context)
+	// Exercise scripts success and rejection on the wire, invoking call once
+	// per script. For write-only protocols rejection can be a failed write.
+	Exercise func(*testing.T, string, func() error)
+	// Closed verifies connection/worker shutdown after Close returns.
+	Closed func(context.Context)
+}
+
+func RunStream(t *testing.T, f StreamFixture) {
 	t.Helper()
-	if got := f.Plugin.Capabilities(); got != f.Capabilities {
-		t.Fatalf("capabilities = %+v, want %+v", got, f.Capabilities)
+	if f.Deliver == nil || f.Closed == nil || f.Exercise == nil {
+		t.Fatal("incomplete transport fixture")
 	}
-	wire := &transport{t: t, pending: f.Setup}
-	bind := f.Install(&http.Client{Transport: wire})
+	if f.Want.EventID != "" {
+		if f.Barrier == nil || f.Barrier.EventID == "" || f.Barrier.EventID == f.Want.EventID {
+			t.Fatal("message ID requires a distinct replay barrier")
+		}
+	} else if f.NoMessageID == "" || f.Barrier != nil {
+		t.Fatal("missing protocol reason for absence of message ID")
+	}
+	run(t, contract{
+		plugin: f.Plugin, cfg: f.Config, caps: f.Capabilities, want: f.Want, reaction: f.Reaction,
+		barrier: f.Barrier, asynchronous: true, thread: true, typing: true,
+		deliver: f.Deliver, exercise: f.Exercise, afterClose: f.Closed,
+	})
+}
+
+type contract struct {
+	plugin                       sdk.ChannelPluginWithCapabilities
+	cfg                          map[string]any
+	caps                         sdk.ChannelCapabilities
+	want                         sdk.InboundChannelMessage
+	reaction                     string
+	barrier                      *sdk.InboundChannelMessage
+	asynchronous, thread, typing bool
+	setup                        func(context.Context, sdk.ChannelHandle)
+	deliver                      func(context.Context)
+	replay                       func()
+	exercise                     func(*testing.T, string, func() error)
+	beforeClose                  func()
+	afterClose                   func(context.Context)
+}
+
+// run owns the contract; the transport only drives frames/requests and
+// supplies observable receipts. No driver substitutes an adapter callback.
+func run(t *testing.T, c contract) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// Don't let the watchdog close the adapter on its behalf.
+	runCtx, stop := context.WithCancel(context.Background())
+	defer stop()
+	var mu sync.Mutex
 	var got []sdk.InboundChannelMessage
-	h, err := f.Plugin.Connect(context.Background(), ChannelID, f.Config, func(m sdk.InboundChannelMessage) { got = append(got, m) })
+	changed := make(chan struct{}, 1)
+	h := connect(t, runCtx, c.plugin, c.cfg, c.caps, func(m sdk.InboundChannelMessage) {
+		mu.Lock()
+		got = append(got, m)
+		mu.Unlock()
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	closeHandle := sync.OnceFunc(func() {
+		if c.beforeClose != nil {
+			c.beforeClose()
+		}
+		h.Close()
+	})
+	defer closeHandle()
+	if c.setup != nil {
+		c.setup(ctx, h)
+	}
+	want := []sdk.InboundChannelMessage{c.want}
+	if c.barrier != nil {
+		want = append(want, *c.barrier)
+	}
+	for i := range want {
+		want[i].ChannelID = ChannelID
+	}
+	check := func(wait bool) {
+		t.Helper()
+		for {
+			mu.Lock()
+			snapshot := slices.Clone(got)
+			mu.Unlock()
+			if slices.Equal(snapshot, want) {
+				return
+			}
+			if !wait || len(snapshot) >= len(want) || !slices.Equal(snapshot, want[:len(snapshot)]) {
+				t.Fatalf("inbound = %+v, want %+v", snapshot, want)
+			}
+			select {
+			case <-changed:
+			case <-ctx.Done():
+				t.Fatalf("inbound = %+v, want %+v: %v", snapshot, want, ctx.Err())
+			}
+		}
+	}
+	c.deliver(ctx)
+	check(c.asynchronous)
+	if c.replay != nil {
+		c.replay()
+		check(false)
+	}
+	runOperations(t, ctx, h, c.caps, c.want, c.reaction, c.thread, c.typing, c.exercise)
+	closeHandle()
+	h.Close()
+	c.afterClose(ctx)
+	check(false)
+}
+
+func connect(t *testing.T, ctx context.Context, p sdk.ChannelPluginWithCapabilities, cfg map[string]any, caps sdk.ChannelCapabilities, onMessage func(sdk.InboundChannelMessage)) sdk.ChannelHandle {
+	t.Helper()
+	if got := p.Capabilities(); got != caps {
+		t.Fatalf("capabilities = %+v, want %+v", got, caps)
+	}
+	h, err := p.Connect(ctx, ChannelID, cfg, onMessage)
 	if err != nil {
 		t.Fatal(err)
 	}
-	closed := false
-	t.Cleanup(func() {
-		if !closed {
-			wire.pending = f.Teardown
-			wire.fail = false
-			h.Close()
-		}
-	})
-	wire.check()
-	if bind != nil {
-		bind(h)
-	}
 	if h.ID() != ChannelID {
+		h.Close()
 		t.Fatalf("handle ID = %q", h.ID())
 	}
-	if err := sdk.ValidateChannelCapabilityContract(f.Capabilities, h); err != nil {
+	if err := sdk.ValidateChannelCapabilityContract(caps, h); err != nil {
+		h.Close()
 		t.Fatal(err)
 	}
+	return h
+}
+
+func Run(t *testing.T, f Fixture) {
+	t.Helper()
+	wire := &transport{t: t, pending: f.Setup}
+	if f.AsyncSetup {
+		wire.setupDone = make(chan struct{})
+	}
+	bind := f.Install(&http.Client{Transport: wire})
 	deliver := func(replay bool, status int) {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -76,81 +206,110 @@ func Run(t *testing.T, f Fixture) {
 			t.Fatalf("webhook status = %d, want %d: %s", w.Code, status, w.Body.String())
 		}
 	}
-	f.Want.ChannelID = ChannelID
-	wire.pending = f.InboundRequests
-	deliver(false, http.StatusOK)
-	wire.check()
-	if len(got) != 1 || got[0] != f.Want {
-		t.Fatalf("inbound = %+v, want %+v", got, f.Want)
-	}
+	var replay func()
 	if f.Want.EventID != "" {
-		deliver(true, http.StatusOK)
-		if len(got) != 1 {
-			t.Fatalf("message replay delivered again: %+v", got)
-		}
+		replay = func() { deliver(true, http.StatusOK) }
 	}
-	ctx := sdk.WithChannelReplyTarget(context.Background(), f.Want.SenderID)
-	reaction := f.Reaction
+	requests := map[string][]Request{"send": f.Send, "edit": f.Edit, "react": f.React, "unreact": f.Unreact, "thread": f.Thread}
+	ready := false
+	run(t, contract{
+		plugin: f.Plugin, cfg: f.Config, caps: f.Capabilities, want: f.Want, reaction: f.Reaction, thread: f.Thread != nil,
+		setup: func(ctx context.Context, h sdk.ChannelHandle) {
+			if f.AsyncSetup {
+				select {
+				case <-wire.setupDone:
+					wire.setupDone = nil
+				case <-ctx.Done():
+					t.Fatalf("setup did not complete: %v", ctx.Err())
+				}
+			}
+			wire.check(t)
+			ready = true
+			if bind != nil {
+				bind(h)
+			}
+		},
+		deliver: func(context.Context) {
+			wire.pending = f.InboundRequests
+			deliver(false, http.StatusOK)
+			wire.check(t)
+		},
+		replay:   replay,
+		exercise: func(t *testing.T, name string, call func() error) { wire.exercise(t, requests[name], call) },
+		beforeClose: func() {
+			if ready {
+				wire.pending = f.Teardown
+				wire.fail = false
+			}
+		},
+		afterClose: func(context.Context) { wire.check(t); deliver(false, http.StatusNotFound) },
+	})
+}
+
+func runOperations(t *testing.T, ctx context.Context, h sdk.ChannelHandle, caps sdk.ChannelCapabilities, want sdk.InboundChannelMessage, reaction string, thread, typing bool, exercise func(*testing.T, string, func() error)) {
+	t.Helper()
+	ctx = sdk.WithChannelReplyTarget(ctx, want.SenderID)
 	if reaction == "" {
 		reaction = Emoji
 	}
+	threadID := want.ThreadID
+	if threadID == "" {
+		threadID = want.EventID
+	}
 	ops := []struct {
-		name     string
-		enabled  bool
-		requests []Request
-		call     func() error
+		name    string
+		enabled bool
+		call    func() error
 	}{
-		{"send", true, f.Send, func() error { return h.Send(ctx, Text) }},
-		{"edit", f.Capabilities.Edit, f.Edit, func() error { return h.(sdk.EditHandle).EditMessage(ctx, f.Want.EventID, Edit) }},
-		{"react", f.Capabilities.Reactions, f.React, func() error { return h.(sdk.ReactionHandle).AddReaction(ctx, f.Want.EventID, reaction) }},
-		{"unreact", f.Capabilities.Reactions, f.Unreact, func() error { return h.(sdk.ReactionHandle).RemoveReaction(ctx, f.Want.EventID, reaction) }},
+		{"send", true, func() error { return h.Send(ctx, Text) }},
+		{"edit", caps.Edit, func() error { return h.(sdk.EditHandle).EditMessage(ctx, want.EventID, Edit) }},
+		{"react", caps.Reactions, func() error { return h.(sdk.ReactionHandle).AddReaction(ctx, want.EventID, reaction) }},
+		{"unreact", caps.Reactions, func() error { return h.(sdk.ReactionHandle).RemoveReaction(ctx, want.EventID, reaction) }},
+		{"thread", thread && caps.Threads, func() error { return h.(sdk.ThreadHandle).SendInThread(ctx, threadID, Text) }},
+		{"typing", typing && caps.Typing, func() error { return h.(sdk.TypingHandle).SendTyping(ctx, 5000) }},
 	}
 	for _, op := range ops {
 		if !op.enabled {
 			continue
 		}
 		t.Run(op.name, func(t *testing.T) {
-			if len(op.requests) == 0 {
-				t.Fatal("advertised operation has no wire fixture")
-			}
-			wire.pending = op.requests
-			if err := op.call(); err != nil {
-				t.Fatal(err)
-			}
-			wire.check()
-			wire.fail = true
-			wire.pending = op.requests
-			err := op.call()
-			wire.fail = false
-			wire.check()
-			if err == nil || !strings.Contains(err.Error(), rejected) {
-				t.Fatalf("transport failure not surfaced: %v", err)
-			}
+			exercise(t, op.name, op.call)
 		})
 	}
-	wire.pending = f.Teardown
-	h.Close()
-	wire.check()
-	closed = true
-	h.Close()
-	deliver(false, http.StatusNotFound)
-	if len(got) != 1 {
-		t.Fatalf("inbound after close: %+v", got)
+}
+
+func (wire *transport) exercise(t *testing.T, requests []Request, call func() error) {
+	if len(requests) == 0 {
+		t.Fatal("advertised operation has no wire fixture")
+	}
+	wire.pending = requests
+	if err := call(); err != nil {
+		t.Fatal(err)
+	}
+	wire.check(t)
+	wire.fail = true
+	wire.pending = requests
+	err := call()
+	wire.fail = false
+	wire.check(t)
+	if err == nil || !strings.Contains(err.Error(), rejected) {
+		t.Fatalf("transport failure not surfaced: %v", err)
 	}
 }
 
 const rejected = "fixture transport rejected request"
 
 type transport struct {
-	t       *testing.T
-	pending []Request
-	fail    bool
+	t         *testing.T
+	pending   []Request
+	fail      bool
+	setupDone chan struct{}
 }
 
-func (x *transport) check() {
-	x.t.Helper()
+func (x *transport) check(t *testing.T) {
+	t.Helper()
 	if len(x.pending) != 0 {
-		x.t.Fatalf("unused request expectations: %+v", x.pending)
+		t.Fatalf("unused request expectations: %+v", x.pending)
 	}
 }
 
@@ -180,5 +339,20 @@ func (x *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if x.fail && len(x.pending) == 0 {
 		return nil, errors.New(rejected)
 	}
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(want.Response)), Request: req}, nil
+	var body io.ReadCloser = io.NopCloser(strings.NewReader(want.Response))
+	if x.setupDone != nil && len(x.pending) == 0 {
+		body = setupBody{body, x.setupDone}
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body, Request: req}, nil
+}
+
+type setupBody struct {
+	io.ReadCloser
+	done chan struct{}
+}
+
+func (b setupBody) Close() error {
+	err := b.ReadCloser.Close()
+	close(b.done)
+	return err
 }

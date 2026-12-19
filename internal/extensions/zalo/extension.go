@@ -40,6 +40,7 @@ import (
 	"sync"
 	"time"
 
+	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
 
@@ -48,7 +49,7 @@ func init() {
 }
 
 // ZaloPlugin is the factory for Zalo OA channel instances.
-type ZaloPlugin struct{}
+type ZaloPlugin struct{ httpClient *http.Client }
 
 func (p *ZaloPlugin) ID() string   { return "zalo" }
 func (p *ZaloPlugin) Type() string { return "Zalo OA" }
@@ -112,7 +113,13 @@ func (p *ZaloPlugin) Connect(
 		}
 	}
 
+	client := p.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	runCtx, cancel := context.WithCancel(ctx)
 	bot := &zaloBot{
+		cancel: cancel, workerDone: make(chan struct{}), seenMessages: channels.NewSeenCache(),
 		channelID:      channelID,
 		appID:          appID,
 		appSecret:      appSecret,
@@ -122,11 +129,14 @@ func (p *ZaloPlugin) Connect(
 		onMessage:      onMessage,
 		credentials:    sdk.ChannelCredentialWriterFrom(ctx),
 		done:           make(chan struct{}),
-		httpClient:     &http.Client{Timeout: 15 * time.Second},
+		httpClient:     client,
 	}
 
 	registerWebhook(channelID, bot)
-	go bot.tokenRefreshLoop(ctx)
+	go func() {
+		defer close(bot.workerDone)
+		bot.tokenRefreshLoop(runCtx)
+	}()
 	log.Printf("zalo: webhook registered channel=%s oa=%s", channelID, oaID)
 	return bot, nil
 }
@@ -159,6 +169,10 @@ func HandleWebhook(channelID string, w http.ResponseWriter, r *http.Request) {
 // ─── Bot ──────────────────────────────────────────────────────────────────────
 
 type zaloBot struct {
+	cancel         context.CancelFunc
+	workerDone     chan struct{}
+	seenMessages   *channels.SeenCache
+	closeOnce      sync.Once
 	channelID      string
 	appID          string
 	appSecret      string
@@ -178,14 +192,18 @@ type zaloBot struct {
 func (b *zaloBot) ID() string { return b.channelID }
 
 func (b *zaloBot) Close() {
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
+		webhookMu.Lock()
+		if webhookHandlers[b.channelID] == b {
+			delete(webhookHandlers, b.channelID)
+		}
+		webhookMu.Unlock()
 		close(b.done)
-	}
-	webhookMu.Lock()
-	delete(webhookHandlers, b.channelID)
-	webhookMu.Unlock()
+		if b.cancel != nil {
+			b.cancel()
+			<-b.workerDone
+		}
+	})
 }
 
 // ─── Token management ─────────────────────────────────────────────────────────
@@ -375,6 +393,10 @@ func (b *zaloBot) handleEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if id := event.Message.MsgID; id != "" && b.seenMessages != nil && b.seenMessages.Add(id) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID: b.channelID,
 		SenderID:  senderID,
@@ -417,6 +439,9 @@ func (b *zaloBot) sendCS(ctx context.Context, recipientID, text string) error {
 		return fmt.Errorf("zalo send: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("zalo send: HTTP %d", resp.StatusCode)
+	}
 
 	var result struct {
 		Error   int    `json:"error"`

@@ -15,6 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
 
@@ -25,7 +26,7 @@ func init() {
 var newHTTPClient = func(timeout time.Duration) *http.Client { return &http.Client{Timeout: timeout} }
 
 // QQBotPlugin is the factory for QQ Bot channel instances.
-type QQBotPlugin struct{}
+type QQBotPlugin struct{ apiBase string }
 
 func (p *QQBotPlugin) ID() string   { return "qqbot" }
 func (p *QQBotPlugin) Type() string { return "QQ Bot" }
@@ -80,23 +81,34 @@ func (p *QQBotPlugin) Connect(ctx context.Context, channelID string, cfg map[str
 		}
 	}
 	sandbox, _ := cfg["sandbox"].(bool)
+	apiBase := p.apiBase
+	if apiBase == "" {
+		apiBase = qqAPIBase(sandbox)
+	}
 	bot := &qqBot{
+		seen: channels.NewSeenCache(), stopped: make(chan struct{}),
 		channelID:      channelID,
 		appID:          strings.TrimSpace(appID),
 		clientSecret:   strings.TrimSpace(secret),
 		targetType:     normalizeTargetType(targetType),
 		targetID:       strings.TrimSpace(targetID),
 		allowedSenders: allowed,
-		apiBase:        qqAPIBase(sandbox),
+		apiBase:        apiBase,
 		httpClient:     newHTTPClient(20 * time.Second),
 		done:           make(chan struct{}),
 		onMessage:      onMessage,
 	}
-	go bot.run(ctx)
+	runCtx, cancel := context.WithCancel(ctx)
+	bot.cancel = cancel
+	go func() { defer close(bot.stopped); bot.run(runCtx) }()
 	return bot, nil
 }
 
 type qqBot struct {
+	seen           *channels.SeenCache
+	closeOnce      sync.Once
+	cancel         context.CancelFunc
+	stopped        chan struct{}
 	mu             sync.Mutex
 	channelID      string
 	appID          string
@@ -112,22 +124,18 @@ type qqBot struct {
 	tokenExpiresAt time.Time
 	lastSeq        *int64
 	sessionID      string
-	conn           *websocket.Conn
 }
 
 func (b *qqBot) ID() string { return b.channelID }
 
 func (b *qqBot) Close() {
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
 		close(b.done)
-	}
-	b.mu.Lock()
-	if b.conn != nil {
-		_ = b.conn.Close()
-	}
-	b.mu.Unlock()
+		if b.cancel != nil {
+			b.cancel()
+			<-b.stopped
+		}
+	})
 }
 
 func (b *qqBot) Send(ctx context.Context, text string) error {
@@ -185,7 +193,7 @@ func (b *qqBot) run(ctx context.Context) {
 		case <-time.After(backoff):
 		}
 		if backoff < 60*time.Second {
-			backoff *= 2
+			backoff = min(backoff*2, 60*time.Second)
 		}
 	}
 }
@@ -205,16 +213,31 @@ func (b *qqBot) connectGateway(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	b.mu.Lock()
-	b.conn = conn
-	b.mu.Unlock()
-	defer conn.Close()
+	sessionCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(sessionCtx, func() { _ = conn.Close() })
+	var heartbeats sync.WaitGroup
+	helloSeen := false
+	started := false
+	defer func() {
+		cancel()
+		_ = conn.Close()
+		stop()
+		heartbeats.Wait()
+	}()
+	start := func(interval time.Duration) {
+		if started {
+			return
+		}
+		started = true
+		heartbeats.Go(func() { b.heartbeatLoop(sessionCtx, conn, interval) })
+	}
+
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			return err
 		}
-		if err := b.handleGatewayPayload(ctx, conn, raw, token); err != nil {
+		if err := b.handleGatewayPayload(conn, raw, token, &helloSeen, start); err != nil {
 			return err
 		}
 	}
@@ -227,7 +250,7 @@ type gatewayPayload struct {
 	D  json.RawMessage `json:"d,omitempty"`
 }
 
-func (b *qqBot) handleGatewayPayload(ctx context.Context, conn *websocket.Conn, raw []byte, token string) error {
+func (b *qqBot) handleGatewayPayload(conn *websocket.Conn, raw []byte, token string, helloSeen *bool, startHeartbeat func(time.Duration)) error {
 	var payload gatewayPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return err
@@ -239,6 +262,10 @@ func (b *qqBot) handleGatewayPayload(ctx context.Context, conn *websocket.Conn, 
 	}
 	switch payload.Op {
 	case 10: // Hello
+		if *helloSeen {
+			return fmt.Errorf("qqbot gateway: repeated Hello")
+		}
+		*helloSeen = true
 		var hello struct {
 			HeartbeatInterval int `json:"heartbeat_interval"`
 		}
@@ -247,7 +274,7 @@ func (b *qqBot) handleGatewayPayload(ctx context.Context, conn *websocket.Conn, 
 			return err
 		}
 		if hello.HeartbeatInterval > 0 {
-			go b.heartbeatLoop(conn, time.Duration(hello.HeartbeatInterval)*time.Millisecond)
+			startHeartbeat(time.Duration(hello.HeartbeatInterval) * time.Millisecond)
 		}
 	case 0: // Dispatch
 		if payload.T == "READY" {
@@ -267,6 +294,9 @@ func (b *qqBot) handleGatewayPayload(ctx context.Context, conn *websocket.Conn, 
 					return nil
 				}
 			}
+			if b.seen != nil && msg.EventID != "" && b.seen.Add(msg.EventID) {
+				return nil
+			}
 			b.onMessage(msg)
 		}
 	case 7, 9:
@@ -280,18 +310,24 @@ func (b *qqBot) identify(conn *websocket.Conn, token string) error {
 	return conn.WriteJSON(payload)
 }
 
-func (b *qqBot) heartbeatLoop(conn *websocket.Conn, interval time.Duration) {
+func (b *qqBot) heartbeatLoop(ctx context.Context, conn *websocket.Conn, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case <-b.done:
 			return
 		case <-ticker.C:
 			b.mu.Lock()
 			seq := b.lastSeq
 			b.mu.Unlock()
-			_ = conn.WriteJSON(map[string]any{"op": 1, "d": seq})
+			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := conn.WriteJSON(map[string]any{"op": 1, "d": seq}); err != nil {
+				_ = conn.Close()
+				return
+			}
 		}
 	}
 }

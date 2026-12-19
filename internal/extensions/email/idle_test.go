@@ -3,6 +3,7 @@ package email
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -41,7 +42,11 @@ func fakeIMAPServer(ln net.Listener, idleSupported bool) {
 			continue
 		}
 		tag := fields[0]
-		switch strings.ToUpper(fields[1]) {
+		command := strings.ToUpper(fields[1])
+		if command == "UID" && len(fields) == 3 {
+			command = strings.Fields(fields[2])[0]
+		}
+		switch command {
 		case "LOGIN":
 			write(tag + " OK LOGIN completed\r\n")
 		case "CAPABILITY":
@@ -63,13 +68,8 @@ func fakeIMAPServer(ln net.Listener, idleSupported bool) {
 			}
 			write(tag + " OK SEARCH completed\r\n")
 		case "FETCH":
-			write("* 1 FETCH (BODY[]\r\n")
-			write("From: sender@example.com\r\n")
-			write("Subject: Hello IDLE\r\n")
-			write("Message-ID: <msg-1@example.com>\r\n")
-			write("\r\n")
-			write("This is the body.\r\n")
-			write(")\r\n")
+			const message = "From: sender@example.com\r\nSubject: Hello IDLE\r\nMessage-ID: <msg-1@example.com>\r\n\r\nThis is the body.\r\n"
+			write(fmt.Sprintf("* 1 FETCH (UID 1 BODY[] {%d}\r\n%s)\r\n", len(message), message))
 			write(tag + " OK FETCH completed\r\n")
 		case "IDLE":
 			write("+ idling\r\n")
