@@ -176,24 +176,22 @@ func LoadClaudeHooks(pluginPath string) (*ClaudeHooksFile, error) {
 	if err := json.Unmarshal(data, &hooks); err != nil {
 		return nil, fmt.Errorf("parse Claude hooks.json: %w", err)
 	}
+	events := make([]string, 0, len(hooks.Hooks))
+	for event := range hooks.Hooks {
+		events = append(events, event)
+	}
+	sort.Strings(events)
+	for _, event := range events {
+		if _, err := pluginmanifest.ResolveClaudeHookEvent(event); err != nil {
+			return nil, fmt.Errorf("hooks/hooks.json: %w", err)
+		}
+	}
 	return &hooks, nil
 }
 
 func ClaudeHookEvent(event string) (string, bool) {
-	switch strings.TrimSpace(event) {
-	case "PreToolUse":
-		return "before_tool_call", true
-	case "PostToolUse":
-		return "after_tool_call", true
-	case "Stop":
-		return "agent_end", true
-	case "UserPromptSubmit":
-		return "agent_turn_prepare", true
-	case "SessionStart":
-		return "session_start", true
-	default:
-		return "", false
-	}
+	mapped, err := pluginmanifest.ResolveClaudeHookEvent(event)
+	return mapped, err == nil
 }
 
 func NormalizeClaudePlugin(pluginPath string) (*pluginmanifest.Manifest, error) {
