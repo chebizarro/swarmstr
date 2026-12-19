@@ -58,13 +58,18 @@ func resolveGatewayWSURL(urlFlag, tokenFlag, bootstrapPath string) (string, stri
 // gatewayWSCall performs one operator request over the gateway WebSocket.
 // Methods that handle secret values (secrets.store.*) are accepted only on
 // this transport, never over admin HTTP or the Nostr control bus.
-func gatewayWSCall(ctx context.Context, wsURL, token, method string, params any) (json.RawMessage, error) {
+func gatewayWSCall(ctx context.Context, wsURL, token, method string, params any, scopes ...string) (json.RawMessage, error) {
+	minProtocol := protocol.MinProtocolVersion
+	if len(scopes) != 0 {
+		minProtocol = 4 // Scoped CLI commands require gateway v4.
+	}
 	client, err := metiqclient.Dial(ctx, metiqclient.Options{
 		Endpoint:    wsURL,
-		MinProtocol: protocol.MinProtocolVersion,
+		MinProtocol: minProtocol,
 		MaxProtocol: protocol.CurrentProtocolVersion,
 		Client:      metiqclient.ClientMetadata{ID: "cli", Version: version, Platform: runtime.GOOS, Mode: "cli"},
 		Role:        "operator",
+		Scopes:      scopes,
 		Credentials: func(context.Context) (metiqclient.Credentials, error) {
 			return metiqclient.Credentials{Token: token}, nil
 		},

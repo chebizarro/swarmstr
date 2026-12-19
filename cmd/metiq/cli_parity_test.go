@@ -49,7 +49,10 @@ func TestCLIParityCatalogMatchesClassificationsAndRegistry(t *testing.T) {
 	if snap.SchemaVersion != 2 {
 		t.Fatalf("unexpected CLI parity schema version: %d", snap.SchemaVersion)
 	}
-	if snap.Summary.OpenClawCommandCount != len(snap.Groups) {
+	// This is the upstream projection, not a count of Metiq commands. Local
+	// additions change classifications, not the frozen command set.
+	const frozenCommandCount = 72
+	if snap.Summary.OpenClawCommandCount != frozenCommandCount || len(snap.Groups) != frozenCommandCount {
 		t.Fatalf("CLI command summary mismatch: summary=%d groups=%d", snap.Summary.OpenClawCommandCount, len(snap.Groups))
 	}
 
