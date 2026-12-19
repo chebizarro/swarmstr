@@ -278,6 +278,29 @@ func (m *SteeringMailbox) Configure(cap int, policy QueueDropPolicy) {
 }
 
 // Len returns the number of staged steering messages without draining.
+// PendingFor projects only gateway inputs submitted by the given owner.
+// It never consumes staged input or exposes channel/DM inputs.
+func (m *SteeringMailbox) PendingFor(owner string) []PendingSteeringInput {
+	out := make([]PendingSteeringInput, 0)
+	if m == nil || owner == "" {
+		return out
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, item := range m.items {
+		if item.Source == "gateway" && item.SenderID == owner && item.EventID != "" {
+			out = append(out, PendingSteeringInput{ID: item.EventID, Message: item.Text, CreatedAt: item.CreatedAt})
+		}
+	}
+	return out
+}
+
+type PendingSteeringInput struct {
+	ID        string `json:"id"`
+	Message   string `json:"message"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
 func (m *SteeringMailbox) Len() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()

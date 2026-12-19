@@ -117,9 +117,10 @@ type chatAbortHandle struct {
 }
 
 type chatAbortRegistry struct {
-	mu       sync.Mutex
-	nextID   uint64
-	inFlight map[string]chatAbortHandle
+	mu        sync.Mutex
+	nextID    uint64
+	inFlight  map[string]chatAbortHandle
+	projected map[string]map[string]*projectedChatRun
 }
 
 func newChatAbortRegistry() *chatAbortRegistry {

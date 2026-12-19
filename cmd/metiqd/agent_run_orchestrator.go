@@ -25,6 +25,7 @@ type agentRunController struct {
 	agentRegistry  *agent.AgentRuntimeRegistry
 	defaultRuntime agent.Runtime
 	jobs           *agentJobRegistry
+	chatCancels    *chatAbortRegistry
 	subagents      *SubagentRegistry
 	emitEvent      func(string, any)
 	daemonCtx      context.Context
@@ -42,6 +43,7 @@ func currentAgentRunController() agentRunController {
 			agentRegistry:  controlServices.session.agentRegistry,
 			defaultRuntime: controlServices.session.agentRuntime,
 			jobs:           controlServices.session.agentJobs,
+			chatCancels:    controlServices.session.chatCancels,
 			subagents:      controlServices.session.subagents,
 			emitEvent:      controlServices.emitWSEvent,
 			daemonCtx:      controlServices.lifecycleCtx,
@@ -479,6 +481,7 @@ func (c agentRunController) executeAgentRunWithFallbacks(baseCtx context.Context
 	}
 	baseCtx = agent.ContextWithRunID(baseCtx, runID)
 	agentID := c.runAgentID(req.SessionID)
+	defer c.chatCancels.trackProjectedChatRun(req.SessionID, runID, agentID)()
 	output = gatewayws.NewRuntimeChatProjection(gatewayws.NewChatStream(c, runID, req.SessionID, agentID), c, agentID)
 	output.Start()
 	attempt := c.runAgentTurnWithFallbacks(baseCtx, req, primary, fallbacks, runtimeLabels, memoryIndex, output)

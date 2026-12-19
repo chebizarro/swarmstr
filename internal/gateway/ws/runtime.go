@@ -108,6 +108,8 @@ type RuntimeOptions struct {
 	// StartupReady reports whether sidecar-backed methods may be dispatched.
 	// Nil means ready, which matches runtimes started after daemon initialization.
 	StartupReady func() bool
+	// ChatHistoryDelta declares cursor support in the installed chat.history handler.
+	ChatHistoryDelta bool
 	// StaticHandler, when non-nil, is mounted at "/" in the same HTTP server
 	// as the WebSocket endpoint.  It is called only when the request path
 	// does not match Path (the WS path).
@@ -660,6 +662,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			Methods:           append([]string{}, r.opts.Methods...),
 			Events:            append([]string{}, r.opts.Events...),
 			MethodDescriptors: r.listMethodDescriptors(),
+			ChatHistoryDelta:  r.opts.ChatHistoryDelta && r.isMethodAllowed("chat.history"),
 		},
 		Snapshot: r.snapshot(),
 		Auth: &protocol.HelloAuth{

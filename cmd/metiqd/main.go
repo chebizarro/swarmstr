@@ -5019,6 +5019,7 @@ func main() {
 		}
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
+		defer chatCancels.trackProjectedChatRun(sessionID, eventID, activeAgentID)()
 		projection.Start()
 		toolMayHaveRun := trackTurnToolActivity(&baseTurn)
 		turnResult, turnErr = processTurnWithChatOutput(turnCtx, activeRuntime, baseTurn, projection)
@@ -6538,6 +6539,7 @@ func main() {
 		turnStartedAt := time.Now()
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
+		defer chatCancels.trackProjectedChatRun(sessionID, eventID, activeAgentID)()
 		projection.Start()
 		turnResult, turnErr = processTurnWithChatOutput(turnCtx, activeRuntime, chBaseTurn, projection)
 
@@ -7082,6 +7084,7 @@ func main() {
 			Methods:           wsMethods,
 			Events:            gatewayws.AllPushEvents,
 			MethodDescriptors: wsDescriptors,
+			ChatHistoryDelta:  true,
 			InternalMethodDescriptors: []gatewayprotocol.MethodDescriptor{
 				methods.MethodDescriptor(methods.MethodNodeRunnerInventoryUpdate),
 			},
