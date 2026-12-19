@@ -175,12 +175,17 @@ func (b *SQLiteBackend) StoreMemoryEmbedding(ctx context.Context, recordID strin
 		return err
 	}
 	now := time.Now().UTC().Unix()
-	_, err = b.db.Exec(`
+	res, err := b.db.Exec(`
 		INSERT OR REPLACE INTO memory_embeddings (record_id, embedding_model, embedding_version, embedding, updated_at)
 		VALUES (?, ?, ?, ?, ?)
 	`, recordID, provider.Model, provider.Version, string(embJSON), now)
 	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrSessionForgotten
 	}
 	_, _ = b.db.Exec(`UPDATE memory_records SET embedding_model = ?, embedding_version = ? WHERE id = ?`, provider.Model, provider.Version, recordID)
 	return nil

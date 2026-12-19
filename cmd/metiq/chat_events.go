@@ -314,7 +314,7 @@ func (t *terminalChat) syncPrompts(ctx context.Context) error {
 				}
 			}
 			if slices.ContainsFunc(q.Questions, func(item chatQuestionItem) bool { return item.IsSecret }) {
-				t.notice("secret answer requires another client (terminal input is echoed)")
+				t.notice("/answer %s (enter answer JSON at the hidden terminal prompt)", q.ID)
 			} else {
 				t.notice("/answer %s {\"question-id\":[\"answer\"]}", q.ID)
 			}
@@ -335,16 +335,27 @@ func (t *terminalChat) operatorInput(ctx context.Context, line string) error {
 		}
 		method, params = "exec.approval.resolve", map[string]any{"id": args[1], "decision": args[2]}
 	case "/answer":
-		if len(args) < 3 || t.questions[args[1]].ID == "" {
-			return fmt.Errorf("usage: /answer PENDING_ID JSON_ANSWERS")
+		if len(args) < 2 || t.questions[args[1]].ID == "" {
+			return fmt.Errorf("usage: /answer PENDING_ID [JSON_ANSWERS]")
 		}
-		for _, item := range t.questions[args[1]].Questions {
-			if item.IsSecret {
-				return fmt.Errorf("secret answers are not accepted in terminal chat")
+		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(line, args[0])), args[1]))
+		if slices.ContainsFunc(t.questions[args[1]].Questions, func(item chatQuestionItem) bool { return item.IsSecret }) {
+			if rest != "" {
+				return fmt.Errorf("do not enter secret answers inline; use /answer %s", args[1])
+			}
+			if !t.allowed("question.resolve") {
+				return fmt.Errorf("question.resolve unavailable (method or scope not granted)")
+			}
+			if t.readSecret == nil {
+				return errChatSecretTTY
+			}
+			var err error
+			rest, err = t.readSecret(ctx)
+			if err != nil {
+				return err
 			}
 		}
 		var answers map[string][]string
-		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(line, args[0])), args[1]))
 		if err := json.Unmarshal([]byte(rest), &answers); err != nil || answers == nil {
 			return fmt.Errorf("answers must be a JSON object mapping question IDs to arrays of strings")
 		}

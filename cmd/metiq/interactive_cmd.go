@@ -49,6 +49,9 @@ var gatewayCommands = []gatewayCommand{
 	{"worktrees", "list", "", methods.MethodWorktreesList, "", "", "list daemon-managed worktrees"},
 	{"memory", "status", "memory-status", methods.MethodMemoryStatus, "", "agentId", "show gateway memory provider status"},
 	{"memory", "get", "", methods.MethodMemoryGet, "reference:json", "agentId from:json lines:json", "read an authorized memory reference"},
+	{"memory", "forget", "", methods.MethodMemoryForget, "agentId sessionKey sessionId", "", "irreversibly forget a session; retry the same target if pending"},
+	{"memory", "intent-arm", "", methods.MethodMemoryIntentArm, "agentId sessionKey sessionId id trigger reminder", "ttlSeconds:json cooldownSeconds:json maxFires:json", "arm a private Nostr DM reminder"},
+	{"memory", "intent-cancel", "", methods.MethodMemoryIntentCancel, "agentId sessionKey sessionId id", "", "cancel a standing reminder"},
 	{"cron", "history", "cron-history", methods.MethodCronHistory, "id runId", "cursor limit:json", "show an exact cron run transcript"},
 	{"cron", "acknowledge-failure", "cron-acknowledge-failure", methods.MethodCronAcknowledgeFailure, "id failedAtMs:json", "", "acknowledge the specified cron failure"},
 	{"sessions", "steer-target", "steer-target", methods.MethodSessionsSteerTarget, "sessionKey", "", "identify the active steering target"},
@@ -82,7 +85,7 @@ type gatewayCommand struct {
 
 func (c gatewayCommand) needsConfirmation() bool {
 	switch c.method {
-	case methods.MethodCronAcknowledgeFailure, methods.MethodChatPendingInputsDismiss,
+	case methods.MethodMemoryForget, methods.MethodCronAcknowledgeFailure, methods.MethodChatPendingInputsDismiss,
 		methods.MethodSessionsMove, methods.MethodSessionsCompanionReset,
 		methods.MethodSessionsCatalogStartTerminal, methods.MethodSkillsLibrarySave,
 		methods.MethodSkillsLibraryMutate, methods.MethodSkillsLibraryActivate, methods.MethodSkillsLibraryImport:

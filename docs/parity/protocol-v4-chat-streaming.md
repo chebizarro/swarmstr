@@ -206,12 +206,11 @@ run; EOF waits for a terminal event or reconciled history. Ctrl-C requests a
 session-scoped abort while a run is active; Ctrl-C again exits.
 
 Answer a pending prompt using the displayed `/approve` or `/answer` command.
-The CLI re-lists prompts on reconnect and never auto-approves. Secret
-questions require another client. Terminal chat's asynchronous line scanner can
-read ahead on stdin (including pasted lines) while chat processes events. A
-separate masked read would race that scanner; supporting secrets safely needs
-a single terminal-input owner that can switch modes and restore echo on
-cancellation. Non-TTY input cannot provide that guarantee.
+The CLI re-lists prompts on reconnect and never auto-approves. For questions
+that include a secret, enter only `/answer PENDING_ID`, then enter the usual
+JSON answer object at the hidden prompt. Do not include secrets in the command
+line. Stdin must be a terminal and `--non-tty` must not be set. Ctrl-C during
+hidden entry restores echo, discards the answer, and exits chat.
 `/steer TEXT` reads the exact target before submitting an input;
 `/steer-now PHYSICAL_SESSION_ID INPUT_ID`, `/pending [INPUT_ID]` and
 `/dismiss PHYSICAL_SESSION_ID INPUT_ID...` use the separate input operations.

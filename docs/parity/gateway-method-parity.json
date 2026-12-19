@@ -14,9 +14,9 @@
     "openclaw_defined_count": 589,
     "openclaw_method_count": 562,
     "hidden_method_count": 27,
-    "implemented": 354,
+    "implemented": 358,
     "partial": 0,
-    "missing": 208,
+    "missing": 204,
     "triage_category_counts": {
       "accepted-deviation": 49,
       "defer": 1,
@@ -3478,16 +3478,18 @@
     },
     {
       "method": "transcripts.list",
-      "status": "missing",
-      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
+      "status": "implemented",
+      "metiq_method": "transcripts.list",
+      "notes": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"
     },
     {
       "method": "transcripts.get",
-      "status": "missing",
-      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
+      "status": "implemented",
+      "metiq_method": "transcripts.get",
+      "notes": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"
@@ -3566,16 +3568,18 @@
     },
     {
       "method": "transcripts.export",
-      "status": "missing",
-      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
+      "status": "implemented",
+      "metiq_method": "transcripts.export",
+      "notes": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"
     },
     {
       "method": "transcripts.status",
-      "status": "missing",
-      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
+      "status": "implemented",
+      "metiq_method": "transcripts.status",
+      "notes": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"

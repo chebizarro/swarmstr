@@ -38,7 +38,10 @@ func TestAdapterConformance(t *testing.T) {
 			return exchange("DONE", tag+" OK IDLE terminated")
 		}
 		fetch := func(tag, uid, id string) error {
-			message := "From: Alice <alice@example.test>\r\nSubject: Subject\r\nDate: Thu, 01 Jan 1970 00:02:03 +0000\r\nMessage-ID: <" + id + "@example.test>\r\n\r\nhello\r\n"
+			message := "From: Alice <alice@example.test>\r\nSubject: Subject\r\nDate: Thu, 01 Jan 1970 00:02:03 +0000\r\nMessage-ID: <" + id + "@example.test>\r\n" +
+				"Content-Type: multipart/mixed; boundary=part\r\n\r\n--part\r\nContent-Type: text/plain\r\n\r\nhello\r\n" +
+				"--part\r\nContent-Type: image/jpeg\r\nContent-Disposition: attachment; filename=hello.txt\r\n" +
+				"Content-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n--part--\r\n"
 			return exchange(tag+" UID FETCH "+uid+" (BODY.PEEK[])", fmt.Sprintf("* 1 FETCH (UID %s BODY[] {%d}\r\n%s)", uid, len(message), message), tag+" OK FETCH")
 		}
 		steps := []func() error{
@@ -89,6 +92,7 @@ func TestAdapterConformance(t *testing.T) {
 		smtpDone <- nil
 	}()
 	want := sdk.InboundChannelMessage{SenderID: "alice@example.test", EventID: "<message@example.test>", ThreadID: "<message@example.test>", Text: "Subject\nhello", CreatedAt: 123}
+	want.Attachments = []sdk.InboundAttachment{{Name: "hello.txt", MIME: "text/plain; charset=utf-8", Data: []byte("hello")}}
 	next := want
 	next.EventID = "<barrier@example.test>"
 	next.ThreadID = next.EventID

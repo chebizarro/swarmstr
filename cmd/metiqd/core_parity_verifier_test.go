@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"metiq/internal/gateway/methods"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -116,7 +117,7 @@ func TestCoreParityVerifier_MethodSurface(t *testing.T) {
 	}
 
 	supported := map[string]struct{}{}
-	for _, method := range supportedMethods(state.ConfigDoc{}) {
+	for _, method := range methods.WithMeetingTranscriptMethods(supportedMethods(state.ConfigDoc{})) {
 		supported[method] = struct{}{}
 	}
 

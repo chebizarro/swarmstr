@@ -30,7 +30,7 @@ func init() {
 }
 
 // Plugin connects metiq to a versioned local Baileys bridge.
-type Plugin struct{}
+type Plugin struct{ mediaFetch inboundMediaFetch }
 
 func (p *Plugin) ID() string   { return "whatsappweb" }
 func (p *Plugin) Type() string { return "WhatsApp Linked Device (Unofficial)" }
@@ -190,7 +190,7 @@ func (p *Plugin) Connect(ctx context.Context, channelID string, cfg map[string]a
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	bot := &bot{
-		channelID: channelID, account: account, onMessage: onMessage, cancel: cancel,
+		channelID: channelID, account: account, onMessage: onMessage, cancel: cancel, mediaFetch: p.mediaFetch,
 		httpClient: &http.Client{Timeout: 20 * time.Second}, seen: map[string]struct{}{},
 		messageRefs: map[string]string{}, activeTyping: map[string]bool{}, done: make(chan struct{}),
 	}
@@ -209,19 +209,21 @@ func (p *Plugin) Connect(ctx context.Context, channelID string, cfg map[string]a
 }
 
 type bridgeEvent struct {
-	Type           string `json:"type"`
-	EventID        string `json:"event_id"`
-	MessageRef     string `json:"message_ref"`
-	ChatJID        string `json:"chat_jid"`
-	SenderJID      string `json:"sender_jid"`
-	ThreadID       string `json:"thread_id"`
-	ReplyToEventID string `json:"reply_to_event_id"`
-	Text           string `json:"text"`
-	Timestamp      int64  `json:"timestamp_s"`
-	IsSelf         bool   `json:"is_self"`
+	Media          *bridgeMedia `json:"media,omitempty"`
+	Type           string       `json:"type"`
+	EventID        string       `json:"event_id"`
+	MessageRef     string       `json:"message_ref"`
+	ChatJID        string       `json:"chat_jid"`
+	SenderJID      string       `json:"sender_jid"`
+	ThreadID       string       `json:"thread_id"`
+	ReplyToEventID string       `json:"reply_to_event_id"`
+	Text           string       `json:"text"`
+	Timestamp      int64        `json:"timestamp_s"`
+	IsSelf         bool         `json:"is_self"`
 }
 
 type bot struct {
+	mediaFetch   inboundMediaFetch
 	mu           sync.Mutex
 	closeOnce    sync.Once
 	channelID    string
@@ -326,7 +328,13 @@ func (b *bot) handleEvent(event bridgeEvent) {
 		delete(b.messageRefs, old)
 	}
 	b.mu.Unlock()
-	b.onMessage(sdk.InboundChannelMessage{ChannelID: b.channelID, SenderID: event.SenderJID, Text: event.Text, EventID: event.EventID, ThreadID: event.ThreadID, ReplyToEventID: event.ReplyToEventID, CreatedAt: event.Timestamp})
+	var loadAttachment func(context.Context) (sdk.InboundAttachment, error)
+	if event.Media != nil {
+		loadAttachment = func(ctx context.Context) (sdk.InboundAttachment, error) {
+			return event.Media.load(ctx, b.mediaFetch)
+		}
+	}
+	b.onMessage(sdk.InboundChannelMessage{LoadAttachment: loadAttachment, ChannelID: b.channelID, SenderID: event.SenderJID, Text: event.Text, EventID: event.EventID, ThreadID: event.ThreadID, ReplyToEventID: event.ReplyToEventID, CreatedAt: event.Timestamp})
 }
 
 func (b *bot) target(ctx context.Context) (string, error) {

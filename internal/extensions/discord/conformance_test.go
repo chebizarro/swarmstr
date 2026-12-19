@@ -9,6 +9,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"metiq/internal/extensions/conformtest"
+	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
 
@@ -38,22 +39,30 @@ func TestAdapterConformance(t *testing.T) {
 		return nil
 	})
 	want := sdk.InboundChannelMessage{SenderID: "alice#user", Text: "hello", EventID: "discord-msg-1", CreatedAt: 123, ThreadID: "thread", MediaURL: attachment, MediaMIME: "image/png"}
+	want.Attachments = []sdk.InboundAttachment{{MIME: "image/png", Data: []byte("\x89PNG\r\n\x1a\n")}}
 	next := want
 	next.EventID = "discord-msg-2"
 	conformtest.RunStream(t, conformtest.StreamFixture{
-		Plugin:       &DiscordPlugin{gatewayURL: "ws" + strings.TrimPrefix(g.URL, "http") + "/gateway", httpClient: g.Client()},
+		Plugin: &DiscordPlugin{gatewayURL: "ws" + strings.TrimPrefix(g.URL, "http") + "/gateway", httpClient: g.Client(), mediaFetch: func(_ context.Context, ref string, headers map[string]string, opts channels.SafeHTTPOptions) (channels.MediaBlob, error) {
+			if ref != attachment || len(headers) != 0 || len(opts.AllowedHosts) != 2 || opts.MaxBytes != channels.DefaultMaxMediaBytes {
+				return channels.MediaBlob{}, fmt.Errorf("unexpected Discord fetch policy")
+			}
+			return channels.MediaBlob{MIME: "image/png", Data: []byte("\x89PNG\r\n\x1a\n")}, nil
+		}},
+		VoiceNote:    true,
 		Config:       map[string]any{"bot_token": "fixture", "channel_id": "room"},
 		Capabilities: sdk.ChannelCapabilities{Typing: true, Audio: true, Reactions: true, Threads: true, Edit: true, MultiAccount: true, Media: true, DirectTextMedia: true},
 		RemoteMedia:  true, Want: want, Barrier: &next, Deliver: g.Deliver, Closed: g.Closed,
 		Exercise: g.Exercise(map[string][]conformtest.Request{
-			"audio":   {{Method: "POST", Path: channel + "/messages", BodyContains: conformtest.AudioBytes, Response: `{"id":"sent"}`}},
-			"media":   {{Method: "POST", Path: channel + "/messages", BodyContains: conformtest.MediaURL, Response: `{"id":"sent"}`}},
-			"thread":  {{Method: "POST", Path: "/api/v10/channels/thread/messages", BodyContains: conformtest.Text, Response: `{"id":"sent"}`}},
-			"typing":  {{Method: "POST", Path: channel + "/typing"}},
-			"send":    {{Method: "POST", Path: channel + "/messages", BodyContains: conformtest.Text, Response: `{"id":"sent"}`}},
-			"edit":    {{Method: "PATCH", Path: channel + "/messages/msg-1", BodyContains: conformtest.Edit}},
-			"react":   {{Method: "PUT", Path: channel + "/messages/msg-1/reactions/" + conformtest.Emoji + "/@me"}},
-			"unreact": {{Method: "DELETE", Path: channel + "/messages/msg-1/reactions/" + conformtest.Emoji + "/@me"}},
+			"voice-note": {{Method: "POST", Path: channel + "/messages", BodyContains: `{"attachments":[{"duration_secs":1.25,"filename":"audio.ogg","id":0,"waveform":"AID/"}],"flags":8192}`, Response: `{"id":"sent"}`}},
+			"audio":      {{Method: "POST", Path: channel + "/messages", BodyContains: conformtest.AudioBytes, Response: `{"id":"sent"}`}},
+			"media":      {{Method: "POST", Path: channel + "/messages", BodyContains: conformtest.MediaURL, Response: `{"id":"sent"}`}},
+			"thread":     {{Method: "POST", Path: "/api/v10/channels/thread/messages", BodyContains: conformtest.Text, Response: `{"id":"sent"}`}},
+			"typing":     {{Method: "POST", Path: channel + "/typing"}},
+			"send":       {{Method: "POST", Path: channel + "/messages", BodyContains: conformtest.Text, Response: `{"id":"sent"}`}},
+			"edit":       {{Method: "PATCH", Path: channel + "/messages/msg-1", BodyContains: conformtest.Edit}},
+			"react":      {{Method: "PUT", Path: channel + "/messages/msg-1/reactions/" + conformtest.Emoji + "/@me"}},
+			"unreact":    {{Method: "DELETE", Path: channel + "/messages/msg-1/reactions/" + conformtest.Emoji + "/@me"}},
 		}),
 	})
 }

@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ type durableMemoryFrontmatter struct {
 	Pinned            bool     `yaml:"pinned,omitempty"`
 	OriginClass       string   `yaml:"origin_class,omitempty"`
 	SessionKind       string   `yaml:"session_kind,omitempty"`
+	SourceSessionID   string   `yaml:"source_session_id,omitempty"`
 	ExternalToolTaint bool     `yaml:"external_tool_taint,omitempty"`
 	NetworkTaint      bool     `yaml:"network_taint,omitempty"`
 	RecalledContent   bool     `yaml:"recalled_content,omitempty"`
@@ -80,6 +82,7 @@ func WriteDurableMemoryFile(rootDir string, rec MemoryRecord) (string, error) {
 		Pinned:            rec.Pinned,
 		OriginClass:       string(rec.OriginClass),
 		SessionKind:       string(rec.SessionKind),
+		SourceSessionID:   rec.Source.SessionID,
 		ExternalToolTaint: rec.Taint.ExternalTool,
 		NetworkTaint:      rec.Taint.Network,
 		RecalledContent:   rec.RecalledContent,
@@ -175,7 +178,7 @@ func ParseDurableMemoryFile(path string) (MemoryRecord, bool, error) {
 		Tags:            fm.Tags,
 		Confidence:      fm.Confidence,
 		Salience:        fm.Salience,
-		Source:          MemorySource{Kind: MemorySourceKindFile, FilePath: path, Ref: filepath.ToSlash(path)},
+		Source:          MemorySource{Kind: MemorySourceKindFile, SessionID: fm.SourceSessionID, FilePath: path, Ref: filepath.ToSlash(path)},
 		OriginClass:     MemoryOriginClass(fm.OriginClass),
 		SessionKind:     MemorySessionKind(fm.SessionKind),
 		Taint:           MemoryTaint{ExternalTool: fm.ExternalToolTaint, Network: fm.NetworkTaint},
@@ -254,60 +257,46 @@ func IngestDurableMemoryFiles(ctx context.Context, store Store, rootDir string) 
 	return count, err
 }
 
+// SessionMemorySource binds an exact session identity to its notes workspace.
+type SessionMemorySource struct{ WorkspaceDir, SessionID string }
+
 func IngestSessionMemoryFiles(ctx context.Context, store Store, workspaceDir, sessionID string) (int, error) {
-	workspaceDir = strings.TrimSpace(workspaceDir)
-	if workspaceDir == "" || store == nil {
+	if workspaceDir == "" || sessionID == "" || store == nil || SessionForgotten(store, sessionID) {
 		return 0, nil
 	}
-	base := filepath.Join(resolvedWorkspaceRoot(workspaceDir), sessionMemoryDirName)
-	info, err := os.Stat(base)
+	path, err := SessionMemoryFilePath(workspaceDir, sessionID)
 	if err != nil {
-		if os.IsNotExist(err) {
+		return 0, err
+	}
+	data, err := readLimitedMemoryFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return 0, nil
+	}
+	updated := time.Now().UTC()
+	if info, err := os.Stat(path); err == nil {
+		updated = info.ModTime().UTC()
+	}
+	rec := MemoryRecord{
+		ID:   StableMemoryRecordID("session-summary", path),
+		Type: MemoryRecordTypeSummary, Scope: MemoryRecordScopeSession, Subject: "session-summary",
+		Text: text, Summary: summarizeMemoryText(text, 220), Keywords: extractKeywords(text), Tags: []string{"session-memory", "summary"}, Confidence: 0.75, Salience: 0.8,
+		Source:    MemorySource{Kind: MemorySourceKindSessionSummary, SessionID: sessionID, FilePath: path, Ref: filepath.Base(path)},
+		CreatedAt: updated, UpdatedAt: updated, ValidFrom: updated, Metadata: map[string]any{"file_path": path},
+	}
+	if err := WriteMemoryRecord(ctx, store, rec); err != nil {
+		if errors.Is(err, ErrSessionForgotten) {
 			return 0, nil
 		}
 		return 0, err
 	}
-	if !info.IsDir() {
-		return 0, nil
-	}
-	count := 0
-	err = filepath.WalkDir(base, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() || strings.ToLower(filepath.Ext(path)) != ".md" {
-			return nil
-		}
-		data, readErr := readLimitedMemoryFile(path)
-		if readErr != nil || strings.TrimSpace(string(data)) == "" {
-			return nil
-		}
-		info, _ := os.Stat(path)
-		updated := time.Now().UTC()
-		if info != nil {
-			updated = info.ModTime().UTC()
-		}
-		id := StableMemoryRecordID("session-summary", path)
-		rec := MemoryRecord{
-			ID:         id,
-			Type:       MemoryRecordTypeSummary,
-			Scope:      MemoryRecordScopeSession,
-			Subject:    "session-summary",
-			Text:       strings.TrimSpace(string(data)),
-			Summary:    summarizeMemoryText(string(data), 220),
-			Keywords:   extractKeywords(string(data)),
-			Tags:       []string{"session-memory", "summary"},
-			Confidence: 0.75,
-			Salience:   0.8,
-			Source:     MemorySource{Kind: MemorySourceKindSessionSummary, SessionID: sessionID, FilePath: path, Ref: filepath.Base(path)},
-			CreatedAt:  updated,
-			UpdatedAt:  updated,
-			ValidFrom:  updated,
-			Metadata:   map[string]any{"file_path": path},
-		}
-		if err := WriteMemoryRecord(ctx, store, rec); err == nil {
-			count++
-		}
-		return nil
-	})
-	return count, err
+	return 1, nil
 }
 
 func GenerateMemoryEntrypoint(rootDir string) error {

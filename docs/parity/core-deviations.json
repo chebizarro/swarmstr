@@ -11,6 +11,11 @@
       "id": "idiomatic-go.session-store-shape",
       "scope": "session persistence",
       "reason": "Session entry field names are idiomatic Go structs serialized with OpenClaw-compatible JSON keys."
+    },
+    {
+      "id": "meeting-transcripts.opt-in-websocket",
+      "reason": "Archive read methods are advertised only when a provider is configured, and are not exposed over HTTP or Nostr control.",
+      "scope": "transcripts.list/get/export/status"
     }
   ]
 }

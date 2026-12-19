@@ -205,6 +205,9 @@ func (t *TelegramPlugin) Connect(
 		defaultParseMode: defaultParseMode,
 	}
 
+	if sdk.ChannelCommandRegistry(ctx) != nil && (webhookURL != "" || allowPolling) {
+		bot.loadUsername(ctx)
+	}
 	if webhookURL != "" {
 		registerWebhook(channelID, bot)
 		if err := bot.configureWebhook(ctx); err != nil {
@@ -213,6 +216,7 @@ func (t *TelegramPlugin) Connect(
 			webhookMu.Unlock()
 			return nil, fmt.Errorf("telegram channel %q: configure webhook: %w", channelID, err)
 		}
+		bot.startCommandSync(ctx)
 		log.Printf("telegram: webhook registered for channel %s", channelID)
 		return bot, nil
 	}
@@ -226,6 +230,7 @@ func (t *TelegramPlugin) Connect(
 	if err := bot.deleteWebhook(ctx); err != nil {
 		log.Printf("telegram: failed clearing webhook before polling channel=%s: %v", channelID, err)
 	}
+	bot.startCommandSync(ctx)
 	go bot.poll(ctx)
 	log.Printf("telegram: WARNING channel=%s using long-polling fallback (allow_polling=true); this is a non-event-driven dev-only mode, prefer webhook_url", channelID)
 	return bot, nil
@@ -317,6 +322,9 @@ func deriveTelegramWebhookSecret(token, channelID string) string {
 // ─── Bot implementation ───────────────────────────────────────────────────────
 
 type telegramBot struct {
+	stopCommands     context.CancelFunc
+	commandsDone     chan struct{}
+	botUsername      string
 	seenMessages     *channels.SeenCache
 	closeOnce        sync.Once
 	mu               sync.Mutex
@@ -444,6 +452,10 @@ func telegramMediaKind(item sdk.MediaPayloadInput) string {
 func (b *telegramBot) Close() {
 	b.closeOnce.Do(func() {
 		close(b.done)
+		if b.stopCommands != nil {
+			b.stopCommands()
+			<-b.commandsDone
+		}
 		if strings.TrimSpace(b.webhookURL) != "" {
 			webhookMu.Lock()
 			delete(webhookHandlers, b.channelID)
@@ -633,6 +645,15 @@ func (b *telegramBot) processUpdate(update telegramUpdate) {
 		threadID = fmt.Sprintf("%d", msg.MessageThreadID)
 	}
 
+	if b.botUsername != "" && strings.HasPrefix(text, "/") {
+		head := strings.Fields(text)
+		if len(head) > 0 {
+			command, name, addressed := strings.Cut(head[0], "@")
+			if addressed && strings.EqualFold(name, b.botUsername) {
+				text = command + text[len(head[0]):]
+			}
+		}
+	}
 	eventID := fmt.Sprintf("tg-%d", msg.MessageID)
 	if update.CallbackQuery != nil && update.CallbackQuery.ID != "" {
 		eventID = "tg-callback-" + update.CallbackQuery.ID

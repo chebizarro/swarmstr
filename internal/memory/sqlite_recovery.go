@@ -27,14 +27,14 @@ const (
 // weekly backups are retained next to the SQLite database under
 // .metiq/memory-backups when the database lives in .metiq.
 type SQLiteRecoveryOptions struct {
-	BackupEnabled        bool
-	BackupEnabledSet     bool
-	BackupRetentionWeeks int
-	BackupDir            string
-	RebuildDurableRoots  []string
-	RebuildWorkspaceDir  string
-	Now                  func() time.Time
-	Logf                 func(format string, args ...any)
+	BackupEnabled         bool
+	BackupEnabledSet      bool
+	BackupRetentionWeeks  int
+	BackupDir             string
+	RebuildDurableRoots   []string
+	RebuildSessionSources []SessionMemorySource
+	Now                   func() time.Time
+	Logf                  func(format string, args ...any)
 }
 
 // SQLiteRecoveryReport records the startup recovery path taken for the memory
@@ -221,7 +221,7 @@ func recoverSQLiteDatabase(ctx context.Context, path string, opts SQLiteRecovery
 		if report != nil {
 			report.RebuildError = err.Error()
 		}
-		return fmt.Errorf("rebuild sqlite memory database from markdown/session summaries: %w", err)
+		return fmt.Errorf("rebuild sqlite memory database from durable markdown: %w", err)
 	}
 	if report != nil {
 		report.RebuiltFromFiles = true
@@ -297,18 +297,18 @@ func rebuildSQLiteDatabaseFromFiles(ctx context.Context, path string, opts SQLit
 		}
 		total += count
 	}
-	if workspaceDir := strings.TrimSpace(opts.RebuildWorkspaceDir); workspaceDir != "" {
-		count, err := IngestSessionMemoryFiles(ctx, b, workspaceDir, "")
+
+	for _, source := range opts.RebuildSessionSources {
+		count, err := IngestSessionMemoryFiles(ctx, b, source.WorkspaceDir, source.SessionID)
 		if err != nil {
-			opts.Logf("memory sqlite session-summary rebuild warning workspace=%q err=%v", workspaceDir, err)
-		} else {
-			total += count
+			return err
 		}
+		total += count
 	}
 	if total > 0 {
-		opts.Logf("memory sqlite rebuilt from markdown/session summaries path=%q records=%d", path, total)
+		opts.Logf("memory sqlite rebuilt from durable markdown and known session summaries path=%q records=%d", path, total)
 	} else {
-		opts.Logf("memory sqlite rebuilt empty database path=%q: no backup or markdown/session summaries found", path)
+		opts.Logf("memory sqlite rebuilt empty database path=%q: no backup or durable markdown found", path)
 	}
 	return nil
 }

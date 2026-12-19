@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,6 +48,7 @@ import (
 	talkpkg "metiq/internal/gateway/talk"
 	tasksuggestionspkg "metiq/internal/gateway/tasksuggestions"
 	terminalpkg "metiq/internal/gateway/terminal"
+	"metiq/internal/gateway/transcripts"
 	userprofilespkg "metiq/internal/gateway/userprofiles"
 	worktreespkg "metiq/internal/gateway/worktrees"
 	gatewayws "metiq/internal/gateway/ws"
@@ -125,6 +127,7 @@ var (
 	controlSessionStore         *state.SessionStore
 	controlSessionCoordinator   *sessioncoord.Service
 	controlSessionMemoryRuntime *sessionMemoryRuntime
+	controlMemoryProjection     memory.ForgetProjection
 	controlExecApprovals        *execApprovalsRegistry
 	controlChannelAccounts      *channels.AccountRuntime
 	controlChannelPairing       *channels.PairingStore
@@ -461,6 +464,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	var gatewayWSAddr string
 	var gatewayWSToken string
 	var gatewayWSPath string
+	var transcriptsImportDir string
 	var gatewayWSAllowedOrigins string
 	var gatewayWSTrustedProxies string
 	var gatewayWSAllowInsecureControlUI bool
@@ -471,6 +475,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	fs.StringVar(&adminToken, "admin-token", "", "optional bearer token for admin API")
 	fs.StringVar(&gatewayWSAddr, "gateway-ws-addr", "", "optional gateway websocket listen address, e.g. 127.0.0.1:8788")
 	fs.StringVar(&gatewayWSToken, "gateway-ws-token", "", "optional gateway websocket token")
+	fs.StringVar(&transcriptsImportDir, "transcripts-import-dir", "", "import meeting transcript JSON files from an absolute directory at startup")
 	fs.StringVar(&gatewayWSPath, "gateway-ws-path", "", "optional gateway websocket path (default /ws)")
 	fs.StringVar(&gatewayWSAllowedOrigins, "gateway-ws-allowed-origins", "", "optional comma-separated websocket Origin allowlist")
 	fs.StringVar(&gatewayWSTrustedProxies, "gateway-ws-trusted-proxies", "", "optional comma-separated trusted proxy CIDRs/IPs for proxy-auth mode")
@@ -505,6 +510,14 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		os.Exit(daemonservice.ExitConfig)
 	}
 	defer releaseState()
+	var meetingArchive *transcripts.Archive
+	if transcriptsImportDir != "" {
+		meetingArchive, err = transcripts.Open(ctx, daemonservice.StateDir(homeDir), transcripts.DirectoryProvider{Dir: transcriptsImportDir})
+		if err != nil {
+			log.Printf("open meeting transcript archive: %v", err)
+			os.Exit(daemonservice.ExitConfig)
+		}
+	}
 	if serviceLog != "" {
 		if !supervised || !filepath.IsAbs(serviceLog) {
 			log.Fatal("--service-log requires supervised mode and an absolute path")
@@ -728,6 +741,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			log.Printf("memory index save on shutdown failed: %v", err)
 		}
 	}()
+	transcriptRepo.BindMemoryErasure(baseMemoryIndex.IsSessionForgotten, baseMemoryIndex.WithSessionSourceWrite)
+	sessionMemoryRuntime.memoryIndex = baseMemoryIndex
+	controlMemoryProjection = store
 	var memoryIndex memory.Store = baseMemoryIndex
 	var sqliteMemoryBackend *memory.SQLiteBackend
 
@@ -1441,13 +1457,29 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			if home, homeErr := os.UserHomeDir(); homeErr == nil {
 				rebuildRoots = append(rebuildRoots, filepath.Join(home, ".metiq", "agent-memory"))
 			}
+			var sessionSources []memory.SessionMemorySource
+			if sessionStore != nil {
+				for key, entry := range sessionStore.List() {
+					if baseMemoryIndex.IsSessionForgotten(key) || baseMemoryIndex.IsSessionForgotten(entry.SessionID) {
+						continue
+					}
+					if path := entry.SessionMemoryFile; filepath.IsAbs(path) {
+						root := filepath.Dir(filepath.Dir(filepath.Dir(path)))
+						for _, session := range slices.Compact([]string{key, entry.SessionID}) {
+							if expected, err := memory.SessionMemoryFilePath(root, session); err == nil && expected == path {
+								sessionSources = append(sessionSources, memory.SessionMemorySource{WorkspaceDir: root, SessionID: session})
+							}
+						}
+					}
+				}
+			}
 			sqliteOpts := memory.SQLiteRecoveryOptions{
-				BackupEnabled:        backupEnabled,
-				BackupEnabledSet:     true,
-				BackupRetentionWeeks: backupRetentionWeeks,
-				RebuildDurableRoots:  rebuildRoots,
-				RebuildWorkspaceDir:  workspaceDir,
-				Logf:                 log.Printf,
+				BackupEnabled:         backupEnabled,
+				BackupEnabledSet:      true,
+				BackupRetentionWeeks:  backupRetentionWeeks,
+				RebuildDurableRoots:   rebuildRoots,
+				RebuildSessionSources: sessionSources,
+				Logf:                  log.Printf,
 			}
 			sqliteMemoryBackend, beErr = memory.OpenSQLiteBackendWithRecoveryOptions(memoryBackendPath, sqliteOpts)
 			if sqliteMemoryBackend != nil {
@@ -1458,9 +1490,18 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			be, beErr = memory.OpenBackend(memoryBackendName, memoryBackendPath)
 		}
 		if beErr != nil {
+			if memory.HasSessionTombstones(baseMemoryIndex) && !strings.EqualFold(memoryBackendName, "json-fts") {
+				log.Fatalf("restore memory tombstones: configured backend unavailable: %v", beErr)
+			}
+			// Read fallback does not authorize a receipt that omits the configured backend.
+			controlMemoryProjection = nil
 			log.Printf("memory backend %q not available (%v); using json-fts", memoryBackendName, beErr)
 		} else {
 			log.Printf("memory backend: %s path=%q", memoryBackendName, memoryBackendPath)
+			memoryIndex = memory.NewHybridIndex(baseMemoryIndex, be)
+			if err := memory.RestoreSessionTombstones(memoryIndex); err != nil {
+				log.Fatalf("restore memory tombstones: %v", err)
+			}
 			if migrator, ok := be.(interface{ MigrateFromJSONIndex(string) error }); ok {
 				if jsonPath, pathErr := memory.DefaultIndexPath(); pathErr == nil {
 					if migErr := migrator.MigrateFromJSONIndex(jsonPath); migErr != nil {
@@ -1468,7 +1509,6 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 				}
 			}
-			memoryIndex = memory.NewHybridIndex(baseMemoryIndex, be)
 			if sqliteMemoryBackend != nil {
 				// Publish dream-diary outbox payloads encrypted to the node's own
 				// key (NIP-44 self), mirroring the encrypted memory outbox pattern
@@ -4573,13 +4613,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if sessionID == "" {
 			sessionID = senderID
 		}
-		if sessionStore != nil {
-			se := sessionStore.GetOrNew(sessionID)
-			se.LastChannel = "nostr"
-			se.LastTo = senderID
-			if putErr := sessionStore.Put(sessionID, se); putErr != nil {
-				log.Printf("session store put failed session=%s: %v", sessionID, putErr)
-			}
+		if memory.SessionForgotten(memoryIndex, sessionID) {
+			return
 		}
 
 		// Per-session turn serialisation.  If the slot is busy, enqueue the
@@ -4618,6 +4653,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			return release, true
 		}
 		releaseTurnSlot, acquired := acquireTurnSlot()
+		if acquired && memory.SessionForgotten(memoryIndex, sessionID) {
+			releaseTurnSlot()
+			return
+		}
 		if !acquired {
 			switch queueSettings.Mode {
 			case "steer":
@@ -4660,6 +4699,15 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			})
 			log.Printf("dm session busy, queued: session=%s mode=%s queue_len=%d", sessionID, queueSettings.Mode, sessionDMQ.Len())
 			return
+		}
+
+		if sessionStore != nil {
+			se := sessionStore.GetOrNew(sessionID)
+			se.LastChannel = "nostr"
+			se.LastTo = senderID
+			if putErr := sessionStore.Put(sessionID, se); putErr != nil {
+				log.Printf("session store put failed session=%s: %v", sessionID, putErr)
+			}
 		}
 
 		// Queue-drain defer — registered BEFORE releaseTurnSlot so it runs
@@ -4855,6 +4903,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 
 		turnContext, surfacedFileMemory, memoryRecallSample := buildDynamicMemoryRecallContext(turnCtx, memoryIndex, scopeCtx, sessionID, combinedText, workspaceDirForAgent(configState.Get(), activeAgentID), sessionStore, 0)
+		turnContext = joinPromptSections(turnContext, standingIntentPrompt(memoryIndex, memory.IntentScope{Agent: activeAgentID, Conversation: sessionID, Sender: senderID}, eventID, combinedText))
 		// Inject structured task state for context rehydration.
 		if taskCtx := buildTaskStateContextBlock(sessionStore, sessionID); taskCtx != "" {
 			turnContext = joinPromptSections(turnContext, taskCtx)
@@ -6414,6 +6463,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		rawHandle sdk.ChannelHandle,
 		queueSettings queueRuntimeSettings,
 	) (turnErr error) {
+		if memory.SessionForgotten(memoryIndex, sessionID) {
+			return memory.ErrSessionForgotten
+		}
 		// ── Session start hook (fires once per session) ───────────────────
 		if _, seen := seenChannelSessions.LoadOrStore(sessionID, struct{}{}); !seen {
 			fireHookEvent(controlServices.handlers.hooksMgr, "session:start", sessionID, map[string]any{
@@ -7014,7 +7066,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	}
 
 	availableKinds := extensions.AvailableKinds()
-	channelAccounts := extensions.NewConfiguredAccountRuntime(ctx, configState.Get(), secretsStore, func(msg sdk.InboundChannelMessage) {
+	channelAccounts := extensions.NewConfiguredAccountRuntime(sdk.WithCommandRegistry(ctx, slashRouter), configState.Get(), secretsStore, func(msg sdk.InboundChannelMessage) {
 		// Pairing is accepted only for accounts/messages that prove direct-message
 		// scope. The helper revalidates latest config and emits only after the
 		// pending request is durably committed.
@@ -7064,6 +7116,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 		}
 
+		if msg.LoadAttachment != nil || len(msg.Attachments) != 0 {
+			sessionID := channels.SessionIDForMessage(msg.ChannelID, msg.SenderID, msg.ThreadID)
+			workspace := workspaceDirForAgent(initialCfg, defaultAgentID(sessionRouter.Get(sessionID)))
+			msg.Text = stageChannelAttachments(ctx, workspace, msg)
+		}
 		key := channels.DebounceKeyWithThread(msg.ChannelID, msg.SenderID, msg.ThreadID)
 		if msg.EventID != "" {
 			channelEventIDsMu.Lock()
@@ -7129,6 +7186,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 	if gatewayWSAddr != "" {
 		wsMethods := gatewayWSMethods(configState.Get())
+		if meetingArchive != nil {
+			wsMethods = methods.WithMeetingTranscriptMethods(wsMethods)
+		}
 		wsDescriptors := methods.MethodDescriptors(wsMethods)
 		wsPath := strings.TrimSpace(gatewayWSPath)
 		if wsPath == "" {
@@ -7188,9 +7248,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				boardpkg.HTTPPathPrefix: boardpkg.NewFrameHandler(controlBoardStore),
 				editoracp.OperatorPath:  editorACPHandler(ctx, gatewayWSToken, configState, docsRepo, controlToolRegistry, memoryIndex),
 			},
-			HandleRequest: nativeNodeGateway(nodeInvocations, configState, gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
+			HandleRequest: nativeNodeGateway(nodeInvocations, configState, meetingTranscriptGateway(meetingArchive, gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
 				return handleControlRPCRequest(ctx, in, bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)
-			})),
+			}))),
 		})
 		if err != nil {
 			log.Fatalf("start gateway ws runtime: %v", err)
@@ -8558,6 +8618,8 @@ func handleControlRPCRequest(
 		taskService:       svc.tasks.service,
 		transcriptRepo:    transcriptRepo,
 		memoryIndex:       memoryIndex,
+		memoryProjection:  controlMemoryProjection,
+		memoryArchiveDir:  defaultSessionArchiveDir(),
 		configState:       configState,
 		tools:             tools,
 		pluginMgr:         pluginMgr,

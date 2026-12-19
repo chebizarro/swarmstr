@@ -54,6 +54,9 @@
     "mcp.remove",
     "mcp.test",
     "memory.compact",
+    "memory.forget",
+    "memory.intents.arm",
+    "memory.intents.cancel",
     "node.canvas.capability.refresh",
     "node.pair.request",
     "node.pair.verify",
@@ -119,6 +122,11 @@
       "id": "idiomatic-go.session-store-shape",
       "reason": "Session entry field names are idiomatic Go structs serialized with OpenClaw-compatible JSON keys.",
       "scope": "session persistence"
+    },
+    {
+      "id": "meeting-transcripts.opt-in-websocket",
+      "reason": "Archive read methods are advertised only when a provider is configured, and are not exposed over HTTP or Nostr control.",
+      "scope": "transcripts.list/get/export/status"
     }
   ]
 }
