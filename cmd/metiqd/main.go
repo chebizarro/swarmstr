@@ -4593,13 +4593,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if sessionID == "" {
 			sessionID = senderID
 		}
-		if sessionStore != nil {
-			se := sessionStore.GetOrNew(sessionID)
-			se.LastChannel = "nostr"
-			se.LastTo = senderID
-			if putErr := sessionStore.Put(sessionID, se); putErr != nil {
-				log.Printf("session store put failed session=%s: %v", sessionID, putErr)
-			}
+		if memory.SessionForgotten(memoryIndex, sessionID) {
+			return
 		}
 
 		// Per-session turn serialisation.  If the slot is busy, enqueue the
@@ -4684,6 +4679,15 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			})
 			log.Printf("dm session busy, queued: session=%s mode=%s queue_len=%d", sessionID, queueSettings.Mode, sessionDMQ.Len())
 			return
+		}
+
+		if sessionStore != nil {
+			se := sessionStore.GetOrNew(sessionID)
+			se.LastChannel = "nostr"
+			se.LastTo = senderID
+			if putErr := sessionStore.Put(sessionID, se); putErr != nil {
+				log.Printf("session store put failed session=%s: %v", sessionID, putErr)
+			}
 		}
 
 		// Queue-drain defer — registered BEFORE releaseTurnSlot so it runs
