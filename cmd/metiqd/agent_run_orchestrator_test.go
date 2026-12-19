@@ -487,3 +487,70 @@ func TestAgentRunControllerApplySessionsSpawn_UsesCapturedDependencies(t *testin
 		t.Fatalf("subagent record should not be tracked in alternate registry")
 	}
 }
+
+func TestManagedOperatorChatHistoryAndAbort(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		t.Run(fmt.Sprintf("abort=%t", abort), func(t *testing.T) {
+			ctrl, _, jobs, _ := newTestAgentRunController(t)
+			ctrl.operatorChat = true
+			ctrl.transcriptRepo = state.NewTranscriptRepository(newTestStore(), "terminal-chat")
+			ctrl.steering.runs = newChatAbortRegistry()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			ctrl.daemonCtx = ctx
+			started, finish := make(chan struct{}), make(chan struct{})
+			primary := runtimeFunc(func(ctx context.Context, _ agent.Turn) (agent.TurnResult, error) {
+				close(started)
+				select {
+				case <-finish:
+					return agent.TurnResult{Text: "durable reply"}, nil
+				case <-ctx.Done():
+					return agent.TurnResult{}, ctx.Err()
+				}
+			})
+			const run, session = "run-chat", "session-chat"
+			jobs.Begin(run, session)
+			req := methods.AgentRequest{SessionID: session, Message: "hello"}
+			done := make(chan agentJobSnapshot, 1)
+			if err := ctrl.launchManagedRun(run, req, primary, nil, nil, nil, jobs, func(job agentJobSnapshot, _ bool) { done <- job }); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if live := ctrl.steering.runs.projectedChatRun(session); live == nil || live.RunID != run {
+				t.Fatalf("run cannot be attached: %+v", live)
+			}
+			if err := ctrl.launchManagedRun("other", req, primary, nil, nil, nil, jobs, nil); err == nil {
+				t.Fatal("second operator run admitted to the same session")
+			}
+			if abort {
+				if !ctrl.steering.runs.Abort(session) {
+					t.Fatal("session abort did not reach run")
+				}
+			} else {
+				close(finish)
+			}
+			select {
+			case job := <-done:
+				if (job.Err != "") != abort {
+					t.Fatalf("unexpected run result: %+v", job)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			entries, err := ctrl.transcriptRepo.ListSessionAll(ctx, session)
+			if err != nil || len(entries) != map[bool]int{false: 2, true: 1}[abort] {
+				t.Fatalf("history after terminal: %+v; %v", entries, err)
+			}
+			for _, entry := range entries {
+				if entry.Meta["run_id"] != run {
+					t.Fatalf("entry lacks run fence: %+v", entry)
+				}
+			}
+		})
+	}
+}

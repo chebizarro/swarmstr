@@ -23,7 +23,13 @@ var gatewayCommands = []gatewayCommand{
 	{"models", "auth-status", "", methods.MethodModelsAuthStatus, "", "provider", "show model provider authentication status"},
 	{"tools", "profile", "permissions", methods.MethodToolsProfileGet, "", "agent_id", "show an agent's tool permission profile (read-only)"},
 	{"status", "gateway", "status", methods.MethodStatus, "", "", "show daemon status over gateway v4"},
-	{slash: "resume", summary: "terminal resume is deferred to 2.2b"},
+	{slash: "resume", summary: "resume the selected chat or switch to another session"},
+	{slash: "approve", summary: "decide a pending execution approval"},
+	{slash: "answer", summary: "answer a pending question"},
+	{slash: "steer", summary: "send input to the exact active run"},
+	{slash: "steer-now", summary: "request immediate admission of a queued input"},
+	{slash: "pending", summary: "list or recover your retired inputs"},
+	{slash: "dismiss", summary: "dismiss your retired inputs"},
 	{slash: "diff", summary: "no authorized workspace diff operation is available"},
 	{slash: "review", summary: "no authorized workspace review operation is available"},
 	{"diagnostics", "capabilities", "", methods.MethodDiagnosticsCapabilities, "", "", "show daemon diagnostics capabilities"},
@@ -57,7 +63,28 @@ func (c gatewayCommand) usage() string {
 	return line
 }
 
+type slashCallerKey struct{}
+type slashCaller struct {
+	call     func(context.Context, string, any) (json.RawMessage, error)
+	resume   func([]string) error
+	operator func() error
+}
+
 func (c gatewayCommand) run(ctx context.Context, args []string, out io.Writer) error {
+	active, inChat := ctx.Value(slashCallerKey{}).(slashCaller)
+	if c.slash == "resume" {
+		if !inChat {
+			return fmt.Errorf("/resume requires metiq chat (or use metiq chat --resume SESSION)")
+		}
+		return active.resume(args)
+	}
+	switch c.slash {
+	case "approve", "answer", "steer", "steer-now", "pending", "dismiss":
+		if !inChat {
+			return fmt.Errorf("/%s requires metiq chat", c.slash)
+		}
+		return active.operator()
+	}
 	if c.method == "" {
 		return fmt.Errorf("/%s unsupported: %s", c.slash, c.summary)
 	}
@@ -88,14 +115,23 @@ func (c gatewayCommand) run(ctx context.Context, args []string, out io.Writer) e
 		}
 		params[keys[i]] = value
 	}
-	endpoint, credential, err := resolveGatewayWSURL(*url, *token, *bootstrap)
-	if err != nil {
-		return err
-	}
 	// The deadline only bounds failures; a matching v4 response completes the request.
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	result, err := gatewayWSCall(ctx, endpoint, credential, c.method, params, methods.MethodDescriptor(c.method).Scope)
+	var result json.RawMessage
+	var err error
+	if inChat {
+		if *url != "" || *token != "" || *bootstrap != "" {
+			return fmt.Errorf("gateway flags are not accepted inside chat")
+		}
+		result, err = active.call(ctx, c.method, params)
+	} else {
+		endpoint, credential, resolveErr := resolveGatewayWSURL(*url, *token, *bootstrap)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		result, err = gatewayWSCall(ctx, endpoint, credential, c.method, params, methods.MethodDescriptor(c.method).Scope)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", c.method, err)
 	}
@@ -105,7 +141,7 @@ func (c gatewayCommand) run(ctx context.Context, args []string, out io.Writer) e
 }
 
 // dispatchSlash accepts tokenized input. A recognized unsupported command must
-// not fall through as chat text. The terminal front end is owned by 2.2b.
+// not fall through as chat text. Chat supplies its active gateway and resume callback.
 func dispatchSlash(ctx context.Context, args []string, out io.Writer) (bool, error) {
 	if len(args) != 0 {
 		for _, c := range gatewayCommands {

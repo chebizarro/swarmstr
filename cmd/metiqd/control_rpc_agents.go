@@ -11,6 +11,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/gateway/methods"
+	gatewayws "metiq/internal/gateway/ws"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
 )
@@ -91,6 +92,18 @@ func (h controlRPCHandler) handleAgentRPC(ctx context.Context, in nostruntime.Co
 		ctrl := currentAgentRunController()
 		if ctrl.jobs == nil {
 			ctrl.jobs = agentJobs
+		}
+		// Existing WS sessions have a durable chat timeline. Keep legacy
+		// stateless agent submissions and internal jobs on their old path.
+		if _, ws := gatewayws.ConnectionIDFromContext(ctx); ws && docsRepo != nil && h.deps.transcriptRepo != nil && h.deps.chatCancels != nil {
+			if _, lookupErr := docsRepo.GetSession(ctx, req.SessionID); lookupErr == nil {
+				ctrl.operatorChat = true
+				ctrl.transcriptRepo = h.deps.transcriptRepo
+				ctrl.steering.runs = h.deps.chatCancels
+			} else if !errors.Is(lookupErr, state.ErrNotFound) {
+				agentJobs.Finish(runID, "", lookupErr)
+				return nostruntime.ControlRPCResult{}, true, lookupErr
+			}
 		}
 		if err := ctrl.launchManagedRun(runID, req, rt, fallbackRuntimes, runtimeLabels, memoryIndex, agentJobs, nil); err != nil {
 			agentJobs.Finish(runID, "", err)

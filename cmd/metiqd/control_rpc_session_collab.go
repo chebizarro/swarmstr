@@ -52,6 +52,8 @@ func gatewayPrincipalCollabActor(principal gatewayws.ControlPrincipal) sessionco
 // their own handlers.
 var visibilityScopedSessionMethods = map[string]bool{
 	methods.MethodChatSend:                  true,
+	methods.MethodChatAbort:                 true,
+	methods.MethodAgent:                     true,
 	methods.MethodSessionsSend:              true,
 	methods.MethodSessionsSteer:             true,
 	methods.MethodSessionsAbort:             true,
