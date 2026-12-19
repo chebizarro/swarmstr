@@ -21,8 +21,10 @@ func TestChangedNIP51Wire(t *testing.T) {
 	kp := testutil.NewTestKeyPair(t)
 	pool := relaypool.NewPool()
 	defer pool.Close("test done")
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// The mock relay's OK and EOSE drive completion; the deadline only guards hangs.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
+	now := nostr.Now()
 	for _, tc := range []struct {
 		kind          int
 		d, tag, value string
@@ -35,7 +37,7 @@ func TestChangedNIP51Wire(t *testing.T) {
 		{KindKindMuteSet, "shared", "p", kp.PubKeyHex()}, // Legacy kind retains its own meaning.
 	} {
 		for _, value := range []string{"older", tc.value} {
-			created := nostr.Now() - 1
+			created := now - 1
 			if value == tc.value {
 				created++
 			}
@@ -51,7 +53,15 @@ func TestChangedNIP51Wire(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		got, err := Fetch(ctx, pool, []string{url}, kp.PubKeyHex(), tc.kind, tc.d)
+		// Fetch can return a partial result on its own 10s deadline. Keep
+		// the test watchdog earlier and reject that path even if it got an EVENT.
+		fetchCtx, stopFetch := context.WithTimeout(ctx, 9*time.Second)
+		got, err := Fetch(fetchCtx, pool, []string{url}, kp.PubKeyHex(), tc.kind, tc.d)
+		watchdogErr := fetchCtx.Err()
+		stopFetch()
+		if watchdogErr != nil {
+			t.Fatalf("kind %d: fetch did not complete before watchdog: %v", tc.kind, watchdogErr)
+		}
 		if err != nil || got.Kind != tc.kind || got.DTag != tc.d || len(got.Entries) != 1 || got.Entries[0].Tag != tc.tag || got.Entries[0].Value != tc.value {
 			t.Fatalf("kind %d: got %+v, %v", tc.kind, got, err)
 		}
