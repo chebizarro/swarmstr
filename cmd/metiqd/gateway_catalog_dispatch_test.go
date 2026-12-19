@@ -239,7 +239,7 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	for _, d := range descriptors {
 		expected[d.Name] = d
 	}
-	for _, name := range []string{methods.MethodPoll, methods.MethodSoulFactoryProvision, methods.MethodSoulFactorySuspend, "chat.inject", "sessions.patchMany", "exec.approvals.native.commit"} {
+	for _, name := range []string{methods.MethodPoll, methods.MethodSoulFactoryProvision, methods.MethodSoulFactorySuspend, "chat.inject", "exec.approvals.native.commit"} {
 		if _, isAdvertised := expected[name]; isAdvertised {
 			t.Errorf("unwired or deferred method %q is advertised", name)
 		}
@@ -273,6 +273,8 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 			}
 			if d.Name == methods.MethodSessionsMove {
 				client = dial(t, "operator", protocol.MethodScopeOperatorAdmin, protocol.MethodScopeOperatorWrite)
+			} else if d.Name == methods.MethodSessionsPatchMany {
+				client = dial(t, "operator", protocol.MethodScopeOperatorWrite)
 			} else if d.Scope == protocol.MethodScopeDynamic {
 				denied = node
 				denial = "METHOD_OPERATOR_ROLE_REQUIRED"
@@ -290,6 +292,22 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 				t.Fatalf("wrong scope/role: %v (%+v)", err, rejection)
 			}
 			payload, err := client.Call(ctx, d.Name, params)
+			if d.Name == methods.MethodSessionsPatchMany {
+				var invalid *metiqclient.GatewayError
+				if !errors.As(err, &invalid) || invalid.Code != string(protocol.ErrorCodeInvalidRequest) || dispatched.Load() != before+1 {
+					t.Fatalf("patchMany malformed request: %s, %v", payload, err)
+				}
+				_, err = client.Call(ctx, d.Name, json.RawMessage(`{"targets":[{"key":"a"}],"patch":{"sandboxMode":"off"}}`))
+				var forbidden *metiqclient.GatewayError
+				if !errors.As(err, &forbidden) || !strings.Contains(string(forbidden.Details), "METHOD_SCOPE_REQUIRED") || dispatched.Load() != before+1 {
+					t.Fatalf("privileged patch admitted: %v", err)
+				}
+				_, err = client.Call(ctx, d.Name, json.RawMessage(`{"targets":[{"key":"a"}],"patch":{"label":"renamed"}}`))
+				if err == nil || !strings.Contains(err.Error(), state.ErrSessionTransactionsUnsupported.Error()) || dispatched.Load() != before+2 {
+					t.Fatalf("relay-only fixture should fail closed: %v", err)
+				}
+				return
+			}
 			if success, ok := paritySuccess[d.Name]; ok {
 				var invalid *metiqclient.GatewayError
 				if !errors.As(err, &invalid) || invalid.Code != string(protocol.ErrorCodeInvalidRequest) || dispatched.Load() != before+1 {

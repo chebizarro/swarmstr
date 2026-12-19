@@ -3,8 +3,6 @@
   "captured_at": "2026-12-18",
   "accepted_missing_methods": [],
   "accepted_additional_methods": [
-    "operator.input.list",
-    "operator.input.resolve",
     "acp.dispatch",
     "acp.manager.status",
     "acp.peers",
@@ -63,6 +61,8 @@
     "node.pair.request",
     "node.pair.verify",
     "node.result",
+    "operator.input.list",
+    "operator.input.resolve",
     "plugins.registry.get",
     "plugins.registry.list",
     "plugins.registry.search",

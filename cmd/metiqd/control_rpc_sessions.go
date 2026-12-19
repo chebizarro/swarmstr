@@ -369,6 +369,9 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: result}, true, nil
+	case methods.MethodSessionsPatchMany:
+		result, err := h.patchManySessions(ctx, in)
+		return result, true, err
 	case methods.MethodSessionsPatch:
 		req, err := methods.DecodeSessionsPatchParams(in.Params)
 		if err != nil {
