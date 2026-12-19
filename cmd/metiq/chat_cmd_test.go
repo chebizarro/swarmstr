@@ -120,9 +120,14 @@ func runFixture(t *testing.T, cli *terminalChat, in io.Reader, signals <-chan os
 
 func TestTerminalChatStreamingNonTTYGolden(t *testing.T) {
 	events := []string{"chat", "tool.start", "tool.progress", "tool.result"}
-	cli, out, ui := terminalFixture(t, events, nil, func(p chatPeer, _ int) {
+	cli, out, ui := terminalFixture(t, events, []string{"openclaw.changes.list"}, func(p chatPeer, _ int) {
 		p.pushes(events...)
 		p.ack(p.read("chat.history"), chatEmpty)
+		review := p.read("openclaw.changes.list")
+		if string(review.Params) != `{"sessionKey":"s"}` {
+			t.Fatalf("review params: %s", review.Params)
+		}
+		p.ack(review, `{"files":[]}`)
 		req := p.read("agent")
 		if string(req.Params) != `{"message":"Hi","session_id":"s"}` {
 			t.Fatalf("agent params: %s", req.Params)
@@ -142,7 +147,7 @@ func TestTerminalChatStreamingNonTTYGolden(t *testing.T) {
 	if err := runFixture(t, cli, strings.NewReader("/diff\n/review\nHi\n"), nil); err != nil {
 		t.Fatal(err)
 	}
-	const want = "/diff unsupported: no authorized workspace diff operation is available\n/review unsupported: no authorized workspace review operation is available\n[draft +] wrong\n[tool.start] lookup \n[tool.progress] lookup \n[tool.result] lookup done\n[draft replace] \n[draft +] Hello\n"
+	const want = "/diff unsupported: no authorized workspace diff operation is available\n{\n  \"files\": []\n}\n[draft +] wrong\n[tool.start] lookup \n[tool.progress] lookup \n[tool.result] lookup done\n[draft replace] \n[draft +] Hello\n"
 	if out.String() != "Hello!\n" || ui.String() != want {
 		t.Fatalf("stdout=%q\nstderr=%q", out, ui)
 	}

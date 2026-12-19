@@ -25,6 +25,7 @@
   $('new-session-btn').addEventListener('click', () => {
     leaveOperatorView();
     cancelSessionHistory();
+    resetChatOperator();
     sessionID = null;
     localStorage.removeItem('metiq_session');
     mainView = 'chat';

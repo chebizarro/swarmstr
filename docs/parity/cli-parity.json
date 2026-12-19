@@ -177,7 +177,8 @@
       "name": "sessions",
       "reference_source": "core",
       "status": "implemented",
-      "metiq_entry": "cmd/metiq/registry.go"
+      "metiq_entry": "cmd/metiq/registry.go",
+      "rationale": "Includes gateway steering, retired inputs, reactions, file stat/assets, placement move, terminal start, companion, and workspace file-state review. Connection-bound download/preview leases are Web UI only; there is no workspace diff."
     },
     {
       "name": "acp",
@@ -355,13 +356,16 @@
       "name": "chat",
       "reference_source": "subcli",
       "status": "deviation",
-      "rationale": "OpenClaw local terminal chat UI is not the Metiq Web UI or gateway chat API."
+      "metiq_command": "chat",
+      "metiq_entry": "cmd/metiq/chat_cmd.go",
+      "rationale": "Metiq has streaming gateway terminal chat with slash controls; it does not implement the full OpenClaw terminal UI."
     },
     {
       "name": "cron",
       "reference_source": "subcli",
       "status": "implemented",
-      "metiq_entry": "cmd/metiq/registry.go"
+      "metiq_entry": "cmd/metiq/registry.go",
+      "rationale": "Gateway run history selects an exact run ID; acknowledgment is guarded by the exact failure timestamp and confirmation."
     },
     {
       "name": "automations",
@@ -435,7 +439,8 @@
       "name": "plugins",
       "reference_source": "subcli",
       "status": "implemented",
-      "metiq_entry": "cmd/metiq/registry.go"
+      "metiq_entry": "cmd/metiq/registry.go",
+      "rationale": "Gateway inspection covers installed plugins, not remote package inspection."
     },
     {
       "name": "channels",
@@ -465,7 +470,8 @@
       "name": "skills",
       "reference_source": "subcli",
       "status": "implemented",
-      "metiq_entry": "cmd/metiq/registry.go"
+      "metiq_entry": "cmd/metiq/registry.go",
+      "rationale": "Gateway library list/read/save/mutate/activate/import are available; the staged archive upload protocol has no CLI wrapper."
     },
     {
       "name": "update",

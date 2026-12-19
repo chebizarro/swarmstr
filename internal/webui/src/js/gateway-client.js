@@ -15,7 +15,9 @@
       }
       const descriptor = gatewayMethodDescriptors.get(method);
       if (descriptor && descriptor.scope && descriptor.scope !== 'dynamic' && descriptor.scope !== 'node') {
-        const allowed = gatewayScopes.has(descriptor.scope) || (descriptor.scope === 'operator.read' && gatewayScopes.has('operator.write'));
+        const allowed = gatewayScopes.has(descriptor.scope) ||
+          (descriptor.scope === 'operator.read' && gatewayScopes.has('operator.write')) ||
+          (descriptor.scope === 'operator.sessions.read' && (gatewayScopes.has('operator.read') || gatewayScopes.has('operator.write')));
         if (!allowed) {
           reject({ code: 'PERMISSION', message: 'missing scope: ' + descriptor.scope });
           return;
@@ -55,6 +57,7 @@
       return;
     }
     handleOperatorEvent(event);
+    handleParityOperatorEvent(event, payload);
     switch (event) {
       case 'agent.status':
         if (payload) {
@@ -253,7 +256,7 @@
                 if (!Array.isArray(descriptors) || descriptors.length === 0) throw new Error('gateway does not advertise method descriptors');
                 gatewayMethodDescriptors = new Map(descriptors.filter(item => item && item.name).map(item => [item.name, item]));
                 gatewayScopes = new Set((hello.auth && hello.auth.scopes) || []);
-                const wanted = ['chat', 'agent.status', 'tool.start', 'tool.progress', 'tool.result', 'tool.error', 'exec.approval.requested', 'exec.approval.resolved', 'plugin.approval.requested', 'plugin.approval.resolved', 'config.updated', 'channel.message', 'node.invoke.progress', 'session.typing', 'session.suggestion', 'session.placement', 'sessions.changed', 'session.operation', 'session.tool', 'question.requested', 'question.resolved', 'task', 'task.suggestion', 'board.changed', 'mcp.app.viewCreated'];
+                const wanted = ['chat', 'agent.status', 'tool.start', 'tool.progress', 'tool.result', 'tool.error', 'exec.approval.requested', 'exec.approval.resolved', 'plugin.approval.requested', 'plugin.approval.resolved', 'config.updated', 'channel.message', 'node.invoke.progress', 'session.typing', 'session.suggestion', 'session.placement', 'sessions.changed', 'session.operation', 'session.tool', 'question.requested', 'question.resolved', 'task', 'task.suggestion', 'board.changed', 'mcp.app.viewCreated', 'cron.result', 'session.reaction'];
                 const events = wanted.filter(name => advertised.has(name));
                 await callMethod('events.subscribe', { events });
                 if (ws !== socket) return;
@@ -321,6 +324,7 @@
       ws = null;
       connected = false;
       cancelSessionHistory();
+      resetChatOperator();
       if (Object.hasOwn(operatorRoutes, mainView)) openManagementView(mainView);
       gatewayMethodDescriptors = new Map();
       gatewayScopes = new Set();
