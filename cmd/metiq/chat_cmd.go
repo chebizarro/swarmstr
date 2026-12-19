@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -82,16 +81,18 @@ type terminalChat struct {
 	out, ui     io.Writer
 	backoff     time.Duration
 
-	client    *metiqclient.Client
-	features  metiqclient.FeatureSet
-	history   *metiqclient.ChatHistory
-	lastEntry string
-	active    string
-	preview   metiqclient.ChatPreview
-	completed map[string]string // run ID -> terminal text, or empty for non-success
-	seen      map[string]bool   // durable entry IDs, independent of the live run stream
-	approvals map[string]chatApproval
-	questions map[string]chatQuestion
+	client     *metiqclient.Client
+	features   metiqclient.FeatureSet
+	history    *metiqclient.ChatHistory
+	lastEntry  string
+	active     string
+	preview    metiqclient.ChatPreview
+	completed  map[string]string // run ID -> terminal text, or empty for non-success
+	seen       map[string]bool   // durable entry IDs, independent of the live run stream
+	approvals  map[string]chatApproval
+	questions  map[string]chatQuestion
+	secretMode chatSecretMode
+	readSecret func(context.Context) (string, error)
 }
 
 func (t *terminalChat) allowed(method string) bool {
@@ -123,33 +124,23 @@ type chatLine struct {
 	eof  bool
 }
 
-// A reader may be blocked on terminal input when the user exits. The process
-// owns stdin; closing it here would also break callers embedding this command.
-func chatLines(ctx context.Context, in io.Reader) <-chan chatLine {
-	lines := make(chan chatLine)
-	go func() {
-		defer close(lines)
-		s := bufio.NewScanner(in)
-		s.Buffer(make([]byte, 4096), 1<<20)
-		for s.Scan() {
-			select {
-			case lines <- chatLine{text: s.Text()}:
-			case <-ctx.Done():
-				return
-			}
-		}
-		select {
-		case lines <- chatLine{eof: true, err: s.Err()}:
-		case <-ctx.Done():
-		}
-	}()
-	return lines
-}
-
 func (t *terminalChat) run(ctx context.Context, in io.Reader, signals <-chan os.Signal) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	lines := chatLines(ctx, in)
+	mode := t.secretMode
+	if mode == nil && t.tty {
+		if f, ok := in.(*os.File); ok {
+			mode = terminalSecretMode(f)
+		}
+	}
+	input := newChatInput(ctx, in, mode)
+	var lines <-chan chatLine
+	t.readSecret = func(ctx context.Context) (string, error) {
+		return input.secret(ctx, signals, func() {
+			fmt.Fprint(t.ui, "Answer JSON (hidden): ")
+		}, func() { fmt.Fprintln(t.ui) })
+	}
+	defer func() { t.readSecret = nil }()
 	t.seen, t.completed = make(map[string]bool), make(map[string]string)
 	var queued *chatLine
 	var eof, interrupted bool
@@ -161,7 +152,7 @@ func (t *terminalChat) run(ctx context.Context, in io.Reader, signals <-chan os.
 		if err == nil {
 			t.client, t.features = c, c.Features()
 			var ready bool
-			ready, err = t.follow(ctx, &lines, &queued, signals, &eof, &interrupted)
+			ready, err = t.follow(ctx, input, &lines, &queued, signals, &eof, &interrupted)
 			state := c.State()
 			c.Close()
 			if err == nil {
@@ -217,7 +208,7 @@ func chatReconnectable(err error) bool {
 		errors.As(err, &netErr) && netErr.Timeout()
 }
 
-func (t *terminalChat) follow(ctx context.Context, lines *<-chan chatLine, queued **chatLine, signals <-chan os.Signal, eof, interrupted *bool) (bool, error) {
+func (t *terminalChat) follow(ctx context.Context, owner *chatInput, lines *<-chan chatLine, queued **chatLine, signals <-chan os.Signal, eof, interrupted *bool) (bool, error) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	names := []string{"chat"}
@@ -279,6 +270,9 @@ func (t *terminalChat) follow(ctx context.Context, lines *<-chan chatLine, queue
 			line := **queued
 			*queued = nil
 			if err := t.input(ctx, line.text); err != nil {
+				if errors.Is(err, errChatSecretInterrupted) {
+					return true, nil
+				}
 				t.notice("%s", err)
 				return true, err
 			}
@@ -287,9 +281,8 @@ func (t *terminalChat) follow(ctx context.Context, lines *<-chan chatLine, queue
 			}
 			continue
 		}
-		input := *lines
-		if *queued != nil {
-			input = nil
+		if *lines == nil && !*eof && *queued == nil {
+			*lines = owner.line(ctx)
 		}
 		select {
 		case <-ctx.Done():
@@ -324,8 +317,9 @@ func (t *terminalChat) follow(ctx context.Context, lines *<-chan chatLine, queue
 			if err := t.handleEvents(ctx, ev, sub.Events, &runFailed); err != nil {
 				return true, err
 			}
-		case line, ok := <-input:
-			if !ok || line.eof {
+		case line := <-*lines:
+			*lines = nil
+			if line.eof {
 				if line.err != nil {
 					return true, line.err
 				}
@@ -339,6 +333,9 @@ func (t *terminalChat) follow(ctx context.Context, lines *<-chan chatLine, queue
 			}
 			wasIdle := t.active == ""
 			if err := t.input(ctx, line.text); err != nil {
+				if errors.Is(err, errChatSecretInterrupted) {
+					return true, nil
+				}
 				t.notice("%s", err)
 				if !t.client.State().Connected || !t.tty && !strings.HasPrefix(strings.TrimSpace(line.text), "/") {
 					if !t.client.State().Connected {

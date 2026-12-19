@@ -306,3 +306,39 @@ func TestTerminalChatPagedCatchUp(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminalChatSecretAnswer(t *testing.T) {
+	const pending = `{"questions":[{"id":"q1","sessionKey":"s","status":"pending","questions":[{"questionId":"secret","question":"Value?","isSecret":true}]}]}`
+	cli, out, ui := terminalFixture(t, []string{"chat"}, []string{"question.list", "question.resolve"}, func(p chatPeer, _ int) {
+		p.pushes("chat")
+		p.ack(p.read("chat.history"), chatActive)
+		p.ack(p.read("question.list"), pending)
+		req := p.read("question.resolve")
+		if string(req.Params) != `{"answers":{"answers":{"secret":["fake-value"]}},"id":"q1"}` {
+			t.Error("wrong secret answer payload")
+		}
+		p.ack(req, `{}`)
+		p.ack(p.read("question.list"), `{"questions":[]}`)
+		p.push("chat", chatFinal)
+		p.ack(p.read("chat.history"), chatCommitted)
+		p.awaitExit()
+	})
+	cli.tty = true
+	modes := make(chan string, 2)
+	cli.secretMode = func() (func() error, error) {
+		modes <- "hidden"
+		return func() error { modes <- "restored"; return nil }, nil
+	}
+	in := strings.NewReader("/answer q1 {\"secret\":[\"rejected-inline\"]}\n/answer q1\n{\"secret\":[\"fake-value\"]}\n")
+	if err := runFixture(t, cli, in, nil); err != nil {
+		t.Fatal(err)
+	}
+	close(modes)
+	if first, second := <-modes, <-modes; first != "hidden" || second != "restored" {
+		t.Fatalf("mode transitions: %q, %q", first, second)
+	}
+	if strings.Contains(out.String()+ui.String(), "fake-value") || strings.Contains(ui.String(), "rejected-inline") ||
+		!strings.Contains(ui.String(), "do not enter secret answers inline") || !strings.Contains(ui.String(), "Answer JSON (hidden):") {
+		t.Fatal("secret answer was displayed or prompt guidance was missing")
+	}
+}
