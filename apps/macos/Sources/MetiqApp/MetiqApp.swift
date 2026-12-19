@@ -73,10 +73,18 @@ struct DesktopApp: App {
         Window("Metiq Diagnostics", id: "diagnostics") {
             if let store = delegate.store { Diagnostics(store: store).frame(minWidth: 420, minHeight: 280) }
         }
+        #if METIQ_EXPERIMENTAL_RELAY_CHAT
+        Window("Experimental Relay Chat", id: "relay-chat") {
+            if let store = delegate.store { RelayChatWindow(identity: store.identity).id(store.profileID) }
+        }
+        #endif
         MenuBarExtra("Metiq", systemImage: "bubble.left.and.bubble.right") {
             Text(delegate.store?.phase.rawValue ?? "Profiles Unavailable")
             Button("Open Metiq") { activate("main") }
             Button("Diagnostics…") { activate("diagnostics") }
+#if METIQ_EXPERIMENTAL_RELAY_CHAT
+            Button("Experimental Relay Chat…") { activate("relay-chat") }
+#endif
             SettingsLink { Text("Settings…") }.keyboardShortcut(",")
             Divider()
             Button("Quit Metiq") { NSApp.terminate(nil) }.keyboardShortcut("q")
