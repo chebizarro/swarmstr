@@ -187,6 +187,9 @@ func profileMetadataValidationFailure(ev nostr.Event, expectedAuthor nostr.PubKe
 	if !ev.VerifySignature() {
 		return "invalid_signature"
 	}
+	if ev.CreatedAt <= 0 {
+		return "created_at_invalid"
+	}
 	if timestampTooFarFuture(int64(ev.CreatedAt), time.Now(), inboundEventMaxFutureSkew) {
 		return "created_at_future"
 	}
@@ -222,7 +225,8 @@ func (pp *ProfilePublisher) publishIfNeeded() {
 		if reason := profileMetadataValidationFailure(ev, pp.pubkey); reason != "" {
 			continue
 		}
-		if best == nil || ev.CreatedAt > best.CreatedAt {
+		if best == nil || ev.CreatedAt > best.CreatedAt ||
+			(ev.CreatedAt == best.CreatedAt && ev.ID.Hex() < best.ID.Hex()) {
 			cp := ev
 			best = &cp
 		}
@@ -236,6 +240,14 @@ func (pp *ProfilePublisher) publishIfNeeded() {
 
 	// Merge desired fields into existing.
 	merged := mergeProfileFields(existing, desired)
+	var imageTags nostr.Tags
+	if best != nil {
+		oldPicture, _ := existing["picture"].(string)
+		oldBanner, _ := existing["banner"].(string)
+		picture, _ := merged["picture"].(string)
+		banner, _ := merged["banner"].(string)
+		imageTags = profileImageTags(profileImageTags(best.Tags, oldPicture, oldBanner), picture, banner)
+	}
 	mergedHash := profileHash(merged)
 
 	// Skip if nothing changed and we've published this profile before.
@@ -249,6 +261,7 @@ func (pp *ProfilePublisher) publishIfNeeded() {
 	evt := nostr.Event{
 		Kind:      0,
 		Content:   string(content),
+		Tags:      imageTags,
 		CreatedAt: nostr.Timestamp(time.Now().Unix()),
 	}
 	if err := pp.keyer.SignEvent(pp.ctx, &evt); err != nil {

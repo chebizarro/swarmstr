@@ -9,6 +9,52 @@ import (
 	"metiq/internal/testutil"
 )
 
+func TestChangedNIP51Wire(t *testing.T) {
+	url := testutil.NewTestRelay(t)
+	kp := testutil.NewTestKeyPair(t)
+	pool := nostr.NewPool()
+	defer pool.Close("test done")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, tc := range []struct {
+		kind          int
+		d, tag, value string
+	}{
+		{KindMuteSet, "shared", "word", "spam"},
+		{KindSubscribedMuteSets, "", "a", "30029:" + kp.PubKeyHex() + ":shared"},
+		{KindFavoriteFollowSets, "", "a", "30000:" + kp.PubKeyHex() + ":favorites"},
+		{KindInstalledSlashCommands, "", "a", "31992:" + kp.PubKeyHex() + ":help"},
+		{KindMediaFollows, "", "p", kp.PubKeyHex()},      // 10020 is not a favorite-list fallback.
+		{KindKindMuteSet, "shared", "p", kp.PubKeyHex()}, // Legacy kind retains its own meaning.
+	} {
+		for _, value := range []string{"older", tc.value} {
+			created := nostr.Now() - 1
+			if value == tc.value {
+				created++
+			}
+			tags := nostr.Tags{{tc.tag, value}}
+			if tc.d != "" {
+				tags = append(tags, nostr.Tag{"d", tc.d})
+			}
+			ev := nostr.Event{Kind: nostr.Kind(tc.kind), CreatedAt: created, Tags: tags}
+			if err := kp.Keyer.SignEvent(ctx, &ev); err != nil {
+				t.Fatal(err)
+			}
+			relay, err := pool.EnsureRelay(url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := relay.Publish(ctx, ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := Fetch(ctx, pool, []string{url}, kp.PubKeyHex(), tc.kind, tc.d)
+		if err != nil || got.Kind != tc.kind || got.DTag != tc.d || len(got.Entries) != 1 || got.Entries[0].Tag != tc.tag || got.Entries[0].Value != tc.value {
+			t.Fatalf("kind %d: got %+v, %v", tc.kind, got, err)
+		}
+	}
+}
+
 // ─── Publish + Fetch round-trip ─────────────────────────────────────────────
 
 func TestPublishAndFetch_RoundTrip(t *testing.T) {

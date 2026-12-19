@@ -159,12 +159,12 @@ func TestDispatchCurrentMethodsAndDropsStaleAdvertisement(t *testing.T) {
 		t.Fatalf("supportedmethods result=%v err=%v", result, err)
 	}
 	for _, method := range SupportedMethods {
-		if method == "supportedmethods" || method == "listdisallowedkinds" {
+		if method == "supportedmethods" {
 			t.Fatalf("non-current method %q is advertised", method)
 		}
 	}
-	if _, err := h.Dispatch(ctx, "listdisallowedkinds", nil); err == nil {
-		t.Fatal("stale listdisallowedkinds should be unsupported")
+	if result, err := h.Dispatch(ctx, "listdisallowedkinds", nil); err != nil || len(result.([]int)) != 1 || result.([]int)[0] != 1 {
+		t.Fatalf("listdisallowedkinds = %v, %v", result, err)
 	}
 }
 
@@ -217,6 +217,60 @@ func rawParams(t *testing.T, values ...any) []json.RawMessage {
 	return out
 }
 
+func TestChangedMethodsAuthorizedWire(t *testing.T) {
+	const url = "https://relay.example/manage"
+	ctx := t.Context()
+	admin := keyer(t)
+	pk, err := admin.GetPublicKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHandler(NewMemoryStore(pk.Hex()), url)
+	id := strings.Repeat("a", 64)
+	for _, step := range []struct{ method, params, want string }{
+		{"allowevent", `["` + id + `","ok"]`, `true`},
+		{"listallowedevents", `[]`, `[{"id":"` + id + `","reason":"ok"}]`},
+		{"unallowevent", `["` + id + `"]`, `true`},
+		{"listbannedevents", `[]`, `[]`},
+		{"banevent", `["` + id + `"]`, `true`},
+		{"unbanevent", `["` + id + `","reviewed"]`, `true`},
+		{"listbannedevents", `[]`, `[]`},
+		{"listallowedevents", `[]`, `[]`},
+		{"createclaim", `["invite"]`, `true`},
+		{"listclaims", `[]`, `["invite"]`},
+		{"deleteclaim", `["invite"]`, `true`},
+		{"listclaims", `[]`, `[]`},
+		{"disallowkind", `[1]`, `true`},
+		{"listdisallowedkinds", `[]`, `[1]`},
+	} {
+		body := []byte(`{"method":"` + step.method + `","params":` + step.params + `}`)
+		for _, authorized := range []bool{false, true} {
+			signer := admin
+			if !authorized {
+				signer = keyerFromHex(t, strings.Repeat("2", 64))
+			}
+			_, header, err := nip98.Build(ctx, signer, nip98.BuildOptions{Method: http.MethodPost, URL: url, Body: body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+			req.Header.Set("Content-Type", ContentType)
+			req.Header.Set("Authorization", header)
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			if !authorized {
+				if rr.Code != http.StatusForbidden {
+					t.Fatalf("%s: nonadmin status %d", step.method, rr.Code)
+				}
+				continue
+			}
+			if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"result":`+step.want+`}` {
+				t.Fatalf("%s: status=%d body=%s", step.method, rr.Code, rr.Body.String())
+			}
+		}
+	}
+}
+
 func TestHandlerAuthorized(t *testing.T) {
 	body := []byte(`{"method":"supportedmethods","params":[]}`)
 	adminKeyer := keyer(t)
@@ -236,7 +290,7 @@ func TestHandlerAuthorized(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
-	if !bytes.Contains(rr.Body.Bytes(), []byte("banpubkey")) || bytes.Contains(rr.Body.Bytes(), []byte("listdisallowedkinds")) {
+	if !bytes.Contains(rr.Body.Bytes(), []byte("banpubkey")) || !bytes.Contains(rr.Body.Bytes(), []byte("listdisallowedkinds")) {
 		t.Fatalf("unexpected body %s", rr.Body.String())
 	}
 }

@@ -27,30 +27,33 @@ import (
 
 // Kind constants for current NIP-51 standard lists and sets.
 const (
-	KindFollowList       = 3
-	KindMuteList         = 10000
-	KindPinList          = 10001
-	KindRelayList        = 10002
-	KindBookmarks        = 10003
-	KindCommunities      = 10004
-	KindPublicChats      = 10005
-	KindBlockedRelays    = 10006
-	KindSearchRelays     = 10007
-	KindProfileBadges    = 10008
-	KindSimpleGroups     = 10009
-	KindRelayFeeds       = 10012
-	KindPrivateRelays    = 10013
-	KindInterests        = 10015
-	KindGitAuthors       = 10017
-	KindGitRepositories  = 10018
-	KindMediaFollows     = 10020
-	KindEmojis           = 10030
-	KindDMRelays         = 10050
-	KindFavoritePodcasts = 10054
-	KindBlossomServers   = 10063
-	KindAuthoredPodcasts = 10064
-	KindGoodWikiAuthors  = 10101
-	KindGoodWikiRelays   = 10102
+	KindFollowList             = 3
+	KindMuteList               = 10000
+	KindPinList                = 10001
+	KindRelayList              = 10002
+	KindBookmarks              = 10003
+	KindCommunities            = 10004
+	KindPublicChats            = 10005
+	KindBlockedRelays          = 10006
+	KindSearchRelays           = 10007
+	KindProfileBadges          = 10008
+	KindSimpleGroups           = 10009
+	KindRelayFeeds             = 10012
+	KindPrivateRelays          = 10013
+	KindInterests              = 10015
+	KindGitAuthors             = 10017
+	KindGitRepositories        = 10018
+	KindMediaFollows           = 10020
+	KindFavoriteFollowSets     = 10021
+	KindSubscribedMuteSets     = 10026
+	KindInstalledSlashCommands = 10992
+	KindEmojis                 = 10030
+	KindDMRelays               = 10050
+	KindFavoritePodcasts       = 10054
+	KindBlossomServers         = 10063
+	KindAuthoredPodcasts       = 10064
+	KindGoodWikiAuthors        = 10101
+	KindGoodWikiRelays         = 10102
 
 	KindPeopleList       = 30000 // Alias for follow sets / categorized people lists.
 	KindFollowSet        = 30000
@@ -63,6 +66,7 @@ const (
 	KindKindMuteSet      = 30007
 	KindBadgeSet         = 30008
 	KindInterestSet      = 30015
+	KindMuteSet          = 30029 // Shareable mute set; distinct from kind 30007.
 	KindEmojiSet         = 30030
 	KindReleaseSet       = 30063
 	KindAppCurationSet   = 30267
@@ -231,6 +235,9 @@ func validationFailure(ev nostr.Event, expectedAuthor nostr.PubKey, expectedKind
 	if !ev.VerifySignature() {
 		return "invalid_signature"
 	}
+	if ev.CreatedAt <= 0 {
+		return "created_at_invalid"
+	}
 	if ev.CreatedAt > nostr.Now()+nostr.Timestamp(600) {
 		return "created_at_future"
 	}
@@ -263,7 +270,8 @@ func Fetch(ctx context.Context, pool *nostr.Pool, relays []string, pubkey string
 			log.Printf("nip51.Fetch: dropped invalid event reason=%s", reason)
 			continue
 		}
-		if best == nil || re.Event.CreatedAt > best.CreatedAt {
+		if best == nil || re.Event.CreatedAt > best.CreatedAt ||
+			(re.Event.CreatedAt == best.CreatedAt && re.Event.ID.Hex() < best.ID.Hex()) {
 			ev := re.Event
 			best = &ev
 		}

@@ -38,13 +38,20 @@ type ManagementStore interface {
 	ListEventsNeedingModeration(context.Context) ([]Entry, error)
 	BanEvent(context.Context, string, string) error
 	AllowEvent(context.Context, string, string) error
+	UnallowEvent(context.Context, string, string) error
+	UnbanEvent(context.Context, string, string) error
+	ListAllowedEvents(context.Context) ([]Entry, error)
 	ListBannedEvents(context.Context) ([]Entry, error)
+	CreateClaim(context.Context, string) error
+	DeleteClaim(context.Context, string) error
+	ListClaims(context.Context) ([]string, error)
 	ChangeRelayName(context.Context, string) error
 	ChangeRelayDescription(context.Context, string) error
 	ChangeRelayIcon(context.Context, string) error
 	AllowKind(context.Context, int) error
 	DisallowKind(context.Context, int) error
 	ListAllowedKinds(context.Context) ([]int, error)
+	ListDisallowedKinds(context.Context) ([]int, error)
 	BlockIP(context.Context, string, string) error
 	UnblockIP(context.Context, string) error
 	ListBlockedIPs(context.Context) ([]Entry, error)
@@ -54,6 +61,8 @@ type MemoryStore struct {
 	mu sync.RWMutex
 
 	bannedPubKeys, allowedPubKeys, bannedEvents, moderationEvents, blockedIPs map[string]string
+	allowedEvents                                                             map[string]string
+	claims                                                                    map[string]struct{}
 	allowedKinds, disallowedKinds                                             map[int]struct{}
 	roles                                                                     map[string]Role
 	roleAssignments                                                           map[string]map[string]struct{}
@@ -242,16 +251,63 @@ func (s *MemoryStore) BanEvent(_ context.Context, v, r string) error {
 	defer s.mu.Unlock()
 	s.initLocked()
 	s.bannedEvents[v] = r
+	delete(s.allowedEvents, v)
 	delete(s.moderationEvents, v)
 	return nil
 }
-func (s *MemoryStore) AllowEvent(_ context.Context, v, _ string) error {
+func (s *MemoryStore) AllowEvent(_ context.Context, v, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initLocked()
+	if s.allowedEvents == nil {
+		s.allowedEvents = make(map[string]string)
+	}
+	s.allowedEvents[v] = reason
 	delete(s.bannedEvents, v)
 	delete(s.moderationEvents, v)
 	return nil
+}
+func (s *MemoryStore) UnallowEvent(_ context.Context, id, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.allowedEvents, id)
+	return nil
+}
+func (s *MemoryStore) UnbanEvent(_ context.Context, id, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.bannedEvents, id)
+	return nil
+}
+func (s *MemoryStore) ListAllowedEvents(context.Context) ([]Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return entries(s.allowedEvents, "id"), nil
+}
+func (s *MemoryStore) CreateClaim(_ context.Context, claim string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.claims == nil {
+		s.claims = make(map[string]struct{})
+	}
+	s.claims[claim] = struct{}{}
+	return nil
+}
+func (s *MemoryStore) DeleteClaim(_ context.Context, claim string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.claims, claim)
+	return nil
+}
+func (s *MemoryStore) ListClaims(context.Context) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.claims))
+	for claim := range s.claims {
+		out = append(out, claim)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 func (s *MemoryStore) ListBannedEvents(context.Context) ([]Entry, error) {
 	s.mu.RLock()
@@ -296,6 +352,11 @@ func (s *MemoryStore) ListAllowedKinds(context.Context) ([]int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return kinds(s.allowedKinds), nil
+}
+func (s *MemoryStore) ListDisallowedKinds(context.Context) ([]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return kinds(s.disallowedKinds), nil
 }
 func (s *MemoryStore) BlockIP(_ context.Context, ip, r string) error {
 	s.mu.Lock()

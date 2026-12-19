@@ -143,7 +143,7 @@ var NostrCommentDef = agent.ToolDefinition{
 			},
 			"root_kind": {
 				Type:        "number",
-				Description: "Kind of the root event (e.g. 1, 30023).",
+				Description: "Kind of the root event (e.g. 1, 30023). Defaults to 1.",
 			},
 			"root_relay": {
 				Type:        "string",
@@ -151,11 +151,19 @@ var NostrCommentDef = agent.ToolDefinition{
 			},
 			"parent_id": {
 				Type:        "string",
-				Description: "Hex ID of the direct parent event if this is a nested reply. Omit for top-level comments.",
+				Description: "Hex ID of the immediate parent kind-1111 comment. Omit for a direct reply to the root.",
+			},
+			"root_pubkey": {
+				Type:        "string",
+				Description: "Hex author pubkey of the root event, when known.",
+			},
+			"parent_pubkey": {
+				Type:        "string",
+				Description: "Hex author pubkey of the immediate parent comment, when known.",
 			},
 			"content": {
 				Type:        "string",
-				Description: "Comment text (markdown supported).",
+				Description: "Plaintext comment.",
 			},
 			"relays": {
 				Type:        "array",

@@ -54,6 +54,8 @@ type BoundProfile struct {
 	EventID   string
 	CreatedAt nostr.Timestamp
 	Content   ProfileContent
+	// ImageMetadata contains only imeta tags matching the profile's picture or banner.
+	ImageMetadata nostr.Tags
 }
 
 // selectIdentityBoundProfile picks the newest signature-valid kind:0 event whose
@@ -126,10 +128,11 @@ func FetchIdentityBoundProfile(ctx context.Context, pool *nostr.Pool, relays []s
 	content, _ := ParseProfileContent(best.Content)
 
 	return BoundProfile{
-		PubKey:    best.PubKey,
-		EventID:   best.ID.Hex(),
-		CreatedAt: best.CreatedAt,
-		Content:   content,
+		PubKey:        best.PubKey,
+		EventID:       best.ID.Hex(),
+		CreatedAt:     best.CreatedAt,
+		Content:       content,
+		ImageMetadata: profileImageTags(best.Tags, content.Picture, content.Banner),
 	}, true, nil
 }
 
