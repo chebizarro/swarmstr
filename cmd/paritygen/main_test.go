@@ -94,7 +94,7 @@ func TestGatewayTriageMethodOverride(t *testing.T) {
 		CategoryValues:   []string{"implement", "defer", "accepted-deviation"},
 		Groups:           []triageGroup{{ID: "sessions", Prefixes: []string{"sessions"}, Category: "implement", Rationale: "catalog"}},
 		MethodCategories: map[string]string{"sessions.fixtureDeferred": "defer", "chat.inject": "accepted-deviation"},
-		MethodNotes:      map[string]string{"sessions.fixtureDeferred": "fixture deferred method", "chat.inject": "bypasses ingress"},
+		MethodNotes:      map[string]string{"sessions.fixtureDeferred": "no multi-session transaction", "chat.inject": "bypasses ingress"},
 	}
 	snapshot, _, err := buildGatewaySnapshot(descriptors, sourceMetadata{}, "", cfg)
 	if err != nil {
