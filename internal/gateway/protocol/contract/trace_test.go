@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"metiq/internal/gateway/methods"
+	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/protocol/contractfixture"
 	"metiq/pkg/metiqclient"
 )
@@ -67,8 +70,22 @@ func sameJSON(a, b json.RawMessage) bool {
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
-func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen map[string]chan struct{}, swift bool) error {
+func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen map[string]chan struct{}, native bool) error {
+	methodsOnSocket := []string{}
+	for _, s := range steps {
+		if s.Op == "expect" && s.Method != "connect" {
+			methodsOnSocket = append(methodsOnSocket, s.Method)
+		}
+	}
 	ids := map[string]string{}
+	descriptors := methods.MethodDescriptors(methodsOnSocket)
+	for i := range descriptors {
+		// The fixture deliberately sends unsupported cancel through to the
+		// server instead of treating its advertised name as implementation.
+		if descriptors[i].Name == "node.invoke.cancel" || descriptors[i].Name == "events.subscribe" && slices.Contains(methodsOnSocket, "node.pending.pull") {
+			descriptors[i].Scope = protocol.MethodScopeNode
+		}
+	}
 	for i, s := range steps {
 		var err error
 		switch s.Op {
@@ -80,7 +97,7 @@ func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen
 				Params           json.RawMessage
 			}
 			err = func() error {
-				if !swift {
+				if !native {
 					return wsjson.Read(ctx, ws, &req)
 				}
 				kind, raw, err := ws.Read(ctx)
@@ -90,7 +107,7 @@ func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen
 				if kind != websocket.MessageText {
 					return fmt.Errorf("request was not a text frame")
 				}
-				if err := validateSwiftRequest(raw, s.Method); err != nil {
+				if err := validateNativeRequest(raw, s.Method); err != nil {
 					return err
 				}
 				return json.Unmarshal(raw, &req)
@@ -114,9 +131,11 @@ func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen
 			if role == "" {
 				role = "operator"
 			}
-			p := map[string]any{"type": "hello-ok", "protocol": version, "server": map[string]any{"connId": "trace"},
-				"features": map[string]any{"events": s.Events, "methods": []string{}, "chatHistoryDelta": s.Kind == "delta"},
-				"auth":     map[string]any{"role": role, "scopes": s.Scopes}}
+			p := map[string]any{"type": "hello-ok", "protocol": version, "server": map[string]any{"connId": "trace", "version": "fixture"},
+				"features": map[string]any{"events": s.Events, "methods": methodsOnSocket, "methodDescriptors": descriptors, "chatHistoryDelta": s.Kind == "delta"},
+				"auth":     map[string]any{"role": role, "scopes": s.Scopes},
+				"snapshot": map[string]any{"presence": nil, "health": nil, "stateVersion": map[string]int{"presence": 0, "health": 0}, "uptimeMs": 0},
+				"policy":   map[string]int{"maxPayload": 16 << 20, "maxBufferedBytes": 16 << 20, "tickIntervalMs": 30000}}
 			if s.Pad > 0 {
 				p["futurePadding"] = strings.Repeat("x", s.Pad)
 			}
@@ -148,7 +167,7 @@ func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen
 	return nil
 }
 
-func validateSwiftRequest(raw []byte, method string) error {
+func validateNativeRequest(raw []byte, method string) error {
 	var request any
 	if err := json.Unmarshal(raw, &request); err != nil {
 		return err
@@ -158,13 +177,13 @@ func validateSwiftRequest(raw []byte, method string) error {
 		return err
 	}
 	if err := schema.Validate(request); err != nil {
-		return fmt.Errorf("Swift request violated gateway schema: %w", err)
+		return fmt.Errorf("native request violated gateway schema: %w", err)
 	}
 	if method == "connect" {
 		obj, _ := request.(map[string]any)
 		params, _ := obj["params"].(map[string]any)
 		if params["minProtocol"] != float64(4) || params["maxProtocol"] != float64(4) {
-			return fmt.Errorf("Swift did not request protocol [4,4]")
+			return fmt.Errorf("native client did not request protocol [4,4]")
 		}
 	}
 	return nil
@@ -207,7 +226,7 @@ func (s traceDeviceSigner) Sign(_ context.Context, data []byte) ([]byte, error) 
 	return ed25519.Sign(s.key, data), nil
 }
 
-func runClientTrace(t *testing.T, path string, server map[int][]traceStep, steps []traceStep) {
+func runClientTrace(t *testing.T, path string, server map[int][]traceStep, steps []traceStep, native bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -227,7 +246,10 @@ func runClientTrace(t *testing.T, path string, server map[int][]traceStep, steps
 		err        error
 	}
 	done := make(chan serverOutcome, len(server)+len(steps)+1)
-	swift := os.Getenv("METIQ_CONFORMANCE_SWIFT")
+	swift := ""
+	if !native {
+		swift = os.Getenv("METIQ_CONFORMANCE_SWIFT")
+	}
 	httpd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if swift != "" && r.URL.Path == "/seen" {
 			generation, _ := strconv.Atoi(r.URL.Query().Get("generation"))
@@ -259,7 +281,7 @@ func runClientTrace(t *testing.T, path string, server map[int][]traceStep, steps
 			done <- serverOutcome{generation, fmt.Errorf("unexpected generation")}
 			return
 		}
-		err = serveTrace(ctx, conn, script, observations[generation], swift != "")
+		err = serveTrace(ctx, conn, script, observations[generation], native || swift != "")
 		if err == nil {
 			// The client has to close the final scripted socket. Any extra
 			// frame (in particular a replay) must fail before reporting success.
@@ -273,24 +295,7 @@ func runClientTrace(t *testing.T, path string, server map[int][]traceStep, steps
 		done <- serverOutcome{generation, err}
 	}))
 	defer func() { cancel(); httpd.Close() }()
-	checkServer := func() {
-		for range server {
-			select {
-			case o := <-done:
-				if o.err != nil {
-					t.Fatalf("generation %d: %v", o.generation, o.err)
-				}
-			case <-ctx.Done():
-				t.Fatalf("unfinished server trace: %v", ctx.Err())
-			}
-		}
-		httpd.Close()
-		mu.Lock()
-		defer mu.Unlock()
-		if next != len(server) {
-			t.Fatalf("accepted %d sockets, expected %d", next, len(server))
-		}
-	}
+	endpoint := "ws" + strings.TrimPrefix(httpd.URL, "http")
 	if swift != "" {
 		if !filepath.IsAbs(swift) {
 			t.Fatal("Swift runner path must be absolute")
@@ -304,9 +309,33 @@ func runClientTrace(t *testing.T, path string, server map[int][]traceStep, steps
 			}
 			t.Fatalf("Swift trace: %v\n%s", err, out)
 		}
-		checkServer()
-		return
+	} else if native {
+		driveNativeTrace(t, ctx, endpoint, steps, observations)
+	} else {
+		driveGoTrace(t, ctx, endpoint, steps, observations)
 	}
+	for range server {
+		select {
+		case o := <-done:
+			if o.err != nil {
+				t.Fatalf("generation %d: %v", o.generation, o.err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("unfinished server trace: %v", ctx.Err())
+		}
+	}
+	httpd.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	if next != len(server) {
+		t.Fatalf("accepted %d sockets, expected %d", next, len(server))
+	}
+
+}
+
+func driveGoTrace(t *testing.T, ctx context.Context, endpoint string, steps []traceStep,
+	observations map[int]map[string]chan struct{}) {
+	t.Helper()
 	var c *metiqclient.Client
 	var sub *metiqclient.Subscription
 	var preview metiqclient.ChatPreview
@@ -332,12 +361,12 @@ func runClientTrace(t *testing.T, path string, server map[int][]traceStep, steps
 				role = "operator"
 			}
 			var signer metiqclient.DeviceSigner
-			scopes := []string{"operator.read", "operator.admin"}
+			scopes := []string{"operator.read", "operator.admin", "operator.approvals", "operator.write"}
 			if role == "node" {
 				signer = traceDeviceSigner{ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))}
 				scopes = nil
 			}
-			dial, err := metiqclient.Dial(ctx, metiqclient.Options{Endpoint: "ws" + strings.TrimPrefix(httpd.URL, "http"), MinProtocol: s.Min, MaxProtocol: s.Max, Role: role, Scopes: scopes, DeviceSigner: signer, Client: metiqclient.ClientMetadata{ID: "contract", Version: "test", Platform: "test", Mode: "cli"}, Credentials: func(context.Context) (metiqclient.Credentials, error) {
+			dial, err := metiqclient.Dial(ctx, metiqclient.Options{Endpoint: endpoint, MinProtocol: s.Min, MaxProtocol: s.Max, Role: role, Scopes: scopes, DeviceSigner: signer, Client: metiqclient.ClientMetadata{ID: "contract", Version: "test", Platform: "test", Mode: "cli"}, Credentials: func(context.Context) (metiqclient.Credentials, error) {
 				return metiqclient.Credentials{Token: "trace"}, nil
 			}})
 			traceWantError(t, s.Error, err)
@@ -454,16 +483,26 @@ func runClientTrace(t *testing.T, path string, server map[int][]traceStep, steps
 			t.Fatalf("unknown client op %q", s.Op)
 		}
 	}
-	checkServer()
-
 }
 
 func TestGatewayClientBehaviourTraces(t *testing.T) {
+	runBehaviourTraces(t, false)
+}
+
+func TestNativeGatewayClientBehaviourTraces(t *testing.T) {
+	if os.Getenv("METIQ_CONFORMANCE_NATIVE") == "" {
+		t.Skip("run scripts/client-conformance.sh c")
+	}
+	runBehaviourTraces(t, true)
+}
+
+func runBehaviourTraces(t *testing.T, native bool) {
+	t.Helper()
 	paths, err := filepath.Glob("../../../../docs/protocols/schema/gateway-v4/traces/*.jsonl")
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("trace inventory: %v", err)
 	}
-	if os.Getenv("METIQ_CONFORMANCE_SWIFT") != "" {
+	if !native && os.Getenv("METIQ_CONFORMANCE_SWIFT") != "" {
 		paths = append(paths, "../../../../apps/macos/Tests/Fixtures/cancel-late-reply.jsonl")
 	}
 	for _, path := range paths {
@@ -473,7 +512,7 @@ func TestGatewayClientBehaviourTraces(t *testing.T) {
 				t.Fatal(err)
 			}
 			server, client := parseTrace(t, raw)
-			runClientTrace(t, path, server, client)
+			runClientTrace(t, path, server, client, native)
 		})
 	}
 }
