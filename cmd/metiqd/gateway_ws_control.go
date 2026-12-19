@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	gatewayprotocol "metiq/internal/gateway/protocol"
@@ -13,6 +14,10 @@ func gatewayWSControlHandler(handle func(context.Context, nostruntime.ControlRPC
 	return func(ctx context.Context, req gatewayprotocol.RequestFrame) (any, *gatewayprotocol.ErrorShape) {
 		principal, _ := gatewayws.PrincipalFromContext(ctx)
 		res, err := handle(ctx, gatewayControlRPCInbound(principal, req))
+		var pending *activePendingInputError
+		if errors.As(err, &pending) {
+			return nil, gatewayprotocol.NewError(gatewayprotocol.ErrorCodeInvalidRequest, err.Error(), map[string]any{"code": "PENDING_INPUT_NOT_RETIRED", "inputIds": []string{pending.inputID}})
+		}
 		if err != nil {
 			return nil, mapGatewayWSError(err)
 		}

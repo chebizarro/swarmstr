@@ -1451,3 +1451,18 @@ func cloneMemoryRecallSample(in MemoryRecallSample) MemoryRecallSample {
 	}
 	return out
 }
+
+// WithSessionID fences a short external admission against session rollover.
+// The action must not re-enter this store.
+func (s *SessionStore) WithSessionID(key, id string, action func(SessionEntry) error) (bool, error) {
+	if s == nil || key == "" || id == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[key]
+	if !ok || entry.SessionID != id {
+		return false, nil
+	}
+	return true, action(cloneSessionEntry(entry))
+}

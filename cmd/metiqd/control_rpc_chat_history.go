@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"metiq/internal/agent"
 	"metiq/internal/autoreply"
 	"metiq/internal/gateway/methods"
 	gatewayws "metiq/internal/gateway/ws"
@@ -17,17 +18,26 @@ import (
 )
 
 type projectedChatRun struct {
-	RunID     string `json:"runId"`
-	SessionID string `json:"sessionId"`
-	AgentID   string `json:"agentId"`
+	RunID           string `json:"runId"`
+	SessionID       string `json:"sessionId"`
+	AgentID         string `json:"agentId"`
+	targetSessionID string
+	control         *agent.RunSteeringControl
+	incarnation     string
+	hasPending      bool
+	turnCtx         context.Context
 }
 
 // Track outer runs that own a chat projection, not DM sends or pending jobs.
 func (r *chatAbortRegistry) trackProjectedChatRun(session, id, agent string) func() {
+	return r.trackChatRun(&projectedChatRun{RunID: id, SessionID: session, AgentID: agent})
+}
+
+func (r *chatAbortRegistry) trackChatRun(run *projectedChatRun) func() {
+	session, id := run.SessionID, run.RunID
 	if r == nil || id == "" || session == "" {
 		return func() {}
 	}
-	run := &projectedChatRun{RunID: id, SessionID: session, AgentID: agent}
 	r.mu.Lock()
 	if r.projected == nil {
 		r.projected = make(map[string]map[string]*projectedChatRun)

@@ -28,7 +28,7 @@ type agentRunController struct {
 	agentRegistry      *agent.AgentRuntimeRegistry
 	defaultRuntime     agent.Runtime
 	jobs               *agentJobRegistry
-	chatCancels        *chatAbortRegistry
+	steering           targetedSteering
 	subagents          *SubagentRegistry
 	emitEvent          func(string, any)
 	daemonCtx          context.Context
@@ -50,7 +50,7 @@ func currentAgentRunController() agentRunController {
 			agentRegistry:      controlServices.session.agentRegistry,
 			defaultRuntime:     controlServices.session.agentRuntime,
 			jobs:               controlServices.session.agentJobs,
-			chatCancels:        controlServices.session.chatCancels,
+			steering:           targetedSteering{runs: controlServices.session.chatCancels, sessions: controlServices.session.sessionStore, sharing: controlServices.session.sessionCoordinator, docs: controlServices.docsRepo, transcripts: controlServices.transcriptRepo, config: controlServices.runtimeConfig},
 			subagents:          controlServices.session.subagents,
 			emitEvent:          controlServices.emitWSEvent,
 			daemonCtx:          controlServices.lifecycleCtx,
@@ -463,6 +463,9 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 		if err := applySkillInvocation(&turn, cfg, agentID, workspace); err != nil {
 			return agentRunAttemptResult{Err: err}
 		}
+		defer c.steering.bind(ctx, &turn, req.SessionID, entry.SessionID, agent.RunIDFromContext(ctx), agentID)()
+	} else {
+		defer c.steering.runs.trackProjectedChatRun(req.SessionID, agent.RunIDFromContext(ctx), agentID)()
 	}
 	turn.Reasoning = sessionReasoningPolicy(cfg, agentID, entry)
 	if c.subagentTurn != nil {
@@ -607,7 +610,6 @@ func (c agentRunController) executeAgentRunWithFallbacks(baseCtx context.Context
 	}
 	baseCtx = agent.ContextWithRunID(baseCtx, runID)
 	agentID := c.runAgentID(req.SessionID)
-	defer c.chatCancels.trackProjectedChatRun(req.SessionID, runID, agentID)()
 	output = gatewayws.NewRuntimeChatProjection(gatewayws.NewChatStream(c, runID, req.SessionID, agentID), c, agentID)
 	output.Start()
 	attempt := c.runAgentTurnWithFallbacks(baseCtx, req, primary, fallbacks, runtimeLabels, memoryIndex, output)
