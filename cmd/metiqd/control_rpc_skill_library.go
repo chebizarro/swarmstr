@@ -127,7 +127,7 @@ func (h controlRPCHandler) handleSkillLibrary(ctx context.Context, in nostruntim
 	case methods.MethodSkillsLibrarySave:
 		var req skills.LibrarySaveRequest
 		if err = json.Unmarshal(in.Params, &req); err == nil {
-			out, err = library.Save(ctx, actor, req, skillLibraryPolicy)
+			out, err = library.Save(withGatewaySkillWarning(ctx), actor, req, skillLibraryPolicy)
 		}
 	case methods.MethodSkillsLibraryMutate:
 		out, err = library.Mutate(ctx, actor, id, str("expectedRevision"), str("action"), revision)
@@ -177,11 +177,11 @@ func (h controlRPCHandler) handleSkillLibrary(ctx context.Context, in nostruntim
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, fmt.Errorf("skill import failed verification")
 		}
-		out, err = library.ImportVerified(ctx, actor, str("slug"), filepath.Join(stage, source.Slug), skillLibraryPolicy)
+		out, err = library.ImportVerified(withGatewaySkillWarning(ctx), actor, str("slug"), filepath.Join(stage, source.Slug), skillLibraryPolicy)
 	case methods.MethodSkillsLibraryUpload:
 		var req skills.LibraryUploadRequest
 		if err = json.Unmarshal(in.Params, &req); err == nil {
-			out, err = library.Upload(ctx, actor, req, skillLibraryPolicy)
+			out, err = library.Upload(withGatewaySkillWarning(ctx), actor, req, skillLibraryPolicy)
 		}
 	default:
 		err = fmt.Errorf("invalid %s", strings.TrimSpace(method))

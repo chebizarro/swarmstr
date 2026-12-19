@@ -58,6 +58,8 @@ func MethodDescriptor(name string) protocol.MethodDescriptor {
 }
 
 var exactMethodScopes = map[string]string{
+	MethodOperatorInputList:            protocol.MethodScopeOperatorApprovals,
+	MethodOperatorInputResolve:         protocol.MethodScopeOperatorApprovals,
 	MethodSkillsLibraryList:            protocol.MethodScopeOperatorRead,
 	MethodSkillsLibraryRead:            protocol.MethodScopeOperatorRead,
 	MethodSkillsLibrarySave:            protocol.MethodScopeOperatorWrite,

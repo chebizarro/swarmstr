@@ -134,7 +134,7 @@ func (h controlRPCHandler) handleToolingRPC(ctx context.Context, in nostruntime.
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
-		_, installResult, err := applySkillInstall(ctx, docsRepo, configState, req)
+		_, installResult, err := applySkillInstall(withGatewaySkillWarning(ctx), docsRepo, configState, req)
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}

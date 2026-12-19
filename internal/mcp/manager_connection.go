@@ -16,13 +16,14 @@ import (
 
 // ServerConnection represents a live connection to an MCP server.
 type ServerConnection struct {
-	Name         string
-	Client       *mcp.Client
-	Session      *mcp.ClientSession
-	Tools        []*mcp.Tool
-	Capabilities CapabilitySnapshot
-	ServerInfo   *ServerInfoSnapshot
-	Instructions string
+	callbackConfig *ServerConfig
+	Name           string
+	Client         *mcp.Client
+	Session        *mcp.ClientSession
+	Tools          []*mcp.Tool
+	Capabilities   CapabilitySnapshot
+	ServerInfo     *ServerInfoSnapshot
+	Instructions   string
 	// Optional RPC overrides primarily used by tests and synthetic connections.
 	CallToolFunc      func(context.Context, *mcp.CallToolParams) (*mcp.CallToolResult, error)
 	ListResourcesFunc func(context.Context, *mcp.ListResourcesParams) (*mcp.ListResourcesResult, error)
@@ -128,9 +129,10 @@ func (m *Manager) defaultConnectServer(ctx context.Context, name string, cfg Ser
 	}
 
 	connected := &ServerConnection{
-		Name:    name,
-		Client:  client,
-		Session: session,
+		callbackConfig: &cfg,
+		Name:           name,
+		Client:         client,
+		Session:        session,
 	}
 	refreshed, err := refreshConnectedServer(ctx, name, connected)
 	if err != nil {
