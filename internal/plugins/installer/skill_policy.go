@@ -16,6 +16,14 @@ import (
 const SkillInstallPolicyEnv = "METIQ_SKILL_INSTALL_POLICY"
 const skillPolicyMaxBytes = 64 << 10
 
+type skillWarningKey struct{}
+
+// WithSkillWarningAcknowledgement binds acknowledgement to this invocation,
+// not to a flag, a later retry, or policy output.
+func WithSkillWarningAcknowledgement(ctx context.Context, ack func(context.Context, SkillInstallPolicyRequest, string) bool) context.Context {
+	return context.WithValue(ctx, skillWarningKey{}, ack)
+}
+
 // SkillInstallPolicyRequest is the local before_install protocol. Only
 // provenance and the selected dependency spec are sent, never ambient config.
 type SkillInstallPolicyRequest struct {
@@ -61,9 +69,17 @@ func CheckSkillInstallPolicy(ctx context.Context, command string, req SkillInsta
 	}
 	var response struct {
 		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
 	}
 	if err := json.Unmarshal(stdout.data.Bytes(), &response); err != nil {
 		return fmt.Errorf("invalid before_install policy decision")
+	}
+	if response.Decision == "warn" && len(response.Reason) > 0 && len(response.Reason) <= 4096 {
+		if ack, ok := ctx.Value(skillWarningKey{}).(func(context.Context, SkillInstallPolicyRequest, string) bool); ok &&
+			ctx.Err() == nil && ack(ctx, req, response.Reason) && ctx.Err() == nil {
+			return nil
+		}
+		return fmt.Errorf("before_install policy warning was not acknowledged")
 	}
 	if response.Decision != "allow" {
 		return fmt.Errorf("before_install policy did not explicitly allow the operation")

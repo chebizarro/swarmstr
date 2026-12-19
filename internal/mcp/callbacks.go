@@ -35,6 +35,10 @@ type CallbackOptions struct {
 // CallAttended uses a dedicated connection and authorizes callbacks only during
 // one explicit call. Background connections never advertise these capabilities.
 func CallAttended(ctx context.Context, cfg ServerConfig, args map[string]any, opts CallbackOptions) (*sdk.CallToolResult, error) {
+	return NewManager().callAttended(ctx, cfg, args, opts, true)
+}
+
+func (m *Manager) callAttended(ctx context.Context, cfg ServerConfig, args map[string]any, opts CallbackOptions, setCommandDir bool) (*sdk.CallToolResult, error) {
 	if opts.UI == nil || opts.Identity.Principal == "" || opts.Identity.Server == "" || opts.Identity.Tool == "" || !filepath.IsAbs(opts.Identity.Workspace) {
 		return nil, fmt.Errorf("MCP callbacks require an attended principal, workspace, server and tool")
 	}
@@ -48,11 +52,11 @@ func CallAttended(ctx context.Context, cfg ServerConfig, args map[string]any, op
 	opts.Identity.Workspace = workspace
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	transport, err := NewManager().buildTransport(ctx, opts.Identity.Server, cfg)
+	transport, err := m.buildTransport(ctx, opts.Identity.Server, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if cmd, ok := transport.(*sdk.CommandTransport); ok {
+	if cmd, ok := transport.(*sdk.CommandTransport); ok && setCommandDir {
 		cmd.Command.Dir = workspace
 	}
 	leaseCtx, closeLease := context.WithCancel(ctx)
@@ -64,6 +68,14 @@ func CallAttended(ctx context.Context, cfg ServerConfig, args map[string]any, op
 		return nil, err
 	}
 	return lease.call(session, args, closeLease)
+}
+
+type callbackOptionsKey struct{}
+
+// WithAttendedCallbacks allows manager tool calls in a host-owned turn to
+// negotiate elicitation on a dedicated connection, never on the shared session.
+func WithAttendedCallbacks(ctx context.Context, opts CallbackOptions) context.Context {
+	return context.WithValue(ctx, callbackOptionsKey{}, opts)
 }
 
 type callbackLease struct {

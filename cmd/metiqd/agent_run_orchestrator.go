@@ -10,17 +10,21 @@ import (
 	"sync/atomic"
 	"time"
 
+	"path/filepath"
+
 	"metiq/internal/agent"
 	subagentstore "metiq/internal/agent/subagent"
 	"metiq/internal/autoreply"
 	"metiq/internal/gateway/methods"
 	gatewayws "metiq/internal/gateway/ws"
+	mcppkg "metiq/internal/mcp"
 	"metiq/internal/memory"
 	"metiq/internal/store/state"
 	cfgTimeouts "metiq/internal/timeouts"
 )
 
 type agentRunController struct {
+	inputOwner         *gatewayws.OperatorInputOwner
 	operatorChat       bool
 	runtimeConfig      *runtimeConfigStore
 	sessionStore       *state.SessionStore
@@ -454,6 +458,12 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	runtimesToTry := append([]agent.Runtime{primary}, fallbacks...)
 	scopeCtx := resolveMemoryScopeContext(ctx, cfg, nil, c.sessionStore, req.SessionID, agentID, req.MemoryScope)
 	workspace := workspaceDirForAgent(cfg, agentID)
+	if c.inputOwner != nil && filepath.IsAbs(workspace) {
+		ctx = mcppkg.WithAttendedCallbacks(ctx, mcppkg.CallbackOptions{
+			Identity: mcppkg.CallbackIdentity{Principal: c.inputOwner.Subject(), Workspace: workspace},
+			UI:       gatewayMCPInput{owner: c.inputOwner, session: req.SessionID, run: agent.RunIDFromContext(ctx)},
+		})
+	}
 	if c.subagentTurn != nil && (!scopeCtx.Enabled() || scopeCtx.Scope == state.AgentMemoryScopeLocal) {
 		// Disabled memory scopes otherwise fall back to unscoped recall.
 		scopeCtx = memory.ScopedContext{Scope: state.AgentMemoryScopeLocal, AgentID: agentID, SessionID: req.SessionID}

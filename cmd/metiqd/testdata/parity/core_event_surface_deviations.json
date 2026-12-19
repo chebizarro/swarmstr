@@ -22,6 +22,8 @@
     "device.pair.setup.completed",
     "device.pair.setup.deliveryUncertain",
     "dm.health",
+    "operator.input.requested",
+    "operator.input.resolved",
     "plugin.approval.requested",
     "plugin.approval.resolved",
     "plugin.loaded",
