@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,8 @@ import (
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
 	gatewayws "metiq/internal/gateway/ws"
+	mcppkg "metiq/internal/mcp"
+	secretspkg "metiq/internal/secrets"
 	"metiq/internal/store/state"
 	"metiq/pkg/metiqclient"
 )
@@ -43,7 +46,17 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	cfg.Control.Admins = []state.ControlAdmin{{PubKey: hex.EncodeToString(id[:])}}
 	store := newTestStore()
 	repo := state.NewDocsRepository(store, "catalog-fixture")
-	h := newControlRPCHandler(controlRPCDeps{configState: newRuntimeConfigStore(cfg), docsRepo: repo, transcriptRepo: state.NewTranscriptRepository(store, "catalog-fixture"), canvasHost: canvas.NewHost()})
+	cfg.Extra = map[string]any{"mcp": map[string]any{"enabled": true, "servers": map[string]any{
+		"remote": map[string]any{"type": "http", "url": "https://example.invalid/mcp", "enabled": true, "oauth": map[string]any{"enabled": true, "client_id": "fixture", "authorize_url": "https://example.invalid/authorize", "token_url": "https://example.invalid/token"}},
+	}}}
+	secrets := secretspkg.NewStore(nil)
+	secrets.SetBackend(nil)
+	secrets.SetMCPAuthPath(filepath.Join(t.TempDir(), "mcp-auth.json"))
+	remote := mcppkg.ResolveConfigDoc(cfg).Servers["remote"]
+	if err := secrets.PutMCPCredential(mcppkg.CredentialKey(remote.ServerConfig), secretspkg.MCPAuthCredential{AccessToken: "fixture-token-never-return"}); err != nil {
+		t.Fatal(err)
+	}
+	h := newControlRPCHandler(controlRPCDeps{mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: newRuntimeConfigStore(cfg), docsRepo: repo, transcriptRepo: state.NewTranscriptRepository(store, "catalog-fixture"), canvasHost: canvas.NewHost()})
 	names := gatewayWSMethods(cfg)
 	descriptors := methods.MethodDescriptors(names)
 	var dispatched atomic.Int64
@@ -135,6 +148,16 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 				t.Fatalf("wrong scope/role: %v (%+v)", err, rejection)
 			}
 			payload, err := client.Call(ctx, d.Name, params)
+			if d.Name == methods.MethodMCPAuthStatus {
+				if err == nil || !strings.Contains(err.Error(), "accepts only empty params") || dispatched.Load() != before+1 {
+					t.Fatalf("invalid MCP status params: %s, %v", payload, err)
+				}
+				payload, err := client.Call(ctx, d.Name, json.RawMessage(`{}`))
+				if err != nil || string(payload) != `{"servers":[{"serverName":"remote","state":"authorized"}]}` || dispatched.Load() != before+2 {
+					t.Fatalf("MCP status response did not match the redacted fixture: %v", err)
+				}
+				return
+			}
 			if d.Name == methods.MethodDiagnosticsCapabilities {
 				if err == nil || !strings.Contains(err.Error(), "accepts only empty params") || dispatched.Load() != before+1 {
 					t.Fatalf("invalid diagnostics params: %s, %v", payload, err)

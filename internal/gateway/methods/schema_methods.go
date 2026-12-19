@@ -343,6 +343,7 @@ const (
 	MethodMCPRemove                = "mcp.remove"
 	MethodMCPTest                  = "mcp.test"
 	MethodMCPReconnect             = "mcp.reconnect"
+	MethodMCPAuthStatus            = "mcp.authStatus"
 	MethodMCPAuthStart             = "mcp.auth.start"
 	MethodMCPAuthRefresh           = "mcp.auth.refresh"
 	MethodMCPAuthClear             = "mcp.auth.clear"

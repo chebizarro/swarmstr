@@ -166,6 +166,7 @@ var exactMethodScopes = map[string]string{
 	// models.* provider-auth surface (swarmstr-kmhu, BUCKET 1): status/probe are
 	// read-only (probe is a bounded reachability check that leaks no secrets);
 	// authLogout clears stored provider credentials → operator.admin.
+	MethodMCPAuthStatus:    protocol.MethodScopeOperatorRead,
 	MethodModelsAuthStatus: protocol.MethodScopeOperatorRead,
 	MethodModelsProbe:      protocol.MethodScopeOperatorRead,
 	MethodModelsAuthLogout: protocol.MethodScopeOperatorAdmin,
