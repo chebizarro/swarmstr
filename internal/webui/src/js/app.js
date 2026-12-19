@@ -3,6 +3,9 @@
     const text = input.value.trim();
     if (attachmentReadsPending > 0) { composerError('Attachments are still loading.'); return; }
     if ((!text && !pendingAttachments.length) || !connected) return;
+    const sentFrom = sessionID;
+    const sentView = viewSeq;
+    const stillSelected = () => mainView === 'chat' && viewSeq === sentView && sessionID === sentFrom;
     const attachments = pendingAttachments.slice();
     attachmentReadGeneration++;
     pendingAttachments = [];
@@ -20,6 +23,7 @@
     try {
       const activityBeforeSend = chatActivityVersion;
       const result = await callMethod('sessions.send', { key: sessionID || undefined, message: text, attachments });
+      if (!stillSelected()) { loadSessions(); return; }
       if (result && result.session_id && result.session_id !== sessionID) {
         sessionID = result.session_id;
         localStorage.setItem('metiq_session', sessionID);
@@ -36,6 +40,7 @@
         setRunActive(false, sessionID);
       }
     } catch (err) {
+      if (!stillSelected()) return;
       finalizeStreaming();
       hideThinking();
       setRunActive(false, activeRunSessionID || sessionID);

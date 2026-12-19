@@ -47,6 +47,24 @@ The UI deduplicates each `(sessionKey, runId)` by payload sequence, applies
 replacement deltas, and handles all five terminal/non-terminal states without
 consuming `chat.chunk` or `turn.*`.
 
+On disconnect, the Web UI discards pending requests and the interrupted draft,
+then reconnects with a delay that doubles from 1.5 seconds to a 15-second cap.
+Only a successful v4 subscription acknowledgement resets the delay and starts
+history reconciliation. Events received during setup and during the selected
+session's history request are buffered and dispatched in order; replies to
+cancelled requests are ignored. Reconciliation uses a same-session cursor and
+known state when the gateway advertises `chatHistoryDelta`, or a full snapshot
+otherwise. Resume does not resend a prompt or reconstruct offline streaming
+chunks; subsequent deltas and `replace` snapshots come from live events.
+
+The selected operator route reopens after subscription acknowledgement and
+restores its own advertised subscriptions. On route exit, it unsubscribes
+from route-only events and cancels local request waiters (v4 does not offer a
+generic server-side cancellation for these reads). Connection-wide consumers
+such as the question and approval prompts retain their subscriptions. A
+missing plugin approval publisher does not block setup: the operator view
+uses an explicit refreshable snapshot and does not poll.
+
 ## Runtime integration boundary
 
 The gateway projects the existing `agent.Turn.RuntimeEventSink` onto a single
