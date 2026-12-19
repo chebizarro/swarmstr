@@ -135,6 +135,25 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 				t.Fatalf("wrong scope/role: %v (%+v)", err, rejection)
 			}
 			payload, err := client.Call(ctx, d.Name, params)
+			if d.Name == methods.MethodDiagnosticsCapabilities {
+				if err == nil || !strings.Contains(err.Error(), "accepts only empty params") || dispatched.Load() != before+1 {
+					t.Fatalf("invalid diagnostics params: %s, %v", payload, err)
+				}
+				payload, err := client.Call(ctx, d.Name, json.RawMessage(`{}`))
+				var report struct {
+					SchemaVersion int `json:"schemaVersion"`
+					Process       struct {
+						Kind string `json:"kind"`
+					} `json:"process"`
+					Capabilities map[string]struct {
+						State string `json:"state"`
+					} `json:"capabilities"`
+				}
+				if err != nil || json.Unmarshal(payload, &report) != nil || report.SchemaVersion != 1 || report.Process.Kind != "go" || report.Capabilities["executableMemory"].State != "unknown" || report.Capabilities["cpuProfiling"].State != "unavailable" || dispatched.Load() != before+2 {
+					t.Fatalf("diagnostics report: %s, %v", payload, err)
+				}
+				return
+			}
 			switch d.Name {
 			case gatewayws.MethodEventsList, gatewayws.MethodSessionsSubscribe, gatewayws.MethodSessionsUnsubscribe:
 				if dispatched.Load() != before || err != nil || len(payload) == 0 || string(payload) == "null" {

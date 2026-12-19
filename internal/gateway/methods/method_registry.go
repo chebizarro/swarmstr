@@ -404,6 +404,7 @@ var adminDispatchRegistry = []struct {
 	}},
 	{AdminDispatchSystem, []string{
 		MethodSupportedMethods,
+		MethodDiagnosticsCapabilities,
 		MethodHealth,
 		// Metiq-native first-run onboarding. These names are intentionally not
 		// openclaw.setup.* aliases; handler admission additionally requires the

@@ -203,6 +203,18 @@ func DecodeCommandsListParams(params json.RawMessage) (CommandsListRequest, erro
 	return emptyOrDecode[CommandsListRequest](params)
 }
 
+// DecodeDiagnosticsCapabilitiesParams accepts omitted params or an empty object.
+func DecodeDiagnosticsCapabilitiesParams(params json.RawMessage) error {
+	if len(params) == 0 {
+		return nil
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(params, &object); err != nil || object == nil || len(object) != 0 {
+		return fmt.Errorf("diagnostics.capabilities accepts only empty params")
+	}
+	return nil
+}
+
 func DecodeUpdateStatusParams(params json.RawMessage) (UpdateStatusRequest, error) {
 	return emptyOrDecode[UpdateStatusRequest](params)
 }
