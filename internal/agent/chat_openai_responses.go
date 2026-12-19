@@ -98,7 +98,11 @@ func (p *OpenAIResponsesProvider) Generate(ctx context.Context, turn Turn) (Prov
 }
 
 func (p *OpenAIResponsesProvider) Chat(ctx context.Context, messages []LLMMessage, tools []ToolDefinition, opts ChatOptions) (*LLMResponse, error) {
-	resp, err := executeResponsesRequest(ctx, p.buildRequest(messages, tools, opts), p.requestConfig())
+	request, err := p.buildRequest(messages, tools, opts)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := executeResponsesRequest(ctx, request, p.requestConfig())
 	if err != nil {
 		return nil, err
 	}
@@ -116,11 +120,14 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, turn Turn, onChunk
 
 func (p *OpenAIResponsesProvider) StreamEvents(ctx context.Context, turn Turn, emit ProviderStreamEventSink) (ProviderResult, error) {
 	return runProviderEventStream(emit, func(emit ProviderStreamEventSink) (ProviderResult, error) {
-		request := p.buildRequest(
+		request, err := p.buildRequest(
 			buildLLMMessagesFromTurnWithProfile(turn, "", disabledPromptCacheProfile()),
 			turn.Tools,
 			chatOptionsFromTurn(turn, disabledPromptCacheProfile()),
 		)
+		if err != nil {
+			return ProviderResult{}, err
+		}
 		policy := p.Transport
 		if strings.TrimSpace(string(policy)) == "" {
 			policy = ResponsesTransportPolicy(strings.TrimSpace(getEnvFn("OPENAI_RESPONSES_TRANSPORT")))
@@ -129,7 +136,7 @@ func (p *OpenAIResponsesProvider) StreamEvents(ctx context.Context, turn Turn, e
 	})
 }
 
-func (p *OpenAIResponsesProvider) buildRequest(messages []LLMMessage, tools []ToolDefinition, opts ChatOptions) responsesRequest {
+func (p *OpenAIResponsesProvider) buildRequest(messages []LLMMessage, tools []ToolDefinition, opts ChatOptions) (responsesRequest, error) {
 	model := strings.TrimSpace(p.Model)
 	if model == "" {
 		model = "gpt-4.1"
@@ -145,8 +152,16 @@ func (p *OpenAIResponsesProvider) buildRequest(messages []LLMMessage, tools []To
 	if opts.MaxTokens > 0 {
 		r.MaxOutputTokens = opts.MaxTokens
 	}
-	if opts.ThinkingBudget > 0 {
-		r.Reasoning = map[string]any{"effort": "medium"}
+	api := ""
+	if officialOpenAIBase(p.BaseURL) {
+		api = "openai-responses"
 	}
-	return r
+	reasoning, err := resolveReasoning(api, model, opts)
+	if err != nil {
+		return responsesRequest{}, err
+	}
+	if reasoning.effort != "" {
+		r.Reasoning = map[string]any{"effort": reasoning.effort}
+	}
+	return r, nil
 }

@@ -542,6 +542,9 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, turn Turn, onChunk func
 		Messages:      sdkMsgs,
 		StreamOptions: openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)},
 	}
+	if err := applyOpenAIChatReasoning(baseURL, &params, chatOptionsFromTurn(turn, profile)); err != nil {
+		return ProviderResult{}, err
+	}
 	if len(turn.Tools) > 0 {
 		params.Tools = translateToolsToOpenAISDK(turn.Tools)
 	}

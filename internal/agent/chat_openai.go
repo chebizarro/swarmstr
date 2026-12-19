@@ -93,6 +93,9 @@ func (p *OpenAIChatProviderChat) Chat(ctx context.Context, messages []LLMMessage
 		Model:    shared.ChatModel(model),
 		Messages: sdkMsgs,
 	}
+	if err := applyOpenAIChatReasoning(baseURL, &params, opts); err != nil {
+		return nil, err
+	}
 	// Enable stored completions for OpenAI response caching when configured.
 	if p.Store {
 		params.Store = openai.Bool(true)
@@ -163,6 +166,9 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 		Model:         shared.ChatModel(model),
 		Messages:      openAISDKMessages(messages),
 		StreamOptions: openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)},
+	}
+	if err := applyOpenAIChatReasoning(baseURL, &params, opts); err != nil {
+		return nil, err
 	}
 	if p.Store {
 		params.Store = openai.Bool(true)
@@ -270,6 +276,26 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 }
 
 var _ StreamingChatProvider = (*OpenAIChatProviderChat)(nil)
+
+func applyOpenAIChatReasoning(baseURL string, params *openai.ChatCompletionNewParams, opts ChatOptions) error {
+	api := ""
+	if officialOpenAIBase(baseURL) {
+		api = "openai-chat"
+	}
+	r, err := resolveReasoning(api, string(params.Model), opts)
+	if r.effort != "" {
+		params.ReasoningEffort = shared.ReasoningEffort(r.effort)
+	}
+	return err
+}
+
+func officialOpenAIBase(baseURL string) bool {
+	switch strings.TrimRight(strings.TrimSpace(baseURL), "/") {
+	case "", "https://api.openai.com", "https://api.openai.com/v1":
+		return true
+	}
+	return false
+}
 
 func openAIResponseFormatOptions(format *ResponseFormatConfig) []option.RequestOption {
 	if format == nil || format.Type == "" || format.Type == ResponseFormatText {

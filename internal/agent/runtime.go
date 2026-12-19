@@ -90,6 +90,7 @@ type Turn struct {
 	// thinking config block).  The caller should ensure MaxOutputTokens (if set)
 	// is strictly greater than ThinkingBudget.
 	ThinkingBudget int
+	Reasoning      ReasoningPolicy
 	// ToolEventSink receives start/progress/result/error events emitted by the
 	// shared tool loop. Leave nil when runtime tool events are not needed.
 	ToolEventSink ToolLifecycleSink

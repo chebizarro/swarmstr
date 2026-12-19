@@ -44,6 +44,21 @@ func geminiResponseFormatGenerationConfig(format *ResponseFormatConfig) map[stri
 	return cfg
 }
 
+func geminiGenerationConfig(model string, opts ChatOptions) (map[string]any, error) {
+	cfg := geminiResponseFormatGenerationConfig(opts.ResponseFormat)
+	r, err := resolveReasoning("gemini", model, opts)
+	if err != nil {
+		return nil, err
+	}
+	if r.budgetSet {
+		if cfg == nil {
+			cfg = make(map[string]any)
+		}
+		cfg["thinkingConfig"] = map[string]any{"thinkingBudget": r.budget}
+	}
+	return cfg, nil
+}
+
 // Chat implements ChatProvider.
 func (p *GeminiChatProvider) Chat(ctx context.Context, messages []LLMMessage, tools []ToolDefinition, opts ChatOptions) (*LLMResponse, error) {
 	messages = PrepareTranscriptMessages(messages, ResolveGeminiTranscriptPolicy(p.Model))
@@ -133,10 +148,14 @@ func (p *GeminiChatProvider) Chat(ctx context.Context, messages []LLMMessage, to
 	// when the resolved prompt-cache profile enables Gemini's native cache.
 	// When a cached content resource is active, we omit systemInstruction and
 	// tools from the request body (the server uses the cached versions).
+	genConfig, err := geminiGenerationConfig(model, opts)
+	if err != nil {
+		return nil, err
+	}
 	req := geminiRequest{
 		Contents:          contents,
 		SystemInstruction: systemInstruction,
-		GenerationConfig:  geminiResponseFormatGenerationConfig(opts.ResponseFormat),
+		GenerationConfig:  genConfig,
 		Tools:             geminiTools,
 	}
 	profile := p.PromptCacheProfile()
@@ -278,7 +297,11 @@ func (p *GeminiChatProvider) streamRequestWithSink(ctx context.Context, messages
 		}
 	}
 	geminiTools := toolDefsToGemini(tools)
-	reqBody := geminiRequest{Contents: contents, SystemInstruction: systemInstruction, GenerationConfig: geminiResponseFormatGenerationConfig(opts.ResponseFormat), Tools: geminiTools}
+	genConfig, err := geminiGenerationConfig(model, opts)
+	if err != nil {
+		return ProviderResult{}, err
+	}
+	reqBody := geminiRequest{Contents: contents, SystemInstruction: systemInstruction, GenerationConfig: genConfig, Tools: geminiTools}
 	profile := p.PromptCacheProfile()
 	if profile.Enabled && profile.UseGeminiCachedContent {
 		if cachedName := resolveGeminiCache(ctx, apiKey, model, systemInstruction, geminiTools, p.Client); cachedName != "" {

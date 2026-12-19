@@ -4943,25 +4943,12 @@ func main() {
 		var turnResult agent.TurnResult
 		var turnErr error
 		turnStartedAt := time.Now()
-		// Resolve thinking budget: per-agent ThinkingLevel takes precedence,
-		// then the session-level Thinking bool (defaults to medium: 10 000 tokens).
-		var thinkingBudget int
-		if sessionStore != nil {
-			if se, ok := sessionStore.Get(sessionID); ok {
-				if se.ThinkingLevel != "" {
-					thinkingBudget = thinkingLevelToBudget(se.ThinkingLevel)
-				} else if se.Thinking {
-					thinkingBudget = thinkingLevelToBudget("medium")
-				}
-			}
-		}
+		reasoning := agent.ReasoningPolicy{SessionLevel: sessionThinkingLevel}
 		var maxAgenticIterations int
 		var planningOnlyContinuation bool
 		for _, ac := range configState.Get().Agents {
 			if ac.ID == activeAgentID {
-				if ac.ThinkingLevel != "" {
-					thinkingBudget = thinkingLevelToBudget(ac.ThinkingLevel)
-				}
+				reasoning.AgentLevel = ac.ThinkingLevel
 				maxAgenticIterations = ac.MaxAgenticIterations
 				planningOnlyContinuation = ac.PlanningOnlyContinuation
 				break
@@ -5008,7 +4995,7 @@ func main() {
 			History:              turnHistory,
 			Tools:                inlineTools,
 			Executor:             turnExecutor, // canonical filtered turn tool pool
-			ThinkingBudget:       thinkingBudget,
+			Reasoning:            reasoning,
 			MaxAgenticIterations: maxAgenticIterations,
 			ToolEventSink:        toolLifecycleSinkWithActiveTools(activeTools, toolLifecyclePersistenceSink(sessionStore, sessionID, toolLifecycleEmitter(wsEmitter, activeAgentID))),
 			ContextWindowTokens:  promptEnvelope.ContextWindowTokens,

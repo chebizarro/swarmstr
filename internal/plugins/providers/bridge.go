@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -114,7 +115,10 @@ func (p *PluginProviderBridge) Chat(ctx context.Context, messages []agent.LLMMes
 	if p == nil || p.host == nil {
 		return nil, fmt.Errorf("plugin provider bridge is not configured")
 	}
-	req := p.chatRequest(messages, tools, opts, false)
+	req, err := p.chatRequest(messages, tools, opts, false)
+	if err != nil {
+		return nil, err
+	}
 	var lastErr error
 	for _, method := range p.chatMethods {
 		result, err := p.host.InvokeProvider(ctx, p.providerID, method, req)
@@ -177,7 +181,7 @@ func (p *PluginProviderBridge) Generate(ctx context.Context, turn agent.Turn) (a
 			maxTokens = 16000
 		}
 	}
-	resp, err := agent.RunAgenticLoop(ctx, agent.AgenticLoopConfig{Provider: p, InitialMessages: messages, Tools: turn.Tools, Executor: turn.Executor, Options: agent.ChatOptions{MaxTokens: maxTokens, ThinkingBudget: turn.ThinkingBudget, CacheSystem: true, CacheTools: true}, MaxIterations: turn.MaxAgenticIterations, ModelID: p.effectiveModelID(), LogPrefix: "plugin-provider:" + p.providerID, SessionID: turn.SessionID, TurnID: turn.TurnID, ToolEventSink: turn.ToolEventSink, ContextWindowTokens: turn.ContextWindowTokens, Trace: turn.Trace, LastAssistantTime: turn.LastAssistantTime, DeferredTools: turn.DeferredTools, SteeringDrain: turn.SteeringDrain})
+	resp, err := agent.RunAgenticLoop(ctx, agent.AgenticLoopConfig{Provider: p, InitialMessages: messages, Tools: turn.Tools, Executor: turn.Executor, Options: agent.ChatOptions{MaxTokens: maxTokens, ThinkingBudget: turn.ThinkingBudget, Reasoning: turn.Reasoning, CacheSystem: true, CacheTools: true}, MaxIterations: turn.MaxAgenticIterations, ModelID: p.effectiveModelID(), LogPrefix: "plugin-provider:" + p.providerID, SessionID: turn.SessionID, TurnID: turn.TurnID, ToolEventSink: turn.ToolEventSink, ContextWindowTokens: turn.ContextWindowTokens, Trace: turn.Trace, LastAssistantTime: turn.LastAssistantTime, DeferredTools: turn.DeferredTools, SteeringDrain: turn.SteeringDrain})
 	if err != nil {
 		return agent.ProviderResult{}, err
 	}
@@ -185,7 +189,10 @@ func (p *PluginProviderBridge) Generate(ctx context.Context, turn agent.Turn) (a
 }
 
 func (p *PluginProviderBridge) StreamChat(ctx context.Context, messages []agent.LLMMessage, tools []agent.ToolDefinition, opts agent.ChatOptions, onChunk func(string)) (*agent.LLMResponse, error) {
-	req := p.chatRequest(messages, tools, opts, true)
+	req, err := p.chatRequest(messages, tools, opts, true)
+	if err != nil {
+		return nil, err
+	}
 	for _, method := range p.streamMethods {
 		result, err := p.host.InvokeProvider(ctx, p.providerID, method, req)
 		if err != nil {
@@ -281,8 +288,24 @@ func (p *PluginProviderBridge) Auth(ctx context.Context, authID string, params m
 	return out, nil
 }
 
-func (p *PluginProviderBridge) chatRequest(messages []agent.LLMMessage, tools []agent.ToolDefinition, opts agent.ChatOptions, stream bool) map[string]any {
-	return map[string]any{"provider_id": p.providerID, "plugin_id": p.pluginID, "model": p.effectiveModelID(), "messages": TranslateMessagesToOpenClaw(messages), "tools": TranslateToolsToOpenClaw(tools), "options": map[string]any{"max_tokens": opts.MaxTokens, "thinking_budget": opts.ThinkingBudget, "cache_system": opts.CacheSystem, "cache_tools": opts.CacheTools, "stream": stream}, "config": cloneMap(p.config), "env": p.effectiveEnv(), "api_keys": p.effectiveAPIKeys()}
+func (p *PluginProviderBridge) chatRequest(messages []agent.LLMMessage, tools []agent.ToolDefinition, opts agent.ChatOptions, stream bool) (map[string]any, error) {
+	options := map[string]any{"max_tokens": opts.MaxTokens, "thinking_budget": opts.ThinkingBudget, "cache_system": opts.CacheSystem, "cache_tools": opts.CacheTools, "stream": stream}
+	// An opt-in manifest maps model IDs to accepted reasoning levels.
+	var levels []string
+	if p.metadata != nil {
+		levels = stringSliceFromAny(asMap(p.metadata.Raw["reasoningLevels"])[p.effectiveModelID()])
+	}
+	level, explicit := opts.Reasoning.Level()
+	if level != "" {
+		options["thinking_budget"] = 0
+		supported := agent.NormalizeReasoningLevel(level) != "" && slices.Contains(levels, level)
+		if supported {
+			options["reasoning_level"] = level
+		} else if explicit && level != "off" {
+			return nil, fmt.Errorf("reasoning level %q unsupported by plugin model %q", level, p.effectiveModelID())
+		}
+	}
+	return map[string]any{"provider_id": p.providerID, "plugin_id": p.pluginID, "model": p.effectiveModelID(), "messages": TranslateMessagesToOpenClaw(messages), "tools": TranslateToolsToOpenClaw(tools), "options": options, "config": cloneMap(p.config), "env": p.effectiveEnv(), "api_keys": p.effectiveAPIKeys()}, nil
 }
 func (p *PluginProviderBridge) catalogRequest() map[string]any {
 	return map[string]any{"provider_id": p.providerID, "plugin_id": p.pluginID, "model": p.effectiveModelID(), "config": cloneMap(p.config), "env": p.effectiveEnv(), "api_keys": p.effectiveAPIKeys()}

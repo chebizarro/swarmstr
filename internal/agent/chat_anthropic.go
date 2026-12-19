@@ -175,13 +175,8 @@ func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage,
 		params.Tools = translateToolsToSDK(tools, opts.CacheTools)
 	}
 
-	// Extended thinking
-	if opts.ThinkingBudget > 0 {
-		budget := int64(opts.ThinkingBudget)
-		if budget >= maxTokens {
-			budget = maxTokens - 1
-		}
-		params.Thinking = anthropic.ThinkingConfigParamOfEnabled(budget)
+	if err := applyAnthropicReasoning(&params, &opts); err != nil {
+		return nil, err
 	}
 
 	// Build request options.
@@ -270,12 +265,8 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 	} else if len(tools) > 0 {
 		params.Tools = translateToolsToSDK(tools, opts.CacheTools)
 	}
-	if opts.ThinkingBudget > 0 {
-		budget := int64(opts.ThinkingBudget)
-		if budget >= maxTokens {
-			budget = maxTokens - 1
-		}
-		params.Thinking = anthropic.ThinkingConfigParamOfEnabled(budget)
+	if err := applyAnthropicReasoning(&params, &opts); err != nil {
+		return ProviderResult{}, err
 	}
 	reqOpts, err := p.requestOptions(opts)
 	if err != nil {
@@ -474,6 +465,22 @@ func buildSDKInputSchema(d ToolDefinition) anthropic.ToolInputSchemaParam {
 }
 
 // buildAnthropicBetaHeader returns the beta features header value.
+func applyAnthropicReasoning(params *anthropic.MessageNewParams, opts *ChatOptions) error {
+	r, err := resolveReasoning("anthropic", string(params.Model), *opts)
+	if err != nil {
+		return err
+	}
+	opts.ThinkingBudget = r.budget
+	switch {
+	case r.adaptive:
+		params.Thinking.OfAdaptive = &anthropic.ThinkingConfigAdaptiveParam{}
+		params.OutputConfig.Effort = anthropic.OutputConfigEffort(r.effort)
+	case r.budgetSet:
+		params.Thinking = anthropic.ThinkingConfigParamOfEnabled(int64(r.budget))
+	}
+	return nil
+}
+
 func buildAnthropicBetaHeader(opts ChatOptions) string {
 	headers := []string{"prompt-caching-2024-07-31"}
 	if opts.ThinkingBudget > 0 {

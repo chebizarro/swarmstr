@@ -117,6 +117,7 @@ type ResponseFormatConfig struct {
 type ChatOptions struct {
 	MaxTokens      int
 	ThinkingBudget int
+	Reasoning      ReasoningPolicy
 	CacheSystem    bool // apply cache_control to system prompt blocks
 	CacheTools     bool // apply cache_control to the last tool definition
 	ResponseFormat *ResponseFormatConfig
@@ -261,6 +262,7 @@ func chatOptionsFromTurn(turn Turn, profile PromptCacheProfile) ChatOptions {
 	return ChatOptions{
 		MaxTokens:      maxTokens,
 		ThinkingBudget: turn.ThinkingBudget,
+		Reasoning:      turn.Reasoning,
 		CacheSystem:    profile.UseAnthropicCacheControl,
 		CacheTools:     profile.UseAnthropicCacheControl,
 		ResponseFormat: cloneResponseFormatConfig(turn.ResponseFormat),

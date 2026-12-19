@@ -56,7 +56,10 @@ func (p *AzureResponsesProvider) Chat(ctx context.Context, messages []LLMMessage
 	if err != nil {
 		return nil, err
 	}
-	request := (&OpenAIResponsesProvider{Model: p.Model}).buildRequest(messages, tools, opts)
+	request, err := (&OpenAIResponsesProvider{Model: p.Model, BaseURL: cfg.Endpoint}).buildRequest(messages, tools, opts)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := executeResponsesRequest(ctx, request, cfg)
 	if err != nil {
 		return nil, err
@@ -79,11 +82,14 @@ func (p *AzureResponsesProvider) StreamEvents(ctx context.Context, turn Turn, em
 		if err != nil {
 			return ProviderResult{}, err
 		}
-		request := (&OpenAIResponsesProvider{Model: p.Model}).buildRequest(
+		request, err := (&OpenAIResponsesProvider{Model: p.Model, BaseURL: cfg.Endpoint}).buildRequest(
 			buildLLMMessagesFromTurnWithProfile(turn, "", disabledPromptCacheProfile()),
 			turn.Tools,
 			chatOptionsFromTurn(turn, disabledPromptCacheProfile()),
 		)
+		if err != nil {
+			return ProviderResult{}, err
+		}
 		policy := p.Transport
 		if strings.TrimSpace(string(policy)) == "" {
 			policy = ResponsesTransportPolicy(strings.TrimSpace(getEnvFn("AZURE_OPENAI_RESPONSES_TRANSPORT")))
