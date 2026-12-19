@@ -14,7 +14,10 @@ NIP-46 signer can perform seal signing and both decryptions without exposing
 the long-lived private key to the SDK, or that the XCFramework ships correctly
 inside a signed, notarized application on arm64 and x86_64. CryptoKit and the
 existing Ed25519 device identity are not Nostr Schnorr/NIP-44 substitutes.
-Accordingly no new package is resolved or linked.
+Accordingly no relay-chat package is linked. The separate `MetiqIdentity`
+target now covers NIP-46 pairing and a scoped `sign_event` permission check;
+it does not qualify NIP-17 seal/unwrap custody or enable relay-chat discovery,
+advertising, or delivery.
 
 To lift the exclusion: pin the candidate and its binary checksum; verify
 custom kinds and external custody (with opt-in local-key custody tested

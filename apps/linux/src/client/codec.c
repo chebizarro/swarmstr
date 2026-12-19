@@ -114,16 +114,23 @@ static gboolean match(const json_t *defs, const json_t *s, const json_t *v, guin
                 if ((!strcmp(k, "minimum") && n < bound) ||
                     (!strcmp(k, "maximum") && n > bound)) return FALSE;
             }
-        } else if (!strcmp(k, "minLength")) {
-            if (json_is_string(v) && g_utf8_strlen(json_string_value(v), -1) < json_integer_value(rule))
-                return FALSE;
-        } else if (!strcmp(k, "pattern")) {
-            if (g_strcmp0(json_string_value(rule), "\\S")) return FALSE;
-            const char *p = json_string_value(v);
-            if (p) {
-                while (*p && go_space(g_utf8_get_char(p))) p = g_utf8_next_char(p);
-                if (!*p) return FALSE;
+        } else if (!strcmp(k, "minLength") || !strcmp(k, "maxLength")) {
+            if (json_is_string(v)) {
+                glong n = g_utf8_strlen(json_string_value(v), -1);
+                json_int_t bound = json_integer_value(rule);
+                if ((!strcmp(k, "minLength") && n < bound) || (!strcmp(k, "maxLength") && n > bound))
+                    return FALSE;
             }
+        } else if (!strcmp(k, "pattern")) {
+            const char *pattern = json_string_value(rule), *p = json_string_value(v);
+            if (!g_strcmp0(pattern, "\\S")) {
+                if (p) {
+                    while (*p && go_space(g_utf8_get_char(p))) p = g_utf8_next_char(p);
+                    if (!*p) return FALSE;
+                }
+            } else if (!g_strcmp0(pattern, "^[0-9a-f]{64}$")) {
+                if (p && (strlen(p) != 64 || strspn(p, "0123456789abcdef") != 64)) return FALSE;
+            } else return FALSE;
         } else if (!strcmp(k, "if")) {
             if (match(defs, rule, v, depth + 1) &&
                 !match(defs, get(s, "then"), v, depth + 1)) return FALSE;

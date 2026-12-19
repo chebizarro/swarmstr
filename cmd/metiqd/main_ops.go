@@ -49,7 +49,10 @@ func applyNodeInvoke(reg *nodeInvocationRegistry, req methods.NodeInvokeRequest)
 	if reg == nil {
 		return nil, fmt.Errorf("node invoke runtime not configured")
 	}
-	rec := reg.Begin(req)
+	rec, dispatched := reg.begin(req)
+	if !dispatched && (rec.nativeConnection != "" || rec.NodeID != req.NodeID || rec.Command != req.Command) {
+		return nil, fmt.Errorf("invocation ID already in use")
+	}
 	return map[string]any{
 		"ok":         true,
 		"run_id":     rec.RunID,
@@ -57,6 +60,7 @@ func applyNodeInvoke(reg *nodeInvocationRegistry, req methods.NodeInvokeRequest)
 		"command":    rec.Command,
 		"status":     rec.Status,
 		"created_at": rec.CreatedAt,
+		"dispatched": dispatched,
 	}, nil
 }
 

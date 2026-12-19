@@ -7143,6 +7143,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			TrustedProxies:          trustedProxies,
 			AllowInsecureControlUI:  gatewayWSAllowInsecureControlUI,
 			ValidateDeviceToken:     gatewayDeviceTokenValidator(configState),
+			RequirePairedNodes:      true,
 			RedeemBootstrapToken:    gatewayBootstrapRedeemer(configState, docsRepo),
 			OnDisconnect: func(disconnectCtx context.Context, info gatewayws.ConnectionInfo) {
 				sessionFileGrants.Drop(info.ID)
@@ -7176,9 +7177,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				boardpkg.HTTPPathPrefix: boardpkg.NewFrameHandler(controlBoardStore),
 				editoracp.OperatorPath:  editorACPHandler(ctx, gatewayWSToken, configState, docsRepo, controlToolRegistry, memoryIndex),
 			},
-			HandleRequest: gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
+			HandleRequest: nativeNodeGateway(nodeInvocations, configState, gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
 				return handleControlRPCRequest(ctx, in, bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)
-			}),
+			})),
 		})
 		if err != nil {
 			log.Fatalf("start gateway ws runtime: %v", err)
