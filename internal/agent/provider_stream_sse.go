@@ -85,9 +85,10 @@ type responsesStreamEnvelope struct {
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
 	Response struct {
-		ID    string         `json:"id"`
-		Usage responsesUsage `json:"usage"`
-		Error *struct {
+		Output []json.RawMessage `json:"output"`
+		ID     string            `json:"id"`
+		Usage  responsesUsage    `json:"usage"`
+		Error  *struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
@@ -112,6 +113,8 @@ func consumeResponsesStream(r io.Reader, emit ProviderStreamEventSink) (Provider
 	var text strings.Builder
 	var usage ProviderUsage
 	var responseID string
+	var output []json.RawMessage
+	items := make(map[int]json.RawMessage)
 	tools := map[int]*responsesToolState{}
 	completed := false
 	stateFor := func(index int) *responsesToolState {
@@ -138,10 +141,6 @@ func consumeResponsesStream(r io.Reader, emit ProviderStreamEventSink) (Provider
 			if emit != nil && envelope.Delta != "" {
 				emit(ProviderStreamEvent{Type: ProviderStreamTextDelta, TextDelta: envelope.Delta})
 			}
-		case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
-			if emit != nil && envelope.Delta != "" {
-				emit(ProviderStreamEvent{Type: ProviderStreamThinkingDelta, ThinkingDelta: envelope.Delta})
-			}
 		case "response.output_item.added":
 			if envelope.Item.Type == "function_call" {
 				state := stateFor(envelope.OutputIndex)
@@ -158,6 +157,13 @@ func consumeResponsesStream(r io.Reader, emit ProviderStreamEventSink) (Provider
 				emit(ProviderStreamEvent{Type: ProviderStreamToolCallDelta, ToolCallDelta: ProviderToolCallDelta{Index: state.index, ID: state.id, Name: state.name, ArgumentsDelta: envelope.Delta}})
 			}
 		case "response.output_item.done":
+			var event struct {
+				Item json.RawMessage `json:"item"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return errOpaqueContinuation
+			}
+			items[envelope.OutputIndex] = event.Item
 			if envelope.Item.Type == "function_call" {
 				state := stateFor(envelope.OutputIndex)
 				state.id = firstNonEmptyString(envelope.Item.CallID, envelope.Item.ID, state.id)
@@ -170,6 +176,7 @@ func consumeResponsesStream(r io.Reader, emit ProviderStreamEventSink) (Provider
 			}
 		case "response.completed":
 			completed = true
+			output = envelope.Response.Output
 			responseID = strings.TrimSpace(envelope.Response.ID)
 			next := providerUsageFromResponses(envelope.Response.Usage)
 			if hasProviderUsage(next) && !providerUsageEqual(next, usage) {
@@ -215,7 +222,17 @@ func consumeResponsesStream(r io.Reader, emit ProviderStreamEventSink) (Provider
 		}
 		toolCalls = append(toolCalls, ToolCall{ID: state.id, Name: state.name, Args: args})
 	}
-	return ProviderResult{Text: text.String(), ToolCalls: toolCalls, Usage: usage, responseID: responseID}, nil
+	if len(output) == 0 && len(items) != 0 {
+		itemIndices := make([]int, 0, len(items))
+		for i := range items {
+			itemIndices = append(itemIndices, i)
+		}
+		sort.Ints(itemIndices)
+		for _, i := range itemIndices {
+			output = append(output, items[i])
+		}
+	}
+	return ProviderResult{Text: text.String(), ToolCalls: toolCalls, Usage: usage, responseID: responseID, opaqueBlocks: responsesOpaqueBlocks(output)}, nil
 }
 
 func firstNonEmptyString(values ...string) string {

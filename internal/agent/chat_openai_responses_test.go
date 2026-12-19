@@ -76,8 +76,8 @@ func TestOpenAIResponsesStreamEvents(t *testing.T) {
 		seenThinking = seenThinking || event.Type == ProviderStreamThinkingDelta
 		seenUsage = seenUsage || event.Type == ProviderStreamUsage
 	}
-	if !seenThinking || !seenUsage {
-		t.Fatalf("events missing thinking/usage: %#v", events)
+	if seenThinking || !seenUsage {
+		t.Fatalf("events leaked thinking or missed usage: %#v", events)
 	}
 }
 

@@ -40,6 +40,8 @@ type ProviderResult struct {
 	// responseID is provider transport state used for Responses continuation.
 	// It intentionally stays internal and is never projected into agent output.
 	responseID string
+	// Internal handoff from stream decoding to the owning tool loop.
+	opaqueBlocks []json.RawMessage
 	// Usage reports token consumption, populated by providers that support it.
 	Usage ProviderUsage `json:"usage,omitempty"`
 	// HistoryDelta carries the ordered tool-call/tool-result history from

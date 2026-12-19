@@ -12,6 +12,7 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
 )
 
 // ─── Anthropic ChatProvider (using official SDK) ─────────────────────────────
@@ -110,10 +111,14 @@ const anthropicStructuredOutputToolName = "structured_output"
 // makes a single API call, and converts the response back.
 func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage, tools []ToolDefinition, opts ChatOptions) (*LLMResponse, error) {
 	messages = PrepareTranscriptMessages(messages, ResolveAnthropicTranscriptPolicy(p.modelOrDefault()))
+	replay, err := continuationBlocks(ctx, p, messages)
+	if err != nil {
+		return nil, err
+	}
 	var system []anthropic.TextBlockParam
 	var anthropicMessages []anthropic.MessageParam
 
-	for _, msg := range messages {
+	for i, msg := range messages {
 		switch msg.Role {
 		case "system":
 			if len(msg.SystemParts) > 0 && opts.CacheSystem {
@@ -138,6 +143,9 @@ func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage,
 
 		case "assistant":
 			blocks := buildAnthropicSDKAssistantContent(msg)
+			if blocksRaw := replay[i]; len(blocksRaw) != 0 {
+				blocks = anthropicReplayBlocks(blocksRaw)
+			}
 			anthropicMessages = append(anthropicMessages, anthropic.NewAssistantMessage(blocks...))
 
 		case "tool":
@@ -192,10 +200,19 @@ func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage,
 		if errors.As(err, &apierr) {
 			log.Printf("anthropic: API request failed (HTTP status=%d)", apierr.StatusCode)
 		}
+		if len(replay) != 0 && ctx.Err() == nil {
+			return nil, errOpaqueContinuation
+		}
 		return nil, fmt.Errorf("anthropic API: %w", err)
 	}
 
-	return parseAnthropicSDKResponseWithOptions(resp, opts), nil
+	result := parseAnthropicSDKResponseWithOptions(resp, opts)
+	if toolRound(ctx) != nil && result.NeedsToolResults {
+		if blocks := anthropicOpaqueBlocks(resp); len(blocks) != 0 {
+			result.continuation = &opaqueContinuation{p, blocks}
+		}
+	}
+	return result, nil
 }
 
 func (p *AnthropicChatProvider) requestOptions(opts ChatOptions) ([]option.RequestOption, error) {
@@ -222,9 +239,13 @@ func (p *AnthropicChatProvider) requestOptions(opts ChatOptions) ([]option.Reque
 // the returned ProviderResult.
 func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []LLMMessage, tools []ToolDefinition, opts ChatOptions, sessionID, turnID string, sink RuntimeEventSink, onChunk func(string)) (ProviderResult, error) {
 	messages = PrepareTranscriptMessages(messages, ResolveAnthropicTranscriptPolicy(p.modelOrDefault()))
+	replay, err := continuationBlocks(ctx, p, messages)
+	if err != nil {
+		return ProviderResult{}, err
+	}
 	var system []anthropic.TextBlockParam
 	var anthropicMessages []anthropic.MessageParam
-	for _, msg := range messages {
+	for i, msg := range messages {
 		switch msg.Role {
 		case "system":
 			if len(msg.SystemParts) > 0 && opts.CacheSystem {
@@ -245,7 +266,7 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 		case "user":
 			anthropicMessages = append(anthropicMessages, anthropic.NewUserMessage(buildAnthropicSDKUserContent(msg)...))
 		case "assistant":
-			anthropicMessages = append(anthropicMessages, anthropic.NewAssistantMessage(buildAnthropicSDKAssistantContent(msg)...))
+			anthropicMessages = append(anthropicMessages, anthropic.NewAssistantMessage(anthropicAssistantBlocks(msg, replay[i])...))
 		case "tool":
 			anthropicMessages = append(anthropicMessages, anthropic.NewUserMessage(anthropic.NewToolResultBlock(msg.ToolCallID, msg.Content, false)))
 		}
@@ -287,20 +308,27 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 	var textBuf strings.Builder
 	var usage ProviderUsage
 
+	var accumulated anthropic.Message
+	var originalBlocks []json.RawMessage
 	for stream.Next() {
 		evt := stream.Current()
+		if toolRound(ctx) != nil {
+			if err := accumulated.Accumulate(evt); err != nil {
+				return ProviderResult{}, errOpaqueContinuation
+			}
+		}
 		switch evt.Type {
 		case "content_block_start":
 			start := evt.AsContentBlockStart()
+			if toolRound(ctx) != nil {
+				originalBlocks = append(originalBlocks, json.RawMessage(start.ContentBlock.RawJSON()))
+			}
 			blockTypes[start.Index] = start.ContentBlock.Type
 			if start.ContentBlock.Type == "tool_use" {
 				toolAcc[start.Index] = &toolCallAcc{ID: start.ContentBlock.ID, Name: start.ContentBlock.Name}
 				if start.Index > maxToolIndex {
 					maxToolIndex = start.Index
 				}
-			}
-			if start.ContentBlock.Type == "thinking" && start.ContentBlock.Thinking != "" {
-				emitRuntimeEvent(sink, RuntimeEvent{Type: RuntimeEventThinkingDelta, SessionID: sessionID, TurnID: turnID, Delta: start.ContentBlock.Thinking})
 			}
 		case "content_block_delta":
 			delta := evt.AsContentBlockDelta()
@@ -311,10 +339,6 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 					if onChunk != nil {
 						onChunk(delta.Delta.Text)
 					}
-				}
-			case "thinking_delta":
-				if delta.Delta.Thinking != "" {
-					emitRuntimeEvent(sink, RuntimeEvent{Type: RuntimeEventThinkingDelta, SessionID: sessionID, TurnID: turnID, Delta: delta.Delta.Thinking})
 				}
 			case "input_json_delta":
 				if blockTypes[delta.Index] == "tool_use" {
@@ -337,6 +361,9 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 		}
 	}
 	if err := stream.Err(); err != nil {
+		if len(replay) != 0 && ctx.Err() == nil {
+			return ProviderResult{}, errOpaqueContinuation
+		}
 		return ProviderResult{}, fmt.Errorf("anthropic stream: %w", err)
 	}
 
@@ -352,7 +379,17 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 		}
 		toolCalls = append(toolCalls, ToolCall{ID: acc.ID, Name: acc.Name, Args: args})
 	}
-	return ProviderResult{Text: textBuf.String(), ToolCalls: toolCalls, Usage: usage}, nil
+	result := ProviderResult{Text: textBuf.String(), ToolCalls: toolCalls, Usage: usage}
+	if len(toolCalls) != 0 {
+		if blocks := anthropicOpaqueBlocks(&accumulated); len(blocks) != 0 {
+			var err error
+			result.opaqueBlocks, err = anthropicStreamReplayBlocks(originalBlocks, accumulated.Content)
+			if err != nil {
+				return ProviderResult{}, err
+			}
+		}
+	}
+	return result, nil
 }
 
 // ChatStream implements StreamingChatProvider for the Anthropic ChatProvider.
@@ -361,7 +398,11 @@ func (p *AnthropicChatProvider) ChatStream(ctx context.Context, messages []LLMMe
 	if err != nil {
 		return nil, err
 	}
-	return providerResultToLLMResponse(res), nil
+	result := providerResultToLLMResponse(res)
+	if len(res.opaqueBlocks) != 0 {
+		result.continuation = &opaqueContinuation{p, res.opaqueBlocks}
+	}
+	return result, nil
 }
 
 var _ StreamingChatProvider = (*AnthropicChatProvider)(nil)
@@ -391,6 +432,67 @@ func buildAnthropicSDKUserContent(msg LLMMessage) []anthropic.ContentBlockParamU
 }
 
 // buildAnthropicSDKAssistantContent converts assistant message to SDK blocks.
+func anthropicOpaqueBlocks(msg *anthropic.Message) []json.RawMessage {
+	private := false
+	for _, block := range msg.Content {
+		if block.Type == "thinking" || block.Type == "redacted_thinking" {
+			private = true
+			break
+		}
+	}
+	if !private {
+		return nil
+	}
+	blocks := make([]json.RawMessage, 0, len(msg.Content))
+	for _, block := range msg.Content {
+		blocks = append(blocks, json.RawMessage(block.RawJSON()))
+	}
+	return blocks
+}
+
+// Merge deltas into the original wire variant. Marshaling the SDK's flattened
+// response union would otherwise inject zero fields belonging to other variants.
+func anthropicStreamReplayBlocks(original []json.RawMessage, content []anthropic.ContentBlockUnion) ([]json.RawMessage, error) {
+	if len(original) != len(content) {
+		return nil, errOpaqueContinuation
+	}
+	for i, block := range content {
+		var wire map[string]any
+		if json.Unmarshal(original[i], &wire) != nil {
+			return nil, errOpaqueContinuation
+		}
+		switch block.Type {
+		case "thinking":
+			wire["thinking"], wire["signature"] = block.Thinking, block.Signature
+		case "text":
+			wire["text"] = block.Text
+		case "tool_use":
+			wire["input"] = block.Input
+		}
+		raw, err := json.Marshal(wire)
+		if err != nil {
+			return nil, errOpaqueContinuation
+		}
+		original[i] = raw
+	}
+	return original, nil
+}
+
+func anthropicReplayBlocks(raw []json.RawMessage) []anthropic.ContentBlockParamUnion {
+	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(raw))
+	for _, block := range raw {
+		blocks = append(blocks, param.Override[anthropic.ContentBlockParamUnion](block))
+	}
+	return blocks
+}
+
+func anthropicAssistantBlocks(msg LLMMessage, replay []json.RawMessage) []anthropic.ContentBlockParamUnion {
+	if len(replay) != 0 {
+		return anthropicReplayBlocks(replay)
+	}
+	return buildAnthropicSDKAssistantContent(msg)
+}
+
 func buildAnthropicSDKAssistantContent(msg LLMMessage) []anthropic.ContentBlockParamUnion {
 	var blocks []anthropic.ContentBlockParamUnion
 	if msg.Content != "" {
@@ -548,12 +650,14 @@ func parseAnthropicSDKResponseWithOptions(resp *anthropic.Message, opts ChatOpti
 // interface backwards-compatible.
 
 // Stream implements StreamingProvider for Anthropic. It emits user-visible text
-// through onChunk and emits extended-thinking deltas on turn.RuntimeEventSink as
-// RuntimeEventThinkingDelta when Anthropic sends thinking_delta blocks.
+// through onChunk; extended-thinking blocks are private to tool replay.
 func (p *AnthropicProvider) Stream(ctx context.Context, turn Turn, onChunk func(text string)) (ProviderResult, error) {
 	chat, ok := p.chatProvider().(*AnthropicChatProvider)
 	if !ok || chat == nil {
 		return ProviderResult{}, fmt.Errorf("anthropic stream: chat provider unavailable")
+	}
+	if len(turn.Tools) != 0 && turn.Executor != nil {
+		return generateWithAgenticLoopStreaming(ctx, chat, turn, p.SystemPrompt, "anthropic", onChunk)
 	}
 	profile := p.PromptCacheProfile()
 	messages := buildLLMMessagesFromTurnWithProfile(turn, p.SystemPrompt, profile)
@@ -561,7 +665,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, turn Turn, onChunk func(
 	return chat.StreamMessages(ctx, messages, turn.Tools, opts, turn.SessionID, turn.TurnID, turn.RuntimeEventSink, onChunk)
 }
 
-// StreamEvents exposes Anthropic text, thinking, tool-call, usage, and terminal
+// StreamEvents exposes Anthropic text, tool-call, usage, and terminal
 // events through the provider-neutral stream contract.
 func (p *AnthropicProvider) StreamEvents(ctx context.Context, turn Turn, emit ProviderStreamEventSink) (ProviderResult, error) {
 	return legacyStreamAsEvents(ctx, turn, emit, p.Stream)

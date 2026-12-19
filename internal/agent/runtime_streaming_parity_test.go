@@ -267,7 +267,7 @@ func TestRunAgenticLoop_ResumeCheckpointExecutesPendingToolsWithoutReplay(t *tes
 	}
 }
 
-func TestAnthropicStreamEmitsThinkingDelta(t *testing.T) {
+func TestAnthropicStreamKeepsThinkingPrivate(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n")
@@ -280,7 +280,7 @@ func TestAnthropicStreamEmitsThinkingDelta(t *testing.T) {
 	provider := NewAnthropicChatProvider("test-key", WithBaseURL(srv.URL), WithModel("claude-sonnet-4-5"))
 	var events []RuntimeEvent
 	var chunks []string
-	res, err := provider.StreamMessages(context.Background(), []LLMMessage{{Role: "user", Content: "hi"}}, nil, ChatOptions{ThinkingBudget: 100, MaxTokens: 200}, "sess", "turn", func(evt RuntimeEvent) {
+	res, err := provider.StreamMessages(context.Background(), []LLMMessage{{Role: "user", Content: "hi"}}, nil, ChatOptions{ThinkingBudget: 1024, MaxTokens: 4096}, "sess", "turn", func(evt RuntimeEvent) {
 		events = append(events, evt)
 	}, func(text string) { chunks = append(chunks, text) })
 	if err != nil {
@@ -289,7 +289,7 @@ func TestAnthropicStreamEmitsThinkingDelta(t *testing.T) {
 	if res.Text != "hi" || len(chunks) != 1 || chunks[0] != "hi" {
 		t.Fatalf("res=%q chunks=%#v", res.Text, chunks)
 	}
-	if len(events) != 2 || events[0].Type != RuntimeEventThinkingDelta || events[0].Delta != "plan" || events[1].Type != RuntimeEventUsage || events[1].Usage.OutputTokens != 1 {
+	if len(events) != 1 || events[0].Type != RuntimeEventUsage || events[0].Usage.OutputTokens != 1 {
 		t.Fatalf("thinking events=%#v", events)
 	}
 }

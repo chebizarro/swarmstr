@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -117,6 +118,7 @@ func NewRotatingProvider(ring *KeyRing, factory CredentialProviderFactory) (*Rot
 }
 
 func (p *RotatingProvider) Generate(ctx context.Context, turn Turn) (ProviderResult, error) {
+	toolStarted := trackCredentialAttemptTools(&turn)
 	attempted := map[string]struct{}{}
 	var lastErr error
 	for {
@@ -139,14 +141,18 @@ func (p *RotatingProvider) Generate(ctx context.Context, turn Turn) (ProviderRes
 		}
 		class := ClassifyCredentialFailure(err)
 		if class == CredentialFailureNone {
-			return ProviderResult{}, err
+			return result, err
 		}
 		lastErr = err
 		p.Ring.MarkRateLimited(lease, credentialRetryAt(err, time.Now()))
+		if toolStarted.Load() || credentialAttemptHasToolWork(result, err) {
+			return result, err
+		}
 	}
 }
 
 func (p *RotatingProvider) Stream(ctx context.Context, turn Turn, onChunk func(string)) (ProviderResult, error) {
+	toolStarted := trackCredentialAttemptTools(&turn)
 	attempted := map[string]struct{}{}
 	var lastErr error
 	for {
@@ -177,12 +183,35 @@ func (p *RotatingProvider) Stream(ctx context.Context, turn Turn, onChunk func(s
 		if err == nil {
 			return result, nil
 		}
-		if chunks > 0 || ClassifyCredentialFailure(err) == CredentialFailureNone {
-			return ProviderResult{}, err
+		if ClassifyCredentialFailure(err) == CredentialFailureNone {
+			return result, err
 		}
 		lastErr = err
 		p.Ring.MarkRateLimited(lease, credentialRetryAt(err, time.Now()))
+		if chunks > 0 || toolStarted.Load() || credentialAttemptHasToolWork(result, err) {
+			return result, err
+		}
 	}
+}
+
+func trackCredentialAttemptTools(turn *Turn) *atomic.Bool {
+	started := &atomic.Bool{}
+	sink := turn.ToolEventSink
+	turn.ToolEventSink = func(e ToolLifecycleEvent) {
+		switch e.Type {
+		case ToolLifecycleEventStart, ToolLifecycleEventResult, ToolLifecycleEventError:
+			started.Store(true)
+		}
+		if sink != nil {
+			sink(e)
+		}
+	}
+	return started
+}
+
+func credentialAttemptHasToolWork(result ProviderResult, err error) bool {
+	partial, _ := PartialTurnResult(err)
+	return len(result.ToolTraces) > 0 || len(partial.HistoryDelta) > 0 || len(partial.ToolTraces) > 0
 }
 
 var _ Provider = (*RotatingProvider)(nil)

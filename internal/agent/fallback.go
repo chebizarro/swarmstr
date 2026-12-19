@@ -102,6 +102,15 @@ func (fc *FallbackChain) Chat(ctx context.Context, messages []LLMMessage, tools 
 		return nil, fmt.Errorf("fallback chain: no candidates configured")
 	}
 
+	if rounds := toolRound(ctx); rounds != nil && rounds.afterTools {
+		idx, ok := rounds.fallback[fc]
+		if !ok && len(fc.candidates) != 1 {
+			return nil, errOpaqueContinuation
+		}
+		candidate := fc.candidates[idx]
+		return candidate.Provider.Chat(ctx, messages, normalizeToolsForProvider(candidate.Provider, tools), chatOptionsForCandidate(opts, candidate.Provider))
+	}
+
 	// Single candidate: skip fallback logic, but still honor that candidate's
 	// provider-native cache toggles.
 	if len(fc.candidates) == 1 {
@@ -126,6 +135,12 @@ func (fc *FallbackChain) Chat(ctx context.Context, messages []LLMMessage, tools 
 		resp, err, usedAttempts := fc.chatCandidateWithRetry(ctx, candidate, messages, tools, opts)
 		attempts += usedAttempts
 		if err == nil {
+			if rounds := toolRound(ctx); rounds != nil {
+				if rounds.fallback == nil {
+					rounds.fallback = make(map[*FallbackChain]int)
+				}
+				rounds.fallback[fc] = idx
+			}
 			if attempts > 1 {
 				log.Printf("fallback: succeeded with %s/%s after %d attempts", candidate.Name, candidate.Model, attempts)
 			}

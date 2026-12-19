@@ -57,11 +57,12 @@ type CacheControl struct {
 
 // LLMResponse is the result of a single LLM API call.
 type LLMResponse struct {
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	Usage      ProviderUsage
-	Outcome    TurnOutcome
-	StopReason TurnStopReason
+	continuation *opaqueContinuation
+	Content      string     `json:"content"`
+	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
+	Usage        ProviderUsage
+	Outcome      TurnOutcome
+	StopReason   TurnStopReason
 
 	// NeedsToolResults is true when the model's stop reason indicates it wants
 	// tool results before continuing (e.g., Anthropic stop_reason="tool_use",
