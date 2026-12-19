@@ -28,6 +28,7 @@ type TranscriptGraphMutation struct {
 	BranchHeads     []string
 	Checkpoint      *CompactionCheckpointRef
 	CompactionDelta int64
+	MemoryFlushedAt int64
 }
 
 func (s *SessionStore) ResolveSessionKey(sessionID string) (string, SessionEntry, bool, error) {
@@ -110,6 +111,10 @@ func (s *SessionStore) CommitTranscriptGraph(key string, expectedRevision int64,
 		entry.TranscriptBranchHeads = append([]string(nil), heads...)
 		if mutation.CompactionDelta != 0 {
 			entry.CompactionCount += mutation.CompactionDelta
+		}
+		if mutation.MemoryFlushedAt > 0 {
+			entry.MemoryFlushAt = mutation.MemoryFlushedAt
+			entry.MemoryFlushCount = entry.CompactionCount
 		}
 		if mutation.Checkpoint != nil {
 			cp := cloneCompactionCheckpointRef(*mutation.Checkpoint)
