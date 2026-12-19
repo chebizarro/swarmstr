@@ -21,6 +21,7 @@ import (
 type agentRunController struct {
 	runtimeConfig  *runtimeConfigStore
 	sessionStore   *state.SessionStore
+	transcriptRepo *state.TranscriptRepository
 	sessionRouter  *agent.AgentSessionRouter
 	agentRegistry  *agent.AgentRuntimeRegistry
 	defaultRuntime agent.Runtime
@@ -39,6 +40,7 @@ func currentAgentRunController() agentRunController {
 		return agentRunController{
 			runtimeConfig:  controlServices.runtimeConfig,
 			sessionStore:   controlServices.session.sessionStore,
+			transcriptRepo: controlServices.transcriptRepo,
 			sessionRouter:  controlServices.session.sessionRouter,
 			agentRegistry:  controlServices.session.agentRegistry,
 			defaultRuntime: controlServices.session.agentRuntime,
@@ -367,6 +369,19 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	var lastErr error
 	attempt := agentRunAttemptResult{}
 	turnStartedAt := time.Now()
+	turnID := agent.RunIDFromContext(ctx)
+	if turnID == "" {
+		turnID = turn.TurnID
+	}
+	usage := &agent.UsageRecorder{}
+	ctx = agent.WithUsageRecorder(ctx, usage)
+	defer func() {
+		var terminal agent.TurnResult
+		if result != nil {
+			terminal = *result
+		}
+		recordTerminalUsage(ctx, c.transcriptRepo, req.SessionID, turnID, time.Now(), terminal, attempt.Err, usage)
+	}()
 	for i, rt := range runtimesToTry {
 		if rt == nil {
 			continue
@@ -414,7 +429,7 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	}
 
 	if lastErr != nil {
-		turnTelemetry := buildTurnTelemetry("", turnStartedAt, time.Now(), agent.TurnResult{}, lastErr, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
+		turnTelemetry := buildTurnTelemetry(turnID, turnStartedAt, time.Now(), agent.TurnResult{}, lastErr, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
 		persistTurnTelemetry(c.sessionStore, req.SessionID, turnTelemetry)
 		c.Emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
 		attempt.Err = lastErr
@@ -422,7 +437,7 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	}
 	if result == nil {
 		err := fmt.Errorf("all runtimes returned nil result")
-		turnTelemetry := buildTurnTelemetry("", turnStartedAt, time.Now(), agent.TurnResult{}, err, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
+		turnTelemetry := buildTurnTelemetry(turnID, turnStartedAt, time.Now(), agent.TurnResult{}, err, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
 		persistTurnTelemetry(c.sessionStore, req.SessionID, turnTelemetry)
 		c.Emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
 		attempt.Err = err
@@ -446,7 +461,7 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 			log.Printf("session store put failed session=%s: %v", req.SessionID, putErr)
 		}
 	}
-	turnTelemetry := buildTurnTelemetry("", turnStartedAt, time.Now(), *result, nil, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
+	turnTelemetry := buildTurnTelemetry(turnID, turnStartedAt, time.Now(), *result, nil, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
 	persistTurnTelemetry(c.sessionStore, req.SessionID, turnTelemetry)
 	c.Emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
 	attempt.Result = result
@@ -530,13 +545,15 @@ func trackTurnToolActivity(turn *agent.Turn) *atomic.Bool {
 }
 
 func processTurnWithChatOutput(ctx context.Context, rt agent.Runtime, turn agent.Turn, output *gatewayws.RuntimeChatProjection) (agent.TurnResult, error) {
-	if output != nil {
-		turn.RuntimeEventSink = output.RuntimeEventSink()
-		if sr, ok := rt.(agent.StreamingRuntime); ok {
-			return sr.ProcessTurnStreaming(ctx, turn, output.LegacyDelta)
+	return agent.CaptureRuntimeUsage(ctx, func() (agent.TurnResult, error) {
+		if output != nil {
+			turn.RuntimeEventSink = output.RuntimeEventSink()
+			if sr, ok := rt.(agent.StreamingRuntime); ok {
+				return sr.ProcessTurnStreaming(ctx, turn, output.LegacyDelta)
+			}
 		}
-	}
-	return rt.ProcessTurn(ctx, turn)
+		return rt.ProcessTurn(ctx, turn)
+	})
 }
 
 func runtimeLabelAt(labels []string, idx int) string {

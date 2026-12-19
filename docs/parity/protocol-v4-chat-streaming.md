@@ -59,3 +59,17 @@ The outer run emits the terminal state using the final turn result, including
 any commitment-guard corrections. Before a permitted fallback, the run clears
 its previous draft with a replacement. A managed run does not automatically
 replay after tool execution may have begun or when the turn is canceled.
+
+## Manual check: long threaded channel reply
+
+Use a Slack test account configured for a single test channel, with no
+`message_sending` hook. Send a prompt **inside an existing thread** and request
+a slowly streamed plain-text answer. A reply that runs long enough to cross
+1,500 characters or pause for one second should show one incomplete draft in
+that thread, not at channel root. Watch the draft update in place. On success,
+verify that a final at or below 4,000 characters replaces the draft at the same
+message ID, without the draft marker. Repeat with an answer above 4,000
+characters: the preview should be retracted and the full, untruncated final
+should be sent through the thread sender. Cancel an in-flight run after a draft
+appears and verify that no successful final is sent. A platform without delete
+support may leave a marked incomplete/interrupted preview.

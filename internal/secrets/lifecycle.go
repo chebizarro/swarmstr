@@ -208,6 +208,9 @@ func (l *Lifecycle) ResolveRef(ctx context.Context, ref SecretRef) (string, erro
 			}
 			value, found, err := protected.Get(key)
 			if err != nil {
+				if isNativeVaultFailure(err) {
+					return "", err
+				}
 				return "", errors.New("protected secret store read failed")
 			}
 			if !found {
@@ -218,6 +221,9 @@ func (l *Lifecycle) ResolveRef(ctx context.Context, ref SecretRef) (string, erro
 		var primaryFailed bool
 		if primary != nil {
 			if value, ok, err := primary.Get(key); err != nil {
+				if isNativeVaultFailure(err) {
+					return "", err
+				}
 				primaryFailed = true
 			} else if ok {
 				return value, nil

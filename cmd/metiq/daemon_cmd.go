@@ -2,8 +2,8 @@ package main
 
 import (
 	"errors"
-	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"metiq/internal/daemonservice"
 )
 
 // ─── daemon ───────────────────────────────────────────────────────────────────
@@ -119,58 +121,7 @@ func processLooksLikeMetiqd(pid int) (bool, string, error) {
 	return false, cmdline, nil
 }
 
-func runDaemon(args []string) error {
-	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	var pidFile, logFile, bin, bootstrapPath, adminAddr, adminToken string
-	fs.StringVar(&pidFile, "pid-file", "", "PID file path (default: ~/.metiq/metiqd.pid)")
-	fs.StringVar(&logFile, "log-file", "", "log file path for start (default: ~/.metiq/metiqd.log)")
-	fs.StringVar(&bin, "bin", "", "path to metiqd binary (default: sibling or PATH)")
-	fs.StringVar(&bootstrapPath, "bootstrap", "", "bootstrap config path forwarded to metiqd")
-	fs.StringVar(&adminAddr, "admin-addr", "", "admin API address (for status check)")
-	fs.StringVar(&adminToken, "admin-token", "", "admin API token")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
-	sub := fs.Args()
-	if len(sub) == 0 {
-		fmt.Fprintf(os.Stderr, "daemon subcommands: start, stop, restart, status, status-repair, install, register-service, unregister-service\n")
-		return fmt.Errorf("subcommand required")
-	}
-
-	if pidFile == "" {
-		pidFile = defaultPIDFile()
-	}
-	if logFile == "" {
-		logFile = defaultDaemonLog()
-	}
-
-	switch sub[0] {
-	case "start":
-		return daemonStart(bin, pidFile, logFile, bootstrapPath, sub[1:])
-	case "stop":
-		return daemonStop(pidFile)
-	case "restart":
-		// daemonStop waits for confirmed exit; only "not running" is benign.
-		if err := daemonStop(pidFile); err != nil && !errors.Is(err, errDaemonNotRunning) {
-			return err
-		}
-		return daemonStart(bin, pidFile, logFile, bootstrapPath, sub[1:])
-	case "status":
-		return daemonStatus(pidFile, adminAddr, adminToken, bootstrapPath)
-	case "status-repair", "repair-status":
-		return daemonStatusRepair(pidFile, adminAddr, adminToken, bootstrapPath)
-	case "install", "register-service":
-		return daemonInstallService(bin, pidFile, logFile, bootstrapPath)
-	case "uninstall", "unregister-service":
-		return daemonUninstallService()
-	default:
-		return fmt.Errorf("unknown daemon subcommand %q; use start|stop|restart|status|status-repair|install|register-service|unregister-service", sub[0])
-	}
-}
-
-func daemonStart(bin, pidFile, logFile, bootstrapPath string, extraArgs []string) error {
+func daemonStart(out io.Writer, bin, pidFile, logFile, bootstrapPath string, extraArgs []string) error {
 	// Check if already running.
 	pid, err := readPID(pidFile)
 	if err != nil {
@@ -186,6 +137,18 @@ func daemonStart(bin, pidFile, logFile, bootstrapPath string, extraArgs []string
 		}
 		return fmt.Errorf("pid file %s points to non-metiqd process pid=%d (%q); remove stale pid file manually", pidFile, pid, cmdline)
 	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	releaseState, err := daemonservice.LockState(daemonservice.StateDir(home))
+	if err != nil {
+		return fmt.Errorf("cannot start manual daemon: %w", err)
+	}
+	// This is an early diagnostic only. metiqd itself acquires the lock
+	// before opening state, so concurrent launches cannot both proceed.
+	releaseState()
 
 	metiqd, err := resolveDaemonBin(bin)
 	if err != nil {
@@ -219,11 +182,11 @@ func daemonStart(bin, pidFile, logFile, bootstrapPath string, extraArgs []string
 		return fmt.Errorf("start metiqd: %w", err)
 	}
 
-	fmt.Printf("daemon started  pid=%d  log=%s\n", cmd.Process.Pid, logFile)
+	fmt.Fprintf(out, "daemon started  pid=%d  log=%s\n", cmd.Process.Pid, logFile)
 	return nil
 }
 
-func daemonStop(pidFile string) error {
+func daemonStop(out io.Writer, pidFile string) error {
 	pid, err := readPID(pidFile)
 	if err != nil {
 		return err
@@ -232,7 +195,7 @@ func daemonStop(pidFile string) error {
 		return fmt.Errorf("%w: no pid file found at %s", errDaemonNotRunning, pidFile)
 	}
 	if !pidAlive(pid) {
-		fmt.Printf("daemon not running (stale pid=%d); removing pid file\n", pid)
+		fmt.Fprintf(out, "daemon not running (stale pid=%d); removing pid file\n", pid)
 		_ = os.Remove(pidFile)
 		return nil
 	}
@@ -255,98 +218,67 @@ func daemonStop(pidFile string) error {
 	for time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
 		if !pidAlive(pid) {
-			fmt.Printf("daemon stopped  pid=%d\n", pid)
+			fmt.Fprintf(out, "daemon stopped  pid=%d\n", pid)
 			return nil
 		}
 	}
 	// Force kill if still alive.
 	_ = proc.Signal(syscall.SIGKILL)
-	fmt.Printf("daemon killed   pid=%d (did not stop within 10s)\n", pid)
+	fmt.Fprintf(out, "daemon killed   pid=%d (did not stop within 10s)\n", pid)
 	return nil
 }
 
-func daemonStatusRepair(pidFile, adminAddr, adminToken, bootstrapPath string) error {
+func daemonStatusRepair(out io.Writer, pidFile, adminAddr, adminToken, bootstrapPath string) (daemonservice.Status, error) {
 	pid, err := readPID(pidFile)
 	if err != nil {
-		return err
+		return daemonservice.Status{}, err
 	}
 	if pid > 0 && !pidAlive(pid) {
 		if err := os.Remove(pidFile); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove stale pid file: %w", err)
+			return daemonservice.Status{}, fmt.Errorf("remove stale pid file: %w", err)
 		}
-		fmt.Printf("removed stale pid file %s (pid=%d)\n", pidFile, pid)
+		fmt.Fprintf(out, "removed stale pid file %s (pid=%d)\n", pidFile, pid)
 	}
-	return daemonStatus(pidFile, adminAddr, adminToken, bootstrapPath)
+	return daemonStatus(out, pidFile, adminAddr, adminToken, bootstrapPath)
 }
 
-func daemonInstallService(bin, pidFile, logFile, bootstrapPath string) error {
-	metiqd, err := resolveDaemonBin(bin)
-	if err != nil {
-		return fmt.Errorf("cannot find metiqd binary: %w", err)
-	}
-	switch runtime.GOOS {
-	case "darwin":
-		fmt.Printf("launchd registration (best effort): create a LaunchAgent/LaunchDaemon for %s --pid-file %s --bootstrap %s; log=%s\n", metiqd, pidFile, bootstrapPath, logFile)
-	case "linux":
-		fmt.Printf("systemd registration (best effort): create metiqd.service for %s --pid-file %s --bootstrap %s; log=%s\n", metiqd, pidFile, bootstrapPath, logFile)
-	case "windows":
-		fmt.Printf("Windows service registration (best effort): register %s with service manager\n", metiqd)
-	default:
-		return fmt.Errorf("daemon service install is not supported on %s", runtime.GOOS)
-	}
-	return errors.New("automatic service registration is not implemented; follow the instructions above")
-}
-
-func daemonUninstallService() error {
-	switch runtime.GOOS {
-	case "darwin":
-		fmt.Println("launchd unregister (best effort): unload/remove the metiqd plist")
-	case "linux":
-		fmt.Println("systemd unregister (best effort): disable/remove metiqd.service")
-	case "windows":
-		fmt.Println("Windows service unregister (best effort): remove metiqd service")
-	default:
-		return fmt.Errorf("daemon service unregister is not supported on %s", runtime.GOOS)
-	}
-	return errors.New("automatic service unregistration is not implemented; follow the instructions above")
-}
-
-func daemonStatus(pidFile, adminAddr, adminToken, bootstrapPath string) error {
+func daemonStatus(out io.Writer, pidFile, adminAddr, adminToken, bootstrapPath string) (daemonservice.Status, error) {
 	pid, err := readPID(pidFile)
 	if err != nil {
-		return err
+		return daemonservice.Status{}, err
 	}
 
 	if pid == 0 {
-		fmt.Printf("● metiqd  status=stopped  (no pid file at %s)\n", pidFile)
-		return nil
+		fmt.Fprintf(out, "● metiqd  status=stopped  (no pid file at %s)\n", pidFile)
+		return daemonservice.Status{State: "stopped", Readiness: "not-applicable"}, nil
 	}
 	if !pidAlive(pid) {
-		fmt.Printf("● metiqd  status=stopped  (stale pid=%d, pid-file=%s)\n", pid, pidFile)
-		return nil
+		fmt.Fprintf(out, "● metiqd  status=stopped  (stale pid=%d, pid-file=%s)\n", pid, pidFile)
+		return daemonservice.Status{State: "stopped", Readiness: "not-applicable"}, nil
 	}
 	isDaemon, cmdline, idErr := processLooksLikeMetiqd(pid)
 	if idErr != nil {
-		fmt.Printf("● metiqd  status=unknown  pid=%d  (identity check failed: %v)\n", pid, idErr)
-		return nil
+		fmt.Fprintf(out, "● metiqd  status=unknown  pid=%d  (identity check failed: %v)\n", pid, idErr)
+		return daemonservice.Status{State: "unknown", Readiness: "unknown", PID: pid}, nil
 	}
 	if !isDaemon {
-		fmt.Printf("● metiqd  status=unknown  pid=%d  (pid file points to non-metiqd process: %q)\n", pid, cmdline)
-		return nil
+		fmt.Fprintf(out, "● metiqd  status=unknown  pid=%d  (pid file points to non-metiqd process: %q)\n", pid, cmdline)
+		return daemonservice.Status{State: "unknown", Readiness: "unknown", PID: pid}, nil
 	}
-	fmt.Printf("● metiqd  status=running  pid=%d\n", pid)
+	fmt.Fprintf(out, "● metiqd  status=running  pid=%d\n", pid)
 
 	// Optionally query the admin API for richer info.
-	if adminAddr != "" || bootstrapPath != "" {
+	st := daemonservice.Status{State: "running", Readiness: "unknown", PID: pid}
+	if out != io.Discard && (adminAddr != "" || bootstrapPath != "") {
 		cl, err := resolveAdminClient(adminAddr, adminToken, bootstrapPath)
 		if err != nil {
-			fmt.Printf("  (could not reach admin API: %v)\n", err)
-			return nil
+			fmt.Fprintf(out, "  (could not reach admin API: %v)\n", err)
+			return st, nil
 		}
 		result, err := cl.get("/status")
 		if err != nil {
-			fmt.Printf("  (admin API unreachable: %v)\n", err)
-			return nil
+			fmt.Fprintf(out, "  (admin API unreachable: %v)\n", err)
+			return st, nil
 		}
 		uptime := floatField(result, "uptime_seconds")
 		ver := stringField(result, "version")
@@ -354,7 +286,7 @@ func daemonStatus(pidFile, adminAddr, adminToken, bootstrapPath string) error {
 		if len(pubkey) > 16 {
 			pubkey = pubkey[:16] + "..."
 		}
-		fmt.Printf("  version=%s  uptime=%.0fs  pubkey=%s\n", ver, uptime, pubkey)
+		fmt.Fprintf(out, "  version=%s  uptime=%.0fs  pubkey=%s\n", ver, uptime, pubkey)
 	}
-	return nil
+	return st, nil
 }

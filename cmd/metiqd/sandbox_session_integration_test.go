@@ -2,12 +2,32 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"metiq/internal/gateway/methods"
 	"metiq/internal/sandbox"
 	"metiq/internal/store/state"
 )
+
+func TestApplySandboxRunNativeRequiresOperatorProfile(t *testing.T) {
+	for _, tc := range []struct {
+		configured, workspace, want string
+	}{
+		{"docker", "", "must be enabled in daemon config"},
+		{"seatbelt", "/", "profiles and mounts must come from daemon config"},
+	} {
+		cfg := newRuntimeConfigStore(state.ConfigDoc{Extra: map[string]any{
+			"sandbox": map[string]any{"driver": tc.configured},
+		}})
+		_, err := applySandboxRun(context.Background(), cfg, nil, methods.SandboxRunRequest{
+			Cmd: []string{"ignored"}, Driver: "seatbelt", WorkspaceDir: tc.workspace,
+		})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("expected %q, got %v", tc.want, err)
+		}
+	}
+}
 
 type sessionRequirementRunner struct{ driver string }
 

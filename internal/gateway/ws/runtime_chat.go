@@ -23,10 +23,26 @@ type RuntimeChatProjection struct {
 	started       bool
 	ended         bool
 	legacyPending []string
+	observeDelta  func(string, bool)
 }
 
 func NewRuntimeChatProjection(stream *ChatStream, emitter EventEmitter, agentID string) *RuntimeChatProjection {
 	return &RuntimeChatProjection{stream: stream, emitter: emitter, agentID: strings.TrimSpace(agentID)}
+}
+
+// ObserveDeltas attaches a nonblocking observer to the normalized draft stream.
+// Set it before Start; provider lifecycle events are not forwarded.
+func (p *RuntimeChatProjection) ObserveDeltas(observe func(string, bool)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.observeDelta = observe
+}
+
+func (p *RuntimeChatProjection) projectDelta(text string, replace bool) {
+	p.stream.Delta(text, replace)
+	if p.observeDelta != nil {
+		p.observeDelta(text, replace)
+	}
 }
 
 // RuntimeEventSink returns the stable callback installed on agent.Turn. The
@@ -64,7 +80,7 @@ func (p *RuntimeChatProjection) LegacyDelta(text string) {
 	p.startLocked()
 	p.legacyPending = append(p.legacyPending, text)
 	p.text += text
-	p.stream.Delta(text, false)
+	p.projectDelta(text, false)
 }
 
 func (p *RuntimeChatProjection) startLocked() {
@@ -91,7 +107,7 @@ func (p *RuntimeChatProjection) HandleRuntimeEvent(evt agent.RuntimeEvent) {
 			p.startLocked()
 			p.legacyPending = nil
 			p.text = evt.Delta
-			p.stream.Delta(evt.Delta, true)
+			p.projectDelta(evt.Delta, true)
 			return
 		}
 		if evt.Delta == "" {
@@ -103,7 +119,7 @@ func (p *RuntimeChatProjection) HandleRuntimeEvent(evt agent.RuntimeEvent) {
 			return
 		}
 		p.text += evt.Delta
-		p.stream.Delta(evt.Delta, false)
+		p.projectDelta(evt.Delta, false)
 	case agent.RuntimeEventAssistantMessage:
 		if evt.Message == nil {
 			return
@@ -114,6 +130,9 @@ func (p *RuntimeChatProjection) HandleRuntimeEvent(evt agent.RuntimeEvent) {
 		p.legacyPending = nil
 		p.text = evt.Message.Content
 		p.stream.DeltaWithMetadata(p.text, true, ChatAssistantMessage(p.text), chatUsageFromTurnUsage(p.usage))
+		if p.observeDelta != nil {
+			p.observeDelta(p.text, true)
+		}
 	case agent.RuntimeEventUsage:
 		p.usage = evt.Usage
 	case agent.RuntimeEventThinkingDelta:

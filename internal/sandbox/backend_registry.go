@@ -30,6 +30,32 @@ func (b BackendFunc) New(cfg Config) (SandboxRunner, error) {
 	return b.Constructor(cfg)
 }
 
+// CheckBackendAvailability runs an actual launcher probe for the built-in
+// enforcing drivers. Registry lookup alone does not establish availability.
+func CheckBackendAvailability(ctx context.Context, name string) error {
+	backend, err := ResolveBackend(name)
+	if err != nil {
+		return err
+	}
+	if backend.Name() == DefaultDriver {
+		return CheckDockerAvailability(ctx)
+	}
+	probe, ok := backend.(interface{ probe(context.Context) error })
+	if !ok {
+		return fmt.Errorf("sandbox driver %q has no enforcing runtime probe", backend.Name())
+	}
+	return probe.probe(ctx)
+}
+
+// IsNativeDriver identifies drivers whose mounts must come from operator policy.
+func IsNativeDriver(name string) bool {
+	switch normalizeDriver(name) {
+	case "seatbelt", "bwrap":
+		return true
+	}
+	return false
+}
+
 var globalBackends = struct {
 	sync.RWMutex
 	items map[string]Backend

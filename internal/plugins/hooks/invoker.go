@@ -91,6 +91,17 @@ func (i *HookInvoker) RegisterNative(event registry.HookEvent, hookID string, pr
 	return hookID
 }
 
+// HasHandlers reports whether an event can be intercepted by a plugin.
+func (i *HookInvoker) HasHandlers(event registry.HookEvent) bool {
+	if i == nil {
+		return false
+	}
+	i.nativeMu.RLock()
+	native := len(i.nativeHandlers[event]) != 0
+	i.nativeMu.RUnlock()
+	return native || (i.registry != nil && len(i.registry.HandlersFor(event)) != 0)
+}
+
 func (i *HookInvoker) Emit(ctx context.Context, event registry.HookEvent, payload any, opts EmitOptions) (*EmitResult, error) {
 	if i == nil {
 		return &EmitResult{}, nil

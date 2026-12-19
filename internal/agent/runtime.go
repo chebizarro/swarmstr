@@ -14,6 +14,7 @@ import (
 	pluginhooks "metiq/internal/plugins/hooks"
 	"metiq/internal/policy"
 	sessioncheckpoint "metiq/internal/session/checkpoint"
+	"metiq/internal/store/state"
 )
 
 // ErrTurnInterrupted marks an intentional user interrupt of an active turn.
@@ -159,7 +160,8 @@ type TurnResult struct {
 	// these into the context engine so future turns see prior tool usage.
 	HistoryDelta []ConversationMessage
 	// Usage reports token consumption for the turn (if the provider supports it).
-	Usage TurnUsage
+	Usage      TurnUsage
+	Accounting *state.UsageAttempt `json:"-"`
 }
 
 // TurnUsage holds provider-reported token counts for a single turn.
@@ -288,7 +290,7 @@ func BuildTurnResultMetadata(result TurnResult, err error) (TurnResultMetadata, 
 	if err != nil {
 		var te *TurnExecutionError
 		if errors.As(err, &te) {
-			if te.Partial.Usage.InputTokens > 0 || te.Partial.Usage.OutputTokens > 0 {
+			if te.Partial.Usage != (TurnUsage{}) {
 				meta.Usage = te.Partial.Usage
 			}
 		}
@@ -421,11 +423,11 @@ func (r *ProviderRuntime) ProcessTurn(ctx context.Context, turn Turn) (result Tu
 	}
 	gen, err := r.provider.Generate(ctx, turn)
 	if err != nil {
-		return TurnResult{}, turnCancellationCause(ctx, err)
+		return TurnResult{Usage: providerUsageToTurnUsage(gen.Usage), Accounting: gen.Accounting}, turnCancellationCause(ctx, err)
 	}
 	result, err = r.buildResult(ctx, turn, gen, trackedTools)
 	if err != nil {
-		return TurnResult{}, err
+		return result, err
 	}
 	emitTurnUsageRuntimeEvent(turn, result.Usage)
 	runContextAfterTurn(ctx, turn, result)
@@ -571,7 +573,7 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 	if err != nil {
 		err = turnCancellationCause(ctx, err)
 		emitStreamLifecycleRuntimeEvent(turn, RuntimeEventStreamError, err)
-		return TurnResult{}, err
+		return TurnResult{Usage: providerUsageToTurnUsage(gen.Usage), Accounting: gen.Accounting}, err
 	}
 
 	// A streamed round that returns tool calls with no accompanying text means
@@ -586,10 +588,16 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 		len(gen.ToolCalls) > 0 && strings.TrimSpace(gen.Text) == "" && turn.Executor != nil {
 		log.Printf("agent: streamed round returned %d tool call(s) without text; running agentic loop session=%s turn=%s", len(gen.ToolCalls), turn.SessionID, turn.TurnID)
 		streamedGen := gen
+		// The first call has settled; record it before the internal retry.
+		usageRecorder(ctx).record(providerUsageToTurnUsage(gen.Usage), gen.Accounting, nil)
+		before := usageRecorder(ctx).count()
 		lastStreamUsage = ProviderUsage{}
 		fallbackStartedAt := time.Now()
 		fallbackGen, fallbackErr := r.provider.Generate(ctx, turn)
 		emitProviderRoundtripSpan(ctx, "stream_fallback_generate", turn, fallbackStartedAt, fallbackErr)
+		if usageRecorder(ctx).count() == before {
+			usageRecorder(ctx).record(providerUsageToTurnUsage(fallbackGen.Usage), fallbackGen.Accounting, fallbackErr)
+		}
 		if fallbackErr != nil {
 			err = turnCancellationCause(ctx, fallbackErr)
 			emitStreamLifecycleRuntimeEvent(turn, RuntimeEventStreamError, err)
@@ -781,6 +789,7 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 		Outcome:      gen.Outcome,
 		StopReason:   gen.StopReason,
 		HistoryDelta: RedactConversationMessagesForPersistence(tools, gen.HistoryDelta),
+		Accounting:   gen.Accounting,
 		Usage: TurnUsage{
 			InputTokens:         gen.Usage.InputTokens,
 			OutputTokens:        gen.Usage.OutputTokens,
@@ -818,7 +827,7 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 		return result, &TurnExecutionError{Cause: turnCancellationCause(ctx, err), Partial: result}
 	}
 	if result.Text == "" && len(result.ToolTraces) == 0 {
-		return TurnResult{}, fmt.Errorf("provider returned empty response")
+		return result, fmt.Errorf("provider returned empty response")
 	}
 	if result.Text == "" && len(result.ToolTraces) > 0 {
 		// Safety net: the agentic loop and streaming fallback should produce

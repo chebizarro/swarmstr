@@ -11,6 +11,8 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/shared"
+
+	"metiq/internal/store/state"
 )
 
 // ─── OpenAI ChatProvider ─────────────────────────────────────────────────────
@@ -197,10 +199,15 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 	maxToolIndex := -1
 	var textBuf strings.Builder
 	var usage ProviderUsage
+	var accounting *state.UsageAttempt
+	var actualModel string
 	finishReason := ""
 
 	for stream.Next() {
 		chunk := stream.Current()
+		if chunk.Model != "" {
+			actualModel = chunk.Model
+		}
 		if chunk.JSON.Usage.Valid() {
 			usage = ProviderUsage{
 				InputTokens:     chunk.Usage.PromptTokens,
@@ -208,6 +215,7 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 				CacheReadTokens: chunk.Usage.PromptTokensDetails.CachedTokens,
 			}
 			usage = normalizeOpenAICompatibleUsage(chunk.Usage.RawJSON(), usage)
+			accounting = openAIUsageAccounting(actualModel, usage, chunk.Usage)
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -245,7 +253,7 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return nil, fmt.Errorf("openai stream: %w", err)
+		return &LLMResponse{Usage: usage, Accounting: accounting}, fmt.Errorf("openai stream: %w", err)
 	}
 
 	var toolCalls []ToolCall
@@ -265,6 +273,7 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 		Content:          textBuf.String(),
 		ToolCalls:        toolCalls,
 		Usage:            usage,
+		Accounting:       accounting,
 		NeedsToolResults: finishReason == "tool_calls" || len(toolCalls) > 0,
 	}, nil
 }
@@ -417,10 +426,29 @@ func openAISDKMessages(messages []LLMMessage) []openai.ChatCompletionMessagePara
 	return sdkMsgs
 }
 
+func openAIUsageAccounting(model string, usage ProviderUsage, raw openai.CompletionUsage) *state.UsageAttempt {
+	input := usage.InputTokens
+	// OpenAI prompt_tokens already includes cached prompt tokens.
+	if raw.JSON.PromptTokens.Valid() && raw.PromptTokensDetails.JSON.CachedTokens.Valid() && raw.PromptTokensDetails.CachedTokens <= input {
+		input -= raw.PromptTokensDetails.CachedTokens
+	}
+	return &state.UsageAttempt{
+		Model:               model,
+		InputTokens:         reportedCount(input, raw.JSON.PromptTokens.Valid() || usage.InputTokens > 0),
+		OutputTokens:        reportedCount(usage.OutputTokens, raw.JSON.CompletionTokens.Valid() || usage.OutputTokens > 0),
+		CacheReadTokens:     reportedCount(usage.CacheReadTokens, raw.PromptTokensDetails.JSON.CachedTokens.Valid() || usage.CacheReadTokens > 0),
+		CacheCreationTokens: knownPositive(usage.CacheCreationTokens),
+	}
+}
+
 // parseOpenAISDKResponse converts an SDK ChatCompletion to LLMResponse.
 func parseOpenAISDKResponse(resp *openai.ChatCompletion) *LLMResponse {
+	usage := normalizeOpenAICompatibleUsage(resp.Usage.RawJSON(), ProviderUsage{
+		InputTokens: resp.Usage.PromptTokens, OutputTokens: resp.Usage.CompletionTokens, CacheReadTokens: resp.Usage.PromptTokensDetails.CachedTokens,
+	})
+	accounting := openAIUsageAccounting(resp.Model, usage, resp.Usage)
 	if len(resp.Choices) == 0 {
-		return &LLMResponse{}
+		return &LLMResponse{Usage: usage, Accounting: accounting}
 	}
 
 	choice := resp.Choices[0]
@@ -441,13 +469,10 @@ func parseOpenAISDKResponse(resp *openai.ChatCompletion) *LLMResponse {
 	}
 
 	return &LLMResponse{
-		Content:   strings.TrimSpace(choice.Message.Content),
-		ToolCalls: toolCalls,
-		Usage: ProviderUsage{
-			InputTokens:     resp.Usage.PromptTokens,
-			OutputTokens:    resp.Usage.CompletionTokens,
-			CacheReadTokens: resp.Usage.PromptTokensDetails.CachedTokens,
-		},
+		Content:          strings.TrimSpace(choice.Message.Content),
+		ToolCalls:        toolCalls,
+		Usage:            usage,
+		Accounting:       accounting,
 		NeedsToolResults: choice.FinishReason == "tool_calls",
 	}
 }
