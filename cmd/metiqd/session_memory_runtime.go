@@ -37,6 +37,7 @@ func (g runtimeSessionMemoryGenerator) Generate(ctx context.Context, turn agent.
 type sessionMemoryRuntime struct {
 	sessionStore   *state.SessionStore
 	transcriptRepo *state.TranscriptRepository
+	memoryIndex    memory.Store
 
 	mu       sync.Mutex
 	inFlight map[string]chan struct{}
@@ -63,7 +64,7 @@ func (r *sessionMemoryRuntime) ObserveTurn(cfg state.ConfigDoc, generator sessio
 	sessionID = strings.TrimSpace(sessionID)
 	agentID = strings.TrimSpace(agentID)
 	workspaceDir = strings.TrimSpace(workspaceDir)
-	if sessionID == "" || workspaceDir == "" || len(delta) == 0 {
+	if memory.SessionForgotten(r.memoryIndex, sessionID) || sessionID == "" || workspaceDir == "" || len(delta) == 0 {
 		return
 	}
 	memCfg := sessionMemoryConfigFromDocForAgent(cfg, agentID, contextWindowTokens)
@@ -115,7 +116,7 @@ func (r *sessionMemoryRuntime) EnsureCurrent(ctx context.Context, cfg state.Conf
 	}
 	sessionID = strings.TrimSpace(sessionID)
 	workspaceDir = strings.TrimSpace(workspaceDir)
-	if sessionID == "" || workspaceDir == "" {
+	if memory.SessionForgotten(r.memoryIndex, sessionID) || sessionID == "" || workspaceDir == "" {
 		return "", false, nil
 	}
 	memCfg := sessionMemoryConfigFromDoc(cfg)
@@ -242,7 +243,12 @@ func (r *sessionMemoryRuntime) extractOnce(ctx context.Context, sessionID, works
 	ctx, cancel := context.WithTimeout(ctx, extractionTimeout)
 	defer cancel()
 
-	path, current, _, err := memory.EnsureSessionMemoryFileWithLimit(workspaceDir, sessionID, cfg.MaxOutputBytes)
+	var path, current string
+	err := memory.WithSessionSourceWrite(r.memoryIndex, sessionID, func() error {
+		var err error
+		path, current, _, err = memory.EnsureSessionMemoryFileWithLimit(workspaceDir, sessionID, cfg.MaxOutputBytes)
+		return err
+	})
 	if err != nil {
 		log.Printf("session memory ensure failed session=%s err=%v", sessionID, err)
 		return out, err
@@ -266,7 +272,12 @@ func (r *sessionMemoryRuntime) extractOnce(ctx context.Context, sessionID, works
 	if err != nil {
 		return out, err
 	}
-	writtenPath, writeErr := memory.WriteSessionMemoryFileWithLimit(workspaceDir, sessionID, result.Text, cfg.MaxOutputBytes)
+	var writtenPath string
+	writeErr := memory.WithSessionSourceWrite(r.memoryIndex, sessionID, func() error {
+		var err error
+		writtenPath, err = memory.WriteSessionMemoryFileWithLimit(workspaceDir, sessionID, result.Text, cfg.MaxOutputBytes)
+		return err
+	})
 	if writeErr != nil {
 		if memory.IsSessionMemoryFormatError(writeErr) {
 			// The model returned a document that does not match the managed

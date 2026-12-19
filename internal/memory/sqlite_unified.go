@@ -345,6 +345,11 @@ func (b *SQLiteBackend) WriteMemoryRecord(ctx context.Context, rec MemoryRecord)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if blocked, err := sqliteMemoryBlocked(b.db, rec.Source.SessionID, rec.ID); err != nil {
+		return err
+	} else if blocked {
+		return ErrSessionForgotten
+	}
 	err = b.writeMemoryRecordLocked(ctx, rec)
 	recordMemoryTelemetry("write", start, map[string]any{"ok": err == nil, "type": rec.Type, "scope": rec.Scope})
 	return err

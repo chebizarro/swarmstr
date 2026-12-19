@@ -89,6 +89,9 @@ func newSessionSearchHandler(cfg *runtimeConfigStore, docs *state.DocsRepository
 				return out, nil
 			},
 			CanRead: func(ctx context.Context, key string) (bool, error) {
+				if memory.SessionForgotten(index, key) {
+					return false, nil
+				}
 				if key != current {
 					entry, ok := sessions.Get(key)
 					if !cross || !ok || entry.AgentID != activeEntry.AgentID || entry.MemoryScope == state.AgentMemoryScopeLocal || canonicalSessionSearchWorkspace(config, entry) != activeRoot {

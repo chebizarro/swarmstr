@@ -184,6 +184,7 @@ func TestGatewayFamilyCommandsOverV4(t *testing.T) {
 		args                   []string
 		params                 string
 	}{
+		{"memory forget", "memory.forget", "admin", []string{"--confirm", "main", "key", "session"}, `{"agentId":"main","sessionKey":"key","sessionId":"session"}`},
 		{"memory status", "memory.status", "read", []string{"agent"}, `{"agentId":"agent"}`},
 		{"memory get", "memory.get", "read", []string{`{"providerId":"native","id":"record"}`, "agent", "1", "5"}, `{"reference":{"providerId":"native","id":"record"},"agentId":"agent","from":1,"lines":5}`},
 		{"cron history", "cron.history", "read", []string{"job", "run", "cursor", "10"}, `{"id":"job","runId":"run","cursor":"cursor","limit":10}`},

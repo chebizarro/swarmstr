@@ -331,6 +331,9 @@ func buildAgentRunTurn(ctx context.Context, req methods.AgentRequest, index memo
 }
 
 func buildDynamicMemoryRecallContext(ctx context.Context, index memory.Store, scope memory.ScopedContext, sessionID, userText, workspaceDir string, sessionStore *state.SessionStore, contextWindowTokens int) (string, map[string]string, *state.MemoryRecallSample) {
+	if memory.SessionForgotten(index, sessionID) {
+		return "", nil, nil
+	}
 	startedAt := time.Now()
 
 	// Compute scaled limits based on context window

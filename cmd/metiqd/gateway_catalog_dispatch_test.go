@@ -106,6 +106,9 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := sessions.Put("catalog-forget", state.SessionEntry{SessionID: "catalog-forget-id", AgentID: "main"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := sessions.Put("catalog-steer", state.SessionEntry{SessionID: "physical"}); err != nil {
 		t.Fatal(err)
 	}
@@ -190,9 +193,10 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		methods.MethodSkillsLibraryImport:          {`{"slug":"catalog-imported","source":{"kind":"clawhub","slug":"catalog-source","version":"1.0.0"}}`, "state", "published"},
 		methods.MethodSkillsLibraryUpload:          {fmt.Sprintf(`{"action":"begin","slug":"catalog-upload","sizeBytes":1,"sha256":%q}`, treeDigest), "offset", float64(0)},
 		methods.MethodMemoryGet:                    {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
+		methods.MethodMemoryForget:                 {`{"agentId":"main","sessionKey":"catalog-forget","sessionId":"catalog-forget-id"}`, "status", "complete"},
 		methods.MethodMemoryStatus:                 {`{}`, "status", "ready"},
 	}
-	h := newControlRPCHandler(controlRPCDeps{agentRuntime: companionRuntime, terminalManager: terminalManager, cronJobs: cronJobs, sessionCoordinator: sharing, sessionStore: sessions, chatCancels: runs, memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: configState, docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
+	h := newControlRPCHandler(controlRPCDeps{agentRuntime: companionRuntime, terminalManager: terminalManager, cronJobs: cronJobs, sessionCoordinator: sharing, sessionStore: sessions, chatCancels: runs, memoryIndex: mem, memoryProjection: catalogMemoryProjection{}, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: configState, docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
 	names := gatewayWSMethods(cfg)
 	descriptors := methods.MethodDescriptors(names)
 	var dispatched atomic.Int64
@@ -383,4 +387,13 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 			}
 		})
 	}
+}
+
+type catalogMemoryProjection struct{}
+
+func (catalogMemoryProjection) SessionMemoryAddresses(context.Context, []string, int64) ([]string, error) {
+	return nil, nil
+}
+func (catalogMemoryProjection) DeleteMemoryAddresses(context.Context, []string, int64) error {
+	return nil
 }
