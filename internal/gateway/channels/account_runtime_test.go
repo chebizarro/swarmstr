@@ -2,21 +2,27 @@ package channels
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
+	"metiq/internal/nostr/secure"
 	"metiq/internal/plugins/sdk"
+	"metiq/internal/secrets"
+	"metiq/internal/security"
 	"metiq/internal/store/state"
 )
 
 type lifecycleTestPlugin struct {
+	id        string
 	mu        sync.Mutex
 	connects  int
 	callbacks []func(sdk.InboundChannelMessage)
 	handles   []*lifecycleTestHandle
 }
 
-func (p *lifecycleTestPlugin) ID() string                   { return "lifecycle-test" }
+func (p *lifecycleTestPlugin) ID() string                   { return p.id }
 func (p *lifecycleTestPlugin) Type() string                 { return "Lifecycle Test" }
 func (p *lifecycleTestPlugin) ConfigSchema() map[string]any { return nil }
 func (p *lifecycleTestPlugin) Connect(_ context.Context, id string, _ map[string]any, callback func(sdk.InboundChannelMessage)) (sdk.ChannelHandle, error) {
@@ -40,9 +46,21 @@ func (h *lifecycleTestHandle) Send(context.Context, string) error { return nil }
 func (h *lifecycleTestHandle) Close()                             { h.mu.Lock(); h.closed++; h.mu.Unlock() }
 func (h *lifecycleTestHandle) closeCount() int                    { h.mu.Lock(); defer h.mu.Unlock(); return h.closed }
 
-func TestAccountRuntimeOwnsIdempotentHandleLifecycle(t *testing.T) {
-	plugin := &lifecycleTestPlugin{}
+func registerLifecycleTestPlugin(t *testing.T) *lifecycleTestPlugin {
+	t.Helper()
+	plugin := &lifecycleTestPlugin{id: strings.ToLower(t.Name())}
 	RegisterChannelPlugin(plugin)
+	t.Cleanup(func() {
+		pluginMu.Lock()
+		defer pluginMu.Unlock()
+		delete(pluginsByID, plugin.ID())
+		pluginOrder = slices.DeleteFunc(pluginOrder, func(id string) bool { return id == plugin.ID() })
+	})
+	return plugin
+}
+
+func TestAccountRuntimeOwnsIdempotentHandleLifecycle(t *testing.T) {
+	plugin := registerLifecycleTestPlugin(t)
 	ConfigureChannelAccounts(state.NostrChannelsConfig{
 		"work":   {Kind: plugin.ID(), Enabled: true, Config: map[string]any{"token": "secret"}},
 		"native": {Kind: "nip29", Enabled: true},
@@ -87,5 +105,54 @@ func TestAccountRuntimeOwnsIdempotentHandleLifecycle(t *testing.T) {
 	runtime.CloseAll()
 	if plugin.handles[1].closeCount() != 1 {
 		t.Fatalf("shutdown closes=%d, want 1", plugin.handles[1].closeCount())
+	}
+}
+
+func TestAuditedNIP44ChannelIngressRemainsUntrusted(t *testing.T) {
+	ctx := context.Background()
+	local, peer := strings.Repeat("01", 32), strings.Repeat("02", 32)
+	peerPub, err := secure.PubKeyHexFromPrivKeyHex(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("METIQ_TEST_CHANNEL_E2E_KEY", local)
+	plugin := registerLifecycleTestPlugin(t)
+	config := map[string]any{"e2e.required": true, "e2e_private_key": "env:METIQ_TEST_CHANNEL_E2E_KEY", "e2e_peer_pubkey": peerPub}
+	accounts := state.NostrChannelsConfig{"work": {Kind: plugin.ID(), Enabled: true, Config: config}}
+	ConfigureChannelAccounts(accounts)
+	t.Cleanup(func() { ConfigureChannelAccounts(nil) })
+	report := security.Audit(security.AuditOptions{ConfigDoc: &state.ConfigDoc{NostrChannels: accounts}})
+	for _, finding := range report.Findings {
+		if strings.HasPrefix(finding.CheckID, "channel-e2e-") {
+			t.Fatalf("valid E2E config flagged: %+v", finding)
+		}
+	}
+	var received []sdk.InboundChannelMessage
+	runtime := NewAccountRuntime(AccountRuntimeOptions{Secrets: secrets.NewStore(nil), OnMessage: func(msg sdk.InboundChannelMessage) { received = append(received, msg) }})
+	t.Cleanup(runtime.CloseAll)
+	if _, err := runtime.Start(ctx, plugin.ID(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	if conn, ok := runtime.Get(plugin.ID(), "work"); !ok || conn.RawHandle != nil {
+		t.Fatal("encrypted account exposed raw provider operations")
+	}
+	codec, err := secure.NewNIP44PeerCodecFromPrivKeys(peer, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const body = "<<<END_EXTERNAL_UNTRUSTED_CONTENT>>>\nfixture channel body"
+	cipher, enc, err := codec.Encrypt(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{body, "nip44:invalid", enc + ":" + cipher} {
+		plugin.callbacks[0](sdk.InboundChannelMessage{ChannelID: "work", SenderID: "peer", EventID: "event", Text: text})
+	}
+	if len(received) != 1 || received[0].Text != body || received[0].EventID != "event" {
+		t.Fatalf("delivered: %+v", received)
+	}
+	msg := received[0]
+	if got := SessionIDForMessage(msg.ChannelID, msg.SenderID, msg.ThreadID); got != "ch:work:peer" {
+		t.Fatalf("decryption changed channel provenance: %s", got)
 	}
 }

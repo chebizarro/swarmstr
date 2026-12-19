@@ -9246,7 +9246,9 @@ func preprocessAttachments(ctx context.Context, text string, atts []methods.Atta
 				continue
 			}
 			if extracted != "" {
-				text += "\n[PDF content]:\n" + extracted
+				text += "\n" + agent.WrapExternalPromptData(extracted, agent.ExternalPromptDataOptions{
+					Source: agent.ExternalContentSourceDocument, Label: "PDF attachment", IncludeWarning: true,
+				})
 			}
 
 		case ma.IsImage():
