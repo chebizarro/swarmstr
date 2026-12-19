@@ -122,8 +122,9 @@ type RuntimeOptions struct {
 }
 
 type Runtime struct {
-	opts RuntimeOptions
-	srv  *http.Server
+	opts     RuntimeOptions
+	srv      *http.Server
+	listener net.Listener
 
 	mu      sync.RWMutex
 	clients map[string]*client
@@ -263,8 +264,13 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		allMethods = append(allMethods, name)
 	}
 
+	listener, err := net.Listen("tcp", opts.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen gateway WebSocket: %w", err)
+	}
 	r := &Runtime{
 		opts:              opts,
+		listener:          listener,
 		clients:           map[string]*client{},
 		rateState:         map[string]rateWindow{},
 		allowedMethods:    buildAllowedMethods(allMethods),
@@ -284,7 +290,7 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 
 	r.srv = &http.Server{
-		Addr:              opts.Addr,
+		Addr:              listener.Addr().String(),
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
@@ -293,11 +299,11 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = r.srv.Shutdown(shutdownCtx)
+		_ = r.Shutdown(shutdownCtx)
 	}()
 
 	go func() {
-		if err := r.srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := r.srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Printf("gateway ws runtime error: %v", err)
 		}
 	}()
@@ -891,13 +897,20 @@ func (r *Runtime) handleInternalRequest(c *client, req protocol.RequestFrame) (b
 	}
 }
 
-// Shutdown stops the HTTP/WebSocket runtime and waits for the listener to
-// release its address.
+// Addr returns the bound WebSocket address, including an OS-assigned port.
+func (r *Runtime) Addr() string { return r.srv.Addr }
+
+// Shutdown stops HTTP admission and releases the listening address.
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	if r == nil || r.srv == nil {
 		return nil
 	}
-	return r.srv.Shutdown(ctx)
+	err := r.srv.Shutdown(ctx)
+	// Serve may not yet have registered the synchronously bound listener.
+	if r.listener != nil {
+		_ = r.listener.Close()
+	}
+	return err
 }
 
 func (r *Runtime) snapshot() protocol.Snapshot {

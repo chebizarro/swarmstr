@@ -84,7 +84,7 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: out}, true, nil
-	case methods.MethodStatus:
+	case methods.MethodStatus, methods.MethodStatusAlias:
 		pubkey := ""
 		if dmBus != nil {
 			pubkey = dmBus.PublicKey()
