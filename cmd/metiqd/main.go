@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -754,6 +753,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	tools := agent.NewToolRegistry()
 	controlToolRegistry = tools
 	var configState *runtimeConfigStore
+	tools.RegisterWithDef("session_search", func(ctx context.Context, args map[string]any) (string, error) {
+		return newSessionSearchHandler(configState, docsRepo, sessionStore, transcriptRepo, memoryIndex)(ctx, args)
+	}, toolbuiltin.SessionSearchDef)
 	tools.RegisterWithDef("memory_query", func(ctx context.Context, args map[string]any) (string, error) {
 		return toolbuiltin.MemoryQueryTool(memoryIndex)(ctx, args)
 	}, toolbuiltin.MemoryQueryDef)
@@ -1502,16 +1504,6 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 		}
 	}
-	// suspendGate publishes the suspend coordinator to the background memory
-	// workers, which start here — before the coordinator's durable-ledger path
-	// (configFilePath) is even resolved. The coordinator is Store()d into it once
-	// constructed below; using an atomic pointer gives race-free publication
-	// (workers only Load it on their minute-scale ticks, well after startup). A
-	// nil Load (pre-construction) is nil-safe and accepts work; by the first tick
-	// the recovered/idle coordinator is always installed.
-	var suspendGate atomic.Pointer[suspendpkg.Coordinator]
-	startMemoryMaintenance(ctx, memoryIndex, configState.Get, func() bool { return suspendGate.Load().AcceptingWork() })
-
 	var contextEngineName string
 	// Initialise pluggable context engine from config (Extra["context_engine"]).
 	// The engine ingests and assembles conversation history for every agent session.
@@ -1905,9 +1897,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		log.Fatalf("load suspend ledger: %v", err)
 	}
 	// Register the cooperative dispatchers that consult the accepting-work gate so
-	// gateway.suspend.status can honestly report which workers pause while
-	// suspended. These are timer-driven "skip the tick" seams (recover naturally
-	// on the next tick after resume). NOT gated (reported as in-flight instead):
+	// gateway.suspend.status can report which workers pause while suspended.
+	// NOT gated here (reported as in-flight instead):
 	// interactive agent runs / DM turns / task-runner queued runs, which are
 	// user-facing and quiesced-by-drain rather than paused.
 	suspendCoordinator.RegisterPausableWorker("cron-scheduler")
@@ -1919,8 +1910,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// constructed runtimes with the same coordinator below.
 	agentRuntime = wrapRuntimeForSuspend(agentRuntime, suspendCoordinator)
 	controlAgentRuntime = agentRuntime
-	// Publish to the already-running background memory workers (race-free).
-	suspendGate.Store(suspendCoordinator)
+	var memoryMaintenanceChanges memory.MaintenanceWakeup
+	suspendCoordinator.SetOnResume(memoryMaintenanceChanges.Notify)
+	startMemoryMaintenance(ctx, memoryIndex, configState.Get, suspendCoordinator.AcceptingWork, suspendCoordinator.BeginWork, memoryMaintenanceChanges.Events())
 	if suspendCoordinator.Suspended() {
 		log.Printf("suspend coordinator: recovered active suspension id=%s; background dispatchers paused until gateway.suspend.resume", suspendCoordinator.State().SuspensionID)
 	}
@@ -2416,6 +2408,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			turnContext = joinPromptSections(turnContext, metaBlock)
 		}
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
+			WorkingDir:         sessionPromptWorkingDir(sessionStore, sessionID),
 			Config:             configState.Get(),
 			SessionID:          sessionID,
 			AgentID:            sessionRouter.Get(sessionID),
@@ -3739,7 +3732,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		filteredRuntime, turnExecutor, turnTools := resolveAgentTurnToolSurface(turnCtx, configState.Get(), docsRepo, sessionID, activeAgentID, agentRuntime, tools, turnToolConstraints{})
 		prepared.Turn.Tools = turnTools
 		prepared.Turn.Executor = turnExecutor
-		prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: configState.Get(), SessionID: sessionID, AgentID: activeAgentID, Channel: "nostr", SelfPubkey: pubkey, SelfNPub: toolbuiltin.NostrNPubFromHex(pubkey), StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
+		prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: configState.Get(), SessionID: sessionID, WorkingDir: sessionPromptWorkingDir(sessionStore, sessionID), AgentID: activeAgentID, Channel: "nostr", SelfPubkey: pubkey, SelfNPub: toolbuiltin.NostrNPubFromHex(pubkey), StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
 		result, err := filteredRuntime.ProcessTurn(turnCtx, prepared.Turn)
 		if err != nil {
 			return "", fmt.Errorf("session_send: %w", err)
@@ -4881,6 +4874,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			activeRuntime = sessionPinErrorRuntime{pinErr}
 		}
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
+			WorkingDir:           sessionPromptWorkingDir(sessionStore, sessionID),
 			Config:               configState.Get(),
 			SessionID:            sessionID,
 			AgentID:              activeAgentID,
@@ -6493,6 +6487,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 		// ── Run agent turn ──────────────────────────────────────────
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
+			WorkingDir:           sessionPromptWorkingDir(sessionStore, sessionID),
 			Config:               configState.Get(),
 			SessionID:            sessionID,
 			AgentID:              activeAgentID,
@@ -7196,6 +7191,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// config mutation. Disk persistence is handled before successful Set() calls
 	// in mutation paths so callers do not observe success when write-back fails.
 	configState.SetOnChange(func(doc state.ConfigDoc) {
+		memoryMaintenanceChanges.Notify()
 		channels.ConfigureChannelAccounts(doc.NostrChannels)
 		// Bump prompt section cache generation so next prompt build recomputes.
 		bumpPromptConfigGeneration()
@@ -8728,7 +8724,7 @@ func handleACPMessage(
 			prepared.Turn.Tools = turnTools
 			prepared.Turn.Executor = turnExecutor
 			prepared.Turn.ToolEventSink = toolLifecyclePersistenceSink(controlServices.session.sessionStore, sessionID, toolLifecycleEmitter(runtimeEventEmitterFunc(emitControlWSEvent), agentID))
-			prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: sessionID, AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
+			prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: sessionID, WorkingDir: sessionPromptWorkingDir(controlServices.session.sessionStore, sessionID), AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
 			prepared.Turn.TurnID = msg.TaskID
 			if len(seedHistory) > 0 {
 				mergedHistory := make([]agent.ConversationMessage, 0, len(prepared.Turn.History)+len(seedHistory))
