@@ -42,25 +42,54 @@ Metiq separates Business Cloud API (`whatsapp`) and the Web sidecar
 ## Shared fixture coverage
 
 `internal/extensions/conformtest` connects the actual SDK plugin, dispatches
-inbound through the registered route, checks the normalized SDK envelope,
-replays a platform message ID, and verifies send/edit/reaction effects and
-transport error propagation. Close must unregister the route; repeated close
-must not repeat remote teardown. The transport is an in-process HTTP fake.
+scripted ingress through the registered webhook, WebSocket, byte stream, or
+long-poll endpoint, and checks the normalized SDK envelope and the outbound
+wire effects and errors. Stream fixtures send a replay followed by a distinct
+message: delivery of the distinct message proves the adapter consumed the
+replay, with no negative time wait. Close is checked against route removal,
+peer EOF, IMAP DONE/LOGOUT, bridge stop, or cancellation of an outstanding
+request as appropriate. All endpoints and credentials are fakes.
 
 | Metiq adapter | Shared fixture status |
 | --- | --- |
 | Google Chat, LINE, MS Teams, Nextcloud Talk, Slack, Telegram, WhatsApp Business | Fixed message replay admission and covered the webhook lifecycle. Nextcloud also exposes its message ID on ingress. Telegram also tears down its remote webhook only once. |
 | SMS | Pass; already deduplicated by message SID. |
 | Synology Chat | Pass for text delivery and lifecycle; current normalized webhook has no native message ID, so dedup is not exercised. |
-| BlueBubbles / iMessage | Not run in shared suite; needs a socket fixture and alias coverage. |
-| Discord, Mattermost, QQ Bot, Signal | Not run in shared suite; need gateway/sidecar event and shutdown fixtures. |
-| Email | Not run in shared suite; needs combined IMAP/SMTP conformance fixture. |
-| Feishu, Zalo OA | Not run in shared suite; need a fixture for the Connect-time credential refresh worker and its teardown. |
-| IRC, Twitch | Not run in shared suite; need an IRC fake with read/write and close assertions; plain IRC does not guarantee a message ID. |
-| Matrix | Not run in shared suite; needs sync cancellation and fake homeserver endpoints. |
-| WhatsApp Web, Zalo Personal | Not run in shared suite; need bridge-protocol conformance fixtures. |
+| BlueBubbles / iMessage | Fixed worker shutdown; both kinds run the Socket.IO seed/backfill, GUID replay and Tapback wire fixture. |
+| Discord | Fixed gateway worker shutdown, replay by message ID, concurrent heartbeat writes, and typing rejection handling. No audio claim. |
+| Email | Fixed UID fetch and Message-ID replay admission, RFC message/sender normalization, and IDLE worker shutdown; exercises SMTP send and threading. |
+| Feishu | Fixed dedup by message ID rather than envelope ID and joins the credential worker on close. |
+| IRC | Fixed worker shutdown; scripted registration, JOIN, PING/PONG and PRIVMSG. Base IRC has no guaranteed message ID; identical text is not a replay key. |
+| Matrix | Fixed cancellation/join of outstanding sync, dedup by event ID and redaction of the reaction (not the target message). |
+| Mattermost | Fixed post-ID dedup and worker shutdown. |
+| QQ Bot | Fixed dispatch dedup and connection-scoped heartbeat shutdown. Typing is tested for c2c only; other target types are explicitly rejected. |
+| Signal | Fixed replay admission by sender/timestamp and worker shutdown. Reply remains unadvertised. |
+| Twitch | Fixed tagged message-ID replay, joined shutdown, exponential reconnects, synchronous send errors and sender-to-room routing. |
+| WhatsApp Web | Fixed joined shutdown, failed-connect session cleanup and repeated reconnect backoff. The scripted sidecar verifies one start/stop, opaque reaction refs and group delivery. |
+| Zalo OA | Fixed message-ID replay and credential worker shutdown. |
+| Zalo Personal | Fixed joined shutdown and repeated reconnect backoff. Group conversations are not SDK threads. |
 | Native Nostr channels | Outside the SDK extension suite; exercised separately in `internal/gateway/channels`. |
 
-The shared fixture does not qualify the remaining plan feature work (typing,
-media, Telegram native commands, Signal reply, Discord audio, or optional
-capability vocabulary). Existing adapter-specific tests remain in place.
+### Polling and qualification boundaries
+
+- **Matrix** uses the homeserver's `/sync` long poll with `since` and the
+  requested server timeout; it does not sleep between successful batches.
+  The fixture verifies cursor progression and cancellation of the next request.
+- **Email** fixtures use IMAP IDLE/EXISTS. An IMAP server that does not advertise
+  IDLE can use SEARCH polling only with explicit opt-in. This fallback is not
+  used by the conformance fixture.
+- **BlueBubbles, Mattermost, Signal** prefer their stream. The legacy polling
+  option requires explicit opt-in and a missing/unimplemented stream route
+  (HTTP 404/501), not transient disconnects, throttling, or auth failures. The
+  fixture uses the stream; the fallback gate has separate tests. Signal's
+  legacy REST sidecar mode is separate from the JSON-RPC/WebSocket mode.
+- **BlueBubbles** uses REST once to seed history and once per successful
+  connection for catch-up; those reads are not periodic polls.
+
+The stream fixtures also exercise typing and threading where advertised;
+media remains covered by the adapter-specific wire tests, not by the shared
+runner. Provider-specific native behavior (including Tapback semantics and
+bridge interoperability) is not proved by the fakes. This tranche does not
+implement remaining plan features such as Signal replies, Discord audio, or
+additional media support. Matrix reaction receipts are handle-local; a new
+handle cannot remove reactions whose receipt it did not record.

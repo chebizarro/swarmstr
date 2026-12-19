@@ -53,6 +53,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"metiq/internal/extensions/channelmedia"
+	"metiq/internal/extensions/streamfallback"
 	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
@@ -168,6 +169,8 @@ func (p *MattermostPlugin) Connect(
 		done:           make(chan struct{}),
 		httpClient:     &http.Client{Timeout: 15 * time.Second},
 		userNameByID:   map[string]string{},
+		seen:           channels.NewSeenCache(),
+		stopped:        make(chan struct{}),
 	}
 
 	// Resolve team and channel IDs from slugs.
@@ -184,13 +187,16 @@ func (p *MattermostPlugin) Connect(
 	// only when the WebSocket cannot be reached and allow_polling is enabled.
 	runCtx, cancel := context.WithCancel(ctx)
 	bot.cancel = cancel
-	go bot.run(runCtx)
+	go func() { defer close(bot.stopped); bot.run(runCtx) }()
 	return bot, nil
 }
 
 // ─── Bot implementation ───────────────────────────────────────────────────────
 
 type mmBot struct {
+	seen           *channels.SeenCache
+	stopped        chan struct{}
+	closeOnce      sync.Once
 	mu             sync.Mutex
 	channelID      string // metiq channel ID
 	baseURL        string
@@ -216,14 +222,13 @@ type mmBot struct {
 func (b *mmBot) ID() string { return b.channelID }
 
 func (b *mmBot) Close() {
-	if b.cancel != nil {
-		b.cancel()
-	}
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
 		close(b.done)
-	}
+		if b.cancel != nil {
+			b.cancel()
+			<-b.stopped
+		}
+	})
 }
 
 // ─── REST helpers ─────────────────────────────────────────────────────────────
@@ -501,6 +506,9 @@ func (b *mmBot) handlePost(post mmPost, senderUsername string) {
 	if b.requireMention && b.selfUsername != "" && !messageMentions(post.Message, b.selfUsername) {
 		return
 	}
+	if b.seen != nil && b.seen.Add(post.ID) {
+		return
+	}
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID: b.channelID,
 		SenderID:  post.UserID,
@@ -516,7 +524,7 @@ func (b *mmBot) run(ctx context.Context) {
 	if b.allowPolling {
 		poll = b.poll
 	}
-	channels.SuperviseReceiveStream(ctx, "mattermost: channel="+b.channelID, b.dialWS, b.readWS, poll)
+	channels.SuperviseReceiveStream(ctx, "mattermost: channel="+b.channelID, streamfallback.Dial(b.dialWS, poll), b.readWS, nil)
 }
 
 // mmWSFrame is a frame from the Mattermost WebSocket events API. Frames are
@@ -554,9 +562,9 @@ func (b *mmBot) wsURL() string {
 func (b *mmBot) dialWS(ctx context.Context) (*websocket.Conn, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(dialCtx, b.wsURL(), nil)
+	conn, resp, err := websocket.Dial(dialCtx, b.wsURL(), nil)
 	if err != nil {
-		return nil, err
+		return nil, streamfallback.Handshake(resp, err)
 	}
 	conn.SetReadLimit(1 << 20)
 

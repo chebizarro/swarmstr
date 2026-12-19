@@ -54,7 +54,10 @@ func init() {
 }
 
 // DiscordPlugin is the factory for Discord Bot channel instances.
-type DiscordPlugin struct{}
+type DiscordPlugin struct {
+	gatewayURL string
+	httpClient *http.Client
+}
 
 func (d *DiscordPlugin) ID() string   { return "discord" }
 func (d *DiscordPlugin) Type() string { return "Discord Bot" }
@@ -269,8 +272,9 @@ func (d *DiscordPlugin) Connect(
 		slashCommand:     strings.TrimSpace(commandName),
 		onMessage:        onMessage,
 		done:             make(chan struct{}),
-		gatewayURL:       discordGatewayURL,
-		restScheduler:    channels.NewRESTScheduler(5, 5),
+		gatewayURL:       d.gatewayURL,
+		httpClient:       d.httpClient, seen: channels.NewSeenCache(), stopped: make(chan struct{}),
+		restScheduler: channels.NewRESTScheduler(5, 5),
 	}
 
 	if bot.applicationID != "" {
@@ -278,7 +282,9 @@ func (d *DiscordPlugin) Connect(
 			log.Printf("discord: slash command registration failed channel=%s: %v", channelID, err)
 		}
 	}
-	go bot.runGateway(ctx)
+	runCtx, cancel := context.WithCancel(ctx)
+	bot.cancel = cancel
+	go func() { defer close(bot.stopped); bot.runGateway(runCtx) }()
 	log.Printf("discord: gateway started for channel %s (discord_channel=%s)", channelID, discordChannelID)
 	return bot, nil
 }
@@ -293,6 +299,10 @@ const (
 var defaultDiscordRESTScheduler = channels.NewRESTScheduler(5, 5)
 
 type discordBot struct {
+	seen              *channels.SeenCache
+	closeOnce         sync.Once
+	cancel            context.CancelFunc
+	stopped           chan struct{}
 	mu                sync.Mutex
 	channelID         string
 	token             string
@@ -444,11 +454,13 @@ func (b *discordBot) DeleteMessage(ctx context.Context, eventID string) error {
 }
 
 func (b *discordBot) Close() {
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
 		close(b.done)
-	}
+		if b.cancel != nil {
+			b.cancel()
+			<-b.stopped
+		}
+	})
 }
 
 // ─── TypingHandle ─────────────────────────────────────────────────────────────
@@ -465,7 +477,11 @@ func (b *discordBot) SendTyping(ctx context.Context, _ int) error {
 	if err != nil {
 		return fmt.Errorf("discord sendTyping: %w", err)
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("discord sendTyping: HTTP %d: %s", resp.StatusCode, raw)
+	}
 	return nil
 }
 
@@ -588,7 +604,7 @@ func (b *discordBot) runGateway(ctx context.Context) {
 		case <-time.After(backoff):
 		}
 		if backoff < 60*time.Second {
-			backoff *= 2
+			backoff = min(backoff*2, 60*time.Second)
 		}
 	}
 }
@@ -640,8 +656,17 @@ func (b *discordBot) gatewaySession(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
+	var seqMu sync.Mutex
 	var seq *int
+	writeHeartbeat := func() error {
+		seqMu.Lock()
+		defer seqMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return conn.WriteJSON(map[string]any{"op": 1, "d": seq})
+	}
 	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		return err
@@ -693,7 +718,7 @@ func (b *discordBot) gatewaySession(ctx context.Context) error {
 			case <-sessionDone:
 				return
 			case <-ticker.C:
-				if err := conn.WriteJSON(map[string]any{"op": 1, "d": seq}); err != nil {
+				if err := writeHeartbeat(); err != nil {
 					return
 				}
 			}
@@ -721,7 +746,9 @@ func (b *discordBot) gatewaySession(ctx context.Context) error {
 			return err
 		}
 		if env.S != nil {
+			seqMu.Lock()
 			seq = env.S
+			seqMu.Unlock()
 		}
 		switch env.Op {
 		case 0:
@@ -732,7 +759,7 @@ func (b *discordBot) gatewaySession(ctx context.Context) error {
 				b.handleGatewayInteraction(ctx, env.D)
 			}
 		case 1:
-			if err := conn.WriteJSON(map[string]any{"op": 1, "d": seq}); err != nil {
+			if err := writeHeartbeat(); err != nil {
 				return err
 			}
 		case 7, 9:
@@ -782,6 +809,9 @@ func (b *discordBot) handleGatewayMessage(raw json.RawMessage) {
 	createdAt := int64(0)
 	if ts, err := time.Parse(time.RFC3339Nano, msg.Timestamp); err == nil {
 		createdAt = ts.Unix()
+	}
+	if msg.ID != "" && b.seen != nil && b.seen.Add(msg.ID) {
+		return
 	}
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID:      b.channelID,

@@ -20,6 +20,8 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // NIP65RelayEntry represents a single relay in a kind:10002 event.
@@ -233,7 +235,7 @@ func (s *RelaySelector) Invalidate(pubkey string) {
 }
 
 // FetchAndCache queries relays for a pubkey's NIP-65 list and caches the result.
-func (s *RelaySelector) FetchAndCache(ctx context.Context, pool *nostr.Pool, queryRelays []string, pubkey string) (*NIP65RelayList, error) {
+func (s *RelaySelector) FetchAndCache(ctx context.Context, pool *relaypool.Pool, queryRelays []string, pubkey string) (*NIP65RelayList, error) {
 	list, err := FetchNIP65(ctx, pool, queryRelays, pubkey)
 	if err != nil {
 		return nil, err
@@ -253,7 +255,7 @@ func (s *RelaySelector) FetchAndCache(ctx context.Context, pool *nostr.Pool, que
 
 // RelaysForPublishingAsAuthor returns relays to publish an event authored by pubkey.
 // Per NIP-65: publish to the author's WRITE relays.
-func (s *RelaySelector) RelaysForPublishingAsAuthor(ctx context.Context, pool *nostr.Pool, queryRelays []string, authorPubkey string) []string {
+func (s *RelaySelector) RelaysForPublishingAsAuthor(ctx context.Context, pool *relaypool.Pool, queryRelays []string, authorPubkey string) []string {
 	list := s.Get(authorPubkey)
 	if list == nil {
 		var err error
@@ -271,7 +273,7 @@ func (s *RelaySelector) RelaysForPublishingAsAuthor(ctx context.Context, pool *n
 
 // RelaysForDownloadingFrom returns relays to fetch events FROM a user.
 // Per NIP-65: use the user's WRITE relays.
-func (s *RelaySelector) RelaysForDownloadingFrom(ctx context.Context, pool *nostr.Pool, queryRelays []string, sourcePubkey string) []string {
+func (s *RelaySelector) RelaysForDownloadingFrom(ctx context.Context, pool *relaypool.Pool, queryRelays []string, sourcePubkey string) []string {
 	list := s.Get(sourcePubkey)
 	if list == nil {
 		var err error
@@ -289,7 +291,7 @@ func (s *RelaySelector) RelaysForDownloadingFrom(ctx context.Context, pool *nost
 
 // RelaysForDownloadingAbout returns relays to fetch events ABOUT a user (mentions/tags).
 // Per NIP-65: use the user's READ relays.
-func (s *RelaySelector) RelaysForDownloadingAbout(ctx context.Context, pool *nostr.Pool, queryRelays []string, targetPubkey string) []string {
+func (s *RelaySelector) RelaysForDownloadingAbout(ctx context.Context, pool *relaypool.Pool, queryRelays []string, targetPubkey string) []string {
 	list := s.Get(targetPubkey)
 	if list == nil {
 		var err error
@@ -308,7 +310,7 @@ func (s *RelaySelector) RelaysForDownloadingAbout(ctx context.Context, pool *nos
 // ── NIP-65 event fetch/decode/publish ────────────────────────────────────────
 
 // FetchNIP65 fetches the latest kind:10002 relay list for a pubkey.
-func FetchNIP65(ctx context.Context, pool *nostr.Pool, relays []string, pubkey string) (*NIP65RelayList, error) {
+func FetchNIP65(ctx context.Context, pool *relaypool.Pool, relays []string, pubkey string) (*NIP65RelayList, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("nip65: pool is required")
 	}
@@ -575,7 +577,7 @@ func DecodeNIP65Event(ev nostr.Event) *NIP65RelayList {
 }
 
 // PublishNIP65 publishes a kind:10002 relay list metadata event.
-func PublishNIP65(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, publishRelays []string, readRelays, writeRelays, bothRelays []string) (string, error) {
+func PublishNIP65(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, publishRelays []string, readRelays, writeRelays, bothRelays []string) (string, error) {
 	if pool == nil {
 		return "", fmt.Errorf("nip65: pool is required")
 	}
@@ -622,7 +624,7 @@ func PublishNIP65(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, publ
 }
 
 // PublishNIP02ContactList publishes a kind:3 contacts/follows event.
-func PublishNIP02ContactList(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, publishRelays []string, contacts []NIP02Contact) (string, error) {
+func PublishNIP02ContactList(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, publishRelays []string, contacts []NIP02Contact) (string, error) {
 	if pool == nil {
 		return "", fmt.Errorf("nip02: pool is required")
 	}
@@ -679,7 +681,7 @@ type NIP02Contact struct {
 }
 
 // FetchNIP02Contacts fetches the latest kind:3 contact list for a pubkey.
-func FetchNIP02Contacts(ctx context.Context, pool *nostr.Pool, relays []string, pubkey string) ([]NIP02Contact, string, error) {
+func FetchNIP02Contacts(ctx context.Context, pool *relaypool.Pool, relays []string, pubkey string) ([]NIP02Contact, string, error) {
 	if pool == nil {
 		return nil, "", fmt.Errorf("nip02: pool is required")
 	}
@@ -737,7 +739,7 @@ func decodeNIP02Contacts(ev nostr.Event) []NIP02Contact {
 // NIP65SyncOptions configures the bidirectional NIP-65 relay list sync.
 type NIP65SyncOptions struct {
 	Keyer         nostr.Keyer
-	Pool          *nostr.Pool
+	Pool          *relaypool.Pool
 	Relays        []string                   // bootstrap relays for initial fetch + subscription
 	OnRelayUpdate func(read, write []string) // called when remote NIP-65 changes are detected
 }
@@ -779,7 +781,7 @@ func NIP65SelfSync(ctx context.Context, opts NIP65SyncOptions) error {
 // StartupListPublishOptions controls what lists are published at startup.
 type StartupListPublishOptions struct {
 	Keyer         nostr.Keyer
-	Pool          *nostr.Pool
+	Pool          *relaypool.Pool
 	PublishRelays []string
 	ReadRelays    []string
 	WriteRelays   []string
@@ -1010,7 +1012,7 @@ func categoriseRelays(readRelays, writeRelays, bothRelays []string) (both, readO
 }
 
 // fetchKind10050 checks if a kind:10050 DM relay list exists for a pubkey.
-func fetchKind10050(ctx context.Context, pool *nostr.Pool, relays []string, pk nostr.PubKey) ([]string, error) {
+func fetchKind10050(ctx context.Context, pool *relaypool.Pool, relays []string, pk nostr.PubKey) ([]string, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("nip17: pool is required")
 	}
@@ -1038,7 +1040,7 @@ func fetchKind10050(ctx context.Context, pool *nostr.Pool, relays []string, pk n
 
 // publishKind10050 publishes a NIP-17 DM relay list (kind:10050).
 // Each relay is tagged as ["relay", url].
-func publishKind10050(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, publishRelays, dmRelays []string) (string, error) {
+func publishKind10050(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, publishRelays, dmRelays []string) (string, error) {
 	if pool == nil {
 		return "", fmt.Errorf("nip17: pool is required")
 	}

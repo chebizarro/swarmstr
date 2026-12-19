@@ -8,6 +8,8 @@ import (
 
 	"fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip29"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 func TestParseCommunikeyAddress(t *testing.T) {
@@ -151,11 +153,11 @@ type communikeyCapturePublisher struct {
 	relays []string
 }
 
-func (p *communikeyCapturePublisher) PublishMany(_ context.Context, relays []string, event nostr.Event) chan nostr.PublishResult {
+func (p *communikeyCapturePublisher) PublishMany(_ context.Context, relays []string, event nostr.Event) chan relaypool.PublishResult {
 	p.event = event
 	p.relays = append([]string(nil), relays...)
-	out := make(chan nostr.PublishResult, 1)
-	out <- nostr.PublishResult{RelayURL: relays[0]}
+	out := make(chan relaypool.PublishResult, 1)
+	out <- relaypool.PublishResult{RelayURL: relays[0]}
 	close(out)
 	return out
 }
@@ -204,10 +206,10 @@ func TestCommunikeySendRequiresACLAndUsesCommunityHTag(t *testing.T) {
 func TestNewCommunikeyChannelSubscribesDefinitionACLChatAndTargets(t *testing.T) {
 	originalSubscribe := channelSubscribeManyNotifyClosed
 	calls := make(chan subscriptionCall, 4)
-	channelSubscribeManyNotifyClosed = func(ctx context.Context, _ *nostr.Pool, relays []string, filter nostr.Filter, _ nostr.SubscriptionOptions) (<-chan nostr.RelayEvent, <-chan nostr.RelayClosed) {
+	channelSubscribeManyNotifyClosed = func(ctx context.Context, _ *relaypool.Pool, relays []string, filter nostr.Filter, _ nostr.SubscriptionOptions) (<-chan nostr.RelayEvent, <-chan relaypool.RelayClosed) {
 		calls <- subscriptionCall{relays: append([]string(nil), relays...), filter: filter}
 		events := make(chan nostr.RelayEvent)
-		closed := make(chan nostr.RelayClosed)
+		closed := make(chan relaypool.RelayClosed)
 		go func() {
 			<-ctx.Done()
 			close(events)

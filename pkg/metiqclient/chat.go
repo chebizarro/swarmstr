@@ -107,14 +107,20 @@ type ChatHistory struct {
 // Callers apply a delta to their previous snapshot, or replace it on a full
 // reply, before reconciling buffered events and interrupted previews.
 func (c *Client) ChatHistory(ctx context.Context, sessionKey string, previous *ChatHistory) (ChatHistory, error) {
+	return c.ChatHistoryPage(ctx, sessionKey, previous, 0)
+}
+
+// ChatHistoryPage uses an explicit history window; zero uses the server default.
+func (c *Client) ChatHistoryPage(ctx context.Context, sessionKey string, previous *ChatHistory, limit int) (ChatHistory, error) {
 	if sessionKey == "" {
 		return ChatHistory{}, fmt.Errorf("chat.history: session key required")
 	}
 	params := struct {
 		SessionKey string          `json:"sessionKey"`
+		Limit      int             `json:"limit,omitempty"`
 		Cursor     string          `json:"cursor,omitempty"`
 		KnownState json.RawMessage `json:"knownState,omitempty"`
-	}{SessionKey: sessionKey}
+	}{SessionKey: sessionKey, Limit: limit}
 	if c.features.ChatHistoryDelta && previous != nil && previous.SessionKey == sessionKey {
 		params.Cursor, params.KnownState = previous.DeltaCursor, previous.StateRevision
 	}

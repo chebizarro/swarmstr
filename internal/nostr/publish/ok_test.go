@@ -7,14 +7,16 @@ import (
 	"testing"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 type fakePublisher struct {
-	results []nostr.PublishResult
+	results []relaypool.PublishResult
 }
 
-func (f fakePublisher) PublishMany(context.Context, []string, nostr.Event) chan nostr.PublishResult {
-	ch := make(chan nostr.PublishResult, len(f.results))
+func (f fakePublisher) PublishMany(context.Context, []string, nostr.Event) chan relaypool.PublishResult {
+	ch := make(chan relaypool.PublishResult, len(f.results))
 	for _, result := range f.results {
 		ch <- result
 	}
@@ -23,7 +25,7 @@ func (f fakePublisher) PublishMany(context.Context, []string, nostr.Event) chan 
 }
 
 func TestPublishToAnyReturnsErrorWhenAllRelaysReject(t *testing.T) {
-	publisher := fakePublisher{results: []nostr.PublishResult{
+	publisher := fakePublisher{results: []relaypool.PublishResult{
 		{RelayURL: "wss://relay.one", Error: errors.New("msg: blocked: policy")},
 		{RelayURL: "wss://relay.two", Error: errors.New("msg: rate-limited")},
 	}}
@@ -42,7 +44,7 @@ func TestPublishToAnyReturnsErrorWhenAllRelaysReject(t *testing.T) {
 }
 
 func TestPublishToAnySucceedsWhenAnyRelayAccepts(t *testing.T) {
-	publisher := fakePublisher{results: []nostr.PublishResult{
+	publisher := fakePublisher{results: []relaypool.PublishResult{
 		{RelayURL: "wss://relay.one", Error: errors.New("msg: blocked")},
 		{RelayURL: "wss://relay.two"},
 	}}

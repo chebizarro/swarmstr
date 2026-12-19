@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
 
@@ -229,7 +230,7 @@ func TestHandleEvent_DeliversTextMessage(t *testing.T) {
 		allowedSenders: map[string]bool{},
 		onMessage:      func(msg sdk.InboundChannelMessage) { delivered = append(delivered, msg) },
 		done:           make(chan struct{}),
-		seenEventIDs:   map[string]struct{}{},
+		seenMessages:   channels.NewSeenCache(),
 	}
 	body := feishuMessageEvent("oc_chat1", "ou_user1", "user", "msg-1", "你好")
 	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(body))
@@ -254,7 +255,7 @@ func TestHandleEvent_URLVerification(t *testing.T) {
 	bot := &feishuBot{
 		channelID:    "fs-ch",
 		done:         make(chan struct{}),
-		seenEventIDs: map[string]struct{}{},
+		seenMessages: channels.NewSeenCache(),
 	}
 	body, _ := json.Marshal(map[string]any{
 		"type":      "url_verification",
@@ -277,7 +278,7 @@ func TestHandleEvent_URLVerification_BadToken(t *testing.T) {
 		channelID:         "fs-ch",
 		verificationToken: "correct-token",
 		done:              make(chan struct{}),
-		seenEventIDs:      map[string]struct{}{},
+		seenMessages:      channels.NewSeenCache(),
 	}
 	body, _ := json.Marshal(map[string]any{
 		"type":      "url_verification",
@@ -300,7 +301,7 @@ func TestHandleEvent_DeduplicatesByEventID(t *testing.T) {
 		allowedSenders: map[string]bool{},
 		onMessage:      func(sdk.InboundChannelMessage) { count++ },
 		done:           make(chan struct{}),
-		seenEventIDs:   map[string]struct{}{},
+		seenMessages:   channels.NewSeenCache(),
 	}
 	body := feishuMessageEvent("oc_chat1", "ou_user1", "user", "msg-dup", "hi")
 
@@ -327,7 +328,7 @@ func TestHandleEvent_SkipsBotMessages(t *testing.T) {
 		allowedSenders: map[string]bool{},
 		onMessage:      func(msg sdk.InboundChannelMessage) { delivered = append(delivered, msg) },
 		done:           make(chan struct{}),
-		seenEventIDs:   map[string]struct{}{},
+		seenMessages:   channels.NewSeenCache(),
 	}
 	body := feishuMessageEvent("oc_chat1", "ou_bot", "app", "msg-bot", "bot says hi")
 	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(body))
@@ -346,7 +347,7 @@ func TestHandleEvent_SkipsWrongChat(t *testing.T) {
 		allowedSenders: map[string]bool{},
 		onMessage:      func(msg sdk.InboundChannelMessage) { delivered = append(delivered, msg) },
 		done:           make(chan struct{}),
-		seenEventIDs:   map[string]struct{}{},
+		seenMessages:   channels.NewSeenCache(),
 	}
 	body := feishuMessageEvent("oc_other", "ou_user1", "user", "msg-wrong", "hi")
 	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(body))
@@ -365,7 +366,7 @@ func TestHandleEvent_AllowedSendersFilter(t *testing.T) {
 		allowedSenders: map[string]bool{"ou_allowed": true},
 		onMessage:      func(msg sdk.InboundChannelMessage) { delivered = append(delivered, msg) },
 		done:           make(chan struct{}),
-		seenEventIDs:   map[string]struct{}{},
+		seenMessages:   channels.NewSeenCache(),
 	}
 	body := feishuMessageEvent("oc_chat1", "ou_blocked", "user", "msg-b", "blocked")
 	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(body))
@@ -384,7 +385,7 @@ func TestHandleEvent_EmptyText(t *testing.T) {
 		allowedSenders: map[string]bool{},
 		onMessage:      func(msg sdk.InboundChannelMessage) { delivered = append(delivered, msg) },
 		done:           make(chan struct{}),
-		seenEventIDs:   map[string]struct{}{},
+		seenMessages:   channels.NewSeenCache(),
 	}
 	body := feishuMessageEvent("oc_chat1", "ou_user1", "user", "msg-empty", "  ")
 	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(body))

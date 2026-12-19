@@ -13,6 +13,7 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 )
 
 const capabilityRuntimeTag = "runtime"
@@ -403,7 +404,7 @@ func ParseCapabilityEvent(ev *nostr.Event) (CapabilityAnnouncement, error) {
 }
 
 // PublishCapability signs and publishes a replaceable kind:30317 capability event.
-func PublishCapability(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, publishRelays []string, cap CapabilityAnnouncement) (string, error) {
+func PublishCapability(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, publishRelays []string, cap CapabilityAnnouncement) (string, error) {
 	if pool == nil {
 		return "", fmt.Errorf("publish capability: pool is required")
 	}
@@ -785,7 +786,7 @@ func cloneSoulFactoryFeatureCapabilities(in []SoulFactoryFeatureCapability) []So
 // kind:30317 updates for a dynamic fleet peer set.
 type CapabilityMonitor struct {
 	mu                    sync.RWMutex
-	pool                  *nostr.Pool
+	pool                  *relaypool.Pool
 	keyer                 nostr.Keyer
 	registry              *CapabilityRegistry
 	publishRelays         []string
@@ -806,7 +807,7 @@ type CapabilityMonitor struct {
 }
 
 type CapabilityMonitorOptions struct {
-	Pool                  *nostr.Pool
+	Pool                  *relaypool.Pool
 	Keyer                 nostr.Keyer
 	Registry              *CapabilityRegistry
 	PublishRelays         []string

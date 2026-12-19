@@ -16,6 +16,7 @@ import (
 	"metiq/internal/contextvm"
 	"metiq/internal/gateway/controlreplay"
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 )
 
 type ControlRPCInbound struct {
@@ -89,7 +90,7 @@ type controlRPCError struct {
 }
 
 type ControlRPCBus struct {
-	pool         *nostr.Pool
+	pool         *relaypool.Pool
 	hub          *NostrHub
 	ownsPool     bool
 	relays       []string
@@ -730,60 +731,31 @@ func (b *ControlRPCBus) runPoolSubscription(filter nostr.Filter) bool {
 }
 
 func (b *ControlRPCBus) runControlRelaySubscription(ctx context.Context, relayURL string, filter nostr.Filter, generation int, emitEvent func(nostr.RelayEvent) bool, emitEOSE func(controlRelayEOSE), emitClosed func(controlRelayClose)) {
-	relay, err := b.pool.EnsureRelay(relayURL)
-	if err != nil {
-		emitClosed(controlRelayClose{relayURL: relayURL, reason: fmt.Sprintf("connect: %v", err), generation: generation})
-		return
-	}
+	sub := b.pool.SubscribeRelay(ctx, relayURL, filter)
+	defer sub.Unsub()
 
-	hasAuthed := false
+	eose := sub.EndOfStoredEvents
 	for {
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
+			sub.Unsub()
 			return
-		}
-		sub, err := relay.Subscribe(ctx, filter, nostr.SubscriptionOptions{})
-		if err != nil {
-			emitClosed(controlRelayClose{relayURL: relayURL, reason: fmt.Sprintf("subscribe: %v", err), generation: generation})
-			return
-		}
-
-		eose := sub.EndOfStoredEvents
-		for {
-			select {
-			case <-ctx.Done():
-				sub.Unsub()
-				return
-			case evt, ok := <-sub.Events:
-				if !ok {
-					emitClosed(controlRelayClose{relayURL: relayURL, reason: "event stream ended", generation: generation})
-					return
-				}
-				if !emitEvent(nostr.RelayEvent{Event: evt, Relay: relay}) {
-					sub.Unsub()
-					return
-				}
-			case <-eose:
-				emitEOSE(controlRelayEOSE{relayURL: relayURL, generation: generation})
-				eose = nil
-			case reason := <-sub.ClosedReason:
-				if strings.HasPrefix(reason, "auth-required:") && b.keyer != nil && !hasAuthed {
-					if err := relay.Auth(ctx, func(authCtx context.Context, evt *nostr.Event) error {
-						return b.keyer.SignEvent(authCtx, evt)
-					}); err == nil {
-						hasAuthed = true
-						emitClosed(controlRelayClose{relayURL: relayURL, reason: reason, generation: generation, handledAuth: true})
-						if b.subHealth != nil {
-							b.subHealth.RecordReconnect()
-						}
-						sub.Unsub()
-						goto resubscribe
-					}
-				}
-				emitClosed(controlRelayClose{relayURL: relayURL, reason: reason, generation: generation})
+		case evt, ok := <-sub.Events:
+			if !ok {
+				emitClosed(controlRelayClose{relayURL: relayURL, reason: "event stream ended", generation: generation})
 				return
 			}
+			if !emitEvent(nostr.RelayEvent{Event: evt, Relay: &nostr.Relay{URL: relayURL}}) {
+				sub.Unsub()
+				return
+			}
+		case <-eose:
+			emitEOSE(controlRelayEOSE{relayURL: relayURL, generation: generation})
+			eose = nil
+		case reason := <-sub.ClosedReason:
+			emitClosed(controlRelayClose{relayURL: relayURL, reason: reason, generation: generation})
+			return
 		}
-	resubscribe:
 	}
 }
 

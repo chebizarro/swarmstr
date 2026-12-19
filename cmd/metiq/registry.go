@@ -51,6 +51,7 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	addLazy(cliCommand{Name: "logs", Summary: "tail recent daemon log lines (--lines N)", Group: "Daemon Status"}, runLogs)
 	addLazy(cliCommand{Name: "observe", Summary: "inspect structured runtime events/logs (--event, --wait)", Group: "Daemon Status"}, runObserve)
 
+	addLazy(cliCommand{Name: "chat", Summary: "stream, attach to, or resume a gateway chat", Group: "Agent Management"}, runChat)
 	addLazy(cliCommand{Name: "agent", Summary: "submit a non-streaming agent turn", Group: "Agent Management"}, nil)
 	addLazy(cliCommand{Name: "audit", Summary: "browse daemon lifecycle activity", Group: "Daemon Status"}, nil)
 	addLazy(cliCommand{Name: "devices", Summary: "manage gateway device pairing requests", Group: "Other"}, nil)

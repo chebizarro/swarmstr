@@ -17,6 +17,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 	"metiq/internal/config"
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
@@ -40,10 +41,10 @@ type adminClient struct {
 
 type nostrControlHub interface {
 	Selector() *nostruntime.RelaySelector
-	Pool() *nostr.Pool
+	Pool() *relaypool.Pool
 	Subscribe(ctx context.Context, opts nostruntime.SubOpts) (*nostruntime.ManagedSub, error)
 	Unsubscribe(id string) bool
-	Publish(ctx context.Context, relays []string, evt nostr.Event) <-chan nostr.PublishResult
+	Publish(ctx context.Context, relays []string, evt nostr.Event) <-chan relaypool.PublishResult
 	SignEvent(ctx context.Context, evt *nostr.Event) error
 	Close()
 }

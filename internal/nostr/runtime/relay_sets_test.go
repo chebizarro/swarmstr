@@ -6,6 +6,7 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 	"metiq/internal/nostr/nip51"
+	"metiq/internal/nostr/relaypool"
 )
 
 func TestRelaySetRegistry_SetAndGet(t *testing.T) {
@@ -183,7 +184,7 @@ func TestPublishRelaySetRequiresPool(t *testing.T) {
 }
 
 func TestPublishRelaySetRequiresKeyer(t *testing.T) {
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	_, err := PublishRelaySet(context.Background(), pool, nil, []string{"wss://relay.example"}, "foo", []string{"wss://a.example"})
 	if err == nil || err.Error() != "publish relay set: keyer is required" {
 		t.Fatalf("expected keyer validation error, got %v", err)

@@ -31,10 +31,11 @@ import (
 	"unicode/utf8"
 
 	nostr "fiatjaf.com/nostr"
-	"fiatjaf.com/nostr/nip17"
 	"fiatjaf.com/nostr/nip59"
 
 	metricspkg "metiq/internal/metrics"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 const (
@@ -106,7 +107,7 @@ type NIP17BusOptions struct {
 
 // NIP17Bus is the NIP-17 equivalent of DMBus.
 type NIP17Bus struct {
-	pool     *nostr.Pool
+	pool     *relaypool.Pool
 	ownsPool bool
 	kr       nostr.Keyer
 	public   nostr.PubKey
@@ -529,28 +530,10 @@ func (b *NIP17Bus) publishNIP17Rumor(ctx context.Context, rumor nostr.Event, rec
 }
 
 func (b *NIP17Bus) publishNIP17Wrap(ctx context.Context, wrap nostr.Event, relays []string) error {
-	results := make(chan error, len(relays))
-	for _, relayURL := range relays {
-		relayURL := relayURL
-		go func() {
-			relay, err := b.pool.EnsureRelay(relayURL)
-			if err == nil {
-				err = relay.Publish(ctx, wrap)
-				if err != nil && strings.HasPrefix(err.Error(), "auth-required:") {
-					if authErr := relay.Auth(ctx, b.kr.SignEvent); authErr == nil {
-						err = relay.Publish(ctx, wrap)
-					} else {
-						err = authErr
-					}
-				}
-			}
-			results <- err
-		}()
-	}
 	var failures []error
 	accepted := false
-	for range relays {
-		if err := <-results; err != nil {
+	for result := range b.pool.PublishMany(ctx, relays, wrap) {
+		if err := result.Error; err != nil {
 			failures = append(failures, err)
 		} else {
 			accepted = true
@@ -739,41 +722,13 @@ func (b *NIP17Bus) perRelaySubscribe(
 			return
 		}
 
-		relay, err := b.pool.EnsureRelay(relayURL)
-		if err != nil {
-			log.Printf("nip17: connect %s failed: %v (retry in %s)", relayURL, err, backoff)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = min(nip17ReconnectBackoffMax, backoff*17/10)
-			continue
-		}
-
 		filter := nostr.Filter{
 			Kinds: []nostr.Kind{nostr.KindGiftWrap, nostr.Kind(21059)},
 			Tags:  nostr.TagMap{"p": []string{b.public.Hex()}},
 			Since: since,
 		}
 
-		hasAuthed := false
-
-	subscribe:
-		sub, subErr := relay.Subscribe(ctx, filter, nostr.SubscriptionOptions{Label: "nip17dm"})
-		if subErr != nil {
-			log.Printf("nip17: subscribe %s failed: %v (retry in %s)", relayURL, subErr, backoff)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = min(nip17ReconnectBackoffMax, backoff*17/10)
-			continue
-		}
-
-		// Successful subscription — reset backoff.
-		backoff = nip17ReconnectBackoffMin
+		sub := b.pool.SubscribeRelay(ctx, relayURL, filter)
 		eoseCh := sub.EndOfStoredEvents
 
 		for {
@@ -815,21 +770,11 @@ func (b *NIP17Bus) perRelaySubscribe(
 				}
 
 			case <-eoseCh:
+				backoff = nip17ReconnectBackoffMin
 				log.Printf("nip17: EOSE from %s; switching to realtime", relayURL)
 				eoseCh = nil
 
 			case reason := <-sub.ClosedReason:
-				if strings.HasPrefix(reason, "auth-required:") && !hasAuthed {
-					authErr := relay.Auth(ctx, func(authCtx context.Context, authEvt *nostr.Event) error {
-						return b.kr.SignEvent(authCtx, authEvt)
-					})
-					if authErr == nil {
-						hasAuthed = true
-						sub.Unsub()
-						goto subscribe
-					}
-					log.Printf("nip17: AUTH to %s failed: %v", relayURL, authErr)
-				}
 				log.Printf("nip17: CLOSED from %s: %s", relayURL, reason)
 				goto reconnect
 			}
@@ -913,7 +858,21 @@ func (b *NIP17Bus) lookupDMRelays(ctx context.Context, pk nostr.PubKey) ([]strin
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	relays := sanitizeRelayList(nip17.GetDMRelays(lookupCtx, pk, b.pool, b.currentRelays()))
+	var targets []string
+	for re := range b.pool.FetchMany(lookupCtx, b.currentRelays(), nostr.Filter{
+		Authors: []nostr.PubKey{pk}, Kinds: []nostr.Kind{nostr.KindDMRelayList}, Limit: 1,
+	}, nostr.SubscriptionOptions{Label: "dm-relays"}) {
+		for _, tag := range re.Tags {
+			if len(tag) >= 2 && tag[0] == "relay" {
+				targets = append(targets, tag[1])
+			}
+			if len(targets) == 3 {
+				break
+			}
+		}
+		break
+	}
+	relays := sanitizeRelayList(targets)
 	if len(relays) == 0 {
 		return nil, ErrRecipientNotNIP17Ready
 	}

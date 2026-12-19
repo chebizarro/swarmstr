@@ -21,6 +21,7 @@ import (
 )
 
 type agentRunController struct {
+	operatorChat       bool
 	runtimeConfig      *runtimeConfigStore
 	sessionStore       *state.SessionStore
 	transcriptRepo     *state.TranscriptRepository
@@ -332,6 +333,18 @@ func (c agentRunController) launchManagedRun(runID string, req methods.AgentRequ
 		}
 		return launchErr
 	}
+	releaseChat, releaseProjection := func() {}, func() {}
+	if c.operatorChat {
+		var acquired bool
+		baseCtx, releaseChat, acquired = c.steering.runs.begin(req.SessionID, baseCtx, false)
+		if !acquired {
+			if c.runMu != nil {
+				c.runMu.Unlock()
+			}
+			return fmt.Errorf("session already has an active run")
+		}
+		releaseProjection = c.steering.runs.trackProjectedChatRun(req.SessionID, runID, c.runAgentID(req.SessionID))
+	}
 	tracked := c.runWG != nil
 	if c.runWG != nil {
 		c.runWG.Add(1)
@@ -343,6 +356,8 @@ func (c agentRunController) launchManagedRun(runID string, req methods.AgentRequ
 		if tracked {
 			defer ctrl.runWG.Done()
 		}
+		defer releaseChat()
+		defer releaseProjection()
 		ctrl.executeAgentRunWithFallbacks(baseCtx, runID, req, primary, fallbacks, runtimeLabels, memoryIndex, jobs)
 		if final, found := jobs.Get(runID); found {
 			if finalizer != nil {
@@ -459,6 +474,21 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	}
 	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, WorkingDir: sessionPromptWorkingDir(c.sessionStore, req.SessionID), AgentID: agentID, Channel: channel, StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools, SessionThinkingLevel: thinking, SessionModel: pinnedModel})
 	turn := prepared.Turn
+	if c.operatorChat {
+		entries, err := c.transcriptRepo.ListSessionAll(ctx, req.SessionID)
+		if err != nil {
+			return agentRunAttemptResult{Err: err}
+		}
+		for _, e := range entries[max(0, len(entries)-50):] {
+			if (e.Role == "user" || e.Role == "assistant") && e.Meta["message_kind"] != "tool_call" {
+				turn.History = append(turn.History, agent.ConversationMessage{Role: e.Role, Content: e.Text})
+			}
+		}
+		if err := c.persistOperatorChatMessage(ctx, req.SessionID, agent.RunIDFromContext(ctx), "user", req.Message); err != nil {
+			return agentRunAttemptResult{Err: err}
+		}
+		turn.ToolEventSink = toolLifecycleEmitter(c, agentID)
+	}
 	if c.subagentTurn == nil {
 		if err := applySkillInvocation(&turn, cfg, agentID, workspace); err != nil {
 			return agentRunAttemptResult{Err: err}
@@ -581,6 +611,18 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	turnTelemetry := buildTurnTelemetry(turnID, turnStartedAt, time.Now(), *result, nil, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
 	persistTurnTelemetry(c.sessionStore, req.SessionID, turnTelemetry)
 	c.Emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
+	if c.operatorChat {
+		if err := ctx.Err(); err != nil {
+			attempt.Err = err
+			return attempt
+		}
+		if strings.TrimSpace(result.Text) != "" {
+			if err := c.persistOperatorChatMessage(ctx, req.SessionID, agent.RunIDFromContext(ctx), "assistant", result.Text); err != nil {
+				attempt.Err = err
+				return attempt
+			}
+		}
+	}
 	attempt.Result = result
 	return attempt
 }
@@ -640,6 +682,14 @@ func (c agentRunController) executeAgentRunWithFallbacks(baseCtx context.Context
 	}
 	output.Finish(*attempt.Result, nil)
 	jobs.Finish(runID, attempt.Result.Text, nil)
+}
+
+func (c agentRunController) persistOperatorChatMessage(ctx context.Context, session, run, role, text string) error {
+	_, err := c.transcriptRepo.PutEntry(ctx, state.TranscriptEntryDoc{
+		SessionID: session, EntryID: "turn:" + run + ":" + role, Role: role, Text: text,
+		Meta: map[string]any{"run_id": run},
+	})
+	return err
 }
 
 func (c agentRunController) runAgentID(sessionID string) string {

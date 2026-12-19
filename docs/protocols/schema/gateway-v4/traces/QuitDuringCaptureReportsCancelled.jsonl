@@ -1,0 +1,9 @@
+{"side":"server","generation":1,"op":"push","event":"connect.challenge","payload":{"nonce":"trace-challenge","ts":1000}}
+{"side":"server","generation":1,"op":"expect","id":"connect","method":"connect"}
+{"side":"server","generation":1,"op":"hello","id":"connect","role":"node","scopes":null}
+{"side":"server","generation":1,"op":"expect","id":"result","method":"node.invoke.result","params":{"node_id":"node","run_id":"capture-run","status":"cancelled","error":"cancelled"}}
+{"side":"server","generation":1,"op":"reply","id":"result","payload":{"ok":true,"node_id":"node","run_id":"capture-run","status":"cancelled","error":"cancelled","result":null,"updated_at":1200}}
+{"side":"client","op":"dial","role":"node","scopes":null}
+{"side":"client","op":"capture","params":{"node_id":"node","run_id":"capture-run"}}
+{"side":"client","op":"quitCapture"}
+{"side":"client","op":"closed","error":"closed"}

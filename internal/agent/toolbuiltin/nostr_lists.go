@@ -14,6 +14,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/nostr/nip51"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
@@ -27,7 +28,7 @@ type NostrListToolOpts struct {
 
 // AcquirePool returns the hub pool (release is a no-op) or an ephemeral pool
 // that release closes.
-func (o NostrListToolOpts) AcquirePool(reason string) (*nostr.Pool, func()) {
+func (o NostrListToolOpts) AcquirePool(reason string) (*relaypool.Pool, func()) {
 	return NostrToolOpts{HubFunc: o.HubFunc, Keyer: o.Keyer}.AcquirePool(reason)
 }
 

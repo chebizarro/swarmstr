@@ -96,7 +96,7 @@ func TestGatewayCommandsOverV4(t *testing.T) {
 
 func TestSlashCommandsFailClosed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	for _, name := range []string{"/resume", "/diff", "/review"} {
+	for _, name := range []string{"/diff", "/review"} {
 		handled, err := dispatchSlash(context.Background(), []string{name}, io.Discard)
 		if !handled || err == nil || !strings.Contains(err.Error(), "unsupported") {
 			t.Fatalf("%s: %t, %v", name, handled, err)

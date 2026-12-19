@@ -1,11 +1,11 @@
 // Package extensions provides config-gated registration of built-in channel
 // plugins.  Each extension package self-registers a lightweight constructor
-// via sdk.RegisterChannelConstructor in its init().  RegisterConfigured reads
+// via sdk.RegisterChannelConstructor in its init(). RegisterConfigured reads
 // the live config and only instantiates plugins whose kind matches a
 // configured nostr_channels entry.
 //
-// To include an extension in the binary, add a blank import in the daemon's
-// main.go (or in extensions/all.go):
+// To include an extension in both the daemon and the standalone config CLI,
+// add a blank import in extensions/builtin:
 //
 //	import _ "metiq/internal/extensions/telegram"
 //

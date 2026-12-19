@@ -23,6 +23,7 @@ import (
 
 	"metiq/internal/config"
 	"metiq/internal/gateway/methods"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
 )
@@ -84,8 +85,8 @@ type onboardingServiceOptions struct {
 	TokenLogger       func(string)
 	ProbeRelay        func(context.Context, string) nostruntime.RelayHealthResult
 	ResolveSigner     func(context.Context, config.BootstrapConfig) (nostr.Keyer, error)
-	PublishNIP65      func(context.Context, *nostr.Pool, nostr.Keyer, []string, []string, []string) (string, error)
-	PublishAdvert     func(context.Context, *nostr.Pool, nostr.Keyer, []string, nostruntime.FIPSOverlayAdvert) (string, error)
+	PublishNIP65      func(context.Context, *relaypool.Pool, nostr.Keyer, []string, []string, []string) (string, error)
+	PublishAdvert     func(context.Context, *relaypool.Pool, nostr.Keyer, []string, nostruntime.FIPSOverlayAdvert) (string, error)
 }
 
 type onboardingService struct {
@@ -119,12 +120,12 @@ func openOnboardingService(opts onboardingServiceOptions) (*onboardingService, s
 		}
 	}
 	if opts.PublishNIP65 == nil {
-		opts.PublishNIP65 = func(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, publish, read, write []string) (string, error) {
+		opts.PublishNIP65 = func(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, publish, read, write []string) (string, error) {
 			return nostruntime.PublishNIP65(ctx, pool, keyer, publish, read, write, nil)
 		}
 	}
 	if opts.PublishAdvert == nil {
-		opts.PublishAdvert = func(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, advert nostruntime.FIPSOverlayAdvert) (string, error) {
+		opts.PublishAdvert = func(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, advert nostruntime.FIPSOverlayAdvert) (string, error) {
 			return nostruntime.PublishFIPSAdvert(ctx, pool, keyer, relays, nostruntime.FIPSOverlayAdvertIdentifier, nostruntime.DefaultFIPSOverlayAdvertTTL, advert)
 		}
 	}

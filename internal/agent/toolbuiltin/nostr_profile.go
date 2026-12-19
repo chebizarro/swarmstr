@@ -152,17 +152,17 @@ var NostrProfileSetDef = agent.ToolDefinition{
 	Parameters: agent.ToolParameters{
 		Type: "object",
 		Properties: map[string]agent.ToolParamProp{
-			"name":       {Type: "string", Description: "Display name"},
-			"about":      {Type: "string", Description: "Bio / about text"},
-			"picture":    {Type: "string", Description: "Profile picture URL"},
-			"banner":     {Type: "string", Description: "Banner image URL"},
-			"nip05":      {Type: "string", Description: "NIP-05 identifier (user@domain)"},
-			"lud16":      {Type: "string", Description: "Lightning address (user@domain)"},
+			"name":         {Type: "string", Description: "Display name"},
+			"about":        {Type: "string", Description: "Bio / about text"},
+			"picture":      {Type: "string", Description: "Profile picture URL"},
+			"banner":       {Type: "string", Description: "Banner image URL"},
+			"nip05":        {Type: "string", Description: "NIP-05 identifier (user@domain)"},
+			"lud16":        {Type: "string", Description: "Lightning address (user@domain)"},
 			"display_name": {Type: "string", Description: "Display name (NIP-24 extended)"},
-			"website":    {Type: "string", Description: "Website URL"},
-			"bot":        {Type: "boolean", Description: "Whether this is a bot account (NIP-24)"},
-			"extra":      {Type: "object", Description: "Any additional key-value pairs to merge into the profile JSON"},
-			"relays":     {Type: "array", Description: "Optional relay URLs (overrides defaults)", Items: &agent.ToolParamProp{Type: "string"}},
+			"website":      {Type: "string", Description: "Website URL"},
+			"bot":          {Type: "boolean", Description: "Whether this is a bot account (NIP-24)"},
+			"extra":        {Type: "object", Description: "Any additional key-value pairs to merge into the profile JSON"},
+			"relays":       {Type: "array", Description: "Optional relay URLs (overrides defaults)", Items: &agent.ToolParamProp{Type: "string"}},
 		},
 	},
 }
@@ -280,12 +280,7 @@ func NostrProfileSetTool(opts NostrToolOpts) agent.ToolFunc {
 		published := 0
 		var lastErr error
 		for _, relayURL := range relays {
-			r, rErr := pool.EnsureRelay(relayURL)
-			if rErr != nil {
-				lastErr = rErr
-				continue
-			}
-			if pErr := r.Publish(pubCtx, evt); pErr != nil {
+			if pErr := pool.PublishRelay(pubCtx, relayURL, evt).Error; pErr != nil {
 				lastErr = pErr
 				continue
 			}

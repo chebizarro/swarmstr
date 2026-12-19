@@ -1,0 +1,534 @@
+// Package relaypool fans out Nostr operations without using the pinned
+// nostr.Relay.Publish or Auth code. Each endpoint owns its socket and correlates OKs
+// without the upstream disconnect callback race.
+package relaypool
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	nostr "fiatjaf.com/nostr"
+)
+
+type Pool struct {
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	mu                  sync.Mutex
+	workers             sync.WaitGroup
+	endpoints           map[string]*endpoint
+	AuthRequiredHandler func(context.Context, *nostr.Event) error
+}
+
+func NewPool() *Pool {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Pool{ctx: ctx, cancel: cancel, endpoints: make(map[string]*endpoint)}
+}
+
+// Close cancels all connection IO, AUTH, backoff and stream workers and
+// waits for pool-owned goroutines. It is safe to call more than once.
+func (p *Pool) Close(string) {
+	p.mu.Lock()
+	p.cancel()
+	p.mu.Unlock()
+	p.workers.Wait()
+}
+
+func (p *Pool) start(fn func()) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ctx.Err() != nil {
+		return false
+	}
+	p.workers.Go(fn)
+	return true
+}
+
+func (p *Pool) operationContext(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(p.ctx, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
+func (p *Pool) CheckRelay(ctx context.Context, url string) error {
+	c, err := p.endpoint(nostr.NormalizeURL(url)).acquire(ctx)
+	if err == nil {
+		c.release()
+	}
+	return err
+}
+
+type PublishResult struct {
+	RelayURL string
+	Relay    *nostr.Relay
+	Error    error
+	Message  string
+}
+
+func prefix(reason string) string {
+	p, _, _ := strings.Cut(reason, ":")
+	return p
+}
+
+func backoff(ctx context.Context, retry int) bool {
+	timer := time.NewTimer(time.Second << retry)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+const rateRetries = 3
+
+func (p *Pool) publish(ctx context.Context, url string, evt nostr.Event) PublishResult {
+	out := PublishResult{RelayURL: url}
+	ctx, done := p.operationContext(ctx)
+	defer done()
+	r, err := p.endpoint(url).acquire(ctx)
+	if err != nil {
+		out.Error = err
+		return out
+	}
+	defer r.release()
+	authed := false
+	for retry := 0; ; {
+		ack, err := r.exchange(ctx, evt.ID, nostr.EventEnvelope{Event: evt})
+		if err != nil {
+			out.Error = err
+			return out
+		}
+		out.Message = ack.Reason
+		if ack.OK {
+			out.Error = nil
+			return out
+		}
+		out.Error = errors.New(ack.Reason)
+		if ack.Reason == "" {
+			out.Error = errors.New("relay rejected EVENT without an OK reason")
+		}
+		switch prefix(ack.Reason) {
+		case "auth-required":
+			if authed || p.AuthRequiredHandler == nil {
+				return out
+			}
+			authed = true
+			log.Printf("relay %s OK=false: %s", url, ack.Reason)
+			if err := r.authenticate(ctx, p.AuthRequiredHandler); err != nil {
+				out.Error = errors.Join(out.Error, err)
+				return out
+			}
+		case "rate-limited":
+			if retry >= rateRetries {
+				return out
+			}
+			log.Printf("relay %s OK=false: %s", url, ack.Reason)
+			if !backoff(ctx, retry) {
+				out.Error = errors.Join(out.Error, ctx.Err())
+				return out
+			}
+			retry++
+		default:
+			return out
+		}
+	}
+}
+
+func (p *Pool) PublishMany(ctx context.Context, urls []string, evt nostr.Event) chan PublishResult {
+	urls = unique(urls)
+	ch := make(chan PublishResult, len(urls))
+	if !p.start(func() {
+		defer close(ch)
+		var wg sync.WaitGroup
+		for _, url := range urls {
+			wg.Go(func() { ch <- p.PublishRelay(ctx, url, evt) })
+		}
+		wg.Wait()
+	}) {
+		for _, url := range urls {
+			ch <- PublishResult{RelayURL: url, Error: errPoolClosed}
+		}
+		close(ch)
+	}
+	return ch
+}
+
+func unique(urls []string) []string {
+	seen := make(map[string]bool, len(urls))
+	out := make([]string, 0, len(urls))
+	for _, url := range urls {
+		url = nostr.NormalizeURL(url)
+		if !seen[url] {
+			seen[url] = true
+			out = append(out, url)
+		}
+	}
+	return out
+}
+
+// A relay value on an event or CLOSED notification is endpoint metadata only;
+// application I/O always goes through the endpoint-owned websocket.
+type RelayClosed struct {
+	Reason      string
+	Relay       *nostr.Relay
+	HandledAuth bool
+	Detail      *RelayClosedError
+	Err         error
+}
+
+func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Filter, live bool, receive func(*nostr.Event) bool, closed func(RelayClosed)) {
+	meta := &nostr.Relay{URL: url}
+	report := func(err error, handled bool) {
+		var detail *RelayClosedError
+		reason := err.Error()
+		if errors.As(err, &detail) {
+			reason = detail.Reason
+			if err != detail {
+				log.Printf("relay %s AUTH retry failed: %v", url, err)
+			}
+		}
+		log.Printf("relay %s subscription: %s (handled=%t)", url, reason, handled)
+		closed(RelayClosed{Relay: meta, Reason: reason, HandledAuth: handled, Detail: detail, Err: err})
+	}
+	ctx, done := p.operationContext(ctx)
+	defer done()
+	endpoint := p.endpoint(url)
+	var lease *connection
+	defer func() {
+		if lease != nil {
+			lease.release()
+		}
+	}()
+	originalSince := filter.Since
+	latest, pruneAt := nostr.Timestamp(0), nostr.Timestamp(0)
+	seen := make(map[nostr.ID]nostr.Timestamp)
+	requestEOSE := false
+	deliver := func(evt *nostr.Event) bool {
+		if evt == nil {
+			requestEOSE = true
+			return receive(nil)
+		}
+		if _, duplicate := seen[evt.ID]; duplicate {
+			return true
+		}
+		seen[evt.ID] = evt.CreatedAt
+		if !receive(evt) {
+			return false
+		}
+		// Do not let a future-dated event push the reconnect cursor ahead
+		// of wall time and suppress otherwise valid catch-up events.
+		latest = max(latest, min(evt.CreatedAt, nostr.Now()))
+		if live && requestEOSE && latest >= pruneAt {
+			for id, createdAt := range seen {
+				if createdAt < latest-60 {
+					delete(seen, id)
+				}
+			}
+			pruneAt = latest + 30
+		}
+		return true
+	}
+	resume := func() {
+		// A partial backfill may be newest-first. Keep its filter until EOSE
+		// rather than advancing past older events that haven't been delivered.
+		if requestEOSE && latest > 0 {
+			filter.Since = max(originalSince, latest-2)
+			filter.LimitZero = false
+			for id, createdAt := range seen {
+				if createdAt < filter.Since {
+					delete(seen, id)
+				}
+			}
+		}
+	}
+	for ctx.Err() == nil {
+		r, err := endpoint.acquire(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if !live {
+				report(err, false)
+				return
+			}
+			log.Printf("relay %s: %v (reconnecting)", url, err)
+			continue
+		}
+		lease = r
+		authed := false
+		retry := 0
+	generation:
+		for {
+			requestEOSE = false
+			err = r.subscribe(ctx, filter, deliver)
+			if err == nil || ctx.Err() != nil {
+				return
+			}
+			var detail *RelayClosedError
+			if errors.As(err, &detail) {
+				switch detail.Prefix {
+				case "auth-required":
+					if !authed && p.AuthRequiredHandler != nil {
+						authed = true
+						if authErr := r.authenticate(ctx, p.AuthRequiredHandler); authErr == nil {
+							report(err, true)
+							continue
+						} else {
+							err = errors.Join(err, authErr)
+							if live && r.disconnected() {
+								break generation
+							}
+						}
+					}
+				case "rate-limited":
+					if retry < rateRetries {
+						log.Printf("relay %s CLOSED: %s", url, detail.Reason)
+						if !backoff(ctx, retry) {
+							return
+						}
+						retry++
+						continue
+					}
+				}
+			} else if live {
+				if r.disconnected() {
+					break
+				}
+				if errors.Is(err, ErrSubscriptionOverflow) {
+					resume()
+					log.Printf("relay %s subscription: %v (reissuing REQ)", url, err)
+					continue
+				}
+			}
+			report(err, false)
+			return
+		}
+		resume()
+		log.Printf("relay %s subscription: %v (reconnecting)", url, err)
+		r.release()
+		lease = nil
+	}
+}
+
+// FetchRelay reads a single relay until EOSE or until receive declines another
+// event. Unlike an events-only stream, it returns the terminal relay error.
+func (p *Pool) FetchRelay(ctx context.Context, url string, f nostr.Filter, receive func(nostr.Event) bool) error {
+	var failure error
+	p.runSubscription(ctx, nostr.NormalizeURL(url), f, false, func(evt *nostr.Event) bool {
+		return evt != nil && receive(*evt)
+	}, func(rc RelayClosed) {
+		if !rc.HandledAuth {
+			failure = rc.Err
+		}
+	})
+	if failure != nil {
+		return failure
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return p.ctx.Err()
+}
+
+func (p *Pool) subscribeMany(ctx context.Context, urls []string, filter nostr.Filter, opts nostr.SubscriptionOptions, fetch, notify bool) (chan nostr.RelayEvent, chan RelayClosed, chan struct{}) {
+	urls = unique(urls)
+	events := make(chan nostr.RelayEvent)
+	closed := make(chan RelayClosed)
+	eose := make(chan struct{})
+	var workers, store sync.WaitGroup
+	store.Add(len(urls))
+	var seenMu sync.Mutex
+	seen := make(map[nostr.ID]time.Time)
+	lastPrune := time.Now()
+	duplicate := func(id nostr.ID) bool {
+		seenMu.Lock()
+		defer seenMu.Unlock()
+		now := time.Now()
+		if !fetch && now.Sub(lastPrune) >= time.Minute {
+			for id, when := range seen {
+				if now.Sub(when) >= time.Minute {
+					delete(seen, id)
+				}
+			}
+			lastPrune = now
+		}
+		_, ok := seen[id]
+		seen[id] = now
+		return ok
+	}
+	if !p.start(func() {
+		for _, url := range urls {
+			workers.Go(func() {
+				var reached bool
+				defer func() {
+					if !reached {
+						store.Done()
+					}
+				}()
+				relay := &nostr.Relay{URL: url}
+				p.runSubscription(ctx, url, filter, !fetch, func(evt *nostr.Event) bool {
+					if evt == nil {
+						if !reached {
+							reached = true
+							store.Done()
+						}
+						return !fetch
+					}
+					if opts.CheckDuplicate != nil {
+						if opts.CheckDuplicate(evt.ID, url) {
+							return true
+						}
+					} else if duplicate(evt.ID) {
+						return true
+					}
+					select {
+					case events <- nostr.RelayEvent{Event: *evt, Relay: relay}:
+						return true
+					case <-ctx.Done():
+						return false
+					case <-p.ctx.Done():
+						return false
+					}
+				}, func(reason RelayClosed) {
+					if notify {
+						select {
+						case closed <- reason:
+						case <-ctx.Done():
+						case <-p.ctx.Done():
+						}
+					}
+				})
+			})
+		}
+		eoseDone := make(chan struct{})
+		go func() { store.Wait(); close(eose); close(eoseDone) }()
+		workers.Wait()
+		<-eoseDone
+		close(closed)
+		close(events)
+	}) {
+		close(eose)
+		close(closed)
+		close(events)
+	}
+	return events, closed, eose
+}
+
+func (p *Pool) FetchMany(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) chan nostr.RelayEvent {
+	e, _, _ := p.subscribeMany(ctx, urls, f, opts, true, false)
+	return e
+}
+
+// FetchManyNotifyClosed reports each relay's CLOSED and transport failures
+// as well as the merged backfill events. Both channels close after completion.
+func (p *Pool) FetchManyNotifyClosed(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) (chan nostr.RelayEvent, chan RelayClosed) {
+	e, c, _ := p.subscribeMany(ctx, urls, f, opts, true, true)
+	return e, c
+}
+
+// Backfill consumes both streams through EOSE, without mistaking a rejected
+// query for an empty result. Callers decide how to use partial results.
+func (p *Pool) Backfill(ctx context.Context, urls []string, f nostr.Filter, receive func(nostr.RelayEvent)) error {
+	events, closed := p.FetchManyNotifyClosed(ctx, urls, f, nostr.SubscriptionOptions{})
+	var failures []error
+	for events != nil || closed != nil {
+		select {
+		case <-ctx.Done():
+			return errors.Join(append(failures, ctx.Err())...)
+		case re, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			receive(re)
+		case rc, ok := <-closed:
+			if !ok {
+				closed = nil
+				continue
+			}
+			if !rc.HandledAuth {
+				failures = append(failures, fmt.Errorf("relay %s: %w", rc.Relay.URL, rc.Err))
+			}
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (p *Pool) SubscribeMany(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) chan nostr.RelayEvent {
+	e, _, _ := p.subscribeMany(ctx, urls, f, opts, false, false)
+	return e
+}
+func (p *Pool) SubscribeManyNotifyEOSE(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) (chan nostr.RelayEvent, chan struct{}) {
+	e, _, end := p.subscribeMany(ctx, urls, f, opts, false, false)
+	return e, end
+}
+func (p *Pool) SubscribeManyNotifyClosed(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) (chan nostr.RelayEvent, chan RelayClosed) {
+	e, c, _ := p.subscribeMany(ctx, urls, f, opts, false, true)
+	return e, c
+}
+
+type Subscription struct {
+	Events            <-chan nostr.Event
+	EndOfStoredEvents <-chan struct{}
+	ClosedReason      <-chan string
+	cancel            context.CancelFunc
+}
+
+func (s *Subscription) Unsub() { s.cancel() }
+
+func (p *Pool) SubscribeRelay(ctx context.Context, url string, f nostr.Filter) *Subscription {
+	ctx, cancel := context.WithCancel(ctx)
+	events := make(chan nostr.Event)
+	eose := make(chan struct{})
+	closed := make(chan string)
+	if !p.start(func() {
+		defer close(events)
+		defer cancel()
+		reached := false
+		p.runSubscription(ctx, nostr.NormalizeURL(url), f, true, func(evt *nostr.Event) bool {
+			if evt == nil {
+				if !reached {
+					reached = true
+					close(eose)
+				}
+				return true
+			}
+			select {
+			case events <- *evt:
+				return true
+			case <-ctx.Done():
+				return false
+			case <-p.ctx.Done():
+				return false
+			}
+		}, func(rc RelayClosed) {
+			if rc.HandledAuth {
+				return
+			}
+			select {
+			case closed <- rc.Reason:
+			case <-ctx.Done():
+			case <-p.ctx.Done():
+			}
+		})
+	}) {
+		cancel()
+		close(events)
+	}
+	return &Subscription{events, eose, closed, cancel}
+}
+
+// PublishRelay publishes to a single endpoint, with the same response handling as PublishMany.
+func (p *Pool) PublishRelay(ctx context.Context, url string, evt nostr.Event) PublishResult {
+	result := p.publish(ctx, nostr.NormalizeURL(url), evt)
+	if result.Error != nil {
+		log.Printf("relay %s publish: %v", result.RelayURL, result.Error)
+	}
+	return result
+}

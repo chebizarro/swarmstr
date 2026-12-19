@@ -11,6 +11,8 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // TaskStatePublishFunc publishes one signed task or collection event.
@@ -22,7 +24,7 @@ type TaskStateSubscribeFunc func(context.Context, []string, nostr.Filter) (<-cha
 // FleetTaskBridgeOptions configures peer-to-peer task-state synchronization.
 type FleetTaskBridgeOptions struct {
 	Keyer                    nostr.Keyer
-	Pool                     *nostr.Pool
+	Pool                     *relaypool.Pool
 	Ledger                   *Ledger
 	Emitter                  *EventEmitter
 	ReadRelays               []string
@@ -56,7 +58,7 @@ type TaskCollectionSource struct {
 // It owns no daemon protocol and has no ContextVM dependency.
 type FleetTaskBridge struct {
 	keyer             nostr.Keyer
-	pool              *nostr.Pool
+	pool              *relaypool.Pool
 	ledger            *Ledger
 	emitter           *EventEmitter
 	readRelays        []string

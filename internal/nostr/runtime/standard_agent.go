@@ -10,6 +10,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 )
 
 // AgentSessionMode is the standard-agent data-access boundary for a session.
@@ -122,7 +123,7 @@ func BuildWorkerAdvertisementContent(ad WorkerAdvertisement) string {
 }
 
 // PublishWorkerAdvertisement signs and publishes the standard kind:10100 worker advertisement.
-func PublishWorkerAdvertisement(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, publishRelays []string, ad WorkerAdvertisement) (string, error) {
+func PublishWorkerAdvertisement(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, publishRelays []string, ad WorkerAdvertisement) (string, error) {
 	ad = normalizeWorkerAdvertisement(ad)
 	if err := requireFleetSession(ad.SessionMode, "publish worker ad"); err != nil {
 		return "", err
@@ -222,7 +223,7 @@ func BuildAuditContent(record AuditRecord) string {
 }
 
 // PublishAuditRecord signs and publishes a kind:4903 CAS_AUDIT record for consequential actions.
-func PublishAuditRecord(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, publishRelays []string, record AuditRecord) (string, error) {
+func PublishAuditRecord(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, publishRelays []string, record AuditRecord) (string, error) {
 	record = normalizeAuditRecord(record)
 	if err := requireFleetSession(record.SessionMode, "publish audit"); err != nil {
 		return "", err

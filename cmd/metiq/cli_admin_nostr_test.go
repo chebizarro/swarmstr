@@ -8,19 +8,21 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 	nostruntime "metiq/internal/nostr/runtime"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 type stubNostrControlHub struct {
 	subscribeOpts  nostruntime.SubOpts
 	subscribeErr   error
-	publishResults []nostr.PublishResult
+	publishResults []relaypool.PublishResult
 	publishHook    func(nostruntime.SubOpts)
 	signErr        error
 	unsubscribed   []string
 }
 
 func (s *stubNostrControlHub) Selector() *nostruntime.RelaySelector { return nil }
-func (s *stubNostrControlHub) Pool() *nostr.Pool                    { return nil }
+func (s *stubNostrControlHub) Pool() *relaypool.Pool                { return nil }
 func (s *stubNostrControlHub) Close()                               {}
 
 func (s *stubNostrControlHub) Subscribe(_ context.Context, opts nostruntime.SubOpts) (*nostruntime.ManagedSub, error) {
@@ -36,8 +38,8 @@ func (s *stubNostrControlHub) Unsubscribe(id string) bool {
 	return true
 }
 
-func (s *stubNostrControlHub) Publish(_ context.Context, _ []string, _ nostr.Event) <-chan nostr.PublishResult {
-	ch := make(chan nostr.PublishResult, max(len(s.publishResults), 1))
+func (s *stubNostrControlHub) Publish(_ context.Context, _ []string, _ nostr.Event) <-chan relaypool.PublishResult {
+	ch := make(chan relaypool.PublishResult, max(len(s.publishResults), 1))
 	for _, res := range s.publishResults {
 		ch <- res
 	}
@@ -60,7 +62,7 @@ func testNostrControlClient(t *testing.T, timeout time.Duration, hook func(nostr
 		t.Fatalf("ParsePubKey: %v", err)
 	}
 	stubHub := &stubNostrControlHub{
-		publishResults: []nostr.PublishResult{{RelayURL: "wss://request-relay"}},
+		publishResults: []relaypool.PublishResult{{RelayURL: "wss://request-relay"}},
 		publishHook:    hook,
 	}
 	return &nostrControlClient{
@@ -136,7 +138,7 @@ func TestNostrControlClientCallSubscribesWithSanitizedResponseRelays(t *testing.
 		t.Fatalf("ParsePubKey: %v", err)
 	}
 	stubHub := &stubNostrControlHub{
-		publishResults: []nostr.PublishResult{{RelayURL: "wss://request-relay"}},
+		publishResults: []relaypool.PublishResult{{RelayURL: "wss://request-relay"}},
 		publishHook: func(opts nostruntime.SubOpts) {
 			opts.OnEnd()
 		},

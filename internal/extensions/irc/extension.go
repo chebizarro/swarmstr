@@ -53,7 +53,9 @@ func init() {
 }
 
 // IRCPlugin is the factory for IRC channel instances.
-type IRCPlugin struct{}
+type IRCPlugin struct {
+	dial func(context.Context, string) (net.Conn, error)
+}
 
 func (p *IRCPlugin) ID() string   { return "irc" }
 func (p *IRCPlugin) Type() string { return "IRC" }
@@ -144,7 +146,9 @@ func (p *IRCPlugin) Connect(
 		}
 	}
 
+	runCtx, cancel := context.WithCancel(ctx)
 	bot := &ircBot{
+		dial: p.dial, cancel: cancel, stopped: make(chan struct{}),
 		channelID:      channelID,
 		host:           host,
 		port:           port,
@@ -160,11 +164,13 @@ func (p *IRCPlugin) Connect(
 		done:           make(chan struct{}),
 	}
 
-	if err := bot.connect(ctx); err != nil {
+	if err := bot.connect(runCtx); err != nil {
+		cancel()
+		bot.closeConn()
 		return nil, fmt.Errorf("irc channel %q: connect: %w", channelID, err)
 	}
 
-	go bot.run(ctx)
+	go func() { defer close(bot.stopped); bot.run(runCtx) }()
 	log.Printf("irc: connected to %s:%d as %s, joined %v", host, port, nick, ircChannels)
 	return bot, nil
 }
@@ -178,6 +184,10 @@ const ircMaxLineLen = 450
 const ircMaxReplyTargets = 1024
 
 type ircBot struct {
+	dial           func(context.Context, string) (net.Conn, error)
+	cancel         context.CancelFunc
+	stopped        chan struct{}
+	closeOnce      sync.Once
 	mu             sync.Mutex
 	channelID      string
 	host           string
@@ -204,7 +214,9 @@ func (b *ircBot) connect(ctx context.Context) error {
 	addr := fmt.Sprintf("%s:%d", b.host, b.port)
 	var conn net.Conn
 	var err error
-	if b.useTLS {
+	if b.dial != nil {
+		conn, err = b.dial(ctx, addr)
+	} else if b.useTLS {
 		dialer := &tls.Dialer{Config: &tls.Config{ServerName: b.host}}
 		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	} else {
@@ -216,6 +228,11 @@ func (b *ircBot) connect(ctx context.Context) error {
 	}
 
 	b.mu.Lock()
+	if ctx.Err() != nil {
+		b.mu.Unlock()
+		conn.Close()
+		return ctx.Err()
+	}
 	b.conn = conn
 	b.writer = bufio.NewWriter(conn)
 	b.mu.Unlock()
@@ -237,6 +254,9 @@ func (b *ircBot) send(line string) error {
 	defer b.mu.Unlock()
 	if b.writer == nil {
 		return fmt.Errorf("irc: not connected")
+	}
+	if b.conn != nil {
+		_ = b.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	}
 	if _, err := fmt.Fprintf(b.writer, "%s\r\n", line); err != nil {
 		return err
@@ -304,19 +324,22 @@ func (b *ircBot) sendPrivmsg(target, text string) error {
 }
 
 func (b *ircBot) Close() {
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
 		close(b.done)
-	}
-	b.mu.Lock()
-	if b.conn != nil {
-		_ = b.conn.Close()
-	}
-	b.mu.Unlock()
+		if b.cancel != nil {
+			b.cancel()
+		}
+		b.closeConn()
+		if b.stopped != nil {
+			<-b.stopped
+		}
+	})
 }
 
 func (b *ircBot) run(ctx context.Context) {
+	stop := context.AfterFunc(ctx, b.closeConn)
+	defer stop()
+	defer b.closeConn()
 	backoff := 250 * time.Millisecond
 	for {
 		if b.readLoop(ctx) {
@@ -331,6 +354,7 @@ func (b *ircBot) run(ctx context.Context) {
 		case <-time.After(backoff):
 		}
 		if err := b.connect(ctx); err != nil {
+			b.closeConn()
 			log.Printf("irc: reconnect failed for channel %s: %v", b.channelID, err)
 			if backoff < 60*time.Second {
 				backoff *= 2
@@ -372,7 +396,6 @@ func (b *ircBot) readLoop(ctx context.Context) (stop bool) {
 			return true
 		default:
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Minute))
 		if !scanner.Scan() {
 			if ctx.Err() == nil {
 				log.Printf("irc: connection lost for channel %s: %v", b.channelID, scanner.Err())
