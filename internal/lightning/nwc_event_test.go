@@ -2,24 +2,12 @@ package lightning
 
 import (
 	"context"
-	"os"
+	"crypto/sha256"
 	"strings"
 	"testing"
 
 	nostr "fiatjaf.com/nostr"
 )
-
-func TestPinnedNostrVersionKeepsCheckptrWorkaroundUnderReview(t *testing.T) {
-	const unsafePinnedVersion = "v0.0.0-20260902034142-316ef6591fa2"
-	goMod, err := os.ReadFile("../../go.mod")
-	if err != nil {
-		t.Fatalf("read go.mod: %v", err)
-	}
-	pinnedLine := "fiatjaf.com/nostr " + unsafePinnedVersion
-	if !strings.Contains(string(goMod), pinnedLine) {
-		t.Fatalf("fiatjaf.com/nostr changed from audited unsafe version %s; re-audit event.go under Go race/checkptr, then remove or update the local NWC serializer workaround", unsafePinnedVersion)
-	}
-}
 
 func TestNWCEventSigningMatchesUpstreamSerialization(t *testing.T) {
 	keyer, err := NewNWCKeyer("1111111111111111111111111111111111111111111111111111111111111111")
@@ -33,7 +21,7 @@ func TestNWCEventSigningMatchesUpstreamSerialization(t *testing.T) {
 			{"p", "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"},
 			{"escaped", "quote\"slash\\line\ncarriage\rtab\t"},
 		},
-		Content: "ciphertext <>& payload",
+		Content: strings.Clone("ciphertext <>& payload"),
 	}
 	if err := keyer.SignEvent(context.Background(), &event); err != nil {
 		t.Fatalf("SignEvent: %v", err)
@@ -46,6 +34,13 @@ func TestNWCEventSigningMatchesUpstreamSerialization(t *testing.T) {
 	}
 	if event.ID.Hex() != expectedID {
 		t.Fatalf("event ID = %s, want upstream-compatible %s", event.ID.Hex(), expectedID)
+	}
+	// Exercise both upstream JSON string paths with heap-backed content under -race.
+	if got := event.GetID(); got != event.ID {
+		t.Fatalf("upstream event ID = %s, want %s", got.Hex(), expectedID)
+	}
+	if got := sha256.Sum256(event.Serialize()); got != event.ID {
+		t.Fatalf("upstream serialization hash = %x, want %s", got, expectedID)
 	}
 	if !validSignedNWCEvent(event) {
 		t.Fatal("checkptr-safe event signature did not verify")
