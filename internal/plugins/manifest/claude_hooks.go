@@ -23,6 +23,12 @@ func ResolveClaudeHookEvent(event string) (string, error) {
 		return "subagent_spawned", nil
 	case "SubagentStop":
 		return "subagent_ended", nil
+	case "PreCompact":
+		return "before_compaction", nil
+	case "PostCompact":
+		return "after_compaction", nil
+	case "UserPromptSubmit":
+		return "agent_turn_prepare", nil
 	default:
 		return "", fmt.Errorf("unsupported Claude hook event %q", event)
 	}

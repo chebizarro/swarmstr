@@ -196,7 +196,7 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	names := gatewayWSMethods(cfg)
 	descriptors := methods.MethodDescriptors(names)
 	var dispatched atomic.Int64
-	serve := gatewayWSControlHandler(h.Handle)
+	serve := nativeNodeGateway(newNodeInvocationRegistry(), configState, gatewayWSControlHandler(h.Handle))
 	rt, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{Addr: "127.0.0.1:0", Token: "catalog-test-token", Methods: names, MethodDescriptors: descriptors, UnauthorizedBurstMax: len(descriptors) + 1,
 		HandleRequest: func(ctx context.Context, req protocol.RequestFrame) (payload any, shape *protocol.ErrorShape) {
 			// Report miswiring as a test failure instead of losing the connection and the rest of the sweep.

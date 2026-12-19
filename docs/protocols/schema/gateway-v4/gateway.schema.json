@@ -14,6 +14,44 @@
     }
   ],
   "$defs": {
+    "PluginApprovalRecord": {
+      "type": "object",
+      "required": [
+        "id",
+        "action",
+        "createdAtMs",
+        "expiresAtMs",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "approved",
+            "denied",
+            "expired"
+          ]
+        },
+        "decision": {
+          "enum": [
+            "approve",
+            "deny"
+          ]
+        }
+      }
+    },
     "ApprovalList": {
       "type": "object",
       "additionalProperties": false
@@ -995,6 +1033,44 @@
           "if": {
             "properties": {
               "event": {
+                "const": "plugin.approval.requested"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/PluginApprovalRecord"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "plugin.approval.resolved"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/PluginApprovalRecord"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
                 "const": "exec.approval.requested"
               }
             }
@@ -1044,6 +1120,63 @@
             "properties": {
               "payload": {
                 "$ref": "#/$defs/NodeProgressEvent"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "node.invoke.request"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/NodeInvokeRequestEvent"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "node.invoke.cancel"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/NodeInvocationRef"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "node.invoke.result"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/NodeResultReceipt"
               }
             }
           }
@@ -2082,6 +2215,44 @@
               "params"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "node.invoke.cancel"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/NodeInvocationRef"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "node.artifact.upload"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/NodeArtifactUpload"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
         }
       ]
     },
@@ -2238,6 +2409,198 @@
       },
       "required": [
         "sessions"
+      ]
+    },
+    "NodeInvocationRef": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "node_id",
+        "run_id"
+      ],
+      "additionalProperties": false
+    },
+    "NodeInvokeRequestEvent": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "object"
+        },
+        "deadline_ms": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "node_id",
+        "run_id",
+        "command",
+        "args",
+        "deadline_ms"
+      ],
+      "additionalProperties": false
+    },
+    "NodeArtifactUpload": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "mime_type": {
+          "enum": [
+            "image/png",
+            "image/jpeg",
+            "video/mp4",
+            "audio/wav",
+            "application/octet-stream"
+          ]
+        }
+      },
+      "required": [
+        "node_id",
+        "run_id",
+        "sha256",
+        "mime_type"
+      ],
+      "additionalProperties": false
+    },
+    "NodeArtifactReceipt": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 524288
+        }
+      },
+      "required": [
+        "node_id",
+        "run_id",
+        "artifact_id",
+        "sha256",
+        "size_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "NodeCancelReceipt": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ok": {
+          "const": true
+        },
+        "cancel_requested": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "node_id",
+        "run_id",
+        "ok",
+        "cancel_requested"
+      ],
+      "additionalProperties": false
+    },
+    "NodeResultReceipt": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "error",
+            "cancelled"
+          ]
+        },
+        "result": {},
+        "error": {
+          "type": "string"
+        },
+        "ok": {
+          "const": true
+        },
+        "updated_at": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "ok",
+        "node_id",
+        "run_id",
+        "status",
+        "result",
+        "error",
+        "updated_at"
       ]
     }
   }

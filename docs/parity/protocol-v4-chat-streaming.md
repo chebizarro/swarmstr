@@ -33,7 +33,12 @@ concatenates text and carries the newest sequence. A replacement discards
 earlier buffered append text; subsequent append deltas extend that replacement
 snapshot while retaining `replace: true`. An empty replacement clears the
 visible draft, with or without coalescing; an empty append without metadata
-is a no-op. Pending deltas flush before the terminal event for their run.
+is a no-op. `message` and `usage` are optional snapshots. Within one coalescing
+window the last supplied value of each field wins independently; omission
+leaves a pending value unchanged, and usage is not summed. A metadata-only
+delta does not change the draft text. It is delivered with the buffered text,
+or on its own if there is none, at the flush boundary. Pending deltas flush
+before the terminal event for their run.
 
 ## Admission and clients
 

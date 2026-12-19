@@ -61,7 +61,9 @@ const (
 	// EventExecApprovalRequested is emitted when a node requests exec approval.
 	EventExecApprovalRequested = "exec.approval.requested"
 	// EventExecApprovalResolved is emitted when an exec approval is approved or denied.
-	EventExecApprovalResolved = "exec.approval.resolved"
+	EventExecApprovalResolved    = "exec.approval.resolved"
+	EventPluginApprovalRequested = "plugin.approval.requested"
+	EventPluginApprovalResolved  = "plugin.approval.resolved"
 
 	// EventVoicewake is emitted when the daemon is woken via a voice trigger.
 	EventVoicewake = "voice.wake"
@@ -87,6 +89,7 @@ const (
 	EventNodePairResolved = "node.pair.resolved"
 	// EventNodeInvokeProgress delivers accepted invocation chunks in sequence order.
 	EventNodeInvokeProgress = "node.invoke.progress"
+	EventNodeInvokeResult   = "node.invoke.result"
 	// Current node-runner lifecycle events used by gateway protocol clients.
 	EventNodePresence               = "node.presence"
 	EventNodeRunnerInventoryChanged = "node.runnerInventory.changed"
@@ -196,6 +199,8 @@ var AllPushEvents = []string{
 	EventPluginLoaded,
 	EventExecApprovalRequested,
 	EventExecApprovalResolved,
+	EventPluginApprovalRequested,
+	EventPluginApprovalResolved,
 	EventVoicewake,
 	EventUpdateAvailable,
 	EventChannelMessage,
@@ -206,6 +211,7 @@ var AllPushEvents = []string{
 	EventNodePairRequested,
 	EventNodePairResolved,
 	EventNodeInvokeProgress,
+	EventNodeInvokeResult,
 	EventNodePresence,
 	EventNodeRunnerInventoryChanged,
 	EventNodeInvokeRequest,

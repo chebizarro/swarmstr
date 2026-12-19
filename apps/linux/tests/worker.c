@@ -1,5 +1,6 @@
 /* Test-only control pipe. All gateway traffic goes through the native client. */
 #include "private.h"
+#include "metiq-node.h"
 #include <gio/gunixinputstream.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,8 +13,11 @@ typedef struct {
 typedef struct {
     GMainLoop *loop;
     MetiqClient *client;
+    MetiqNode *node;
+    gint node_calls;
     MetiqSubscription *sub;
     MetiqVault *vault;
+    MemoryVault *secrets;
     MetiqProfileStore *profiles;
     GCancellable *capture;
     json_t *capture_ids;
@@ -59,7 +63,7 @@ static gchar *load(gpointer data, const gchar *profile G_GNUC_UNUSED, const gcha
                    GCancellable *cancel, GError **error)
 {
     MemoryVault *w = data;
-    if (g_cancellable_set_error_if_cancelled(cancel, error)) return NULL;
+    if (cancel && g_cancellable_set_error_if_cancelled(cancel, error)) return NULL;
     g_mutex_lock(&w->lock);
     gchar *s = g_strdup(!strcmp(slot, "seed") ? w->seed : w->token);
     g_mutex_unlock(&w->lock);
@@ -70,7 +74,7 @@ static gboolean store(gpointer data, const gchar *profile G_GNUC_UNUSED, const g
                       const gchar *value, GCancellable *cancel, GError **error)
 {
     MemoryVault *w = data;
-    if (g_cancellable_set_error_if_cancelled(cancel, error)) return FALSE;
+    if (cancel && g_cancellable_set_error_if_cancelled(cancel, error)) return FALSE;
     g_mutex_lock(&w->lock);
     gchar **where = !strcmp(slot, "seed") ? &w->seed : &w->token;
     wipe_free(*where);
@@ -216,6 +220,52 @@ static gchar **strings(const json_t *array)
     return out;
 }
 
+static gchar *fixture_capture(const json_t *args, const gchar *staging,
+    GCancellable *cancel, gpointer data, GError **error)
+{
+    Worker *w = data;
+    g_atomic_int_inc(&w->node_calls);
+    if (json_is_true(get(args, "hold"))) {
+        GPollFD fd;
+        if (!g_cancellable_make_pollfd(cancel, &fd)) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "cancel pollfd unavailable");
+            return NULL;
+        }
+        g_poll(&fd, 1, -1);
+        g_cancellable_release_fd(cancel);
+        g_cancellable_set_error_if_cancelled(cancel, error);
+        return NULL;
+    }
+    return g_file_set_contents(staging, "fixture\0capture", 15, error)
+        ? g_strdup("application/octet-stream") : NULL;
+}
+
+static gboolean fixture_consent(const gchar *command, gpointer data)
+{
+    (void)data;
+    return !strcmp(command, "fixture.capture");
+}
+
+static void node_started(GObject *src, GAsyncResult *result, gpointer data)
+{
+    Operation *op = data;
+    g_autoptr(GError) error = NULL;
+    if (!metiq_node_start_finish(METIQ_NODE(src), result, &error)) g_clear_object(&op->worker->node);
+    emit(op->cmd, NULL, error ? error_name(error) : NULL);
+    done(op);
+}
+
+static void node_stopped(GObject *src, GAsyncResult *result, gpointer data)
+{
+    Operation *op = data;
+    g_autoptr(GError) error = NULL;
+    metiq_node_quit_finish(METIQ_NODE(src), result, &error);
+    g_autoptr(json_t) count = json_integer(g_atomic_int_get(&op->worker->node_calls));
+    if (!op->worker->ending) emit(op->cmd, count, error ? error_name(error) : NULL);
+    g_clear_object(&op->worker->node);
+    done(op);
+}
+
 static void command(Worker *w, json_t *cmd)
 {
     const char *op = str(cmd, "op");
@@ -227,6 +277,28 @@ static void command(Worker *w, json_t *cmd)
         else metiq_profile_store_remove(w->profiles, str(cmd, "id"), &error);
         emit(cmd, row, !error ? NULL : g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)
             ? "profile-not-found" : "profile");
+        return;
+    }
+    if (!g_strcmp0(op, "nodeStart")) {
+        MetiqClientOptions opts = {
+            .endpoint = str(cmd, "endpoint"), .profile = "fixture-node",
+            .client_id = "contract-node-c", .version = "test", .platform = "test", .mode = "node",
+        };
+        const MetiqNodeAdapter adapter = {"fixture", "fixture.capture", fixture_capture};
+        const char *allow[] = {"fixture.capture", NULL};
+        if (w->node || !str(cmd, "token")) { emit(cmd, NULL, "invalid node start"); return; }
+        // Reuse the process-private vault API, not a persistent secret store.
+        store(w->secrets, "fixture-node", "device-token", str(cmd, "token"), NULL, NULL);
+        g_autoptr(GError) error = NULL;
+        w->node = metiq_node_new(&opts, w->vault, str(cmd, "node_id"), &adapter, 1, allow,
+            fixture_consent, w, NULL, &error);
+        if (!w->node) { emit(cmd, NULL, error_name(error)); return; }
+        metiq_node_start_async(w->node, NULL, node_started, operation(w, cmd));
+        return;
+    }
+    if (!g_strcmp0(op, "nodeQuit")) {
+        if (!w->node) { emit(cmd, NULL, "node not running"); return; }
+        metiq_node_quit_async(w->node, node_stopped, operation(w, cmd));
         return;
     }
     if (!g_strcmp0(op, "dial")) {
@@ -286,7 +358,11 @@ static void command(Worker *w, json_t *cmd)
             cancel = g_cancellable_new();
             g_hash_table_insert(w->cancellables, g_strdup(key), cancel);
         }
-        metiq_client_call_async(w->client, gen, method, params ? params : get(cmd, "params"),
+        const json_t *binary = get(cmd, "binary");
+        if (json_is_string(binary)) {
+            g_autoptr(GBytes) bytes = g_bytes_new(json_string_value(binary), json_string_length(binary));
+            metiq_client_upload_node_artifact_async(w->client, gen, get(cmd, "params"), bytes, cancel, called, operation(w, cmd));
+        } else metiq_client_call_async(w->client, gen, method, params ? params : get(cmd, "params"),
                                 cancel, called, operation(w, cmd));
     } else if (!g_strcmp0(op, "cancel")) {
         const char *key = str(cmd, "key");
@@ -321,10 +397,14 @@ static void input(GObject *object, GAsyncResult *result, gpointer data)
     if (!line) {
         w->ending = TRUE;
         if (w->client) metiq_client_close(w->client);
+        if (w->node && !w->inflight) {
+            g_autoptr(json_t) stop = json_object();
+            metiq_node_quit_async(w->node, node_stopped, operation(w, stop));
+        }
         if (!w->inflight) g_main_loop_quit(w->loop);
         return;
     }
-    g_autoptr(json_t) cmd = json_loads(line, JSON_REJECT_DUPLICATES, NULL);
+    g_autoptr(json_t) cmd = json_loads(line, JSON_REJECT_DUPLICATES | JSON_ALLOW_NUL, NULL);
     if (!cmd || !json_is_integer(get(cmd, "serial"))) exit(EXIT_FAILURE);
     command(w, cmd);
     g_data_input_stream_read_line_async(stream, G_PRIORITY_DEFAULT, NULL, input, w);
@@ -341,6 +421,7 @@ int main(void)
     g_mutex_init(&vault->lock);
     w->loop = g_main_loop_new(NULL, FALSE);
     w->cancellables = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+    w->secrets = vault;
     w->vault = metiq_vault_new(load, store, vault, vault_free);
     w->profiles = metiq_profile_store_new_memory();
     g_autoptr(GInputStream) fd = g_unix_input_stream_new(0, FALSE);

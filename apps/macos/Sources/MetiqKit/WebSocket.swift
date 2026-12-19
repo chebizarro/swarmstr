@@ -29,7 +29,11 @@ struct WebSocket: Sendable {
     }
 
     func send(_ text: String) async throws {
-        do { try await task.send(.string(text)) }
+        try await send(.string(text))
+    }
+
+    func send(_ message: URLSessionWebSocketTask.Message) async throws {
+        do { try await task.send(message) }
         catch { throw Self.failure(error, closeCode: task.closeCode) }
     }
 

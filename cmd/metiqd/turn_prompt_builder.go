@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -9,6 +10,8 @@ import (
 	"metiq/internal/agent"
 	toolbuiltin "metiq/internal/agent/toolbuiltin"
 	hookspkg "metiq/internal/hooks"
+	pluginhooks "metiq/internal/plugins/hooks"
+	"metiq/internal/plugins/registry"
 	"metiq/internal/store/state"
 	"metiq/internal/workspace"
 )
@@ -351,4 +354,40 @@ func dedupeBootstrapFiles(files []agent.WorkspaceBootstrapFile) []agent.Workspac
 		out = append(out, file)
 	}
 	return out
+}
+
+var errPluginTurnRejected = errors.New("prompt blocked by plugin hook")
+
+func preparePluginTurn(ctx context.Context, invoker *pluginhooks.HookInvoker, agentID string, turn *agent.Turn) error {
+	if invoker == nil || !invoker.HasHandlers(registry.HookAgentTurnPrepare) {
+		return ctx.Err()
+	}
+	event := pluginhooks.AgentTurnPrepareEvent{
+		BaseEvent:        pluginhooks.BaseEvent{SessionID: turn.SessionID, AgentID: agentID, TurnID: turn.TurnID},
+		Prompt:           turn.UserText,
+		Messages:         make([]pluginhooks.Message, 0, len(turn.History)),
+		QueuedInjections: []struct{}{},
+	}
+	for _, msg := range turn.History {
+		event.Messages = append(event.Messages, pluginhooks.Message{Role: msg.Role, Content: msg.Content})
+	}
+	results, err := invoker.EmitAgentTurnPrepare(ctx, event)
+	if err != nil {
+		log.Printf("agent_turn_prepare hook session=%s: %v", turn.SessionID, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var before, after string
+	for _, result := range results {
+		if result.Reject {
+			return errPluginTurnRejected
+		}
+		before = joinPromptSections(before, result.PrependContext)
+		after = joinPromptSections(after, result.AppendContext)
+	}
+	if before != "" || after != "" {
+		turn.Context = joinPromptSections(joinPromptSections(before, turn.Context), after)
+	}
+	return nil
 }

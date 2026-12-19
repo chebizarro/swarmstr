@@ -217,7 +217,7 @@ func TestProgressLedgerRecorder_WindowAndRedelivery(t *testing.T) {
 func TestProgressLedgerScheduler_ScorecardWiring(t *testing.T) {
 	self := hexKey()
 	agent := hexKey()
-	roomKey := "nostr:room:scorecard-wiring-test"
+	roomKey := "nostr:room:scorecard-wiring-test:" + self
 	now := ledgerBase
 	s := &ProgressLedgerScheduler{Now: func() time.Time { return now }}
 	policy := ResolveNostrRoomPolicy(map[string]any{

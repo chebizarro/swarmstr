@@ -304,6 +304,8 @@ const (
 	MethodNodeDescribe                = "node.describe"
 	MethodNodeRename                  = "node.rename"
 	MethodNodeInvoke                  = "node.invoke"
+	MethodNodeInvokeCancel            = "node.invoke.cancel"
+	MethodNodeArtifactUpload          = "node.artifact.upload"
 	MethodNodeRunnerInventoryUpdate   = "node.runnerInventory.update"
 	MethodNodeInvokeProgress          = "node.invoke.progress"
 	MethodNodeInvokeResult            = "node.invoke.result"
