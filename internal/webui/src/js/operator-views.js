@@ -36,15 +36,17 @@
       ['Pending devices', 'device.pair.list', 'pending', ['request_id', 'device_id', 'label']],
       ['Paired devices', 'device.pair.list', 'paired', ['id', 'device_id', 'label']],
     ]],
-    search: ['Memory search', [], [
+    search: ['Memory search / status', ['config.updated'], [
       ['Results', 'memory.search', 'results', ['topic', 'text', 'session_id']],
     ]],
     access: ['Connection / access', [], []],
-    'skill-workshop': ['Skill workshop', [], []],
+    'skill-workshop': ['Skills library', [], [
+      ['Library entries', 'skills.library.list', 'entries', ['skillId', 'slug', 'name', 'revision', 'shared', 'enabled']],
+    ]],
     'memory-import': ['Memory import', [], []],
   };
   // These events have other connection-wide consumers.
-  const sharedOperatorEvents = new Set(['config.updated', 'exec.approval.requested', 'exec.approval.resolved', 'question.requested', 'question.resolved', 'task', 'sessions.changed']);
+  const sharedOperatorEvents = new Set(['cron.result', 'config.updated', 'exec.approval.requested', 'exec.approval.resolved', 'question.requested', 'question.resolved', 'task', 'sessions.changed']);
   let operatorView;
 
   function leaveOperatorView() {
@@ -63,9 +65,9 @@
     return connected ? 'Request failed.' : 'Gateway disconnected.';
   }
 
-  function operatorCall(view, method, params) {
+  function operatorCall(method, params, signal) {
     if (!gatewayMethodAdvertised(method)) return Promise.reject({ code: 'UNSUPPORTED' });
-    return callMethod(method, params, view.controller.signal);
+    return callMethod(method, params, signal);
   }
 
   function operatorFields(record, fields) {
@@ -102,7 +104,7 @@
     button.addEventListener('click', async () => {
       button.disabled = true;
       try {
-        const result = await operatorCall(view, 'canvas.get', { id: record.id });
+        const result = await operatorCall('canvas.get', { id: record.id }, view.controller.signal);
         if (view === operatorView && result && result.canvas) renderCanvasContent(row, result.canvas);
       } catch (error) {
         if (view === operatorView) { row.append(operatorError(error)); button.disabled = false; }
@@ -122,7 +124,7 @@
         params = { query: view.query, limit: 25 };
       }
       try {
-        if (!replies.has(method)) replies.set(method, operatorCall(view, method, params || {}));
+        if (!replies.has(method)) replies.set(method, operatorCall(method, params || {}, view.controller.signal));
         const result = await replies.get(method);
         if (view !== operatorView) return;
         card.textContent = '';
@@ -145,6 +147,7 @@
   function handleOperatorEvent(event) {
     const view = operatorView;
     if (!view || !connected || !view.wanted.includes(event)) return;
+    view.refreshDetails?.();
     if (view.activity) {
       const item = document.createElement('li');
       item.textContent = event;
@@ -175,6 +178,29 @@
       addMgmtCard(grid, label).appendChild(body);
       view.cards.push(body);
     });
+    if (name === 'search') {
+      const status = operatorForm(addMgmtCard(grid, 'Memory status'), 'Check memory status',
+        'memory.status', [['agentId', 'Agent ID (optional)']], v => v,
+        (host, res) => addKV(host, operatorFields(res, ['agentId', 'providerId', 'status', 'version'])),
+        () => view === operatorView, view.controller.signal);
+      view.refreshDetails = status.refresh;
+      status.refresh();
+    }
+    if (name === 'plugins') {
+      const inspect = operatorForm(addMgmtCard(grid, 'Plugin inspection'), 'Inspect plugin',
+        'plugins.inspect', [['pluginId', 'Installed plugin ID', true]], v => v,
+        (host, res) => addKV(host, operatorFields(res, [
+          'plugin.id', 'plugin.name', 'plugin.installed', 'plugin.enabled', 'plugin.version',
+          'source.kind', 'trust.disposition',
+        ])), () => view === operatorView, view.controller.signal);
+      view.refreshDetails = inspect.refresh;
+    }
+    if (name === 'skill-workshop') {
+      operatorForm(addMgmtCard(grid, 'Read skill revision'), 'Inspect revision', 'skills.library.read',
+        [['skillId', 'Skill ID', true], ['revision', 'Revision (optional)']], v => v,
+        (host, res) => addKV(host, operatorFields(res.entry || res, ['skillId', 'slug', 'name', 'revision', 'enabled'])),
+        () => view === operatorView, view.controller.signal);
+    }
     const button = document.createElement('button');
     if (name === 'search') {
       const query = document.createElement('input');

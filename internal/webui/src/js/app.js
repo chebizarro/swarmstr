@@ -26,6 +26,7 @@
       if (!stillSelected()) { loadSessions(); return; }
       if (result && result.session_id && result.session_id !== sessionID) {
         sessionID = result.session_id;
+        mountChatOperator(sessionID);
         localStorage.setItem('metiq_session', sessionID);
         if (activeRun && !activeRunSessionID) activeRunSessionID = sessionID;
         updateRunControls();

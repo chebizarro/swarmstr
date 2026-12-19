@@ -329,8 +329,9 @@ func TestGatewayMethodCallsitesAreRegistered(t *testing.T) {
 	patterns := []*regexp.Regexp{
 		regexp.MustCompile(`\b(?:callMethod|callSafe)\(\s*['"]([A-Za-z0-9_.-]+)['"]`),
 		regexp.MustCompile(`\baddActionButton\([^,\n]+,\s*['"][^'"]+['"]\s*,\s*['"]([A-Za-z0-9_.-]+)['"]`),
-		regexp.MustCompile(`\boperatorCall\(view,\s*'([A-Za-z0-9_.-]+)'`),
+		regexp.MustCompile(`\boperatorCall\(\s*'([A-Za-z0-9_.-]+)'`),
 		regexp.MustCompile(`(?m)^\s*\['[^']+', '([A-Za-z0-9_.-]+)', (?:null|'[^']+'), \[`), // operator panel declarations
+		regexp.MustCompile(`\boperatorForm\([^\n]+?,\s*'([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)'\s*,`),
 	}
 	called := map[string]struct{}{}
 	for _, pattern := range patterns {

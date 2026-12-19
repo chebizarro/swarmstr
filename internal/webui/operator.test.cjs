@@ -6,14 +6,16 @@ const { runInNewContext } = require('node:vm');
 
 class Element {
   children = [];
+  tag = '';
   attributes = {};
   handlers = {};
   text = '';
   set textContent(value) { this.text = value; this.children = []; }
   get textContent() { return this.text + this.children.map(child => child.textContent ?? child).join(''); }
   set innerHTML(value) { this.textContent = value; }
-  appendChild(child) { this.children.push(child); }
-  append(child) { this.appendChild(child); }
+  appendChild(child) { this.children.push(child); if (child instanceof Element) child.parent = this; }
+  append(...children) { children.forEach(child => this.appendChild(child)); }
+  remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
   setAttribute(key, value) { this.attributes[key] = value; }
   addEventListener(key, handler) { this.handlers[key] = handler; }
 }
@@ -21,7 +23,7 @@ class Element {
 function fixture(session = null) {
   const timers = [], sockets = [], dom = new Map(), chunks = [];
   const document = {
-    createElement: () => new Element(), querySelectorAll: () => [],
+    createElement: tag => Object.assign(new Element(), { tag }), querySelectorAll: () => [],
     getElementById(id) { if (!dom.has(id)) dom.set(id, new Element()); return dom.get(id); },
   };
   class WebSocket {
@@ -39,7 +41,8 @@ function fixture(session = null) {
   const read = name => readFileSync(join(__dirname, 'src/js', name + '.js'), 'utf8');
   const context = { document, localStorage: { getItem: key => key === 'metiq_session' ? session : null, setItem() {} },
     AbortController, WebSocket, navigator: {}, location: { protocol: 'https:', host: 'fixture.invalid' },
-    setTimeout: (fn, delay) => timers.push({ fn, delay }), chunks };
+    setTimeout: (fn, delay) => timers.push({ fn, delay }),
+    window: { confirm: () => true }, crypto: { randomUUID: () => 'fixture-uuid' }, chunks };
   const stubs = `
     const setConnected = ok => { connected = !!ok; };
     addMsg = text => msgs.append(text);
@@ -57,8 +60,8 @@ function fixture(session = null) {
     globalThis.ui = { connect, switchSession, loadSessionHistory, openManagementView,
       renderCanvasContent, pending: id => !!pendingResolvers[id], ready: () => connected };
   `;
-  runInNewContext(['state', 'chat', 'operator-views', 'views', 'gateway-client', 'sidebar'].map(read).join('\n') + stubs + '\n})();', context);
-  return { ui: context.ui, chunks, sockets, timers, msgs: dom.get('messages') };
+  runInNewContext(['state', 'chat', 'operator-panels', 'operator-views', 'views', 'gateway-client', 'sidebar'].map(read).join('\n') + stubs + '\n})();', context);
+  return { ui: context.ui, chunks, sockets, timers, msgs: dom.get('messages'), byID: document.getElementById };
 }
 
 async function hello(socket, extraMethods = [], events = [], scopes = ['operator.read'], chatHistoryDelta = false) {
@@ -70,7 +73,7 @@ async function hello(socket, extraMethods = [], events = [], scopes = ['operator
     chatHistoryDelta, events: ['chat', ...events], methodDescriptors: [{ name: 'chat.history', scope: 'operator.read' }, ...extraMethods],
   } });
   const subscription = socket.request('events.subscribe');
-  assert.deepEqual(subscription.params.events, ['chat']);
+  assert.deepEqual(subscription.params.events, ['chat', ...['cron.result', 'session.reaction'].filter(name => events.includes(name))]);
   return subscription;
 }
 
@@ -215,4 +218,210 @@ test('route exit removes its subscriptions and rejects late replies; canvas is s
   f.ui.renderCanvasContent(row, { content_type: 'text/html', data: '<p>preview</p>' });
   assert.equal(row.children[0].attributes.sandbox, '');
   assert.match(row.children[0].srcdoc, /default-src 'none'/);
+});
+
+function descendants(root) {
+  return [root, ...root.children.filter(child => child instanceof Element).flatMap(descendants)];
+}
+function enter(root, label, value, occurrence = 0) {
+  const input = descendants(root).filter(el => el.attributes['aria-label'] === label)[occurrence];
+  assert.ok(input, label);
+  input.value = value;
+}
+function click(root, label) {
+  const button = descendants(root).find(el => el.tag === 'button' && el.textContent === label);
+  assert.ok(button, label);
+  return button.handlers.click();
+}
+const method = (name, scope = 'operator.read') => ({ name, scope });
+const denial = { details: { code: 'METHOD_SCOPE_REQUIRED' }, message: 'private-denial-detail' };
+
+test('cron history pages an exact run, consumes matching cron events and acknowledges only an exact failure', async () => {
+  const f = fixture();
+  f.ui.connect();
+  const s = f.sockets[0];
+  await s.reply(await hello(s, [method('cron.history'), method('cron.acknowledgeFailure')], ['cron.result']), {});
+  const route = f.ui.openManagementView('cron');
+  for (const name of ['cron.list', 'cron.runs']) await s.reply(s.request(name), {});
+  await route;
+  enter(f.msgs, 'Job ID', 'job');
+  enter(f.msgs, 'Run ID, or enter timestamp', 'run');
+  const load = click(f.msgs, 'Read run history');
+  const first = s.request('cron.history');
+  assert.deepEqual(first.params, { id: 'job', runId: 'run', limit: 50 });
+  await s.reply(first, { messages: [{ role: 'assistant', content: 'authorized transcript' }], nextCursor: 'page2' });
+  await load;
+  assert.match(f.msgs.textContent, /authorized transcript/);
+  const more = click(f.msgs, 'Next page');
+  assert.equal(s.request('cron.history').params.cursor, 'page2');
+  await s.reply(s.request('cron.history'), denial, false);
+  await more;
+  assert.match(f.msgs.textContent, /Permission denied/);
+  assert.doesNotMatch(f.msgs.textContent, /private-denial-detail/);
+  const count = s.requests.length;
+  await s.event('cron.result', { job_id: 'other' });
+  assert.equal(s.requests.length, count);
+  await s.event('cron.result', { job_id: 'job' });
+  assert.equal(s.requests.length, count + 1);
+  await s.reply(s.request('cron.history'), { messages: [] });
+  enter(f.msgs, 'Job ID', 'job', 1);
+  enter(f.msgs, 'Exact failure timestamp (ms)', '123', 0);
+  const ack = click(f.msgs, 'Acknowledge failure');
+  assert.deepEqual(s.request('cron.acknowledgeFailure').params, { id: 'job', failedAtMs: 123 });
+  await s.reply(s.request('cron.acknowledgeFailure'), { acknowledgedAtMs: 124 });
+  await ack;
+  assert.match(f.msgs.textContent, /Failure acknowledged/);
+  assert.equal(f.timers.length, 0);
+});
+
+test('memory status, library and plugin inspection project safe fields and render permission denials', async () => {
+  const f = fixture();
+  f.ui.connect();
+  const s = f.sockets[0];
+  await s.reply(await hello(s, ['memory.status', 'skills.library.list', 'skills.library.read', 'plugins.inspect'].map(name => method(name))), {});
+  await f.ui.openManagementView('search');
+  await s.reply(s.request('memory.status'), { providerId: 'local', status: 'ready', token: 'private-token' });
+  assert.match(f.msgs.textContent, /local.*ready/);
+  assert.doesNotMatch(f.msgs.textContent, /private-token/);
+  enter(f.msgs, 'Agent ID (optional)', 'worker');
+  const status = click(f.msgs, 'Check memory status');
+  assert.deepEqual(s.request('memory.status').params, { agentId: 'worker' });
+  await s.reply(s.request('memory.status'), denial, false);
+  await status;
+  assert.match(f.msgs.textContent, /Permission denied/);
+
+  const library = f.ui.openManagementView('skill-workshop');
+  await s.reply(s.request('skills.library.list'), { entries: [{ skillId: 'skill', slug: 'daily', files: 'private-files' }] });
+  await library;
+  assert.match(f.msgs.textContent, /skill.*daily/);
+  enter(f.msgs, 'Skill ID', 'skill');
+  const read = click(f.msgs, 'Inspect revision');
+  assert.deepEqual(s.request('skills.library.read').params, { skillId: 'skill' });
+  await s.reply(s.request('skills.library.read'), denial, false);
+  await read;
+  assert.match(f.msgs.textContent, /Permission denied/);
+  assert.doesNotMatch(f.msgs.textContent, /private-files|private-denial-detail/);
+
+  await f.ui.openManagementView('plugins');
+  enter(f.msgs, 'Installed plugin ID', 'installed');
+  const inspect = click(f.msgs, 'Inspect plugin');
+  assert.deepEqual(s.request('plugins.inspect').params, { pluginId: 'installed' });
+  await s.reply(s.request('plugins.inspect'), { plugin: { id: 'installed' }, trust: { disposition: 'clean' }, config: 'private-config' });
+  await inspect;
+  assert.match(f.msgs.textContent, /installed.*clean/);
+  const denied = click(f.msgs, 'Inspect plugin');
+  await s.reply(s.request('plugins.inspect'), denial, false);
+  await denied;
+  assert.match(f.msgs.textContent, /Permission denied/);
+  assert.doesNotMatch(f.msgs.textContent, /private-config|private-denial-detail/);
+});
+
+async function openChatPanel(methods, events = [], scopes = ['operator.read']) {
+  const f = fixture('s');
+  f.ui.connect();
+  const s = f.sockets[0];
+  await s.reply(await hello(s, methods, events, scopes), {});
+  f.byID('chat-operator').open = true;
+  f.byID('chat-operator').handlers.toggle();
+  await s.reply(s.request('chat.history'), {});
+  return { f, s, host: f.byID('chat-operator-body') };
+}
+
+test('session file panel uses only safe leases, releases previews and sanitizes denials', async () => {
+  const { f, s, host } = await openChatPanel(['stat', 'download', 'preview', 'preview.release'].map(name => method('sessions.files.' + name)));
+  enter(host, 'Workspace-relative file path', 'page.html');
+  const stat = click(host, 'Stat file');
+  assert.deepEqual(s.request('sessions.files.stat').params, { sessionKey: 's', files: [{ path: 'page.html' }] });
+  await s.reply(s.request('sessions.files.stat'), { files: [{ path: 'page.html', status: 'file', content: 'private-file' }] });
+  await stat;
+  assert.match(host.textContent, /pathpage.htmlstatusfile/);
+  enter(host, 'Workspace-relative file path', 'page.html', 1);
+  const downloaded = click(host, 'Download file');
+  const path = '/__metiq__/session-files/' + 'a'.repeat(64);
+  await s.reply(s.request('sessions.files.download'), { url: path, content: 'private-file' });
+  await downloaded;
+  assert.equal(descendants(host).find(el => el.tag === 'a').href, path);
+  enter(host, 'Workspace-relative file path', 'page.html', 2);
+  enter(host, 'Static HTML source for this path', '<p>supplied</p>');
+  const preview = click(host, 'Preview supplied static HTML');
+  assert.deepEqual(s.request('sessions.files.preview').params, { sessionKey: 's', path: 'page.html', html: '<p>supplied</p>', allowScripts: false });
+  await s.reply(s.request('sessions.files.preview'), { status: 'ready', previewId: 'lease', sandboxPath: path, html: 'private-file' });
+  await preview;
+  const iframe = descendants(host).find(el => el.tag === 'iframe');
+  assert.equal(iframe.src, path);
+  assert.equal(iframe.attributes.sandbox, '');
+  assert.equal(iframe.srcdoc, undefined);
+  click(host, 'Close preview');
+  assert.deepEqual(s.request('sessions.files.preview.release').params, { sessionKey: 's', path: 'page.html', previewId: 'lease' });
+  await s.reply(s.request('sessions.files.preview.release'), {});
+  const bad = click(host, 'Download file');
+  await s.reply(s.request('sessions.files.download'), { url: 'https://other.invalid/secret' });
+  await bad;
+  assert.ok(!descendants(host).some(el => el.tag === 'a'));
+  const denied = click(host, 'Download file');
+  await s.reply(s.request('sessions.files.download'), denial, false);
+  await denied;
+  assert.match(host.textContent, /Permission denied/);
+  assert.doesNotMatch(host.textContent, /private-file|private-denial-detail/);
+  assert.equal(f.timers.length, 0);
+});
+
+test('session reactions and pending-input controls refresh only from matching events and user actions', async () => {
+  const { f, s, host } = await openChatPanel([
+    method('session.reactions.list'), method('session.reactions.set', 'operator.write'),
+    method('chat.pendingInputs.own', 'operator.sessions.read'), method('chat.pendingInputs.dismiss', 'operator.write'),
+    method('sessions.steerTarget', 'operator.write'), method('sessions.steerActive', 'operator.write'),
+    method('chat.steerNow', 'operator.write'),
+  ], ['session.reaction'], ['operator.read', 'operator.write']);
+  const reacts = s.request('session.reactions.list');
+  assert.deepEqual(reacts.params, { sessionKey: 's' });
+  await s.reply(reacts, { reactions: { msg: [{ emoji: '👍', count: 2, identities: ['private-actor'] }] } });
+  assert.match(host.textContent, /msg.*👍.*2/);
+  await s.reply(s.request('chat.pendingInputs.own'), { sessionId: 'physical', pendingInputs: { items: [{ id: 'retired', state: 'cancelled', message: { content: 'private-draft' } }] } });
+  assert.match(host.textContent, /retired.*cancelled/);
+  assert.doesNotMatch(host.textContent, /private-actor|private-draft/);
+  await s.event('session.reaction', { sessionKey: 'other' });
+  assert.equal(s.request('session.reactions.list').id, reacts.id);
+  await s.event('session.reaction', { sessionKey: 's' });
+  assert.notEqual(s.request('session.reactions.list').id, reacts.id);
+  await s.reply(s.request('session.reactions.list'), denial, false);
+  assert.match(host.textContent, /Permission denied/);
+  enter(host, 'Message ID', 'msg');
+  enter(host, 'Emoji', '👍');
+  const reaction = click(host, 'Set reaction');
+  assert.deepEqual(s.request('session.reactions.set').params, { sessionKey: 's', messageId: 'msg', emoji: '👍', remove: false });
+  await s.reply(s.request('session.reactions.set'), {});
+  await reaction;
+  await s.reply(s.request('session.reactions.list'), { reactions: {} });
+
+  const recover = click(host, 'Recover into composer');
+  assert.deepEqual(s.request('chat.pendingInputs.own').params, { sessionKey: 's', inputId: 'retired' });
+  await s.reply(s.request('chat.pendingInputs.own'), { text: 'recovered draft' });
+  await recover;
+  assert.equal(f.byID('input').value, 'recovered draft');
+  const dismiss = click(host, 'Dismiss input');
+  assert.deepEqual(s.request('chat.pendingInputs.dismiss').params, { sessionKey: 's', sessionId: 'physical', inputIds: ['retired'] });
+  await s.reply(s.request('chat.pendingInputs.dismiss'), denial, false);
+  await dismiss;
+  assert.match(host.textContent, /Permission denied/);
+  assert.doesNotMatch(host.textContent, /private-denial-detail/);
+
+  const find = click(host, 'Find active run');
+  await s.reply(s.request('sessions.steerTarget'), { target: { sessionId: 'physical', runId: 'active' } });
+  await find;
+  enter(host, 'Steering message', 'direction');
+  const steer = click(host, 'Steer this run');
+  assert.deepEqual(s.request('sessions.steerActive').params, { sessionKey: 's', sessionId: 'physical', runId: 'active', idempotencyKey: 'fixture-uuid', message: 'direction' });
+  await s.reply(s.request('sessions.steerActive'), { status: 'accepted', inputId: 'fixture-uuid' });
+  await steer;
+  const now = click(host, 'Request immediate admission');
+  assert.deepEqual(s.request('chat.steerNow').params, { sessionKey: 's', sessionId: 'physical', runId: 'fixture-uuid' });
+  await s.reply(s.request('chat.steerNow'), { status: 'settled' });
+  await now;
+  assert.match(host.textContent, /Input already settled/);
+  const denied = click(host, 'Find active run');
+  await s.reply(s.request('sessions.steerTarget'), denial, false);
+  await denied;
+  assert.match(host.textContent, /Permission denied/);
+  assert.equal(f.timers.length, 0);
 });
