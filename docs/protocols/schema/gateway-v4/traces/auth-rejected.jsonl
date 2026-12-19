@@ -1,0 +1,4 @@
+{"generation":1,"side":"server","op":"push","event":"connect.challenge","payload":{"nonce":"reject","ts":1000}}
+{"generation":1,"side":"server","op":"expect","method":"connect","id":"connect"}
+{"generation":1,"side":"server","op":"reply","id":"connect","error":"AUTH_TOKEN_MISMATCH"}
+{"side":"client","op":"dial","error":"AUTH_TOKEN_MISMATCH"}

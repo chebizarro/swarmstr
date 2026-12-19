@@ -301,10 +301,10 @@ func applyMCPServerField(entry map[string]any, serverID, field string, value any
 		switch s {
 		case "":
 			delete(entry, "type")
-		case "stdio", "sse", "http":
+		case "stdio", "sse", "http", "sse-legacy":
 			entry["type"] = s
 		default:
-			return fmt.Errorf("mcp.servers.%s.type must be one of stdio, sse, http", serverID)
+			return fmt.Errorf("mcp.servers.%s.type must be one of stdio, sse, sse-legacy, http", serverID)
 		}
 	case "args":
 		items, err := anyToTrimmedStringList(value)

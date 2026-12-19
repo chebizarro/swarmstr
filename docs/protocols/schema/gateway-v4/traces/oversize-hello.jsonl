@@ -1,0 +1,4 @@
+{"generation":1,"side":"server","op":"push","event":"connect.challenge","payload":{"nonce":"trace-challenge","ts":1000}}
+{"generation":1,"side":"server","op":"expect","method":"connect","id":"connect"}
+{"generation":1,"side":"server","op":"hello","id":"connect","events":[],"scopes":["operator.read"],"pad":16777216}
+{"side":"client","op":"dial","error":"read-limit"}

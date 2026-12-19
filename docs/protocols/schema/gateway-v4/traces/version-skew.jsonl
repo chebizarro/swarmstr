@@ -1,0 +1,9 @@
+{"generation":1,"side":"server","op":"push","event":"connect.challenge","payload":{"nonce":"legacy","ts":1000}}
+{"generation":1,"side":"server","op":"expect","id":"connect","method":"connect"}
+{"generation":1,"side":"server","op":"hello","id":"connect","max":3,"scopes":["operator.read"]}
+{"generation":2,"side":"server","op":"push","event":"connect.challenge","payload":{"nonce":"legacy","ts":1001}}
+{"generation":2,"side":"server","op":"expect","id":"connect","method":"connect"}
+{"generation":2,"side":"server","op":"hello","id":"connect","max":3,"scopes":["operator.read"]}
+{"side":"client","op":"dial","error":"protocol"}
+{"side":"client","op":"dial","min":1,"max":4,"scopes":["operator.read"]}
+{"side":"client","op":"close"}

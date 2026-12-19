@@ -1,0 +1,17 @@
+[
+  {
+    "ipv6": "fd13:2f39:a98c:31ba:addb:a652:5f5d:43f2",
+    "npub": "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d",
+    "publicKeyHex": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+  },
+  {
+    "ipv6": "fd01:35da:2f8a:cf7b:9e30:9093:9432:e476",
+    "npub": "npub1ccz8l9zpa47k6vz9gphftsrumpw80rjt3nhnefat4symjhrsnmjs38mnyd",
+    "publicKeyHex": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+  },
+  {
+    "ipv6": "fd69:e08d:65cc:3a6b:9c2c:2ac4:bd40:5e4b",
+    "npub": "npub1sjlh2c3x9w7kjsqg2ay080n2lff2uvt325vpan33ke34rn8l5jcqawh57m",
+    "publicKeyHex": "84bf7562262bbd6940085748f3be6afa52ae317155181ece31b66351ccffa4b0"
+  }
+]

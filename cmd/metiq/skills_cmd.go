@@ -25,6 +25,17 @@ func runSkills(args []string) error {
 		return runSkillsCheck(args[1:])
 	case "info":
 		return runSkillsInfo(args[1:])
+	case "ingest":
+		return runSkillsIngest(args[1:])
+	case "digest":
+		if len(args) != 2 {
+			return fmt.Errorf("usage: metiq skills digest <directory>")
+		}
+		digest, err := skillspkg.SnapshotSkillTree(args[1], "")
+		if err == nil {
+			fmt.Fprintln(os.Stdout, digest)
+		}
+		return err
 	case "install":
 		return runSkillsInstall(args[1:])
 	case "enable":

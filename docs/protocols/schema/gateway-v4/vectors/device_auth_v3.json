@@ -1,0 +1,194 @@
+[
+  {
+    "connect": {
+      "minProtocol": 4,
+      "maxProtocol": 4,
+      "client": {
+        "id": "cli",
+        "version": "fixture",
+        "platform": "Linux",
+        "deviceFamily": "GTK",
+        "mode": "local"
+      },
+      "role": "operator",
+      "scopes": [
+        "operator.read",
+        "operator.write"
+      ],
+      "device": {
+        "id": "139e3940e64b5491722088d9a0d741628fc826e09475d341a780acde3c4b8070",
+        "publicKey": "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik",
+        "signature": "zjw9ORsFJmRslSdOU7hvEoL6N_q0zzKCYFo954TOwoAQbR1LYN6zE6SLCZomWVdiLbOl-zMuUts5EujE3IrNBg",
+        "signedAt": 1797640320123,
+        "nonce": "fixture-nonce"
+      },
+      "auth": {
+        "token": "shared",
+        "deviceToken": "ignored",
+        "password": "ignored",
+        "nonce": "fixture-nonce"
+      }
+    },
+    "name": "scopes-in-order",
+    "preimageHex": "76337c313339653339343065363462353439313732323038386439613064373431363238666338323665303934373564333431613738306163646533633462383037307c636c697c6c6f63616c7c6f70657261746f727c6f70657261746f722e726561642c6f70657261746f722e77726974657c313739373634303332303132337c7368617265647c666978747572652d6e6f6e63657c6c696e75787c67746b",
+    "publicKeyHex": "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
+    "seedHex": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  {
+    "connect": {
+      "minProtocol": 4,
+      "maxProtocol": 4,
+      "client": {
+        "id": "cli",
+        "version": "fixture",
+        "platform": "Linux",
+        "deviceFamily": "GTK",
+        "mode": "local"
+      },
+      "role": "operator",
+      "scopes": [
+        "operator.write",
+        "operator.read"
+      ],
+      "device": {
+        "id": "fa4d86c3b551aa6cd7c3759d040c037ef2c6379f01880f453c7ef5374406e4be",
+        "publicKey": "zswVB9wd3XKVlRwpCIjwla25BE0bc9aW5t8GXWg71Pw",
+        "signature": "lOktIgdkgjZlwkzkih0_RzPvr6wb5yjguOw7PsdMj7z3cWIDtC6_nh8HvJOcdaydUsXlnvEozkN1nRGgHvmnCA",
+        "signedAt": 1797640320124,
+        "nonce": "fixture-nonce"
+      },
+      "auth": {
+        "token": "shared",
+        "nonce": "fixture-nonce"
+      }
+    },
+    "name": "reversed-scopes",
+    "preimageHex": "76337c666134643836633362353531616136636437633337353964303430633033376566326336333739663031383830663435336337656635333734343036653462657c636c697c6c6f63616c7c6f70657261746f727c6f70657261746f722e77726974652c6f70657261746f722e726561647c313739373634303332303132347c7368617265647c666978747572652d6e6f6e63657c6c696e75787c67746b",
+    "publicKeyHex": "cecc1507dc1ddd7295951c290888f095adb9044d1b73d696e6df065d683bd4fc",
+    "seedHex": "0100000000000000000000000000000000000000000000000000000000000000"
+  },
+  {
+    "connect": {
+      "minProtocol": 4,
+      "maxProtocol": 4,
+      "client": {
+        "id": "cli",
+        "version": "fixture",
+        "platform": "Linux",
+        "mode": "local"
+      },
+      "role": "operator",
+      "device": {
+        "id": "e3c1b362c0df36f6b370b8b1479b67dad96392b2440744e05fdf7f1883bff30d",
+        "publicKey": "a3nFfmoJUjkoLASBjpYRLz8DpAAbqXpWTCOFKj8epfw",
+        "signature": "tXitZoaA9TKn6B-cjA3oXcQcjkNEaS00tNkVu_llxKfIG0JU8ChbwuDkIHee59IOvLhVYs_Y1JOScliwKpT1AA",
+        "signedAt": 1797640320125,
+        "nonce": "fixture-nonce"
+      },
+      "auth": {
+        "nonce": "fixture-nonce"
+      }
+    },
+    "name": "empty-segments",
+    "preimageHex": "76337c653363316233363263306466333666366233373062386231343739623637646164393633393262323434303734346530356664663766313838336266663330647c636c697c6c6f63616c7c6f70657261746f727c7c313739373634303332303132357c7c666978747572652d6e6f6e63657c6c696e75787c",
+    "publicKeyHex": "6b79c57e6a095239282c04818e96112f3f03a4001ba97a564c23852a3f1ea5fc",
+    "seedHex": "0200000000000000000000000000000000000000000000000000000000000000"
+  },
+  {
+    "connect": {
+      "minProtocol": 4,
+      "maxProtocol": 4,
+      "client": {
+        "id": "  cli  ",
+        "version": "fixture",
+        "platform": " LINUX-Ä ",
+        "deviceFamily": "  GNÖME ",
+        "mode": " local "
+      },
+      "role": "operator",
+      "scopes": [
+        "operator.read",
+        "operator.write"
+      ],
+      "device": {
+        "id": "db0743e2dcba9ebf2419bde0881beea966689a26fc44f9bef7adb2970ed37ee8",
+        "publicKey": "2tvRhKLVJvHr3VwG_a2TWbIodZtNf3nWZon6JUqthUY",
+        "signature": "Mm0CyhoQfH7JupWRxJ8HJTAhRwBoFJ5ug7pbPZJzMvKf2sdzsF4Go5eWdz04qh_DAQaWbR6mSFYNvOkb75MKAg",
+        "signedAt": 1797640320126,
+        "nonce": "fixture-nonce"
+      },
+      "auth": {
+        "token": "　",
+        "deviceToken": " paired ",
+        "password": "ignored",
+        "nonce": "fixture-nonce"
+      }
+    },
+    "name": "unicode-trim-and-device-token",
+    "preimageHex": "76337c646230373433653264636261396562663234313962646530383831626565613936363638396132366663343466396265663761646232393730656433376565387c636c697c6c6f63616c7c6f70657261746f727c6f70657261746f722e726561642c6f70657261746f722e77726974657c313739373634303332303132367c7061697265647c666978747572652d6e6f6e63657c6c696e75782dc3847c676ec3966d65",
+    "publicKeyHex": "dadbd184a2d526f1ebdd5c06fdad9359b228759b4d7f79d66689fa254aad8546",
+    "seedHex": "0300000000000000000000000000000000000000000000000000000000000000"
+  },
+  {
+    "connect": {
+      "minProtocol": 4,
+      "maxProtocol": 4,
+      "client": {
+        "id": "cli",
+        "version": "fixture",
+        "platform": "Linux",
+        "mode": "local"
+      },
+      "role": "node",
+      "device": {
+        "id": "6f1e5b61ed9a821457aa6b4d7c2a2b37715ffb16e41585d25c4679cda12e441b",
+        "publicKey": "m-Mod5WQeAlAfhRDn_GY1b_H3Ob5vHQ8s2kUb2ELSAE",
+        "signature": "c-5XgWmYQSgHPE0a3QIO1nlZEh8iu19AFNJ_7Lo6AizxuoRZ17keLU71DLCNo0qbnJbYd__kYDIjel9-AimyBQ",
+        "signedAt": 1797640320127,
+        "nonce": "fixture-nonce"
+      },
+      "auth": {
+        "token": " ",
+        "deviceToken": "\t",
+        "password": " legacy ",
+        "nonce": "fixture-nonce"
+      }
+    },
+    "name": "password",
+    "preimageHex": "76337c366631653562363165643961383231343537616136623464376332613262333737313566666231366534313538356432356334363739636461313265343431627c636c697c6c6f63616c7c6e6f64657c7c313739373634303332303132377c6c65676163797c666978747572652d6e6f6e63657c6c696e75787c",
+    "publicKeyHex": "9be3287795907809407e14439ff198d5bfc7dce6f9bc743cb369146f610b4801",
+    "seedHex": "0400000000000000000000000000000000000000000000000000000000000000"
+  },
+  {
+    "connect": {
+      "minProtocol": 4,
+      "maxProtocol": 4,
+      "client": {
+        "id": "cli",
+        "version": "fixture",
+        "platform": "Linux",
+        "mode": "local"
+      },
+      "role": "operator",
+      "scopes": [
+        "operator.read",
+        "operator.write"
+      ],
+      "device": {
+        "id": "119d9ec78824edfb68f4bf3367b7115403b5389dc2536d7f3806dc070d5cce09",
+        "publicKey": "9L1GUhzntXiZrm9MoJ7d7GiTJ6hqIjLUo_Kk85rGip4",
+        "signature": "X7sCRkmmwq6uvI_VxUXYksr-Jx3UHX5eL6qRlzrRnE7lnCujKn51IvQTV6bbRIDlPEJ48DammDd7MIeyHcMpDw",
+        "signedAt": 1797640320128,
+        "nonce": "fixture-nonce"
+      },
+      "auth": {
+        "bootstrapToken": "fixture-code",
+        "nonce": "fixture-nonce"
+      }
+    },
+    "name": "bootstrap",
+    "preimageHex": "76337c313139643965633738383234656466623638663462663333363762373131353430336235333839646332353336643766333830366463303730643563636530397c636c697c6c6f63616c7c6f70657261746f727c6f70657261746f722e726561642c6f70657261746f722e77726974657c313739373634303332303132387c666978747572652d636f64657c666978747572652d6e6f6e63657c6c696e75787c",
+    "publicKeyHex": "f4bd46521ce7b57899ae6f4ca09eddec689327a86a2232d4a3f2a4f39ac68a9e",
+    "seedHex": "0500000000000000000000000000000000000000000000000000000000000000"
+  }
+]
