@@ -161,6 +161,31 @@ static void approval_restart(void)
     shutdown_and_free(c, &f);
 }
 
+static void switch_during_decision(void)
+{
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    ready(c, 1);
+    reply(take(&f, "exec.approval.list"), approval());
+    AppFence previous = app_controller_fence(c);
+    app_controller_approve(c, previous, "a", "deny");
+    Request *mutation = take(&f, "exec.approval.resolve");
+    app_controller_select(c, "other");
+    g_assert_true(g_cancellable_is_cancelled(mutation->cancel));
+    reply(mutation, NULL); /* No old-session notice or mutation replay. */
+    g_assert_cmpuint(f.notices, ==, 0);
+    g_autoptr(json_t) rows = approval();
+    json_object_set_new(json_array_get(rows, 0), "expiresAtMs",
+                        json_integer(g_get_real_time()/1000 - 1));
+    json_array_remove(rows, 1);
+    reply(take(&f, "exec.approval.list"), json_incref(rows));
+    g_assert_cmpuint(json_array_size(app_controller_approvals(c)), ==, 0);
+    app_controller_approve(c, previous, "a", "deny");
+    for (GList *i = f.requests.head; i; i = i->next)
+        g_assert_cmpstr(((Request *)i->data)->method, !=, "exec.approval.resolve");
+    shutdown_and_free(c, &f);
+}
+
 static void questions_restart(void)
 {
     Fake f = {0};
@@ -257,6 +282,7 @@ int main(int argc, char **argv)
     g_test_add_func("/app/selection-fence", selection_fence);
     g_test_add_func("/app/approval-restart", approval_restart);
     g_test_add_func("/app/questions-restart", questions_restart);
+    g_test_add_func("/app/decision-selection-fence", switch_during_decision);
     g_test_add_func("/app/streaming-and-quit", streaming_and_quit);
     g_test_add_func("/app/private-bootstrap", private_bootstrap);
     return g_test_run();

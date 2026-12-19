@@ -450,7 +450,12 @@ static void receive_hello(MetiqClient *self, json_t *frame)
     if (!json_is_true(get(frame, "ok"))) {
         /* The server message may embed credential material. Expose only its code,
          * bounded to the gateway's symbolic spelling. */
-        const char *code = str(get(frame, "error"), "code");
+        const json_t *shape = get(frame, "error");
+        if (!g_strcmp0(str(get(shape, "details"), "reason"), "protocol_mismatch")) {
+            fail(self, METIQ_ERROR_UNSUPPORTED, "gateway does not negotiate protocol v4");
+            return;
+        }
+        const char *code = str(shape, "code");
         fail(self, METIQ_ERROR_AUTH,
             code && strlen(code) <= 80 && strspn(code, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == strlen(code)
                 ? code : "gateway denied connect");

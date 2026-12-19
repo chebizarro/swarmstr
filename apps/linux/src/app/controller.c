@@ -99,7 +99,7 @@ static gboolean current(AppController *c, AppFence f, gboolean selection)
 
 static gboolean selected_op(Operation op)
 {
-    return op == HISTORY || op == SEND || op == ABORT;
+    return op != ISSUE;
 }
 
 static void clear_selection(AppController *c)
@@ -357,7 +357,13 @@ static void real_reply(GObject *source, GAsyncResult *result, gpointer data)
 {
     g_autoptr(GError) error = NULL;
     g_autoptr(json_t) reply = metiq_client_call_finish(METIQ_CLIENT(source), result, &error);
-    wire_reply(reply, error, data);
+    Ticket *t = data;
+    if (source != G_OBJECT(t->app->client) ||
+        !metiq_client_is_current(METIQ_CLIENT(source), t->fence.generation)) {
+        done(t);
+        return;
+    }
+    wire_reply(reply, error, t);
 }
 
 static void call(AppController *c, Operation op, json_t *params)
@@ -493,7 +499,12 @@ static void start_subscription(AppController *c)
     guint n = 0;
     for (guint i = 0; events[i]; i++)
         if (app_contains(available, events[i])) names[n++] = events[i];
-    if (!app_controller_allows(c, "events.subscribe") || !n) {
+    const json_t *advertised = json_object_get(json_object_get(c->hello, "features"), "methods");
+    if (!app_contains(advertised, "events.subscribe") || !app_contains(available, "chat")) {
+        state(c, APP_UNSUPPORTED, "Update the daemon to enable desktop chat");
+        return;
+    }
+    if (!app_controller_allows(c, "events.subscribe")) {
         state(c, APP_DENIED, "Event subscription is not available for this device");
         return;
     }
@@ -592,13 +603,20 @@ void app_controller_select(AppController *c, const char *session)
 {
     if (c->quitting || !g_strcmp0(c->session, session)) return;
     g_autofree char *key = g_strdup(session);
+    gboolean refresh_status = c->reads[STATUS].pending || c->reads[STATUS].value;
     clear_selection(c);
+    for (guint i = 0; i < N_READS; i++) {
+        if (i != SESSIONS) g_clear_pointer(&c->reads[i].value, json_decref);
+        c->reads[i].pending = c->reads[i].dirty = FALSE;
+    }
+    c->deciding[0] = c->deciding[1] = FALSE;
     g_free(c->session);
     c->session = g_steal_pointer(&key);
     change(c, APP_HISTORY, NULL);
     change(c, APP_APPROVALS, NULL);
     change(c, APP_QUESTIONS, NULL);
-    read_model(c, HISTORY);
+    for (guint i = 0; i < STATUS; i++) read_model(c, i);
+    if (refresh_status) read_model(c, STATUS);
 }
 
 void app_controller_send(AppController *c, const char *message)
