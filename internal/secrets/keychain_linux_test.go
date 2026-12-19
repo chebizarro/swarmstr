@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -14,6 +15,42 @@ import (
 
 	"github.com/godbus/dbus/v5"
 )
+
+// Run only against an explicitly provisioned, disposable Secret Service.
+func TestSecretServiceLive(t *testing.T) {
+	if os.Getenv("METIQ_TEST_LIVE_SECRET_SERVICE") != "1" {
+		t.Skip("requires an explicitly provisioned private Secret Service session")
+	}
+	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+		t.Fatal("private session bus address is required")
+	}
+	backend := NewOSBackend()
+	const key = "linux-qualification"
+	assertMissing := func() {
+		t.Helper()
+		if _, found, err := backend.Get(key); found || err != nil {
+			t.Fatalf("expected missing secret: found=%v err=%v", found, err)
+		}
+	}
+	assertMissing()
+	t.Cleanup(func() {
+		if err := backend.Delete(key); err != nil {
+			t.Errorf("clean up live test item: %v", err)
+		}
+	})
+	for _, value := range []string{"original\nsecret", "replacement\x00"} {
+		if err := backend.Set(key, value); err != nil {
+			t.Fatal(err)
+		}
+		if got, found, err := backend.Get(key); got != value || !found || err != nil {
+			t.Fatalf("live round trip failed: found=%v err=%v", found, err)
+		}
+	}
+	if err := backend.Delete(key); err != nil {
+		t.Fatal(err)
+	}
+	assertMissing()
+}
 
 func TestSecretServiceDBus(t *testing.T) {
 	daemon, err := exec.LookPath("dbus-daemon")

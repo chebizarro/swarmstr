@@ -748,7 +748,7 @@ Verify exact commits, tags, dates and the archive hash in Phase 0. Do not infer 
 
 **4.2 Vault adapters** (daemon/CLI side), behind the existing secret-store contract in `internal/secrets/keychain_{darwin,linux}.go`. Custody split per D9.
 - **Linux:** replace the `secret-tool` shell-out with a pure-Go Secret Service D-Bus client, keeping `CGO_ENABLED=0`.
-- **Darwin:** keep the `security` helper, since the daemon is cross-compiled with `CGO_ENABLED=0` (`ci.yml:85`). Pass secret material via stdin, never argv, and handle its exit codes as typed errors (`locked`, `not-found`, `denied`).
+- **Darwin:** keep the `security` helper, since the daemon is cross-compiled with `CGO_ENABLED=0` (`ci.yml:85`). Pass secret material via stdin, never argv, and handle its exit codes as typed errors (`locked`, `not-found`, `denied`). New writes are limited to about 2 KiB by the `security` helper's input size; oversized writes fail explicitly, without a plaintext fallback.
 - **Native apps** use Keychain (Swift) and libsecret (C) directly for their own secrets (D9).
 - **Build constraints:** use them so headless daemon/CLI builds do not acquire mandatory desktop dependencies.
 - **Compatibility:** keep `SecretRef` serialization, and preserve existing service/account lookup names where possible.
