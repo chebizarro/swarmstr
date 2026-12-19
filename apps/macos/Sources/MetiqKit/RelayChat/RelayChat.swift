@@ -227,19 +227,23 @@ package actor RelayChat {
     }
 
     private func authenticate(_ ws: RelaySocket, url: URL, challenge: String? = nil) async throws {
-        let deadline = watchdog(ws)
+        // The watchdog only bounds waits on the relay. Signing may wait on a
+        // NIP-46 remote signer for human approval, so it is not time-bounded.
+        var deadline = watchdog(ws)
         defer { deadline.cancel() }
         var challenge = challenge
         while challenge == nil {
             let frame = try await next(ws)
             if frame.type == "AUTH" { challenge = frame.ref }
         }
+        deadline.cancel()
         guard let challenge, (1...1024).contains(challenge.utf8.count) else { throw Stop.policy }
         let unsigned = UnsignedNostrEvent(kind: 22242, content: "", tags: [["relay", url.absoluteString], ["challenge", challenge]])
         let signed = try await wire.signer.sign(unsigned)
         guard signed.pubkey == wire.signer.pubkey, signed.valid(),
               signed.id == (try unsigned.digest(author: wire.signer.pubkey)).nostrHex else { throw Stop.policy }
         try await ws.send(["AUTH", JSONSerialization.jsonObject(with: JSONEncoder().encode(signed))])
+        deadline = watchdog(ws)
         while true {
             let frame = try await next(ws)
             if frame.type == "OK", frame.ref == signed.id {
