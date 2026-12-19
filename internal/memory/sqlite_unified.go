@@ -12,7 +12,7 @@ import (
 type CompactionConfig struct {
 	EpisodeTTLDays  int
 	AfterWrites     int
-	DailyHour       int
+	DailyHour       *int
 	Now             time.Time
 	Reason          string
 	SkipDedupe      bool
@@ -301,22 +301,34 @@ func (b *SQLiteBackend) BackfillUnifiedFromChunks(ctx context.Context) (int, err
 		return 0, err
 	}
 	defer tx.Rollback()
+	added := 0
 	for _, rec := range records {
-		if _, err := b.writeMemoryRecordWithExecutor(tx, rec); err != nil {
+		var exists int
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM memory_records WHERE id = ?)`, rec.ID).Scan(&exists); err != nil {
+			return 0, err
+		}
+		if exists != 0 {
+			continue
+		}
+		changed, err := b.writeMemoryRecordWithExecutor(tx, rec)
+		if err != nil {
 			return 0, fmt.Errorf("backfill record %q: %w", rec.ID, err)
 		}
+		if changed {
+			added++
+		}
 	}
-	if err := bumpMemoryWriteCounters(tx, len(records)); err != nil {
+	if err := bumpMemoryWriteCounters(tx, added); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	if len(records) > 0 {
+	if added > 0 {
 		b.clearCacheLocked()
 		b.maintenanceWakeup.Notify()
 	}
-	return len(records), nil
+	return added, nil
 }
 
 func (b *SQLiteBackend) WriteMemoryRecord(ctx context.Context, rec MemoryRecord) error {
@@ -831,10 +843,7 @@ func (b *SQLiteBackend) recordMemoryCompactedLocked(cfg CompactionConfig) error 
 	// b.mu excludes record writers throughout the sweep and acknowledgement.
 	// Persist the whole watermark transition in one SQL statement.
 	now := cfg.Now.Unix()
-	daily := ""
-	if cfg.Now.Local().Hour() >= cfg.DailyHour {
-		daily = cfg.Now.Local().Format("2006-01-02")
-	}
+	daily := dailyCompactionDate(cfg)
 	_, err := b.db.Exec(`INSERT INTO memory_maintenance_state(key, value, updated_at)
 		VALUES ('writes_since_compact', '0', ?), ('dirty_since', '0', ?), ('last_compacted_at', ?, ?),
 		('last_compact_reason', ?, ?), ('last_daily_compact_date', ?, ?)

@@ -147,6 +147,9 @@ func ShouldCompactMemory(ctx context.Context, state MemoryCompactionState, polic
 		// The first scheduled daily job at or after the first outstanding
 		// write is eligible even if no process was awake at that time.
 		due := time.Date(write.Year(), write.Month(), write.Day(), policy.DailyHour, 0, 0, 0, write.Location())
+		if due.Before(write) {
+			due = time.Date(write.Year(), write.Month(), write.Day()+1, policy.DailyHour, 0, 0, 0, write.Location())
+		}
 		if state.LastDailyCompactDate >= due.Format("2006-01-02") {
 			if last, err := time.ParseInLocation("2006-01-02", state.LastDailyCompactDate, write.Location()); err == nil {
 				due = time.Date(last.Year(), last.Month(), last.Day()+1, policy.DailyHour, 0, 0, 0, write.Location())
@@ -234,12 +237,23 @@ func CompactMemoryIfDue(ctx context.Context, store Store, policy MemoryCompactio
 	if !decision.Due || decision.Skipped {
 		return decision, CompactionResult{}, false, nil
 	}
-	cfg := CompactionConfig{Now: state.Now, Reason: decision.Reason, DailyHour: policy.DailyHour}
+	cfg := CompactionConfig{Now: state.Now, Reason: decision.Reason, DailyHour: &policy.DailyHour}
 	if cfg.Now.IsZero() {
 		cfg.Now = time.Now().UTC()
 	}
 	result, err := CompactMemoryRecords(ctx, store, cfg)
 	return decision, result, err == nil, err
+}
+
+func dailyCompactionDate(cfg CompactionConfig) string {
+	hour := DefaultMemoryCompactionDailyHour
+	if cfg.DailyHour != nil {
+		hour = *cfg.DailyHour
+	}
+	if cfg.Now.Local().Hour() >= hour {
+		return cfg.Now.Local().Format("2006-01-02")
+	}
+	return ""
 }
 
 func durationFromAny(v any) (time.Duration, bool) {

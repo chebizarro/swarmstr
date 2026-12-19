@@ -1908,7 +1908,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	controlAgentRuntime = agentRuntime
 	var memoryMaintenanceChanges memory.MaintenanceWakeup
 	suspendCoordinator.SetOnResume(memoryMaintenanceChanges.Notify)
-	startMemoryMaintenance(ctx, memoryIndex, configState.Get, suspendCoordinator.AcceptingWork, memoryMaintenanceChanges.Events())
+	startMemoryMaintenance(ctx, memoryIndex, configState.Get, suspendCoordinator.AcceptingWork, suspendCoordinator.BeginWork, memoryMaintenanceChanges.Events())
 	if suspendCoordinator.Suspended() {
 		log.Printf("suspend coordinator: recovered active suspension id=%s; background dispatchers paused until gateway.suspend.resume", suspendCoordinator.State().SuspensionID)
 	}

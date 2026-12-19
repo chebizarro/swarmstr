@@ -77,11 +77,7 @@ func (b *LanceDBBackend) CompactMemoryRecords(ctx context.Context, cfg Compactio
 	if cfg.Now.IsZero() {
 		cfg.Now = time.Now()
 	}
-	daily := ""
-	if cfg.Now.Local().Hour() >= cfg.DailyHour {
-		daily = cfg.Now.Local().Format("2006-01-02")
-	}
-	return CompactionResult{}, store.CompactMaintenance(ctx, cfg.Now, daily)
+	return CompactionResult{}, store.CompactMaintenance(ctx, cfg.Now, dailyCompactionDate(cfg))
 }
 
 func (h *HybridIndex) MaintenanceWakeups() <-chan struct{} {

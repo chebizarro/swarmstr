@@ -26,6 +26,23 @@ func TestShouldCompactMemoryDaily3AMAndLoadSkip(t *testing.T) {
 	}
 }
 
+func TestShouldCompactMemorySchedulesNextSlotAfterLateWrite(t *testing.T) {
+	now := time.Date(2026, 5, 8, 12, 0, 0, 0, time.Local)
+	decision := ShouldCompactMemory(context.Background(), MemoryCompactionState{WritesSinceCompact: 1, DirtySince: now, Now: now}, DefaultMemoryCompactionPolicy())
+	want := time.Date(2026, 5, 9, 3, 0, 0, 0, time.Local)
+	if decision.Due || !decision.NextCheck.Equal(want) {
+		t.Fatalf("late write scheduled at %+v, want %v", decision, want)
+	}
+	before := time.Date(2026, 5, 8, 1, 0, 0, 0, time.Local)
+	if got := dailyCompactionDate(CompactionConfig{Now: before}); got != "" {
+		t.Fatalf("manual compaction consumed daily slot: %s", got)
+	}
+	midnight := 0
+	if got := dailyCompactionDate(CompactionConfig{Now: before, DailyHour: &midnight}); got != "2026-05-08" {
+		t.Fatalf("midnight policy not honored: %s", got)
+	}
+}
+
 func TestShouldCompactMemoryStartupAge(t *testing.T) {
 	now := time.Date(2026, 5, 8, 9, 0, 0, 0, time.UTC)
 	decision := ShouldCompactMemory(context.Background(), MemoryCompactionState{Startup: true, RecordCount: 1, LastCompactedAt: now.Add(-31 * 24 * time.Hour), Now: now}, MemoryCompactionPolicy{StartupMaxAge: 30 * 24 * time.Hour, Now: func() time.Time { return now }, Load: func(context.Context) MemoryCompactionLoad { return MemoryCompactionLoad{} }})
@@ -69,7 +86,7 @@ func TestJSONVectorMaintenancePersistsDirtyState(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := &LanceDBBackend{store: v}
-	doc := lancedb.VectorDocument{ID: "x", Text: "hello", Vector: []float32{1, 0}}
+	doc := lancedb.VectorDocument{ID: "x", Text: "hello", Vector: []float32{1, 0}, Metadata: map[string]any{"unix": int64(5), "keywords": []string{"hello"}}}
 	if err := v.Upsert(ctx, []lancedb.VectorDocument{doc}); err != nil {
 		t.Fatal(err)
 	}
@@ -91,6 +108,14 @@ func TestJSONVectorMaintenancePersistsDirtyState(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.store = v
+	if err := v.Upsert(ctx, []lancedb.VectorDocument{doc}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-b.MaintenanceWakeups():
+		t.Fatal("JSON replay after reopen signaled a mutation")
+	default:
+	}
 	s, err := b.MemoryCompactionState(ctx)
 	if err != nil || s.WritesSinceCompact != 1 || s.RecordCount != 1 {
 		t.Fatalf("reopened state %+v: %v", s, err)

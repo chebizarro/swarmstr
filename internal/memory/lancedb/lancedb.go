@@ -9,6 +9,7 @@
 package lancedb
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -137,7 +138,7 @@ func (b *EmbeddedBackend) Upsert(ctx context.Context, docs []VectorDocument) err
 			if candidate.Generation == 0 {
 				candidate.Generation = current.Generation
 			}
-			if reflect.DeepEqual(current, candidate) {
+			if sameVectorDocument(current, candidate) {
 				continue
 			}
 		}
@@ -420,6 +421,23 @@ func (b *EmbeddedBackend) saveStateLocked(docMap map[string]VectorDocument, gene
 		return err
 	}
 	return nil
+}
+
+func sameVectorDocument(a, b VectorDocument) bool {
+	if a.ID != b.ID || a.Text != b.Text || a.Generation != b.Generation || len(a.Vector) != len(b.Vector) {
+		return false
+	}
+	for i := range a.Vector {
+		// Loading re-normalizes float32 vectors; ignore rounding drift.
+		if !(math.Abs(float64(a.Vector[i])-float64(b.Vector[i])) <= 1e-7) {
+			return false
+		}
+	}
+	// Compare the persisted representation: a JSON round-trip decodes
+	// integers and typed arrays into float64 and []any, respectively.
+	aMeta, aErr := json.Marshal(a.Metadata)
+	bMeta, bErr := json.Marshal(b.Metadata)
+	return aErr == nil && bErr == nil && bytes.Equal(aMeta, bMeta)
 }
 
 func cloneDoc(doc VectorDocument) VectorDocument {

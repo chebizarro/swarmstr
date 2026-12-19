@@ -5,23 +5,24 @@ import (
 	"log"
 	"time"
 
+	suspendpkg "metiq/internal/gateway/suspend"
 	"metiq/internal/memory"
 	"metiq/internal/store/state"
 )
 
 // startMemoryMaintenance starts one compaction worker. Dreaming remains a
 // separate, opt-in calendar job.
-func startMemoryMaintenance(ctx context.Context, store memory.Store, currentConfig func() state.ConfigDoc, acceptWork func() bool, changes <-chan struct{}) {
+func startMemoryMaintenance(ctx context.Context, store memory.Store, currentConfig func() state.ConfigDoc, acceptWork func() bool, beginWork func() (*suspendpkg.Lease, error), changes <-chan struct{}) {
 	if store == nil || currentConfig == nil {
 		return
 	}
 	startDreamingJob(ctx, store, currentConfig, acceptWork)
-	go runMemoryMaintenance(ctx, store, changes, acceptWork, func() memory.MemoryCompactionPolicy {
+	go runMemoryMaintenance(ctx, store, changes, acceptWork, beginWork, func() memory.MemoryCompactionPolicy {
 		return memory.MemoryCompactionPolicyFromMap(memoryExtraConfig(currentConfig()))
 	}, func() { runMemoryStartupHealth(ctx, store, currentConfig()) })
 }
 
-func runMemoryMaintenance(ctx context.Context, store memory.Store, changes <-chan struct{}, acceptWork func() bool, policyFor func() memory.MemoryCompactionPolicy, startupHealth func()) {
+func runMemoryMaintenance(ctx context.Context, store memory.Store, changes <-chan struct{}, acceptWork func() bool, beginWork func() (*suspendpkg.Lease, error), policyFor func() memory.MemoryCompactionPolicy, startupHealth func()) {
 	writes := memory.MaintenanceEvents(store)
 	startup, retried := true, false
 	var timer *time.Timer
@@ -36,7 +37,20 @@ func runMemoryMaintenance(ctx context.Context, store memory.Store, changes <-cha
 		if ctx.Err() != nil {
 			return
 		}
-		if acceptWork == nil || acceptWork() {
+		accept := acceptWork == nil || acceptWork()
+		release := func() {}
+		if accept && beginWork != nil {
+			lease, err := beginWork()
+			accept = err == nil
+			if accept {
+				release = func() {
+					if err := lease.Release(); err != nil {
+						log.Printf("memory maintenance lease release: %v", err)
+					}
+				}
+			}
+		}
+		if accept {
 			if startup && startupHealth != nil {
 				startupHealth()
 				startupHealth = nil
@@ -44,6 +58,7 @@ func runMemoryMaintenance(ctx context.Context, store memory.Store, changes <-cha
 			if writes == nil {
 				// Legacy stores have no safe mutation watermark to schedule.
 				// In particular Compact(0) is destructive on legacy adapters.
+				release()
 				return
 			}
 			policy := memory.NormalizeMemoryCompactionPolicy(policyFor())
@@ -65,6 +80,7 @@ func runMemoryMaintenance(ctx context.Context, store memory.Store, changes <-cha
 					log.Printf("memory compaction worker ran trigger=%s expired=%d deduped=%d supersession_fix=%d stale=%d", decision.Reason, result.Expired, result.Deduped, result.SupersessionFix, result.StaleFlagged)
 				}
 			}
+			release()
 			if !next.IsZero() {
 				timer = time.NewTimer(next.Sub(policy.Now()))
 				scheduled = timer.C
