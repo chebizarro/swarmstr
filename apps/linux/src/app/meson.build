@@ -3,6 +3,17 @@ app_ui = import('gnome').compile_resources('metiq-ui', '../../data/metiq.gresour
 app_sources = files('controller.c', 'trust.c')
 desktop_deps = [client_dep, gtk, adw]
 desktop_args = []
+identity_sources = []
+desktop_links = []
+desktop_includes = []
+if get_option('relay_chat').enabled()
+  # Ship the relay transport without enabling it in the UI or requiring shared nostrc.
+  desktop_links += [relay_chat]
+  desktop_includes += [include_directories('../relaychat')]
+  desktop_deps += chat_deps + [dependency('libqrencode')]
+  desktop_args += ['-DMETIQ_HAVE_SIGNER']
+  identity_sources += files('signer-panel.c')
+endif
 if host_machine.system() == 'linux'
   portal = dependency('libportal', required: false)
   if portal.found()
@@ -10,14 +21,9 @@ if host_machine.system() == 'linux'
     desktop_deps += [portal]
   endif
 endif
-desktop_links = []
-if get_option('relay_chat').enabled()
-  # Ship the relay transport without enabling it in the UI or requiring shared nostrc.
-  desktop_links += [relay_chat]
-  desktop_deps += chat_deps
-endif
-executable('metiq-desktop', 'main.c', app_sources, app_ui,
-  dependencies: desktop_deps, link_whole: desktop_links, c_args: desktop_args, install: true)
+executable('metiq-desktop', 'main.c', app_sources, identity_sources, app_ui,
+  dependencies: desktop_deps, link_whole: desktop_links, include_directories: desktop_includes,
+  c_args: desktop_args, install: true)
 install_data('../../data/org.metiq.Desktop.desktop', install_dir: get_option('datadir') / 'applications')
 install_data('../../data/org.metiq.Desktop.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 
