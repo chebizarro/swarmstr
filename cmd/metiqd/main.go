@@ -1773,7 +1773,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	controlTracker := newControlTracker(controlCheckpoint)
 	chatCancels := newChatAbortRegistry()
 	agentJobs := newAgentJobRegistry()
-	nodeInvocations := newNodeInvocationRegistry()
+	nodeInvocations, err := openNodeInvocationRegistry(daemonservice.StateDir(homeDir))
+	if err != nil {
+		log.Fatalf("load node invocation ledger: %v", err)
+	}
 	nodePending := nodepending.New()
 	cronJobs := newCronRegistry()
 	execApprovals, err := newExecApprovalsRegistryAt(filepath.Join(filepath.Dir(configFilePath), "approval-ledger.json"))
