@@ -502,6 +502,10 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 
 	// Loop exhausted or blocked — attempt force-summary.
 	if cfg.ForceText && (resp == nil || resp.Content == "") {
+		if resp != nil && resp.continuation != nil && len(calls) != 0 && cfg.Executor != nil {
+			rounds.batches = append(rounds.batches, opaqueToolBatch{resp.continuation, append([]ToolCall(nil), calls...)})
+			resp.continuation = nil
+		}
 		summaryResp, summaryDelta, summaryErr := forceSummary(ctx, cfg, messages, calls, totalUsage)
 		if summaryErr != nil {
 			// The forced-summary provider call failed (auth error, timeout,

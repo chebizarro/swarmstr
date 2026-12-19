@@ -15,13 +15,15 @@ type continuationTransport func(*http.Request) (*http.Response, error)
 func (f continuationTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestToolRoundOpaqueReplay(t *testing.T) {
-	for _, name := range []string{"anthropic", "anthropic-stream", "responses", "responses-stream", "responses-rejected"} {
+	for _, name := range []string{"anthropic", "anthropic-stream", "responses", "responses-stream", "responses-rejected", "responses-summary"} {
 		t.Run(name, func(t *testing.T) {
 			const anthropicOutput = `[{"type":"thinking","thinking":"private-plan","signature":"private-signature"},{"type":"text","text":"checking"},{"type":"redacted_thinking","data":"private-redacted"},{"type":"tool_use","id":"call1","name":"lookup","input":{"q":"x"}}]`
 			const responsesOutput = `[{"type":"reasoning","id":"rs1","encrypted_content":"private-encrypted","summary":[]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"checking","annotations":[]}]},{"type":"function_call","call_id":"call1","name":"lookup","arguments":"{\"q\":\"x\"}"}]`
 			anthropicAPI := strings.HasPrefix(name, "anthropic")
 			streaming := strings.HasSuffix(name, "-stream")
 			rejected := strings.HasSuffix(name, "-rejected")
+			summary := strings.HasSuffix(name, "-summary")
+			secondOutput := strings.NewReplacer("rs1", "rs2", "call1", "call2", `\"x\"`, `\"y\"`).Replace(responsesOutput)
 			requests, executed := 0, 0
 			var chunks strings.Builder
 			c := &http.Client{Transport: continuationTransport(func(req *http.Request) (*http.Response, error) {
@@ -65,10 +67,21 @@ func TestToolRoundOpaqueReplay(t *testing.T) {
 						}
 						response = `{"output_text":"done"}`
 					}
+					if summary {
+						response = `{"output":` + secondOutput + `}`
+					}
 					if rejected {
 						status = 400
 						response = `{"error":"rejected private-encrypted"}`
 					}
+				} else if summary && requests == 3 {
+					input := wire["input"].([]any)
+					assertReplayItems(t, input[1:4], responsesOutput)
+					assertReplayItems(t, input[5:8], secondOutput)
+					if executed != 2 || input[8].(map[string]any)["call_id"] != "call2" || wire["tools"] != nil {
+						t.Fatal("invalid forced summary tool continuation")
+					}
+					response = `{"output_text":"done"}`
 				} else {
 					t.Fatal("unexpected provider retry")
 				}
@@ -94,6 +107,12 @@ func TestToolRoundOpaqueReplay(t *testing.T) {
 				p = &OpenAIResponsesProvider{Model: "gpt-5.2", Client: c, Transport: ResponsesTransportSSE}
 			}
 			cfg := AgenticLoopConfig{Provider: p, InitialMessages: []LLMMessage{{Role: "user", Content: "hi"}}, Tools: []ToolDefinition{{Name: "lookup"}}, Executor: toolExecutorFunc(func(context.Context, ToolCall) (string, error) { executed++; return "found", nil })}
+			wantTools, wantRequests := 1, 2
+			if summary {
+				cfg.MaxIterations = 1
+				cfg.ForceText = true
+				wantTools, wantRequests = 2, 3
+			}
 			if streaming {
 				cfg.OnTextDelta = func(s string) { chunks.WriteString(s) }
 			}
@@ -104,7 +123,7 @@ func TestToolRoundOpaqueReplay(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || result == nil || result.Content != "done" || executed != 1 || requests != 2 {
+			if err != nil || result == nil || result.Content != "done" || executed != wantTools || requests != wantRequests {
 				t.Fatalf("unexpected completion: executed=%d requests=%d error=%v", executed, requests, err)
 			}
 			public, _ := json.Marshal(result)

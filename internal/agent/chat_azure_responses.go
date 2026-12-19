@@ -96,6 +96,8 @@ func (p *AzureResponsesProvider) StreamEvents(ctx context.Context, turn Turn, em
 		}
 		// Azure's Responses endpoint supports stored continuation, but native
 		// Responses WebSocket is currently restricted to the official OpenAI API.
-		return streamResponsesRequest(ctx, turn, request, cfg, policy, false, true, &p.transportState, emit)
+		result, err := streamResponsesRequest(ctx, turn, request, cfg, policy, false, true, &p.transportState, emit)
+		result.opaqueBlocks = nil
+		return result, err
 	})
 }
