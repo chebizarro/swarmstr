@@ -3464,7 +3464,7 @@
     {
       "method": "transcripts.list",
       "status": "missing",
-      "notes": "",
+      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"
@@ -3472,7 +3472,7 @@
     {
       "method": "transcripts.get",
       "status": "missing",
-      "notes": "",
+      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"
@@ -3552,7 +3552,7 @@
     {
       "method": "transcripts.export",
       "status": "missing",
-      "notes": "",
+      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"
@@ -3560,7 +3560,7 @@
     {
       "method": "transcripts.status",
       "status": "missing",
-      "notes": "",
+      "notes": "Planned; unadvertised. Requires a meeting provider registry, meeting-source lifecycle and a separate selector-addressed archive with paged utterances, summaries and bounded exports. Chat transcripts and attachment speech-to-text are not substitutes.",
       "triage": "implement",
       "triage_group": "core-runtime",
       "workstream": "WS-A/core"
