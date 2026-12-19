@@ -220,8 +220,7 @@
   },
   "method_categories": {
     "chat.inject": "accepted-deviation",
-    "exec.approvals.native.commit": "defer",
-    "sessions.patchMany": "defer"
+    "exec.approvals.native.commit": "defer"
   },
   "method_notes": {
     "cron.history": "Pages an exact retained native agent execution by runId or runAtMs, never the entire shared session. Non-chat and legacy runs have no transcript binding.",
@@ -236,7 +235,7 @@
     "device.pair.code": "Metiq D8 native issuance shape: an authorized operator selects scopes and receives a single-use, ten-minute bootstrap credential. The pinned upstream hidden RPC instead signals or decides a pending short-code request; the wire contracts are not interchangeable.",
     "chat.inject": "Intentionally unadvertised: the hidden upstream injection path bypasses Metiq's authenticated Nostr/session ingress and its event-driven routing and admission rules.",
     "exec.approvals.native.commit": "Deferred to 7.3/6.2. At the pinned revision this admin method fences the current execution state owner with expectedOwnerId, validates current policy or approval provenance, and atomically commits matched-rule usage and any allow-always grants before returning authorized:true. It is not exec.approval.resolve or a native client acknowledgment.",
-    "sessions.patchMany": "Deferred: SessionDoc state is persisted one Nostr replaceable document at a time. Validating every revision before publishing does not make multiple relay writes atomic. Needs an authoritative conditional multi-session transaction and post-commit notifications, not sequential writes or rollback.",
+    "sessions.patchMany": "Atomic presentation metadata updates and request-order outcomes on the SQLite session authority. Unlike the pinned OpenClaw API, any failed fence aborts the entire batch. Unsupported mutation fields and relay-only backends fail closed; committed revisions are delivered by the outbox.",
     "openclaw.setup.detect": "Metiq-native equivalent (swarmstr-nuqy; intentionally not OpenClaw-client-compatible): inspects durable pre-identity onboarding, identity, preparation, verification, and activation readiness state.",
     "openclaw.setup.activate": "Metiq-native equivalent (swarmstr-nuqy; intentionally not OpenClaw-client-compatible): atomically commits bootstrap/live config, enables normal work acceptance, and permanently seals the setup window.",
     "openclaw.setup.auth.start": "Metiq-native equivalent (swarmstr-nuqy; intentionally not OpenClaw-client-compatible): provisions a Nostr identity by generated keypair, imported nsec, or paired NIP-46 signer.",
