@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -174,8 +175,9 @@ type twitchBot struct {
 	writeMu        sync.Mutex
 	seen           *channels.SeenCache
 
-	mu   sync.Mutex
-	conn net.Conn
+	mu         sync.Mutex
+	conn       net.Conn
+	replyRooms map[string]string // sender's most recent joined room
 }
 
 func (b *twitchBot) ID() string { return b.channelID }
@@ -341,10 +343,25 @@ func (b *twitchBot) handleLine(line string) {
 		return
 	}
 
+	channel := strings.ToLower(parts[2])
+	if len(b.joinChannels) != 0 && !slices.Contains(b.joinChannels, channel) {
+		return
+	}
 	if eventID != "" && b.seen != nil && b.seen.Add(eventID) {
 		return
 	}
-	channel := parts[2] // e.g. #channelname
+	b.mu.Lock()
+	if b.replyRooms == nil {
+		b.replyRooms = make(map[string]string)
+	}
+	if _, exists := b.replyRooms[nick]; !exists && len(b.replyRooms) >= 1024 {
+		for sender := range b.replyRooms {
+			delete(b.replyRooms, sender)
+			break
+		}
+	}
+	b.replyRooms[nick] = channel
+	b.mu.Unlock()
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID: b.channelID,
 		SenderID:  nick,
@@ -363,17 +380,20 @@ func (b *twitchBot) Send(ctx context.Context, text string) error {
 	if len(b.joinChannels) == 0 {
 		return fmt.Errorf("twitch: no channels joined")
 	}
-	// Send to the first channel by default; use ThreadID for multi-channel routing.
+	// The daemon normally supplies a sender ID, not a room name.
 	target := b.joinChannels[0]
-	if t := sdk.ChannelReplyTarget(ctx); strings.HasPrefix(t, "#") {
-		target = t
+	replyTo := sdk.ChannelReplyTarget(ctx)
+	b.mu.Lock()
+	if strings.HasPrefix(replyTo, "#") {
+		target = replyTo
+	} else if room := b.replyRooms[strings.ToLower(replyTo)]; room != "" {
+		target = room
 	}
+	conn := b.conn
+	b.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	b.mu.Lock()
-	conn := b.conn
-	b.mu.Unlock()
 	if conn == nil {
 		return fmt.Errorf("twitch: not connected")
 	}

@@ -64,7 +64,7 @@ request as appropriate. All endpoints and credentials are fakes.
 | Mattermost | Fixed post-ID dedup and worker shutdown. |
 | QQ Bot | Fixed dispatch dedup and connection-scoped heartbeat shutdown. Typing is tested for c2c only; other target types are explicitly rejected. |
 | Signal | Fixed replay admission by sender/timestamp and worker shutdown. Reply remains unadvertised. |
-| Twitch | Fixed tagged message-ID replay, joined shutdown, exponential reconnects and synchronous send errors. |
+| Twitch | Fixed tagged message-ID replay, joined shutdown, exponential reconnects, synchronous send errors and sender-to-room routing. |
 | WhatsApp Web | Fixed joined shutdown, failed-connect session cleanup and repeated reconnect backoff. The scripted sidecar verifies one start/stop, opaque reaction refs and group delivery. |
 | Zalo OA | Fixed message-ID replay and credential worker shutdown. |
 | Zalo Personal | Fixed joined shutdown and repeated reconnect backoff. Group conversations are not SDK threads. |

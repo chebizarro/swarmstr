@@ -18,7 +18,7 @@ func TestAdapterConformance(t *testing.T) {
 		if err := p.WriteLines(":tmi.twitch.tv 001 bot :welcome"); err != nil {
 			return err
 		}
-		if err := p.Expect("JOIN #room"); err != nil {
+		if err := p.Expect("JOIN #first", "JOIN #room"); err != nil {
 			return err
 		}
 		if err := p.WriteLines("PING :fixture"); err != nil {
@@ -40,7 +40,7 @@ func TestAdapterConformance(t *testing.T) {
 	next.EventID = "msg-2"
 	conformtest.RunStream(t, conformtest.StreamFixture{
 		Plugin: &TwitchPlugin{dial: func(context.Context, string, *tls.Config) (net.Conn, error) { return peer.Client, nil }},
-		Config: map[string]any{"oauth_token": "oauth:fixture", "nick": "bot", "channels": []any{"#room"}},
+		Config: map[string]any{"oauth_token": "oauth:fixture", "nick": "bot", "channels": []any{"#first", "#room"}},
 		Want:   want, Barrier: &next, Deliver: func(context.Context) {}, Closed: peer.Closed, Exercise: peer.ExerciseWrite,
 	})
 }
