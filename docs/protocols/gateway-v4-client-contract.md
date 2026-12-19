@@ -112,8 +112,11 @@ storage format and is not a gateway frame or authorization grant.
 - Key provisional chat text by `(sessionKey,runId)`. Ignore sequence
   duplicates/regressions; gaps are legal coalescing. An append adds text;
   `replace:true` replaces it, including with `deltaText:""` (clear).
-  An empty append need not be sent. Keep the first terminal
-  (`final`, `aborted`, `error`); later events cannot reopen the preview.
+  An empty append without `message` or `usage` need not be sent. A delta
+  carrying only metadata leaves the draft text unchanged. Coalescing keeps
+  the latest supplied snapshot of each field independently; usage is not
+  summed. Pending metadata is emitted before a terminal event. Keep the first
+  terminal (`final`, `aborted`, `error`); later events cannot reopen the preview.
   `yielded`, `errorKind`, abort diagnostics and `status.retry` are optional.
   Retry attempt numbers include the initial attempt; `retryAt` is Unix ms.
   An abort can say the local model may still be finishing; that does not

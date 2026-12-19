@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -196,6 +197,116 @@ func TestChatEmptyDeltaDelivery(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestChatMetadataOnlyDeltaDelivery(t *testing.T) {
+	message, usage := ChatAssistantMessage("snapshot"), ChatUsage(2, 3)
+	for _, mode := range []struct {
+		name     string
+		interval time.Duration
+	}{{"immediate", 0}, {"coalesced", time.Hour}} {
+		t.Run(mode.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name           string
+				message, usage any
+			}{{"message", message, nil}, {"usage", nil, usage}} {
+				t.Run(tc.name, func(t *testing.T) {
+					r, c, stream, flush := newChatMetadataTestStream(t, mode.interval)
+					stream.DeltaWithMetadata("", false, tc.message, tc.usage)
+					if mode.interval > 0 {
+						if len(c.eventQueue) != 0 {
+							t.Fatal("delta emitted before flush")
+						}
+						r.flushCoalescedChatChunk(flush)
+					}
+					assertChatMetadataDelta(t, c, 0, "", false, tc.message, tc.usage)
+					if len(c.eventQueue) != 0 {
+						t.Fatal("unexpected extra frame")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestChatCoalescingMergesMetadataSnapshots(t *testing.T) {
+	r, c, stream, key := newChatMetadataTestStream(t, time.Hour)
+	message, usage := ChatAssistantMessage("latest"), ChatUsage(2, 5)
+	stream.Delta("discard", false)
+	stream.DeltaWithMetadata("", false, ChatAssistantMessage("old"), ChatUsage(2, 1))
+	stream.Delta("replace", true)
+	stream.DeltaWithMetadata("", false, message, nil)
+	stream.DeltaWithMetadata("", false, nil, usage)
+	stream.Delta("+append", false)
+	r.flushCoalescedChatChunk(key)
+	assertChatMetadataDelta(t, c, 5, "replace+append", true, message, usage)
+
+	// A new window does not inherit the previous window's metadata.
+	stream.Delta("next", false)
+	r.flushCoalescedChatChunk(key)
+	assertChatMetadataDelta(t, c, 6, "next", false, nil, nil)
+	if len(c.eventQueue) != 0 {
+		t.Fatal("unexpected extra frame")
+	}
+}
+
+func TestChatMetadataDeltaPrecedesTerminal(t *testing.T) {
+	for _, concurrent := range []bool{false, true} {
+		name := "terminal_flush"
+		if concurrent {
+			name = "concurrent_flush"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, c, stream, key := newChatMetadataTestStream(t, time.Hour)
+			usage := ChatUsage(2, 5)
+			stream.DeltaWithMetadata("", false, nil, usage)
+			if concurrent {
+				start, done := make(chan struct{}), make(chan struct{})
+				go func() {
+					<-start
+					r.flushCoalescedChatChunk(key)
+					close(done)
+				}()
+				close(start)
+				stream.Final(nil, nil, "model_text", false)
+				<-done
+			} else {
+				stream.Final(nil, nil, "model_text", false)
+			}
+			assertChatMetadataDelta(t, c, 0, "", false, nil, usage)
+			if len(c.eventQueue) != 1 {
+				t.Fatalf("expected one terminal frame, got %d frames", len(c.eventQueue))
+			}
+			payload := (<-c.eventQueue).(map[string]any)["payload"]
+			if final, ok := payload.(ChatFinalEvent); !ok || final.Seq != 1 {
+				t.Fatalf("expected final at seq 1, got %#v", payload)
+			}
+		})
+	}
+}
+
+func newChatMetadataTestStream(t *testing.T, interval time.Duration) (*Runtime, *client, *ChatStream, string) {
+	t.Helper()
+	c := &client{id: "c1", subscriptions: map[string]struct{}{EventChat: {}}, eventQueue: make(chan any, 8), eventDone: make(chan struct{})}
+	r := &Runtime{opts: RuntimeOptions{DeltaCoalesceInterval: interval}, clients: map[string]*client{"c1": c}, chatCoalesce: map[string]*chatChunkCoalescer{}}
+	key := chatChunkCoalesceKey("session", "run")
+	t.Cleanup(func() { r.flushCoalescedChatChunk(key) })
+	return r, c, NewChatStream(NewRuntimeEmitter(r), "run", "session", "main"), key
+}
+
+func assertChatMetadataDelta(t *testing.T, c *client, seq int, text string, replace bool, message, usage any) {
+	t.Helper()
+	select {
+	case frame := <-c.eventQueue:
+		payload := frame.(map[string]any)["payload"]
+		got, ok := payload.(ChatDeltaEvent)
+		if !ok || got.Seq != seq || got.DeltaText != text || got.Replace != replace ||
+			!reflect.DeepEqual(got.Message, message) || !reflect.DeepEqual(got.Usage, usage) {
+			t.Fatalf("delta = %#v, want seq=%d text=%q replace=%t message=%#v usage=%#v", payload, seq, text, replace, message, usage)
+		}
+	default:
+		t.Fatal("missing chat delta")
 	}
 }
 

@@ -453,8 +453,12 @@ func (r *Runtime) enqueueCoalescedChatChunk(payload ChatDeltaEvent) {
 		entry.payload.DeltaText += payload.DeltaText
 	}
 	entry.payload.Seq = payload.Seq
-	entry.payload.Message = payload.Message
-	entry.payload.Usage = payload.Usage
+	if payload.Message != nil {
+		entry.payload.Message = payload.Message
+	}
+	if payload.Usage != nil {
+		entry.payload.Usage = payload.Usage
+	}
 	if payload.AgentID != "" {
 		entry.payload.AgentID = payload.AgentID
 	}
@@ -499,7 +503,7 @@ func (r *Runtime) flushCoalescedChatChunkLocked(key string) {
 	if entry.timer != nil {
 		entry.timer.Stop()
 	}
-	if entry.payload.Replace || entry.payload.DeltaText != "" {
+	if entry.payload.Replace || entry.payload.DeltaText != "" || entry.payload.Message != nil || entry.payload.Usage != nil {
 		r.broadcastImmediate(EventChat, entry.payload)
 	}
 }
