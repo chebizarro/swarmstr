@@ -1,12 +1,8 @@
-#include "metiq-node.h"
-#include <gdk-pixbuf/gdk-pixbuf.h>
+#include "metiq-portal-private.h"
 
-#define PORTAL "org.freedesktop.portal.Desktop"
-#define DESKTOP "/org/freedesktop/portal/desktop"
 #define SCREENSHOT "org.freedesktop.portal.Screenshot"
-#define REQUEST "org.freedesktop.portal.Request"
 
-static gchar *screenshot_owner(GDBusConnection *bus, GCancellable *cancel, GError **error)
+gchar *metiq_portal_owner(GDBusConnection *bus, GCancellable *cancel, GError **error)
 {
     g_autoptr(GError) lookup_error = NULL;
     g_autoptr(GVariant) owner_reply = g_dbus_connection_call_sync(bus, "org.freedesktop.DBus",
@@ -28,6 +24,13 @@ static gchar *screenshot_owner(GDBusConnection *bus, GCancellable *cancel, GErro
     }
     const gchar *owner;
     g_variant_get(owner_reply, "(&s)", &owner);
+    return g_strdup(owner);
+}
+
+static gchar *screenshot_owner(GDBusConnection *bus, GCancellable *cancel, GError **error)
+{
+    g_autofree gchar *owner = metiq_portal_owner(bus, cancel, error);
+    if (!owner) return NULL;
     g_autoptr(GVariant) reply = g_dbus_connection_call_sync(bus, owner, DESKTOP,
         "org.freedesktop.DBus.Properties", "Get", g_variant_new("(ss)", SCREENSHOT, "version"),
         G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 5000, cancel, error);
@@ -38,7 +41,7 @@ static gchar *screenshot_owner(GDBusConnection *bus, GCancellable *cancel, GErro
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "interactive Screenshot portal unavailable");
         return NULL;
     }
-    return g_strdup(owner);
+    return g_steal_pointer(&owner);
 }
 
 static void screenshot_response(GDBusConnection *bus, const gchar *sender, const gchar *path,
@@ -123,6 +126,11 @@ static gchar *capture(const json_t *args, const gchar *staging, GCancellable *ca
     if (!input) return NULL;
     g_autoptr(GdkPixbuf) pixbuf = gdk_pixbuf_new_from_stream_at_scale(G_INPUT_STREAM(input), 1280, 1280, TRUE, cancel, error);
     if (!pixbuf) return NULL;
+    return metiq_portal_stage_jpeg(pixbuf, staging, cancel, error);
+}
+
+gchar *metiq_portal_stage_jpeg(GdkPixbuf *pixbuf, const gchar *staging, GCancellable *cancel, GError **error)
+{
     for (guint i = 0; i < 3; i++) {
         const gchar *quality[] = {"80", "55", "30"};
         g_autofree gchar *encoded = NULL;
@@ -130,10 +138,11 @@ static gchar *capture(const json_t *args, const gchar *staging, GCancellable *ca
         if (g_cancellable_set_error_if_cancelled(cancel, error) ||
             !gdk_pixbuf_save_to_buffer(pixbuf, &encoded, &size, "jpeg", error, "quality", quality[i], NULL)) return NULL;
         if (size && size <= (512u << 10)) {
+            if (g_cancellable_set_error_if_cancelled(cancel, error)) return NULL;
             return g_file_set_contents(staging, encoded, (gssize)size, error) ? g_strdup("image/jpeg") : NULL;
         }
     }
-    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "screenshot exceeds artifact size");
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "capture exceeds artifact size");
     return NULL;
 }
 

@@ -22,13 +22,24 @@ client_dep = declare_dependency(link_with: client, include_directories: client_i
 vectors = executable('metiq-vectors', 'tests/vectors.c', dependencies: client_dep)
 test('gateway-v4 vectors and codec', vectors, args: meson.project_source_root() / contract)
 
-node = library('metiq-node', 'node/metiq-node.c', 'node/metiq-portal-screenshot.c',
-  include_directories: include_directories('node'),
-  dependencies: [client_dep, dependency('gdk-pixbuf-2.0')], install: true)
+pixbuf = dependency('gdk-pixbuf-2.0')
+pipewire = dependency('libpipewire-0.3', version: '>=0.3.44', required: false)
+node_sources = files('node/metiq-node.c', 'node/metiq-portal-screenshot.c')
+node_deps = [client_dep, pixbuf]
+portal_test_args = []
+if pipewire.found()
+  node_sources += files('node/metiq-portal-capture.c', 'node/metiq-pipewire-frame.c')
+  node_deps += [pipewire]
+  portal_test_args += ['-DHAVE_PIPEWIRE']
+  install_headers('node/metiq-portal-capture.h', subdir: 'metiq')
+endif
+node = library('metiq-node', node_sources,
+  include_directories: include_directories('node'), dependencies: node_deps, install: true)
 install_headers('node/metiq-node.h', subdir: 'metiq')
 portal_test = executable('metiq-portal-screenshot-test', 'tests/portal-screenshot.c',
-  include_directories: include_directories('node'), link_with: node, dependencies: client_dep)
-test('interactive Screenshot portal', portal_test)
+  include_directories: include_directories('node'), link_with: node,
+  dependencies: [client_dep, pixbuf], c_args: portal_test_args)
+test('native capture portals', portal_test)
 worker = executable('metiq-conformance', 'tests/worker.c',
   include_directories: include_directories('node'), link_with: node,
   dependencies: [client_dep, dependency('gio-unix-2.0')])
