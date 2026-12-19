@@ -25,6 +25,7 @@ AppController *app_controller_new_fake(AppCall, gpointer, AppChanged, gpointer);
 void app_controller_free(AppController *);
 void app_controller_connect(AppController *, const json_t *profile, json_t *auth, gboolean create);
 void app_controller_quit(AppController *);
+void app_controller_delete_device(AppController *, const json_t *profile, GAsyncReadyCallback, gpointer);
 void app_controller_select(AppController *, const char *session);
 void app_controller_send(AppController *, const char *message);
 void app_controller_abort(AppController *);

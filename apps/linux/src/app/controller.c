@@ -33,6 +33,8 @@ struct AppController {
     AppFence fence;
     AppState state;
     guint pending;
+    GTask *device_delete;
+    gboolean deleting;
     gboolean quitting, pairing, issuing, submitting, aborting, draining;
     gboolean deciding[2];
     json_t *profile, *hello, *messages;
@@ -54,6 +56,7 @@ static void read_model(AppController *, Operation);
 static void open_client(AppController *, const json_t *);
 static void subscribed(GObject *, GAsyncResult *, gpointer);
 static gboolean make_client(AppController *, gboolean);
+static void delete_when_drained(AppController *);
 
 static void change(AppController *c, AppChange which, const char *detail)
 {
@@ -87,6 +90,7 @@ static void done(Ticket *t)
     json_decref(t->bootstrap);
     g_free(t);
     c->pending--;
+    delete_when_drained(c);
     finished(c);
 }
 
@@ -570,9 +574,58 @@ static gboolean make_client(AppController *c, gboolean create)
     return TRUE;
 }
 
+static void delete_device_worker(GTask *task, gpointer source G_GNUC_UNUSED,
+                                 gpointer data, GCancellable *cancel)
+{
+    AppController *c = g_object_get_data(G_OBJECT(task), "controller");
+    g_autoptr(GError) error = NULL;
+    if (metiq_vault_delete_device(c->vault, data, cancel, &error)) g_task_return_boolean(task, TRUE);
+    else if (error) g_task_return_error(task, g_steal_pointer(&error));
+    else g_task_return_new_error(task, METIQ_ERROR, METIQ_ERROR_VAULT, "Could not delete device credentials");
+}
+
+static void delete_device_done(GObject *source G_GNUC_UNUSED, GAsyncResult *result, gpointer data)
+{
+    AppController *c = data;
+    g_autoptr(GTask) reply = g_steal_pointer(&c->device_delete);
+    g_autoptr(GError) error = NULL;
+    c->deleting = FALSE;
+    c->pending--;
+    if (g_task_propagate_boolean(G_TASK(result), &error)) g_task_return_boolean(reply, TRUE);
+    else g_task_return_error(reply, g_steal_pointer(&error));
+    finished(c);
+}
+
+static void delete_when_drained(AppController *c)
+{
+    if (!c->device_delete || c->pending || c->deleting) return;
+    c->deleting = TRUE;
+    c->pending++;
+    g_autoptr(GTask) task = g_task_new(NULL, NULL, delete_device_done, c);
+    g_object_set_data(G_OBJECT(task), "controller", c);
+    g_task_set_task_data(task, g_strdup(g_task_get_task_data(c->device_delete)), g_free);
+    g_task_run_in_thread(task, delete_device_worker);
+}
+
+void app_controller_delete_device(AppController *c, const json_t *profile, GAsyncReadyCallback cb, gpointer data)
+{
+    g_autoptr(GTask) task = g_task_new(NULL, NULL, cb, data);
+    if (c->quitting || c->device_delete || !c->vault ||
+        g_strcmp0(app_string(c->profile, "id"), app_string(profile, "id"))) {
+        g_task_return_new_error(task, METIQ_ERROR, METIQ_ERROR_BUSY, "Selected device changed or deletion is busy");
+        return;
+    }
+    g_task_set_task_data(task, app_profile_slot(profile), g_free);
+    c->device_delete = g_steal_pointer(&task);
+    reset_wire(c, FALSE);
+    drop_client(c);
+    state(c, APP_UNPAIRED, "Disconnected from the daemon");
+    delete_when_drained(c);
+}
+
 void app_controller_connect(AppController *c, const json_t *profile, json_t *auth, gboolean create)
 {
-    if (c->quitting) return;
+    if (c->quitting || c->device_delete) return;
     reset_wire(c, FALSE);
     drop_client(c);
     g_clear_pointer(&c->session, g_free);
