@@ -33,6 +33,7 @@ const VoiceBytes = "OggS\x00fixture-audio"
 
 type Request struct {
 	Method, Path, BodyContains, Response string
+	Check                                func(*http.Request, []byte)
 }
 
 type Fixture struct {
@@ -51,7 +52,9 @@ type Fixture struct {
 	Install func(*http.Client) func(sdk.ChannelHandle)
 	// AsyncSetup waits for the final startup response body to be closed.
 	AsyncSetup bool
-	Webhook    func(string, http.ResponseWriter, *http.Request)
+	// FollowUp drives workflows that require a later webhook, with ordered wire expectations per step.
+	FollowUp func(context.Context, sdk.ChannelHandle, func([]Request, func()))
+	Webhook  func(string, http.ResponseWriter, *http.Request)
 	// A replay has the same message ID, not necessarily the same envelope ID.
 	Inbound                                                      func(replay bool) *http.Request
 	Want                                                         sdk.InboundChannelMessage
@@ -104,6 +107,7 @@ func RunStream(t *testing.T, f StreamFixture) {
 type contract struct {
 	voiceNote                             bool
 	checkAttachments                      func(func())
+	followUp                              func(context.Context, sdk.ChannelHandle)
 	plugin                                sdk.ChannelPluginWithCapabilities
 	cfg                                   map[string]any
 	caps                                  sdk.ChannelCapabilities
@@ -213,6 +217,10 @@ func run(t *testing.T, c contract) {
 		verifyAttachments()
 	}
 	runOperations(t, ctx, h, c.caps, c.want, c.reaction, c.remoteMedia, c.imageMedia, c.voiceNote, c.exercise)
+	if c.followUp != nil {
+		c.followUp(ctx, h)
+		check(false)
+	}
 	closeHandle()
 	h.Close()
 	c.afterClose(ctx)
@@ -287,6 +295,15 @@ func Run(t *testing.T, f Fixture) {
 			wire.pending = f.AttachmentRequests
 			verify()
 			wire.check(t)
+		},
+		followUp: func(ctx context.Context, h sdk.ChannelHandle) {
+			if f.FollowUp != nil {
+				f.FollowUp(ctx, h, func(requests []Request, call func()) {
+					wire.pending = requests
+					call()
+					wire.check(t)
+				})
+			}
 		},
 		exercise: func(t *testing.T, name string, call func() error) { wire.exercise(t, requests[name], call) },
 		beforeClose: func() {
@@ -411,13 +428,16 @@ func (x *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Method != want.Method || !matchPath(req.URL.Path, want.Path) {
 		x.t.Errorf("request = %s %s, want %s %s", req.Method, req.URL.Path, want.Method, want.Path)
 	}
-	if want.BodyContains != "" {
+	if want.BodyContains != "" || want.Check != nil {
 		if req.Body == nil {
 			x.t.Error("missing request body")
 		} else {
 			body, err := io.ReadAll(req.Body)
 			if err != nil || !strings.Contains(string(body), want.BodyContains) {
 				x.t.Errorf("body = %q (%v), want substring %q", body, err, want.BodyContains)
+			}
+			if want.Check != nil {
+				want.Check(req, body)
 			}
 		}
 	}
