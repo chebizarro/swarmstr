@@ -851,6 +851,7 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 		}
 		toolCtx := ContextWithToolPolicy(ctx, turn.ToolPolicy, turn.ToolPolicyAgentID)
 		execResult := executeSingleToolCall(toolCtx, tools, call, turn.SessionID, turn.TurnID, turn.ToolEventSink, turn.Trace, turn.HookInvoker)
+		trace.FileReceipt = execResult.FileReceipt
 		if strings.HasPrefix(execResult.Content, "error: ") {
 			trace.Error = strings.TrimPrefix(execResult.Content, "error: ")
 		} else {

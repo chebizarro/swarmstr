@@ -1240,8 +1240,9 @@
     },
     {
       "method": "sessions.files.download",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.files.download",
+      "notes": "One-use, bounded HTTP attachment grant revalidates session access, incarnation, workspace and file digest at redemption.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -4180,8 +4181,9 @@
     },
     {
       "method": "sessions.files.assets",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.files.assets",
+      "notes": "Bounded base64 workspace-relative assets. No external URI or workspace escape.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -4526,16 +4528,18 @@
     },
     {
       "method": "sessions.files.preview",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.files.preview",
+      "notes": "Static HTML only, sandboxed HTTP lease with inlined raster assets. Active HTML and upstream script/stylesheet preview are unsupported.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
     },
     {
       "method": "sessions.files.preview.release",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.files.preview.release",
+      "notes": "Releases a preview grant only for its creating connection and exact file binding.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -4657,8 +4661,9 @@
     },
     {
       "method": "sessions.files.stat",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.files.stat",
+      "notes": "Classifies native workspace paths. Historical references need an exact native tool receipt in the currently authorized workspace.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"

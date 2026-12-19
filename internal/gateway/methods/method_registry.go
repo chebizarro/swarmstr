@@ -319,7 +319,7 @@ var adminDispatchRegistry = []struct {
 		MethodSessionsReset,
 		MethodSessionsDelete,
 		MethodSessionsCompact,
-		MethodSessionsFilesList,
+		MethodSessionsFilesList, MethodSessionsFilesStat, MethodSessionsFilesDownload, MethodSessionsFilesAssets, MethodSessionsFilesPreview, MethodSessionsFilesPreviewRelease,
 		MethodSessionsFilesGet,
 		MethodSessionsFilesSet,
 		MethodSessionsFilesReveal,

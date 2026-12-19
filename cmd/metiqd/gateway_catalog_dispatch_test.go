@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -76,6 +77,10 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	mem.Add(state.MemoryDoc{MemoryID: "catalog-record", Text: "catalog memory"})
 	cfg.Extra["gateway"] = map[string]any{"sessionControl": map[string]any{"steeringEnabled": true}}
 	workspaceDir, cliHome, cliBinary := testCatalogTerminalCLI(t)
+	t.Setenv("METIQ_WORKSPACE", workspaceDir)
+	if err := os.WriteFile(filepath.Join(workspaceDir, "note.html"), []byte("<p>fixture</p>"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	cfg.Extra["workspace"] = map[string]any{"dir": workspaceDir}
 	g := cfg.Extra["gateway"].(map[string]any)
 	g["cliAgents"] = map[string]any{"enabled": true, "catalogs": map[string]any{"codex": map[string]any{"executable": cliBinary, "home": cliHome}}}
@@ -142,6 +147,11 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		methods.MethodSessionReactionsSet:          {`{"sessionKey":"catalog-steer","messageId":"reaction-message","emoji":"👍"}`, "messageId", "reaction-message"},
 		methods.MethodSessionsMove:                 {`{"key":"catalog-move","expected":{"generation":1,"environmentId":"fixture-backend","ownerEpoch":1},"target":{"kind":"gateway"}}`, "sessionId", "move-physical"},
 		methods.MethodSessionsCatalogStartTerminal: {fmt.Sprintf(`{"catalogId":"codex","agentId":"main","cwd":%q,"initialMessage":"fixture"}`, workspaceDir), "title", "codex"},
+		methods.MethodSessionsFilesStat:            {`{"sessionKey":"catalog-steer","files":[{"path":"note.html"}]}`, "sessionKey", "catalog-steer"},
+		methods.MethodSessionsFilesAssets:          {`{"sessionKey":"catalog-steer","path":"note.html","refs":[]}`, "assets", []any{}},
+		methods.MethodSessionsFilesDownload:        {`{"sessionKey":"catalog-steer","path":"note.html"}`, "filename", "note.html"},
+		methods.MethodSessionsFilesPreview:         {`{"sessionKey":"catalog-steer","path":"note.html","html":"<p>fixture</p>","allowScripts":false}`, "status", "ready"},
+		methods.MethodSessionsFilesPreviewRelease:  {`{"sessionKey":"catalog-steer","path":"note.html","previewId":"not-owned"}`, "released", false},
 		methods.MethodMemoryGet:                    {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
 		methods.MethodMemoryStatus:                 {`{}`, "status", "ready"},
 	}
