@@ -17,9 +17,12 @@ struct ProfileSettings: View {
                 Text("Profiles are bound to their endpoint and credentials. To replace a daemon, pair a new profile.")
                     .foregroundStyle(.secondary)
             }
+            if let profile = store.profiles.first(where: { $0.id == store.profileID }) {
+                IdentitySettings(app: store, profile: profile).id(profile.id)
+            }
             Section("Background") {
                 Text("Closing windows keeps the connection active. Quit Metiq from the menu bar to disconnect.")
-                Text("Capture, signer configuration, and service installation are not enabled in this build.")
+                Text("Capture and service installation are not enabled in this build.")
             }
         }.formStyle(.grouped)
             .sheet(isPresented: $add) { PairingForm(store: store) }
@@ -28,6 +31,12 @@ struct ProfileSettings: View {
 
 struct PairingForm: View {
     let store: AppStore
+    let existing: NativeProfile?
+
+    init(store: AppStore, existing: NativeProfile? = nil) {
+        self.store = store; self.existing = existing
+        _endpoint = State(initialValue: existing?.endpoint ?? "ws://127.0.0.1:8080/ws")
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var endpoint = "ws://127.0.0.1:8080/ws"
     @State private var path = ""
@@ -36,7 +45,7 @@ struct PairingForm: View {
     var body: some View {
         Form {
             Section("Local Daemon") {
-                TextField("WebSocket URL", text: $endpoint)
+                TextField("WebSocket URL", text: $endpoint).disabled(existing != nil)
                 TextField("Daemon bootstrap file (absolute path)", text: $path)
                 SecureField("Setup code (optional)", text: $code)
                 Text("Use only the bootstrap file for this daemon, or get a single-use setup code from an authorized operator. A loopback address alone does not prove trust.")
@@ -57,14 +66,15 @@ struct PairingForm: View {
         }.formStyle(.grouped).frame(width: 540)
             .confirmationDialog("Trust This Daemon?", isPresented: $confirmation, titleVisibility: .visible) {
                 Button("Trust and Pair") {
-                    store.pair(endpoint: wireTrim(endpoint), path: path, code: wireTrim(code))
+                    store.pair(endpoint: wireTrim(endpoint), path: path, code: wireTrim(code), rePair: existing)
                     code = ""
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Pair with \(endpoint). Metiq requests permission to read and write sessions and to resolve approvals. The device key and issued token are stored in Keychain.")
             }
-            .onChange(of: store.profileID) { _, id in if id != nil { dismiss() } }
+            .onChange(of: store.profileID) { _, id in if existing == nil, id != nil { dismiss() } }
+            .onChange(of: store.phase) { _, phase in if existing != nil, phase == .connected { dismiss() } }
     }
 }
 
