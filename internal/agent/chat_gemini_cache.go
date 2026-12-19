@@ -218,7 +218,7 @@ func resolveGeminiCache(ctx context.Context, apiKey, model string, systemInstruc
 	}
 	key := geminiCredentialCacheKey(apiKey, model, systemText, tools)
 	cache := globalGeminiContextCache
-	if scoped := credentialStateFrom(ctx); scoped != nil {
+	if scoped := credentialStateFrom(ctx, apiKey); scoped != nil {
 		cache = &scoped.gemini
 	}
 

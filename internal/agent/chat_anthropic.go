@@ -716,7 +716,7 @@ func (p *AnthropicProvider) chatProvider() ChatProvider {
 // resolveOAuthToken returns a valid access token, refreshing if needed.
 func (p *AnthropicProvider) resolveOAuthToken(ctx context.Context, access, refresh string) (string, error) {
 	cache := &p.oauth
-	if scoped := credentialStateFrom(ctx); scoped != nil {
+	if scoped := credentialStateFrom(ctx, p.APIKey); scoped != nil {
 		cache = &scoped.oauth
 	}
 	cache.mu.Lock()

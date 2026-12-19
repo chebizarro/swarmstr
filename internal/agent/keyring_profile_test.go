@@ -23,10 +23,13 @@ func TestProviderProfileCredentialStateIsolation(t *testing.T) {
 	}
 	ctxA := a.withCredentialState(context.Background(), leaseA)
 	ctxB := b.withCredentialState(context.Background(), leaseB)
-	stateA, stateB := credentialStateFrom(ctxA), credentialStateFrom(ctxB)
+	stateA, stateB := credentialStateFrom(ctxA, leaseA.Key), credentialStateFrom(ctxB, leaseB.Key)
+	if stateA == nil || stateB == nil || credentialStateFrom(ctxA, "other-credential") != nil {
+		t.Fatal("credential scope did not match its lease")
+	}
 	stateA.oauth.access, stateA.oauth.expiry = "refreshed-a", time.Now().Add(time.Hour)
 	stateB.oauth.access, stateB.oauth.expiry = "refreshed-b", time.Now().Add(time.Hour)
-	p := &AnthropicProvider{}
+	p := &AnthropicProvider{APIKey: leaseA.Key}
 	for _, tc := range []struct {
 		ctx   context.Context
 		token string

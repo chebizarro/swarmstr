@@ -166,9 +166,17 @@ type credentialState struct {
 
 type credentialStateKey struct{}
 
-func credentialStateFrom(ctx context.Context) *credentialState {
-	state, _ := ctx.Value(credentialStateKey{}).(*credentialState)
-	return state
+type credentialScope struct {
+	fingerprint string
+	state       *credentialState
+}
+
+func credentialStateFrom(ctx context.Context, key string) *credentialState {
+	scope, _ := ctx.Value(credentialStateKey{}).(credentialScope)
+	if key == "" || scope.fingerprint != credentialFingerprint(key) {
+		return nil
+	}
+	return scope.state
 }
 
 func (r *KeyRing) withCredentialState(ctx context.Context, lease CredentialLease) context.Context {
@@ -182,7 +190,7 @@ func (r *KeyRing) withCredentialState(ctx context.Context, lease CredentialLease
 		r.states[lease.Fingerprint] = state
 	}
 	r.mu.Unlock()
-	return context.WithValue(ctx, credentialStateKey{}, state)
+	return context.WithValue(ctx, credentialStateKey{}, credentialScope{lease.Fingerprint, state})
 }
 
 // ProviderKeyRingRegistry maps provider and auth profile IDs to their KeyRings.
