@@ -47,6 +47,7 @@ import (
 	"log"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -274,6 +275,7 @@ type botFrameworkActivity struct {
 }
 
 type teamsBot struct {
+	mediaFetch     func(context.Context, string, map[string]string, channels.SafeHTTPOptions) (channels.MediaBlob, error)
 	seenMessages   *channels.SeenCache
 	channelID      string
 	appID          string
@@ -560,6 +562,7 @@ func (b *teamsBot) handleActivity(w http.ResponseWriter, r *http.Request) {
 	text := strings.TrimSpace(activity.Text)
 	// Strip HTML tags that Teams sometimes includes.
 	text = stripSimpleHTML(text)
+	var loadAttachment func(context.Context) (sdk.InboundAttachment, error)
 	mediaURL := ""
 	mediaMIME := ""
 	if attachment, ok := teamsAttachmentFromActivity(activity); ok {
@@ -567,6 +570,19 @@ func (b *teamsBot) handleActivity(w http.ResponseWriter, r *http.Request) {
 		mediaMIME = attachment.ContentType
 		if text == "" {
 			text = attachment.Name
+		}
+	}
+	for _, att := range activity.Attachments {
+		if strings.HasPrefix(strings.ToLower(att.ContentType), "image/") && att.ContentURL != "" {
+			attachment := teamsAttachment{ContentType: att.ContentType, ContentURL: att.ContentURL, Name: att.Name}
+			mediaURL, mediaMIME = att.ContentURL, att.ContentType
+			loadAttachment = func(ctx context.Context) (sdk.InboundAttachment, error) {
+				return b.downloadInlineImage(ctx, attachment)
+			}
+			if text == "" {
+				text = att.Name
+			}
+			break
 		}
 	}
 	if text == "" && mediaURL == "" {
@@ -593,12 +609,13 @@ func (b *teamsBot) handleActivity(w http.ResponseWriter, r *http.Request) {
 	b.activityMu.Unlock()
 
 	b.onMessage(sdk.InboundChannelMessage{
-		ChannelID: b.channelID,
-		SenderID:  activity.From.ID,
-		Text:      text,
-		EventID:   activity.ID,
-		MediaURL:  mediaURL,
-		MediaMIME: mediaMIME,
+		ChannelID:      b.channelID,
+		SenderID:       activity.From.ID,
+		Text:           text,
+		EventID:        activity.ID,
+		MediaURL:       mediaURL,
+		MediaMIME:      mediaMIME,
+		LoadAttachment: loadAttachment,
 	})
 
 	w.WriteHeader(http.StatusOK)
@@ -762,10 +779,12 @@ func (b *teamsBot) postActivityWithID(ctx context.Context, serviceURL, conversat
 // client credentials flow.
 func (b *teamsBot) acquireToken(ctx context.Context) (string, error) {
 	tokenURL := "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token"
-	data := fmt.Sprintf(
-		"grant_type=client_credentials&client_id=%s&client_secret=%s&scope=https%%3A%%2F%%2Fapi.botframework.com%%2F.default",
-		b.appID, b.appSecret,
-	)
+	data := url.Values{
+		"grant_type":    {"client_credentials"},
+		"client_id":     {b.appID},
+		"client_secret": {b.appSecret},
+		"scope":         {"https://api.botframework.com/.default"},
+	}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL,
 		strings.NewReader(data))
 	if err != nil {

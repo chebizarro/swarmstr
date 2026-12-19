@@ -395,6 +395,7 @@ func (b *emailBot) deliver(msgs []imapMessage) {
 			CreatedAt:      m.date.Unix(),
 			ThreadID:       threadID,
 			ReplyToEventID: strings.TrimSpace(m.inReplyTo),
+			Attachments:    m.attachments,
 		})
 	}
 }
@@ -492,14 +493,15 @@ func (b *emailBot) idleCycle(ctx context.Context) (unsupported bool, err error) 
 // ─── Minimal IMAP client ──────────────────────────────────────────────────────
 
 type imapMessage struct {
-	uid        string
-	from       string
-	subject    string
-	body       string
-	date       time.Time
-	messageID  string
-	inReplyTo  string
-	references string
+	uid         string
+	from        string
+	subject     string
+	body        string
+	date        time.Time
+	messageID   string
+	inReplyTo   string
+	references  string
+	attachments []sdk.InboundAttachment
 }
 
 // imapFetchUnseen connects to the IMAP server over TLS and fetches unseen
@@ -649,7 +651,7 @@ func (c *imapConn) fetchMessage(uid string) (*imapMessage, error) {
 		if _, err := io.ReadFull(c.reader, raw); err != nil {
 			return nil, err
 		}
-		parsed := parseSimpleMessage(uid, strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n"))
+		parsed := parseMIMEMessage(uid, raw)
 		msg = &parsed
 	}
 }
@@ -817,42 +819,6 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func parseSimpleMessage(uid string, lines []string) imapMessage {
-	msg := imapMessage{uid: uid, date: time.Now()}
-	body := strings.Join(lines, "\n")
-	// Extract From:, Subject: headers from raw response.
-	for _, line := range lines {
-		if line == "" {
-			break
-		}
-		lower := strings.ToLower(line)
-		if strings.HasPrefix(lower, "from: ") {
-			msg.from = strings.TrimSpace(line[6:])
-		} else if strings.HasPrefix(lower, "subject: ") {
-			msg.subject = strings.TrimSpace(line[9:])
-		} else if strings.HasPrefix(lower, "date: ") {
-			if ts, err := mail.ParseDate(strings.TrimSpace(line[6:])); err == nil {
-				msg.date = ts
-			}
-		} else if strings.HasPrefix(lower, "message-id: ") {
-			msg.messageID = strings.TrimSpace(line[len("message-id: "):])
-		} else if strings.HasPrefix(lower, "in-reply-to: ") {
-			msg.inReplyTo = strings.TrimSpace(line[len("in-reply-to: "):])
-		} else if strings.HasPrefix(lower, "references: ") {
-			msg.references = strings.TrimSpace(line[len("references: "):])
-		}
-	}
-	// Body: everything after the first blank line.
-	idx := strings.Index(body, "\r\n\r\n")
-	if idx < 0 {
-		idx = strings.Index(body, "\n\n")
-	}
-	if idx >= 0 {
-		msg.body = strings.TrimSpace(body[idx:])
-	}
-	return msg
 }
 
 // ─── SMTP send ────────────────────────────────────────────────────────────────

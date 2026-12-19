@@ -14,3 +14,19 @@ export function documentMessage(input) {
   const mimetype = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(mime) ? mime : "application/octet-stream";
   return { document, fileName, mimetype, caption: String(input.caption || "") };
 }
+
+// Do not stage ephemeral or view-once attachments. Only ordinary attachment
+// descriptors cross the bridge; the Go daemon owns the network fetch.
+export function inboundMedia(raw) {
+  const message = raw?.documentWithCaptionMessage?.message || raw;
+  for (const type of ["image", "video", "audio", "document", "sticker"]) {
+    const part = message?.[type + "Message"];
+    if (!part || part.viewOnce || !part.directPath || part.mediaKey?.length !== 32) continue;
+    return {
+      direct_path: part.directPath,
+      key: Buffer.from(part.mediaKey).toString("base64"),
+      type,
+      name: String(part.fileName || "").slice(0, 255),
+    };
+  }
+}

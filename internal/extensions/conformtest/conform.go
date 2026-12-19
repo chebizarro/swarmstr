@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ const Emoji = "👍"
 const MediaURL = "https://media.example.test/fixture.png"
 const MediaBytes = "fixture-media"
 const AudioBytes = "ID3fixture-audio"
+const VoiceBytes = "OggS\x00fixture-audio"
 
 type Request struct {
 	Method, Path, BodyContains, Response string
@@ -38,6 +40,7 @@ type Fixture struct {
 	Reaction string
 	// Advertised operations require matching wire expectations.
 	Thread, Typing, Reply, Media, Audio []Request
+	AttachmentRequests                  []Request
 	RemoteMedia                         bool
 	ImageMedia                          bool
 	Plugin                              sdk.ChannelPluginWithCapabilities
@@ -61,6 +64,7 @@ type Fixture struct {
 // that proves the adapter processed the replay, without a negative time wait.
 // Use NoMessageID only for protocols without a stable inbound identifier.
 type StreamFixture struct {
+	VoiceNote    bool
 	RemoteMedia  bool
 	ImageMedia   bool
 	Plugin       sdk.ChannelPluginWithCapabilities
@@ -93,11 +97,13 @@ func RunStream(t *testing.T, f StreamFixture) {
 	run(t, contract{
 		plugin: f.Plugin, cfg: f.Config, caps: f.Capabilities, want: f.Want, reaction: f.Reaction,
 		barrier: f.Barrier, asynchronous: true, remoteMedia: f.RemoteMedia, imageMedia: f.ImageMedia,
-		deliver: f.Deliver, exercise: f.Exercise, afterClose: f.Closed,
+		voiceNote: f.VoiceNote, deliver: f.Deliver, exercise: f.Exercise, afterClose: f.Closed,
 	})
 }
 
 type contract struct {
+	voiceNote                             bool
+	checkAttachments                      func(func())
 	plugin                                sdk.ChannelPluginWithCapabilities
 	cfg                                   map[string]any
 	caps                                  sdk.ChannelCapabilities
@@ -157,10 +163,15 @@ func run(t *testing.T, c contract) {
 			mu.Lock()
 			snapshot := slices.Clone(got)
 			mu.Unlock()
-			if slices.Equal(snapshot, want) {
+			sameEnvelope := func(a, b sdk.InboundChannelMessage) bool {
+				a.LoadAttachment, b.LoadAttachment = nil, nil
+				a.Attachments, b.Attachments = nil, nil
+				return reflect.DeepEqual(a, b)
+			}
+			if slices.EqualFunc(snapshot, want, sameEnvelope) {
 				return
 			}
-			if !wait || len(snapshot) >= len(want) || !slices.Equal(snapshot, want[:len(snapshot)]) {
+			if !wait || len(snapshot) >= len(want) || !slices.EqualFunc(snapshot, want[:len(snapshot)], sameEnvelope) {
 				t.Fatalf("inbound = %+v, want %+v", snapshot, want)
 			}
 			select {
@@ -176,7 +187,32 @@ func run(t *testing.T, c contract) {
 		c.replay()
 		check(false)
 	}
-	runOperations(t, ctx, h, c.caps, c.want, c.reaction, c.remoteMedia, c.imageMedia, c.exercise)
+	verifyAttachments := func() {
+		mu.Lock()
+		snapshot := slices.Clone(got)
+		mu.Unlock()
+		for i, msg := range snapshot {
+			attachments := msg.Attachments
+			if msg.LoadAttachment != nil {
+				att, err := msg.LoadAttachment(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				attachments = append(attachments, att)
+			}
+			if !slices.EqualFunc(attachments, want[i].Attachments, func(a, b sdk.InboundAttachment) bool {
+				return a.Name == b.Name && a.MIME == b.MIME && bytes.Equal(a.Data, b.Data)
+			}) {
+				t.Fatalf("attachments = %+v, want %+v", attachments, want[i].Attachments)
+			}
+		}
+	}
+	if c.checkAttachments != nil {
+		c.checkAttachments(verifyAttachments)
+	} else {
+		verifyAttachments()
+	}
+	runOperations(t, ctx, h, c.caps, c.want, c.reaction, c.remoteMedia, c.imageMedia, c.voiceNote, c.exercise)
 	closeHandle()
 	h.Close()
 	c.afterClose(ctx)
@@ -246,7 +282,12 @@ func Run(t *testing.T, f Fixture) {
 			deliver(false, http.StatusOK)
 			wire.check(t)
 		},
-		replay:   replay,
+		replay: replay,
+		checkAttachments: func(verify func()) {
+			wire.pending = f.AttachmentRequests
+			verify()
+			wire.check(t)
+		},
 		exercise: func(t *testing.T, name string, call func() error) { wire.exercise(t, requests[name], call) },
 		beforeClose: func() {
 			if ready {
@@ -258,7 +299,7 @@ func Run(t *testing.T, f Fixture) {
 	})
 }
 
-func runOperations(t *testing.T, ctx context.Context, h sdk.ChannelHandle, caps sdk.ChannelCapabilities, want sdk.InboundChannelMessage, reaction string, remoteMedia, imageMedia bool, exercise func(*testing.T, string, func() error)) {
+func runOperations(t *testing.T, ctx context.Context, h sdk.ChannelHandle, caps sdk.ChannelCapabilities, want sdk.InboundChannelMessage, reaction string, remoteMedia, imageMedia, voiceNote bool, exercise func(*testing.T, string, func() error)) {
 	t.Helper()
 	ctx = sdk.WithChannelReplyTarget(ctx, want.SenderID)
 	if reaction == "" {
@@ -295,6 +336,13 @@ func runOperations(t *testing.T, ctx context.Context, h sdk.ChannelHandle, caps 
 		{"unreact", caps.Reactions, func() error { return h.(sdk.ReactionHandle).RemoveReaction(ctx, want.EventID, reaction) }},
 		{"thread", caps.Threads, func() error { return h.(sdk.ThreadHandle).SendInThread(ctx, threadID, Text) }},
 		{"reply", caps.Reply, func() error { return h.(sdk.ReplyHandle).SendReply(ctx, want.EventID, Text) }},
+		{"voice-note", voiceNote, func() error {
+			note, ok := h.(sdk.VoiceNoteHandle)
+			if !ok {
+				return errors.New("missing native voice-note handle")
+			}
+			return note.SendVoiceNote(ctx, []byte(VoiceBytes), "ogg", sdk.VoiceNoteMetadata{DurationSeconds: 1.25, Waveform: []byte{0, 128, 255}})
+		}},
 		{"audio", caps.Audio, func() error { return h.(sdk.AudioHandle).SendAudio(ctx, []byte(AudioBytes), "mp3") }},
 		{"media", caps.Media || caps.DirectTextMedia, func() error {
 			path, mime := MediaURL, "image/png"

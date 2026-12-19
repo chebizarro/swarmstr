@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -57,6 +58,7 @@ func init() {
 
 // DiscordPlugin is the factory for Discord Bot channel instances.
 type DiscordPlugin struct {
+	mediaFetch mediaFetcher
 	gatewayURL string
 	httpClient *http.Client
 }
@@ -275,7 +277,7 @@ func (d *DiscordPlugin) Connect(
 		onMessage:        onMessage,
 		done:             make(chan struct{}),
 		gatewayURL:       d.gatewayURL,
-		httpClient:       d.httpClient, seen: channels.NewSeenCache(), stopped: make(chan struct{}),
+		httpClient:       d.httpClient, mediaFetch: d.mediaFetch, seen: channels.NewSeenCache(), stopped: make(chan struct{}),
 		restScheduler: channels.NewRESTScheduler(5, 5),
 	}
 
@@ -301,6 +303,7 @@ const (
 var defaultDiscordRESTScheduler = channels.NewRESTScheduler(5, 5)
 
 type discordBot struct {
+	mediaFetch        mediaFetcher
 	seen              *channels.SeenCache
 	closeOnce         sync.Once
 	cancel            context.CancelFunc
@@ -569,6 +572,8 @@ func (b *discordBot) SendInThread(ctx context.Context, threadID, text string) er
 	return err
 }
 
+type mediaFetcher func(context.Context, string, map[string]string, channels.SafeHTTPOptions) (channels.MediaBlob, error)
+
 // ResolveMedia downloads an attachment only from Discord's public CDN.
 func (b *discordBot) ResolveMedia(ctx context.Context, ref string) (channels.MediaBlob, error) {
 	u, err := url.Parse(ref)
@@ -577,14 +582,21 @@ func (b *discordBot) ResolveMedia(ctx context.Context, ref string) (channels.Med
 		!strings.HasPrefix(u.Path, "/attachments/") {
 		return channels.MediaBlob{}, fmt.Errorf("discord: invalid CDN attachment reference")
 	}
-	return channels.FetchSafe(ctx, ref, nil, channels.SafeHTTPOptions{
+	fetch := b.mediaFetch
+	if fetch == nil {
+		fetch = channels.FetchSafe
+	}
+	return fetch(ctx, ref, nil, channels.SafeHTTPOptions{
 		AllowedHosts: []string{"cdn.discordapp.com", "media.discordapp.net"}, MaxBytes: channels.DefaultMaxMediaBytes,
 	})
 }
 
-// SendAudio uploads an ordinary Discord audio attachment. Voice notes require
-// duration and waveform metadata, which the SDK audio contract does not carry.
+// SendAudio uploads an ordinary Discord audio attachment.
 func (b *discordBot) SendAudio(ctx context.Context, audio []byte, format string) error {
+	return b.SendVoiceNote(ctx, audio, format, sdk.VoiceNoteMetadata{})
+}
+
+func (b *discordBot) SendVoiceNote(ctx context.Context, audio []byte, format string, metadata sdk.VoiceNoteMetadata) error {
 	const maxBytes = 10 << 20
 	if len(audio) == 0 || len(audio) > maxBytes {
 		return fmt.Errorf("discord: audio must be between 1 and %d bytes", maxBytes)
@@ -602,7 +614,18 @@ func (b *discordBot) SendAudio(ctx context.Context, audio []byte, format string)
 	filename := "audio." + format
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	if err := writer.WriteField("payload_json", fmt.Sprintf(`{"attachments":[{"id":0,"filename":%q}]}`, filename)); err != nil {
+	attachment := map[string]any{"id": 0, "filename": filename}
+	payload := map[string]any{"attachments": []any{attachment}}
+	if metadata.DurationSeconds > 0 && !math.IsInf(metadata.DurationSeconds, 0) && len(metadata.Waveform) > 0 && len(metadata.Waveform) <= 256 {
+		payload["flags"] = 1 << 13
+		attachment["duration_secs"] = metadata.DurationSeconds
+		attachment["waveform"] = metadata.Waveform // encoding/json encodes []byte as base64.
+	}
+	rawPayload, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	if err := writer.WriteField("payload_json", string(rawPayload)); err != nil {
 		return err
 	}
 	headers := textproto.MIMEHeader{}
@@ -843,7 +866,7 @@ func (b *discordBot) handleGatewayMessage(raw json.RawMessage) {
 		mediaURL = msg.Attachments[0].URL
 		mediaMIME = msg.Attachments[0].ContentType
 		if strings.TrimSpace(text) == "" {
-			text = mediaURL
+			text = "[Discord attachment]"
 		}
 	}
 	if strings.TrimSpace(text) == "" && mediaURL == "" {
@@ -870,6 +893,13 @@ func (b *discordBot) handleGatewayMessage(raw json.RawMessage) {
 	if msg.ID != "" && b.seen != nil && b.seen.Add(msg.ID) {
 		return
 	}
+	var loadAttachment func(context.Context) (sdk.InboundAttachment, error)
+	if mediaURL != "" {
+		loadAttachment = func(ctx context.Context) (sdk.InboundAttachment, error) {
+			blob, err := b.ResolveMedia(ctx, mediaURL)
+			return sdk.InboundAttachment{MIME: blob.MIME, Data: blob.Data}, err
+		}
+	}
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID:      b.channelID,
 		SenderID:       senderID,
@@ -880,6 +910,7 @@ func (b *discordBot) handleGatewayMessage(raw json.RawMessage) {
 		ReplyToEventID: replyToEventID,
 		MediaURL:       mediaURL,
 		MediaMIME:      mediaMIME,
+		LoadAttachment: loadAttachment,
 	})
 }
 

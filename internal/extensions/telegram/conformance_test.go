@@ -1,7 +1,11 @@
 package telegram
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"metiq/internal/autoreply"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -47,4 +51,77 @@ func TestChannelConformance(t *testing.T) {
 		React:    []ct.Request{{Method: "POST", Path: "/botfixture/setMessageReaction", BodyContains: ct.Emoji, Response: `{"ok":true}`}},
 		Unreact:  []ct.Request{{Method: "POST", Path: "/botfixture/setMessageReaction", BodyContains: `"reaction":[]`, Response: `{"ok":true}`}},
 	})
+}
+
+type commandMenuTransport func(*http.Request) (*http.Response, error)
+
+func (f commandMenuTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestCommandMenuConformance(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	published := make(chan []string, 2)
+	previous := newTelegramHTTPClient
+	t.Cleanup(func() { newTelegramHTTPClient = previous })
+	newTelegramHTTPClient = func(time.Duration) *http.Client {
+		return &http.Client{Transport: commandMenuTransport(func(req *http.Request) (*http.Response, error) {
+			reply := `{"ok":true,"result":true}`
+			switch req.URL.Path {
+			case "/botfixture/getMe":
+				reply = `{"ok":true,"result":{"username":"FixtureBot"}}`
+			case "/botfixture/setWebhook", "/botfixture/deleteWebhook":
+			case "/botfixture/setMyCommands":
+				if req.Method != "POST" {
+					return nil, fmt.Errorf("wrong method %s", req.Method)
+				}
+				var body struct {
+					Commands []struct{ Command, Description string }
+				}
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					return nil, err
+				}
+				var names []string
+				for _, cmd := range body.Commands {
+					if cmd.Description == "" {
+						return nil, fmt.Errorf("missing description")
+					}
+					names = append(names, cmd.Command)
+				}
+				select {
+				case published <- names:
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
+			default:
+				return nil, fmt.Errorf("unexpected command menu path %s", req.URL.Path)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply)), Request: req}, nil
+		})}
+	}
+	router := autoreply.NewRouter()
+	router.Register("help", nil)
+	router.Register("not-valid!", nil)
+	in := make(chan sdk.InboundChannelMessage, 2)
+	h, err := (&TelegramPlugin{}).Connect(sdk.WithCommandRegistry(ctx, router), ct.ChannelID,
+		map[string]any{"webhook_url": "https://example.test/telegram", "token": "fixture"}, func(msg sdk.InboundChannelMessage) { in <- msg })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	ct.CheckCommandRegistration(ctx, t, published, []string{"help"}, []string{"help", "status"}, func() { router.Register("status", nil) })
+	for i, tc := range []struct{ sent, want string }{{"/help@fixturebot details", "/help details"}, {"/help@anotherbot details", "/help@anotherbot details"}} {
+		payload := fmt.Sprintf(`{"update_id":%d,"message":{"message_id":%d,"text":%q,"from":{"id":321},"chat":{"id":654}}}`, i+1, i+1, tc.sent)
+		req := httptest.NewRequest("POST", "/telegram", strings.NewReader(payload))
+		req.Header.Set("X-Telegram-Bot-Api-Secret-Token", deriveTelegramWebhookSecret("fixture", ct.ChannelID))
+		rec := httptest.NewRecorder()
+		HandleWebhook(ct.ChannelID, rec, req)
+		select {
+		case msg := <-in:
+			if msg.Text != tc.want {
+				t.Fatalf("got %q, want %q", msg.Text, tc.want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("no addressed message: %v", ctx.Err())
+		}
+	}
 }
