@@ -184,3 +184,32 @@ write access and the exact physical session ID. Neither operation dismisses
 active inputs. Pending text survives a daemon restart for its physical
 session; the bounded mailbox reclaims inputs older than 24 hours on admission
 and never evicts a current pending input to admit another.
+
+### Terminal client
+
+Run `metiq chat` to create a gateway session (requires `sessions.create`).
+Use `metiq chat --attach SESSION` to follow a session without printing its
+existing history, or `metiq chat --resume SESSION` to print recent history
+and follow new events. `/resume [SESSION]` reconciles the current session or
+switches to another when idle. The command uses the configured gateway
+WebSocket URL and token, with the same overrides as other gateway commands.
+
+Enter one prompt per line. Draft chunks, replacement markers, tool activity
+and operator prompts go to stderr. Final assistant messages go to stdout.
+With piped stdin or `--non-tty`, ordinary prompt lines wait for the previous
+run; EOF waits for a terminal event or reconciled history. Ctrl-C requests a
+session-scoped abort while a run is active; Ctrl-C again exits.
+
+Answer a pending prompt using the displayed `/approve` or `/answer` command.
+The CLI re-lists prompts on reconnect and never auto-approves. Secret
+questions require a client that can collect an answer without terminal echo.
+`/steer TEXT` reads the exact target before submitting an input;
+`/steer-now PHYSICAL_SESSION_ID INPUT_ID`, `/pending [INPUT_ID]` and
+`/dismiss PHYSICAL_SESSION_ID INPUT_ID...` use the separate input operations.
+Gateway steering and signed-in profile requirements still apply; a shared
+token by itself does not supply a profile.
+
+Resume does not replay mutations, tool events, or offline draft chunks.
+History is limited to the gateway's latest 500 entries when a cursor can no
+longer be used. If a full replacement has no overlap with previously seen
+entries, the terminal reports that it cannot prove complete catch-up.

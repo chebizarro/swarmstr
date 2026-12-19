@@ -45,12 +45,19 @@ func (r *chatAbortRegistry) trackChatRun(run *projectedChatRun) func() {
 	if r.projected[session] == nil {
 		r.projected[session] = make(map[string]*projectedChatRun)
 	}
+	previous := r.projected[session][id]
 	r.projected[session][id] = run
 	r.mu.Unlock()
 	return func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.projected[session][id] != run {
+			return
+		}
+		// Binding steering temporarily enriches the outer managed run.
+		// Restore its projection until terminal publication has finished.
+		if previous != nil {
+			r.projected[session][id] = previous
 			return
 		}
 		delete(r.projected[session], id)
