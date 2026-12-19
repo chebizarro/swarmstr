@@ -437,6 +437,7 @@ static const char *result_schema(const char *method)
         {"events.subscribe", "EventSubscriptions"}, {"events.unsubscribe", "EventSubscriptions"},
         {"node.artifact.upload", "NodeArtifactReceipt"},
         {"node.invoke.result", "NodeResultReceipt"},
+        {"node.invoke.cancel", "NodeCancelReceipt"},
         {"node.pending.pull", "NodePullResult"}, {"node.pending.ack", "NodePendingReceipt"},
     };
     for (guint i = 0; i < G_N_ELEMENTS(schemas); i++)

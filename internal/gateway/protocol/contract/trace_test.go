@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,11 +80,6 @@ func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen
 	}
 	ids := map[string]string{}
 	descriptors := methods.MethodDescriptors(methodsOnSocket)
-	for i := range descriptors {
-		if descriptors[i].Name == "events.subscribe" && slices.Contains(methodsOnSocket, "node.pending.pull") {
-			descriptors[i].Scope = protocol.MethodScopeNode
-		}
-	}
 	for i, s := range steps {
 		var err error
 		switch s.Op {
