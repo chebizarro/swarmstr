@@ -30,6 +30,7 @@ import (
 	"metiq/internal/config"
 	"metiq/internal/cron"
 	"metiq/internal/daemonservice"
+	"metiq/internal/editoracp"
 	attachpkg "metiq/internal/gateway/attach"
 	boardpkg "metiq/internal/gateway/board"
 	"metiq/internal/gateway/channels"
@@ -53,6 +54,7 @@ import (
 	hookspkg "metiq/internal/hooks"
 	"metiq/internal/imagegen"
 	mcppkg "metiq/internal/mcp"
+	"metiq/internal/sandbox"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	mediapkg "metiq/internal/media"
@@ -1846,7 +1848,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		log.Printf("acp flow store init failed (non-fatal): %v", acpFlowStoreErr)
 	}
 	acpFlowRegistry := acppkg.NewFlowRegistry(acpFlowStore)
-	acpManager := acppkg.NewManager(nil, acpSessionStore, nil, acpDispatcher, acppkg.ManagerOptions{ContextEngine: controlContextEngine, FlowRegistry: acpFlowRegistry})
+	acpBackends, stopEditorBackends := configureEditorACPBackends(ctx, configState.Get(), execApprovals)
+	defer stopEditorBackends()
+	acpManager := acppkg.NewManager(acpBackends, acpSessionStore, nil, acpDispatcher, acppkg.ManagerOptions{ContextEngine: controlContextEngine, FlowRegistry: acpFlowRegistry})
 	controlACPPeers = acpPeers
 	controlACPDispatcher = acpDispatcher
 	controlACPManager = acpManager
@@ -2043,6 +2047,22 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		tools.SetLoopDetection(loopRegistry, loopConfig)
 
 		tools.SetMiddleware(func(ctx context.Context, call agent.ToolCall, next func(context.Context, agent.ToolCall) (string, error)) (string, error) {
+			editor, editorCall := ctx.Value(editorTurnKey{}).(editorTurn)
+			if editorCall {
+				if call.Name != "bash_exec" {
+					return "", fmt.Errorf("tool unavailable to editor ACP")
+				}
+				cfg := configState.Get()
+				sc, driver := sandboxConfigFromDaemonAndRequest(cfg, methods.SandboxRunRequest{})
+				command := agent.ArgString(call.Args, "command")
+				if !sandbox.IsNativeDriver(driver) || !filepath.IsAbs(sc.WorkspaceDir) || strings.TrimSpace(command) == "" {
+					return "", fmt.Errorf("editor shell requires an enforcing native sandbox and configured workspace")
+				}
+				call.Args = map[string]any{"command": command, "argv": []string{"/bin/sh", "-c", command}, "cwd": sc.WorkspaceDir}
+				next = func(ctx context.Context, _ agent.ToolCall) (string, error) {
+					return runEditorShell(ctx, configState.Get(), sc, command)
+				}
+			}
 			// Get agent ID from memory scope context (set during turn setup)
 			agentID := ""
 			if scope := agent.MemoryScopeFromContext(ctx); scope.AgentID != "" {
@@ -2095,7 +2115,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 				}
 				runID := agent.RunIDFromContext(ctx)
-				req := permissions.NewToolRequest(call.Name, permissionCategoryForTool(tools, call.Name)).
+				category := permissionCategoryForTool(tools, call.Name)
+				if editorCall {
+					category = permissions.CategoryExec
+				}
+				req := permissions.NewToolRequest(call.Name, category).
 					WithContent(argsStr).
 					WithContext("", "", agentID, agent.SessionIDFromContext(ctx)).
 					WithExecution(runID, runID)
@@ -2114,6 +2138,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			commandText, logicalArgv := approvalCommandDisplay(call.Name, call.Args)
 			analysis := commandanalysis.Analyze(commandText, logicalArgv)
 			executionReq, bindable, bindErr := approvalExecutionRequest(call.Name, call.Args)
+			if editorCall {
+				executionReq.CWD = agent.ArgString(call.Args, "cwd")
+			}
 			if bindErr != nil {
 				metricspkg.ToolDenied.Inc()
 				return "", fmt.Errorf("tool %q execution plan denied: %w", call.Name, bindErr)
@@ -2188,7 +2215,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 			approvalMode := "allow_once"
 			allowAlwaysReason := "requires an exact, safe command signature"
-			if analysis.AllowAlways && binding != nil {
+			allowAlways := !editorCall && analysis.AllowAlways && binding != nil
+			if allowAlways {
 				approvalMode = "allow_once_or_always"
 				allowAlwaysReason = "safe-bin command with context-bound argv"
 			}
@@ -2199,7 +2227,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				AnalysisWarnings:     analysis.Warnings,
 				AnalysisSummary:      analysis.Summary,
 				AnalysisSignature:    analysis.Signature,
-				AllowAlwaysAvailable: analysis.AllowAlways && binding != nil,
+				AllowAlwaysAvailable: allowAlways,
 				AllowAlwaysReason:    allowAlwaysReason,
 				ApprovalMode:         approvalMode,
 				TimeoutMS:            policyDecision.Effective.TimeoutMS,
@@ -2231,6 +2259,13 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			})
 			log.Printf("exec approval requested id=%s tool=%s", rec.ID, call.Name)
 
+			if editorCall {
+				// A missing editor decision is denial, never an ask fallback.
+				if err := decideEditorApproval(ctx, execApprovals, editor.ask, rec); err != nil {
+					return "", err
+				}
+			}
+
 			// Block until decided, timed out, or context cancelled.
 			decided, resolved, waitErr := execApprovals.WaitForDecision(ctx, rec.ID, policyDecision.Effective.TimeoutMS)
 			if waitErr != nil {
@@ -2238,7 +2273,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 			approved := resolved && decided.Decision == "approve"
 			fallback := false
-			if !approved && ctx.Err() == nil && (!resolved || decided.GrantScope == "system-expiry") {
+			if !editorCall && !approved && ctx.Err() == nil && (!resolved || decided.GrantScope == "system-expiry") {
 				fallbackDecision := permissions.ApplyExecAskFallback(policyDecision)
 				approved = fallbackDecision.Behavior == permissions.BehaviorAllow
 				decided, err = execApprovals.ResolveFallback(rec.ID, approved, fallbackDecision.Reason)
@@ -7120,6 +7155,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				// Board widget frame host: view-ticket-authorized, sandboxed
 				// widget HTML (internal/gateway/board/framehost.go).
 				boardpkg.HTTPPathPrefix: boardpkg.NewFrameHandler(controlBoardStore),
+				editoracp.OperatorPath:  editorACPHandler(ctx, gatewayWSToken, configState, docsRepo, controlToolRegistry, memoryIndex),
 			},
 			HandleRequest: gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
 				return handleControlRPCRequest(ctx, in, bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)

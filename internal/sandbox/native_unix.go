@@ -17,7 +17,7 @@ const nativePATH = "/usr/bin:/bin"
 
 type nativeDriver struct {
 	name string
-	run  func(context.Context, Config, []string, string) (Result, error)
+	run  func(context.Context, Config, []string, string, func(*exec.Cmd) (Result, error)) (Result, error)
 }
 
 func (d nativeDriver) Name() string { return d.name }
@@ -41,7 +41,9 @@ func (d nativeDriver) New(cfg Config) (SandboxRunner, error) {
 func (d nativeDriver) probe(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	res, err := d.run(ctx, Config{}, []string{"/usr/bin/true"}, "")
+	res, err := d.run(ctx, Config{}, []string{"/usr/bin/true"}, "", func(cmd *exec.Cmd) (Result, error) {
+		return runNativeCommand(ctx, d.name, Config{}, cmd)
+	})
 	if err != nil {
 		return fmt.Errorf("%s sandbox unavailable: %w", d.name, err)
 	}
@@ -58,18 +60,11 @@ type nativeRunner struct {
 
 func (r nativeRunner) Driver() string { return r.driver.name }
 func (r nativeRunner) Run(ctx context.Context, argv, env []string, workdir string) (Result, error) {
-	if len(argv) == 0 || argv[0] == "" || strings.HasPrefix(argv[0], "-") {
-		return Result{}, fmt.Errorf("invalid sandbox executable")
-	}
-	// Do not expose a launcher to caller-controlled loader variables.
 	if len(env) != 0 {
 		return Result{}, fmt.Errorf("%s does not support environment overrides", r.Driver())
 	}
-	if r.cfg.WorkspaceDir != "" {
-		path, err := nativeWorkspace(r.cfg.WorkspaceDir)
-		if err != nil || path != r.cfg.WorkspaceDir {
-			return Result{}, fmt.Errorf("sandbox workspace no longer resolves to its approved location")
-		}
+	if err := r.validateInvocation(argv); err != nil {
+		return Result{}, err
 	}
 	limit := r.cfg.timeout()
 	if limit == 0 {
@@ -77,7 +72,44 @@ func (r nativeRunner) Run(ctx context.Context, argv, env []string, workdir strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	return r.driver.run(ctx, r.cfg, argv, workdir)
+	return r.driver.run(ctx, r.cfg, argv, workdir, func(cmd *exec.Cmd) (Result, error) {
+		return runNativeCommand(ctx, r.Driver(), r.cfg, cmd)
+	})
+}
+
+func (r nativeRunner) validateInvocation(argv []string) error {
+	if len(argv) == 0 || argv[0] == "" || strings.HasPrefix(argv[0], "-") {
+		return fmt.Errorf("invalid sandbox executable")
+	}
+	if r.cfg.WorkspaceDir != "" {
+		path, err := nativeWorkspace(r.cfg.WorkspaceDir)
+		if err != nil || path != r.cfg.WorkspaceDir {
+			return fmt.Errorf("sandbox workspace no longer resolves to its approved location")
+		}
+	}
+	return nil
+}
+
+// RunStdio uses exactly the same containment and setup cleanup as Run.
+// File-backed pipes avoid os/exec copying goroutines on cancellation.
+func (r nativeRunner) RunStdio(ctx context.Context, argv []string, workdir string, stdin, stdout *os.File) error {
+	if err := r.validateInvocation(argv); err != nil {
+		return err
+	}
+	if stdin == nil || stdout == nil {
+		return fmt.Errorf("stdio sandbox requires both pipes")
+	}
+	if limit := r.cfg.timeout(); limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
+	_, err := r.driver.run(ctx, r.cfg, argv, workdir, func(cmd *exec.Cmd) (Result, error) {
+		cmd.Stdin, cmd.Stdout = stdin, stdout
+		// Do not forward adapter diagnostics, which may contain credentials.
+		return Result{}, cmd.Run()
+	})
+	return err
 }
 
 func validateNativeConfig(c Config) error {

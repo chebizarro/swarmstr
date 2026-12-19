@@ -16,7 +16,7 @@ import (
 
 func init() { mustRegisterBackend(nativeDriver{name: "bwrap", run: runBwrap}) }
 
-func runBwrap(ctx context.Context, cfg Config, argv []string, workdir string) (Result, error) {
+func runBwrap(ctx context.Context, cfg Config, argv []string, workdir string, run func(*exec.Cmd) (Result, error)) (Result, error) {
 	// Use the system package, not an executable from the daemon's PATH or workspace.
 	const launcher = "/usr/bin/bwrap"
 	args := []string{"--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc", "--unshare-net", "--unshare-uts", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv",
@@ -69,7 +69,7 @@ func runBwrap(ctx context.Context, cfg Config, argv []string, workdir string) (R
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=" + nativePATH, "LANG=C"}
 	cmd.ExtraFiles = []*os.File{filter}
-	return runNativeCommand(ctx, "bwrap", cfg, cmd)
+	return run(cmd)
 }
 
 // Namespace isolation does not block filesystem Unix sockets in an approved

@@ -31,3 +31,14 @@ jobs:
 
       - name: Run parity gate suite
         run: bash ./scripts/ci-parity.sh
+
+  acp-interop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Editor ACP stdio fixtures and Nostr ACP regressions
+        run: go test -race ./internal/editoracp/... ./internal/acp/...

@@ -89,6 +89,7 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	addLazy(cliCommand{Name: "daemon", Summary: "daemon lifecycle management", Group: "Daemon Lifecycle"}, runDaemon)
 	addLazy(cliCommand{Name: "gw", Aliases: []string{"gateway"}, Summary: "gateway method passthrough", Group: "Gateway Passthrough"}, runGW)
 	addLazy(cliCommand{Name: "acp", Summary: "run and inspect ACP-backed coding agents", Group: "Gateway Passthrough", Details: []string{
+		"acp serve [--bootstrap PATH]  serve Zed Agent Client Protocol over stdio",
 		"acp dispatch --target-pubkey <pubkey> --instructions <text>",
 		"acp pipeline '{\"steps\":[...]}'",
 		"acp status",

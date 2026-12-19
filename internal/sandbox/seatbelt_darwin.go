@@ -27,7 +27,7 @@ const seatbeltProfile = `(version 1)
 
 func init() { mustRegisterBackend(nativeDriver{name: "seatbelt", run: runSeatbelt}) }
 
-func runSeatbelt(ctx context.Context, cfg Config, argv []string, workdir string) (Result, error) {
+func runSeatbelt(ctx context.Context, cfg Config, argv []string, workdir string, run func(*exec.Cmd) (Result, error)) (Result, error) {
 	scratch, err := os.MkdirTemp("/private/tmp", "metiq-seatbelt-")
 	if err != nil {
 		return Result{}, err
@@ -83,5 +83,5 @@ func runSeatbelt(ctx context.Context, cfg Config, argv []string, workdir string)
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", append([]string{"-p", profile, "-D", "SCRATCH=" + scratch, "-D", "WORKSPACE=" + workspace, "--"}, argv...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + nativePATH, "HOME=" + home, "TMPDIR=" + tmp, "LANG=C"}
-	return runNativeCommand(ctx, "seatbelt", cfg, cmd)
+	return run(cmd)
 }
