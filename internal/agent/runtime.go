@@ -391,6 +391,12 @@ func (r *ProviderRuntime) WithProvider(provider Provider) Runtime {
 	return &ProviderRuntime{provider: provider, tools: r.tools, lifecycle: r.lifecycle}
 }
 
+// IsolatedCompletion creates a tool-free runtime without the source runtime's
+// lifecycle hooks. Utility completions must not act on a backing session.
+func (r *ProviderRuntime) IsolatedCompletion() *ProviderRuntime {
+	return &ProviderRuntime{provider: r.provider, lifecycle: newRuntimeLifecycleState()}
+}
+
 // Filtered returns a Runtime that only permits tool calls in the allowed set.
 // If allowed is nil, all tools are permitted (equivalent to the original runtime).
 // A non-nil empty map means deny-all (strict fail-closed).
@@ -851,6 +857,7 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 		}
 		toolCtx := ContextWithToolPolicy(ctx, turn.ToolPolicy, turn.ToolPolicyAgentID)
 		execResult := executeSingleToolCall(toolCtx, tools, call, turn.SessionID, turn.TurnID, turn.ToolEventSink, turn.Trace, turn.HookInvoker)
+		trace.FileReceipt = execResult.FileReceipt
 		if strings.HasPrefix(execResult.Content, "error: ") {
 			trace.Error = strings.TrimPrefix(execResult.Content, "error: ")
 		} else {

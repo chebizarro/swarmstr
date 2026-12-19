@@ -261,17 +261,30 @@ func TestWorkflowRecoveryResumesPendingStepFromDocsStore(t *testing.T) {
 	if err := workflowStore.SaveRun(ctx, run); err != nil {
 		t.Fatalf("SaveRun: %v", err)
 	}
-	o, err := NewWorkflowOrchestrator(OrchestratorConfig{Store: workflowStore, Executor: exec})
+	completed := make(chan struct{})
+	o, err := NewWorkflowOrchestrator(OrchestratorConfig{
+		Store: workflowStore, Executor: exec,
+		OnRunTransition: func(id string, status WorkflowStatus) {
+			if id == run.RunID && status == WorkflowStatusCompleted {
+				close(completed)
+			}
+		},
+	})
 	if err != nil {
 		t.Fatalf("NewWorkflowOrchestrator: %v", err)
 	}
 	if err := o.RecoverNonTerminalRuns(ctx); err != nil {
 		t.Fatalf("RecoverNonTerminalRuns: %v", err)
 	}
-	waitForWorkflowTestCondition(t, time.Second, func() bool {
-		recovered, err := o.GetRun(ctx, run.RunID)
-		return err == nil && recovered.Status == WorkflowStatusCompleted && recovered.Steps[0].Status == StepStatusCompleted
-	})
+	select {
+	case <-completed:
+	case <-time.After(time.Second):
+		t.Fatal("workflow did not complete")
+	}
+	recovered, err := o.GetRun(ctx, run.RunID)
+	if err != nil || recovered.Status != WorkflowStatusCompleted || recovered.Steps[0].Status != StepStatusCompleted {
+		t.Fatalf("recovered run = %+v, err = %v", recovered, err)
+	}
 	exec.mu.Lock()
 	defer exec.mu.Unlock()
 	if len(exec.calls) != 1 || exec.calls[0] != "work" {
@@ -279,18 +292,101 @@ func TestWorkflowRecoveryResumesPendingStepFromDocsStore(t *testing.T) {
 	}
 }
 
-func waitForWorkflowTestCondition(t *testing.T, timeout time.Duration, ok func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if ok() {
-			return
+func TestWorkflowRunSnapshotsDuringExecution(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	checkpointed := make(chan error, 1)
+	release := make(chan struct{}, 1)
+	completed := make(chan struct{})
+	store := &memoryWorkflowStore{}
+	o, err := NewWorkflowOrchestrator(OrchestratorConfig{
+		Store: store,
+		Executor: workflowExecutorFunc(func(ctx context.Context, run *WorkflowRun, step *StepRun, _ *StepDefinition) error {
+			step.TaskID = "child"
+			step.Meta = map[string]any{"nested": []map[string]string{{"task": "child"}}}
+			handled, err := CheckpointWorkflowStep(ctx, step)
+			if !handled && err == nil {
+				err = fmt.Errorf("checkpoint not handled")
+			}
+			checkpointed <- err
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			step.Output = map[string]any{"nested": []string{"done"}}
+			return nil
+		}),
+		OnRunTransition: func(_ string, status WorkflowStatus) {
+			if status == WorkflowStatusCompleted {
+				close(completed)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.RegisterDefinition(ctx, WorkflowDefinition{
+		ID: "wf", Name: "workflow", Steps: []StepDefinition{{ID: "work", Type: StepTypeAgentTurn}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]any{"nested": []map[string]string{{"key": "original"}}}
+	started, err := o.StartRun(ctx, "wf", inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer close(release)
+	inputs["nested"].([]map[string]string)[0]["key"] = "caller"
+	started.Steps[0].StepID = "caller"
+	started.Inputs["nested"].([]map[string]string)[0]["key"] = "start snapshot"
+	select {
+	case err := <-checkpointed:
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(10 * time.Millisecond)
+	case <-ctx.Done():
+		t.Fatal("step did not checkpoint")
 	}
-	if !ok() {
-		t.Fatalf("condition not met within %s", timeout)
+	running, err := o.GetRun(ctx, started.RunID)
+	if err != nil {
+		t.Fatal(err)
 	}
+	listed := o.ListRuns(ctx, "wf", WorkflowStatusRunning)
+	if len(listed) != 1 || running.Steps[0].TaskID != "child" || running.Steps[0].Status != StepStatusRunning {
+		t.Fatalf("unexpected running state: %+v, listed %d", running.Steps, len(listed))
+	}
+	running.Steps[0].Meta["nested"].([]map[string]string)[0]["task"] = "get snapshot"
+	listed[0].Steps[0].Meta["nested"].([]map[string]string)[0]["task"] = "list snapshot"
+	release <- struct{}{}
+	select {
+	case <-completed:
+	case <-ctx.Done():
+		t.Fatal("workflow did not complete")
+	}
+	finished, err := o.GetRun(ctx, started.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finished.Status != WorkflowStatusCompleted || running.Status != WorkflowStatusRunning ||
+		finished.Steps[0].StepID != "work" ||
+		finished.Inputs["nested"].([]map[string]string)[0]["key"] != "original" ||
+		finished.Steps[0].Meta["nested"].([]map[string]string)[0]["task"] != "child" {
+		t.Fatalf("snapshots were not isolated: %+v", finished)
+	}
+	finished.Steps[0].Output["nested"].([]string)[0] = "caller"
+	if got := store.savedRuns[1].Steps[0]; got.Status != StepStatusRunning || got.TaskID != "child" {
+		t.Fatalf("persisted checkpoint = %+v", got)
+	}
+	if got := store.savedRuns[len(store.savedRuns)-1].Steps[0].Output["nested"].([]string)[0]; got != "done" {
+		t.Fatalf("persisted output = %q, want done", got)
+	}
+}
+
+type workflowExecutorFunc func(context.Context, *WorkflowRun, *StepRun, *StepDefinition) error
+
+func (f workflowExecutorFunc) ExecuteStep(ctx context.Context, run *WorkflowRun, step *StepRun, def *StepDefinition) error {
+	return f(ctx, run, step, def)
 }
 
 type workflowStateStore struct {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -20,11 +21,13 @@ import (
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/sessioncoord"
+	"metiq/internal/gateway/terminal"
 	userprofilespkg "metiq/internal/gateway/userprofiles"
 	gatewayws "metiq/internal/gateway/ws"
 	mcppkg "metiq/internal/mcp"
 	"metiq/internal/memory"
 	secretspkg "metiq/internal/secrets"
+	"metiq/internal/skills"
 	"metiq/internal/store/state"
 	"metiq/pkg/metiqclient"
 )
@@ -74,6 +77,30 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	}
 	mem.Add(state.MemoryDoc{MemoryID: "catalog-record", Text: "catalog memory"})
 	cfg.Extra["gateway"] = map[string]any{"sessionControl": map[string]any{"steeringEnabled": true}}
+	workspaceDir, cliHome, cliBinary := testCatalogTerminalCLI(t)
+	t.Setenv("METIQ_WORKSPACE", workspaceDir)
+	if err := os.WriteFile(filepath.Join(workspaceDir, "note.html"), []byte("<p>fixture</p>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Extra["workspace"] = map[string]any{"dir": workspaceDir}
+	g := cfg.Extra["gateway"].(map[string]any)
+	g["cliAgents"] = map[string]any{"enabled": true, "catalogs": map[string]any{"codex": map[string]any{"executable": cliBinary, "home": cliHome}}}
+	g["terminal"] = map[string]any{"enabled": true, "allowUnconfinedCatalog": true}
+	terminalManager := terminal.NewManager(terminal.Options{})
+	t.Cleanup(terminalManager.Shutdown)
+	cfg.Extra["extensions"] = map[string]any{"installs": map[string]any{"fixture-plugin": map[string]any{"source": "path", "installPath": workspaceDir, "version": "1.0.0"}}}
+	fixtureSkill := "---\nname: Catalog fixture\ndescription: Tests a fixture skill.\n---\n\nA catalog fixture skill.\n"
+	sourceDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sourceDir, "SKILL.md"), []byte(fixtureSkill), 0600); err != nil {
+		t.Fatal(err)
+	}
+	treeDigest, err := skills.SnapshotSkillTree(sourceDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Extra["skills"] = map[string]any{"libraryImports": map[string]any{"catalog-source": map[string]any{
+		"version": "1.0.0", "origin": "https://example.invalid", "mirrorDir": sourceDir, "sha256": treeDigest,
+	}}}
 	configState := newRuntimeConfigStore(cfg)
 	sessions, err := state.NewSessionStore(filepath.Join(t.TempDir(), "sessions.json"))
 	if err != nil {
@@ -86,6 +113,15 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	sharing := sessioncoord.New(repo, sessions)
+	if _, err := repo.PutSession(ctx, "catalog-move", state.SessionDoc{SessionID: "catalog-move"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.Put("catalog-move", state.SessionEntry{SessionID: "move-physical"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sharing.Dispatch(ctx, sessioncoord.DispatchRequest{Key: "catalog-move", Backend: "fixture-backend", ConnectionID: "fixture-owner"}); err != nil {
+		t.Fatal(err)
+	}
 	runs := newChatAbortRegistry()
 	steer := targetedSteering{runs: runs, sessions: sessions, sharing: sharing, docs: repo, config: configState}
 	var turn agent.Turn
@@ -98,6 +134,9 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	transcripts := state.NewTranscriptRepository(store, "catalog-fixture")
+	if _, err := transcripts.PutEntry(ctx, state.TranscriptEntryDoc{SessionID: "physical", EntryID: "reaction-message", Role: "user", Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
 	cronJobs := newCronRegistry()
 	cronJob := cronJobs.Add(methods.CronAddRequest{ID: "catalog-cron", Method: methods.MethodAgent})
 	cronRun := cronRunRecord{RunID: "catalog-run", JobID: cronJob.ID, Status: "error", Started: 123, SessionKey: "catalog-chat", TranscriptID: "catalog-transcript"}
@@ -107,21 +146,53 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	if err := cronJobs.retainRun(ctx, repo, cronJob, cronRun); err != nil {
 		t.Fatal(err)
 	}
+	companionRuntime, err := agent.NewProviderRuntime(agent.EchoProvider{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileID := hex.EncodeToString(id[:])
+	lib := sessionSkillLibrary(sessions)
+	fixture, err := lib.Save(ctx, skills.LibraryActor{Profile: profileID, Authority: func() error { return nil }}, skills.LibrarySaveRequest{Slug: "catalog-skill", Content: fixtureSkill}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	libraryID, libraryRevision := fixture.Entry.ID, fixture.Entry.Revision
+	saveParams, _ := json.Marshal(map[string]any{"slug": "catalog-saved", "content": fixtureSkill, "expectedRevision": nil})
 	paritySuccess := map[string]struct {
 		params, field string
 		value         any
 	}{
-		methods.MethodChatSteerNow:             {`{"sessionKey":"catalog-steer","sessionId":"physical","runId":"queued"}`, "status", "idle"},
-		methods.MethodChatPendingInputsOwn:     {`{"sessionKey":"catalog-steer","inputId":"retired"}`, "text", "only mine"},
-		methods.MethodChatPendingInputsDismiss: {`{"sessionKey":"catalog-steer","sessionId":"physical","inputIds":["discard"]}`, "dismissedIds", []any{"discard"}},
-		methods.MethodSessionsSteerTarget:      {`{"sessionKey":"catalog-steer"}`, "target", map[string]any{"sessionId": "physical", "runId": "live-run"}},
-		methods.MethodSessionsSteerActive:      {`{"sessionKey":"catalog-steer","sessionId":"physical","runId":"live-run","message":"steer","idempotencyKey":"new-input"}`, "status", "accepted"},
-		methods.MethodCronHistory:              {`{"id":"catalog-cron","runId":"catalog-run"}`, "messages.0.content", "catalog cron"},
-		methods.MethodCronAcknowledgeFailure:   {`{"id":"catalog-cron","failedAtMs":123}`, "acknowledgedAtMs", float64(123)},
-		methods.MethodMemoryGet:                {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
-		methods.MethodMemoryStatus:             {`{}`, "status", "ready"},
+		methods.MethodChatSteerNow:                 {`{"sessionKey":"catalog-steer","sessionId":"physical","runId":"queued"}`, "status", "idle"},
+		methods.MethodChatPendingInputsOwn:         {`{"sessionKey":"catalog-steer","inputId":"retired"}`, "text", "only mine"},
+		methods.MethodChatPendingInputsDismiss:     {`{"sessionKey":"catalog-steer","sessionId":"physical","inputIds":["discard"]}`, "dismissedIds", []any{"discard"}},
+		methods.MethodSessionsSteerTarget:          {`{"sessionKey":"catalog-steer"}`, "target", map[string]any{"sessionId": "physical", "runId": "live-run"}},
+		methods.MethodSessionsSteerActive:          {`{"sessionKey":"catalog-steer","sessionId":"physical","runId":"live-run","message":"steer","idempotencyKey":"new-input"}`, "status", "accepted"},
+		methods.MethodCronHistory:                  {`{"id":"catalog-cron","runId":"catalog-run"}`, "messages.0.content", "catalog cron"},
+		methods.MethodCronAcknowledgeFailure:       {`{"id":"catalog-cron","failedAtMs":123}`, "acknowledgedAtMs", float64(123)},
+		methods.MethodSessionReactionsList:         {`{"sessionKey":"catalog-steer"}`, "sessionId", "physical"},
+		methods.MethodSessionReactionsSet:          {`{"sessionKey":"catalog-steer","messageId":"reaction-message","emoji":"👍"}`, "messageId", "reaction-message"},
+		methods.MethodSessionsMove:                 {`{"key":"catalog-move","expected":{"generation":1,"environmentId":"fixture-backend","ownerEpoch":1},"target":{"kind":"gateway"}}`, "sessionId", "move-physical"},
+		methods.MethodSessionsCatalogStartTerminal: {fmt.Sprintf(`{"catalogId":"codex","agentId":"main","cwd":%q,"initialMessage":"fixture"}`, workspaceDir), "title", "codex"},
+		methods.MethodSessionsFilesStat:            {`{"sessionKey":"catalog-steer","files":[{"path":"note.html"}]}`, "sessionKey", "catalog-steer"},
+		methods.MethodSessionsFilesAssets:          {`{"sessionKey":"catalog-steer","path":"note.html","refs":[]}`, "assets", []any{}},
+		methods.MethodSessionsFilesDownload:        {`{"sessionKey":"catalog-steer","path":"note.html"}`, "filename", "note.html"},
+		methods.MethodSessionsFilesPreview:         {`{"sessionKey":"catalog-steer","path":"note.html","html":"<p>fixture</p>","allowScripts":false}`, "status", "ready"},
+		methods.MethodSessionsFilesPreviewRelease:  {`{"sessionKey":"catalog-steer","path":"note.html","previewId":"not-owned"}`, "released", false},
+		methods.MethodPluginsInspect:               {`{"pluginId":"fixture-plugin"}`, "ok", true},
+		methods.MethodSessionsCompanionAsk:         {`{"sessionKey":"catalog-steer","question":"fixture?"}`, "answer", "ack: fixture?"},
+		methods.MethodSessionsCompanionState:       {`{"sessionKey":"catalog-steer"}`, "defaultModel", nil},
+		methods.MethodSessionsCompanionReset:       {`{"sessionKey":"catalog-steer"}`, "ok", true},
+		methods.MethodSkillsLibraryList:            {`{}`, "profileId", profileID},
+		methods.MethodSkillsLibraryRead:            {fmt.Sprintf(`{"skillId":%q,"revision":%q}`, libraryID, libraryRevision), "content", fixtureSkill},
+		methods.MethodSkillsLibrarySave:            {string(saveParams), "state", "published"},
+		methods.MethodSkillsLibraryMutate:          {fmt.Sprintf(`{"skillId":%q,"expectedRevision":%q,"action":"share"}`, libraryID, libraryRevision), "state", "published"},
+		methods.MethodSkillsLibraryActivate:        {fmt.Sprintf(`{"sessionKey":"catalog-steer","skillId":%q,"revision":%q,"action":"attach"}`, libraryID, libraryRevision), "sessionActivation", "next-turn"},
+		methods.MethodSkillsLibraryImport:          {`{"slug":"catalog-imported","source":{"kind":"clawhub","slug":"catalog-source","version":"1.0.0"}}`, "state", "published"},
+		methods.MethodSkillsLibraryUpload:          {fmt.Sprintf(`{"action":"begin","slug":"catalog-upload","sizeBytes":1,"sha256":%q}`, treeDigest), "offset", float64(0)},
+		methods.MethodMemoryGet:                    {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
+		methods.MethodMemoryStatus:                 {`{}`, "status", "ready"},
 	}
-	h := newControlRPCHandler(controlRPCDeps{cronJobs: cronJobs, sessionCoordinator: sharing, sessionStore: sessions, chatCancels: runs, memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: configState, docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
+	h := newControlRPCHandler(controlRPCDeps{agentRuntime: companionRuntime, terminalManager: terminalManager, cronJobs: cronJobs, sessionCoordinator: sharing, sessionStore: sessions, chatCancels: runs, memoryIndex: mem, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: configState, docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
 	names := gatewayWSMethods(cfg)
 	descriptors := methods.MethodDescriptors(names)
 	var dispatched atomic.Int64
@@ -146,9 +217,9 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	dial := func(tb *testing.T, role, scope string) *metiqclient.Client {
+	dial := func(tb *testing.T, role, scope string, additional ...string) *metiqclient.Client {
 		tb.Helper()
-		c, err := metiqclient.Dial(ctx, metiqclient.Options{Endpoint: "ws://" + rt.Addr() + "/ws", Client: metiqclient.ClientMetadata{ID: "metiq-catalog-test", Version: "test", Mode: "cli", Platform: "test"}, Role: role, Scopes: []string{scope}, DeviceSigner: signer, Credentials: func(context.Context) (metiqclient.Credentials, error) {
+		c, err := metiqclient.Dial(ctx, metiqclient.Options{Endpoint: "ws://" + rt.Addr() + "/ws", Client: metiqclient.ClientMetadata{ID: "metiq-catalog-test", Version: "test", Mode: "cli", Platform: "test"}, Role: role, Scopes: append([]string{scope}, additional...), DeviceSigner: signer, Credentials: func(context.Context) (metiqclient.Credentials, error) {
 			return metiqclient.Credentials{Token: "catalog-test-token"}, nil
 		}})
 		if err != nil {
@@ -196,7 +267,9 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 			if d.Scope == protocol.MethodScopeNode {
 				denial = "METHOD_NODE_ROLE_REQUIRED"
 			}
-			if d.Scope == protocol.MethodScopeDynamic {
+			if d.Name == methods.MethodSessionsMove {
+				client = dial(t, "operator", protocol.MethodScopeOperatorAdmin, protocol.MethodScopeOperatorWrite)
+			} else if d.Scope == protocol.MethodScopeDynamic {
 				denied = node
 				denial = "METHOD_OPERATOR_ROLE_REQUIRED"
 			}

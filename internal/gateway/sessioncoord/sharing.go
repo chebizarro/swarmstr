@@ -586,9 +586,19 @@ func (s *Service) DropConnection(connectionID string) {
 // always allowed; admins see everything.
 func (s *Service) AllowEventDelivery(actor Actor, event string, payload any) bool {
 	switch event {
-	case EventSessionSharing, EventSessionSuggestion, EventSessionTyping:
+	case EventSessionSharing, EventSessionSuggestion, EventSessionTyping, EventSessionReaction:
 	default:
 		return true
+	}
+	if event == EventSessionReaction {
+		p, ok := payload.(ReactionEvent)
+		if !ok || s == nil || s.store == nil {
+			return false
+		}
+		entry, ok := s.store.Get(p.SessionKey)
+		if !ok || entry.SessionID != p.SessionID {
+			return false
+		}
 	}
 	if s == nil || s.repo == nil || actor.Admin {
 		return true
@@ -625,6 +635,8 @@ func (s *Service) AllowEventDelivery(actor Actor, event string, payload any) boo
 
 func collaborationEventScope(event string, payload any) (sessionKey, authorID string) {
 	switch p := payload.(type) {
+	case ReactionEvent:
+		return p.SessionKey, p.Actor.ID
 	case SessionSharingEventPayload:
 		return p.SessionKey, ""
 	case SessionSuggestionEventPayload:
@@ -656,4 +668,27 @@ func (s *Service) WithSessionWriteAccess(ctx context.Context, key string, actor 
 		}
 	}
 	return action()
+}
+
+// WithSessionReadAccess fences a projection against changes to sharing policy.
+// The callback must not call back into the coordinator.
+func (s *Service) WithSessionReadAccess(ctx context.Context, key string, actor Actor, project func() error) error {
+	if s == nil || s.repo == nil || key == "" {
+		return ErrForbidden
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !actor.Admin {
+		doc, err := s.sharingDocLocked(ctx, key)
+		if err != nil {
+			return err
+		}
+		if normalizeVisibility(doc.Visibility) == VisibilityDraft && !canManageSharing(s.resolveRoleLocked(ctx, key, doc, actor)) {
+			return state.ErrNotFound
+		}
+	}
+	return project()
 }

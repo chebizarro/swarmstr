@@ -23,3 +23,7 @@ vectors = executable('metiq-vectors', 'tests/vectors.c', dependencies: client_de
 test('gateway-v4 vectors and codec', vectors, args: meson.project_source_root() / contract)
 worker = executable('metiq-conformance', 'tests/worker.c',
   dependencies: [client_dep, dependency('gio-unix-2.0')])
+
+if get_option('relay_chat').enabled()
+  subdir('src/relaychat')
+endif

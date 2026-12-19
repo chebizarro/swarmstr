@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [.library(name: "MetiqKit", targets: ["MetiqKit"])],
     targets: [
-        .target(name: "MetiqKit"),
+        .target(name: "MetiqKit", exclude: ["RelayChat/README.md"]),
         .executableTarget(name: "MetiqApp", dependencies: ["MetiqKit"]),
         .testTarget(name: "MetiqAppTests", dependencies: ["MetiqApp", "MetiqKit"]),
         .executableTarget(name: "MetiqConformance", dependencies: ["MetiqKit"]),

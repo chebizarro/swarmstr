@@ -22,6 +22,7 @@ var skillDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // SkillSource pins the selected tree independently of the transport.
 type SkillSource struct {
 	Kind, Origin, Name, Revision, Digest string
+	MirrorDir                            string // optional operator-managed mirror of the exact ClawHub release
 	PolicyCommand                        string // optional operator-configured before_install executable
 	// Verify is an optional managed pre-activation policy. Errors deny activation.
 	Verify func(context.Context, skills.InstallRecord) error
@@ -114,6 +115,13 @@ func materializeSkill(ctx context.Context, s SkillSource, tmp string) (dir, orig
 	case "marketplace":
 		return marketplaceSkill(ctx, tmp, s)
 	case "clawhub":
+		if s.MirrorDir != "" {
+			origin, err := publicSkillOrigin(s.Origin)
+			if err != nil || !filepath.IsAbs(s.MirrorDir) || !skillToken.MatchString(s.Revision) || strings.EqualFold(s.Revision, "latest") {
+				return "", "", "", fmt.Errorf("invalid pinned ClawHub mirror")
+			}
+			return s.MirrorDir, origin.String() + "#" + s.Name, s.Revision, nil
+		}
 		return NewClawHubClient(s.Origin, nil).stageSkill(ctx, tmp, s.Name, s.Revision)
 	default:
 		return "", "", "", fmt.Errorf("unsupported skill source %q", s.Kind)

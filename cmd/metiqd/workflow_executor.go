@@ -47,11 +47,6 @@ func newWorkflowExecutor(svc *daemonServices) *workflowExecutor {
 		sessionStore: svc.session.sessionStore,
 		now:          time.Now,
 	}
-	if svc.tasks.workflowStore != nil {
-		e.persistStep = func(ctx context.Context, run *taskspkg.WorkflowRun) error {
-			return svc.tasks.workflowStore.SaveRun(ctx, run)
-		}
-	}
 	return e
 }
 
@@ -182,7 +177,7 @@ func (e *workflowExecutor) finishSynchronousChildRun(ctx context.Context, wfRun 
 	if callErr != nil {
 		return callErr
 	}
-	if err := e.persistLinkedStep(ctx, wfRun); err != nil {
+	if err := e.persistLinkedStep(ctx, wfRun, step); err != nil {
 		return err
 	}
 	return nil
@@ -260,10 +255,13 @@ func (e *workflowExecutor) linkStepRun(ctx context.Context, run *taskspkg.Workfl
 	}
 	step.Meta["task_id"] = step.TaskID
 	step.Meta["run_id"] = step.RunID
-	return e.persistLinkedStep(ctx, run)
+	return e.persistLinkedStep(ctx, run, step)
 }
 
-func (e *workflowExecutor) persistLinkedStep(ctx context.Context, run *taskspkg.WorkflowRun) error {
+func (e *workflowExecutor) persistLinkedStep(ctx context.Context, run *taskspkg.WorkflowRun, step *taskspkg.StepRun) error {
+	if handled, err := taskspkg.CheckpointWorkflowStep(ctx, step); handled {
+		return err
+	}
 	if e.persistStep == nil || run == nil {
 		return nil
 	}

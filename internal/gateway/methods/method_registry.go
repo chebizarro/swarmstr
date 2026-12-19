@@ -272,7 +272,9 @@ var adminDispatchRegistry = []struct {
 		// Plugin-surface long tail (swarmstr-zzin). Control-RPC tooling
 		// surface only; merged installed/loaded listing + config-backed
 		// enable toggle + manager reload + durable plugin.approval.* ledger.
-		MethodPluginsList,
+		MethodSkillsLibraryList, MethodSkillsLibraryRead, MethodSkillsLibrarySave, MethodSkillsLibraryMutate,
+		MethodSkillsLibraryActivate, MethodSkillsLibraryImport, MethodSkillsLibraryUpload,
+		MethodPluginsList, MethodPluginsInspect,
 		MethodPluginsSearch,
 		MethodPluginsSetEnabled,
 		MethodPluginsRefresh,
@@ -319,11 +321,11 @@ var adminDispatchRegistry = []struct {
 		MethodSessionsReset,
 		MethodSessionsDelete,
 		MethodSessionsCompact,
-		MethodSessionsFilesList,
+		MethodSessionsFilesList, MethodSessionsFilesStat, MethodSessionsFilesDownload, MethodSessionsFilesAssets, MethodSessionsFilesPreview, MethodSessionsFilesPreviewRelease,
 		MethodSessionsFilesGet,
 		MethodSessionsFilesSet,
 		MethodSessionsFilesReveal,
-		MethodSessionsCatalogList,
+		MethodSessionsCatalogList, MethodSessionsCompanionAsk, MethodSessionsCompanionState, MethodSessionsCompanionReset, MethodSessionsCatalogStartTerminal,
 		MethodSessionsCatalogRead,
 		MethodSessionsCatalogContinue,
 		MethodSessionsCatalogArchive,
@@ -336,7 +338,7 @@ var adminDispatchRegistry = []struct {
 		MethodSessionsRewind,
 		MethodSessionsFork,
 		MethodSessionsSearch,
-		MethodSessionsDispatch,
+		MethodSessionsDispatch, MethodSessionsMove,
 		MethodSessionsReclaim,
 		MethodSessionsGroupsList,
 		MethodSessionsGroupsDefaults,
@@ -406,6 +408,7 @@ var adminDispatchRegistry = []struct {
 	{AdminDispatchSystem, []string{
 		MethodSupportedMethods,
 		MethodDiagnosticsCapabilities,
+		MethodSessionReactionsList, MethodSessionReactionsSet,
 		MethodChatSteerNow, MethodChatPendingInputsOwn, MethodChatPendingInputsDismiss, MethodSessionsSteerTarget, MethodSessionsSteerActive,
 		MethodHealth,
 		// Metiq-native first-run onboarding. These names are intentionally not
