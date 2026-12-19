@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"metiq/internal/extensions/channelmedia"
 	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
@@ -51,7 +52,7 @@ func (p *Plugin) ConfigSchema() map[string]any {
 }
 
 func (p *Plugin) Capabilities() sdk.ChannelCapabilities {
-	return sdk.ChannelCapabilities{Typing: true, Reactions: true, Threads: true, MultiAccount: true}
+	return sdk.ChannelCapabilities{Typing: true, Reactions: true, MultiAccount: true, Media: true, DirectTextMedia: true}
 }
 
 func (p *Plugin) GatewayMethods() []sdk.GatewayMethod {
@@ -347,6 +348,47 @@ func (b *bot) Send(ctx context.Context, text string) error {
 	defer b.clearTypingIfActive(ctx, to)
 	_, err = bridgePost(ctx, b.httpClient, b.account, "messages", map[string]any{"to": to, "text": text})
 	return err
+}
+
+// SendMedia sends staged attachments to the bridge as bounded bytes, never
+// as a URL or a filesystem path the bridge would have to dereference.
+func (b *bot) SendMedia(ctx context.Context, payload sdk.DirectTextMediaPayload) error {
+	const maxBytes = 1 << 20
+	if err := channelmedia.Validate(payload.Media, channels.MediaLimits{MaxBytes: maxBytes}); err != nil {
+		return err
+	}
+	to := strings.TrimSpace(payload.To)
+	if to == "" {
+		var err error
+		to, err = b.target(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if len(payload.Media) == 0 {
+		return b.Send(sdk.WithChannelReplyTarget(ctx, to), payload.Text)
+	}
+	defer b.clearTypingIfActive(ctx, to)
+	for i, item := range payload.Media {
+		data, name, _, err := channelmedia.ReadLocalFile(item, maxBytes)
+		if err != nil {
+			return fmt.Errorf("whatsappweb: media[%d]: %w", i, err)
+		}
+		if len(data) == 0 {
+			return fmt.Errorf("whatsappweb: media[%d] is empty", i)
+		}
+		caption := ""
+		if i == 0 {
+			caption = payload.Text
+		}
+		_, err = bridgePost(ctx, b.httpClient, b.account, "messages/media", map[string]any{
+			"to": to, "caption": caption, "filename": name, "mime": http.DetectContentType(data), "data_base64": data,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *bot) SendInThread(ctx context.Context, threadID, text string) error {

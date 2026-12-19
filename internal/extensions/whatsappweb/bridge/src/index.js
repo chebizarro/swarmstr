@@ -9,6 +9,7 @@ import makeWASocket, {
   useMultiFileAuthState,
 } from "baileys";
 import { WebSocketServer } from "ws";
+import { documentMessage } from "./media.js";
 import {
   decodeRef,
   encodeRef,
@@ -225,6 +226,12 @@ class AccountSession {
     return { message_id: result?.key?.id || "", chat_jid: jid };
   }
 
+  async sendDocument(input) {
+    const jid = normalizeTarget(input.to);
+    const result = await this.requireSocket().sendMessage(jid, documentMessage(input));
+    return { message_id: result?.key?.id || "", chat_jid: jid };
+  }
+
   async typing(input) {
     const jid = normalizeTarget(input.to);
     await this.requireSocket().sendPresenceUpdate(input.typing ? "composing" : "paused", jid);
@@ -319,12 +326,12 @@ function reply(response, status, payload) {
   response.end(raw);
 }
 
-async function readJSON(request) {
+async function readJSON(request, limit) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 64 * 1024) throw new Error("request body exceeds 65536 bytes");
+    if (size > limit) throw new Error(`request body exceeds ${limit} bytes`);
     chunks.push(chunk);
   }
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
@@ -354,7 +361,7 @@ const server = http.createServer(async (request, response) => {
     if (!authorized(request)) return reply(response, 401, { ok: false, error: { code: "unauthorized", message: "bridge authentication required" } });
     const parsed = route(new URL(request.url, "http://bridge").pathname);
     if (!parsed || request.method !== "POST") return reply(response, 404, { ok: false, error: { code: "not_found", message: "unknown route" } });
-    const body = await readJSON(request);
+    const body = await readJSON(request, parsed.operation === "messages/media" ? 2 * 1024 * 1024 : 64 * 1024);
     const session = sessionFor(parsed.accountId, body.config || {});
     const input = body.input || {};
     let result;
@@ -362,6 +369,7 @@ const server = http.createServer(async (request, response) => {
       case "session/start": await session.start(); result = session.status(); break;
       case "session/stop": await session.stop(); result = session.status(); break;
       case "messages": result = await session.send(input); break;
+      case "messages/media": result = await session.sendDocument(input); break;
       case "typing": result = await session.typing(input); break;
       case "reactions": result = await session.react(input); break;
       case "auth/status": result = session.status(); break;

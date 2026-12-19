@@ -30,10 +30,10 @@ func TestAdapterConformance(t *testing.T) {
 	next.EventID, next.Text = barrier.EventID, barrier.Text
 	conformtest.RunStream(t, conformtest.StreamFixture{
 		Plugin: &Plugin{}, Config: map[string]any{"bridge_url": g.URL, "account_id": "fixture"},
-		Capabilities: sdk.ChannelCapabilities{Typing: true, Reactions: true, Threads: true, MultiAccount: true},
+		Capabilities: sdk.ChannelCapabilities{Typing: true, Reactions: true, MultiAccount: true, Media: true, DirectTextMedia: true},
 		Want:         want, Barrier: &next, Deliver: g.Deliver, Closed: g.Closed,
 		Exercise: g.Exercise(map[string][]conformtest.Request{
-			"thread":  {{Method: "POST", Path: base + "/messages", BodyContains: `"to":"room@g.us"`, Response: `{"ok":true}`}},
+			"media":   {{Method: "POST", Path: base + "/messages/media", BodyContains: `"data_base64":"Zml4dHVyZS1tZWRpYQ=="`, Response: `{"ok":true}`}},
 			"typing":  {{Method: "POST", Path: base + "/typing", BodyContains: `"typing":true`, Response: `{"ok":true}`}},
 			"send":    {{Method: "POST", Path: base + "/messages", BodyContains: conformtest.Text, Response: `{"ok":true}`}},
 			"react":   {{Method: "POST", Path: base + "/reactions", BodyContains: `"message_ref":"ref-1","remove":false`, Response: `{"ok":true}`}},

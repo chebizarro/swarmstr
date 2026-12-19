@@ -26,7 +26,8 @@ func TestChannelConformance(t *testing.T) {
 			req.Header.Set("X-Line-Signature", signBody("test-secret", []byte(payload)))
 			return req
 		},
-		Want: sdk.InboundChannelMessage{SenderID: "user", Text: "hello", EventID: "msg", CreatedAt: 1712300100},
-		Send: []ct.Request{{Method: "POST", Path: "/v2/bot/message/push", BodyContains: ct.Text, Response: `{}`}},
+		Typing: []ct.Request{{Method: "POST", Path: "/v2/bot/chat/loading/start", BodyContains: `"loadingSeconds":5`, Response: `{}`}},
+		Want:   sdk.InboundChannelMessage{SenderID: "user", Text: "hello", EventID: "msg", CreatedAt: 1712300100},
+		Send:   []ct.Request{{Method: "POST", Path: "/v2/bot/message/push", BodyContains: ct.Text, Response: `{}`}},
 	})
 }
