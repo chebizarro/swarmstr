@@ -3,24 +3,31 @@
   "generated_for": "metiq CLI parity",
   "reference": {
     "project": "openclaw",
-    "revision": "c7cf49ec346d0d2f21627ae6429f775252d9eec2",
+    "revision": "6462ce248aba93d1c858816d05a02969c28e2b1c",
     "files": {
-      "src/cli/program/core-command-descriptors.ts": "04c5cf580b5beb25e069af922948f2e62933f02f323d60cc8ca1a0a06aa4f07f",
-      "src/cli/program/subcli-descriptors.ts": "13daadee3f5a070cddbef2310b958f3b7e542822e64d7600ee393b190eb58e26"
+      "src/cli/command-catalog-types.ts": "a7cda1da10a12a2f9668f1313d0fe347754bfc2676d9f577612abd6c319a698c",
+      "src/cli/command-catalog.ts": "7e4862ebd5b51723af217010e273024ab3c57681b46b44d53ab330d134cfa5ca",
+      "src/cli/command-path-policy.ts": "58a7b60fd2d34011fed3ba86e8c0530e585476d47f5033e253b0c3a17305017a",
+      "src/cli/command-registration-policy.ts": "109006484f7ac1e2db8f8a7082f1f500fa337c6d0aa267c0b5aea356026167a1",
+      "src/cli/command-startup-policy.ts": "42d1c0cbe360ed4435d41d61f6d1a9cc601be1a118d408953b30f3ba83ba6a6d",
+      "src/cli/program/command-group-descriptors.ts": "5d21e44c84935f85ed20ebb8e858a7ece7c5574a2bc20124dfe8403ebd10d4c4",
+      "src/cli/program/core-command-descriptors.ts": "9174f9ad4de06544a34ddbc0b62c009ecd70d0688e61d9a5836c2ae102a33811",
+      "src/cli/program/subcli-command-metadata.ts": "b94a9cf30d425253c25feb13b5c6958dcf54c9019086f78187fdd40689a28379",
+      "src/cli/program/subcli-descriptors.ts": "a5006409c6ab29cc002122f4d5cd64c10f77ea3a3e628a6aa20e1280f5f1b8d3"
     }
   },
-  "captured_at": "2026-08-31",
+  "captured_at": "2026-12-18",
   "status_values": [
     "implemented",
     "deviation",
     "missing"
   ],
   "summary": {
-    "openclaw_command_count": 70,
+    "openclaw_command_count": 72,
     "status_counts": {
-      "deviation": 14,
-      "implemented": 39,
-      "missing": 17
+      "deviation": 16,
+      "implemented": 35,
+      "missing": 21
     }
   },
   "groups": [
@@ -55,10 +62,10 @@
       "metiq_entry": "cmd/metiq/registry.go"
     },
     {
-      "name": "claws",
+      "name": "templates",
       "reference_source": "core",
-      "status": "deviation",
-      "rationale": "Experimental OpenClaw Claws are an OpenClaw-specific package concept and are not exposed as a Metiq command group."
+      "status": "missing",
+      "rationale": "Template authoring and installation have no matching top-level command."
     },
     {
       "name": "backup",
@@ -70,13 +77,19 @@
       "name": "database",
       "reference_source": "core",
       "status": "missing",
-      "rationale": "OpenClaw database maintenance has no Metiq root command group."
+      "rationale": "No top-level database compatibility, ownership or migration utility."
     },
     {
       "name": "migrate",
       "reference_source": "core",
       "status": "implemented",
       "metiq_entry": "cmd/metiq/registry.go"
+    },
+    {
+      "name": "storage",
+      "reference_source": "core",
+      "status": "missing",
+      "rationale": "No top-level storage-location management command."
     },
     {
       "name": "doctor",
@@ -87,10 +100,10 @@
     {
       "name": "triage",
       "reference_source": "core",
-      "status": "implemented",
+      "status": "deviation",
       "metiq_command": "diagnostics",
-      "metiq_entry": "cmd/metiq/registry.go",
-      "rationale": "Exact triage alias dispatches to the sanitized diagnostics bundle command."
+      "metiq_entry": "cmd/metiq/diagnostics_cmd.go",
+      "rationale": "Alias for local diagnostics export; does not launch a repair coding agent."
     },
     {
       "name": "dashboard",
@@ -165,12 +178,6 @@
       "metiq_entry": "cmd/metiq/registry.go"
     },
     {
-      "name": "tasks",
-      "reference_source": "core",
-      "status": "implemented",
-      "metiq_entry": "cmd/metiq/registry.go"
-    },
-    {
       "name": "acp",
       "reference_source": "subcli",
       "status": "implemented",
@@ -179,10 +186,10 @@
     {
       "name": "gateway",
       "reference_source": "subcli",
-      "status": "implemented",
+      "status": "deviation",
       "metiq_command": "gw",
       "metiq_entry": "cmd/metiq/registry.go",
-      "rationale": "Exact gateway alias dispatches to the gw passthrough command."
+      "rationale": "Metiq names the generic gateway passthrough group gw; daemon lifecycle remains a separate daemon group."
     },
     {
       "name": "daemon",
@@ -215,10 +222,16 @@
       "rationale": "ClawHub promotional-offer discovery is OpenClaw marketplace infrastructure."
     },
     {
+      "name": "tools",
+      "reference_source": "subcli",
+      "status": "missing",
+      "rationale": "Learned-tool usage management has no matching top-level command."
+    },
+    {
       "name": "telemetry",
       "reference_source": "subcli",
       "status": "missing",
-      "rationale": "No exact Metiq telemetry command group is registered."
+      "rationale": "No matching anonymous usage telemetry management command."
     },
     {
       "name": "infer",
@@ -241,10 +254,10 @@
     {
       "name": "exec-approvals",
       "reference_source": "subcli",
-      "status": "implemented",
+      "status": "deviation",
       "metiq_command": "approvals",
       "metiq_entry": "cmd/metiq/registry.go",
-      "rationale": "Exact exec-approvals alias dispatches to approval management."
+      "rationale": "OpenClaw alias; Metiq exposes the same operator area as approvals."
     },
     {
       "name": "exec-policy",
@@ -271,6 +284,12 @@
       "rationale": "OpenClaw durable local users/email aliases differ from Metiq's Nostr identity model."
     },
     {
+      "name": "id",
+      "reference_source": "subcli",
+      "status": "deviation",
+      "rationale": "OpenClaw ID remote access is outside Metiq’s Nostr-based identity contract."
+    },
+    {
       "name": "node",
       "reference_source": "subcli",
       "status": "deviation",
@@ -280,7 +299,7 @@
       "name": "connect",
       "reference_source": "subcli",
       "status": "missing",
-      "rationale": "No exact Metiq connect command group is registered."
+      "rationale": "Node enrollment commands do not implement the foreground OpenClaw node client."
     },
     {
       "name": "worker",
@@ -293,12 +312,6 @@
       "reference_source": "subcli",
       "status": "implemented",
       "metiq_entry": "cmd/metiq/sandbox_cmd.go"
-    },
-    {
-      "name": "fleet",
-      "reference_source": "subcli",
-      "status": "deviation",
-      "rationale": "OpenClaw tenant-cell fleet provisioning differs from Metiq's Nostr-native agent and Soul Factory lifecycle."
     },
     {
       "name": "worktrees",
@@ -322,7 +335,7 @@
       "name": "resume",
       "reference_source": "subcli",
       "status": "missing",
-      "rationale": "No exact Metiq resume command group is registered."
+      "rationale": "Session listing and export do not resume an interactive terminal conversation."
     },
     {
       "name": "terminal",
@@ -347,8 +360,8 @@
       "reference_source": "subcli",
       "status": "implemented",
       "metiq_command": "cron",
-      "metiq_entry": "cmd/metiq/registry.go",
-      "rationale": "Exact automations alias dispatches to Metiq cron management."
+      "metiq_entry": "cmd/metiq/cron_cmd.go",
+      "rationale": "Registry alias for cron; upstream feature coverage is not implied."
     },
     {
       "name": "dns",
@@ -391,6 +404,12 @@
       "reference_source": "subcli",
       "status": "implemented",
       "metiq_entry": "cmd/metiq/registry.go"
+    },
+    {
+      "name": "pair",
+      "reference_source": "subcli",
+      "status": "missing",
+      "rationale": "Browser pairing-code approval is not exposed by a matching Metiq CLI command."
     },
     {
       "name": "clawbot",
