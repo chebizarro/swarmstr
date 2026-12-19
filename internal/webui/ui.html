@@ -1354,11 +1354,18 @@ const TOKEN   = '{{.Token}}';
   const operatorRoutes = {
     activity: ['Activity / logs / debug', ['cron.result', 'task', 'sessions.changed'], [
       ['Gateway status', 'status.get', null, ['version', 'uptime_ms']],
+      ['Runtime diagnostics', 'diagnostics.capabilities', null, [
+        'process.version', 'process.platform', 'process.arch', 'execution.profile',
+        'capabilities.executableMemory.state', 'capabilities.codeGenerationFromStrings.state',
+        'capabilities.interpreter.state', 'capabilities.debugger.state', 'capabilities.cpuProfiling.state',
+        'capabilities.heapSampling.state', 'capabilities.heapSnapshot.state', 'nativeCompatibility.qualification',
+      ]],
       ['Recent logs (snapshot)', 'logs.tail', 'lines', [], { limit: 50 }],
     ]],
     providers: ['Providers / secrets', ['config.updated'], [
       ['Provider status', 'models.authStatus', 'providers', ['provider', 'model', 'configured', 'authenticated', 'authMethod', 'source', 'enabled']],
       ['Stored secret references', 'secrets.store.list', 'entries', ['name', 'kind']],
+      ['MCP OAuth status', 'mcp.authStatus', 'servers', ['serverName', 'state']],
     ]],
     plugins: ['Plugins', ['plugin.surface.changed'], [
       ['Installed plugins', 'plugins.list', 'plugins', ['id', 'name', 'enabled', 'loaded', 'version']],
@@ -1414,7 +1421,7 @@ const TOKEN   = '{{.Token}}';
 
   function operatorFields(record, fields) {
     return fields.flatMap(key => {
-      const value = record && record[key];
+      const value = key.split('.').reduce((field, part) => field?.[part], record);
       return ['string', 'number', 'boolean'].includes(typeof value) ? [[key, value]] : [];
     });
   }

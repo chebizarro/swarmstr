@@ -173,6 +173,27 @@ test('operator panels enforce scopes, project only secret references and suppres
   assert.match(f.msgs.textContent, /Unsupported by this gateway/);
 });
 
+test('diagnostics and MCP auth status render only their allowlisted fields', async () => {
+  const f = fixture();
+  f.ui.connect();
+  const s = f.sockets[0];
+  await s.reply(await hello(s, [
+    { name: 'diagnostics.capabilities', scope: 'operator.read' }, { name: 'mcp.authStatus', scope: 'operator.read' },
+  ]), {});
+  const activity = f.ui.openManagementView('activity');
+  await s.reply(s.request('diagnostics.capabilities'), {
+    process: { platform: 'darwin', arch: 'arm64' }, capabilities: { cpuProfiling: { state: 'unavailable', reason: 'private-detail' } },
+  });
+  await activity;
+  assert.match(f.msgs.textContent, /darwin.*arm64.*unavailable/);
+  assert.doesNotMatch(f.msgs.textContent, /private-detail/);
+  const providers = f.ui.openManagementView('providers');
+  await s.reply(s.request('mcp.authStatus'), { servers: [{ serverName: 'docs', state: 'authorized', accessToken: 'private-token' }] });
+  await providers;
+  assert.match(f.msgs.textContent, /docs.*authorized/);
+  assert.doesNotMatch(f.msgs.textContent, /private-token/);
+});
+
 test('route exit removes its subscriptions and rejects late replies; canvas is sandboxed', async () => {
   const f = fixture();
   f.ui.connect();
