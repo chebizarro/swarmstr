@@ -337,6 +337,7 @@ type SubagentSpawnedEvent struct {
 }
 type SubagentEndedEvent struct {
 	BaseEvent
+	RunID         string         `json:"run_id,omitempty"`
 	ParentAgentID string         `json:"parent_agent_id,omitempty"`
 	SubagentID    string         `json:"subagent_id,omitempty"`
 	Outcome       string         `json:"outcome,omitempty"`

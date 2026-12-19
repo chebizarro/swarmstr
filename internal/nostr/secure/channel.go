@@ -3,6 +3,7 @@ package secure
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"metiq/internal/plugins/sdk"
@@ -115,16 +116,26 @@ func (p *EncryptedChannelPlugin) Connect(
 	cfg map[string]any,
 	onMessage func(sdk.InboundChannelMessage),
 ) (sdk.ChannelHandle, error) {
+	return ConnectEncryptedChannel(ctx, channelID, cfg, p.secrets, p.ChannelPlugin.Connect, onMessage)
+}
+
+// ConnectEncryptedChannel applies the same E2E policy to standard Connect and
+// to account lifecycle providers with their own start method.
+func ConnectEncryptedChannel(
+	ctx context.Context, channelID string, cfg map[string]any, resolver SecretResolver,
+	connect func(context.Context, string, map[string]any, func(sdk.InboundChannelMessage)) (sdk.ChannelHandle, error),
+	onMessage func(sdk.InboundChannelMessage),
+) (sdk.ChannelHandle, error) {
 	privKey, _ := cfg["e2e_private_key"].(string)
 	peerPubKey, _ := cfg["e2e_peer_pubkey"].(string)
 	required := boolConfig(cfg, "e2e.required") || boolConfig(cfg, "e2e_required")
 
 	var err error
-	privKey, err = p.resolveSecretValue(privKey)
+	privKey, err = resolveSecretValue(resolver, privKey)
 	if err != nil {
 		return nil, fmt.Errorf("encrypted channel %q: resolve e2e_private_key: %w", channelID, err)
 	}
-	peerPubKey, err = p.resolveSecretValue(peerPubKey)
+	peerPubKey, err = resolveSecretValue(resolver, peerPubKey)
 	if err != nil {
 		return nil, fmt.Errorf("encrypted channel %q: resolve e2e_peer_pubkey: %w", channelID, err)
 	}
@@ -140,6 +151,11 @@ func (p *EncryptedChannelPlugin) Connect(
 		if err != nil {
 			return nil, fmt.Errorf("encrypted channel %q: init codec: %w", channelID, err)
 		}
+		cfg = maps.Clone(cfg)
+		delete(cfg, "e2e_private_key")
+		delete(cfg, "e2e_peer_pubkey")
+		delete(cfg, "e2e.required")
+		delete(cfg, "e2e_required")
 		wrappedOnMessage = func(msg sdk.InboundChannelMessage) {
 			// Fail closed: when E2E is configured, plaintext, malformed, or
 			// undecryptable inbound payloads are dropped instead of delivered.
@@ -152,9 +168,9 @@ func (p *EncryptedChannelPlugin) Connect(
 		}
 	}
 
-	handle, err := p.ChannelPlugin.Connect(ctx, channelID, cfg, wrappedOnMessage)
-	if err != nil {
-		return nil, err
+	handle, err := connect(ctx, channelID, cfg, wrappedOnMessage)
+	if err != nil || handle == nil {
+		return handle, err
 	}
 
 	// Wrap handle with encryption only when both keys are configured.
@@ -164,12 +180,15 @@ func (p *EncryptedChannelPlugin) Connect(
 	return handle, nil
 }
 
-func (p *EncryptedChannelPlugin) resolveSecretValue(value string) (string, error) {
+func resolveSecretValue(resolver SecretResolver, value string) (string, error) {
 	value = strings.TrimSpace(value)
-	if value == "" || p.secrets == nil || !looksLikeSecretRef(value) {
+	if value == "" || !looksLikeSecretRef(value) {
 		return value, nil
 	}
-	resolved, found := p.secrets.Resolve(value)
+	if resolver == nil {
+		return "", fmt.Errorf("no secret resolver configured")
+	}
+	resolved, found := resolver.Resolve(value)
 	if !found || strings.TrimSpace(resolved) == "" {
 		return "", fmt.Errorf("secret reference %q was not found", value)
 	}
