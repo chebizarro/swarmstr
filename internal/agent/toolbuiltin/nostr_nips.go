@@ -188,7 +188,10 @@ func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
 
 	tools.RegisterWithDef("nostr_comment", func(ctx context.Context, args map[string]any) (string, error) {
 		rootID, _ := args["root_id"].(string)
-		rootKind, _ := args["root_kind"].(float64)
+		rootKind, hasRootKind := args["root_kind"].(float64)
+		if !hasRootKind {
+			rootKind = float64(nostr.KindTextNote)
+		}
 		rootRelay, _ := args["root_relay"].(string)
 		parentID, _ := args["parent_id"].(string)
 		content, _ := args["content"].(string)
@@ -198,11 +201,11 @@ func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
 			return "", fmt.Errorf("nostr_comment: root_id and content are required")
 		}
 
-		tags := nostr.Tags{
-			{"E", rootID, rootRelay, fmt.Sprintf("%d", int(rootKind))},
-		}
-		if parentID != "" && parentID != rootID {
-			tags = append(tags, nostr.Tag{"e", parentID, rootRelay})
+		rootPubkey, _ := args["root_pubkey"].(string)
+		parentPubkey, _ := args["parent_pubkey"].(string)
+		tags, err := commentTags(rootID, rootKind, rootRelay, rootPubkey, parentID, parentPubkey)
+		if err != nil {
+			return "", err
 		}
 
 		evt := nostr.Event{
@@ -525,6 +528,37 @@ func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
 }
 
 // slugify converts a title to a URL-friendly d-tag.
+// commentTags represents the root and immediate parent separately, even for a direct reply.
+func commentTags(rootID string, rootKind float64, relay, rootPubkey, parentID, parentPubkey string) (nostr.Tags, error) {
+	root, err := nostr.IDFromHex(rootID)
+	if err != nil || rootKind < 0 || rootKind > 65535 || rootKind != float64(int(rootKind)) {
+		return nil, fmt.Errorf("nostr_comment: invalid root id or kind")
+	}
+	parent, parentKind := root, int(rootKind)
+	if parentID == "" || parentID == rootID {
+		parentPubkey = rootPubkey
+	} else {
+		parent, err = nostr.IDFromHex(parentID)
+		if err != nil {
+			return nil, fmt.Errorf("nostr_comment: invalid parent id")
+		}
+		parentKind = int(events.KindComment)
+	}
+	tags := nostr.Tags{{"E", root.Hex(), relay}, {"K", fmt.Sprint(int(rootKind))}, {"e", parent.Hex(), relay}, {"k", fmt.Sprint(parentKind)}}
+	for i, author := range []string{rootPubkey, parentPubkey} {
+		if author == "" {
+			continue
+		}
+		pk, err := nostr.PubKeyFromHex(author)
+		if err != nil {
+			return nil, fmt.Errorf("nostr_comment: invalid reference pubkey")
+		}
+		tags[i*2] = append(tags[i*2], pk.Hex())
+		tags = append(tags, nostr.Tag{[]string{"P", "p"}[i], pk.Hex(), relay})
+	}
+	return tags, nil
+}
+
 func slugify(title string) string {
 	title = strings.ToLower(title)
 	var buf strings.Builder

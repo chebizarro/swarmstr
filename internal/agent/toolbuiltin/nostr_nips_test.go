@@ -5,9 +5,48 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"fiatjaf.com/nostr"
+	"fiatjaf.com/nostr/nip22"
+	"metiq/internal/testutil"
 
 	"metiq/internal/agent"
 )
+
+func TestNIP22KindOneReplyWire(t *testing.T) {
+	url := testutil.NewTestRelay(t)
+	author := testutil.NewTestKeyPair(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	root := nostr.Event{Kind: nostr.KindTextNote, CreatedAt: nostr.Now(), Content: "root"}
+	author.SignEvent(t, &root)
+	legacy := nostr.Tags{{"E", root.ID.Hex(), url, "1"}}
+	if p, ok := nip22.GetThreadRoot(legacy).(nostr.EventPointer); !ok || p.ID != root.ID {
+		t.Fatal("legacy root ID no longer readable")
+	}
+	pool := nostr.NewPool()
+	defer pool.Close("test done")
+	tools := agent.NewToolRegistry()
+	RegisterNIPTools(tools, NostrToolOpts{Keyer: author.Keyer, Relays: []string{url}})
+	_, err := tools.Execute(ctx, agent.ToolCall{Name: "nostr_comment", Args: map[string]any{"root_id": root.ID.Hex(), "root_kind": float64(nostr.KindTextNote), "root_relay": url, "root_pubkey": author.PubKeyHex(), "content": "reply"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter := nostr.Filter{Kinds: []nostr.Kind{nostr.KindComment}, Authors: []nostr.PubKey{author.PublicKey}, Tags: nostr.TagMap{"E": []string{root.ID.Hex()}}}
+	n := 0
+	for got := range pool.FetchMany(ctx, []string{url}, filter, nostr.SubscriptionOptions{}) {
+		n++
+		ev := got.Event
+		parent, ok := nip22.GetImmediateParent(ev.Tags).(nostr.EventPointer)
+		if !ok || parent.ID != root.ID || !ev.CheckID() || !ev.VerifySignature() || !ev.Tags.ContainsAny("K", []string{"1"}) || !ev.Tags.ContainsAny("k", []string{"1"}) || !ev.Tags.ContainsAny("P", []string{author.PubKeyHex()}) || !ev.Tags.ContainsAny("p", []string{author.PubKeyHex()}) {
+			t.Fatalf("bad kind-1111 reply: %+v", ev)
+		}
+	}
+	if n != 1 {
+		t.Fatalf("got %d replies; want one", n)
+	}
+}
 
 func TestRegisterNIPTools_RegistersDeleteAliasesWithDefinitions(t *testing.T) {
 	tools := agent.NewToolRegistry()

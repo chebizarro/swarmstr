@@ -20,9 +20,10 @@ var SupportedMethods = []string{
 	"banpubkey", "unbanpubkey", "listbannedpubkeys",
 	"allowpubkey", "unallowpubkey", "listallowedpubkeys",
 	"createrole", "editrole", "deleterole", "assignrole", "unassignrole",
-	"listeventsneedingmoderation", "allowevent", "banevent", "listbannedevents",
+	"listeventsneedingmoderation", "allowevent", "unallowevent", "banevent", "unbanevent", "listallowedevents", "listbannedevents",
+	"createclaim", "deleteclaim", "listclaims",
 	"changerelayname", "changerelaydescription", "changerelayicon",
-	"allowkind", "disallowkind", "listallowedkinds",
+	"allowkind", "disallowkind", "listallowedkinds", "listdisallowedkinds",
 	"blockip", "unblockip", "listblockedips",
 }
 
@@ -180,6 +181,28 @@ func (h *Handler) Dispatch(ctx context.Context, method string, params []json.Raw
 			return nil, e
 		}
 		return true, h.Store.AllowEvent(ctx, v, r)
+	case "unallowevent", "unbanevent":
+		id, reason, err := eventReason(params)
+		if err != nil {
+			return nil, err
+		}
+		if method == "unallowevent" {
+			return true, h.Store.UnallowEvent(ctx, id, reason)
+		}
+		return true, h.Store.UnbanEvent(ctx, id, reason)
+	case "listallowedevents":
+		return h.Store.ListAllowedEvents(ctx)
+	case "createclaim", "deleteclaim":
+		claim, err := oneString(params, "claim")
+		if err != nil {
+			return nil, err
+		}
+		if method == "createclaim" {
+			return true, h.Store.CreateClaim(ctx, claim)
+		}
+		return true, h.Store.DeleteClaim(ctx, claim)
+	case "listclaims":
+		return h.Store.ListClaims(ctx)
 	case "listbannedevents":
 		return h.Store.ListBannedEvents(ctx)
 	case "changerelayname":
@@ -214,6 +237,8 @@ func (h *Handler) Dispatch(ctx context.Context, method string, params []json.Raw
 		return true, h.Store.DisallowKind(ctx, k)
 	case "listallowedkinds":
 		return h.Store.ListAllowedKinds(ctx)
+	case "listdisallowedkinds":
+		return h.Store.ListDisallowedKinds(ctx)
 	case "blockip":
 		v, r, e := stringReason(params, "ip")
 		if e != nil {
