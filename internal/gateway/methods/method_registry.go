@@ -318,6 +318,7 @@ var adminDispatchRegistry = []struct {
 		MethodSessionsAbort,
 		MethodSessionsPreview,
 		MethodSessionsPatch,
+		MethodSessionsPatchMany,
 		MethodSessionsReset,
 		MethodSessionsDelete,
 		MethodSessionsCompact,

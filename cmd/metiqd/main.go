@@ -691,6 +691,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	controlStateEnvelopeCodec = codec
 
 	docsRepo := state.NewDocsRepositoryWithCodec(store, pubkey, codec)
+	if err := docsRepo.OpenSessionAuthority(ctx, filepath.Join(filepath.Dir(state.DefaultSessionStorePath()), "session-docs.sqlite")); err != nil {
+		log.Fatalf("open authoritative session docs: %v", err)
+	}
+	defer docsRepo.CloseSessionAuthority()
 	taskStore := taskspkg.NewDocsStore(docsRepo)
 	taskEvents := taskspkg.NewEventEmitter()
 	taskService := taskspkg.NewService(taskStore, taskspkg.WithServiceEvents(taskEvents))
@@ -7166,6 +7170,14 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		// WS-A/A7: git worktree lifecycle, rooted under the workspace container.
 		controlWorktrees = worktreespkg.NewService(filepath.Join(workspace.ResolveWorkspaceDir(configState.Get(), ""), ".metiq", "worktrees"))
 	}
+
+	outboxCtx, cancelOutbox := context.WithCancel(ctx)
+	outboxDone := make(chan struct{})
+	go func() {
+		defer close(outboxDone)
+		docsRepo.RunSessionOutbox(outboxCtx, sessionCoordinator.BroadcastSessionChange, func(err error) { log.Printf("session outbox: %v", err) })
+	}()
+	defer func() { cancelOutbox(); <-outboxDone }()
 
 	stopRemoteChat, remoteChatErr := startRemoteChat(ctx, controlServices.relay.keyer, docsRepo)
 	if remoteChatErr != nil {

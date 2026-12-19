@@ -1561,14 +1561,22 @@ func (r *Runtime) admitMethod(c *client, principal ControlPrincipal, method stri
 			return protocol.NewError(protocol.ErrorCodeInvalidRequest, "authentication required", map[string]any{"code": "METHOD_AUTH_REQUIRED", "method": descriptor.Name})
 		}
 		scope := descriptor.Scope
-		if scope == protocol.MethodScopeDynamic && descriptor.Name == methods.MethodSessionsMove {
+		if scope == protocol.MethodScopeDynamic && (descriptor.Name == methods.MethodSessionsMove || descriptor.Name == methods.MethodSessionsPatchMany) {
 			var raw json.RawMessage
 			if len(params) > 0 {
 				raw = params[0]
 			}
-			scope = methods.SessionsMoveScope(raw)
+			if descriptor.Name == methods.MethodSessionsPatchMany {
+				scope = methods.SessionsPatchManyScope(raw)
+			} else {
+				scope = methods.SessionsMoveScope(raw)
+			}
 		}
-		if scope != protocol.MethodScopeDynamic && principal.ScopesEnforced && !scopeAllowed(scope, principal.Scopes) {
+		allowed := scopeAllowed(scope, principal.Scopes)
+		if descriptor.Name == methods.MethodSessionsPatchMany && scope == protocol.MethodScopeOperatorWrite {
+			allowed = allowed || scopeAllowed(protocol.MethodScopeOperatorAdmin, principal.Scopes)
+		}
+		if scope != protocol.MethodScopeDynamic && principal.ScopesEnforced && !allowed {
 			return protocol.NewError(protocol.ErrorCodeInvalidRequest, "missing scope: "+scope, map[string]any{"code": "METHOD_SCOPE_REQUIRED", "method": descriptor.Name, "scope": scope})
 		}
 	}

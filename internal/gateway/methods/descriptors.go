@@ -109,6 +109,7 @@ var exactMethodScopes = map[string]string{
 	MethodSessionsGroupsRename:         protocol.MethodScopeOperatorWrite,
 	MethodSessionsGroupsDelete:         protocol.MethodScopeOperatorWrite,
 	MethodSessionsPatch:                protocol.MethodScopeOperatorAdmin,
+	MethodSessionsPatchMany:            protocol.MethodScopeDynamic,
 	MethodTalkConfig:                   protocol.MethodScopeOperatorAdmin,
 	MethodSkillsBins:                   protocol.MethodScopeNode,
 	MethodNodePendingPull:              protocol.MethodScopeNode,
@@ -505,6 +506,7 @@ func hasAnyPrefix(value string, prefixes ...string) bool {
 }
 
 var startupUnavailableMethods = map[string]bool{
+	MethodSessionsPatchMany:       true,
 	MethodSessionsMove:            true,
 	MethodAgent:                   true,
 	MethodAgentWait:               true,
@@ -526,6 +528,7 @@ var startupUnavailableMethods = map[string]bool{
 }
 
 var controlPlaneWriteMethods = map[string]bool{
+	MethodSessionsPatchMany:       true,
 	MethodSessionsCompanionReset:  true,
 	MethodSessionsMove:            true,
 	MethodSetupAuthStart:          true,
