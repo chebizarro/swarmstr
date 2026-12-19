@@ -7,7 +7,12 @@ import MetiqKit
 public protocol NodeAdapter: Sendable {
     var capability: String { get }
     var command: String { get }
+    func isAvailable() async -> Bool
     func capture(args: JSONValue, staging: URL) async throws -> String?
+}
+
+public extension NodeAdapter {
+    func isAvailable() async -> Bool { true }
 }
 
 public enum NodeRuntimeError: Error {
@@ -43,11 +48,12 @@ public actor NodeRuntime {
                              adapters: [any NodeAdapter], allowlist: Set<String>,
                              consent: @escaping @Sendable (String) -> Bool) async throws -> NodeRuntime {
         var enabled: [String: any NodeAdapter] = [:]
+        var configured: Set<String> = []
         for adapter in adapters where allowlist.contains(adapter.command) {
-            guard !adapter.command.isEmpty, !adapter.capability.isEmpty, enabled[adapter.command] == nil else {
+            guard !adapter.command.isEmpty, !adapter.capability.isEmpty, configured.insert(adapter.command).inserted else {
                 throw NodeRuntimeError.invalidConfiguration
             }
-            enabled[adapter.command] = adapter
+            if await adapter.isAvailable() { enabled[adapter.command] = adapter }
         }
         guard let key = try await vault.loadKey(), let token = try await vault.loadDeviceToken(),
               !token.isEmpty, !enabled.isEmpty else { throw NodeRuntimeError.invalidConfiguration }

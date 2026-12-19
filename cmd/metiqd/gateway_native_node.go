@@ -153,9 +153,16 @@ func nativeNodeGateway(reg *nodeInvocationRegistry, config *runtimeConfigStore, 
 			now := time.Now().UnixMilli()
 			if frame.Method == methods.MethodNodeInvoke {
 				if exists {
-					if rec.nativeConnection == "" || rec.NodeID != ref.NodeID || rec.Command != invoke.Command ||
+					if rec.nativeConnection == "" || rec.nativeCredential != credential || rec.NodeID != ref.NodeID || rec.Command != invoke.Command ||
 						rec.TimeoutMS != invoke.TimeoutMS || !reflect.DeepEqual(rec.Args, invoke.Args) {
 						return fmt.Errorf("invocation ID already in use")
+					}
+					if rec.Status == "queued" && !rt.IsConnectionActive(rec.nativeConnection) {
+						rec.Status, rec.Error, rec.UpdatedAt = "error", interruptedNodeRun, now
+						if err := reg.persistNativeRun(rec); err != nil {
+							return fmt.Errorf("persist interrupted invocation: %w", err)
+						}
+						reg.runs[ref.RunID] = rec
 					}
 				} else {
 					if len(reg.runs) >= maxNodeInvocations {
@@ -167,21 +174,28 @@ func nativeNodeGateway(reg *nodeInvocationRegistry, config *runtimeConfigStore, 
 					}
 					rec = nodeInvocationRecord{
 						RunID: ref.RunID, NodeID: ref.NodeID, Command: invoke.Command, Args: invoke.Args,
-						TimeoutMS: invoke.TimeoutMS, Status: "queued", CreatedAt: now, UpdatedAt: now, nativeConnection: target,
+						TimeoutMS: invoke.TimeoutMS, Status: "queued", CreatedAt: now, UpdatedAt: now, nativeConnection: target, nativeCredential: credential,
 					}
+					if err := reg.persistNativeRun(rec); err != nil {
+						return fmt.Errorf("persist invocation reservation: %w", err)
+					}
+					reg.runs[ref.RunID] = rec
+					reg.order = append(reg.order, ref.RunID)
 					if !rt.EmitToConnection(target, ws.EventNodeInvokeRequest, map[string]any{
 						"run_id": ref.RunID, "node_id": ref.NodeID, "command": invoke.Command, "args": invoke.Args, "deadline_ms": now + int64(invoke.TimeoutMS),
 					}) {
 						return fmt.Errorf("node delivery unavailable")
 					}
-					reg.runs[ref.RunID] = rec
-					reg.order = append(reg.order, ref.RunID)
 				}
-				out = map[string]any{"ok": true, "node_id": rec.NodeID, "run_id": rec.RunID, "command": rec.Command, "status": rec.Status, "created_at": rec.CreatedAt}
+				reply := map[string]any{"ok": true, "node_id": rec.NodeID, "run_id": rec.RunID, "command": rec.Command, "status": rec.Status, "created_at": rec.CreatedAt}
+				if rec.Status == "ok" || rec.Status == "error" || rec.Status == "cancelled" {
+					reply["result"], reply["error"], reply["updated_at"] = rec.Result, rec.Error, rec.UpdatedAt
+				}
+				out = reply
 				return nil
 			}
 
-			if !exists || rec.NodeID != ref.NodeID || rec.nativeConnection == "" || (!operator && rec.nativeConnection != conn) {
+			if !exists || rec.NodeID != ref.NodeID || rec.nativeConnection == "" || rec.nativeCredential != credential || (!operator && (rec.nativeConnection == restoredNodeRun || rec.nativeConnection != conn)) {
 				return fmt.Errorf("invocation not found for connection")
 			}
 			terminal := rec.Status == "ok" || rec.Status == "error" || rec.Status == "cancelled"
@@ -243,6 +257,9 @@ func nativeNodeGateway(reg *nodeInvocationRegistry, config *runtimeConfigStore, 
 					}
 					rec.Status, rec.Result, rec.Error, rec.UpdatedAt = result.Status, result.Result, result.Error, now
 					rec.progressPending = nil
+					if err := reg.persistNativeRun(rec); err != nil {
+						return fmt.Errorf("persist invocation result: %w", err)
+					}
 					reg.runs[ref.RunID] = rec
 				}
 				receipt := map[string]any{"ok": true, "node_id": ref.NodeID, "run_id": ref.RunID, "status": rec.Status, "result": rec.Result, "error": rec.Error, "updated_at": rec.UpdatedAt}

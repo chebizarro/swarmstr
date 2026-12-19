@@ -10,16 +10,16 @@ unset METIQ_CONFORMANCE_NATIVE METIQ_CONFORMANCE_SWIFT METIQ_MACOS_APP_SMOKE
 # Keep all build artifacts and private profiles inside this checkout.
 scratch="$(mktemp -d "$PWD/apps/linux/.conformance.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
+# Keep build caches while isolating test HOME and application state.
+export GOPATH="$(go env GOPATH)" GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)"
+export HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state" XDG_CACHE_HOME="$scratch/cache" XDG_DATA_HOME="$scratch/data" TMPDIR="$scratch/tmp"
+mkdir -p -- "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$TMPDIR"
 if [[ "$runner" == c ]]; then
   meson setup "$scratch/build" apps/linux
   meson compile -C "$scratch/build"
   meson test -C "$scratch/build" --print-errorlogs -v
   export METIQ_CONFORMANCE_NATIVE="$scratch/build/metiq-conformance"
 fi
-# Keep build caches while isolating test HOME and application state.
-export GOPATH="$(go env GOPATH)" GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)"
-export HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state" XDG_CACHE_HOME="$scratch/cache" XDG_DATA_HOME="$scratch/data" TMPDIR="$scratch/tmp"
-mkdir -p -- "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$TMPDIR"
 go build -o "$scratch/metiqd" ./cmd/metiqd
 if [[ "$runner" == c ]]; then
   go test -race -count=1 -v -run '^TestNativeGatewayClient' ./internal/gateway/protocol/contract
@@ -37,4 +37,4 @@ elif [[ "$runner" == macos-app ]]; then
 else
   go test -race ./internal/gateway/protocol/contract ./internal/gateway/ws ./pkg/metiqclient
 fi
-METIQ_CONFORMANCE_DAEMON="$scratch/metiqd" go test -race -count=1 -v -run '^Test(LiveGatewayClientConformance|NativeNodeRunners|NodeRejectsPendingPairing|NodeDuplicateInvokeDoesNotCaptureTwice)$' ./cmd/metiqd
+METIQ_CONFORMANCE_DAEMON="$scratch/metiqd" go test -race -count=1 -v -run '^Test(LiveGatewayClientConformance|NativeNodeRunners|NativeNodeInvocationRestart|NodeRejectsPendingPairing|NodeDuplicateInvokeDoesNotCaptureTwice)$' ./cmd/metiqd

@@ -42,7 +42,11 @@ type nativeNodeFixture struct {
 
 func newNativeNodeFixture(t *testing.T, approved bool) nativeNodeFixture {
 	t.Helper()
-	path := t.TempDir()
+	return reopenNativeNodeFixture(t, approved, t.TempDir())
+}
+
+func reopenNativeNodeFixture(t *testing.T, approved bool, path string) nativeNodeFixture {
+	t.Helper()
 	signer := bootstrapFixtureSigner(0)
 	pub, _ := signer.PublicKey(context.Background())
 	id := protocol.DeviceIDFromRawPublicKey(pub)
@@ -59,7 +63,11 @@ func newNativeNodeFixture(t *testing.T, approved bool) nativeNodeFixture {
 		}
 	}
 
-	config, reg := newRuntimeConfigStore(cfg), newNodeInvocationRegistry()
+	config := newRuntimeConfigStore(cfg)
+	reg, err := openNodeInvocationRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	results := make(chan string, 16)
 	progress := make(chan string, 16)
 	legacy := func(context.Context, protocol.RequestFrame) (any, *protocol.ErrorShape) {
@@ -182,6 +190,96 @@ func TestNodeRejectsPendingPairing(t *testing.T) {
 	})); err == nil {
 		t.Fatal("pending invocation accepted")
 	}
+}
+
+func TestNativeNodeInvocationRestart(t *testing.T) {
+	stateDir := t.TempDir()
+	invoke := func(t *testing.T, f nativeNodeFixture, run string) json.RawMessage {
+		t.Helper()
+		if run != "interrupted" {
+			return f.invoke(t, run, false)
+		}
+		response, err := f.operator.Call(f.ctx, methods.MethodNodeInvoke, nodeParams(map[string]any{
+			"node_id": f.nodeID, "run_id": run, "command": "fixture.capture",
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	run := func(t *testing.T) {
+		f := reopenNativeNodeFixture(t, true, stateDir)
+		node, err := f.dial("node", fixtureNodeToken, f.signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer node.Close()
+		sub, err := node.Subscribe(f.ctx, metiqclient.SubscriptionSpec{Events: []string{ws.EventNodeInvokeRequest, ws.EventNodeInvokeCancel}, BufferSize: 8})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"done", "interrupted"} {
+			invoke(t, f, id)
+			select {
+			case event := <-sub.Events:
+				var ref nodeRunRef
+				if err := json.Unmarshal(event.Payload, &ref); err != nil || ref.RunID != id {
+					t.Fatalf("unexpected event: %s", event.Payload)
+				}
+			case <-f.ctx.Done():
+				t.Fatal(f.ctx.Err())
+			}
+			if id == "done" {
+				if _, err := node.Call(f.ctx, methods.MethodNodeInvokeResult, nodeParams(map[string]any{
+					"node_id": f.nodeID, "run_id": id, "status": "ok", "result": map[string]any{"artifact_id": "saved"},
+				})); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if !t.Run("before", run) {
+		return
+	}
+	t.Run("after", func(t *testing.T) {
+		f := reopenNativeNodeFixture(t, true, stateDir)
+		// With no node connected, these calls can only be served from the ledger.
+		for _, tc := range []struct{ id, field, value string }{
+			{"done", "status", `"ok"`}, {"done", "result", `{"artifact_id":"saved"}`},
+			{"interrupted", "status", `"error"`},
+		} {
+			var receipt map[string]json.RawMessage
+			if err := json.Unmarshal(invoke(t, f, tc.id), &receipt); err != nil || string(receipt[tc.field]) != tc.value {
+				t.Fatalf("%s: %s = %s, want %s (%v)", tc.id, tc.field, receipt[tc.field], tc.value, err)
+			}
+		}
+		if _, err := f.operator.Call(f.ctx, methods.MethodNodeInvoke, nodeParams(map[string]any{
+			"node_id": f.nodeID, "run_id": "done", "command": "fixture.capture", "args": map[string]any{"hold": true},
+		})); err == nil || !strings.Contains(err.Error(), "already in use") {
+			t.Fatalf("mismatched replay: %v", err)
+		}
+		node, err := f.dial("node", fixtureNodeToken, f.signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer node.Close()
+		sub, err := node.Subscribe(f.ctx, metiqclient.SubscriptionSpec{Events: []string{ws.EventNodeInvokeRequest, ws.EventNodeInvokeCancel}, BufferSize: 8})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.invoke(t, "done", false)
+		invoke(t, f, "interrupted")
+		f.invoke(t, "fresh", false)
+		select {
+		case event := <-sub.Events:
+			var ref nodeRunRef
+			if err := json.Unmarshal(event.Payload, &ref); err != nil || ref.RunID != "fresh" {
+				t.Fatalf("replay was dispatched: %s", event.Payload)
+			}
+		case <-f.ctx.Done():
+			t.Fatal(f.ctx.Err())
+		}
+	})
 }
 
 func TestNodeDuplicateInvokeDoesNotCaptureTwice(t *testing.T) {

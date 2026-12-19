@@ -913,6 +913,7 @@ type nodeInvocationRecord struct {
 	Error            string                `json:"error,omitempty"`
 	Events           []nodeInvocationEvent `json:"events,omitempty"`
 	nativeConnection string
+	nativeCredential string
 	cancelRequested  bool
 	artifact         *nodeArtifactReceipt
 	progressNextSeq  int            `json:"-"`
@@ -948,6 +949,7 @@ type nodeRunnerInventoryRecord struct {
 }
 
 type nodeInvocationRegistry struct {
+	ledgerPath     string
 	mu             sync.Mutex
 	progressEmitMu sync.Mutex
 	lifecycleMu    sync.RWMutex
