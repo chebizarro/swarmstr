@@ -50,6 +50,7 @@ func TestMCPOpsControllerApplyListIncludesRuntimeAndAuthMetadata(t *testing.T) {
 		t.Fatalf("ApplyConfig error: %v", err)
 	}
 	secrets := secretspkg.NewStore(nil)
+	secrets.SetBackend(nil) // This test owns only its temporary credential file.
 	secrets.SetMCPAuthPath(t.TempDir() + "/mcp-auth.json")
 	if err := secrets.PutMCPCredential(mcppkg.CredentialKey(resolved.Servers["remote"].ServerConfig), secretspkg.MCPAuthCredential{
 		AccessToken:  "token-a",

@@ -307,6 +307,8 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 	switch method {
 	case methods.MethodSupportedMethods:
 		return nostruntime.ControlRPCResult{Result: supportedMethods(cfg)}, nil
+	case methods.MethodDiagnosticsCapabilities:
+		return handleDiagnosticsCapabilities(in.Params)
 	case methods.MethodHealth:
 		result := map[string]any{"ok": true}
 		if recovery := recoveryStatusSnapshot(); recovery != nil {

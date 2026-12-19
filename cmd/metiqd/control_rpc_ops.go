@@ -651,6 +651,12 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: methods.ApplyCompatResponseAliases(out)}, true, nil
+	case methods.MethodMCPAuthStatus:
+		if err := methods.DecodeMCPAuthStatusParams(in.Params); err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		out, err := h.deps.mcpAuth.status(cfg, time.Now())
+		return nostruntime.ControlRPCResult{Result: out}, true, err
 	case methods.MethodMCPAuthStart:
 		req, err := methods.DecodeMCPAuthStartParams(in.Params)
 		if err != nil {
