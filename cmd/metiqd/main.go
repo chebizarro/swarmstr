@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"metiq/internal/canvas"
 	"metiq/internal/config"
 	"metiq/internal/cron"
+	"metiq/internal/daemonservice"
 	attachpkg "metiq/internal/gateway/attach"
 	boardpkg "metiq/internal/gateway/board"
 	"metiq/internal/gateway/channels"
@@ -459,7 +461,17 @@ func prepopulateACPPeersFromConfig(reg *acppkg.PeerRegistry, cfg state.ConfigDoc
 }
 
 func main() {
-	log.Printf("metiqd starting version=%s commit=%s", version, commit)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if !platformService(ctx, os.Args[1:]) {
+		runMetiqDaemon(ctx, os.Args[1:])
+	}
+}
+
+func runMetiqDaemon(parent context.Context, args []string) {
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	fs := flag.NewFlagSet("metiqd", flag.ExitOnError)
 
 	var bootstrapPath string
 	var configFilePath string
@@ -472,18 +484,62 @@ func main() {
 	var gatewayWSTrustedProxies string
 	var gatewayWSAllowInsecureControlUI bool
 	var pidFile string
-	flag.StringVar(&bootstrapPath, "bootstrap", "", "path to bootstrap config JSON")
-	flag.StringVar(&configFilePath, "config", "", "path to live config JSON/JSON5/YAML file; watched for changes (default: ~/.metiq/config.json)")
-	flag.StringVar(&adminAddr, "admin-addr", "", "optional admin API listen address, e.g. 127.0.0.1:8787")
-	flag.StringVar(&adminToken, "admin-token", "", "optional bearer token for admin API")
-	flag.StringVar(&gatewayWSAddr, "gateway-ws-addr", "", "optional gateway websocket listen address, e.g. 127.0.0.1:8788")
-	flag.StringVar(&gatewayWSToken, "gateway-ws-token", "", "optional gateway websocket token")
-	flag.StringVar(&gatewayWSPath, "gateway-ws-path", "", "optional gateway websocket path (default /ws)")
-	flag.StringVar(&gatewayWSAllowedOrigins, "gateway-ws-allowed-origins", "", "optional comma-separated websocket Origin allowlist")
-	flag.StringVar(&gatewayWSTrustedProxies, "gateway-ws-trusted-proxies", "", "optional comma-separated trusted proxy CIDRs/IPs for proxy-auth mode")
-	flag.BoolVar(&gatewayWSAllowInsecureControlUI, "gateway-ws-allow-insecure-control-ui", false, "allow control-ui without device identity outside localhost")
-	flag.StringVar(&pidFile, "pid-file", "", "write PID to this file on startup; removed on clean shutdown")
-	flag.Parse()
+	fs.StringVar(&bootstrapPath, "bootstrap", "", "path to bootstrap config JSON")
+	fs.StringVar(&configFilePath, "config", "", "path to live config JSON/JSON5/YAML file; watched for changes (default: ~/.metiq/config.json)")
+	fs.StringVar(&adminAddr, "admin-addr", "", "optional admin API listen address, e.g. 127.0.0.1:8787")
+	fs.StringVar(&adminToken, "admin-token", "", "optional bearer token for admin API")
+	fs.StringVar(&gatewayWSAddr, "gateway-ws-addr", "", "optional gateway websocket listen address, e.g. 127.0.0.1:8788")
+	fs.StringVar(&gatewayWSToken, "gateway-ws-token", "", "optional gateway websocket token")
+	fs.StringVar(&gatewayWSPath, "gateway-ws-path", "", "optional gateway websocket path (default /ws)")
+	fs.StringVar(&gatewayWSAllowedOrigins, "gateway-ws-allowed-origins", "", "optional comma-separated websocket Origin allowlist")
+	fs.StringVar(&gatewayWSTrustedProxies, "gateway-ws-trusted-proxies", "", "optional comma-separated trusted proxy CIDRs/IPs for proxy-auth mode")
+	fs.BoolVar(&gatewayWSAllowInsecureControlUI, "gateway-ws-allow-insecure-control-ui", false, "allow control-ui without device identity outside localhost")
+	fs.StringVar(&pidFile, "pid-file", "", "write PID to this file on startup; removed on clean shutdown")
+	var supervised bool
+	var serviceHome, serviceLog string
+	fs.BoolVar(&supervised, "supervised", false, "require completed onboarding before starting")
+	fs.StringVar(&serviceHome, "service-home", "", "supervisor-selected home directory")
+	fs.StringVar(&serviceLog, "service-log", "", "supervisor-selected log file")
+	_ = fs.Parse(args)
+
+	if serviceHome != "" {
+		if !supervised || !filepath.IsAbs(serviceHome) {
+			log.Fatal("--service-home requires supervised mode and an absolute path")
+		}
+		homeEnv := "HOME"
+		if runtime.GOOS == "windows" {
+			homeEnv = "USERPROFILE"
+		}
+		if err := os.Setenv(homeEnv, serviceHome); err != nil {
+			log.Fatalf("set service home: %v", err)
+		}
+	}
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		log.Fatalf("resolve daemon home: %v", err)
+	}
+	releaseState, err := daemonservice.LockState(daemonservice.StateDir(homeDir))
+	if err != nil {
+		log.Printf("lock daemon state: %v", err)
+		os.Exit(daemonservice.ExitConfig)
+	}
+	defer releaseState()
+	if serviceLog != "" {
+		if !supervised || !filepath.IsAbs(serviceLog) {
+			log.Fatal("--service-log requires supervised mode and an absolute path")
+		}
+		if err := os.MkdirAll(filepath.Dir(serviceLog), 0700); err != nil {
+			log.Fatalf("create service log directory: %v", err)
+		}
+		f, err := os.OpenFile(serviceLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			log.Fatalf("open service log: %v", err)
+		}
+		previous := log.Writer()
+		log.SetOutput(f)
+		defer func() { log.SetOutput(previous); _ = f.Close() }()
+	}
+	log.Printf("metiqd starting version=%s commit=%s", version, commit)
 
 	resolvedBootstrapPath, resolvedConfigPath, err := resolveFirstRunPaths(bootstrapPath, configFilePath)
 	if err != nil {
@@ -493,6 +549,10 @@ func main() {
 	configFilePath = resolvedConfigPath
 	cfg, err := config.LoadBootstrap(bootstrapPath)
 	if err != nil {
+		if supervised {
+			log.Print("supervised metiqd requires a valid bootstrap; complete onboarding before starting the service")
+			os.Exit(daemonservice.ExitConfig)
+		}
 		draft, _, draftErr := loadBootstrapDraft(bootstrapPath)
 		if draftErr != nil || strings.TrimSpace(draft.PrivateKey) != "" || strings.TrimSpace(draft.SignerURL) != "" {
 			log.Fatalf("load bootstrap config: %v", err)
@@ -514,17 +574,23 @@ func main() {
 	if config.IsBunkerURL(cfg) {
 		log.Printf("signer: NIP-46 bunker detected, connecting…")
 	}
-	signerCtx, signerCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	signerCtx, signerCancel := context.WithTimeout(ctx, 30*time.Second)
 	kr, kErr := config.ResolveSigner(signerCtx, cfg, nil)
 	signerCancel()
+	if ctx.Err() != nil {
+		return
+	}
 	if kErr != nil {
 		log.Fatalf("resolve signer: %v", kErr)
 	}
 	controlKeyer = kr
 	// Derive pubkey from the signer for identity tools and runtime wiring.
-	pkCtx, pkCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	pkCtx, pkCancel := context.WithTimeout(ctx, 10*time.Second)
 	pk, pkErr := kr.GetPublicKey(pkCtx)
 	pkCancel()
+	if ctx.Err() != nil {
+		return
+	}
 	if pkErr != nil {
 		log.Fatalf("signer: get public key: %v", pkErr)
 	}
@@ -574,8 +640,6 @@ func main() {
 	}
 
 	startedAt := time.Now()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// One shared secret store serves MCP, Lightning, and (through the Work item 3
 	// resolver injection seam) gRPC credentials. It is initialized before any
@@ -5828,10 +5892,10 @@ func main() {
 			onboarding:         onboarding,
 			cronExecutorMu:     &controlCronExecutorMu,
 		},
-		runtimeConfig:  controlRuntimeConfig,
-		docsRepo:          docsRepo,
-		transcriptRepo:    transcriptRepo,
-		nostrRefResolver:  nostrRefResolver,
+		runtimeConfig:    controlRuntimeConfig,
+		docsRepo:         docsRepo,
+		transcriptRepo:   transcriptRepo,
+		nostrRefResolver: nostrRefResolver,
 		tasks: taskRuntimeServices{
 			store:         taskStore,
 			ledger:        taskLedger,
