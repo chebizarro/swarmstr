@@ -25,9 +25,9 @@
   "summary": {
     "openclaw_command_count": 72,
     "status_counts": {
-      "deviation": 16,
-      "implemented": 35,
-      "missing": 21
+      "deviation": 18,
+      "implemented": 37,
+      "missing": 17
     }
   },
   "groups": [
@@ -144,8 +144,10 @@
     {
       "name": "agent",
       "reference_source": "core",
-      "status": "missing",
-      "rationale": "Metiq currently exposes agent management through the plural agents group, not a singular local-turn command."
+      "status": "deviation",
+      "metiq_command": "agent",
+      "metiq_entry": "cmd/metiq/interactive_cmd.go",
+      "rationale": "Submits a gateway agent turn and returns its run ID; does not run a local turn or wait for completion."
     },
     {
       "name": "agents",
@@ -168,8 +170,8 @@
     {
       "name": "audit",
       "reference_source": "core",
-      "status": "missing",
-      "rationale": "Metiq has security and task audit surfaces but no equivalent top-level lifecycle audit browser."
+      "status": "implemented",
+      "metiq_entry": "cmd/metiq/interactive_cmd.go"
     },
     {
       "name": "sessions",
@@ -224,8 +226,10 @@
     {
       "name": "tools",
       "reference_source": "subcli",
-      "status": "missing",
-      "rationale": "Learned-tool usage management has no matching top-level command."
+      "status": "deviation",
+      "metiq_command": "tools",
+      "metiq_entry": "cmd/metiq/interactive_cmd.go",
+      "rationale": "Inspects the gateway tool catalog and agent tool profiles, not OpenClaw learned-tool usage."
     },
     {
       "name": "telemetry",
@@ -275,7 +279,9 @@
       "name": "devices",
       "reference_source": "subcli",
       "status": "deviation",
-      "rationale": "Metiq exposes device operations through gateway/node management rather than a dedicated top-level device-auth CLI."
+      "metiq_command": "devices",
+      "metiq_entry": "cmd/metiq/interactive_cmd.go",
+      "rationale": "Lists, approves and rejects gateway device pairing requests; does not manage or rotate device credentials."
     },
     {
       "name": "users",
@@ -316,8 +322,10 @@
     {
       "name": "worktrees",
       "reference_source": "subcli",
-      "status": "missing",
-      "rationale": "Managed worktree lifecycle is deferred with the WS-A/A7 workspace surface."
+      "status": "deviation",
+      "metiq_command": "worktrees",
+      "metiq_entry": "cmd/metiq/interactive_cmd.go",
+      "rationale": "Lists daemon-managed worktrees; does not expose lifecycle mutations."
     },
     {
       "name": "attach",
@@ -420,8 +428,8 @@
     {
       "name": "pairing",
       "reference_source": "subcli",
-      "status": "deviation",
-      "rationale": "Secure DM pairing is handled by Metiq's Nostr-native trust/routing model rather than an OpenClaw pairing CLI."
+      "status": "implemented",
+      "metiq_entry": "cmd/metiq/interactive_cmd.go"
     },
     {
       "name": "plugins",
