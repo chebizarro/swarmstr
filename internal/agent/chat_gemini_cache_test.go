@@ -201,7 +201,7 @@ func TestGeminiChatProvider_PromptCacheEnabledUsesCachedContentHit(t *testing.T)
 		Description: "lookup data",
 		Parameters:  ToolParameters{Type: "object"},
 	}}
-	cacheKey := geminiCacheKey("gemini-2.0-flash", longPrompt, nil)
+	cacheKey := geminiCredentialCacheKey("test-key", "gemini-2.0-flash", longPrompt, toolDefsToGemini(tools))
 	globalGeminiContextCache.store(cacheKey, "cachedContents/preloaded", time.Now().Add(time.Hour))
 
 	var captured geminiRequest
@@ -250,7 +250,7 @@ func TestGeminiChatProvider_PromptCacheEnabledUsesCachedContentHit(t *testing.T)
 func TestResolveGeminiCache_UsesLocalCacheHit(t *testing.T) {
 	// Pre-populate the global cache.
 	longPrompt := strings.Repeat("x", geminiCacheMinSystemChars+100)
-	key := geminiCacheKey("gemini-2.0-flash", longPrompt, nil)
+	key := geminiCredentialCacheKey("key", "gemini-2.0-flash", longPrompt, nil)
 	globalGeminiContextCache.store(key, "cachedContents/preloaded", time.Now().Add(time.Hour))
 
 	result := resolveGeminiCache(context.Background(), "key", "gemini-2.0-flash",

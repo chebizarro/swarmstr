@@ -40,6 +40,8 @@ type ProviderResult struct {
 	// responseID is provider transport state used for Responses continuation.
 	// It intentionally stays internal and is never projected into agent output.
 	responseID string
+	// Internal handoff from stream decoding to the owning tool loop.
+	opaqueBlocks []json.RawMessage
 	// Usage reports token consumption, populated by providers that support it.
 	Usage      ProviderUsage       `json:"usage,omitempty"`
 	Accounting *state.UsageAttempt `json:"-"`
@@ -384,6 +386,7 @@ func NewProviderFromEnv() (Provider, error) {
 // Set ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN in the environment, or use
 // ProviderOverride.APIKey.
 type AnthropicProvider struct {
+	oauth        anthropicOAuthState
 	APIKey       string
 	Model        string
 	SystemPrompt string
@@ -419,11 +422,12 @@ func isAnthropicAuthError(err error) bool {
 // Also compatible with Ollama and other OpenAI-compatible endpoints.
 // Set OPENAI_API_KEY (or ANTHROPIC_API_KEY is not used for this provider).
 type OpenAIChatProvider struct {
-	BaseURL     string // defaults to https://api.openai.com
-	APIKey      string
-	Model       string
-	Client      *http.Client
-	PromptCache *PromptCacheProfile
+	requireLegacyMaxTokens bool
+	BaseURL                string // defaults to https://api.openai.com
+	APIKey                 string
+	Model                  string
+	Client                 *http.Client
+	PromptCache            *PromptCacheProfile
 	// KeepAlive is an Ollama-specific parameter controlling how long the model
 	// stays loaded in memory after a request (e.g. "30m", "1h"). Empty means
 	// use the Ollama server default (typically 5m).
@@ -457,15 +461,16 @@ func (p *OpenAIChatProvider) chatProvider(turn Turn) *OpenAIChatProviderChat {
 		store = true
 	}
 	return &OpenAIChatProviderChat{
-		BaseURL:              p.BaseURL,
-		APIKey:               p.resolveAPIKey(),
-		Model:                p.resolveModel(),
-		Client:               p.Client,
-		ContextWindowTokens:  turn.ContextWindowTokens,
-		KeepAlive:            keepAlive,
-		Store:                store,
-		ToolSchemaNormalizer: p.ToolSchemaNormalizer,
-		PromptCache:          promptCacheProfilePtr(p.PromptCacheProfile()),
+		BaseURL:                p.BaseURL,
+		APIKey:                 p.resolveAPIKey(),
+		Model:                  p.resolveModel(),
+		Client:                 p.Client,
+		ContextWindowTokens:    turn.ContextWindowTokens,
+		KeepAlive:              keepAlive,
+		Store:                  store,
+		ToolSchemaNormalizer:   p.ToolSchemaNormalizer,
+		requireLegacyMaxTokens: p.requireLegacyMaxTokens,
+		PromptCache:            promptCacheProfilePtr(p.PromptCacheProfile()),
 	}
 }
 
@@ -542,6 +547,11 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, turn Turn, onChunk func
 		Model:         shared.ChatModel(model),
 		Messages:      sdkMsgs,
 		StreamOptions: openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)},
+	}
+	opts := chatOptionsFromTurn(turn, profile)
+	applyRequiredChatMaxTokens(&params, p.requireLegacyMaxTokens, opts.MaxTokens)
+	if err := applyOpenAIChatReasoning(baseURL, &params, opts); err != nil {
+		return ProviderResult{}, err
 	}
 	if len(turn.Tools) > 0 {
 		params.Tools = translateToolsToOpenAISDK(turn.Tools)

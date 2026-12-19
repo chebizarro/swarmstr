@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"metiq/internal/agent"
 )
 
 // --- String normalization helpers ---
@@ -50,34 +52,8 @@ func sanitizeStrings(in []string) []string {
 
 // --- Thinking / reasoning / verbose level normalization ---
 
-// thinkingLevelToBudget converts a level string to an Anthropic thinking
-// budget in tokens.  Returns 0 (disabled) for "off" or unknown values.
-func thinkingLevelToBudget(level string) int {
-	switch strings.ToLower(strings.TrimSpace(level)) {
-	case "off", "":
-		return 0
-	case "minimal":
-		return 1024
-	case "low":
-		return 5000
-	case "medium":
-		return 10000
-	case "high":
-		return 20000
-	case "xhigh":
-		return 40000
-	default:
-		return 10000
-	}
-}
-
 func normalizeThinkingLevel(v string) string {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "off", "minimal", "low", "medium", "high", "xhigh":
-		return strings.ToLower(strings.TrimSpace(v))
-	default:
-		return ""
-	}
+	return agent.NormalizeReasoningLevel(v)
 }
 
 func normalizeReasoningLevel(v string) string {

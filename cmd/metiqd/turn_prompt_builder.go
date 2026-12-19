@@ -24,6 +24,7 @@ type turnPromptBuilderParams struct {
 	Context              string
 	Tools                []agent.ToolDefinition
 	SessionThinkingLevel string
+	SessionModel         string
 }
 
 type builtTurnPrompt struct {
@@ -49,6 +50,9 @@ func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 	// mid-session thinking-level change invalidates the warm entry instead of
 	// silently reusing the level captured at first cache fill (swarmstr-2yhb).
 	cacheKey := promptSectionCacheKey(agentID, params.SessionThinkingLevel)
+	if params.SessionModel != "" {
+		cacheKey += "\x00" + params.SessionModel
+	}
 
 	// ── Fast path: check prompt section cache ───────────────────────────────
 	// The static system prompt (bootstrap + agent system prompt + stable
@@ -94,8 +98,11 @@ func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 
 	// ── Slow path: full computation ─────────────────────────────────────────
 	wsDir, agentSystemPrompt, agentModel, agentThinkingLevel := resolvePromptAgentConfig(params.Config, agentID)
-	if agentThinkingLevel == "" {
-		agentThinkingLevel = strings.TrimSpace(params.SessionThinkingLevel)
+	if level := strings.TrimSpace(params.SessionThinkingLevel); level != "" && level != "inherit" {
+		agentThinkingLevel = level
+	}
+	if params.SessionModel != "" {
+		agentModel = params.SessionModel
 	}
 	if params.SelfNPub == "" && params.SelfPubkey != "" {
 		params.SelfNPub = toolbuiltin.NostrNPubFromHex(params.SelfPubkey)
@@ -103,6 +110,9 @@ func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 
 	// ── Context budget resolution ───────────────────────────────────────────
 	ctxWindow := contextWindowForAgent(params.Config, agentID)
+	if params.SessionModel != "" {
+		ctxWindow = agent.ResolveModelContext(params.SessionModel).ContextWindowTokens
+	}
 	maxCtx := maxContextTokensForAgent(params.Config, agentID)
 	effectiveWindow := ctxWindow
 	if maxCtx > 0 && maxCtx < effectiveWindow {

@@ -69,12 +69,13 @@ type SessionEntry struct {
 	TaskState *TaskState `json:"task_state,omitempty"`
 
 	// Agent / model / provider routing state.
-	AgentID          string           `json:"agent_id,omitempty"`
-	MemoryScope      AgentMemoryScope `json:"memory_scope,omitempty"`
-	ProviderOverride string           `json:"provider_override,omitempty"`
-	ModelOverride    string           `json:"model_override,omitempty"`
-	ModelProvider    string           `json:"model_provider,omitempty"`
-	Model            string           `json:"model,omitempty"`
+	AgentID           string           `json:"agent_id,omitempty"`
+	MemoryScope       AgentMemoryScope `json:"memory_scope,omitempty"`
+	ProviderOverride  string           `json:"provider_override,omitempty"`
+	ModelOverride     string           `json:"model_override,omitempty"`
+	ProviderProfileID string           `json:"provider_profile_id,omitempty"`
+	ModelProvider     string           `json:"model_provider,omitempty"`
+	Model             string           `json:"model,omitempty"`
 
 	// Per-session behavior levels and flags.
 	Verbose        bool   `json:"verbose,omitempty"`
@@ -299,34 +300,35 @@ type CompactionCheckpointRef struct {
 func (e SessionEntry) CarryOverFlags(newSessionID string) SessionEntry {
 	now := time.Now().UTC()
 	return SessionEntry{
-		SessionID:        newSessionID,
-		SpawnedWorkspace: e.SpawnedWorkspace,
-		AgentID:          e.AgentID,
-		MemoryScope:      e.MemoryScope,
-		ProviderOverride: e.ProviderOverride,
-		ModelOverride:    e.ModelOverride,
-		ModelProvider:    e.ModelProvider,
-		Model:            e.Model,
-		Verbose:          e.Verbose,
-		Thinking:         e.Thinking,
-		TTSAuto:          e.TTSAuto,
-		FastMode:         e.FastMode,
-		VerboseLevel:     e.VerboseLevel,
-		ReasoningLevel:   e.ReasoningLevel,
-		ThinkingLevel:    e.ThinkingLevel,
-		ResponseUsage:    e.ResponseUsage,
-		QueueMode:        e.QueueMode,
-		QueueDebounceMS:  e.QueueDebounceMS,
-		QueueCap:         e.QueueCap,
-		QueueDrop:        e.QueueDrop,
-		SendSuppressed:   e.SendSuppressed,
-		Label:            e.Label,
-		FallbackFrom:     e.FallbackFrom,
-		FallbackTo:       e.FallbackTo,
-		FallbackReason:   e.FallbackReason,
-		FallbackAt:       e.FallbackAt,
-		CreatedAt:        now,
-		UpdatedAt:        now,
+		SessionID:         newSessionID,
+		SpawnedWorkspace:  e.SpawnedWorkspace,
+		AgentID:           e.AgentID,
+		MemoryScope:       e.MemoryScope,
+		ProviderOverride:  e.ProviderOverride,
+		ModelOverride:     e.ModelOverride,
+		ProviderProfileID: e.ProviderProfileID,
+		ModelProvider:     e.ModelProvider,
+		Model:             e.Model,
+		Verbose:           e.Verbose,
+		Thinking:          e.Thinking,
+		TTSAuto:           e.TTSAuto,
+		FastMode:          e.FastMode,
+		VerboseLevel:      e.VerboseLevel,
+		ReasoningLevel:    e.ReasoningLevel,
+		ThinkingLevel:     e.ThinkingLevel,
+		ResponseUsage:     e.ResponseUsage,
+		QueueMode:         e.QueueMode,
+		QueueDebounceMS:   e.QueueDebounceMS,
+		QueueCap:          e.QueueCap,
+		QueueDrop:         e.QueueDrop,
+		SendSuppressed:    e.SendSuppressed,
+		Label:             e.Label,
+		FallbackFrom:      e.FallbackFrom,
+		FallbackTo:        e.FallbackTo,
+		FallbackReason:    e.FallbackReason,
+		FallbackAt:        e.FallbackAt,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 }
 

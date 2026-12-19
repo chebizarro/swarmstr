@@ -72,9 +72,8 @@ func ParseAnthropicOAuthCredential(cred string) (access, refresh string, isOAuth
 	return "", "", false
 }
 
-// oauthTokenCache caches refreshed OAuth tokens in-process to avoid redundant
-// refresh calls across concurrent requests.
-var oauthTokenCache struct {
+// anthropicOAuthState belongs to a provider instance or one profile credential.
+type anthropicOAuthState struct {
 	mu      sync.Mutex
 	access  string
 	refresh string

@@ -59,12 +59,13 @@ type CacheControl struct {
 
 // LLMResponse is the result of a single LLM API call.
 type LLMResponse struct {
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	Usage      ProviderUsage
-	Accounting *state.UsageAttempt `json:"-"`
-	Outcome    TurnOutcome
-	StopReason TurnStopReason
+	continuation *opaqueContinuation
+	Content      string     `json:"content"`
+	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
+	Usage        ProviderUsage
+	Accounting   *state.UsageAttempt `json:"-"`
+	Outcome      TurnOutcome
+	StopReason   TurnStopReason
 
 	// NeedsToolResults is true when the model's stop reason indicates it wants
 	// tool results before continuing (e.g., Anthropic stop_reason="tool_use",
@@ -120,6 +121,7 @@ type ResponseFormatConfig struct {
 type ChatOptions struct {
 	MaxTokens      int
 	ThinkingBudget int
+	Reasoning      ReasoningPolicy
 	CacheSystem    bool // apply cache_control to system prompt blocks
 	CacheTools     bool // apply cache_control to the last tool definition
 	ResponseFormat *ResponseFormatConfig
@@ -264,6 +266,7 @@ func chatOptionsFromTurn(turn Turn, profile PromptCacheProfile) ChatOptions {
 	return ChatOptions{
 		MaxTokens:      maxTokens,
 		ThinkingBudget: turn.ThinkingBudget,
+		Reasoning:      turn.Reasoning,
 		CacheSystem:    profile.UseAnthropicCacheControl,
 		CacheTools:     profile.UseAnthropicCacheControl,
 		ResponseFormat: cloneResponseFormatConfig(turn.ResponseFormat),

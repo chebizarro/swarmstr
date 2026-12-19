@@ -146,6 +146,13 @@ type toolCallBatch struct {
 //  4. Repeat until the model produces text or MaxIterations is reached
 //  5. Optionally force a text response when the loop is exhausted
 func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMResponse, runErr error) {
+	rounds := &toolRoundState{}
+	ctx = context.WithValue(ctx, toolRoundKey{}, rounds)
+	defer func() {
+		if out != nil {
+			out.continuation = nil
+		}
+	}()
 	ctx = ensureMutationTrackingContext(ctx)
 	if cfg.MaxIterations <= 0 {
 		profile := ResolveModelContext(cfg.ModelID)
@@ -306,6 +313,10 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 	loopBlocked := false
 
 	for iter := 0; iter < cfg.MaxIterations; iter++ {
+		if resp != nil && resp.continuation != nil {
+			rounds.batches = append(rounds.batches, opaqueToolBatch{resp.continuation, append([]ToolCall(nil), calls...)})
+			resp.continuation = nil
+		}
 		// Log which tools are being called.
 		toolNames := make([]string, len(calls))
 		for i, c := range calls {
@@ -354,6 +365,7 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 		// Execute tool calls using src-shaped batch partitioning: consecutive
 		// concurrency-safe calls run together, others run serially.
 		toolCtx := ContextWithToolPolicy(ctx, cfg.ToolPolicy, cfg.ToolPolicyAgentID)
+		rounds.afterTools = true
 		results := executeToolBatches(toolCtx, cfg.Executor, calls, cfg.SessionID, cfg.TurnID, cfg.ToolEventSink, cfg.Trace, cfg.HookInvoker)
 
 		// Append tool results and check for loop blocking.
@@ -422,7 +434,9 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 		}
 		if err != nil {
 			var recovered bool
-			resp, messages, activeTools, overflowRetriesRemaining, recovered, err = retryAfterContextOverflow(ctx, cfg, messages, activeTools, err, overflowRetriesRemaining)
+			if len(rounds.batches) == 0 {
+				resp, messages, activeTools, overflowRetriesRemaining, recovered, err = retryAfterContextOverflow(ctx, cfg, messages, activeTools, err, overflowRetriesRemaining)
+			}
 			if recovered {
 				// Continue with the recovered response as if the provider call succeeded.
 			} else {
@@ -488,6 +502,10 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 
 	// Loop exhausted or blocked — attempt force-summary.
 	if cfg.ForceText && (resp == nil || resp.Content == "") {
+		if resp != nil && resp.continuation != nil && len(calls) != 0 && cfg.Executor != nil {
+			rounds.batches = append(rounds.batches, opaqueToolBatch{resp.continuation, append([]ToolCall(nil), calls...)})
+			resp.continuation = nil
+		}
 		summaryResp, summaryDelta, summaryErr := forceSummary(ctx, cfg, messages, calls, totalUsage)
 		if summaryErr != nil {
 			// The forced-summary provider call failed (auth error, timeout,

@@ -16,11 +16,14 @@ import (
 
 func TestOpenAIResponsesBuildRequest(t *testing.T) {
 	p := &OpenAIResponsesProvider{Model: "gpt-4.1"}
-	req := p.buildRequest([]LLMMessage{{Role: "user", Content: "hi"}}, []ToolDefinition{{Name: "lookup"}}, ChatOptions{MaxTokens: 7, ThinkingBudget: 1})
+	req, err := p.buildRequest([]LLMMessage{{Role: "user", Content: "hi"}}, []ToolDefinition{{Name: "lookup"}}, ChatOptions{MaxTokens: 7, ThinkingBudget: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if req.Model != "gpt-4.1" || req.MaxOutputTokens != 7 {
 		t.Fatalf("bad request: %+v", req)
 	}
-	if len(req.Input) != 1 || len(req.Tools) != 1 || req.Reasoning == nil {
+	if len(req.Input) != 1 || len(req.Tools) != 1 || req.Reasoning != nil {
 		t.Fatalf("missing mapping: %+v", req)
 	}
 }
@@ -73,8 +76,8 @@ func TestOpenAIResponsesStreamEvents(t *testing.T) {
 		seenThinking = seenThinking || event.Type == ProviderStreamThinkingDelta
 		seenUsage = seenUsage || event.Type == ProviderStreamUsage
 	}
-	if !seenThinking || !seenUsage {
-		t.Fatalf("events missing thinking/usage: %#v", events)
+	if seenThinking || !seenUsage {
+		t.Fatalf("events leaked thinking or missed usage: %#v", events)
 	}
 }
 

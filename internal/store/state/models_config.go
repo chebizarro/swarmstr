@@ -324,6 +324,8 @@ type ProviderPromptCacheConfig struct {
 // ProviderEntry holds per-provider settings (API key, base URL, default model…).
 // Unknown fields are preserved in Extra so new OpenClaw provider keys survive round-trips.
 type ProviderEntry struct {
+	// ProviderID binds a named auth profile to an existing provider adapter.
+	ProviderID  string                     `json:"provider_id,omitempty"`
 	Enabled     bool                       `json:"enabled,omitempty"`
 	APIKey      string                     `json:"api_key,omitempty"`  // redacted on read; first key used by default
 	APIKeys     []string                   `json:"api_keys,omitempty"` // multi-key pool for round-robin rotation

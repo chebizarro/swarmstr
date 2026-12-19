@@ -174,7 +174,7 @@ func streamResponsesRequest(
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 
-	identity := responsesTransportIdentity(cfg, full.Model)
+	identity := responsesTransportIdentity(cfg, full.Model) + "\x00" + string(resolved)
 	if entry.identity != identity {
 		resetResponsesTransportSession(entry, identity)
 	}
@@ -223,11 +223,11 @@ func streamResponsesRequest(
 		return result, wsErr
 	}
 
-	// Reuse the same semantic request for this attempt. In particular, a valid
-	// previous_response_id remains valid across the WebSocket -> SSE fallback.
-	result, sseErr := executeResponsesSSE(ctx, request, cfg, emit)
+	// The safe pre-output transport fallback reconstructs the visible input.
+	// Never forward a WS continuation ID to SSE after a failed WS attempt.
+	result, sseErr := executeResponsesSSE(ctx, full, cfg, emit)
 	if sseErr == nil {
-		commit(result)
+		// Auto will try WS again next time; do not carry this SSE ID over.
 		return result, nil
 	}
 	if continued {
@@ -278,6 +278,7 @@ type responsesWebSocketSSEReader struct {
 	conn              *websocket.Conn
 	pending           []byte
 	providerEventSeen bool
+	privateReplay     bool
 }
 
 func (r *responsesWebSocketSSEReader) Read(p []byte) (int, error) {
@@ -294,7 +295,7 @@ func (r *responsesWebSocketSSEReader) Read(p []byte) (int, error) {
 		}
 		// A server error is an explicit safe rejection, not accepted output; auto
 		// may retry it over SSE. Any other provider event makes fallback ambiguous.
-		if json.Unmarshal(raw, &envelope) != nil || envelope.Type != "error" {
+		if r.privateReplay || json.Unmarshal(raw, &envelope) != nil || envelope.Type != "error" {
 			r.providerEventSeen = true
 		}
 		r.pending = make([]byte, 0, len(raw)+8)
@@ -347,7 +348,7 @@ func executeResponsesWebSocket(
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		return ProviderResult{}, false, fmt.Errorf("Responses websocket write: %w", err)
 	}
-	reader := &responsesWebSocketSSEReader{ctx: ctx, conn: conn}
+	reader := &responsesWebSocketSSEReader{ctx: ctx, conn: conn, privateReplay: request.privateReplay}
 	result, err := consumeResponsesStream(reader, emit)
 	if err != nil {
 		return result, reader.providerEventSeen, fmt.Errorf("Responses websocket stream: %w", err)

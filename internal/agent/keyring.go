@@ -3,8 +3,10 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"sync"
 	"time"
 )
@@ -22,6 +24,7 @@ type KeyRing struct {
 	cooldown map[string]time.Time // key → earliest retry time
 	next     int                  // next index for round-robin
 	now      func() time.Time
+	states   map[string]*credentialState
 }
 
 // NewKeyRing constructs a KeyRing from the given key list.
@@ -156,11 +159,46 @@ func (r *KeyRing) Len() int {
 	return len(r.keys)
 }
 
-// ProviderKeyRingRegistry maps provider IDs to their KeyRings.
+type credentialState struct {
+	oauth  anthropicOAuthState
+	gemini geminiContextCache
+}
+
+type credentialStateKey struct{}
+
+type credentialScope struct {
+	fingerprint string
+	state       *credentialState
+}
+
+func credentialStateFrom(ctx context.Context, key string) *credentialState {
+	scope, _ := ctx.Value(credentialStateKey{}).(credentialScope)
+	if key == "" || scope.fingerprint != credentialFingerprint(key) {
+		return nil
+	}
+	return scope.state
+}
+
+func (r *KeyRing) withCredentialState(ctx context.Context, lease CredentialLease) context.Context {
+	r.mu.Lock()
+	if r.states == nil {
+		r.states = make(map[string]*credentialState)
+	}
+	state := r.states[lease.Fingerprint]
+	if state == nil {
+		state = &credentialState{gemini: geminiContextCache{entries: make(map[string]geminiCachedContentEntry)}}
+		r.states[lease.Fingerprint] = state
+	}
+	r.mu.Unlock()
+	return context.WithValue(ctx, credentialStateKey{}, credentialScope{lease.Fingerprint, state})
+}
+
+// ProviderKeyRingRegistry maps provider and auth profile IDs to their KeyRings.
 // It is safe for concurrent use.
 type ProviderKeyRingRegistry struct {
-	mu    sync.RWMutex
-	rings map[string]*KeyRing
+	mu       sync.RWMutex
+	rings    map[string]*KeyRing
+	profiles map[string]*KeyRing
 }
 
 // NewProviderKeyRingRegistry creates an empty registry.
@@ -180,6 +218,26 @@ func (r *ProviderKeyRingRegistry) Get(providerID string) *KeyRing {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.rings[providerID]
+}
+
+// ConfigureProfile preserves refresh, prompt-cache and cooldown state only when
+// the same profile still resolves to the same credential set.
+func (r *ProviderKeyRingRegistry) ConfigureProfile(id string, keys []string) *KeyRing {
+	next := NewKeyRing(keys)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if next.Len() == 0 {
+		delete(r.profiles, id)
+		return nil
+	}
+	if prev := r.profiles[id]; prev != nil && slices.Equal(prev.keys, next.keys) {
+		return prev
+	}
+	if r.profiles == nil {
+		r.profiles = make(map[string]*KeyRing)
+	}
+	r.profiles[id] = next
+	return next
 }
 
 // Replace swaps the registry contents with the provided provider→ring map.

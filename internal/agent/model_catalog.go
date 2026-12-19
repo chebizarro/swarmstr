@@ -38,6 +38,21 @@ var builtinModelCatalogRows = []CatalogModelRow{
 	{ID: "moonshotai/kimi-k2.6", ProviderID: "vercel-ai-gateway", Name: "Kimi K2.6 via Vercel", Aliases: []string{"vercel-ai-gateway/moonshotai/kimi-k2.6"}, ContextWindowTokens: 262144, Capabilities: ProviderCapabilities{SupportsTools: true, SupportsStreaming: true, SupportsThinking: true, ContextWindowTokens: 262144, InputModalities: "text", OutputModalities: "text", Transport: "openai-chat-sse", TokenAccounting: "provider_usage"}, Compatibility: ModelCompatibility{SupportsThinking: true}},
 }
 
+// API-specific allowlist: model branding alone does not verify a wire contract.
+var reasoningCatalog = func() map[string]map[string]reasoningModel {
+	fixed := reasoningModel{minBudget: 1024, maxBudget: 32768, budgets: map[string]int{"minimal": 1024, "low": 2048, "medium": 8192, "high": 16384, "xhigh": 24576, "max": 32768}}
+	opus := reasoningModel{adaptive: true, efforts: map[string]string{"low": "low", "medium": "medium", "high": "high", "max": "max"}}
+	sonnet := reasoningModel{adaptive: true, efforts: map[string]string{"low": "low", "medium": "medium", "high": "high"}}
+	gpt52 := reasoningModel{efforts: map[string]string{"off": "none", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh"}}
+	openai := map[string]reasoningModel{"gpt-5.2": gpt52, "gpt-5.2-2025-12-11": gpt52}
+	flash := reasoningModel{maxBudget: 24576, budgets: map[string]int{"off": 0, "minimal": 512, "low": 1024, "medium": 8192, "high": 16384, "xhigh": 20480, "max": 24576}}
+	return map[string]map[string]reasoningModel{
+		"anthropic":   {"claude-sonnet-4-20250514": fixed, "claude-sonnet-4-5": fixed, "claude-sonnet-4-5-20250929": fixed, "claude-sonnet-4-6": sonnet, "claude-opus-4-6": opus},
+		"openai-chat": openai, "openai-responses": openai,
+		"gemini": {"gemini-2.5-flash": flash},
+	}
+}()
+
 func normalizeModelRef(ref string) (providerID, modelID string) {
 	s := strings.TrimSpace(ref)
 	low := strings.ToLower(s)
