@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"metiq/internal/agent"
+	"metiq/internal/store/state"
 )
 
 // RuntimeChatProjection maps the provider-neutral runtime event stream onto the
@@ -158,7 +159,21 @@ func (p *RuntimeChatProjection) HandleRuntimeEvent(evt agent.RuntimeEvent) {
 }
 
 // ResetAttempt discards the outgoing draft before a permitted retry begins.
-func (p *RuntimeChatProjection) ResetAttempt() {
+func (p *RuntimeChatProjection) ResetAttempt() { p.resetAttempt(nil) }
+
+// RetryAttempt announces an actual retry, then invalidates the outgoing draft.
+func (p *RuntimeChatProjection) RetryAttempt(attempt, maxAttempts int, cause error) {
+	var retry *ChatRetryInfo
+	switch reason := agent.FailoverReason(cause); reason {
+	case "rate_limit", "overloaded", "timeout":
+		if attempt > 1 && attempt <= maxAttempts && maxAttempts <= 10 {
+			retry = &ChatRetryInfo{Attempt: attempt, MaxAttempts: maxAttempts, Reason: reason, RetryAt: time.Now().UnixMilli()}
+		}
+	}
+	p.resetAttempt(retry)
+}
+
+func (p *RuntimeChatProjection) resetAttempt(retry *ChatRetryInfo) {
 	if p == nil || p.stream == nil {
 		return
 	}
@@ -169,6 +184,10 @@ func (p *RuntimeChatProjection) ResetAttempt() {
 	}
 	p.legacyPending = nil
 	p.usage = agent.TurnUsage{}
+	if retry != nil {
+		p.startLocked()
+		p.stream.status(ChatPhaseStartingModel, retry)
+	}
 	if p.text != "" {
 		p.text = ""
 		p.stream.Delta("", true)
@@ -195,22 +214,24 @@ func (p *RuntimeChatProjection) Finish(result agent.TurnResult, err error) {
 		if p.text != "" && p.text != result.Text {
 			p.stream.Delta(result.Text, true)
 		}
-		p.stream.Final(ChatAssistantMessage(result.Text), usage, stopReason, false)
+		p.stream.Final(ChatAssistantMessage(result.Text), usage, stopReason, result.Yielded)
 		return
 	}
 	if usage == nil {
 		usage = chatUsageFromTurnUsage(p.usage)
 	}
-	aborted, kind, classifiedReason := classifyRuntimeChatError(err.Error())
+	aborted, kind, classifiedReason := classifyRuntimeChatError(err)
 	switch {
-	case errors.Is(err, context.Canceled):
+	case errors.Is(err, context.Canceled), errors.Is(err, agent.ErrTurnInterrupted):
 		aborted, classifiedReason = true, "canceled"
 	case errors.Is(err, context.DeadlineExceeded):
 		aborted, kind, stopReason = false, ChatErrorTimeout, "timeout"
 	}
 	message := ChatAssistantMessage(p.text)
 	if aborted {
-		p.stream.Aborted(message, err.Error(), classifiedReason)
+		var partial *agent.TurnExecutionError
+		local := result.LocalModelMayStillBeFinishing || (errors.As(err, &partial) && partial.Partial.LocalModelMayStillBeFinishing)
+		p.stream.aborted(message, err.Error(), classifiedReason, local)
 		return
 	}
 	if stopReason == "" {
@@ -246,20 +267,25 @@ func chatUsageFromTurnUsage(usage agent.TurnUsage) any {
 	}
 }
 
-func classifyRuntimeChatError(message string) (aborted bool, kind ChatErrorKind, stopReason string) {
-	normalized := strings.ToLower(strings.TrimSpace(message))
+func classifyRuntimeChatError(err error) (aborted bool, kind ChatErrorKind, stopReason string) {
+	if errors.Is(err, state.ErrTranscriptRevisionConflict) {
+		return false, ChatErrorStateContention, "state_contention"
+	}
+	normalized := strings.ToLower(strings.TrimSpace(err.Error()))
+	// Older runtimes may not wrap cancellation in a typed sentinel.
 	switch {
-	case strings.Contains(normalized, "context canceled"), strings.Contains(normalized, "cancelled"),
-		strings.Contains(normalized, "canceled"), strings.Contains(normalized, "interrupted"), strings.Contains(normalized, "aborted"):
+	case strings.Contains(normalized, "canceled"), strings.Contains(normalized, "cancelled"), strings.Contains(normalized, "interrupted"), strings.Contains(normalized, "aborted"):
 		return true, ChatErrorUnknown, "canceled"
-	case strings.Contains(normalized, "deadline exceeded"), strings.Contains(normalized, "timed out"), strings.Contains(normalized, "timeout"):
+	}
+	switch agent.FailoverReason(err) {
+	case "timeout":
 		return false, ChatErrorTimeout, "timeout"
-	case strings.Contains(normalized, "rate_limit"), strings.Contains(normalized, "rate limit"),
-		strings.Contains(normalized, "too many requests"), strings.Contains(normalized, "http 429"), strings.Contains(normalized, "status 429"):
+	case "rate_limit":
 		return false, ChatErrorRateLimit, "rate_limit"
-	case strings.Contains(normalized, "context_length"), strings.Contains(normalized, "context length"),
-		strings.Contains(normalized, "context window"), strings.Contains(normalized, "too many tokens"), strings.Contains(normalized, "prompt is too long"):
+	case "context_overflow":
 		return false, ChatErrorContextLength, "context_length"
+	}
+	switch {
 	case strings.Contains(normalized, "refusal"), strings.Contains(normalized, "refused"), strings.Contains(normalized, "safety policy"):
 		return false, ChatErrorRefusal, "refusal"
 	default:

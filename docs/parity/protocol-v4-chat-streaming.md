@@ -73,3 +73,34 @@ characters: the preview should be retracted and the full, untruncated final
 should be sent through the thread sender. Cancel an in-flight run after a draft
 appears and verify that no successful final is sent. A platform without delete
 support may leave a marked incomplete/interrupted preview.
+
+## Additive v4 fields (reference `6462ce248`)
+
+The outer run may report a successful intentional yield or annotate an abort
+when the runtime knows that local generation may still be finishing. These
+hints are omitted when the runtime has no such evidence. An abort's
+`errorMessage` is diagnostic; the run is already terminal.
+
+```json
+{"state":"final","sessionKey":"s","runId":"r1","seq":3,"yielded":true}
+{"state":"aborted","sessionKey":"s","runId":"r2","seq":2,"errorMessage":"context canceled","localModelMayStillBeFinishing":true}
+{"state":"error","sessionKey":"s","runId":"r3","seq":2,"errorKind":"state_contention","errorMessage":"transcript revision conflict"}
+{"state":"status","sessionKey":"s","runId":"r4","seq":2,"phase":"starting_model","retry":{"attempt":2,"maxAttempts":3,"reason":"rate_limit"}}
+```
+
+Error kinds are `refusal`, `timeout`, `rate_limit`, `context_length`,
+`state_contention`, and `unknown`. Provider errors reuse the provider failover
+classifier; a store revision conflict is state contention, not a provider
+retry. `retry` describes the next actual attempt; `retryAt`, when known, is Unix
+milliseconds. Immediate fallback does not schedule a retry timer.
+
+When `chatHistoryDelta` is advertised, retain `deltaCursor` together with
+`stateRevision` and send them as `cursor` and `knownState` for the same
+session. Append a `kind:"delta"` reply; replace local history on
+`kind:"full"` (including after a cursor invalidation). An omitted state
+projection on a delta is unchanged; an explicit null clears it.
+
+CLI clients continue to negotiate 1–4; the native client defaults to 4–4.
+`approvalRuntimeToken` and `agentRuntimeIdentityToken` are recognized string
+fields in connect auth but are ignored and diagnosed without logging values.
+They are not credentials; other unknown auth fields still fail strict decode.

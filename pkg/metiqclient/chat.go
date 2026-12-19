@@ -26,8 +26,20 @@ func DecodeChatEvent(event Event) (ChatEvent, error) {
 	if event.Name != "chat" {
 		return chat, fmt.Errorf("expected chat event, got %q", event.Name)
 	}
-	if err := json.Unmarshal(event.Payload, &chat); err != nil {
+	var wire struct {
+		*ChatEvent
+		Retry *struct {
+			Attempt, MaxAttempts *int
+			Reason               string
+			RetryAt              *int64
+		}
+	}
+	wire.ChatEvent = &chat
+	if err := json.Unmarshal(event.Payload, &wire); err != nil {
 		return chat, fmt.Errorf("decode chat event: %w", err)
+	}
+	if r := wire.Retry; r != nil {
+		chat.Attempt, chat.MaxAttempts, chat.Reason, chat.RetryAt = r.Attempt, r.MaxAttempts, r.Reason, r.RetryAt
 	}
 	if chat.SessionKey == "" || chat.RunID == "" || chat.State == "" {
 		return chat, fmt.Errorf("incomplete chat event")

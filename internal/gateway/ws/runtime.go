@@ -558,6 +558,10 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, "invalid connect")
 		return
 	}
+	if auth := connect.Auth; auth != nil && (auth.ApprovalRuntimeToken != "" || auth.AgentRuntimeIdentityToken != "") {
+		log.Printf("gateway ws: ignored unsupported connect runtime auth tokens")
+		auth.ApprovalRuntimeToken, auth.AgentRuntimeIdentityToken = "", ""
+	}
 	negotiated, err := protocol.NegotiateProtocol(connect.MinProtocol, connect.MaxProtocol)
 	if err != nil {
 		message := "protocol mismatch"

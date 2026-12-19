@@ -145,3 +145,11 @@ func TestChatPreview(t *testing.T) {
 		t.Fatalf("error: %+v", failed)
 	}
 }
+
+func TestChatStatusNestedRetry(t *testing.T) {
+	event := metiqclient.Event{Name: "chat", Payload: json.RawMessage(`{"sessionKey":"s","runId":"r","state":"status","phase":"starting_model","retry":{"attempt":2,"maxAttempts":3,"reason":"rate_limit","retryAt":10}}`)}
+	got, err := metiqclient.DecodeChatEvent(event)
+	if err != nil || got.Attempt == nil || *got.Attempt != 2 || got.MaxAttempts == nil || *got.MaxAttempts != 3 || got.Reason != "rate_limit" || got.RetryAt == nil || *got.RetryAt != 10 {
+		t.Fatalf("retry=%+v err=%v", got, err)
+	}
+}

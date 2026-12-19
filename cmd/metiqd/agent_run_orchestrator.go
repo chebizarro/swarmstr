@@ -453,7 +453,7 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 				lastErr = ctx.Err()
 				break
 			}
-			output.ResetAttempt()
+			output.RetryAttempt(i+1, len(runtimesToTry), lastErr)
 		}
 		var r agent.TurnResult
 		r, lastErr = processTurnWithChatOutput(ctx, rt, turn, output)
