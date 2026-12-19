@@ -32,17 +32,18 @@ type Service struct {
 	active    map[string]string // session key -> owning connection id for this process
 
 	// Collaboration state.
-	nowFn               func() time.Time
-	sharingCache        map[string]state.SessionSharingDoc
-	suggestionCache     map[string]state.SessionSuggestionsDoc
-	suggestionInflight  map[string]struct{}
-	observerVisible     map[string]bool         // connection id -> declared observer visibility
-	viewerSessions      map[string][]string     // connection id -> session message subscriptions
-	typingState         map[string]*typingEntry // subject+session -> live typing accounting
-	discussion          DiscussionProvider
-	observerAskProvider ObserverAskProvider
-	observerAsk         observerAskState
-	companions          map[companionKey]*companionThread
+	nowFn                func() time.Time
+	sharingCache         map[string]state.SessionSharingDoc
+	suggestionCache      map[string]state.SessionSuggestionsDoc
+	suggestionInflight   map[string]struct{}
+	observerVisible      map[string]bool         // connection id -> declared observer visibility
+	viewerSessions       map[string][]string     // connection id -> session message subscriptions
+	typingState          map[string]*typingEntry // subject+session -> live typing accounting
+	discussion           DiscussionProvider
+	observerAskProvider  ObserverAskProvider
+	observerAsk          observerAskState
+	companions           map[companionKey]*companionThread
+	activeCompanionCalls int
 }
 
 type DispatchRequest struct {
@@ -198,7 +199,6 @@ func (s *Service) reclaimLocked(ctx context.Context, req ReclaimRequest) (state.
 		placement.State = "local"
 		placement.EnvironmentID = ""
 		placement.OwnerEpoch = 0
-		placement.OwnerSubject = ""
 	}
 	placement.Generation++
 	placement.UpdatedAtMS, placement.StateChangedAtMS = now, now

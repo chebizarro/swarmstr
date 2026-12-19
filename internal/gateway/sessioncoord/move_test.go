@@ -33,7 +33,7 @@ func TestMoveFencesPlacementAndPreservesConversation(t *testing.T) {
 	}
 	req.OwnerEpoch = p.OwnerEpoch
 	moved, id, err := s.MoveToGateway(ctx, req, alice)
-	if err != nil || id != "physical" || moved.State != "local" || moved.Generation != p.Generation+1 {
+	if err != nil || id != "physical" || moved.State != "local" || moved.OwnerSubject != "alice" || moved.Generation != p.Generation+1 {
 		t.Fatalf("move=%+v %s %v", moved, id, err)
 	}
 	e, _ := store.Get("k")

@@ -49,6 +49,9 @@ func applySessionLibrarySkills(turn *agent.Turn, store *state.SessionStore, entr
 	if len(entry.SkillLibrarySelections) == 0 {
 		return nil
 	}
+	if entry.SpawnedWorkspace != "" {
+		workspace = entry.SpawnedWorkspace
+	}
 	selected, err := sessionSkillLibrary(store).LoadSelections(entry.SkillLibrarySelections)
 	if err != nil {
 		return fmt.Errorf("session skill revision unavailable: %w", err)

@@ -118,10 +118,8 @@ func (s *Service) CompanionAsk(ctx context.Context, r CompanionRequest, actor Ac
 	if err := s.withCompanionTarget(ctx, r, actor, func(target companionKey) error {
 		key = target
 		now := s.now()
-		active := 0
 		for k, t := range s.companions {
 			if t.active != nil {
-				active++
 				continue
 			}
 			if now.Sub(t.used) >= 2*time.Hour {
@@ -132,7 +130,7 @@ func (s *Service) CompanionAsk(ctx context.Context, r CompanionRequest, actor Ac
 		if t != nil && t.active != nil {
 			return ErrCompanionBusy
 		}
-		if active >= 6 || (t == nil && len(s.companions) >= 128) {
+		if s.activeCompanionCalls >= 6 || (t == nil && len(s.companions) >= 128) {
 			return fmt.Errorf("side chat is at capacity")
 		}
 		if t == nil {
@@ -142,6 +140,7 @@ func (s *Service) CompanionAsk(ctx context.Context, r CompanionRequest, actor Ac
 			t = &companionThread{}
 			s.companions[key] = t
 		}
+		s.activeCompanionCalls++
 		t.used, t.active = now, run
 		prior = slices.Clone(t.exchanges)
 		return nil
@@ -150,6 +149,7 @@ func (s *Service) CompanionAsk(ctx context.Context, r CompanionRequest, actor Ac
 	}
 	defer func() {
 		s.mu.Lock()
+		s.activeCompanionCalls--
 		if t := s.companions[key]; t != nil && t.active == run {
 			t.active = nil
 		}
