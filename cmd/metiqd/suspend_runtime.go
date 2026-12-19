@@ -30,6 +30,12 @@ type suspendAdmissionRuntime struct {
 	coordinator *suspendpkg.Coordinator
 }
 
+func (r *suspendAdmissionRuntime) PrepareContextBudget(turn *agent.Turn) {
+	if base, ok := r.base.(interface{ PrepareContextBudget(*agent.Turn) }); ok {
+		base.PrepareContextBudget(turn)
+	}
+}
+
 func wrapRuntimeForSuspend(rt agent.Runtime, coordinator *suspendpkg.Coordinator) agent.Runtime {
 	if rt == nil || coordinator == nil {
 		return rt

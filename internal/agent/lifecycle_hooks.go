@@ -12,8 +12,9 @@ import (
 )
 
 type runtimeLifecycleState struct {
-	mu       sync.Mutex
-	sessions map[string]bool
+	mu           sync.Mutex
+	sessions     map[string]bool
+	calibrations map[calibrationRoute]*contextCalibration
 }
 
 func newRuntimeLifecycleState() *runtimeLifecycleState {

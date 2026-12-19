@@ -76,7 +76,7 @@ func resolveSessionMemoryCompactConfig(config SessionMemoryCompactConfig) Sessio
 		// Legacy callers without an admission budget retain their old tail size.
 		available := config.contextBudget().SummaryChunkLimit()
 		if config.AdmissionBudget != nil {
-			available = config.AdmissionBudget.ConversationLimit()
+			available = config.AdmissionBudget.RawConversationLimit()
 		}
 		config.MaxTokens = maxInt(1, int(float64(available)*config.RecentContextRatio))
 	}

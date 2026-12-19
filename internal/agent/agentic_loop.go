@@ -29,6 +29,7 @@ import (
 
 // AgenticLoopConfig configures the shared agentic tool loop.
 type AgenticLoopConfig struct {
+	budgetTurn Turn
 	// Provider makes single LLM calls.
 	Provider ChatProvider
 	// InitialMessages is the starting message list (system + history + user).
@@ -266,9 +267,8 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 		{
 			messages = pruneContextBeforeLLM(messages, cfg.LogPrefix, cfg.ContextWindowTokens)
 			messages, _ = appendDrainedSteeringInput(ctx, messages, cfg.SessionID, cfg.SteeringDrain)
-			pf := EnforceTotalContextBudget(
-				GuardToolResultMessages(messages, cfg.ContextWindowTokens),
-				activeTools, cfg.ContextWindowTokens, DefaultCriticalToolNames())
+			pf := preflightTurnRequest(cfg.withBudgetWindow(),
+				GuardToolResultMessages(messages, cfg.ContextWindowTokens), activeTools)
 			messages = pf.Messages
 			activeTools = pf.Tools
 		}
@@ -427,7 +427,7 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 		{
 			augmentedMessages, steered := appendDrainedSteeringInput(ctx, messages, cfg.SessionID, cfg.SteeringDrain)
 			guardedMsgs := GuardToolResultMessages(augmentedMessages, cfg.ContextWindowTokens)
-			pf := EnforceTotalContextBudget(guardedMsgs, activeTools, cfg.ContextWindowTokens, DefaultCriticalToolNames())
+			pf := preflightTurnRequest(cfg.withBudgetWindow(), guardedMsgs, activeTools)
 			// Preserve existing state semantics for pre-flight-only guard changes:
 			// the provider sees pf.Messages, but loop state is only replaced when
 			// history/context/tools were trimmed or when steering was actually injected.
@@ -697,6 +697,12 @@ type restoredTurnCheckpoint struct {
 	PartialText      string
 }
 
+func (cfg AgenticLoopConfig) withBudgetWindow() Turn {
+	turn := cfg.budgetTurn
+	turn.ContextWindowTokens = cfg.ContextWindowTokens
+	return turn
+}
+
 func chatWithTurnSpan(ctx context.Context, cfg AgenticLoopConfig, phase string, iter int, messages []LLMMessage, tools []ToolDefinition, opts ChatOptions) (*LLMResponse, error) {
 	startedAt := time.Now()
 	provider := cfg.Provider
@@ -711,6 +717,14 @@ func chatWithTurnSpan(ctx context.Context, cfg AgenticLoopConfig, phase string, 
 	// FallbackChain observes its own individual candidate calls.
 	if _, ownsAttempts := provider.(*FallbackChain); !ownsAttempts {
 		recordChatUsage(ctx, resp, err)
+		if err == nil && resp != nil && (phase == "initial" || phase == "single_call") {
+			input := resp.Usage.InputTokens
+			if _, anthropic := provider.(*AnthropicChatProvider); anthropic {
+				// Anthropic reports cached input in separate, disjoint lanes.
+				input += resp.Usage.CacheReadTokens + resp.Usage.CacheCreationTokens
+			}
+			cfg.budgetTurn.contextCalibration.observe(comparableInputEstimate(messages, normalizedTools), input, resp.Usage.OutputTokens)
+		}
 	}
 	fields := map[string]any{
 		"phase":          phase,
@@ -1561,7 +1575,7 @@ func generateWithAgenticLoopOpts(ctx context.Context, provider ChatProvider, tur
 	// trim to fit. Individual zone budgets (system prompt, tools, dynamic
 	// context) operate in isolation — this is the final coordination point
 	// that catches overflow from the sum of all zones.
-	preflight := EnforceTotalContextBudget(messages, tools, turn.ContextWindowTokens, DefaultCriticalToolNames())
+	preflight := preflightTurnRequest(turn, messages, tools)
 	messages = preflight.Messages
 	tools = preflight.Tools
 	if preflight.HistoryTrimmed > 0 || preflight.ContextTruncated || preflight.ToolsDropped > 0 || preflight.SystemTruncated {
@@ -1572,7 +1586,7 @@ func generateWithAgenticLoopOpts(ctx context.Context, provider ChatProvider, tur
 
 	// If no executor or no tools, just do a single call.
 	if turn.Executor == nil || len(tools) == 0 {
-		spanCfg := AgenticLoopConfig{Provider: provider, SessionID: turn.SessionID, TurnID: turn.TurnID, LogPrefix: logPrefix, OnTextDelta: onChunk}
+		spanCfg := AgenticLoopConfig{budgetTurn: turn, Provider: provider, SessionID: turn.SessionID, TurnID: turn.TurnID, LogPrefix: logPrefix, OnTextDelta: onChunk}
 		resp, err := chatWithTurnSpan(ctx, spanCfg, "single_call", 0, messages, tools, opts)
 		if err != nil {
 			return ProviderResult{}, turnCancellationCause(ctx, err)
@@ -1588,6 +1602,7 @@ func generateWithAgenticLoopOpts(ctx context.Context, provider ChatProvider, tur
 	}
 
 	resp, err := RunAgenticLoop(ctx, AgenticLoopConfig{
+		budgetTurn:           turn,
 		Provider:             provider,
 		InitialMessages:      messages,
 		Tools:                tools,
