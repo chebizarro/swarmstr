@@ -22,6 +22,7 @@ import (
 func newTestMCPAuthController(t *testing.T) *mcpAuthController {
 	t.Helper()
 	store := secretspkg.NewStore(nil)
+	store.SetBackend(nil) // These tests own only their temporary credential file.
 	store.SetMCPAuthPath(filepath.Join(t.TempDir(), "mcp-auth.json"))
 	return newMCPAuthController(nil, nil, store, func() state.ConfigDoc { return state.ConfigDoc{} })
 }
