@@ -42,6 +42,23 @@ Per-agent model and fallback:
 }
 ```
 
+## Session model and auth profile pins
+
+Use `/model gpt-5.2 work-openai` to pin a model and a named provider profile for the current session. `/model gpt-5.2` changes the model without changing an existing profile pin; `/unset model` clears both. The session stores only the model and profile IDs.
+
+```json
+{
+  "providers": {
+    "work-openai": {
+      "provider_id": "openai",
+      "api_key": "env:WORK_OPENAI_API_KEY"
+    }
+  }
+}
+```
+
+`provider_id` names an existing adapter, not a new route. The pinned model must match that adapter. `api_keys` can supply a pool of secret references instead of a single `api_key`. Missing profiles, incompatible models, and unresolved credentials fail the turn rather than falling back to another profile. Make profiles available only in daemon configurations whose session users may use those credentials.
+
 ## Built-in providers
 
 ### Anthropic

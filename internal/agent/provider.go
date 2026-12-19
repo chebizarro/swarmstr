@@ -385,6 +385,7 @@ func NewProviderFromEnv() (Provider, error) {
 // Set ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN in the environment, or use
 // ProviderOverride.APIKey.
 type AnthropicProvider struct {
+	oauth        anthropicOAuthState
 	APIKey       string
 	Model        string
 	SystemPrompt string

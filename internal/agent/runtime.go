@@ -374,6 +374,11 @@ func NewRuntimeFromEnv(tools ToolExecutor) (Runtime, error) {
 	return NewProviderRuntime(provider, tools)
 }
 
+// WithProvider preserves the current executor and lifecycle while changing inference routing.
+func (r *ProviderRuntime) WithProvider(provider Provider) Runtime {
+	return &ProviderRuntime{provider: provider, tools: r.tools, lifecycle: r.lifecycle}
+}
+
 // Filtered returns a Runtime that only permits tool calls in the allowed set.
 // If allowed is nil, all tools are permitted (equivalent to the original runtime).
 // A non-nil empty map means deny-all (strict fail-closed).

@@ -433,6 +433,9 @@ func mapRawToConfigDoc(raw map[string]any) state.ConfigDoc {
 				} else if v, ok := pm["apiKey"].(string); ok {
 					entry.APIKey = strings.TrimSpace(v)
 				}
+				if providerID, ok := pm["provider_id"].(string); ok {
+					entry.ProviderID = strings.TrimSpace(providerID)
+				}
 				if keys := toStringSlice(pm["api_keys"]); len(keys) > 0 {
 					entry.APIKeys = keys
 				} else if keys := toStringSlice(pm["apiKeys"]); len(keys) > 0 {
@@ -467,7 +470,7 @@ func mapRawToConfigDoc(raw map[string]any) state.ConfigDoc {
 				}
 				for key, value := range pm {
 					switch key {
-					case "enabled", "api_key", "apiKey", "api_keys", "apiKeys", "base_url", "baseUrl", "model", "prompt_cache", "extra":
+					case "enabled", "provider_id", "api_key", "apiKey", "api_keys", "apiKeys", "base_url", "baseUrl", "model", "prompt_cache", "extra":
 						continue
 					}
 					if entry.Extra == nil {

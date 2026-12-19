@@ -19,46 +19,49 @@ import (
 )
 
 type agentRunController struct {
-	runtimeConfig  *runtimeConfigStore
-	sessionStore   *state.SessionStore
-	sessionRouter  *agent.AgentSessionRouter
-	agentRegistry  *agent.AgentRuntimeRegistry
-	defaultRuntime agent.Runtime
-	jobs           *agentJobRegistry
-	subagents      *SubagentRegistry
-	emitEvent      func(string, any)
-	daemonCtx      context.Context
-	runWG          *sync.WaitGroup
-	runMu          *sync.Mutex
-	runClosed      *bool
+	runtimeConfig      *runtimeConfigStore
+	profileCredentials sessionProfileCredentials
+	sessionStore       *state.SessionStore
+	sessionRouter      *agent.AgentSessionRouter
+	agentRegistry      *agent.AgentRuntimeRegistry
+	defaultRuntime     agent.Runtime
+	jobs               *agentJobRegistry
+	subagents          *SubagentRegistry
+	emitEvent          func(string, any)
+	daemonCtx          context.Context
+	runWG              *sync.WaitGroup
+	runMu              *sync.Mutex
+	runClosed          *bool
 }
 
 func currentAgentRunController() agentRunController {
 	if controlServices != nil {
 		return agentRunController{
-			runtimeConfig:  controlServices.runtimeConfig,
-			sessionStore:   controlServices.session.sessionStore,
-			sessionRouter:  controlServices.session.sessionRouter,
-			agentRegistry:  controlServices.session.agentRegistry,
-			defaultRuntime: controlServices.session.agentRuntime,
-			jobs:           controlServices.session.agentJobs,
-			subagents:      controlServices.session.subagents,
-			emitEvent:      controlServices.emitWSEvent,
-			daemonCtx:      controlServices.lifecycleCtx,
-			runWG:          controlServices.agentRunWG,
-			runMu:          controlServices.agentRunMu,
-			runClosed:      controlServices.agentRunClosed,
+			runtimeConfig:      controlServices.runtimeConfig,
+			profileCredentials: sessionProfileCredentials{rings: controlServices.handlers.keyRings, secrets: controlServices.handlers.secretsStore},
+			sessionStore:       controlServices.session.sessionStore,
+			sessionRouter:      controlServices.session.sessionRouter,
+			agentRegistry:      controlServices.session.agentRegistry,
+			defaultRuntime:     controlServices.session.agentRuntime,
+			jobs:               controlServices.session.agentJobs,
+			subagents:          controlServices.session.subagents,
+			emitEvent:          controlServices.emitWSEvent,
+			daemonCtx:          controlServices.lifecycleCtx,
+			runWG:              controlServices.agentRunWG,
+			runMu:              controlServices.agentRunMu,
+			runClosed:          controlServices.agentRunClosed,
 		}
 	}
 	// Fallback: use package-level globals (test compatibility).
 	return agentRunController{
-		runtimeConfig:  controlRuntimeConfig,
-		sessionStore:   controlSessionStore,
-		sessionRouter:  controlSessionRouter,
-		agentRegistry:  controlAgentRegistry,
-		defaultRuntime: controlAgentRuntime,
-		jobs:           controlAgentJobs,
-		subagents:      controlSubagents,
+		runtimeConfig:      controlRuntimeConfig,
+		profileCredentials: sessionProfileCredentials{rings: controlKeyRings},
+		sessionStore:       controlSessionStore,
+		sessionRouter:      controlSessionRouter,
+		agentRegistry:      controlAgentRegistry,
+		defaultRuntime:     controlAgentRuntime,
+		jobs:               controlAgentJobs,
+		subagents:          controlSubagents,
 	}
 }
 
@@ -89,12 +92,25 @@ func (c agentRunController) resolveInboundChannelRuntime(configuredAgentID, sess
 	if agentID == "" {
 		agentID = "main"
 	}
+	rt := c.defaultRuntime
 	if c.agentRegistry != nil {
-		if rt := c.agentRegistry.Get(agentID); rt != nil {
-			return agentID, rt
+		if selected := c.agentRegistry.Get(agentID); selected != nil {
+			rt = selected
 		}
 	}
-	return agentID, c.defaultRuntime
+	entry := sessionRuntimeSettings(c.sessionStore, sessionID)
+	if entry.RuntimeMetadata().Pinned() {
+		var cfg state.ConfigDoc
+		if c.runtimeConfig != nil {
+			cfg = c.runtimeConfig.Get()
+		}
+		pinned, _, err := c.profileCredentials.withPin(rt, cfg, agentID, entry)
+		if err != nil {
+			return agentID, sessionPinErrorRuntime{err}
+		}
+		rt = pinned
+	}
+	return agentID, rt
 }
 
 func applySessionsSpawn(ctx context.Context, req methods.SessionsSpawnRequest, cfg state.ConfigDoc, docsRepo *state.DocsRepository, memoryIndex memory.Store) (map[string]any, error) {
@@ -349,17 +365,28 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 		})
 	}()
 
-	runtimesToTry := append([]agent.Runtime{primary}, fallbacks...)
 	cfg := state.ConfigDoc{}
 	if c.runtimeConfig != nil {
 		cfg = c.runtimeConfig.Get()
 	}
+	entry := sessionRuntimeSettings(c.sessionStore, req.SessionID)
+	var pinnedModel string
+	if entry.RuntimeMetadata().Pinned() {
+		pinned, model, err := c.profileCredentials.withPin(primary, cfg, agentID, entry)
+		if err != nil {
+			return agentRunAttemptResult{Err: err}
+		}
+		primary, pinnedModel = pinned, model
+		fallbacks = nil // An explicit pin forbids changing the model or profile.
+	}
+	runtimesToTry := append([]agent.Runtime{primary}, fallbacks...)
 	scopeCtx := resolveMemoryScopeContext(ctx, cfg, nil, c.sessionStore, req.SessionID, agentID, req.MemoryScope)
 	persistSessionMemoryScope(c.sessionStore, req.SessionID, agentID, scopeCtx.Scope)
 	ctx = contextWithMemoryScope(ctx, scopeCtx)
 	prepared := buildAgentRunTurn(ctx, req, memoryIndex, scopeCtx, workspaceDirForAgent(cfg, agentID), c.sessionStore)
-	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools})
+	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools, SessionThinkingLevel: entry.ThinkingLevel, SessionModel: pinnedModel})
 	turn := prepared.Turn
+	turn.Reasoning = sessionReasoningPolicy(cfg, agentID, entry)
 	toolMayHaveRun := trackTurnToolActivity(&turn)
 	var result *agent.TurnResult
 	var lastErr error

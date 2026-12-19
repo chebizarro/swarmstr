@@ -135,7 +135,7 @@ func (p *RotatingProvider) Generate(ctx context.Context, turn Turn) (ProviderRes
 		if err != nil {
 			return ProviderResult{}, err
 		}
-		result, err := provider.Generate(ctx, turn)
+		result, err := provider.Generate(p.Ring.withCredentialState(ctx, lease), turn)
 		if err == nil {
 			return result, nil
 		}
@@ -171,10 +171,10 @@ func (p *RotatingProvider) Stream(ctx context.Context, turn Turn, onChunk func(s
 		}
 		streaming, ok := provider.(StreamingProvider)
 		if !ok {
-			return provider.Generate(ctx, turn)
+			return provider.Generate(p.Ring.withCredentialState(ctx, lease), turn)
 		}
 		chunks := 0
-		result, err := streaming.Stream(ctx, turn, func(text string) {
+		result, err := streaming.Stream(p.Ring.withCredentialState(ctx, lease), turn, func(text string) {
 			chunks++
 			if onChunk != nil {
 				onChunk(text)

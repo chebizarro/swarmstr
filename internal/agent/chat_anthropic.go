@@ -24,10 +24,10 @@ import (
 // AnthropicChatProvider makes a single Anthropic Messages API call.
 type AnthropicChatProvider struct {
 	client      *anthropic.Client
-	model       string                 // model name from config, e.g. "claude-haiku-4-5"
-	tokenSource func() (string, error) // for OAuth; nil for API key auth
-	httpClient  *http.Client           // optional custom HTTP client (for testing)
-	baseURL     string                 // optional custom base URL (for testing)
+	model       string                                // model name from config, e.g. "claude-haiku-4-5"
+	tokenSource func(context.Context) (string, error) // for OAuth; nil for API key auth
+	httpClient  *http.Client                          // optional custom HTTP client (for testing)
+	baseURL     string                                // optional custom base URL (for testing)
 	promptCache *PromptCacheProfile
 }
 
@@ -88,6 +88,14 @@ func WithAnthropicPromptCacheProfile(profile PromptCacheProfile) AnthropicChatOp
 // NewAnthropicChatProviderOAuth creates a ChatProvider for Anthropic using OAuth.
 // tokenSource is called before each request to get a fresh access token.
 func NewAnthropicChatProviderOAuth(initialToken string, tokenSource func() (string, error), opts ...AnthropicChatOption) *AnthropicChatProvider {
+	var source func(context.Context) (string, error)
+	if tokenSource != nil {
+		source = func(context.Context) (string, error) { return tokenSource() }
+	}
+	return newScopedAnthropicOAuth(initialToken, source, opts...)
+}
+
+func newScopedAnthropicOAuth(initialToken string, tokenSource func(context.Context) (string, error), opts ...AnthropicChatOption) *AnthropicChatProvider {
 	p := &AnthropicChatProvider{tokenSource: tokenSource}
 	for _, o := range opts {
 		o(p)
@@ -188,7 +196,7 @@ func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage,
 	}
 
 	// Build request options.
-	reqOpts, err := p.requestOptions(opts)
+	reqOpts, err := p.requestOptions(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -215,11 +223,11 @@ func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage,
 	return result, nil
 }
 
-func (p *AnthropicChatProvider) requestOptions(opts ChatOptions) ([]option.RequestOption, error) {
+func (p *AnthropicChatProvider) requestOptions(ctx context.Context, opts ChatOptions) ([]option.RequestOption, error) {
 	if p.tokenSource != nil {
 		// OAuth path: use Bearer token auth and include the full set of beta
 		// flags required for Claude Code OAuth sessions.
-		tok, err := p.tokenSource()
+		tok, err := p.tokenSource(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("anthropic oauth: refreshing token: %w", err)
 		}
@@ -289,7 +297,7 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 	if err := applyAnthropicReasoning(&params, &opts); err != nil {
 		return ProviderResult{}, err
 	}
-	reqOpts, err := p.requestOptions(opts)
+	reqOpts, err := p.requestOptions(ctx, opts)
 	if err != nil {
 		return ProviderResult{}, err
 	}
@@ -697,8 +705,8 @@ func (p *AnthropicProvider) chatProvider() ChatProvider {
 
 	// Check for OAuth credentials.
 	if access, refresh, isOAuth := ParseAnthropicOAuthCredential(apiKey); isOAuth {
-		return NewAnthropicChatProviderOAuth(access, func() (string, error) {
-			return p.resolveOAuthToken(access, refresh)
+		return newScopedAnthropicOAuth(access, func(ctx context.Context) (string, error) {
+			return p.resolveOAuthToken(ctx, access, refresh)
 		}, opts...)
 	}
 
@@ -706,30 +714,27 @@ func (p *AnthropicProvider) chatProvider() ChatProvider {
 }
 
 // resolveOAuthToken returns a valid access token, refreshing if needed.
-func (p *AnthropicProvider) resolveOAuthToken(access, refresh string) (string, error) {
-	oauthTokenCache.mu.Lock()
-	if oauthTokenCache.access != "" && time.Now().Before(oauthTokenCache.expiry) {
-		tok := oauthTokenCache.access
-		oauthTokenCache.mu.Unlock()
-		return tok, nil
+func (p *AnthropicProvider) resolveOAuthToken(ctx context.Context, access, refresh string) (string, error) {
+	cache := &p.oauth
+	if scoped := credentialStateFrom(ctx); scoped != nil {
+		cache = &scoped.oauth
 	}
-	oauthTokenCache.mu.Unlock()
-
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.access != "" && time.Now().Before(cache.expiry) {
+		return cache.access, nil
+	}
+	if cache.refresh != "" {
+		refresh = cache.refresh
+	}
 	if refresh == "" {
 		return access, nil
 	}
-
-	newAccess, newRefresh, err := AnthropicOAuthRefresh(context.Background(), refresh)
+	newAccess, newRefresh, err := AnthropicOAuthRefresh(ctx, refresh)
 	if err != nil {
-		return access, nil // fallback to original token
+		return access, nil
 	}
-
-	oauthTokenCache.mu.Lock()
-	oauthTokenCache.access = newAccess
-	oauthTokenCache.refresh = newRefresh
-	oauthTokenCache.expiry = time.Now().Add(55 * time.Minute)
-	oauthTokenCache.mu.Unlock()
-
+	cache.access, cache.refresh, cache.expiry = newAccess, newRefresh, time.Now().Add(55*time.Minute)
 	return newAccess, nil
 }
 

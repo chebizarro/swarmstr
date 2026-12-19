@@ -101,11 +101,11 @@ func (c *geminiContextCache) clear() {
 // ── Gemini CachedContent API types ──────────────────────────────────────────
 
 type geminiCachedContentRequest struct {
-	Model             string              `json:"model"`
-	SystemInstruction *geminiContent      `json:"systemInstruction,omitempty"`
-	Tools             []geminiToolBundle  `json:"tools,omitempty"`
-	TTL               string              `json:"ttl"` // e.g. "3600s"
-	DisplayName       string              `json:"displayName,omitempty"`
+	Model             string             `json:"model"`
+	SystemInstruction *geminiContent     `json:"systemInstruction,omitempty"`
+	Tools             []geminiToolBundle `json:"tools,omitempty"`
+	TTL               string             `json:"ttl"` // e.g. "3600s"
+	DisplayName       string             `json:"displayName,omitempty"`
 }
 
 type geminiCachedContentResponse struct {
@@ -190,6 +190,11 @@ func findSubstring(s, sub string) bool {
 	return false
 }
 
+func geminiCredentialCacheKey(apiKey, model, systemText string, tools []geminiToolBundle) string {
+	raw, _ := json.Marshal(tools)
+	return credentialFingerprint(apiKey) + ":" + geminiCacheKey(model, systemText+"\x00"+string(raw), nil)
+}
+
 // resolveGeminiCache attempts to find or create a CachedContent resource for
 // the given system instruction and tools. Returns the cached content name
 // (empty string if caching is skipped or fails).
@@ -211,12 +216,14 @@ func resolveGeminiCache(ctx context.Context, apiKey, model string, systemInstruc
 	for _, p := range systemInstruction.Parts {
 		systemText += p.Text
 	}
-	// We don't include tools in the cache key for simplicity; tools tend to be
-	// stable and system instruction is the dominant cacheable content.
-	key := geminiCacheKey(model, systemText, nil)
+	key := geminiCredentialCacheKey(apiKey, model, systemText, tools)
+	cache := globalGeminiContextCache
+	if scoped := credentialStateFrom(ctx); scoped != nil {
+		cache = &scoped.gemini
+	}
 
 	// Check local cache.
-	if name, ok := globalGeminiContextCache.lookup(key); ok {
+	if name, ok := cache.lookup(key); ok {
 		return name
 	}
 
@@ -227,7 +234,7 @@ func resolveGeminiCache(ctx context.Context, apiKey, model string, systemInstruc
 		return ""
 	}
 
-	globalGeminiContextCache.store(key, name, expiresAt)
+	cache.store(key, name, expiresAt)
 	log.Printf("gemini: created cached content %s (expires %s)", name, expiresAt.Format(time.RFC3339))
 	return name
 }

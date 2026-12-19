@@ -3912,36 +3912,37 @@ func main() {
 		return strings.Join(lines, "\n"), nil
 	})
 
+	sessionCredentials := sessionProfileCredentials{rings: keyRings, secrets: secretsStore}
 	slashRouter.Register("model", func(_ context.Context, cmd autoreply.Command) (string, error) {
 		if len(cmd.Args) == 0 {
 			agentID := sessionRouter.Get(cmd.SessionID)
 			if agentID == "" {
 				agentID = "main"
 			}
-			return fmt.Sprintf("Current agent: %s\nUsage: /model <model-name>", agentID), nil
+			pin := sessionRuntimeSettings(sessionStore, cmd.SessionID).RuntimeMetadata()
+			return fmt.Sprintf("Current agent: %s\nModel pin: %s\nProvider profile: %s\nUsage: /model <model-name> [provider-profile-id]", agentID, pin.ModelOverride, pin.ProviderProfileID), nil
 		}
-		modelName := cmd.Args[0]
+		if len(cmd.Args) > 2 {
+			return "Usage: /model <model-name> [provider-profile-id]", nil
+		}
+		if sessionStore == nil {
+			return "Session store unavailable; model pin was not saved.", nil
+		}
 		agentID := sessionRouter.Get(cmd.SessionID)
-		rt, rtErr := buildSessionModelRuntime(configState.Get(), agentID, modelName, tools)
-		if rtErr != nil {
-			return fmt.Sprintf("⚠️  Unknown or unconfigured model %q: %v", modelName, rtErr), nil
+		se := sessionStore.GetOrNew(cmd.SessionID)
+		pin := se.RuntimeMetadata()
+		pin.ModelOverride = cmd.Args[0]
+		if len(cmd.Args) == 2 {
+			pin.ProviderProfileID = cmd.Args[1]
 		}
-		// Register an ephemeral per-session agent so other sessions are unaffected.
-		ephemeralID := "session-model:" + cmd.SessionID
-		if len(ephemeralID) > 48 {
-			ephemeralID = ephemeralID[:48]
+		se.SetRuntimeMetadata(pin)
+		if _, _, err := sessionCredentials.withPin(agentRegistry.Get(defaultAgentID(agentID)), configState.Get(), agentID, se); err != nil {
+			return fmt.Sprintf("Model pin not saved: %v", err), nil
 		}
-		agentRegistry.Set(ephemeralID, wrapRuntimeForSuspend(rt, controlSuspendCoordinator))
-		sessionRouter.Assign(cmd.SessionID, ephemeralID)
-		// Persist model override in session store.
-		if sessionStore != nil {
-			se := sessionStore.GetOrNew(cmd.SessionID)
-			se.ModelOverride = modelName
-			if putErr := sessionStore.Put(cmd.SessionID, se); putErr != nil {
-				log.Printf("session store put failed session=%s: %v", cmd.SessionID, putErr)
-			}
+		if err := sessionStore.Put(cmd.SessionID, se); err != nil {
+			return "Model pin was not saved.", err
 		}
-		return fmt.Sprintf("✓ Switched to model %q for this session.", modelName), nil
+		return fmt.Sprintf("✓ Switched to model %q for this session.", pin.ModelOverride), nil
 	})
 
 	// seenChannelSessions tracks which channel sessionIDs have had session_start
@@ -4118,8 +4119,7 @@ func main() {
 		case "provider":
 			se.ProviderOverride = ""
 		case "model":
-			se.ModelOverride = ""
-			sessionRouter.Assign(cmd.SessionID, "")
+			se.SetRuntimeMetadata(state.SessionRuntimeMetadata{})
 		case "label":
 			se.Label = ""
 		default:
@@ -4882,11 +4882,10 @@ func main() {
 		activeRuntime := agentRegistry.Get(activeAgentID)
 		activeRuntime, turnExecutor, baseTurnTools := resolveAgentTurnToolSurface(turnCtx, configState.Get(), docsRepo, sessionID, activeAgentID, activeRuntime, tools, constraints)
 
-		sessionThinkingLevel := ""
-		if sessionStore != nil {
-			if se, ok := sessionStore.Get(sessionID); ok {
-				sessionThinkingLevel = strings.TrimSpace(se.ThinkingLevel)
-			}
+		sessionSettings := sessionRuntimeSettings(sessionStore, sessionID)
+		activeRuntime, pinnedModel, pinErr := sessionCredentials.withPin(activeRuntime, configState.Get(), activeAgentID, sessionSettings)
+		if pinErr != nil {
+			activeRuntime = sessionPinErrorRuntime{pinErr}
 		}
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
 			Config:               configState.Get(),
@@ -4898,7 +4897,8 @@ func main() {
 			StaticSystemPrompt:   staticSystemPrompt,
 			Context:              turnContext,
 			Tools:                baseTurnTools,
-			SessionThinkingLevel: sessionThinkingLevel,
+			SessionThinkingLevel: sessionSettings.ThinkingLevel,
+			SessionModel:         pinnedModel,
 		})
 		staticSystemPrompt = promptEnvelope.StaticSystemPrompt
 		turnContext = promptEnvelope.Context
@@ -4943,12 +4943,11 @@ func main() {
 		var turnResult agent.TurnResult
 		var turnErr error
 		turnStartedAt := time.Now()
-		reasoning := agent.ReasoningPolicy{SessionLevel: sessionThinkingLevel}
+		reasoning := sessionReasoningPolicy(configState.Get(), activeAgentID, sessionSettings)
 		var maxAgenticIterations int
 		var planningOnlyContinuation bool
 		for _, ac := range configState.Get().Agents {
 			if ac.ID == activeAgentID {
-				reasoning.AgentLevel = ac.ThinkingLevel
 				maxAgenticIterations = ac.MaxAgenticIterations
 				planningOnlyContinuation = ac.PlanningOnlyContinuation
 				break
@@ -6414,6 +6413,11 @@ func main() {
 			return fmt.Errorf("no runtime for agent %s", activeAgentID)
 		}
 		activeRuntime, turnExecutor, turnTools := resolveAgentTurnToolSurface(turnCtx, configState.Get(), docsRepo, sessionID, activeAgentID, activeRuntime, tools, turnToolConstraints{})
+		sessionSettings := sessionRuntimeSettings(sessionStore, sessionID)
+		activeRuntime, pinnedModel, pinErr := sessionCredentials.withPin(activeRuntime, configState.Get(), activeAgentID, sessionSettings)
+		if pinErr != nil {
+			activeRuntime = sessionPinErrorRuntime{pinErr}
+		}
 
 		// Attach configurable timeouts to channel turn context.
 		turnCtx = toolbuiltin.WithTimeoutsConfig(turnCtx, configState.Get().Timeouts)
@@ -6462,15 +6466,17 @@ func main() {
 
 		// ── Run agent turn ──────────────────────────────────────────
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
-			Config:             configState.Get(),
-			SessionID:          sessionID,
-			AgentID:            activeAgentID,
-			Channel:            "nostr",
-			SelfPubkey:         pubkey,
-			SelfNPub:           toolbuiltin.NostrNPubFromHex(pubkey),
-			StaticSystemPrompt: staticSystemPrompt,
-			Context:            turnContext,
-			Tools:              turnTools,
+			Config:               configState.Get(),
+			SessionID:            sessionID,
+			AgentID:              activeAgentID,
+			Channel:              "nostr",
+			SelfPubkey:           pubkey,
+			SelfNPub:             toolbuiltin.NostrNPubFromHex(pubkey),
+			StaticSystemPrompt:   staticSystemPrompt,
+			Context:              turnContext,
+			Tools:                turnTools,
+			SessionModel:         pinnedModel,
+			SessionThinkingLevel: sessionSettings.ThinkingLevel,
 		})
 		var chMaxAgenticIterations int
 		for _, ac := range configState.Get().Agents {
@@ -6514,6 +6520,7 @@ func main() {
 			Tools:                chInlineTools,
 			Executor:             turnExecutor,
 			MaxAgenticIterations: chMaxAgenticIterations,
+			Reasoning:            sessionReasoningPolicy(configState.Get(), activeAgentID, sessionSettings),
 			ToolEventSink:        toolLifecycleSinkWithActiveTools(activeTools, toolLifecyclePersistenceSink(sessionStore, sessionID, toolLifecycleEmitter(wsEmitter, activeAgentID))),
 			ContextWindowTokens:  promptEnvelope.ContextWindowTokens,
 			HookInvoker:          controlHookInvoker,
@@ -9076,7 +9083,7 @@ func autoResolveProviderOverride(model string, providers map[string]state.Provid
 	}
 	// Also scan for any entry with a matching family prefix in its key.
 	for key, pe := range providers {
-		if strings.HasPrefix(strings.ToLower(key), family) {
+		if pe.ProviderID == "" && strings.HasPrefix(strings.ToLower(key), family) {
 			return providerOverrideForEntry(key, pe)
 		}
 	}

@@ -36,8 +36,8 @@ func BuildChatProviderForModel(model string, apiKey string, baseURL string, prom
 		}
 		if access, refresh, isOAuth := ParseAnthropicOAuthCredential(credential); isOAuth {
 			p := &AnthropicProvider{}
-			return NewAnthropicChatProviderOAuth(access, func() (string, error) {
-				return p.resolveOAuthToken(access, refresh)
+			return newScopedAnthropicOAuth(access, func(ctx context.Context) (string, error) {
+				return p.resolveOAuthToken(ctx, access, refresh)
 			}, anthropicOpts...), nil
 		}
 		return NewAnthropicChatProvider(credential, anthropicOpts...), nil
