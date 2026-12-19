@@ -17,13 +17,13 @@ import (
 
 // Options configures one connection generation. A zero protocol range requests v4.
 type Options struct {
-	Endpoint                 string
-	MinProtocol, MaxProtocol int
-	Client                   ClientMetadata
-	Role                     string
-	Scopes, Capabilities     []string
-	Credentials              func(context.Context) (Credentials, error)
-	DeviceSigner             DeviceSigner
+	Endpoint                       string
+	MinProtocol, MaxProtocol       int
+	Client                         ClientMetadata
+	Role                           string
+	Scopes, Capabilities, Commands []string
+	Credentials                    func(context.Context) (Credentials, error)
+	DeviceSigner                   DeviceSigner
 	// StoreDeviceToken persists a token delivered by successful first-run pairing.
 	StoreDeviceToken func(context.Context, string) error
 }
@@ -168,7 +168,7 @@ func connectParamsWithClock(ctx context.Context, opts Options, nonce string, now
 	}
 	p := protocol.ConnectParams{
 		MinProtocol: opts.MinProtocol, MaxProtocol: opts.MaxProtocol,
-		Client: protocol.ConnectClient(opts.Client), Role: opts.Role, Scopes: opts.Scopes, Caps: opts.Capabilities,
+		Client: protocol.ConnectClient(opts.Client), Role: opts.Role, Scopes: opts.Scopes, Caps: opts.Capabilities, Commands: opts.Commands,
 		Auth: &protocol.ConnectAuth{Token: creds.Token, DeviceToken: creds.DeviceToken, Password: creds.Password, Nonce: nonce},
 	}
 	if creds.BootstrapToken != "" {

@@ -57,7 +57,8 @@ type postTurnPersistenceParams struct {
 // IDs into a task-result record (TaskResultRef / result_history_entry_id) on
 // both success and partial-failure turns — DM and channel turns have no such
 // record to wire them to, so ignoring the IDs matches the DM path.
-func persistPostTurn(svc postTurnPersistenceServices, p postTurnPersistenceParams) {
+// The optional completion channel closes after asynchronous memory persistence.
+func persistPostTurn(svc postTurnPersistenceServices, p postTurnPersistenceParams) <-chan struct{} {
 	ctx := p.Ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -84,8 +85,11 @@ func persistPostTurn(svc postTurnPersistenceServices, p postTurnPersistenceParam
 	)
 
 	// Distill structured episodic memory from the completed turn.
+	var memoryDone chan struct{}
 	if turnStateDocs := scopedMemoryDocs(distillTurnState(p.SessionID, p.EventID, p.Result.ToolTraces, p.Result.HistoryDelta, false), p.Scope); len(turnStateDocs) > 0 {
+		memoryDone = make(chan struct{})
 		go func(docs []state.MemoryDoc) {
+			defer close(memoryDone)
 			pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			persistMemories(pCtx, svc.docsRepo, svc.memoryRepo, svc.memoryIndex, svc.memoryTracker, docs)
@@ -93,4 +97,5 @@ func persistPostTurn(svc postTurnPersistenceServices, p postTurnPersistenceParam
 	}
 
 	updateSessionTaskState(svc.sessionStore, p.SessionID, p.Result.ToolTraces, p.Result.HistoryDelta, false)
+	return memoryDone
 }

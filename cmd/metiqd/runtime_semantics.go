@@ -901,19 +901,22 @@ type nodeInvocationEvent struct {
 }
 
 type nodeInvocationRecord struct {
-	RunID           string                `json:"run_id"`
-	NodeID          string                `json:"node_id"`
-	Command         string                `json:"command"`
-	Args            map[string]any        `json:"args,omitempty"`
-	TimeoutMS       int                   `json:"timeout_ms"`
-	Status          string                `json:"status"`
-	CreatedAt       int64                 `json:"created_at"`
-	UpdatedAt       int64                 `json:"updated_at"`
-	Result          any                   `json:"result,omitempty"`
-	Error           string                `json:"error,omitempty"`
-	Events          []nodeInvocationEvent `json:"events,omitempty"`
-	progressNextSeq int                   `json:"-"`
-	progressPending map[int]string        `json:"-"`
+	RunID            string                `json:"run_id"`
+	NodeID           string                `json:"node_id"`
+	Command          string                `json:"command"`
+	Args             map[string]any        `json:"args,omitempty"`
+	TimeoutMS        int                   `json:"timeout_ms"`
+	Status           string                `json:"status"`
+	CreatedAt        int64                 `json:"created_at"`
+	UpdatedAt        int64                 `json:"updated_at"`
+	Result           any                   `json:"result,omitempty"`
+	Error            string                `json:"error,omitempty"`
+	Events           []nodeInvocationEvent `json:"events,omitempty"`
+	nativeConnection string
+	cancelRequested  bool
+	artifact         *nodeArtifactReceipt
+	progressNextSeq  int            `json:"-"`
+	progressPending  map[int]string `json:"-"`
 }
 
 type nodeInvocationProgressChunk struct {
@@ -1002,6 +1005,14 @@ func (r *nodeInvocationRegistry) RemoveNode(nodeID string) {
 	kept := r.order[:0]
 	for _, runID := range r.order {
 		if run, ok := r.runs[runID]; ok && run.NodeID == nodeID {
+			if run.nativeConnection != "" {
+				// Keep the ID tombstone through the retry window even after re-pairing.
+				run.Status, run.Error = "cancelled", "cancelled"
+				run.Result, run.artifact, run.Events, run.progressPending = nil, nil, nil, nil
+				r.runs[runID] = run
+				kept = append(kept, runID)
+				continue
+			}
 			delete(r.runs, runID)
 			continue
 		}
@@ -1047,6 +1058,14 @@ func (r *nodeInvocationRegistry) cleanup() {
 		if !ok {
 			continue
 		}
+		if rec.nativeConnection != "" {
+			if now > rec.CreatedAt+int64(rec.TimeoutMS)+ttlMS {
+				delete(r.runs, runID)
+				continue
+			}
+			newOrder = append(newOrder, runID)
+			continue
+		}
 		if rec.Status == "ok" || rec.Status == "error" {
 			if now-rec.UpdatedAt > ttlMS {
 				delete(r.runs, runID)
@@ -1059,15 +1078,26 @@ func (r *nodeInvocationRegistry) cleanup() {
 	if len(r.runs) > maxNodeInvocations {
 		excess := len(r.order) - maxNodeInvocations
 		if excess > 0 {
-			for _, runID := range r.order[:excess] {
-				delete(r.runs, runID)
+			kept := r.order[:0]
+			for _, id := range r.order {
+				if excess > 0 && r.runs[id].nativeConnection == "" {
+					delete(r.runs, id)
+					excess--
+				} else {
+					kept = append(kept, id)
+				}
 			}
-			r.order = r.order[excess:]
+			r.order = kept
 		}
 	}
 }
 
 func (r *nodeInvocationRegistry) Begin(req methods.NodeInvokeRequest) nodeInvocationRecord {
+	record, _ := r.begin(req)
+	return record
+}
+
+func (r *nodeInvocationRegistry) begin(req methods.NodeInvokeRequest) (nodeInvocationRecord, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now().UnixMilli()
@@ -1075,7 +1105,9 @@ func (r *nodeInvocationRegistry) Begin(req methods.NodeInvokeRequest) nodeInvoca
 	if runID == "" {
 		runID = fmt.Sprintf("node-run-%d", time.Now().UnixNano())
 	}
-	_, exists := r.runs[runID]
+	if existing, exists := r.runs[runID]; exists {
+		return existing, false
+	}
 	rec := nodeInvocationRecord{
 		RunID:           runID,
 		NodeID:          req.NodeID,
@@ -1088,19 +1120,28 @@ func (r *nodeInvocationRegistry) Begin(req methods.NodeInvokeRequest) nodeInvoca
 		Events:          []nodeInvocationEvent{},
 		progressPending: map[int]string{},
 	}
-	if !exists {
-		r.order = append(r.order, runID)
-	}
+	r.order = append(r.order, runID)
 	r.runs[runID] = rec
-	return rec
+	return rec, true
 }
 
-func (r *nodeInvocationRegistry) AddProgress(req methods.NodeInvokeProgressRequest) (nodeInvocationProgressOutcome, error) {
+func (r *nodeInvocationRegistry) AddProgress(req methods.NodeInvokeProgressRequest, connection ...string) (nodeInvocationProgressOutcome, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rec, ok := r.runs[req.InvokeID]
 	if !ok {
 		return nodeInvocationProgressOutcome{}, state.ErrNotFound
+	}
+	if len(connection) != 0 && rec.nativeConnection == "" {
+		return nodeInvocationProgressOutcome{}, state.ErrNotFound
+	}
+	if rec.nativeConnection != "" {
+		if len(connection) != 1 || connection[0] != rec.nativeConnection {
+			return nodeInvocationProgressOutcome{}, state.ErrNotFound
+		}
+		if rec.cancelRequested || time.Now().UnixMilli() >= rec.CreatedAt+int64(rec.TimeoutMS) || req.Seq >= 128 {
+			return nodeInvocationProgressOutcome{Record: rec}, nil
+		}
 	}
 	if rec.NodeID != req.NodeID {
 		return nodeInvocationProgressOutcome{}, fmt.Errorf("node_id mismatch")
@@ -1150,7 +1191,7 @@ func (r *nodeInvocationRegistry) AddEvent(req methods.NodeEventRequest) (nodeInv
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rec, ok := r.runs[req.RunID]
-	if !ok {
+	if !ok || rec.nativeConnection != "" {
 		return nodeInvocationRecord{}, state.ErrNotFound
 	}
 	now := time.Now().UnixMilli()
@@ -1170,7 +1211,7 @@ func (r *nodeInvocationRegistry) SetResult(req methods.NodeResultRequest) (nodeI
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rec, ok := r.runs[req.RunID]
-	if !ok {
+	if !ok || rec.nativeConnection != "" {
 		return nodeInvocationRecord{}, state.ErrNotFound
 	}
 	now := time.Now().UnixMilli()

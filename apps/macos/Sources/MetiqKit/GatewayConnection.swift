@@ -6,17 +6,20 @@ public struct GatewayOptions: Sendable {
     public let client: ClientMetadata
     public let role: GatewayRole
     public let scopes: [String]
+    public let caps, commands: [String]
     public let vault: (any DeviceVault)?
     public let credentials: @Sendable () async throws -> GatewayCredentials
 
     /// If no credential callback is supplied, dial with the vault's device token.
     /// A callback must return a fresh credential selection for every dial.
     public init(endpoint: URL, client: ClientMetadata, role: GatewayRole = .operator, scopes: [String],
-                vault: (any DeviceVault)? = nil, credentials: (@Sendable () async throws -> GatewayCredentials)? = nil) {
+                vault: (any DeviceVault)? = nil, caps: [String] = [], commands: [String] = [], credentials: (@Sendable () async throws -> GatewayCredentials)? = nil) {
         self.endpoint = endpoint
         self.client = client
         self.role = role
         self.scopes = scopes
+        self.caps = caps
+        self.commands = commands
         self.vault = vault
         self.credentials = credentials ?? { GatewayCredentials(deviceToken: try await vault?.loadDeviceToken()) }
     }
@@ -37,7 +40,7 @@ public actor GatewayConnection {
     private var reader: Task<Void, Never>?
     private var writer: Task<Void, Never>?
     private var pending: [String: Pending] = [:]
-    private var outbox: [(id: String, text: String)] = []
+    private var outbox: [(id: String, message: URLSessionWebSocketTask.Message)] = []
     private var subscription: Subscription?
     private var changingSubscription = false
     public private(set) var closeReason: GatewayFailure?
@@ -57,6 +60,7 @@ public actor GatewayConnection {
         let client: ClientMetadata
         let role: GatewayRole
         let scopes: [String]
+        let caps, commands: [String]?
         let auth: GatewayCredentials
         let device: SignedDevice?
     }
@@ -132,7 +136,9 @@ public actor GatewayConnection {
             try SignedDevice.sign(key: $0, client: options.client, role: options.role, scopes: options.scopes,
                                   signedAt: timestamp, auth: auth, nonce: challenge.nonce)
         }
-        let connect = Connect(client: options.client, role: options.role, scopes: options.scopes, auth: auth, device: device)
+        let connect = Connect(client: options.client, role: options.role, scopes: options.scopes,
+                              caps: options.caps.isEmpty ? nil : options.caps,
+                              commands: options.commands.isEmpty ? nil : options.commands, auth: auth, device: device)
         let id = UUID().uuidString
         try await wire.send(encodeRequest(GatewayRequest(id: id, method: "connect", params: try .encode(connect))))
         guard case .response(let replyID, let result) = try await wire.receive(), replyID == id else {
@@ -199,19 +205,38 @@ public actor GatewayConnection {
 
     // Also used by the shared wire-only trace fixtures, which deliberately do
     // not model the daemon's complete advertised method catalog or ACLs.
-    package func request(_ method: String, params: JSONValue? = nil) async throws -> JSONValue? {
+    public func uploadNodeArtifact(params: JSONValue, bytes: Data) async throws -> JSONValue? {
+        try grant.require("node.artifact.upload")
+        return try await request("node.artifact.upload", params: params, artifact: bytes)
+    }
+
+    package func request(_ method: String, params: JSONValue? = nil, artifact: Data? = nil) async throws -> JSONValue? {
         try Task.checkCancellation()
         if let closeReason { throw closeReason }
         guard pending.count < 64 else { throw GatewayFailure.busy }
         let id = UUID().uuidString
         let text = try encodeRequest(GatewayRequest(id: id, method: method, params: params))
-        if text.utf8.count > min(grant.maxPayload ?? WebSocket.readLimit, WebSocket.readLimit) {
+        let message: URLSessionWebSocketTask.Message
+        let size: Int
+        if let artifact {
+            guard method == "node.artifact.upload", (1...(512 << 10)).contains(artifact.count),
+                  text.utf8.count <= 4096 else { throw GatewayFailure.invalidRequest }
+            var binary = Data(text.utf8)
+            binary.append(10)
+            binary.append(artifact)
+            size = binary.count
+            message = .data(binary)
+        } else {
+            size = text.utf8.count
+            message = .string(text)
+        }
+        if size > min(grant.maxPayload ?? WebSocket.readLimit, WebSocket.readLimit) {
             throw GatewayFailure.invalidRequest
         }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pending[id] = Pending(reply: continuation)
-                outbox.append((id, text))
+                outbox.append((id, message))
                 startWriter()
             }
         } onCancel: { Task { await self.cancel(id) } }
@@ -327,7 +352,7 @@ public actor GatewayConnection {
         }
     }
 
-    private func nextWrite() -> String? {
+    private func nextWrite() -> URLSessionWebSocketTask.Message? {
         guard closeReason == nil, !outbox.isEmpty else {
             // During teardown keep the task handle so close can join it.
             if closeReason == nil { writer = nil }
@@ -335,7 +360,7 @@ public actor GatewayConnection {
         }
         let item = outbox.removeFirst()
         pending[item.id]?.started = true
-        return item.text
+        return item.message
     }
 
     private func dispatch(_ frame: GatewayFrame) throws -> Bool {

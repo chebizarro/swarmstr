@@ -390,7 +390,7 @@ func (h controlRPCHandler) handleNodeRPC(ctx context.Context, in nostruntime.Con
 		}
 		// Dispatch the invocation to the target node via NIP-17 DM if its
 		// node_id looks like a Nostr pubkey (hex or npub).
-		if req.NodeID != "" {
+		if dispatched, _ := out["dispatched"].(bool); dispatched {
 			runID, _ := out["run_id"].(string)
 			payload, _ := json.Marshal(map[string]any{
 				"type":    "node.invoke",

@@ -112,8 +112,11 @@ storage format and is not a gateway frame or authorization grant.
 - Key provisional chat text by `(sessionKey,runId)`. Ignore sequence
   duplicates/regressions; gaps are legal coalescing. An append adds text;
   `replace:true` replaces it, including with `deltaText:""` (clear).
-  An empty append need not be sent. Keep the first terminal
-  (`final`, `aborted`, `error`); later events cannot reopen the preview.
+  An empty append without `message` or `usage` need not be sent. A delta
+  carrying only metadata leaves the draft text unchanged. Coalescing keeps
+  the latest supplied snapshot of each field independently; usage is not
+  summed. Pending metadata is emitted before a terminal event. Keep the first
+  terminal (`final`, `aborted`, `error`); later events cannot reopen the preview.
   `yielded`, `errorKind`, abort diagnostics and `status.retry` are optional.
   Retry attempt numbers include the initial attempt; `retryAt` is Unix ms.
   An abort can say the local model may still be finishing; that does not
@@ -147,29 +150,49 @@ a request supplied one; always use the returned ID. The daemon may accept
 formats outside this client contract.
 This also means schema checks are not an authorization oracle.
 
-## Node wire inventory (not a node release gate)
+## Native node invocation (gateway v4)
 
-A node needs its own paired identity and role. Do not infer that the presence
-of an event name means the server produces it.
+A native node uses a separate connection, vault key and **approved node device
+token**. A signed key by itself, the shared gateway token, and a pending pairing
+do not grant the node role. The approval records the command allowlist.
+`connect.caps` names capabilities and `connect.commands` names implemented,
+locally enabled commands; these declarations do not expand the approved
+allowlist. The local runtime checks consent again for each invocation. Nodes
+may subscribe only to `node.invoke.request` and `node.invoke.cancel`. Subscribe
+to both after verifying the advertised progress, result and upload methods.
+The subscription makes the connection eligible for targeted delivery. Operator
+requests also require the configured control-admin ACL; node replies are bound
+to the paired connection rather than granted operator privileges.
 
-| Surface | Observed shape |
+| Surface | Parameters or payload |
 |---|---|
-| Operator `node.invoke` | `{node_id,command,args?,timeout_ms?,run_id?}`; reply has `ok,run_id,node_id,command,status,created_at` |
-| Actual invocation transport | Nostr DM `{type:"node.invoke",run_id,command,args}` for a Nostr-addressable target; no WebSocket `node.invoke.request` emitter is wired |
-| `node.invoke.progress` | `{invoke_id,node_id,seq,chunk}`, nonnegative sequence, chunk at most 16,384 UTF-8 bytes; reply `{ok,ignored}`, and accepted progress may produce an event with `ts_ms` plus those fields |
-| `node.invoke.result` | `{run_id,node_id,status?,result?,error?}` (supply node ID for active-node admission); response `{ok,run_id,node_id,status,result,error,updated_at}` |
-| `node.pending.pull` | Actions have `id,node_id,command,args?,idempotency_key?,enqueued_at_ms,expires_at_ms?`; empty action list may encode as null |
-| `node.pending.ack` | `{node_id,ids:[...]}` → `{node_id,acked_ids,remaining_count,revision?}`. This acknowledges queue IDs, not command completion; `acked_ids` reflects the supplied IDs, not proof that every ID existed |
-| Cancellation | `node.invoke.cancel` is an event name only; no request handler or producer is wired |
-| Artifact upload | No node artifact-upload method or upload receipt is wired. A generic `result` JSON value is not an upload contract |
+| Operator-admin `node.invoke` | `{node_id,command,args?,timeout_ms?,run_id?}` → `{ok,run_id,node_id,command,status,created_at}`. An omitted ID is generated; supply an ID if the operation may be retried. Default timeout 30 seconds; maximum 300 seconds. |
+| Targeted `node.invoke.request` | `{node_id,run_id,command,args,deadline_ms}`. The deadline is Unix epoch milliseconds. A request is queued only for one ready approved connection advertising the command, never broadcast or sent over DM by the WS method. |
+| Operator-admin `node.invoke.cancel` | `{node_id,run_id}` → `{ok,node_id,run_id,cancel_requested}`. Cancelling an active invocation queues one `node.invoke.cancel` push with those IDs on the original connection. The receipt is not proof that the adapter finished cancelling. |
+| Node `node.invoke.progress` | `{invoke_id,node_id,seq,chunk}` → `{ok,ignored}`. Zero-based sequence, at most 128 positions per invocation and 16,384 UTF-8 bytes per chunk. Duplicate, stale and cancelled progress is ignored. Accepted contiguous progress is observable by operators with `ts_ms`. |
+| Node `node.invoke.result` | `{run_id,node_id,status,result?,error?}` → `{ok,run_id,node_id,status,result,error,updated_at}`. Status is `ok`, `error` or `cancelled`; first terminal result wins. Cancelled results use `error:"cancelled"` and omit `result`. Expired/cancelled invocations no longer accept success. A first terminal result also produces `node.invoke.result` for subscribed operators with the same receipt fields. |
+| Node `node.artifact.upload` | One **binary** WS message: compact UTF-8 v4 request envelope, LF byte, then unencoded artifact bytes. Header params: `{node_id,run_id,mime_type,sha256}`. The JSON response payload is `{node_id,run_id,artifact_id,sha256,size_bytes}`. |
+| Node `node.pending.pull` / `node.pending.ack` | Separate legacy queue. Pull actions have `id,node_id,command,args?,idempotency_key?,enqueued_at_ms,expires_at_ms?`; empty list may be null. Ack `{node_id,ids}` → `{node_id,acked_ids,remaining_count,revision?}`. This does not acknowledge invocation completion. |
 
-Do not advertise native node commands based on these fixtures alone. The node
-trace covers progress, result, queue receipt and unsupported cancel, not
-end-to-end node execution. Nostr DM invocation is outside this WS trace
-runner. An invocation receipt is not evidence of delivery to the node.
-On explicit Quit a node reports cancelled captures with both `status` and
-`error` set to `"cancelled"` and no result, then waits for the receipt
-before closing the healthy node connection.
+The binary header limit is 4,096 bytes, the payload limit is 524,288 bytes
+(nonempty), and the entire message counts against hello's `maxPayload`. The
+daemon checks the lowercase hexadecimal SHA-256 against the actual bytes.
+One artifact is accepted per invocation; retrying the same bytes on the
+original connection returns the same receipt. Durable metadata is keyed by
+invocation and node even when another invocation produces identical bytes.
+An operator can retrieve it through the existing `artifacts.download` surface
+with the ID returned by upload. File names from nodes are not accepted.
+
+The original paired connection owns progress, upload and result. An exact
+operator retry with the same invocation ID returns the current receipt without
+issuing another capture; reusing the ID for different inputs fails. The daemon
+keeps the ID for 24 hours past its deadline in the current process. Reconnect
+does not replay active commands; deduplication does not survive daemon restart.
+An invocation receipt confirms enqueue, not physical capture. Native adapters
+use private staging, discard late results and remove staged files. On explicit
+Quit the runtime cancels its adapter and waits for the cancellation result
+receipt before closing the healthy connection. These guarantees assume a
+cooperative trusted adapter; no hardware adapter is enabled by this release.
 
 ## Conformance artifacts and runner
 

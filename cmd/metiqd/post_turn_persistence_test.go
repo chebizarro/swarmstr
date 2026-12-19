@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"metiq/internal/agent"
 	ctxengine "metiq/internal/context"
@@ -52,7 +53,7 @@ func TestPersistPostTurn_PersistsHistoryAndTaskState(t *testing.T) {
 		},
 	}
 
-	persistPostTurn(svc, postTurnPersistenceParams{
+	done := persistPostTurn(svc, postTurnPersistenceParams{
 		Ctx:       ctx,
 		Config:    state.ConfigDoc{},
 		Scope:     memory.ScopedContext{},
@@ -62,6 +63,8 @@ func TestPersistPostTurn_PersistsHistoryAndTaskState(t *testing.T) {
 		AgentID:   "main",
 		Result:    result,
 	})
+
+	waitForPostTurnMemory(t, done)
 
 	// Turn history (user + assistant) must be persisted to the transcript.
 	entries, err := transcriptRepo.ListSessionAll(ctx, sessionID)
@@ -109,7 +112,7 @@ func TestPersistPostTurn_IngestsIntoContextEngine(t *testing.T) {
 		},
 	}
 
-	persistPostTurn(svc, postTurnPersistenceParams{
+	done := persistPostTurn(svc, postTurnPersistenceParams{
 		Ctx:       ctx,
 		Config:    state.ConfigDoc{},
 		SessionID: sessionID,
@@ -118,11 +121,27 @@ func TestPersistPostTurn_IngestsIntoContextEngine(t *testing.T) {
 		Result:    result,
 	})
 
+	waitForPostTurnMemory(t, done)
+
 	assembled, err := eng.Assemble(ctx, sessionID, 100_000)
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
 	if len(assembled.Messages) == 0 {
 		t.Fatal("expected history to be ingested into the context engine")
+	}
+}
+
+// Join the actual memory writer before TempDir cleanup can race its atomic
+// rename. The deadline is only a test watchdog.
+func waitForPostTurnMemory(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("post-turn memory writer did not finish")
 	}
 }
