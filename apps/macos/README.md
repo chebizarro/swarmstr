@@ -1,4 +1,13 @@
-# MetiqKit
+# Metiq for macOS
+
+Build the native developer bundle with `bash apps/macos/build-app.sh` from the
+repo root, then `open "$PWD/apps/macos/.build/Metiq.app"`. It connects to an
+existing local gateway v4 daemon; no installer or service is started. The
+[manual checklist](../../docs/clients/macos-app-manual-checklist.md) describes
+safe test setup and the unsigned bundle's limits. `macos-native` builds the
+bundle and runs the executable's isolated pairing and streaming smoke test.
+
+## MetiqKit
 
 SwiftPM library for the [gateway v4 contract](../../docs/protocols/gateway-v4-client-contract.md), macOS 15+, Swift 6. The app does not link Go. Production dependencies are Foundation (`URLSessionWebSocketTask`), CryptoKit (Ed25519 and SHA-256), and Security (Data Protection Keychain). The device key is not a Nostr signer. No third-party packages or Secure Enclave support are required.
 

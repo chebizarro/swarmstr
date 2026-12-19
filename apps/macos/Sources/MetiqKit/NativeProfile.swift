@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum NativeProfileError: Error {
@@ -99,6 +100,9 @@ public actor NativeProfileStore {
         guard directory.isFileURL, directory.path.hasPrefix("/") else { throw NativeProfileError.invalidProfile }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        var info = stat()
+        guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              info.st_uid == getuid(), info.st_mode & 0o7777 == 0o700 else { throw NativeProfileError.invalidProfile }
         self.directory = directory
     }
 
@@ -131,6 +135,20 @@ public actor NativeProfileStore {
         let profile = try JSONDecoder().decode(NativeProfile.self, from: data)
         guard profile.id == id else { throw NativeProfileError.invalidProfile }
         return profile
+    }
+
+    public func list() throws -> [NativeProfile] {
+        guard let directory else { return rows.values.sorted { $0.id.uuidString < $1.id.uuidString } }
+        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
+                                                            options: .skipsHiddenFiles)
+            .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .map { path in
+                let name = path.deletingPathExtension().lastPathComponent
+                guard let id = UUID(uuidString: name), name == id.uuidString.lowercased(), let row = try load(id) else {
+                    throw NativeProfileError.invalidProfile
+                }
+                return row
+            }
     }
 
     public func remove(_ id: UUID) throws {

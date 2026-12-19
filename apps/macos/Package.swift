@@ -7,6 +7,8 @@ let package = Package(
     products: [.library(name: "MetiqKit", targets: ["MetiqKit"])],
     targets: [
         .target(name: "MetiqKit"),
+        .executableTarget(name: "MetiqApp", dependencies: ["MetiqKit"]),
+        .testTarget(name: "MetiqAppTests", dependencies: ["MetiqApp", "MetiqKit"]),
         .executableTarget(name: "MetiqConformance", dependencies: ["MetiqKit"]),
         .testTarget(name: "MetiqKitTests", dependencies: ["MetiqKit"]),
     ]

@@ -1,0 +1,95 @@
+# Metiq macOS developer app — manual qualification (7.2)
+
+Record macOS/Xcode versions, architecture, app and daemon commits, and PASS, FAIL,
+BLOCKED, or NOT RUN per numbered check. Do not record tokens, answers, or real
+command content in receipts. CI is not evidence for Launch Services, VoiceOver,
+Keychain entitlement, WindowServer behavior, or hardware.
+
+## Setup
+
+From the repo root on macOS 15 or later:
+
+```sh
+bash apps/macos/build-app.sh
+open "$PWD/apps/macos/.build/Metiq.app"
+```
+
+SwiftPM builds the pure Swift executable and tests; the script assembles a
+standard `.app` with its checked-in Info.plist. There is no generated project,
+signing setup, notarization, updater, helper installation, or daemon autostart.
+Choose a fresh output directory (`bash apps/macos/build-app.sh "$PWD/path/Metiq.app"`)
+on rebuilds, or remove only the previous developer bundle you own.
+
+Use a disposable macOS user or VM and a dedicated loopback gateway v4 daemon
+with a private data directory, `secret_backend: {type: none}`, an isolated local
+relay, and a local streaming model fixture. Never run against the operator's
+`~/.metiq`, public relays, or login Keychain. Use only an explicitly supplied
+same-user `0600` bootstrap JSON file with `gateway_ws_token`. Do not follow
+symlinks; use the canonical path (e.g. `/private/var/...`, not `/var/...`).
+
+The production app uses the Data Protection Keychain. If the OS denies an
+unsigned/developer build access, record the Keychain and subsequent functional
+GUI checks as BLOCKED, not PASS. The app must not fall back to a file or create a
+replacement identity. Entitled release qualification belongs to 8.3/8.4.
+`bash scripts/client-conformance.sh macos-app` separately builds a daemon and
+bundle, starts the executable in headless smoke mode with an in-memory vault and
+a fixture relay/model, and checks pairing, device-token reconnect, streaming and
+terminal output. It does not open any normal app windows or Keychain.
+
+## Walkthrough
+
+1. **Trust.** Open Metiq with no profiles. Confirm the UI offers local setup and
+   does not dial/pair on launch. Cancel the trust confirmation; verify no device
+   was created. Reject a hostname, non-loopback URL, or URL with credentials.
+   Confirm a valid endpoint and the exact fixture bootstrap file; pair. Check
+   Diagnostics for gateway v4, the server version, operator role, and granted
+   scopes. Verify the profile JSON contains only the documented fields and no
+   credentials. Restart Metiq and verify connection without the bootstrap file.
+2. **Fail closed.** Try an unavailable, symlinked or overly permissive bootstrap
+   file. Verify the CLI approval instruction and no shared-token connection.
+   No pre-admission pairing event or credential delivery is exposed by the current
+   gateway; use an authorized operator's setup code with this build's requested
+   `operator.read`, `operator.write`, and `operator.approvals` scopes instead.
+   Check that a revoked token does not fall back to the shared token. Check the
+   separate unsupported protocol, permissions, reconnect, and vault error states.
+3. **Isolation.** Pair a second fixture daemon. Switch profiles while the first
+   is producing output, then repeat across sessions on the same daemon. Verify
+   that no old reply, draft, tool status, or approval can populate or act in the
+   new selection. Confirm the app never starts a daemon or loads a signer.
+4. **Conversation.** Open a session from the sidebar or open a fresh key. Send
+   with Command–Return; observe provisional text, tool start/result, and final
+   output. Exercise an empty replace delta and an aborted run with the fixture.
+   Drop the socket during a run. Observe Interrupted and Reconnecting, followed
+   by authoritative history; verify there is no automatic resend. Command–Period
+   stops only the selected session and is not equivalent to Quit.
+5. **Approvals and questions.** Generate a fixture-only command approval and a
+   question. Check command, target, decision labels, and question options. Resolve
+   explicitly and verify the daemon's records. Repeat while another client resolves
+   or the request expires: a stale action must not grant anything. Quit with both
+   requests pending. Relaunch and verify both lists reconcile without any implicit
+   answer. For questions with free-form secret answers, verify masked entry.
+6. **Background and Quit.** Close the main window, trigger a pending item, and
+   reopen via the Metiq menu bar. Verify it arrives without reconnecting. Quit
+   during a daemon-owned run via Command–Q or Quit Metiq; verify the connection
+   closes without aborting that run or resolving approvals. Capture cancellation
+   is exercised at the fake adapter boundary by `quitDuringCaptureReportsCancelled`;
+   real capture, OS permissions and node delivery are NOT RUN until 7.4.
+7. **Accessibility and appearance.** Test light and dark appearance, Full Keyboard
+   Access, and VoiceOver. Check the sidebar, daemon picker, message field, send,
+   stop, approval confirmation and questions for focus order, useful labels,
+   and status that does not rely on color. Check Command–Comma for Settings and
+   check window reopen via the menu bar extra.
+
+See Apple's [keyboards](https://developer.apple.com/design/human-interface-guidelines/keyboards)
+and [accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)
+guidance for the manual checks.
+
+## Known scope boundaries
+
+This developer bundle supports local gateway profiles. FIPS and relay-chat
+profiles are not opened by this app: host FIPS routing and transport admission,
+and relay chat/identity integration are separate from the local operator flow.
+No native capture commands, canvas surfaces, system notification actions,
+NIP-46/local signer UI, or service controls are installed. Signed/bundled helpers,
+verified self-install and updates remain release work. No transcript, approvals,
+questions, or previews are persisted by the app.
