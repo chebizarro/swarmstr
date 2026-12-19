@@ -28,6 +28,7 @@ type conformanceDaemonLog struct {
 	tail  []byte
 	ready chan struct{}
 	once  sync.Once
+	addr  string
 }
 
 func (b *conformanceDaemonLog) Write(p []byte) (int, error) {
@@ -35,7 +36,13 @@ func (b *conformanceDaemonLog) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	b.tail = append(b.tail, p...)
 	if bytes.Contains(b.tail, []byte("metiqd running pubkey=")) {
-		b.once.Do(func() { close(b.ready) })
+		b.once.Do(func() {
+			if _, rest, ok := strings.Cut(string(b.tail), "gateway websocket listening on "); ok {
+				b.addr, _, _ = strings.Cut(rest, "\n")
+				b.addr = strings.TrimSpace(b.addr)
+			}
+			close(b.ready)
+		})
 	}
 	if len(b.tail) > 32768 {
 		b.tail = append([]byte(nil), b.tail[len(b.tail)-32768:]...)
@@ -60,6 +67,10 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	t.Cleanup(cancel)
 	relay := newLocalNostrRelay(t)
 	t.Cleanup(relay.Close)
+	finishSSE := make(chan struct{})
+	var finishOnce sync.Once
+	releaseSSE := func() { finishOnce.Do(func() { close(finishSSE) }) }
+	defer releaseSSE()
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
@@ -73,6 +84,11 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"contract \"},\"finish_reason\":null}]}\n\n")
 		w.(http.Flusher).Flush()
+		select {
+		case <-finishSSE:
+		case <-r.Context().Done():
+			return
+		}
 		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	t.Cleanup(provider.Close)
@@ -88,10 +104,10 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	deviceID := protocol.DeviceIDFromRawPublicKey(pub)
-	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+
 	bootPath := filepath.Join(root, "home/.metiq/bootstrap.json")
 	cfgPath := filepath.Join(root, "home/.metiq/config.json")
-	boot, err := json.Marshal(map[string]any{"private_key": randomSecretKeyHex(t), "relays": []string{relay.URL()}, "admin_listen_addr": "127.0.0.1:0", "gateway_ws_listen_addr": addr, "gateway_ws_token": "contract-fixture-shared"})
+	boot, err := json.Marshal(map[string]any{"private_key": randomSecretKeyHex(t), "relays": []string{relay.URL()}, "admin_listen_addr": "127.0.0.1:0", "gateway_ws_listen_addr": "127.0.0.1:0", "gateway_ws_token": "contract-fixture-shared"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,12 +131,25 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	var processErr error
 	go func() { processErr = cmd.Wait(); close(process) }()
 	t.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
 		select {
 		case <-process:
-		case <-time.After(5 * time.Second):
-			_ = cmd.Process.Kill()
-			<-process
+			if !t.Failed() {
+				t.Errorf("fixture daemon exited before requested shutdown: %v", processErr)
+			}
+		default:
+			if err := cmd.Process.Signal(os.Interrupt); err != nil {
+				t.Errorf("interrupt fixture daemon: %v", err)
+			}
+			select {
+			case <-process:
+				if processErr != nil {
+					t.Errorf("unclean fixture daemon exit: %v", processErr)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("fixture daemon required forced termination")
+				_ = cmd.Process.Kill()
+				<-process
+			}
 		}
 		if t.Failed() {
 			t.Logf("daemon tail: %s", log)
@@ -133,10 +162,14 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("daemon did not announce readiness")
 	}
+	addr := log.addr
+	if addr == "" {
+		t.Fatal("daemon did not report its WebSocket address")
+	}
 	grants := []string{protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite, protocol.MethodScopeOperatorApprovals}
 	dial := func(creds metiqclient.Credentials, scopes []string, store func(context.Context, string) error, versions ...[2]int) *metiqclient.Client {
 		t.Helper()
-		var minProtocol, maxProtocol int
+		minProtocol, maxProtocol := 4, 4
 		if len(versions) > 0 {
 			minProtocol, maxProtocol = versions[0][0], versions[0][1]
 		}
@@ -185,6 +218,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}
 	vault := filepath.Join(root, "device-fixture.token")
 	c := dial(metiqclient.Credentials{BootstrapToken: pair.Code}, grants, func(_ context.Context, token string) error { return os.WriteFile(vault, []byte(token), 0600) })
+	if c.Features().Protocol != 4 {
+		t.Fatal("native client did not negotiate v4")
+	}
 	got := c.Features().Scopes
 	if len(got) != len(grants) {
 		t.Fatalf("unexpected device grants %v", got)
@@ -235,6 +271,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			}
 			if chat.RunID == accepted.RunID {
 				preview.Apply(chat)
+				if chat.State == "delta" && preview.Text == "contract " {
+					releaseSSE()
+				}
 			}
 		case <-ctx.Done():
 			t.Fatal("no chat terminal")

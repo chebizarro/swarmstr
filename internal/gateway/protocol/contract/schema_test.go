@@ -10,6 +10,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/google/jsonschema-go/jsonschema"
+	"metiq/internal/agent"
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/nodepending"
 	"metiq/internal/gateway/protocol"
@@ -61,6 +62,10 @@ func TestGatewaySchemaServerEncoders(t *testing.T) {
 	base.Final(ws.ChatAssistantMessage("ok"), nil, "model_text", true)
 	ws.NewChatStream(emit, "run2", "session", "main").Aborted(nil, "context canceled", "canceled")
 	ws.NewChatStream(emit, "run3", "session", "main").Error(nil, "timeout", ws.ChatErrorTimeout, nil, "timeout")
+	projection := ws.NewRuntimeChatProjection(ws.NewChatStream(emit, "run4", "session", "main"), emit, "main")
+	projection.RetryAttempt(2, 3, context.DeadlineExceeded)
+	projection.Finish(agent.TurnResult{LocalModelMayStillBeFinishing: true}, context.Canceled)
+
 	emit(ws.EventExecApprovalRequested, ws.ExecApprovalRequestedPayload{ID: "approval", TS: 1})
 	emit(ws.EventExecApprovalResolved, ws.ExecApprovalResolvedPayload{ID: "approval", TS: 2, Decision: "deny"})
 	emit(ws.EventNodeInvokeProgress, ws.NodeInvokeProgressPayload{InvokeID: "run", NodeID: "node", Seq: 1, TS: 3, Chunk: "progress"})

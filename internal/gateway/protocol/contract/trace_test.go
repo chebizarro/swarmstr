@@ -64,7 +64,7 @@ func sameJSON(a, b json.RawMessage) bool {
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
-func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen chan<- string) error {
+func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen map[string]chan struct{}) error {
 	ids := map[string]string{}
 	for i, s := range steps {
 		var err error
@@ -80,12 +80,11 @@ func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen
 				if req.Type != "req" || req.ID == "" || req.Method != s.Method || (s.Params != nil && !sameJSON(req.Params, s.Params)) {
 					return fmt.Errorf("step %d: expected %s %s; got %s %s", i, s.Method, s.Params, req.Method, req.Params)
 				}
-				ids[s.ID] = req.ID
-				select {
-				case seen <- s.ID:
-				case <-ctx.Done():
-					return ctx.Err()
+				if _, exists := ids[s.ID]; s.ID == "" || exists {
+					return fmt.Errorf("step %d: empty or duplicate fixture binding %q", i, s.ID)
 				}
+				ids[s.ID] = req.ID
+				close(seen[s.ID])
 			}
 		case "hello":
 			version := s.Max
@@ -173,12 +172,20 @@ func runClientTrace(t *testing.T, server map[int][]traceStep, steps []traceStep)
 	defer cancel()
 	var mu sync.Mutex
 	next := 0
-	seen := make(chan string, 128)
+	observations := make(map[int]map[string]chan struct{}, len(server))
+	for generation, script := range server {
+		observations[generation] = map[string]chan struct{}{}
+		for _, step := range script {
+			if step.Op == "expect" {
+				observations[generation][step.ID] = make(chan struct{})
+			}
+		}
+	}
 	type serverOutcome struct {
 		generation int
 		err        error
 	}
-	done := make(chan serverOutcome, len(server)+1)
+	done := make(chan serverOutcome, len(server)+len(steps)+1)
 	httpd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -194,12 +201,18 @@ func runClientTrace(t *testing.T, server map[int][]traceStep, steps []traceStep)
 			done <- serverOutcome{generation, fmt.Errorf("unexpected generation")}
 			return
 		}
-		err = serveTrace(ctx, conn, script, seen)
-		done <- serverOutcome{generation, err}
+		err = serveTrace(ctx, conn, script, observations[generation])
 		if err == nil {
-			// Keep scripted sockets alive until the client closes or the fixture completes.
-			_, _, _ = conn.Read(ctx)
+			// The client has to close the final scripted socket. Any extra
+			// frame (in particular a replay) must fail before reporting success.
+			_, tail, readErr := conn.Read(ctx)
+			if readErr == nil {
+				err = fmt.Errorf("unscripted client frame: %s", tail)
+			} else if ctx.Err() != nil {
+				err = fmt.Errorf("client did not close scripted socket: %w", ctx.Err())
+			}
 		}
+		done <- serverOutcome{generation, err}
 	}))
 	defer func() { cancel(); httpd.Close() }()
 	var c *metiqclient.Client
@@ -217,9 +230,11 @@ func runClientTrace(t *testing.T, server map[int][]traceStep, steps []traceStep)
 			c.Close()
 		}
 	}()
+	generation := 0
 	for i, s := range steps {
 		switch s.Op {
 		case "dial":
+			generation++
 			role := s.Role
 			if role == "" {
 				role = "operator"
@@ -257,19 +272,19 @@ func runClientTrace(t *testing.T, server map[int][]traceStep, steps []traceStep)
 				ch <- callOutcome{raw, err}
 			}(c)
 		case "seen":
-			// Earlier completed synchronous requests can also have observations.
-			for {
-				select {
-				case id := <-seen:
-					if id == s.ID {
-						goto observed
-					}
-				case <-ctx.Done():
-					t.Fatalf("no server observation %q", s.ID)
-				}
+			gen := s.Generation
+			if gen == 0 {
+				gen = generation
 			}
-		observed:
-			;
+			observed := observations[gen][s.ID]
+			if observed == nil {
+				t.Fatalf("unknown observation %d:%s", gen, s.ID)
+			}
+			select {
+			case <-observed:
+			case <-ctx.Done():
+				t.Fatalf("no server observation %d:%s", gen, s.ID)
+			}
 		case "await":
 			select {
 			case result := <-calls[s.ID]:
@@ -357,6 +372,13 @@ func runClientTrace(t *testing.T, server map[int][]traceStep, steps []traceStep)
 			t.Fatalf("unfinished server trace: %v", ctx.Err())
 		}
 	}
+	httpd.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	if next != len(server) {
+		t.Fatalf("accepted %d sockets, expected %d", next, len(server))
+	}
+
 }
 
 func TestGatewayClientBehaviourTraces(t *testing.T) {

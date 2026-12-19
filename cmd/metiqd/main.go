@@ -7128,6 +7128,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if err != nil {
 			log.Fatalf("start gateway ws runtime: %v", err)
 		}
+		log.Printf("gateway websocket listening on %s", wsRuntime.Addr())
 		sessionCoordinator.SetBroadcaster(wsRuntime.Broadcast)
 		wsEmitter = newObservedEventEmitter(gatewayws.NewRuntimeEmitter(wsRuntime), eventBuffer)
 		setControlWSEmitter(wsEmitter)
