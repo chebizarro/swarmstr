@@ -12,6 +12,7 @@ import (
 type CompactionConfig struct {
 	EpisodeTTLDays  int
 	AfterWrites     int
+	DailyHour       int
 	Now             time.Time
 	Reason          string
 	SkipDedupe      bool
@@ -301,18 +302,19 @@ func (b *SQLiteBackend) BackfillUnifiedFromChunks(ctx context.Context) (int, err
 	}
 	defer tx.Rollback()
 	for _, rec := range records {
-		if err := b.writeMemoryRecordWithExecutor(tx, rec); err != nil {
+		if _, err := b.writeMemoryRecordWithExecutor(tx, rec); err != nil {
 			return 0, fmt.Errorf("backfill record %q: %w", rec.ID, err)
 		}
+	}
+	if err := bumpMemoryWriteCounters(tx, len(records)); err != nil {
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	for _, rec := range records {
-		b.bumpMemoryWriteCountersLocked(rec.UpdatedAt)
-	}
 	if len(records) > 0 {
 		b.clearCacheLocked()
+		b.maintenanceWakeup.Notify()
 	}
 	return len(records), nil
 }
@@ -331,55 +333,74 @@ func (b *SQLiteBackend) WriteMemoryRecord(ctx context.Context, rec MemoryRecord)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	err = b.writeMemoryRecordLocked(rec)
+	err = b.writeMemoryRecordLocked(ctx, rec)
 	recordMemoryTelemetry("write", start, map[string]any{"ok": err == nil, "type": rec.Type, "scope": rec.Scope})
 	return err
 }
 
-func (b *SQLiteBackend) writeMemoryRecordLocked(rec MemoryRecord) error {
-	if err := b.writeMemoryRecordWithExecutor(b.db, rec); err != nil {
+func (b *SQLiteBackend) writeMemoryRecordLocked(ctx context.Context, rec MemoryRecord) error {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	b.bumpMemoryWriteCountersLocked(rec.UpdatedAt)
+	defer tx.Rollback()
+	changed, err := b.writeMemoryRecordWithExecutor(tx, rec)
+	if err != nil || !changed {
+		return err
+	}
+	if err := bumpMemoryWriteCounters(tx, 1); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	b.clearCacheLocked()
+	b.maintenanceWakeup.Notify()
 	return nil
 }
 
-func (b *SQLiteBackend) writeMemoryRecordWithExecutor(exec sqliteReadWriter, rec MemoryRecord) error {
+func (b *SQLiteBackend) writeMemoryRecordWithExecutor(exec sqliteReadWriter, rec MemoryRecord) (bool, error) {
 	var existingOrigin, existingSession string
 	var existingExternal, existingNetwork, existingRecalled int
 	err := exec.QueryRow(`SELECT origin_class, session_kind, external_tool_taint, network_taint, recalled_content FROM memory_records WHERE id = ?`, rec.ID).
 		Scan(&existingOrigin, &existingSession, &existingExternal, &existingNetwork, &existingRecalled)
 	if err != nil && err != sql.ErrNoRows {
-		return err
+		return false, err
 	}
 	if err == nil && (existingOrigin != string(rec.OriginClass) || existingSession != string(rec.SessionKind) ||
 		existingExternal != boolInt(rec.Taint.ExternalTool) || existingNetwork != boolInt(rec.Taint.Network) || existingRecalled != boolInt(rec.RecalledContent)) {
-		return fmt.Errorf("memory record %q provenance is immutable", rec.ID)
+		return false, fmt.Errorf("memory record %q provenance is immutable", rec.ID)
 	}
-	_, err = exec.Exec(`
-		INSERT OR REPLACE INTO memory_records (
+	const columns = `
 			id, type, scope, subject, text, summary, keywords, tags,
 			confidence, salience, source_kind, source_ref, source_session_id,
 			source_event_id, source_file_path, source_nostr_event_id,
 			origin_class, session_kind, external_tool_taint, network_taint, recalled_content,
 			created_at, updated_at, valid_from, valid_until, pinned,
 			supersedes, superseded_by, deleted_at, embedding_model,
-			embedding_version, metadata, hash
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, rec.ID, rec.Type, rec.Scope, rec.Subject, rec.Text, rec.Summary, recordJSON(rec.Keywords), recordJSON(rec.Tags),
+			embedding_version, metadata, hash`
+	values := []any{rec.ID, rec.Type, rec.Scope, rec.Subject, rec.Text, rec.Summary, recordJSON(rec.Keywords), recordJSON(rec.Tags),
 		rec.Confidence, rec.Salience, rec.Source.Kind, rec.Source.Ref, rec.Source.SessionID, rec.Source.EventID, rec.Source.FilePath, rec.Source.NostrEventID,
 		string(rec.OriginClass), string(rec.SessionKind), boolInt(rec.Taint.ExternalTool), boolInt(rec.Taint.Network), boolInt(rec.RecalledContent),
 		rec.CreatedAt.Unix(), rec.UpdatedAt.Unix(), rec.ValidFrom.Unix(), nullableUnix(rec.ValidUntil), boolInt(rec.Pinned),
-		recordJSON(rec.Supersedes), rec.SupersededBy, nullableUnix(rec.DeletedAt), rec.EmbeddingModel, rec.EmbeddingVersion, recordJSON(rec.Metadata), contentHash(rec.Text))
+		recordJSON(rec.Supersedes), rec.SupersededBy, nullableUnix(rec.DeletedAt), rec.EmbeddingModel, rec.EmbeddingVersion, recordJSON(rec.Metadata), contentHash(rec.Text)}
+	args := append(append([]any{}, values...), rec.ID)
+	args = append(args, values...)
+	params := placeholders(len(values))
+	res, err := exec.Exec(`INSERT OR REPLACE INTO memory_records (`+columns+`) SELECT `+params+
+		` WHERE NOT EXISTS (SELECT 1 FROM memory_records WHERE id = ? AND (`+columns+`) IS (`+params+`))`, args...)
 	if err != nil {
-		return err
+		return false, err
+	}
+	changed, err := res.RowsAffected()
+	if err != nil || changed == 0 {
+		return false, err
 	}
 	if _, err := exec.Exec(`INSERT OR REPLACE INTO memory_sources (record_id, source_kind, source_ref, session_id, event_id, file_path, nostr_event_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ID, rec.Source.Kind, rec.Source.Ref, rec.Source.SessionID, rec.Source.EventID, rec.Source.FilePath, rec.Source.NostrEventID, rec.CreatedAt.Unix()); err != nil {
-		return err
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
 func (b *SQLiteBackend) QueryMemoryRecords(ctx context.Context, q MemoryQuery) ([]MemoryCard, error) {
@@ -489,7 +510,11 @@ func (b *SQLiteBackend) UpdateMemoryRecord(ctx context.Context, id string, patch
 		return MemoryRecord{}, fmt.Errorf("memory record %q not found", id)
 	}
 	oldText := rec.Text
+	before := recordJSON(rec)
 	applyRecordPatch(&rec, patch)
+	if recordJSON(rec) == before {
+		return rec, nil
+	}
 	rec.UpdatedAt = time.Now().UTC()
 	if strings.TrimSpace(oldText) != "" && strings.TrimSpace(rec.Text) != strings.TrimSpace(oldText) && normalizedTextHash(oldText) != normalizedTextHash(rec.Text) {
 		replacement := rec
@@ -532,11 +557,28 @@ func (b *SQLiteBackend) ForgetMemoryRecord(ctx context.Context, id string, mode 
 	rec.Metadata["forget_mode"] = mode
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	_, err = b.db.Exec(`UPDATE memory_records SET deleted_at = ?, updated_at = ?, metadata = ? WHERE id = ?`, now.Unix(), now.Unix(), recordJSON(rec.Metadata), id)
-	if err == nil {
-		b.clearCacheLocked()
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
 	}
-	return true, err
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE memory_records SET deleted_at = ?, updated_at = ?, metadata = ? WHERE id = ? AND deleted_at IS NULL`, now.Unix(), now.Unix(), recordJSON(rec.Metadata), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if err := bumpMemoryWriteCounters(tx, 1); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	b.clearCacheLocked()
+	b.maintenanceWakeup.Notify()
+	return true, nil
 }
 
 // CompactMemoryRecords runs a compaction sweep under the store maintenance gate
@@ -586,10 +628,11 @@ func (b *SQLiteBackend) compactMemoryRecords(ctx context.Context, cfg Compaction
 	var result CompactionResult
 	if !cfg.SkipExpireStale {
 		res, err := b.db.Exec(`UPDATE memory_records SET valid_until = COALESCE(valid_until, ?), updated_at = ? WHERE pinned = 0 AND deleted_at IS NULL AND COALESCE(superseded_by, '') = '' AND type = ? AND updated_at < ?`, cutoff, cfg.Now.Unix(), MemoryRecordTypeEpisode, cutoff)
-		if err == nil {
-			if n, nerr := res.RowsAffected(); nerr == nil {
-				result.Expired = int(n)
-			}
+		if err != nil {
+			return result, err
+		}
+		if n, nerr := res.RowsAffected(); nerr == nil {
+			result.Expired = int(n)
 		}
 	}
 
@@ -620,7 +663,10 @@ func (b *SQLiteBackend) compactMemoryRecords(ctx context.Context, cfg Compaction
 	}
 
 	all, err := loadAllMemoryRecords(b.db)
-	if err == nil {
+	if err != nil {
+		return result, err
+	}
+	{
 		byID := make(map[string]MemoryRecord, len(all))
 		for _, rec := range all {
 			byID[rec.ID] = rec
@@ -649,18 +695,25 @@ func (b *SQLiteBackend) compactMemoryRecords(ctx context.Context, cfg Compaction
 
 	if !cfg.SkipExpireStale {
 		latest, err := loadAllMemoryRecords(b.db)
-		if err == nil {
-			for _, rec := range latest {
-				reason := staleReason(rec, cfg.Now, episodeCutoff)
-				if applyStaleFlag(b.db, rec, cfg.Now, reason) {
-					result.StaleFlagged++
-				}
+		if err != nil {
+			return result, err
+		}
+		for _, rec := range latest {
+			reason := staleReason(rec, cfg.Now, episodeCutoff)
+			changed, err := applyStaleFlag(b.db, rec, cfg.Now, reason)
+			if err != nil {
+				return result, err
+			}
+			if changed {
+				result.StaleFlagged++
 			}
 		}
 	}
-	if n, err := compactMemoryOutboxLocked(b.db, cfg.Now); err == nil {
-		result.OutboxCompacted = n
+	n, err := compactMemoryOutboxLocked(b.db, cfg.Now)
+	if err != nil {
+		return result, err
 	}
+	result.OutboxCompacted = n
 	provenancePruned, conflictPruned, err := b.compactMemoryNostrRetentionLocked(cfg.Now)
 	if err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("nostr retention: %v", err))
@@ -675,8 +728,13 @@ func (b *SQLiteBackend) compactMemoryRecords(ctx context.Context, cfg Compaction
 		result.Vacuumed = vacuumed
 	}
 
-	b.recordMemoryCompactedLocked(cfg.Now, cfg.Reason)
 	b.clearCacheLocked()
+	if len(result.Warnings) > 0 {
+		return result, fmt.Errorf("memory compaction incomplete: %s", strings.Join(result.Warnings, "; "))
+	}
+	if err := b.recordMemoryCompactedLocked(cfg); err != nil {
+		return result, err
+	}
 	recordMemoryTelemetry("compaction", start, map[string]any{"ok": true, "expired": result.Expired, "deduped": result.Deduped, "superseded": result.Superseded, "stale": result.StaleFlagged, "repair": result.SupersessionFix, "outbox_compacted": result.OutboxCompacted, "nostr_provenance_pruned": result.NostrProvenancePruned, "nostr_conflict_pruned": result.NostrConflictPruned, "vacuumed": result.Vacuumed, "reason": cfg.Reason})
 	return result, nil
 }
@@ -738,38 +796,52 @@ func (b *SQLiteBackend) vacuumMemorySQLiteIfDueLocked(now time.Time) (bool, erro
 }
 
 func (b *SQLiteBackend) MemoryCompactionState(ctx context.Context) (MemoryCompactionState, error) {
-	_ = ctx
 	if err := b.ensureUnifiedSchema(); err != nil {
 		return MemoryCompactionState{}, err
 	}
-	state := MemoryCompactionState{Now: time.Now().UTC()}
-	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records`).Scan(&state.RecordCount)
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	var state MemoryCompactionState
+	if err := b.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memory_records`).Scan(&state.RecordCount); err != nil {
+		return state, err
+	}
 	state.WritesSinceCompact = maintenanceInt(b.db, "writes_since_compact")
 	state.LastCompactedAt = unixTimeFromMaintenance(b.db, "last_compacted_at")
 	state.LastWriteAt = unixTimeFromMaintenance(b.db, "last_write_at")
+	state.DirtySince = unixTimeFromMaintenance(b.db, "dirty_since")
 	state.LastDailyCompactDate = maintenanceString(b.db, "last_daily_compact_date")
 	return state, nil
 }
 
-func (b *SQLiteBackend) bumpMemoryWriteCountersLocked(now time.Time) {
-	if now.IsZero() {
-		now = time.Now().UTC()
+func bumpMemoryWriteCounters(tx *sql.Tx, count int) error {
+	if count <= 0 {
+		return nil
 	}
-	writes := maintenanceInt(b.db, "writes_since_compact") + 1
-	maintenanceSet(b.db, "writes_since_compact", fmt.Sprintf("%d", writes), now)
-	maintenanceSet(b.db, "last_write_at", fmt.Sprintf("%d", now.Unix()), now)
+	now := time.Now().Unix()
+	_, err := tx.Exec(`INSERT INTO memory_maintenance_state(key, value, updated_at)
+		VALUES ('writes_since_compact', ?, ?), ('last_write_at', ?, ?), ('dirty_since', ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = CASE
+			WHEN excluded.key = 'writes_since_compact' THEN CAST(value AS INTEGER) + CAST(excluded.value AS INTEGER)
+			WHEN excluded.key = 'dirty_since' AND CAST(value AS INTEGER) > 0 THEN value
+			ELSE excluded.value END, updated_at = excluded.updated_at`, count, now, now, now, now, now)
+	return err
 }
 
-func (b *SQLiteBackend) recordMemoryCompactedLocked(now time.Time, reason string) {
-	if now.IsZero() {
-		now = time.Now().UTC()
+func (b *SQLiteBackend) recordMemoryCompactedLocked(cfg CompactionConfig) error {
+	// b.mu excludes record writers throughout the sweep and acknowledgement.
+	// Persist the whole watermark transition in one SQL statement.
+	now := cfg.Now.Unix()
+	daily := ""
+	if cfg.Now.Local().Hour() >= cfg.DailyHour {
+		daily = cfg.Now.Local().Format("2006-01-02")
 	}
-	maintenanceSet(b.db, "writes_since_compact", "0", now)
-	maintenanceSet(b.db, "last_compacted_at", fmt.Sprintf("%d", now.Unix()), now)
-	maintenanceSet(b.db, "last_compact_reason", strings.TrimSpace(reason), now)
-	if now.Local().Hour() >= DefaultMemoryCompactionDailyHour {
-		maintenanceSet(b.db, "last_daily_compact_date", now.Local().Format("2006-01-02"), now)
-	}
+	_, err := b.db.Exec(`INSERT INTO memory_maintenance_state(key, value, updated_at)
+		VALUES ('writes_since_compact', '0', ?), ('dirty_since', '0', ?), ('last_compacted_at', ?, ?),
+		('last_compact_reason', ?, ?), ('last_daily_compact_date', ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = CASE
+			WHEN excluded.key = 'last_daily_compact_date' AND excluded.value = '' THEN value
+			ELSE excluded.value END, updated_at = excluded.updated_at`, now, now, now, now, cfg.Reason, now, daily, now)
+	return err
 }
 
 func maintenanceSet(db *sql.DB, key, value string, now time.Time) {

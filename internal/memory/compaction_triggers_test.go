@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"metiq/internal/memory/lancedb"
+	"metiq/internal/store/state"
 )
 
 func TestShouldCompactMemoryWriteThreshold(t *testing.T) {
@@ -28,6 +31,81 @@ func TestShouldCompactMemoryStartupAge(t *testing.T) {
 	decision := ShouldCompactMemory(context.Background(), MemoryCompactionState{Startup: true, RecordCount: 1, LastCompactedAt: now.Add(-31 * 24 * time.Hour), Now: now}, MemoryCompactionPolicy{StartupMaxAge: 30 * 24 * time.Hour, Now: func() time.Time { return now }, Load: func(context.Context) MemoryCompactionLoad { return MemoryCompactionLoad{} }})
 	if !decision.Due || decision.Reason != "startup_age_threshold" {
 		t.Fatalf("unexpected decision: %+v", decision)
+	}
+}
+
+func TestMemoryMaintenanceCommitAndNoOp(t *testing.T) {
+	ctx := context.Background()
+	b, err := OpenSQLiteBackend(filepath.Join(t.TempDir(), "memory.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	doc := state.MemoryDoc{MemoryID: "some-id", SessionID: "session", Text: "some stored text", Unix: 100}
+	b.Add(doc)
+	select {
+	case <-b.MaintenanceWakeups():
+	default:
+		t.Fatal("committed insert did not wake maintenance")
+	}
+	b.Add(doc)
+	b.Add(state.MemoryDoc{MemoryID: "invalid"})
+	select {
+	case <-b.MaintenanceWakeups():
+		t.Fatal("no-op or failed write woke maintenance")
+	default:
+	}
+	s, err := b.MemoryCompactionState(ctx)
+	if err != nil || s.WritesSinceCompact != 1 || s.DirtySince.IsZero() {
+		t.Fatalf("unexpected state %+v: %v", s, err)
+	}
+}
+
+func TestJSONVectorMaintenancePersistsDirtyState(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "vectors.json")
+	v, err := lancedb.New(lancedb.Options{Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &LanceDBBackend{store: v}
+	doc := lancedb.VectorDocument{ID: "x", Text: "hello", Vector: []float32{1, 0}}
+	if err := v.Upsert(ctx, []lancedb.VectorDocument{doc}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-b.MaintenanceWakeups():
+	default:
+		t.Fatal("JSON commit did not wake maintenance")
+	}
+	if err := v.Upsert(ctx, []lancedb.VectorDocument{doc}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-b.MaintenanceWakeups():
+		t.Fatal("JSON replay signaled a mutation")
+	default:
+	}
+	v, err = lancedb.New(lancedb.Options{Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.store = v
+	s, err := b.MemoryCompactionState(ctx)
+	if err != nil || s.WritesSinceCompact != 1 || s.RecordCount != 1 {
+		t.Fatalf("reopened state %+v: %v", s, err)
+	}
+	if _, err := b.CompactMemoryRecords(ctx, CompactionConfig{Reason: "daily_3am"}); err != nil {
+		t.Fatal(err)
+	}
+	v, err = lancedb.New(lancedb.Options{Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.store = v
+	s, err = b.MemoryCompactionState(ctx)
+	if err != nil || s.WritesSinceCompact != 0 || s.RecordCount != 1 || s.LastCompactedAt.IsZero() {
+		t.Fatalf("reopened compacted state %+v: %v", s, err)
 	}
 }
 

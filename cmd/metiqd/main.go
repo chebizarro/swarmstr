@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -1500,16 +1499,6 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 		}
 	}
-	// suspendGate publishes the suspend coordinator to the background memory
-	// workers, which start here — before the coordinator's durable-ledger path
-	// (configFilePath) is even resolved. The coordinator is Store()d into it once
-	// constructed below; using an atomic pointer gives race-free publication
-	// (workers only Load it on their minute-scale ticks, well after startup). A
-	// nil Load (pre-construction) is nil-safe and accepts work; by the first tick
-	// the recovered/idle coordinator is always installed.
-	var suspendGate atomic.Pointer[suspendpkg.Coordinator]
-	startMemoryMaintenance(ctx, memoryIndex, configState.Get, func() bool { return suspendGate.Load().AcceptingWork() })
-
 	var contextEngineName string
 	// Initialise pluggable context engine from config (Extra["context_engine"]).
 	// The engine ingests and assembles conversation history for every agent session.
@@ -1901,9 +1890,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		log.Fatalf("load suspend ledger: %v", err)
 	}
 	// Register the cooperative dispatchers that consult the accepting-work gate so
-	// gateway.suspend.status can honestly report which workers pause while
-	// suspended. These are timer-driven "skip the tick" seams (recover naturally
-	// on the next tick after resume). NOT gated (reported as in-flight instead):
+	// gateway.suspend.status can report which workers pause while suspended.
+	// NOT gated here (reported as in-flight instead):
 	// interactive agent runs / DM turns / task-runner queued runs, which are
 	// user-facing and quiesced-by-drain rather than paused.
 	suspendCoordinator.RegisterPausableWorker("cron-scheduler")
@@ -1915,8 +1903,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// constructed runtimes with the same coordinator below.
 	agentRuntime = wrapRuntimeForSuspend(agentRuntime, suspendCoordinator)
 	controlAgentRuntime = agentRuntime
-	// Publish to the already-running background memory workers (race-free).
-	suspendGate.Store(suspendCoordinator)
+	var memoryMaintenanceChanges memory.MaintenanceWakeup
+	suspendCoordinator.SetOnResume(memoryMaintenanceChanges.Notify)
+	startMemoryMaintenance(ctx, memoryIndex, configState.Get, suspendCoordinator.AcceptingWork, memoryMaintenanceChanges.Events())
 	if suspendCoordinator.Suspended() {
 		log.Printf("suspend coordinator: recovered active suspension id=%s; background dispatchers paused until gateway.suspend.resume", suspendCoordinator.State().SuspensionID)
 	}
@@ -7165,6 +7154,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// config mutation. Disk persistence is handled before successful Set() calls
 	// in mutation paths so callers do not observe success when write-back fails.
 	configState.SetOnChange(func(doc state.ConfigDoc) {
+		memoryMaintenanceChanges.Notify()
 		channels.ConfigureChannelAccounts(doc.NostrChannels)
 		// Bump prompt section cache generation so next prompt build recomputes.
 		bumpPromptConfigGeneration()

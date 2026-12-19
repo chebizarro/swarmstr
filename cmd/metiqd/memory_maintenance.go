@@ -9,57 +9,85 @@ import (
 	"metiq/internal/store/state"
 )
 
-// startMemoryMaintenance launches the background memory workers. acceptWork is
-// the cooperative suspend gate (swarmstr-ngrd): when it returns false the daemon
-// is suspended, so the compaction + dreaming workers skip dispatching a new
-// cycle (clean skip-the-tick pause; the next tick after resume runs normally).
-// A nil acceptWork means always-accepting.
-func startMemoryMaintenance(ctx context.Context, store memory.Store, currentConfig func() state.ConfigDoc, acceptWork func() bool) {
+// startMemoryMaintenance starts one compaction worker. Dreaming remains a
+// separate, opt-in calendar job.
+func startMemoryMaintenance(ctx context.Context, store memory.Store, currentConfig func() state.ConfigDoc, acceptWork func() bool, changes <-chan struct{}) {
 	if store == nil || currentConfig == nil {
 		return
 	}
-	if acceptWork == nil {
-		acceptWork = func() bool { return true }
-	}
-	runMemoryStartupMaintenance(ctx, store, currentConfig())
-	// Background dreaming/consolidation job (swarmstr-qc53.2). Config-gated,
-	// default OFF; writes a dream-diary entry per phase per cycle.
 	startDreamingJob(ctx, store, currentConfig, acceptWork)
-	go func() {
-		policy := memory.MemoryCompactionPolicyFromMap(memoryExtraConfig(currentConfig()))
-		policy = memory.NormalizeMemoryCompactionPolicy(policy)
-		ticker := time.NewTicker(policy.CheckInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
+	go runMemoryMaintenance(ctx, store, changes, acceptWork, func() memory.MemoryCompactionPolicy {
+		return memory.MemoryCompactionPolicyFromMap(memoryExtraConfig(currentConfig()))
+	}, func() { runMemoryStartupHealth(ctx, store, currentConfig()) })
+}
+
+func runMemoryMaintenance(ctx context.Context, store memory.Store, changes <-chan struct{}, acceptWork func() bool, policyFor func() memory.MemoryCompactionPolicy, startupHealth func()) {
+	writes := memory.MaintenanceEvents(store)
+	startup, retried := true, false
+	var timer *time.Timer
+	var scheduled <-chan time.Time
+	var retryTimer bool
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if acceptWork == nil || acceptWork() {
+			if startup && startupHealth != nil {
+				startupHealth()
+				startupHealth = nil
+			}
+			if writes == nil {
+				// Legacy stores have no safe mutation watermark to schedule.
+				// In particular Compact(0) is destructive on legacy adapters.
 				return
-			case <-ticker.C:
-				// Cooperative suspend gate: stop dispatching new compaction sweeps
-				// while suspended. This check runs BEFORE acquiring the store
-				// maintenance gate, so it never interacts with that lock.
-				if !acceptWork() {
-					continue
-				}
-				policy = memory.MemoryCompactionPolicyFromMap(memoryExtraConfig(currentConfig()))
-				decision, result, ran, err := memory.CompactMemoryIfDue(ctx, store, policy, false)
+			}
+			policy := memory.NormalizeMemoryCompactionPolicy(policyFor())
+			decision, result, ran, err := memory.CompactMemoryIfDue(ctx, store, policy, startup)
+			next := decision.NextCheck
+			if err != nil || decision.Skipped {
 				if err != nil {
 					log.Printf("memory compaction worker: %v", err)
-					continue
-				}
-				if decision.Skipped {
+				} else {
 					log.Printf("memory compaction worker skipped reason=%s trigger=%s", decision.SkipReason, decision.Reason)
-					continue
 				}
+				if !retried {
+					next = policy.Now().Add(policy.CheckInterval)
+					retryTimer = true
+				}
+			} else {
+				startup = false
 				if ran {
 					log.Printf("memory compaction worker ran trigger=%s expired=%d deduped=%d supersession_fix=%d stale=%d", decision.Reason, result.Expired, result.Deduped, result.SupersessionFix, result.StaleFlagged)
 				}
 			}
+			if !next.IsZero() {
+				timer = time.NewTimer(next.Sub(policy.Now()))
+				scheduled = timer.C
+			}
 		}
-	}()
+		select {
+		case <-ctx.Done():
+			return
+		case <-writes:
+			retried = false
+		case <-changes:
+			retried = false
+		case <-scheduled:
+			retried = retryTimer
+		}
+		if timer != nil {
+			timer.Stop()
+			timer, scheduled, retryTimer = nil, nil, false
+		}
+	}
 }
 
-func runMemoryStartupMaintenance(ctx context.Context, store memory.Store, cfg state.ConfigDoc) {
+func runMemoryStartupHealth(ctx context.Context, store memory.Store, cfg state.ConfigDoc) {
 	extra := memoryExtraConfig(cfg)
 	if boolFromAny(extra["health_check_on_startup"]) || boolFromAny(extra["auto_fix_safe_issues"]) {
 		report, err := memory.MemoryHealth(ctx, store)
@@ -75,19 +103,6 @@ func runMemoryStartupMaintenance(ctx context.Context, store memory.Store, cfg st
 				}
 			}
 		}
-	}
-	policy := memory.MemoryCompactionPolicyFromMap(extra)
-	decision, result, ran, err := memory.CompactMemoryIfDue(ctx, store, policy, true)
-	if err != nil {
-		log.Printf("memory startup compaction failed: %v", err)
-		return
-	}
-	if decision.Skipped {
-		log.Printf("memory startup compaction skipped reason=%s trigger=%s", decision.SkipReason, decision.Reason)
-		return
-	}
-	if ran {
-		log.Printf("memory startup compaction ran trigger=%s expired=%d deduped=%d supersession_fix=%d stale=%d", decision.Reason, result.Expired, result.Deduped, result.SupersessionFix, result.StaleFlagged)
 	}
 }
 
