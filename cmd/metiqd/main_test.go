@@ -669,7 +669,9 @@ func TestHandleControlRPCRequest_DoctorMemoryStatusIncludesSessionMemoryHealth(t
 		t.Fatalf("seed stale session: %v", err)
 	}
 	runtime := newSessionMemoryRuntime(sessionStore, nil)
-	runtime.inFlight["sess-b"] = time.Now()
+	if !runtime.tryStartExtraction("sess-b") {
+		t.Fatal("could not seed in-flight session memory extraction")
+	}
 	controlSessionStore = sessionStore
 	controlSessionMemoryRuntime = runtime
 

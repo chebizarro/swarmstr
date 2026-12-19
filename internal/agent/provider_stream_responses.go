@@ -156,6 +156,7 @@ func streamResponsesRequest(
 	supportsContinuation bool,
 	state *responsesTransportState,
 	emit ProviderStreamEventSink,
+	observe ...func(ProviderUsage),
 ) (ProviderResult, error) {
 	resolved, err := parseResponsesTransportPolicy(string(policy))
 	if err != nil {
@@ -188,7 +189,15 @@ func streamResponsesRequest(
 	// it immediately; a failed attempt must never resurrect stale response state.
 	entry.continuation = nil
 
+	observeUsage := func(result ProviderResult) {
+		if len(observe) > 0 {
+			observe[0](result.Usage)
+		}
+	}
 	commit := func(result ProviderResult) {
+		if !continued {
+			observeUsage(result)
+		}
 		if supportsContinuation && sessionID != "" && strings.TrimSpace(result.responseID) != "" {
 			entry.continuation = &responsesContinuation{
 				lastRequest:       cloneResponsesRequest(full),
@@ -228,6 +237,7 @@ func streamResponsesRequest(
 	result, sseErr := executeResponsesSSE(ctx, full, cfg, emit)
 	if sseErr == nil {
 		// Auto will try WS again next time; do not carry this SSE ID over.
+		observeUsage(result)
 		return result, nil
 	}
 	if continued {

@@ -71,14 +71,49 @@ func admitConversation(ctx stdctx.Context, engine ctxengine.Engine, sessionID, c
 	return turn, err
 }
 
+// compactCommittedConversation is best-effort work from one successful turn
+// commit. Leave headroom for the next turn, but never compact a newer revision.
+func compactCommittedConversation(ctx stdctx.Context, engine ctxengine.Engine, sessions *state.SessionStore, transcripts *state.TranscriptRepository, turn agent.Turn, revision int64, invoker *pluginhooks.HookInvoker, flush func() (sessionMemoryLifecycleOutcome, error)) (ctxengine.CompactResult, error) {
+	if ctx.Err() != nil {
+		return ctxengine.CompactResult{}, ctx.Err()
+	}
+	graph, _, _ := sessions.TranscriptGraph(turn.SessionID)
+	if graph.Revision != revision {
+		return ctxengine.CompactResult{}, state.ErrTranscriptRevisionConflict
+	}
+	projection, err := assembleContextWithTurnSpan(ctx, engine, turn.SessionID, 0, "off_turn")
+	if err != nil {
+		return ctxengine.CompactResult{}, err
+	}
+	turn.History = make([]agent.ConversationMessage, 0, len(projection.Messages))
+	for _, message := range projection.Messages {
+		turn.History = append(turn.History, conversationMessageFromContext(message))
+	}
+	budget, tokens := agent.TurnContextBudget(turn)
+	if budget.WindowTokens <= 0 || budget.FixedInputTokens >= budget.InputLimit() ||
+		tokens <= budget.ConversationLimit()*4/5 {
+		return ctxengine.CompactResult{OK: true}, nil
+	}
+	return compactConversationAt(ctx, engine, sessions, transcripts, turn.SessionID, budget, invoker, false, &revision, flush)
+}
+
 // compactConversation is shared by explicit and pressure-triggered compaction.
 func compactConversation(ctx stdctx.Context, engine ctxengine.Engine, cfg state.ConfigDoc, sessions *state.SessionStore, transcripts *state.TranscriptRepository, sessionID string, budget ctxengine.ContextBudget, invoker *pluginhooks.HookInvoker, forced bool) (ctxengine.CompactResult, error) {
+	return compactConversationAt(ctx, engine, sessions, transcripts, sessionID, budget, invoker, forced, nil, func() (sessionMemoryLifecycleOutcome, error) {
+		return ensureSessionMemoryCurrent(ctx, cfg, sessionID, sessions)
+	})
+}
+
+func compactConversationAt(ctx stdctx.Context, engine ctxengine.Engine, sessions *state.SessionStore, transcripts *state.TranscriptRepository, sessionID string, budget ctxengine.ContextBudget, invoker *pluginhooks.HookInvoker, forced bool, revision *int64, flush func() (sessionMemoryLifecycleOutcome, error)) (ctxengine.CompactResult, error) {
 	if _, ok := engine.(ctxengine.SessionMemoryStateCompacter); !ok || transcripts == nil || sessions == nil || strings.TrimSpace(sessionID) == "" {
 		return ctxengine.CompactResult{OK: true}, nil
 	}
 	graph, err := transcripts.EnsureGraph(ctx, sessionID, sessionID)
 	if err != nil {
 		return ctxengine.CompactResult{}, err
+	}
+	if revision != nil && graph.Revision != *revision {
+		return ctxengine.CompactResult{}, state.ErrTranscriptRevisionConflict
 	}
 	if graph.ActiveLeafID == "" {
 		return ctxengine.CompactResult{OK: true}, nil
@@ -94,9 +129,15 @@ func compactConversation(ctx stdctx.Context, engine ctxengine.Engine, cfg state.
 	}
 	if forced {
 		event.Trigger = "auto"
+	} else if revision != nil {
+		event.Trigger = "off-turn"
 	}
 	return runCompactionHooks(ctx, invoker, event, func(annotation string, observed *pluginhooks.AfterCompactionEvent) (ctxengine.CompactResult, error) {
-		outcome, err := ensureSessionMemoryCurrent(ctx, cfg, sessionID, sessions)
+		current, _, _ := sessions.TranscriptGraph(sessionID)
+		if current.Revision != graph.Revision {
+			return ctxengine.CompactResult{}, state.ErrTranscriptRevisionConflict
+		}
+		outcome, err := flush()
 		if err != nil {
 			return ctxengine.CompactResult{}, fmt.Errorf("flush session memory: %w", err)
 		}
@@ -238,12 +279,10 @@ func compactUsingSessionMemory(
 	if err != nil {
 		return ctxengine.CompactResult{}, err
 	}
-	if strings.TrimSpace(content) == "" {
-		return engine.Compact(ctx, sessionID)
-	}
-
-	// Check if the session memory is still just the empty template.
 	if isSessionMemoryEmpty(content) {
+		if config.PreparePublication != nil {
+			return ctxengine.CompactResult{OK: true}, nil
+		}
 		return engine.Compact(ctx, sessionID)
 	}
 

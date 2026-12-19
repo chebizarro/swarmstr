@@ -59,6 +59,7 @@ extension GatewayConnection: OperatorConnection {}
     @ObservationIgnored private let profilesService: DaemonProfiles
     @ObservationIgnored private let connect: @Sendable (NativeProfile, GatewayFailure?) async throws -> any OperatorConnection
     let node = NodeCoordinator()
+    let identity = IdentityStore()
 
     init(profiles: DaemonProfiles, connect: (@Sendable (NativeProfile, GatewayFailure?) async throws -> any OperatorConnection)? = nil) {
         profilesService = profiles
@@ -90,24 +91,29 @@ extension GatewayConnection: OperatorConnection {}
         }
     }
 
-    func pair(endpoint: String, path: String, code: String) {
+    func pair(endpoint: String, path: String, code: String, rePair: NativeProfile? = nil) {
         guard !quitting, phase != .pairing else { return }
         let profile: NativeProfile
         do {
-            if let pendingProfile, pendingProfile.profile.endpoint == endpoint, pendingProfile.path == path {
+            if let rePair {
+                guard profiles.contains(where: { $0.id == rePair.id }), profileID == rePair.id,
+                      rePair.endpoint == endpoint, rePair.transport == .local else { return }
+                profile = rePair
+            } else if let pendingProfile, pendingProfile.profile.endpoint == endpoint, pendingProfile.path == path {
                 profile = pendingProfile.profile
             }
             else { profile = try NativeProfile(id: UUID(), transport: .local, endpoint: endpoint, credentialRef: UUID()) }
         } catch { notice = "Enter a literal loopback WebSocket URL."; return }
         pendingProfile = (profile, path)
         pendingDevice = nil
-        prepare(profileID: nil, phase: .pairing)
+        prepare(profileID: rePair?.id, phase: .pairing)
         replaceDriver { store, route in
             do {
                 try await store.profilesService.pair(profile, bootstrapPath: path, setupCode: code)
                 guard store.isCurrent(route) else { return }
                 store.pendingProfile = nil
-                store.profiles.append(profile)
+                if rePair == nil { store.profiles.append(profile) }
+                store.identity.refreshDevice()
                 store.activate(profile.id)
             } catch {
                 guard store.isCurrent(route) else { return }
@@ -125,7 +131,31 @@ extension GatewayConnection: OperatorConnection {}
         replaceDriver { store, route in await store.run(profile, route: route) }
     }
 
+    func manageDevice(replace: Bool) {
+        guard !quitting, phase != .pairing, let profileID,
+              let profile = profiles.first(where: { $0.id == profileID }),
+              let vault = profilesService.vault(profile) as? any ManagedDeviceVault else { return }
+        prepare(profileID: profileID, phase: .pairing)
+        replaceDriver { store, route in
+            do {
+                try await vault.resetDevice(replace: replace)
+                guard store.isCurrent(route) else { return }
+                store.phase = .disconnected
+                store.notice = "Device credentials removed locally. Revoke the old device on the daemon. To reconnect, review trust and pair again."
+            } catch {
+                guard store.isCurrent(route) else { return }
+                store.phase = .locked
+                store.notice = "Keychain could not complete the change. Check the device status before trying again."
+            }
+            store.identity.refreshDevice()
+        }
+    }
+
     private func prepare(profileID: UUID?, phase: Phase, preserveSession: Bool = false) {
+        if profileID != self.profileID {
+            let profile = profiles.first(where: { $0.id == profileID })
+            identity.select(profile.flatMap { profilesService.vault($0) as? any ManagedDeviceVault })
+        }
         invalidate()
         owner = nil
         grant = nil
@@ -384,6 +414,7 @@ extension GatewayConnection: OperatorConnection {}
     func shutdown() async -> [String] {
         guard !quitting else { return [] }
         quitting = true; phase = .quitting
+        await identity.shutdown()
         // Fence callbacks immediately. Keep the transports until node reporting is done.
         invalidate()
         let failed = await node.shutdown()

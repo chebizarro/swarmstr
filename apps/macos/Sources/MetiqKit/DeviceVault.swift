@@ -11,11 +11,25 @@ public protocol DeviceVault: Sendable {
     func storeDeviceToken(_ token: String) async throws
 }
 
+/// Management is explicit; the gateway connection only sees DeviceVault.
+package protocol ManagedDeviceVault: DeviceVault {
+    func resetDevice(replace: Bool) async throws
+    func signerBinding() async throws -> Data?
+    func storeSignerBinding(_ data: Data?) async throws
+}
+
 public enum DeviceVaultError: Error, Equatable, Sendable {
     case missingIdentity, malformedItem, keychain(OSStatus)
 }
 
-public actor MemoryDeviceVault: DeviceVault {
+public actor MemoryDeviceVault: DeviceVault, ManagedDeviceVault {
+    private var binding: Data?
+    package func resetDevice(replace: Bool) {
+        token = nil
+        key = replace ? Curve25519.Signing.PrivateKey() : nil
+    }
+    package func signerBinding() -> Data? { binding }
+    package func storeSignerBinding(_ data: Data?) { binding = data }
     private var key: Curve25519.Signing.PrivateKey?
     private var token: String?
 
@@ -36,15 +50,44 @@ public actor MemoryDeviceVault: DeviceVault {
 
 /// Data Protection Keychain, with no fallback to a file or a legacy keychain.
 /// The signed app supplies its service namespace and optional access group.
-public actor KeychainDeviceVault: DeviceVault {
+public actor KeychainDeviceVault: DeviceVault, ManagedDeviceVault {
     private let service: String
     private let profile: UUID
     private let accessGroup: String?
+    private let testKeychain: SecKeychain?
 
     public init(service: String, profile: UUID, accessGroup: String? = nil) {
         self.service = service
         self.profile = profile
         self.accessGroup = accessGroup
+        testKeychain = nil
+    }
+
+    /// Test-only file backend: explicit search list, never the default keychain.
+    package init(service: String, profile: UUID, testKeychainPath: String) throws {
+        self.service = service; self.profile = profile; accessGroup = nil
+        var keychain: SecKeychain?
+        let status = SecKeychainOpen(testKeychainPath, &keychain)
+        guard status == errSecSuccess, let keychain else { throw DeviceVaultError.keychain(status) }
+        testKeychain = keychain
+    }
+
+    package func resetDevice(replace: Bool) throws {
+        // If deleting the token fails, do not alter the associated key.
+        try delete("device-token")
+        try delete("ed25519")
+        if replace { _ = try createKey() }
+    }
+
+    package func signerBinding() throws -> Data? { try read("nip46-session") }
+    package func storeSignerBinding(_ data: Data?) throws {
+        if let data { try upsert(data, item: "nip46-session") }
+        else { try delete("nip46-session") }
+    }
+
+    private func delete(_ item: String) throws {
+        let status = SecItemDelete(query(item) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw DeviceVaultError.keychain(status) }
     }
 
     public func loadKey() throws -> Curve25519.Signing.PrivateKey? {
@@ -70,10 +113,13 @@ public actor KeychainDeviceVault: DeviceVault {
 
     public func storeDeviceToken(_ token: String) throws {
         guard !wireTrim(token).isEmpty else { throw DeviceVaultError.malformedItem }
-        let data = Data(token.utf8)
-        var status = add(data, item: "device-token")
+        try upsert(Data(token.utf8), item: "device-token")
+    }
+
+    private func upsert(_ data: Data, item: String) throws {
+        var status = add(data, item: item)
         if status == errSecDuplicateItem {
-            status = SecItemUpdate(query("device-token") as CFDictionary, [kSecValueData: data] as CFDictionary)
+            status = SecItemUpdate(query(item) as CFDictionary, [kSecValueData: data] as CFDictionary)
         }
         guard status == errSecSuccess else { throw DeviceVaultError.keychain(status) }
     }
@@ -82,8 +128,12 @@ public actor KeychainDeviceVault: DeviceVault {
         var query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword, kSecAttrService: service,
             kSecAttrAccount: "\(profile.uuidString)/\(item)",
-            kSecUseDataProtectionKeychain: true, kSecAttrSynchronizable: false,
         ]
+        if let testKeychain { query[kSecMatchSearchList] = [testKeychain] }
+        else {
+            query[kSecUseDataProtectionKeychain] = true
+            query[kSecAttrSynchronizable] = false
+        }
         if let accessGroup { query[kSecAttrAccessGroup] = accessGroup }
         return query
     }
@@ -103,7 +153,10 @@ public actor KeychainDeviceVault: DeviceVault {
     private func add(_ data: Data, item: String) -> OSStatus {
         var request = query(item)
         request[kSecValueData] = data
-        request[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        if let testKeychain {
+            request.removeValue(forKey: kSecMatchSearchList)
+            request[kSecUseKeychain] = testKeychain
+        } else { request[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly }
         return SecItemAdd(request as CFDictionary, nil)
     }
 }
