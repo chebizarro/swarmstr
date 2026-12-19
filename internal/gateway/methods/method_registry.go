@@ -230,6 +230,8 @@ var adminDispatchRegistry = []struct {
 		MethodDevicePairReject,
 		MethodDevicePairRemove,
 		MethodDevicePairRename,
+		MethodDeviceScopesRequestUpgrade,
+		MethodDeviceScopesWaitUpgrade,
 		MethodDeviceTokenRotate,
 		MethodDeviceTokenRevoke,
 		MethodNodeList,
@@ -345,6 +347,7 @@ var adminDispatchRegistry = []struct {
 		MethodSessionsSpawn,
 		MethodSessionVisibilitySet,
 		MethodSessionMembersList,
+		MethodSessionMembersListEvidence,
 		MethodSessionMembersAdd,
 		MethodSessionMembersRemove,
 		MethodSessionsObserverVisibility,
@@ -579,6 +582,11 @@ func ControlMethodReplayPolicy(method string) ControlReplayPolicy {
 	return controlreplay.MethodPolicy(method)
 }
 
+// SoulFactoryBridgeMethods are the methods the signed Nostr bridge executes.
+func SoulFactoryBridgeMethods() []string {
+	return []string{MethodSoulFactoryProvision, MethodSoulFactorySuspend}
+}
+
 func SoulFactoryMethods() []string {
 	return []string{
 		MethodSoulFactoryProvision,
@@ -615,9 +623,15 @@ func SupportedMethods() []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0)
 	for _, entry := range adminDispatchRegistry {
-		for _, method := range entry.methods {
+		registered := entry.methods
+		if entry.group == AdminDispatchSoulFactory {
+			registered = SoulFactoryBridgeMethods()
+		}
+		for _, method := range registered {
 			method = strings.TrimSpace(method)
-			if method == "" {
+			// Poll remains an opt-in admin HTTP provider hook. The daemon has
+			// no provider and no gateway control handler for it.
+			if method == "" || method == MethodPoll {
 				continue
 			}
 			if _, ok := seen[method]; ok {

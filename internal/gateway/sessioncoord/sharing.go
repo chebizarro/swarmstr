@@ -335,6 +335,10 @@ func (s *Service) AssignOwner(ctx context.Context, key, ownerType, ownerID strin
 // Members returns the membership aggregate for a session after manager
 // authorization.
 func (s *Service) Members(ctx context.Context, key string, actor Actor) (MembersListResult, error) {
+	return s.members(ctx, key, "", actor)
+}
+
+func (s *Service) members(ctx context.Context, key, agentID string, actor Actor) (MembersListResult, error) {
 	key = strings.TrimSpace(key)
 	if s == nil || s.repo == nil {
 		return MembersListResult{}, fmt.Errorf("session sharing service unavailable")
@@ -347,6 +351,9 @@ func (s *Service) Members(ctx context.Context, key string, actor Actor) (Members
 	doc, role, err := s.requireManagerLocked(ctx, key, actor)
 	if err != nil {
 		return MembersListResult{}, err
+	}
+	if agentID != "" && s.sessionAgentIDLocked(ctx, key) != agentID {
+		return MembersListResult{}, fmt.Errorf("session does not belong to requested agent")
 	}
 	members := make([]SessionMember, 0, len(doc.Members))
 	identityByID := map[string]Identity{}

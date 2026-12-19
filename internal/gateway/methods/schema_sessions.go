@@ -97,8 +97,19 @@ type ChatSendRequest struct {
 }
 
 type ChatHistoryRequest struct {
-	SessionID string `json:"session_id"`
-	Limit     int    `json:"limit,omitempty"`
+	SessionID  string           `json:"session_id"`
+	Limit      int              `json:"limit,omitempty"`
+	Cursor     string           `json:"cursor,omitempty"`
+	KnownState ChatHistoryState `json:"knownState,omitempty"`
+}
+
+// ChatHistoryState lets callers reuse unchanged projections on delta replies.
+type ChatHistoryState struct {
+	PendingInputs string `json:"pendingInputs,omitempty"`
+	InFlightRun   string `json:"inFlightRun,omitempty"`
+	Activity      string `json:"activity,omitempty"`
+	Commands      string `json:"commands,omitempty"`
+	SessionInfo   string `json:"sessionInfo,omitempty"`
 }
 
 type ChatAbortRequest struct {
@@ -815,11 +826,13 @@ func DecodeChatHistoryParams(params json.RawMessage) (ChatHistoryRequest, error)
 	}
 	params = normalizeObjectParamAliases(params)
 	type chatHistoryCompatRequest struct {
-		SessionID      string `json:"session_id,omitempty"`
-		SessionIDCamel string `json:"sessionId,omitempty"`
-		SessionKey     string `json:"sessionKey,omitempty"`
-		Key            string `json:"key,omitempty"`
-		Limit          int    `json:"limit,omitempty"`
+		SessionID      string           `json:"session_id,omitempty"`
+		SessionIDCamel string           `json:"sessionId,omitempty"`
+		SessionKey     string           `json:"sessionKey,omitempty"`
+		Key            string           `json:"key,omitempty"`
+		Limit          int              `json:"limit,omitempty"`
+		Cursor         string           `json:"cursor,omitempty"`
+		KnownState     ChatHistoryState `json:"knownState,omitempty"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(params))
 	dec.DisallowUnknownFields()
@@ -837,7 +850,7 @@ func DecodeChatHistoryParams(params json.RawMessage) (ChatHistoryRequest, error)
 	if sessionID == "" {
 		sessionID = strings.TrimSpace(compat.Key)
 	}
-	return ChatHistoryRequest{SessionID: sessionID, Limit: compat.Limit}, nil
+	return ChatHistoryRequest{SessionID: sessionID, Limit: compat.Limit, Cursor: compat.Cursor, KnownState: compat.KnownState}, nil
 }
 
 func DecodeChatAbortParams(params json.RawMessage) (ChatAbortRequest, error) {

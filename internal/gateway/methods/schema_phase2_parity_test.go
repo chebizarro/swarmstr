@@ -9,18 +9,20 @@ import (
 
 func TestPhase2PriorityMethodCatalogAndScopes(t *testing.T) {
 	want := map[string]string{
-		MethodSessionsGet:              protocol.MethodScopeOperatorRead,
-		MethodSessionsResolve:          protocol.MethodScopeOperatorRead,
-		MethodSessionsRecover:          protocol.MethodScopeOperatorWrite,
-		MethodSessionsSteer:            protocol.MethodScopeOperatorWrite,
-		MethodSessionsViewersSet:       protocol.MethodScopeOperatorRead,
-		MethodSessionsAssignOwner:      protocol.MethodScopeOperatorWrite,
-		MethodSessionsGroupsDefaults:   protocol.MethodScopeOperatorWrite,
-		MethodSessionsGroupsUpdate:     protocol.MethodScopeOperatorWrite,
-		MethodTasksRetry:               protocol.MethodScopeOperatorWrite,
-		MethodTasksDismiss:             protocol.MethodScopeOperatorWrite,
-		MethodExecApprovalGrantsList:   protocol.MethodScopeOperatorApprovals,
-		MethodExecApprovalGrantsRevoke: protocol.MethodScopeOperatorApprovals,
+		MethodSessionsGet:                protocol.MethodScopeOperatorRead,
+		MethodSessionsResolve:            protocol.MethodScopeOperatorRead,
+		MethodSessionsRecover:            protocol.MethodScopeOperatorWrite,
+		MethodSessionsSteer:              protocol.MethodScopeOperatorWrite,
+		MethodSessionsViewersSet:         protocol.MethodScopeOperatorRead,
+		MethodSessionsAssignOwner:        protocol.MethodScopeOperatorWrite,
+		MethodSessionsGroupsDefaults:     protocol.MethodScopeOperatorWrite,
+		MethodSessionsGroupsUpdate:       protocol.MethodScopeOperatorWrite,
+		MethodTasksRetry:                 protocol.MethodScopeOperatorWrite,
+		MethodTasksDismiss:               protocol.MethodScopeOperatorWrite,
+		MethodExecApprovalGrantsList:     protocol.MethodScopeOperatorApprovals,
+		MethodExecApprovalGrantsRevoke:   protocol.MethodScopeOperatorApprovals,
+		MethodDeviceScopesRequestUpgrade: protocol.MethodScopeOperatorRead,
+		MethodDeviceScopesWaitUpgrade:    protocol.MethodScopeOperatorRead,
 	}
 	catalog := map[string]bool{}
 	for _, method := range SupportedMethods() {
@@ -35,11 +37,9 @@ func TestPhase2PriorityMethodCatalogAndScopes(t *testing.T) {
 		}
 	}
 	unadvertised := map[string]string{
-		MethodDevicePairSetupCode:        protocol.MethodScopeOperatorAdmin,
-		MethodDevicePairSetupStatus:      protocol.MethodScopeOperatorAdmin,
-		MethodDeviceScopesRequestUpgrade: protocol.MethodScopeOperatorRead,
-		MethodDeviceScopesWaitUpgrade:    protocol.MethodScopeOperatorRead,
-		MethodNodeRunnerInventoryUpdate:  protocol.MethodScopeNode,
+		MethodDevicePairSetupCode:       protocol.MethodScopeOperatorAdmin,
+		MethodDevicePairSetupStatus:     protocol.MethodScopeOperatorAdmin,
+		MethodNodeRunnerInventoryUpdate: protocol.MethodScopeNode,
 	}
 	for method, scope := range unadvertised {
 		if catalog[method] {

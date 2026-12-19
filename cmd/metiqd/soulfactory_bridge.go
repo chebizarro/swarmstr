@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,7 +78,7 @@ type soulFactoryReplaySignature struct {
 }
 
 func soulFactoryMethods() []string {
-	return []string{methods.MethodSoulFactoryProvision, methods.MethodSoulFactorySuspend}
+	return methods.SoulFactoryBridgeMethods()
 }
 
 func soulFactoryControllerPubKeys(cfg state.ConfigDoc) []string {
@@ -115,7 +116,7 @@ func (h controlRPCHandler) handleSoulFactoryRPC(ctx context.Context, in nostrunt
 	if !strings.HasPrefix(method, "soulfactory.") {
 		return nostruntime.ControlRPCResult{}, false, nil
 	}
-	if method != methods.MethodSoulFactoryProvision && method != methods.MethodSoulFactorySuspend {
+	if !slices.Contains(soulFactoryMethods(), method) {
 		env := decodeSoulFactoryEnvelope(in)
 		errShape := soulFactoryValidationError("unsupported_method", "unsupported SoulFactory method", map[string]any{"method": method})
 		return soulFactoryRawControlResult(in, method, env, "rejected", nil, errShape), true, nil

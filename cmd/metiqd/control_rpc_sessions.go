@@ -237,7 +237,7 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
-		result, err := methods.GetChatHistory(ctx, docsRepo, transcriptRepo, req.SessionID, req.Limit)
+		result, err := h.chatHistory(ctx, in, req)
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}

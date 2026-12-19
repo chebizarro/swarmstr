@@ -14,12 +14,13 @@
     "openclaw_defined_count": 589,
     "openclaw_method_count": 562,
     "hidden_method_count": 27,
-    "implemented": 319,
+    "implemented": 322,
     "partial": 0,
-    "missing": 243,
+    "missing": 240,
     "triage_category_counts": {
       "accepted-deviation": 49,
-      "implement": 508,
+      "defer": 2,
+      "implement": 506,
       "implemented-native-equivalent": 5
     }
   },
@@ -3076,8 +3077,8 @@
     {
       "method": "sessions.patchMany",
       "status": "missing",
-      "notes": "",
-      "triage": "implement",
+      "notes": "Deferred: SessionDoc state is persisted one Nostr replaceable document at a time. Validating every revision before publishing does not make multiple relay writes atomic. Needs an authoritative conditional multi-session transaction and post-commit notifications, not sequential writes or rollback.",
+      "triage": "defer",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
     },
@@ -3216,7 +3217,8 @@
     },
     {
       "method": "device.scopes.requestUpgrade",
-      "status": "missing",
+      "status": "implemented",
+      "metiq_method": "device.scopes.requestUpgrade",
       "notes": "",
       "triage": "implement",
       "triage_group": "gateway-lifecycle",
@@ -3224,7 +3226,8 @@
     },
     {
       "method": "device.scopes.waitUpgrade",
-      "status": "missing",
+      "status": "implemented",
+      "metiq_method": "device.scopes.waitUpgrade",
       "notes": "",
       "triage": "implement",
       "triage_group": "gateway-lifecycle",
@@ -3345,7 +3348,8 @@
     },
     {
       "method": "session.members.listEvidence",
-      "status": "missing",
+      "status": "implemented",
+      "metiq_method": "session.members.listEvidence",
       "notes": "",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
@@ -4458,8 +4462,8 @@
     {
       "method": "exec.approvals.native.commit",
       "status": "missing",
-      "notes": "",
-      "triage": "implement",
+      "notes": "Deferred to 7.3/6.2. At the pinned revision this admin method fences the current execution state owner with expectedOwnerId, validates current policy or approval provenance, and atomically commits matched-rule usage and any allow-always grants before returning authorized:true. It is not exec.approval.resolve or a native client acknowledgment.",
+      "triage": "defer",
       "triage_group": "gateway-lifecycle",
       "workstream": "WS-A"
     },

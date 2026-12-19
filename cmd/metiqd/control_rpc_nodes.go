@@ -20,6 +20,8 @@ func (h controlRPCHandler) handleNodeRPC(ctx context.Context, in nostruntime.Con
 	_ = docsRepo
 	_ = configState
 	switch method {
+	case methods.MethodDeviceScopesRequestUpgrade, methods.MethodDeviceScopesWaitUpgrade:
+		return h.handleScopeUpgradeRPC(ctx, in, method)
 	case methods.MethodNodeRunnerInventoryUpdate:
 		req, err := methods.DecodeNodeRunnerInventoryUpdateParams(in.Params)
 		if err != nil {

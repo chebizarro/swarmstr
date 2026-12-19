@@ -15,6 +15,7 @@ import (
 	"metiq/internal/agent"
 	"metiq/internal/catalog"
 	"metiq/internal/gateway/methods"
+	gatewayws "metiq/internal/gateway/ws"
 	mediapkg "metiq/internal/media"
 	pluginmanager "metiq/internal/plugins/manager"
 	"metiq/internal/store/state"
@@ -82,6 +83,18 @@ func supportedMethods(cfg state.ConfigDoc) []string {
 	}
 	sort.Strings(base)
 	return base
+}
+
+func gatewayWSMethods(cfg state.ConfigDoc) []string {
+	names := supportedMethods(cfg)
+	out := make([]string, 0, len(names)+3)
+	for _, name := range names {
+		// The bridge requires signed Nostr envelope tags, unavailable in WS RPC.
+		if !strings.HasPrefix(name, "soulfactory.") {
+			out = append(out, name)
+		}
+	}
+	return append(out, gatewayws.MethodEventsList, gatewayws.MethodEventsSubscribe, gatewayws.MethodEventsUnsubscribe)
 }
 
 func extensionGatewayMethods(cfg state.ConfigDoc) []string {

@@ -5005,6 +5005,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
+		defer chatCancels.trackProjectedChatRun(sessionID, eventID, activeAgentID)()
 		projection.Start()
 		toolMayHaveRun := trackTurnToolActivity(&baseTurn)
 		usage := &agent.UsageRecorder{}
@@ -6529,6 +6530,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		turnStartedAt := time.Now()
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
+		defer chatCancels.trackProjectedChatRun(sessionID, eventID, activeAgentID)()
 		replyStream := newChannelReplyStream(turnCtx, handle, threadIDFromSessionID(sessionID), projection)
 		defer replyStream.discard(chID, sessionID)
 		projection.Start()
@@ -7069,8 +7071,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	defer controlBus.Close()
 
 	if gatewayWSAddr != "" {
-		wsMethods := append([]string{}, supportedMethods(configState.Get())...)
-		wsMethods = append(wsMethods, gatewayws.MethodEventsList, gatewayws.MethodEventsSubscribe, gatewayws.MethodEventsUnsubscribe)
+		wsMethods := gatewayWSMethods(configState.Get())
 		wsDescriptors := methods.MethodDescriptors(wsMethods)
 		wsPath := strings.TrimSpace(gatewayWSPath)
 		if wsPath == "" {
@@ -7083,6 +7084,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			Methods:           wsMethods,
 			Events:            gatewayws.AllPushEvents,
 			MethodDescriptors: wsDescriptors,
+			ChatHistoryDelta:  true,
 			InternalMethodDescriptors: []gatewayprotocol.MethodDescriptor{
 				methods.MethodDescriptor(methods.MethodNodeRunnerInventoryUpdate),
 			},
@@ -7124,17 +7126,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				// widget HTML (internal/gateway/board/framehost.go).
 				boardpkg.HTTPPathPrefix: boardpkg.NewFrameHandler(controlBoardStore),
 			},
-			HandleRequest: func(ctx context.Context, req gatewayprotocol.RequestFrame) (any, *gatewayprotocol.ErrorShape) {
-				principal, _ := gatewayws.PrincipalFromContext(ctx)
-				res, err := handleControlRPCRequest(ctx, gatewayControlRPCInbound(principal, req), bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)
-				if err != nil {
-					return nil, mapGatewayWSError(err)
-				}
-				if strings.TrimSpace(res.Error) != "" {
-					return nil, gatewayprotocol.NewError(gatewayprotocol.ErrorCodeUnavailable, res.Error, nil)
-				}
-				return res.Result, nil
-			},
+			HandleRequest: gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
+				return handleControlRPCRequest(ctx, in, bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)
+			}),
 		})
 		if err != nil {
 			log.Fatalf("start gateway ws runtime: %v", err)

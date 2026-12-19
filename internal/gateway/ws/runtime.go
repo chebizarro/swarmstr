@@ -56,12 +56,13 @@ type ConnectionInfo struct {
 // A successful decision binds the presented token to one device, role, and
 // approved scope set before the signed connect proof is accepted.
 type DeviceTokenDecision struct {
-	OK      bool
-	Role    string
-	Scopes  []string
-	Subject string
-	Reason  string
-	Code    string
+	OK           bool
+	Role         string
+	Scopes       []string
+	Subject      string
+	CredentialID string
+	Reason       string
+	Code         string
 }
 
 type DeviceTokenValidator func(protocol.ConnectParams, string) DeviceTokenDecision
@@ -108,6 +109,8 @@ type RuntimeOptions struct {
 	// StartupReady reports whether sidecar-backed methods may be dispatched.
 	// Nil means ready, which matches runtimes started after daemon initialization.
 	StartupReady func() bool
+	// ChatHistoryDelta declares cursor support in the installed chat.history handler.
+	ChatHistoryDelta bool
 	// StaticHandler, when non-nil, is mounted at "/" in the same HTTP server
 	// as the WebSocket endpoint.  It is called only when the request path
 	// does not match Path (the WS path).
@@ -119,8 +122,9 @@ type RuntimeOptions struct {
 }
 
 type Runtime struct {
-	opts RuntimeOptions
-	srv  *http.Server
+	opts     RuntimeOptions
+	srv      *http.Server
+	listener net.Listener
 
 	mu      sync.RWMutex
 	clients map[string]*client
@@ -260,8 +264,13 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		allMethods = append(allMethods, name)
 	}
 
+	listener, err := net.Listen("tcp", opts.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen gateway WebSocket: %w", err)
+	}
 	r := &Runtime{
 		opts:              opts,
+		listener:          listener,
 		clients:           map[string]*client{},
 		rateState:         map[string]rateWindow{},
 		allowedMethods:    buildAllowedMethods(allMethods),
@@ -281,7 +290,7 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 
 	r.srv = &http.Server{
-		Addr:              opts.Addr,
+		Addr:              listener.Addr().String(),
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
@@ -290,11 +299,11 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = r.srv.Shutdown(shutdownCtx)
+		_ = r.Shutdown(shutdownCtx)
 	}()
 
 	go func() {
-		if err := r.srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := r.srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Printf("gateway ws runtime error: %v", err)
 		}
 	}()
@@ -660,6 +669,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			Methods:           append([]string{}, r.opts.Methods...),
 			Events:            append([]string{}, r.opts.Events...),
 			MethodDescriptors: r.listMethodDescriptors(),
+			ChatHistoryDelta:  r.opts.ChatHistoryDelta && r.isMethodAllowed("chat.history"),
 		},
 		Snapshot: r.snapshot(),
 		Auth: &protocol.HelloAuth{
@@ -681,8 +691,15 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		"payload": hello,
 	})
 
+	connectionCtx, cancelConnection := context.WithCancel(req.Context())
+	var observations sync.WaitGroup
+	defer func() {
+		cancelConnection()
+		observations.Wait()
+	}()
+	observation := make(chan struct{}, 1)
 	for {
-		_, data, err := conn.Read(req.Context())
+		_, data, err := conn.Read(connectionCtx)
 		if err != nil {
 			return
 		}
@@ -736,9 +753,37 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		reqCtx := contextWithLocalConnection(
-			contextWithControlConnection(contextWithControlPrincipal(req.Context(), principal), c.id),
+			contextWithControlConnection(contextWithControlPrincipal(connectionCtx, principal), c.id),
 			isLoopbackRemote(remoteIP),
 		)
+		if r.methodDescriptors[strings.TrimSpace(reqFrame.Method)].Observation {
+			// Keep reading frames so the peer's close cancels the observation.
+			select {
+			case observation <- struct{}{}:
+				observations.Add(1)
+				go func(ctx context.Context, frame protocol.RequestFrame) {
+					defer observations.Done()
+					defer func() { <-observation }()
+					payload, shape := r.opts.HandleRequest(ctx, frame)
+					if ctx.Err() != nil {
+						return
+					}
+					response := map[string]any{"type": protocol.FrameTypeResponse, "id": frame.ID, "ok": shape == nil}
+					if shape != nil {
+						response["error"] = shape
+					} else {
+						response["payload"] = payload
+					}
+					_ = c.writeFrame(ctx, r.writeTimeout(), response)
+					if r.opts.AfterResponse != nil {
+						r.opts.AfterResponse(ctx, frame, shape == nil)
+					}
+				}(reqCtx, reqFrame)
+			default:
+				_ = c.writeFrame(connectionCtx, r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": protocol.NewError(protocol.ErrorCodeUnavailable, "an observation is already pending", nil)})
+			}
+			continue
+		}
 		payload, shape := r.opts.HandleRequest(reqCtx, reqFrame)
 		if shape != nil {
 			c.bumpUnauthorized(shape)
@@ -852,13 +897,20 @@ func (r *Runtime) handleInternalRequest(c *client, req protocol.RequestFrame) (b
 	}
 }
 
-// Shutdown stops the HTTP/WebSocket runtime and waits for the listener to
-// release its address.
+// Addr returns the bound WebSocket address, including an OS-assigned port.
+func (r *Runtime) Addr() string { return r.srv.Addr }
+
+// Shutdown stops HTTP admission and releases the listening address.
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	if r == nil || r.srv == nil {
 		return nil
 	}
-	return r.srv.Shutdown(ctx)
+	err := r.srv.Shutdown(ctx)
+	// Serve may not yet have registered the synchronously bound listener.
+	if r.listener != nil {
+		_ = r.listener.Close()
+	}
+	return err
 }
 
 func (r *Runtime) snapshot() protocol.Snapshot {
@@ -901,16 +953,18 @@ type authDecision struct {
 	Scopes         []string
 	ScopesEnforced bool
 	Subject        string
+	CredentialID   string
 }
 
 type ControlPrincipal struct {
-	Authenticated  bool
-	PubKey         string
-	Subject        string
-	Method         string
-	Role           string
-	Scopes         []string
-	ScopesEnforced bool
+	Authenticated      bool
+	PubKey             string
+	Subject            string
+	Method             string
+	Role               string
+	Scopes             []string
+	ScopesEnforced     bool
+	DeviceCredentialID string `json:"-"`
 }
 
 type controlPrincipalContextKey struct{}
@@ -1006,6 +1060,7 @@ func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams
 				Scopes:         normalizedScopes(paired.Scopes),
 				ScopesEnforced: true,
 				Subject:        strings.TrimSpace(paired.Subject),
+				CredentialID:   paired.CredentialID,
 			}
 		}
 		if paired.Code != "" || paired.Reason != "" {
@@ -1024,12 +1079,13 @@ func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams
 
 func (r *Runtime) controlPrincipal(req *http.Request, connect protocol.ConnectParams, auth authDecision) ControlPrincipal {
 	principal := ControlPrincipal{
-		Authenticated:  auth.OK,
-		Method:         auth.Method,
-		Role:           normalizedConnectRole(nonEmpty(auth.Role, connect.Role)),
-		Scopes:         append([]string{}, auth.Scopes...),
-		ScopesEnforced: auth.ScopesEnforced,
-		Subject:        strings.TrimSpace(auth.Subject),
+		Authenticated:      auth.OK,
+		Method:             auth.Method,
+		Role:               normalizedConnectRole(nonEmpty(auth.Role, connect.Role)),
+		Scopes:             append([]string{}, auth.Scopes...),
+		ScopesEnforced:     auth.ScopesEnforced,
+		Subject:            strings.TrimSpace(auth.Subject),
+		DeviceCredentialID: auth.CredentialID,
 	}
 	if strings.EqualFold(strings.TrimSpace(auth.Method), "none") {
 		principal.Authenticated = false

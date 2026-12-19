@@ -82,12 +82,14 @@ type MethodDescriptor struct {
 	Since             string `json:"since,omitempty"`
 	Startup           string `json:"startup,omitempty"`
 	ControlPlaneWrite bool   `json:"controlPlaneWrite,omitempty"`
+	Observation       bool   `json:"observation,omitempty"`
 }
 
 type FeatureSet struct {
 	Methods           []string           `json:"methods"`
 	Events            []string           `json:"events"`
 	MethodDescriptors []MethodDescriptor `json:"methodDescriptors,omitempty"`
+	ChatHistoryDelta  bool               `json:"chatHistoryDelta,omitempty"`
 }
 
 type StateVersion struct {

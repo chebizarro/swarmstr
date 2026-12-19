@@ -105,6 +105,7 @@ const (
 	MethodSessionsSpawn                      = "sessions.spawn"
 	MethodSessionVisibilitySet               = "session.visibility.set"
 	MethodSessionMembersList                 = "session.members.list"
+	MethodSessionMembersListEvidence         = "session.members.listEvidence"
 	MethodSessionMembersAdd                  = "session.members.add"
 	MethodSessionMembersRemove               = "session.members.remove"
 	MethodSessionsObserverVisibility         = "sessions.observer.visibility"

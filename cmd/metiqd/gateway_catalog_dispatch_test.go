@@ -1,0 +1,166 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"metiq/internal/canvas"
+	"metiq/internal/gateway/methods"
+	"metiq/internal/gateway/protocol"
+	gatewayws "metiq/internal/gateway/ws"
+	"metiq/internal/store/state"
+	"metiq/pkg/metiqclient"
+)
+
+type catalogDeviceSigner ed25519.PrivateKey
+
+func (s catalogDeviceSigner) PublicKey(context.Context) (ed25519.PublicKey, error) {
+	return ed25519.PrivateKey(s).Public().(ed25519.PublicKey), nil
+}
+func (s catalogDeviceSigner) Sign(_ context.Context, payload []byte) ([]byte, error) {
+	return ed25519.Sign(ed25519.PrivateKey(s), payload), nil
+}
+
+func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	signer := catalogDeviceSigner(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)))
+	pub, err := signer.PublicKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := sha256.Sum256(pub)
+	cfg := minimalOpenCfg()
+	cfg.Control.Admins = []state.ControlAdmin{{PubKey: hex.EncodeToString(id[:])}}
+	store := newTestStore()
+	repo := state.NewDocsRepository(store, "catalog-fixture")
+	h := newControlRPCHandler(controlRPCDeps{configState: newRuntimeConfigStore(cfg), docsRepo: repo, transcriptRepo: state.NewTranscriptRepository(store, "catalog-fixture"), canvasHost: canvas.NewHost()})
+	names := gatewayWSMethods(cfg)
+	descriptors := methods.MethodDescriptors(names)
+	var dispatched atomic.Int64
+	serve := gatewayWSControlHandler(h.Handle)
+	rt, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{Addr: "127.0.0.1:0", Token: "catalog-test-token", Methods: names, MethodDescriptors: descriptors, UnauthorizedBurstMax: len(descriptors) + 1,
+		HandleRequest: func(ctx context.Context, req protocol.RequestFrame) (payload any, shape *protocol.ErrorShape) {
+			// Report miswiring as a test failure instead of losing the connection and the rest of the sweep.
+			defer func() {
+				if p := recover(); p != nil {
+					shape = protocol.NewError(protocol.ErrorCodeUnavailable, fmt.Sprintf("catalog test handler panic: %v", p), nil)
+				}
+			}()
+			dispatched.Add(1)
+			return serve(ctx, req)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := rt.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	dial := func(tb *testing.T, role, scope string) *metiqclient.Client {
+		tb.Helper()
+		c, err := metiqclient.Dial(ctx, metiqclient.Options{Endpoint: "ws://" + rt.Addr() + "/ws", Client: metiqclient.ClientMetadata{ID: "metiq-catalog-test", Version: "test", Mode: "cli", Platform: "test"}, Role: role, Scopes: []string{scope}, DeviceSigner: signer, Credentials: func(context.Context) (metiqclient.Credentials, error) {
+			return metiqclient.Credentials{Token: "catalog-test-token"}, nil
+		}})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	wrong := dial(t, "operator", "operator.catalog-fixture-unassigned")
+	node := dial(t, "node", protocol.MethodScopeNode)
+	clients := map[string]*metiqclient.Client{protocol.MethodScopeNode: node, protocol.MethodScopeDynamic: wrong}
+	expected := map[string]protocol.MethodDescriptor{}
+	for _, d := range descriptors {
+		expected[d.Name] = d
+	}
+	for _, name := range []string{methods.MethodPoll, methods.MethodSoulFactoryProvision, methods.MethodSoulFactorySuspend, "chat.inject", "sessions.patchMany", "exec.approvals.native.commit"} {
+		if _, isAdvertised := expected[name]; isAdvertised {
+			t.Errorf("unwired or deferred method %q is advertised", name)
+		}
+	}
+	features := wrong.Features()
+	if len(features.Methods) != len(expected) || len(features.MethodDescriptors) != len(expected) {
+		t.Fatal("incomplete advertised catalog")
+	}
+	t.Logf("checking %d advertised WebSocket methods", len(features.MethodDescriptors))
+	namesSeen := map[string]bool{}
+	for _, name := range features.Methods {
+		namesSeen[name] = true
+	}
+	seen := map[string]bool{}
+	for _, d := range features.MethodDescriptors {
+		want, ok := expected[d.Name]
+		if !ok || seen[d.Name] || !namesSeen[d.Name] || d.Scope != want.Scope {
+			t.Fatalf("unexpected advertised descriptor: %+v", d)
+		}
+		seen[d.Name] = true
+		t.Run(d.Name, func(t *testing.T) {
+			client := clients[d.Scope]
+			if client == nil {
+				client = dial(t, "operator", d.Scope)
+				clients[d.Scope] = client
+			}
+			denied := wrong
+			denial := "METHOD_SCOPE_REQUIRED"
+			if d.Scope == protocol.MethodScopeNode {
+				denial = "METHOD_NODE_ROLE_REQUIRED"
+			}
+			if d.Scope == protocol.MethodScopeDynamic {
+				denied = node
+				denial = "METHOD_OPERATOR_ROLE_REQUIRED"
+			}
+			// A scalar intentionally fails method-level schema validation. The sweep
+			// proves admission and handler reachability; family tests prove mutations.
+			params := json.RawMessage(`"catalog-probe"`)
+			before := dispatched.Load()
+			_, err := denied.Call(ctx, d.Name, params)
+			if got := dispatched.Load(); got != before {
+				t.Fatal("wrong scope/role reached daemon dispatch")
+			}
+			var rejection *metiqclient.GatewayError
+			if !errors.As(err, &rejection) || !strings.Contains(string(rejection.Details), denial) {
+				t.Fatalf("wrong scope/role: %v (%+v)", err, rejection)
+			}
+			payload, err := client.Call(ctx, d.Name, params)
+			switch d.Name {
+			case gatewayws.MethodEventsList, gatewayws.MethodSessionsSubscribe, gatewayws.MethodSessionsUnsubscribe:
+				if dispatched.Load() != before || err != nil || len(payload) == 0 || string(payload) == "null" {
+					t.Fatalf("WebSocket-owned route did not return its payload: %s, %v", payload, err)
+				}
+				return
+			case gatewayws.MethodEventsSubscribe, gatewayws.MethodEventsUnsubscribe, gatewayws.MethodSessionsViewersSet,
+				gatewayws.MethodSessionsMessagesSubscribe, gatewayws.MethodSessionsMessagesUnsubscribe:
+				var invalid *metiqclient.GatewayError
+				if dispatched.Load() != before || !errors.As(err, &invalid) || invalid.Code != string(protocol.ErrorCodeInvalidRequest) {
+					t.Fatalf("WebSocket-owned route did not reject malformed params: %v", err)
+				}
+				return
+			}
+			if got := dispatched.Load(); got != before+1 {
+				t.Fatalf("declared scope reached daemon dispatch %d times, want 1: %v", got-before, err)
+			}
+			if err == nil {
+				if len(payload) == 0 || string(payload) == "null" {
+					t.Fatal("handler returned an empty success")
+				}
+				return
+			}
+			if !errors.As(err, &rejection) || strings.Contains(string(rejection.Details), "METHOD_") || strings.Contains(err.Error(), "catalog test handler panic") || strings.Contains(err.Error(), fmt.Sprintf("unknown method %q", d.Name)) || strings.Contains(err.Error(), "not implemented") || strings.Contains(err.Error(), "unsupported method") {
+				t.Fatalf("declared scope did not reach a usable handler: %v", err)
+			}
+		})
+	}
+}
