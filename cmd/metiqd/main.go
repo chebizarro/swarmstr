@@ -7150,6 +7150,12 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		controlWorktrees = worktreespkg.NewService(filepath.Join(workspace.ResolveWorkspaceDir(configState.Get(), ""), ".metiq", "worktrees"))
 	}
 
+	stopRemoteChat, remoteChatErr := startRemoteChat(ctx, controlServices.relay.keyer, docsRepo)
+	if remoteChatErr != nil {
+		log.Printf("remote chat not started: %v", remoteChatErr)
+	} else {
+		defer stopRemoteChat()
+	}
 	controlConfigFilePath = configFilePath
 	controlServices.handlers.configFilePath = configFilePath
 	// Baseline for hot-reload agent-runtime diffing (swarmstr-v2uq).
