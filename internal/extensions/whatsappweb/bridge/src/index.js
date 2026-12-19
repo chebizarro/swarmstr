@@ -9,7 +9,7 @@ import makeWASocket, {
   useMultiFileAuthState,
 } from "baileys";
 import { WebSocketServer } from "ws";
-import { documentMessage } from "./media.js";
+import { documentMessage, inboundMedia } from "./media.js";
 import {
   decodeRef,
   encodeRef,
@@ -210,6 +210,7 @@ class AccountSession {
       thread_id: group ? key.remoteJid : "",
       ...(quotedID ? { reply_to_event_id: eventID({ remoteJid: key.remoteJid, id: quotedID, participant: quotedParticipant }) } : {}),
       text,
+      media: inboundMedia(message.message),
       timestamp_s: Number(message.messageTimestamp || Math.floor(Date.now() / 1000)),
       is_self: false,
     });

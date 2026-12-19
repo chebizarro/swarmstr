@@ -532,6 +532,26 @@ type InboundChannelMessage struct {
 	MediaURL string
 	// MediaMIME is the MIME type of the attached media, if present.
 	MediaMIME string
+	// Attachments contains bounded, sniffed bytes staged by the adapter.
+	Attachments []InboundAttachment
+	// LoadAttachment is a lazy adapter-owned loader, invoked only after host admission.
+	LoadAttachment func(context.Context) (InboundAttachment, error)
+}
+
+type InboundAttachment struct {
+	Name string
+	MIME string
+	Data []byte
+}
+
+// VoiceNoteHandle optionally sends audio with native voice-note metadata.
+type VoiceNoteHandle interface {
+	SendVoiceNote(context.Context, []byte, string, VoiceNoteMetadata) error
+}
+
+type VoiceNoteMetadata struct {
+	DurationSeconds float64
+	Waveform        []byte
 }
 
 // ─── Shared outbound media contract ──────────────────────────────────────────

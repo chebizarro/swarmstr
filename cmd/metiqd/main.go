@@ -7055,7 +7055,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	}
 
 	availableKinds := extensions.AvailableKinds()
-	channelAccounts := extensions.NewConfiguredAccountRuntime(ctx, configState.Get(), secretsStore, func(msg sdk.InboundChannelMessage) {
+	channelAccounts := extensions.NewConfiguredAccountRuntime(sdk.WithCommandRegistry(ctx, slashRouter), configState.Get(), secretsStore, func(msg sdk.InboundChannelMessage) {
 		// Pairing is accepted only for accounts/messages that prove direct-message
 		// scope. The helper revalidates latest config and emits only after the
 		// pending request is durably committed.
@@ -7105,6 +7105,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 		}
 
+		if msg.LoadAttachment != nil || len(msg.Attachments) != 0 {
+			sessionID := channels.SessionIDForMessage(msg.ChannelID, msg.SenderID, msg.ThreadID)
+			workspace := workspaceDirForAgent(initialCfg, defaultAgentID(sessionRouter.Get(sessionID)))
+			msg.Text = stageChannelAttachments(ctx, workspace, msg)
+		}
 		key := channels.DebounceKeyWithThread(msg.ChannelID, msg.SenderID, msg.ThreadID)
 		if msg.EventID != "" {
 			channelEventIDsMu.Lock()

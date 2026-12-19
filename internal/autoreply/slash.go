@@ -6,6 +6,7 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Command is a parsed slash command extracted from an incoming message.
@@ -28,10 +29,11 @@ type Command struct {
 type Handler func(ctx context.Context, cmd Command) (string, error)
 
 // Router dispatches "/" prefixed messages to registered Handler functions.
-// It is safe for concurrent use after all Register calls have completed at
-// startup (Register itself is NOT goroutine-safe).
+// It is safe for concurrent registration and dispatch.
 type Router struct {
+	mu       sync.RWMutex
 	handlers map[string]Handler
+	watchers map[chan struct{}]struct{}
 }
 
 // NewRouter creates an empty Router.
@@ -40,20 +42,48 @@ func NewRouter() *Router {
 }
 
 // Register adds a handler for the given command name (without "/").
-// Calling Register after the daemon has started handling messages is not
-// safe; all registrations should happen during initialisation.
 func (r *Router) Register(name string, h Handler) {
-	r.handlers[strings.ToLower(strings.TrimPrefix(name, "/"))] = h
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	name = strings.ToLower(strings.TrimPrefix(name, "/"))
+	_, exists := r.handlers[name]
+	r.handlers[name] = h
+	if !exists {
+		for ch := range r.watchers {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+	}
 }
 
 // Registered returns a sorted list of all registered command names.
 func (r *Router) Registered() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	names := make([]string, 0, len(r.handlers))
 	for k := range r.handlers {
 		names = append(names, k)
 	}
 	sort.Strings(names)
 	return names
+}
+
+// WatchCommands subscribes before the caller reads its initial snapshot.
+func (r *Router) WatchCommands() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	r.mu.Lock()
+	if r.watchers == nil {
+		r.watchers = make(map[chan struct{}]struct{})
+	}
+	r.watchers[ch] = struct{}{}
+	r.mu.Unlock()
+	return ch, func() {
+		r.mu.Lock()
+		delete(r.watchers, ch)
+		r.mu.Unlock()
+	}
 }
 
 // Parse attempts to parse a slash command from text.
@@ -89,7 +119,9 @@ func (r *Router) Dispatch(ctx context.Context, cmd *Command) (reply string, hand
 	if cmd == nil {
 		return "", false, nil
 	}
+	r.mu.RLock()
 	h, ok := r.handlers[cmd.Name]
+	r.mu.RUnlock()
 	if !ok {
 		return "", false, nil
 	}

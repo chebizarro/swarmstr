@@ -166,9 +166,9 @@ func TestParseSearchResult_NoSearchLine(t *testing.T) {
 	}
 }
 
-// ─── parseSimpleMessage ───────────────────────────────────────────────────────
+// ─── parseMIMEMessage ───────────────────────────────────────────────────────
 
-func TestParseSimpleMessage_Basic(t *testing.T) {
+func TestParseMIMEMessage_Basic(t *testing.T) {
 	lines := []string{
 		"From: user@example.com",
 		"Subject: Test Subject",
@@ -176,7 +176,7 @@ func TestParseSimpleMessage_Basic(t *testing.T) {
 		"",
 		"Hello, this is the body.",
 	}
-	msg := parseSimpleMessage("42", lines)
+	msg := parseMIMEMessage("42", []byte(strings.Join(lines, "\r\n")))
 	if msg.uid != "42" {
 		t.Errorf("uid: %q", msg.uid)
 	}
@@ -191,7 +191,7 @@ func TestParseSimpleMessage_Basic(t *testing.T) {
 	}
 }
 
-func TestParseSimpleMessage_ThreadCorrelationHeaders(t *testing.T) {
+func TestParseMIMEMessage_ThreadCorrelationHeaders(t *testing.T) {
 	lines := []string{
 		"From: alice@example.com",
 		"Subject: Re: Thread",
@@ -201,7 +201,7 @@ func TestParseSimpleMessage_ThreadCorrelationHeaders(t *testing.T) {
 		"",
 		"reply body",
 	}
-	msg := parseSimpleMessage("7", lines)
+	msg := parseMIMEMessage("7", []byte(strings.Join(lines, "\r\n")))
 	if msg.messageID != "<child@example.com>" || msg.inReplyTo != "<root@example.com>" || msg.references == "" {
 		t.Fatalf("headers not parsed: %+v", msg)
 	}
@@ -222,14 +222,14 @@ func TestEmailThreadID_UsesReferencesThenMessageID(t *testing.T) {
 	}
 }
 
-func TestParseSimpleMessage_CaseInsensitiveHeaders(t *testing.T) {
+func TestParseMIMEMessage_CaseInsensitiveHeaders(t *testing.T) {
 	lines := []string{
 		"from: Alice <alice@test.com>",
 		"subject: RE: Hello",
 		"",
 		"Reply body",
 	}
-	msg := parseSimpleMessage("1", lines)
+	msg := parseMIMEMessage("1", []byte(strings.Join(lines, "\r\n")))
 	if msg.from != "Alice <alice@test.com>" {
 		t.Errorf("from: %q", msg.from)
 	}
@@ -238,12 +238,12 @@ func TestParseSimpleMessage_CaseInsensitiveHeaders(t *testing.T) {
 	}
 }
 
-func TestParseSimpleMessage_NoBlankLine(t *testing.T) {
+func TestParseMIMEMessage_NoBlankLine(t *testing.T) {
 	lines := []string{
 		"From: test@test.com",
 		"Subject: No Body",
 	}
-	msg := parseSimpleMessage("1", lines)
+	msg := parseMIMEMessage("1", []byte(strings.Join(lines, "\r\n")))
 	if msg.body != "" {
 		t.Errorf("expected empty body, got: %q", msg.body)
 	}

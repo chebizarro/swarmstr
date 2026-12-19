@@ -155,29 +155,31 @@ are exercised by the same shared harness.
   (1 MiB per file); the Baileys call receives a Buffer, not an arbitrary path or
   URL. Google Chat's `media.upload` requires user authorization, which the
   service-account `chat.bot` adapter does not have.
-- **Media receive:** Discord attachments map to the inbound envelope. Its
-  optional resolver restricts downloads to the Discord CDN under the shared
-  HTTPS policy (validated addresses, redirect checks, byte limit, and MIME
-  sniffing). The shared fixture exercises attachment ingress, not a live CDN;
-  local gateway tests cover byte limits and MIME sniffing. The runtime does not
-  yet consume that resolver. Teams emits attachment references only; authenticated
-  inline image and OneDrive/SharePoint file reads need separate credential and
-  host qualification. Email does not stage inbound MIME parts as SDK attachments.
-  WhatsApp Web emits captions/placeholders but does not retrieve or decrypt
-  inbound media. No adapter advertises inbound-byte delivery via the outbound
-  media flags.
-- **Telegram native commands:** No `setMyCommands` registration. The daemon's
-  `autoreply.Router` is populated in `cmd/metiqd`, outside the edit scope,
-  and no command registry is passed to channel Connect. Native sync needs that
-  host integration (including handling addressed commands such as
-  `/help@botname`); copying the registry into the adapter would drift.
+- **Inbound bytes and native features (swarmstr-j4tt):** See the matrix
+  below. Outbound media flags still do not imply inbound byte delivery.
 - **Signal:** Quotes carry the original author and sent timestamp on
   `POST /v2/send`. This is independent of threads and only qualifies outbound
   quote delivery against the REST sidecar fake.
-- **Discord:** Raw MP3/WAV/Ogg uploads are ordinary audio attachments. Native
-  voice-note objects are not claimed: Discord requires accurate duration and
-  waveform metadata not carried by `AudioHandle`.
 - **Matrix:** The homeserver is the durable receipt source. A fresh handle
   finds reactions through paginated relations and can only look up its own
   matching annotation for redaction. Transaction IDs do not restart at 1.
 - **Manual:** Live Slack threaded-reply verification remains outstanding.
+
+
+### Inbound bytes and native features (swarmstr-j4tt)
+
+| Adapter | Qualified by shared fakes | Remaining boundary |
+| --- | --- | --- |
+| Discord | Runtime consumes the first CDN attachment after admission. Voice notes use the voice-message flag and single multipart audio attachment with real duration and base64 waveform; PCM16 WAV replies supply measured metadata. Plain audio uploads remain supported. | Multi-attachment ingress and metadata extraction for compressed audio are not qualified. Missing metadata falls back to a plain attachment. |
+| MS Teams | First supported inline image download uses the Bot Framework bearer token only on a pinned Bot Framework attachment host, with sniffed image bytes. | OneDrive/SharePoint file downloads and outbound file consent need separate tenant credential and consent lifecycle support; outbound media remains inline images only. |
+| Email | IMAP IDLE fixture stages decoded MIME parts, kept separate from the message's plain-text body. Claimed MIME is not trusted. | HTML-only bodies are not rendered. The existing 4 MiB IMAP literal bound applies. |
+| WhatsApp Web | Bridge event carries the direct-path descriptor; the daemon fetches bounded ciphertext from the pinned WhatsApp CDN, authenticates and decrypts it, and sniffs the plaintext. | Limited to ordinary supported media with a CDN direct path, up to 1 MiB; view-once and ephemeral media are not staged. |
+| Telegram | Publishes the daemon's slash-command registry with `setMyCommands` on startup and registry changes. Own-bot `/command@botname` is normalized after `getMe` identifies the bot. | Default command scope only. Failures are logged, with the next publish driven by a registry change or account restart. |
+
+Network attachment reads use the shared SSRF-safe fetcher. After channel
+admission, the daemon stages sniffed bytes in private files under the receiving
+agent workspace's `.channel-attachments` directory and provides the path and
+type to the turn. These are local workspace files, not automatically rendered
+images or transcripts; workspace retention applies. The shared suite checks
+attachment bytes, replay handling, command-menu updates and native voice
+send/rejection. This is fake-only qualification, not vendor interoperability.
