@@ -170,7 +170,7 @@ func TestMatrixBot_AddReaction(t *testing.T) {
 func TestMatrixBot_RemoveReaction(t *testing.T) {
 	called := false
 	srv, bot := newTestMatrixServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/redact/") {
+		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/redact/$reaction/") {
 			called = true
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"event_id":"$redact1"}`))
@@ -179,6 +179,7 @@ func TestMatrixBot_RemoveReaction(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
+	bot.reactionIDs = map[[2]string]string{{"$ev2", "👍"}: "$reaction"}
 
 	if err := bot.RemoveReaction(context.Background(), "$ev2", "👍"); err != nil {
 		t.Fatalf("unexpected error: %v", err)

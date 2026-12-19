@@ -144,6 +144,7 @@ func (p *MatrixPlugin) Connect(
 		onMessage:      onMessage,
 		done:           make(chan struct{}),
 		httpClient:     &http.Client{Timeout: 60 * time.Second},
+		seen:           channels.NewSeenCache(), stopped: make(chan struct{}),
 	}
 
 	// Login if no access token provided.
@@ -171,7 +172,9 @@ func (p *MatrixPlugin) Connect(
 	}
 	bot.roomID = roomID
 
-	go bot.syncLoop(ctx)
+	runCtx, cancel := context.WithCancel(ctx)
+	bot.cancel = cancel
+	go func() { defer close(bot.stopped); bot.syncLoop(runCtx) }()
 	log.Printf("matrix: sync loop started for channel %s (room=%s)", channelID, roomID)
 	return bot, nil
 }
@@ -179,6 +182,11 @@ func (p *MatrixPlugin) Connect(
 // ─── Bot implementation ───────────────────────────────────────────────────────
 
 type matrixBot struct {
+	seen           *channels.SeenCache
+	stopped        chan struct{}
+	cancel         context.CancelFunc
+	closeOnce      sync.Once
+	reactionIDs    map[[2]string]string
 	channelID      string
 	hsURL          string
 	accessToken    string
@@ -197,11 +205,13 @@ type matrixBot struct {
 func (b *matrixBot) ID() string { return b.channelID }
 
 func (b *matrixBot) Close() {
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
 		close(b.done)
-	}
+		if b.cancel != nil {
+			b.cancel()
+			<-b.stopped
+		}
+	})
 }
 
 // ─── REST helpers ─────────────────────────────────────────────────────────────
@@ -472,6 +482,9 @@ func (b *matrixBot) handleEvent(ev matrixEvent) {
 			replyToEventID = content.RelatesTo.InReplyTo.EventID
 		}
 	}
+	if b.seen != nil && ev.EventID != "" && b.seen.Add(ev.EventID) {
+		return
+	}
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID:      b.channelID,
 		SenderID:       ev.Sender,
@@ -663,24 +676,49 @@ func (b *matrixBot) SendTyping(ctx context.Context, durationMS int) error {
 // eventID is the Matrix event ID of the target message.
 func (b *matrixBot) AddReaction(ctx context.Context, eventID, emoji string) error {
 	txn := b.txnCounter.Add(1)
-	path := fmt.Sprintf("/rooms/%s/send/m.reaction/%d",
-		url.PathEscape(b.roomID), txn)
-	return b.doJSON(ctx, http.MethodPut, path, map[string]any{
-		"m.relates_to": map[string]any{
-			"rel_type": "m.annotation",
-			"event_id": eventID,
-			"key":      emoji,
-		},
-	}, nil)
+	path := fmt.Sprintf("/rooms/%s/send/m.reaction/%d", url.PathEscape(b.roomID), txn)
+	var response struct {
+		EventID string `json:"event_id"`
+	}
+	err := b.doJSON(ctx, http.MethodPut, path, map[string]any{
+		"m.relates_to": map[string]any{"rel_type": "m.annotation", "event_id": eventID, "key": emoji},
+	}, &response)
+	if err != nil {
+		return err
+	}
+	if response.EventID == "" {
+		return fmt.Errorf("matrix: reaction response has no event ID")
+	}
+	b.mu.Lock()
+	if b.reactionIDs == nil {
+		b.reactionIDs = make(map[[2]string]string)
+	}
+	b.reactionIDs[[2]string{eventID, emoji}] = response.EventID
+	b.mu.Unlock()
+	return nil
 }
 
-// RemoveReaction sends a redaction for the agent's reaction event.
-// eventID should be the ID of the m.reaction event to redact.
-func (b *matrixBot) RemoveReaction(ctx context.Context, eventID, _ string) error {
+// RemoveReaction redacts the reaction created by this handle, never the target
+// message. The SDK addresses both operations by target ID and emoji.
+func (b *matrixBot) RemoveReaction(ctx context.Context, eventID, emoji string) error {
+	key := [2]string{eventID, emoji}
+	b.mu.Lock()
+	reactionID := b.reactionIDs[key]
+	b.mu.Unlock()
+	if reactionID == "" {
+		return fmt.Errorf("matrix: no known reaction for %q", eventID)
+	}
 	txn := b.txnCounter.Add(1)
-	path := fmt.Sprintf("/rooms/%s/redact/%s/%d",
-		url.PathEscape(b.roomID), url.PathEscape(eventID), txn)
-	return b.doJSON(ctx, http.MethodPut, path, map[string]any{}, nil)
+	path := fmt.Sprintf("/rooms/%s/redact/%s/%d", url.PathEscape(b.roomID), url.PathEscape(reactionID), txn)
+	if err := b.doJSON(ctx, http.MethodPut, path, map[string]any{}, nil); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	if b.reactionIDs[key] == reactionID {
+		delete(b.reactionIDs, key)
+	}
+	b.mu.Unlock()
+	return nil
 }
 
 // ─── ThreadHandle ─────────────────────────────────────────────────────────────

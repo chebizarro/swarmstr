@@ -50,7 +50,9 @@ func TestSocketIODeliversNewMessage(t *testing.T) {
 		}
 		payload, _ := json.Marshal([]any{"new-message", msg})
 		_ = conn.Write(ctx, websocket.MessageText, append([]byte("42"), payload...))
-		time.Sleep(250 * time.Millisecond)
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, _, _ = conn.Read(closeCtx)
 	}))
 	defer srv.Close()
 

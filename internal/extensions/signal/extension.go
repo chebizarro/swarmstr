@@ -51,6 +51,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"metiq/internal/extensions/channelmedia"
+	"metiq/internal/extensions/streamfallback"
 	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
@@ -350,6 +351,7 @@ func (p *SignalPlugin) Connect(
 		routesByID:     map[string]signalReactionRoute{},
 		routesByTarget: map[string]string{},
 		activeTyping:   map[string]bool{},
+		seen:           channels.NewSeenCache(),
 	}
 
 	// Prefer the event-driven signal-cli JSON-RPC WebSocket receive stream. REST
@@ -357,7 +359,8 @@ func (p *SignalPlugin) Connect(
 	runCtx, cancel := context.WithCancel(ctx)
 	bot.cancel = cancel
 	registerSignalBot(channelID, bot)
-	go bot.run(runCtx)
+	bot.stopped = make(chan struct{})
+	go func() { defer close(bot.stopped); bot.run(runCtx) }()
 	return bot, nil
 }
 
@@ -388,6 +391,9 @@ func registeredSignalBot(accountID string) *signalBot {
 }
 
 type signalBot struct {
+	seen           *channels.SeenCache
+	stopped        chan struct{}
+	closeOnce      sync.Once
 	mu             sync.Mutex
 	channelID      string
 	apiURL         string
@@ -413,19 +419,20 @@ func (b *signalBot) ID() string { return b.channelID }
 func (b *signalBot) ReactionLevel() string { return b.reactionLevel }
 
 func (b *signalBot) Close() {
-	signalBotRegistry.Lock()
-	if signalBotRegistry.bots[b.channelID] == b {
-		delete(signalBotRegistry.bots, b.channelID)
-	}
-	signalBotRegistry.Unlock()
-	if b.cancel != nil {
-		b.cancel()
-	}
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
+		signalBotRegistry.Lock()
+		if signalBotRegistry.bots[b.channelID] == b {
+			delete(signalBotRegistry.bots, b.channelID)
+		}
+		signalBotRegistry.Unlock()
+		if b.cancel != nil {
+			b.cancel()
+		}
 		close(b.done)
-	}
+		if b.stopped != nil {
+			<-b.stopped
+		}
+	})
 }
 
 // ─── Polling (explicit opt-in fallback) ─────────────────────────────────────
@@ -548,6 +555,9 @@ func (b *signalBot) deliverEnvelope(env signalEnvelope) {
 	}
 	text := strings.TrimSpace(dm.Message)
 	if dm.Reaction != nil {
+		if b.duplicateEnvelope(env) {
+			return
+		}
 		if routed := b.routeReaction(sender, env.Envelope.Timestamp, *dm.Reaction); routed != "" {
 			b.onMessage(sdk.InboundChannelMessage{
 				ChannelID: b.channelID,
@@ -562,6 +572,9 @@ func (b *signalBot) deliverEnvelope(env signalEnvelope) {
 	if text == "" && mediaURL == "" {
 		return
 	}
+	if b.duplicateEnvelope(env) {
+		return
+	}
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID: b.channelID,
 		SenderID:  sender,
@@ -570,6 +583,11 @@ func (b *signalBot) deliverEnvelope(env signalEnvelope) {
 		MediaURL:  mediaURL,
 		MediaMIME: mediaMIME,
 	})
+}
+
+func (b *signalBot) duplicateEnvelope(env signalEnvelope) bool {
+	return b.seen != nil && env.Envelope.Source != "" && env.Envelope.Timestamp > 0 &&
+		b.seen.Add(signalEventID(env.Envelope.Source, env.Envelope.Timestamp))
 }
 
 // ─── Event-driven receive (signal-cli JSON-RPC WebSocket) ─────────────────────
@@ -589,7 +607,7 @@ func (b *signalBot) run(ctx context.Context) {
 	if b.allowPolling {
 		poll = b.poll
 	}
-	channels.SuperviseReceiveStream(ctx, "signal: channel="+b.channelID, b.dialWS, b.readWS, poll)
+	channels.SuperviseReceiveStream(ctx, "signal: channel="+b.channelID, streamfallback.Dial(b.dialWS, poll), b.readWS, nil)
 }
 
 func (b *signalBot) wsURL() string {
@@ -606,9 +624,9 @@ func (b *signalBot) wsURL() string {
 func (b *signalBot) dialWS(ctx context.Context) (*websocket.Conn, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(dialCtx, b.wsURL(), nil)
+	conn, resp, err := websocket.Dial(dialCtx, b.wsURL(), nil)
 	if err != nil {
-		return nil, err
+		return nil, streamfallback.Handshake(resp, err)
 	}
 	conn.SetReadLimit(1 << 20)
 	return conn, nil

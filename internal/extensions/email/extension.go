@@ -1,5 +1,5 @@
 // Package email implements an Email channel extension for metiq using IMAP
-// (poll for inbound) and SMTP (send outbound).
+// IDLE (receive inbound) and SMTP (send outbound).
 //
 // Registration: import _ "metiq/internal/extensions/email" in the daemon
 // main.go to include this plugin in the binary.
@@ -22,6 +22,7 @@
 package email
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -30,7 +31,9 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/mail"
 	"net/smtp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +47,9 @@ func init() {
 }
 
 // EmailPlugin is the factory for Email channel instances.
-type EmailPlugin struct{}
+type EmailPlugin struct {
+	imapDial func(context.Context, string) (net.Conn, error)
+}
 
 func (e *EmailPlugin) ID() string   { return "email" }
 func (e *EmailPlugin) Type() string { return "Email (IMAP+SMTP)" }
@@ -122,6 +127,7 @@ func (e *EmailPlugin) Connect(
 	}
 
 	b := &emailBot{
+		imapDial: e.imapDial, stopped: make(chan struct{}), seenMessages: channels.NewSeenCache(),
 		channelID:      channelID,
 		imapHost:       imapHost,
 		imapUser:       imapUser,
@@ -142,13 +148,16 @@ func (e *EmailPlugin) Connect(
 	// server lacks IDLE and allow_polling is explicitly enabled.
 	runCtx, cancel := context.WithCancel(ctx)
 	b.cancel = cancel
-	go b.run(runCtx)
+	go func() { defer close(b.stopped); b.run(runCtx) }()
 	return b, nil
 }
 
 // ─── emailBot ──────────────────────────────────────────────────────────────────
 
 type emailBot struct {
+	imapDial       func(context.Context, string) (net.Conn, error)
+	stopped        chan struct{}
+	seenMessages   *channels.SeenCache
 	channelID      string
 	imapHost       string
 	imapUser       string
@@ -198,6 +207,7 @@ func (b *emailBot) Close() {
 	b.mu.Unlock()
 	if cancel != nil {
 		cancel()
+		<-b.stopped
 	}
 	log.Printf("email channel %s closed", b.channelID)
 }
@@ -266,33 +276,42 @@ func (b *emailBot) checkMail(ctx context.Context) {
 // the agent. It is shared by the IMAP IDLE path and the polling fallback.
 func (b *emailBot) deliver(msgs []imapMessage) {
 	for _, m := range msgs {
-		uid := m.uid
-		b.mu.Lock()
-		if b.seenUIDs[uid] {
+		from := strings.TrimSpace(m.from)
+		if addr, err := mail.ParseAddress(from); err == nil {
+			from = addr.Address
+		}
+		if len(b.allowedSenders) > 0 && !b.allowedSenders[strings.ToLower(from)] {
+			continue
+		}
+		id := firstNonEmpty(m.messageID, m.uid)
+		if b.seenMessages != nil {
+			if id != "" && b.seenMessages.Add(id) {
+				continue
+			}
+		} else {
+			b.mu.Lock()
+			if b.seenUIDs == nil {
+				b.seenUIDs = map[string]bool{}
+			}
+			if b.seenUIDs[id] {
+				b.mu.Unlock()
+				continue
+			}
+			b.seenUIDs[id] = true
 			b.mu.Unlock()
-			continue
 		}
-		b.seenUIDs[uid] = true
-		b.mu.Unlock()
-
-		from := strings.ToLower(strings.TrimSpace(m.from))
-		if len(b.allowedSenders) > 0 && !b.allowedSenders[from] {
-			log.Printf("email channel %s: skipping sender %s (not in allow-list)", b.channelID, from)
-			continue
-		}
-
 		threadID := emailThreadID(m)
 		b.mu.Lock()
-		b.lastReplyTo = m.from
+		b.lastReplyTo = from
 		b.lastThreadID = threadID
 		b.mu.Unlock()
 
 		log.Printf("email channel %s: message from=%s subject=%q", b.channelID, from, m.subject)
 		b.onMessage(sdk.InboundChannelMessage{
 			ChannelID:      b.channelID,
-			SenderID:       m.from,
+			SenderID:       from,
 			Text:           strings.TrimSpace(m.subject + "\n" + m.body),
-			EventID:        firstNonEmpty(m.messageID, uid),
+			EventID:        id,
 			CreatedAt:      m.date.Unix(),
 			ThreadID:       threadID,
 			ReplyToEventID: strings.TrimSpace(m.inReplyTo),
@@ -332,7 +351,7 @@ func (b *emailBot) run(ctx context.Context) {
 		case <-time.After(backoff):
 		}
 		if backoff < 60*time.Second {
-			backoff *= 2
+			backoff = min(backoff*2, 60*time.Second)
 		}
 	}
 }
@@ -342,7 +361,11 @@ func (b *emailBot) run(ctx context.Context) {
 // the server does not advertise IDLE, allowing the caller to reject delivery or
 // enter the explicitly enabled polling fallback.
 func (b *emailBot) idleCycle(ctx context.Context) (unsupported bool, err error) {
-	ic, err := imapDialLogin(ctx, b.imapHost, b.imapUser, b.imapPass)
+	dial := b.imapDial
+	if dial == nil {
+		dial = imapDialContext
+	}
+	ic, err := imapDialLogin(ctx, dial, b.imapHost, b.imapUser, b.imapPass)
 	if err != nil {
 		return false, err
 	}
@@ -402,53 +425,15 @@ type imapMessage struct {
 // imapFetchUnseen connects to the IMAP server over TLS and fetches unseen
 // messages from mailbox.  Returns a slice of messages (possibly empty).
 func imapFetchUnseen(ctx context.Context, host, user, pass, mailbox string) ([]imapMessage, error) {
-	conn, err := imapDialContext(ctx, host)
+	ic, err := imapDialLogin(ctx, imapDialContext, host, user, pass)
 	if err != nil {
-		return nil, fmt.Errorf("IMAP connect %s: %w", host, err)
+		return nil, err
 	}
-	defer conn.Close()
-
-	ic := &imapConn{conn: conn, raw: conn, tag: 1}
-
-	// Read greeting.
-	if _, err := ic.readLine(); err != nil {
-		return nil, fmt.Errorf("IMAP greeting: %w", err)
+	defer ic.close()
+	if err := ic.selectMailbox(mailbox); err != nil {
+		return nil, err
 	}
-
-	// LOGIN
-	if _, err := ic.cmd(fmt.Sprintf("LOGIN %q %q", user, pass)); err != nil {
-		return nil, fmt.Errorf("IMAP LOGIN: %w", err)
-	}
-
-	// SELECT mailbox
-	if _, err := ic.cmd(fmt.Sprintf("SELECT %q", mailbox)); err != nil {
-		return nil, fmt.Errorf("IMAP SELECT: %w", err)
-	}
-
-	// SEARCH UNSEEN
-	resp, err := ic.cmd("SEARCH UNSEEN")
-	if err != nil {
-		return nil, fmt.Errorf("IMAP SEARCH: %w", err)
-	}
-	uids := parseSearchResult(resp)
-	if len(uids) == 0 {
-		_, _ = ic.cmd("LOGOUT")
-		return nil, nil
-	}
-
-	// FETCH
-	var msgs []imapMessage
-	for _, uid := range uids {
-		fetchResp, err := ic.cmd(fmt.Sprintf("FETCH %s (BODY.PEEK[])", uid))
-		if err != nil {
-			continue
-		}
-		msg := parseSimpleMessage(uid, fetchResp)
-		msgs = append(msgs, msg)
-	}
-
-	_, _ = ic.cmd("LOGOUT")
-	return msgs, nil
+	return ic.fetchUnseen()
 }
 
 // imapDialContext establishes a TLS connection to an IMAP server. It is a
@@ -467,22 +452,21 @@ var imapDialContext = func(ctx context.Context, host string) (net.Conn, error) {
 
 // imapConn is a minimal IMAP connection over a net.Conn.
 type imapConn struct {
-	conn io.ReadWriter
-	raw  net.Conn
-	tag  int
-	buf  []byte
-	pos  int
-	end  int
+	conn   io.ReadWriter
+	raw    net.Conn
+	reader *bufio.Reader
+	tag    int
 }
 
 // imapDialLogin opens a connection, reads the greeting, and logs in. The
 // returned connection is persistent (suitable for IDLE).
-func imapDialLogin(ctx context.Context, host, user, pass string) (*imapConn, error) {
-	conn, err := imapDialContext(ctx, host)
+func imapDialLogin(ctx context.Context, dial func(context.Context, string) (net.Conn, error), host, user, pass string) (*imapConn, error) {
+	conn, err := dial(ctx, host)
 	if err != nil {
 		return nil, fmt.Errorf("IMAP connect %s: %w", host, err)
 	}
-	ic := &imapConn{conn: conn, raw: conn, tag: 1}
+	ic := &imapConn{conn: conn, raw: conn, reader: bufio.NewReader(conn), tag: 1}
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	if _, err := ic.readLine(); err != nil {
 		ic.close()
 		return nil, fmt.Errorf("IMAP greeting: %w", err)
@@ -496,6 +480,9 @@ func imapDialLogin(ctx context.Context, host, user, pass string) (*imapConn, err
 
 // close sends LOGOUT (best effort) and closes the underlying connection.
 func (c *imapConn) close() {
+	if c.raw != nil {
+		_ = c.raw.SetDeadline(time.Now().Add(5 * time.Second))
+	}
 	_, _ = c.cmd("LOGOUT")
 	if c.raw != nil {
 		_ = c.raw.Close()
@@ -524,20 +511,67 @@ func (c *imapConn) selectMailbox(mailbox string) error {
 
 // fetchUnseen runs SEARCH UNSEEN + FETCH on a persistent connection.
 func (c *imapConn) fetchUnseen() ([]imapMessage, error) {
-	resp, err := c.cmd("SEARCH UNSEEN")
+	resp, err := c.cmd("UID SEARCH UNSEEN")
 	if err != nil {
 		return nil, err
 	}
-	uids := parseSearchResult(resp)
 	var msgs []imapMessage
-	for _, uid := range uids {
-		fetchResp, err := c.cmd(fmt.Sprintf("FETCH %s (BODY.PEEK[])", uid))
-		if err != nil {
-			continue
+	for _, uid := range parseSearchResult(resp) {
+		if _, err := strconv.ParseUint(uid, 10, 32); err != nil {
+			return nil, fmt.Errorf("IMAP: invalid UID %q", uid)
 		}
-		msgs = append(msgs, parseSimpleMessage(uid, fetchResp))
+		msg, err := c.fetchMessage(uid)
+		if err != nil {
+			return nil, err
+		}
+		if msg != nil {
+			msgs = append(msgs, *msg)
+		}
 	}
 	return msgs, nil
+}
+
+// fetchMessage consumes the IMAP literal before reading the protocol trailer.
+// Envelope normalization must not include FETCH framing in the email body.
+func (c *imapConn) fetchMessage(uid string) (*imapMessage, error) {
+	tag := fmt.Sprintf("T%04d", c.tag)
+	c.tag++
+	if c.raw != nil {
+		_ = c.raw.SetDeadline(time.Now().Add(15 * time.Second))
+	}
+	if _, err := fmt.Fprintf(c.conn, "%s UID FETCH %s (BODY.PEEK[])\r\n", tag, uid); err != nil {
+		return nil, err
+	}
+	var msg *imapMessage
+	for {
+		line, err := c.readLine()
+		if err != nil {
+			return nil, err
+		}
+		if strings.HasPrefix(line, tag+" OK") {
+			return msg, nil
+		}
+		if strings.HasPrefix(line, tag+" NO") || strings.HasPrefix(line, tag+" BAD") {
+			return nil, fmt.Errorf("IMAP FETCH: %s", line)
+		}
+		if !strings.HasPrefix(line, "* ") || !strings.Contains(strings.ToUpper(line), " FETCH ") || !strings.HasSuffix(line, "}") {
+			continue
+		}
+		open := strings.LastIndexByte(line, '{')
+		if open < 0 {
+			return nil, fmt.Errorf("IMAP FETCH: malformed literal")
+		}
+		size, err := strconv.Atoi(line[open+1 : len(line)-1])
+		if err != nil || size < 0 || size > 4<<20 {
+			return nil, fmt.Errorf("IMAP FETCH: invalid literal size")
+		}
+		raw := make([]byte, size)
+		if _, err := io.ReadFull(c.reader, raw); err != nil {
+			return nil, err
+		}
+		parsed := parseSimpleMessage(uid, strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n"))
+		msg = &parsed
+	}
 }
 
 // idleOnce issues an IMAP IDLE command (RFC 2177) and waits up to refresh for a
@@ -548,33 +582,39 @@ func (c *imapConn) fetchUnseen() ([]imapMessage, error) {
 func (c *imapConn) idleOnce(ctx context.Context, refresh time.Duration) (changed bool, err error) {
 	tag := fmt.Sprintf("T%04d", c.tag)
 	c.tag++
+	if c.raw != nil {
+		_ = c.raw.SetDeadline(time.Now().Add(15 * time.Second))
+	}
 	if _, err := io.WriteString(c.conn, tag+" IDLE\r\n"); err != nil {
 		return false, err
 	}
 
-	// Unblock the blocking read when the context is cancelled.
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		select {
-		case <-ctx.Done():
-			if c.raw != nil {
-				_ = c.raw.SetReadDeadline(time.Now())
-			}
-		case <-stop:
-		}
-	}()
-
+	// Install cancellation after the refresh deadline so an already canceled
+	// context cannot have its wakeup overwritten by that deadline.
 	if c.raw != nil {
 		_ = c.raw.SetReadDeadline(time.Now().Add(refresh))
 	}
+	wakeDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		if c.raw != nil {
+			_ = c.raw.SetReadDeadline(time.Now())
+		}
+		close(wakeDone)
+	})
+	finish := sync.OnceFunc(func() {
+		if !stop() {
+			<-wakeDone
+		}
+	})
+	defer finish()
 
 	for {
 		line, rerr := c.readLine()
 		if rerr != nil {
 			// Timeout (refresh), context cancel, or connection error. End IDLE.
+			finish()
 			if c.raw != nil {
-				_ = c.raw.SetReadDeadline(time.Now().Add(5 * time.Second))
+				_ = c.raw.SetDeadline(time.Now().Add(5 * time.Second))
 			}
 			_, _ = io.WriteString(c.conn, "DONE\r\n")
 			_ = c.drainUntilTag(tag)
@@ -595,8 +635,9 @@ func (c *imapConn) idleOnce(ctx context.Context, refresh time.Duration) (changed
 		}
 		up := strings.ToUpper(strings.TrimSpace(line))
 		if strings.HasPrefix(line, "* ") && (strings.HasSuffix(up, " EXISTS") || strings.HasSuffix(up, " RECENT")) {
+			finish()
 			if c.raw != nil {
-				_ = c.raw.SetReadDeadline(time.Now().Add(5 * time.Second))
+				_ = c.raw.SetDeadline(time.Now().Add(5 * time.Second))
 			}
 			_, _ = io.WriteString(c.conn, "DONE\r\n")
 			derr := c.drainUntilTag(tag)
@@ -635,21 +676,17 @@ func hasCapability(caps []string, want string) bool {
 }
 
 func (c *imapConn) readLine() (string, error) {
-	var sb strings.Builder
-	tmp := make([]byte, 1)
-	for {
-		_, err := c.conn.Read(tmp)
-		if err != nil {
-			return sb.String(), err
-		}
-		if tmp[0] == '\n' {
-			return strings.TrimRight(sb.String(), "\r"), nil
-		}
-		sb.WriteByte(tmp[0])
+	if c.reader == nil {
+		c.reader = bufio.NewReader(c.conn)
 	}
+	line, err := c.reader.ReadString('\n')
+	return strings.TrimRight(line, "\r\n"), err
 }
 
 func (c *imapConn) cmd(command string) ([]string, error) {
+	if c.raw != nil {
+		_ = c.raw.SetDeadline(time.Now().Add(15 * time.Second))
+	}
 	tag := fmt.Sprintf("T%04d", c.tag)
 	c.tag++
 	line := tag + " " + command + "\r\n"
@@ -707,11 +744,18 @@ func parseSimpleMessage(uid string, lines []string) imapMessage {
 	body := strings.Join(lines, "\n")
 	// Extract From:, Subject: headers from raw response.
 	for _, line := range lines {
+		if line == "" {
+			break
+		}
 		lower := strings.ToLower(line)
 		if strings.HasPrefix(lower, "from: ") {
 			msg.from = strings.TrimSpace(line[6:])
 		} else if strings.HasPrefix(lower, "subject: ") {
 			msg.subject = strings.TrimSpace(line[9:])
+		} else if strings.HasPrefix(lower, "date: ") {
+			if ts, err := mail.ParseDate(strings.TrimSpace(line[6:])); err == nil {
+				msg.date = ts
+			}
 		} else if strings.HasPrefix(lower, "message-id: ") {
 			msg.messageID = strings.TrimSpace(line[len("message-id: "):])
 		} else if strings.HasPrefix(lower, "in-reply-to: ") {
