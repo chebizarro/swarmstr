@@ -442,32 +442,39 @@ func (l Library) publish(ctx context.Context, a LibraryActor, r LibrarySaveReque
 	if err := a.check(); err != nil {
 		return zero, err
 	}
-	db, err := l.index()
+	now := time.Now().UnixMilli()
+	load := func() (map[string]libraryIndexEntry, libraryIndexEntry, error) {
+		db, err := l.index()
+		if err != nil {
+			return nil, libraryIndexEntry{}, err
+		}
+		row, exists := db[r.ID]
+		if r.ID != "" {
+			if !exists || !row.Entry.editable(a) {
+				return nil, libraryIndexEntry{}, fmt.Errorf("skill not found or not editable")
+			}
+			if row.Entry.Revision != r.Expected {
+				return nil, libraryIndexEntry{}, fmt.Errorf("invalid request: skill revision conflict")
+			}
+		} else {
+			if len(db) >= 128 {
+				return nil, libraryIndexEntry{}, fmt.Errorf("skill library entry limit reached")
+			}
+			profile := a.Profile
+			row.Entry = LibraryEntry{ID: uuid.NewString(), Author: profile, Owner: &profile, Enabled: true, CreatedAt: now}
+		}
+		for id, e := range db {
+			sameOwner := (e.Entry.Owner == nil && row.Entry.Owner == nil) ||
+				(e.Entry.Owner != nil && row.Entry.Owner != nil && *e.Entry.Owner == *row.Entry.Owner)
+			if id != row.Entry.ID && !e.Entry.Removed && sameOwner && e.Entry.Slug == r.Slug {
+				return nil, libraryIndexEntry{}, fmt.Errorf("invalid request: skill slug already exists")
+			}
+		}
+		return db, row, nil
+	}
+	db, row, err := load()
 	if err != nil {
 		return zero, err
-	}
-	row, exists := db[r.ID]
-	now := time.Now().UnixMilli()
-	if r.ID != "" {
-		if !exists || !row.Entry.editable(a) {
-			return zero, fmt.Errorf("skill not found or not editable")
-		}
-		if row.Entry.Revision != r.Expected {
-			return zero, fmt.Errorf("invalid request: skill revision conflict")
-		}
-	} else {
-		if len(db) >= 128 {
-			return zero, fmt.Errorf("skill library entry limit reached")
-		}
-		profile := a.Profile
-		row.Entry = LibraryEntry{ID: uuid.NewString(), Author: profile, Owner: &profile, Enabled: true, CreatedAt: now}
-	}
-	for id, e := range db {
-		sameOwner := (e.Entry.Owner == nil && row.Entry.Owner == nil) ||
-			(e.Entry.Owner != nil && row.Entry.Owner != nil && *e.Entry.Owner == *row.Entry.Owner)
-		if id != row.Entry.ID && !e.Entry.Removed && sameOwner && e.Entry.Slug == r.Slug {
-			return zero, fmt.Errorf("invalid request: skill slug already exists")
-		}
 	}
 	if err := os.MkdirAll(l.Root, 0700); err != nil {
 		return zero, err
@@ -504,7 +511,18 @@ func (l Library) publish(ctx context.Context, a LibraryActor, r LibrarySaveReque
 	}
 	origin.Version, origin.Digest, origin.Trust, origin.Scan = 1, digest, "untrusted", "lint-passed"
 	if policy != nil {
-		if err := policy(ctx, r.Slug, stage, origin); err != nil {
+		// A policy can wait for an operator; do not block other library
+		// operations while it runs. Recheck publication fences afterward.
+		policyErr := func() error {
+			libraryLock.Unlock()
+			defer libraryLock.Lock()
+			return policy(ctx, r.Slug, stage, origin)
+		}()
+		if policyErr != nil {
+			return zero, policyErr
+		}
+		db, row, err = load()
+		if err != nil {
 			return zero, err
 		}
 		if checked, err := SnapshotSkillTree(stage, ""); err != nil || checked != digest {

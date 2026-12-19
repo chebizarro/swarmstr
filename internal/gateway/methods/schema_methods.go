@@ -454,6 +454,8 @@ const (
 	MethodMcpAppListResources      = "mcp.app.listResources"
 	MethodMcpAppListResourceTpls   = "mcp.app.listResourceTemplates"
 	MethodMcpAppReadResource       = "mcp.app.readResource"
+	MethodOperatorInputList        = "operator.input.list"
+	MethodOperatorInputResolve     = "operator.input.resolve"
 	MethodMcpAppCallTool           = "mcp.app.callTool"
 	MethodMcpAppUpdateModelContext = "mcp.app.updateModelContext"
 	MethodConversationsList        = "conversations.list"

@@ -24,7 +24,7 @@ func TestPluginSurface(t *testing.T) {
 		t.Fatalf("unexpected identity: %q %q", p.ID(), p.Type())
 	}
 	caps := p.Capabilities()
-	if !caps.Typing || !caps.Reactions || !caps.Threads || !caps.MultiAccount || caps.Audio || caps.Edit {
+	if !caps.Typing || !caps.Reactions || caps.Threads || !caps.MultiAccount || caps.Audio || caps.Edit {
 		t.Fatalf("unexpected capabilities: %+v", caps)
 	}
 	methods := p.GatewayMethods()

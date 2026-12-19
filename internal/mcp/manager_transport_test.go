@@ -77,3 +77,44 @@ func TestMCPLegacyTransportRoundTrip(t *testing.T) {
 		t.Fatal("legacy credential scope missing or aliases streamable transport")
 	}
 }
+
+func TestMCPManagerSeparatesAttendedAndPooledCalls(t *testing.T) {
+	s := sdk.NewServer(&sdk.Implementation{Name: "fixture", Version: "1"}, nil)
+	sdk.AddTool(s, &sdk.Tool{Name: "ask"}, func(ctx context.Context, req *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+		res, err := req.Session.Elicit(ctx, &sdk.ElicitParams{Message: "continue?", Mode: "url", URL: "https://example.org/action", ElicitationID: "fixture"})
+		if err != nil {
+			return nil, nil, err
+		}
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: res.Action}}}, nil, nil
+	})
+	server := httptest.NewServer(sdk.NewSSEHandler(func(*http.Request) *sdk.Server { return s }, nil))
+	defer server.Close()
+	m := NewManager()
+	cfg := ServerConfig{Type: "sse-legacy", URL: server.URL}
+	conn, err := m.defaultConnectServer(t.Context(), "fixture", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Session.Close()
+	m.enabled = true
+	m.servers["fixture"] = &serverRecord{connection: conn, state: ConnectionStateConnected}
+	calls := 0
+	attended := WithAttendedCallbacks(t.Context(), CallbackOptions{
+		Identity: CallbackIdentity{Principal: "device", Workspace: t.TempDir()},
+		UI: testCallbackUI{elicit: func(_ context.Context, id CallbackIdentity, _ *sdk.ElicitParams) (*sdk.ElicitResult, error) {
+			calls++
+			if id.Server != "fixture" || id.Tool != "ask" || id.Principal != "device" {
+				return nil, fmt.Errorf("unexpected callback identity: %+v", id)
+			}
+			return &sdk.ElicitResult{Action: "decline"}, nil
+		}},
+	})
+	res, err := m.CallTool(attended, "fixture", "ask", nil)
+	if err != nil || res.IsError || extractContentText(res.Content) != "decline" || calls != 1 {
+		t.Fatalf("attended result: %v %v, callbacks=%d", res, err, calls)
+	}
+	res, err = m.CallTool(t.Context(), "fixture", "ask", nil)
+	if (err == nil && !res.IsError) || calls != 1 {
+		t.Fatalf("pooled result: %v %v, callbacks=%d", res, err, calls)
+	}
+}

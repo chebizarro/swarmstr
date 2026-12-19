@@ -199,6 +199,7 @@ var AllPushEvents = []string{
 	EventPluginLoaded,
 	EventExecApprovalRequested,
 	EventExecApprovalResolved,
+	EventOperatorInputRequested, EventOperatorInputResolved,
 	EventPluginApprovalRequested,
 	EventPluginApprovalResolved,
 	EventVoicewake,

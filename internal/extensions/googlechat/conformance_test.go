@@ -42,7 +42,11 @@ func TestChannelConformance(t *testing.T) {
 			}
 		},
 		Inbound: func(bool) *http.Request {
-			body, err := json.Marshal(makeMessageEvent("alice@example.test", " hello "))
+			event := makeMessageEvent("alice@example.test", " hello ")
+			event.Message.Thread = &struct {
+				Name string `json:"name"`
+			}{Name: "spaces/TEST/threads/t1"}
+			body, err := json.Marshal(event)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -50,7 +54,8 @@ func TestChannelConformance(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 			return req
 		},
-		Want:            sdk.InboundChannelMessage{SenderID: "alice@example.test", Text: "hello", EventID: "spaces/TEST/messages/m1"},
+		Thread:          []ct.Request{{Method: "POST", Path: "/v1/spaces/TEST/messages", BodyContains: `"thread":{"name":"spaces/TEST/threads/t1"}`, Response: `{}`}},
+		Want:            sdk.InboundChannelMessage{SenderID: "alice@example.test", Text: "hello", EventID: "spaces/TEST/messages/m1", ThreadID: "spaces/TEST/threads/t1"},
 		InboundRequests: []ct.Request{{Method: "GET", Path: "/jwks", Response: string(jwks)}},
 		Send:            []ct.Request{{Method: "POST", Path: "/v1/spaces/TEST/messages", BodyContains: ct.Text, Response: `{}`}},
 	})

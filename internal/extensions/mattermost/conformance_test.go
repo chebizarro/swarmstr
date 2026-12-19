@@ -48,9 +48,12 @@ func TestAdapterConformance(t *testing.T) {
 	next.EventID = "mm-post-2"
 	conformtest.RunStream(t, conformtest.StreamFixture{
 		Plugin: &MattermostPlugin{}, Config: map[string]any{"base_url": g.URL, "bot_token": "fixture", "team_name": "team", "channel_name": "channel"},
-		Capabilities: sdk.ChannelCapabilities{Reactions: true, Threads: true, Edit: true, Media: true, DirectTextMedia: true, MultiAccount: true},
+		Capabilities: sdk.ChannelCapabilities{Typing: true, Reactions: true, Threads: true, Edit: true, Media: true, DirectTextMedia: true, MultiAccount: true},
 		Want:         want, Barrier: &next, Reaction: "thumbsup", Deliver: g.Deliver, Closed: g.Closed,
 		Exercise: g.Exercise(map[string][]conformtest.Request{
+			"typing": {{Method: "POST", Path: api + "/users/bot/typing", BodyContains: `"channel_id":"room"`}},
+			"media": {{Method: "POST", Path: api + "/files", BodyContains: conformtest.MediaBytes, Response: `{"file_infos":[{"id":"file1"}]}`},
+				{Method: "POST", Path: api + "/posts", BodyContains: `"file_ids":["file1"]`}},
 			"thread":  {{Method: "POST", Path: api + "/posts", BodyContains: `"root_id":"post-1"`}},
 			"send":    {{Method: "POST", Path: api + "/posts", BodyContains: conformtest.Text}},
 			"edit":    {{Method: "PUT", Path: api + "/posts/post-1/patch", BodyContains: conformtest.Edit}},

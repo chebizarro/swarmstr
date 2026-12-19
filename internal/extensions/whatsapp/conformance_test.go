@@ -24,9 +24,13 @@ func TestChannelConformance(t *testing.T) {
 			req.Header.Set("X-Hub-Signature-256", signWebhook(body, "secret"))
 			return req
 		},
-		Want:    sdk.InboundChannelMessage{SenderID: "15551234567", Text: "hello", EventID: "wa-wamid-1", ReplyToEventID: "wa-wamid-0", CreatedAt: 1712300100},
-		Send:    []ct.Request{{Method: "POST", Path: "/v18.0/phone/messages", BodyContains: ct.Text, Response: `{"messages":[{"id":"wamid-2"}]}`}},
-		React:   []ct.Request{{Method: "POST", Path: "/v18.0/phone/messages", BodyContains: ct.Emoji, Response: `{}`}},
-		Unreact: []ct.Request{{Method: "POST", Path: "/v18.0/phone/messages", BodyContains: `"emoji":""`, Response: `{}`}},
+		RemoteMedia: true,
+		Typing:      []ct.Request{{Method: "POST", Path: "/v18.0/phone/messages", BodyContains: `"typing_indicator":{"type":"text"}`, Response: `{}`}},
+		Reply:       []ct.Request{{Method: "POST", Path: "/v18.0/phone/messages", BodyContains: `"context":{"message_id":"wamid-1"}`, Response: `{"messages":[{"id":"wamid-2"}]}`}},
+		Media:       []ct.Request{{Method: "POST", Path: "/v18.0/phone/messages", BodyContains: ct.MediaURL, Response: `{"messages":[{"id":"wamid-2"}]}`}},
+		Want:        sdk.InboundChannelMessage{SenderID: "15551234567", Text: "hello", EventID: "wa-wamid-1", ReplyToEventID: "wa-wamid-0", CreatedAt: 1712300100},
+		Send:        []ct.Request{{Method: "POST", Path: "/v18.0/phone/messages", BodyContains: ct.Text, Response: `{"messages":[{"id":"wamid-2"}]}`}},
+		React:       []ct.Request{{Method: "POST", Path: "/v18.0/phone/messages", BodyContains: ct.Emoji, Response: `{}`}},
+		Unreact:     []ct.Request{{Method: "POST", Path: "/v18.0/phone/messages", BodyContains: `"emoji":""`, Response: `{}`}},
 	})
 }

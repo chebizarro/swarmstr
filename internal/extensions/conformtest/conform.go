@@ -2,11 +2,16 @@
 package conformtest
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +25,9 @@ const ChannelID = "conformance"
 const Text = "outbound fixture"
 const Edit = "edited fixture"
 const Emoji = "👍"
+const MediaURL = "https://media.example.test/fixture.png"
+const MediaBytes = "fixture-media"
+const AudioBytes = "ID3fixture-audio"
 
 type Request struct {
 	Method, Path, BodyContains, Response string
@@ -28,11 +36,13 @@ type Request struct {
 type Fixture struct {
 	// Reaction is the platform-specific reaction value. Blank means Unicode 👍.
 	Reaction string
-	// Thread exercises the thread operation for newer webhook fixtures.
-	Thread       []Request
-	Plugin       sdk.ChannelPluginWithCapabilities
-	Config       map[string]any
-	Capabilities sdk.ChannelCapabilities
+	// Advertised operations require matching wire expectations.
+	Thread, Typing, Reply, Media, Audio []Request
+	RemoteMedia                         bool
+	ImageMedia                          bool
+	Plugin                              sdk.ChannelPluginWithCapabilities
+	Config                              map[string]any
+	Capabilities                        sdk.ChannelCapabilities
 	// Install routes outbound requests to the fake before Connect or via the
 	// returned binder (only for adapters that don't use HTTP during Connect).
 	Install func(*http.Client) func(sdk.ChannelHandle)
@@ -51,6 +61,8 @@ type Fixture struct {
 // that proves the adapter processed the replay, without a negative time wait.
 // Use NoMessageID only for protocols without a stable inbound identifier.
 type StreamFixture struct {
+	RemoteMedia  bool
+	ImageMedia   bool
 	Plugin       sdk.ChannelPluginWithCapabilities
 	Config       map[string]any
 	Capabilities sdk.ChannelCapabilities
@@ -80,25 +92,25 @@ func RunStream(t *testing.T, f StreamFixture) {
 	}
 	run(t, contract{
 		plugin: f.Plugin, cfg: f.Config, caps: f.Capabilities, want: f.Want, reaction: f.Reaction,
-		barrier: f.Barrier, asynchronous: true, thread: true, typing: true,
+		barrier: f.Barrier, asynchronous: true, remoteMedia: f.RemoteMedia, imageMedia: f.ImageMedia,
 		deliver: f.Deliver, exercise: f.Exercise, afterClose: f.Closed,
 	})
 }
 
 type contract struct {
-	plugin                       sdk.ChannelPluginWithCapabilities
-	cfg                          map[string]any
-	caps                         sdk.ChannelCapabilities
-	want                         sdk.InboundChannelMessage
-	reaction                     string
-	barrier                      *sdk.InboundChannelMessage
-	asynchronous, thread, typing bool
-	setup                        func(context.Context, sdk.ChannelHandle)
-	deliver                      func(context.Context)
-	replay                       func()
-	exercise                     func(*testing.T, string, func() error)
-	beforeClose                  func()
-	afterClose                   func(context.Context)
+	plugin                                sdk.ChannelPluginWithCapabilities
+	cfg                                   map[string]any
+	caps                                  sdk.ChannelCapabilities
+	want                                  sdk.InboundChannelMessage
+	reaction                              string
+	barrier                               *sdk.InboundChannelMessage
+	asynchronous, remoteMedia, imageMedia bool
+	setup                                 func(context.Context, sdk.ChannelHandle)
+	deliver                               func(context.Context)
+	replay                                func()
+	exercise                              func(*testing.T, string, func() error)
+	beforeClose                           func()
+	afterClose                            func(context.Context)
 }
 
 // run owns the contract; the transport only drives frames/requests and
@@ -164,7 +176,7 @@ func run(t *testing.T, c contract) {
 		c.replay()
 		check(false)
 	}
-	runOperations(t, ctx, h, c.caps, c.want, c.reaction, c.thread, c.typing, c.exercise)
+	runOperations(t, ctx, h, c.caps, c.want, c.reaction, c.remoteMedia, c.imageMedia, c.exercise)
 	closeHandle()
 	h.Close()
 	c.afterClose(ctx)
@@ -210,10 +222,10 @@ func Run(t *testing.T, f Fixture) {
 	if f.Want.EventID != "" {
 		replay = func() { deliver(true, http.StatusOK) }
 	}
-	requests := map[string][]Request{"send": f.Send, "edit": f.Edit, "react": f.React, "unreact": f.Unreact, "thread": f.Thread}
+	requests := map[string][]Request{"send": f.Send, "edit": f.Edit, "react": f.React, "unreact": f.Unreact, "thread": f.Thread, "typing": f.Typing, "reply": f.Reply, "media": f.Media, "audio": f.Audio}
 	ready := false
 	run(t, contract{
-		plugin: f.Plugin, cfg: f.Config, caps: f.Capabilities, want: f.Want, reaction: f.Reaction, thread: f.Thread != nil,
+		plugin: f.Plugin, cfg: f.Config, caps: f.Capabilities, want: f.Want, reaction: f.Reaction, remoteMedia: f.RemoteMedia, imageMedia: f.ImageMedia,
 		setup: func(ctx context.Context, h sdk.ChannelHandle) {
 			if f.AsyncSetup {
 				select {
@@ -246,7 +258,7 @@ func Run(t *testing.T, f Fixture) {
 	})
 }
 
-func runOperations(t *testing.T, ctx context.Context, h sdk.ChannelHandle, caps sdk.ChannelCapabilities, want sdk.InboundChannelMessage, reaction string, thread, typing bool, exercise func(*testing.T, string, func() error)) {
+func runOperations(t *testing.T, ctx context.Context, h sdk.ChannelHandle, caps sdk.ChannelCapabilities, want sdk.InboundChannelMessage, reaction string, remoteMedia, imageMedia bool, exercise func(*testing.T, string, func() error)) {
 	t.Helper()
 	ctx = sdk.WithChannelReplyTarget(ctx, want.SenderID)
 	if reaction == "" {
@@ -255,6 +267,22 @@ func runOperations(t *testing.T, ctx context.Context, h sdk.ChannelHandle, caps 
 	threadID := want.ThreadID
 	if threadID == "" {
 		threadID = want.EventID
+	}
+	var mediaPath, mediaMIME string
+	if (caps.Media || caps.DirectTextMedia) && !remoteMedia {
+		data := []byte(MediaBytes)
+		mediaPath, mediaMIME = filepath.Join(t.TempDir(), "fixture.txt"), "text/plain"
+		if imageMedia {
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+				t.Fatal(err)
+			}
+			data = buf.Bytes()
+			mediaPath, mediaMIME = filepath.Join(filepath.Dir(mediaPath), "fixture.png"), "image/png"
+		}
+		if err := os.WriteFile(mediaPath, data, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ops := []struct {
 		name    string
@@ -265,8 +293,17 @@ func runOperations(t *testing.T, ctx context.Context, h sdk.ChannelHandle, caps 
 		{"edit", caps.Edit, func() error { return h.(sdk.EditHandle).EditMessage(ctx, want.EventID, Edit) }},
 		{"react", caps.Reactions, func() error { return h.(sdk.ReactionHandle).AddReaction(ctx, want.EventID, reaction) }},
 		{"unreact", caps.Reactions, func() error { return h.(sdk.ReactionHandle).RemoveReaction(ctx, want.EventID, reaction) }},
-		{"thread", thread && caps.Threads, func() error { return h.(sdk.ThreadHandle).SendInThread(ctx, threadID, Text) }},
-		{"typing", typing && caps.Typing, func() error { return h.(sdk.TypingHandle).SendTyping(ctx, 5000) }},
+		{"thread", caps.Threads, func() error { return h.(sdk.ThreadHandle).SendInThread(ctx, threadID, Text) }},
+		{"reply", caps.Reply, func() error { return h.(sdk.ReplyHandle).SendReply(ctx, want.EventID, Text) }},
+		{"audio", caps.Audio, func() error { return h.(sdk.AudioHandle).SendAudio(ctx, []byte(AudioBytes), "mp3") }},
+		{"media", caps.Media || caps.DirectTextMedia, func() error {
+			path, mime := MediaURL, "image/png"
+			if !remoteMedia {
+				path, mime = mediaPath, mediaMIME
+			}
+			return h.(sdk.MediaHandle).SendMedia(ctx, sdk.DirectTextMediaPayload{Text: Text, Media: []sdk.MediaPayloadInput{{Path: path, ContentType: mime}}})
+		}},
+		{"typing", caps.Typing, func() error { return h.(sdk.TypingHandle).SendTyping(ctx, 5000) }},
 	}
 	for _, op := range ops {
 		if !op.enabled {
@@ -323,7 +360,7 @@ func (x *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	want := x.pending[0]
 	x.pending = x.pending[1:]
-	if req.Method != want.Method || req.URL.Path != want.Path {
+	if req.Method != want.Method || !matchPath(req.URL.Path, want.Path) {
 		x.t.Errorf("request = %s %s, want %s %s", req.Method, req.URL.Path, want.Method, want.Path)
 	}
 	if want.BodyContains != "" {

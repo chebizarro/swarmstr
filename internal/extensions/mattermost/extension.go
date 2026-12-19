@@ -108,6 +108,7 @@ func (p *MattermostPlugin) ConfigSchema() map[string]any {
 
 func (p *MattermostPlugin) Capabilities() sdk.ChannelCapabilities {
 	return sdk.ChannelCapabilities{
+		Typing:          true,
 		Reactions:       true,
 		Threads:         true,
 		Edit:            true,
@@ -646,6 +647,13 @@ func (b *mmBot) Send(ctx context.Context, text string) error {
 
 // SendMedia uploads staged local files to Mattermost, then attaches their IDs
 // to one post so text and media share the same provider message.
+func (b *mmBot) SendTyping(ctx context.Context, _ int) error {
+	if b.selfUserID == "" {
+		return fmt.Errorf("mattermost: typing requires the authenticated user ID")
+	}
+	return b.doJSON(ctx, http.MethodPost, "/users/"+url.PathEscape(b.selfUserID)+"/typing", map[string]string{"channel_id": b.mmChannelID}, nil)
+}
+
 func (b *mmBot) SendMedia(ctx context.Context, payload sdk.DirectTextMediaPayload) error {
 	if err := channelmedia.Validate(payload.Media, channels.MediaLimits{}); err != nil {
 		return fmt.Errorf("mattermost %s: %w", b.channelID, err)

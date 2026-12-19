@@ -73,13 +73,13 @@ func TestAdapterConformance(t *testing.T) {
 	defer ln.Close()
 	smtpDone := make(chan error, 1)
 	go func() {
-		for _, script := range []struct{ thread, reject bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+		for _, script := range []struct{ thread, media, reject bool }{{false, false, false}, {false, false, true}, {true, false, false}, {true, false, true}, {false, true, false}, {false, true, true}} {
 			conn, err := ln.Accept()
 			if err != nil {
 				smtpDone <- err
 				return
 			}
-			err = scriptSMTP(conn, script.thread, script.reject)
+			err = scriptSMTP(conn, script.thread, script.media, script.reject)
 			conn.Close()
 			if err != nil {
 				smtpDone <- err
@@ -95,10 +95,10 @@ func TestAdapterConformance(t *testing.T) {
 	conformtest.RunStream(t, conformtest.StreamFixture{
 		Plugin:       &EmailPlugin{imapDial: func(context.Context, string) (net.Conn, error) { return imap.Client, nil }},
 		Config:       map[string]any{"imap_host": "fixture.invalid", "imap_user": "bot@example.test", "imap_pass": "fixture", "smtp_host": ln.Addr().String()},
-		Capabilities: sdk.ChannelCapabilities{Threads: true, MultiAccount: true},
+		Capabilities: sdk.ChannelCapabilities{Threads: true, MultiAccount: true, Media: true, DirectTextMedia: true},
 		Want:         want, Barrier: &next, Deliver: func(context.Context) {},
 		Exercise: func(t *testing.T, name string, call func() error) {
-			if name != "send" && name != "thread" {
+			if name != "send" && name != "thread" && name != "media" {
 				t.Fatalf("no SMTP script for %s", name)
 			}
 			if err := call(); err != nil {
@@ -122,7 +122,7 @@ func TestAdapterConformance(t *testing.T) {
 	})
 }
 
-func scriptSMTP(conn net.Conn, thread, reject bool) error {
+func scriptSMTP(conn net.Conn, thread, media, reject bool) error {
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	r := bufio.NewReader(conn)
 	reply := func(msg string) error { _, err := io.WriteString(conn, msg+"\r\n"); return err }
@@ -172,6 +172,14 @@ func scriptSMTP(conn net.Conn, thread, reject bool) error {
 	}
 	if got := strings.Contains(strings.Join(lines, "\n"), "In-Reply-To: <message@example.test>"); got != thread {
 		return fmt.Errorf("SMTP DATA thread header: %q", lines)
+	}
+	if media {
+		body := strings.Join(lines, "\n")
+		for _, expected := range []string{"Content-Type: multipart/mixed", "Content-Disposition: attachment; filename=fixture.txt", base64.StdEncoding.EncodeToString([]byte(conformtest.MediaBytes))} {
+			if !strings.Contains(body, expected) {
+				return fmt.Errorf("SMTP DATA missing %q: %q", expected, lines)
+			}
+		}
 	}
 	if err := reply("250 queued"); err != nil {
 		return err

@@ -613,7 +613,12 @@ func (b *gchatBot) handlePush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var threadID string
+	if ev.Message.Thread != nil {
+		threadID = ev.Message.Thread.Name
+	}
 	b.onMessage(sdk.InboundChannelMessage{
+		ThreadID:  threadID,
 		ChannelID: b.channelID,
 		SenderID:  senderID,
 		Text:      text,

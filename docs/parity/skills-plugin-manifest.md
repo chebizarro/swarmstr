@@ -24,7 +24,12 @@ Use `metiq skills digest <reviewed-directory>` to calculate a content pin, then 
 
 The private staging tree is linted and published together with `skill.lock.json`. The lockfile records source, origin, pin, lint result and **untrusted** status; lint is not a malware verdict or publisher attestation. A pin mismatch, scan error, or configured verifier rejection keeps the active tree unchanged. A missing lockfile on a manually installed skill is unknown provenance. Imports never overwrite existing skills; replacement requires an explicit operator decision. No auth tokens, URL userinfo, or query credentials belong in source records.
 
-Set `METIQ_SKILL_INSTALL_POLICY` in the operator's CLI or daemon environment to the absolute path of a trusted executable. It reads one bounded JSON request on stdin (`event: before_install`, `protocolVersion: 1`) and must return `{"decision":"allow"}` on stdout to approve. Ingestion calls it after pin and lint checks but before publishing; dependency installation calls it before launching the selected installer. Imported skills cannot execute dependency installers without it. The policy process inherits no environment or arguments, and the executable and its parent directories are checked for ownership and write permissions. Malformed output, refusal, warnings (there is no warning acknowledgement flow), timeouts and execution errors deny the operation. On platforms without verified executable ownership, configured policies fail closed.
+Set `METIQ_SKILL_INSTALL_POLICY` in the operator's CLI or daemon environment to the absolute path of a trusted executable. It reads one bounded JSON request on stdin (`event: before_install`, `protocolVersion: 1`) and can return `{"decision":"allow"}` on stdout to approve, or `{"decision":"warn","reason":"review this warning"}` to require a one-time acknowledgement. Ingestion calls it after pin and lint checks but before publishing; dependency installation calls it before launching the selected installer. Imported skills cannot execute dependency installers without it. The policy process inherits no environment or arguments, and the executable and its parent directories are checked for ownership and write permissions. Malformed output, refusal, timeouts and execution errors deny the operation. Warnings without a nonempty reason of at most 4096 bytes, or without explicit acknowledgement, also deny.
+
+- **CLI:** `metiq skills ingest` prompts only when stdin and stderr are terminals. The default answer is no.
+- **Gateway:** Before starting a skill dependency install or library publication, opt in with `operator.input.list` on the paired operator connection that will submit it (requires `operator.approvals` in addition to the install method’s scope). Display the `skill-warning` event with its target, operation, digest when supplied, and reason. Resolve with an explicit `accept` and no content to continue that invocation. Decline, cancellation, or loss of the initiating install connection denies the operation. No reusable grant or retry flag exists.
+- **Linux and macOS:** The verifier checks the executable and ancestor ownership/modes; inability to verify them denies the configured policy. Other Unix builds use the same checks.
+- **Windows and other non-Unix builds:** Executable ownership verification is unavailable. Any configured external install policy fails closed; neither acknowledgement nor an allow result bypasses verification.
 
 Private ClawHub artifacts, publisher identity verification and hub-specific discovery are not implemented here.
 
@@ -33,7 +38,7 @@ Private ClawHub artifacts, publisher identity verification and hub-specific disc
 The gateway library stores immutable trees with `skill.lock.json` beside a
 daemon-owned atomic index. Publication requires an authenticated personal
 profile and scans the exact bytes; a configured `METIQ_SKILL_INSTALL_POLICY`
-must allow them. No uploaded executable bits or dependencies are activated.
+must allow them or issue a warning the publishing operator explicitly acknowledges. No uploaded executable bits or dependencies are activated.
 
 For `skills.library.import`, provision an operator-owned pin under
 `extra.skills.libraryImports.<source-slug>` with `origin` (credential-free

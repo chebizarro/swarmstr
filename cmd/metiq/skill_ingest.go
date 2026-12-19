@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/signal"
 
+	"golang.org/x/term"
+
 	"metiq/internal/plugins/installer"
 	"metiq/internal/skills"
 )
@@ -39,6 +41,14 @@ func runSkillsIngest(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())) {
+		ctx = installer.WithSkillWarningAcknowledgement(ctx, func(ctx context.Context, req installer.SkillInstallPolicyRequest, warning string) bool {
+			fmt.Fprintf(os.Stderr, "before_install warning for %q (%s, digest %q): %q\n", req.TargetName, req.Operation, req.Provenance.Digest, warning)
+			ui := terminalMCPUI{in: os.Stdin, out: os.Stderr}
+			answer, err := ui.prompt(ctx, "Acknowledge this warning and continue?", true)
+			return err == nil && answer == "yes"
+		})
+	}
 	record, err := installer.InstallSkill(ctx, source, root)
 	if err != nil {
 		return err
