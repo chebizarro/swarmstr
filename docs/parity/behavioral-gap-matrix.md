@@ -35,8 +35,9 @@ unless labeled Metiq; for removed methods, Metiq scope comes from
 |---|---:|---:|---:|
 | compatible | 0 | 0 | 0 |
 | native-equivalent | 0 | 0 | 0 |
-| accepted-deviation | 100 | 15 | 115 |
-| planned | 55 | 6 | 61 |
+| accepted-deviation | 101 | 15 | 116 |
+| planned | 52 | 6 | 58 |
+| deferred | 2 | 0 | 2 |
 | unverified | 131 | 19 | 150 |
 
 ## CLI registry audit
@@ -77,7 +78,7 @@ A loadable handler is registry evidence, not behavioral equivalence.
 | catalog.browse | added to advertised snapshot | plugins → catalog / browse | — | operator.read | store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
 | catalog.searchKeywords | added to advertised snapshot | plugins → catalog / searchKeywords | — | operator.read | store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
 | chat.history | existing gap | Delta history cursor, known state, pending inputs, in-flight run and activity (not full history) | chat.history (declaration) | operator.read | store/side effects not verified | planned | §2.1 — verify authorization, state owner and response contract; no parity test yet. |
-| chat.inject | hidden | Mailbox-backed chat injection | — | operator.admin | store/side effects not verified | planned | §2.1 — verify authorization, state owner and response contract; no parity test yet. |
+| chat.inject | hidden | Mailbox-backed chat injection | — | operator.admin | not exposed | accepted-deviation | The hidden upstream path bypasses authenticated Nostr/session ingress and its admission rules. |
 | chat.pendingInputs.dismiss | added to advertised snapshot | Dismiss a pending input | — | operator.write | session write admission; store/side effects not verified | planned | §2.1 — verify authorization, state owner and response contract; no parity test yet. |
 | chat.pendingInputs.own | added to advertised snapshot | List the caller’s pending inputs | — | operator.sessions.read | profile access required; store/side effects not verified | planned | §2.1 — verify authorization, state owner and response contract; no parity test yet. |
 | chat.predict | added to advertised snapshot | chat → chat / predict | — | operator.write | session write admission; store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
@@ -116,7 +117,7 @@ A loadable handler is registry evidence, not behavioral equivalence.
 | environments.session.destroy | added to advertised snapshot | environments → environments / session / destroy | — | operator.admin | control-plane write; store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
 | environments.session.exec | added to advertised snapshot | environments → environments / session / exec | — | operator.admin | store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
 | environments.session.status | added to advertised snapshot | environments → environments / session / status | — | operator.read | store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
-| exec.approvals.native.commit | added to advertised snapshot | Commit a native execution-approval decision | — | operator.admin | store/side effects not verified | planned | §2.1 — verify authorization, state owner and response contract; no parity test yet. |
+| exec.approvals.native.commit | added to advertised snapshot | Owner-fenced execution authorization and atomic rule usage/grant commit | — | operator.admin | policy provenance, matched-rule usage and allow-always grants | deferred | §7.3/6.2 — must fence `expectedOwnerId`, validate current authorization, and commit rule uses/grants before returning `authorized: true`. Not `exec.approval.resolve`. |
 | factory.githubPublication.redeem | hidden | factory-github-proof → factory / githubPublication / redeem | — | operator.admin | store/side effects not verified | accepted-deviation | OpenClaw hosted factory contract is not the Metiq agent lifecycle. |
 | gateway.stop.request | added to advertised snapshot | restart → gateway / stop / request | — | operator.admin | control-plane write; store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
 | gateway.suspend.handoff | added to advertised snapshot | suspend → gateway / suspend / handoff | — | operator.admin | control-plane write; store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
@@ -228,7 +229,7 @@ A loadable handler is registry evidence, not behavioral equivalence.
 | sessions.github.status | added to advertised snapshot | sessions-github → sessions / github / status | — | operator.read | store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
 | sessions.groups.create | added to advertised snapshot | sessions-groups → sessions / groups / create | — | operator.write | store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
 | sessions.move | existing gap | Move a session while preserving identity | — | dynamic | control-plane write; store/side effects not verified | planned | §2.1 — verify authorization, state owner and response contract; no parity test yet. |
-| sessions.patchMany | existing gap | Atomically patch multiple authorized sessions | — | dynamic | store/side effects not verified | planned | §2.1 — verify authorization, state owner and response contract; no parity test yet. |
+| sessions.patchMany | existing gap | Atomically patch multiple authorized sessions | — | dynamic | current store writes one replaceable document at a time | deferred | Requires a conditional multi-session transaction; prevalidation and sequential writes cannot prevent partial commits. |
 | sessions.processes.list | added to advertised snapshot | session-processes → sessions / processes / list | — | operator.read | observation lifetime; store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
 | sessions.processes.stop | added to advertised snapshot | session-processes → sessions / processes / stop | — | operator.write | store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |
 | sessions.providerReview.continue | added to advertised snapshot | sessions-provider-review → sessions / providerReview / continue | — | operator.write | store/side effects not verified | unverified | No mapped Metiq dispatch; compare upstream handler and persistence before scheduling. |

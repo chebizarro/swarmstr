@@ -88,6 +88,28 @@ func TestPreserveGatewayNotesUsesExplicitTriageOverride(t *testing.T) {
 	}
 }
 
+func TestGatewayTriageMethodOverride(t *testing.T) {
+	descriptors := []descriptor{{"sessions.patchMany", true}, {"chat.inject", false}, {"sessions.list", true}}
+	cfg := triageConfig{
+		CategoryValues:   []string{"implement", "defer", "accepted-deviation"},
+		Groups:           []triageGroup{{ID: "sessions", Prefixes: []string{"sessions"}, Category: "implement", Rationale: "catalog"}},
+		MethodCategories: map[string]string{"sessions.patchMany": "defer", "chat.inject": "accepted-deviation"},
+		MethodNotes:      map[string]string{"sessions.patchMany": "no multi-session transaction", "chat.inject": "bypasses ingress"},
+	}
+	snapshot, _, err := buildGatewaySnapshot(descriptors, sourceMetadata{}, "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Entries) != 2 || snapshot.Entries[0].Triage != "defer" || snapshot.Entries[0].Status != "missing" || snapshot.Entries[1].Triage != "implement" {
+		t.Fatalf("unexpected snapshot entries: %+v", snapshot.Entries)
+	}
+	cfg.MethodCategories["sessions.list"] = "defer"
+	cfg.MethodNotes["sessions.list"] = "fixture"
+	if _, _, err := buildGatewaySnapshot(descriptors, sourceMetadata{}, "", cfg); err == nil {
+		t.Fatal("advertised method accepted a defer override")
+	}
+}
+
 func TestDescriptorScannerIgnoresNestedAndQuotedNames(t *testing.T) {
 	raw := []byte(`
 // const rows = [{ name: "fake" }];

@@ -33,6 +33,7 @@ type methodParityEntry struct {
 type gatewayTriageConfig struct {
 	CategoryValues    []string          `json:"category_values"`
 	MethodEquivalents map[string]string `json:"method_equivalents"`
+	MethodCategories  map[string]string `json:"method_categories"`
 	Groups            []struct {
 		ID         string   `json:"id"`
 		Prefixes   []string `json:"prefixes"`
@@ -170,6 +171,9 @@ func TestGatewayMethodParityTriageMatchesSourceRules(t *testing.T) {
 			t.Fatalf("method %s has no source triage rule", entry.Method)
 		}
 		used[prefix] = struct{}{}
+		if override := cfg.MethodCategories[entry.Method]; override != "" {
+			want.category = override
+		}
 		if nativeMethod := strings.TrimSpace(cfg.MethodEquivalents[entry.Method]); nativeMethod != "" {
 			want.category = "implemented-native-equivalent"
 			if entry.MetiqMethod != nativeMethod || entry.Status != "implemented" {

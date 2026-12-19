@@ -38,6 +38,7 @@ type triageConfig struct {
 	Groups            []triageGroup     `json:"groups"`
 	MethodEquivalents map[string]string `json:"method_equivalents"`
 	MethodNotes       map[string]string `json:"method_notes"`
+	MethodCategories  map[string]string `json:"method_categories"`
 }
 
 type triageGroup struct {
@@ -323,6 +324,24 @@ func buildGatewaySnapshot(descriptors []descriptor, source sourceMetadata, captu
 	}
 
 	supported := stringSet(methods.SupportedMethods())
+	defined := make(map[string]bool, len(descriptors))
+	for _, descriptor := range descriptors {
+		defined[descriptor.Name] = true
+	}
+	for method, category := range triage.MethodCategories {
+		if !defined[method] {
+			return gatewaySnapshot{}, nil, fmt.Errorf("stale gateway triage override for %q", method)
+		}
+		if _, ok := validCategories[category]; !ok || category == "implemented-native-equivalent" {
+			return gatewaySnapshot{}, nil, fmt.Errorf("invalid gateway triage override %q for %q", category, method)
+		}
+		if strings.TrimSpace(triage.MethodNotes[method]) == "" {
+			return gatewaySnapshot{}, nil, fmt.Errorf("gateway triage override for %q requires a method note", method)
+		}
+		if _, advertised := supported[method]; advertised && (category == "defer" || category == "accepted-deviation") {
+			return gatewaySnapshot{}, nil, fmt.Errorf("gateway triage override %q is advertised by Metiq", method)
+		}
+	}
 	usedPrefixes := map[string]struct{}{}
 	implemented := map[string]struct{}{}
 	summary := gatewaySummary{
@@ -346,6 +365,9 @@ func buildGatewaySnapshot(descriptors []descriptor, source sourceMetadata, captu
 		status := "missing"
 		metiqMethod := ""
 		triageCategory := group.Category
+		if category := triage.MethodCategories[descriptor.Name]; category != "" {
+			triageCategory = category
+		}
 		if _, ok := supported[descriptor.Name]; ok {
 			status = "implemented"
 			metiqMethod = descriptor.Name
