@@ -438,6 +438,10 @@ func prepopulateACPPeersFromConfig(reg *acppkg.PeerRegistry, cfg state.ConfigDoc
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Printf("metiqd %s (%s)\n", version, commit)
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if !platformService(ctx, os.Args[1:]) {

@@ -6,8 +6,12 @@ case "$output" in
   /*/Metiq.app) ;;
   *) echo 'Output must be an absolute path ending in /Metiq.app' >&2; exit 2 ;;
 esac
-swift build --package-path "$package" --product MetiqApp
-bin="$(swift build --package-path "$package" --show-bin-path)"
+args=(--package-path "$package" --configuration "${METIQ_SWIFT_CONFIGURATION:-debug}")
+if [[ -n "${METIQ_SWIFT_SCRATCH_PATH:-}" ]]; then
+  args+=(--scratch-path "$METIQ_SWIFT_SCRATCH_PATH")
+fi
+swift build "${args[@]}" --product MetiqApp
+bin="$(swift build "${args[@]}" --show-bin-path)"
 mkdir -p -- "$(dirname -- "$output")"
 # Refuse to overwrite an existing bundle or write through a bundle symlink.
 mkdir -- "$output"
