@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -73,18 +74,31 @@ type mcpAuthFile struct {
 
 // NewStore creates a Store with the given .env file paths.
 // If no paths are given, the default path (~/.metiq/.env) is used.
+//
+// Inside a test binary (testing.Testing()), the store has no write path to the
+// operator's real state: there is no OS vault backend and no default
+// ~/.metiq/mcp-auth.json. Tests opt in explicitly with SetBackend and
+// SetMCPAuthPath. Without this guard, a fixture writing an MCP credential
+// replaced the operator's real keychain record set. Read-only .env defaults
+// stay HOME-relative so tests can sandbox them with t.Setenv("HOME", ...).
 func NewStore(paths []string) *Store {
+	underTest := testing.Testing()
 	if len(paths) == 0 {
 		paths = defaultPaths()
 	}
-	fallback := NewFileBackend(defaultMCPAuthPath())
+	mcpAuthPath := ""
+	var backend SecretBackend
+	if !underTest {
+		mcpAuthPath = defaultMCPAuthPath()
+		backend = NewOSBackend()
+	}
 	return &Store{
 		sources:     paths,
 		values:      map[string]string{},
-		mcpAuthPath: defaultMCPAuthPath(),
+		mcpAuthPath: mcpAuthPath,
 		mcpAuth:     map[string]MCPAuthCredential{},
-		backend:     NewOSBackend(),
-		fallback:    fallback,
+		backend:     backend,
+		fallback:    NewFileBackend(mcpAuthPath),
 	}
 }
 
