@@ -1,7 +1,14 @@
 import Foundation
 
-struct RelaySocket: Sendable {
+package struct RelaySocket: Sendable {
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        let (ended, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+        func urlSession(_ session: URLSession, didBecomeInvalidWithError error: (any Error)?) {
+            signal.yield(())
+            signal.finish()
+        }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
             completionHandler(nil)
@@ -9,19 +16,24 @@ struct RelaySocket: Sendable {
     }
 
     private let session: URLSession
+    private let ended: AsyncStream<Void>
     private let socket: URLSessionWebSocketTask
     let url: URL
     private let maxMessage: Int?
 
-    static func makeSession() -> URLSession {
+    package static func makeSession(resourceTimeout: TimeInterval = 120) -> URLSession {
+        makeSession(resourceTimeout: resourceTimeout, delegate: NoRedirect())
+    }
+
+    private static func makeSession(resourceTimeout: TimeInterval, delegate: NoRedirect) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.connectionProxyDictionary = [:]
         config.timeoutIntervalForRequest = 5
-        config.timeoutIntervalForResource = 120
-        return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        config.timeoutIntervalForResource = resourceTimeout
+        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     }
 
     static func messageLimit(_ endpoint: URL) async throws -> Int? {
@@ -47,29 +59,37 @@ struct RelaySocket: Sendable {
         } catch { try Task.checkCancellation(); return nil }
     }
 
-    init(_ endpoint: URL, maxMessage: Int?) {
+    package init(_ endpoint: URL, maxMessage: Int?, receiveLimit: Int = 128 * 1024, resourceTimeout: TimeInterval = 120) {
         url = endpoint
         self.maxMessage = maxMessage
-        session = Self.makeSession()
+        let delegate = NoRedirect()
+        ended = delegate.ended
+        session = Self.makeSession(resourceTimeout: resourceTimeout, delegate: delegate)
         socket = session.webSocketTask(with: endpoint)
-        socket.maximumMessageSize = 128 * 1024
+        socket.maximumMessageSize = receiveLimit
         socket.resume()
     }
 
-    func send(_ frame: [Any]) async throws {
+    package func send(_ frame: [Any]) async throws {
         let data = try JSONSerialization.data(withJSONObject: frame, options: [.withoutEscapingSlashes])
         if let maxMessage, data.count > maxMessage { throw IdentityFailure.relayRejected("max_message_length") }
         try await socket.send(.string(String(decoding: data, as: UTF8.self)))
     }
 
-    func receive() async throws -> Data {
+    package func receive() async throws -> Data {
         guard case .string(let line) = try await socket.receive() else { throw IdentityFailure.invalidResponse }
         return Data(line.utf8)
     }
 
-    func close() {
-        socket.cancel(with: .goingAway, reason: nil)
-        session.invalidateAndCancel()
+    package func close(normal: Bool = false) {
+        socket.cancel(with: normal ? .normalClosure : .goingAway, reason: nil)
+        if normal { session.finishTasksAndInvalidate() }
+        else { session.invalidateAndCancel() }
+    }
+
+    package func finish() async {
+        close(normal: true)
+        for await _ in ended { break }
     }
 }
 

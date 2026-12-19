@@ -24,7 +24,7 @@ package enum IdentityFailure: LocalizedError, Equatable {
     }
 }
 
-extension Data {
+package extension Data {
     var nostrHex: String { map { String(format: "%02x", $0) }.joined() }
     init?(nostrHex: String, count: Int) {
         let s = Array(nostrHex.utf8)
@@ -47,9 +47,9 @@ func secureRandom(_ count: Int) throws -> Data {
     return bytes
 }
 
-struct NostrKey: Sendable {
+package struct NostrKey: Sendable {
     let secret: Data
-    let pubkey: String
+    package let pubkey: String
 
     // Each use gets its own randomized signing context. No mutable global C state.
     private static func context<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
@@ -59,7 +59,7 @@ struct NostrKey: Sendable {
         return try body(ctx)
     }
 
-    init(secret: Data = Data()) throws {
+    package init(secret: Data = Data()) throws {
         let seed = try secret.isEmpty ? secureRandom(32) : secret
         guard seed.count == 32 else { throw IdentityFailure.invalidKey }
         self.pubkey = try Self.context { ctx in
@@ -73,7 +73,7 @@ struct NostrKey: Sendable {
         self.secret = seed
     }
 
-    static func valid(_ pubkey: String) -> Bool {
+    package static func valid(_ pubkey: String) -> Bool {
         guard let p = Data(nostrHex: pubkey, count: 32) else { return false }
         return (try? context { ctx in
             var key = secp256k1_xonly_pubkey()
@@ -101,7 +101,7 @@ struct NostrKey: Sendable {
         }) ?? false
     }
 
-    func conversation(with peer: String) throws -> SymmetricKey {
+    package func conversation(with peer: String) throws -> SymmetricKey {
         guard let x = Data(nostrHex: peer, count: 32) else { throw IdentityFailure.invalidKey }
         return try Self.context { ctx in
             var point = secp256k1_pubkey(), shared = [UInt8](repeating: 0, count: 32)
@@ -116,7 +116,7 @@ struct NostrKey: Sendable {
     }
 }
 
-enum NIP44 {
+package enum NIP44 {
     // The Go daemon uses the original 16-bit-length NIP-44 profile. This client
     // intentionally caps its signer messages at the same size.
     private static func padded(_ n: Int) -> Int {
@@ -130,7 +130,7 @@ enum NIP44 {
         HKDF<SHA256>.expand(pseudoRandomKey: key, info: nonce, outputByteCount: 76).withUnsafeBytes { Array($0) }
     }
 
-    static func encrypt(_ text: String, key: SymmetricKey, nonce: Data? = nil) throws -> String {
+    package static func encrypt(_ text: String, key: SymmetricKey, nonce: Data? = nil) throws -> String {
         let n = text.utf8.count
         guard (1...65535).contains(n) else { throw IdentityFailure.invalidPayload }
         let nonce = try nonce ?? secureRandom(32)
@@ -142,7 +142,7 @@ enum NIP44 {
         return (Data([2]) + nonce + cipher + mac).base64EncodedString()
     }
 
-    static func decrypt(_ text: String, key: SymmetricKey) throws -> Data {
+    package static func decrypt(_ text: String, key: SymmetricKey) throws -> Data {
         guard (132...87472).contains(text.utf8.count), let bytes = Data(base64Encoded: text),
               (99...65603).contains(bytes.count), bytes[0] == 2 else { throw IdentityFailure.invalidPayload }
         let nonce = bytes[1..<33], cipher = bytes[33..<(bytes.count - 32)], k = keys(key, nonce: nonce)
@@ -165,7 +165,7 @@ package struct UnsignedNostrEvent: Codable, Equatable, Sendable {
         self.kind = kind; self.content = content; self.tags = tags; self.created_at = createdAt
     }
 
-    func digest(author: String) throws -> Data {
+    package func digest(author: String) throws -> Data {
         // NIP-01 commits to the ordered array, not the wire object's key order.
         let data = try JSONSerialization.data(withJSONObject: [0, author, created_at, kind, tags, content], options: [.withoutEscapingSlashes])
         return Data(SHA256.hash(data: data))
@@ -176,15 +176,15 @@ package struct SignedNostrEvent: Codable, Sendable {
     package let id: String
     package let pubkey: String
     let sig: String
-    let event: UnsignedNostrEvent
+    package let event: UnsignedNostrEvent
 
-    init(_ event: UnsignedNostrEvent, key: NostrKey) throws {
+    package init(_ event: UnsignedNostrEvent, key: NostrKey) throws {
         self.event = event; pubkey = key.pubkey
         let digest = try event.digest(author: pubkey)
         id = digest.nostrHex; sig = try key.sign(digest)
     }
 
-    func valid() -> Bool {
+    package func valid() -> Bool {
         guard let digest = try? event.digest(author: pubkey), id == digest.nostrHex else { return false }
         return NostrKey.verify(sig, digest: digest, author: pubkey)
     }

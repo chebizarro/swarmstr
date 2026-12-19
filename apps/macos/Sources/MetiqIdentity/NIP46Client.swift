@@ -33,6 +33,7 @@ struct SignerResponse: Codable { let id: String; let result: String?; let error:
 
 package actor NIP46Client {
     package static let permissions = ["get_public_key", "sign_event:1"]
+    private let requestedPermissions: [String]
     private let key: NostrKey
     private let relays: [URL]
     private let since = nostrNow() - 15
@@ -53,24 +54,31 @@ package actor NIP46Client {
     private var busy = false
     private var stopped = false
 
-    package init(bunker: BunkerLink) throws {
+    package init(bunker: BunkerLink, relayChat: Bool = false) throws {
+        requestedPermissions = Self.permissionsForPairing(relayChat: relayChat)
         key = try NostrKey()
         relays = bunker.relays
         signer = bunker.signer
     }
 
-    package init(relays: [URL]) throws {
+    package init(relays: [URL], relayChat: Bool = false) throws {
+        requestedPermissions = Self.permissionsForPairing(relayChat: relayChat)
         key = try NostrKey()
         self.relays = try validatedRelays(relays)
         inviteSecret = try secureRandom(16).nostrHex
     }
 
     package init(binding: SignerBinding) throws {
+        requestedPermissions = Self.permissions
         key = try NostrKey(secret: binding.clientSecret)
         relays = try validatedRelays(binding.relays)
         guard NostrKey.valid(binding.signer), NostrKey.valid(binding.user) else { throw IdentityFailure.invalidKey }
         signer = binding.signer
         // Do not admit signing until the stored user key has been re-confirmed.
+    }
+
+    private static func permissionsForPairing(relayChat: Bool) -> [String] {
+        permissions + (relayChat ? ["sign_event:13", "sign_event:22242", "nip44_encrypt", "nip44_decrypt"] : [])
     }
 
     package func invitation() throws -> URL {
@@ -79,7 +87,7 @@ package actor NIP46Client {
         uri.scheme = "nostrconnect"; uri.host = key.pubkey
         uri.queryItems = relays.map { URLQueryItem(name: "relay", value: $0.absoluteString) } + [
             URLQueryItem(name: "secret", value: inviteSecret), URLQueryItem(name: "name", value: "Metiq"),
-            URLQueryItem(name: "perms", value: Self.permissions.joined(separator: ",")),
+            URLQueryItem(name: "perms", value: requestedPermissions.joined(separator: ",")),
         ]
         guard let url = uri.url else { throw IdentityFailure.invalidLink }
         // NIP-46 decoders commonly treat literal '+' as a space.
@@ -94,7 +102,7 @@ package actor NIP46Client {
                     throw IdentityFailure.invalidLink
                 }
                 let reply = try await client.request("connect", [bunker.signer, bunker.secret,
-                    Self.permissions.joined(separator: ","), #"{"name":"Metiq"}"#], auth: auth)
+                    client.requestedPermissions.joined(separator: ","), #"{"name":"Metiq"}"#], auth: auth)
                 guard reply == "ack" || (!bunker.secret.isEmpty && reply == bunker.secret) else { throw IdentityFailure.invalidResponse }
             } else { try await client.acceptInvitation() }
             return try await client.identify(expected: nil, auth: auth)
@@ -106,8 +114,26 @@ package actor NIP46Client {
     }
 
     package func signEvent(_ event: UnsignedNostrEvent, auth: @escaping @Sendable (URL) async -> Void) async throws -> SignedNostrEvent {
+        guard Self.permissions.contains("sign_event:\(event.kind)") else { throw IdentityFailure.denied }
+        return try await sign(event, auth: auth)
+    }
+
+    package func signRelayChat(_ event: UnsignedNostrEvent, auth: @escaping @Sendable (URL) async -> Void) async throws -> SignedNostrEvent {
+        guard (event.kind == 13 && event.tags.isEmpty) || (event.kind == 22242 && event.content.isEmpty && event.tags.map({ $0.first }) == ["relay", "challenge"] && event.tags.allSatisfy({ $0.count == 2 })) else { throw IdentityFailure.denied }
+        return try await sign(event, auth: auth)
+    }
+
+    package func relayChatCipher(encrypt: Bool, peer: String, text: String, auth: @escaping @Sendable (URL) async -> Void) async throws -> String {
+        guard NostrKey.valid(peer), text.utf8.count <= 48 * 1024 else { throw IdentityFailure.invalidPayload }
+        return try await operation { client in
+            guard await client.identity != nil else { throw IdentityFailure.denied }
+            return try await client.request(encrypt ? "nip44_encrypt" : "nip44_decrypt", [peer, text], auth: auth)
+        }
+    }
+
+    private func sign(_ event: UnsignedNostrEvent, auth: @escaping @Sendable (URL) async -> Void) async throws -> SignedNostrEvent {
         try await operation { client in
-            guard let identity = await client.identity, Self.permissions.contains("sign_event:\(event.kind)") else { throw IdentityFailure.denied }
+            guard let identity = await client.identity else { throw IdentityFailure.denied }
             let json = String(decoding: try JSONEncoder().encode(event), as: UTF8.self)
             let result = try await client.request("sign_event", [json], auth: auth)
             let signed = try JSONDecoder().decode(SignedNostrEvent.self, from: Data(result.utf8))

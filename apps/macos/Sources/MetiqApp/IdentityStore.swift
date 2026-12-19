@@ -21,7 +21,64 @@ import MetiqKit
     @ObservationIgnored private var deviceWork: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
 
+    #if METIQ_EXPERIMENTAL_RELAY_CHAT
+    private var relayChat: RelayChat?
+    private var relaySigner: NIP46Client?
+    private var relayEpoch = UUID()
+    private(set) var relayApproval: URL?
+
+    func openRelayChat(daemon: String, session: String, relays: [URL]) async throws -> RelayChat {
+        guard !busy, let binding, relaySigner == nil else { throw ChatFailure.notReady }
+        let epoch = relayEpoch, remote = try NIP46Client(binding: binding)
+        relaySigner = remote
+        let auth: @Sendable (URL) async -> Void = { [weak self] url in
+            await self?.setRelayApproval(url, epoch: epoch)
+        }
+        do {
+            _ = try await remote.resume(expected: binding.user, auth: auth)
+            try Task.checkCancellation()
+            guard epoch == relayEpoch else { throw CancellationError() }
+            relayApproval = nil
+            let serialized = RelaySignerLane()
+            let signer = ChatSigner(pubkey: binding.user, sign: { event in
+                try await serialized.perform { try await remote.signRelayChat(event, auth: auth) }
+            }, encrypt: { peer, text in
+                try await serialized.perform { try await remote.relayChatCipher(encrypt: true, peer: peer, text: text, auth: auth) }
+            }, decrypt: { peer, text in
+                try await serialized.perform { try await remote.relayChatCipher(encrypt: false, peer: peer, text: text, auth: auth) }
+            })
+            let chat = try RelayChat(daemon: daemon, session: session, relays: relays, signer: signer)
+            relayChat = chat
+            return chat
+        } catch {
+            if epoch == relayEpoch { await stopRelayChat() }
+            throw error
+        }
+    }
+
+    private func setRelayApproval(_ url: URL, epoch: UUID) {
+        if relayEpoch == epoch { relayApproval = url }
+    }
+
+    func stopRelayChat(_ expected: RelayChat? = nil) async {
+        if let expected, relayChat !== expected { return }
+        let old = detachRelayChat()
+        await old.1?.close()
+        await old.0?.stop()
+    }
+
+    private func detachRelayChat() -> (RelayChat?, NIP46Client?) {
+        let old = (relayChat, relaySigner)
+        relayEpoch = UUID()
+        relayChat = nil; relaySigner = nil; relayApproval = nil
+        return old
+    }
+    #endif
+
     func select(_ vault: (any ManagedDeviceVault)?) {
+        #if METIQ_EXPERIMENTAL_RELAY_CHAT
+        let chat = detachRelayChat()
+        #endif
         generation = UUID()
         let previous = work, old = client
         previous?.cancel(); deviceWork?.cancel()
@@ -30,6 +87,10 @@ import MetiqKit
         let generation = self.generation
         busy = vault != nil
         work = Task {
+            #if METIQ_EXPERIMENTAL_RELAY_CHAT
+            await chat.1?.close()
+            await chat.0?.stop()
+            #endif
             await old?.close()
             await previous?.value
             guard self.generation == generation else { return }
@@ -77,7 +138,13 @@ import MetiqKit
         perform { store, epoch, auth in
             // A locked or unreadable vault is not an empty slot. Do not replace it.
             guard try await vault.signerBinding() == nil else { throw IdentityFailure.denied }
-            let client = try link.map { try NIP46Client(bunker: $0) } ?? NIP46Client(relays: relays)
+            #if METIQ_EXPERIMENTAL_RELAY_CHAT
+            let relayChat = true
+            #else
+            let relayChat = false
+            #endif
+            let client = try link.map { try NIP46Client(bunker: $0, relayChat: relayChat) } ??
+                NIP46Client(relays: relays, relayChat: relayChat)
             try store.install(client, epoch: epoch)
             if link == nil { store.invite = try await client.invitation() }
             let binding = try await client.pair(bunker: link, auth: auth)
@@ -112,6 +179,9 @@ import MetiqKit
     func forget(rotating: Bool) {
         guard let vault else { return }
         perform { store, epoch, _ in
+            #if METIQ_EXPERIMENTAL_RELAY_CHAT
+            await store.stopRelayChat()
+            #endif
             await store.client?.close()
             try store.requireCurrent(epoch)
             store.client = nil; store.confirmed = []

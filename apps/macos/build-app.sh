@@ -16,6 +16,9 @@ fi
 if [[ ${METIQ_SWIFT_CONFIGURATION:-debug} == release ]]; then
   args+=(--only-use-versions-from-resolved-file)
 fi
+if [[ ${METIQ_EXPERIMENTAL_RELAY_CHAT:-0} == 1 ]]; then
+  args+=(-Xswiftc -DMETIQ_EXPERIMENTAL_RELAY_CHAT)
+fi
 swift build "${args[@]}" --product MetiqApp
 bin="$(swift build "${args[@]}" --show-bin-path)"
 mkdir -p -- "$(dirname -- "$output")"

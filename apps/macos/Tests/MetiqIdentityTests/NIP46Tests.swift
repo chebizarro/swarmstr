@@ -94,6 +94,7 @@ private func subscription(_ socket: FixtureSocket, author: String?) async throws
     let link = try BunkerLink("bunker://\(signer.pubkey)?relay=\(url.absoluteString)&secret=fixture-only")
     let client = try NIP46Client(bunker: link)
     let trace = AuthTrace()
+    let seal = UnsignedNostrEvent(kind: 13, content: "opaque", tags: [])
     let draft = UnsignedNostrEvent(kind: 1, content: "quote \" slash / 👋\n", tags: [["t", "fixture"]])
     async let script: Void = {
         let socket = try await relay.socket()
@@ -123,6 +124,17 @@ private func subscription(_ socket: FixtureSocket, author: String?) async throws
         try await send(socket, ["OK", sign.id, true, ""])
         try await reply(socket, sub: sub, key: signer, to: recipient, id: s.id,
                         result: String(decoding: try JSONEncoder().encode(signed), as: UTF8.self))
+        let (sealRequest, sealParams) = try await request(socket, key: signer, method: "sign_event")
+        #expect(try JSONDecoder().decode(UnsignedNostrEvent.self, from: Data(sealParams.params[0].utf8)) == seal)
+        try await send(socket, ["OK", sealRequest.id, true, ""])
+        try await reply(socket, sub: sub, key: signer, to: recipient, id: sealParams.id,
+                        result: String(decoding: try JSONEncoder().encode(SignedNostrEvent(seal, key: user)), as: UTF8.self))
+        for (method, value, response) in [("nip44_encrypt", "plaintext", "encrypted"), ("nip44_decrypt", "encrypted", "plaintext")] {
+            let (command, params) = try await request(socket, key: signer, method: method)
+            #expect(params.params == [signer.pubkey, value])
+            try await send(socket, ["OK", command.id, true, ""])
+            try await reply(socket, sub: sub, key: signer, to: recipient, id: params.id, result: response)
+        }
         let close = try await read(socket, command: "CLOSE")
         #expect(close.last as? String == sub)
         await socket.close()
@@ -132,6 +144,11 @@ private func subscription(_ socket: FixtureSocket, author: String?) async throws
     #expect(binding.user == user.pubkey)
     #expect(await trace.urls.map(\.absoluteString) == ["https://signer.invalid/consent"])
     #expect(try await client.signEvent(draft) { _ in }.pubkey == user.pubkey)
+    await #expect(throws: IdentityFailure.denied) { try await client.signEvent(seal) { _ in } }
+    #expect(try await client.signRelayChat(seal) { _ in }.pubkey == user.pubkey)
+    #expect(try await client.relayChatCipher(encrypt: true, peer: signer.pubkey, text: "plaintext") { _ in } == "encrypted")
+    #expect(try await client.relayChatCipher(encrypt: false, peer: signer.pubkey, text: "encrypted") { _ in } == "plaintext")
+
     await client.close()
     try await script
 }

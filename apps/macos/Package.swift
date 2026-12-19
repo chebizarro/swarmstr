@@ -15,12 +15,13 @@ let package = Package(
             .product(name: "CryptoSwift", package: "CryptoSwift"),
         ]),
         .testTarget(name: "MetiqIdentityTests", dependencies: ["MetiqIdentity"]),
-        .target(name: "MetiqKit", exclude: ["RelayChat/README.md"]),
+        .target(name: "MetiqKit", dependencies: ["MetiqIdentity"], exclude: ["RelayChat/README.md"]),
         .executableTarget(name: "MetiqApp", dependencies: ["MetiqKit", "MetiqIdentity"]),
         .testTarget(name: "MetiqAppTests", dependencies: ["MetiqApp", "MetiqKit"]),
         .target(name: "MetiqNode", dependencies: ["MetiqKit"]),
         .testTarget(name: "MetiqNodeTests", dependencies: ["MetiqNode", "MetiqKit"]),
         .executableTarget(name: "MetiqConformance", dependencies: ["MetiqKit", "MetiqNode"]),
-        .testTarget(name: "MetiqKitTests", dependencies: ["MetiqKit"]),
+        .testTarget(name: "MetiqKitTests", dependencies: ["MetiqKit", "MetiqIdentity"]),
+        .executableTarget(name: "MetiqRelayChatFixture", dependencies: ["MetiqKit", "MetiqIdentity"]),
     ]
 )

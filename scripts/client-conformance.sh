@@ -30,6 +30,11 @@ elif [[ "$runner" == swift ]]; then
   export METIQ_CONFORMANCE_SWIFT
   test -x "$METIQ_CONFORMANCE_SWIFT"
   go test -v -count=1 -run '^TestGatewayClientBehaviourTraces$' ./internal/gateway/protocol/contract
+  swift build --package-path apps/macos --product MetiqRelayChatFixture
+  METIQ_RELAY_CHAT_FIXTURE="$(dirname "$METIQ_CONFORMANCE_SWIFT")/MetiqRelayChatFixture"
+  test -x "$METIQ_RELAY_CHAT_FIXTURE"
+  METIQ_RELAY_CHAT_FIXTURE="$METIQ_RELAY_CHAT_FIXTURE" \
+    go test -v -count=1 -run '^TestRemoteChatNativeLoopback$' ./apps/linux/src/relaychat/interop
 elif [[ "$runner" == macos-app ]]; then
   swift test --package-path "$PWD/apps/macos"
   bash "$PWD/apps/macos/build-app.sh" "$scratch/Metiq.app"
