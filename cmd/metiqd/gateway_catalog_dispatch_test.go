@@ -87,6 +87,7 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 	g["terminal"] = map[string]any{"enabled": true, "allowUnconfinedCatalog": true}
 	terminalManager := terminal.NewManager(terminal.Options{})
 	t.Cleanup(terminalManager.Shutdown)
+	cfg.Extra["extensions"] = map[string]any{"installs": map[string]any{"fixture-plugin": map[string]any{"source": "path", "installPath": workspaceDir, "version": "1.0.0"}}}
 	configState := newRuntimeConfigStore(cfg)
 	sessions, err := state.NewSessionStore(filepath.Join(t.TempDir(), "sessions.json"))
 	if err != nil {
@@ -152,6 +153,7 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		methods.MethodSessionsFilesDownload:        {`{"sessionKey":"catalog-steer","path":"note.html"}`, "filename", "note.html"},
 		methods.MethodSessionsFilesPreview:         {`{"sessionKey":"catalog-steer","path":"note.html","html":"<p>fixture</p>","allowScripts":false}`, "status", "ready"},
 		methods.MethodSessionsFilesPreviewRelease:  {`{"sessionKey":"catalog-steer","path":"note.html","previewId":"not-owned"}`, "released", false},
+		methods.MethodPluginsInspect:               {`{"pluginId":"fixture-plugin"}`, "ok", true},
 		methods.MethodMemoryGet:                    {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
 		methods.MethodMemoryStatus:                 {`{}`, "status", "ready"},
 	}

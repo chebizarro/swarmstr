@@ -247,6 +247,7 @@ var exactMethodScopes = map[string]string{
 	// Plugin-surface long tail (swarmstr-zzin): reads for listing/search +
 	// pending-approval enumeration; setEnabled/refresh + approval
 	// request/waitDecision/resolve default to OperatorAdmin.
+	MethodPluginsInspect:     protocol.MethodScopeOperatorRead,
 	MethodPluginsList:        protocol.MethodScopeOperatorRead,
 	MethodPluginsSearch:      protocol.MethodScopeOperatorRead,
 	MethodPluginApprovalList: protocol.MethodScopeOperatorRead,
