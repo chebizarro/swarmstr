@@ -336,10 +336,10 @@ func (t *terminalChat) operatorInput(ctx context.Context, line string) error {
 			return fmt.Errorf("usage: /pending [INPUT_ID]")
 		}
 	case "/dismiss":
-		if len(args) < 3 {
-			return fmt.Errorf("usage: /dismiss PHYSICAL_SESSION_ID INPUT_ID...")
+		if len(args) < 4 || args[1] != "--confirm" {
+			return fmt.Errorf("confirmation required: /dismiss --confirm PHYSICAL_SESSION_ID INPUT_ID...")
 		}
-		method, params["sessionId"], params["inputIds"] = "chat.pendingInputs.dismiss", args[1], args[2:]
+		method, params["sessionId"], params["inputIds"] = "chat.pendingInputs.dismiss", args[2], args[3:]
 	default:
 		return fmt.Errorf("unknown terminal command %q", args[0])
 	}
