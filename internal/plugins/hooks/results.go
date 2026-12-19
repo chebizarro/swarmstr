@@ -13,7 +13,7 @@ func ExtractMutation(result any) map[string]any {
 		}
 	}
 	out := map[string]any{}
-	for _, key := range []string{"args", "mutated_args", "payload", "message", "text", "reply_text", "model", "provider", "target", "contribution", "result"} {
+	for _, key := range []string{"args", "mutated_args", "payload", "message", "text", "reply_text", "model", "provider", "target", "contribution", "result", "annotation", "prependContext", "appendContext"} {
 		if v, ok := m[key]; ok {
 			out[key] = v
 		}

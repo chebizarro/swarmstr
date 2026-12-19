@@ -9,6 +9,7 @@ import (
 	"metiq/internal/config"
 	"metiq/internal/gateway/methods"
 	pluginapprovalpkg "metiq/internal/gateway/pluginapproval"
+	gatewayws "metiq/internal/gateway/ws"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
 )
@@ -121,7 +122,16 @@ func TestPluginsRefreshWithoutManager(t *testing.T) {
 }
 
 func TestPluginApprovalRPCLifecycle(t *testing.T) {
-	h := newControlRPCHandler(controlRPCDeps{pluginApprovals: pluginapprovalpkg.NewManager()})
+	mgr := pluginapprovalpkg.NewManager()
+	type event struct {
+		name string
+		rec  pluginapprovalpkg.Record
+	}
+	var events []event
+	mgr.SetTransitionPublisher(publishPluginApprovalTransition(func(name string, payload any) {
+		events = append(events, event{name, payload.(pluginapprovalpkg.Record)})
+	}))
+	h := newControlRPCHandler(controlRPCDeps{pluginApprovals: mgr})
 	cfg := state.ConfigDoc{}
 
 	res, err := pluginSurfaceCall(t, h, methods.MethodPluginApprovalRequest,
@@ -162,6 +172,12 @@ func TestPluginApprovalRPCLifecycle(t *testing.T) {
 	if wr.Status != pluginapprovalpkg.StatusApproved || wr.Decision != pluginapprovalpkg.DecisionApprove {
 		t.Fatalf("unexpected wait result: %+v", wr)
 	}
+	if len(events) != 2 ||
+		events[0].name != gatewayws.EventPluginApprovalRequested || events[0].rec.ID != id || events[0].rec.Status != pluginapprovalpkg.StatusPending ||
+		events[1].name != gatewayws.EventPluginApprovalResolved || events[1].rec.ID != id || events[1].rec.Decision != pluginapprovalpkg.DecisionApprove {
+		t.Fatalf("unexpected gateway events: %+v", events)
+	}
+
 }
 
 func TestPluginApprovalRPCErrors(t *testing.T) {

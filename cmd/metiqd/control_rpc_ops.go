@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"metiq/internal/agent/toolbuiltin"
+	ctxengine "metiq/internal/context"
 	"metiq/internal/gateway/methods"
 	gatewayws "metiq/internal/gateway/ws"
 	hookspkg "metiq/internal/hooks"
 	mcppkg "metiq/internal/mcp"
 	nostruntime "metiq/internal/nostr/runtime"
+	pluginhooks "metiq/internal/plugins/hooks"
 	secretspkg "metiq/internal/secrets"
 	"metiq/internal/store/state"
 )
@@ -180,15 +182,27 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 			return nostruntime.ControlRPCResult{Result: methods.MemoryCompactResponse{OK: false, Summary: "no context engine active"}}, true, nil
 		}
 		sessionToCompact := compactReq.SessionID
-		flushOutcome, err := ensureSessionMemoryCurrent(ctx, configState.Get(), sessionToCompact, h.deps.sessionStore)
-		if err != nil {
-			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("memory.compact session memory flush: %w", err)
+		event := pluginhooks.BeforeCompactionEvent{
+			BaseEvent: pluginhooks.BaseEvent{SessionID: sessionToCompact},
+			Trigger:   "manual", Reason: "memory.compact",
 		}
-		cr, cErr := h.deps.contextEngine.Compact(ctx, sessionToCompact)
+		cr, cErr := runCompactionHooks(ctx, controlHookInvoker, event, func(_ string, _ *pluginhooks.AfterCompactionEvent) (ctxengine.CompactResult, error) {
+			flushOutcome, err := ensureSessionMemoryCurrent(ctx, configState.Get(), sessionToCompact, h.deps.sessionStore)
+			if err != nil {
+				return ctxengine.CompactResult{}, fmt.Errorf("session memory flush: %w", err)
+			}
+			cr, err := h.deps.contextEngine.Compact(ctx, sessionToCompact)
+			if err == nil {
+				recordSessionCompaction(h.deps.sessionStore, sessionToCompact, strings.TrimSpace(flushOutcome.Path) != "", time.Now())
+			}
+			return cr, err
+		})
 		if cErr != nil {
 			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("memory.compact: %w", cErr)
 		}
-		recordSessionCompaction(h.deps.sessionStore, sessionToCompact, strings.TrimSpace(flushOutcome.Path) != "", time.Now())
+		if !cr.Compacted && cr.Reason != "" {
+			cr.Summary = cr.Reason
+		}
 		return nostruntime.ControlRPCResult{Result: methods.MemoryCompactResponse{
 			OK:           cr.OK,
 			SessionsRun:  1,

@@ -4401,11 +4401,14 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	slashRouter.Register("compact", func(cmdCtx context.Context, cmd autoreply.Command) (string, error) {
 		cfg := configState.Get()
 		budget, _ := agent.TurnContextBudget(agent.Turn{ContextWindowTokens: maxContextTokensForAgent(cfg, sessionRouter.Get(cmd.SessionID))})
-		cr, cErr := compactConversation(cmdCtx, controlContextEngine, cfg, sessionStore, transcriptRepo, cmd.SessionID, budget)
+		cr, cErr := compactConversation(cmdCtx, controlContextEngine, cfg, sessionStore, transcriptRepo, cmd.SessionID, budget, controlHookInvoker, false)
 		if cErr != nil {
 			return fmt.Sprintf("⚠️  Compact failed: %v", cErr), nil
 		}
 		if !cr.Compacted {
+			if cr.Reason != "" {
+				return cr.Reason, nil
+			}
 			return "Nothing to compact yet.", nil
 		}
 		runPostCompactCleanup(cmd.SessionID)
@@ -4868,13 +4871,15 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		turnContext = promptEnvelope.Context
 		inlineTools, deferredTools := partitionTurnTools(turnExecutor, promptEnvelope.ContextWindowTokens)
 		var turnHistory []agent.ConversationMessage
-		if controlContextEngine != nil {
-			probe := agent.Turn{StaticSystemPrompt: staticSystemPrompt, Context: turnContext, UserText: combinedText, Tools: inlineTools, ContextWindowTokens: promptEnvelope.ContextWindowTokens}
-			projected, err := admitConversation(turnCtx, controlContextEngine, sessionID, entryID, probe, func(budget ctxengine.ContextBudget) error {
+		{
+			probe := agent.Turn{SessionID: sessionID, TurnID: eventID, StaticSystemPrompt: staticSystemPrompt, Context: turnContext, UserText: combinedText, Tools: inlineTools, ContextWindowTokens: promptEnvelope.ContextWindowTokens}
+			projected, err := admitConversation(turnCtx, controlContextEngine, sessionID, entryID, probe, func(turn *agent.Turn) error {
+				return preparePluginTurn(turnCtx, controlHookInvoker, activeAgentID, turn)
+			}, func(budget ctxengine.ContextBudget) error {
 				if controlAutoCompactState.ShouldSkipCompaction(sessionID) {
 					return fmt.Errorf("compaction circuit breaker open")
 				}
-				result, err := compactConversation(turnCtx, controlContextEngine, configState.Get(), sessionStore, transcriptRepo, sessionID, budget)
+				result, err := compactConversation(turnCtx, controlContextEngine, configState.Get(), sessionStore, transcriptRepo, sessionID, budget, controlHookInvoker, true)
 				if err != nil || !result.Compacted {
 					controlAutoCompactState.RecordFailure(sessionID)
 					if err != nil {
@@ -4889,7 +4894,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			if err != nil {
 				log.Printf("context admission session=%s err=%v", sessionID, err)
 				if replyFn != nil && turnCtx.Err() == nil {
-					_ = replyFn(turnCtx, "This request could not fit without losing conversation history. Try /compact, a shorter message, or a new session.")
+					message := "This request could not fit without losing conversation history. Try /compact, a shorter message, or a new session."
+					if errors.Is(err, errPluginTurnRejected) {
+						message = err.Error()
+					}
+					_ = replyFn(turnCtx, message)
 				}
 				return
 			}
@@ -7140,6 +7149,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 		log.Printf("gateway websocket listening on %s", wsRuntime.Addr())
 		sessionCoordinator.SetBroadcaster(wsRuntime.Broadcast)
+		pluginApprovalLedger.SetTransitionPublisher(publishPluginApprovalTransition(wsRuntime.Broadcast))
 		wsEmitter = newObservedEventEmitter(gatewayws.NewRuntimeEmitter(wsRuntime), eventBuffer)
 		setControlWSEmitter(wsEmitter)
 		// WS-A/A7: PTY terminal sessions stream output to the owning connection.

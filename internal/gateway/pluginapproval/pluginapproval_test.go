@@ -3,7 +3,9 @@ package pluginapproval
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -203,5 +205,62 @@ func TestDuplicateExplicitID(t *testing.T) {
 	var perr *Error
 	if !errors.As(err, &perr) || perr.Code != ErrCodeIDInUse {
 		t.Fatalf("expected id-in-use error, got %v", err)
+	}
+}
+
+func TestPublishOnlyCommittedPluginApprovalTransitions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.json")
+	m, err := NewManagerAt(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statuses []string
+	m.SetTransitionPublisher(func(rec Record) {
+		reopened, err := NewManagerAt(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		onDisk := reopened.records[rec.ID]
+		if onDisk.Status != rec.Status {
+			t.Fatalf("event %s preceded ledger commit: %s", rec.Status, onDisk.Status)
+		}
+		statuses = append(statuses, rec.Status)
+	})
+	request := func(id string) {
+		t.Helper()
+		if _, err := m.Request(RequestParams{ID: id, Action: "fixture"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request("resolve")
+	if _, err := m.Resolve("resolve", DecisionDeny, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Resolve("resolve", DecisionApprove, "", ""); err == nil {
+		t.Fatal("duplicate resolution")
+	}
+	request("expire")
+	m.mu.Lock()
+	rec := m.records["expire"]
+	rec.ExpiresAtMs = time.Now().UnixMilli() - 1
+	m.records[rec.ID] = rec
+	m.mu.Unlock()
+	m.List()
+	m.List()
+	request("fail")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Resolve("fail", DecisionApprove, "", ""); err == nil {
+		t.Fatal("resolve unexpectedly persisted")
+	}
+	if _, err := m.Request(RequestParams{Action: "fixture"}); err == nil {
+		t.Fatal("request unexpectedly persisted")
+	}
+	if !slices.Equal(statuses, []string{StatusPending, StatusDenied, StatusPending, StatusExpired, StatusPending}) {
+		t.Fatalf("unexpected events: %v", statuses)
 	}
 }

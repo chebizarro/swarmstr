@@ -4,6 +4,7 @@ import (
 	stdctx "context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -13,25 +14,40 @@ import (
 	"metiq/internal/agent"
 	ctxengine "metiq/internal/context"
 	"metiq/internal/memory"
+	pluginhooks "metiq/internal/plugins/hooks"
+	"metiq/internal/plugins/registry"
 	"metiq/internal/store/state"
 )
 
 // admitConversation measures a full assembly before deciding to compact.
 // A positive Assemble limit would clip the very history being measured.
-func admitConversation(ctx stdctx.Context, engine ctxengine.Engine, sessionID, currentEntryID string, base agent.Turn, compact func(ctxengine.ContextBudget) error) (agent.Turn, error) {
+func admitConversation(ctx stdctx.Context, engine ctxengine.Engine, sessionID, currentEntryID string, base agent.Turn, prepare func(*agent.Turn) error, compact func(ctxengine.ContextBudget) error) (agent.Turn, error) {
+	if engine == nil {
+		if prepare != nil {
+			err := prepare(&base)
+			return base, err
+		}
+		return base, nil
+	}
 	project := func(phase string) (agent.Turn, error) {
 		turn := base
 		assembled, err := assembleContextWithTurnSpan(ctx, engine, sessionID, 0, phase)
 		if err != nil {
 			return turn, err
 		}
-		turn.Context = joinPromptSections(turn.Context, assembled.SystemPromptAddition)
 		for _, msg := range assembled.Messages {
 			if msg.ID != "" && msg.ID == currentEntryID {
 				continue
 			}
 			turn.History = append(turn.History, conversationMessageFromContext(msg))
 		}
+		if phase == "initial" && prepare != nil {
+			if err := prepare(&turn); err != nil {
+				return turn, err
+			}
+			base.Context = turn.Context
+		}
+		turn.Context = joinPromptSections(turn.Context, assembled.SystemPromptAddition)
 		return turn, nil
 	}
 	turn, err := project("initial")
@@ -56,37 +72,96 @@ func admitConversation(ctx stdctx.Context, engine ctxengine.Engine, sessionID, c
 }
 
 // compactConversation is shared by explicit and pressure-triggered compaction.
-func compactConversation(ctx stdctx.Context, engine ctxengine.Engine, cfg state.ConfigDoc, sessions *state.SessionStore, transcripts *state.TranscriptRepository, sessionID string, budget ctxengine.ContextBudget) (ctxengine.CompactResult, error) {
-	if _, ok := engine.(ctxengine.SessionMemoryStateCompacter); !ok {
+func compactConversation(ctx stdctx.Context, engine ctxengine.Engine, cfg state.ConfigDoc, sessions *state.SessionStore, transcripts *state.TranscriptRepository, sessionID string, budget ctxengine.ContextBudget, invoker *pluginhooks.HookInvoker, forced bool) (ctxengine.CompactResult, error) {
+	if _, ok := engine.(ctxengine.SessionMemoryStateCompacter); !ok || transcripts == nil || sessions == nil || strings.TrimSpace(sessionID) == "" {
 		return ctxengine.CompactResult{OK: true}, nil
 	}
 	graph, err := transcripts.EnsureGraph(ctx, sessionID, sessionID)
 	if err != nil {
 		return ctxengine.CompactResult{}, err
 	}
-	outcome, err := ensureSessionMemoryCurrent(ctx, cfg, sessionID, sessions)
-	if err != nil {
-		return ctxengine.CompactResult{}, fmt.Errorf("flush session memory: %w", err)
-	}
-	boundary := sessionMemoryLastEntryID(sessions, sessionID)
-	if graph.ActiveLeafID == "" || outcome.Path == "" || boundary == "" {
+	if graph.ActiveLeafID == "" {
 		return ctxengine.CompactResult{OK: true}, nil
 	}
 	entries, err := transcripts.ListSessionPath(ctx, sessionID, graph.ActiveLeafID)
 	if err != nil {
 		return ctxengine.CompactResult{}, err
 	}
-	config := ctxengine.DefaultSessionMemoryCompactConfig
-	config.AdmissionBudget = &budget
-	config.PreparePublication = func(summary string, coveredThrough ctxengine.Message, _ ctxengine.CompactionPlan) (func() error, error) {
-		return prepareConversationCheckpoint(ctx, sessions, transcripts, sessionID, graph, entries, summary, coveredThrough.ID)
+	event := pluginhooks.BeforeCompactionEvent{
+		BaseEvent: pluginhooks.BaseEvent{SessionID: sessionID},
+		Trigger:   "manual", Reason: "context-projection", Forced: forced,
+		MessageCount: len(entries), MaxTokens: budget.InputLimit(),
 	}
-	return compactUsingSessionMemory(ctx, engine, sessionID, outcome.Path, boundary, config)
+	if forced {
+		event.Trigger = "auto"
+	}
+	return runCompactionHooks(ctx, invoker, event, func(annotation string, observed *pluginhooks.AfterCompactionEvent) (ctxengine.CompactResult, error) {
+		outcome, err := ensureSessionMemoryCurrent(ctx, cfg, sessionID, sessions)
+		if err != nil {
+			return ctxengine.CompactResult{}, fmt.Errorf("flush session memory: %w", err)
+		}
+		boundary := sessionMemoryLastEntryID(sessions, sessionID)
+		if graph.ActiveLeafID == "" || outcome.Path == "" || boundary == "" {
+			return ctxengine.CompactResult{OK: true}, nil
+		}
+		config := ctxengine.DefaultSessionMemoryCompactConfig
+		config.AdmissionBudget = &budget
+		config.PreparePublication = func(summary string, coveredThrough ctxengine.Message, _ ctxengine.CompactionPlan) (func() error, error) {
+			observed.CompactSummary = summary
+			return prepareConversationCheckpoint(ctx, sessions, transcripts, sessionID, graph, entries, summary, coveredThrough.ID, annotation)
+		}
+		return compactUsingSessionMemory(ctx, engine, sessionID, outcome.Path, boundary, config)
+	})
+}
+
+func preCompact(ctx stdctx.Context, invoker *pluginhooks.HookInvoker, event pluginhooks.BeforeCompactionEvent) (pluginhooks.BeforeCompactionResult, error) {
+	if invoker == nil || !invoker.HasHandlers(registry.HookBeforeCompaction) {
+		return pluginhooks.BeforeCompactionResult{}, ctx.Err()
+	}
+	result, err := invoker.EmitBeforeCompaction(ctx, event)
+	if err != nil {
+		log.Printf("PreCompact hook session=%s: %v", event.SessionID, err)
+	}
+	if result.Reject && event.Forced {
+		log.Printf("PreCompact veto ignored for forced compaction session=%s", event.SessionID)
+		result.Reject = false
+	}
+	return result, ctx.Err()
+}
+
+const compactionBlockedByHook = "compaction blocked by plugin hook"
+
+func postCompact(ctx stdctx.Context, invoker *pluginhooks.HookInvoker, observed pluginhooks.AfterCompactionEvent) {
+	if invoker != nil {
+		if err := invoker.EmitAfterCompaction(ctx, observed); err != nil {
+			log.Printf("PostCompact hook session=%s: %v", observed.SessionID, err)
+		}
+	}
+}
+
+func runCompactionHooks(ctx stdctx.Context, invoker *pluginhooks.HookInvoker, event pluginhooks.BeforeCompactionEvent, compact func(string, *pluginhooks.AfterCompactionEvent) (ctxengine.CompactResult, error)) (ctxengine.CompactResult, error) {
+	decision, err := preCompact(ctx, invoker, event)
+	if err != nil {
+		return ctxengine.CompactResult{}, err
+	}
+	if decision.Reject {
+		return ctxengine.CompactResult{OK: true, Reason: compactionBlockedByHook}, nil
+	}
+	observed := pluginhooks.AfterCompactionEvent{BaseEvent: event.BaseEvent, Trigger: event.Trigger, Reason: event.Reason}
+	result, err := compact(decision.Annotation, &observed)
+	if err == nil && result.OK && result.Compacted {
+		observed.Compacted = true
+		observed.MessageCount, observed.CompactedCount = result.KeptMessages, result.DroppedMessages
+		observed.TokensBefore, observed.TokensAfter = result.TokensBefore, result.TokensAfter
+		observed.Summary = result.Summary
+		postCompact(ctx, invoker, observed)
+	}
+	return result, err
 }
 
 // The compacted prompt is a projection, not a transcript rewrite. Publish its
 // covered range and recoverable checkpoint in one graph journal CAS.
-func prepareConversationCheckpoint(ctx stdctx.Context, sessions *state.SessionStore, transcripts *state.TranscriptRepository, sessionID string, graph state.TranscriptGraphState, entries []state.TranscriptEntryDoc, summary, coveredThrough string) (func() error, error) {
+func prepareConversationCheckpoint(ctx stdctx.Context, sessions *state.SessionStore, transcripts *state.TranscriptRepository, sessionID string, graph state.TranscriptGraphState, entries []state.TranscriptEntryDoc, summary, coveredThrough, annotation string) (func() error, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -124,6 +199,9 @@ func prepareConversationCheckpoint(ctx stdctx.Context, sessions *state.SessionSt
 		SnapshotID: snapshotID, TokensVersion: 1, SnapshotBytes: int64(len(payload)),
 		PreCompaction:  map[string]any{"session_id": sessionID, "leaf_id": graph.ActiveLeafID},
 		PostCompaction: map[string]any{"session_id": sessionID, "leaf_id": graph.ActiveLeafID, "covered_through_entry_id": coveredThrough},
+	}
+	if annotation != "" {
+		checkpoint.PostCompaction["annotation"] = annotation
 	}
 	return func() error {
 		if err := ctx.Err(); err != nil {

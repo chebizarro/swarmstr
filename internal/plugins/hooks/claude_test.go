@@ -32,13 +32,16 @@ func (s *recordingHookSandbox) Run(ctx context.Context, cmd, env []string, dir s
 
 func TestMapClaudeHookEventAndExpansion(t *testing.T) {
 	tests := map[string]registry.HookEvent{
-		"PreToolUse":    registry.HookBeforeToolCall,
-		"PostToolUse":   registry.HookAfterToolCall,
-		"Stop":          registry.HookAgentEnd,
-		"SessionStart":  registry.HookSessionStart,
-		"SessionEnd":    registry.HookSessionEnd,
-		"SubagentStart": registry.HookSubagentSpawned,
-		"SubagentStop":  registry.HookSubagentEnded,
+		"PreToolUse":       registry.HookBeforeToolCall,
+		"PostToolUse":      registry.HookAfterToolCall,
+		"Stop":             registry.HookAgentEnd,
+		"SessionStart":     registry.HookSessionStart,
+		"SessionEnd":       registry.HookSessionEnd,
+		"SubagentStart":    registry.HookSubagentSpawned,
+		"SubagentStop":     registry.HookSubagentEnded,
+		"PreCompact":       registry.HookBeforeCompaction,
+		"PostCompact":      registry.HookAfterCompaction,
+		"UserPromptSubmit": registry.HookAgentTurnPrepare,
 	}
 	for in, want := range tests {
 		got, err := MapClaudeHookEvent(in)
@@ -52,7 +55,7 @@ func TestMapClaudeHookEventAndExpansion(t *testing.T) {
 }
 
 func TestUnknownClaudeHookDiagnostic(t *testing.T) {
-	for _, name := range []string{"UnknownHook", "PreCompact", "PostCompact", "PermissionRequest", "UserPromptSubmit"} {
+	for _, name := range []string{"UnknownHook", "PermissionRequest"} {
 		if got, err := MapClaudeHookEvent(name); got != "" || err == nil || !strings.Contains(err.Error(), name) {
 			t.Fatalf("%s: event=%q error=%v", name, got, err)
 		}
