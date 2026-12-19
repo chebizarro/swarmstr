@@ -1,0 +1,377 @@
+package contract_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"metiq/internal/gateway/protocol/contractfixture"
+	"metiq/pkg/metiqclient"
+)
+
+type traceStep struct {
+	Side, Op, ID, Method, Event, Error, Session, Kind, Text, State, Role string
+	Generation                                                           int
+	Min, Max, Buffer, Pad, Count                                         int
+	Scopes, Events                                                       []string
+	Params, Payload                                                      json.RawMessage
+	Terminal, Interrupted                                                bool
+}
+
+func parseTrace(t *testing.T, data []byte) (map[int][]traceStep, []traceStep) {
+	t.Helper()
+	server := map[int][]traceStep{}
+	var client []traceStep
+	scan := bufio.NewScanner(bytes.NewReader(data))
+	for line := 1; scan.Scan(); line++ {
+		var step traceStep
+		dec := json.NewDecoder(bytes.NewReader(scan.Bytes()))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&step); err != nil {
+			t.Fatalf("line %d: %v", line, err)
+		}
+		switch step.Side {
+		case "server":
+			server[step.Generation] = append(server[step.Generation], step)
+		case "client":
+			client = append(client, step)
+		default:
+			t.Fatalf("line %d: unknown trace side %q", line, step.Side)
+		}
+	}
+	if err := scan.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return server, client
+}
+
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y any
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+}
+
+func serveTrace(ctx context.Context, ws *websocket.Conn, steps []traceStep, seen chan<- string) error {
+	ids := map[string]string{}
+	for i, s := range steps {
+		var err error
+		switch s.Op {
+		case "push":
+			err = wsjson.Write(ctx, ws, map[string]any{"type": "event", "event": s.Event, "payload": s.Payload})
+		case "expect":
+			var req struct {
+				Type, ID, Method string
+				Params           json.RawMessage
+			}
+			if err = wsjson.Read(ctx, ws, &req); err == nil {
+				if req.Type != "req" || req.ID == "" || req.Method != s.Method || (s.Params != nil && !sameJSON(req.Params, s.Params)) {
+					return fmt.Errorf("step %d: expected %s %s; got %s %s", i, s.Method, s.Params, req.Method, req.Params)
+				}
+				ids[s.ID] = req.ID
+				select {
+				case seen <- s.ID:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+		case "hello":
+			version := s.Max
+			if version == 0 {
+				version = 4
+			}
+			role := s.Role
+			if role == "" {
+				role = "operator"
+			}
+			p := map[string]any{"type": "hello-ok", "protocol": version, "server": map[string]any{"connId": "trace"},
+				"features": map[string]any{"events": s.Events, "methods": []string{}, "chatHistoryDelta": s.Kind == "delta"},
+				"auth":     map[string]any{"role": role, "scopes": s.Scopes}}
+			if s.Pad > 0 {
+				p["futurePadding"] = strings.Repeat("x", s.Pad)
+			}
+			if ids[s.ID] == "" {
+				return fmt.Errorf("hello references unknown request %q", s.ID)
+			}
+			err = wsjson.Write(ctx, ws, map[string]any{"type": "res", "id": ids[s.ID], "ok": true, "payload": p})
+		case "reply":
+			if ids[s.ID] == "" {
+				return fmt.Errorf("reply references unknown request %q", s.ID)
+			}
+			response := map[string]any{"type": "res", "id": ids[s.ID], "ok": s.Error == ""}
+			if s.Error == "" {
+				response["payload"] = s.Payload
+			} else {
+				response["error"] = map[string]any{"code": s.Error, "message": "trace rejection"}
+			}
+			err = wsjson.Write(ctx, ws, response)
+		case "close":
+			return ws.CloseNow()
+		default:
+			return fmt.Errorf("unknown server op %q", s.Op)
+		}
+		// An oversized hello deliberately makes the client close mid-write.
+		if err != nil && !(s.Op == "hello" && s.Pad >= 16<<20) {
+			return fmt.Errorf("step %d (%s): %w", i, s.Op, err)
+		}
+	}
+	return nil
+}
+
+func traceWantError(t *testing.T, want string, err error) {
+	t.Helper()
+	switch want {
+	case "":
+		if err == nil {
+			return
+		}
+	case "protocol":
+		if errors.Is(err, metiqclient.ErrProtocol) {
+			return
+		}
+	case "indeterminate":
+		if errors.Is(err, metiqclient.ErrIndeterminate) {
+			return
+		}
+	case "read-limit":
+		if err != nil && strings.Contains(err.Error(), "read limit") {
+			return
+		}
+	default:
+		var e *metiqclient.GatewayError
+		if errors.As(err, &e) && e.Code == want {
+			return
+		}
+	}
+	t.Fatalf("want error %q, got %v", want, err)
+}
+
+type traceDeviceSigner struct{ key ed25519.PrivateKey }
+
+func (s traceDeviceSigner) PublicKey(context.Context) (ed25519.PublicKey, error) {
+	return s.key.Public().(ed25519.PublicKey), nil
+}
+func (s traceDeviceSigner) Sign(_ context.Context, data []byte) ([]byte, error) {
+	return ed25519.Sign(s.key, data), nil
+}
+
+func runClientTrace(t *testing.T, server map[int][]traceStep, steps []traceStep) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	next := 0
+	seen := make(chan string, 128)
+	type serverOutcome struct {
+		generation int
+		err        error
+	}
+	done := make(chan serverOutcome, len(server)+1)
+	httpd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		mu.Lock()
+		next++
+		generation := next
+		mu.Unlock()
+		script, ok := server[generation]
+		if !ok {
+			done <- serverOutcome{generation, fmt.Errorf("unexpected generation")}
+			return
+		}
+		err = serveTrace(ctx, conn, script, seen)
+		done <- serverOutcome{generation, err}
+		if err == nil {
+			// Keep scripted sockets alive until the client closes or the fixture completes.
+			_, _, _ = conn.Read(ctx)
+		}
+	}))
+	defer func() { cancel(); httpd.Close() }()
+	var c *metiqclient.Client
+	var sub *metiqclient.Subscription
+	var preview metiqclient.ChatPreview
+	var previous *metiqclient.ChatHistory
+	var first *metiqclient.Client
+	type callOutcome struct {
+		raw json.RawMessage
+		err error
+	}
+	calls := map[string]<-chan callOutcome{}
+	defer func() {
+		if c != nil {
+			c.Close()
+		}
+	}()
+	for i, s := range steps {
+		switch s.Op {
+		case "dial":
+			role := s.Role
+			if role == "" {
+				role = "operator"
+			}
+			var signer metiqclient.DeviceSigner
+			scopes := []string{"operator.read", "operator.admin"}
+			if role == "node" {
+				signer = traceDeviceSigner{ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))}
+				scopes = nil
+			}
+			dial, err := metiqclient.Dial(ctx, metiqclient.Options{Endpoint: "ws" + strings.TrimPrefix(httpd.URL, "http"), MinProtocol: s.Min, MaxProtocol: s.Max, Role: role, Scopes: scopes, DeviceSigner: signer, Client: metiqclient.ClientMetadata{ID: "contract", Version: "test", Platform: "test", Mode: "cli"}, Credentials: func(context.Context) (metiqclient.Credentials, error) {
+				return metiqclient.Credentials{Token: "trace"}, nil
+			}})
+			traceWantError(t, s.Error, err)
+			if dial != nil {
+				c = dial
+				if first == nil {
+					first = c
+				}
+				if c.Features().Role != role || !reflect.DeepEqual(c.Features().Scopes, s.Scopes) {
+					t.Fatalf("step %d: wrong grants %v", i, c.Features().Scopes)
+				}
+			}
+		case "subscribe":
+			var err error
+			sub, err = c.Subscribe(ctx, metiqclient.SubscriptionSpec{Events: s.Events, BufferSize: s.Buffer})
+			if err != nil {
+				t.Fatal(err)
+			}
+		case "start":
+			ch := make(chan callOutcome, 1)
+			calls[s.ID] = ch
+			go func(client *metiqclient.Client) {
+				raw, err := client.Call(ctx, s.Method, s.Params)
+				ch <- callOutcome{raw, err}
+			}(c)
+		case "seen":
+			// Earlier completed synchronous requests can also have observations.
+			for {
+				select {
+				case id := <-seen:
+					if id == s.ID {
+						goto observed
+					}
+				case <-ctx.Done():
+					t.Fatalf("no server observation %q", s.ID)
+				}
+			}
+		observed:
+			;
+		case "await":
+			select {
+			case result := <-calls[s.ID]:
+				traceWantError(t, s.Error, result.err)
+				if s.Payload != nil && !sameJSON(result.raw, s.Payload) {
+					t.Fatalf("step %d: got %s, want %s", i, result.raw, s.Payload)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		case "call":
+			raw, err := c.Call(ctx, s.Method, s.Params)
+			traceWantError(t, s.Error, err)
+			if s.Payload != nil && !sameJSON(raw, s.Payload) {
+				t.Fatalf("step %d: got %s, want %s", i, raw, s.Payload)
+			}
+		case "event":
+			select {
+			case ev, ok := <-sub.Events:
+				if !ok || ev.Name != s.Event || s.Payload != nil && !sameJSON(ev.Payload, s.Payload) {
+					t.Fatalf("step %d: unexpected event %+v", i, ev)
+				}
+				if s.Event == "chat" {
+					decoded, err := metiqclient.DecodeChatEvent(ev)
+					if err != nil {
+						t.Fatal(err)
+					}
+					preview.Apply(decoded)
+					if preview.Text != s.Text || preview.Terminal != s.Terminal || preview.Last.State != s.State {
+						t.Fatalf("step %d: unexpected preview %+v", i, preview)
+					}
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		case "history":
+			got, err := c.ChatHistory(ctx, s.Session, previous)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Kind != s.Kind || len(got.Messages) != s.Count {
+				t.Fatalf("history %+v", got)
+			}
+			previous = &got
+		case "interrupt":
+			preview.Interrupt()
+			if preview.Interrupted != s.Interrupted {
+				t.Fatalf("unexpected interrupt state %+v", preview)
+			}
+		case "closed":
+			select {
+			case <-c.Done():
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if s.Error == "resync" && !errors.Is(c.State().Err, metiqclient.ErrResync) {
+				t.Fatalf("expected resync: %+v", c.State())
+			}
+			if s.Error == "overflow" && (!errors.Is(c.State().Err, metiqclient.ErrResync) || !errors.Is(c.State().Err, metiqclient.ErrOverflow)) {
+				t.Fatalf("expected overflow/resync: %+v", c.State())
+			}
+		case "stale":
+			_, err := first.Call(ctx, "sessions.list", nil)
+			if err == nil {
+				t.Fatal("old generation accepted new work")
+			}
+		case "close":
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatalf("unknown client op %q", s.Op)
+		}
+	}
+	for range server {
+		select {
+		case o := <-done:
+			if o.err != nil {
+				t.Fatalf("generation %d: %v", o.generation, o.err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("unfinished server trace: %v", ctx.Err())
+		}
+	}
+}
+
+func TestGatewayClientBehaviourTraces(t *testing.T) {
+	paths, err := filepath.Glob("../../../../docs/protocols/schema/gateway-v4/traces/*.jsonl")
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("trace inventory: %v", err)
+	}
+	for _, path := range paths {
+		t.Run(strings.TrimSuffix(filepath.Base(path), ".jsonl"), func(t *testing.T) {
+			raw, err := contractfixture.Read("traces/" + filepath.Base(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, client := parseTrace(t, raw)
+			runClientTrace(t, server, client)
+		})
+	}
+}

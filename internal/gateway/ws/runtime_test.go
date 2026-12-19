@@ -20,10 +20,31 @@ import (
 	"github.com/coder/websocket"
 
 	"metiq/internal/gateway/protocol"
+	"metiq/internal/gateway/protocol/contractfixture"
 	"metiq/pkg/metiqclient"
 )
 
 func TestDeviceV3SigningMatchesServer(t *testing.T) {
+	vectors, err := contractfixture.DeviceVectors()
+	if err != nil || len(vectors) == 0 {
+		t.Fatalf("device vectors: %v", err)
+	}
+	for _, v := range vectors {
+		t.Run(v.Name, func(t *testing.T) {
+			p := v.Connect
+			pk, err := devicePublicKeyRawBytes(p.Device.PublicKey)
+			if err != nil || hex.EncodeToString(pk) != v.PublicKeyHex || protocol.DeviceIDFromRawPublicKey(pk) != p.Device.ID {
+				t.Fatal("device ID mismatch")
+			}
+			if got := hex.EncodeToString([]byte(protocol.DeviceAuthPayloadV3(p.Device, p, p.Role))); got != v.PreimageHex {
+				t.Fatalf("preimage mismatch: %s", got)
+			}
+			if p.Device.Nonce != p.Auth.Nonce || !verifyDeviceSignatureForConnect(p.Device, p, p.Role, connectAuthCredential(p.Auth)) {
+				t.Fatal("server rejected fixture signature")
+			}
+		})
+	}
+
 	r := &Runtime{
 		opts:    RuntimeOptions{Token: "secret", Version: "test", HandshakeTTL: 2 * time.Second, MaxPayloadSize: 1 << 20, AuthRateLimitPerMin: 20},
 		clients: map[string]*client{}, rateState: map[string]rateWindow{},

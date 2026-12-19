@@ -1,0 +1,11 @@
+{"generation":1,"side":"server","op":"push","event":"connect.challenge","payload":{"nonce":"trace-challenge","ts":1000}}
+{"generation":1,"side":"server","op":"expect","method":"connect","id":"connect"}
+{"generation":1,"side":"server","op":"hello","id":"connect","events":["exec.approval.requested"],"scopes":["operator.read"]}
+{"generation":1,"side":"server","op":"expect","method":"events.subscribe","id":"subscribe","params":{"events":["exec.approval.requested"]}}
+{"generation":1,"side":"server","op":"reply","id":"subscribe","payload":{"events":["exec.approval.requested"]}}
+{"generation":1,"side":"server","op":"push","event":"exec.approval.requested","payload":{"id":"approval-1","ts_ms":1000}}
+{"generation":1,"side":"server","op":"push","event":"exec.approval.requested","payload":{"id":"approval-2","ts_ms":1001}}
+{"side":"client","op":"dial","scopes":["operator.read"]}
+{"side":"client","op":"subscribe","events":["exec.approval.requested"],"buffer":1}
+{"side":"client","op":"closed","error":"overflow"}
+{"side":"client","op":"close"}
