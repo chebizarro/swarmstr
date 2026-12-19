@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,7 +43,10 @@ func TestGoFleetTaskAgentToolCanary(t *testing.T) {
 	eoseCh := make(chan struct{}, 1)
 	eoseCh <- struct{}{}
 	var published []nostr.Event
-	var logs []string
+	var (
+		logsMu sync.Mutex
+		logs   []string
+	)
 	baseNow := time.Unix(1_700_000_000, 0).UTC()
 	bridge, err := tasks.NewFleetTaskBridge(context.Background(), tasks.FleetTaskBridgeOptions{
 		Keyer: local, Ledger: tasks.NewLedger(nil),
@@ -58,7 +62,11 @@ func TestGoFleetTaskAgentToolCanary(t *testing.T) {
 		SubscribeFunc: func(context.Context, []string, nostr.Filter) (<-chan nostr.RelayEvent, <-chan struct{}) {
 			return eventsCh, eoseCh
 		},
-		Logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+		Logf: func(format string, args ...any) {
+			logsMu.Lock()
+			defer logsMu.Unlock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -151,6 +159,8 @@ func TestGoFleetTaskAgentToolCanary(t *testing.T) {
 	if int(collection.Kind) != tasks.TaskCollectionKind || tagValue(collection.Tags, "d") != "queue:"+fixture.Queue {
 		t.Fatalf("collection event kind=%d tags=%v", collection.Kind, collection.Tags)
 	}
+	logsMu.Lock()
+	defer logsMu.Unlock()
 	for _, line := range logs {
 		if strings.Contains(line, "ignored task event") || strings.Contains(line, "ignored collection event") {
 			t.Fatalf("unexpected cross-schema rejection log: %s", line)
