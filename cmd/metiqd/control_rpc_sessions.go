@@ -20,6 +20,7 @@ import (
 	"metiq/internal/gateway/sessioncoord"
 	gatewayws "metiq/internal/gateway/ws"
 	nostruntime "metiq/internal/nostr/runtime"
+	pluginhooks "metiq/internal/plugins/hooks"
 	"metiq/internal/store/state"
 )
 
@@ -459,11 +460,6 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 			if _, err := docsRepo.GetSession(ctx, req.SessionID); err != nil {
 				return err
 			}
-			flushOutcome, err := ensureSessionMemoryCurrent(ctx, configState.Get(), req.SessionID, sessionStore)
-			if err != nil {
-				return fmt.Errorf("sessions.compact session memory flush: %w", err)
-			}
-			_ = flushOutcome
 			graph, err := transcriptRepo.EnsureGraph(ctx, req.SessionID, req.SessionID)
 			if err != nil {
 				return err
@@ -472,9 +468,20 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 			if err != nil {
 				return err
 			}
-			dropped := len(entries) - req.Keep
-			if dropped < 0 {
-				dropped = 0
+			dropped := max(0, len(entries)-req.Keep)
+			hookBase := pluginhooks.BaseEvent{SessionID: req.SessionID}
+			pre, err := preCompact(ctx, controlHookInvoker, pluginhooks.BeforeCompactionEvent{
+				BaseEvent: hookBase, Trigger: "manual", Reason: "manual", MessageCount: len(entries), CompactingCount: dropped,
+			})
+			if err != nil {
+				return err
+			}
+			if pre.Reject {
+				compactResult = map[string]any{"ok": false, "session_id": req.SessionID, "reason": compactionBlockedByHook}
+				return nil
+			}
+			if _, err := ensureSessionMemoryCurrent(ctx, configState.Get(), req.SessionID, sessionStore); err != nil {
+				return fmt.Errorf("sessions.compact session memory flush: %w", err)
 			}
 			checkpointID := uuid.NewString()
 			snapshotID := "snapshot-" + checkpointID
@@ -573,10 +580,17 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 				PreCompaction:  map[string]any{"session_id": req.SessionID, "leaf_id": graph.ActiveLeafID},
 				PostCompaction: map[string]any{"session_id": req.SessionID, "leaf_id": newLeaf},
 			}
+			if pre.Annotation != "" {
+				checkpoint.PostCompaction["annotation"] = pre.Annotation
+			}
 			heads := state.ReplaceTranscriptHead(graph.BranchHeads, graph.ActiveLeafID, newLeaf, dropped > 0)
 			if _, err := sessionStore.CommitTranscriptGraph(req.SessionID, graph.Revision, state.TranscriptGraphMutation{ActiveLeafID: newLeaf, BranchHeads: heads, Checkpoint: &checkpoint, CompactionDelta: 1}); err != nil {
 				return err
 			}
+			postCompact(ctx, controlHookInvoker, pluginhooks.AfterCompactionEvent{
+				BaseEvent: hookBase, Trigger: "manual", Reason: "manual", Compacted: true,
+				MessageCount: len(entries) - dropped, CompactedCount: dropped, CompactSummary: summaryText,
+			})
 			if _, err := updateExistingSessionDoc(ctx, docsRepo, req.SessionID, "", func(session *state.SessionDoc) error {
 				session.Meta = mergeSessionMeta(session.Meta, map[string]any{"compacted_at": time.Now().Unix(), "compacted_keep": req.Keep, "compacted_from_entries": len(entries), "compacted_dropped_entries": dropped, "compacted_summary": summaryGenerated, "compaction_checkpoint_id": checkpointID})
 				return nil

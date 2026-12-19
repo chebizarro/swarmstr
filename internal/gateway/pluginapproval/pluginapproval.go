@@ -109,21 +109,27 @@ type RequestParams struct {
 
 // Manager is the durable lifecycle owner for pending plugin approvals.
 type Manager struct {
-	mu          sync.Mutex
-	records     map[string]Record
-	watchers    map[string][]chan Record
-	storagePath string
-	seq         int64
-	onExpired   func(Record)
+	mu                sync.Mutex
+	records           map[string]Record
+	watchers          map[string][]chan Record
+	storagePath       string
+	seq               int64
+	publishTransition func(Record)
 }
 
-// SetExpiryHook registers a callback fired (outside the manager lock) when a
-// pending approval lazily transitions to expired, so hosts can broadcast a
-// resolution event for expiries they never see through Resolve.
-func (m *Manager) SetExpiryHook(hook func(Record)) {
+// SetTransitionPublisher installs a non-reentrant publisher for committed
+// transitions. It runs under the lifecycle lock to preserve request/resolve
+// order, so it must only enqueue notifications, not call back into Manager.
+func (m *Manager) SetTransitionPublisher(publish func(Record)) {
 	m.mu.Lock()
-	m.onExpired = hook
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	m.publishTransition = publish
+}
+
+func (m *Manager) publishLocked(rec Record) {
+	if m.publishTransition != nil {
+		m.publishTransition(cloneRecord(rec))
+	}
 }
 
 // NewManager returns an in-memory manager (tests, ephemeral runtimes).
@@ -294,15 +300,10 @@ func (m *Manager) sweep() {
 	m.mu.Lock()
 	notifications := m.sweepLocked(time.Now().UnixMilli())
 	for _, rec := range notifications {
+		m.publishLocked(rec)
 		m.notifyWatchersLocked(rec.ID, rec)
 	}
-	hook := m.onExpired
 	m.mu.Unlock()
-	if hook != nil {
-		for _, rec := range notifications {
-			hook(cloneRecord(rec))
-		}
-	}
 }
 
 func (m *Manager) notifyWatchersLocked(id string, rec Record) {
@@ -353,6 +354,7 @@ func (m *Manager) Request(params RequestParams) (Record, error) {
 		return Record{}, err
 	}
 	m.records = next
+	m.publishLocked(rec)
 	return cloneRecord(rec), nil
 }
 
@@ -484,6 +486,7 @@ func (m *Manager) terminalize(id string, mutate func(rec *Record)) (Record, erro
 		return Record{}, err
 	}
 	m.records = next
+	m.publishLocked(rec)
 	m.notifyWatchersLocked(rec.ID, rec)
 	return cloneRecord(rec), nil
 }

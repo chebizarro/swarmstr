@@ -14,6 +14,44 @@
     }
   ],
   "$defs": {
+    "PluginApprovalRecord": {
+      "type": "object",
+      "required": [
+        "id",
+        "action",
+        "createdAtMs",
+        "expiresAtMs",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "approved",
+            "denied",
+            "expired"
+          ]
+        },
+        "decision": {
+          "enum": [
+            "approve",
+            "deny"
+          ]
+        }
+      }
+    },
     "ApprovalList": {
       "type": "object",
       "additionalProperties": false
@@ -987,6 +1025,44 @@
             "properties": {
               "payload": {
                 "$ref": "#/$defs/Chat"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "plugin.approval.requested"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/PluginApprovalRecord"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "plugin.approval.resolved"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/PluginApprovalRecord"
               }
             }
           }

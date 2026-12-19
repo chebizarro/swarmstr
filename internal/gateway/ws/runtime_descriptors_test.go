@@ -3,6 +3,7 @@ package ws
 import (
 	"context"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"metiq/internal/gateway/methods"
@@ -163,5 +164,48 @@ func TestBuildMethodDescriptorsRequiresCompleteValidMetadata(t *testing.T) {
 	descriptors[0].Scope = "invalid"
 	if _, err := buildMethodDescriptors(descriptors, []string{"status"}); err == nil {
 		t.Fatal("invalid descriptor scope should fail")
+	}
+}
+
+func TestPluginApprovalFanoutRequiresApprovalsScope(t *testing.T) {
+	events := []string{EventPluginApprovalRequested, EventPluginApprovalResolved}
+	r := &Runtime{clients: map[string]*client{}}
+	for _, tc := range []struct {
+		id, role, scope string
+		auth            bool
+	}{
+		{"approver", "operator", protocol.MethodScopeOperatorApprovals, true},
+		{"reader", "operator", protocol.MethodScopeOperatorRead, true},
+		{"node", "node", protocol.MethodScopeOperatorApprovals, true},
+		{"guest", "operator", protocol.MethodScopeOperatorApprovals, false},
+	} {
+		c := &client{subscriptions: map[string]struct{}{}, eventQueue: make(chan any, 2), eventDone: make(chan struct{}),
+			principal: ControlPrincipal{Role: tc.role, Scopes: []string{tc.scope}, ScopesEnforced: true, Authenticated: tc.auth}}
+		c.addSubscriptions(events)
+		r.clients[tc.id] = c
+	}
+	for _, event := range events {
+		if !slices.Contains(AllPushEvents, event) {
+			t.Fatalf("%s not advertised", event)
+		}
+		r.Broadcast(event, map[string]any{"id": "fixture"})
+	}
+	for id, c := range r.clients {
+		if id != "approver" {
+			if len(c.eventQueue) != 0 {
+				t.Fatalf("%s got a protected event", id)
+			}
+			continue
+		}
+		for _, event := range events {
+			select {
+			case frame := <-c.eventQueue:
+				if frame.(map[string]any)["event"] != event {
+					t.Fatalf("wrong event: %v", frame)
+				}
+			default:
+				t.Fatalf("missing %s", event)
+			}
+		}
 	}
 }

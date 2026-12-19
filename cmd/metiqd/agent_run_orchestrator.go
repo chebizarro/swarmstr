@@ -489,6 +489,9 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 		}
 		turn.ToolEventSink = toolLifecycleEmitter(c, agentID)
 	}
+	if err := preparePluginTurn(ctx, controlHookInvoker, agentID, &turn); err != nil {
+		return agentRunAttemptResult{Err: err}
+	}
 	if c.subagentTurn == nil {
 		if err := applySkillInvocation(&turn, cfg, agentID, workspace); err != nil {
 			return agentRunAttemptResult{Err: err}

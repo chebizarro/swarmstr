@@ -61,7 +61,9 @@ const (
 	// EventExecApprovalRequested is emitted when a node requests exec approval.
 	EventExecApprovalRequested = "exec.approval.requested"
 	// EventExecApprovalResolved is emitted when an exec approval is approved or denied.
-	EventExecApprovalResolved = "exec.approval.resolved"
+	EventExecApprovalResolved    = "exec.approval.resolved"
+	EventPluginApprovalRequested = "plugin.approval.requested"
+	EventPluginApprovalResolved  = "plugin.approval.resolved"
 
 	// EventVoicewake is emitted when the daemon is woken via a voice trigger.
 	EventVoicewake = "voice.wake"
@@ -196,6 +198,8 @@ var AllPushEvents = []string{
 	EventPluginLoaded,
 	EventExecApprovalRequested,
 	EventExecApprovalResolved,
+	EventPluginApprovalRequested,
+	EventPluginApprovalResolved,
 	EventVoicewake,
 	EventUpdateAvailable,
 	EventChannelMessage,
