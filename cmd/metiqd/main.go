@@ -3557,6 +3557,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			TaskID: record.RunID, RunID: record.RunID, Status: record.Status,
 			Source: "subagent", Reason: record.Error, TS: record.UpdatedAt, Task: record,
 		})
+		emitManagedSubagentHook(ctx, controlHookInvoker, record)
 	})
 	if mcpManager != nil {
 		snapshots := mcpManager.SetStateObserverAndSnapshot(func(change mcppkg.StateChange) {

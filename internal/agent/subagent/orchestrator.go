@@ -504,7 +504,8 @@ func (o *Orchestrator) run(ctx context.Context, cancel context.CancelCauseFunc, 
 		status = "error"
 		eventType = EventFailed
 	}
-	if _, persistErr := o.registry.EndWithError(record.RunID, RunOutcome{Status: status, Error: errorString(err)}); persistErr != nil {
+	committed, persistErr := o.registry.EndWithError(record.RunID, RunOutcome{Status: status, Error: errorString(err)})
+	if persistErr != nil {
 		log.Printf("subagent terminal persistence failed run=%s: %v", record.RunID, persistErr)
 		if err == nil {
 			err = fmt.Errorf("persist subagent completion: %w", persistErr)
@@ -515,7 +516,9 @@ func (o *Orchestrator) run(ctx context.Context, cancel context.CancelCauseFunc, 
 	if providerRuntime, ok := def.Runtime.(*agent.ProviderRuntime); ok {
 		providerRuntime.EndSession(context.WithoutCancel(ctx), record.ChildSessionKey, record.AgentID, status, req.HookInvoker)
 	}
-	emitEndedHook(context.WithoutCancel(ctx), req, record, status, err)
+	if committed {
+		emitEndedHook(context.WithoutCancel(ctx), req, record, status)
+	}
 
 	result := Result{RunID: record.RunID, AgentID: record.AgentID, SessionID: record.ChildSessionKey, Turn: turnResult, Err: err}
 	state.mu.Lock()
@@ -569,11 +572,11 @@ func emitSpawnedHook(ctx context.Context, req SpawnRequest, runID, sessionID str
 	}
 }
 
-func emitEndedHook(ctx context.Context, req SpawnRequest, record SubagentRunRecord, outcome string, err error) {
+func emitEndedHook(ctx context.Context, req SpawnRequest, record SubagentRunRecord, outcome string) {
 	if req.HookInvoker == nil {
 		return
 	}
-	if _, hookErr := req.HookInvoker.Emit(ctx, pluginregistry.HookSubagentEnded, pluginhooks.SubagentEndedEvent{BaseEvent: pluginhooks.BaseEvent{SessionID: record.ChildSessionKey, AgentID: record.AgentID}, ParentAgentID: record.ParentAgentID, SubagentID: record.AgentID, Outcome: outcome, Error: errorString(err)}, pluginhooks.EmitOptions{HandlerTimeout: pluginhooks.DefaultHookTimeout}); hookErr != nil {
+	if _, hookErr := req.HookInvoker.Emit(ctx, pluginregistry.HookSubagentEnded, pluginhooks.SubagentEndedEvent{BaseEvent: pluginhooks.BaseEvent{SessionID: record.ChildSessionKey, AgentID: record.AgentID}, ParentAgentID: record.ParentAgentID, SubagentID: record.AgentID, RunID: record.RunID, Outcome: outcome}, pluginhooks.EmitOptions{HandlerTimeout: pluginhooks.DefaultHookTimeout}); hookErr != nil {
 		log.Printf("subagent_ended hook error session=%s run=%s err=%v", record.ChildSessionKey, record.RunID, hookErr)
 	}
 }
