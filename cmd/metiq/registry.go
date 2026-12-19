@@ -75,7 +75,10 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	addLazy(cliCommand{Name: "configure", Summary: "guided configuration flow", Group: "Config"}, runInteractiveSetup)
 
 	addLazy(cliCommand{Name: "secrets", Summary: "secret management", Group: "Secrets"}, runSecrets)
-	addLazy(cliCommand{Name: "mcp", Summary: "MCP management", Group: "Secrets"}, runMCP)
+	addLazy(cliCommand{Name: "mcp", Summary: "MCP management", Group: "Secrets", Details: []string{
+		"mcp call             call a tool with local interactive approvals",
+		"mcp serve --stdio    serve allowlisted read-only workspace resources",
+	}}, runMCP)
 
 	addLazy(cliCommand{Name: "plugins", Summary: "plugin management", Group: "Plugins", Details: []string{
 		"plugins list                 list installed plugins",
