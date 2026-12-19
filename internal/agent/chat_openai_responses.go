@@ -95,7 +95,11 @@ func (p *OpenAIResponsesProvider) Generate(ctx context.Context, turn Turn) (Prov
 	if len(turn.Tools) != 0 && turn.Executor != nil {
 		return generateWithAgenticLoop(ctx, p, turn, "", "openai responses")
 	}
-	r, err := p.Chat(ctx, buildLLMMessagesFromTurnWithProfile(turn, "", disabledPromptCacheProfile()), turn.Tools, chatOptionsFromTurn(turn, disabledPromptCacheProfile()))
+	request := preflightTurnRequest(turn, buildLLMMessagesFromTurn(turn, ""), turn.Tools)
+	r, err := p.Chat(ctx, request.Messages, request.Tools, chatOptionsFromTurn(turn, disabledPromptCacheProfile()))
+	if err == nil && r != nil {
+		turn.contextCalibration.observe(comparableInputEstimate(request.Messages, request.Tools), r.Usage.InputTokens, r.Usage.OutputTokens)
+	}
 	if r == nil {
 		return ProviderResult{}, err
 	}
@@ -147,9 +151,10 @@ func (p *OpenAIResponsesProvider) StreamEvents(ctx context.Context, turn Turn, e
 				}
 			})
 		}
+		preflight := preflightTurnRequest(turn, buildLLMMessagesFromTurn(turn, ""), turn.Tools)
 		request, err := p.buildRequest(
-			buildLLMMessagesFromTurnWithProfile(turn, "", disabledPromptCacheProfile()),
-			turn.Tools,
+			preflight.Messages,
+			preflight.Tools,
 			chatOptionsFromTurn(turn, disabledPromptCacheProfile()),
 		)
 		if err != nil {
@@ -159,7 +164,9 @@ func (p *OpenAIResponsesProvider) StreamEvents(ctx context.Context, turn Turn, e
 		if strings.TrimSpace(string(policy)) == "" {
 			policy = ResponsesTransportPolicy(strings.TrimSpace(getEnvFn("OPENAI_RESPONSES_TRANSPORT")))
 		}
-		result, err := streamResponsesRequest(ctx, turn, request, p.requestConfig(), policy, true, true, &p.transportState, emit)
+		result, err := streamResponsesRequest(ctx, turn, request, p.requestConfig(), policy, true, true, &p.transportState, emit, func(usage ProviderUsage) {
+			turn.contextCalibration.observe(comparableInputEstimate(preflight.Messages, preflight.Tools), usage.InputTokens, usage.OutputTokens)
+		})
 		result.opaqueBlocks = nil
 		return result, err
 	})

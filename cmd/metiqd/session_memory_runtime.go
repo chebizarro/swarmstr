@@ -18,6 +18,7 @@ import (
 )
 
 const sessionMemoryTranscriptScanLimit = 5000
+
 // sessionMemoryExtractionTimeout is a legacy fallback; prefer
 // timeouts.SessionMemoryExtraction(cfg.Timeouts) when config is available.
 
@@ -38,7 +39,7 @@ type sessionMemoryRuntime struct {
 	transcriptRepo *state.TranscriptRepository
 
 	mu       sync.Mutex
-	inFlight map[string]time.Time
+	inFlight map[string]chan struct{}
 }
 
 type sessionMemoryUpdateResult struct {
@@ -51,7 +52,7 @@ func newSessionMemoryRuntime(sessionStore *state.SessionStore, transcriptRepo *s
 	return &sessionMemoryRuntime{
 		sessionStore:   sessionStore,
 		transcriptRepo: transcriptRepo,
-		inFlight:       map[string]time.Time{},
+		inFlight:       map[string]chan struct{}{},
 	}
 }
 
@@ -90,19 +91,13 @@ func (r *sessionMemoryRuntime) ObserveTurn(cfg state.ConfigDoc, generator sessio
 }
 
 func (r *sessionMemoryRuntime) WaitForExtraction(sessionID string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		r.mu.Lock()
-		_, busy := r.inFlight[sessionID]
-		r.mu.Unlock()
-		if !busy {
-			return true
-		}
-		if timeout > 0 && time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(10 * time.Millisecond)
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
+	return r.waitForIdleContext(ctx, sessionID) == nil
 }
 
 func (r *sessionMemoryRuntime) InFlightCount() int {
@@ -181,28 +176,31 @@ func (r *sessionMemoryRuntime) tryStartExtraction(sessionID string) bool {
 	if _, ok := r.inFlight[sessionID]; ok {
 		return false
 	}
-	r.inFlight[sessionID] = time.Now()
+	r.inFlight[sessionID] = make(chan struct{})
 	return true
 }
 
 func (r *sessionMemoryRuntime) finishExtraction(sessionID string) {
 	r.mu.Lock()
-	delete(r.inFlight, sessionID)
+	if done := r.inFlight[sessionID]; done != nil {
+		delete(r.inFlight, sessionID)
+		close(done)
+	}
 	r.mu.Unlock()
 }
 
 func (r *sessionMemoryRuntime) waitForIdleContext(ctx context.Context, sessionID string) error {
 	for {
 		r.mu.Lock()
-		_, busy := r.inFlight[sessionID]
+		done := r.inFlight[sessionID]
 		r.mu.Unlock()
-		if !busy {
+		if done == nil {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("wait for session memory extraction: %w", ctx.Err())
-		case <-time.After(10 * time.Millisecond):
+		case <-done:
 		}
 	}
 }
@@ -381,7 +379,7 @@ func sessionMemoryConfigFromDoc(cfg state.ConfigDoc) memory.SessionMemoryConfig 
 // merging global config, per-agent overrides, and context-window-based scaling.
 func sessionMemoryConfigFromDocForAgent(cfg state.ConfigDoc, agentID string, contextWindowTokens int) memory.SessionMemoryConfig {
 	out := memory.DefaultSessionMemoryConfig
-	
+
 	// Apply global extra.memory.session_memory config
 	if memCfg, ok := cfg.Extra["memory"].(map[string]any); ok {
 		if raw, ok := memCfg["session_memory"].(map[string]any); ok {
@@ -405,7 +403,7 @@ func sessionMemoryConfigFromDocForAgent(cfg state.ConfigDoc, agentID string, con
 			}
 		}
 	}
-	
+
 	// Apply per-agent overrides if agent specified
 	if agentID != "" {
 		for _, agCfg := range cfg.Agents {
@@ -429,12 +427,12 @@ func sessionMemoryConfigFromDocForAgent(cfg state.ConfigDoc, agentID string, con
 			}
 		}
 	}
-	
+
 	// Apply context-window-based scaling
 	if contextWindowTokens > 0 {
 		out = memory.ComputeScaledSessionMemoryConfig(out, contextWindowTokens)
 	}
-	
+
 	return out
 }
 
@@ -444,7 +442,7 @@ func resolveAgentContextWindow(cfg state.ConfigDoc, agentID string) int {
 			return agCfg.ContextWindow
 		}
 	}
-	return 0  // Will use default scaling baseline
+	return 0 // Will use default scaling baseline
 }
 
 func intConfigValue(raw map[string]any, key string) int {

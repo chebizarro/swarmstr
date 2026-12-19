@@ -103,8 +103,9 @@ type CredentialProviderFactory func(apiKey string) (Provider, error)
 // RotatingProvider acquires a credential for each provider request and retries
 // the same model with another key only for classified rate/quota failures.
 type RotatingProvider struct {
-	Ring    *KeyRing
-	Factory CredentialProviderFactory
+	Ring             *KeyRing
+	Factory          CredentialProviderFactory
+	calibrationRoute string
 }
 
 func NewRotatingProvider(ring *KeyRing, factory CredentialProviderFactory) (*RotatingProvider, error) {

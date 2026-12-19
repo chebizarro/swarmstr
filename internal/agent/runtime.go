@@ -46,6 +46,7 @@ type ConversationMessage struct {
 }
 
 type Turn struct {
+	contextCalibration *contextCalibration
 	// SkillTools, when non-nil, further narrows the turn's existing authority.
 	SkillTools map[string]bool
 	// SkillCommand dispatches an explicit user invocation without a model call.
@@ -360,9 +361,10 @@ type StreamingRuntime interface {
 }
 
 type ProviderRuntime struct {
-	provider  Provider
-	tools     ToolExecutor
-	lifecycle *runtimeLifecycleState
+	provider    Provider
+	tools       ToolExecutor
+	lifecycle   *runtimeLifecycleState
+	calibration *contextCalibration
 }
 
 // ToolCallToRef converts a ToolCall (with map args) to a ToolCallRef (with
@@ -375,7 +377,7 @@ func NewProviderRuntime(provider Provider, tools ToolExecutor) (*ProviderRuntime
 	if provider == nil {
 		return nil, fmt.Errorf("provider is required")
 	}
-	return &ProviderRuntime{provider: provider, tools: tools, lifecycle: newRuntimeLifecycleState()}, nil
+	return &ProviderRuntime{provider: provider, tools: tools, lifecycle: newRuntimeLifecycleState(), calibration: new(contextCalibration)}, nil
 }
 
 func NewRuntimeFromEnv(tools ToolExecutor) (Runtime, error) {
@@ -388,7 +390,12 @@ func NewRuntimeFromEnv(tools ToolExecutor) (Runtime, error) {
 
 // WithProvider preserves the current executor and lifecycle while changing inference routing.
 func (r *ProviderRuntime) WithProvider(provider Provider) Runtime {
-	return &ProviderRuntime{provider: provider, tools: r.tools, lifecycle: r.lifecycle}
+	calibration := new(contextCalibration)
+	if rotating, ok := provider.(*RotatingProvider); ok && rotating.calibrationRoute != "" {
+		key := calibrationRoute{ring: rotating.Ring, route: rotating.calibrationRoute}
+		calibration = r.lifecycle.contextCalibration(key)
+	}
+	return &ProviderRuntime{provider: provider, tools: r.tools, lifecycle: r.lifecycle, calibration: calibration}
 }
 
 // IsolatedCompletion creates a tool-free runtime without the source runtime's
@@ -407,13 +414,15 @@ func (r *ProviderRuntime) Filtered(allowed map[string]bool) Runtime {
 		return r
 	}
 	return &ProviderRuntime{
-		provider:  r.provider,
-		tools:     FilteredToolExecutor(r.tools, allowed),
-		lifecycle: r.lifecycle,
+		provider:    r.provider,
+		tools:       FilteredToolExecutor(r.tools, allowed),
+		lifecycle:   r.lifecycle,
+		calibration: r.calibration,
 	}
 }
 
 func (r *ProviderRuntime) ProcessTurn(ctx context.Context, turn Turn) (result TurnResult, err error) {
+	r.PrepareContextBudget(&turn)
 	turn.ToolEventSink = toolLifecycleSinkForRuntime(turn.ToolEventSink, turn.RuntimeEventSink)
 	ctx = ensureMutationTrackingContext(ctx)
 	turn.UserText = strings.TrimSpace(turn.UserText)
@@ -477,6 +486,7 @@ func (r *ProviderRuntime) SupportsSteering() bool {
 // the full text is delivered in one onChunk call.  Tool calls are executed
 // after streaming completes using the configured ToolExecutor.
 func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, onChunk func(text string)) (result TurnResult, err error) {
+	r.PrepareContextBudget(&turn)
 	turn.ToolEventSink = toolLifecycleSinkForRuntime(turn.ToolEventSink, turn.RuntimeEventSink)
 	ctx = ensureMutationTrackingContext(ctx)
 	turn.UserText = strings.TrimSpace(turn.UserText)
