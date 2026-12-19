@@ -8,7 +8,13 @@ case "$output" in
 esac
 args=(--package-path "$package" --configuration "${METIQ_SWIFT_CONFIGURATION:-debug}")
 if [[ -n "${METIQ_SWIFT_SCRATCH_PATH:-}" ]]; then
-  args+=(--scratch-path "$METIQ_SWIFT_SCRATCH_PATH")
+  args+=(--scratch-path "$METIQ_SWIFT_SCRATCH_PATH" --manifest-cache local
+         --cache-path "$METIQ_SWIFT_SCRATCH_PATH/cache"
+         --config-path "$METIQ_SWIFT_SCRATCH_PATH/config"
+         --security-path "$METIQ_SWIFT_SCRATCH_PATH/security")
+fi
+if [[ ${METIQ_SWIFT_CONFIGURATION:-debug} == release ]]; then
+  args+=(--only-use-versions-from-resolved-file)
 fi
 swift build "${args[@]}" --product MetiqApp
 bin="$(swift build "${args[@]}" --show-bin-path)"
