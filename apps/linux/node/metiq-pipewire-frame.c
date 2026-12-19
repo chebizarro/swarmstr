@@ -220,8 +220,11 @@ static GdkPixbuf *copy_frame(Reader *r, struct spa_buffer *buffer)
     guint w = r->format.size.width, h = r->format.size.height;
     if (!w || !h || w > 8192 || h > 8192 || buffer->n_datas != 1) return NULL;
     struct spa_data *d = &buffer->datas[0];
-    if (!d->data || !d->chunk || d->chunk->flags & (SPA_CHUNK_FLAG_CORRUPTED | SPA_CHUNK_FLAG_EMPTY))
-        return NULL;
+    guint bad_flags = SPA_CHUNK_FLAG_CORRUPTED;
+#ifdef SPA_CHUNK_FLAG_EMPTY
+    bad_flags |= SPA_CHUNK_FLAG_EMPTY;
+#endif
+    if (!d->data || !d->chunk || (d->chunk->flags & bad_flags)) return NULL;
     guint bpp;
     gboolean bgr = FALSE, packed_yuv = FALSE;
     switch (r->format.format) {
