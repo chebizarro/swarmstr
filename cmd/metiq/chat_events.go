@@ -37,16 +37,50 @@ func (t *terminalChat) syncHistory(ctx context.Context) error {
 	if len(next.InFlightRun) != 0 && json.Unmarshal(next.InFlightRun, &run) != nil {
 		return fmt.Errorf("chat.history: invalid in-flight run")
 	}
-	entries := make([]terminalHistoryEntry, len(next.Messages))
-	for i, raw := range next.Messages {
-		if err := json.Unmarshal(raw, &entries[i]); err != nil || entries[i].ID == "" {
-			return fmt.Errorf("chat.history: invalid transcript entry")
+	entries, err := decodeTerminalHistory(next.Messages)
+	if err != nil {
+		return err
+	}
+	last := t.lastEntry
+	if len(entries) != 0 {
+		last = entries[len(entries)-1].ID
+	} else if next.Kind != "delta" {
+		last = ""
+	}
+	// Collect pages newest to oldest, then apply them oldest to newest.
+	// Preserve the head cursor and don't print anything until paging succeeds.
+	pages := [][]terminalHistoryEntry{entries}
+	if next.Kind != "delta" && t.lastEntry != "" {
+		cursors := make(map[string]bool)
+		cursor := next.OlderCursor
+		for {
+			page := pages[len(pages)-1]
+			if i := slices.IndexFunc(page, func(e terminalHistoryEntry) bool { return e.ID == t.lastEntry }); i >= 0 {
+				pages[len(pages)-1] = page[i+1:]
+				break
+			}
+			if cursor == "" {
+				t.notice("history catch-up incomplete: last-seen entry is not in available history")
+				break
+			}
+			if cursors[cursor] {
+				return fmt.Errorf("chat.history: repeated older cursor")
+			}
+			cursors[cursor] = true
+			older, err := t.client.ChatHistoryBefore(ctx, t.key, cursor, 500)
+			if err != nil {
+				return err
+			}
+			page, err = decodeTerminalHistory(older.Messages)
+			if err != nil {
+				return err
+			}
+			pages = append(pages, page)
+			cursor = older.OlderCursor
 		}
 	}
-	if t.history != nil && next.Kind != "delta" && len(entries) != 0 && !slices.ContainsFunc(entries, func(e terminalHistoryEntry) bool { return t.seen[e.ID] }) && len(t.seen) != 0 {
-		t.notice("history window replaced without overlap; older offline turns may be outside the snapshot")
-	}
-	for _, e := range entries {
+	slices.Reverse(pages)
+	for _, e := range slices.Concat(pages...) {
 		if t.seen[e.ID] {
 			continue
 		}
@@ -77,12 +111,23 @@ func (t *terminalChat) syncHistory(ctx context.Context) error {
 	}
 	next.Messages = nil // the transcript has been projected into the output
 	t.history = &next
+	t.lastEntry = last
 	t.replay = false
 	t.active = run.RunID
 	if _, done := t.completed[t.active]; done {
 		t.active = ""
 	}
 	return nil
+}
+
+func decodeTerminalHistory(messages []json.RawMessage) ([]terminalHistoryEntry, error) {
+	entries := make([]terminalHistoryEntry, len(messages))
+	for i, raw := range messages {
+		if err := json.Unmarshal(raw, &entries[i]); err != nil || entries[i].ID == "" {
+			return nil, fmt.Errorf("chat.history: invalid transcript entry")
+		}
+	}
+	return entries, nil
 }
 
 func (t *terminalChat) handleEvents(ctx context.Context, ev metiqclient.Event, events <-chan metiqclient.Event, runFailed *error) error {

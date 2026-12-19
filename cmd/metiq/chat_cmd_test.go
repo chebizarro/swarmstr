@@ -263,3 +263,46 @@ func TestTerminalChatPromptsInline(t *testing.T) {
 		t.Fatalf("stdout=%q stderr=%q", out, ui.buf.String())
 	}
 }
+
+func TestTerminalChatPagedCatchUp(t *testing.T) {
+	for _, bridge := range []bool{true, false} {
+		t.Run(fmt.Sprintf("bridge=%t", bridge), func(t *testing.T) {
+			cli, out, ui := terminalFixture(t, []string{"chat"}, nil, func(p chatPeer, _ int) {
+				p.pushes("chat")
+				reply := func(cursorKey, cursor, body string) {
+					p.t.Helper()
+					req := p.read("chat.history")
+					var params map[string]json.RawMessage
+					if json.Unmarshal(req.Params, &params) != nil || (cursorKey != "" && string(params[cursorKey]) != fmt.Sprintf("%q", cursor)) {
+						p.t.Fatalf("unexpected history request: %s", req.Params)
+					}
+					if cursorKey == "beforeCursor" && (params["cursor"] != nil || params["knownState"] != nil) {
+						p.t.Fatalf("older page sent delta state: %s", req.Params)
+					}
+					p.ack(req, body)
+				}
+				reply("", "", `{"kind":"full","messages":[{"entry_id":"anchor","role":"assistant","text":"Anchor"}],"deltaCursor":"c0"}`)
+				reply("cursor", "c0", `{"kind":"full","messages":[{"entry_id":"new","role":"assistant","text":"New"}],"olderCursor":"p2","deltaCursor":"c1","stateRevision":{"inFlightRun":"head"}}`)
+				reply("beforeCursor", "p2", `{"kind":"full","messages":[{"entry_id":"middle","role":"assistant","text":"Middle"},{"entry_id":"new","role":"assistant","text":"New"}],"olderCursor":"p1","deltaCursor":"older"}`)
+				first := `{"entry_id":"anchor","role":"assistant","text":"Anchor"}`
+				if !bridge {
+					first = `{"entry_id":"replacement","role":"assistant","text":"Replacement"}`
+				}
+				reply("beforeCursor", "p1", `{"kind":"full","messages":[`+first+`,{"entry_id":"old","role":"assistant","text":"Old"}],"deltaCursor":"oldest"}`)
+				reply("cursor", "c1", `{"kind":"delta","messages":[],"deltaCursor":"c1"}`)
+				p.awaitExit()
+			})
+			cli.replay = true
+			if err := runFixture(t, cli, strings.NewReader("/resume\n/resume\n"), nil); err != nil {
+				t.Fatal(err)
+			}
+			want := "Anchor\nOld\nMiddle\nNew\n"
+			if !bridge {
+				want = "Anchor\nReplacement\nOld\nMiddle\nNew\n"
+			}
+			if out.String() != want || strings.Contains(ui.String(), "catch-up incomplete") == bridge {
+				t.Fatalf("stdout=%q stderr=%q", out, ui)
+			}
+		})
+	}
+}

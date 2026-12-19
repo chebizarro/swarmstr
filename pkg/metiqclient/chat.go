@@ -95,6 +95,7 @@ func (p *ChatPreview) Interrupt() {
 // Preserve the cursor and state revision together, and only for this session.
 type ChatHistory struct {
 	Kind, SessionKey, DeltaCursor string
+	OlderCursor                   string
 	Messages                      []json.RawMessage
 	StateRevision                 json.RawMessage
 	PendingInputs, InFlightRun    json.RawMessage
@@ -112,15 +113,29 @@ func (c *Client) ChatHistory(ctx context.Context, sessionKey string, previous *C
 
 // ChatHistoryPage uses an explicit history window; zero uses the server default.
 func (c *Client) ChatHistoryPage(ctx context.Context, sessionKey string, previous *ChatHistory, limit int) (ChatHistory, error) {
+	return c.chatHistoryPage(ctx, sessionKey, previous, limit, "")
+}
+
+// ChatHistoryBefore reads the older page indicated by a full reply's OlderCursor.
+// Keep the latest reply, not an older page, as the base for future deltas.
+func (c *Client) ChatHistoryBefore(ctx context.Context, sessionKey, olderCursor string, limit int) (ChatHistory, error) {
+	if olderCursor == "" {
+		return ChatHistory{}, fmt.Errorf("chat.history: older cursor required")
+	}
+	return c.chatHistoryPage(ctx, sessionKey, nil, limit, olderCursor)
+}
+
+func (c *Client) chatHistoryPage(ctx context.Context, sessionKey string, previous *ChatHistory, limit int, before string) (ChatHistory, error) {
 	if sessionKey == "" {
 		return ChatHistory{}, fmt.Errorf("chat.history: session key required")
 	}
 	params := struct {
-		SessionKey string          `json:"sessionKey"`
-		Limit      int             `json:"limit,omitempty"`
-		Cursor     string          `json:"cursor,omitempty"`
-		KnownState json.RawMessage `json:"knownState,omitempty"`
-	}{SessionKey: sessionKey, Limit: limit}
+		SessionKey   string          `json:"sessionKey"`
+		Limit        int             `json:"limit,omitempty"`
+		Cursor       string          `json:"cursor,omitempty"`
+		BeforeCursor string          `json:"beforeCursor,omitempty"`
+		KnownState   json.RawMessage `json:"knownState,omitempty"`
+	}{SessionKey: sessionKey, Limit: limit, BeforeCursor: before}
 	if c.features.ChatHistoryDelta && previous != nil && previous.SessionKey == sessionKey {
 		params.Cursor, params.KnownState = previous.DeltaCursor, previous.StateRevision
 	}
@@ -146,6 +161,9 @@ func (c *Client) ChatHistoryPage(ctx context.Context, sessionKey string, previou
 	}
 	if result.Kind == "delta" && (params.Cursor == "" || result.DeltaCursor == "") {
 		return ChatHistory{}, fmt.Errorf("chat.history: %w: delta without a cursor", ErrProtocol)
+	}
+	if before != "" && (result.Kind != "full" || len(result.Messages) == 0) {
+		return ChatHistory{}, fmt.Errorf("chat.history: %w: invalid older page", ErrProtocol)
 	}
 	result.SessionKey = sessionKey
 	return result, nil

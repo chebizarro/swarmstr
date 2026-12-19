@@ -107,7 +107,7 @@ func (h controlRPCHandler) chatHistory(ctx context.Context, in nostruntime.Contr
 	if h.deps.steeringMailboxes != nil {
 		mailbox = h.deps.steeringMailboxes.GetIfExists(req.SessionID)
 	}
-	return projectChatHistory(req, entries, mailbox.PendingFor(historyPrincipal(ctx, in)), h.deps.chatCancels.projectedChatRun(req.SessionID)), nil
+	return projectChatHistory(req, entries, mailbox.PendingFor(historyPrincipal(ctx, in)), h.deps.chatCancels.projectedChatRun(req.SessionID))
 }
 
 func historyDigest(value any) string {
@@ -126,9 +126,26 @@ func historyCursor(session string, entries []state.TranscriptEntryDoc) string {
 	}{session, entries})
 }
 
-func projectChatHistory(req methods.ChatHistoryRequest, entries []state.TranscriptEntryDoc, pending []autoreply.PendingSteeringInput, run *projectedChatRun) map[string]any {
+func historyBeforeCursor(session string, entries []state.TranscriptEntryDoc) string {
+	return "p1" + strings.TrimPrefix(historyCursor(session, entries), "m1")
+}
+
+func projectChatHistory(req methods.ChatHistoryRequest, entries []state.TranscriptEntryDoc, pending []autoreply.PendingSteeringInput, run *projectedChatRun) (map[string]any, error) {
 	if entries == nil {
 		entries = []state.TranscriptEntryDoc{}
+	}
+	if req.BeforeCursor != "" {
+		// Bind the page boundary including its first newer entry. Appends
+		// don't invalidate it; edits or branch changes at/before it do.
+		parts := strings.SplitN(req.BeforeCursor, ":", 3)
+		if len(req.BeforeCursor) > 96 || len(parts) != 3 || parts[0] != "p1" {
+			return nil, fmt.Errorf("chat.history: invalid beforeCursor")
+		}
+		n, err := strconv.Atoi(parts[1])
+		if err != nil || n <= 1 || n > len(entries) || req.BeforeCursor != historyBeforeCursor(req.SessionID, entries[:n]) {
+			return nil, fmt.Errorf("chat.history: stale beforeCursor; fetch the latest history again")
+		}
+		entries = entries[:n-1]
 	}
 	start := max(0, len(entries)-req.Limit)
 	delta := false
@@ -150,7 +167,12 @@ func projectChatHistory(req methods.ChatHistoryRequest, entries []state.Transcri
 	if delta {
 		out["kind"] = "delta"
 	} else {
-		out["entries"] = entries[:min(len(entries), req.Limit)]
+		if req.BeforeCursor == "" {
+			out["entries"] = entries[:min(len(entries), req.Limit)]
+		}
+		if start > 0 {
+			out["olderCursor"] = historyBeforeCursor(req.SessionID, entries[:start+1])
+		}
 	}
 	if !delta || req.KnownState.PendingInputs != rev.PendingInputs {
 		out["pendingInputs"] = pendingPage
@@ -158,5 +180,5 @@ func projectChatHistory(req methods.ChatHistoryRequest, entries []state.Transcri
 	if !delta || req.KnownState.InFlightRun != rev.InFlightRun {
 		out["inFlightRun"] = run
 	}
-	return methods.ApplyCompatResponseAliases(out)
+	return methods.ApplyCompatResponseAliases(out), nil
 }
