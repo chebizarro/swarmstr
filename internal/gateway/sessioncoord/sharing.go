@@ -180,14 +180,41 @@ func (s *Service) resolveRoleLocked(ctx context.Context, key string, doc state.S
 		// Shared-secret/no-auth solo deployments have no durable identity.
 		return RoleOwner
 	}
-	owner := s.ownerSubjectLocked(ctx, key, doc)
-	if owner == "" || owner == subject {
+	return sessionRole(doc, s.ownerSubjectLocked(ctx, key, doc), actor)
+}
+
+func sessionRole(doc state.SessionSharingDoc, owner string, actor Actor) string {
+	if actor.Admin {
+		return RoleAdmin
+	}
+	subject := strings.TrimSpace(actor.Subject)
+	if subject == "" || owner == "" || owner == subject {
 		return RoleOwner
 	}
 	if doc.HasMember(subject) {
 		return RoleMember
 	}
 	return RoleViewer
+}
+
+// AuthorizeSessionPatch uses the transaction's sharing and placement snapshot,
+// never the coordinator cache. Restricted sessions need a durable owner fence.
+func AuthorizeSessionPatch(doc state.SessionSharingDoc, placement state.SessionPlacementDoc, actor Actor) error {
+	owner := strings.TrimSpace(doc.OwnerSubject)
+	if owner == "" {
+		owner = strings.TrimSpace(placement.OwnerSubject)
+	}
+	visibility := normalizeVisibility(doc.Visibility)
+	if !actor.Admin && !isValidVisibility(visibility) {
+		return ErrForbidden
+	}
+	if !actor.Admin && visibility != VisibilityShared && (owner == "" || strings.TrimSpace(actor.Subject) == "") {
+		return ErrForbidden
+	}
+	if !canMutateSession(sessionRole(doc, owner, actor), visibility) {
+		return ErrForbidden
+	}
+	return nil
 }
 
 func canManageSharing(role string) bool {
@@ -585,6 +612,33 @@ func (s *Service) DropConnection(connectionID string) {
 // collaboration event stream during WS fanout. Non-collaboration events are
 // always allowed; admins see everything.
 func (s *Service) AllowEventDelivery(actor Actor, event string, payload any) bool {
+	if event == "sessions.changed" {
+		if change, ok := payload.(state.SessionChange); ok && !actor.Admin {
+			if s == nil || s.repo == nil {
+				return false
+			}
+			ctx := context.Background()
+			doc, err := s.repo.GetSession(ctx, change.SessionKey)
+			if err != nil {
+				return false
+			}
+			if incognito, _ := doc.Meta["incognito"].(bool); incognito {
+				return false
+			}
+			sharing, err := s.repo.GetSessionSharing(ctx, change.SessionKey)
+			if errors.Is(err, state.ErrNotFound) {
+				return true
+			}
+			if err != nil {
+				return false
+			}
+			if normalizeVisibility(sharing.Visibility) == VisibilityShared {
+				return true
+			}
+			placement, err := s.repo.GetSessionPlacement(ctx, change.SessionKey)
+			return (err == nil || errors.Is(err, state.ErrNotFound)) && AuthorizeSessionPatch(sharing, placement, actor) == nil
+		}
+	}
 	switch event {
 	case EventSessionSharing, EventSessionSuggestion, EventSessionTyping, EventSessionReaction:
 	default:
@@ -631,6 +685,17 @@ func (s *Service) AllowEventDelivery(actor Actor, event string, payload any) boo
 		return role != RoleViewer || visibility == VisibilityShared || visibility == VisibilitySuggest
 	}
 	return true
+}
+
+// BroadcastSessionChange publishes a committed outbox item without taking the
+// coordinator lock through WS fanout (which may read sharing state).
+func (s *Service) BroadcastSessionChange(change state.SessionChange) {
+	s.mu.Lock()
+	broadcast := s.broadcast
+	s.mu.Unlock()
+	if broadcast != nil {
+		broadcast("sessions.changed", change)
+	}
 }
 
 func collaborationEventScope(event string, payload any) (sessionKey, authorID string) {
