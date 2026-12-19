@@ -746,6 +746,12 @@ func TestBuildStdioCommandEnvFiltersBlankKeys(t *testing.T) {
 }
 
 func TestManagerBuildTransportMergesDynamicAuthHeaders(t *testing.T) {
+	requestHeaders := make(chan http.Header, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestHeaders <- r.Header.Clone()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
 	mgr := NewManager()
 	mgr.SetRemoteAuthHeaderProvider(func(_ context.Context, serverName string, cfg ServerConfig) (map[string]string, error) {
 		if serverName != "remote" || cfg.URL == "" {
@@ -756,7 +762,7 @@ func TestManagerBuildTransportMergesDynamicAuthHeaders(t *testing.T) {
 	transport, err := mgr.buildTransport(context.Background(), "remote", ServerConfig{
 		Enabled: true,
 		Type:    "http",
-		URL:     "https://mcp.example.com/http",
+		URL:     server.URL,
 		Headers: map[string]string{"X-Tenant": "tenant-a"},
 		OAuth:   &OAuthConfig{Enabled: true},
 	})
@@ -770,13 +776,7 @@ func TestManagerBuildTransportMergesDynamicAuthHeaders(t *testing.T) {
 	if streamable.HTTPClient == nil {
 		t.Fatalf("expected HTTP client with header transport")
 	}
-	requestHeaders := make(chan http.Header, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestHeaders <- r.Header.Clone()
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
-	req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+	req, err := http.NewRequest(http.MethodGet, streamable.Endpoint, nil)
 	if err != nil {
 		t.Fatalf("NewRequest error: %v", err)
 	}

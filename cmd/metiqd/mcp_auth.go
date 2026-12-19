@@ -437,7 +437,7 @@ func supportsRemoteOAuth(cfg mcppkg.ServerConfig) bool {
 			transport = "stdio"
 		}
 	}
-	return (transport == "sse" || transport == "http") && cfg.OAuth != nil && cfg.OAuth.Enabled
+	return (transport == "sse" || transport == "sse-legacy" || transport == "http") && cfg.OAuth != nil && cfg.OAuth.Enabled
 }
 
 func credentialExpiredSoon(cred secretspkg.MCPAuthCredential, skew time.Duration) bool {

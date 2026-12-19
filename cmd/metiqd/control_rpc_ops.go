@@ -327,7 +327,7 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
-		if _, isWS := gatewayws.PrincipalFromContext(ctx); isWS {
+		if _, isWS := gatewayws.PrincipalFromContext(ctx); isWS && !in.Internal {
 			out, err := h.runCronFromGateway(ctx, req)
 			return out, true, err
 		}

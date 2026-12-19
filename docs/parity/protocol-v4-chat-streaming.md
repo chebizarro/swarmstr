@@ -159,14 +159,14 @@ Ordinary redemption never overwrites a previously paired identity.
 
 ### Exact-run steering and retired inputs
 
-Set `gateway.sessionControl.steeringEnabled: true` to enable
+Set `extra.gateway.sessionControl.steeringEnabled: true` in the Metiq daemon config to enable
 `sessions.steerTarget` and `sessions.steerActive`. The target is a physical
 `sessionId` plus the current `runId`; a stale physical ID is rejected, and
 an ended or ambiguous run is not steerable. Supply an `idempotencyKey` for
 each input; conflicting reuse is rejected. Metiq's accepted receipt means
 durable admission to that run's mailbox, not that a model consumed the text.
 The mailbox only drains at model boundaries, and targeted input never falls
-back to a subsequent turn. On expiry or loss of the run's authority, unconsumed
+back to a subsequent turn. When a run settles or authority is lost, unconsumed
 inputs become retired and are never re-enqueued automatically.
 
 `chat.steerNow` identifies the submitted input by its client idempotency key

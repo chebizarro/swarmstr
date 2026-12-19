@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -173,6 +174,31 @@ func updateClawHubPlugin(ctx context.Context, p *ClawHubPlugin, installPath stri
 	}
 	// For archive-style plugins, update is equivalent to reinstall latest.
 	return installClawHubPlugin(ctx, p, installPath)
+}
+
+// stageSkill fetches the hosted, versioned ClawHub skill archive. Registry
+// metadata is not a trust decision; the caller verifies the pinned tree.
+func (c *ClawHubClient) stageSkill(ctx context.Context, tmp, slug, version string) (string, string, string, error) {
+	if !skillToken.MatchString(slug) || !skillToken.MatchString(version) || strings.EqualFold(version, "latest") {
+		return "", "", "", fmt.Errorf("ClawHub skill requires a slug and pinned version")
+	}
+	origin, err := publicSkillOrigin(c.baseURL)
+	if err != nil {
+		return "", "", "", err
+	}
+	ref := *origin
+	ref.Path = strings.TrimRight(ref.Path, "/") + "/api/v1/download"
+	ref.RawQuery = url.Values{"slug": {slug}, "version": {version}}.Encode()
+	download, err := DownloadURLWithOptions(ctx, ref.String(), DownloadOptions{})
+	if err != nil {
+		return "", "", "", err
+	}
+	defer removeFile(download.Path)
+	dir := filepath.Join(tmp, "clawhub-tree")
+	if err := extractZipLayout(download.Path, dir, false); err != nil {
+		return "", "", "", err
+	}
+	return dir, origin.String() + "#" + slug, version, nil
 }
 
 func removeFile(path string) {

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"metiq/internal/gateway/methods"
+	"metiq/internal/plugins/installer"
 	skillspkg "metiq/internal/skills"
 	"metiq/internal/store/state"
 )
@@ -240,7 +241,6 @@ func applySkillsBins(cfg state.ConfigDoc) map[string]any {
 	return map[string]any{"bins": bins}
 }
 
-
 var execCommandContext = exec.CommandContext
 
 // findInstallSpec searches the merged skill catalog for the install spec with the
@@ -260,6 +260,9 @@ func findInstallSpec(cfg state.ConfigDoc, agentID, name, installID string) (*ski
 		skillName := strings.ToLower(strings.TrimSpace(resolved.Skill.Manifest.Name))
 		if skillName != nameNorm && strings.ToLower(resolved.Skill.SkillKey) != nameNorm {
 			continue
+		}
+		if resolved.Disabled || resolved.BlockedByAllowlist || len(resolved.Missing.OS) != 0 {
+			return nil, nil, false
 		}
 		for _, spec := range resolved.Skill.InstallSpecs() {
 			if strings.ToLower(spec.ID) == idNorm {
@@ -409,6 +412,14 @@ func applySkillInstall(ctx context.Context, docsRepo *state.DocsRepository, conf
 		installCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
+		command, policyConfigured := os.LookupEnv(installer.SkillInstallPolicyEnv)
+		skill := resolved.Skill
+		if policyConfigured || skill.Provenance.Version != 0 {
+			request := installer.SkillInstallPolicyRequest{TargetName: skill.SkillKey, SourcePath: skill.BaseDir, Operation: "dependency", Provenance: skill.Provenance, Dependency: spec, NodeManager: installPrefs.NodeManager}
+			if err := installer.CheckSkillInstallPolicy(installCtx, command, request); err != nil {
+				return state.ConfigDoc{}, map[string]any{"ok": false, "message": "Skill dependency denied by before_install policy", "stdout": "", "stderr": err.Error(), "code": 1}, nil
+			}
+		}
 		outStr, errStr, exitCode, runErr := runInstallSpec(installCtx, *spec, installPrefs)
 		if runErr != nil {
 			installResult = map[string]any{

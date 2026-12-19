@@ -160,6 +160,7 @@ func (s *SlackPlugin) Connect(
 		signingSecret:  strings.TrimSpace(signingSecret),
 		defaultBlocks:  defaultBlocks,
 		onMessage:      onMessage,
+		seenMessages:   channels.NewSeenCache(),
 		done:           make(chan struct{}),
 		restScheduler:  channels.NewRESTScheduler(1, 1),
 	}
@@ -197,6 +198,7 @@ func HandleWebhook(channelID string, w http.ResponseWriter, r *http.Request) {
 const slackAPIBase = "https://slack.com/api"
 
 type slackBot struct {
+	seenMessages   *channels.SeenCache
 	mu             sync.Mutex
 	channelID      string
 	token          string
@@ -624,6 +626,9 @@ func (b *slackBot) processSlackEvent(event slackEvent) {
 		return
 	}
 	if text == "" && mediaURL == "" {
+		return
+	}
+	if event.Ts != "" && b.seenMessages != nil && b.seenMessages.Add(event.Ts) {
 		return
 	}
 	rawThreadID := strings.TrimSpace(event.ThreadTS)

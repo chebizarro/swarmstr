@@ -46,6 +46,11 @@ type ConversationMessage struct {
 }
 
 type Turn struct {
+	// SkillTools, when non-nil, further narrows the turn's existing authority.
+	SkillTools map[string]bool
+	// SkillCommand dispatches an explicit user invocation without a model call.
+	SkillCommand *ToolCall
+
 	SessionID string
 	// TurnID is an optional caller-supplied correlation identifier for
 	// observability. metiq maps Nostr event IDs into this field.
@@ -432,7 +437,14 @@ func (r *ProviderRuntime) ProcessTurn(ctx context.Context, turn Turn) (result Tu
 	if turn.Executor == nil {
 		turn.Executor = trackedTools
 	}
+	if turn.SkillTools != nil {
+		narrowSkillTurn(&turn)
+		trackedTools = turn.Executor
+	}
 	ctx = withDelegationTools(ctx, turn.Executor)
+	if turn.SkillCommand != nil {
+		return r.runSkillCommand(ctx, turn, nil)
+	}
 	gen, err := r.provider.Generate(ctx, turn)
 	if err != nil {
 		return TurnResult{Usage: providerUsageToTurnUsage(gen.Usage), Accounting: gen.Accounting}, turnCancellationCause(ctx, err)
@@ -483,7 +495,14 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 	if turn.Executor == nil {
 		turn.Executor = trackedTools
 	}
+	if turn.SkillTools != nil {
+		narrowSkillTurn(&turn)
+		trackedTools = turn.Executor
+	}
 	ctx = withDelegationTools(ctx, turn.Executor)
+	if turn.SkillCommand != nil {
+		return r.runSkillCommand(ctx, turn, onChunk)
+	}
 
 	emitStreamLifecycleRuntimeEvent(turn, RuntimeEventStreamStart, nil)
 	var gen ProviderResult

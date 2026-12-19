@@ -150,6 +150,13 @@ func (s targetedSteering) drain(ctx context.Context, run *projectedChatRun) []ag
 		}
 		var consumed string
 		commit := func(authorized bool) error {
+			if authorized {
+				doc, err := s.docs.GetSession(ctx, key)
+				if err != nil && !errors.Is(err, state.ErrNotFound) {
+					return err
+				}
+				authorized = err == nil && !boolMeta(doc.Meta, "deleted")
+			}
 			_, err := s.sessions.WithSessionID(key, id, func(entry state.SessionEntry) error {
 				s.runs.mu.Lock()
 				defer s.runs.mu.Unlock()

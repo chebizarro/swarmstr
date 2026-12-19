@@ -1,12 +1,19 @@
 package skills
 
 import (
-	"sort"
+	"runtime"
+	"slices"
 	"strings"
 )
 
 // Manifest is a parsed SKILL.md or legacy YAML skill manifest.
 type Manifest struct {
+	AllowedTools    []string `yaml:"allowed-tools"`
+	Paths           []string `yaml:"paths"`
+	CommandDispatch string   `yaml:"command-dispatch"`
+	CommandTool     string   `yaml:"command-tool"`
+	CommandArgMode  string   `yaml:"command-arg-mode"`
+
 	// Name is the human-readable skill name.  Defaults to directory/file base name.
 	Name string `yaml:"name"`
 
@@ -152,6 +159,8 @@ type LegacyInstallStep struct {
 // Skill is a fully resolved skill: manifest + filesystem metadata + requirement check.
 // Skill is a fully resolved skill: manifest + filesystem metadata + requirement check.
 type Skill struct {
+	Provenance InstallRecord
+
 	// SkillKey is the unique identifier (directory name for SKILL.md; file base for .yaml).
 	SkillKey string
 
@@ -192,29 +201,16 @@ func (s *Skill) IsEnabled() bool {
 // EffectiveRequirements returns the unified requirements from either the
 // OpenClaw metadata block (SKILL.md) or the legacy Requirements field (.yaml).
 func (s *Skill) EffectiveRequirements() Requirements {
-	if oc := s.openClawMeta(); oc != nil && oc.Requires != nil {
-		r := oc.Requires
-		req := Requirements{
-			Bins:    r.Bins,
-			AnyBins: r.AnyBins,
-			Env:     r.Env,
-			Config:  r.Config,
+	req := s.Manifest.Requirements
+	if oc := s.openClawMeta(); oc != nil {
+		if r := oc.Requires; r != nil {
+			req = Requirements{Bins: r.Bins, AnyBins: r.AnyBins, Env: r.Env, Config: r.Config, OS: r.OS}
 		}
-		// Merge OS from requires and top-level openclaw.os.
-		osSet := map[string]struct{}{}
-		for _, v := range r.OS {
-			osSet[v] = struct{}{}
+		if len(oc.OS) > 0 {
+			req.OS = oc.OS
 		}
-		for _, v := range oc.OS {
-			osSet[v] = struct{}{}
-		}
-		for v := range osSet {
-			req.OS = append(req.OS, v)
-		}
-		sort.Strings(req.OS)
-		return req
 	}
-	return s.Manifest.Requirements
+	return req
 }
 
 // Emoji returns the display emoji (from OpenClaw metadata or empty string).
@@ -232,6 +228,9 @@ func (s *Skill) InstallSpecs() []InstallSpec {
 	if oc := s.openClawMeta(); oc != nil {
 		specs := make([]InstallSpec, 0, len(oc.Install))
 		for _, spec := range oc.Install {
+			if len(spec.OS) != 0 && !slices.ContainsFunc(spec.OS, func(name string) bool { return normalizeSkillOS(name) == runtime.GOOS }) {
+				continue
+			}
 			if normalized, ok := normalizeAndValidateInstallSpec(spec); ok {
 				specs = append(specs, normalized)
 			}
