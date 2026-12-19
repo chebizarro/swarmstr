@@ -9,11 +9,6 @@
     return button;
   }
 
-  async function panelCall(method, params, signal) {
-    if (!gatewayMethodAdvertised(method)) throw { code: 'UNSUPPORTED' };
-    return callMethod(method, params, signal);
-  }
-
   function operatorForm(host, label, method, fields, params, render, current, signal, confirmation) {
     const inputs = fields.map(([key, title, required, tag]) => {
       const input = document.createElement(tag || 'input');
@@ -30,7 +25,7 @@
       busy = button.disabled = true;
       status.textContent = 'Loading…';
       try {
-        const reply = await panelCall(method, values, signal);
+        const reply = await operatorCall(method, values, signal);
         if (!current()) return;
         status.textContent = '';
         render(status, reply || {}, values, request);
@@ -158,7 +153,7 @@
         state.release = () => {
           state.release = null;
           frame.remove();
-          panelCall('sessions.files.preview.release', { sessionKey, path, messageEntryId, previewId: res.previewId }).catch(() => {});
+          operatorCall('sessions.files.preview.release', { sessionKey, path, messageEntryId, previewId: res.previewId }).catch(() => {});
         };
         panelButton(node, 'Close preview', () => { state.release?.(); node.textContent = 'Preview closed.'; });
       }, current, signal);
@@ -186,7 +181,7 @@
           panelButton(row, 'Recover into composer', async () => {
             if (!current()) return;
             try {
-              const reply = await panelCall('chat.pendingInputs.own', { sessionKey: sid, inputId: item.id }, signal);
+              const reply = await operatorCall('chat.pendingInputs.own', { sessionKey: sid, inputId: item.id }, signal);
               if (current() && typeof reply?.text === 'string') {
                 if (input.value && !window.confirm('Replace the current draft?')) return;
                 input.value = reply.text;
@@ -197,7 +192,7 @@
           panelButton(row, 'Dismiss input', async () => {
             if (!current() || !window.confirm('Permanently dismiss this retired input?')) return;
             try {
-              await panelCall('chat.pendingInputs.dismiss', { sessionKey: sid, sessionId: res.sessionId, inputIds: [item.id] }, signal);
+              await operatorCall('chat.pendingInputs.dismiss', { sessionKey: sid, sessionId: res.sessionId, inputIds: [item.id] }, signal);
               if (current()) state.pending.refresh();
             } catch (err) { if (current()) row.append(operatorError(err)); }
           });
@@ -225,7 +220,7 @@
           panelButton(node, 'Request immediate admission', async () => {
             if (!current()) return;
             try {
-              const reply = await panelCall('chat.steerNow', {
+              const reply = await operatorCall('chat.steerNow', {
                 sessionKey: sid, sessionId: values.sessionId, runId: res.inputId,
               }, signal);
               if (current()) {

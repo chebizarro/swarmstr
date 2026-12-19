@@ -65,9 +65,9 @@
     return connected ? 'Request failed.' : 'Gateway disconnected.';
   }
 
-  function operatorCall(view, method, params) {
+  function operatorCall(method, params, signal) {
     if (!gatewayMethodAdvertised(method)) return Promise.reject({ code: 'UNSUPPORTED' });
-    return callMethod(method, params, view.controller.signal);
+    return callMethod(method, params, signal);
   }
 
   function operatorFields(record, fields) {
@@ -104,7 +104,7 @@
     button.addEventListener('click', async () => {
       button.disabled = true;
       try {
-        const result = await operatorCall(view, 'canvas.get', { id: record.id });
+        const result = await operatorCall('canvas.get', { id: record.id }, view.controller.signal);
         if (view === operatorView && result && result.canvas) renderCanvasContent(row, result.canvas);
       } catch (error) {
         if (view === operatorView) { row.append(operatorError(error)); button.disabled = false; }
@@ -124,7 +124,7 @@
         params = { query: view.query, limit: 25 };
       }
       try {
-        if (!replies.has(method)) replies.set(method, operatorCall(view, method, params || {}));
+        if (!replies.has(method)) replies.set(method, operatorCall(method, params || {}, view.controller.signal));
         const result = await replies.get(method);
         if (view !== operatorView) return;
         card.textContent = '';
