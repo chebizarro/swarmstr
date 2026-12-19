@@ -34,12 +34,13 @@ type ConnectDevice struct {
 }
 
 type ConnectAuth struct {
-	ApprovalRuntimeToken      string `json:"approvalRuntimeToken,omitempty"`
-	AgentRuntimeIdentityToken string `json:"agentRuntimeIdentityToken,omitempty"`
-	Token                     string `json:"token,omitempty"`
-	DeviceToken               string `json:"deviceToken,omitempty"`
-	Password                  string `json:"password,omitempty"`
-	Nonce                     string `json:"nonce,omitempty"`
+	BootstrapToken            *string `json:"bootstrapToken,omitempty"`
+	ApprovalRuntimeToken      string  `json:"approvalRuntimeToken,omitempty"`
+	AgentRuntimeIdentityToken string  `json:"agentRuntimeIdentityToken,omitempty"`
+	Token                     string  `json:"token,omitempty"`
+	DeviceToken               string  `json:"deviceToken,omitempty"`
+	Password                  string  `json:"password,omitempty"`
+	Nonce                     string  `json:"nonce,omitempty"`
 }
 
 type ConnectParams struct {

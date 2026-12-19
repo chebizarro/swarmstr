@@ -103,9 +103,10 @@ type RuntimeOptions struct {
 	// AfterResponse runs after a request response frame has been written. It is
 	// used by the first-run onboarding runtime to transition into normal startup
 	// only after setup.activate has received its acknowledgement.
-	AfterResponse       func(context.Context, protocol.RequestFrame, bool)
-	ValidateDeviceToken DeviceTokenValidator
-	OnDisconnect        func(context.Context, ConnectionInfo)
+	AfterResponse        func(context.Context, protocol.RequestFrame, bool)
+	ValidateDeviceToken  DeviceTokenValidator
+	RedeemBootstrapToken func(context.Context, protocol.ConnectParams) (string, error)
+	OnDisconnect         func(context.Context, ConnectionInfo)
 	// StartupReady reports whether sidecar-backed methods may be dispatched.
 	// Nil means ready, which matches runtimes started after daemon initialization.
 	StartupReady func() bool
@@ -613,29 +614,45 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	decision := r.evaluateAuth(req, connect)
-	if !decision.OK {
-		_ = writeFrame(req.Context(), conn, map[string]any{
-			"type":  protocol.FrameTypeResponse,
-			"id":    reqFrame.ID,
-			"ok":    false,
-			"error": protocol.NewError(protocol.ErrorCodeInvalidRequest, "unauthorized", map[string]any{"reason": decision.Reason, "code": decision.Code}),
-		})
-		_ = conn.Close(websocket.StatusPolicyViolation, "unauthorized")
-		return
-	}
+	var decision authDecision
+	var issuedToken string
+	if connect.Auth.BootstrapToken != nil {
+		var shape *protocol.ErrorShape
+		decision, issuedToken, shape = r.redeemBootstrapConnect(handshakeCtx, req, connect, nonce)
+		if shape != nil {
+			_ = writeFrame(req.Context(), conn, map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": shape})
+			_ = conn.Close(websocket.StatusPolicyViolation, "bootstrap pairing rejected")
+			return
+		}
+	} else {
+		decision = r.evaluateAuth(req, connect)
+		if !decision.OK {
+			_ = writeFrame(req.Context(), conn, map[string]any{
+				"type":  protocol.FrameTypeResponse,
+				"id":    reqFrame.ID,
+				"ok":    false,
+				"error": protocol.NewError(protocol.ErrorCodeInvalidRequest, "unauthorized", map[string]any{"reason": decision.Reason, "code": decision.Code}),
+			})
+			_ = conn.Close(websocket.StatusPolicyViolation, "unauthorized")
+			return
+		}
 
-	if err := r.validateDevicePolicy(req, connect, nonce, decision); err != nil {
-		_ = writeFrame(req.Context(), conn, map[string]any{
-			"type":  protocol.FrameTypeResponse,
-			"id":    reqFrame.ID,
-			"ok":    false,
-			"error": err,
-		})
-		_ = conn.Close(websocket.StatusPolicyViolation, "device policy")
-		return
+		if err := r.validateDevicePolicy(req, connect, nonce, decision); err != nil {
+			_ = writeFrame(req.Context(), conn, map[string]any{
+				"type":  protocol.FrameTypeResponse,
+				"id":    reqFrame.ID,
+				"ok":    false,
+				"error": err,
+			})
+			_ = conn.Close(websocket.StatusPolicyViolation, "device policy")
+			return
+		}
 	}
 	principal := r.controlPrincipal(req, connect, decision)
+	if issuedToken != "" {
+		principal.Method = "device-token"
+	}
+	connect.Auth = nil // Credentials are handshake-only.
 
 	c := &client{
 		id:              connID,
@@ -677,9 +694,10 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		},
 		Snapshot: r.snapshot(),
 		Auth: &protocol.HelloAuth{
-			Role:       principal.Role,
-			Scopes:     append([]string{}, principal.Scopes...),
-			IssuedAtMS: time.Now().UnixMilli(),
+			Role:        principal.Role,
+			Scopes:      append([]string{}, principal.Scopes...),
+			IssuedAtMS:  time.Now().UnixMilli(),
+			DeviceToken: issuedToken,
 		},
 		Policy: protocol.HelloPolicy{
 			MaxPayload:       int(r.opts.MaxPayloadSize),
@@ -961,14 +979,15 @@ type authDecision struct {
 }
 
 type ControlPrincipal struct {
-	Authenticated      bool
-	PubKey             string
-	Subject            string
-	Method             string
-	Role               string
-	Scopes             []string
-	ScopesEnforced     bool
-	DeviceCredentialID string `json:"-"`
+	Authenticated            bool
+	PubKey                   string
+	Subject                  string
+	Method                   string
+	Role                     string
+	Scopes                   []string
+	ScopesEnforced           bool
+	DeviceCredentialID       string `json:"-"`
+	SharedTokenAuthenticated bool   `json:"-"`
 }
 
 type controlPrincipalContextKey struct{}
@@ -1083,13 +1102,14 @@ func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams
 
 func (r *Runtime) controlPrincipal(req *http.Request, connect protocol.ConnectParams, auth authDecision) ControlPrincipal {
 	principal := ControlPrincipal{
-		Authenticated:      auth.OK,
-		Method:             auth.Method,
-		Role:               normalizedConnectRole(nonEmpty(auth.Role, connect.Role)),
-		Scopes:             append([]string{}, auth.Scopes...),
-		ScopesEnforced:     auth.ScopesEnforced,
-		Subject:            strings.TrimSpace(auth.Subject),
-		DeviceCredentialID: auth.CredentialID,
+		Authenticated:            auth.OK,
+		Method:                   auth.Method,
+		Role:                     normalizedConnectRole(nonEmpty(auth.Role, connect.Role)),
+		Scopes:                   append([]string{}, auth.Scopes...),
+		ScopesEnforced:           auth.ScopesEnforced,
+		Subject:                  strings.TrimSpace(auth.Subject),
+		DeviceCredentialID:       auth.CredentialID,
+		SharedTokenAuthenticated: auth.Method == "token",
 	}
 	if strings.EqualFold(strings.TrimSpace(auth.Method), "none") {
 		principal.Authenticated = false
@@ -1100,7 +1120,7 @@ func (r *Runtime) controlPrincipal(req *http.Request, connect protocol.ConnectPa
 		principal.Subject = user
 		return principal
 	}
-	if hasNostrAuthorizationHeader(req) {
+	if auth.Method != "bootstrap-token" && hasNostrAuthorizationHeader(req) {
 		if nip98 := policy.AuthenticateControlCall(req, nil, r.opts.HandshakeTTL); nip98.Authenticated {
 			principal.Authenticated = true
 			principal.PubKey = strings.ToLower(strings.TrimSpace(nip98.CallerPubKey))
@@ -1157,7 +1177,7 @@ func (r *Runtime) validateDevicePolicy(req *http.Request, connect protocol.Conne
 	}
 	isControlUI := strings.EqualFold(strings.TrimSpace(connect.Client.ID), "control-ui")
 	isLocalClient := isLoopbackRemote(clientIP(req.RemoteAddr)) && isLocalOrigin(req.Header.Get("Origin"))
-	requireDevice := role == "node"
+	requireDevice := role == "node" || auth.Method == "bootstrap-token"
 	if isControlUI && !isLocalClient && !r.opts.AllowInsecureControlUI && auth.Method != "trusted-proxy" {
 		requireDevice = true
 	}

@@ -19,9 +19,13 @@ func DeviceIDFromRawPublicKey(raw []byte) string {
 func DeviceAuthPayloadV3(device *ConnectDevice, connect ConnectParams, role string) string {
 	var credential string
 	if auth := connect.Auth; auth != nil {
-		for _, value := range []string{auth.Token, auth.DeviceToken, auth.Password} {
-			if credential = strings.TrimSpace(value); credential != "" {
-				break
+		if auth.BootstrapToken != nil {
+			credential = *auth.BootstrapToken
+		} else {
+			for _, value := range []string{auth.Token, auth.DeviceToken, auth.Password} {
+				if credential = strings.TrimSpace(value); credential != "" {
+					break
+				}
 			}
 		}
 	}

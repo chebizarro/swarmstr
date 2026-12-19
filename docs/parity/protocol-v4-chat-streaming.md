@@ -104,3 +104,37 @@ CLI clients continue to negotiate 1–4; the native client defaults to 4–4.
 `approvalRuntimeToken` and `agentRuntimeIdentityToken` are recognized string
 fields in connect auth but are ignored and diagnosed without logging values.
 They are not credentials; other unknown auth fields still fail strict decode.
+
+## First-run device pairing (Metiq D8)
+
+An authorized WebSocket `operator.admin` can call `device.pair.code` with
+`{"scopes":["operator.read","operator.write"]}`. The reply contains `code`,
+`expiresAtMs`, and `scopes`. The code is a bearer credential: display it only to
+the intended recipient and never log it. This is Metiq's issuance API, not the
+pinned upstream short-code request/decision RPC.
+
+For local first run, a signed device connecting over loopback with the existing
+shared token may issue a code for **its own device identity only**, without a
+preexisting control-ACL entry for that device. Loopback alone grants nothing.
+Remote code issuers need existing control authorization and admin scope. An
+issuer cannot delegate any scope it does not hold.
+
+Redeem by reconnecting with the same v3 signed device challenge format, using
+`auth.bootstrapToken` as the sole credential and signing a nonempty subset of
+the issued scopes. Codes expire after ten minutes or at daemon restart; one
+verified redemption atomically claims the code even if subsequent pairing
+persistence fails. The server returns the issued credential as
+`hello-ok.auth.deviceToken` only after persisting the new device. Subsequent
+connections use `auth.deviceToken`; they do not re-deliver it. This does not
+change the existing control ACL for ordinary RPCs.
+
+In `pkg/metiqclient`, set `Credentials.BootstrapToken`, supply a
+`DeviceSigner`, and provide `StoreDeviceToken` to write the credential to the
+native vault before `Dial` returns. Use TLS for remote pairing; do not place
+either credential in a URL.
+
+If the vault write or credential delivery fails after the server commits, the
+code is still spent. An authorized operator can recover by rotating that
+device's token with `device.token.rotate` and handing it over securely, or by
+removing the device with `device.pair.remove` and issuing a fresh pairing code.
+Ordinary redemption never overwrites a previously paired identity.

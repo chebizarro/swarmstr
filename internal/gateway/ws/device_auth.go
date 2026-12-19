@@ -19,6 +19,9 @@ func verifyDeviceSignatureForConnect(device *protocol.ConnectDevice, connect pro
 	if verifyDeviceSignature(device.PublicKey, payloadV3, device.Signature) {
 		return true
 	}
+	if connect.Auth != nil && connect.Auth.BootstrapToken != nil {
+		return false
+	}
 	payloadV2 := buildDeviceAuthPayloadV2(device, connect, role, token)
 	return verifyDeviceSignature(device.PublicKey, payloadV2, device.Signature)
 }

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1075,5 +1076,48 @@ func TestConnectToleratesUnknownAuthTokens(t *testing.T) {
 				t.Fatalf("connect response: %#v", response)
 			}
 		})
+	}
+}
+
+func TestBootstrapConnectRejectsMixedCredentialsAndMissingProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var redemptions atomic.Int64
+	r, err := Start(ctx, RuntimeOptions{Addr: "127.0.0.1:0", Token: "shared", RedeemBootstrapToken: func(context.Context, protocol.ConnectParams) (string, error) {
+		redemptions.Add(1)
+		return "should-not-be-issued", nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Shutdown(ctx)
+	for _, mixed := range []bool{false, true} {
+		conn := dialWS(t, ctx, "http://"+r.Addr()+"/ws")
+		nonce := readChallengeNonce(t, ctx, conn)
+		token := "fixture-code"
+		params := protocol.ConnectParams{
+			MinProtocol: 1, MaxProtocol: 4, Role: "operator", Scopes: []string{"operator.read"},
+			Client: protocol.ConnectClient{ID: "fixture", Version: "test", Platform: "test", Mode: "app"},
+			Auth:   &protocol.ConnectAuth{BootstrapToken: &token, Nonce: nonce},
+		}
+		if mixed {
+			params.Auth.Token = "shared"
+			key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+			pub := key.Public().(ed25519.PublicKey)
+			params.Device = &protocol.ConnectDevice{
+				ID: protocol.DeviceIDFromRawPublicKey(pub), PublicKey: base64.RawURLEncoding.EncodeToString(pub),
+				Nonce: nonce, SignedAt: time.Now().UnixMilli(),
+			}
+			params.Device.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(protocol.DeviceAuthPayloadV3(params.Device, params, params.Role))))
+		}
+		writeJSON(t, ctx, conn, map[string]any{"type": "req", "id": "connect", "method": "connect", "params": params})
+		response := readUntilResponse(t, ctx, conn)
+		conn.CloseNow()
+		if response["ok"] != false {
+			t.Fatalf("invalid bootstrap connect: mixed=%v", mixed)
+		}
+	}
+	if redemptions.Load() != 0 {
+		t.Fatal("invalid handshake reached redemption")
 	}
 }

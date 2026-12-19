@@ -225,6 +225,7 @@ var adminDispatchRegistry = []struct {
 		MethodNodePairReject,
 		MethodNodePairRemove,
 		MethodNodePairVerify,
+		MethodDevicePairCode,
 		MethodDevicePairList,
 		MethodDevicePairApprove,
 		MethodDevicePairReject,

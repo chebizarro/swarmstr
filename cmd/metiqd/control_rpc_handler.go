@@ -31,6 +31,7 @@ import (
 	terminalpkg "metiq/internal/gateway/terminal"
 	userprofilespkg "metiq/internal/gateway/userprofiles"
 	worktreespkg "metiq/internal/gateway/worktrees"
+	gatewayws "metiq/internal/gateway/ws"
 	hookspkg "metiq/internal/hooks"
 	mediapkg "metiq/internal/media"
 	"metiq/internal/memory"
@@ -180,6 +181,11 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 	method := strings.TrimSpace(in.Method)
 	if isSetupMethod(method) {
 		return h.handleSetupRPC(ctx, in, method)
+	}
+	if method == methods.MethodDevicePairCode {
+		if p, ok := gatewayws.PrincipalFromContext(ctx); ok && localDeviceBootstrapIssuer(ctx, p) {
+			return h.issueDevicePairCode(ctx, in)
+		}
 	}
 	cfg := configState.Get()
 	internal := in.Internal
