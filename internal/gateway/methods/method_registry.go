@@ -347,6 +347,7 @@ var adminDispatchRegistry = []struct {
 		MethodSessionsSpawn,
 		MethodSessionVisibilitySet,
 		MethodSessionMembersList,
+		MethodSessionMembersListEvidence,
 		MethodSessionMembersAdd,
 		MethodSessionMembersRemove,
 		MethodSessionsObserverVisibility,

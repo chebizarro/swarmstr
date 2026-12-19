@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"metiq/internal/gateway/methods"
@@ -144,7 +145,7 @@ func (h controlRPCHandler) handleSessionCollabRPC(ctx context.Context, in nostru
 	_ = cfg
 	coordinator := h.deps.sessionCoordinator
 	switch method {
-	case methods.MethodSessionVisibilitySet, methods.MethodSessionMembersList,
+	case methods.MethodSessionVisibilitySet, methods.MethodSessionMembersList, methods.MethodSessionMembersListEvidence,
 		methods.MethodSessionMembersAdd, methods.MethodSessionMembersRemove,
 		methods.MethodSessionsObserverVisibility,
 		methods.MethodSessionSuggestionsAdd, methods.MethodSessionSuggestionsList,
@@ -172,13 +173,24 @@ func (h controlRPCHandler) handleSessionCollabRPC(ctx context.Context, in nostru
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: map[string]any{"ok": true, "sessionKey": req.SessionKey, "visibility": visibility}}, true, nil
-	case methods.MethodSessionMembersList:
+	case methods.MethodSessionMembersList, methods.MethodSessionMembersListEvidence:
 		req, err := methods.DecodeSessionMembersListParams(in.Params)
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		if req, err = req.Normalize(); err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if method == methods.MethodSessionMembersListEvidence {
+			principal, isWS := gatewayws.PrincipalFromContext(ctx)
+			if (isWS && !principal.Authenticated) || (!isWS && !in.Authenticated && !in.Internal) {
+				return nostruntime.ControlRPCResult{}, true, fmt.Errorf("forbidden: membership evidence requires authentication")
+			}
+			result, err := coordinator.MembersEvidence(ctx, req.SessionKey, req.AgentID, actor)
+			if err != nil {
+				return nostruntime.ControlRPCResult{}, true, err
+			}
+			return nostruntime.ControlRPCResult{Result: result}, true, nil
 		}
 		result, err := coordinator.Members(ctx, req.SessionKey, actor)
 		if err != nil {

@@ -349,6 +349,7 @@ var exactMethodScopes = map[string]string{
 	MethodSessionsGroupsList:          protocol.MethodScopeOperatorRead,
 	MethodSessionVisibilitySet:        protocol.MethodScopeOperatorWrite,
 	MethodSessionMembersList:          protocol.MethodScopeOperatorRead,
+	MethodSessionMembersListEvidence:  protocol.MethodScopeOperatorRead,
 	MethodSessionMembersAdd:           protocol.MethodScopeOperatorWrite,
 	MethodSessionMembersRemove:        protocol.MethodScopeOperatorWrite,
 	MethodSessionsObserverVisibility:  protocol.MethodScopeOperatorRead,

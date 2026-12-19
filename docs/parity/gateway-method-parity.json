@@ -14,9 +14,9 @@
     "openclaw_defined_count": 589,
     "openclaw_method_count": 562,
     "hidden_method_count": 27,
-    "implemented": 321,
+    "implemented": 322,
     "partial": 0,
-    "missing": 241,
+    "missing": 240,
     "triage_category_counts": {
       "accepted-deviation": 49,
       "implement": 508,
@@ -3347,7 +3347,8 @@
     },
     {
       "method": "session.members.listEvidence",
-      "status": "missing",
+      "status": "implemented",
+      "metiq_method": "session.members.listEvidence",
       "notes": "",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
