@@ -1,6 +1,6 @@
 {"generation":1,"side":"server","op":"push","event":"connect.challenge","payload":{"nonce":"trace-challenge","ts":1000}}
 {"generation":1,"side":"server","op":"expect","method":"connect","id":"connect"}
-{"generation":1,"side":"server","op":"hello","id":"connect","events":["exec.approval.requested"],"scopes":["operator.read"]}
+{"generation":1,"side":"server","op":"hello","id":"connect","events":["exec.approval.requested"],"scopes":["operator.read","operator.approvals"]}
 {"generation":1,"side":"server","op":"expect","method":"events.subscribe","id":"subscribe","params":{"events":["exec.approval.requested"]}}
 {"generation":1,"side":"server","op":"reply","id":"subscribe","payload":{"events":["exec.approval.requested"]}}
 {"generation":1,"side":"server","op":"expect","method":"sessions.list","id":"sessions"}
@@ -8,7 +8,7 @@
 {"generation":1,"side":"server","op":"expect","method":"exec.approval.list","id":"approvals"}
 {"generation":1,"side":"server","op":"reply","id":"approvals","payload":[{"id":"approval-1","ts_ms":1000,"status":"pending","kind":"exec","allowedDecisions":["allow-once","deny"],"expiresAtMs":5000}]}
 {"generation":1,"side":"server","op":"reply","id":"sessions","payload":{"sessions":[]}}
-{"side":"client","op":"dial","scopes":["operator.read"]}
+{"side":"client","op":"dial","scopes":["operator.read","operator.approvals"]}
 {"side":"client","op":"subscribe","events":["exec.approval.requested"]}
 {"side":"client","op":"start","id":"sessions","method":"sessions.list"}
 {"side":"client","op":"seen","id":"sessions"}
