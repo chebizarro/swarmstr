@@ -763,6 +763,11 @@
         "cursor": {
           "type": "string"
         },
+        "beforeCursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        },
         "knownState": {
           "type": "object",
           "properties": {
@@ -1787,6 +1792,11 @@
           "type": "string",
           "minLength": 1,
           "pattern": "\\S"
+        },
+        "olderCursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
         },
         "stateRevision": {
           "type": "object",

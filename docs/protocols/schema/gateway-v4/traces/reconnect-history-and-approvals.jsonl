@@ -13,7 +13,9 @@
 {"generation":2,"side":"server","op":"push","event":"exec.approval.requested","payload":{"id":"approval-1","ts_ms":1000}}
 {"generation":2,"side":"server","op":"reply","id":"subscribe","payload":{"events":["chat","exec.approval.requested"]}}
 {"generation":2,"side":"server","op":"expect","method":"chat.history","id":"history","params":{"sessionKey":"session"}}
-{"generation":2,"side":"server","op":"reply","id":"history","payload":{"kind":"full","sessionKey":"session","messages":[{"text":"published"}],"deltaCursor":"c1","stateRevision":{"pendingInputs":"r1"}}}
+{"generation":2,"side":"server","op":"reply","id":"history","payload":{"kind":"full","sessionKey":"session","messages":[{"text":"published"}],"olderCursor":"p1","deltaCursor":"c1","stateRevision":{"pendingInputs":"r1"}}}
+{"generation":2,"side":"server","op":"expect","method":"chat.history","id":"older","params":{"sessionKey":"session","beforeCursor":"p1","limit":1}}
+{"generation":2,"side":"server","op":"reply","id":"older","payload":{"kind":"full","sessionKey":"session","messages":[{"entry_id":"earlier","text":"earlier"}],"deltaCursor":"c0"}}
 {"generation":2,"side":"server","op":"expect","method":"exec.approval.list","id":"list"}
 {"generation":2,"side":"server","op":"reply","id":"list","payload":[{"id":"approval-1","ts_ms":1000,"status":"pending","kind":"exec","allowedDecisions":["allow-once","deny"],"expiresAtMs":5000}]}
 {"generation":2,"side":"server","op":"expect","method":"chat.history","id":"delta","params":{"sessionKey":"session","cursor":"c1","knownState":{"pendingInputs":"r1"}}}
@@ -28,6 +30,7 @@
 {"side":"client","op":"stale"}
 {"side":"client","op":"subscribe","events":["chat","exec.approval.requested"]}
 {"side":"client","op":"history","session":"session","kind":"full","count":1}
+{"side":"client","op":"call","method":"chat.history","params":{"sessionKey":"session","beforeCursor":"p1","limit":1},"payload":{"kind":"full","sessionKey":"session","messages":[{"entry_id":"earlier","text":"earlier"}],"deltaCursor":"c0"}}
 {"side":"client","op":"call","method":"exec.approval.list","payload":[{"id":"approval-1","ts_ms":1000,"status":"pending","kind":"exec","allowedDecisions":["allow-once","deny"],"expiresAtMs":5000}]}
 {"side":"client","op":"event","event":"exec.approval.requested","payload":{"id":"approval-1","ts_ms":1000}}
 {"side":"client","op":"history","session":"session","kind":"delta","count":1}

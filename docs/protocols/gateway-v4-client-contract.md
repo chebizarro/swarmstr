@@ -135,12 +135,24 @@ storage format and is not a gateway frame or authorization grant.
 |---|---|---|
 | `events.subscribe`, `events.unsubscribe` | `{events:[name...]}` | `{events:[name...]}`; changes this connection's subscription |
 | `chat.send` | `{to,text,idempotency_key?,run_id?,attachments?}` | Acknowledges DM publication; not a terminal or proof of a local agent run |
-| `chat.history` | `{sessionKey,limit?,cursor?,knownState?}` | Full or delta history with cursor, activity and optional state projections |
+| `chat.history` | `{sessionKey,limit?,cursor?,knownState?,beforeCursor?}` | Latest full or delta history, or an older transcript page |
 | `chat.abort` | `{session_id}` | `{ok,aborted,aborted_count,...}`; **never omit the session selector** in a native client |
 | `sessions.list` | Optional filters in schema | Object with `sessions` rows, including their `key` |
 | `exec.approval.list` | `{}` | Array of pending approval summaries |
 | `exec.approval.resolve` | `{id,decision,reason?}` | Resolve using an advertised decision; re-list on uncertainty |
 | `device.pair.code` | `{scopes:[...]}` | Authorized code issuance, described above |
+
+A full `chat.history` reply returns the latest `limit` messages in transcript
+order (default 50, maximum 500). If older messages remain, it includes an
+opaque `olderCursor`. To fetch the preceding page on the same session's active
+path, send it as `beforeCursor` without `cursor` or `knownState`. The returned
+full page excludes the boundary entry; follow its `olderCursor` until it is
+absent. Older pages use `messages`, not the legacy `entries` projection.
+Keep the **latest** reply's `deltaCursor` and `stateRevision` for subsequent
+live reconciliation; older pages must not replace that checkpoint.
+Appends don't invalidate an older cursor, but a changed prefix or a different
+session rejects it. After rejection, obtain a fresh latest page before paging
+again. Servers without paging support omit `olderCursor`.
 
 Treat the schema as the canonical v4 client subset, not an exact transcript of
 every legacy decoder. For example, the server accepts positional requests

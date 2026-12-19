@@ -207,7 +207,11 @@ session-scoped abort while a run is active; Ctrl-C again exits.
 
 Answer a pending prompt using the displayed `/approve` or `/answer` command.
 The CLI re-lists prompts on reconnect and never auto-approves. Secret
-questions require a client that can collect an answer without terminal echo.
+questions require another client. Terminal chat's asynchronous line scanner can
+read ahead on stdin (including pasted lines) while chat processes events. A
+separate masked read would race that scanner; supporting secrets safely needs
+a single terminal-input owner that can switch modes and restore echo on
+cancellation. Non-TTY input cannot provide that guarantee.
 `/steer TEXT` reads the exact target before submitting an input;
 `/steer-now PHYSICAL_SESSION_ID INPUT_ID`, `/pending [INPUT_ID]` and
 `/dismiss PHYSICAL_SESSION_ID INPUT_ID...` use the separate input operations.
@@ -215,6 +219,8 @@ Gateway steering and signed-in profile requirements still apply; a shared
 token by itself does not supply a profile.
 
 Resume does not replay mutations, tool events, or offline draft chunks.
-History is limited to the gateway's latest 500 entries when a cursor can no
-longer be used. If a full replacement has no overlap with previously seen
-entries, the terminal reports that it cannot prove complete catch-up.
+If the gateway replaces the delta window, the terminal follows older history
+pages until it finds the last-seen transcript entry or exhausts the available
+active path. Recovered entries are replayed in transcript order and deduplicated
+by entry ID. If the last-seen entry cannot be found, the terminal warns that
+catch-up is incomplete.
