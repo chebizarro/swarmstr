@@ -835,10 +835,13 @@
     }
   }
 
-  function openManagementView(view) {
+  function openManagementView(view, selected = null) {
+    leaveOperatorView();
+    cancelSessionHistory();
     closeSidebarOnMobile();
     mainView = view;
     const token = ++viewSeq;
+    if (Object.hasOwn(operatorRoutes, view)) return showOperatorView(view);
     if (view === 'conversations') return showConversationsView(token);
     if (view === 'artifacts') return showArtifactsView(token);
     if (view === 'environments') return showEnvironmentsView(token);
@@ -848,8 +851,8 @@
     if (view === 'mcp') return showMCPView(token);
     if (view === 'skills') return showSkillsView(token);
     if (view === 'dashboard') return showDashboardView(token);
-    if (view === 'agents') return showAgentsView(null, token);
-    if (view === 'channels') return showChannelsView(null, token);
+    if (view === 'agents') return showAgentsView(selected, token);
+    if (view === 'channels') return showChannelsView(selected, token);
     if (view === 'config') return showConfigView(token);
     if (view === 'usage') return showUsageView(token);
     if (view === 'terminal') return showTerminalView(token);
