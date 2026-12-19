@@ -49,6 +49,12 @@ func (h *lifecycleTestHandle) closeCount() int                    { h.mu.Lock();
 func registerLifecycleTestPlugin(t *testing.T) *lifecycleTestPlugin {
 	t.Helper()
 	plugin := &lifecycleTestPlugin{id: strings.ToLower(t.Name())}
+	registerTestChannelPlugin(t, plugin)
+	return plugin
+}
+
+func registerTestChannelPlugin(t *testing.T, plugin sdk.ChannelPlugin) {
+	t.Helper()
 	RegisterChannelPlugin(plugin)
 	t.Cleanup(func() {
 		pluginMu.Lock()
@@ -56,7 +62,6 @@ func registerLifecycleTestPlugin(t *testing.T) *lifecycleTestPlugin {
 		delete(pluginsByID, plugin.ID())
 		pluginOrder = slices.DeleteFunc(pluginOrder, func(id string) bool { return id == plugin.ID() })
 	})
-	return plugin
 }
 
 func TestAccountRuntimeOwnsIdempotentHandleLifecycle(t *testing.T) {

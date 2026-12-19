@@ -70,7 +70,7 @@ func TestAccountRuntimeResolvesStoredSecretRefAndPersistsRotation(t *testing.T) 
 	ref := secrets.StoredSecretRef("CRED_TEST_REFRESH")
 
 	plugin := &credentialTestPlugin{}
-	RegisterChannelPlugin(plugin)
+	registerTestChannelPlugin(t, plugin)
 	ConfigureChannelAccounts(state.NostrChannelsConfig{
 		"acct": {Kind: plugin.ID(), Enabled: true, Config: map[string]any{
 			"refresh_token": map[string]any{"source": string(ref.Source), "provider": ref.Provider, "id": ref.ID},
@@ -130,7 +130,7 @@ func TestAccountRuntimeResolvesStoredSecretRefAndPersistsRotation(t *testing.T) 
 
 func TestAccountRuntimeFailsClosedOnUnresolvableSecretRef(t *testing.T) {
 	plugin := &credentialTestPlugin{}
-	RegisterChannelPlugin(&credentialTestPluginAlias{plugin})
+	registerTestChannelPlugin(t, &credentialTestPluginAlias{plugin})
 	ConfigureChannelAccounts(state.NostrChannelsConfig{
 		"acct": {Kind: "credential-test-missing", Enabled: true, Config: map[string]any{
 			"refresh_token": map[string]any{"source": "store", "provider": "gateway-store", "id": "MISSING_SECRET"},
