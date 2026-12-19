@@ -28,6 +28,7 @@ var UISourceFiles = []string{
 	"layout.html",          // </style>, body markup, component slots, CDN scripts, <script>
 	"js/state.js",          // template consts, IIFE open, DOM refs, state, I18N
 	"js/chat.js",           // composer, markdown, messages, tool cards, history rendering
+	"js/operator-views.js", // route-scoped operator views
 	"js/views.js",          // management views (dashboard/agents/channels/files/sharing/…)
 	"js/terminal.js",       // terminal panel: PTY viewer, attach replay, input, uploads
 	"js/surfaces.js",       // question wizard queue, tasks/suggestions, attach grants, boards

@@ -61,8 +61,7 @@
         el.className = 'sidebar-item';
         el.innerHTML = `<span class="channel-dot"></span>${c.id || '—'}<div class="sub">${c.type || ''}</div>`;
         el.addEventListener('click', () => {
-          mainView = 'channels';
-          showChannelsView(c, ++viewSeq);
+          openManagementView('channels', c);
           closeSidebarOnMobile();
         });
         channelsList.appendChild(el);
@@ -84,8 +83,7 @@
         el.className = 'sidebar-item' + (a.id === activeAgentID ? ' active' : '');
         el.innerHTML = `<div>${a.id || a.agent_id}</div><div class="sub">${a.model || ''}</div>`;
         el.addEventListener('click', () => {
-          mainView = 'agents';
-          showAgentsView(a, ++viewSeq);
+          openManagementView('agents', a);
           closeSidebarOnMobile();
         });
         agentsList.appendChild(el);
@@ -95,41 +93,64 @@
 
   function truncate(s, n) { return s && s.length > n ? s.slice(0, n) + '…' : (s || ''); }
 
+  let sessionHistoryRequest;
+  let sessionHistorySnapshot;
+
+  function cancelSessionHistory() {
+    if (sessionHistoryRequest) sessionHistoryRequest.abort();
+    sessionHistoryRequest = null;
+    historyLoadingSessionID = null;
+    bufferedLiveEvents = [];
+  }
+
   async function loadSessionHistory(sid) {
+    if (sessionID !== sid || mainView !== 'chat') return;
+    const previousEvents = historyLoadingSessionID === sid ? bufferedLiveEvents : [];
+    cancelSessionHistory();
+    const controller = sessionHistoryRequest = new AbortController();
+    const current = () => sessionHistoryRequest === controller && sessionID === sid && mainView === 'chat';
     historyLoadingSessionID = sid;
-    bufferedLiveEvents = bufferedLiveEvents.filter(item => !(item.payload && item.payload.session_id === sid));
+    bufferedLiveEvents = previousEvents;
     try {
-      const res = await callMethod('chat.history', { session_id: sid, limit: 200 });
-      if (sid !== sessionID) return;
-      const entries = res && (res.entries || res.items || res.transcript || []);
+      const params = { session_id: sid, limit: 200 };
+      const previous = gatewayHistoryDelta && sessionHistorySnapshot?.sid === sid ? sessionHistorySnapshot : null;
+      if (previous?.cursor) {
+        params.cursor = previous.cursor;
+        params.knownState = previous.state;
+      }
+      const res = await callMethod('chat.history', params, controller.signal);
+      if (!current()) return;
+      const page = res && (res.messages || res.entries || res.items || res.transcript) || [];
+      const delta = res?.kind === 'delta' && previous;
+      const entries = delta ? previous.entries.concat(page).slice(-params.limit) : page;
+      const run = res && Object.hasOwn(res, 'inFlightRun') ? res.inFlightRun : delta?.run;
+      sessionHistorySnapshot = { sid, entries, run, cursor: res?.deltaCursor, state: res?.stateRevision };
+      hideThinking();
       msgs.innerHTML = '';
       toolCards = {};
-      if (!entries || !entries.length) {
-        addMsg(t('noMessages'), 'system');
-        return;
+      if (!entries.length) addMsg(t('noMessages'), 'system');
+      else entries.forEach(renderHistoryEntry);
+      if (run !== undefined) {
+        setRunActive(!!run, sid);
+        if (run && !streamingBubble) showThinking();
       }
-      entries.forEach(renderHistoryEntry);
     } catch (err) {
-      if (sid !== sessionID) return;
+      if (!current()) return;
       msgs.innerHTML = '';
       addMsg('⚠️ ' + t('errorLoadHistory') + ': ' + (err && err.message ? err.message : 'request failed'), 'error-msg');
     } finally {
-      if (historyLoadingSessionID === sid) {
-        historyLoadingSessionID = null;
-        const replay = [];
-        bufferedLiveEvents = bufferedLiveEvents.filter(item => {
-          if (item.payload && item.payload.session_id === sid) {
-            replay.push(item);
-            return false;
-          }
-          return true;
-        });
+      if (current()) {
+        const replay = bufferedLiveEvents;
+        cancelSessionHistory();
         replay.forEach(item => onEvent(item.event, item.payload));
       }
     }
   }
 
   function switchSession(sid) {
+    leaveOperatorView();
+    cancelSessionHistory();
+    if (sid !== sessionID) sessionHistorySnapshot = null;
     sessionID = sid;
     localStorage.setItem('metiq_session', sid);
     mainView = 'chat';

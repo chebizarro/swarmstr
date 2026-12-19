@@ -1,0 +1,20 @@
+name: Client conformance
+on:
+  pull_request:
+  push:
+    branches: ['**']
+
+jobs:
+  client-conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [go]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: bash scripts/client-conformance.sh "${{ matrix.client }}"

@@ -154,6 +154,10 @@ func handshake(ctx context.Context, conn *websocket.Conn, opts Options) (Feature
 }
 
 func connectParams(ctx context.Context, opts Options, nonce string) (protocol.ConnectParams, error) {
+	return connectParamsWithClock(ctx, opts, nonce, time.Now)
+}
+
+func connectParamsWithClock(ctx context.Context, opts Options, nonce string, now func() time.Time) (protocol.ConnectParams, error) {
 	var creds Credentials
 	if opts.Credentials != nil {
 		var err error
@@ -183,7 +187,7 @@ func connectParams(ctx context.Context, opts Options, nonce string) (protocol.Co
 		}
 		p.Device = &protocol.ConnectDevice{
 			ID: protocol.DeviceIDFromRawPublicKey(key), PublicKey: base64.RawURLEncoding.EncodeToString(key),
-			SignedAt: time.Now().UnixMilli(), Nonce: nonce,
+			SignedAt: now().UnixMilli(), Nonce: nonce,
 		}
 		role := strings.ToLower(strings.TrimSpace(p.Role))
 		if role == "" {

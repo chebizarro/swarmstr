@@ -35,6 +35,7 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	r := &commandRegistry{byName: map[string]*cliCommand{}}
 	add := func(cmd cliCommand) { r.add(cmd) }
 	addLazy := func(cmd cliCommand, run func([]string) error) {
+		cmd, run = withGatewayCommands(cmd, run)
 		cmd.Load = func() (func([]string) error, error) { return run, nil }
 		add(cmd)
 	}
@@ -49,6 +50,13 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	addLazy(cliCommand{Name: "health", Summary: "ping daemon health endpoint", Group: "Daemon Status"}, runHealth)
 	addLazy(cliCommand{Name: "logs", Summary: "tail recent daemon log lines (--lines N)", Group: "Daemon Status"}, runLogs)
 	addLazy(cliCommand{Name: "observe", Summary: "inspect structured runtime events/logs (--event, --wait)", Group: "Daemon Status"}, runObserve)
+
+	addLazy(cliCommand{Name: "agent", Summary: "submit a non-streaming agent turn", Group: "Agent Management"}, nil)
+	addLazy(cliCommand{Name: "audit", Summary: "browse daemon lifecycle activity", Group: "Daemon Status"}, nil)
+	addLazy(cliCommand{Name: "devices", Summary: "manage gateway device pairing requests", Group: "Other"}, nil)
+	addLazy(cliCommand{Name: "pairing", Summary: "manage channel DM access requests", Group: "Channels & Skills"}, nil)
+	addLazy(cliCommand{Name: "tools", Summary: "inspect tools and agent tool profiles", Group: "Agent Management"}, nil)
+	addLazy(cliCommand{Name: "worktrees", Summary: "inspect daemon-managed worktrees", Group: "Other"}, nil)
 
 	addLazy(cliCommand{Name: "agents", Summary: "agent management", Group: "Agent Management"}, runAgents)
 	addLazy(cliCommand{Name: "models", Summary: "model management", Group: "Agent Management"}, runModels)
