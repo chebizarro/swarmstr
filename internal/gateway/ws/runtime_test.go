@@ -11,6 +11,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,74 @@ import (
 	"github.com/coder/websocket"
 
 	"metiq/internal/gateway/protocol"
+	"metiq/pkg/metiqclient"
 )
+
+func TestDeviceV3SigningMatchesServer(t *testing.T) {
+	r := &Runtime{
+		opts:    RuntimeOptions{Token: "secret", Version: "test", HandshakeTTL: 2 * time.Second, MaxPayloadSize: 1 << 20, AuthRateLimitPerMin: 20},
+		clients: map[string]*client{}, rateState: map[string]rateWindow{},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(r.handleWS))
+	defer srv.Close()
+	for _, tc := range []struct {
+		name   string
+		creds  metiqclient.Credentials
+		scopes []string
+	}{
+		{"token", metiqclient.Credentials{Token: "\u2003secret\t", DeviceToken: "wrong", Password: "wrong"}, []string{"operator.write", "operator.read"}},
+		{"deviceToken", metiqclient.Credentials{Token: "\u2003", DeviceToken: " secret ", Password: "wrong"}, []string{"operator.read", "operator.write"}},
+		{"password", metiqclient.Credentials{Token: " ", DeviceToken: "\u2003", Password: " secret\n"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+			signer := &testDeviceSigner{key: key}
+			before := time.Now().UnixMilli()
+			c, err := metiqclient.Dial(ctx, metiqclient.Options{
+				Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http"),
+				Client:   metiqclient.ClientMetadata{ID: " cli\u2003", Version: "test", Mode: " CLI ", Platform: "\u2003LINUX-Ä ", DeviceFamily: " GNÖME\t"},
+				Role:     " NODE ", Scopes: tc.scopes, DeviceSigner: signer,
+				Credentials: func(context.Context) (metiqclient.Credentials, error) { return tc.creds, nil },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if c.Features().Role != "node" {
+				t.Fatalf("unexpected grant: %+v", c.Features())
+			}
+			parts := strings.Split(signer.payload, "|")
+			if len(parts) != 11 || parts[8] == "" {
+				t.Fatalf("invalid signed preimage: %q", signer.payload)
+			}
+			signedAt, err := strconv.ParseInt(parts[6], 10, 64)
+			if err != nil || signedAt < before || signedAt > time.Now().UnixMilli() {
+				t.Fatalf("invalid milliseconds: %q", parts[6])
+			}
+			id := sha256.Sum256(key.Public().(ed25519.PublicKey))
+			want := strings.Join([]string{"v3", hex.EncodeToString(id[:]), "cli", "CLI", "node", strings.Join(tc.scopes, ","), parts[6], "secret", parts[8], "linux-Ä", "gnÖme"}, "|")
+			if signer.payload != want {
+				t.Fatalf("signed %q, want %q", signer.payload, want)
+			}
+		})
+	}
+}
+
+type testDeviceSigner struct {
+	key     ed25519.PrivateKey
+	payload string
+}
+
+func (s *testDeviceSigner) PublicKey(context.Context) (ed25519.PublicKey, error) {
+	return s.key.Public().(ed25519.PublicKey), nil
+}
+
+func (s *testDeviceSigner) Sign(_ context.Context, payload []byte) ([]byte, error) {
+	s.payload = string(payload)
+	return ed25519.Sign(s.key, payload), nil
+}
 
 func TestHandshakeConnectSuccess(t *testing.T) {
 	r := &Runtime{
@@ -904,7 +972,8 @@ func signedTestDevice(t *testing.T, connectParams map[string]any, role string, s
 		SignedAt:  signedAt,
 		Nonce:     nonce,
 	}
-	payload := buildDeviceAuthPayloadV3(device, connect, role, token)
+	connect.Auth = &protocol.ConnectAuth{Token: token}
+	payload := protocol.DeviceAuthPayloadV3(device, connect, role)
 	sig := ed25519.Sign(priv, []byte(payload))
 	return map[string]any{
 		"id":        deviceID,
