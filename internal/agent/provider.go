@@ -43,7 +43,8 @@ type ProviderResult struct {
 	// Internal handoff from stream decoding to the owning tool loop.
 	opaqueBlocks []json.RawMessage
 	// Usage reports token consumption, populated by providers that support it.
-	Usage ProviderUsage `json:"usage,omitempty"`
+	Usage      ProviderUsage       `json:"usage,omitempty"`
+	Accounting *state.UsageAttempt `json:"-"`
 	// HistoryDelta carries the ordered tool-call/tool-result history from
 	// an agentic loop.  Propagated to TurnResult.HistoryDelta.
 	HistoryDelta []ConversationMessage `json:"-"`

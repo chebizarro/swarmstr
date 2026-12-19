@@ -314,6 +314,8 @@ type SubagentRecord struct {
 	Depth           int    `json:"depth"`
 	Status          string `json:"status"` // "running" | "done" | "error"
 	Message         string `json:"message"`
+	Generation      int    `json:"generation"`
+	PreviousRunID   string `json:"previous_run_id,omitempty"`
 	Result          string `json:"result,omitempty"`
 	Error           string `json:"error,omitempty"`
 	StartedAt       int64  `json:"started_at"`
@@ -327,6 +329,8 @@ type SubagentRegistry struct {
 	livenessChecker *agent.SubagentLivenessChecker
 	durable         *subagentstore.Registry
 	onLifecycle     func(SubagentRecord)
+	done            map[string]chan struct{}
+	controls        map[string]*subagentExecution
 }
 
 func newSubagentRegistry() *SubagentRegistry {
@@ -349,7 +353,7 @@ func openDurableSubagentRegistry(path string) (*SubagentRegistry, error) {
 }
 
 func newSubagentRegistryWithDurable(durable *subagentstore.Registry) *SubagentRegistry {
-	r := &SubagentRegistry{records: map[string]*SubagentRecord{}, livenessChecker: agent.NewSubagentLivenessChecker(), durable: durable}
+	r := &SubagentRegistry{records: map[string]*SubagentRecord{}, done: map[string]chan struct{}{}, controls: map[string]*subagentExecution{}, livenessChecker: agent.NewSubagentLivenessChecker(), durable: durable}
 	if durable == nil {
 		return r
 	}
@@ -364,7 +368,7 @@ func newSubagentRegistryWithDurable(durable *subagentstore.Registry) *SubagentRe
 				status = "done"
 			}
 		}
-		r.records[stored.RunID] = &SubagentRecord{RunID: stored.RunID, SessionID: stored.ChildSessionKey, ParentSessionID: stored.RequesterSessionKey, Depth: stored.Depth, Status: status, Message: stored.Task, Result: result, Error: errText, StartedAt: stored.StartedAt, UpdatedAt: stored.UpdatedAt}
+		r.records[stored.RunID] = &SubagentRecord{RunID: stored.RunID, SessionID: stored.ChildSessionKey, ParentSessionID: stored.RequesterSessionKey, Depth: stored.Depth, Status: status, Message: stored.Task, Generation: stored.Generation, PreviousRunID: stored.PreviousRunID, Result: result, Error: errText, StartedAt: stored.StartedAt, UpdatedAt: stored.UpdatedAt}
 	}
 	return r
 }
@@ -434,7 +438,7 @@ func (r *SubagentRegistry) CleanupStale(now time.Time) int {
 			return false
 		}
 		visiting[runID] = true
-		keep := checker.ShouldKeepSubagentRunChildLink(subagentLivenessRecord(rec), 0, now)
+		keep := r.done[runID] != nil || checker.ShouldKeepSubagentRunChildLink(subagentLivenessRecord(rec), 0, now)
 		if !keep && rec.SessionID != "" {
 			for childRunID, child := range r.records {
 				if child == nil || child.ParentSessionID != rec.SessionID {
@@ -459,6 +463,10 @@ func (r *SubagentRegistry) CleanupStale(now time.Time) int {
 				}
 			}
 			delete(r.records, runID)
+			if done := r.done[runID]; done != nil {
+				close(done)
+				delete(r.done, runID)
+			}
 			removed++
 		}
 	}
@@ -468,8 +476,53 @@ func (r *SubagentRegistry) CleanupStale(now time.Time) int {
 // Spawn creates a new SubagentRecord if depth/count limits allow.
 // Returns the record and whether the spawn was permitted.
 func (r *SubagentRegistry) Spawn(runID, sessionID, parentSessionID string, depth int, message string, maxLive int) (*SubagentRecord, bool) {
-	if r == nil || depth > maxSubagentDepth {
-		return nil, false
+	stored := subagentstore.SubagentRunRecord{RunID: runID, ChildSessionKey: sessionID, RequesterSessionKey: parentSessionID, Depth: depth, Task: message}
+	admitted, err := r.admit(stored, maxLive)
+	return admitted, err == nil
+}
+
+func (r *SubagentRegistry) admit(stored subagentstore.SubagentRunRecord, maxLive int) (*SubagentRecord, error) {
+	if r == nil {
+		return nil, fmt.Errorf("subagent registry not initialised")
+	}
+	r.mu.Lock()
+	runID, sessionID, parentSessionID := stored.RunID, stored.ChildSessionKey, stored.RequesterSessionKey
+	depth := stored.Depth
+	stored.Generation = 1
+	if stored.PreviousRunID != "" {
+		previous := r.records[stored.PreviousRunID]
+		if previous == nil || previous.Status == "running" || previous.ParentSessionID != parentSessionID {
+			r.mu.Unlock()
+			return nil, fmt.Errorf("subagent continuation unavailable")
+		}
+		for _, other := range r.records {
+			if other.SessionID == previous.SessionID && other.Generation > previous.Generation {
+				r.mu.Unlock()
+				return nil, fmt.Errorf("stale subagent generation")
+			}
+		}
+		stored.Generation = previous.Generation + 1
+		depth = previous.Depth
+	}
+	if depth == 0 {
+		depth = 1
+		for _, parent := range r.records {
+			if parent.SessionID == parentSessionID && parent.Depth >= depth {
+				depth = parent.Depth + 1
+			}
+		}
+	}
+	if depth > maxSubagentDepth {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("subagent depth limit %d exceeded", maxSubagentDepth)
+	}
+	if maxLive > 0 && r.liveCountLocked() >= maxLive {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("subagent live count limit %d exceeded", maxLive)
+	}
+	if r.records[runID] != nil {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("subagent run %q already exists", runID)
 	}
 	now := time.Now().UnixMilli()
 	rec := &SubagentRecord{
@@ -478,42 +531,49 @@ func (r *SubagentRegistry) Spawn(runID, sessionID, parentSessionID string, depth
 		ParentSessionID: parentSessionID,
 		Depth:           depth,
 		Status:          "running",
-		Message:         message,
+		Message:         stored.Task,
+		Generation:      stored.Generation,
+		PreviousRunID:   stored.PreviousRunID,
 		StartedAt:       now,
 		UpdatedAt:       now,
 	}
-	r.mu.Lock()
-	if maxLive > 0 && r.liveCountLocked() >= maxLive {
-		r.mu.Unlock()
-		return nil, false
-	}
 	if r.durable != nil {
-		stored := subagentstore.SubagentRunRecord{
-			RunID:                runID,
-			ChildSessionKey:      sessionID,
-			ControllerSessionKey: parentSessionID,
-			RequesterSessionKey:  parentSessionID,
-			Task:                 message,
-			Depth:                depth,
-			Cleanup:              "keep",
-			CreatedAt:            now,
-			UpdatedAt:            now,
-			StartedAt:            now,
-			ExecutionStatus:      subagentstore.ExecutionRunning,
-		}
+		stored.ControllerSessionKey = parentSessionID
+		stored.Depth, stored.Cleanup = depth, "keep"
+		stored.CreatedAt, stored.UpdatedAt, stored.StartedAt = now, now, now
+		stored.ExecutionStatus = subagentstore.ExecutionRunning
 		if err := r.durable.Register(stored); err != nil {
 			r.mu.Unlock()
-			return nil, false
+			return nil, fmt.Errorf("persist subagent admission: %w", err)
 		}
 	}
 	r.records[runID] = rec
+	r.done[runID] = make(chan struct{})
 	copy := *rec
 	emit := r.onLifecycle
 	r.mu.Unlock()
 	if emit != nil {
 		emit(copy)
 	}
-	return &copy, true
+	return &copy, nil
+}
+
+// Wait returns the committed outcome, not the worker's pre-finalization result.
+func (r *SubagentRegistry) Wait(ctx context.Context, runID string) (*SubagentRecord, error) {
+	r.mu.Lock()
+	done := r.done[runID]
+	r.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if rec := r.Get(runID); rec != nil && rec.Status != "running" {
+		return rec, nil
+	}
+	return nil, fmt.Errorf("subagent outcome unavailable for %q", runID)
 }
 
 func (r *SubagentRegistry) liveCountLocked() int {
@@ -551,7 +611,7 @@ func (r *SubagentRegistry) Finish(runID, result, errStr string) {
 	}
 	r.mu.Lock()
 	rec := r.records[runID]
-	if rec == nil {
+	if rec == nil || rec.Status != "running" {
 		r.mu.Unlock()
 		return
 	}
@@ -574,6 +634,11 @@ func (r *SubagentRegistry) Finish(runID, result, errStr string) {
 		rec.Result = result
 	}
 	rec.UpdatedAt = time.Now().UnixMilli()
+	delete(r.controls, runID)
+	if done := r.done[runID]; done != nil {
+		close(done)
+		delete(r.done, runID)
+	}
 	copy := *rec
 	emit := r.onLifecycle
 	r.mu.Unlock()

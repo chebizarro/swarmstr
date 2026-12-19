@@ -50,6 +50,8 @@ type DeliveryState struct {
 type SubagentRunRecord struct {
 	RunID                string          `json:"run_id"`
 	ParentRunID          string          `json:"parent_run_id,omitempty"`
+	PreviousRunID        string          `json:"previous_run_id,omitempty"`
+	Managed              *ManagedOptions `json:"managed,omitempty"`
 	AgentID              string          `json:"agent_id,omitempty"`
 	ParentAgentID        string          `json:"parent_agent_id,omitempty"`
 	Depth                int             `json:"depth,omitempty"`

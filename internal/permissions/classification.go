@@ -129,6 +129,7 @@ func (c *Classifier) registerDefaults() {
 	c.addPattern(`^upload`, CategoryNetwork)
 
 	// Remote agent tools
+	c.addPattern(`^session_spawn$`, CategoryRemoteAgent)
 	c.addPattern(`^agent`, CategoryRemoteAgent)
 	c.addPattern(`^remote`, CategoryRemoteAgent)
 	c.addPattern(`^delegate`, CategoryRemoteAgent)
@@ -413,8 +414,8 @@ var CommonBuiltinTools = map[string]BuiltinToolInfo{
 		Description:  "Fetch content from URLs",
 		Capabilities: []string{"http_requests"},
 	},
-	"agent_spawn": {
-		Name:         "agent_spawn",
+	"session_spawn": {
+		Name:         "session_spawn",
 		Category:     CategoryRemoteAgent,
 		RiskLevel:    RiskHigh,
 		Description:  "Spawn a sub-agent",
