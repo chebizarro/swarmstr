@@ -71,7 +71,13 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	var finishOnce sync.Once
 	releaseSSE := func() { finishOnce.Do(func() { close(finishSSE) }) }
 	defer releaseSSE()
+	swift := os.Getenv("METIQ_CONFORMANCE_SWIFT")
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if swift != "" && r.Method == "GET" && r.URL.Path == "/fixture/release-model" {
+			releaseSSE()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
 			return
@@ -171,6 +177,15 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	addr := log.addr
 	if addr == "" {
 		t.Fatal("daemon did not report its WebSocket address")
+	}
+	if swift != "" {
+		if !filepath.IsAbs(swift) {
+			t.Fatal("Swift runner path must be absolute")
+		}
+		if out, err := exec.CommandContext(ctx, swift, "live", "ws://"+addr+"/ws", provider.URL+"/fixture/release-model").CombinedOutput(); err != nil {
+			t.Fatalf("Swift live gate: %v\n%s", err, out)
+		}
+		return
 	}
 	grants := []string{protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite, protocol.MethodScopeOperatorApprovals}
 	dial := func(creds metiqclient.Credentials, scopes []string, store func(context.Context, string) error, versions ...[2]int) *metiqclient.Client {
