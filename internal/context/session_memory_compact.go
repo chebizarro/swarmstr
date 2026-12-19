@@ -190,7 +190,7 @@ func calculateMessagesToKeepIndex(messages []Message, lastSummarizedIndex int, c
 // adjustIndexToPreserveToolPairs keeps open calls and never splits a linked
 // exchange across the cut, including when exchanges overlap.
 func adjustIndexToPreserveToolPairs(messages []Message, startIndex int) int {
-	if startIndex <= 0 {
+	if startIndex <= 0 || startIndex > len(messages) {
 		return startIndex
 	}
 	results := make(map[string]bool)

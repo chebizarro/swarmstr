@@ -7,6 +7,17 @@ import (
 	"testing"
 )
 
+func TestCompactionPreservesOpenToolExchange(t *testing.T) {
+	messages := []Message{
+		{Role: "user", Content: "old"},
+		{Role: "assistant", ToolCalls: []ToolCallRef{{ID: "pending", Name: "search"}}},
+		{Role: "user", Content: "recent"},
+	}
+	if got := adjustIndexToPreserveToolPairs(messages, 2); got != 1 {
+		t.Fatalf("cut %d drops an open call", got)
+	}
+}
+
 func TestCompactionRevisionConflictKeepsHistory(t *testing.T) {
 	ctx := context.Background()
 	engine := NewWindowedEngine(50)
