@@ -198,6 +198,7 @@ func (t *TelegramPlugin) Connect(
 		token:            token,
 		allowedUsers:     allowedUsers,
 		onMessage:        onMessage,
+		seenMessages:     channels.NewSeenCache(),
 		done:             make(chan struct{}),
 		webhookURL:       webhookURL,
 		webhookSecret:    deriveTelegramWebhookSecret(token, channelID),
@@ -316,6 +317,8 @@ func deriveTelegramWebhookSecret(token, channelID string) string {
 // ─── Bot implementation ───────────────────────────────────────────────────────
 
 type telegramBot struct {
+	seenMessages     *channels.SeenCache
+	closeOnce        sync.Once
 	mu               sync.Mutex
 	channelID        string
 	token            string
@@ -439,19 +442,17 @@ func telegramMediaKind(item sdk.MediaPayloadInput) string {
 }
 
 func (b *telegramBot) Close() {
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
 		close(b.done)
-	}
-	if strings.TrimSpace(b.webhookURL) != "" {
-		webhookMu.Lock()
-		delete(webhookHandlers, b.channelID)
-		webhookMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = b.deleteWebhook(ctx)
-	}
+		if strings.TrimSpace(b.webhookURL) != "" {
+			webhookMu.Lock()
+			delete(webhookHandlers, b.channelID)
+			webhookMu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = b.deleteWebhook(ctx)
+		}
+	})
 }
 
 func (b *telegramBot) configureWebhook(ctx context.Context) error {
@@ -606,6 +607,18 @@ func (b *telegramBot) processUpdate(update telegramUpdate) {
 	}
 	if msg.Chat != nil {
 		chatIDStr = fmt.Sprintf("%d", msg.Chat.ID)
+	}
+	key := ""
+	if update.CallbackQuery != nil && update.CallbackQuery.ID != "" {
+		key = "callback:" + update.CallbackQuery.ID
+	} else if chatIDStr != "" && msg.MessageID > 0 {
+		// Telegram message IDs are only unique within one chat.
+		key = fmt.Sprintf("message:%s:%d", chatIDStr, msg.MessageID)
+	}
+	if key != "" && b.seenMessages != nil && b.seenMessages.Add(key) {
+		return
+	}
+	if chatIDStr != "" {
 		b.mu.Lock()
 		b.lastChatID = chatIDStr
 		b.mu.Unlock()

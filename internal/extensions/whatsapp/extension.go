@@ -224,6 +224,7 @@ func (w *WhatsAppPlugin) Connect(
 		accounts:         map[string]whatsappAccount{primary.ID: primary},
 		webSessions:      parseWebSessions(cfg["web_sessions"]),
 		onMessage:        onMessage,
+		seenMessages:     channels.NewSeenCache(),
 		done:             make(chan struct{}),
 		httpClient:       &http.Client{Timeout: 15 * time.Second},
 	}
@@ -286,6 +287,7 @@ type whatsappWebSession struct {
 }
 
 type whatsappBot struct {
+	seenMessages     *channels.SeenCache
 	mu               sync.Mutex
 	channelID        string
 	token            string
@@ -726,6 +728,9 @@ func (b *whatsappBot) handleEvent(w http.ResponseWriter, r *http.Request) {
 			for _, msg := range change.Value.Messages {
 				inbound := msg.toInbound(b.channelID)
 				if inbound.Text == "" && inbound.MediaURL == "" {
+					continue
+				}
+				if msg.ID != "" && b.seenMessages != nil && b.seenMessages.Add(msg.ID) {
 					continue
 				}
 				b.mu.Lock()

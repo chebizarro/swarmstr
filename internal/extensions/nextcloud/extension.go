@@ -146,6 +146,7 @@ func (p *NextcloudPlugin) Connect(
 		roomToken:      roomToken,
 		allowedSenders: allowedSenders,
 		onMessage:      onMessage,
+		seenPush:       channels.NewSeenCache(),
 		done:           make(chan struct{}),
 		httpClient:     &http.Client{Timeout: 15 * time.Second},
 	}
@@ -190,6 +191,7 @@ func HandleWebhook(channelID string, w http.ResponseWriter, r *http.Request) {
 // ─── Bot ──────────────────────────────────────────────────────────────────────
 
 type nextcloudBot struct {
+	seenPush       *channels.SeenCache
 	channelID      string
 	baseURL        string
 	username       string
@@ -219,6 +221,13 @@ func (b *nextcloudBot) Close() {
 }
 
 // ─── Polling ─────────────────────────────────────────────────────────────────
+
+func (m ncChatMsg) eventID() string {
+	if m.ID <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d", m.ID)
+}
 
 type ncChatMsg struct {
 	ID        int64  `json:"id"`
@@ -296,6 +305,7 @@ func (b *nextcloudBot) pollOnce(ctx context.Context) {
 			ChannelID: b.channelID,
 			SenderID:  msg.ActorID,
 			Text:      text,
+			EventID:   msg.eventID(),
 			CreatedAt: msg.Timestamp,
 		})
 	}
@@ -331,10 +341,15 @@ func (b *nextcloudBot) handlePush(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+	if id := msg.eventID(); id != "" && b.seenPush != nil && b.seenPush.Add(id) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID: b.channelID,
 		SenderID:  msg.ActorID,
 		Text:      text,
+		EventID:   msg.eventID(),
 		CreatedAt: msg.Timestamp,
 	})
 	w.WriteHeader(http.StatusOK)

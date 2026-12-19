@@ -203,6 +203,7 @@ func (p *MSTeamsPlugin) Connect(
 		serviceURL:     strings.TrimRight(serviceURL, "/"),
 		allowedSenders: allowedSenders,
 		onMessage:      onMessage,
+		seenMessages:   channels.NewSeenCache(),
 		done:           make(chan struct{}),
 		httpClient:     &http.Client{Timeout: 15 * time.Second},
 		jwksURL:        strings.TrimSpace(jwksURL),
@@ -271,6 +272,7 @@ type botFrameworkActivity struct {
 }
 
 type teamsBot struct {
+	seenMessages   *channels.SeenCache
 	channelID      string
 	appID          string
 	appSecret      string
@@ -553,14 +555,6 @@ func (b *teamsBot) handleActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Update serviceURL from the inbound activity if not pre-configured.
-	b.activityMu.Lock()
-	b.lastActivity = &activity
-	if b.serviceURL == "" && activity.ServiceURL != "" {
-		b.serviceURL = strings.TrimRight(activity.ServiceURL, "/")
-	}
-	b.activityMu.Unlock()
-
 	text := strings.TrimSpace(activity.Text)
 	// Strip HTML tags that Teams sometimes includes.
 	text = stripSimpleHTML(text)
@@ -577,6 +571,24 @@ func (b *teamsBot) handleActivity(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+
+	var conversation struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(activity.Conversation, &conversation)
+	key := conversation.ID + "\x00" + activity.ID
+	if activity.ID != "" && b.seenMessages != nil && b.seenMessages.Add(key) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	// Update serviceURL from the inbound activity if not pre-configured.
+	b.activityMu.Lock()
+	b.lastActivity = &activity
+	if b.serviceURL == "" && activity.ServiceURL != "" {
+		b.serviceURL = strings.TrimRight(activity.ServiceURL, "/")
+	}
+	b.activityMu.Unlock()
 
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID: b.channelID,
