@@ -43,6 +43,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -110,6 +111,7 @@ func (p *SignalPlugin) Capabilities() sdk.ChannelCapabilities {
 	return sdk.ChannelCapabilities{
 		Typing:          true,
 		Reactions:       true,
+		Reply:           true,
 		Media:           true,
 		DirectTextMedia: true,
 		MultiAccount:    true,
@@ -664,6 +666,8 @@ type signalSendRequest struct {
 	Recipients        []string `json:"recipients"`
 	Message           string   `json:"message"`
 	Base64Attachments []string `json:"base64_attachments,omitempty"`
+	QuoteTimestamp    int64    `json:"quote_timestamp,omitempty"`
+	QuoteAuthor       string   `json:"quote_author,omitempty"`
 }
 
 type signalSendResult struct {
@@ -677,6 +681,30 @@ func signalEventID(author string, timestamp int64) string {
 
 func (b *signalBot) Send(ctx context.Context, text string) error {
 	_, err := b.SendWithReceipt(ctx, text)
+	return err
+}
+
+// SendReply sends a Signal quote, not a thread reply.
+func (b *signalBot) SendReply(ctx context.Context, eventID, text string) error {
+	id, prefixed := strings.CutPrefix(eventID, "signal-")
+	sep := strings.LastIndexByte(id, '-')
+	if !prefixed || sep <= 0 {
+		return fmt.Errorf("signal: invalid quote event ID %q", eventID)
+	}
+	author := id[:sep]
+	timestamp, err := strconv.ParseInt(id[sep+1:], 10, 64)
+	if err != nil || timestamp <= 0 || strings.TrimSpace(author) != author {
+		return fmt.Errorf("signal: invalid quote event ID %q", eventID)
+	}
+	recipient, err := b.target(ctx)
+	if err != nil {
+		return err
+	}
+	defer b.clearTypingIfActive(ctx, recipient)
+	_, err = sendSignalRequest(ctx, b.httpClient, b.apiURL, signalSendRequest{
+		Number: b.account, Recipients: []string{recipient}, Message: text,
+		QuoteTimestamp: timestamp, QuoteAuthor: author,
+	})
 	return err
 }
 

@@ -155,10 +155,12 @@ func (p *MSTeamsPlugin) ConfigSchema() map[string]any {
 
 func (p *MSTeamsPlugin) Capabilities() sdk.ChannelCapabilities {
 	return sdk.ChannelCapabilities{
-		Typing:    true,
-		Reactions: true,
-		Threads:   true,
-		Edit:      true,
+		Typing:          true,
+		Media:           true,
+		DirectTextMedia: true,
+		Reactions:       true,
+		Threads:         true,
+		Edit:            true,
 	}
 }
 

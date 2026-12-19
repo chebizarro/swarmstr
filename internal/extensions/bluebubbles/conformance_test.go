@@ -45,9 +45,12 @@ func TestAdapterConformance(t *testing.T) {
 			reaction := conformtest.Request{Method: "POST", Path: "/api/v1/message/react", BodyContains: `"reaction":"like","selectedMessageGuid":"guid-1"`}
 			conformtest.RunStream(t, conformtest.StreamFixture{
 				Plugin: p, Config: map[string]any{"server_url": g.URL, "password": "fixture", "chat_guid": "room"},
-				Capabilities: sdk.ChannelCapabilities{Reactions: true, Media: true, DirectTextMedia: true, MultiAccount: true},
+				Capabilities: sdk.ChannelCapabilities{Typing: true, Reactions: true, Media: true, DirectTextMedia: true, MultiAccount: true},
 				Want:         want, Barrier: &next, Reaction: "like", Deliver: g.Deliver, Closed: g.Closed,
 				Exercise: g.Exercise(map[string][]conformtest.Request{
+					"typing": {{Method: "POST", Path: "/api/v1/chat/room/typing"}},
+					"media": {{Method: "POST", Path: "/api/v1/message/text", BodyContains: conformtest.Text},
+						{Method: "POST", Path: "/api/v1/message/attachment", BodyContains: conformtest.MediaBytes}},
 					"send":  {{Method: "POST", Path: "/api/v1/message/text", BodyContains: conformtest.Text}},
 					"react": {reaction}, "unreact": {reaction},
 				}),
