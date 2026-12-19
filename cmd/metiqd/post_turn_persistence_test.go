@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"metiq/internal/agent"
@@ -16,7 +17,7 @@ func newTestPostTurnServices(t *testing.T, engine ctxengine.Engine) (postTurnPer
 	t.Helper()
 	transcriptRepo := state.NewTranscriptRepository(newTestStore(), "post-turn-test")
 	sessionStore := newTestSessionStore(t)
-	memoryIndex, err := memory.OpenIndex("")
+	memoryIndex, err := memory.OpenIndex(filepath.Join(t.TempDir(), "memory-index.json"))
 	if err != nil {
 		t.Fatalf("OpenIndex: %v", err)
 	}

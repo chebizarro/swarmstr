@@ -124,6 +124,7 @@ var exactMethodScopes = map[string]string{
 	MethodExecApprovalsNodeGet:       protocol.MethodScopeOperatorAdmin,
 	MethodExecApprovalsNodeSet:       protocol.MethodScopeOperatorAdmin,
 	MethodSupportedMethods:           protocol.MethodScopeOperatorRead,
+	MethodDiagnosticsCapabilities:    protocol.MethodScopeOperatorRead,
 	MethodHealth:                     protocol.MethodScopeOperatorRead,
 	// setup.* performs its own fail-closed local-WS setup-token admission. Read
 	// scope lets a pre-identity WebSocket reach that stronger bootstrap gate.
@@ -165,6 +166,7 @@ var exactMethodScopes = map[string]string{
 	// models.* provider-auth surface (swarmstr-kmhu, BUCKET 1): status/probe are
 	// read-only (probe is a bounded reachability check that leaks no secrets);
 	// authLogout clears stored provider credentials → operator.admin.
+	MethodMCPAuthStatus:    protocol.MethodScopeOperatorRead,
 	MethodModelsAuthStatus: protocol.MethodScopeOperatorRead,
 	MethodModelsProbe:      protocol.MethodScopeOperatorRead,
 	MethodModelsAuthLogout: protocol.MethodScopeOperatorAdmin,
