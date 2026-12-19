@@ -6538,8 +6538,13 @@ func main() {
 		turnStartedAt := time.Now()
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
 		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
+		replyStream := newChannelReplyStream(turnCtx, handle, threadIDFromSessionID(sessionID), projection)
+		defer replyStream.discard(chID, sessionID)
 		projection.Start()
 		turnResult, turnErr = processTurnWithChatOutput(turnCtx, activeRuntime, chBaseTurn, projection)
+		if turnErr == nil {
+			turnErr = turnCtx.Err()
+		}
 
 		stopTyping()
 
@@ -6617,6 +6622,7 @@ func main() {
 		mediaSent := false
 		mediaPath, isMedia := extractMediaOutputPath(turnResult.Text)
 		if isMedia {
+			replyStream.discard(chID, sessionID)
 			dispatch := dispatchChannelMediaReply(turnCtx, rawHandle, senderID, mediaPath)
 			if dispatch.err != nil {
 				log.Printf("channel media send error channel=%s session=%s path=%s err=%v", chID, sessionID, mediaPath, dispatch.err)
@@ -6666,7 +6672,7 @@ func main() {
 					receipt = &published
 				}
 			} else {
-				sendErr = handle.Send(turnCtx, outboundText)
+				sendErr = replyStream.sendText(turnCtx, handle, outboundText)
 			}
 			if sendErr != nil {
 				emitPluginMessageSent(turnCtx, pluginhooks.MessageSentEvent{ChannelID: chID, SenderID: activeAgentID, Recipient: senderID, Text: outboundText, SessionID: sessionID, AgentID: activeAgentID, Success: false, Error: sendErr.Error()})

@@ -574,6 +574,13 @@ type DirectTextMediaPayload struct {
 
 // ─── Channel capabilities ─────────────────────────────────────────────────────
 
+// DraftTextHandle opts a real adapter into receipt-backed text previews.
+// Return zero when a draft edit cannot preserve normal delivery shape.
+// This does not replace the advertised edit capability or receipt checks.
+type DraftTextHandle interface {
+	DraftTextLimit(threadID string) int
+}
+
 // ChannelCapabilities declares which optional features a channel plugin supports.
 // Callers check capabilities before invoking optional ChannelHandle methods.
 type ChannelCapabilities struct {

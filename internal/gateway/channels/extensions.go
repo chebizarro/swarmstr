@@ -71,6 +71,7 @@ func GetChannelPlugin(id string) (sdk.ChannelPlugin, bool) {
 // ExtensionHandle adapts an sdk.ChannelHandle to the Channel interface.
 type ExtensionHandle struct {
 	handle sdk.ChannelHandle
+	edits  bool
 }
 
 func (e *ExtensionHandle) ID() string   { return e.handle.ID() }
@@ -79,6 +80,40 @@ func (e *ExtensionHandle) Send(ctx context.Context, text string) error {
 	return e.handle.Send(ctx, text)
 }
 func (e *ExtensionHandle) Close() { e.handle.Close() }
+
+// DraftDestination checks only the effective handle. Do not unwrap policy
+// wrappers to recover otherwise inaccessible edit or receipt methods.
+func (e *ExtensionHandle) DraftDestination(threadID string) (DraftDestination, bool) {
+	shape, shapeOK := e.handle.(sdk.DraftTextHandle)
+	editor, editOK := e.handle.(sdk.EditHandle)
+	if !e.edits || !shapeOK || !editOK {
+		return DraftDestination{}, false
+	}
+	limit := shape.DraftTextLimit(threadID)
+	if limit <= 0 {
+		return DraftDestination{}, false
+	}
+	destination := DraftDestination{Edit: editor.EditMessage, FinalRunes: limit}
+	if threadID != "" {
+		sender, ok := e.handle.(ThreadSendReceiptHandle)
+		if !ok {
+			return DraftDestination{}, false
+		}
+		destination.Send = func(ctx context.Context, text string) (DeliveryReceipt, error) {
+			return sender.SendInThreadWithReceipt(ctx, threadID, text)
+		}
+	} else {
+		sender, ok := e.handle.(SendReceiptHandle)
+		if !ok {
+			return DraftDestination{}, false
+		}
+		destination.Send = sender.SendWithReceipt
+	}
+	if deleter, ok := e.handle.(DeleteMessageHandle); ok {
+		destination.Delete = deleter.DeleteMessage
+	}
+	return destination, true
+}
 
 // channelConfigToMap serialises a NostrChannelConfig to a plain map
 // so it can be passed generically to channel plugins.
