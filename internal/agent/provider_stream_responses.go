@@ -115,7 +115,7 @@ func prepareResponsesContinuation(full responsesRequest, cached *responsesContin
 	if len(full.Input) < len(baseline) || !responsesInputEqual(full.Input[:len(baseline)], baseline) {
 		return full, false
 	}
-	request := cloneResponsesRequest(full)
+	request := full
 	request.PreviousResponseID = cached.lastResponseID
 	request.Input = append([]map[string]any(nil), full.Input[len(baseline):]...)
 	return request, true
@@ -345,7 +345,7 @@ func executeResponsesWebSocket(
 		defer conn.Close(websocket.StatusNormalClosure, "response complete")
 	}
 
-	wire := cloneResponsesRequest(request)
+	wire := request
 	wire.Stream = false
 	payload := struct {
 		Type string `json:"type"`
