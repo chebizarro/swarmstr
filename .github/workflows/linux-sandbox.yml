@@ -9,6 +9,9 @@ permissions:
 
 jobs:
   linux-sandbox:
+    # bwrap containment needs unprivileged user namespaces, which container-
+    # based self-hosted runners (e.g. Gitea act_runner) do not provide.
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
