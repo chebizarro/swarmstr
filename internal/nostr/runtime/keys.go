@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip19"
 )
@@ -73,7 +75,7 @@ func ParsePubKey(raw string) (nostr.PubKey, error) {
 		return pk, nil
 	}
 
-	pk, err := nostr.PubKeyFromHex(trimmed)
+	pk, err := nostrhex.PubKey(trimmed)
 	if err != nil {
 		return nostr.PubKey{}, fmt.Errorf("parse hex pubkey: %w", err)
 	}

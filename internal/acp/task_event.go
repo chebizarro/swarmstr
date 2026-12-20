@@ -8,7 +8,9 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/store/state"
 )
 
@@ -145,14 +147,14 @@ func (e TaskEventEnvelope) ToNostrEvent() (*nostr.Event, error) {
 		ev.Tags = append(ev.Tags, nostr.Tag(tag))
 	}
 	if id := strings.TrimSpace(e.ID); id != "" {
-		parsed, err := nostr.IDFromHex(id)
+		parsed, err := nostrhex.ID(id)
 		if err != nil {
 			return nil, fmt.Errorf("parse task event id: %w", err)
 		}
 		ev.ID = parsed
 	}
 	if pubkey := strings.TrimSpace(e.PubKey); pubkey != "" {
-		parsed, err := nostr.PubKeyFromHex(pubkey)
+		parsed, err := nostrhex.PubKey(pubkey)
 		if err != nil {
 			return nil, fmt.Errorf("parse task event pubkey: %w", err)
 		}

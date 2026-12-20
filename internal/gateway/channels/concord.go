@@ -21,6 +21,7 @@ import (
 
 	metricspkg "metiq/internal/metrics"
 	nostrmeta "metiq/internal/nostr/metadata"
+	"metiq/internal/nostr/nostrhex"
 	okpublish "metiq/internal/nostr/publish"
 	nostruntime "metiq/internal/nostr/runtime"
 
@@ -246,7 +247,7 @@ type concordRumor struct {
 }
 
 func (r *concordRumor) recomputeID() error {
-	pk, err := nostr.PubKeyFromHex(r.PubKey)
+	pk, err := nostrhex.PubKey(r.PubKey)
 	if err != nil {
 		return err
 	}
@@ -658,7 +659,7 @@ func (c *ConcordChannel) derivePlanes(material *ConcordJoinMaterial) (control, d
 		return
 	}
 	if material.ControlPK != "" {
-		control.pk, err = nostr.PubKeyFromHex(material.ControlPK)
+		control.pk, err = nostrhex.PubKey(material.ControlPK)
 		if err != nil {
 			return
 		}

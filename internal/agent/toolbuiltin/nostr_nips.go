@@ -23,6 +23,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/nostrhex"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
@@ -347,7 +348,7 @@ func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
 			Kinds: []nostr.Kind{nostr.Kind(events.KindLongForm)},
 			Limit: 1,
 		}
-		pk, err := nostr.PubKeyFromHex(author)
+		pk, err := nostrhex.PubKey(author)
 		if err != nil {
 			return "", fmt.Errorf("nostr_article_get: invalid pubkey: %w", err)
 		}
@@ -501,7 +502,7 @@ func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
 			Tags:  nostr.TagMap{"d": []string{dTag}},
 			Limit: 1,
 		}
-		pk, err := nostr.PubKeyFromHex(author)
+		pk, err := nostrhex.PubKey(author)
 		if err != nil {
 			return "", fmt.Errorf("nostr_appdata_get: invalid author: %w", err)
 		}
@@ -591,7 +592,7 @@ func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
 // slugify converts a title to a URL-friendly d-tag.
 // commentTags represents the root and immediate parent separately, even for a direct reply.
 func commentTags(rootID string, rootKind float64, relay, rootPubkey, parentID, parentPubkey string) (nostr.Tags, error) {
-	root, err := nostr.IDFromHex(rootID)
+	root, err := nostrhex.ID(rootID)
 	if err != nil || rootKind < 0 || rootKind > 65535 || rootKind != float64(int(rootKind)) {
 		return nil, fmt.Errorf("nostr_comment: invalid root id or kind")
 	}
@@ -599,7 +600,7 @@ func commentTags(rootID string, rootKind float64, relay, rootPubkey, parentID, p
 	if parentID == "" || parentID == rootID {
 		parentPubkey = rootPubkey
 	} else {
-		parent, err = nostr.IDFromHex(parentID)
+		parent, err = nostrhex.ID(parentID)
 		if err != nil {
 			return nil, fmt.Errorf("nostr_comment: invalid parent id")
 		}
@@ -610,7 +611,7 @@ func commentTags(rootID string, rootKind float64, relay, rootPubkey, parentID, p
 		if author == "" {
 			continue
 		}
-		pk, err := nostr.PubKeyFromHex(author)
+		pk, err := nostrhex.PubKey(author)
 		if err != nil {
 			return nil, fmt.Errorf("nostr_comment: invalid reference pubkey")
 		}

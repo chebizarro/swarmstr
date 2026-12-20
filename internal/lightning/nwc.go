@@ -17,6 +17,7 @@ import (
 	"fiatjaf.com/nostr/nip04"
 	"fiatjaf.com/nostr/nip44"
 
+	"metiq/internal/nostr/nostrhex"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
@@ -222,7 +223,7 @@ func ParseNWCURI(raw string) (NWCConnection, error) {
 	if err != nil {
 		return NWCConnection{}, errors.New("invalid NWC connection URI")
 	}
-	if _, err := nostr.PubKeyFromHex(parsed.Host); err != nil {
+	if _, err := nostrhex.PubKey(parsed.Host); err != nil {
 		return NWCConnection{}, errors.New("invalid NWC wallet public key")
 	}
 	connection := NWCConnection{
@@ -299,7 +300,7 @@ func (c *NWCClient) Info() (NWCInfo, bool) {
 // SubscribeInfo opens an event-driven kind-13194 discovery subscription. The
 // latest verified replaceable event is cached for request encryption negotiation.
 func (c *NWCClient) SubscribeInfo(ctx context.Context, onInfo func(NWCInfo)) (func(), error) {
-	walletKey, err := nostr.PubKeyFromHex(c.connection.WalletPubKey)
+	walletKey, err := nostrhex.PubKey(c.connection.WalletPubKey)
 	if err != nil {
 		return nil, errors.New("NWC wallet public key is invalid")
 	}
@@ -337,7 +338,7 @@ func (c *NWCClient) SubscribeInfo(ctx context.Context, onInfo func(NWCInfo)) (fu
 // It selects the notification kind from verified info when available and listens
 // to both formats while capabilities are still unknown.
 func (c *NWCClient) SubscribeNotifications(ctx context.Context, onNotification func(NWCNotification)) (func(), error) {
-	walletKey, err := nostr.PubKeyFromHex(c.connection.WalletPubKey)
+	walletKey, err := nostrhex.PubKey(c.connection.WalletPubKey)
 	if err != nil {
 		return nil, errors.New("NWC wallet public key is invalid")
 	}
@@ -552,7 +553,7 @@ func (c *NWCClient) request(ctx context.Context, method string, params map[strin
 	if closed {
 		return nil, false, errors.New("NWC client is closed")
 	}
-	walletKey, err := nostr.PubKeyFromHex(c.connection.WalletPubKey)
+	walletKey, err := nostrhex.PubKey(c.connection.WalletPubKey)
 	if err != nil {
 		return nil, false, errors.New("NWC wallet public key is invalid")
 	}

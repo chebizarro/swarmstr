@@ -20,10 +20,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	relaypublish "metiq/internal/nostr/publish"
 	"sort"
 	"strings"
 	"time"
+
+	"metiq/internal/nostr/nostrhex"
+	relaypublish "metiq/internal/nostr/publish"
 
 	nostr "fiatjaf.com/nostr"
 	cascadia "git.sharegap.net/cascadia/cascadia-go"
@@ -371,7 +373,7 @@ func sendRequest(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, r
 		return nil, fmt.Errorf("marshal message: %w", err)
 	}
 
-	serverPK, err := nostr.PubKeyFromHex(serverPubKey)
+	serverPK, err := nostrhex.PubKey(serverPubKey)
 	if err != nil {
 		return nil, fmt.Errorf("invalid server pubkey: %w", err)
 	}

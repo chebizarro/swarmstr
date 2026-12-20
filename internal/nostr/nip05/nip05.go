@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 	"golang.org/x/net/idna"
 )
@@ -90,7 +92,7 @@ func (r Resolver) Resolve(ctx context.Context, identifier string) (Result, error
 	if !ok || raw != strings.ToLower(raw) || len(raw) != 64 {
 		return Result{}, fmt.Errorf("NIP-05 name not found or pubkey is not lowercase hex")
 	}
-	pk, err := nostr.PubKeyFromHex(raw)
+	pk, err := nostrhex.PubKey(raw)
 	if err != nil {
 		return Result{}, fmt.Errorf("invalid NIP-05 pubkey: %w", err)
 	}

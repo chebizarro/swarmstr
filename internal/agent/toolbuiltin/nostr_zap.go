@@ -10,6 +10,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 
 	"metiq/internal/agent"
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/zap"
 )
 
@@ -97,7 +98,7 @@ func NostrZapListTool(opts NostrToolOpts) agent.ToolFunc {
 		ctx2, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 
-		pk, err := nostr.PubKeyFromHex(pubkeyHex)
+		pk, err := nostrhex.PubKey(pubkeyHex)
 		if err != nil {
 			return "", nostrToolErr("nostr_zap_list", "invalid_input", fmt.Sprintf("invalid pubkey: %v", err), nil)
 		}

@@ -8,6 +8,8 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip44"
+
+	"metiq/internal/nostr/nostrhex"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
@@ -151,7 +153,7 @@ func NewNIP44PeerCodec(privateKey, peerPubKey string) (*NIP44PeerCodec, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nip44 peer codec: parse private key: %w", err)
 	}
-	pk, err := nostr.PubKeyFromHex(peerPubKey)
+	pk, err := nostrhex.PubKey(peerPubKey)
 	if err != nil {
 		return nil, fmt.Errorf("nip44 peer codec: parse peer pubkey %q: %w", peerPubKey, err)
 	}

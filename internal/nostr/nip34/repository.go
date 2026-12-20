@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 )
 
@@ -305,7 +307,7 @@ func parsePubKey(raw string) (nostr.PubKey, error) {
 	if raw != strings.ToLower(raw) {
 		return nostr.PubKey{}, fmt.Errorf("pubkey must be canonical lowercase hex")
 	}
-	pk, err := nostr.PubKeyFromHex(raw)
+	pk, err := nostrhex.PubKey(raw)
 	if err != nil {
 		return nostr.PubKey{}, fmt.Errorf("invalid pubkey: %w", err)
 	}

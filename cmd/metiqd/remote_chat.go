@@ -20,6 +20,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"metiq/internal/agent"
+	"metiq/internal/nostr/nostrhex"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
 )
@@ -236,7 +237,7 @@ func (d *remoteChatDaemon) recoverTerminals(ctx context.Context) error {
 			return errors.Join(failures, err)
 		}
 		cursor = id
-		pk, err := nostr.PubKeyFromHex(sender)
+		pk, err := nostrhex.PubKey(sender)
 		if err != nil {
 			return err
 		}

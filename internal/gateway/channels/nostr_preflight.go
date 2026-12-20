@@ -16,6 +16,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip19"
 )
@@ -194,7 +196,7 @@ func normalizeNostrPubkey(value string) string {
 		}
 		return pk.Hex()
 	}
-	pk, err := nostr.PubKeyFromHex(t)
+	pk, err := nostrhex.PubKey(t)
 	if err != nil {
 		return ""
 	}

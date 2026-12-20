@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 )
 
@@ -86,7 +88,7 @@ func ParsePatch(event nostr.Event) (Patch, error) {
 				patch.Warnings = append(patch.Warnings, "duplicate reply tag ignored")
 				continue
 			}
-			id, err := nostr.IDFromHex(tag[1])
+			id, err := nostrhex.ID(tag[1])
 			if err != nil {
 				patch.Warnings = append(patch.Warnings, "invalid reply event id ignored")
 				continue
@@ -244,7 +246,7 @@ func ParsePullRequest(event nostr.Event) (PullRequest, error) {
 				pr.Warnings = append(pr.Warnings, "additional revision event ignored")
 				continue
 			}
-			id, err := nostr.IDFromHex(tag[1])
+			id, err := nostrhex.ID(tag[1])
 			if err != nil {
 				pr.Warnings = append(pr.Warnings, "invalid revision event ignored")
 				continue
@@ -290,7 +292,7 @@ func ParsePullRequestUpdate(event nostr.Event) (PullRequestUpdate, error) {
 	root := firstTagValue(event.Tags, "E", &update.Warnings)
 	if root == "" {
 		update.Warnings = append(update.Warnings, "pull request root event is recommended")
-	} else if id, err := nostr.IDFromHex(root); err != nil {
+	} else if id, err := nostrhex.ID(root); err != nil {
 		update.Warnings = append(update.Warnings, "invalid pull request root event ignored")
 	} else {
 		update.PullRequestID = id

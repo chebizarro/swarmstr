@@ -19,6 +19,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/nostr/secure"
@@ -165,7 +166,7 @@ func RegisterRelayMemoryTools(tools *agent.ToolRegistry, opts RelayMemoryToolOpt
 		if err != nil {
 			return "", fmt.Errorf("relay_recall: %w", err)
 		}
-		pk, err := nostr.PubKeyFromHex(pubkey)
+		pk, err := nostrhex.PubKey(pubkey)
 		if err != nil {
 			return "", fmt.Errorf("relay_recall: invalid pubkey: %w", err)
 		}

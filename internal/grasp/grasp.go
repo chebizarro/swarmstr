@@ -26,7 +26,9 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/relaypool"
 )
 
@@ -161,7 +163,7 @@ func ListRepos(ctx context.Context, pool *relaypool.Pool, relays []string, pubke
 		Limit: limit,
 	}
 	if pubkey != "" {
-		pk, err := nostr.PubKeyFromHex(pubkey)
+		pk, err := nostrhex.PubKey(pubkey)
 		if err != nil {
 			return nil, fmt.Errorf("grasp: invalid pubkey: %w", err)
 		}

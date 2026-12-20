@@ -24,6 +24,7 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/relaypool"
 )
 
@@ -254,7 +255,7 @@ func Fetch(ctx context.Context, pool *relaypool.Pool, relays []string, pubkey st
 		Authors: []nostr.PubKey{},
 		Limit:   1,
 	}
-	pk, err := nostr.PubKeyFromHex(pubkey)
+	pk, err := nostrhex.PubKey(pubkey)
 	if err != nil {
 		return nil, fmt.Errorf("nip51: invalid pubkey: %w", err)
 	}
@@ -513,7 +514,7 @@ func Subscribe(ctx context.Context, pool *relaypool.Pool, store *ListStore, rela
 func subscribe(ctx context.Context, pool *relaypool.Pool, store *ListStore, relays []string, pubkeys []string, kinds []int) {
 	authors := make([]nostr.PubKey, 0, len(pubkeys))
 	for _, pk := range pubkeys {
-		p, err := nostr.PubKeyFromHex(pk)
+		p, err := nostrhex.PubKey(pk)
 		if err != nil {
 			log.Printf("nip51.Subscribe: invalid pubkey %s: %v", pk, err)
 			continue

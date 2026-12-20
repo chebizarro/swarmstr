@@ -15,6 +15,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 
 	"metiq/internal/agent"
+	"metiq/internal/nostr/nostrhex"
 )
 
 // ─── kind:0 profile cache ─────────────────────────────────────────────────────
@@ -91,7 +92,7 @@ func NostrProfileTool(opts NostrToolOpts) agent.ToolFunc {
 		ctx2, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 
-		pk, err := nostr.PubKeyFromHex(pubkeyHex)
+		pk, err := nostrhex.PubKey(pubkeyHex)
 		if err != nil {
 			return "", nostrToolErr("nostr_profile", "invalid_input", fmt.Sprintf("invalid pubkey: %v", err), nil)
 		}

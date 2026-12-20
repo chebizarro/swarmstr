@@ -5,7 +5,9 @@ import (
 	"strings"
 
 	nostr "fiatjaf.com/nostr"
+
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/nostrhex"
 )
 
 const (
@@ -39,7 +41,7 @@ func ParseRepositoryCoordinate(raw string) (RepositoryCoordinate, error) {
 	if parts[1] != strings.ToLower(parts[1]) {
 		return RepositoryCoordinate{}, fmt.Errorf("repository owner must be canonical lowercase hex")
 	}
-	owner, err := nostr.PubKeyFromHex(parts[1])
+	owner, err := nostrhex.PubKey(parts[1])
 	if err != nil {
 		return RepositoryCoordinate{}, fmt.Errorf("invalid repository owner: %w", err)
 	}

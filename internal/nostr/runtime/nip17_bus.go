@@ -35,6 +35,7 @@ import (
 
 	metricspkg "metiq/internal/metrics"
 
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/relaypool"
 )
 
@@ -261,7 +262,7 @@ func (b *NIP17Bus) SendRoomReply(ctx context.Context, room NIP17Room, parentEven
 // SendRoomReplyWithReceipt sends a direct reply and returns the signed inner
 // rumor identity for durable cross-protocol actions.
 func (b *NIP17Bus) SendRoomReplyWithReceipt(ctx context.Context, room NIP17Room, parentEventID, relayHint, text string) (PublishedNostrMessage, error) {
-	if _, err := nostr.IDFromHex(strings.TrimSpace(parentEventID)); err != nil {
+	if _, err := nostrhex.ID(strings.TrimSpace(parentEventID)); err != nil {
 		return PublishedNostrMessage{}, fmt.Errorf("invalid reply event id: %w", err)
 	}
 	text, err := normalizeOutboundDMText(text)
@@ -299,7 +300,7 @@ func (b *NIP17Bus) SendFileMessage(ctx context.Context, room NIP17Room, file NIP
 		}
 	}
 	if parentEventID = strings.TrimSpace(parentEventID); parentEventID != "" {
-		if _, err := nostr.IDFromHex(parentEventID); err != nil {
+		if _, err := nostrhex.ID(parentEventID); err != nil {
 			return fmt.Errorf("invalid reply event id: %w", err)
 		}
 		tag := nostr.Tag{"e", parentEventID}
@@ -321,7 +322,7 @@ func (b *NIP17Bus) SendReaction(ctx context.Context, room NIP17Room, targetEvent
 // SendReactionTo also includes the NIP-25 p tag for the target event author.
 func (b *NIP17Bus) SendReactionTo(ctx context.Context, room NIP17Room, targetEventID, targetPubKey, relayHint, reaction string) error {
 	targetEventID = strings.TrimSpace(targetEventID)
-	if _, err := nostr.IDFromHex(targetEventID); err != nil {
+	if _, err := nostrhex.ID(targetEventID); err != nil {
 		return fmt.Errorf("invalid reaction target event id: %w", err)
 	}
 	tag := nostr.Tag{"e", targetEventID}
@@ -330,7 +331,7 @@ func (b *NIP17Bus) SendReactionTo(ctx context.Context, room NIP17Room, targetEve
 	}
 	tags := nostr.Tags{tag}
 	if targetPubKey = strings.TrimSpace(targetPubKey); targetPubKey != "" {
-		if _, err := nostr.PubKeyFromHex(targetPubKey); err != nil {
+		if _, err := nostrhex.PubKey(targetPubKey); err != nil {
 			return fmt.Errorf("invalid reaction target pubkey: %w", err)
 		}
 		tags = append(tags, nostr.Tag{"p", targetPubKey})
@@ -358,7 +359,7 @@ func buildNIP17DeletionBatches(targets []NIP17DeletionTarget) ([]nip17DeletionBa
 	tagsByKind := make(map[nostr.Kind]nostr.Tags, 3)
 	for _, target := range targets {
 		eventID := strings.TrimSpace(target.EventID)
-		if _, err := nostr.IDFromHex(eventID); err != nil {
+		if _, err := nostrhex.ID(eventID); err != nil {
 			return nil, fmt.Errorf("invalid deletion event id: %w", err)
 		}
 		switch target.Kind {
@@ -996,13 +997,13 @@ func validateNIP17RumorKind(rumor nostr.Event) error {
 		if algorithm := nip17TagValue(rumor.Tags, "encryption-algorithm"); algorithm != "aes-gcm" {
 			return fmt.Errorf("kind-15 unsupported encryption algorithm %q", algorithm)
 		}
-		if _, err := nostr.IDFromHex(nip17TagValue(rumor.Tags, "x")); err != nil {
+		if _, err := nostrhex.ID(nip17TagValue(rumor.Tags, "x")); err != nil {
 			return fmt.Errorf("kind-15 invalid x hash: %w", err)
 		}
 		return nil
 	case nostr.KindReaction:
 		target := nip17LastTagValue(rumor.Tags, "e")
-		if _, err := nostr.IDFromHex(target); err != nil {
+		if _, err := nostrhex.ID(target); err != nil {
 			return fmt.Errorf("kind-7 reaction missing valid e tag: %w", err)
 		}
 		return nil
@@ -1014,7 +1015,7 @@ func validateNIP17RumorKind(rumor nostr.Event) error {
 			}
 			found = true
 			if tag[0] == "e" {
-				if _, err := nostr.IDFromHex(tag[1]); err != nil {
+				if _, err := nostrhex.ID(tag[1]); err != nil {
 					return fmt.Errorf("kind-5 invalid e tag: %w", err)
 				}
 			}

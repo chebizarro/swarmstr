@@ -6,7 +6,9 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
 	nostrmeta "metiq/internal/nostr/metadata"
+	"metiq/internal/nostr/nostrhex"
 )
 
 const (
@@ -84,7 +86,7 @@ func (r *RelayResolver) doFetch(ctx context.Context, refs []Ref) map[string]Refe
 	hexIDs := make(map[string]nostr.ID, len(refs))
 	roleByID := make(map[string]string, len(refs))
 	for _, ref := range refs {
-		id, err := nostr.IDFromHex(ref.Event.ID)
+		id, err := nostrhex.ID(ref.Event.ID)
 		if err != nil {
 			r.setCache(ref.Event.ID, nil, CacheNegTTL)
 			continue

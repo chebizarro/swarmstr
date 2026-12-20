@@ -11,6 +11,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 
 	nostrmeta "metiq/internal/nostr/metadata"
+	"metiq/internal/nostr/nostrhex"
 	nostruntime "metiq/internal/nostr/runtime"
 
 	"metiq/internal/nostr/relaypool"
@@ -69,7 +70,7 @@ func validateCommunikeyPubkey(raw string) error {
 	if len(raw) != 64 || raw != strings.ToLower(raw) {
 		return fmt.Errorf("must be 64-character lowercase hex")
 	}
-	if _, err := nostr.PubKeyFromHex(raw); err != nil {
+	if _, err := nostrhex.PubKey(raw); err != nil {
 		return fmt.Errorf("must be a 32-byte hex pubkey: %w", err)
 	}
 	return nil
@@ -452,7 +453,7 @@ func parseCommunikeyTarget(ev nostr.Event, community string) (CommunikeyTarget, 
 		if len(reference[1]) != 64 || reference[1] != strings.ToLower(reference[1]) {
 			return CommunikeyTarget{}, fmt.Errorf("targeted event reference must be a lowercase event ID")
 		}
-		if _, err := nostr.IDFromHex(reference[1]); err != nil {
+		if _, err := nostrhex.ID(reference[1]); err != nil {
 			return CommunikeyTarget{}, fmt.Errorf("invalid targeted event reference: %w", err)
 		}
 		if len(reference) >= 4 && reference[3] != "" && reference[3] != author {
@@ -591,7 +592,7 @@ func NewCommunikeyChannel(parent context.Context, opts CommunikeyChannelOptions)
 	}
 	c.chat = chat
 
-	communityKey, _ := nostr.PubKeyFromHex(address.PubKey)
+	communityKey, _ := nostrhex.PubKey(address.PubKey)
 	c.startMetadataSubscription(ctx, "definition", nostr.Filter{
 		Kinds:   []nostr.Kind{CommunikeyCommunityDefinitionKind},
 		Authors: []nostr.PubKey{communityKey},

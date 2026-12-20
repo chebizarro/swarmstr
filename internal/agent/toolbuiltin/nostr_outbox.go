@@ -13,6 +13,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/nostr/nip51"
+	"metiq/internal/nostr/nostrhex"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
@@ -42,7 +43,7 @@ func NostrRelayHintsTool(opts NostrToolOpts) agent.ToolFunc {
 		if len(relays) == 0 {
 			return "", fmt.Errorf("nostr_relay_hints: no relays configured")
 		}
-		if _, err := nostr.PubKeyFromHex(pubkeyHex); err != nil {
+		if _, err := nostrhex.PubKey(pubkeyHex); err != nil {
 			return "", fmt.Errorf("nostr_relay_hints: invalid pubkey: %w", err)
 		}
 

@@ -9,6 +9,7 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 
+	"metiq/internal/nostr/nostrhex"
 	okpublish "metiq/internal/nostr/publish"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
@@ -86,12 +87,12 @@ func messageNostrRefFromEntry(entry state.TranscriptEntryDoc) (messageNostrRef, 
 	if eventID == "" {
 		return messageNostrRef{}, false, nil
 	}
-	if _, err := nostr.IDFromHex(eventID); err != nil {
+	if _, err := nostrhex.ID(eventID); err != nil {
 		return messageNostrRef{}, false, fmt.Errorf("message %q has invalid nostr_event_id: %w", entry.EntryID, err)
 	}
 	pubkey := strings.TrimSpace(metaString(entry.Meta["nostr_pubkey"]))
 	if pubkey != "" {
-		if _, err := nostr.PubKeyFromHex(pubkey); err != nil {
+		if _, err := nostrhex.PubKey(pubkey); err != nil {
 			return messageNostrRef{}, false, fmt.Errorf("message %q has invalid nostr_pubkey: %w", entry.EntryID, err)
 		}
 	}
@@ -198,7 +199,7 @@ func nip17RoomFromRef(ref messageNostrRef, ownPubKey string) (nostruntime.NIP17R
 		if _, ok := seen[raw]; ok {
 			continue
 		}
-		pk, err := nostr.PubKeyFromHex(raw)
+		pk, err := nostrhex.PubKey(raw)
 		if err != nil {
 			return nostruntime.NIP17Room{}, fmt.Errorf("invalid NIP-17 participant: %w", err)
 		}

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip44"
 )
@@ -378,7 +380,7 @@ func (c *Client) GetPublicKey(ctx context.Context) (nostr.PubKey, error) {
 	if err != nil {
 		return nostr.ZeroPK, err
 	}
-	pk, err := nostr.PubKeyFromHex(result)
+	pk, err := nostrhex.PubKey(result)
 	if err != nil {
 		return nostr.ZeroPK, fmt.Errorf("invalid NIP-46 user pubkey: %w", err)
 	}

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 )
 
@@ -190,7 +192,7 @@ func (w *WalletClient) PublishWalletWithPrivkey(ctx context.Context, privkey str
 }
 
 func (w *WalletClient) FetchWallet(ctx context.Context, pubkeyHex string) (*WalletContent, *nostr.Event, error) {
-	pk, err := nostr.PubKeyFromHex(pubkeyHex)
+	pk, err := nostrhex.PubKey(pubkeyHex)
 	if err != nil {
 		return nil, nil, fmt.Errorf("nip60: invalid pubkey: %w", err)
 	}
@@ -330,7 +332,7 @@ func (w *WalletClient) PublishTokenDeletion(ctx context.Context, tokenEventIDs .
 }
 
 func (w *WalletClient) FetchUnspentTokens(ctx context.Context, pubkeyHex string) ([]UnspentTokenContent, []*nostr.Event, error) {
-	pk, err := nostr.PubKeyFromHex(pubkeyHex)
+	pk, err := nostrhex.PubKey(pubkeyHex)
 	if err != nil {
 		return nil, nil, fmt.Errorf("nip60: invalid pubkey: %w", err)
 	}
@@ -486,7 +488,7 @@ func (w *WalletClient) PublishTokenHistoryTags(ctx context.Context, encryptedTag
 
 // PublishNutzapRedemption is the narrow NIP-61 integration point.
 func (w *WalletClient) PublishNutzapRedemption(ctx context.Context, relays []string, amount int, unit, createdEventID, createdRelayHint, nutzapEventID, nutzapRelayHint, senderPubkeyHex string) (*nostr.Event, error) {
-	if _, err := nostr.PubKeyFromHex(senderPubkeyHex); err != nil {
+	if _, err := nostrhex.PubKey(senderPubkeyHex); err != nil {
 		return nil, fmt.Errorf("nip60: invalid nutzap sender: %w", err)
 	}
 	encrypted := [][]string{{"direction", "in"}, {"amount", strconv.Itoa(amount)}, {"unit", defaultUnit(unit)}, {"e", createdEventID, createdRelayHint, "created"}}
@@ -539,7 +541,7 @@ func (w *WalletClient) PublishQuote(ctx context.Context, quoteID, mint string, e
 }
 
 func (w *WalletClient) FetchActiveQuotes(ctx context.Context, pubkeyHex string) ([]QuoteRecord, error) {
-	pk, err := nostr.PubKeyFromHex(pubkeyHex)
+	pk, err := nostrhex.PubKey(pubkeyHex)
 	if err != nil {
 		return nil, fmt.Errorf("nip60: invalid pubkey: %w", err)
 	}
@@ -597,7 +599,7 @@ func (w *WalletClient) sign(ctx context.Context, ev *nostr.Event) error {
 	if err := w.signer.Sign(ctx, ev); err != nil {
 		return err
 	}
-	expected, err := nostr.PubKeyFromHex(w.enc.PublicKeyHex())
+	expected, err := nostrhex.PubKey(w.enc.PublicKeyHex())
 	if err != nil {
 		return fmt.Errorf("invalid encryptor pubkey: %w", err)
 	}
@@ -641,7 +643,7 @@ func (w *WalletClient) walletRelays(ctx context.Context, owner string) ([]string
 			return nil, fmt.Errorf("nip60: resolve NIP-65 write relays: %w", err)
 		}
 	}
-	pk, err := nostr.PubKeyFromHex(owner)
+	pk, err := nostrhex.PubKey(owner)
 	if err != nil {
 		return nil, fmt.Errorf("nip60: invalid wallet owner: %w", err)
 	}
@@ -839,7 +841,7 @@ func normalizeEventIDs(ids []string) ([]string, error) {
 }
 
 func validEventID(id string) bool {
-	_, err := nostr.IDFromHex(strings.TrimSpace(id))
+	_, err := nostrhex.ID(strings.TrimSpace(id))
 	return err == nil
 }
 

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 )
 
@@ -95,7 +97,7 @@ func ParseMembership(event nostr.Event, relaySelf nostr.PubKey) ([]Member, error
 		if len(tag) < 2 || tag[0] != "member" {
 			continue
 		}
-		pk, err := nostr.PubKeyFromHex(tag[1])
+		pk, err := nostrhex.PubKey(tag[1])
 		if err != nil {
 			return nil, fmt.Errorf("NIP-43: invalid member pubkey: %w", err)
 		}

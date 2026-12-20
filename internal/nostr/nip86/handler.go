@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	nostr "fiatjaf.com/nostr"
 	"metiq/internal/nostr/nip98"
+	"metiq/internal/nostr/nostrhex"
 )
 
 const ContentType = "application/nostr+json+rpc"
@@ -303,7 +303,7 @@ func pubkeyReason(params []json.RawMessage) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	parsed, err := nostr.PubKeyFromHex(pubkey)
+	parsed, err := nostrhex.PubKey(pubkey)
 	if err != nil {
 		return "", "", fmt.Errorf("invalid pubkey")
 	}
@@ -315,7 +315,7 @@ func eventReason(params []json.RawMessage) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	parsed, err := nostr.IDFromHex(id)
+	parsed, err := nostrhex.ID(id)
 	if err != nil {
 		return "", "", fmt.Errorf("invalid event id")
 	}

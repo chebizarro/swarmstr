@@ -14,9 +14,10 @@ import (
 	"sync"
 	"time"
 
-	nostr "fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip19"
+
 	"metiq/internal/agent"
+	"metiq/internal/nostr/nostrhex"
 )
 
 // ─── current_time ─────────────────────────────────────────────────────────────
@@ -54,7 +55,7 @@ func NostrNPubFromHex(hexPubkey string) string {
 	if hexPubkey == "" {
 		return ""
 	}
-	pk, err := nostr.PubKeyFromHex(hexPubkey)
+	pk, err := nostrhex.PubKey(hexPubkey)
 	if err != nil {
 		return ""
 	}

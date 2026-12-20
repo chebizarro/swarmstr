@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -233,7 +235,7 @@ func readProtectedOK(fields []json.RawMessage) (nostr.OKEnvelope, error) {
 		return ack, fmt.Errorf("invalid OK frame")
 	}
 	var err error
-	ack.EventID, err = nostr.IDFromHex(id)
+	ack.EventID, err = nostrhex.ID(id)
 	ack.OK, ack.Reason = *accepted, *reason
 	return ack, err
 }

@@ -12,6 +12,7 @@ import (
 	"fiatjaf.com/nostr/nip59"
 
 	"metiq/internal/agent"
+	"metiq/internal/nostr/nostrhex"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
@@ -63,7 +64,7 @@ func NostrDMDecryptTool(opts NostrToolOpts) agent.ToolFunc {
 		if err != nil {
 			return "", dmDecryptErr("invalid_sender_pubkey", "sender_pubkey must be hex pubkey or npub")
 		}
-		sender, err := nostr.PubKeyFromHex(senderHex)
+		sender, err := nostrhex.PubKey(senderHex)
 		if err != nil {
 			return "", dmDecryptErr("invalid_sender_pubkey", "sender_pubkey must be a valid 32-byte hex key")
 		}

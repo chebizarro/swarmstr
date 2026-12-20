@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 )
 
@@ -88,7 +90,7 @@ func ParseStatus(event nostr.Event) (Status, error) {
 	rootSeen := false
 	for _, tag := range event.Tags {
 		if len(tag) >= 4 && tag[0] == "e" {
-			id, err := nostr.IDFromHex(tag[1])
+			id, err := nostrhex.ID(tag[1])
 			if err != nil {
 				return Status{}, fmt.Errorf("invalid status event reference")
 			}
@@ -115,7 +117,7 @@ func ParseStatus(event nostr.Event) (Status, error) {
 			}
 			status.Recipients = append(status.Recipients, pk)
 		} else if len(tag) >= 2 && tag[0] == "q" {
-			id, err := nostr.IDFromHex(tag[1])
+			id, err := nostrhex.ID(tag[1])
 			if err != nil {
 				return Status{}, err
 			}

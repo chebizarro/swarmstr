@@ -12,6 +12,7 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/relaypool"
 )
 
@@ -364,7 +365,7 @@ func (b *FleetTaskBridge) subscriptionFilters() []nostr.Filter {
 	taskAuthors := normalizedPubkeySet(b.merger.policy.TrustedTaskAuthors)
 	taskPubkeys := make([]nostr.PubKey, 0, len(taskAuthors))
 	for value := range taskAuthors {
-		pubkey, err := nostr.PubKeyFromHex(value)
+		pubkey, err := nostrhex.PubKey(value)
 		if err != nil {
 			b.logf("fleet tasks: invalid configured task pubkey %q: %v", value, err)
 			continue
@@ -378,7 +379,7 @@ func (b *FleetTaskBridge) subscriptionFilters() []nostr.Filter {
 		Tags:    nostr.TagMap{"schema": {TaskStateSchemaV2}},
 	}}
 	for _, source := range b.collectionSources {
-		pubkey, err := nostr.PubKeyFromHex(source.Author)
+		pubkey, err := nostrhex.PubKey(source.Author)
 		if err != nil {
 			b.logf("fleet tasks: invalid collection source pubkey %q: %v", source.Author, err)
 			continue

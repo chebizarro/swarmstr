@@ -15,6 +15,7 @@ import (
 	"fiatjaf.com/nostr/nip19"
 
 	"metiq/internal/agent"
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/nostr/secure"
@@ -580,12 +581,12 @@ func resolveNostrPubkey(raw string) (string, error) {
 }
 
 func mustPubKey(hex string) nostr.PubKey {
-	pk, _ := nostr.PubKeyFromHex(hex)
+	pk, _ := nostrhex.PubKey(hex)
 	return pk
 }
 
 func mustEventID(hex string) nostr.ID {
-	id, _ := nostr.IDFromHex(hex)
+	id, _ := nostrhex.ID(hex)
 	return id
 }
 

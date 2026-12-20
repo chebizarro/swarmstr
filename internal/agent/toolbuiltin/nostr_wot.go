@@ -12,6 +12,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/nostr/nip51"
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/relaypool"
 )
 
@@ -106,7 +107,7 @@ func NostrFollowsTool(opts NostrToolOpts) agent.ToolFunc {
 		ctx2, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 
-		pk, err := nostr.PubKeyFromHex(pubkeyHex)
+		pk, err := nostrhex.PubKey(pubkeyHex)
 		if err != nil {
 			return "", nostrToolErr("nostr_follows", "invalid_input", fmt.Sprintf("invalid pubkey: %v", err), nil)
 		}
@@ -315,7 +316,7 @@ func fetchFollows(ctx context.Context, pubkeyHex string, relays []string) ([]str
 	ctx2, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	pk, err := nostr.PubKeyFromHex(pubkeyHex)
+	pk, err := nostrhex.PubKey(pubkeyHex)
 	if err != nil {
 		return nil, err
 	}

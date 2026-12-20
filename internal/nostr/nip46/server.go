@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 )
 
@@ -228,7 +230,7 @@ func (s *Server) execute(ctx context.Context, client nostr.PubKey, request Reque
 		if len(request.Params) != 2 {
 			return "", fmt.Errorf("%s requires pubkey and payload", request.Method), false
 		}
-		peer, err := nostr.PubKeyFromHex(request.Params[0])
+		peer, err := nostrhex.PubKey(request.Params[0])
 		if err != nil {
 			return "", fmt.Errorf("invalid peer pubkey"), false
 		}

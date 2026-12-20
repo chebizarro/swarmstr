@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 )
 
@@ -69,7 +71,7 @@ func ParseBunkerURL(raw string) (BunkerToken, error) {
 	if strings.ToLower(u.Scheme) != "bunker" {
 		return BunkerToken{}, fmt.Errorf("NIP-46 bunker URL requires bunker:// scheme")
 	}
-	pk, err := nostr.PubKeyFromHex(u.Host)
+	pk, err := nostrhex.PubKey(u.Host)
 	if err != nil {
 		return BunkerToken{}, fmt.Errorf("invalid remote-signer pubkey: %w", err)
 	}
@@ -91,7 +93,7 @@ func ParseNostrConnectURL(raw string) (NostrConnectToken, error) {
 	if strings.ToLower(u.Scheme) != "nostrconnect" {
 		return NostrConnectToken{}, fmt.Errorf("NIP-46 client URL requires nostrconnect:// scheme")
 	}
-	pk, err := nostr.PubKeyFromHex(u.Host)
+	pk, err := nostrhex.PubKey(u.Host)
 	if err != nil {
 		return NostrConnectToken{}, fmt.Errorf("invalid client pubkey: %w", err)
 	}

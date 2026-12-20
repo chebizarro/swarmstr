@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"metiq/internal/nostr/nostrhex"
+
 	nostr "fiatjaf.com/nostr"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
@@ -178,7 +180,7 @@ func (c *Client) PublishNutzapInfoWithRelays(ctx context.Context, relays []strin
 }
 
 func (c *Client) FetchNutzapInfo(ctx context.Context, pubkeyHex string) (*NutzapInfo, *nostr.Event, error) {
-	pk, err := nostr.PubKeyFromHex(pubkeyHex)
+	pk, err := nostrhex.PubKey(pubkeyHex)
 	if err != nil {
 		return nil, nil, fmt.Errorf("nip61: invalid pubkey: %w", err)
 	}
@@ -242,7 +244,7 @@ func (c *Client) SendNutzap(ctx context.Context, recipientPubkeyHex, mint string
 }
 
 func (c *Client) SendNutzapWithContext(ctx context.Context, recipientPubkeyHex, mint, unit string, proofs []Proof, comment, zappedEventID, relayHint, zappedKind string) (*nostr.Event, error) {
-	if _, err := nostr.PubKeyFromHex(recipientPubkeyHex); err != nil {
+	if _, err := nostrhex.PubKey(recipientPubkeyHex); err != nil {
 		return nil, fmt.Errorf("nip61: invalid recipient pubkey: %w", err)
 	}
 	info, _, err := c.FetchNutzapInfo(ctx, recipientPubkeyHex)
@@ -325,7 +327,7 @@ func ParseNutzap(ev *nostr.Event) (*ReceivedNutzap, error) {
 }
 
 func (c *Client) ValidateNutzap(ctx context.Context, recipientPubkeyHex string, ev *nostr.Event) (*ReceivedNutzap, error) {
-	if _, err := nostr.PubKeyFromHex(recipientPubkeyHex); err != nil {
+	if _, err := nostrhex.PubKey(recipientPubkeyHex); err != nil {
 		return nil, fmt.Errorf("nip61: invalid recipient pubkey: %w", err)
 	}
 	result, err := parseNutzap(ev, recipientPubkeyHex, c.now())
@@ -369,7 +371,7 @@ func parseNutzap(ev *nostr.Event, expectedRecipient string, now time.Time) (*Rec
 		switch tag[0] {
 		case "p":
 			counts["p"]++
-			if _, err := nostr.PubKeyFromHex(tag[1]); err != nil {
+			if _, err := nostrhex.PubKey(tag[1]); err != nil {
 				return nil, fmt.Errorf("nip61: invalid recipient p tag")
 			}
 			result.RecipientPubkeyHex = tag[1]
@@ -464,7 +466,7 @@ func (c *Client) MarkNutzapRedeemed(ctx context.Context, recipientPubkeyHex stri
 	if err != nil {
 		return nil, err
 	}
-	recipient, _ := nostr.PubKeyFromHex(recipientPubkeyHex)
+	recipient, _ := nostrhex.PubKey(recipientPubkeyHex)
 	if err := validateEvent(createdToken, recipient, KindToken, c.now()); err != nil {
 		return nil, fmt.Errorf("nip61: invalid created token event: %w", err)
 	}
@@ -768,7 +770,7 @@ func uniqueLower(values []string) []string {
 }
 
 func validEventID(id string) bool {
-	_, err := nostr.IDFromHex(strings.TrimSpace(id))
+	_, err := nostrhex.ID(strings.TrimSpace(id))
 	return err == nil
 }
 
