@@ -68,7 +68,8 @@
             ln -s ${vendor} vendor
             ${script}
           '';
-          binaries = release: t: goBuild "metiq-${targetName t}-${release.tag}" ''
+          binaries = release: t: goBuild
+            "metiq-${targetName t}-${release.tag}${lib.optionalString ((release.verification or null) != null) "-verify-${release.verification}"}" ''
             export GOOS=${t.os} GOARCH=${t.arch}
             mkdir -p "$out/bin"
             for bin in metiq metiqd; do
@@ -154,18 +155,28 @@
                 };
               };
             };
-          releaseOutput = lib.makeOverridable ({ releaseTag ? null }:
+          releaseOutput = lib.makeOverridable ({ releaseTag ? null, includeDarwin ? true }:
             let
               release = identity releaseTag;
               imageSet = images release;
             in pkgs.runCommand "metiq-${release.tag}-release-go" {} ''
               mkdir "$out"
               ${lib.concatMapStringsSep "\n" (t:
-                ''cp ${archive release t} "$out/${archiveName release.tag t}"'') targets}
+                ''cp ${archive release t} "$out/${archiveName release.tag t}"'') (lib.filter (t: includeDarwin || t.os != "darwin") targets)}
               ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: value:
                 ''cp ${value} "$out/metiq-${release.tag}-${name}.tar.gz"'') imageSet)}
               cd "$out"
               sha256sum -- * > SHA256SUMS
+            '') {};
+          releaseBinaries = lib.makeOverridable ({ releaseTag ? null, verification ? null }:
+            let
+              release = (identity releaseTag) // { inherit verification; };
+            in assert verification == null || builtins.match "[0-9a-f]{64}" verification != null;
+            pkgs.runCommand "metiq-${release.tag}-raw" {} ''
+              mkdir "$out"
+              ${lib.concatMapStringsSep "\n" (t: lib.concatMapStringsSep "\n" (bin:
+                ''install -m755 ${binaries release t}/bin/${bin}${extension t} "$out/${bin}-${release.tag}-${targetName t}${extension t}"''
+              ) [ "metiq" "metiqd" ]) targets}
             '') {};
           dryRun = identity null;
           archives = lib.listToAttrs (map (t:
@@ -206,6 +217,22 @@
             archives // images dryRun // lib.listToAttrs (map (t:
               lib.nameValuePair "go-${targetName t}" (binaries dryRun t)) targets) // {
               release-go = releaseOutput;
+              release-binaries = releaseBinaries;
+              release-cli = lib.makeOverridable ({ releaseTag ? null }:
+                let release = identity releaseTag;
+                    bins = binaries release { os = "linux"; arch = "amd64"; };
+                in pkgs.runCommand "metiq-${release.tag}-cli-packages" {
+                  nativeBuildInputs = [ pkgs.dpkg pkgs.rpm ];
+                } ''
+                  mkdir -p stage/bin assets "$out"
+                  cp ${bins}/bin/* stage/bin/
+                  export SOURCE_DATE_EPOCH=${toString release.epoch} TZ=UTC LC_ALL=C
+                  for format in deb rpm; do
+                    bash ${src}/scripts/release/linux-packages.sh "$PWD" ${lib.removePrefix "v" release.tag} amd64 "$format" --cli-only
+                    rm -rf linux
+                  done
+                  cp assets/* "$out/"
+                '') {};
               release-deb = distroRelease "deb";
               release-rpm = distroRelease "rpm";
               metiq-desktop = linux.desktop;
@@ -268,7 +295,7 @@
     in {
       packages = lib.genAttrs systems (system: (forSystem system).packages);
       releaseAssetMatrix = (forSystem "x86_64-linux").assetMatrix;
-      ngit-ci.commands.aarch64-darwin = (forSystem "aarch64-darwin").commands;
+      ngit-ci.commands = lib.genAttrs [ "x86_64-linux" "aarch64-darwin" ] (system: (forSystem system).commands);
       checks.x86_64-linux = (forSystem "x86_64-linux").checks;
     };
 }

@@ -42,9 +42,16 @@ export GOTOOLCHAIN
 export CGO_ENABLED=0 GOOS=$os GOARCH=$arch
 flags="-s -w -X main.version=$tag -X main.commit=$commit"
 ext=; [[ $os != windows ]] || ext=.exe
-for bin in metiq metiqd; do
-  go build -mod=readonly -trimpath -buildvcs=false -ldflags="$flags" -o "$out/stage/bin/$bin$ext" "./cmd/$bin"
-done
+if [[ -n ${RELEASE_PREBUILT_BIN_DIR:-} ]]; then
+  [[ $os == darwin && ${RELEASE_REPRO_CHECK:-0} != 1 ]]
+  for bin in metiq metiqd; do
+    install -m755 "$RELEASE_PREBUILT_BIN_DIR/$bin-$tag-$target" "$out/stage/bin/$bin"
+  done
+else
+  for bin in metiq metiqd; do
+    go build -mod=readonly -trimpath -buildvcs=false -ldflags="$flags" -o "$out/stage/bin/$bin$ext" "./cmd/$bin"
+  done
+fi
 if [[ ${RELEASE_REPRO_CHECK:-0} == 1 ]]; then
   mkdir -- "$out/rebuild"
   for bin in metiq metiqd; do

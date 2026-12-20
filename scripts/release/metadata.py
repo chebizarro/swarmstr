@@ -49,8 +49,24 @@ def matrix(tag):
     return names
 
 
-def manifest(tag, commit, directory, complete=False):
-    expected = matrix(tag)
+def grasp_matrix(tag):
+    names = {
+        name: fields for name, fields in matrix(tag).items()
+        if not (fields[0] == 'linux' and name.endswith(('.deb', '.rpm'))
+                and (fields[1] == 'arm64' or fields[2] == 'desktop'))
+    }
+    for arch in ('amd64', 'arm64'):
+        for os in ('linux', 'darwin', 'windows'):
+            for binary in ('metiq', 'metiqd'):
+                ext = '.exe' if os == 'windows' else ''
+                names[f'{binary}-{tag}-{os}-{arch}{ext}'] = (os, arch, 'cli-daemon')
+        for variant in ('default', 'slim'):
+            names[f'metiq-{tag}-image-{variant}-linux-{arch}.tar.gz'] = ('linux', arch, 'image')
+    return names
+
+
+def manifest(tag, commit, directory, complete=False, *, grasp=False):
+    expected = grasp_matrix(tag) if grasp else matrix(tag)
     entries = []
     for path in sorted(directory.iterdir()):
         if path.name in {'SHA256SUMS', 'manifest.unsigned.json'}:
@@ -103,6 +119,7 @@ def main():
         if command == 'manifest':
             p.add_argument('directory', type=Path)
             p.add_argument('--complete', action='store_true')
+            p.add_argument('--grasp', action='store_true')
     p = sub.add_parser('archive')
     p.add_argument('source', type=Path)
     p.add_argument('dest', type=Path)
@@ -116,9 +133,9 @@ def main():
         if args.command == 'identity':
             print(tag, number, commit, epoch)
         else:
-            result = manifest(tag, commit, args.directory, args.complete)
+            result = manifest(tag, commit, args.directory, args.complete, grasp=args.grasp)
             for name, contents in {
-                'manifest.unsigned.json': json.dumps(result, indent=2) + '\n',
+                'manifest.unsigned.json': json.dumps(result, **({'separators': (',', ':')} if args.grasp else {'indent': 2})) + '\n',
                 'SHA256SUMS': ''.join(f"{a['sha256']}  {a['name']}\n" for a in result['artifacts']),
             }.items():
                 with (args.directory / name).open('x', encoding='utf-8') as out:

@@ -1,0 +1,17 @@
+version: 1
+name: Metiq optional desktop distro candidates
+system: x86_64-linux
+# Manual only: missing KVM must not block release.yaml (swarmstr-ivy2).
+on: []
+requirements:
+  environment:
+    /configuration/guest/kvm: {eq: true}
+jobs:
+  desktop-deb:
+    run: release-desktop-deb
+    artifacts:
+      desktop-deb: {path: desktop, storage: individual, package: desktop-deb}
+  desktop-rpm:
+    run: release-desktop-rpm
+    artifacts:
+      desktop-rpm: {path: desktop, storage: individual, package: desktop-rpm}

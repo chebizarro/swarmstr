@@ -171,32 +171,18 @@ producer (or why the entry is unimplemented). OCI images are separate from 8.2.
   the Firecracker provider needs KVM **inside the build guest** (host KVM
   alone is not sufficient). Evaluate only on Docker Desktop. ARM64 distro
   assets are declared but not implemented; there is no aarch64-linux provider.
-- The effectful `release-macos` command uses pinned Nix Go and the guest's
-  Xcode. It builds arm64 natively and cross-builds amd64 Swift and Go slices.
-  Both disk images and both tarballs go into `$NGIT_CI_OUTPUT_DIR/macos`;
-  verification checks each bundle's stamps, slices, and archived helpers,
-  executing helpers only for the native slice. No signing or notarization.
-  The provider must be provisioned before scheduling this job. Example job
-  fragment for a native ngit-ci workflow:
+- The GRASP `release-cli` output packages the static Linux amd64 CLI and daemon
+  as .deb/.rpm without KVM. The optional desktop distro workflow still needs
+  KVM as described above.
+- The effectful `release-macos` command takes the stamped Darwin executables
+  from the Linux job's verified Blossom inputs and uses the guest's full Xcode
+  to build the arm64 and amd64 Swift apps. Both disk images and tarballs go
+  into `$NGIT_CI_OUTPUT_DIR/macos`. Verification checks each bundle's stamps,
+  slices and archived helpers, executing helpers only for the native slice.
+  No signing or notarization.
 
-  ```yaml
-  jobs:
-    release-macos:
-      system: aarch64-darwin
-      requirements:
-        environment:
-          /configuration/executor: {eq: tart}
-          /configuration/full-xcode: {eq: true}
-          /components/base-image-name: {eq: ghcr.io/cirruslabs/macos-tahoe-xcode}
-      run: release-macos
-      artifacts:
-        macos: {path: macos, storage: individual}
-  ```
-
-  A tag-triggered run uses the tag from `NGIT_CI_REF` and checks it against the
-  checkout; other runs use `--dry-run`. The guest needs access to the pinned
-  Swift package sources and Go modules. Binary assets are files, not public
-  UTF-8 outputs.
+See the [GRASP release runbook](../../docs/release/grasp-ci.md) for provider
+requirements and the pure stable-tag mechanism used by these workflows.
 
 The nostrc lock was generated from the local Git commit
 `2c11af4cdc8c541fc45e2f464dbd907b090cff80` including submodules. The
