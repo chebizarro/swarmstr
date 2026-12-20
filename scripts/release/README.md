@@ -131,7 +131,7 @@ tag=v1.2.3
 test -z "$(git status --porcelain)" &&
 test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$(git rev-parse HEAD)" &&
 nix build --no-link --impure --expr "
-  (builtins.getFlake (toString ./.)).packages.x86_64-linux.release-go.override {
+  (builtins.getFlake (\"git+file://\" + toString ./.)).packages.x86_64-linux.release-go.override {
     releaseTag = \"$tag\";
   }"
 ```
@@ -146,7 +146,8 @@ The images use pinned Nix runtime packages rather than Debian bookworm and apt.
 Both include the baseline command-line tools, Go Task, the bundled skills, the
 same entrypoint, and the root-to-`metiq` (UID/GID 1000) drop via `gosu`. Default
 includes extra general-purpose shell tools; slim omits them. Package builds and
-versions differ from Debian, Git uses the minimal build, and Dockerfile opt-in
+versions differ from Debian (including Go Task 3.48.0 instead of 3.50.0),
+Git uses the minimal build, and Dockerfile opt-in
 Python/Node/browser/Docker layers and arbitrary apt packages are not included.
 The ARM image uses ARM runtime packages from the Nix binary cache when built on
 x86_64; a cache miss requires an ARM builder for those packages. The Go
