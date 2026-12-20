@@ -23,8 +23,8 @@ if [[ $os == linux && -z $format ]]; then
   if command -v dpkg-deb >/dev/null; then format=deb; else format=rpm; fi
 fi
 case $os:$format in linux:deb|linux:rpm|linux:none|darwin:|windows:) ;; *) exit 2;; esac
-if [[ $target != "$host_os-$host_arch" && ( $os == darwin || ( $os == linux && $format != none ) ) ]]; then
-  echo 'Desktop packaging requires a target-matched native host' >&2; exit 2
+if [[ $target != "$host_os-$host_arch" && ( ( $os == darwin && $host_os != darwin ) || ( $os == linux && $format != none ) ) ]]; then
+  echo 'Desktop packaging requires a matching host OS (and architecture on Linux)' >&2; exit 2
 fi
 run=${RELEASE_RUN:-$tag-$target}
 [[ $run =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || exit 2
@@ -65,7 +65,8 @@ unset GOOS GOARCH CGO_ENABLED
 if [[ $os == darwin ]]; then
   mkdir -- "$out/stage/image"
   app="$out/stage/image/Metiq.app"
-  METIQ_SWIFT_CONFIGURATION=release METIQ_SWIFT_SCRATCH_PATH="$out/swift" \
+  METIQ_SWIFT_ARCH=$([[ $arch == amd64 ]] && echo x86_64 || echo arm64) \
+    METIQ_SWIFT_CONFIGURATION=release METIQ_SWIFT_SCRATCH_PATH="$out/swift" \
     bash "$root/apps/macos/build-app.sh" "$app"
   mkdir -- "$app/Contents/Helpers"
   cp -- "$out/stage/bin/metiq" "$out/stage/bin/metiqd" "$app/Contents/Helpers/"

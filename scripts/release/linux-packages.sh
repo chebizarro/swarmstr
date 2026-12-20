@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=$(git -C "$(dirname -- "$0")" rev-parse --show-toplevel)
+root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
 out=$1 version=$2 arch=$3 format=$4
 [[ $(uname -s) == Linux ]]
 work="$out/linux"
 mkdir -- "$work"
 cd -- "$work"
 nostrc=${RELEASE_NOSTRC_SOURCE:?set RELEASE_NOSTRC_SOURCE to the pinned checkout}
-[[ $(git -C "$nostrc" rev-parse HEAD) == e56af6891c4337e0f78ed6327a5d5f6afefbe2de ]]
-[[ -z $(git -C "$nostrc" status --porcelain --ignore-submodules=none) ]]
+if [[ ${5:-} == --nix-snapshot ]]; then
+  # Immutable, submodule-complete source from the caller's flake lock.
+  [[ $nostrc == /nix/store/* && -r $nostrc/third_party/nsync/LICENSE ]]
+else
+  [[ $(git -C "$nostrc" rev-parse HEAD) == e56af6891c4337e0f78ed6327a5d5f6afefbe2de ]]
+  [[ -z $(git -C "$nostrc" status --porcelain --ignore-submodules=none) ]]
+fi
 export CFLAGS="-O2 -ffile-prefix-map=$root=. -ffile-prefix-map=$nostrc=nostrc -ffile-prefix-map=$work=build"
 cmake -S "$nostrc" -B "$work/nostrc-build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$work/nostrc-stage" -DCMAKE_INSTALL_LIBDIR=lib \
@@ -31,6 +36,10 @@ exe="$work/installed/usr/bin/metiq-desktop"
 nm --defined-only "$exe" > "$work/symbols"
 grep -Eq '[[:space:]]nostr_event_new$' "$work/symbols"
 readelf -d "$exe" > "$work/dynamic"
+readelf -l "$exe" > "$work/segments"
+if grep -F /nix/store/ "$work/segments"; then
+  echo 'Unexpected Nix-store ELF interpreter' >&2; exit 1
+fi
 if grep -E '(NEEDED.*(libnostr|libnsync|libmetiq|libnip)|RPATH|RUNPATH)' "$work/dynamic"; then
   echo 'Unexpected dependency on a private shared library or build path' >&2; exit 1
 fi

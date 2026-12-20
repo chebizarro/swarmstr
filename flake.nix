@@ -2,8 +2,11 @@
   description = "Metiq Go release candidates";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/0e2dde18830097658f3ca17be8bc44da96460bc5";
+  inputs.nostrc.url = "git+https://github.com/chebizarro/nostrc?rev=2c11af4cdc8c541fc45e2f464dbd907b090cff80&submodules=1";
+  # Keep the static relay library and GTK consumers on one dependency set.
+  inputs.nostrc.inputs.nixpkgs.follows = "nixpkgs";
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, nostrc }:
     let
       inherit (nixpkgs) lib;
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
@@ -167,6 +170,25 @@
           dryRun = identity null;
           archives = lib.listToAttrs (map (t:
             lib.nameValuePair "archive-${targetName t}" (archive dryRun t)) targets);
+          linux = import ./scripts/release/native-linux.nix {
+            inherit pkgs src nostrc go vendor;
+            nostrcRelay = nostrc.packages.${system}.nostrc-relay;
+          };
+          distroRelease = format: lib.makeOverridable ({ releaseTag ? null }:
+            let release = identity releaseTag;
+            in linux.distro format release (binaries release { os = "linux"; arch = "amd64"; })
+          ) {};
+          assetMatrix = lib.listToAttrs (
+            map (t: lib.nameValuePair (archiveName dryRun.tag t)
+              (if t.os == "darwin" then "tart/release-macos" else "firecracker/archive-${targetName t}")) targets
+            ++ map (arch: lib.nameValuePair "Metiq-${dryRun.tag}-darwin-${arch}.dmg" "tart/release-macos")
+              [ "amd64" "arm64" ]
+            ++ lib.concatMap (format:
+              map (name: lib.nameValuePair name "firecracker/release-${format} (kvm)")
+                (linux.packageNames format dryRun.tag "amd64")
+              ++ map (name: lib.nameValuePair name "unimplemented: aarch64-linux distro builder")
+                (linux.packageNames format dryRun.tag "arm64")
+            ) [ "deb" "rpm" ]);
         in assert lib.assertMsg (go.version == goVersion)
           "go.mod requires Go ${goVersion}, but the pinned nixpkgs supplies ${go.version}";
         {
@@ -184,10 +206,16 @@
             archives // images dryRun // lib.listToAttrs (map (t:
               lib.nameValuePair "go-${targetName t}" (binaries dryRun t)) targets) // {
               release-go = releaseOutput;
+              release-deb = distroRelease "deb";
+              release-rpm = distroRelease "rpm";
+              metiq-desktop = linux.desktop;
               go-vendor = vendor;
             }
           );
+          inherit assetMatrix;
+          commands = import ./.grasp/nix/workflows { inherit pkgs go; };
           checks = {
+            desktop = linux.desktop.overrideAttrs { doCheck = true; };
             go-unit = goBuild "metiq-go-unit" ''
               go vet ./cmd/metiq ./cmd/metiqd ./internal/daemonservice
               go test ./cmd/metiq ./cmd/metiqd ./internal/daemonservice
@@ -197,15 +225,15 @@
               nativeBuildInputs = [ pkgs.python3 ];
             } ''
               PYTHONPATH=${src}/scripts/release python3 -B - ${dryRun.tag} \
-                ${lib.escapeShellArgs (map (t: toString (archive dryRun t)) targets)} <<'PY'
+                ${lib.escapeShellArg (builtins.toJSON assetMatrix)} <<'PY'
               import sys
-              from pathlib import Path
+              import json
               from metadata import matrix
 
-              expected = {n for n in matrix(sys.argv[1]) if n.endswith((".tar.gz", ".zip"))}
-              actual = {Path(p).name.split("-", 1)[1] for p in sys.argv[2:]}
+              expected = matrix(sys.argv[1]).keys()
+              actual = json.loads(sys.argv[2]).keys()
               if actual != expected:
-                  raise SystemExit(f"archive names: missing={expected - actual}, extra={actual - expected}")
+                  raise SystemExit(f"release asset names: missing={expected - actual}, extra={actual - expected}")
               PY
               touch "$out"
             '';
@@ -239,6 +267,8 @@
         };
     in {
       packages = lib.genAttrs systems (system: (forSystem system).packages);
+      releaseAssetMatrix = (forSystem "x86_64-linux").assetMatrix;
+      ngit-ci.commands.aarch64-darwin = (forSystem "aarch64-darwin").commands;
       checks.x86_64-linux = (forSystem "x86_64-linux").checks;
     };
 }

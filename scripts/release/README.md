@@ -102,7 +102,7 @@ owner, key provisioning, signed manifest, appcast, publication gate and
 installer/updater remain 8.3/8.4 work. No candidate here is promoted to
 `latest` or installed by these scripts.
 
-## Nix Go release candidates (GRASP CI)
+## Nix release candidates (GRASP CI)
 
 Nix owns the build graph. On `x86_64-linux`, `nix build --no-link .#release-go`
 builds six `metiq-<tag>-<os>-<arch>` archives (Linux and Darwin `.tar.gz`,
@@ -111,12 +111,12 @@ Windows `.zip`; amd64 and arm64 each), four
 archives, and a `SHA256SUMS` covering all ten files. The individual outputs are
 `go-<os>-<arch>`, `archive-<os>-<arch>`, and
 `image-<default|slim>-linux-<arch>`. On Linux and Darwin, native `default`
-contains both executables; `metiq` and `metiqd` expose them separately. No GTK,
-DEB, RPM, macOS app/DMG, signing, or publication is included. Those producers
-can join the graph separately without changing the Go archive contract.
+contains both executables; `metiq` and `metiqd` expose them separately. The Go archive contract is unchanged; for the native
+macOS producer use the tarballs alongside the DMGs from the same run.
 
 `nix flake check -L` on x86_64 Linux runs the offline Go vet/unit checks, compares
-the archive names against the Python release matrix, executes both extracted
+all 16 named assets against the Python 8.2 release matrix, runs headless Meson
+tests, executes both extracted
 Linux amd64 binaries to check their stamps, and checks the executable format and
 architecture of both binaries in each archive. Use a Nix runner with sandboxing
 enabled for network isolation. The exact pinned Go version is checked against
@@ -152,3 +152,55 @@ Python/Node/browser/Docker layers and arbitrary apt packages are not included.
 The ARM image uses ARM runtime packages from the Nix binary cache when built on
 x86_64; a cache miss requires an ARM builder for those packages. The Go
 executables themselves are always built by the x86_64 builder for all targets.
+
+### Native producers
+
+`nix eval --json .#releaseAssetMatrix` lists the 16 release names and their
+producer (or why the entry is unimplemented). OCI images are separate from 8.2.
+
+- `nix build .#metiq-desktop` builds the wrapped x86_64 Linux GTK4/libadwaita
+  app for Nix users. The `desktop` flake check runs the Meson suite headless
+  with vendored Go modules. It consumes nostrc's `nostrc-relay` package.
+- `nix build .#release-deb .#release-rpm` yields two packages per format:
+  `metiq` (static CLI and daemon) and `metiq-desktop`. These jobs use
+  `vmTools.runInLinuxImage` with nixpkgs' pinned Ubuntu 24.04 and Fedora 43
+  package snapshots. The same packaging script runs inside each distro,
+  rebuilding nostrc statically and linking the desktop against distro GTK
+  and GLib, not Nix libraries. The release-tag override works as for
+  `release-go`. Both image preparation and package builds need usable KVM;
+  the Firecracker provider needs KVM **inside the build guest** (host KVM
+  alone is not sufficient). Evaluate only on Docker Desktop. ARM64 distro
+  assets are declared but not implemented; there is no aarch64-linux provider.
+- The effectful `release-macos` command uses pinned Nix Go and the guest's
+  Xcode. It builds arm64 natively and cross-builds amd64 Swift and Go slices.
+  Both disk images and both tarballs go into `$NGIT_CI_OUTPUT_DIR/macos`;
+  verification checks each bundle's stamps, slices, and archived helpers,
+  executing helpers only for the native slice. No signing or notarization.
+  The provider must be provisioned before scheduling this job. Example job
+  fragment for a native ngit-ci workflow:
+
+  ```yaml
+  jobs:
+    release-macos:
+      system: aarch64-darwin
+      requirements:
+        environment:
+          /configuration/executor: {eq: tart}
+          /configuration/full-xcode: {eq: true}
+          /components/base-image-name: {eq: ghcr.io/cirruslabs/macos-tahoe-xcode}
+      run: release-macos
+      artifacts:
+        macos: {path: macos, storage: individual}
+  ```
+
+  A tag-triggered run uses the tag from `NGIT_CI_REF` and checks it against the
+  checkout; other runs use `--dry-run`. The guest needs access to the pinned
+  Swift package sources and Go modules. Binary assets are files, not public
+  UTF-8 outputs.
+
+The nostrc lock was generated from the local Git commit
+`2c11af4cdc8c541fc45e2f464dbd907b090cff80` including submodules. The
+checked-in input and lock point to HTTPS at the same revision and NAR hash.
+CI can fetch it once that commit is published on the nostrc remote. Until
+then, local Nix verification can use `--no-write-lock-file --override-input
+nostrc 'git+file:///absolute/path/to/nostrc?rev=2c11af4cdc8c541fc45e2f464dbd907b090cff80&submodules=1'`.
