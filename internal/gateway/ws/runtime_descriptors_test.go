@@ -2,12 +2,15 @@ package ws
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
+	"metiq/pkg/metiqclient"
 )
 
 func descriptorRuntime(descriptors ...protocol.MethodDescriptor) *Runtime {
@@ -241,4 +244,65 @@ func TestExactMethodsRuntimeStartsWithOnlyListedMethods(t *testing.T) {
 	}); err == nil {
 		t.Fatal("non-exact runtime must still require built-in descriptors")
 	}
+}
+
+// A client that sends an observation right after receiving the previous
+// observation's response must not be refused as "already pending": the
+// per-connection slot is released before the response is written. The first
+// observation's AfterResponse hook is held open until the second call
+// returns, so the old ordering (release after AfterResponse) fails
+// deterministically.
+func TestSequentialObservationsAreNotRefused(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const method = "test.observe"
+	gate := make(chan struct{})
+	var first sync.Once
+	r, err := Start(ctx, RuntimeOptions{
+		Addr:              "127.0.0.1:0",
+		Path:              "/ws",
+		Token:             "tok",
+		Methods:           []string{method},
+		MethodDescriptors: []protocol.MethodDescriptor{{Name: method, Scope: protocol.MethodScopeOperatorRead, Observation: true}},
+		ExactMethods:      true,
+		HandleRequest: func(context.Context, protocol.RequestFrame) (any, *protocol.ErrorShape) {
+			return map[string]any{"ok": true}, nil
+		},
+		AfterResponse: func(_ context.Context, frame protocol.RequestFrame, _ bool) {
+			if frame.Method == method {
+				first.Do(func() { <-gate })
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("start runtime: %v", err)
+	}
+	client, err := metiqclient.Dial(ctx, metiqclient.Options{
+		Endpoint:    "ws://" + r.listener.Addr().String() + "/ws",
+		MinProtocol: protocol.MinProtocolVersion,
+		MaxProtocol: protocol.CurrentProtocolVersion,
+		Client:      metiqclient.ClientMetadata{ID: "cli", Version: "test", Platform: "test", Mode: "cli"},
+		Role:        "operator",
+		Credentials: func(context.Context) (metiqclient.Credentials, error) {
+			return metiqclient.Credentials{Token: "tok"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+	defer func() {
+		select {
+		case <-gate:
+		default:
+			close(gate)
+		}
+	}()
+	if _, err := client.Call(ctx, method, json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("first observation: %v", err)
+	}
+	if _, err := client.Call(ctx, method, json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("observation sent after the previous response was refused: %v", err)
+	}
+	close(gate)
 }

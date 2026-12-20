@@ -830,8 +830,14 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 				observations.Add(1)
 				go func(ctx context.Context, frame protocol.RequestFrame) {
 					defer observations.Done()
-					defer func() { <-observation }()
+					var release sync.Once
+					free := func() { release.Do(func() { <-observation }) }
+					defer free()
 					payload, shape := r.opts.HandleRequest(ctx, frame)
+					// Free the slot before the client can see the response, so
+					// an observation sent right after it is not refused as
+					// "already pending".
+					free()
 					if ctx.Err() != nil {
 						return
 					}
