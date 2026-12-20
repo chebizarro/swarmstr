@@ -212,6 +212,9 @@ func TestBootMDHandler_NoBootFile(t *testing.T) {
 }
 
 func TestBootMDHandler_UnreadableBootFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("file mode 000 does not stop root from reading (e.g. CI job containers)")
+	}
 	dir := t.TempDir()
 	bootPath := filepath.Join(dir, "BOOT.md")
 	os.WriteFile(bootPath, []byte("content"), 0o644)

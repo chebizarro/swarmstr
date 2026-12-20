@@ -28,6 +28,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: chebizarro/nostrc
+          github-server-url: https://github.com
           ref: e56af6891c4337e0f78ed6327a5d5f6afefbe2de
           path: .ci-nostrc
           submodules: recursive

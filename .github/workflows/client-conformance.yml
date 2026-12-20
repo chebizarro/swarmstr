@@ -26,13 +26,14 @@ jobs:
       - if: matrix.client == 'c'
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build pkg-config libglib2.0-dev libsoup-3.0-dev libjansson-dev libsodium-dev libsecret-1-dev
+          sudo apt-get install -y meson ninja-build pkg-config libglib2.0-dev libsoup-3.0-dev libjansson-dev libsodium-dev libsecret-1-dev libgdk-pixbuf-2.0-dev
       - run: bash scripts/client-conformance.sh "${{ matrix.client }}"
       - name: Check out pinned nostrc for relay chat
         if: matrix.client == 'c'
         uses: actions/checkout@v4
         with:
           repository: chebizarro/nostrc
+          github-server-url: https://github.com
           ref: e56af6891c4337e0f78ed6327a5d5f6afefbe2de
           path: .ci-nostrc
           submodules: recursive

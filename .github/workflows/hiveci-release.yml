@@ -19,9 +19,9 @@ name: HiveCI Metiq Release
 # CI holds no Nostr signing authority and never emits a kind-25910 deployment
 # intent.
 
+# Manual only: the Harbor/Loom path is superseded and fails without
+# HARBOR_REGISTRY on every other runner.
 on:
-  push:
-    branches: [master]
   workflow_dispatch:
 
 permissions:

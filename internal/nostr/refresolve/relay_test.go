@@ -205,21 +205,15 @@ func TestRelayResolver_UnrequestedEventIgnored(t *testing.T) {
 func TestRelayResolver_DeadlinePartialResults(t *testing.T) {
 	quick := signedEvent(t, "quick")
 
-	// Create a fetcher that sends one event then blocks until context is done.
-	// doFetch's internal WithTimeout(RelayTimeout) will fire and we get only quick.
-	ch := make(chan nostr.RelayEvent)
-	go func() {
-		ch <- quick
-		<-time.After(10 * time.Second)
-		close(ch)
-	}()
-
+	// The fetcher sends one event and then stays silent; like a real relay
+	// subscription it closes its channel when doFetch's RelayTimeout fires.
 	fake := &fakeFetcher{}
-	delayed := &delayingFetcher{inner: fake, events: ch}
+	delayed := &delayingFetcher{inner: fake, first: quick}
 
-	// Use a known slow ID that the fake fetcher will never send — it will
-	// be requested in the batch but never arrive, forcing deadline timeout.
-	slowID := hex64('s')
+	// A well-formed ID that never arrives forces the deadline path. It must be
+	// valid hex: amd64's AVX2 decoder does not reject non-hex input, so an
+	// invalid ID is dropped up front on arm64 but requested on amd64.
+	slowID := hex64('e')
 
 	r := NewRelayResolver(delayed, nil)
 	refs := []Ref{
@@ -242,13 +236,23 @@ func TestRelayResolver_DeadlinePartialResults(t *testing.T) {
 }
 
 type delayingFetcher struct {
-	inner  *fakeFetcher
-	events chan nostr.RelayEvent
+	inner *fakeFetcher
+	first nostr.RelayEvent
 }
 
 func (d *delayingFetcher) Fetch(ctx context.Context, relays []string, filter nostr.Filter) <-chan nostr.RelayEvent {
 	d.inner.fetchCalls = append(d.inner.fetchCalls, fakeFetchCall{relays: relays, filter: filter})
-	return d.events
+	ch := make(chan nostr.RelayEvent)
+	go func() {
+		defer close(ch)
+		select {
+		case ch <- d.first:
+		case <-ctx.Done():
+			return
+		}
+		<-ctx.Done()
+	}()
+	return ch
 }
 
 func TestRelayResolver_NegativeCacheNoSecondFetch(t *testing.T) {

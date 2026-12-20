@@ -23,6 +23,8 @@ env:
 jobs:
   build-and-push:
     name: Build and push (multi-arch)
+    # Publishes to ghcr.io with GITHUB_TOKEN, which other forges cannot mint.
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
