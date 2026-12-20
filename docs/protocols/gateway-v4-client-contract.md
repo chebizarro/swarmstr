@@ -1,0 +1,293 @@
+# Metiq gateway v4 native client contract
+
+The GTK C and Swift clients implement this protocol natively; they do not link
+Go. `pkg/metiqclient` is the in-module Go reference, not a C ABI. The versioned
+artifacts live in [schema/gateway-v4](schema/gateway-v4/). These rules are
+normative for clients. An observed server gap is not permission to invent a
+wire operation.
+
+## Handshake, trust, and framing
+
+A connection starts with `event(connect.challenge)` containing `nonce` and
+Unix milliseconds `ts`. Send one `req` named `connect`, then require its
+matching successful `res` with `payload.type:"hello-ok"`, a server connection
+ID, and a negotiated version in range. Native clients request exactly
+`[4,4]`; legacy CLI profiles can request 1–4. Grant only what the server
+reports in `hello-ok.auth`, and gate calls on advertised methods, granted role
+and scopes, and explicit server errors. No successful connect means no usable
+generation. Never treat locality, transport trust, or a signed device alone
+as a scope grant.
+
+Use UTF-8 JSON, one envelope per WebSocket text message: `req`, `res`, or
+`event`. Requests use string IDs and canonical request spellings from the
+schema; do not send unknown request fields or depend on legacy aliases.
+Responses and events may gain optional fields; ignore unknown fields while
+validating the envelope, response ID, success/error state and fields you
+consume. Arbitrary `params`, `payload` and error details are JSON values,
+validated by their method/event definition where defined. Missing,
+`null`, and empty are distinct; only treat them interchangeably where the
+read model says so. Read at most 16 MiB per handshake frame. Treat the
+advertised server maximum and local bounded read limit as separate limits.
+
+### Device signatures and first run
+
+Sign this exact UTF-8 preimage with Ed25519 using a platform library. There is
+no trailing newline, JSON encoding, Unicode normalization, or escaping.
+
+```text
+v3|deviceId|clientId|mode|role|scopes|signedAtMs|credential|nonce|platform|deviceFamily
+```
+
+- `deviceId` is lowercase hex SHA-256 of the raw 32-byte public key. Encode
+  the raw key and 64-byte signature as unpadded base64url.
+- Trim the ID, client ID, mode and nonce using Go-compatible Unicode whitespace:
+  ASCII U+0009–000D and U+0020; U+0085, U+00A0, U+1680, U+2000–200A, U+2028,
+  U+2029, U+202F, U+205F, and U+3000. Platform and family also trim and
+  lowercase **only ASCII A–Z**. Use the normalized role literal
+  `operator` or `node` (absent role defaults to `operator`).
+- Join **sent** scopes with commas in original order, without trimming
+  individual scopes, deduplication, or sorting. A missing list is an empty
+  segment. Keep all separators even for empty segments.
+- Render `signedAt` in Unix milliseconds as a base-10 integer in both the
+  JSON request and preimage. Set both `auth.nonce` and `device.nonce` to the
+  exact received challenge. Handshake cutoff and timestamp skew are server
+  enforced. Obtain current credentials and a fresh signature on every dial.
+- Credential selection is first nonblank after trim from `token`,
+  `deviceToken`, `password`. This is selection, not authentication fallback.
+  Bootstrap redemption instead uses the exact sole `bootstrapToken` (v3 only).
+  Compatibility tokens `approvalRuntimeToken` and
+  `agentRuntimeIdentityToken` are ignored, not alternate credentials.
+- An authorized operator can create `device.pair.code {scopes}`. Its result
+  contains `code`, `expiresAtMs`, and `scopes`. Use a nonempty subset on
+  redemption; the code is single-use and expires after ten minutes or daemon
+  restart. The D8 local shared-token issuer must present a signed device on
+  loopback and the code is bound to it. Loopback alone does not pair anything.
+  Persist the returned `hello-ok.auth.deviceToken` in the vault before
+  considering pairing complete. Use the device token afterwards, over TLS
+  for remote profiles; never put credentials in URLs or logs. If delivery
+  or vault storage fails after commitment, an authorized operator can rotate
+  the token or remove the pairing and issue a new code. Ordinary control
+  ACLs still apply to a paired identity.
+
+[Signing vectors](schema/gateway-v4/vectors/device_auth_v3.json) contain
+synthetic seeds, wire connect objects, raw public keys, expected preimage hex,
+and signatures. The seeds are not deployable identities.
+[FIPS vectors](schema/gateway-v4/vectors/fips_derivation.json) contain public
+Nostr npubs and expected IPv6 addresses: decode the `npub` to 32 x-only bytes,
+then concatenate byte `fd` with the first 15 bytes of SHA-256 of those bytes.
+Hash neither the text form nor a compressed SEC1 key. These vectors qualify
+address derivation only, not routing, DNS, listener reachability, or transport
+authorization.
+
+## Generation and read models
+
+The [native app-state contract](../clients/native-app-state.md) specifies
+per-daemon profiles, D8 trust, UI selection fences, approval restart
+reconciliation and the launch/background/Quit lifecycle. Its
+[profile schema](schema/gateway-v4/native-profile.schema.json) is a local
+storage format and is not a gateway frame or authorization grant.
+
+- Keep a single reader per socket. Dispatch responses only to the pending
+  request with the same ID and dispatch pushes in receive order. Serialize
+  writes. IDs, waiters, subscriptions and queued UI callbacks belong to one
+  generation. Drop callbacks from an old generation even if their session
+  keys match. Allocate bounded decoded-frame, request and event buffers (Go
+  reference: 64 pending requests and up to 32 buffered subscription events).
+- Malformed response state, an unexpected live response ID, or event overflow
+  invalidates that generation and signals resync. Do not silently skip a
+  notification and continue. Canceling a caller's context discards its
+  waiter; a late response cannot complete another request. Cancellation of
+  the waiter is not cancellation of server work.
+- If a call may have been sent and the socket drops, report an indeterminate
+  outcome. Never replay a mutation automatically, even if it carried an
+  idempotency key. Close is idempotent and must release all local waiters.
+- Reconnect is caller-owned. Back off on transient transport failures. Stop
+  on trust, authorization or protocol failure pending explicit action.
+  On reconnect, install event buffers and subscribe **before** fetching
+  authoritative read models. Apply buffered events only under a usable
+  revision/ID fence. Without a snapshot watermark, use them as invalidations
+  and re-read after the batch. Approval events are invalidations too:
+  `exec.approval.list` reconciles changes missed while offline. Do not
+  optimistically apply an approval decision after an indeterminate call.
+- Key provisional chat text by `(sessionKey,runId)`. Ignore sequence
+  duplicates/regressions; gaps are legal coalescing. An append adds text;
+  `replace:true` replaces it, including with `deltaText:""` (clear).
+  An empty append without `message` or `usage` need not be sent. A delta
+  carrying only metadata leaves the draft text unchanged. Coalescing keeps
+  the latest supplied snapshot of each field independently; usage is not
+  summed. Pending metadata is emitted before a terminal event. Keep the first
+  terminal (`final`, `aborted`, `error`); later events cannot reopen the preview.
+  `yielded`, `errorKind`, abort diagnostics and `status.retry` are optional.
+  Retry attempt numbers include the initial attempt; `retryAt` is Unix ms.
+  An abort can say the local model may still be finishing; that does not
+  make the chat nonterminal. See [chat fixtures](../parity/protocol-v4-chat-streaming.md).
+- A disconnected nonterminal preview is interrupted, not successful. Reload
+  authoritative history. If `chatHistoryDelta` is advertised, pass the prior
+  same-session cursor and state revision as `cursor` and `knownState`.
+  Append only on `kind:"delta"`; replace on a full reply or legacy `entries`.
+  On delta, an omitted read-model projection is unchanged; an explicit null
+  (e.g. `inFlightRun`) clears it. Once reconciled, an old generation's
+  preview cannot overwrite history.
+
+### Desktop method slice
+
+| Operation | Canonical request | Reply / effect |
+|---|---|---|
+| `events.subscribe`, `events.unsubscribe` | `{events:[name...]}` | `{events:[name...]}`; changes this connection's subscription |
+| `chat.send` | `{to,text,idempotency_key?,run_id?,attachments?}` | Acknowledges DM publication; not a terminal or proof of a local agent run |
+| `chat.history` | `{sessionKey,limit?,cursor?,knownState?,beforeCursor?}` | Latest full or delta history, or an older transcript page |
+| `chat.abort` | `{session_id}` | `{ok,aborted,aborted_count,...}`; **never omit the session selector** in a native client |
+| `sessions.list` | Optional filters in schema | Object with `sessions` rows, including their `key` |
+| `exec.approval.list` | `{}` | Array of pending approval summaries |
+| `exec.approval.resolve` | `{id,decision,reason?}` | Resolve using an advertised decision; re-list on uncertainty |
+| `device.pair.code` | `{scopes:[...]}` | Authorized code issuance, described above |
+
+A full `chat.history` reply returns the latest `limit` messages in transcript
+order (default 50, maximum 500). If older messages remain, it includes an
+opaque `olderCursor`. To fetch the preceding page on the same session's active
+path, send it as `beforeCursor` without `cursor` or `knownState`. The returned
+full page excludes the boundary entry; follow its `olderCursor` until it is
+absent. Older pages use `messages`, not the legacy `entries` projection.
+Keep the **latest** reply's `deltaCursor` and `stateRevision` for subsequent
+live reconciliation; older pages must not replace that checkpoint.
+Appends don't invalidate an older cursor, but a changed prefix or a different
+session rejects it. After rejection, obtain a fresh latest page before paging
+again. Servers without paging support omit `olderCursor`.
+
+Treat the schema as the canonical v4 client subset, not an exact transcript of
+every legacy decoder. For example, the server accepts positional requests
+and parameter aliases for some methods, and ignores the run ID in session
+abort. The exec approval registry also generates its own approval ID even when
+a request supplied one; always use the returned ID. The daemon may accept
+formats outside this client contract.
+This also means schema checks are not an authorization oracle.
+
+## Native node invocation (gateway v4)
+
+A native node uses a separate connection, vault key and **approved node device
+token**. A signed key by itself, the shared gateway token, and a pending pairing
+do not grant the node role. The approval records the command allowlist.
+`connect.caps` names capabilities and `connect.commands` names implemented,
+locally enabled commands; these declarations do not expand the approved
+allowlist. The local runtime checks consent again for each invocation. Nodes
+may subscribe only to `node.invoke.request` and `node.invoke.cancel`. Subscribe
+to both after verifying the advertised progress, result and upload methods.
+The subscription makes the connection eligible for targeted delivery. Operator
+requests also require the configured control-admin ACL; node replies are bound
+to the paired connection rather than granted operator privileges.
+
+| Surface | Parameters or payload |
+|---|---|
+| Operator-admin `node.invoke` | `{node_id,command,args?,timeout_ms?,run_id?}` → `{ok,run_id,node_id,command,status,created_at}`. An omitted ID is generated; supply an ID if the operation may be retried. Default timeout 30 seconds; maximum 300 seconds. |
+| Targeted `node.invoke.request` | `{node_id,run_id,command,args,deadline_ms}`. The deadline is Unix epoch milliseconds. A request is queued only for one ready approved connection advertising the command, never broadcast or sent over DM by the WS method. |
+| Operator-admin `node.invoke.cancel` | `{node_id,run_id}` → `{ok,node_id,run_id,cancel_requested}`. Cancelling an active invocation queues one `node.invoke.cancel` push with those IDs on the original connection. The receipt is not proof that the adapter finished cancelling. |
+| Node `node.invoke.progress` | `{invoke_id,node_id,seq,chunk}` → `{ok,ignored}`. Zero-based sequence, at most 128 positions per invocation and 16,384 UTF-8 bytes per chunk. Duplicate, stale and cancelled progress is ignored. Accepted contiguous progress is observable by operators with `ts_ms`. |
+| Node `node.invoke.result` | `{run_id,node_id,status,result?,error?}` → `{ok,run_id,node_id,status,result,error,updated_at}`. Status is `ok`, `error` or `cancelled`; first terminal result wins. Cancelled results use `error:"cancelled"` and omit `result`. Expired/cancelled invocations no longer accept success. A first terminal result also produces `node.invoke.result` for subscribed operators with the same receipt fields. |
+| Node `node.artifact.upload` | One **binary** WS message: compact UTF-8 v4 request envelope, LF byte, then unencoded artifact bytes. Header params: `{node_id,run_id,mime_type,sha256}`. The JSON response payload is `{node_id,run_id,artifact_id,sha256,size_bytes}`. |
+| Node `node.pending.pull` / `node.pending.ack` | Separate legacy queue. Pull actions have `id,node_id,command,args?,idempotency_key?,enqueued_at_ms,expires_at_ms?`; empty list may be null. Ack `{node_id,ids}` → `{node_id,acked_ids,remaining_count,revision?}`. This does not acknowledge invocation completion. |
+
+The binary header limit is 4,096 bytes, the payload limit is 524,288 bytes
+(nonempty), and the entire message counts against hello's `maxPayload`. The
+daemon checks the lowercase hexadecimal SHA-256 against the actual bytes.
+One artifact is accepted per invocation; retrying the same bytes on the
+original connection returns the same receipt. Durable metadata is keyed by
+invocation and node even when another invocation produces identical bytes.
+An operator can retrieve it through the existing `artifacts.download` surface
+with the ID returned by upload. File names from nodes are not accepted.
+
+The original paired connection owns progress, upload and result. An exact
+operator retry with the same invocation ID returns the current receipt without
+issuing another capture; reusing the ID for different inputs fails. The daemon
+keeps the ID for 24 hours past its deadline in the current process. Reconnect
+does not replay active commands; deduplication does not survive daemon restart.
+An invocation receipt confirms enqueue, not physical capture. Native adapters
+use private staging, discard late results and remove staged files. On explicit
+Quit the runtime cancels its adapter and waits for the cancellation result
+receipt before closing the healthy connection. These guarantees assume a
+cooperative trusted adapter; no hardware adapter is enabled by this release.
+
+## Conformance artifacts and runner
+
+- [JSON Schema](schema/gateway-v4/gateway.schema.json) is Draft 2020-12, with
+  frame branches at the root and payload schemas in `$defs`. Seed output
+  comes from `go run ./internal/gateway/protocol/contract/cmd/schema-seed`.
+  Do not replace the curated definitions with reflection output: the claims
+  about discriminators, strict objects, JSON values and nullability are
+  deliberate. The Go gate validates serialized push variants and actual WS
+  challenge/hello output and compares structural rejections to server decoders.
+- [JSONL traces](schema/gateway-v4/traces) are independent sockets and client
+  steps, not captured timestamps. Each line has `side` and `op`. Server
+  steps are grouped by one-based `generation`: `expect` matches a request
+  method and optionally exact JSON params, binding its opaque request ID
+  under the record's `id`. `hello` responds to a binding with a fixture
+  feature set and grant; `pad` adds exactly that many ASCII bytes to an
+  unknown field. `reply` echoes a binding and includes a payload or named
+  gateway error code. `push` sends an event; `close` breaks the socket.
+  Handshake fixtures may omit fields irrelevant to that scenario.
+- Client `dial` optionally supplies protocol bounds and asserts scopes or
+  an error class. `subscribe` sets event names and optional buffer size.
+  `call` is synchronous; `start`/`await` split a concurrent call by
+  their fixture `id`. `seen` is an event barrier for a server request,
+  not a delay. `event` checks one buffered event and, for chat, the resulting
+  preview `text`, `state` and `terminal` flag. `closed` checks connection
+  failure/resync, `interrupt` freezes unconfirmed text, `stale` probes an old
+  generation, `history` checks reconciliation kind/count, and `close`
+  checks idempotent local shutdown. No case depends on sleeps or random
+  ordering; deadlines only fail a stalled fixture.
+- App-state traces: `NativeProfileStorage` uses `profileSave`, `profileLoad`
+  and `profileRemove` against the v1 schema and native in-memory stores.
+  `ApprovalsSurviveClientRestart` uses `restart` after closing to discard
+  client state (a fresh process for C and Swift) without restarting the
+  fixture daemon side; it re-lists after an approval race. The existing
+  reconnect trace checks an old generation cannot accept new work.
+  `QuitDuringCaptureReportsCancelled` starts an admitted fixture adapter
+  with `capture`; `quitCapture` cancels it and waits for the cancellation
+  report before closing. The server rejects missing or out-of-order frames.
+- Run `bash scripts/client-conformance.sh go` for the Go gate. A built
+  `metiqd` runs against a loopback fixture relay and scripted local SSE
+  model, in a private temporary profile. The fixture explicitly disables the
+  OS secret backend; a temporary HOME alone does not isolate a login vault.
+  This exercises real daemon pairing,
+  admission, subscription, streaming, approval reconciliation, reconnect and
+  legacy v3 negotiation with the current executable,
+  not a remote relay, production provider, or previous-version daemon. The
+  fixture preconfigures the independent control ACL for its synthetic device.
+  It starts the stream via the daemon’s `agent` method and does not treat
+  `chat.send` as a local-run trigger.
+  Add C and Swift runners as separate matrix entries only when implemented.
+  Version skew with a previous daemon executable remains a separate test.
+
+**Change policy:** update the versioned schema, relevant vectors, and traces
+with any v4 wire change. Additive optional response fields are permitted;
+requests remain strict. Run the Go and available native conformance gates
+on the same contract revision. Do not claim C/Swift, FIPS transport, or
+native-node conformance from a passing Go run.
+
+### Meeting transcripts (optional)
+
+`transcripts.list`, `transcripts.get`, `transcripts.export`, and
+`transcripts.status` are WebSocket methods requiring an authenticated operator
+with `operator.read` (or its write/admin implication). Discover them in
+`hello-ok.features.methods`; they are absent unless a meeting provider was
+configured at startup. There are no transcript events.
+
+- **list** returns newest-first `sessions` and nullable `nextCursor`. The
+  default page is 50 (max 200). Filters are exact `providerId`, `accountId`,
+  `agentId`, inclusive `startedAfter`, exclusive `startedBefore`, and
+  case-insensitive `query` over title, selector and saved summary.
+- **get** takes the opaque `selector` returned by list and returns `session`,
+  optional stored `summary`, and nullable `nextCursor`. Set
+  `includeUtterances: true` to receive utterances. Explicit `limit` (1–100),
+  `cursor`, or `query` selects full-text paging (default 50); without those
+  parameters the recent window is capped at 2,000 rows and 4,000 characters per row.
+  List and get responses are capped at 1 MiB; use smaller pages if necessary.
+- **export** takes `selector` and `format` (`markdown` or `jsonl`), and returns
+  `selector`, `filename`, `mimeType`, `encoding: "base64"`, `data`, and
+  decoded `sizeBytes` (max 4 MiB).
+- **status** takes no parameters. It reports provider capability and the latest
+  saved transcript (or null). The manual provider has no active captures or
+  configured live sources.
+
+Keep filters fixed when reusing a cursor. Selectors and cursors are not portable
+between gateway implementations. See [meeting transcript archive](../parity/meeting-transcripts.md)
+for provider configuration and storage.

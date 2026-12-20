@@ -1,0 +1,148 @@
+"""Version identity, deterministic archives, and the unsigned 8.3 manifest schema."""
+import argparse
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def git(*args):
+    return subprocess.check_output(['git', '-C', ROOT, *args], text=True).strip()
+
+
+def version(tag):
+    # Stable tags only. The component widths also fit Apple's CFBundleVersion.
+    if not re.fullmatch(r'v(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]?)\.(?:0|[1-9][0-9]?)', tag):
+        raise ValueError('expected a stable vMAJOR.MINOR.PATCH tag (4/2/2 digits maximum)')
+    return tag[1:]
+
+
+def identity(ref):
+    commit = git('rev-parse', 'HEAD')
+    tag = 'v0.0.0' if ref == '--dry-run' else ref
+    number = version(tag)
+    if ref != '--dry-run':
+        if git('rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}') != commit:
+            raise ValueError('tag must point to the checked-out HEAD')
+        if git('status', '--porcelain', '--untracked-files=normal'):
+            raise ValueError('tag builds require a clean working tree')
+    return tag, number, commit, int(git('show', '-s', '--format=%ct', commit))
+
+
+def matrix(tag):
+    number = version(tag)
+    names = {}
+    for arch, rpm_arch in [('amd64', 'x86_64'), ('arm64', 'aarch64')]:
+        for os, ext in [('linux', 'tar.gz'), ('darwin', 'tar.gz'), ('windows', 'zip')]:
+            names[f'metiq-{tag}-{os}-{arch}.{ext}'] = (os, arch, 'cli-daemon')
+        names[f'Metiq-{tag}-darwin-{arch}.dmg'] = ('darwin', arch, 'desktop')
+        for pkg, component in [('metiq', 'cli-daemon'), ('metiq-desktop', 'desktop')]:
+            names[f'{pkg}_{number}_{arch}.deb'] = ('linux', arch, component)
+            names[f'{pkg}-{number}-1.{rpm_arch}.rpm'] = ('linux', arch, component)
+    return names
+
+
+def grasp_matrix(tag):
+    names = {
+        name: fields for name, fields in matrix(tag).items()
+        if not (fields[0] == 'linux' and name.endswith(('.deb', '.rpm'))
+                and (fields[1] == 'arm64' or fields[2] == 'desktop'))
+    }
+    for arch in ('amd64', 'arm64'):
+        for os in ('linux', 'darwin', 'windows'):
+            for binary in ('metiq', 'metiqd'):
+                ext = '.exe' if os == 'windows' else ''
+                names[f'{binary}-{tag}-{os}-{arch}{ext}'] = (os, arch, 'cli-daemon')
+        for variant in ('default', 'slim'):
+            names[f'metiq-{tag}-image-{variant}-linux-{arch}.tar.gz'] = ('linux', arch, 'image')
+    return names
+
+
+def manifest(tag, commit, directory, complete=False, *, grasp=False):
+    expected = grasp_matrix(tag) if grasp else matrix(tag)
+    entries = []
+    for path in sorted(directory.iterdir()):
+        if path.name in {'SHA256SUMS', 'manifest.unsigned.json'}:
+            continue
+        if path.name not in expected or path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f'unexpected or empty release asset: {path.name}')
+        os, arch, component = expected[path.name]
+        with path.open('rb') as data:
+            digest = hashlib.file_digest(data, 'sha256').hexdigest()
+        entries.append(dict(name=path.name, os=os, arch=arch, component=component,
+                            size=path.stat().st_size, sha256=digest))
+    missing = expected.keys() - {entry['name'] for entry in entries}
+    if not entries or (complete and missing):
+        raise ValueError(f'incomplete asset set: {", ".join(sorted(missing))}')
+    return dict(schema_version=1, tag=tag, commit=commit, artifacts=entries)
+
+
+def archive(source, dest, epoch):
+    # The CLI bundle only contains flat regular files. No path, UID, host mtime,
+    # ZIP local timezone, or gzip output filename is taken from the build host.
+    files = sorted(source.iterdir())
+    if any(not p.is_file() or p.is_symlink() for p in files):
+        raise ValueError('archive input must contain only regular files')
+    if dest.suffix == '.zip':
+        with zipfile.ZipFile(dest, 'x', compression=zipfile.ZIP_DEFLATED) as out:
+            for path in files:
+                # ZIP has no timestamps earlier than 1980. Use a fixed DOS date.
+                info = zipfile.ZipInfo(path.name)
+                info.create_system = 3
+                info.external_attr = 0o100755 << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with path.open('rb') as src, out.open(info, 'w') as dst:
+                    shutil.copyfileobj(src, dst)
+    else:
+        with dest.open('xb') as raw, gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=epoch) as gz:
+            with tarfile.open(fileobj=gz, mode='w|', format=tarfile.USTAR_FORMAT) as out:
+                for path in files:
+                    info = tarfile.TarInfo(path.name)
+                    info.size, info.mode, info.mtime = path.stat().st_size, 0o755, epoch
+                    with path.open('rb') as src:
+                        out.addfile(info, src)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest='command', required=True)
+    for command in ('identity', 'manifest'):
+        p = sub.add_parser(command)
+        p.add_argument('ref')
+        if command == 'manifest':
+            p.add_argument('directory', type=Path)
+            p.add_argument('--complete', action='store_true')
+            p.add_argument('--grasp', action='store_true')
+    p = sub.add_parser('archive')
+    p.add_argument('source', type=Path)
+    p.add_argument('dest', type=Path)
+    p.add_argument('epoch', type=int)
+    args = parser.parse_args()
+    try:
+        if args.command == 'archive':
+            archive(args.source, args.dest, args.epoch)
+            return
+        tag, number, commit, epoch = identity(args.ref)
+        if args.command == 'identity':
+            print(tag, number, commit, epoch)
+        else:
+            result = manifest(tag, commit, args.directory, args.complete, grasp=args.grasp)
+            for name, contents in {
+                'manifest.unsigned.json': json.dumps(result, **({'separators': (',', ':')} if args.grasp else {'indent': 2})) + '\n',
+                'SHA256SUMS': ''.join(f"{a['sha256']}  {a['name']}\n" for a in result['artifacts']),
+            }.items():
+                with (args.directory / name).open('x', encoding='utf-8') as out:
+                    out.write(contents)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f'{exc}\n')
+
+
+if __name__ == '__main__':
+    main()

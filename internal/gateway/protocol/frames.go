@@ -34,10 +34,13 @@ type ConnectDevice struct {
 }
 
 type ConnectAuth struct {
-	Token       string `json:"token,omitempty"`
-	DeviceToken string `json:"deviceToken,omitempty"`
-	Password    string `json:"password,omitempty"`
-	Nonce       string `json:"nonce,omitempty"`
+	BootstrapToken            *string `json:"bootstrapToken,omitempty"`
+	ApprovalRuntimeToken      string  `json:"approvalRuntimeToken,omitempty"`
+	AgentRuntimeIdentityToken string  `json:"agentRuntimeIdentityToken,omitempty"`
+	Token                     string  `json:"token,omitempty"`
+	DeviceToken               string  `json:"deviceToken,omitempty"`
+	Password                  string  `json:"password,omitempty"`
+	Nonce                     string  `json:"nonce,omitempty"`
 }
 
 type ConnectParams struct {
@@ -62,14 +65,15 @@ type ServerInfo struct {
 }
 
 const (
-	MethodScopeOperatorRead      = "operator.read"
-	MethodScopeOperatorWrite     = "operator.write"
-	MethodScopeOperatorAdmin     = "operator.admin"
-	MethodScopeOperatorApprovals = "operator.approvals"
-	MethodScopeOperatorQuestions = "operator.questions"
-	MethodScopeOperatorPairing   = "operator.pairing"
-	MethodScopeNode              = "node"
-	MethodScopeDynamic           = "dynamic"
+	MethodScopeOperatorRead         = "operator.read"
+	MethodScopeOperatorSessionsRead = "operator.sessions.read"
+	MethodScopeOperatorWrite        = "operator.write"
+	MethodScopeOperatorAdmin        = "operator.admin"
+	MethodScopeOperatorApprovals    = "operator.approvals"
+	MethodScopeOperatorQuestions    = "operator.questions"
+	MethodScopeOperatorPairing      = "operator.pairing"
+	MethodScopeNode                 = "node"
+	MethodScopeDynamic              = "dynamic"
 
 	MethodStartupUnavailableUntilSidecars = "unavailable-until-sidecars"
 )
@@ -82,12 +86,14 @@ type MethodDescriptor struct {
 	Since             string `json:"since,omitempty"`
 	Startup           string `json:"startup,omitempty"`
 	ControlPlaneWrite bool   `json:"controlPlaneWrite,omitempty"`
+	Observation       bool   `json:"observation,omitempty"`
 }
 
 type FeatureSet struct {
 	Methods           []string           `json:"methods"`
 	Events            []string           `json:"events"`
 	MethodDescriptors []MethodDescriptor `json:"methodDescriptors,omitempty"`
+	ChatHistoryDelta  bool               `json:"chatHistoryDelta,omitempty"`
 }
 
 type StateVersion struct {

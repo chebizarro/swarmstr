@@ -34,6 +34,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
@@ -163,7 +164,7 @@ type HeartbeatOptions struct {
 // Heartbeat manages a continuous NIP-38 status feed.
 type Heartbeat struct {
 	opts       HeartbeatOptions
-	pool       *nostr.Pool
+	pool       *relaypool.Pool
 	pubkey     nostr.PubKey
 	mu         sync.Mutex
 	current    string

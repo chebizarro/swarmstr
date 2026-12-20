@@ -26,6 +26,10 @@ type RuntimeHandle struct {
 	BackendSessionID string `json:"backend_session_id,omitempty"`
 	// AgentSessionID is the upstream harness session identifier (optional).
 	AgentSessionID string `json:"agent_session_id,omitempty"`
+	// LocalGeneration fences live transport instances; never serializable.
+	LocalGeneration uint64 `json:"-"`
+	// ExplicitSessionIdentity prevents legacy synthesis of durable backend IDs.
+	ExplicitSessionIdentity bool `json:"-"`
 }
 
 // ── Session mode ────────────────────────────────────────────────────────────
@@ -151,6 +155,12 @@ type BackendRuntime interface {
 	Cancel(ctx context.Context, input CancelInput) error
 	// Close terminates a session.
 	Close(ctx context.Context, input CloseInput) error
+}
+
+// LiveHandleValidator lets a supervised backend invalidate a cached handle
+// after process exit, without retrying or replaying a failed turn.
+type LiveHandleValidator interface {
+	HandleAlive(RuntimeHandle) bool
 }
 
 // ── Optional runtime capability interfaces ──────────────────────────────────

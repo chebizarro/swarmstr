@@ -49,7 +49,10 @@ func applyNodeInvoke(reg *nodeInvocationRegistry, req methods.NodeInvokeRequest)
 	if reg == nil {
 		return nil, fmt.Errorf("node invoke runtime not configured")
 	}
-	rec := reg.Begin(req)
+	rec, dispatched := reg.begin(req)
+	if !dispatched && (rec.nativeConnection != "" || rec.NodeID != req.NodeID || rec.Command != req.Command) {
+		return nil, fmt.Errorf("invocation ID already in use")
+	}
 	return map[string]any{
 		"ok":         true,
 		"run_id":     rec.RunID,
@@ -57,6 +60,7 @@ func applyNodeInvoke(reg *nodeInvocationRegistry, req methods.NodeInvokeRequest)
 		"command":    rec.Command,
 		"status":     rec.Status,
 		"created_at": rec.CreatedAt,
+		"dispatched": dispatched,
 	}, nil
 }
 
@@ -512,6 +516,23 @@ func applySandboxRun(ctx context.Context, configState *runtimeConfigStore, docsR
 		if requirement.IsRequired() {
 			cfg.RuntimeScope = "session"
 			cfg.RuntimeKey = sessionID
+		}
+	}
+
+	effectiveDriver := cfg.Driver
+	if requirement.IsRequired() {
+		effectiveDriver = requirement.Backend
+	}
+	if sandbox.IsNativeDriver(effectiveDriver) {
+		if configuredDriver != strings.ToLower(strings.TrimSpace(effectiveDriver)) {
+			return nil, fmt.Errorf("sandbox.run: native driver %q must be enabled in daemon config", effectiveDriver)
+		}
+		if req.WorkspaceDir != "" || req.WorkspaceAccess != "" || req.ContainerWorkdir != "" ||
+			req.AllowUnsafeNop != nil || req.MemoryLimit != "" || req.CPULimit != "" || req.DockerImage != "" ||
+			req.NetworkDisabled != nil || req.AllowNetwork != nil || req.AllowedDomains != nil || req.AllowedCIDRs != nil || req.EgressEnforced != nil ||
+			req.ReadOnlyRootFS != nil || req.WritableRootFS != nil || req.CapDrop != nil || req.SecurityOpt != nil ||
+			req.PidsLimit != 0 || req.User != "" || req.Tmpfs != nil || req.Ulimits != nil || req.PersistentRuntime != nil {
+			return nil, fmt.Errorf("sandbox.run: native sandbox profiles and mounts must come from daemon config")
 		}
 	}
 

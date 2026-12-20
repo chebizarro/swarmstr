@@ -42,6 +42,7 @@ import (
 	"github.com/coder/websocket"
 
 	"metiq/internal/extensions/channelmedia"
+	"metiq/internal/extensions/streamfallback"
 	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
@@ -87,7 +88,7 @@ func (p *BlueBubblesPlugin) ConfigSchema() map[string]any {
 }
 
 func (p *BlueBubblesPlugin) Capabilities() sdk.ChannelCapabilities {
-	return sdk.ChannelCapabilities{Reactions: true, Media: true, DirectTextMedia: true, MultiAccount: true}
+	return sdk.ChannelCapabilities{Typing: true, Reactions: true, Media: true, DirectTextMedia: true, MultiAccount: true}
 }
 
 func (p *BlueBubblesPlugin) GatewayMethods() []sdk.GatewayMethod {
@@ -208,7 +209,8 @@ func (p *BlueBubblesPlugin) Connect(
 
 	runCtx, cancel := context.WithCancel(ctx)
 	bot.cancel = cancel
-	go bot.run(runCtx)
+	bot.stopped = make(chan struct{})
+	go func() { defer close(bot.stopped); bot.run(runCtx) }()
 	return bot, nil
 }
 
@@ -221,6 +223,8 @@ const (
 )
 
 type bbBot struct {
+	stopped        chan struct{}
+	closeOnce      sync.Once
 	channelID      string
 	serverURL      string
 	password       string
@@ -241,14 +245,15 @@ type bbBot struct {
 func (b *bbBot) ID() string { return b.channelID }
 
 func (b *bbBot) Close() {
-	if b.cancel != nil {
-		b.cancel()
-	}
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
+		if b.cancel != nil {
+			b.cancel()
+		}
 		close(b.done)
-	}
+		if b.stopped != nil {
+			<-b.stopped
+		}
+	})
 }
 
 // run seeds dedup state, then supervises the event-driven Socket.IO push
@@ -267,7 +272,7 @@ func (b *bbBot) run(ctx context.Context) {
 	if b.allowPolling {
 		poll = b.pollLoop
 	}
-	channels.SuperviseReceiveStream(ctx, "bluebubbles: channel="+b.channelID, b.connectAndBackfill, b.socketServe, poll)
+	channels.SuperviseReceiveStream(ctx, "bluebubbles: channel="+b.channelID, streamfallback.Dial(b.connectAndBackfill, poll), b.socketServe, nil)
 }
 
 // seed marks the latest 25 messages as seen without delivering them.
@@ -476,9 +481,9 @@ func (b *bbBot) socketURL() string {
 func (b *bbBot) socketConnect(ctx context.Context) (*websocket.Conn, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(dialCtx, b.socketURL(), nil)
+	conn, resp, err := websocket.Dial(dialCtx, b.socketURL(), nil)
 	if err != nil {
-		return nil, err
+		return nil, streamfallback.Handshake(resp, err)
 	}
 	conn.SetReadLimit(1 << 20)
 
@@ -578,6 +583,24 @@ func (b *bbBot) handleSocketPacket(p []byte) {
 // Send posts a text message to the BlueBubbles chat via REST API.
 func (b *bbBot) Send(ctx context.Context, text string) error {
 	return b.sendText(ctx, b.chatGUID, text)
+}
+
+// SendTyping uses the bridge's private-API start-typing endpoint.
+func (b *bbBot) SendTyping(ctx context.Context, _ int) error {
+	endpoint := b.serverURL + "/api/v1/chat/" + url.PathEscape(b.chatGUID) + "/typing?password=" + url.QueryEscape(b.password)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("bluebubbles typing: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("bluebubbles typing: HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func (b *bbBot) sendText(ctx context.Context, chatGUID, text string) error {

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -49,6 +50,34 @@ func (c *mcpAuthController) InstallOnManager(mgr *mcppkg.Manager) {
 		return
 	}
 	mgr.SetRemoteAuthHeaderProvider(c.authorizationHeaders)
+}
+
+// status reports saved authorization without refreshing tokens or contacting servers.
+func (c *mcpAuthController) status(cfg state.ConfigDoc, now time.Time) (map[string]any, error) {
+	if c == nil || c.secrets == nil {
+		return nil, fmt.Errorf("mcp auth not configured")
+	}
+	servers := make([]map[string]string, 0)
+	var recheckAt time.Time
+	for name, server := range mcppkg.ResolveConfigDoc(cfg).Servers {
+		if !supportsRemoteOAuth(server.ServerConfig) {
+			continue
+		}
+		state := "requires-authorization"
+		if cred, ok := c.currentCredential(server.ServerConfig); ok && strings.TrimSpace(cred.AccessToken) != "" && (cred.Expiry.IsZero() || now.Before(cred.Expiry)) {
+			state = "authorized"
+			if !cred.Expiry.IsZero() && (recheckAt.IsZero() || cred.Expiry.Before(recheckAt)) {
+				recheckAt = cred.Expiry
+			}
+		}
+		servers = append(servers, map[string]string{"serverName": name, "state": state})
+	}
+	sort.Slice(servers, func(i, j int) bool { return servers[i]["serverName"] < servers[j]["serverName"] })
+	out := map[string]any{"servers": servers}
+	if !recheckAt.IsZero() {
+		out["recheckAfterMs"] = (recheckAt.Sub(now)-1)/time.Millisecond + 1
+	}
+	return out, nil
 }
 
 func (c *mcpAuthController) applyStart(ctx context.Context, req methods.MCPAuthStartRequest) (map[string]any, error) {
@@ -408,7 +437,7 @@ func supportsRemoteOAuth(cfg mcppkg.ServerConfig) bool {
 			transport = "stdio"
 		}
 	}
-	return (transport == "sse" || transport == "http") && cfg.OAuth != nil && cfg.OAuth.Enabled
+	return (transport == "sse" || transport == "sse-legacy" || transport == "http") && cfg.OAuth != nil && cfg.OAuth.Enabled
 }
 
 func credentialExpiredSoon(cred secretspkg.MCPAuthCredential, skew time.Duration) bool {

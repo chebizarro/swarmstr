@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -68,6 +67,16 @@ func LoadSkillMD(path string) (*Skill, error) {
 
 	// Skill key = parent directory name.
 	baseDir := filepath.Dir(path)
+	record, err := ReadInstallRecord(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	if record.Version != 0 {
+		digest, err := SnapshotSkillTree(baseDir, "")
+		if err != nil || digest != record.Digest {
+			return nil, fmt.Errorf("installed skill tree does not match its lockfile")
+		}
+	}
 	skillKey := filepath.Base(baseDir)
 	// Allow metadata.openclaw.skillKey override.
 	if oc := m.Metadata; oc != nil && oc.OpenClaw != nil && oc.OpenClaw.SkillKey != "" {
@@ -77,38 +86,16 @@ func LoadSkillMD(path string) (*Skill, error) {
 		m.Name = skillKey
 	}
 
-	req := Requirements{}
-	if oc := m.Metadata; oc != nil && oc.OpenClaw != nil && oc.OpenClaw.Requires != nil {
-		r := oc.OpenClaw.Requires
-		req = Requirements{
-			Bins: r.Bins, AnyBins: r.AnyBins, Env: r.Env,
-			OS: r.OS, Config: r.Config,
-		}
-		// Merge top-level openclaw.os.
-		if len(oc.OpenClaw.OS) > 0 {
-			osSet := map[string]struct{}{}
-			for _, v := range req.OS {
-				osSet[v] = struct{}{}
-			}
-			for _, v := range oc.OpenClaw.OS {
-				osSet[v] = struct{}{}
-			}
-			req.OS = nil
-			for v := range osSet {
-				req.OS = append(req.OS, v)
-			}
-			sort.Strings(req.OS)
-		}
-	}
-
+	req := (&Skill{Manifest: m}).EffectiveRequirements()
 	missing, eligible := CheckRequirements(req)
 	return &Skill{
-		SkillKey: skillKey,
-		FilePath: path,
-		BaseDir:  baseDir,
-		Manifest: m,
-		Missing:  missing,
-		Eligible: eligible,
+		SkillKey:   skillKey,
+		FilePath:   path,
+		BaseDir:    baseDir,
+		Provenance: record,
+		Manifest:   m,
+		Missing:    missing,
+		Eligible:   eligible,
 	}, nil
 }
 

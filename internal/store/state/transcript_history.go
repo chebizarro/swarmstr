@@ -84,6 +84,9 @@ func (r *TranscriptRepository) ListSessionGraphAll(ctx context.Context, sessionI
 
 func (r *TranscriptRepository) GetEntry(ctx context.Context, sessionID, entryID string) (TranscriptEntryDoc, error) {
 	sessionID, entryID = strings.TrimSpace(sessionID), strings.TrimSpace(entryID)
+	if r.sessionForgotten(sessionID) {
+		return TranscriptEntryDoc{}, ErrNotFound
+	}
 	if sessionID == "" || entryID == "" {
 		return TranscriptEntryDoc{}, fmt.Errorf("session_id and entry_id are required")
 	}
@@ -95,7 +98,7 @@ func (r *TranscriptRepository) GetEntry(ctx context.Context, sessionID, entryID 
 	if err != nil {
 		return TranscriptEntryDoc{}, err
 	}
-	if entry.Deleted {
+	if entry.Deleted || r.sessionForgotten(sessionID) {
 		return TranscriptEntryDoc{}, ErrNotFound
 	}
 	return entry, nil
@@ -153,6 +156,11 @@ func (r *TranscriptRepository) ListSessionPath(ctx context.Context, sessionID, l
 }
 
 func (r *TranscriptRepository) WriteSnapshot(ctx context.Context, snapshotID, sessionID string, entries []TranscriptEntryDoc) error {
+	_, err := r.withMemoryWrite(strings.TrimSpace(sessionID), func() (Event, error) { return Event{}, r.writeSnapshot(ctx, snapshotID, sessionID, entries) })
+	return err
+}
+
+func (r *TranscriptRepository) writeSnapshot(ctx context.Context, snapshotID, sessionID string, entries []TranscriptEntryDoc) error {
 	snapshotID, sessionID = strings.TrimSpace(snapshotID), strings.TrimSpace(sessionID)
 	if snapshotID == "" || sessionID == "" {
 		return fmt.Errorf("snapshot_id and session_id are required")
@@ -189,6 +197,9 @@ func (r *TranscriptRepository) WriteSnapshot(ctx context.Context, snapshotID, se
 }
 
 func (r *TranscriptRepository) ReadSnapshot(ctx context.Context, snapshotID, sessionID string) ([]TranscriptEntryDoc, error) {
+	if r.sessionForgotten(sessionID) {
+		return nil, ErrTranscriptSnapshotNotFound
+	}
 	evt, err := r.store.GetLatestReplaceable(ctx, Address{Kind: events.KindAppData, PubKey: r.author, DTag: snapshotManifestDTag(sessionID, snapshotID)})
 	if errors.Is(err, ErrNotFound) {
 		return nil, ErrTranscriptSnapshotNotFound
@@ -225,6 +236,9 @@ func (r *TranscriptRepository) ReadSnapshot(ctx context.Context, snapshotID, ses
 	}
 	if len(entries) > 0 && entries[len(entries)-1].EntryID != manifest.LeafID {
 		return nil, fmt.Errorf("%w: leaf mismatch", ErrTranscriptSnapshotCorrupt)
+	}
+	if r.sessionForgotten(sessionID) {
+		return nil, ErrTranscriptSnapshotNotFound
 	}
 	return entries, nil
 }

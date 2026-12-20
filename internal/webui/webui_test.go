@@ -163,7 +163,7 @@ func TestSessionSwitchLoadsGatewayHistory(t *testing.T) {
 		"const sid = s.session_id || s.sessionId || s.key",
 		"switchSession(sid)",
 		"loadSessionHistory(sid)",
-		"callMethod('chat.history', { session_id: sid, limit: 200 })",
+		"callMethod('chat.history', params, controller.signal)",
 		"if (sid !== sessionID) return",
 	} {
 		if !strings.Contains(html, want) {
@@ -329,6 +329,9 @@ func TestGatewayMethodCallsitesAreRegistered(t *testing.T) {
 	patterns := []*regexp.Regexp{
 		regexp.MustCompile(`\b(?:callMethod|callSafe)\(\s*['"]([A-Za-z0-9_.-]+)['"]`),
 		regexp.MustCompile(`\baddActionButton\([^,\n]+,\s*['"][^'"]+['"]\s*,\s*['"]([A-Za-z0-9_.-]+)['"]`),
+		regexp.MustCompile(`\boperatorCall\(\s*'([A-Za-z0-9_.-]+)'`),
+		regexp.MustCompile(`(?m)^\s*\['[^']+', '([A-Za-z0-9_.-]+)', (?:null|'[^']+'), \[`), // operator panel declarations
+		regexp.MustCompile(`\boperatorForm\([^\n]+?,\s*'([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)'\s*,`),
 	}
 	called := map[string]struct{}{}
 	for _, pattern := range patterns {
@@ -340,10 +343,9 @@ func TestGatewayMethodCallsitesAreRegistered(t *testing.T) {
 		t.Fatal("gateway callsite parser found no methods in ui.html")
 	}
 	// The only identifier-based occurrences are the callMethod definition and
-	// the two helpers above; concrete callsites must remain string literals so
-	// this test can prove their registration.
-	if got := len(regexp.MustCompile(`\bcallMethod\(\s*[A-Za-z_$]`).FindAllStringIndex(html, -1)); got != 3 {
-		t.Fatalf("ui.html introduced a dynamic callMethod callsite (identifier occurrences=%d, want 3)", got)
+	// the three checked helpers (callSafe, addActionButton, operatorCall).
+	if got := len(regexp.MustCompile(`\bcallMethod\(\s*[A-Za-z_$]`).FindAllStringIndex(html, -1)); got != 4 {
+		t.Fatalf("ui.html introduced a dynamic callMethod callsite (identifier occurrences=%d, want 4)", got)
 	}
 
 	supported := map[string]struct{}{}
@@ -353,6 +355,7 @@ func TestGatewayMethodCallsitesAreRegistered(t *testing.T) {
 	// Event subscriptions are handled directly by the WebSocket runtime rather
 	// than the application method registry.
 	supported[gatewayws.MethodEventsSubscribe] = struct{}{}
+	supported[gatewayws.MethodEventsUnsubscribe] = struct{}{}
 	var unregistered []string
 	for method := range called {
 		if _, ok := supported[method]; !ok {

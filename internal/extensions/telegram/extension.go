@@ -198,12 +198,16 @@ func (t *TelegramPlugin) Connect(
 		token:            token,
 		allowedUsers:     allowedUsers,
 		onMessage:        onMessage,
+		seenMessages:     channels.NewSeenCache(),
 		done:             make(chan struct{}),
 		webhookURL:       webhookURL,
 		webhookSecret:    deriveTelegramWebhookSecret(token, channelID),
 		defaultParseMode: defaultParseMode,
 	}
 
+	if sdk.ChannelCommandRegistry(ctx) != nil && (webhookURL != "" || allowPolling) {
+		bot.loadUsername(ctx)
+	}
 	if webhookURL != "" {
 		registerWebhook(channelID, bot)
 		if err := bot.configureWebhook(ctx); err != nil {
@@ -212,6 +216,7 @@ func (t *TelegramPlugin) Connect(
 			webhookMu.Unlock()
 			return nil, fmt.Errorf("telegram channel %q: configure webhook: %w", channelID, err)
 		}
+		bot.startCommandSync(ctx)
 		log.Printf("telegram: webhook registered for channel %s", channelID)
 		return bot, nil
 	}
@@ -225,6 +230,7 @@ func (t *TelegramPlugin) Connect(
 	if err := bot.deleteWebhook(ctx); err != nil {
 		log.Printf("telegram: failed clearing webhook before polling channel=%s: %v", channelID, err)
 	}
+	bot.startCommandSync(ctx)
 	go bot.poll(ctx)
 	log.Printf("telegram: WARNING channel=%s using long-polling fallback (allow_polling=true); this is a non-event-driven dev-only mode, prefer webhook_url", channelID)
 	return bot, nil
@@ -316,6 +322,11 @@ func deriveTelegramWebhookSecret(token, channelID string) string {
 // ─── Bot implementation ───────────────────────────────────────────────────────
 
 type telegramBot struct {
+	stopCommands     context.CancelFunc
+	commandsDone     chan struct{}
+	botUsername      string
+	seenMessages     *channels.SeenCache
+	closeOnce        sync.Once
 	mu               sync.Mutex
 	channelID        string
 	token            string
@@ -439,19 +450,21 @@ func telegramMediaKind(item sdk.MediaPayloadInput) string {
 }
 
 func (b *telegramBot) Close() {
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
 		close(b.done)
-	}
-	if strings.TrimSpace(b.webhookURL) != "" {
-		webhookMu.Lock()
-		delete(webhookHandlers, b.channelID)
-		webhookMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = b.deleteWebhook(ctx)
-	}
+		if b.stopCommands != nil {
+			b.stopCommands()
+			<-b.commandsDone
+		}
+		if strings.TrimSpace(b.webhookURL) != "" {
+			webhookMu.Lock()
+			delete(webhookHandlers, b.channelID)
+			webhookMu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = b.deleteWebhook(ctx)
+		}
+	})
 }
 
 func (b *telegramBot) configureWebhook(ctx context.Context) error {
@@ -606,6 +619,18 @@ func (b *telegramBot) processUpdate(update telegramUpdate) {
 	}
 	if msg.Chat != nil {
 		chatIDStr = fmt.Sprintf("%d", msg.Chat.ID)
+	}
+	key := ""
+	if update.CallbackQuery != nil && update.CallbackQuery.ID != "" {
+		key = "callback:" + update.CallbackQuery.ID
+	} else if chatIDStr != "" && msg.MessageID > 0 {
+		// Telegram message IDs are only unique within one chat.
+		key = fmt.Sprintf("message:%s:%d", chatIDStr, msg.MessageID)
+	}
+	if key != "" && b.seenMessages != nil && b.seenMessages.Add(key) {
+		return
+	}
+	if chatIDStr != "" {
 		b.mu.Lock()
 		b.lastChatID = chatIDStr
 		b.mu.Unlock()
@@ -620,6 +645,15 @@ func (b *telegramBot) processUpdate(update telegramUpdate) {
 		threadID = fmt.Sprintf("%d", msg.MessageThreadID)
 	}
 
+	if b.botUsername != "" && strings.HasPrefix(text, "/") {
+		head := strings.Fields(text)
+		if len(head) > 0 {
+			command, name, addressed := strings.Cut(head[0], "@")
+			if addressed && strings.EqualFold(name, b.botUsername) {
+				text = command + text[len(head[0]):]
+			}
+		}
+	}
 	eventID := fmt.Sprintf("tg-%d", msg.MessageID)
 	if update.CallbackQuery != nil && update.CallbackQuery.ID != "" {
 		eventID = "tg-callback-" + update.CallbackQuery.ID
@@ -743,19 +777,7 @@ func (b *telegramBot) SendTyping(ctx context.Context, _ int) error {
 	if chatID == "" {
 		return nil // no chat known yet
 	}
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendChatAction", b.token)
-	body, _ := json.Marshal(map[string]any{"chat_id": chatID, "action": "typing"})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.client(10 * time.Second).Do(req)
-	if err != nil {
-		return fmt.Errorf("telegram sendChatAction: %w", err)
-	}
-	resp.Body.Close()
-	return nil
+	return telegramPostJSON(ctx, b.client(10*time.Second), b.token, "sendChatAction", map[string]any{"chat_id": chatID, "action": "typing"})
 }
 
 // ─── EditHandle ──────────────────────────────────────────────────────────────

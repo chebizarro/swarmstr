@@ -15,6 +15,8 @@ import (
 	"fiatjaf.com/nostr/nip19"
 
 	internalnip46 "metiq/internal/nostr/nip46"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // ResolvePrivateKey returns the effective hex-encoded private key from the
@@ -118,7 +120,7 @@ func IsBunkerURL(cfg BootstrapConfig) bool {
 // signer and returns a keyer.BunkerSigner.
 //
 // pool may be nil (a fresh pool will be created for the bunker connection).
-func ResolveSigner(ctx context.Context, cfg BootstrapConfig, pool *nostr.Pool) (nostr.Keyer, error) {
+func ResolveSigner(ctx context.Context, cfg BootstrapConfig, pool *relaypool.Pool) (nostr.Keyer, error) {
 	raw := strings.TrimSpace(cfg.SignerURL)
 
 	// If a direct private_key is present, wrap it in an ExtendedSigner so
@@ -176,7 +178,7 @@ func ResolveSigner(ctx context.Context, cfg BootstrapConfig, pool *nostr.Pool) (
 		if err != nil {
 			return nil, err
 		}
-		return keyer.New(ctx, pool, hexKey, nil)
+		return keyer.New(ctx, nil, hexKey, nil)
 	}
 }
 

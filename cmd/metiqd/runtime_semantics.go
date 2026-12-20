@@ -314,6 +314,8 @@ type SubagentRecord struct {
 	Depth           int    `json:"depth"`
 	Status          string `json:"status"` // "running" | "done" | "error"
 	Message         string `json:"message"`
+	Generation      int    `json:"generation"`
+	PreviousRunID   string `json:"previous_run_id,omitempty"`
 	Result          string `json:"result,omitempty"`
 	Error           string `json:"error,omitempty"`
 	StartedAt       int64  `json:"started_at"`
@@ -327,6 +329,8 @@ type SubagentRegistry struct {
 	livenessChecker *agent.SubagentLivenessChecker
 	durable         *subagentstore.Registry
 	onLifecycle     func(SubagentRecord)
+	done            map[string]chan struct{}
+	controls        map[string]*subagentExecution
 }
 
 func newSubagentRegistry() *SubagentRegistry {
@@ -349,7 +353,7 @@ func openDurableSubagentRegistry(path string) (*SubagentRegistry, error) {
 }
 
 func newSubagentRegistryWithDurable(durable *subagentstore.Registry) *SubagentRegistry {
-	r := &SubagentRegistry{records: map[string]*SubagentRecord{}, livenessChecker: agent.NewSubagentLivenessChecker(), durable: durable}
+	r := &SubagentRegistry{records: map[string]*SubagentRecord{}, done: map[string]chan struct{}{}, controls: map[string]*subagentExecution{}, livenessChecker: agent.NewSubagentLivenessChecker(), durable: durable}
 	if durable == nil {
 		return r
 	}
@@ -364,7 +368,7 @@ func newSubagentRegistryWithDurable(durable *subagentstore.Registry) *SubagentRe
 				status = "done"
 			}
 		}
-		r.records[stored.RunID] = &SubagentRecord{RunID: stored.RunID, SessionID: stored.ChildSessionKey, ParentSessionID: stored.RequesterSessionKey, Depth: stored.Depth, Status: status, Message: stored.Task, Result: result, Error: errText, StartedAt: stored.StartedAt, UpdatedAt: stored.UpdatedAt}
+		r.records[stored.RunID] = &SubagentRecord{RunID: stored.RunID, SessionID: stored.ChildSessionKey, ParentSessionID: stored.RequesterSessionKey, Depth: stored.Depth, Status: status, Message: stored.Task, Generation: stored.Generation, PreviousRunID: stored.PreviousRunID, Result: result, Error: errText, StartedAt: stored.StartedAt, UpdatedAt: stored.UpdatedAt}
 	}
 	return r
 }
@@ -434,7 +438,7 @@ func (r *SubagentRegistry) CleanupStale(now time.Time) int {
 			return false
 		}
 		visiting[runID] = true
-		keep := checker.ShouldKeepSubagentRunChildLink(subagentLivenessRecord(rec), 0, now)
+		keep := r.done[runID] != nil || checker.ShouldKeepSubagentRunChildLink(subagentLivenessRecord(rec), 0, now)
 		if !keep && rec.SessionID != "" {
 			for childRunID, child := range r.records {
 				if child == nil || child.ParentSessionID != rec.SessionID {
@@ -459,6 +463,10 @@ func (r *SubagentRegistry) CleanupStale(now time.Time) int {
 				}
 			}
 			delete(r.records, runID)
+			if done := r.done[runID]; done != nil {
+				close(done)
+				delete(r.done, runID)
+			}
 			removed++
 		}
 	}
@@ -468,8 +476,53 @@ func (r *SubagentRegistry) CleanupStale(now time.Time) int {
 // Spawn creates a new SubagentRecord if depth/count limits allow.
 // Returns the record and whether the spawn was permitted.
 func (r *SubagentRegistry) Spawn(runID, sessionID, parentSessionID string, depth int, message string, maxLive int) (*SubagentRecord, bool) {
-	if r == nil || depth > maxSubagentDepth {
-		return nil, false
+	stored := subagentstore.SubagentRunRecord{RunID: runID, ChildSessionKey: sessionID, RequesterSessionKey: parentSessionID, Depth: depth, Task: message}
+	admitted, err := r.admit(stored, maxLive)
+	return admitted, err == nil
+}
+
+func (r *SubagentRegistry) admit(stored subagentstore.SubagentRunRecord, maxLive int) (*SubagentRecord, error) {
+	if r == nil {
+		return nil, fmt.Errorf("subagent registry not initialised")
+	}
+	r.mu.Lock()
+	runID, sessionID, parentSessionID := stored.RunID, stored.ChildSessionKey, stored.RequesterSessionKey
+	depth := stored.Depth
+	stored.Generation = 1
+	if stored.PreviousRunID != "" {
+		previous := r.records[stored.PreviousRunID]
+		if previous == nil || previous.Status == "running" || previous.ParentSessionID != parentSessionID {
+			r.mu.Unlock()
+			return nil, fmt.Errorf("subagent continuation unavailable")
+		}
+		for _, other := range r.records {
+			if other.SessionID == previous.SessionID && other.Generation > previous.Generation {
+				r.mu.Unlock()
+				return nil, fmt.Errorf("stale subagent generation")
+			}
+		}
+		stored.Generation = previous.Generation + 1
+		depth = previous.Depth
+	}
+	if depth == 0 {
+		depth = 1
+		for _, parent := range r.records {
+			if parent.SessionID == parentSessionID && parent.Depth >= depth {
+				depth = parent.Depth + 1
+			}
+		}
+	}
+	if depth > maxSubagentDepth {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("subagent depth limit %d exceeded", maxSubagentDepth)
+	}
+	if maxLive > 0 && r.liveCountLocked() >= maxLive {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("subagent live count limit %d exceeded", maxLive)
+	}
+	if r.records[runID] != nil {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("subagent run %q already exists", runID)
 	}
 	now := time.Now().UnixMilli()
 	rec := &SubagentRecord{
@@ -478,42 +531,49 @@ func (r *SubagentRegistry) Spawn(runID, sessionID, parentSessionID string, depth
 		ParentSessionID: parentSessionID,
 		Depth:           depth,
 		Status:          "running",
-		Message:         message,
+		Message:         stored.Task,
+		Generation:      stored.Generation,
+		PreviousRunID:   stored.PreviousRunID,
 		StartedAt:       now,
 		UpdatedAt:       now,
 	}
-	r.mu.Lock()
-	if maxLive > 0 && r.liveCountLocked() >= maxLive {
-		r.mu.Unlock()
-		return nil, false
-	}
 	if r.durable != nil {
-		stored := subagentstore.SubagentRunRecord{
-			RunID:                runID,
-			ChildSessionKey:      sessionID,
-			ControllerSessionKey: parentSessionID,
-			RequesterSessionKey:  parentSessionID,
-			Task:                 message,
-			Depth:                depth,
-			Cleanup:              "keep",
-			CreatedAt:            now,
-			UpdatedAt:            now,
-			StartedAt:            now,
-			ExecutionStatus:      subagentstore.ExecutionRunning,
-		}
+		stored.ControllerSessionKey = parentSessionID
+		stored.Depth, stored.Cleanup = depth, "keep"
+		stored.CreatedAt, stored.UpdatedAt, stored.StartedAt = now, now, now
+		stored.ExecutionStatus = subagentstore.ExecutionRunning
 		if err := r.durable.Register(stored); err != nil {
 			r.mu.Unlock()
-			return nil, false
+			return nil, fmt.Errorf("persist subagent admission: %w", err)
 		}
 	}
 	r.records[runID] = rec
+	r.done[runID] = make(chan struct{})
 	copy := *rec
 	emit := r.onLifecycle
 	r.mu.Unlock()
 	if emit != nil {
 		emit(copy)
 	}
-	return &copy, true
+	return &copy, nil
+}
+
+// Wait returns the committed outcome, not the worker's pre-finalization result.
+func (r *SubagentRegistry) Wait(ctx context.Context, runID string) (*SubagentRecord, error) {
+	r.mu.Lock()
+	done := r.done[runID]
+	r.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if rec := r.Get(runID); rec != nil && rec.Status != "running" {
+		return rec, nil
+	}
+	return nil, fmt.Errorf("subagent outcome unavailable for %q", runID)
 }
 
 func (r *SubagentRegistry) liveCountLocked() int {
@@ -551,7 +611,7 @@ func (r *SubagentRegistry) Finish(runID, result, errStr string) {
 	}
 	r.mu.Lock()
 	rec := r.records[runID]
-	if rec == nil {
+	if rec == nil || rec.Status != "running" {
 		r.mu.Unlock()
 		return
 	}
@@ -574,6 +634,11 @@ func (r *SubagentRegistry) Finish(runID, result, errStr string) {
 		rec.Result = result
 	}
 	rec.UpdatedAt = time.Now().UnixMilli()
+	delete(r.controls, runID)
+	if done := r.done[runID]; done != nil {
+		close(done)
+		delete(r.done, runID)
+	}
 	copy := *rec
 	emit := r.onLifecycle
 	r.mu.Unlock()
@@ -836,19 +901,23 @@ type nodeInvocationEvent struct {
 }
 
 type nodeInvocationRecord struct {
-	RunID           string                `json:"run_id"`
-	NodeID          string                `json:"node_id"`
-	Command         string                `json:"command"`
-	Args            map[string]any        `json:"args,omitempty"`
-	TimeoutMS       int                   `json:"timeout_ms"`
-	Status          string                `json:"status"`
-	CreatedAt       int64                 `json:"created_at"`
-	UpdatedAt       int64                 `json:"updated_at"`
-	Result          any                   `json:"result,omitempty"`
-	Error           string                `json:"error,omitempty"`
-	Events          []nodeInvocationEvent `json:"events,omitempty"`
-	progressNextSeq int                   `json:"-"`
-	progressPending map[int]string        `json:"-"`
+	RunID            string                `json:"run_id"`
+	NodeID           string                `json:"node_id"`
+	Command          string                `json:"command"`
+	Args             map[string]any        `json:"args,omitempty"`
+	TimeoutMS        int                   `json:"timeout_ms"`
+	Status           string                `json:"status"`
+	CreatedAt        int64                 `json:"created_at"`
+	UpdatedAt        int64                 `json:"updated_at"`
+	Result           any                   `json:"result,omitempty"`
+	Error            string                `json:"error,omitempty"`
+	Events           []nodeInvocationEvent `json:"events,omitempty"`
+	nativeConnection string
+	nativeCredential string
+	cancelRequested  bool
+	artifact         *nodeArtifactReceipt
+	progressNextSeq  int            `json:"-"`
+	progressPending  map[int]string `json:"-"`
 }
 
 type nodeInvocationProgressChunk struct {
@@ -880,6 +949,7 @@ type nodeRunnerInventoryRecord struct {
 }
 
 type nodeInvocationRegistry struct {
+	ledgerPath     string
 	mu             sync.Mutex
 	progressEmitMu sync.Mutex
 	lifecycleMu    sync.RWMutex
@@ -937,6 +1007,14 @@ func (r *nodeInvocationRegistry) RemoveNode(nodeID string) {
 	kept := r.order[:0]
 	for _, runID := range r.order {
 		if run, ok := r.runs[runID]; ok && run.NodeID == nodeID {
+			if run.nativeConnection != "" {
+				// Keep the ID tombstone through the retry window even after re-pairing.
+				run.Status, run.Error = "cancelled", "cancelled"
+				run.Result, run.artifact, run.Events, run.progressPending = nil, nil, nil, nil
+				r.runs[runID] = run
+				kept = append(kept, runID)
+				continue
+			}
 			delete(r.runs, runID)
 			continue
 		}
@@ -982,6 +1060,14 @@ func (r *nodeInvocationRegistry) cleanup() {
 		if !ok {
 			continue
 		}
+		if rec.nativeConnection != "" {
+			if now > rec.CreatedAt+int64(rec.TimeoutMS)+ttlMS {
+				delete(r.runs, runID)
+				continue
+			}
+			newOrder = append(newOrder, runID)
+			continue
+		}
 		if rec.Status == "ok" || rec.Status == "error" {
 			if now-rec.UpdatedAt > ttlMS {
 				delete(r.runs, runID)
@@ -994,15 +1080,26 @@ func (r *nodeInvocationRegistry) cleanup() {
 	if len(r.runs) > maxNodeInvocations {
 		excess := len(r.order) - maxNodeInvocations
 		if excess > 0 {
-			for _, runID := range r.order[:excess] {
-				delete(r.runs, runID)
+			kept := r.order[:0]
+			for _, id := range r.order {
+				if excess > 0 && r.runs[id].nativeConnection == "" {
+					delete(r.runs, id)
+					excess--
+				} else {
+					kept = append(kept, id)
+				}
 			}
-			r.order = r.order[excess:]
+			r.order = kept
 		}
 	}
 }
 
 func (r *nodeInvocationRegistry) Begin(req methods.NodeInvokeRequest) nodeInvocationRecord {
+	record, _ := r.begin(req)
+	return record
+}
+
+func (r *nodeInvocationRegistry) begin(req methods.NodeInvokeRequest) (nodeInvocationRecord, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now().UnixMilli()
@@ -1010,7 +1107,9 @@ func (r *nodeInvocationRegistry) Begin(req methods.NodeInvokeRequest) nodeInvoca
 	if runID == "" {
 		runID = fmt.Sprintf("node-run-%d", time.Now().UnixNano())
 	}
-	_, exists := r.runs[runID]
+	if existing, exists := r.runs[runID]; exists {
+		return existing, false
+	}
 	rec := nodeInvocationRecord{
 		RunID:           runID,
 		NodeID:          req.NodeID,
@@ -1023,19 +1122,28 @@ func (r *nodeInvocationRegistry) Begin(req methods.NodeInvokeRequest) nodeInvoca
 		Events:          []nodeInvocationEvent{},
 		progressPending: map[int]string{},
 	}
-	if !exists {
-		r.order = append(r.order, runID)
-	}
+	r.order = append(r.order, runID)
 	r.runs[runID] = rec
-	return rec
+	return rec, true
 }
 
-func (r *nodeInvocationRegistry) AddProgress(req methods.NodeInvokeProgressRequest) (nodeInvocationProgressOutcome, error) {
+func (r *nodeInvocationRegistry) AddProgress(req methods.NodeInvokeProgressRequest, connection ...string) (nodeInvocationProgressOutcome, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rec, ok := r.runs[req.InvokeID]
 	if !ok {
 		return nodeInvocationProgressOutcome{}, state.ErrNotFound
+	}
+	if len(connection) != 0 && rec.nativeConnection == "" {
+		return nodeInvocationProgressOutcome{}, state.ErrNotFound
+	}
+	if rec.nativeConnection != "" {
+		if len(connection) != 1 || connection[0] != rec.nativeConnection {
+			return nodeInvocationProgressOutcome{}, state.ErrNotFound
+		}
+		if rec.cancelRequested || time.Now().UnixMilli() >= rec.CreatedAt+int64(rec.TimeoutMS) || req.Seq >= 128 {
+			return nodeInvocationProgressOutcome{Record: rec}, nil
+		}
 	}
 	if rec.NodeID != req.NodeID {
 		return nodeInvocationProgressOutcome{}, fmt.Errorf("node_id mismatch")
@@ -1085,7 +1193,7 @@ func (r *nodeInvocationRegistry) AddEvent(req methods.NodeEventRequest) (nodeInv
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rec, ok := r.runs[req.RunID]
-	if !ok {
+	if !ok || rec.nativeConnection != "" {
 		return nodeInvocationRecord{}, state.ErrNotFound
 	}
 	now := time.Now().UnixMilli()
@@ -1105,7 +1213,7 @@ func (r *nodeInvocationRegistry) SetResult(req methods.NodeResultRequest) (nodeI
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rec, ok := r.runs[req.RunID]
-	if !ok {
+	if !ok || rec.nativeConnection != "" {
 		return nodeInvocationRecord{}, state.ErrNotFound
 	}
 	now := time.Now().UnixMilli()
@@ -1129,13 +1237,14 @@ func (r *nodeInvocationRegistry) SetResult(req methods.NodeResultRequest) (nodeI
 }
 
 type cronJobRecord struct {
-	ID       string          `json:"id"`
-	Schedule string          `json:"schedule"`
-	Method   string          `json:"method"`
-	Params   json.RawMessage `json:"params,omitempty"`
-	Enabled  bool            `json:"enabled"`
-	Created  int64           `json:"created_at"`
-	Updated  int64           `json:"updated_at"`
+	Generation string          `json:"generation,omitempty"`
+	ID         string          `json:"id"`
+	Schedule   string          `json:"schedule"`
+	Method     string          `json:"method"`
+	Params     json.RawMessage `json:"params,omitempty"`
+	Enabled    bool            `json:"enabled"`
+	Created    int64           `json:"created_at"`
+	Updated    int64           `json:"updated_at"`
 }
 
 const cronScratchMaxBytes = 262144
@@ -1160,11 +1269,13 @@ type cronPersistedState struct {
 }
 
 type cronRunRecord struct {
-	RunID    string `json:"run_id"`
-	JobID    string `json:"job_id"`
-	Status   string `json:"status"`
-	Started  int64  `json:"started_at"`
-	Finished int64  `json:"finished_at"`
+	TranscriptID string `json:"transcriptId,omitempty"`
+	SessionKey   string `json:"sessionKey,omitempty"`
+	RunID        string `json:"run_id"`
+	JobID        string `json:"job_id"`
+	Status       string `json:"status"`
+	Started      int64  `json:"started_at"`
+	Finished     int64  `json:"finished_at"`
 }
 
 var errCronPersistenceUnavailable = errors.New("cron persistence backend unavailable")
@@ -1229,7 +1340,7 @@ func (r *cronRegistry) Add(req methods.CronAddRequest) cronJobRecord {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	rec := cronJobRecord{ID: id, Schedule: req.Schedule, Method: req.Method, Params: req.Params, Enabled: enabled, Created: now, Updated: now}
+	rec := cronJobRecord{Generation: fmt.Sprintf("%d", time.Now().UnixNano()), ID: id, Schedule: req.Schedule, Method: req.Method, Params: req.Params, Enabled: enabled, Created: now, Updated: now}
 	if _, exists := r.jobs[id]; !exists {
 		r.order = append(r.order, id)
 	}
@@ -1339,22 +1450,6 @@ func (r *cronRegistry) Run(id string) (cronRunRecord, error) {
 	return run, nil
 }
 
-// RecordRun appends a run result for the given job ID.
-// Used by the cron scheduler to record actual execution outcomes.
-func (r *cronRegistry) RecordRun(id, status string, durationMS int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	now := time.Now().UnixMilli()
-	run := cronRunRecord{
-		RunID:    fmt.Sprintf("cron-run-%d", time.Now().UnixNano()),
-		JobID:    id,
-		Status:   status,
-		Started:  now - durationMS,
-		Finished: now,
-	}
-	r.runsByID[id] = append(r.runsByID[id], run)
-}
-
 func (r *cronRegistry) Runs(id string, limit int) []cronRunRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1432,7 +1527,7 @@ func (r *cronRegistry) MutatePersisted(ctx context.Context, repo *state.DocsRepo
 }
 
 // Save persists cron jobs and their scratch documents to the DocsRepository so
-// they survive daemon restarts. Runs are intentionally not persisted.
+// they survive daemon restarts. Run indexes are stored per job generation.
 func (r *cronRegistry) Save(ctx context.Context, repo *state.DocsRepository) error {
 	if repo == nil {
 		return fmt.Errorf("%w: docs repository is nil", errCronPersistenceUnavailable)
@@ -1489,9 +1584,18 @@ func (r *cronRegistry) Load(ctx context.Context, repo *state.DocsRepository) err
 		return fmt.Errorf("unmarshal cron state: %w", err)
 	}
 
+	indexes := make(map[string][]cronRunRecord, len(persisted.Jobs))
+	for _, job := range persisted.Jobs {
+		runs, err := readCronRunIndex(ctx, repo, job)
+		if err != nil {
+			return fmt.Errorf("get cron run index: %w", err)
+		}
+		indexes[job.ID] = runs
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, job := range persisted.Jobs {
+		r.runsByID[job.ID] = indexes[job.ID]
 		if _, exists := r.jobs[job.ID]; !exists {
 			r.order = append(r.order, job.ID)
 		}

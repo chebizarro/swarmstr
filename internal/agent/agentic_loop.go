@@ -29,6 +29,7 @@ import (
 
 // AgenticLoopConfig configures the shared agentic tool loop.
 type AgenticLoopConfig struct {
+	budgetTurn Turn
 	// Provider makes single LLM calls.
 	Provider ChatProvider
 	// InitialMessages is the starting message list (system + history + user).
@@ -88,7 +89,8 @@ type AgenticLoopConfig struct {
 
 	// SteeringDrain non-blockingly returns additional user input to inject at
 	// safe model boundaries. The drain must not wait for future input.
-	SteeringDrain func(context.Context) []InjectedUserInput
+	SteeringDrain   func(context.Context) []InjectedUserInput
+	SteeringControl *RunSteeringControl
 
 	// DeferredTools holds tool definitions that are NOT sent inline with every
 	// API request. When non-nil, the loop automatically registers a tool_search
@@ -116,6 +118,7 @@ type InjectedUserInput struct {
 
 // ToolExecResult holds the outcome of a single tool execution.
 type ToolExecResult struct {
+	FileReceipt *ToolFileReceipt
 	ToolCallID  string
 	Content     string
 	LoopBlocked bool // true if loop detection returned CRITICAL
@@ -146,6 +149,13 @@ type toolCallBatch struct {
 //  4. Repeat until the model produces text or MaxIterations is reached
 //  5. Optionally force a text response when the loop is exhausted
 func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMResponse, runErr error) {
+	rounds := &toolRoundState{}
+	ctx = context.WithValue(ctx, toolRoundKey{}, rounds)
+	defer func() {
+		if out != nil {
+			out.continuation = nil
+		}
+	}()
 	ctx = ensureMutationTrackingContext(ctx)
 	if cfg.MaxIterations <= 0 {
 		profile := ResolveModelContext(cfg.ModelID)
@@ -257,9 +267,8 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 		{
 			messages = pruneContextBeforeLLM(messages, cfg.LogPrefix, cfg.ContextWindowTokens)
 			messages, _ = appendDrainedSteeringInput(ctx, messages, cfg.SessionID, cfg.SteeringDrain)
-			pf := EnforceTotalContextBudget(
-				GuardToolResultMessages(messages, cfg.ContextWindowTokens),
-				activeTools, cfg.ContextWindowTokens, DefaultCriticalToolNames())
+			pf := preflightTurnRequest(cfg.withBudgetWindow(),
+				GuardToolResultMessages(messages, cfg.ContextWindowTokens), activeTools)
 			messages = pf.Messages
 			activeTools = pf.Tools
 		}
@@ -306,6 +315,10 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 	loopBlocked := false
 
 	for iter := 0; iter < cfg.MaxIterations; iter++ {
+		if resp != nil && resp.continuation != nil {
+			rounds.batches = append(rounds.batches, opaqueToolBatch{resp.continuation, append([]ToolCall(nil), calls...)})
+			resp.continuation = nil
+		}
 		// Log which tools are being called.
 		toolNames := make([]string, len(calls))
 		for i, c := range calls {
@@ -354,16 +367,21 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 		// Execute tool calls using src-shaped batch partitioning: consecutive
 		// concurrency-safe calls run together, others run serially.
 		toolCtx := ContextWithToolPolicy(ctx, cfg.ToolPolicy, cfg.ToolPolicyAgentID)
+		rounds.afterTools = true
+		toolCtx, finishTools := cfg.SteeringControl.beginTools(toolCtx, cfg.Executor, calls)
 		results := executeToolBatches(toolCtx, cfg.Executor, calls, cfg.SessionID, cfg.TurnID, cfg.ToolEventSink, cfg.Trace, cfg.HookInvoker)
+		finishTools()
 
 		// Append tool results and check for loop blocking.
 		for i, r := range results {
+			modelContent := r.Content
 			if i < len(calls) {
+				modelContent = WrapExternalToolResultPromptData(calls[i].Name, r.Content)
 				collectedToolTraces = append(collectedToolTraces, toolTraceFromExecResult(cfg.Executor, calls[i], r))
 			}
 			messages = append(messages, LLMMessage{
 				Role:       "tool",
-				Content:    r.Content,
+				Content:    modelContent,
 				ToolCallID: r.ToolCallID,
 			})
 			historyDelta = append(historyDelta, ConversationMessage{
@@ -409,7 +427,7 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 		{
 			augmentedMessages, steered := appendDrainedSteeringInput(ctx, messages, cfg.SessionID, cfg.SteeringDrain)
 			guardedMsgs := GuardToolResultMessages(augmentedMessages, cfg.ContextWindowTokens)
-			pf := EnforceTotalContextBudget(guardedMsgs, activeTools, cfg.ContextWindowTokens, DefaultCriticalToolNames())
+			pf := preflightTurnRequest(cfg.withBudgetWindow(), guardedMsgs, activeTools)
 			// Preserve existing state semantics for pre-flight-only guard changes:
 			// the provider sees pf.Messages, but loop state is only replaced when
 			// history/context/tools were trimmed or when steering was actually injected.
@@ -422,7 +440,9 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 		}
 		if err != nil {
 			var recovered bool
-			resp, messages, activeTools, overflowRetriesRemaining, recovered, err = retryAfterContextOverflow(ctx, cfg, messages, activeTools, err, overflowRetriesRemaining)
+			if len(rounds.batches) == 0 {
+				resp, messages, activeTools, overflowRetriesRemaining, recovered, err = retryAfterContextOverflow(ctx, cfg, messages, activeTools, err, overflowRetriesRemaining)
+			}
 			if recovered {
 				// Continue with the recovered response as if the provider call succeeded.
 			} else {
@@ -488,6 +508,10 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 
 	// Loop exhausted or blocked — attempt force-summary.
 	if cfg.ForceText && (resp == nil || resp.Content == "") {
+		if resp != nil && resp.continuation != nil && len(calls) != 0 && cfg.Executor != nil {
+			rounds.batches = append(rounds.batches, opaqueToolBatch{resp.continuation, append([]ToolCall(nil), calls...)})
+			resp.continuation = nil
+		}
 		summaryResp, summaryDelta, summaryErr := forceSummary(ctx, cfg, messages, calls, totalUsage)
 		if summaryErr != nil {
 			// The forced-summary provider call failed (auth error, timeout,
@@ -673,6 +697,12 @@ type restoredTurnCheckpoint struct {
 	PartialText      string
 }
 
+func (cfg AgenticLoopConfig) withBudgetWindow() Turn {
+	turn := cfg.budgetTurn
+	turn.ContextWindowTokens = cfg.ContextWindowTokens
+	return turn
+}
+
 func chatWithTurnSpan(ctx context.Context, cfg AgenticLoopConfig, phase string, iter int, messages []LLMMessage, tools []ToolDefinition, opts ChatOptions) (*LLMResponse, error) {
 	startedAt := time.Now()
 	provider := cfg.Provider
@@ -683,6 +713,18 @@ func chatWithTurnSpan(ctx context.Context, cfg AgenticLoopConfig, phase string, 
 		resp, err = streamer.ChatStream(ctx, messages, normalizedTools, opts, cfg.OnTextDelta)
 	} else {
 		resp, err = provider.Chat(ctx, messages, normalizedTools, opts)
+	}
+	// FallbackChain observes its own individual candidate calls.
+	if _, ownsAttempts := provider.(*FallbackChain); !ownsAttempts {
+		recordChatUsage(ctx, resp, err)
+		if err == nil && resp != nil && (phase == "initial" || phase == "single_call") {
+			input := resp.Usage.InputTokens
+			if _, anthropic := provider.(*AnthropicChatProvider); anthropic {
+				// Anthropic reports cached input in separate, disjoint lanes.
+				input += resp.Usage.CacheReadTokens + resp.Usage.CacheCreationTokens
+			}
+			cfg.budgetTurn.contextCalibration.observe(comparableInputEstimate(messages, normalizedTools), input, resp.Usage.OutputTokens)
+		}
 	}
 	fields := map[string]any{
 		"phase":          phase,
@@ -703,8 +745,9 @@ func chatWithTurnSpan(ctx context.Context, cfg AgenticLoopConfig, phase string, 
 func toolTraceFromExecResult(executor ToolExecutor, call ToolCall, res ToolExecResult) ToolTrace {
 	descriptor, _ := ToolDescriptorForExecutor(executor, call.Name)
 	trace := ToolTrace{
-		Call:       NewToolRedactor().RedactToolCall(call, descriptor),
-		Descriptor: descriptor,
+		FileReceipt: res.FileReceipt,
+		Call:        NewToolRedactor().RedactToolCall(call, descriptor),
+		Descriptor:  descriptor,
 	}
 	if strings.HasPrefix(res.Content, "error: ") {
 		trace.Error = strings.TrimPrefix(res.Content, "error: ")
@@ -1112,6 +1155,10 @@ func executeToolBatchSerial(ctx context.Context, executor ToolExecutor, calls []
 func executeSingleToolCall(ctx context.Context, executor ToolExecutor, call ToolCall, sessionID, turnID string, sink ToolLifecycleSink, trace TraceContext, hooksOpt ...*pluginhooks.HookInvoker) ToolExecResult {
 	hooks := hookInvokerFromOptions(hooksOpt)
 	result := ToolExecResult{ToolCallID: call.ID}
+	if err := ctx.Err(); err != nil {
+		result.Content = "error: " + err.Error()
+		return result
+	}
 	if sessionID == "" {
 		sessionID = SessionIDFromContext(ctx)
 	}
@@ -1255,7 +1302,13 @@ func executeSingleToolCall(ctx context.Context, executor ToolExecutor, call Tool
 
 	execCtx := contextWithMutationTrackingSuppressed(ctx)
 	execCtx = ContextWithToolLifecycle(execCtx, ToolLifecycleContext{Sink: sink, SessionID: sessionID, TurnID: turnID, ToolCallID: call.ID, ToolName: call.Name, Trace: trace})
-	value, execErr := executor.Execute(execCtx, call)
+	capture := &toolFileCapture{}
+	value, execErr := executor.Execute(context.WithValue(execCtx, toolFileReceiptKey{}, capture), call)
+	if execErr == nil {
+		capture.mu.Lock()
+		result.FileReceipt = capture.receipt
+		capture.mu.Unlock()
+	}
 	if execErr != nil {
 		errMsg := execErr.Error()
 		var duplicateErr *DuplicateToolMutationError
@@ -1386,11 +1439,13 @@ func forceSummary(ctx context.Context, cfg AgenticLoopConfig, messages []LLMMess
 		})
 
 		toolCtx := ContextWithToolPolicy(ctx, cfg.ToolPolicy, cfg.ToolPolicyAgentID)
+		toolCtx, finishTools := cfg.SteeringControl.beginTools(toolCtx, cfg.Executor, pendingCalls)
 		results := executeToolBatches(toolCtx, cfg.Executor, pendingCalls, cfg.SessionID, cfg.TurnID, cfg.ToolEventSink, cfg.Trace, cfg.HookInvoker)
-		for _, r := range results {
+		finishTools()
+		for i, r := range results {
 			messages = append(messages, LLMMessage{
 				Role:       "tool",
-				Content:    r.Content,
+				Content:    WrapExternalToolResultPromptData(pendingCalls[i].Name, r.Content),
 				ToolCallID: r.ToolCallID,
 			})
 			summaryDelta = append(summaryDelta, ConversationMessage{
@@ -1520,7 +1575,7 @@ func generateWithAgenticLoopOpts(ctx context.Context, provider ChatProvider, tur
 	// trim to fit. Individual zone budgets (system prompt, tools, dynamic
 	// context) operate in isolation — this is the final coordination point
 	// that catches overflow from the sum of all zones.
-	preflight := EnforceTotalContextBudget(messages, tools, turn.ContextWindowTokens, DefaultCriticalToolNames())
+	preflight := preflightTurnRequest(turn, messages, tools)
 	messages = preflight.Messages
 	tools = preflight.Tools
 	if preflight.HistoryTrimmed > 0 || preflight.ContextTruncated || preflight.ToolsDropped > 0 || preflight.SystemTruncated {
@@ -1531,7 +1586,7 @@ func generateWithAgenticLoopOpts(ctx context.Context, provider ChatProvider, tur
 
 	// If no executor or no tools, just do a single call.
 	if turn.Executor == nil || len(tools) == 0 {
-		spanCfg := AgenticLoopConfig{Provider: provider, SessionID: turn.SessionID, TurnID: turn.TurnID, LogPrefix: logPrefix, OnTextDelta: onChunk}
+		spanCfg := AgenticLoopConfig{budgetTurn: turn, Provider: provider, SessionID: turn.SessionID, TurnID: turn.TurnID, LogPrefix: logPrefix, OnTextDelta: onChunk}
 		resp, err := chatWithTurnSpan(ctx, spanCfg, "single_call", 0, messages, tools, opts)
 		if err != nil {
 			return ProviderResult{}, turnCancellationCause(ctx, err)
@@ -1547,6 +1602,7 @@ func generateWithAgenticLoopOpts(ctx context.Context, provider ChatProvider, tur
 	}
 
 	resp, err := RunAgenticLoop(ctx, AgenticLoopConfig{
+		budgetTurn:           turn,
 		Provider:             provider,
 		InitialMessages:      messages,
 		Tools:                tools,
@@ -1568,6 +1624,7 @@ func generateWithAgenticLoopOpts(ctx context.Context, provider ChatProvider, tur
 		ToolPolicy:           turn.ToolPolicy,
 		ToolPolicyAgentID:    turn.ToolPolicyAgentID,
 		SteeringDrain:        turn.SteeringDrain,
+		SteeringControl:      turn.SteeringControl,
 		TurnCheckpointSink:   turn.TurnCheckpointSink,
 		ResumeCheckpoint:     turn.ResumeCheckpoint,
 		ResumeCheckpointSafe: turn.ResumeCheckpointSafe,

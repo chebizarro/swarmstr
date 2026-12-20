@@ -11,6 +11,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/gateway/methods"
+	gatewayws "metiq/internal/gateway/ws"
 	"metiq/internal/store/state"
 )
 
@@ -32,20 +33,46 @@ func newTestAgentRunController(t *testing.T) (agentRunController, *state.Session
 	return ctrl, sessionStore, jobs, subagents
 }
 
-func TestAgentRunControllerExecuteAgentRunWithFallbacks_PersistsFallbackState(t *testing.T) {
+func TestAgentRunControllerExecuteAgentRunWithFallbacks_ClearsDraftAndPersistsFallbackState(t *testing.T) {
 	ctrl, ss, jobs, _ := newTestAgentRunController(t)
 	runID := "run-fallback"
 	req := methods.AgentRequest{SessionID: "session-fallback", Message: "hello", TimeoutMS: 1000}
 	_ = jobs.Begin(runID, req.SessionID)
 
-	primary := runtimeFunc(func(context.Context, agent.Turn) (agent.TurnResult, error) {
+	var events []any
+	ctrl.emitEvent = func(event string, payload any) {
+		if event == gatewayws.EventChat {
+			events = append(events, payload)
+		}
+	}
+	primary := runtimeFunc(func(_ context.Context, turn agent.Turn) (agent.TurnResult, error) {
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantDelta, Delta: "discarded"})
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamError, Error: "429 rate limit"})
 		return agent.TurnResult{}, fmt.Errorf("429 rate limit")
 	})
-	fallback := runtimeFunc(func(context.Context, agent.Turn) (agent.TurnResult, error) {
+	fallback := runtimeFunc(func(_ context.Context, turn agent.Turn) (agent.TurnResult, error) {
+		if len(events) != 4 {
+			t.Fatalf("expected status, draft, retry, and clear before fallback starts: %#v", events)
+		}
+		if status, ok := events[2].(gatewayws.ChatStatusEvent); !ok || status.Retry == nil || status.Retry.Attempt != 2 || status.Retry.MaxAttempts != 2 || status.Retry.Reason != "rate_limit" || status.Retry.RetryAt <= 0 {
+			t.Fatalf("retry=%#v", events[2])
+		}
+		if clear, ok := events[3].(gatewayws.ChatDeltaEvent); !ok || !clear.Replace || clear.DeltaText != "" || clear.Seq != 3 {
+			t.Fatalf("clear=%#v", events[3])
+		}
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamStart})
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantDelta, Delta: "ok"})
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamEnd})
 		return agent.TurnResult{Text: "ok"}, nil
 	})
 
 	ctrl.executeAgentRunWithFallbacks(context.Background(), runID, req, primary, []agent.Runtime{fallback}, []string{"claude-sonnet", "claude-haiku"}, nil, jobs)
+	if len(events) != 6 {
+		t.Fatalf("expected one terminal after the fallback draft: %#v", events)
+	}
+	if final, ok := events[5].(gatewayws.ChatFinalEvent); !ok || final.RunID != runID || final.Seq != 5 {
+		t.Fatalf("terminal=%#v", events[5])
+	}
 
 	se, ok := ss.Get(req.SessionID)
 	if !ok {
@@ -63,6 +90,75 @@ func TestAgentRunControllerExecuteAgentRunWithFallbacks_PersistsFallbackState(t 
 	}
 	if !snap.FallbackUsed || snap.FallbackTo != "claude-haiku" {
 		t.Fatalf("job fallback snapshot mismatch: %+v", snap)
+	}
+}
+
+func TestManagedRunChatFinishesWithGuardedResult(t *testing.T) {
+	ctrl, _, jobs, _ := newTestAgentRunController(t)
+	const draft = "I'll remind you about the meeting."
+	const runID = "run-guard"
+	req := methods.AgentRequest{SessionID: "session-guard", Message: "hello", TimeoutMS: 1000}
+	jobs.Begin(runID, req.SessionID)
+	var events []any
+	ctrl.emitEvent = func(event string, payload any) {
+		if event == gatewayws.EventChat {
+			events = append(events, payload)
+		}
+	}
+	primary := runtimeFunc(func(_ context.Context, turn agent.Turn) (agent.TurnResult, error) {
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventAssistantDelta, Delta: draft})
+		turn.RuntimeEventSink(agent.RuntimeEvent{Type: agent.RuntimeEventStreamEnd})
+		if len(events) != 2 {
+			t.Fatalf("provider stream ended the chat run: %#v", events)
+		}
+		return agent.TurnResult{Text: draft}, nil
+	})
+	ctrl.executeAgentRunWithFallbacks(context.Background(), runID, req, primary, nil, nil, nil, jobs)
+
+	want, modified := agent.ApplyCommitmentGuard(draft, agent.BuildCommitmentStateFromTraces(nil))
+	if !modified || len(events) != 4 {
+		t.Fatalf("guard modified=%t, events=%#v", modified, events)
+	}
+	correction, ok := events[2].(gatewayws.ChatDeltaEvent)
+	if !ok || correction.RunID != runID || correction.Seq != 2 || !correction.Replace || correction.DeltaText != want {
+		t.Fatalf("correction=%#v", events[2])
+	}
+	final, ok := events[3].(gatewayws.ChatFinalEvent)
+	if !ok || final.RunID != runID || final.Seq != 3 {
+		t.Fatalf("terminal=%#v", events[3])
+	}
+	if got := final.Message.(map[string]any)["content"].([]map[string]any)[0]["text"]; got != want {
+		t.Fatalf("terminal text=%q, want %q", got, want)
+	}
+}
+
+func TestManagedRunDoesNotReplayAfterToolStart(t *testing.T) {
+	ctrl, _, jobs, _ := newTestAgentRunController(t)
+	const runID = "run-tool-error"
+	req := methods.AgentRequest{SessionID: "session-tool-error", Message: "hello", TimeoutMS: 1000}
+	jobs.Begin(runID, req.SessionID)
+	var events []any
+	ctrl.emitEvent = func(event string, payload any) {
+		if event == gatewayws.EventChat {
+			events = append(events, payload)
+		}
+	}
+	primary := runtimeFunc(func(_ context.Context, turn agent.Turn) (agent.TurnResult, error) {
+		turn.ToolEventSink(agent.ToolLifecycleEvent{Type: agent.ToolLifecycleEventStart, ToolName: "send_message"})
+		return agent.TurnResult{}, fmt.Errorf("429 rate limit")
+	})
+	fallback := runtimeFunc(func(context.Context, agent.Turn) (agent.TurnResult, error) {
+		t.Fatal("replayed the turn after a tool may have run")
+		return agent.TurnResult{}, nil
+	})
+	ctrl.executeAgentRunWithFallbacks(context.Background(), runID, req, primary, []agent.Runtime{fallback}, nil, nil, jobs)
+
+	if len(events) != 2 {
+		t.Fatalf("want status and one terminal, got %#v", events)
+	}
+	terminal, ok := events[1].(gatewayws.ChatErrorEvent)
+	if !ok || terminal.RunID != runID || terminal.Seq != 1 || terminal.ErrorKind != gatewayws.ChatErrorRateLimit {
+		t.Fatalf("terminal=%#v", events[1])
 	}
 }
 
@@ -389,5 +485,72 @@ func TestAgentRunControllerApplySessionsSpawn_UsesCapturedDependencies(t *testin
 	}
 	if altSubagents.Get(runID) != nil {
 		t.Fatalf("subagent record should not be tracked in alternate registry")
+	}
+}
+
+func TestManagedOperatorChatHistoryAndAbort(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		t.Run(fmt.Sprintf("abort=%t", abort), func(t *testing.T) {
+			ctrl, _, jobs, _ := newTestAgentRunController(t)
+			ctrl.operatorChat = true
+			ctrl.transcriptRepo = state.NewTranscriptRepository(newTestStore(), "terminal-chat")
+			ctrl.steering.runs = newChatAbortRegistry()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			ctrl.daemonCtx = ctx
+			started, finish := make(chan struct{}), make(chan struct{})
+			primary := runtimeFunc(func(ctx context.Context, _ agent.Turn) (agent.TurnResult, error) {
+				close(started)
+				select {
+				case <-finish:
+					return agent.TurnResult{Text: "durable reply"}, nil
+				case <-ctx.Done():
+					return agent.TurnResult{}, ctx.Err()
+				}
+			})
+			const run, session = "run-chat", "session-chat"
+			jobs.Begin(run, session)
+			req := methods.AgentRequest{SessionID: session, Message: "hello"}
+			done := make(chan agentJobSnapshot, 1)
+			if err := ctrl.launchManagedRun(run, req, primary, nil, nil, nil, jobs, func(job agentJobSnapshot, _ bool) { done <- job }); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if live := ctrl.steering.runs.projectedChatRun(session); live == nil || live.RunID != run {
+				t.Fatalf("run cannot be attached: %+v", live)
+			}
+			if err := ctrl.launchManagedRun("other", req, primary, nil, nil, nil, jobs, nil); err == nil {
+				t.Fatal("second operator run admitted to the same session")
+			}
+			if abort {
+				if !ctrl.steering.runs.Abort(session) {
+					t.Fatal("session abort did not reach run")
+				}
+			} else {
+				close(finish)
+			}
+			select {
+			case job := <-done:
+				if (job.Err != "") != abort {
+					t.Fatalf("unexpected run result: %+v", job)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			entries, err := ctrl.transcriptRepo.ListSessionAll(ctx, session)
+			if err != nil || len(entries) != map[bool]int{false: 2, true: 1}[abort] {
+				t.Fatalf("history after terminal: %+v; %v", entries, err)
+			}
+			for _, entry := range entries {
+				if entry.Meta["run_id"] != run {
+					t.Fatalf("entry lacks run fence: %+v", entry)
+				}
+			}
+		})
 	}
 }

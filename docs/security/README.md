@@ -90,9 +90,19 @@ Docker is the default sandbox driver when `extra.sandbox.driver` is omitted. Age
 
 Docker must be installed and its daemon running. If it is unavailable, sandbox creation fails closed with a `metiq doctor` hint; metiq does not silently fall back to host execution, so ordinary local development that does not execute untrusted work can continue.
 
+To opt into native isolation, set `extra.sandbox.driver` to `seatbelt` on macOS or `bwrap` on Linux (amd64/arm64, `/usr/bin/bwrap` with `--disable-userns` and working user namespaces). Run `metiq security doctor` to probe the launcher. Neither driver falls back to another backend.
+
+Native runs are one-shot and offline. They start with a clean environment, private home and scratch, and read-only OS runtime files. An optional `workspace_dir` must be an operator-approved absolute directory with trusted contents and stable, operator-controlled ancestors; don't point it at a home directory or broad host tree. It is read-only unless `workspace_access` is explicitly `read_write`. Seatbelt uses the canonical host workspace path; bwrap mounts it at `/workspace`. Seatbelt does not permit spawning child processes. Environment overrides, custom mount targets, network allowlists and Docker-specific execution constraints are not supported by the native drivers.
+
 The `nop` driver executes directly on the host and is never implicit. It requires both `"driver": "nop"` and `"allow_unsafe_nop": true`, and should only be used for explicitly trusted local work.
 
 See [Sandboxing](/gateway/sandboxing).
+
+## Native vaults
+
+The daemon and CLI use macOS Keychain or the Linux Secret Service by default. Linux needs a local Unix session bus and a running or bus-activatable Secret Service with a default collection; there is no `secret-tool` or cgo dependency. A locked vault or an operation requiring interaction is not treated as a missing secret. Native backend errors do not trigger plaintext credential persistence. Use explicit env/file references for headless setups when appropriate.
+
+On macOS, the daemon writes through `/usr/bin/security` over stdin. Its interactive command buffer limits a write to roughly 2 KiB of secret bytes, depending on account length; larger writes fail before invoking the helper. Existing larger Keychain values remain readable.
 
 ## External content handling
 

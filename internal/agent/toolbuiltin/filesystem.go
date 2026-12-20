@@ -32,11 +32,18 @@ type FilesystemOpts struct {
 // workspace root (defense-in-depth containment).  Absolute paths that fall
 // outside the workspace are rejected.  If no workspace is configured, paths
 // are used as-is (legacy behaviour).
-func (o FilesystemOpts) resolvePath(path string) (string, error) {
-	ws := ""
+func (o FilesystemOpts) workspaceDir() string {
 	if o.WorkspaceDir != nil {
-		ws = o.WorkspaceDir()
+		return o.WorkspaceDir()
 	}
+	return ""
+}
+
+func (o FilesystemOpts) resolvePath(path string) (string, error) {
+	return resolveFilesystemPath(o.workspaceDir(), path)
+}
+
+func resolveFilesystemPath(ws, path string) (string, error) {
 	if ws == "" {
 		// No workspace configured — legacy mode, pass through.
 		return path, nil
@@ -63,12 +70,13 @@ func (o FilesystemOpts) resolvePath(path string) (string, error) {
 // ReadFileTool returns a ToolFunc that reads a text file and returns its content.
 // Relative paths are resolved against the configured workspace directory.
 func ReadFileTool(opts FilesystemOpts) agent.ToolFunc {
-	return func(_ context.Context, args map[string]any) (string, error) {
+	return func(ctx context.Context, args map[string]any) (string, error) {
 		path := agent.ArgString(args, "path")
 		if strings.TrimSpace(path) == "" {
 			return "", fmt.Errorf("read_file: 'path' is required")
 		}
-		resolved, err := opts.resolvePath(path)
+		root := opts.workspaceDir()
+		resolved, err := resolveFilesystemPath(root, path)
 		if err != nil {
 			return "", fmt.Errorf("read_file: %v", err)
 		}
@@ -102,6 +110,7 @@ func ReadFileTool(opts FilesystemOpts) agent.ToolFunc {
 		if truncated {
 			content += fmt.Sprintf("\n\n[truncated: file is %d bytes, read first %d bytes]", size, len(raw))
 		}
+		agent.RecordToolFileReceipt(ctx, root, path)
 		return content, nil
 	}
 }
@@ -144,13 +153,14 @@ var ReadFileDef = agent.ToolDefinition{
 // WriteFileTool returns a ToolFunc that creates or overwrites a file with the given content.
 // Relative paths are resolved against the configured workspace directory.
 func WriteFileTool(opts FilesystemOpts) agent.ToolFunc {
-	return func(_ context.Context, args map[string]any) (string, error) {
+	return func(ctx context.Context, args map[string]any) (string, error) {
 		path := agent.ArgString(args, "path")
 		content := agent.ArgString(args, "content")
 		if strings.TrimSpace(path) == "" {
 			return "", fmt.Errorf("write_file: 'path' is required")
 		}
-		resolved, err := opts.resolvePath(path)
+		root := opts.workspaceDir()
+		resolved, err := resolveFilesystemPath(root, path)
 		if err != nil {
 			return "", fmt.Errorf("write_file: %v", err)
 		}
@@ -164,6 +174,7 @@ func WriteFileTool(opts FilesystemOpts) agent.ToolFunc {
 		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 			return "", fmt.Errorf("write_file: %v", err)
 		}
+		agent.RecordToolFileReceipt(ctx, root, path)
 		return fmt.Sprintf("wrote %d bytes to %s", len(content), path), nil
 	}
 }

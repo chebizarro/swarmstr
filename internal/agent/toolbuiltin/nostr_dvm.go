@@ -14,6 +14,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 )
 
 // ─── Tool Definitions ────────────────────────────────────────────────────────
@@ -163,12 +164,7 @@ func NostrDVMRequestTool(opts NostrToolOpts) agent.ToolFunc {
 		published := 0
 		var lastErr error
 		for _, relayURL := range relays {
-			r, rErr := pool.EnsureRelay(relayURL)
-			if rErr != nil {
-				lastErr = rErr
-				continue
-			}
-			if pErr := r.Publish(pubCtx, evt); pErr != nil {
+			if pErr := pool.PublishRelay(pubCtx, relayURL, evt).Error; pErr != nil {
 				lastErr = pErr
 				continue
 			}
@@ -216,7 +212,7 @@ func NostrDVMRequestTool(opts NostrToolOpts) agent.ToolFunc {
 
 // pollDVMResult subscribes for kind:6xxx result and kind:7000 status events
 // referencing the given job ID, returning the first result event found.
-func pollDVMResult(ctx context.Context, pool *nostr.Pool, relays []string, jobID string, requestKind, timeoutSec int) (*nostr.Event, string, error) {
+func pollDVMResult(ctx context.Context, pool *relaypool.Pool, relays []string, jobID string, requestKind, timeoutSec int) (*nostr.Event, string, error) {
 	resultKind := nostr.Kind(requestKind + 1000) // 5000 → 6000
 	statusKind := nostr.Kind(events.KindDVMFeedback)
 

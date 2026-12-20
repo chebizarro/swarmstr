@@ -406,7 +406,7 @@ func MemoryWriteTool(store memory.Store) agent.ToolFunc {
 			return "", err
 		}
 		if durable || pinned {
-			if path, err := writeRecordToScopedMarkdown(scopeCtx, rec); err != nil {
+			if path, err := writeRecordToScopedMarkdown(store, scopeCtx, rec); err != nil {
 				log.Printf("memory_write: durable markdown write failed id=%s err=%v", rec.ID, err)
 			} else if path != "" {
 				rec.Source.FilePath = path
@@ -465,7 +465,7 @@ func MemoryUpdateTool(store memory.Store) agent.ToolFunc {
 			return "", err
 		}
 		if root := durableRootFromFile(rec.Source.FilePath); root != "" && rec.DeletedAt == nil {
-			if _, fileErr := memory.WriteDurableMemoryFile(root, rec); fileErr != nil {
+			if _, fileErr := writeGuardedMemoryMarkdown(store, root, rec); fileErr != nil {
 				log.Printf("memory_update: durable markdown update failed id=%s err=%v", rec.ID, fileErr)
 			}
 		}
@@ -511,7 +511,7 @@ func ingestKnownMemorySurfaces(ctx context.Context, store memory.Store) {
 	}
 }
 
-func writeRecordToScopedMarkdown(scopeCtx memory.ScopedContext, rec memory.MemoryRecord) (string, error) {
+func writeRecordToScopedMarkdown(store memory.Store, scopeCtx memory.ScopedContext, rec memory.MemoryRecord) (string, error) {
 	if !scopeCtx.Enabled() {
 		return "", nil
 	}
@@ -519,7 +519,17 @@ func writeRecordToScopedMarkdown(scopeCtx memory.ScopedContext, rec memory.Memor
 	if surface.RootDir == "" {
 		return "", nil
 	}
-	return memory.WriteDurableMemoryFile(surface.RootDir, rec)
+	return writeGuardedMemoryMarkdown(store, surface.RootDir, rec)
+}
+
+func writeGuardedMemoryMarkdown(store memory.Store, root string, rec memory.MemoryRecord) (string, error) {
+	var path string
+	err := memory.WithSessionSourceWrite(store, rec.Source.SessionID, func() error {
+		var err error
+		path, err = memory.WriteDurableMemoryFile(root, rec)
+		return err
+	})
+	return path, err
 }
 
 func parseStringList(v any) []string {

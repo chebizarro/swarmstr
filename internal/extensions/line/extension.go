@@ -103,6 +103,7 @@ func (p *LINEPlugin) Connect(
 		channelSecret:  channelSecret,
 		allowedSenders: allowedSenders,
 		onMessage:      onMessage,
+		seenMessages:   channels.NewSeenCache(),
 		done:           make(chan struct{}),
 		httpClient:     &http.Client{Timeout: 15 * time.Second},
 	}
@@ -167,6 +168,7 @@ type lineMessage struct {
 // ─── Bot ──────────────────────────────────────────────────────────────────────
 
 type lineBot struct {
+	seenMessages   *channels.SeenCache
 	channelID      string
 	accessToken    string
 	channelSecret  string
@@ -252,6 +254,10 @@ func (b *lineBot) handlePush(w http.ResponseWriter, r *http.Request) {
 		}
 		senderID := ev.Source.UserID
 		if len(b.allowedSenders) > 0 && !b.allowedSenders[senderID] {
+			continue
+		}
+
+		if ev.Message.ID != "" && b.seenMessages != nil && b.seenMessages.Add(ev.Message.ID) {
 			continue
 		}
 

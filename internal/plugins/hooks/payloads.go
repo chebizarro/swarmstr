@@ -148,23 +148,32 @@ type BeforeAgentFinalizeResult struct {
 }
 type BeforeCompactionEvent struct {
 	BaseEvent
-	Reason     string    `json:"reason,omitempty"`
-	TokenCount int       `json:"token_count,omitempty"`
-	MaxTokens  int       `json:"max_tokens,omitempty"`
-	Messages   []Message `json:"messages,omitempty"`
+	Trigger            string    `json:"trigger"`
+	CustomInstructions *string   `json:"custom_instructions"`
+	Forced             bool      `json:"forced"`
+	MessageCount       int       `json:"messageCount"`
+	CompactingCount    int       `json:"compactingCount,omitempty"`
+	Reason             string    `json:"reason,omitempty"`
+	TokenCount         int       `json:"tokenCount,omitempty"`
+	MaxTokens          int       `json:"max_tokens,omitempty"`
+	Messages           []Message `json:"messages,omitempty"`
 }
 type BeforeCompactionResult struct {
-	Mutation map[string]any `json:"mutation,omitempty"`
-	Reject   bool           `json:"reject,omitempty"`
-	Reason   string         `json:"reason,omitempty"`
+	Annotation string `json:"annotation,omitempty"`
+	Reject     bool   `json:"reject,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 type AfterCompactionEvent struct {
 	BaseEvent
-	Compacted    bool   `json:"compacted"`
-	Reason       string `json:"reason,omitempty"`
-	TokensBefore int    `json:"tokens_before,omitempty"`
-	TokensAfter  int    `json:"tokens_after,omitempty"`
-	Summary      string `json:"summary,omitempty"`
+	Trigger        string `json:"trigger"`
+	MessageCount   int    `json:"messageCount"`
+	CompactedCount int    `json:"compactedCount"`
+	CompactSummary string `json:"compact_summary,omitempty"`
+	Compacted      bool   `json:"compacted"`
+	Reason         string `json:"reason,omitempty"`
+	TokensBefore   int    `json:"tokens_before,omitempty"`
+	TokensAfter    int    `json:"tokens_after,omitempty"`
+	Summary        string `json:"summary,omitempty"`
 }
 type BeforeResetEvent struct {
 	BaseEvent
@@ -337,6 +346,7 @@ type SubagentSpawnedEvent struct {
 }
 type SubagentEndedEvent struct {
 	BaseEvent
+	RunID         string         `json:"run_id,omitempty"`
 	ParentAgentID string         `json:"parent_agent_id,omitempty"`
 	SubagentID    string         `json:"subagent_id,omitempty"`
 	Outcome       string         `json:"outcome,omitempty"`
@@ -386,17 +396,16 @@ type BeforeInstallResult struct {
 }
 type AgentTurnPrepareEvent struct {
 	BaseEvent
-	ChannelID string         `json:"channel_id,omitempty"`
-	SenderID  string         `json:"sender_id,omitempty"`
-	UserText  string         `json:"user_text,omitempty"`
-	History   []Message      `json:"history,omitempty"`
-	Tools     []ToolDef      `json:"tools,omitempty"`
-	Metadata  map[string]any `json:"metadata,omitempty"`
+	Prompt   string    `json:"prompt"`
+	Messages []Message `json:"messages"`
+	// Metiq has no queued-injection API; this is always an empty list.
+	QueuedInjections []struct{} `json:"queuedInjections"`
 }
 type AgentTurnPrepareResult struct {
-	Mutation map[string]any `json:"mutation,omitempty"`
-	Reject   bool           `json:"reject,omitempty"`
-	Reason   string         `json:"reason,omitempty"`
+	PrependContext string `json:"prependContext,omitempty"`
+	AppendContext  string `json:"appendContext,omitempty"`
+	Reject         bool   `json:"reject,omitempty"`
+	Reason         string `json:"reason,omitempty"`
 }
 type HeartbeatPromptContributionEvent struct {
 	BaseEvent

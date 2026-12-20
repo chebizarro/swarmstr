@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"metiq/internal/extensions/channelmedia"
 	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
@@ -29,7 +30,7 @@ func init() {
 }
 
 // Plugin connects metiq to a versioned local Baileys bridge.
-type Plugin struct{}
+type Plugin struct{ mediaFetch inboundMediaFetch }
 
 func (p *Plugin) ID() string   { return "whatsappweb" }
 func (p *Plugin) Type() string { return "WhatsApp Linked Device (Unofficial)" }
@@ -51,7 +52,7 @@ func (p *Plugin) ConfigSchema() map[string]any {
 }
 
 func (p *Plugin) Capabilities() sdk.ChannelCapabilities {
-	return sdk.ChannelCapabilities{Typing: true, Reactions: true, Threads: true, MultiAccount: true}
+	return sdk.ChannelCapabilities{Typing: true, Reactions: true, MultiAccount: true, Media: true, DirectTextMedia: true}
 }
 
 func (p *Plugin) GatewayMethods() []sdk.GatewayMethod {
@@ -189,7 +190,7 @@ func (p *Plugin) Connect(ctx context.Context, channelID string, cfg map[string]a
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	bot := &bot{
-		channelID: channelID, account: account, onMessage: onMessage, cancel: cancel,
+		channelID: channelID, account: account, onMessage: onMessage, cancel: cancel, mediaFetch: p.mediaFetch,
 		httpClient: &http.Client{Timeout: 20 * time.Second}, seen: map[string]struct{}{},
 		messageRefs: map[string]string{}, activeTyping: map[string]bool{}, done: make(chan struct{}),
 	}
@@ -200,38 +201,36 @@ func (p *Plugin) Connect(ctx context.Context, channelID string, cfg map[string]a
 	conn, err := bot.dial(runCtx)
 	if err != nil {
 		cancel()
+		bot.stopSession()
 		return nil, fmt.Errorf("whatsappweb channel %q: connect event stream: %w", channelID, err)
 	}
-	bot.connMu.Lock()
-	bot.conn = conn
-	bot.connMu.Unlock()
 	go bot.run(runCtx, conn)
 	return bot, nil
 }
 
 type bridgeEvent struct {
-	Type           string `json:"type"`
-	EventID        string `json:"event_id"`
-	MessageRef     string `json:"message_ref"`
-	ChatJID        string `json:"chat_jid"`
-	SenderJID      string `json:"sender_jid"`
-	ThreadID       string `json:"thread_id"`
-	ReplyToEventID string `json:"reply_to_event_id"`
-	Text           string `json:"text"`
-	Timestamp      int64  `json:"timestamp_s"`
-	IsSelf         bool   `json:"is_self"`
+	Media          *bridgeMedia `json:"media,omitempty"`
+	Type           string       `json:"type"`
+	EventID        string       `json:"event_id"`
+	MessageRef     string       `json:"message_ref"`
+	ChatJID        string       `json:"chat_jid"`
+	SenderJID      string       `json:"sender_jid"`
+	ThreadID       string       `json:"thread_id"`
+	ReplyToEventID string       `json:"reply_to_event_id"`
+	Text           string       `json:"text"`
+	Timestamp      int64        `json:"timestamp_s"`
+	IsSelf         bool         `json:"is_self"`
 }
 
 type bot struct {
+	mediaFetch   inboundMediaFetch
 	mu           sync.Mutex
-	connMu       sync.Mutex
 	closeOnce    sync.Once
 	channelID    string
 	account      bridgeAccount
 	onMessage    func(sdk.InboundChannelMessage)
 	httpClient   *http.Client
 	cancel       context.CancelFunc
-	conn         *websocket.Conn
 	done         chan struct{}
 	seen         map[string]struct{}
 	seenOrder    []string
@@ -264,8 +263,12 @@ func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 	defer close(b.done)
 	backoff := time.Second
 	for {
+		start := time.Now()
 		err := b.readEvents(ctx, conn)
-		_ = conn.Close(websocket.StatusNormalClosure, "reconnect")
+		_ = conn.CloseNow()
+		if time.Since(start) >= 30*time.Second {
+			backoff = time.Second
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -278,23 +281,17 @@ func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 				return
 			case <-timer.C:
 			}
+			backoff = min(backoff*2, 30*time.Second)
 			_, startErr := bridgePost(ctx, b.httpClient, b.account, "session/start", map[string]any{})
+			if startErr != nil {
+				continue
+			}
 			next, dialErr := b.dial(ctx)
-			if startErr == nil && dialErr == nil {
+			if dialErr == nil {
 				conn = next
-				b.connMu.Lock()
-				b.conn = next
-				b.connMu.Unlock()
-				backoff = time.Second
 				break
 			}
-			if next != nil {
-				_ = next.Close(websocket.StatusNormalClosure, "start failed")
-			}
-			backoff *= 2
-			if backoff > 30*time.Second {
-				backoff = 30 * time.Second
-			}
+
 		}
 	}
 }
@@ -331,7 +328,13 @@ func (b *bot) handleEvent(event bridgeEvent) {
 		delete(b.messageRefs, old)
 	}
 	b.mu.Unlock()
-	b.onMessage(sdk.InboundChannelMessage{ChannelID: b.channelID, SenderID: event.SenderJID, Text: event.Text, EventID: event.EventID, ThreadID: event.ThreadID, ReplyToEventID: event.ReplyToEventID, CreatedAt: event.Timestamp})
+	var loadAttachment func(context.Context) (sdk.InboundAttachment, error)
+	if event.Media != nil {
+		loadAttachment = func(ctx context.Context) (sdk.InboundAttachment, error) {
+			return event.Media.load(ctx, b.mediaFetch)
+		}
+	}
+	b.onMessage(sdk.InboundChannelMessage{LoadAttachment: loadAttachment, ChannelID: b.channelID, SenderID: event.SenderJID, Text: event.Text, EventID: event.EventID, ThreadID: event.ThreadID, ReplyToEventID: event.ReplyToEventID, CreatedAt: event.Timestamp})
 }
 
 func (b *bot) target(ctx context.Context) (string, error) {
@@ -353,6 +356,47 @@ func (b *bot) Send(ctx context.Context, text string) error {
 	defer b.clearTypingIfActive(ctx, to)
 	_, err = bridgePost(ctx, b.httpClient, b.account, "messages", map[string]any{"to": to, "text": text})
 	return err
+}
+
+// SendMedia sends staged attachments to the bridge as bounded bytes, never
+// as a URL or a filesystem path the bridge would have to dereference.
+func (b *bot) SendMedia(ctx context.Context, payload sdk.DirectTextMediaPayload) error {
+	const maxBytes = 1 << 20
+	if err := channelmedia.Validate(payload.Media, channels.MediaLimits{MaxBytes: maxBytes}); err != nil {
+		return err
+	}
+	to := strings.TrimSpace(payload.To)
+	if to == "" {
+		var err error
+		to, err = b.target(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if len(payload.Media) == 0 {
+		return b.Send(sdk.WithChannelReplyTarget(ctx, to), payload.Text)
+	}
+	defer b.clearTypingIfActive(ctx, to)
+	for i, item := range payload.Media {
+		data, name, _, err := channelmedia.ReadLocalFile(item, maxBytes)
+		if err != nil {
+			return fmt.Errorf("whatsappweb: media[%d]: %w", i, err)
+		}
+		if len(data) == 0 {
+			return fmt.Errorf("whatsappweb: media[%d] is empty", i)
+		}
+		caption := ""
+		if i == 0 {
+			caption = payload.Text
+		}
+		_, err = bridgePost(ctx, b.httpClient, b.account, "messages/media", map[string]any{
+			"to": to, "caption": caption, "filename": name, "mime": http.DetectContentType(data), "data_base64": data,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *bot) SendInThread(ctx context.Context, threadID, text string) error {
@@ -431,19 +475,15 @@ func (b *bot) react(ctx context.Context, eventID, emoji string, remove bool) err
 func (b *bot) Close() {
 	b.closeOnce.Do(func() {
 		b.cancel()
-		b.connMu.Lock()
-		if b.conn != nil {
-			_ = b.conn.Close(websocket.StatusNormalClosure, "shutdown")
-		}
-		b.connMu.Unlock()
-		select {
-		case <-b.done:
-		case <-time.After(2 * time.Second):
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = bridgePost(ctx, b.httpClient, b.account, "session/stop", map[string]any{})
+		<-b.done
+		b.stopSession()
 	})
+}
+
+func (b *bot) stopSession() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = bridgePost(ctx, b.httpClient, b.account, "session/stop", map[string]any{})
 }
 
 func bridgePost(ctx context.Context, client *http.Client, account bridgeAccount, endpoint string, input any) (map[string]any, error) {
@@ -484,7 +524,7 @@ func bridgePost(ctx context.Context, client *http.Client, account bridgeAccount,
 	}
 	if len(strings.TrimSpace(string(body))) > 0 {
 		if err := json.Unmarshal(body, &envelope); err != nil {
-			return nil, fmt.Errorf("Baileys bridge response: %w", err)
+			return nil, fmt.Errorf("Baileys bridge HTTP %d: invalid response: %w", resp.StatusCode, err)
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !envelope.OK {

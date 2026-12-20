@@ -23,34 +23,39 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // Kind constants for current NIP-51 standard lists and sets.
 const (
-	KindFollowList       = 3
-	KindMuteList         = 10000
-	KindPinList          = 10001
-	KindRelayList        = 10002
-	KindBookmarks        = 10003
-	KindCommunities      = 10004
-	KindPublicChats      = 10005
-	KindBlockedRelays    = 10006
-	KindSearchRelays     = 10007
-	KindProfileBadges    = 10008
-	KindSimpleGroups     = 10009
-	KindRelayFeeds       = 10012
-	KindPrivateRelays    = 10013
-	KindInterests        = 10015
-	KindGitAuthors       = 10017
-	KindGitRepositories  = 10018
-	KindMediaFollows     = 10020
-	KindEmojis           = 10030
-	KindDMRelays         = 10050
-	KindFavoritePodcasts = 10054
-	KindBlossomServers   = 10063
-	KindAuthoredPodcasts = 10064
-	KindGoodWikiAuthors  = 10101
-	KindGoodWikiRelays   = 10102
+	KindFollowList             = 3
+	KindMuteList               = 10000
+	KindPinList                = 10001
+	KindRelayList              = 10002
+	KindBookmarks              = 10003
+	KindCommunities            = 10004
+	KindPublicChats            = 10005
+	KindBlockedRelays          = 10006
+	KindSearchRelays           = 10007
+	KindProfileBadges          = 10008
+	KindSimpleGroups           = 10009
+	KindRelayFeeds             = 10012
+	KindPrivateRelays          = 10013
+	KindInterests              = 10015
+	KindGitAuthors             = 10017
+	KindGitRepositories        = 10018
+	KindMediaFollows           = 10020
+	KindFavoriteFollowSets     = 10021
+	KindSubscribedMuteSets     = 10026
+	KindInstalledSlashCommands = 10992
+	KindEmojis                 = 10030
+	KindDMRelays               = 10050
+	KindFavoritePodcasts       = 10054
+	KindBlossomServers         = 10063
+	KindAuthoredPodcasts       = 10064
+	KindGoodWikiAuthors        = 10101
+	KindGoodWikiRelays         = 10102
 
 	KindPeopleList       = 30000 // Alias for follow sets / categorized people lists.
 	KindFollowSet        = 30000
@@ -63,6 +68,7 @@ const (
 	KindKindMuteSet      = 30007
 	KindBadgeSet         = 30008
 	KindInterestSet      = 30015
+	KindMuteSet          = 30029 // Shareable mute set; distinct from kind 30007.
 	KindEmojiSet         = 30030
 	KindReleaseSet       = 30063
 	KindAppCurationSet   = 30267
@@ -231,6 +237,9 @@ func validationFailure(ev nostr.Event, expectedAuthor nostr.PubKey, expectedKind
 	if !ev.VerifySignature() {
 		return "invalid_signature"
 	}
+	if ev.CreatedAt <= 0 {
+		return "created_at_invalid"
+	}
 	if ev.CreatedAt > nostr.Now()+nostr.Timestamp(600) {
 		return "created_at_future"
 	}
@@ -239,7 +248,7 @@ func validationFailure(ev nostr.Event, expectedAuthor nostr.PubKey, expectedKind
 
 // Fetch retrieves a NIP-51 list from relays and stores it.
 // For kind 10000 (mute list) set dtag = "".
-func Fetch(ctx context.Context, pool *nostr.Pool, relays []string, pubkey string, kind int, dtag string) (*List, error) {
+func Fetch(ctx context.Context, pool *relaypool.Pool, relays []string, pubkey string, kind int, dtag string) (*List, error) {
 	filter := nostr.Filter{
 		Kinds:   []nostr.Kind{nostr.Kind(kind)},
 		Authors: []nostr.PubKey{},
@@ -258,17 +267,21 @@ func Fetch(ctx context.Context, pool *nostr.Pool, relays []string, pubkey string
 	defer cancel()
 
 	var best *nostr.Event
-	for re := range pool.FetchMany(ctx2, relays, filter, nostr.SubscriptionOptions{}) {
+	fetchErr := pool.Backfill(ctx2, relays, filter, func(re nostr.RelayEvent) {
 		if reason := validationFailure(re.Event, pk, kind); reason != "" {
 			log.Printf("nip51.Fetch: dropped invalid event reason=%s", reason)
-			continue
+			return
 		}
-		if best == nil || re.Event.CreatedAt > best.CreatedAt {
+		if best == nil || re.Event.CreatedAt > best.CreatedAt ||
+			(re.Event.CreatedAt == best.CreatedAt && re.Event.ID.Hex() < best.ID.Hex()) {
 			ev := re.Event
 			best = &ev
 		}
-	}
+	})
 	if best == nil {
+		if fetchErr != nil {
+			return nil, fmt.Errorf("nip51: %w", fetchErr)
+		}
 		return nil, fmt.Errorf("nip51: list not found (kind=%d dtag=%q pubkey=%s)", kind, dtag, pubkey)
 	}
 
@@ -455,7 +468,7 @@ func BuildListEvent(ctx context.Context, keyer nostr.Keyer, list *List) (nostr.E
 }
 
 // Publish creates or replaces a NIP-51 list event on the given relays.
-func Publish(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, list *List) (string, error) {
+func Publish(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, list *List) (string, error) {
 	evt, err := BuildListEvent(ctx, keyer, list)
 	if err != nil {
 		return "", err
@@ -489,11 +502,15 @@ func Publish(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []
 
 // Subscribe watches for list updates and keeps the store current.
 // It fetches existing lists and subscribes to replaceable updates.
-func Subscribe(ctx context.Context, pool *nostr.Pool, store *ListStore, relays []string, pubkeys []string, kinds []int) {
+func Subscribe(ctx context.Context, pool *relaypool.Pool, store *ListStore, relays []string, pubkeys []string, kinds []int) {
 	if len(pubkeys) == 0 || len(relays) == 0 {
 		return
 	}
 
+	go subscribe(ctx, pool, store, relays, pubkeys, kinds)
+}
+
+func subscribe(ctx context.Context, pool *relaypool.Pool, store *ListStore, relays []string, pubkeys []string, kinds []int) {
 	authors := make([]nostr.PubKey, 0, len(pubkeys))
 	for _, pk := range pubkeys {
 		p, err := nostr.PubKeyFromHex(pk)
@@ -517,33 +534,31 @@ func Subscribe(ctx context.Context, pool *nostr.Pool, store *ListStore, relays [
 		Authors: authors,
 	}
 
-	go func() {
-		allowedAuthors := make(map[nostr.PubKey]struct{}, len(authors))
-		for _, author := range authors {
-			allowedAuthors[author] = struct{}{}
+	allowedAuthors := make(map[nostr.PubKey]struct{}, len(authors))
+	for _, author := range authors {
+		allowedAuthors[author] = struct{}{}
+	}
+	allowedKinds := make(map[nostr.Kind]struct{}, len(nostrKinds))
+	for _, kind := range nostrKinds {
+		allowedKinds[kind] = struct{}{}
+	}
+	for re := range pool.SubscribeMany(ctx, relays, filter, nostr.SubscriptionOptions{}) {
+		if _, ok := allowedAuthors[re.Event.PubKey]; !ok {
+			continue
 		}
-		allowedKinds := make(map[nostr.Kind]struct{}, len(nostrKinds))
-		for _, kind := range nostrKinds {
-			allowedKinds[kind] = struct{}{}
+		if _, ok := allowedKinds[re.Event.Kind]; !ok {
+			continue
 		}
-		for re := range pool.SubscribeMany(ctx, relays, filter, nostr.SubscriptionOptions{}) {
-			if _, ok := allowedAuthors[re.Event.PubKey]; !ok {
-				continue
-			}
-			if _, ok := allowedKinds[re.Event.Kind]; !ok {
-				continue
-			}
-			if reason := validationFailure(re.Event, re.Event.PubKey, int(re.Event.Kind)); reason != "" {
-				continue
-			}
-			l := DecodeEvent(re.Event)
-			store.Set(l)
+		if reason := validationFailure(re.Event, re.Event.PubKey, int(re.Event.Kind)); reason != "" {
+			continue
 		}
-	}()
+		l := DecodeEvent(re.Event)
+		store.Set(l)
+	}
 }
 
 // AddEntry adds an entry to a list (loading from relays first if needed).
-func AddEntry(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string,
+func AddEntry(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string,
 	pubkey string, kind int, dtag string, entry ListEntry) (string, error) {
 
 	existing, err := Fetch(ctx, pool, relays, pubkey, kind, dtag)
@@ -564,7 +579,7 @@ func AddEntry(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays [
 }
 
 // RemoveEntry removes an entry from a list.
-func RemoveEntry(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string,
+func RemoveEntry(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string,
 	pubkey string, kind int, dtag string, entryTag, entryValue string) (string, error) {
 
 	existing, err := Fetch(ctx, pool, relays, pubkey, kind, dtag)

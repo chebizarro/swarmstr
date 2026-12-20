@@ -21,6 +21,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -30,10 +31,11 @@ import (
 	"unicode/utf8"
 
 	nostr "fiatjaf.com/nostr"
-	"fiatjaf.com/nostr/nip17"
 	"fiatjaf.com/nostr/nip59"
 
 	metricspkg "metiq/internal/metrics"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 const (
@@ -105,7 +107,7 @@ type NIP17BusOptions struct {
 
 // NIP17Bus is the NIP-17 equivalent of DMBus.
 type NIP17Bus struct {
-	pool     *nostr.Pool
+	pool     *relaypool.Pool
 	ownsPool bool
 	kr       nostr.Keyer
 	public   nostr.PubKey
@@ -500,13 +502,7 @@ func (b *NIP17Bus) publishNIP17Rumor(ctx context.Context, rumor nostr.Event, rec
 		if ephemeral {
 			modify = func(evt *nostr.Event) { evt.Kind = nostr.Kind(21059) }
 		}
-		wrap, err := nip59.GiftWrap(
-			rumor,
-			recipient,
-			func(plaintext string) (string, error) { return b.kr.Encrypt(ctx, plaintext, recipient) },
-			func(evt *nostr.Event) error { return b.kr.SignEvent(ctx, evt) },
-			modify,
-		)
+		wrap, err := wrapPrivateRumor(ctx, b.kr, recipient, rumor, modify)
 		if err != nil {
 			return fmt.Errorf("gift wrap for %s: %w", recipient.Hex(), err)
 		}
@@ -534,28 +530,10 @@ func (b *NIP17Bus) publishNIP17Rumor(ctx context.Context, rumor nostr.Event, rec
 }
 
 func (b *NIP17Bus) publishNIP17Wrap(ctx context.Context, wrap nostr.Event, relays []string) error {
-	results := make(chan error, len(relays))
-	for _, relayURL := range relays {
-		relayURL := relayURL
-		go func() {
-			relay, err := b.pool.EnsureRelay(relayURL)
-			if err == nil {
-				err = relay.Publish(ctx, wrap)
-				if err != nil && strings.HasPrefix(err.Error(), "auth-required:") {
-					if authErr := relay.Auth(ctx, b.kr.SignEvent); authErr == nil {
-						err = relay.Publish(ctx, wrap)
-					} else {
-						err = authErr
-					}
-				}
-			}
-			results <- err
-		}()
-	}
 	var failures []error
 	accepted := false
-	for range relays {
-		if err := <-results; err != nil {
+	for result := range b.pool.PublishMany(ctx, relays, wrap) {
+		if err := result.Error; err != nil {
 			failures = append(failures, err)
 		} else {
 			accepted = true
@@ -744,41 +722,13 @@ func (b *NIP17Bus) perRelaySubscribe(
 			return
 		}
 
-		relay, err := b.pool.EnsureRelay(relayURL)
-		if err != nil {
-			log.Printf("nip17: connect %s failed: %v (retry in %s)", relayURL, err, backoff)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = min(nip17ReconnectBackoffMax, backoff*17/10)
-			continue
-		}
-
 		filter := nostr.Filter{
 			Kinds: []nostr.Kind{nostr.KindGiftWrap, nostr.Kind(21059)},
 			Tags:  nostr.TagMap{"p": []string{b.public.Hex()}},
 			Since: since,
 		}
 
-		hasAuthed := false
-
-	subscribe:
-		sub, subErr := relay.Subscribe(ctx, filter, nostr.SubscriptionOptions{Label: "nip17dm"})
-		if subErr != nil {
-			log.Printf("nip17: subscribe %s failed: %v (retry in %s)", relayURL, subErr, backoff)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = min(nip17ReconnectBackoffMax, backoff*17/10)
-			continue
-		}
-
-		// Successful subscription — reset backoff.
-		backoff = nip17ReconnectBackoffMin
+		sub := b.pool.SubscribeRelay(ctx, relayURL, filter)
 		eoseCh := sub.EndOfStoredEvents
 
 		for {
@@ -820,21 +770,11 @@ func (b *NIP17Bus) perRelaySubscribe(
 				}
 
 			case <-eoseCh:
+				backoff = nip17ReconnectBackoffMin
 				log.Printf("nip17: EOSE from %s; switching to realtime", relayURL)
 				eoseCh = nil
 
 			case reason := <-sub.ClosedReason:
-				if strings.HasPrefix(reason, "auth-required:") && !hasAuthed {
-					authErr := relay.Auth(ctx, func(authCtx context.Context, authEvt *nostr.Event) error {
-						return b.kr.SignEvent(authCtx, authEvt)
-					})
-					if authErr == nil {
-						hasAuthed = true
-						sub.Unsub()
-						goto subscribe
-					}
-					log.Printf("nip17: AUTH to %s failed: %v", relayURL, authErr)
-				}
 				log.Printf("nip17: CLOSED from %s: %s", relayURL, reason)
 				goto reconnect
 			}
@@ -918,7 +858,21 @@ func (b *NIP17Bus) lookupDMRelays(ctx context.Context, pk nostr.PubKey) ([]strin
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	relays := sanitizeRelayList(nip17.GetDMRelays(lookupCtx, pk, b.pool, b.currentRelays()))
+	var targets []string
+	for re := range b.pool.FetchMany(lookupCtx, b.currentRelays(), nostr.Filter{
+		Authors: []nostr.PubKey{pk}, Kinds: []nostr.Kind{nostr.KindDMRelayList}, Limit: 1,
+	}, nostr.SubscriptionOptions{Label: "dm-relays"}) {
+		for _, tag := range re.Tags {
+			if len(tag) >= 2 && tag[0] == "relay" {
+				targets = append(targets, tag[1])
+			}
+			if len(targets) == 3 {
+				break
+			}
+		}
+		break
+	}
+	relays := sanitizeRelayList(targets)
 	if len(relays) == 0 {
 		return nil, ErrRecipientNotNIP17Ready
 	}
@@ -1001,8 +955,33 @@ func (b *NIP17Bus) validateRumorEvent(rumor nostr.Event, now time.Time) error {
 	return validateNIP17RumorKind(rumor)
 }
 
+func wrapPrivateRumor(ctx context.Context, keyer nostr.Keyer, recipient nostr.PubKey, rumor nostr.Event, modify func(*nostr.Event)) (nostr.Event, error) {
+	return nip59.GiftWrap(rumor, recipient,
+		func(plaintext string) (string, error) { return keyer.Encrypt(ctx, plaintext, recipient) },
+		func(evt *nostr.Event) error { return keyer.SignEvent(ctx, evt) }, modify)
+}
+
+// unwrapApplicationRumor validates the original seal and rumor before any
+// canonicalization. Generic DM ingress retains its own compatibility behavior.
+func unwrapApplicationRumor(ctx context.Context, keyer nostr.Keyer, wrap nostr.Event, validSealTime func(nostr.Timestamp) bool) (nostr.Event, error) {
+	var seal, rumor nostr.Event
+	plain, err := keyer.Decrypt(ctx, wrap.Content, wrap.PubKey)
+	if err != nil || json.Unmarshal([]byte(plain), &seal) != nil || seal.Kind != nostr.KindSeal || len(seal.Tags) != 0 || !validSealTime(seal.CreatedAt) || !seal.CheckID() || !seal.VerifySignature() {
+		return rumor, fmt.Errorf("invalid application seal")
+	}
+	plain, err = keyer.Decrypt(ctx, seal.Content, seal.PubKey)
+	if err != nil || json.Unmarshal([]byte(plain), &rumor) != nil || rumor.PubKey != seal.PubKey || !rumor.CheckID() || rumor.Sig != [64]byte{} {
+		return nostr.Event{}, fmt.Errorf("invalid application rumor")
+	}
+	return rumor, nil
+}
+
 func validateNIP17RumorKind(rumor nostr.Event) error {
 	switch rumor.Kind {
+	case KindRemoteChatInput, KindRemoteChatRun:
+		// Only the separate application subscription opts into these kinds;
+		// validateRumorEvent's legacy DM allowlist stays unchanged.
+		return validateRemoteChatRumor(rumor)
 	case nostr.KindDirectMessage:
 		return nil
 	case nostr.KindFileMessage:

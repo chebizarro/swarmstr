@@ -1,0 +1,5 @@
+<gresources>
+  <gresource prefix="/org/metiq/Desktop">
+    <file>window.ui</file>
+  </gresource>
+</gresources>

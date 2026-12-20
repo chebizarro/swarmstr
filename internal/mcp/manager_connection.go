@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -15,13 +16,14 @@ import (
 
 // ServerConnection represents a live connection to an MCP server.
 type ServerConnection struct {
-	Name         string
-	Client       *mcp.Client
-	Session      *mcp.ClientSession
-	Tools        []*mcp.Tool
-	Capabilities CapabilitySnapshot
-	ServerInfo   *ServerInfoSnapshot
-	Instructions string
+	callbackConfig *ServerConfig
+	Name           string
+	Client         *mcp.Client
+	Session        *mcp.ClientSession
+	Tools          []*mcp.Tool
+	Capabilities   CapabilitySnapshot
+	ServerInfo     *ServerInfoSnapshot
+	Instructions   string
 	// Optional RPC overrides primarily used by tests and synthetic connections.
 	CallToolFunc      func(context.Context, *mcp.CallToolParams) (*mcp.CallToolResult, error)
 	ListResourcesFunc func(context.Context, *mcp.ListResourcesParams) (*mcp.ListResourcesResult, error)
@@ -127,9 +129,10 @@ func (m *Manager) defaultConnectServer(ctx context.Context, name string, cfg Ser
 	}
 
 	connected := &ServerConnection{
-		Name:    name,
-		Client:  client,
-		Session: session,
+		callbackConfig: &cfg,
+		Name:           name,
+		Client:         client,
+		Session:        session,
 	}
 	refreshed, err := refreshConnectedServer(ctx, name, connected)
 	if err != nil {
@@ -183,10 +186,15 @@ func (m *Manager) buildTransport(ctx context.Context, serverName string, cfg Ser
 	}
 
 	switch transportType {
-	case "sse", "http":
+	case "sse", "http", "sse-legacy":
 		if cfg.URL == "" {
 			return nil, fmt.Errorf("URL is required for SSE/HTTP transport")
 		}
+		endpoint, err := url.Parse(cfg.URL)
+		if err != nil || mcpOrigin(endpoint) == "" {
+			return nil, fmt.Errorf("MCP endpoint must be an HTTP(S) URL without userinfo")
+		}
+		origin := mcpOrigin(endpoint)
 		headers := trimStringMap(cfg.Headers)
 		m.mu.RLock()
 		authProvider := m.authHeader
@@ -210,13 +218,22 @@ func (m *Manager) buildTransport(ctx context.Context, serverName string, cfg Ser
 				}
 			}
 		}
-		st := &mcp.StreamableClientTransport{Endpoint: cfg.URL}
-		if len(headers) > 0 {
-			st.HTTPClient = &http.Client{
-				Transport: &headerTransport{base: http.DefaultTransport, headers: headers},
-			}
+		client := &http.Client{
+			Transport: &headerTransport{base: http.DefaultTransport, headers: headers, origin: origin},
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if mcpOrigin(req.URL) != origin {
+					return fmt.Errorf("MCP cross-origin redirect refused")
+				}
+				if len(via) >= 10 {
+					return fmt.Errorf("MCP redirect limit exceeded")
+				}
+				return nil
+			},
 		}
-		return st, nil
+		if transportType == "sse-legacy" {
+			return &mcp.SSEClientTransport{Endpoint: cfg.URL, HTTPClient: client}, nil
+		}
+		return &mcp.StreamableClientTransport{Endpoint: cfg.URL, HTTPClient: client}, nil
 	case "stdio":
 		if cfg.Command == "" {
 			return nil, fmt.Errorf("command is required for stdio transport")
@@ -225,7 +242,7 @@ func (m *Manager) buildTransport(ctx context.Context, serverName string, cfg Ser
 		cmd.Env = buildStdioCommandEnv(cfg.Env)
 		return &mcp.CommandTransport{Command: cmd}, nil
 	default:
-		return nil, fmt.Errorf("unsupported transport type: %s (supported: stdio, sse, http)", transportType)
+		return nil, fmt.Errorf("unsupported transport type: %s (supported: stdio, sse, sse-legacy, http)", transportType)
 	}
 }
 
@@ -350,9 +367,28 @@ func buildStdioCommandEnv(explicit map[string]string) []string {
 type headerTransport struct {
 	base    http.RoundTripper
 	headers map[string]string
+	origin  string
+}
+
+func mcpOrigin(u *url.URL) string {
+	if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "http" {
+			port = "80"
+		} else {
+			port = "443"
+		}
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
 }
 
 func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.origin == "" || mcpOrigin(req.URL) != t.origin {
+		return nil, fmt.Errorf("MCP cross-origin request refused")
+	}
 	req = req.Clone(req.Context())
 	for key, value := range t.headers {
 		req.Header.Set(key, value)

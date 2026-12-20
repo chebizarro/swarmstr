@@ -12,16 +12,17 @@ import (
 	nostr "fiatjaf.com/nostr"
 
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 )
 
 // LifecyclePublishFunc publishes one signed lifecycle event to relays. Tests can
-// inject this to avoid network I/O; production normally uses a nostr.Pool.
+// inject this to avoid network I/O; production normally uses a relaypool.Pool.
 type LifecyclePublishFunc func(ctx context.Context, relays []string, event nostr.Event) error
 
 // LifecyclePublisherOptions configures the async kind:30316 lifecycle publisher.
 type LifecyclePublisherOptions struct {
 	Keyer          nostr.Keyer
-	Pool           *nostr.Pool
+	Pool           *relaypool.Pool
 	PublishFunc    LifecyclePublishFunc
 	Relays         []string
 	RelayProvider  func() []string
@@ -36,7 +37,7 @@ type LifecyclePublisherOptions struct {
 // mutations.
 type LifecyclePublisher struct {
 	keyer          nostr.Keyer
-	pool           *nostr.Pool
+	pool           *relaypool.Pool
 	publish        LifecyclePublishFunc
 	relays         []string
 	relayProvider  func() []string

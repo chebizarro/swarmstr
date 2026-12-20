@@ -2,248 +2,226 @@ package channels
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
-// EditMessageHandle is the local optional shape used for live draft updates.
-// Existing sdk.EditHandle implementations satisfy it without importing sdk here.
-type EditMessageHandle interface {
-	EditMessage(ctx context.Context, eventID, newText string) error
-}
-
-// ThreadSendReceiptHandle is implemented by thread-capable channels that can
-// return the created platform message ID, allowing subsequent draft edits to
-// remain bound to the original thread.
+// ThreadSendReceiptHandle sends to a specific thread and returns an editable message ID.
 type ThreadSendReceiptHandle interface {
 	SendInThreadWithReceipt(ctx context.Context, threadID, text string) (DeliveryReceipt, error)
 }
 
-// DeleteMessageHandle is implemented by channels that can retract a platform
-// message. It intentionally lives in channels to avoid changing the shared SDK
-// package while still allowing duck-typed extension support.
+// DeleteMessageHandle is optional; without it a draft is marked incomplete.
 type DeleteMessageHandle interface {
 	DeleteMessage(ctx context.Context, eventID string) error
 }
 
-// DraftStreamOptions configures live draft preview behavior.
-type DraftStreamOptions struct {
-	MinEditInterval time.Duration
-	InitialText     string
-	MaxPreviewRunes int
-	// ThreadID binds draft creation to a platform thread/topic. Editing then
-	// targets the receipt returned from that threaded send.
-	ThreadID string
+// ErrDraftIndeterminate means a preview might have been delivered. Do not resend.
+var ErrDraftIndeterminate = errors.New("draft delivery indeterminate")
+
+const draftIOTimeout = 5 * time.Second
+const draftMarker = "[Draft — incomplete]"
+
+// DraftDestination binds all operations to the same effective account and destination.
+type DraftDestination struct {
+	Send       func(context.Context, string) (DeliveryReceipt, error)
+	Edit       func(context.Context, string, string) error
+	Delete     func(context.Context, string) error
+	FinalRunes int
 }
 
-// DraftStreamController creates a draft message and keeps it updated as text
-// streams in. It edits when the handle supports EditMessage; otherwise it keeps
-// the latest text and sends once on Finalize to avoid noisy fallback spam.
+type draftTerminal struct {
+	text   string
+	commit bool
+}
+
+// DraftStreamController coalesces the latest desired preview. Only its worker
+// touches the platform; producer callbacks never wait for network I/O.
 type DraftStreamController struct {
-	sender         BasicSender
-	receipts       SendReceiptHandle
-	threadReceipts ThreadSendReceiptHandle
-	editor         EditMessageHandle
-	deleter        DeleteMessageHandle
-	opts           DraftStreamOptions
-
-	mu       sync.Mutex
-	text     string
-	draftID  string
-	created  bool
-	receipt  DeliveryReceipt
-	lastEdit time.Time
-	inFlight bool
-	closed   bool
+	mu        sync.Mutex
+	text      string
+	pending   int
+	clear     bool
+	updated   time.Time
+	terminal  *draftTerminal
+	wake      chan struct{}
+	done      chan struct{}
+	delivered bool
+	err       error
 }
 
-// NewDraftStreamController builds a draft controller for a channel handle.
-func NewDraftStreamController(handle BasicSender, opts DraftStreamOptions) *DraftStreamController {
-	if opts.MinEditInterval <= 0 {
-		opts.MinEditInterval = 750 * time.Millisecond
-	}
-	if opts.MaxPreviewRunes <= 0 {
-		opts.MaxPreviewRunes = 4000
-	}
-	var receipts SendReceiptHandle
-	if h, ok := handle.(SendReceiptHandle); ok {
-		receipts = h
-	}
-	var threadReceipts ThreadSendReceiptHandle
-	if h, ok := handle.(ThreadSendReceiptHandle); ok {
-		threadReceipts = h
-	}
-	var editor EditMessageHandle
-	if h, ok := handle.(EditMessageHandle); ok {
-		editor = h
-	}
-	var deleter DeleteMessageHandle
-	if h, ok := handle.(DeleteMessageHandle); ok {
-		deleter = h
-	}
-	return &DraftStreamController{sender: handle, receipts: receipts, threadReceipts: threadReceipts, editor: editor, deleter: deleter, opts: opts, text: opts.InitialText}
+func NewDraftStreamController(ctx context.Context, dest DraftDestination, allowPreview func(string) bool) *DraftStreamController {
+	d := &DraftStreamController{wake: make(chan struct{}, 1), done: make(chan struct{})}
+	go d.run(ctx, dest, allowPreview)
+	return d
 }
 
-// Append adds streamed text and updates the live draft if throttling permits.
-func (d *DraftStreamController) Append(ctx context.Context, chunk string) error {
-	if d == nil {
-		return fmt.Errorf("draft stream: nil controller")
-	}
+// Delta applies the run's ordered append/replace contract. Even an empty
+// replacement invalidates the old draft before the next attempt is displayed.
+func (d *DraftStreamController) Delta(text string, replace bool) {
 	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		return fmt.Errorf("draft stream: already finalized")
+	defer d.mu.Unlock()
+	if d.terminal != nil || (text == "" && !replace) {
+		return
 	}
-	d.text += chunk
-	d.text = truncateRunes(d.text, d.opts.MaxPreviewRunes)
-	d.mu.Unlock()
-	return d.flush(ctx, false)
+	if replace {
+		d.text = ""
+		d.pending = 0
+		d.clear = d.clear || text == ""
+	}
+	// Preview storage is bounded independently of the authoritative final text.
+	next := truncateDraft(d.text+text, 3900)
+	if next == d.text && !replace {
+		return
+	}
+	d.text = next
+	d.pending += utf8.RuneCountInString(text)
+	d.updated = time.Now()
+	d.notify()
 }
 
-// Update replaces the preview text and updates the live draft if throttling permits.
-func (d *DraftStreamController) Update(ctx context.Context, text string) error {
-	if d == nil {
-		return fmt.Errorf("draft stream: nil controller")
+func (d *DraftStreamController) notify() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
 	}
+}
+
+// Finish chooses the terminal disposition once. False/nil means the existing
+// full delivery path may proceed (when committing); any error forbids resend.
+func (d *DraftStreamController) Finish(text string, commit bool) (bool, error) {
 	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		return fmt.Errorf("draft stream: already finalized")
+	if d.terminal == nil {
+		d.terminal = &draftTerminal{text, commit}
+		d.notify()
 	}
-	d.text = truncateRunes(text, d.opts.MaxPreviewRunes)
 	d.mu.Unlock()
-	return d.flush(ctx, false)
+	timer := time.NewTimer(5 * draftIOTimeout)
+	defer timer.Stop()
+	select {
+	case <-d.done:
+		return d.delivered, d.err
+	case <-timer.C:
+		return false, fmt.Errorf("%w: worker did not settle", ErrDraftIndeterminate)
+	}
 }
 
-// Flush forces a draft update immediately.
-func (d *DraftStreamController) Flush(ctx context.Context) error {
-	return d.flush(ctx, true)
-}
-
-// Finalize flushes finalText (if provided) and marks the stream complete.
-func (d *DraftStreamController) Finalize(ctx context.Context, finalText string) (DeliveryReceipt, error) {
-	if d == nil {
-		return DeliveryReceipt{Status: DeliveryFailed, Error: "nil controller", CreatedAt: time.Now()}, fmt.Errorf("draft stream: nil controller")
-	}
-	d.mu.Lock()
-	if strings.TrimSpace(finalText) != "" {
-		d.text = truncateRunes(finalText, d.opts.MaxPreviewRunes)
-	}
-	d.closed = true
-	d.mu.Unlock()
-	if err := d.flush(ctx, true); err != nil {
-		return d.currentReceipt(), err
-	}
-	return d.currentReceipt(), nil
-}
-
-// DeleteDraft retracts the current draft when the channel supports deletion.
-func (d *DraftStreamController) DeleteDraft(ctx context.Context) error {
-	if d == nil {
-		return fmt.Errorf("draft stream: nil controller")
-	}
-	d.mu.Lock()
-	id := d.draftID
-	deleter := d.deleter
-	d.mu.Unlock()
-	if id == "" {
-		return nil
-	}
-	if deleter == nil {
-		return fmt.Errorf("draft stream: delete unsupported")
-	}
-	return deleter.DeleteMessage(ctx, id)
-}
-
-func (d *DraftStreamController) flush(ctx context.Context, force bool) error {
-	d.mu.Lock()
-	if d.inFlight {
-		d.mu.Unlock()
-		return nil
-	}
-	text := strings.TrimSpace(d.text)
-	if text == "" {
-		d.mu.Unlock()
-		return nil
-	}
-	now := time.Now()
-	if !force && !d.lastEdit.IsZero() && now.Sub(d.lastEdit) < d.opts.MinEditInterval {
-		d.mu.Unlock()
-		return nil
-	}
-	needsCreate := !d.created
-	id := d.draftID
-	editor := d.editor
-	receipts := d.receipts
-	threadReceipts := d.threadReceipts
-	threadID := strings.TrimSpace(d.opts.ThreadID)
-	sender := d.sender
-	d.inFlight = true
-	d.mu.Unlock()
-
-	var receipt DeliveryReceipt
-	var err error
-	if needsCreate && editor == nil && !force {
+func (d *DraftStreamController) run(ctx context.Context, dest DraftDestination, allowPreview func(string) bool) {
+	defer close(d.done)
+	const minChars, idle = 1500, time.Second // blockStreamingCoalesceDefaults
+	var id, shown string
+	for {
 		d.mu.Lock()
-		d.inFlight = false
+		if ctx.Err() != nil && d.terminal == nil {
+			d.terminal = &draftTerminal{}
+		}
+		terminal := d.terminal
+		clear, pending, remaining := d.clear, d.pending, time.Until(d.updated.Add(idle))
+		ready := pending > 0 && (pending >= minChars || remaining <= 0)
+		preview := d.text
+		if clear {
+			d.clear = false
+		}
+		if ready {
+			d.pending = 0
+		}
 		d.mu.Unlock()
-		return nil
-	}
-	if needsCreate {
-		if threadID != "" && threadReceipts != nil {
-			receipt, err = threadReceipts.SendInThreadWithReceipt(ctx, threadID, text)
-		} else if threadID != "" {
-			err = fmt.Errorf("draft stream: threaded send receipts unsupported")
-		} else if receipts != nil {
-			receipt, err = receipts.SendWithReceipt(ctx, text)
-		} else if sender != nil {
-			err = sender.Send(ctx, text)
-			receipt = DeliveryReceipt{ChannelID: sender.ID(), Status: DeliveryDelivered, CreatedAt: now, DeliveredAt: time.Now()}
-		} else {
-			err = fmt.Errorf("draft stream: nil sender")
-		}
-	} else if editor != nil && id != "" {
-		err = editor.EditMessage(ctx, id, text)
-		receipt = d.currentReceipt()
-	} else {
-		// Non-edit channels keep accumulating and emit only the initial/final send.
-		receipt = d.currentReceipt()
-	}
 
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.inFlight = false
-	if err != nil {
-		return err
-	}
-	if needsCreate {
-		d.created = true
-		d.receipt = receipt
-		if receipt.MessageID != "" {
-			d.draftID = receipt.MessageID
+		edit := func(parent context.Context, text string) error {
+			op, cancel := context.WithTimeout(parent, draftIOTimeout)
+			defer cancel()
+			return dest.Edit(op, id, text)
 		}
-	} else {
-		d.receipt = receipt
+		if clear && id != "" && shown != draftMarker && ctx.Err() == nil && (terminal == nil || terminal.commit) {
+			if err := edit(ctx, draftMarker); err == nil {
+				shown = draftMarker
+			}
+		}
+		if terminal != nil {
+			if id == "" {
+				return
+			}
+			cleanup := context.WithoutCancel(ctx)
+			if terminal.commit && ctx.Err() == nil && strings.TrimSpace(terminal.text) != "" && utf8.RuneCountInString(terminal.text) <= dest.FinalRunes {
+				if err := edit(ctx, terminal.text); err == nil {
+					d.delivered = true
+					return
+				} else {
+					d.err = fmt.Errorf("%w: final edit: %v", ErrDraftIndeterminate, err)
+				}
+			}
+			if dest.Delete != nil {
+				op, cancel := context.WithTimeout(cleanup, draftIOTimeout)
+				err := dest.Delete(op, id)
+				cancel()
+				if err == nil {
+					return
+				}
+			}
+			marker := draftMarker
+			if !terminal.commit || ctx.Err() != nil {
+				marker = "[Draft interrupted]"
+			}
+			if err := edit(cleanup, marker); err != nil && d.err == nil && (!terminal.commit || ctx.Err() != nil) {
+				d.err = fmt.Errorf("%w: could not retract or mark preview: %v", ErrDraftIndeterminate, err)
+			}
+			return
+		}
+		if ready && ctx.Err() == nil && strings.TrimSpace(preview) != "" && (allowPreview == nil || allowPreview(preview)) {
+			preview = draftMarker + "\n" + truncateDraft(preview, dest.FinalRunes-utf8.RuneCountInString(draftMarker)-1)
+			if id == "" {
+				op, cancel := context.WithTimeout(ctx, draftIOTimeout)
+				receipt, err := dest.Send(op, preview)
+				cancel()
+				if err != nil || receipt.Status != DeliveryDelivered || strings.TrimSpace(receipt.MessageID) == "" {
+					d.mu.Lock()
+					if d.terminal == nil {
+						d.terminal = &draftTerminal{}
+					}
+					d.mu.Unlock()
+					d.err = fmt.Errorf("%w: initial send had no usable receipt (status=%s, error=%v)", ErrDraftIndeterminate, receipt.Status, err)
+					return
+				}
+				id, shown = receipt.MessageID, preview
+			} else if shown != preview {
+				if err := edit(ctx, preview); err == nil {
+					shown = preview
+				}
+			}
+		}
+		if clear || ready {
+			continue
+		}
+		var timer *time.Timer
+		var idleC <-chan time.Time
+		if pending > 0 {
+			timer = time.NewTimer(remaining)
+			idleC = timer.C
+		}
+		select {
+		case <-d.wake:
+		case <-idleC:
+		case <-ctx.Done():
+		}
+		if timer != nil {
+			timer.Stop()
+		}
 	}
-	d.lastEdit = time.Now()
-	return nil
 }
 
-func (d *DraftStreamController) currentReceipt() DeliveryReceipt {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.receipt
-}
-
-func truncateRunes(s string, max int) string {
+func truncateDraft(s string, max int) string {
 	if max <= 0 {
-		return s
+		return ""
 	}
-	r := []rune(s)
-	if len(r) <= max {
-		return s
+	for i := range s {
+		if max == 0 {
+			return s[:i]
+		}
+		max--
 	}
-	return string(r[:max])
+	return s
 }

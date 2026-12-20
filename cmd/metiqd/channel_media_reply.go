@@ -36,6 +36,16 @@ type channelMediaDispatch struct {
 // When neither succeeds the caller should fall back to text-only Send.
 func dispatchChannelMediaReply(ctx context.Context, handle sdk.ChannelHandle, recipient, mediaPath string) channelMediaDispatch {
 	var errs []error
+	// Discord SendMedia does not upload local audio bytes. Prefer the
+	// audio contract for handles that can deliver native voice notes.
+	if vh, ok := handle.(sdk.VoiceNoteHandle); ok && channelmedia.Kind(sdk.MediaPayloadInput{Path: mediaPath}) == channelmedia.KindAudio {
+		data, _, _, err := channelmedia.ReadLocalFile(sdk.MediaPayloadInput{Path: mediaPath}, 10<<20)
+		if err == nil {
+			format := strings.TrimPrefix(strings.ToLower(filepath.Ext(mediaPath)), ".")
+			err = vh.SendVoiceNote(ctx, data, format, wavVoiceMetadata(data))
+		}
+		return channelMediaDispatch{sent: err == nil, method: "audio", err: err}
+	}
 	if mh, ok := handle.(sdk.MediaHandle); ok {
 		payload := sdk.DirectTextMediaPayload{
 			To:    recipient,

@@ -13,9 +13,10 @@ import (
 )
 
 type DocsRepository struct {
-	store  NostrStateStore
-	author string
-	codec  secure.EnvelopeCodec
+	store    NostrStateStore
+	author   string
+	codec    secure.EnvelopeCodec
+	sessions *sessionAuthority
 }
 
 func NewDocsRepository(store NostrStateStore, authorPubKey string) *DocsRepository {
@@ -48,6 +49,12 @@ func (r *DocsRepository) GetConfigWithEvent(ctx context.Context) (ConfigDoc, Eve
 }
 
 func (r *DocsRepository) PutSession(ctx context.Context, sessionID string, doc SessionDoc) (Event, error) {
+	if r.sessions != nil {
+		if !validAuthoritativeSessionKey(sessionID) {
+			return Event{}, fmt.Errorf("reserved session key: %q", sessionID)
+		}
+		return r.putAuthoritativeSessionState(ctx, sessionDTag(sessionID), "session_doc", doc, sessionDocTags(sessionID, doc))
+	}
 	if existing, err := r.GetSession(ctx, sessionID); err == nil {
 		if existing.SandboxRequirement != doc.SandboxRequirement {
 			return Event{}, fmt.Errorf("session sandbox requirement is immutable")
@@ -55,29 +62,49 @@ func (r *DocsRepository) PutSession(ctx context.Context, sessionID string, doc S
 	} else if !errors.Is(err, ErrNotFound) {
 		return Event{}, err
 	}
+	return r.putStateDocWithTags(ctx, sessionDTag(sessionID), "session_doc", doc, sessionDocTags(sessionID, doc))
+}
+
+func sessionDTag(key string) string { return "metiq:session:" + key }
+
+func sessionDocTags(sessionID string, doc SessionDoc) [][]string {
 	tags := [][]string{{"t", "session"}, {"session", protectedTagValue(sessionID)}}
 	if peer := protectedTagValue(doc.PeerPubKey); peer != "" {
 		tags = append(tags, []string{"peer", peer})
 	}
-	return r.putStateDocWithTags(ctx, fmt.Sprintf("metiq:session:%s", sessionID), "session_doc", doc, tags)
+	return tags
 }
 
 func (r *DocsRepository) GetSession(ctx context.Context, sessionID string) (SessionDoc, error) {
 	var out SessionDoc
-	if err := r.getStateDoc(ctx, fmt.Sprintf("metiq:session:%s", sessionID), &out); err != nil {
+	var evt Event
+	var err error
+	if r.sessions != nil {
+		evt, err = r.readSessionState(ctx, r.sessions.db, sessionDTag(sessionID), &out)
+	} else {
+		evt, err = r.getStateDocWithEvent(ctx, sessionDTag(sessionID), &out)
+	}
+	if err != nil {
 		return SessionDoc{}, err
+	}
+	if r.sessions != nil {
+		out.Revision = evt.ID
 	}
 	return out, nil
 }
 
 func (r *DocsRepository) PutSessionPlacement(ctx context.Context, sessionID string, doc SessionPlacementDoc) (Event, error) {
 	tags := [][]string{{"t", "session_placement"}, {"session", protectedTagValue(sessionID)}}
-	return r.putStateDocWithTags(ctx, fmt.Sprintf("metiq:session:%s:placement", sessionID), "session_placement_doc", doc, tags)
+	d := sessionDTag(sessionID) + ":placement"
+	if r.sessions != nil {
+		return r.putAuthoritativeSessionState(ctx, d, "session_placement_doc", doc, tags)
+	}
+	return r.putStateDocWithTags(ctx, d, "session_placement_doc", doc, tags)
 }
 
 func (r *DocsRepository) GetSessionPlacement(ctx context.Context, sessionID string) (SessionPlacementDoc, error) {
 	var out SessionPlacementDoc
-	if err := r.getStateDoc(ctx, fmt.Sprintf("metiq:session:%s:placement", sessionID), &out); err != nil {
+	if err := r.getSessionFence(ctx, sessionDTag(sessionID)+":placement", &out); err != nil {
 		return SessionPlacementDoc{}, err
 	}
 	return out, nil
@@ -85,15 +112,27 @@ func (r *DocsRepository) GetSessionPlacement(ctx context.Context, sessionID stri
 
 func (r *DocsRepository) PutSessionSharing(ctx context.Context, sessionID string, doc SessionSharingDoc) (Event, error) {
 	tags := [][]string{{"t", "session_sharing"}, {"session", protectedTagValue(sessionID)}}
-	return r.putStateDocWithTags(ctx, fmt.Sprintf("metiq:session:%s:sharing", sessionID), "session_sharing_doc", doc, tags)
+	d := sessionDTag(sessionID) + ":sharing"
+	if r.sessions != nil {
+		return r.putAuthoritativeSessionState(ctx, d, "session_sharing_doc", doc, tags)
+	}
+	return r.putStateDocWithTags(ctx, d, "session_sharing_doc", doc, tags)
 }
 
 func (r *DocsRepository) GetSessionSharing(ctx context.Context, sessionID string) (SessionSharingDoc, error) {
 	var out SessionSharingDoc
-	if err := r.getStateDoc(ctx, fmt.Sprintf("metiq:session:%s:sharing", sessionID), &out); err != nil {
+	if err := r.getSessionFence(ctx, sessionDTag(sessionID)+":sharing", &out); err != nil {
 		return SessionSharingDoc{}, err
 	}
 	return out, nil
+}
+
+func (r *DocsRepository) getSessionFence(ctx context.Context, d string, out any) error {
+	if r.sessions != nil {
+		_, err := r.readSessionState(ctx, r.sessions.db, d, out)
+		return err
+	}
+	return r.getStateDoc(ctx, d, out)
 }
 
 func (r *DocsRepository) PutSessionSuggestions(ctx context.Context, sessionID string, doc SessionSuggestionsDoc) (Event, error) {
@@ -149,8 +188,36 @@ func (r *DocsRepository) ListSessions(ctx context.Context, limit int) ([]Session
 		}
 		cursor = page.NextCursor
 	}
+	if r.sessions != nil {
+		rows, err := r.sessions.db.QueryContext(ctx, `SELECT event FROM session_docs WHERE is_session = 1`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw []byte
+			var row Event
+			var doc SessionDoc
+			if err := rows.Scan(&raw); err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(raw, &row); err != nil {
+				return nil, err
+			}
+			if err := decodeEnvelopePayload(row.Content, &doc, r.codec); err != nil {
+				return nil, err
+			}
+			bySession[doc.SessionID] = latestSessionDoc{doc, row}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
 	out := make([]SessionDoc, 0, len(bySession))
 	for _, entry := range bySession {
+		if r.sessions != nil {
+			entry.doc.Revision = entry.event.ID
+		}
 		out = append(out, entry.doc)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -1225,4 +1292,52 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// PutCronRunIndex persists a bounded run index for one job generation.
+func (r *DocsRepository) PutCronRunIndex(ctx context.Context, key string, raw json.RawMessage) error {
+	_, err := r.putStateDoc(ctx, "metiq:cron_runs:"+key, "cron_runs", raw)
+	return err
+}
+
+func (r *DocsRepository) GetCronRunIndex(ctx context.Context, key string) (json.RawMessage, error) {
+	var raw json.RawMessage
+	err := r.getStateDoc(ctx, "metiq:cron_runs:"+key, &raw)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	return raw, err
+}
+
+// Pending input documents use the same envelope as other private gateway
+// state. They are not chat transcript entries and may not be projected as such.
+func (r *DocsRepository) PutSteeringInputs(ctx context.Context, id string, raw json.RawMessage) error {
+	_, err := r.putStateDoc(ctx, "metiq:steering_inputs:"+id, "steering_inputs", raw)
+	return err
+}
+
+func (r *DocsRepository) GetSteeringInputs(ctx context.Context, id string) (json.RawMessage, error) {
+	var raw json.RawMessage
+	err := r.getStateDoc(ctx, "metiq:steering_inputs:"+id, &raw)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	return raw, err
+}
+
+type SessionReactionsDoc map[string]map[string][]string
+
+func (r *DocsRepository) GetSessionReactions(ctx context.Context, key, id string) (SessionReactionsDoc, error) {
+	var doc SessionReactionsDoc
+	err := r.getStateDoc(ctx, sessionReactionAddress(key, id), &doc)
+	return doc, err
+}
+
+func (r *DocsRepository) PutSessionReactions(ctx context.Context, key, id string, doc SessionReactionsDoc) error {
+	_, err := r.putStateDoc(ctx, sessionReactionAddress(key, id), "session_reactions", doc)
+	return err
+}
+
+func sessionReactionAddress(key, id string) string {
+	return fmt.Sprintf("metiq:session_reactions:%d:%s:%s", len(key), key, id)
 }

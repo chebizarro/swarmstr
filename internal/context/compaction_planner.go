@@ -72,11 +72,12 @@ func resolveSessionMemoryCompactConfig(config SessionMemoryCompactConfig) Sessio
 		config.MinTextBlockMessages = defaults.MinTextBlockMessages
 	}
 
-	available := config.ContextWindowTokens - config.OutputReserveTokens - config.SummarizationOverheadTokens
-	if available < 1 {
-		available = 1
-	}
 	if config.MaxTokens <= 0 {
+		// Legacy callers without an admission budget retain their old tail size.
+		available := config.contextBudget().SummaryChunkLimit()
+		if config.AdmissionBudget != nil {
+			available = config.AdmissionBudget.RawConversationLimit()
+		}
 		config.MaxTokens = maxInt(1, int(float64(available)*config.RecentContextRatio))
 	}
 	if config.MinTokens <= 0 {
@@ -86,6 +87,10 @@ func resolveSessionMemoryCompactConfig(config SessionMemoryCompactConfig) Sessio
 		config.MinTokens = config.MaxTokens
 	}
 	return config
+}
+
+func (config SessionMemoryCompactConfig) contextBudget() ContextBudget {
+	return ContextBudget{WindowTokens: config.ContextWindowTokens, OutputReserveTokens: config.OutputReserveTokens, SummaryOverheadTokens: config.SummarizationOverheadTokens}
 }
 
 // SanitizeCompactionMessages strips system/runtime-only fields and tool
@@ -234,8 +239,10 @@ func GenerateCompactionSummary(ctx stdctx.Context, messages []Message, previousS
 	if config.SummaryGenerator == nil {
 		return CompactionPlanningResult{}, errors.New("compaction summary generator is required")
 	}
-	available := config.ContextWindowTokens - config.OutputReserveTokens - config.SummarizationOverheadTokens
-	available = maxInt(1, available)
+	available := config.contextBudget().SummaryChunkLimit()
+	if available == 0 {
+		return CompactionPlanningResult{}, ErrCompactionOverflow
+	}
 	ratio := ComputeAdaptiveChunkRatio(messages, config.ContextWindowTokens, config)
 	maxChunk := maxInt(1, int(float64(available)*ratio))
 	small, notes := BuildOversizedFallback(messages, config.ContextWindowTokens, config)

@@ -13,6 +13,7 @@
     "node.invoke.cancel",
     "node.invoke.input",
     "node.invoke.progress",
+    "node.invoke.result",
     "node.presence",
     "node.runnerInventory.changed",
     "cron.result",
@@ -21,6 +22,10 @@
     "device.pair.setup.completed",
     "device.pair.setup.deliveryUncertain",
     "dm.health",
+    "operator.input.requested",
+    "operator.input.resolved",
+    "plugin.approval.requested",
+    "plugin.approval.resolved",
     "plugin.loaded",
     "presence.updated",
     "relay.health",
@@ -28,6 +33,7 @@
     "session.operation",
     "session.placement",
     "session.sharing",
+    "session.reaction",
     "session.suggestion",
     "session.tool",
     "session.typing",
@@ -49,5 +55,6 @@
     "question.resolved",
     "task",
     "task.suggestion"
-  ]
+  ],
+  "notes": "Meeting transcripts add no events: imports occur at startup and archive access is request/response only."
 }

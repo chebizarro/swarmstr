@@ -180,14 +180,41 @@ func (s *Service) resolveRoleLocked(ctx context.Context, key string, doc state.S
 		// Shared-secret/no-auth solo deployments have no durable identity.
 		return RoleOwner
 	}
-	owner := s.ownerSubjectLocked(ctx, key, doc)
-	if owner == "" || owner == subject {
+	return sessionRole(doc, s.ownerSubjectLocked(ctx, key, doc), actor)
+}
+
+func sessionRole(doc state.SessionSharingDoc, owner string, actor Actor) string {
+	if actor.Admin {
+		return RoleAdmin
+	}
+	subject := strings.TrimSpace(actor.Subject)
+	if subject == "" || owner == "" || owner == subject {
 		return RoleOwner
 	}
 	if doc.HasMember(subject) {
 		return RoleMember
 	}
 	return RoleViewer
+}
+
+// AuthorizeSessionPatch uses the transaction's sharing and placement snapshot,
+// never the coordinator cache. Restricted sessions need a durable owner fence.
+func AuthorizeSessionPatch(doc state.SessionSharingDoc, placement state.SessionPlacementDoc, actor Actor) error {
+	owner := strings.TrimSpace(doc.OwnerSubject)
+	if owner == "" {
+		owner = strings.TrimSpace(placement.OwnerSubject)
+	}
+	visibility := normalizeVisibility(doc.Visibility)
+	if !actor.Admin && !isValidVisibility(visibility) {
+		return ErrForbidden
+	}
+	if !actor.Admin && visibility != VisibilityShared && (owner == "" || strings.TrimSpace(actor.Subject) == "") {
+		return ErrForbidden
+	}
+	if !canMutateSession(sessionRole(doc, owner, actor), visibility) {
+		return ErrForbidden
+	}
+	return nil
 }
 
 func canManageSharing(role string) bool {
@@ -335,6 +362,10 @@ func (s *Service) AssignOwner(ctx context.Context, key, ownerType, ownerID strin
 // Members returns the membership aggregate for a session after manager
 // authorization.
 func (s *Service) Members(ctx context.Context, key string, actor Actor) (MembersListResult, error) {
+	return s.members(ctx, key, "", actor)
+}
+
+func (s *Service) members(ctx context.Context, key, agentID string, actor Actor) (MembersListResult, error) {
 	key = strings.TrimSpace(key)
 	if s == nil || s.repo == nil {
 		return MembersListResult{}, fmt.Errorf("session sharing service unavailable")
@@ -347,6 +378,9 @@ func (s *Service) Members(ctx context.Context, key string, actor Actor) (Members
 	doc, role, err := s.requireManagerLocked(ctx, key, actor)
 	if err != nil {
 		return MembersListResult{}, err
+	}
+	if agentID != "" && s.sessionAgentIDLocked(ctx, key) != agentID {
+		return MembersListResult{}, fmt.Errorf("session does not belong to requested agent")
 	}
 	members := make([]SessionMember, 0, len(doc.Members))
 	identityByID := map[string]Identity{}
@@ -578,10 +612,47 @@ func (s *Service) DropConnection(connectionID string) {
 // collaboration event stream during WS fanout. Non-collaboration events are
 // always allowed; admins see everything.
 func (s *Service) AllowEventDelivery(actor Actor, event string, payload any) bool {
+	if event == "sessions.changed" {
+		if change, ok := payload.(state.SessionChange); ok && !actor.Admin {
+			if s == nil || s.repo == nil {
+				return false
+			}
+			ctx := context.Background()
+			doc, err := s.repo.GetSession(ctx, change.SessionKey)
+			if err != nil {
+				return false
+			}
+			if incognito, _ := doc.Meta["incognito"].(bool); incognito {
+				return false
+			}
+			sharing, err := s.repo.GetSessionSharing(ctx, change.SessionKey)
+			if errors.Is(err, state.ErrNotFound) {
+				return true
+			}
+			if err != nil {
+				return false
+			}
+			if normalizeVisibility(sharing.Visibility) == VisibilityShared {
+				return true
+			}
+			placement, err := s.repo.GetSessionPlacement(ctx, change.SessionKey)
+			return (err == nil || errors.Is(err, state.ErrNotFound)) && AuthorizeSessionPatch(sharing, placement, actor) == nil
+		}
+	}
 	switch event {
-	case EventSessionSharing, EventSessionSuggestion, EventSessionTyping:
+	case EventSessionSharing, EventSessionSuggestion, EventSessionTyping, EventSessionReaction:
 	default:
 		return true
+	}
+	if event == EventSessionReaction {
+		p, ok := payload.(ReactionEvent)
+		if !ok || s == nil || s.store == nil {
+			return false
+		}
+		entry, ok := s.store.Get(p.SessionKey)
+		if !ok || entry.SessionID != p.SessionID {
+			return false
+		}
 	}
 	if s == nil || s.repo == nil || actor.Admin {
 		return true
@@ -616,8 +687,21 @@ func (s *Service) AllowEventDelivery(actor Actor, event string, payload any) boo
 	return true
 }
 
+// BroadcastSessionChange publishes a committed outbox item without taking the
+// coordinator lock through WS fanout (which may read sharing state).
+func (s *Service) BroadcastSessionChange(change state.SessionChange) {
+	s.mu.Lock()
+	broadcast := s.broadcast
+	s.mu.Unlock()
+	if broadcast != nil {
+		broadcast("sessions.changed", change)
+	}
+}
+
 func collaborationEventScope(event string, payload any) (sessionKey, authorID string) {
 	switch p := payload.(type) {
+	case ReactionEvent:
+		return p.SessionKey, p.Actor.ID
 	case SessionSharingEventPayload:
 		return p.SessionKey, ""
 	case SessionSuggestionEventPayload:
@@ -626,4 +710,50 @@ func collaborationEventScope(event string, payload any) (sessionKey, authorID st
 		return p.SessionKey, p.Actor.ID
 	}
 	return "", ""
+}
+
+// WithSessionWriteAccess serializes a short admission or mutation with changes
+// to sharing policy. The callback must not call back into this service.
+func (s *Service) WithSessionWriteAccess(ctx context.Context, key string, actor Actor, action func() error) error {
+	if s == nil || s.repo == nil || strings.TrimSpace(key) == "" {
+		return ErrForbidden
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !actor.Admin {
+		doc, err := s.sharingDocLocked(ctx, key)
+		if err != nil {
+			return err
+		}
+		if !canMutateSession(s.resolveRoleLocked(ctx, key, doc, actor), normalizeVisibility(doc.Visibility)) {
+			return ErrForbidden
+		}
+	}
+	return action()
+}
+
+// WithSessionReadAccess fences a projection against changes to sharing policy.
+// The callback must not call back into the coordinator.
+func (s *Service) WithSessionReadAccess(ctx context.Context, key string, actor Actor, project func() error) error {
+	if s == nil || s.repo == nil || key == "" {
+		return ErrForbidden
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !actor.Admin {
+		doc, err := s.sharingDocLocked(ctx, key)
+		if err != nil {
+			return err
+		}
+		if normalizeVisibility(doc.Visibility) == VisibilityDraft && !canManageSharing(s.resolveRoleLocked(ctx, key, doc, actor)) {
+			return state.ErrNotFound
+		}
+	}
+	return project()
 }

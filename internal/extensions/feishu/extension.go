@@ -49,7 +49,7 @@ func init() {
 }
 
 // FeishuPlugin is the factory for Feishu/Lark channel instances.
-type FeishuPlugin struct{}
+type FeishuPlugin struct{ httpClient *http.Client }
 
 func (p *FeishuPlugin) ID() string   { return "feishu" }
 func (p *FeishuPlugin) Type() string { return "Feishu/Lark" }
@@ -129,7 +129,13 @@ func (p *FeishuPlugin) Connect(
 		}
 	}
 
+	client := p.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	runCtx, cancel := context.WithCancel(ctx)
 	bot := &feishuBot{
+		cancel: cancel, workerDone: make(chan struct{}), seenMessages: channels.NewSeenCache(),
 		channelID:         channelID,
 		appID:             appID,
 		appSecret:         appSecret,
@@ -140,12 +146,14 @@ func (p *FeishuPlugin) Connect(
 		allowedSenders:    allowedSenders,
 		onMessage:         onMessage,
 		done:              make(chan struct{}),
-		httpClient:        &http.Client{Timeout: 15 * time.Second},
-		seenEventIDs:      map[string]struct{}{},
+		httpClient:        client,
 	}
 
 	registerWebhook(channelID, bot)
-	go bot.tokenRefreshLoop(ctx)
+	go func() {
+		defer close(bot.workerDone)
+		bot.tokenRefreshLoop(runCtx)
+	}()
 	log.Printf("feishu: webhook registered channel=%s app=%s", channelID, appID)
 	return bot, nil
 }
@@ -223,6 +231,10 @@ func decryptEvent(encryptKey, ciphertext string) ([]byte, error) {
 // ─── Bot ──────────────────────────────────────────────────────────────────────
 
 type feishuBot struct {
+	cancel            context.CancelFunc
+	workerDone        chan struct{}
+	seenMessages      *channels.SeenCache
+	closeOnce         sync.Once
 	channelID         string
 	appID             string
 	appSecret         string
@@ -238,22 +250,23 @@ type feishuBot struct {
 	tokenMu     sync.RWMutex
 	accessToken string
 	tokenExpiry time.Time
-
-	seenMu       sync.Mutex
-	seenEventIDs map[string]struct{}
 }
 
 func (b *feishuBot) ID() string { return b.channelID }
 
 func (b *feishuBot) Close() {
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
+		webhookMu.Lock()
+		if webhookHandlers[b.channelID] == b {
+			delete(webhookHandlers, b.channelID)
+		}
+		webhookMu.Unlock()
 		close(b.done)
-	}
-	webhookMu.Lock()
-	delete(webhookHandlers, b.channelID)
-	webhookMu.Unlock()
+		if b.cancel != nil {
+			b.cancel()
+			<-b.workerDone
+		}
+	})
 }
 
 // ─── Token management ─────────────────────────────────────────────────────────
@@ -388,21 +401,6 @@ func (b *feishuBot) handleEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Deduplicate by event_id.
-	eventID := envelope.Header.EventID
-	if eventID != "" {
-		b.seenMu.Lock()
-		_, dup := b.seenEventIDs[eventID]
-		if !dup {
-			b.seenEventIDs[eventID] = struct{}{}
-		}
-		b.seenMu.Unlock()
-		if dup {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-	}
-
 	// Process im.message.receive_v1 events.
 	if envelope.Header.EventType != "im.message.receive_v1" {
 		w.WriteHeader(http.StatusOK)
@@ -461,6 +459,10 @@ func (b *feishuBot) handleEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if id := msgEvent.Message.MessageID; id != "" && b.seenMessages != nil && b.seenMessages.Add(id) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID: b.channelID,
 		SenderID:  senderID,

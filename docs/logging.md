@@ -18,6 +18,10 @@ Daemon logs are written to stderr by default. When run under systemd, use `journ
 | Daemon log | stderr / journald | Main daemon output |
 | Session transcripts | Nostr events (encrypted) | Fetched via transcript repository |
 
+### Legacy Anthropic debug dumps
+
+Older versions could write raw Anthropic requests and responses to `/tmp/strand-api-debug.txt`. Treat any existing dump (and any copies) as sensitive: restrict access, rotate any credentials that may have been exposed, and remove the dump and copies according to your retention and incident-response policies. Metiq does not inspect or delete existing dumps.
+
 ## Log Levels
 
 Log verbosity is controlled at startup. The daemon logs to stderr using Go's standard `log` package. Verbose agent output can be enabled per-session with `/set verbose on`.

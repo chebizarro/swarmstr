@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"metiq/internal/nostr/secure"
 	"metiq/internal/plugins/sdk"
 	"metiq/internal/secrets"
 )
@@ -45,6 +46,7 @@ type accountRuntimeEntry struct {
 	mu               sync.Mutex
 	snapshot         AccountSnapshot
 	connection       AccountConnection
+	providerHandle   sdk.ChannelHandle
 	cancel           context.CancelFunc
 	generation       uint64
 	activeGeneration atomic.Uint64
@@ -166,13 +168,21 @@ func (r *AccountRuntime) Start(ctx context.Context, provider, accountID string) 
 			r.onMessage(msg)
 		}
 	}
-	var handle sdk.ChannelHandle
-	var connectErr error
+	connect := plugin.Connect
 	if lifecycle, ok := plugin.(AccountLifecyclePlugin); ok {
-		handle, connectErr = lifecycle.StartAccount(accountCtx, account.ID, connectCfg, onMessage)
-	} else {
-		handle, connectErr = plugin.Connect(accountCtx, account.ID, connectCfg, onMessage)
+		connect = lifecycle.StartAccount
 	}
+	var resolver secure.SecretResolver
+	if r.secrets != nil {
+		resolver = r.secrets
+	}
+	var providerHandle sdk.ChannelHandle
+	handle, connectErr := secure.ConnectEncryptedChannel(accountCtx, account.ID, connectCfg, resolver,
+		func(ctx context.Context, id string, cfg map[string]any, receive func(sdk.InboundChannelMessage)) (sdk.ChannelHandle, error) {
+			var err error
+			providerHandle, err = connect(ctx, id, cfg, receive)
+			return providerHandle, err
+		}, onMessage)
 	if connectErr != nil {
 		cancel()
 		return fail(connectErr)
@@ -184,14 +194,21 @@ func (r *AccountRuntime) Start(ctx context.Context, provider, accountID string) 
 		entry.snapshot.LastTransitionAtMS = time.Now().UnixMilli()
 		return entry.snapshot, fmt.Errorf("channel provider %q returned a nil handle", account.Provider)
 	}
+	var capabilities sdk.ChannelCapabilities
 	if cp, ok := plugin.(sdk.ChannelPluginWithCapabilities); ok {
-		if err := sdk.ValidateChannelCapabilityContract(cp.Capabilities(), handle); err != nil {
+		capabilities = cp.Capabilities()
+		if err := sdk.ValidateChannelCapabilityContract(capabilities, providerHandle); err != nil {
 			cancel()
 			handle.Close()
 			return fail(err)
 		}
 	}
-	connection := AccountConnection{Handle: &ExtensionHandle{handle: handle}, RawHandle: handle}
+	connection := AccountConnection{Handle: &ExtensionHandle{handle: handle, edits: capabilities.Edit}, RawHandle: handle}
+	if _, encrypted := handle.(*secure.EncryptedHandle); encrypted {
+		// Optional raw operations (edits, drafts, etc.) cannot bypass the envelope.
+		connection = AccountConnection{Handle: &ExtensionHandle{handle: handle}}
+	}
+	entry.providerHandle = providerHandle
 	entry.connection = connection
 	entry.cancel = cancel
 	entry.activeGeneration.Store(generation)
@@ -229,7 +246,7 @@ func (r *AccountRuntime) Stop(ctx context.Context, provider, accountID string) (
 		lifecycle, exists := plugin.(AccountLifecyclePlugin)
 		return lifecycle, exists
 	}(); ok {
-		if err := lifecycle.StopAccount(ctx, entry.snapshot.AccountID, entry.connection.RawHandle); err != nil {
+		if err := lifecycle.StopAccount(ctx, entry.snapshot.AccountID, entry.providerHandle); err != nil {
 			entry.snapshot.State = AccountRunning
 			entry.snapshot.Running = true
 			entry.snapshot.LastError = err.Error()
@@ -243,6 +260,7 @@ func (r *AccountRuntime) Stop(ctx context.Context, provider, accountID string) (
 	}
 	entry.connection.Handle.Close()
 	entry.connection = AccountConnection{}
+	entry.providerHandle = nil
 	entry.cancel = nil
 	entry.snapshot.State = AccountStopped
 	entry.snapshot.Running = false

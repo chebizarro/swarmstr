@@ -2,17 +2,20 @@ package state
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	nostr "fiatjaf.com/nostr"
 
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 
 type NostrStore struct {
-	pool   *nostr.Pool
+	pool   *relaypool.Pool
 	relays []string
 	keyer  nostr.Keyer
 	pub    nostr.PubKey
@@ -44,6 +47,10 @@ func (s *NostrStore) Close() {
 }
 
 func (s *NostrStore) GetLatestReplaceable(ctx context.Context, addr Address) (Event, error) {
+	return s.latestReplaceable(ctx, addr, false)
+}
+
+func (s *NostrStore) latestReplaceable(ctx context.Context, addr Address, strict bool) (Event, error) {
 	author, err := s.addressAuthor(addr)
 	if err != nil {
 		return Event{}, err
@@ -62,22 +69,35 @@ func (s *NostrStore) GetLatestReplaceable(ctx context.Context, addr Address) (Ev
 	var latest nostr.Event
 	var latestState Event
 	found := false
-	for relayEvent := range s.pool.FetchMany(ctx, s.relays, filter, nostr.SubscriptionOptions{}) {
+	receive := func(relayEvent nostr.RelayEvent) {
 		evt := relayEvent.Event
 		if !evt.CheckID() || !evt.VerifySignature() {
-			continue
+			return
 		}
 		if evt.Kind != toNostrKind(addr.Kind) || evt.PubKey != author {
-			continue
+			return
 		}
 		if !tagContainsValue(evt.Tags, "d", addr.DTag) {
-			continue
+			return
 		}
 		candidate := fromNostrEvent(evt)
-		if !found || isNewerEvent(candidate, latestState) {
+		newer := isNewerEvent(candidate, latestState)
+		if strict && candidate.CreatedAt == latestState.CreatedAt {
+			newer = candidate.ID < latestState.ID
+		}
+		if !found || newer {
 			latest = evt
 			latestState = candidate
 			found = true
+		}
+	}
+	if strict {
+		if err := s.pool.Backfill(ctx, s.relays, filter, receive); err != nil {
+			return Event{}, err
+		}
+	} else {
+		for relayEvent := range s.pool.FetchMany(ctx, s.relays, filter, nostr.SubscriptionOptions{}) {
+			receive(relayEvent)
 		}
 	}
 	if !found {
@@ -87,31 +107,59 @@ func (s *NostrStore) GetLatestReplaceable(ctx context.Context, addr Address) (Ev
 }
 
 func (s *NostrStore) PutReplaceable(ctx context.Context, addr Address, content string, extraTags [][]string) (Event, error) {
-	author, err := s.addressAuthor(addr)
+	evt, err := s.prepareReplaceable(ctx, addr, content, extraTags, time.Now().Unix())
 	if err != nil {
 		return Event{}, err
-	}
-	if author != s.pub {
-		return Event{}, fmt.Errorf("cannot write replaceable event for foreign author %s", author.Hex())
-	}
-	if addr.DTag == "" {
-		return Event{}, fmt.Errorf("address d tag is required")
-	}
-
-	tags := appendTags(extraTags, []string{"d", addr.DTag})
-	evt := nostr.Event{
-		Kind:      toNostrKind(addr.Kind),
-		CreatedAt: nostr.Now(),
-		Tags:      toNostrTags(tags),
-		Content:   content,
-	}
-	if err := s.keyer.SignEvent(ctx, &evt); err != nil {
-		return Event{}, fmt.Errorf("sign replaceable event: %w", err)
 	}
 	if err := publishAtLeastOnce(ctx, s.pool, s.relays, evt); err != nil {
 		return Event{}, err
 	}
 	return fromNostrEvent(evt), nil
+}
+
+func (s *NostrStore) prepareSessionProjection(ctx context.Context, addr Address, content string, extraTags [][]string, createdAt int64) (Event, error) {
+	evt, err := s.prepareReplaceable(ctx, addr, content, extraTags, createdAt)
+	if err != nil {
+		return Event{}, err
+	}
+	return fromNostrEvent(evt), nil
+}
+
+func (s *NostrStore) prepareReplaceable(ctx context.Context, addr Address, content string, extraTags [][]string, createdAt int64) (nostr.Event, error) {
+	author, err := s.addressAuthor(addr)
+	if err != nil {
+		return nostr.Event{}, err
+	}
+	if author != s.pub {
+		return nostr.Event{}, fmt.Errorf("cannot write replaceable event for foreign author %s", author.Hex())
+	}
+	if addr.DTag == "" {
+		return nostr.Event{}, fmt.Errorf("address d tag is required")
+	}
+
+	tags := appendTags(extraTags, []string{"d", addr.DTag})
+	evt := nostr.Event{
+		Kind:      toNostrKind(addr.Kind),
+		CreatedAt: nostr.Timestamp(createdAt),
+		Tags:      toNostrTags(tags),
+		Content:   content,
+	}
+	if err := s.keyer.SignEvent(ctx, &evt); err != nil {
+		return nostr.Event{}, fmt.Errorf("sign replaceable event: %w", err)
+	}
+	return evt, nil
+}
+
+func (s *NostrStore) publishSessionProjection(ctx context.Context, row Event) error {
+	evt := nostr.Event{PubKey: s.pub, Kind: toNostrKind(row.Kind), CreatedAt: nostr.Timestamp(row.CreatedAt), Tags: toNostrTags(row.Tags), Content: row.Content}
+	evt.ID = evt.GetID()
+	if evt.ID.Hex() != row.ID || row.PubKey != s.pub.Hex() {
+		return fmt.Errorf("persisted projection identity mismatch")
+	}
+	if n, err := hex.Decode(evt.Sig[:], []byte(row.Sig)); err != nil || n != len(evt.Sig) {
+		return fmt.Errorf("invalid persisted projection signature")
+	}
+	return publishProjection(ctx, s.pool, s.relays, evt, true)
 }
 
 func (s *NostrStore) PutAppend(ctx context.Context, addr Address, content string, extraTags [][]string) (Event, error) {
@@ -247,11 +295,15 @@ func (s *NostrStore) addressAuthor(addr Address) (nostr.PubKey, error) {
 	return nostruntime.ParsePubKey(addr.PubKey)
 }
 
-func publishAtLeastOnce(ctx context.Context, pool *nostr.Pool, relays []string, evt nostr.Event) error {
+func publishAtLeastOnce(ctx context.Context, pool *relaypool.Pool, relays []string, evt nostr.Event) error {
+	return publishProjection(ctx, pool, relays, evt, false)
+}
+
+func publishProjection(ctx context.Context, pool *relaypool.Pool, relays []string, evt nostr.Event, replay bool) error {
 	published := false
 	var lastErr error
 	for result := range pool.PublishMany(ctx, relays, evt) {
-		if result.Error == nil {
+		if result.Error == nil || replay && strings.HasPrefix(result.Message, "duplicate:") {
 			published = true
 			continue
 		}

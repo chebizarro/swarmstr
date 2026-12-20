@@ -36,8 +36,8 @@ func BuildChatProviderForModel(model string, apiKey string, baseURL string, prom
 		}
 		if access, refresh, isOAuth := ParseAnthropicOAuthCredential(credential); isOAuth {
 			p := &AnthropicProvider{}
-			return NewAnthropicChatProviderOAuth(access, func() (string, error) {
-				return p.resolveOAuthToken(access, refresh)
+			return newScopedAnthropicOAuth(access, func(ctx context.Context) (string, error) {
+				return p.resolveOAuthToken(ctx, access, refresh)
 			}, anthropicOpts...), nil
 		}
 		return NewAnthropicChatProvider(credential, anthropicOpts...), nil
@@ -82,6 +82,13 @@ func BuildChatProviderForModel(model string, apiKey string, baseURL string, prom
 
 	// Try OpenAI-compatible providers by prefix/alias.
 	if desc, ok := DefaultProviderRegistry().Match(norm); ok && desc.ID != "openai" && desc.ID != "anthropic" && desc.ID != "gemini" {
+		if desc.documentedChatRoute {
+			p, err := desc.Factory(model, ProviderOverride{APIKey: apiKey, BaseURL: baseURL, PromptCache: promptCache})
+			if err != nil {
+				return nil, err
+			}
+			return p.(*OpenAIChatProvider).chatProvider(Turn{}), nil
+		}
 		compatBase := desc.resolvedBaseURL()
 		effectiveBase := baseURL
 		if effectiveBase == "" {

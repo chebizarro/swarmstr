@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"metiq/internal/agent/toolbuiltin"
+	ctxengine "metiq/internal/context"
 	"metiq/internal/gateway/methods"
 	gatewayws "metiq/internal/gateway/ws"
 	hookspkg "metiq/internal/hooks"
 	mcppkg "metiq/internal/mcp"
 	nostruntime "metiq/internal/nostr/runtime"
+	pluginhooks "metiq/internal/plugins/hooks"
 	secretspkg "metiq/internal/secrets"
 	"metiq/internal/store/state"
 )
@@ -84,7 +86,7 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: out}, true, nil
-	case methods.MethodStatus:
+	case methods.MethodStatus, methods.MethodStatusAlias:
 		pubkey := ""
 		if dmBus != nil {
 			pubkey = dmBus.PublicKey()
@@ -157,6 +159,15 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 		cost := usageState.Cost()
 		result := map[string]any{"ok": true, "total_usd": cost["total_usd"], "estimate": cost, "filtered": false}
 		return nostruntime.ControlRPCResult{Result: result}, true, nil
+	case methods.MethodMemoryForget:
+		out, err := h.handleMemoryForget(ctx, in, cfg)
+		return out, true, err
+	case methods.MethodMemoryIntentArm, methods.MethodMemoryIntentCancel:
+		out, err := h.handleMemoryIntent(ctx, in, method, cfg)
+		return out, true, err
+	case methods.MethodMemoryGet, methods.MethodMemoryStatus:
+		out, err := h.handleMemoryProvider(ctx, in, method)
+		return out, true, err
 	case methods.MethodMemorySearch:
 		req, err := methods.DecodeMemorySearchParams(in.Params)
 		if err != nil {
@@ -177,15 +188,27 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 			return nostruntime.ControlRPCResult{Result: methods.MemoryCompactResponse{OK: false, Summary: "no context engine active"}}, true, nil
 		}
 		sessionToCompact := compactReq.SessionID
-		flushOutcome, err := ensureSessionMemoryCurrent(ctx, configState.Get(), sessionToCompact, h.deps.sessionStore)
-		if err != nil {
-			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("memory.compact session memory flush: %w", err)
+		event := pluginhooks.BeforeCompactionEvent{
+			BaseEvent: pluginhooks.BaseEvent{SessionID: sessionToCompact},
+			Trigger:   "manual", Reason: "memory.compact",
 		}
-		cr, cErr := h.deps.contextEngine.Compact(ctx, sessionToCompact)
+		cr, cErr := runCompactionHooks(ctx, controlHookInvoker, event, func(_ string, _ *pluginhooks.AfterCompactionEvent) (ctxengine.CompactResult, error) {
+			flushOutcome, err := ensureSessionMemoryCurrent(ctx, configState.Get(), sessionToCompact, h.deps.sessionStore)
+			if err != nil {
+				return ctxengine.CompactResult{}, fmt.Errorf("session memory flush: %w", err)
+			}
+			cr, err := h.deps.contextEngine.Compact(ctx, sessionToCompact)
+			if err == nil {
+				recordSessionCompaction(h.deps.sessionStore, sessionToCompact, strings.TrimSpace(flushOutcome.Path) != "", time.Now())
+			}
+			return cr, err
+		})
 		if cErr != nil {
 			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("memory.compact: %w", cErr)
 		}
-		recordSessionCompaction(h.deps.sessionStore, sessionToCompact, strings.TrimSpace(flushOutcome.Path) != "", time.Now())
+		if !cr.Compacted && cr.Reason != "" {
+			cr.Summary = cr.Reason
+		}
 		return nostruntime.ControlRPCResult{Result: methods.MemoryCompactResponse{
 			OK:           cr.OK,
 			SessionsRun:  1,
@@ -324,11 +347,18 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
+		if _, isWS := gatewayws.PrincipalFromContext(ctx); isWS && !in.Internal {
+			out, err := h.runCronFromGateway(ctx, req)
+			return out, true, err
+		}
 		out, err := applyCronRun(h.deps.cronJobs, req)
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: methods.ApplyCompatResponseAliases(out)}, true, nil
+	case methods.MethodCronHistory, methods.MethodCronAcknowledgeFailure:
+		out, err := h.handleCronHistory(ctx, in, method)
+		return out, true, err
 	case methods.MethodCronRuns:
 		req, err := methods.DecodeCronRunsParams(in.Params)
 		if err != nil {
@@ -651,6 +681,12 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: methods.ApplyCompatResponseAliases(out)}, true, nil
+	case methods.MethodMCPAuthStatus:
+		if err := methods.DecodeMCPAuthStatusParams(in.Params); err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		out, err := h.deps.mcpAuth.status(cfg, time.Now())
+		return nostruntime.ControlRPCResult{Result: out}, true, err
 	case methods.MethodMCPAuthStart:
 		req, err := methods.DecodeMCPAuthStartParams(in.Params)
 		if err != nil {

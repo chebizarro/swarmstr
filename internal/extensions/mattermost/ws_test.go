@@ -58,7 +58,9 @@ func TestWebSocketDeliversPostedEvent(t *testing.T) {
 			},
 			"broadcast": map[string]any{"channel_id": chanID},
 		})
-		time.Sleep(250 * time.Millisecond)
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, _, _ = conn.Read(closeCtx)
 	}))
 	defer srv.Close()
 

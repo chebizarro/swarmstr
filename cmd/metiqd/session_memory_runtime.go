@@ -18,6 +18,7 @@ import (
 )
 
 const sessionMemoryTranscriptScanLimit = 5000
+
 // sessionMemoryExtractionTimeout is a legacy fallback; prefer
 // timeouts.SessionMemoryExtraction(cfg.Timeouts) when config is available.
 
@@ -36,9 +37,10 @@ func (g runtimeSessionMemoryGenerator) Generate(ctx context.Context, turn agent.
 type sessionMemoryRuntime struct {
 	sessionStore   *state.SessionStore
 	transcriptRepo *state.TranscriptRepository
+	memoryIndex    memory.Store
 
 	mu       sync.Mutex
-	inFlight map[string]time.Time
+	inFlight map[string]chan struct{}
 }
 
 type sessionMemoryUpdateResult struct {
@@ -51,7 +53,7 @@ func newSessionMemoryRuntime(sessionStore *state.SessionStore, transcriptRepo *s
 	return &sessionMemoryRuntime{
 		sessionStore:   sessionStore,
 		transcriptRepo: transcriptRepo,
-		inFlight:       map[string]time.Time{},
+		inFlight:       map[string]chan struct{}{},
 	}
 }
 
@@ -62,7 +64,7 @@ func (r *sessionMemoryRuntime) ObserveTurn(cfg state.ConfigDoc, generator sessio
 	sessionID = strings.TrimSpace(sessionID)
 	agentID = strings.TrimSpace(agentID)
 	workspaceDir = strings.TrimSpace(workspaceDir)
-	if sessionID == "" || workspaceDir == "" || len(delta) == 0 {
+	if memory.SessionForgotten(r.memoryIndex, sessionID) || sessionID == "" || workspaceDir == "" || len(delta) == 0 {
 		return
 	}
 	memCfg := sessionMemoryConfigFromDocForAgent(cfg, agentID, contextWindowTokens)
@@ -90,19 +92,13 @@ func (r *sessionMemoryRuntime) ObserveTurn(cfg state.ConfigDoc, generator sessio
 }
 
 func (r *sessionMemoryRuntime) WaitForExtraction(sessionID string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		r.mu.Lock()
-		_, busy := r.inFlight[sessionID]
-		r.mu.Unlock()
-		if !busy {
-			return true
-		}
-		if timeout > 0 && time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(10 * time.Millisecond)
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
+	return r.waitForIdleContext(ctx, sessionID) == nil
 }
 
 func (r *sessionMemoryRuntime) InFlightCount() int {
@@ -120,7 +116,7 @@ func (r *sessionMemoryRuntime) EnsureCurrent(ctx context.Context, cfg state.Conf
 	}
 	sessionID = strings.TrimSpace(sessionID)
 	workspaceDir = strings.TrimSpace(workspaceDir)
-	if sessionID == "" || workspaceDir == "" {
+	if memory.SessionForgotten(r.memoryIndex, sessionID) || sessionID == "" || workspaceDir == "" {
 		return "", false, nil
 	}
 	memCfg := sessionMemoryConfigFromDoc(cfg)
@@ -181,28 +177,31 @@ func (r *sessionMemoryRuntime) tryStartExtraction(sessionID string) bool {
 	if _, ok := r.inFlight[sessionID]; ok {
 		return false
 	}
-	r.inFlight[sessionID] = time.Now()
+	r.inFlight[sessionID] = make(chan struct{})
 	return true
 }
 
 func (r *sessionMemoryRuntime) finishExtraction(sessionID string) {
 	r.mu.Lock()
-	delete(r.inFlight, sessionID)
+	if done := r.inFlight[sessionID]; done != nil {
+		delete(r.inFlight, sessionID)
+		close(done)
+	}
 	r.mu.Unlock()
 }
 
 func (r *sessionMemoryRuntime) waitForIdleContext(ctx context.Context, sessionID string) error {
 	for {
 		r.mu.Lock()
-		_, busy := r.inFlight[sessionID]
+		done := r.inFlight[sessionID]
 		r.mu.Unlock()
-		if !busy {
+		if done == nil {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("wait for session memory extraction: %w", ctx.Err())
-		case <-time.After(10 * time.Millisecond):
+		case <-done:
 		}
 	}
 }
@@ -244,7 +243,12 @@ func (r *sessionMemoryRuntime) extractOnce(ctx context.Context, sessionID, works
 	ctx, cancel := context.WithTimeout(ctx, extractionTimeout)
 	defer cancel()
 
-	path, current, _, err := memory.EnsureSessionMemoryFileWithLimit(workspaceDir, sessionID, cfg.MaxOutputBytes)
+	var path, current string
+	err := memory.WithSessionSourceWrite(r.memoryIndex, sessionID, func() error {
+		var err error
+		path, current, _, err = memory.EnsureSessionMemoryFileWithLimit(workspaceDir, sessionID, cfg.MaxOutputBytes)
+		return err
+	})
 	if err != nil {
 		log.Printf("session memory ensure failed session=%s err=%v", sessionID, err)
 		return out, err
@@ -268,7 +272,12 @@ func (r *sessionMemoryRuntime) extractOnce(ctx context.Context, sessionID, works
 	if err != nil {
 		return out, err
 	}
-	writtenPath, writeErr := memory.WriteSessionMemoryFileWithLimit(workspaceDir, sessionID, result.Text, cfg.MaxOutputBytes)
+	var writtenPath string
+	writeErr := memory.WithSessionSourceWrite(r.memoryIndex, sessionID, func() error {
+		var err error
+		writtenPath, err = memory.WriteSessionMemoryFileWithLimit(workspaceDir, sessionID, result.Text, cfg.MaxOutputBytes)
+		return err
+	})
 	if writeErr != nil {
 		if memory.IsSessionMemoryFormatError(writeErr) {
 			// The model returned a document that does not match the managed
@@ -381,7 +390,7 @@ func sessionMemoryConfigFromDoc(cfg state.ConfigDoc) memory.SessionMemoryConfig 
 // merging global config, per-agent overrides, and context-window-based scaling.
 func sessionMemoryConfigFromDocForAgent(cfg state.ConfigDoc, agentID string, contextWindowTokens int) memory.SessionMemoryConfig {
 	out := memory.DefaultSessionMemoryConfig
-	
+
 	// Apply global extra.memory.session_memory config
 	if memCfg, ok := cfg.Extra["memory"].(map[string]any); ok {
 		if raw, ok := memCfg["session_memory"].(map[string]any); ok {
@@ -405,7 +414,7 @@ func sessionMemoryConfigFromDocForAgent(cfg state.ConfigDoc, agentID string, con
 			}
 		}
 	}
-	
+
 	// Apply per-agent overrides if agent specified
 	if agentID != "" {
 		for _, agCfg := range cfg.Agents {
@@ -429,12 +438,12 @@ func sessionMemoryConfigFromDocForAgent(cfg state.ConfigDoc, agentID string, con
 			}
 		}
 	}
-	
+
 	// Apply context-window-based scaling
 	if contextWindowTokens > 0 {
 		out = memory.ComputeScaledSessionMemoryConfig(out, contextWindowTokens)
 	}
-	
+
 	return out
 }
 
@@ -444,7 +453,7 @@ func resolveAgentContextWindow(cfg state.ConfigDoc, agentID string) int {
 			return agCfg.ContextWindow
 		}
 	}
-	return 0  // Will use default scaling baseline
+	return 0 // Will use default scaling baseline
 }
 
 func intConfigValue(raw map[string]any, key string) int {

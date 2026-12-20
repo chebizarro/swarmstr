@@ -1,3 +1,4 @@
+# Superseded for new releases by GRASP CI. See docs/release/grasp-ci.md.
 name: HiveCI Metiq Release
 
 # Repository-native HiveCI release workflow for the Metiq runtime image.

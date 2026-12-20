@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"metiq/internal/nostr/events"
@@ -13,10 +14,13 @@ import (
 )
 
 type TranscriptRepository struct {
-	store        NostrStateStore
-	author       string
-	codec        secure.EnvelopeCodec
-	sessionStore *SessionStore
+	store           NostrStateStore
+	author          string
+	codec           secure.EnvelopeCodec
+	sessionStore    *SessionStore
+	usageMu         sync.Mutex
+	memoryForgotten func(string) bool
+	memoryWrite     func(string, func() error) error
 }
 
 const transcriptSessionPageLimit = 1024
@@ -48,6 +52,25 @@ func (r *TranscriptRepository) BindSessionStore(store *SessionStore) *Transcript
 		r.sessionStore = store
 	}
 	return r
+}
+
+// BindMemoryErasure installs the daemon's session admission barrier before
+// the repository starts serving traffic.
+func (r *TranscriptRepository) BindMemoryErasure(forgotten func(string) bool, write func(string, func() error) error) {
+	r.memoryForgotten, r.memoryWrite = forgotten, write
+}
+
+func (r *TranscriptRepository) sessionForgotten(session string) bool {
+	return r.memoryForgotten != nil && r.memoryForgotten(session)
+}
+
+func (r *TranscriptRepository) withMemoryWrite(session string, put func() (Event, error)) (Event, error) {
+	if r.memoryWrite == nil {
+		return put()
+	}
+	var evt Event
+	err := r.memoryWrite(session, func() error { var err error; evt, err = put(); return err })
+	return evt, err
 }
 
 func (r *TranscriptRepository) PutEntry(ctx context.Context, entry TranscriptEntryDoc) (Event, error) {
@@ -120,11 +143,9 @@ func (r *TranscriptRepository) putEntryRaw(ctx context.Context, entry Transcript
 		{"t", "transcript"},
 	}
 
-	return r.store.PutReplaceable(ctx, Address{
-		Kind:   events.KindAppData,
-		PubKey: r.author,
-		DTag:   dTag,
-	}, raw, tags)
+	return r.withMemoryWrite(entry.SessionID, func() (Event, error) {
+		return r.store.PutReplaceable(ctx, Address{Kind: events.KindAppData, PubKey: r.author, DTag: dTag}, raw, tags)
+	})
 }
 
 func (r *TranscriptRepository) HasEntry(ctx context.Context, sessionID, entryID string) (bool, error) {
@@ -245,6 +266,9 @@ func (r *TranscriptRepository) ListSessionPage(ctx context.Context, sessionID, a
 }
 
 func (r *TranscriptRepository) listSessionOrdered(ctx context.Context, sessionID string, limit int) ([]TranscriptEntryDoc, error) {
+	if r.sessionForgotten(sessionID) {
+		return nil, nil
+	}
 	if sessionID == "" {
 		return nil, fmt.Errorf("session_id is required")
 	}
@@ -259,6 +283,9 @@ func (r *TranscriptRepository) listSessionOrdered(ctx context.Context, sessionID
 }
 
 func (r *TranscriptRepository) listSessionOrderedAll(ctx context.Context, sessionID string) ([]TranscriptEntryDoc, error) {
+	if r.sessionForgotten(sessionID) {
+		return nil, nil
+	}
 	if sessionID == "" {
 		return nil, fmt.Errorf("session_id is required")
 	}
@@ -288,6 +315,9 @@ func (r *TranscriptRepository) listSessionOrderedAll(ctx context.Context, sessio
 }
 
 func (r *TranscriptRepository) decodeOrderedSessionRows(sessionID string, rows []Event) []TranscriptEntryDoc {
+	if r.sessionForgotten(sessionID) {
+		return nil
+	}
 	byEntryID := make(map[string]TranscriptEntryDoc, len(rows))
 	for _, row := range rows {
 		// Filter for transcript documents only (NIP-78 type discrimination)
@@ -378,11 +408,9 @@ func (r *TranscriptRepository) putNostrEventRef(ctx context.Context, eventID, se
 		{"session", protectedTagValue(sessionID)},
 		{"entry", entryID},
 	}
-	_, err := r.store.PutReplaceable(ctx, Address{
-		Kind:   events.KindAppData,
-		PubKey: r.author,
-		DTag:   nostrEventRefDTag(eventID),
-	}, content, tags)
+	_, err := r.withMemoryWrite(sessionID, func() (Event, error) {
+		return r.store.PutReplaceable(ctx, Address{Kind: events.KindAppData, PubKey: r.author, DTag: nostrEventRefDTag(eventID)}, content, tags)
+	})
 	return err
 }
 

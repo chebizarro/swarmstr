@@ -467,9 +467,15 @@ func persistAndIngestTurnHistory(
 	delta []agent.ConversationMessage,
 	turnResultMeta *agent.TurnResultMetadata,
 ) []string {
+	entryIDs, _ := persistCommittedTurnHistory(ctx, transcriptRepo, contextEngine, sessionID, requestEventID, delta, turnResultMeta)
+	return entryIDs
+}
+
+func persistCommittedTurnHistory(ctx context.Context, transcriptRepo *state.TranscriptRepository, contextEngine ctxengine.Engine, sessionID, requestEventID string, delta []agent.ConversationMessage, turnResultMeta *agent.TurnResultMetadata) ([]string, bool) {
 	if len(delta) == 0 {
-		return nil
+		return nil, false
 	}
+	committed := transcriptRepo != nil && contextEngine != nil
 	// Guard against empty requestEventID — generate a fallback to prevent
 	// colliding entry IDs across turns.
 	if requestEventID == "" {
@@ -544,6 +550,7 @@ func persistAndIngestTurnHistory(
 				Unix:      entryUnix,
 				Meta:      meta,
 			}); err != nil {
+				committed = false
 				log.Printf("persist turn history entry=%s err=%v", entryID, err)
 			}
 		}
@@ -566,11 +573,12 @@ func persistAndIngestTurnHistory(
 				})
 			}
 			if _, err := contextEngine.Ingest(ctx, sessionID, ctxMsg); err != nil {
+				committed = false
 				log.Printf("context engine ingest turn history session=%s entry=%s err=%v", sessionID, entryID, err)
 			}
 		}
 	}
-	return entryIDs
+	return entryIDs, committed
 }
 
 func transcriptTurnResultMeta(meta *agent.TurnResultMetadata) map[string]any {
@@ -810,6 +818,7 @@ func updateExistingSessionDoc(
 func replaceSessionDoc(ctx context.Context, docsRepo *state.DocsRepository, sessionID string, doc state.SessionDoc) error {
 	return updateSessionDoc(ctx, docsRepo, sessionID, doc.PeerPubKey, func(session *state.SessionDoc) error {
 		replacement := doc
+		replacement.Revision = session.Revision
 		if replacement.Version == 0 {
 			replacement.Version = 1
 		}
@@ -887,6 +896,9 @@ func mutateSessionDoc(
 	if err := mutate(&session); err != nil {
 		return state.SessionDoc{}, err
 	}
-	_, err = docsRepo.PutSession(ctx, sessionID, session)
+	event, err := docsRepo.PutSession(ctx, sessionID, session)
+	if session.Revision != "" && err == nil {
+		session.Revision = event.ID
+	}
 	return session, err
 }

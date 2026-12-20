@@ -41,6 +41,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
 	"io"
 	"log"
 	"net/http"
@@ -49,7 +50,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"metiq/internal/extensions/channelmedia"
@@ -144,6 +144,7 @@ func (p *MatrixPlugin) Connect(
 		onMessage:      onMessage,
 		done:           make(chan struct{}),
 		httpClient:     &http.Client{Timeout: 60 * time.Second},
+		seen:           channels.NewSeenCache(), stopped: make(chan struct{}),
 	}
 
 	// Login if no access token provided.
@@ -171,7 +172,9 @@ func (p *MatrixPlugin) Connect(
 	}
 	bot.roomID = roomID
 
-	go bot.syncLoop(ctx)
+	runCtx, cancel := context.WithCancel(ctx)
+	bot.cancel = cancel
+	go func() { defer close(bot.stopped); bot.syncLoop(runCtx) }()
 	log.Printf("matrix: sync loop started for channel %s (room=%s)", channelID, roomID)
 	return bot, nil
 }
@@ -179,6 +182,11 @@ func (p *MatrixPlugin) Connect(
 // ─── Bot implementation ───────────────────────────────────────────────────────
 
 type matrixBot struct {
+	seen           *channels.SeenCache
+	stopped        chan struct{}
+	cancel         context.CancelFunc
+	closeOnce      sync.Once
+	reactionIDs    map[[2]string]string
 	channelID      string
 	hsURL          string
 	accessToken    string
@@ -191,17 +199,18 @@ type matrixBot struct {
 	mu             sync.Mutex
 	done           chan struct{}
 	httpClient     *http.Client
-	txnCounter     atomic.Uint64
 }
 
 func (b *matrixBot) ID() string { return b.channelID }
 
 func (b *matrixBot) Close() {
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
 		close(b.done)
-	}
+		if b.cancel != nil {
+			b.cancel()
+			<-b.stopped
+		}
+	})
 }
 
 // ─── REST helpers ─────────────────────────────────────────────────────────────
@@ -472,6 +481,9 @@ func (b *matrixBot) handleEvent(ev matrixEvent) {
 			replyToEventID = content.RelatesTo.InReplyTo.EventID
 		}
 	}
+	if b.seen != nil && ev.EventID != "" && b.seen.Add(ev.EventID) {
+		return
+	}
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID:      b.channelID,
 		SenderID:       ev.Sender,
@@ -562,8 +574,8 @@ func (b *matrixBot) SendMediaBytes(ctx context.Context, text string, data []byte
 }
 
 func (b *matrixBot) sendRoomMessage(ctx context.Context, content map[string]any) (channels.DeliveryReceipt, error) {
-	txn := b.txnCounter.Add(1)
-	path := fmt.Sprintf("/rooms/%s/send/m.room.message/%d", url.PathEscape(b.roomID), txn)
+	txn := uuid.NewString()
+	path := fmt.Sprintf("/rooms/%s/send/m.room.message/%s", url.PathEscape(b.roomID), txn)
 	var resp struct {
 		EventID string `json:"event_id"`
 	}
@@ -637,8 +649,8 @@ func matrixMsgTypeForMIME(mimeType string) string {
 }
 
 func (b *matrixBot) DeleteMessage(ctx context.Context, eventID string) error {
-	txn := b.txnCounter.Add(1)
-	path := fmt.Sprintf("/rooms/%s/redact/%s/%d", url.PathEscape(b.roomID), url.PathEscape(eventID), txn)
+	txn := uuid.NewString()
+	path := fmt.Sprintf("/rooms/%s/redact/%s/%s", url.PathEscape(b.roomID), url.PathEscape(eventID), txn)
 	return b.doJSON(ctx, http.MethodPut, path, map[string]any{}, nil)
 }
 
@@ -662,25 +674,109 @@ func (b *matrixBot) SendTyping(ctx context.Context, durationMS int) error {
 // AddReaction sends an m.reaction event to the room.
 // eventID is the Matrix event ID of the target message.
 func (b *matrixBot) AddReaction(ctx context.Context, eventID, emoji string) error {
-	txn := b.txnCounter.Add(1)
-	path := fmt.Sprintf("/rooms/%s/send/m.reaction/%d",
-		url.PathEscape(b.roomID), txn)
-	return b.doJSON(ctx, http.MethodPut, path, map[string]any{
-		"m.relates_to": map[string]any{
-			"rel_type": "m.annotation",
-			"event_id": eventID,
-			"key":      emoji,
-		},
-	}, nil)
+	txn := uuid.NewString()
+	path := fmt.Sprintf("/rooms/%s/send/m.reaction/%s", url.PathEscape(b.roomID), txn)
+	var response struct {
+		EventID string `json:"event_id"`
+	}
+	err := b.doJSON(ctx, http.MethodPut, path, map[string]any{
+		"m.relates_to": map[string]any{"rel_type": "m.annotation", "event_id": eventID, "key": emoji},
+	}, &response)
+	if err != nil {
+		return err
+	}
+	if response.EventID == "" {
+		return fmt.Errorf("matrix: reaction response has no event ID")
+	}
+	b.mu.Lock()
+	if b.reactionIDs == nil {
+		b.reactionIDs = make(map[[2]string]string)
+	}
+	b.reactionIDs[[2]string{eventID, emoji}] = response.EventID
+	b.mu.Unlock()
+	return nil
 }
 
-// RemoveReaction sends a redaction for the agent's reaction event.
-// eventID should be the ID of the m.reaction event to redact.
-func (b *matrixBot) RemoveReaction(ctx context.Context, eventID, _ string) error {
-	txn := b.txnCounter.Add(1)
-	path := fmt.Sprintf("/rooms/%s/redact/%s/%d",
-		url.PathEscape(b.roomID), url.PathEscape(eventID), txn)
-	return b.doJSON(ctx, http.MethodPut, path, map[string]any{}, nil)
+// RemoveReaction redacts only a reaction by the authenticated account, never
+// the target or another user's reaction. The server's relations are the receipt
+// store when the handle has been restarted.
+func (b *matrixBot) RemoveReaction(ctx context.Context, eventID, emoji string) error {
+	key := [2]string{eventID, emoji}
+	b.mu.Lock()
+	reactionID := b.reactionIDs[key]
+	b.mu.Unlock()
+	if reactionID == "" {
+		var err error
+		reactionID, err = b.findReaction(ctx, eventID, emoji)
+		if err != nil {
+			return err
+		}
+	}
+	path := fmt.Sprintf("/rooms/%s/redact/%s/%s", url.PathEscape(b.roomID), url.PathEscape(reactionID), uuid.NewString())
+	if err := b.doJSON(ctx, http.MethodPut, path, map[string]any{}, nil); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	if b.reactionIDs[key] == reactionID {
+		delete(b.reactionIDs, key)
+	}
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *matrixBot) findReaction(ctx context.Context, eventID, emoji string) (string, error) {
+	// Read the authenticated identity without mutating shared handle state.
+	var who struct {
+		UserID string `json:"user_id"`
+	}
+	if err := b.doJSON(ctx, http.MethodGet, "/account/whoami", nil, &who); err != nil {
+		return "", err
+	}
+	if who.UserID == "" {
+		return "", fmt.Errorf("matrix: whoami returned no user ID")
+	}
+	path := fmt.Sprintf("/rooms/%s/relations/%s/m.annotation/m.reaction", url.PathEscape(b.roomID), url.PathEscape(eventID))
+	from := ""
+	seen := make(map[string]bool)
+	for {
+		query := url.Values{"limit": {"100"}}
+		if from != "" {
+			query.Set("from", from)
+		}
+		var page struct {
+			Next  string `json:"next_batch"`
+			Chunk []struct {
+				ID      string `json:"event_id"`
+				Sender  string `json:"sender"`
+				Type    string `json:"type"`
+				Content struct {
+					Relation struct {
+						Type   string `json:"rel_type"`
+						Target string `json:"event_id"`
+						Key    string `json:"key"`
+					} `json:"m.relates_to"`
+				} `json:"content"`
+			} `json:"chunk"`
+		}
+		if err := b.doJSON(ctx, http.MethodGet, path+"?"+query.Encode(), nil, &page); err != nil {
+			return "", err
+		}
+		for _, e := range page.Chunk {
+			rel := e.Content.Relation
+			if e.ID != "" && e.ID != eventID && e.Sender == who.UserID && e.Type == "m.reaction" &&
+				rel.Type == "m.annotation" && rel.Target == eventID && rel.Key == emoji {
+				return e.ID, nil
+			}
+		}
+		if page.Next == "" {
+			return "", fmt.Errorf("matrix: no known reaction for %q", eventID)
+		}
+		if seen[page.Next] {
+			return "", fmt.Errorf("matrix: repeated relations pagination cursor")
+		}
+		seen[page.Next] = true
+		from = page.Next
+	}
 }
 
 // ─── ThreadHandle ─────────────────────────────────────────────────────────────
@@ -715,8 +811,8 @@ func (b *matrixBot) SendInThreadWithReceipt(ctx context.Context, threadID, text 
 // EditMessage sends an m.replace event to update a previous message.
 // eventID is the Matrix event ID of the message to edit.
 func (b *matrixBot) EditMessage(ctx context.Context, eventID, newText string) error {
-	txn := b.txnCounter.Add(1)
-	path := fmt.Sprintf("/rooms/%s/send/m.room.message/%d",
+	txn := uuid.NewString()
+	path := fmt.Sprintf("/rooms/%s/send/m.room.message/%s",
 		url.PathEscape(b.roomID), txn)
 	return b.doJSON(ctx, http.MethodPut, path, map[string]any{
 		"msgtype": "m.text",

@@ -15,6 +15,7 @@ import (
 	"metiq/internal/agent"
 	"metiq/internal/catalog"
 	"metiq/internal/gateway/methods"
+	gatewayws "metiq/internal/gateway/ws"
 	mediapkg "metiq/internal/media"
 	pluginmanager "metiq/internal/plugins/manager"
 	"metiq/internal/store/state"
@@ -84,6 +85,18 @@ func supportedMethods(cfg state.ConfigDoc) []string {
 	return base
 }
 
+func gatewayWSMethods(cfg state.ConfigDoc) []string {
+	names := supportedMethods(cfg)
+	out := make([]string, 0, len(names)+3)
+	for _, name := range names {
+		// The bridge requires signed Nostr envelope tags, unavailable in WS RPC.
+		if !strings.HasPrefix(name, "soulfactory.") {
+			out = append(out, name)
+		}
+	}
+	return append(out, methods.MethodNodeInvokeCancel, methods.MethodNodeArtifactUpload, gatewayws.MethodEventsList, gatewayws.MethodEventsSubscribe, gatewayws.MethodEventsUnsubscribe)
+}
+
 func extensionGatewayMethods(cfg state.ConfigDoc) []string {
 	if cfg.Extra == nil {
 		return nil
@@ -100,7 +113,7 @@ func extensionGatewayMethods(cfg state.ConfigDoc) []string {
 	seen := map[string]struct{}{}
 	push := func(v string) {
 		v = strings.TrimSpace(v)
-		if v == "" {
+		if v == "" || methods.IsMeetingTranscriptMethod(v) {
 			return
 		}
 		if _, ok := seen[v]; ok {
@@ -241,6 +254,7 @@ var coreToolCatalog = []coreToolDef{
 	{ID: "memory_delete", Label: "memory_delete", Description: "Delete memory entries", SectionID: "memory", Profiles: []string{"coding"}},
 	{ID: "sessions_list", Label: "sessions_list", Description: "List sessions", SectionID: "sessions", Profiles: []string{"coding", "messaging"}},
 	{ID: "session_spawn", Label: "session_spawn", Description: "Spawn sub-agent session", SectionID: "sessions", Profiles: []string{"coding"}},
+	{ID: "subagents", Label: "subagents", Description: "Manage owned local subagent runs", SectionID: "sessions", Profiles: []string{"coding"}},
 	{ID: "session_send", Label: "session_send", Description: "Send to session", SectionID: "sessions", Profiles: []string{"coding", "messaging"}},
 	{ID: "canvas_update", Label: "canvas_update", Description: "Update shared canvas", SectionID: "ui", Profiles: []string{}},
 	{ID: "add_reaction", Label: "add_reaction", Description: "Add emoji reaction", SectionID: "messaging", Profiles: []string{"messaging"}},

@@ -457,11 +457,18 @@ func (r *taskRunner) executeQueuedRun(ctx context.Context, queued taskRunnerQueu
 	prepared.Turn.Executor = wrapTaskBudgetToolExecutor(turnExecutor, budgetGuard)
 	prepared.Turn.Trace = trace
 	prepared.Turn.ToolEventSink = toolLifecyclePersistenceSink(r.sessionStore, queued.SessionID, toolLifecycleEmitter(r.emitter, queued.AgentID))
-	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: queued.SessionID, AgentID: queued.AgentID, Channel: "task", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
+	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: queued.SessionID, WorkingDir: sessionPromptWorkingDir(r.sessionStore, queued.SessionID), AgentID: queued.AgentID, Channel: "task", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
 	prepared.Turn.TurnID = queued.Run.RunID
 	prepared.Turn.Trace = trace
 
-	result, turnErr := filteredRuntime.ProcessTurn(prepared.TurnCtx, prepared.Turn)
+	usage := &agent.UsageRecorder{}
+	usageCtx := agent.WithUsageRecorder(prepared.TurnCtx, usage)
+	result, turnErr := agent.CaptureRuntimeUsage(usageCtx, func() (agent.TurnResult, error) {
+		return filteredRuntime.ProcessTurn(usageCtx, prepared.Turn)
+	})
+	defer func() {
+		recordTerminalUsage(ctx, r.transcriptRepo, queued.SessionID, queued.Run.RunID, time.Now(), result, turnErr, usage)
+	}()
 	if turnErr != nil {
 		var partialEntryIDs []string
 		if partial, ok := agent.PartialTurnResult(turnErr); ok {

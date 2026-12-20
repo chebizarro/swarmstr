@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -102,8 +103,9 @@ type CredentialProviderFactory func(apiKey string) (Provider, error)
 // RotatingProvider acquires a credential for each provider request and retries
 // the same model with another key only for classified rate/quota failures.
 type RotatingProvider struct {
-	Ring    *KeyRing
-	Factory CredentialProviderFactory
+	Ring             *KeyRing
+	Factory          CredentialProviderFactory
+	calibrationRoute string
 }
 
 func NewRotatingProvider(ring *KeyRing, factory CredentialProviderFactory) (*RotatingProvider, error) {
@@ -117,6 +119,7 @@ func NewRotatingProvider(ring *KeyRing, factory CredentialProviderFactory) (*Rot
 }
 
 func (p *RotatingProvider) Generate(ctx context.Context, turn Turn) (ProviderResult, error) {
+	toolStarted := trackCredentialAttemptTools(&turn)
 	attempted := map[string]struct{}{}
 	var lastErr error
 	for {
@@ -133,20 +136,29 @@ func (p *RotatingProvider) Generate(ctx context.Context, turn Turn) (ProviderRes
 		if err != nil {
 			return ProviderResult{}, err
 		}
-		result, err := provider.Generate(ctx, turn)
+		usage := usageRecorder(ctx)
+		before := usage.count()
+		result, err := provider.Generate(p.Ring.withCredentialState(ctx, lease), turn)
+		if usage.count() == before {
+			usage.record(providerUsageToTurnUsage(result.Usage), result.Accounting, err)
+		}
 		if err == nil {
 			return result, nil
 		}
 		class := ClassifyCredentialFailure(err)
 		if class == CredentialFailureNone {
-			return ProviderResult{}, err
+			return result, err
 		}
 		lastErr = err
 		p.Ring.MarkRateLimited(lease, credentialRetryAt(err, time.Now()))
+		if toolStarted.Load() || credentialAttemptHasToolWork(result, err) {
+			return result, err
+		}
 	}
 }
 
 func (p *RotatingProvider) Stream(ctx context.Context, turn Turn, onChunk func(string)) (ProviderResult, error) {
+	toolStarted := trackCredentialAttemptTools(&turn)
 	attempted := map[string]struct{}{}
 	var lastErr error
 	for {
@@ -165,24 +177,52 @@ func (p *RotatingProvider) Stream(ctx context.Context, turn Turn, onChunk func(s
 		}
 		streaming, ok := provider.(StreamingProvider)
 		if !ok {
-			return provider.Generate(ctx, turn)
+			return provider.Generate(p.Ring.withCredentialState(ctx, lease), turn)
 		}
 		chunks := 0
-		result, err := streaming.Stream(ctx, turn, func(text string) {
+		usage := usageRecorder(ctx)
+		before := usage.count()
+		result, err := streaming.Stream(p.Ring.withCredentialState(ctx, lease), turn, func(text string) {
 			chunks++
 			if onChunk != nil {
 				onChunk(text)
 			}
 		})
+		if usage.count() == before {
+			usage.record(providerUsageToTurnUsage(result.Usage), result.Accounting, err)
+		}
 		if err == nil {
 			return result, nil
 		}
-		if chunks > 0 || ClassifyCredentialFailure(err) == CredentialFailureNone {
-			return ProviderResult{}, err
+		if ClassifyCredentialFailure(err) == CredentialFailureNone {
+			return result, err
 		}
 		lastErr = err
 		p.Ring.MarkRateLimited(lease, credentialRetryAt(err, time.Now()))
+		if chunks > 0 || toolStarted.Load() || credentialAttemptHasToolWork(result, err) {
+			return result, err
+		}
 	}
+}
+
+func trackCredentialAttemptTools(turn *Turn) *atomic.Bool {
+	started := &atomic.Bool{}
+	sink := turn.ToolEventSink
+	turn.ToolEventSink = func(e ToolLifecycleEvent) {
+		switch e.Type {
+		case ToolLifecycleEventStart, ToolLifecycleEventResult, ToolLifecycleEventError:
+			started.Store(true)
+		}
+		if sink != nil {
+			sink(e)
+		}
+	}
+	return started
+}
+
+func credentialAttemptHasToolWork(result ProviderResult, err error) bool {
+	partial, _ := PartialTurnResult(err)
+	return len(result.ToolTraces) > 0 || len(partial.HistoryDelta) > 0 || len(partial.ToolTraces) > 0
 }
 
 var _ Provider = (*RotatingProvider)(nil)

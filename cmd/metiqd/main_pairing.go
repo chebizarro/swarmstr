@@ -53,7 +53,7 @@ func gatewayDeviceTokenValidator(configState *runtimeConfigStore) gatewayws.Devi
 				if !constantTokenEqual(token, getString(record, "token")) {
 					return gatewayws.DeviceTokenDecision{Reason: "device_token_mismatch", Code: "DEVICE_AUTH_TOKEN_MISMATCH"}
 				}
-				return gatewayws.DeviceTokenDecision{OK: true, Role: "node", Subject: deviceID}
+				return gatewayws.DeviceTokenDecision{OK: true, Role: "node", Subject: deviceID, CredentialID: deviceCredentialID(token)}
 			}
 			return gatewayws.DeviceTokenDecision{Reason: "device_not_paired", Code: "DEVICE_AUTH_NOT_PAIRED"}
 		}
@@ -64,7 +64,7 @@ func gatewayDeviceTokenValidator(configState *runtimeConfigStore) gatewayws.Devi
 			}
 			tokens, _ := record["tokens"].(map[string]any)
 			entry, _ := tokens[role].(map[string]any)
-			if entry == nil || !constantTokenEqual(token, getString(entry, "token")) {
+			if entry == nil || getInt64(entry, "revoked_at_ms") > 0 || !constantTokenEqual(token, getString(entry, "token")) {
 				return gatewayws.DeviceTokenDecision{Reason: "device_token_mismatch", Code: "DEVICE_AUTH_TOKEN_MISMATCH"}
 			}
 			approved := getStringSlice(entry, "scopes")
@@ -78,7 +78,7 @@ func gatewayDeviceTokenValidator(configState *runtimeConfigStore) gatewayws.Devi
 			if len(granted) == 0 {
 				granted = append([]string{}, approved...)
 			}
-			return gatewayws.DeviceTokenDecision{OK: true, Role: role, Scopes: granted, Subject: deviceID}
+			return gatewayws.DeviceTokenDecision{OK: true, Role: role, Scopes: granted, Subject: deviceID, CredentialID: deviceCredentialID(token)}
 		}
 		return gatewayws.DeviceTokenDecision{Reason: "device_not_paired", Code: "DEVICE_AUTH_NOT_PAIRED"}
 	}
@@ -132,7 +132,8 @@ func applyPairingConfigUpdate(ctx context.Context, docsRepo *state.DocsRepositor
 	defer controlPairingConfigMu.Unlock()
 
 	cfg := configState.Get()
-	pairing := pairingData(cfg)
+	cfg.Extra = copyRecord(cfg.Extra)
+	pairing := cloneMapAny(pairingData(cfg))
 	nextPairing, result, err := mutator(pairing)
 	if err != nil {
 		return nil, err
@@ -156,7 +157,8 @@ func (s *daemonServices) applyPairingConfigUpdate(ctx context.Context, docsRepo 
 	defer s.handlers.pairingConfigMu.Unlock()
 
 	cfg := configState.Get()
-	pairing := pairingData(cfg)
+	cfg.Extra = copyRecord(cfg.Extra)
+	pairing := cloneMapAny(pairingData(cfg))
 	nextPairing, result, err := mutator(pairing)
 	if err != nil {
 		return nil, err
@@ -517,6 +519,10 @@ func applyDevicePairList(_ context.Context, configState *runtimeConfigStore, _ m
 	pending := toRecordSlice(pairing["device_pending"])
 	paired := toRecordSlice(pairing["device_paired"])
 	sortRecordsByKeyDesc(pending, "ts")
+	for i, item := range pending {
+		pending[i] = copyRecord(item)
+		delete(pending[i], "scope_upgrade_credential_id")
+	}
 	sortRecordsByKeyDesc(paired, "approved_at_ms")
 	redacted := make([]map[string]any, 0, len(paired))
 	for _, device := range paired {
@@ -546,7 +552,12 @@ func applyDevicePairApprove(ctx context.Context, docsRepo *state.DocsRepository,
 		if deviceID == "" {
 			return nil, nil, fmt.Errorf("invalid pending pairing record")
 		}
+		if err := authorizeScopeUpgradeApproval(ctx, pairing, approved, now); err != nil {
+			return nil, nil, err
+		}
 		device := copyRecord(approved)
+		delete(device, "scope_upgrade_credential_id")
+		delete(device, "scope_upgrade_expires_ms")
 		createdAt := now
 		approvedScopes := getStringSlice(approved, "scopes")
 		tokens := map[string]any{}
@@ -595,6 +606,9 @@ func applyDevicePairApprove(ctx context.Context, docsRepo *state.DocsRepository,
 					entry["last_used_at_ms"] = last
 				}
 			}
+			if role == "operator" && getInt64(approved, "scope_upgrade_expires_ms") != 0 {
+				stampScopeUpgradeReceipt(entry, approved, "approved")
+			}
 			tokens[role] = entry
 		}
 		device["approved_scopes"] = approvedScopes
@@ -620,6 +634,12 @@ func applyDevicePairReject(ctx context.Context, docsRepo *state.DocsRepository, 
 		for _, item := range pending {
 			if getString(item, "request_id") == req.RequestID {
 				deviceID = getString(item, "device_id")
+				if getInt64(item, "scope_upgrade_expires_ms") > time.Now().UnixMilli() {
+					token := operatorDeviceToken(pairedOperatorDevice(pairing, deviceID))
+					if token != nil && deviceCredentialID(getString(token, "token")) == getString(item, "scope_upgrade_credential_id") {
+						stampScopeUpgradeReceipt(token, item, "rejected")
+					}
+				}
 				continue
 			}
 			remaining = append(remaining, item)

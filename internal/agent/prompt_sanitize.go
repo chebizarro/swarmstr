@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // SanitizePromptLiteral strips control and formatting runes before embedding a
@@ -41,6 +42,9 @@ const (
 	ExternalContentSourceChannelMetadata ExternalContentSource = "channel_metadata"
 	ExternalContentSourceWebSearch       ExternalContentSource = "web_search"
 	ExternalContentSourceWebFetch        ExternalContentSource = "web_fetch"
+	ExternalContentSourceChannel         ExternalContentSource = "channel"
+	ExternalContentSourceNostr           ExternalContentSource = "nostr"
+	ExternalContentSourceDocument        ExternalContentSource = "document"
 	ExternalContentSourceUnknown         ExternalContentSource = "unknown"
 )
 
@@ -80,21 +84,15 @@ var suspiciousPromptLabels = map[*regexp.Regexp]string{
 	suspiciousPromptPatterns[9]: "xml role tag spoofing",
 }
 
-var markerSpoofReplacer = strings.NewReplacer(
-	"Ｅ", "E", "Ｘ", "X", "Ｔ", "T", "Ｒ", "R", "Ｎ", "N", "Ａ", "A", "Ｌ", "L", "Ｕ", "U",
-	"Ｓ", "S", "Ｃ", "C", "Ｏ", "O", "Ｄ", "D", "I", "I", "Ｐ", "P", "Ｋ", "K", "Ｗ", "W",
-	"＜", "<", "＞", ">", "«", "<", "»", ">", "‹", "<", "›", ">",
-)
+const markerLeftAngles = "＜〈〈‹⟨﹤«《⟪⟬⟮❬❮˂"
+const markerRightAngles = "＞〉〉›⟩﹥»》⟫⟭⟯❭❯˃"
 
 const (
 	externalContentStartName = "EXTERNAL_UNTRUSTED_CONTENT"
 	externalContentEndName   = "END_EXTERNAL_UNTRUSTED_CONTENT"
 )
 
-var (
-	startMarkerPattern = regexp.MustCompile(`(?is)<<<\s*EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id="[^"]{1,128}")?\s*>>>`)
-	endMarkerPattern   = regexp.MustCompile(`(?is)<<<\s*END[\s_]+EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id="[^"]{1,128}")?\s*>>>`)
-)
+var externalMarkerPattern = regexp.MustCompile(`(?i)<<<\s*(END[\s_]+)?EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id=\\*"[^"]*")?\s*>>>`)
 
 var externalSourceLabels = map[ExternalContentSource]string{
 	ExternalContentSourceEmail:           "Email",
@@ -104,6 +102,9 @@ var externalSourceLabels = map[ExternalContentSource]string{
 	ExternalContentSourceChannelMetadata: "Channel metadata",
 	ExternalContentSourceWebSearch:       "Web search",
 	ExternalContentSourceWebFetch:        "Web fetch",
+	ExternalContentSourceChannel:         "Channel message",
+	ExternalContentSourceNostr:           "Nostr message",
+	ExternalContentSourceDocument:        "Document",
 	ExternalContentSourceUnknown:         "External",
 }
 
@@ -134,7 +135,7 @@ func WrapUntrustedPromptDataBlock(label, text string, maxChars int) string {
 		trimmed = trimmed[:maxChars]
 	}
 	escaped := strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(trimmed)
-	label = strings.TrimSpace(SanitizePromptLiteral(label))
+	label = strings.TrimSpace(sanitizeExternalPromptLiteral(label))
 	if label == "" {
 		label = "Untrusted data"
 	}
@@ -160,16 +161,16 @@ func WrapExternalPromptData(text string, opts ExternalPromptDataOptions) string 
 	if sourceLabel == "" {
 		sourceLabel = externalSourceLabels[ExternalContentSourceUnknown]
 	}
-	label := strings.TrimSpace(SanitizePromptLiteral(opts.Label))
+	label := strings.TrimSpace(sanitizeExternalPromptLiteral(opts.Label))
 	if label == "" {
 		label = "External untrusted content"
 	}
 
 	metadata := []string{fmt.Sprintf("Source: %s", sourceLabel)}
-	if sender := strings.TrimSpace(SanitizePromptLiteral(opts.Sender)); sender != "" {
+	if sender := strings.TrimSpace(sanitizeExternalPromptLiteral(opts.Sender)); sender != "" {
 		metadata = append(metadata, fmt.Sprintf("From: %s", sender))
 	}
-	if subject := strings.TrimSpace(SanitizePromptLiteral(opts.Subject)); subject != "" {
+	if subject := strings.TrimSpace(sanitizeExternalPromptLiteral(opts.Subject)); subject != "" {
 		metadata = append(metadata, fmt.Sprintf("Subject: %s", subject))
 	}
 	if len(opts.Metadata) > 0 {
@@ -179,8 +180,8 @@ func WrapExternalPromptData(text string, opts ExternalPromptDataOptions) string 
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			safeKey := strings.TrimSpace(SanitizePromptLiteral(key))
-			safeValue := strings.TrimSpace(SanitizePromptLiteral(opts.Metadata[key]))
+			safeKey := strings.TrimSpace(sanitizeExternalPromptLiteral(key))
+			safeValue := strings.TrimSpace(sanitizeExternalPromptLiteral(opts.Metadata[key]))
 			if safeKey == "" || safeValue == "" {
 				continue
 			}
@@ -239,6 +240,8 @@ func ExternalContentSourceFromToolName(toolName string) (ExternalContentSource, 
 		return ExternalContentSourceWebSearch, true
 	case "web_fetch":
 		return ExternalContentSourceWebFetch, true
+	case "read_pdf":
+		return ExternalContentSourceDocument, true
 	case "browser_request", "browser.request":
 		return ExternalContentSourceBrowser, true
 	default:
@@ -247,11 +250,23 @@ func ExternalContentSourceFromToolName(toolName string) (ExternalContentSource, 
 }
 
 func WrapExternalSessionPromptData(sessionID, content string) string {
-	if !IsExternalHookSession(sessionID) {
+	id := strings.ToLower(strings.TrimSpace(sessionID))
+	source := ExternalContentSourceFromSessionID(id)
+	switch {
+	case strings.HasPrefix(id, "ch:"):
+		source = ExternalContentSourceChannel
+	case strings.HasPrefix(id, "nostr:room:"), strings.HasPrefix(id, "nip34:"):
+		source = ExternalContentSourceNostr
+	case len(id) == 64:
+		if _, err := hex.DecodeString(id); err == nil {
+			source = ExternalContentSourceNostr // native DM session keyed by sender pubkey
+		}
+	}
+	if source == ExternalContentSourceUnknown {
 		return content
 	}
 	wrapped := WrapExternalPromptData(content, ExternalPromptDataOptions{
-		Source:         ExternalContentSourceFromSessionID(sessionID),
+		Source:         source,
 		Label:          "External inbound request",
 		IncludeWarning: true,
 	})
@@ -282,16 +297,67 @@ func normalizeExternalPromptText(value string) string {
 	if value == "" {
 		return ""
 	}
-	normalizedLines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n"), "\n")
-	sanitizedLines := make([]string, 0, len(normalizedLines))
-	for _, line := range normalizedLines {
-		sanitizedLines = append(sanitizedLines, SanitizePromptLiteral(line))
+	value = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(value)
+	return stripExternalMarkers(strings.Map(func(r rune) rune {
+		if r != '\n' && unicode.IsControl(r) {
+			if unicode.IsSpace(r) {
+				return ' '
+			}
+			return -1
+		}
+		return r
+	}, value))
+}
+
+func sanitizeExternalPromptLiteral(value string) string {
+	return stripExternalMarkers(SanitizePromptLiteral(stripExternalMarkers(value)))
+}
+
+// Fold for matching only. Offsets point back to the original bytes, so text
+// outside a spoofed boundary (including emoji joiners) remains unchanged.
+func stripExternalMarkers(value string) string {
+	if !strings.ContainsAny(value, "<"+markerLeftAngles) {
+		return value
 	}
-	joined := strings.Join(sanitizedLines, "\n")
-	joined = markerSpoofReplacer.Replace(joined)
-	joined = startMarkerPattern.ReplaceAllString(joined, "[[MARKER_SANITIZED]]")
-	joined = endMarkerPattern.ReplaceAllString(joined, "[[END_MARKER_SANITIZED]]")
-	return joined
+	var folded strings.Builder
+	offsets := make([]int, 0, len(value))
+	for offset, r := range value {
+		switch {
+		case unicode.Is(unicode.Cf, r), unicode.IsControl(r) && !unicode.IsSpace(r):
+			continue
+		case strings.ContainsRune(markerLeftAngles, r):
+			r = '<'
+		case strings.ContainsRune(markerRightAngles, r):
+			r = '>'
+		case r >= 'Ａ' && r <= 'Ｚ', r >= 'ａ' && r <= 'ｚ', r == '＿':
+			r -= 0xfee0
+		case unicode.IsSpace(r):
+			r = ' '
+		}
+		width, _ := folded.WriteRune(r)
+		for n := width; n > 0; n-- {
+			offsets = append(offsets, offset)
+		}
+	}
+	matches := externalMarkerPattern.FindAllStringSubmatchIndex(folded.String(), -1)
+	if len(matches) == 0 {
+		return value
+	}
+	var out strings.Builder
+	cursor := 0
+	for _, match := range matches {
+		out.WriteString(value[cursor:offsets[match[0]]])
+		if match[2] >= 0 {
+			out.WriteString("[[END_MARKER_SANITIZED]]")
+		} else {
+			out.WriteString("[[MARKER_SANITIZED]]")
+		}
+		last := offsets[match[1]-1]
+		_, width := utf8.DecodeRuneInString(value[last:])
+		cursor = last + width
+	}
+	out.WriteString(value[cursor:])
+	return out.String()
 }
 
 func createExternalContentMarkerID() string {

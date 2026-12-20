@@ -19,6 +19,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/nostr/events"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/nostr/secure"
 )
@@ -35,7 +36,7 @@ type RelayMemoryToolOpts struct {
 
 // AcquirePool returns the hub pool (release is a no-op) or an ephemeral pool
 // that release closes.
-func (o RelayMemoryToolOpts) AcquirePool(reason string) (*nostr.Pool, func()) {
+func (o RelayMemoryToolOpts) AcquirePool(reason string) (*relaypool.Pool, func()) {
 	return NostrToolOpts{HubFunc: o.HubFunc, Keyer: o.Keyer}.AcquirePool(reason)
 }
 

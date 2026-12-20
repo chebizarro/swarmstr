@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+
+	"metiq/internal/store/state"
 )
 
 // ─── Unified LLM types ───────────────────────────────────────────────────────
@@ -57,11 +59,13 @@ type CacheControl struct {
 
 // LLMResponse is the result of a single LLM API call.
 type LLMResponse struct {
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	Usage      ProviderUsage
-	Outcome    TurnOutcome
-	StopReason TurnStopReason
+	continuation *opaqueContinuation
+	Content      string     `json:"content"`
+	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
+	Usage        ProviderUsage
+	Accounting   *state.UsageAttempt `json:"-"`
+	Outcome      TurnOutcome
+	StopReason   TurnStopReason
 
 	// NeedsToolResults is true when the model's stop reason indicates it wants
 	// tool results before continuing (e.g., Anthropic stop_reason="tool_use",
@@ -117,6 +121,7 @@ type ResponseFormatConfig struct {
 type ChatOptions struct {
 	MaxTokens      int
 	ThinkingBudget int
+	Reasoning      ReasoningPolicy
 	CacheSystem    bool // apply cache_control to system prompt blocks
 	CacheTools     bool // apply cache_control to the last tool definition
 	ResponseFormat *ResponseFormatConfig
@@ -261,6 +266,7 @@ func chatOptionsFromTurn(turn Turn, profile PromptCacheProfile) ChatOptions {
 	return ChatOptions{
 		MaxTokens:      maxTokens,
 		ThinkingBudget: turn.ThinkingBudget,
+		Reasoning:      turn.Reasoning,
 		CacheSystem:    profile.UseAnthropicCacheControl,
 		CacheTools:     profile.UseAnthropicCacheControl,
 		ResponseFormat: cloneResponseFormatConfig(turn.ResponseFormat),
@@ -274,6 +280,7 @@ func llmResponseToProviderResult(resp *LLMResponse) ProviderResult {
 		ToolCalls:    resp.ToolCalls,
 		ToolTraces:   resp.ToolTraces,
 		Usage:        resp.Usage,
+		Accounting:   resp.Accounting,
 		HistoryDelta: resp.HistoryDelta,
 		Outcome:      resp.Outcome,
 		StopReason:   resp.StopReason,
@@ -287,6 +294,7 @@ func providerResultToLLMResponse(res ProviderResult) *LLMResponse {
 		Content:          res.Text,
 		ToolCalls:        res.ToolCalls,
 		Usage:            res.Usage,
+		Accounting:       res.Accounting,
 		Outcome:          res.Outcome,
 		StopReason:       res.StopReason,
 		NeedsToolResults: len(res.ToolCalls) > 0,

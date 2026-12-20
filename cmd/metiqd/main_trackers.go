@@ -64,10 +64,12 @@ func ensureControlCheckpoint(ctx context.Context, repo *state.DocsRepository) (s
 // ---------------------------------------------------------------------------
 
 type runtimeConfigStore struct {
-	mu       sync.RWMutex
-	cfg      state.ConfigDoc
-	managed  configpkg.ManagedSettings
-	onChange func(state.ConfigDoc) // optional: called after each Set
+	deviceBootstrap deviceBootstrapCodes
+	mu              sync.RWMutex
+	cfg             state.ConfigDoc
+	managed         configpkg.ManagedSettings
+	onChange        func(state.ConfigDoc) // optional: called after each Set
+	changed         chan struct{}
 }
 
 func newRuntimeConfigStore(cfg state.ConfigDoc) *runtimeConfigStore {
@@ -93,11 +95,25 @@ func (s *runtimeConfigStore) Set(cfg state.ConfigDoc) {
 	cfg = policy.NormalizeConfig(cfg)
 	s.mu.Lock()
 	s.cfg = cfg
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
 	onChange := s.onChange
 	s.mu.Unlock()
 	if onChange != nil {
 		onChange(cfg)
 	}
+}
+
+// pairingSnapshot obtains the state and its next-change signal atomically.
+func (s *runtimeConfigStore) pairingSnapshot() (state.ConfigDoc, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.cfg, s.changed
 }
 
 // SetOnChange registers a callback invoked after every Set.
@@ -117,9 +133,10 @@ type chatAbortHandle struct {
 }
 
 type chatAbortRegistry struct {
-	mu       sync.Mutex
-	nextID   uint64
-	inFlight map[string]chatAbortHandle
+	mu        sync.Mutex
+	nextID    uint64
+	inFlight  map[string]chatAbortHandle
+	projected map[string]map[string]*projectedChatRun
 }
 
 func newChatAbortRegistry() *chatAbortRegistry {
@@ -127,13 +144,23 @@ func newChatAbortRegistry() *chatAbortRegistry {
 }
 
 func (r *chatAbortRegistry) Begin(sessionID string, parent context.Context) (context.Context, func()) {
+	ctx, release, _ := r.begin(sessionID, parent, true)
+	return ctx, release
+}
+
+// begin can reserve a session without displacing another transport's run.
+func (r *chatAbortRegistry) begin(sessionID string, parent context.Context, replace bool) (context.Context, func(), bool) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
-		return parent, func() {}
+		return parent, func() {}, false
 	}
-	ctx, cancel := context.WithCancelCause(parent)
 	var previous context.CancelCauseFunc
 	r.mu.Lock()
+	if _, busy := r.inFlight[sessionID]; busy && !replace {
+		r.mu.Unlock()
+		return parent, func() {}, false
+	}
+	ctx, cancel := context.WithCancelCause(parent)
 	r.nextID++
 	h := chatAbortHandle{id: r.nextID, cancel: cancel}
 	if prior, ok := r.inFlight[sessionID]; ok {
@@ -151,7 +178,10 @@ func (r *chatAbortRegistry) Begin(sessionID string, parent context.Context) (con
 			delete(r.inFlight, sessionID)
 		}
 		r.mu.Unlock()
-	}
+		if !replace {
+			cancel(nil)
+		}
+	}, true
 }
 
 func (r *chatAbortRegistry) Abort(sessionID string) bool {

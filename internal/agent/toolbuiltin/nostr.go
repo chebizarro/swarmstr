@@ -15,6 +15,7 @@ import (
 	"fiatjaf.com/nostr/nip19"
 
 	"metiq/internal/agent"
+	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/nostr/secure"
 )
@@ -85,7 +86,7 @@ func (o NostrToolOpts) hub() *nostruntime.NostrHub {
 	return nil
 }
 
-func (o NostrToolOpts) NewPoolNIP42() *nostr.Pool {
+func (o NostrToolOpts) NewPoolNIP42() *relaypool.Pool {
 	if h := o.hub(); h != nil {
 		return h.Pool()
 	}
@@ -108,7 +109,7 @@ func (o NostrToolOpts) ResolveKeyer() nostr.Keyer {
 
 // AcquirePool returns a pool and a release function.  When backed by the hub,
 // the release function is a no-op.  When ephemeral, release closes the pool.
-func (o NostrToolOpts) AcquirePool(reason string) (*nostr.Pool, func()) {
+func (o NostrToolOpts) AcquirePool(reason string) (*relaypool.Pool, func()) {
 	if h := o.hub(); h != nil {
 		return h.Pool(), func() {} // shared — do not close
 	}
@@ -391,12 +392,7 @@ func NostrPublishTool(opts NostrToolOpts) agent.ToolFunc {
 		var lastErr error
 		published := 0
 		for _, relayURL := range relays {
-			r, rErr := pool.EnsureRelay(relayURL)
-			if rErr != nil {
-				lastErr = rErr
-				continue
-			}
-			if pErr := r.Publish(ctx2, evt); pErr != nil {
+			if pErr := pool.PublishRelay(ctx2, relayURL, evt).Error; pErr != nil {
 				lastErr = pErr
 				continue
 			}

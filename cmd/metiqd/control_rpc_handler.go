@@ -31,6 +31,7 @@ import (
 	terminalpkg "metiq/internal/gateway/terminal"
 	userprofilespkg "metiq/internal/gateway/userprofiles"
 	worktreespkg "metiq/internal/gateway/worktrees"
+	gatewayws "metiq/internal/gateway/ws"
 	hookspkg "metiq/internal/hooks"
 	mediapkg "metiq/internal/media"
 	"metiq/internal/memory"
@@ -57,10 +58,13 @@ type controlRPCDeps struct {
 	taskService       *taskspkg.Service
 	transcriptRepo    *state.TranscriptRepository
 	memoryIndex       memory.Store
-	configState       *runtimeConfigStore
-	tools             *agent.ToolRegistry
-	pluginMgr         *pluginmanager.GojaPluginManager
-	pluginSurface     *pluginsurface.Registry
+	memoryProjection  memory.ForgetProjection
+	memoryArchiveDir  string
+
+	configState   *runtimeConfigStore
+	tools         *agent.ToolRegistry
+	pluginMgr     *pluginmanager.GojaPluginManager
+	pluginSurface *pluginsurface.Registry
 	// surfaceDispatch invokes resolved plugin surface verbs in the owning
 	// plugin's sandboxed runtime (production: pluginMgr; tests inject a fake).
 	surfaceDispatch pluginSurfaceDispatcher
@@ -180,6 +184,11 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 	method := strings.TrimSpace(in.Method)
 	if isSetupMethod(method) {
 		return h.handleSetupRPC(ctx, in, method)
+	}
+	if method == methods.MethodDevicePairCode {
+		if p, ok := gatewayws.PrincipalFromContext(ctx); ok && localDeviceBootstrapIssuer(ctx, p) {
+			return h.issueDevicePairCode(ctx, in)
+		}
 	}
 	cfg := configState.Get()
 	internal := in.Internal
@@ -301,6 +310,8 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 	switch method {
 	case methods.MethodSupportedMethods:
 		return nostruntime.ControlRPCResult{Result: supportedMethods(cfg)}, nil
+	case methods.MethodDiagnosticsCapabilities:
+		return handleDiagnosticsCapabilities(in.Params)
 	case methods.MethodHealth:
 		result := map[string]any{"ok": true}
 		if recovery := recoveryStatusSnapshot(); recovery != nil {

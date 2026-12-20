@@ -23,6 +23,7 @@ import (
 	"fiatjaf.com/nostr/keyer"
 
 	"metiq/internal/agent/toolbuiltin"
+	"metiq/internal/nostr/relaypool"
 	"metiq/internal/tasks"
 	"metiq/internal/testutil"
 )
@@ -217,7 +218,7 @@ func TestCrossRuntimeFleetTaskAgentToolCanary(t *testing.T) {
 	}
 	tsPubkey := nostr.GetPublicKey(tsSecret).Hex()
 	relayURL := testutil.NewTestRelay(t)
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	t.Cleanup(func() { pool.Close("fleet task canary complete") })
 
 	capture := &liveCapture{received: make(map[string]struct{})}
@@ -630,7 +631,7 @@ func assertScopedGoFilters(t *testing.T, capture *liveCapture, tsPubkey string, 
 
 func assertRelayAndCollectionConvergence(
 	t *testing.T,
-	pool *nostr.Pool,
+	pool *relaypool.Pool,
 	relayURL, goPubkey, tsPubkey string,
 	fixture canaryFixture,
 	effectiveEventID string,

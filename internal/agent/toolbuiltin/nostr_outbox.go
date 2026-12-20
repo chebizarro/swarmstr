@@ -110,12 +110,7 @@ func NostrRelayListSetTool(opts NostrToolOpts) agent.ToolFunc {
 		published := 0
 		var lastErr error
 		for _, relayURL := range relays {
-			r, rErr := pool.EnsureRelay(relayURL)
-			if rErr != nil {
-				lastErr = rErr
-				continue
-			}
-			if pErr := r.Publish(ctx2, evt); pErr != nil {
+			if pErr := pool.PublishRelay(ctx2, relayURL, evt).Error; pErr != nil {
 				lastErr = pErr
 				continue
 			}

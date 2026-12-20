@@ -97,18 +97,15 @@ func EnforceTotalContextBudgetWithAccountant(
 	criticalToolNames []string,
 	accountant TokenAccountant,
 ) PreflightResult {
-	if contextWindowTokens <= 0 {
+	return enforceRequestContextBudget(messages, tools, requestContextBudget(contextWindowTokens, reservedOutputTokens), reservedOutputTokens, criticalToolNames, accountant)
+}
+
+func enforceRequestContextBudget(messages []LLMMessage, tools []ToolDefinition, budget ctxengine.ContextBudget, reservedOutputTokens int, criticalToolNames []string, accountant TokenAccountant) PreflightResult {
+	if budget.WindowTokens <= 0 {
 		return PreflightResult{Messages: messages, Tools: tools}
 	}
-	if reservedOutputTokens < 0 {
-		reservedOutputTokens = 0
-	}
-
-	profile := ProfileFromContextWindowTokens(contextWindowTokens)
-	budgetTokens := ctxengine.AvailableTokens(profile.EffectiveInputTokens(), reservedOutputTokens, preflightSafetyMargin, 0)
-	if budgetTokens < 512 {
-		budgetTokens = 512
-	}
+	reservedOutputTokens = max(0, reservedOutputTokens)
+	budgetTokens := budget.InputLimit()
 
 	result := PreflightResult{
 		Messages:         messages,
@@ -119,7 +116,7 @@ func EnforceTotalContextBudgetWithAccountant(
 	}
 	measure := func(ms []LLMMessage, ts []ToolDefinition) int {
 		if accountant == nil {
-			return estimateTotalTokens(ms, ts)
+			return budget.ScaleEstimate(estimateTotalTokens(ms, ts))
 		}
 		count, err := accountant.CountTokens(ms, ts)
 		if err != nil || count < 0 {
@@ -130,7 +127,7 @@ func EnforceTotalContextBudgetWithAccountant(
 				result.AccountingError = "token accountant returned a negative count"
 			}
 			result.AccountingSource = "character_estimate"
-			return estimateTotalTokens(ms, ts)
+			return budget.ScaleEstimate(estimateTotalTokens(ms, ts))
 		}
 		result.AccountingSource = accountant.Name()
 		return count
@@ -508,6 +505,26 @@ func dropLargestTools(tools []ToolDefinition, criticalSet map[string]bool, targe
 	}
 }
 
+func requestContextBudget(window, reserve int) ctxengine.ContextBudget {
+	profile := ProfileFromContextWindowTokens(window)
+	return ctxengine.ContextBudget{
+		WindowTokens: window, OutputReserveTokens: max(reserve, profile.ReserveOutputTokens),
+		InputFraction: preflightSafetyMargin,
+	}
+}
+
+// TurnContextBudget measures the fixed lanes with the same estimator as
+// preflight, leaving the conversation as a separately measured projection.
+func TurnContextBudget(turn Turn) (ctxengine.ContextBudget, int) {
+	budget := turnRequestBudget(turn)
+	fixed := turn
+	fixed.History = nil
+	profile := disabledPromptCacheProfile()
+	budget.FixedInputTokens = budget.ScaleEstimate(estimateTotalTokens(buildLLMMessagesFromTurnWithProfile(fixed, "", profile), turn.Tools))
+	total := budget.ScaleEstimate(estimateTotalTokens(buildLLMMessagesFromTurnWithProfile(turn, "", profile), turn.Tools))
+	return budget, max(0, total-budget.FixedInputTokens)
+}
+
 // EstimateTurnTokens is a convenience that estimates the total token cost
 // of a Turn's content before it's converted to LLM messages.
 func EstimateTurnTokens(turn Turn) int {
@@ -533,9 +550,8 @@ func MustFitContext(turn Turn) bool {
 	if turn.ContextWindowTokens <= 0 {
 		return true
 	}
-	profile := ProfileFromContextWindowTokens(turn.ContextWindowTokens)
-	budget := ctxengine.AvailableTokens(profile.EffectiveInputTokens(), 0, preflightSafetyMargin, 0)
-	return EstimateTurnTokens(turn) <= budget
+	budget, conversation := TurnContextBudget(turn)
+	return !budget.NeedsCompaction(conversation)
 }
 
 // contextPreflightLogSummary builds a one-line summary of what the preflight did.

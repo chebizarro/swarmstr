@@ -12,11 +12,12 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,6 +29,9 @@ import (
 	"metiq/internal/canvas"
 	"metiq/internal/config"
 	"metiq/internal/cron"
+	"metiq/internal/daemonservice"
+	"metiq/internal/editoracp"
+	artifactspkg "metiq/internal/gateway/artifacts"
 	attachpkg "metiq/internal/gateway/attach"
 	boardpkg "metiq/internal/gateway/board"
 	"metiq/internal/gateway/channels"
@@ -44,6 +48,7 @@ import (
 	talkpkg "metiq/internal/gateway/talk"
 	tasksuggestionspkg "metiq/internal/gateway/tasksuggestions"
 	terminalpkg "metiq/internal/gateway/terminal"
+	"metiq/internal/gateway/transcripts"
 	userprofilespkg "metiq/internal/gateway/userprofiles"
 	worktreespkg "metiq/internal/gateway/worktrees"
 	gatewayws "metiq/internal/gateway/ws"
@@ -51,6 +56,7 @@ import (
 	hookspkg "metiq/internal/hooks"
 	"metiq/internal/imagegen"
 	mcppkg "metiq/internal/mcp"
+	"metiq/internal/sandbox"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	mediapkg "metiq/internal/media"
@@ -92,33 +98,8 @@ import (
 	ratelimitpkg "metiq/internal/ratelimit"
 	"metiq/internal/webui"
 
-	// Built-in channel extensions — each init() registers a lightweight
-	// constructor; no plugin instances are created until
-	// extensions.RegisterConfigured() matches them against the live config.
-	// Remove an import to exclude that extension from the binary entirely.
 	"metiq/internal/extensions"
-	_ "metiq/internal/extensions/bluebubbles"
-	_ "metiq/internal/extensions/discord"
-	_ "metiq/internal/extensions/email"
-	_ "metiq/internal/extensions/feishu"
-	_ "metiq/internal/extensions/googlechat"
-	_ "metiq/internal/extensions/imessage"
-	_ "metiq/internal/extensions/irc"
-	_ "metiq/internal/extensions/line"
-	_ "metiq/internal/extensions/matrix"
-	_ "metiq/internal/extensions/mattermost"
-	_ "metiq/internal/extensions/msteams"
-	_ "metiq/internal/extensions/nextcloud"
-	_ "metiq/internal/extensions/signal"
-	_ "metiq/internal/extensions/slack"
-	_ "metiq/internal/extensions/sms"
-	_ "metiq/internal/extensions/synology"
-	_ "metiq/internal/extensions/telegram"
-	_ "metiq/internal/extensions/twitch"
-	_ "metiq/internal/extensions/whatsapp"
-	_ "metiq/internal/extensions/whatsappweb"
-	_ "metiq/internal/extensions/zalo"
-	_ "metiq/internal/extensions/zalouser"
+	_ "metiq/internal/extensions/builtin"
 )
 
 // version and commit are set at build time via -ldflags:
@@ -146,6 +127,7 @@ var (
 	controlSessionStore         *state.SessionStore
 	controlSessionCoordinator   *sessioncoord.Service
 	controlSessionMemoryRuntime *sessionMemoryRuntime
+	controlMemoryProjection     memory.ForgetProjection
 	controlExecApprovals        *execApprovalsRegistry
 	controlChannelAccounts      *channels.AccountRuntime
 	controlChannelPairing       *channels.PairingStore
@@ -459,7 +441,21 @@ func prepopulateACPPeersFromConfig(reg *acppkg.PeerRegistry, cfg state.ConfigDoc
 }
 
 func main() {
-	log.Printf("metiqd starting version=%s commit=%s", version, commit)
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Printf("metiqd %s (%s)\n", version, commit)
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if !platformService(ctx, os.Args[1:]) {
+		runMetiqDaemon(ctx, os.Args[1:])
+	}
+}
+
+func runMetiqDaemon(parent context.Context, args []string) {
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	fs := flag.NewFlagSet("metiqd", flag.ExitOnError)
 
 	var bootstrapPath string
 	var configFilePath string
@@ -468,22 +464,76 @@ func main() {
 	var gatewayWSAddr string
 	var gatewayWSToken string
 	var gatewayWSPath string
+	var transcriptsImportDir string
 	var gatewayWSAllowedOrigins string
 	var gatewayWSTrustedProxies string
 	var gatewayWSAllowInsecureControlUI bool
 	var pidFile string
-	flag.StringVar(&bootstrapPath, "bootstrap", "", "path to bootstrap config JSON")
-	flag.StringVar(&configFilePath, "config", "", "path to live config JSON/JSON5/YAML file; watched for changes (default: ~/.metiq/config.json)")
-	flag.StringVar(&adminAddr, "admin-addr", "", "optional admin API listen address, e.g. 127.0.0.1:8787")
-	flag.StringVar(&adminToken, "admin-token", "", "optional bearer token for admin API")
-	flag.StringVar(&gatewayWSAddr, "gateway-ws-addr", "", "optional gateway websocket listen address, e.g. 127.0.0.1:8788")
-	flag.StringVar(&gatewayWSToken, "gateway-ws-token", "", "optional gateway websocket token")
-	flag.StringVar(&gatewayWSPath, "gateway-ws-path", "", "optional gateway websocket path (default /ws)")
-	flag.StringVar(&gatewayWSAllowedOrigins, "gateway-ws-allowed-origins", "", "optional comma-separated websocket Origin allowlist")
-	flag.StringVar(&gatewayWSTrustedProxies, "gateway-ws-trusted-proxies", "", "optional comma-separated trusted proxy CIDRs/IPs for proxy-auth mode")
-	flag.BoolVar(&gatewayWSAllowInsecureControlUI, "gateway-ws-allow-insecure-control-ui", false, "allow control-ui without device identity outside localhost")
-	flag.StringVar(&pidFile, "pid-file", "", "write PID to this file on startup; removed on clean shutdown")
-	flag.Parse()
+	fs.StringVar(&bootstrapPath, "bootstrap", "", "path to bootstrap config JSON")
+	fs.StringVar(&configFilePath, "config", "", "path to live config JSON/JSON5/YAML file; watched for changes (default: ~/.metiq/config.json)")
+	fs.StringVar(&adminAddr, "admin-addr", "", "optional admin API listen address, e.g. 127.0.0.1:8787")
+	fs.StringVar(&adminToken, "admin-token", "", "optional bearer token for admin API")
+	fs.StringVar(&gatewayWSAddr, "gateway-ws-addr", "", "optional gateway websocket listen address, e.g. 127.0.0.1:8788")
+	fs.StringVar(&gatewayWSToken, "gateway-ws-token", "", "optional gateway websocket token")
+	fs.StringVar(&transcriptsImportDir, "transcripts-import-dir", "", "import meeting transcript JSON files from an absolute directory at startup")
+	fs.StringVar(&gatewayWSPath, "gateway-ws-path", "", "optional gateway websocket path (default /ws)")
+	fs.StringVar(&gatewayWSAllowedOrigins, "gateway-ws-allowed-origins", "", "optional comma-separated websocket Origin allowlist")
+	fs.StringVar(&gatewayWSTrustedProxies, "gateway-ws-trusted-proxies", "", "optional comma-separated trusted proxy CIDRs/IPs for proxy-auth mode")
+	fs.BoolVar(&gatewayWSAllowInsecureControlUI, "gateway-ws-allow-insecure-control-ui", false, "allow control-ui without device identity outside localhost")
+	fs.StringVar(&pidFile, "pid-file", "", "write PID to this file on startup; removed on clean shutdown")
+	var supervised bool
+	var serviceHome, serviceLog string
+	fs.BoolVar(&supervised, "supervised", false, "require completed onboarding before starting")
+	fs.StringVar(&serviceHome, "service-home", "", "supervisor-selected home directory")
+	fs.StringVar(&serviceLog, "service-log", "", "supervisor-selected log file")
+	_ = fs.Parse(args)
+
+	if serviceHome != "" {
+		if !supervised || !filepath.IsAbs(serviceHome) {
+			log.Fatal("--service-home requires supervised mode and an absolute path")
+		}
+		homeEnv := "HOME"
+		if runtime.GOOS == "windows" {
+			homeEnv = "USERPROFILE"
+		}
+		if err := os.Setenv(homeEnv, serviceHome); err != nil {
+			log.Fatalf("set service home: %v", err)
+		}
+	}
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		log.Fatalf("resolve daemon home: %v", err)
+	}
+	releaseState, err := daemonservice.LockState(daemonservice.StateDir(homeDir))
+	if err != nil {
+		log.Printf("lock daemon state: %v", err)
+		os.Exit(daemonservice.ExitConfig)
+	}
+	defer releaseState()
+	var meetingArchive *transcripts.Archive
+	if transcriptsImportDir != "" {
+		meetingArchive, err = transcripts.Open(ctx, daemonservice.StateDir(homeDir), transcripts.DirectoryProvider{Dir: transcriptsImportDir})
+		if err != nil {
+			log.Printf("open meeting transcript archive: %v", err)
+			os.Exit(daemonservice.ExitConfig)
+		}
+	}
+	if serviceLog != "" {
+		if !supervised || !filepath.IsAbs(serviceLog) {
+			log.Fatal("--service-log requires supervised mode and an absolute path")
+		}
+		if err := os.MkdirAll(filepath.Dir(serviceLog), 0700); err != nil {
+			log.Fatalf("create service log directory: %v", err)
+		}
+		f, err := os.OpenFile(serviceLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			log.Fatalf("open service log: %v", err)
+		}
+		previous := log.Writer()
+		log.SetOutput(f)
+		defer func() { log.SetOutput(previous); _ = f.Close() }()
+	}
+	log.Printf("metiqd starting version=%s commit=%s", version, commit)
 
 	resolvedBootstrapPath, resolvedConfigPath, err := resolveFirstRunPaths(bootstrapPath, configFilePath)
 	if err != nil {
@@ -493,6 +543,10 @@ func main() {
 	configFilePath = resolvedConfigPath
 	cfg, err := config.LoadBootstrap(bootstrapPath)
 	if err != nil {
+		if supervised {
+			log.Print("supervised metiqd requires a valid bootstrap; complete onboarding before starting the service")
+			os.Exit(daemonservice.ExitConfig)
+		}
 		draft, _, draftErr := loadBootstrapDraft(bootstrapPath)
 		if draftErr != nil || strings.TrimSpace(draft.PrivateKey) != "" || strings.TrimSpace(draft.SignerURL) != "" {
 			log.Fatalf("load bootstrap config: %v", err)
@@ -514,17 +568,23 @@ func main() {
 	if config.IsBunkerURL(cfg) {
 		log.Printf("signer: NIP-46 bunker detected, connecting…")
 	}
-	signerCtx, signerCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	signerCtx, signerCancel := context.WithTimeout(ctx, 30*time.Second)
 	kr, kErr := config.ResolveSigner(signerCtx, cfg, nil)
 	signerCancel()
+	if ctx.Err() != nil {
+		return
+	}
 	if kErr != nil {
 		log.Fatalf("resolve signer: %v", kErr)
 	}
 	controlKeyer = kr
 	// Derive pubkey from the signer for identity tools and runtime wiring.
-	pkCtx, pkCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	pkCtx, pkCancel := context.WithTimeout(ctx, 10*time.Second)
 	pk, pkErr := kr.GetPublicKey(pkCtx)
 	pkCancel()
+	if ctx.Err() != nil {
+		return
+	}
 	if pkErr != nil {
 		log.Fatalf("signer: get public key: %v", pkErr)
 	}
@@ -574,8 +634,6 @@ func main() {
 	}
 
 	startedAt := time.Now()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// One shared secret store serves MCP, Lightning, and (through the Work item 3
 	// resolver injection seam) gRPC credentials. It is initialized before any
@@ -650,6 +708,10 @@ func main() {
 	controlStateEnvelopeCodec = codec
 
 	docsRepo := state.NewDocsRepositoryWithCodec(store, pubkey, codec)
+	if err := docsRepo.OpenSessionAuthority(ctx, filepath.Join(filepath.Dir(state.DefaultSessionStorePath()), "session-docs.sqlite")); err != nil {
+		log.Fatalf("open authoritative session docs: %v", err)
+	}
+	defer docsRepo.CloseSessionAuthority()
 	taskStore := taskspkg.NewDocsStore(docsRepo)
 	taskEvents := taskspkg.NewEventEmitter()
 	taskService := taskspkg.NewService(taskStore, taskspkg.WithServiceEvents(taskEvents))
@@ -679,6 +741,9 @@ func main() {
 			log.Printf("memory index save on shutdown failed: %v", err)
 		}
 	}()
+	transcriptRepo.BindMemoryErasure(baseMemoryIndex.IsSessionForgotten, baseMemoryIndex.WithSessionSourceWrite)
+	sessionMemoryRuntime.memoryIndex = baseMemoryIndex
+	controlMemoryProjection = store
 	var memoryIndex memory.Store = baseMemoryIndex
 	var sqliteMemoryBackend *memory.SQLiteBackend
 
@@ -688,6 +753,9 @@ func main() {
 	tools := agent.NewToolRegistry()
 	controlToolRegistry = tools
 	var configState *runtimeConfigStore
+	tools.RegisterWithDef("session_search", func(ctx context.Context, args map[string]any) (string, error) {
+		return newSessionSearchHandler(configState, docsRepo, sessionStore, transcriptRepo, memoryIndex)(ctx, args)
+	}, toolbuiltin.SessionSearchDef)
 	tools.RegisterWithDef("memory_query", func(ctx context.Context, args map[string]any) (string, error) {
 		return toolbuiltin.MemoryQueryTool(memoryIndex)(ctx, args)
 	}, toolbuiltin.MemoryQueryDef)
@@ -1389,13 +1457,29 @@ func main() {
 			if home, homeErr := os.UserHomeDir(); homeErr == nil {
 				rebuildRoots = append(rebuildRoots, filepath.Join(home, ".metiq", "agent-memory"))
 			}
+			var sessionSources []memory.SessionMemorySource
+			if sessionStore != nil {
+				for key, entry := range sessionStore.List() {
+					if baseMemoryIndex.IsSessionForgotten(key) || baseMemoryIndex.IsSessionForgotten(entry.SessionID) {
+						continue
+					}
+					if path := entry.SessionMemoryFile; filepath.IsAbs(path) {
+						root := filepath.Dir(filepath.Dir(filepath.Dir(path)))
+						for _, session := range slices.Compact([]string{key, entry.SessionID}) {
+							if expected, err := memory.SessionMemoryFilePath(root, session); err == nil && expected == path {
+								sessionSources = append(sessionSources, memory.SessionMemorySource{WorkspaceDir: root, SessionID: session})
+							}
+						}
+					}
+				}
+			}
 			sqliteOpts := memory.SQLiteRecoveryOptions{
-				BackupEnabled:        backupEnabled,
-				BackupEnabledSet:     true,
-				BackupRetentionWeeks: backupRetentionWeeks,
-				RebuildDurableRoots:  rebuildRoots,
-				RebuildWorkspaceDir:  workspaceDir,
-				Logf:                 log.Printf,
+				BackupEnabled:         backupEnabled,
+				BackupEnabledSet:      true,
+				BackupRetentionWeeks:  backupRetentionWeeks,
+				RebuildDurableRoots:   rebuildRoots,
+				RebuildSessionSources: sessionSources,
+				Logf:                  log.Printf,
 			}
 			sqliteMemoryBackend, beErr = memory.OpenSQLiteBackendWithRecoveryOptions(memoryBackendPath, sqliteOpts)
 			if sqliteMemoryBackend != nil {
@@ -1406,9 +1490,18 @@ func main() {
 			be, beErr = memory.OpenBackend(memoryBackendName, memoryBackendPath)
 		}
 		if beErr != nil {
+			if memory.HasSessionTombstones(baseMemoryIndex) && !strings.EqualFold(memoryBackendName, "json-fts") {
+				log.Fatalf("restore memory tombstones: configured backend unavailable: %v", beErr)
+			}
+			// Read fallback does not authorize a receipt that omits the configured backend.
+			controlMemoryProjection = nil
 			log.Printf("memory backend %q not available (%v); using json-fts", memoryBackendName, beErr)
 		} else {
 			log.Printf("memory backend: %s path=%q", memoryBackendName, memoryBackendPath)
+			memoryIndex = memory.NewHybridIndex(baseMemoryIndex, be)
+			if err := memory.RestoreSessionTombstones(memoryIndex); err != nil {
+				log.Fatalf("restore memory tombstones: %v", err)
+			}
 			if migrator, ok := be.(interface{ MigrateFromJSONIndex(string) error }); ok {
 				if jsonPath, pathErr := memory.DefaultIndexPath(); pathErr == nil {
 					if migErr := migrator.MigrateFromJSONIndex(jsonPath); migErr != nil {
@@ -1416,7 +1509,6 @@ func main() {
 					}
 				}
 			}
-			memoryIndex = memory.NewHybridIndex(baseMemoryIndex, be)
 			if sqliteMemoryBackend != nil {
 				// Publish dream-diary outbox payloads encrypted to the node's own
 				// key (NIP-44 self), mirroring the encrypted memory outbox pattern
@@ -1436,16 +1528,6 @@ func main() {
 			}
 		}
 	}
-	// suspendGate publishes the suspend coordinator to the background memory
-	// workers, which start here — before the coordinator's durable-ledger path
-	// (configFilePath) is even resolved. The coordinator is Store()d into it once
-	// constructed below; using an atomic pointer gives race-free publication
-	// (workers only Load it on their minute-scale ticks, well after startup). A
-	// nil Load (pre-construction) is nil-safe and accepts work; by the first tick
-	// the recovered/idle coordinator is always installed.
-	var suspendGate atomic.Pointer[suspendpkg.Coordinator]
-	startMemoryMaintenance(ctx, memoryIndex, configState.Get, func() bool { return suspendGate.Load().AcceptingWork() })
-
 	var contextEngineName string
 	// Initialise pluggable context engine from config (Extra["context_engine"]).
 	// The engine ingests and assembles conversation history for every agent session.
@@ -1735,7 +1817,10 @@ func main() {
 	controlTracker := newControlTracker(controlCheckpoint)
 	chatCancels := newChatAbortRegistry()
 	agentJobs := newAgentJobRegistry()
-	nodeInvocations := newNodeInvocationRegistry()
+	nodeInvocations, err := openNodeInvocationRegistry(daemonservice.StateDir(homeDir))
+	if err != nil {
+		log.Fatalf("load node invocation ledger: %v", err)
+	}
 	nodePending := nodepending.New()
 	cronJobs := newCronRegistry()
 	execApprovals, err := newExecApprovalsRegistryAt(filepath.Join(filepath.Dir(configFilePath), "approval-ledger.json"))
@@ -1782,7 +1867,9 @@ func main() {
 		log.Printf("acp flow store init failed (non-fatal): %v", acpFlowStoreErr)
 	}
 	acpFlowRegistry := acppkg.NewFlowRegistry(acpFlowStore)
-	acpManager := acppkg.NewManager(nil, acpSessionStore, nil, acpDispatcher, acppkg.ManagerOptions{ContextEngine: controlContextEngine, FlowRegistry: acpFlowRegistry})
+	acpBackends, stopEditorBackends := configureEditorACPBackends(ctx, configState.Get(), execApprovals)
+	defer stopEditorBackends()
+	acpManager := acppkg.NewManager(acpBackends, acpSessionStore, nil, acpDispatcher, acppkg.ManagerOptions{ContextEngine: controlContextEngine, FlowRegistry: acpFlowRegistry})
 	controlACPPeers = acpPeers
 	controlACPDispatcher = acpDispatcher
 	controlACPManager = acpManager
@@ -1837,9 +1924,8 @@ func main() {
 		log.Fatalf("load suspend ledger: %v", err)
 	}
 	// Register the cooperative dispatchers that consult the accepting-work gate so
-	// gateway.suspend.status can honestly report which workers pause while
-	// suspended. These are timer-driven "skip the tick" seams (recover naturally
-	// on the next tick after resume). NOT gated (reported as in-flight instead):
+	// gateway.suspend.status can report which workers pause while suspended.
+	// NOT gated here (reported as in-flight instead):
 	// interactive agent runs / DM turns / task-runner queued runs, which are
 	// user-facing and quiesced-by-drain rather than paused.
 	suspendCoordinator.RegisterPausableWorker("cron-scheduler")
@@ -1851,8 +1937,9 @@ func main() {
 	// constructed runtimes with the same coordinator below.
 	agentRuntime = wrapRuntimeForSuspend(agentRuntime, suspendCoordinator)
 	controlAgentRuntime = agentRuntime
-	// Publish to the already-running background memory workers (race-free).
-	suspendGate.Store(suspendCoordinator)
+	var memoryMaintenanceChanges memory.MaintenanceWakeup
+	suspendCoordinator.SetOnResume(memoryMaintenanceChanges.Notify)
+	startMemoryMaintenance(ctx, memoryIndex, configState.Get, suspendCoordinator.AcceptingWork, suspendCoordinator.BeginWork, memoryMaintenanceChanges.Events())
 	if suspendCoordinator.Suspended() {
 		log.Printf("suspend coordinator: recovered active suspension id=%s; background dispatchers paused until gateway.suspend.resume", suspendCoordinator.State().SuspensionID)
 	}
@@ -1979,6 +2066,22 @@ func main() {
 		tools.SetLoopDetection(loopRegistry, loopConfig)
 
 		tools.SetMiddleware(func(ctx context.Context, call agent.ToolCall, next func(context.Context, agent.ToolCall) (string, error)) (string, error) {
+			editor, editorCall := ctx.Value(editorTurnKey{}).(editorTurn)
+			if editorCall {
+				if call.Name != "bash_exec" {
+					return "", fmt.Errorf("tool unavailable to editor ACP")
+				}
+				cfg := configState.Get()
+				sc, driver := sandboxConfigFromDaemonAndRequest(cfg, methods.SandboxRunRequest{})
+				command := agent.ArgString(call.Args, "command")
+				if !sandbox.IsNativeDriver(driver) || !filepath.IsAbs(sc.WorkspaceDir) || strings.TrimSpace(command) == "" {
+					return "", fmt.Errorf("editor shell requires an enforcing native sandbox and configured workspace")
+				}
+				call.Args = map[string]any{"command": command, "argv": []string{"/bin/sh", "-c", command}, "cwd": sc.WorkspaceDir}
+				next = func(ctx context.Context, _ agent.ToolCall) (string, error) {
+					return runEditorShell(ctx, configState.Get(), sc, command)
+				}
+			}
 			// Get agent ID from memory scope context (set during turn setup)
 			agentID := ""
 			if scope := agent.MemoryScopeFromContext(ctx); scope.AgentID != "" {
@@ -2031,7 +2134,11 @@ func main() {
 					}
 				}
 				runID := agent.RunIDFromContext(ctx)
-				req := permissions.NewToolRequest(call.Name, permissionCategoryForTool(tools, call.Name)).
+				category := permissionCategoryForTool(tools, call.Name)
+				if editorCall {
+					category = permissions.CategoryExec
+				}
+				req := permissions.NewToolRequest(call.Name, category).
 					WithContent(argsStr).
 					WithContext("", "", agentID, agent.SessionIDFromContext(ctx)).
 					WithExecution(runID, runID)
@@ -2050,6 +2157,9 @@ func main() {
 			commandText, logicalArgv := approvalCommandDisplay(call.Name, call.Args)
 			analysis := commandanalysis.Analyze(commandText, logicalArgv)
 			executionReq, bindable, bindErr := approvalExecutionRequest(call.Name, call.Args)
+			if editorCall {
+				executionReq.CWD = agent.ArgString(call.Args, "cwd")
+			}
 			if bindErr != nil {
 				metricspkg.ToolDenied.Inc()
 				return "", fmt.Errorf("tool %q execution plan denied: %w", call.Name, bindErr)
@@ -2124,7 +2234,8 @@ func main() {
 			}
 			approvalMode := "allow_once"
 			allowAlwaysReason := "requires an exact, safe command signature"
-			if analysis.AllowAlways && binding != nil {
+			allowAlways := !editorCall && analysis.AllowAlways && binding != nil
+			if allowAlways {
 				approvalMode = "allow_once_or_always"
 				allowAlwaysReason = "safe-bin command with context-bound argv"
 			}
@@ -2135,7 +2246,7 @@ func main() {
 				AnalysisWarnings:     analysis.Warnings,
 				AnalysisSummary:      analysis.Summary,
 				AnalysisSignature:    analysis.Signature,
-				AllowAlwaysAvailable: analysis.AllowAlways && binding != nil,
+				AllowAlwaysAvailable: allowAlways,
 				AllowAlwaysReason:    allowAlwaysReason,
 				ApprovalMode:         approvalMode,
 				TimeoutMS:            policyDecision.Effective.TimeoutMS,
@@ -2167,6 +2278,13 @@ func main() {
 			})
 			log.Printf("exec approval requested id=%s tool=%s", rec.ID, call.Name)
 
+			if editorCall {
+				// A missing editor decision is denial, never an ask fallback.
+				if err := decideEditorApproval(ctx, execApprovals, editor.ask, rec); err != nil {
+					return "", err
+				}
+			}
+
 			// Block until decided, timed out, or context cancelled.
 			decided, resolved, waitErr := execApprovals.WaitForDecision(ctx, rec.ID, policyDecision.Effective.TimeoutMS)
 			if waitErr != nil {
@@ -2174,7 +2292,7 @@ func main() {
 			}
 			approved := resolved && decided.Decision == "approve"
 			fallback := false
-			if !approved && ctx.Err() == nil && (!resolved || decided.GrantScope == "system-expiry") {
+			if !editorCall && !approved && ctx.Err() == nil && (!resolved || decided.GrantScope == "system-expiry") {
 				fallbackDecision := permissions.ApplyExecAskFallback(policyDecision)
 				approved = fallbackDecision.Behavior == permissions.BehaviorAllow
 				decided, err = execApprovals.ResolveFallback(rec.ID, approved, fallbackDecision.Reason)
@@ -2317,6 +2435,7 @@ func main() {
 			turnContext = joinPromptSections(turnContext, metaBlock)
 		}
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
+			WorkingDir:         sessionPromptWorkingDir(sessionStore, sessionID),
 			Config:             configState.Get(),
 			SessionID:          sessionID,
 			AgentID:            sessionRouter.Get(sessionID),
@@ -2598,9 +2717,7 @@ func main() {
 							}
 						}
 					}
-					result, _, turnErr := runTurnWithPlanningContinuation(enabled, prepared.Turn, func(t agent.Turn) (agent.TurnResult, error) {
-						return filteredRuntime.ProcessTurn(prepared.TurnCtx, t)
-					})
+					result, turnErr := runTurnWithPlanningUsage(prepared.TurnCtx, transcriptRepo, filteredRuntime, enabled, prepared.Turn, msg.EventID)
 					if turnErr != nil {
 						log.Printf("auto-join channel agent turn error channel=%s agent=%s err=%v", msg.ChannelID, activeAgentID, turnErr)
 						return
@@ -2836,9 +2953,7 @@ func main() {
 								}
 							}
 						}
-						result, _, turnErr := runTurnWithPlanningContinuation(enabled, prepared.Turn, func(t agent.Turn) (agent.TurnResult, error) {
-							return filteredRuntime.ProcessTurn(prepared.TurnCtx, t)
-						})
+						result, turnErr := runTurnWithPlanningUsage(prepared.TurnCtx, transcriptRepo, filteredRuntime, enabled, prepared.Turn, msg.EventID)
 						if turnErr != nil {
 							log.Printf("auto-join nip28 agent turn error channel=%s agent=%s err=%v", msg.ChannelID, activeAgentID, turnErr)
 							return
@@ -2935,9 +3050,7 @@ func main() {
 								}
 							}
 						}
-						result, _, turnErr := runTurnWithPlanningContinuation(enabled, prepared.Turn, func(t agent.Turn) (agent.TurnResult, error) {
-							return filteredRuntime.ProcessTurn(prepared.TurnCtx, t)
-						})
+						result, turnErr := runTurnWithPlanningUsage(prepared.TurnCtx, transcriptRepo, filteredRuntime, enabled, prepared.Turn, msg.EventID)
 						if turnErr != nil {
 							log.Printf("auto-join chat agent turn error channel=%s agent=%s err=%v", msg.ChannelID, activeAgentID, turnErr)
 							return
@@ -3499,6 +3612,7 @@ func main() {
 			TaskID: record.RunID, RunID: record.RunID, Status: record.Status,
 			Source: "subagent", Reason: record.Error, TS: record.UpdatedAt, Task: record,
 		})
+		emitManagedSubagentHook(ctx, controlHookInvoker, record)
 	})
 	if mcpManager != nil {
 		snapshots := mcpManager.SetStateObserverAndSnapshot(func(change mcppkg.StateChange) {
@@ -3563,6 +3677,7 @@ func main() {
 	tools.SetDefinition("sessions_list", toolbuiltin.SessionsListDef)
 	tools.SetDefinition("session_spawn", toolbuiltin.SessionSpawnDef)
 	tools.SetDefinition("session_send", toolbuiltin.SessionSendDef)
+	registerSubagentControls(tools, configState, docsRepo, memoryIndex)
 
 	// sessions_list: return all tracked session IDs.
 	tools.Register("sessions_list", func(_ context.Context, _ map[string]any) (string, error) {
@@ -3571,62 +3686,50 @@ func main() {
 		return string(b), nil
 	})
 
-	// session_spawn: run a fresh agent session and optionally wait for result.
 	tools.Register("session_spawn", func(ctx context.Context, args map[string]any) (string, error) {
-		instructions := agent.ArgString(args, "instructions")
-		if instructions == "" {
-			return "", fmt.Errorf("session_spawn: instructions is required")
+		parent := agent.SessionIDFromContext(ctx)
+		if parent == "" {
+			return "", fmt.Errorf("session_spawn: parent session required")
 		}
-		waitFor := args["wait"] == true
-		timeoutSec := agent.ArgInt(args, "timeout_seconds", 60)
-		memoryScope := state.NormalizeAgentMemoryScope(agent.ArgString(args, "memory_scope"))
-		spawnAgentID := agent.ArgString(args, "agent_id")
-
-		sessionID := generateSessionID()
-		sessionTurns.Track(sessionID, spawnAgentID)
-		persistSessionMemoryScope(sessionStore, sessionID, spawnAgentID, memoryScope)
-
-		runTurn := func(ctx context.Context) (string, error) {
-			releaseTurn, acquired := sessionTurns.TryAcquire(sessionID)
-			if !acquired {
-				return "", fmt.Errorf("session_spawn: session %q is busy", sessionID)
-			}
-			defer releaseTurn()
-			scopeCtx := resolveMemoryScopeContext(ctx, configState.Get(), docsRepo, sessionStore, sessionID, spawnAgentID, memoryScope)
-			turnCtx := contextWithMemoryScope(ctx, scopeCtx)
-			prepared := buildAgentRunTurn(turnCtx, methods.AgentRequest{SessionID: sessionID, Message: instructions}, memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), spawnAgentID), sessionStore)
-			filteredRuntime, turnExecutor, turnTools := resolveAgentTurnToolSurface(turnCtx, configState.Get(), docsRepo, sessionID, spawnAgentID, agentRuntime, tools, turnToolConstraints{})
-			prepared.Turn.Tools = turnTools
-			prepared.Turn.Executor = turnExecutor
-			prepared.Turn.ToolEventSink = toolLifecyclePersistenceSink(controlServices.session.sessionStore, sessionID, toolLifecycleEmitter(runtimeEventEmitterFunc(emitControlWSEvent), spawnAgentID))
-			prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: configState.Get(), SessionID: sessionID, AgentID: spawnAgentID, Channel: "nostr", SelfPubkey: pubkey, SelfNPub: toolbuiltin.NostrNPubFromHex(pubkey), StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
-			result, err := filteredRuntime.ProcessTurn(turnCtx, prepared.Turn)
+		timeout := agent.ArgInt(args, "timeout_seconds", 60)
+		if timeout <= 0 || timeout > 86400 {
+			return "", fmt.Errorf("session_spawn: invalid timeout")
+		}
+		ctrl := currentAgentRunController()
+		var schema json.RawMessage
+		if raw, present := args["outputSchema"]; present {
+			var err error
+			schema, err = json.Marshal(raw)
 			if err != nil {
 				return "", err
 			}
-			commitMemoryRecallArtifacts(sessionStore, sessionID, prepared.Turn.TurnID, prepared.MemoryRecallSample, prepared.SurfacedFileMemory)
-			return result.Text, nil
 		}
-
-		if !waitFor {
-			go func() {
-				tctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
-				defer cancel()
-				//nolint:errcheck
-				runTurn(tctx)
-			}()
-			b, _ := json.Marshal(map[string]any{"session_id": sessionID, "running": true})
-			return string(b), nil
-		}
-
-		tctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
-		defer cancel()
-		text, err := runTurn(tctx)
+		out, err := ctrl.applySessionsSpawn(ctx, methods.SessionsSpawnRequest{
+			ParentSessionID: parent, Message: agent.ArgString(args, "instructions"),
+			AgentID: agent.ArgString(args, "agent_id"), TimeoutMS: timeout * 1000,
+			MemoryScope: state.AgentMemoryScope(agent.ArgString(args, "memory_scope")),
+			Context:     agent.ArgString(args, "context"), Sandbox: agent.ArgString(args, "sandbox"),
+			Definition: agent.ArgString(args, "definition"), OutputSchema: schema,
+		}, configState.Get(), docsRepo, memoryIndex)
 		if err != nil {
-			return "", fmt.Errorf("session_spawn: %w", err)
+			return "", err
 		}
-		b, _ := json.Marshal(map[string]any{"session_id": sessionID, "result": text})
-		return string(b), nil
+		if args["wait"] == true {
+			waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+			defer cancel()
+			record, err := ctrl.subagents.Wait(waitCtx, out["run_id"].(string))
+			if err != nil {
+				return "", err
+			}
+			if record.Error != "" {
+				return "", fmt.Errorf("session_spawn: %s", record.Error)
+			}
+			out["result"], out["status"] = record.Result, record.Status
+		} else {
+			out["running"] = true
+		}
+		b, err := json.Marshal(out)
+		return string(b), err
 	})
 
 	// session_send: run a turn in an existing named session.
@@ -3635,6 +3738,9 @@ func main() {
 		text := agent.ArgString(args, "text")
 		if sessionID == "" || text == "" {
 			return "", fmt.Errorf("session_send: session_id and text are required")
+		}
+		if entry, ok := sessionStore.Get(sessionID); ok && entry.SpawnedBy == "sessions.spawn" {
+			return "", fmt.Errorf("session_send: use subagents with the child run ID and generation")
 		}
 		if !sessionTurns.IsKnown(sessionID) {
 			return "", fmt.Errorf("session_send: unknown session %q", sessionID)
@@ -3654,7 +3760,7 @@ func main() {
 		filteredRuntime, turnExecutor, turnTools := resolveAgentTurnToolSurface(turnCtx, configState.Get(), docsRepo, sessionID, activeAgentID, agentRuntime, tools, turnToolConstraints{})
 		prepared.Turn.Tools = turnTools
 		prepared.Turn.Executor = turnExecutor
-		prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: configState.Get(), SessionID: sessionID, AgentID: activeAgentID, Channel: "nostr", SelfPubkey: pubkey, SelfNPub: toolbuiltin.NostrNPubFromHex(pubkey), StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
+		prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: configState.Get(), SessionID: sessionID, WorkingDir: sessionPromptWorkingDir(sessionStore, sessionID), AgentID: activeAgentID, Channel: "nostr", SelfPubkey: pubkey, SelfNPub: toolbuiltin.NostrNPubFromHex(pubkey), StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
 		result, err := filteredRuntime.ProcessTurn(turnCtx, prepared.Turn)
 		if err != nil {
 			return "", fmt.Errorf("session_send: %w", err)
@@ -3912,36 +4018,37 @@ func main() {
 		return strings.Join(lines, "\n"), nil
 	})
 
+	sessionCredentials := sessionProfileCredentials{rings: keyRings, secrets: secretsStore}
 	slashRouter.Register("model", func(_ context.Context, cmd autoreply.Command) (string, error) {
 		if len(cmd.Args) == 0 {
 			agentID := sessionRouter.Get(cmd.SessionID)
 			if agentID == "" {
 				agentID = "main"
 			}
-			return fmt.Sprintf("Current agent: %s\nUsage: /model <model-name>", agentID), nil
+			pin := sessionRuntimeSettings(sessionStore, cmd.SessionID).RuntimeMetadata()
+			return fmt.Sprintf("Current agent: %s\nModel pin: %s\nProvider profile: %s\nUsage: /model <model-name> [provider-profile-id]", agentID, pin.ModelOverride, pin.ProviderProfileID), nil
 		}
-		modelName := cmd.Args[0]
+		if len(cmd.Args) > 2 {
+			return "Usage: /model <model-name> [provider-profile-id]", nil
+		}
+		if sessionStore == nil {
+			return "Session store unavailable; model pin was not saved.", nil
+		}
 		agentID := sessionRouter.Get(cmd.SessionID)
-		rt, rtErr := buildSessionModelRuntime(configState.Get(), agentID, modelName, tools)
-		if rtErr != nil {
-			return fmt.Sprintf("⚠️  Unknown or unconfigured model %q: %v", modelName, rtErr), nil
+		se := sessionStore.GetOrNew(cmd.SessionID)
+		pin := se.RuntimeMetadata()
+		pin.ModelOverride = cmd.Args[0]
+		if len(cmd.Args) == 2 {
+			pin.ProviderProfileID = cmd.Args[1]
 		}
-		// Register an ephemeral per-session agent so other sessions are unaffected.
-		ephemeralID := "session-model:" + cmd.SessionID
-		if len(ephemeralID) > 48 {
-			ephemeralID = ephemeralID[:48]
+		se.SetRuntimeMetadata(pin)
+		if _, _, err := sessionCredentials.withPin(agentRegistry.Get(defaultAgentID(agentID)), configState.Get(), agentID, se); err != nil {
+			return fmt.Sprintf("Model pin not saved: %v", err), nil
 		}
-		agentRegistry.Set(ephemeralID, wrapRuntimeForSuspend(rt, controlSuspendCoordinator))
-		sessionRouter.Assign(cmd.SessionID, ephemeralID)
-		// Persist model override in session store.
-		if sessionStore != nil {
-			se := sessionStore.GetOrNew(cmd.SessionID)
-			se.ModelOverride = modelName
-			if putErr := sessionStore.Put(cmd.SessionID, se); putErr != nil {
-				log.Printf("session store put failed session=%s: %v", cmd.SessionID, putErr)
-			}
+		if err := sessionStore.Put(cmd.SessionID, se); err != nil {
+			return "Model pin was not saved.", err
 		}
-		return fmt.Sprintf("✓ Switched to model %q for this session.", modelName), nil
+		return fmt.Sprintf("✓ Switched to model %q for this session.", pin.ModelOverride), nil
 	})
 
 	// seenChannelSessions tracks which channel sessionIDs have had session_start
@@ -4118,8 +4225,7 @@ func main() {
 		case "provider":
 			se.ProviderOverride = ""
 		case "model":
-			se.ModelOverride = ""
-			sessionRouter.Assign(cmd.SessionID, "")
+			se.SetRuntimeMetadata(state.SessionRuntimeMetadata{})
 		case "label":
 			se.Label = ""
 		default:
@@ -4344,30 +4450,16 @@ func main() {
 	// /compact — compact conversation history via the context engine.
 	// Tries LLM-free session memory compaction first; falls back to regular compact.
 	slashRouter.Register("compact", func(cmdCtx context.Context, cmd autoreply.Command) (string, error) {
-		if controlContextEngine == nil {
-			return "⚠️  No context engine active.", nil
-		}
-		flushOutcome, err := ensureSessionMemoryCurrent(cmdCtx, configState.Get(), cmd.SessionID, sessionStore)
-		if err != nil {
-			return fmt.Sprintf("⚠️  Session memory flush failed: %v", err), nil
-		}
-		// Try LLM-free session memory compaction first.
-		if smCR, smOK := trySessionMemoryCompact(cmdCtx, controlContextEngine, cmd.SessionID, flushOutcome.Path, sessionMemoryLastEntryID(sessionStore, cmd.SessionID)); smOK {
-			recordSessionCompaction(sessionStore, cmd.SessionID, true, time.Now())
-			runPostCompactCleanup(cmd.SessionID)
-			saved := smCR.TokensBefore - smCR.TokensAfter
-			if saved > 0 {
-				return fmt.Sprintf("✓ Compacted (session memory). %d tokens freed.", saved), nil
-			}
-			return "✓ Compacted (session memory).", nil
-		}
-		// Fall back to regular compaction.
-		cr, cErr := controlContextEngine.Compact(cmdCtx, cmd.SessionID)
+		cfg := configState.Get()
+		budget, _ := agent.TurnContextBudget(agent.Turn{ContextWindowTokens: maxContextTokensForAgent(cfg, sessionRouter.Get(cmd.SessionID))})
+		cr, cErr := compactConversation(cmdCtx, controlContextEngine, cfg, sessionStore, transcriptRepo, cmd.SessionID, budget, controlHookInvoker, false)
 		if cErr != nil {
 			return fmt.Sprintf("⚠️  Compact failed: %v", cErr), nil
 		}
-		recordSessionCompaction(sessionStore, cmd.SessionID, strings.TrimSpace(flushOutcome.Path) != "", time.Now())
 		if !cr.Compacted {
+			if cr.Reason != "" {
+				return cr.Reason, nil
+			}
 			return "Nothing to compact yet.", nil
 		}
 		runPostCompactCleanup(cmd.SessionID)
@@ -4495,6 +4587,7 @@ func main() {
 
 	// dmRunAgentTurn is the core DM agent-dispatch logic, called either directly
 	// from dmOnMessage (no debounce) or from the dmDebouncer flush.
+	compactionCtx := ctx
 	var runInboundTurn func(
 		ctx context.Context,
 		sessionID, senderID, combinedText, eventID string,
@@ -4520,13 +4613,8 @@ func main() {
 		if sessionID == "" {
 			sessionID = senderID
 		}
-		if sessionStore != nil {
-			se := sessionStore.GetOrNew(sessionID)
-			se.LastChannel = "nostr"
-			se.LastTo = senderID
-			if putErr := sessionStore.Put(sessionID, se); putErr != nil {
-				log.Printf("session store put failed session=%s: %v", sessionID, putErr)
-			}
+		if memory.SessionForgotten(memoryIndex, sessionID) {
+			return
 		}
 
 		// Per-session turn serialisation.  If the slot is busy, enqueue the
@@ -4565,6 +4653,10 @@ func main() {
 			return release, true
 		}
 		releaseTurnSlot, acquired := acquireTurnSlot()
+		if acquired && memory.SessionForgotten(memoryIndex, sessionID) {
+			releaseTurnSlot()
+			return
+		}
 		if !acquired {
 			switch queueSettings.Mode {
 			case "steer":
@@ -4607,6 +4699,15 @@ func main() {
 			})
 			log.Printf("dm session busy, queued: session=%s mode=%s queue_len=%d", sessionID, queueSettings.Mode, sessionDMQ.Len())
 			return
+		}
+
+		if sessionStore != nil {
+			se := sessionStore.GetOrNew(sessionID)
+			se.LastChannel = "nostr"
+			se.LastTo = senderID
+			if putErr := sessionStore.Put(sessionID, se); putErr != nil {
+				log.Printf("session store put failed session=%s: %v", sessionID, putErr)
+			}
 		}
 
 		// Queue-drain defer — registered BEFORE releaseTurnSlot so it runs
@@ -4680,7 +4781,21 @@ func main() {
 			go runInboundTurn(ctx, sessionID, latest.SenderID, latest.Text, latest.EventID, pendingTurnCreatedAt(latest), replyFn, latest.AgentID, turnToolConstraints{ToolProfile: latest.ToolProfile, EnabledTools: append([]string(nil), latest.EnabledTools...)}, nextHandoffToken, inboundTurnMeta{})
 		}()
 
-		defer releaseTurnSlot()
+		var offTurnCompact func()
+		defer func() {
+			releaseTurnSlot()
+			if offTurnCompact != nil && nextHandoffToken == 0 && compactionCtx.Err() == nil {
+				agentRunMu.Lock()
+				if !agentRunClosed {
+					agentRunWG.Add(1)
+					go func() {
+						defer agentRunWG.Done()
+						offTurnCompact()
+					}()
+				}
+				agentRunMu.Unlock()
+			}
+		}()
 		defer func() {
 			if sessionDMQ.Len() > 0 || steeringMailboxLen(steeringMailboxes, sessionID) > 0 {
 				nextHandoffToken = turnHandoffs.Reserve(sessionID)
@@ -4788,86 +4903,12 @@ func main() {
 		}
 
 		turnContext, surfacedFileMemory, memoryRecallSample := buildDynamicMemoryRecallContext(turnCtx, memoryIndex, scopeCtx, sessionID, combinedText, workspaceDirForAgent(configState.Get(), activeAgentID), sessionStore, 0)
+		turnContext = joinPromptSections(turnContext, standingIntentPrompt(memoryIndex, memory.IntentScope{Agent: activeAgentID, Conversation: sessionID, Sender: senderID}, eventID, combinedText))
 		// Inject structured task state for context rehydration.
 		if taskCtx := buildTaskStateContextBlock(sessionStore, sessionID); taskCtx != "" {
 			turnContext = joinPromptSections(turnContext, taskCtx)
 		}
 		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID))
-		// turnHistory carries prior conversation turns for multi-turn LLM context.
-		var turnHistory []agent.ConversationMessage
-		if controlContextEngine != nil {
-			maxCtxTokens := 100_000
-			if activeAgentID != "" {
-				for _, ac := range configState.Get().Agents {
-					if ac.ID == activeAgentID && ac.MaxContextTokens > 0 {
-						maxCtxTokens = ac.MaxContextTokens
-						break
-					}
-				}
-			}
-			assembled, asmErr := assembleContextWithTurnSpan(turnCtx, controlContextEngine, sessionID, maxCtxTokens, "initial")
-			if asmErr == nil {
-				threshold := int(float64(maxCtxTokens) * 0.80)
-				if assembled.EstimatedTokens > 0 && threshold > 0 && assembled.EstimatedTokens > threshold {
-					// Circuit breaker: skip compaction after too many consecutive failures.
-					if controlAutoCompactState.ShouldSkipCompaction(sessionID) {
-						log.Printf("context engine auto-compact circuit-breaker open session=%s failures=%d", sessionID, controlAutoCompactState.ConsecutiveFailures(sessionID))
-					} else {
-						compacted := false
-						flushOutcome, flushErr := ensureSessionMemoryCurrent(turnCtx, configState.Get(), sessionID, sessionStore)
-						if flushErr != nil {
-							log.Printf("context engine auto-compact skipped session=%s session_memory_err=%v", sessionID, flushErr)
-							controlAutoCompactState.RecordFailure(sessionID)
-						} else {
-							// Try LLM-free session memory compaction first.
-							smCR, smOK := trySessionMemoryCompact(turnCtx, controlContextEngine, sessionID, flushOutcome.Path, sessionMemoryLastEntryID(sessionStore, sessionID))
-							if smOK {
-								recordSessionCompaction(sessionStore, sessionID, true, time.Now())
-								log.Printf("context engine auto-compact (session-memory) session=%s tokens_before=%d tokens_after=%d", sessionID, smCR.TokensBefore, smCR.TokensAfter)
-								assembled, _ = assembleContextWithTurnSpan(turnCtx, controlContextEngine, sessionID, maxCtxTokens, "after_session_memory_compact")
-								compacted = true
-								runPostCompactCleanup(sessionID)
-							} else if cr, cErr := controlContextEngine.Compact(turnCtx, sessionID); cErr == nil && cr.Compacted {
-								// Fall back to regular compaction.
-								recordSessionCompaction(sessionStore, sessionID, strings.TrimSpace(flushOutcome.Path) != "", time.Now())
-								log.Printf("context engine auto-compact session=%s tokens_before=%d tokens_after=%d", sessionID, cr.TokensBefore, cr.TokensAfter)
-								assembled, _ = assembleContextWithTurnSpan(turnCtx, controlContextEngine, sessionID, maxCtxTokens, "after_compact")
-								compacted = true
-								runPostCompactCleanup(sessionID)
-							}
-						}
-						if compacted {
-							controlAutoCompactState.RecordSuccess(sessionID)
-						} else if flushErr == nil {
-							controlAutoCompactState.RecordFailure(sessionID)
-						}
-					}
-				}
-				if assembled.SystemPromptAddition != "" {
-					turnContext = joinPromptSections(turnContext, assembled.SystemPromptAddition)
-				}
-				// Convert assembled.Messages → turn.History.
-				// Exclude the last message if it is the current user turn (just ingested)
-				// to avoid duplication with turn.UserText.
-				msgs := assembled.Messages
-				if n := len(msgs); n > 0 {
-					last := msgs[n-1]
-					if last.Role == "user" && strings.TrimSpace(last.Content) == strings.TrimSpace(combinedText) {
-						msgs = msgs[:n-1]
-					}
-				}
-				for _, m := range msgs {
-					cm := conversationMessageFromContext(m)
-					turnHistory = append(turnHistory, cm)
-				}
-				if len(turnHistory) > 0 {
-					log.Printf("context engine history session=%s messages=%d", sessionID, len(turnHistory))
-				}
-			} else {
-				log.Printf("context engine assemble session=%s err=%v", sessionID, asmErr)
-			}
-		}
-
 		// Inject Nostr message metadata block (if available).
 		if meta.renderedBlock != "" {
 			turnContext = joinPromptSections(turnContext, meta.renderedBlock)
@@ -4882,13 +4923,13 @@ func main() {
 		activeRuntime := agentRegistry.Get(activeAgentID)
 		activeRuntime, turnExecutor, baseTurnTools := resolveAgentTurnToolSurface(turnCtx, configState.Get(), docsRepo, sessionID, activeAgentID, activeRuntime, tools, constraints)
 
-		sessionThinkingLevel := ""
-		if sessionStore != nil {
-			if se, ok := sessionStore.Get(sessionID); ok {
-				sessionThinkingLevel = strings.TrimSpace(se.ThinkingLevel)
-			}
+		sessionSettings := sessionRuntimeSettings(sessionStore, sessionID)
+		activeRuntime, pinnedModel, pinErr := sessionCredentials.withPin(activeRuntime, configState.Get(), activeAgentID, sessionSettings)
+		if pinErr != nil {
+			activeRuntime = sessionPinErrorRuntime{pinErr}
 		}
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
+			WorkingDir:           sessionPromptWorkingDir(sessionStore, sessionID),
 			Config:               configState.Get(),
 			SessionID:            sessionID,
 			AgentID:              activeAgentID,
@@ -4898,10 +4939,51 @@ func main() {
 			StaticSystemPrompt:   staticSystemPrompt,
 			Context:              turnContext,
 			Tools:                baseTurnTools,
-			SessionThinkingLevel: sessionThinkingLevel,
+			SessionThinkingLevel: sessionSettings.ThinkingLevel,
+			SessionModel:         pinnedModel,
 		})
 		staticSystemPrompt = promptEnvelope.StaticSystemPrompt
 		turnContext = promptEnvelope.Context
+		inlineTools, deferredTools := partitionTurnTools(turnExecutor, promptEnvelope.ContextWindowTokens)
+		var admittedTurn agent.Turn
+		var turnHistory []agent.ConversationMessage
+		{
+			probe := agent.Turn{SessionID: sessionID, TurnID: eventID, StaticSystemPrompt: staticSystemPrompt, Context: turnContext, UserText: combinedText, Tools: inlineTools, ContextWindowTokens: promptEnvelope.ContextWindowTokens}
+			if runtime, ok := activeRuntime.(interface{ PrepareContextBudget(*agent.Turn) }); ok {
+				runtime.PrepareContextBudget(&probe)
+			}
+			projected, err := admitConversation(turnCtx, controlContextEngine, sessionID, entryID, probe, func(turn *agent.Turn) error {
+				return preparePluginTurn(turnCtx, controlHookInvoker, activeAgentID, turn)
+			}, func(budget ctxengine.ContextBudget) error {
+				if controlAutoCompactState.ShouldSkipCompaction(sessionID) {
+					return fmt.Errorf("compaction circuit breaker open")
+				}
+				result, err := compactConversation(turnCtx, controlContextEngine, configState.Get(), sessionStore, transcriptRepo, sessionID, budget, controlHookInvoker, true)
+				if err != nil || !result.Compacted {
+					controlAutoCompactState.RecordFailure(sessionID)
+					if err != nil {
+						return err
+					}
+					return fmt.Errorf("no compactable history")
+				}
+				controlAutoCompactState.RecordSuccess(sessionID)
+				runPostCompactCleanup(sessionID)
+				return nil
+			})
+			if err != nil {
+				log.Printf("context admission session=%s err=%v", sessionID, err)
+				if replyFn != nil && turnCtx.Err() == nil {
+					message := "This request could not fit without losing conversation history. Try /compact, a shorter message, or a new session."
+					if errors.Is(err, errPluginTurnRejected) {
+						message = err.Error()
+					}
+					_ = replyFn(turnCtx, message)
+				}
+				return
+			}
+			admittedTurn = projected
+			turnContext, turnHistory = projected.Context, projected.History
+		}
 
 		lastActivityAt := time.Now().UnixMilli()
 		wsEmitter.Emit(gatewayws.EventAgentStatus, gatewayws.AgentStatusPayload{
@@ -4943,25 +5025,11 @@ func main() {
 		var turnResult agent.TurnResult
 		var turnErr error
 		turnStartedAt := time.Now()
-		// Resolve thinking budget: per-agent ThinkingLevel takes precedence,
-		// then the session-level Thinking bool (defaults to medium: 10 000 tokens).
-		var thinkingBudget int
-		if sessionStore != nil {
-			if se, ok := sessionStore.Get(sessionID); ok {
-				if se.ThinkingLevel != "" {
-					thinkingBudget = thinkingLevelToBudget(se.ThinkingLevel)
-				} else if se.Thinking {
-					thinkingBudget = thinkingLevelToBudget("medium")
-				}
-			}
-		}
+		reasoning := sessionReasoningPolicy(configState.Get(), activeAgentID, sessionSettings)
 		var maxAgenticIterations int
 		var planningOnlyContinuation bool
 		for _, ac := range configState.Get().Agents {
 			if ac.ID == activeAgentID {
-				if ac.ThinkingLevel != "" {
-					thinkingBudget = thinkingLevelToBudget(ac.ThinkingLevel)
-				}
 				maxAgenticIterations = ac.MaxAgenticIterations
 				planningOnlyContinuation = ac.PlanningOnlyContinuation
 				break
@@ -4982,7 +5050,6 @@ func main() {
 		// Partition tools into inline and deferred sets. Deferred tools are
 		// not sent with every API request — the model discovers them via
 		// tool_search when needed, saving context budget.
-		inlineTools, deferredTools := partitionTurnTools(turnExecutor, promptEnvelope.ContextWindowTokens)
 		if deferredTools != nil && deferredTools.Count() > 0 {
 			log.Printf("turn tools: %d inline, %d deferred (session=%s)",
 				len(inlineTools), deferredTools.Count(), sessionID)
@@ -5008,7 +5075,7 @@ func main() {
 			History:              turnHistory,
 			Tools:                inlineTools,
 			Executor:             turnExecutor, // canonical filtered turn tool pool
-			ThinkingBudget:       thinkingBudget,
+			Reasoning:            reasoning,
 			MaxAgenticIterations: maxAgenticIterations,
 			ToolEventSink:        toolLifecycleSinkWithActiveTools(activeTools, toolLifecyclePersistenceSink(sessionStore, sessionID, toolLifecycleEmitter(wsEmitter, activeAgentID))),
 			ContextWindowTokens:  promptEnvelope.ContextWindowTokens,
@@ -5018,19 +5085,16 @@ func main() {
 			DeferredTools:        deferredTools,
 		}
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
-		suppressStreamEnd := suppressStreamEnd
-		if sr, ok := activeRuntime.(agent.StreamingRuntime); ok {
-			projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
-			projection.Start()
-			baseTurn.RuntimeEventSink = projection.RuntimeEventSink()
-			if planningOnlyContinuation {
-				baseTurn.RuntimeEventSink = suppressStreamEnd(baseTurn.RuntimeEventSink)
-			}
-			turnResult, turnErr = sr.ProcessTurnStreaming(turnCtx, baseTurn, projection.LegacyDelta)
-		} else {
-			chatStream.Status(gatewayws.ChatPhaseStartingModel)
-			turnResult, turnErr = activeRuntime.ProcessTurn(turnCtx, baseTurn)
-		}
+		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
+		defer (targetedSteering{runs: chatCancels, sessions: sessionStore, sharing: sessionCoordinator, docs: docsRepo, transcripts: transcriptRepo, config: configState}).bind(turnCtx, &baseTurn, sessionID, sessionSettings.SessionID, eventID, activeAgentID)()
+		projection.Start()
+		toolMayHaveRun := trackTurnToolActivity(&baseTurn)
+		usage := &agent.UsageRecorder{}
+		usageCtx := agent.WithUsageRecorder(turnCtx, usage)
+		turnResult, turnErr = processTurnWithChatOutput(usageCtx, activeRuntime, baseTurn, projection)
+		defer func() {
+			recordTerminalUsage(ctx, transcriptRepo, sessionID, eventID, time.Now(), turnResult, turnErr, usage)
+		}()
 		if turnErr != nil {
 			stopHeartbeat()
 			if controlPresenceHeartbeat38 != nil {
@@ -5059,15 +5123,7 @@ func main() {
 				}
 				updateSessionTaskState(sessionStore, sessionID, partial.ToolTraces, partial.HistoryDelta, true)
 			}
-			if errors.Is(turnErr, context.Canceled) {
-				chatStream.Aborted(nil, turnErr.Error(), "canceled")
-			} else {
-				kind := gatewayws.ChatErrorUnknown
-				if errors.Is(turnErr, context.DeadlineExceeded) {
-					kind = gatewayws.ChatErrorTimeout
-				}
-				chatStream.Error(nil, turnErr.Error(), kind, gatewayws.ChatUsage(turnResult.Usage.InputTokens, turnResult.Usage.OutputTokens), string(turnResult.StopReason))
-			}
+			projection.Finish(turnResult, turnErr)
 			switch {
 			case errors.Is(turnErr, context.DeadlineExceeded):
 				log.Printf("agent turn timed out session=%s timeout_secs=%d", sessionID, turnTimeoutSecs)
@@ -5099,24 +5155,19 @@ func main() {
 
 		// ── Planning-only continuation ─────────────────────────────────────
 		planningOnlyContinuationUsed := false
-		if planningOnlyContinuation {
+		if planningOnlyContinuation && !toolMayHaveRun.Load() && len(turnResult.ToolTraces) == 0 {
 			commitState := agent.BuildCommitmentStateFromTraces(turnResult.ToolTraces)
 			if agent.ShouldRetryPlanningOnly(turnResult.Text, commitState, 0, 1) {
 				continuation := agent.BuildPlanningOnlyContinuation(baseTurn, turnResult.Text)
-				var continuationResult agent.TurnResult
-				var continuationErr error
-				if sr, ok := activeRuntime.(agent.StreamingRuntime); ok {
-					contProjection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
-					contProjection.Start()
-					continuation.RuntimeEventSink = contProjection.RuntimeEventSink()
-					continuation.RuntimeEventSink = suppressStreamEnd(continuation.RuntimeEventSink)
-					continuationResult, continuationErr = sr.ProcessTurnStreaming(turnCtx, continuation, contProjection.LegacyDelta)
-				} else {
-					continuationResult, continuationErr = activeRuntime.ProcessTurn(turnCtx, continuation)
-				}
+				projection.ResetAttempt()
+				continuationResult, continuationErr := processTurnWithChatOutput(usageCtx, activeRuntime, continuation, projection)
 				if continuationErr == nil {
 					planningOnlyContinuationUsed = true
 					turnResult = continuationResult
+				} else if turnCtx.Err() != nil {
+					turnErr = turnCtx.Err()
+					projection.Finish(continuationResult, turnErr)
+					return
 				} else {
 					log.Printf("planning-only continuation failed; falling back to original session=%s err=%v", sessionID, continuationErr)
 				}
@@ -5171,10 +5222,26 @@ func main() {
 		}
 		// Persist the full tool-call/tool-result history so future turns can
 		// see prior tool usage — fixes the "announce and forget" behaviour.
-		// The returned entry IDs are intentionally ignored (swarmstr-sxq0): a DM
-		// turn has no task-result record to link them to, unlike the ACP/task_runner
-		// paths which wire them into a TaskResultRef.
-		persistAndIngestTurnHistory(ctx, transcriptRepo, controlContextEngine, sessionID, eventID, turnResult.HistoryDelta, turnResultMetadataPtr(turnResult, nil))
+		entryIDs, committed := persistCommittedTurnHistory(ctx, transcriptRepo, controlContextEngine, sessionID, eventID, turnResult.HistoryDelta, turnResultMetadataPtr(turnResult, nil))
+		if committed && sessionStore != nil {
+			graph, _, _ := sessionStore.TranscriptGraph(sessionID)
+			if graph.ActiveLeafID == entryIDs[len(entryIDs)-1] {
+				committedTurn := admittedTurn
+				committedTurn.UserText = ""
+				committedTurn.History = nil
+				offTurnCompact = func() {
+					cfg := configState.Get()
+					result, err := compactCommittedConversation(compactionCtx, controlContextEngine, sessionStore, transcriptRepo, committedTurn, graph.Revision, controlHookInvoker, func() (sessionMemoryLifecycleOutcome, error) {
+						return ensureSessionMemoryCurrent(compactionCtx, cfg, sessionID, sessionStore)
+					})
+					if err == nil && result.Compacted {
+						runPostCompactCleanup(sessionID)
+					} else if err != nil && !errors.Is(err, state.ErrTranscriptRevisionConflict) && !errors.Is(err, ctxengine.ErrCompactionConflict) && compactionCtx.Err() == nil {
+						log.Printf("off-turn compaction session=%s: %v", sessionID, err)
+					}
+				}
+			}
+		}
 		// Session-memory runtime updates feed extraction thresholds and may be read
 		// by the next same-session turn, so keep this synchronous even in deferred mode.
 		sessionMemoryRuntime.ObserveTurn(configState.Get(), runtimeSessionMemoryGenerator{runtime: activeRuntime}, sessionID, activeAgentID, sessionMemoryWorkspaceDir(scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID)), resolveAgentContextWindow(configState.Get(), activeAgentID), turnResult.HistoryDelta)
@@ -5216,7 +5283,7 @@ func main() {
 		// The model turn is complete independently of downstream channel delivery.
 		// Emit the terminal chat state before hooks/reply transport so every run
 		// terminates even when delivery is suppressed, rejected, or fails.
-		chatStream.Final(gatewayws.ChatAssistantMessage(turnResult.Text), gatewayws.ChatUsage(turnResult.Usage.InputTokens, turnResult.Usage.OutputTokens), string(turnResult.StopReason), false)
+		projection.Finish(turnResult, nil)
 
 		if replyFn != nil {
 			sendSuppressed := false
@@ -5828,10 +5895,10 @@ func main() {
 			onboarding:         onboarding,
 			cronExecutorMu:     &controlCronExecutorMu,
 		},
-		runtimeConfig:  controlRuntimeConfig,
-		docsRepo:          docsRepo,
-		transcriptRepo:    transcriptRepo,
-		nostrRefResolver:  nostrRefResolver,
+		runtimeConfig:    controlRuntimeConfig,
+		docsRepo:         docsRepo,
+		transcriptRepo:   transcriptRepo,
+		nostrRefResolver: nostrRefResolver,
 		tasks: taskRuntimeServices{
 			store:         taskStore,
 			ledger:        taskLedger,
@@ -6396,6 +6463,9 @@ func main() {
 		rawHandle sdk.ChannelHandle,
 		queueSettings queueRuntimeSettings,
 	) (turnErr error) {
+		if memory.SessionForgotten(memoryIndex, sessionID) {
+			return memory.ErrSessionForgotten
+		}
 		// ── Session start hook (fires once per session) ───────────────────
 		if _, seen := seenChannelSessions.LoadOrStore(sessionID, struct{}{}); !seen {
 			fireHookEvent(controlServices.handlers.hooksMgr, "session:start", sessionID, map[string]any{
@@ -6449,6 +6519,11 @@ func main() {
 			return fmt.Errorf("no runtime for agent %s", activeAgentID)
 		}
 		activeRuntime, turnExecutor, turnTools := resolveAgentTurnToolSurface(turnCtx, configState.Get(), docsRepo, sessionID, activeAgentID, activeRuntime, tools, turnToolConstraints{})
+		sessionSettings := sessionRuntimeSettings(sessionStore, sessionID)
+		activeRuntime, pinnedModel, pinErr := sessionCredentials.withPin(activeRuntime, configState.Get(), activeAgentID, sessionSettings)
+		if pinErr != nil {
+			activeRuntime = sessionPinErrorRuntime{pinErr}
+		}
 
 		// Attach configurable timeouts to channel turn context.
 		turnCtx = toolbuiltin.WithTimeoutsConfig(turnCtx, configState.Get().Timeouts)
@@ -6497,15 +6572,18 @@ func main() {
 
 		// ── Run agent turn ──────────────────────────────────────────
 		promptEnvelope := buildTurnPromptEnvelope(turnPromptBuilderParams{
-			Config:             configState.Get(),
-			SessionID:          sessionID,
-			AgentID:            activeAgentID,
-			Channel:            "nostr",
-			SelfPubkey:         pubkey,
-			SelfNPub:           toolbuiltin.NostrNPubFromHex(pubkey),
-			StaticSystemPrompt: staticSystemPrompt,
-			Context:            turnContext,
-			Tools:              turnTools,
+			WorkingDir:           sessionPromptWorkingDir(sessionStore, sessionID),
+			Config:               configState.Get(),
+			SessionID:            sessionID,
+			AgentID:              activeAgentID,
+			Channel:              "nostr",
+			SelfPubkey:           pubkey,
+			SelfNPub:             toolbuiltin.NostrNPubFromHex(pubkey),
+			StaticSystemPrompt:   staticSystemPrompt,
+			Context:              turnContext,
+			Tools:                turnTools,
+			SessionModel:         pinnedModel,
+			SessionThinkingLevel: sessionSettings.ThinkingLevel,
 		})
 		var chMaxAgenticIterations int
 		for _, ac := range configState.Get().Agents {
@@ -6549,6 +6627,7 @@ func main() {
 			Tools:                chInlineTools,
 			Executor:             turnExecutor,
 			MaxAgenticIterations: chMaxAgenticIterations,
+			Reasoning:            sessionReasoningPolicy(configState.Get(), activeAgentID, sessionSettings),
 			ToolEventSink:        toolLifecycleSinkWithActiveTools(activeTools, toolLifecyclePersistenceSink(sessionStore, sessionID, toolLifecycleEmitter(wsEmitter, activeAgentID))),
 			ContextWindowTokens:  promptEnvelope.ContextWindowTokens,
 			HookInvoker:          controlHookInvoker,
@@ -6559,14 +6638,18 @@ func main() {
 		var turnResult agent.TurnResult
 		turnStartedAt := time.Now()
 		chatStream := gatewayws.NewChatStream(wsEmitter, eventID, sessionID, activeAgentID)
-		if sr, ok := activeRuntime.(agent.StreamingRuntime); ok {
-			projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
-			projection.Start()
-			chBaseTurn.RuntimeEventSink = projection.RuntimeEventSink()
-			turnResult, turnErr = sr.ProcessTurnStreaming(turnCtx, chBaseTurn, projection.LegacyDelta)
-		} else {
-			chatStream.Status(gatewayws.ChatPhaseStartingModel)
-			turnResult, turnErr = activeRuntime.ProcessTurn(turnCtx, chBaseTurn)
+		projection := gatewayws.NewRuntimeChatProjection(chatStream, wsEmitter, activeAgentID)
+		defer (targetedSteering{runs: chatCancels, sessions: sessionStore, sharing: sessionCoordinator, docs: docsRepo, transcripts: transcriptRepo, config: configState}).bind(turnCtx, &chBaseTurn, sessionID, sessionSettings.SessionID, eventID, activeAgentID)()
+		replyStream := newChannelReplyStream(turnCtx, handle, threadIDFromSessionID(sessionID), projection)
+		defer replyStream.discard(chID, sessionID)
+		projection.Start()
+		usage := &agent.UsageRecorder{}
+		turnResult, turnErr = processTurnWithChatOutput(agent.WithUsageRecorder(turnCtx, usage), activeRuntime, chBaseTurn, projection)
+		defer func() {
+			recordTerminalUsage(ctx, transcriptRepo, sessionID, eventID, time.Now(), turnResult, turnErr, usage)
+		}()
+		if turnErr == nil {
+			turnErr = turnCtx.Err()
 		}
 
 		stopTyping()
@@ -6605,15 +6688,10 @@ func main() {
 				}
 				updateSessionTaskState(sessionStore, sessionID, partial.ToolTraces, partial.HistoryDelta, true)
 			}
+			projection.Finish(turnResult, turnErr)
 			if errors.Is(turnErr, context.Canceled) {
-				chatStream.Aborted(nil, turnErr.Error(), "canceled")
 				log.Printf("channel agent aborted session=%s", sessionID)
 			} else {
-				kind := gatewayws.ChatErrorUnknown
-				if errors.Is(turnErr, context.DeadlineExceeded) {
-					kind = gatewayws.ChatErrorTimeout
-				}
-				chatStream.Error(nil, turnErr.Error(), kind, gatewayws.ChatUsage(turnResult.Usage.InputTokens, turnResult.Usage.OutputTokens), string(turnResult.StopReason))
 				log.Printf("channel agent error session=%s err=%v", sessionID, turnErr)
 			}
 			turnTelemetry := buildTurnTelemetry(eventID, turnStartedAt, time.Now(), turnResult, turnErr, false, "", "", "", false)
@@ -6622,7 +6700,7 @@ func main() {
 			return turnErr
 		}
 
-		chatStream.Final(gatewayws.ChatAssistantMessage(turnResult.Text), gatewayws.ChatUsage(turnResult.Usage.InputTokens, turnResult.Usage.OutputTokens), string(turnResult.StopReason), false)
+		projection.Finish(turnResult, nil)
 
 		inlineSteering := drainedSteering.Snapshot()
 		persistAndIngestInlineChannelSteering(ctx, docsRepo, transcriptRepo, controlServices.session.contextEngine, sessionID, chID, threadIDFromSessionID(sessionID), senderID, inlineSteering)
@@ -6650,6 +6728,7 @@ func main() {
 		mediaSent := false
 		mediaPath, isMedia := extractMediaOutputPath(turnResult.Text)
 		if isMedia {
+			replyStream.discard(chID, sessionID)
 			dispatch := dispatchChannelMediaReply(turnCtx, rawHandle, senderID, mediaPath)
 			if dispatch.err != nil {
 				log.Printf("channel media send error channel=%s session=%s path=%s err=%v", chID, sessionID, mediaPath, dispatch.err)
@@ -6699,7 +6778,7 @@ func main() {
 					receipt = &published
 				}
 			} else {
-				sendErr = handle.Send(turnCtx, outboundText)
+				sendErr = replyStream.sendText(turnCtx, handle, outboundText)
 			}
 			if sendErr != nil {
 				emitPluginMessageSent(turnCtx, pluginhooks.MessageSentEvent{ChannelID: chID, SenderID: activeAgentID, Recipient: senderID, Text: outboundText, SessionID: sessionID, AgentID: activeAgentID, Success: false, Error: sendErr.Error()})
@@ -6987,7 +7066,7 @@ func main() {
 	}
 
 	availableKinds := extensions.AvailableKinds()
-	channelAccounts := extensions.NewConfiguredAccountRuntime(ctx, configState.Get(), secretsStore, func(msg sdk.InboundChannelMessage) {
+	channelAccounts := extensions.NewConfiguredAccountRuntime(sdk.WithCommandRegistry(ctx, slashRouter), configState.Get(), secretsStore, func(msg sdk.InboundChannelMessage) {
 		// Pairing is accepted only for accounts/messages that prove direct-message
 		// scope. The helper revalidates latest config and emits only after the
 		// pending request is durably committed.
@@ -7037,6 +7116,11 @@ func main() {
 			}
 		}
 
+		if msg.LoadAttachment != nil || len(msg.Attachments) != 0 {
+			sessionID := channels.SessionIDForMessage(msg.ChannelID, msg.SenderID, msg.ThreadID)
+			workspace := workspaceDirForAgent(initialCfg, defaultAgentID(sessionRouter.Get(sessionID)))
+			msg.Text = stageChannelAttachments(ctx, workspace, msg)
+		}
 		key := channels.DebounceKeyWithThread(msg.ChannelID, msg.SenderID, msg.ThreadID)
 		if msg.EventID != "" {
 			channelEventIDsMu.Lock()
@@ -7101,8 +7185,10 @@ func main() {
 	defer controlBus.Close()
 
 	if gatewayWSAddr != "" {
-		wsMethods := append([]string{}, supportedMethods(configState.Get())...)
-		wsMethods = append(wsMethods, gatewayws.MethodEventsList, gatewayws.MethodEventsSubscribe, gatewayws.MethodEventsUnsubscribe)
+		wsMethods := gatewayWSMethods(configState.Get())
+		if meetingArchive != nil {
+			wsMethods = methods.WithMeetingTranscriptMethods(wsMethods)
+		}
 		wsDescriptors := methods.MethodDescriptors(wsMethods)
 		wsPath := strings.TrimSpace(gatewayWSPath)
 		if wsPath == "" {
@@ -7115,6 +7201,7 @@ func main() {
 			Methods:           wsMethods,
 			Events:            gatewayws.AllPushEvents,
 			MethodDescriptors: wsDescriptors,
+			ChatHistoryDelta:  true,
 			InternalMethodDescriptors: []gatewayprotocol.MethodDescriptor{
 				methods.MethodDescriptor(methods.MethodNodeRunnerInventoryUpdate),
 			},
@@ -7127,7 +7214,10 @@ func main() {
 			TrustedProxies:          trustedProxies,
 			AllowInsecureControlUI:  gatewayWSAllowInsecureControlUI,
 			ValidateDeviceToken:     gatewayDeviceTokenValidator(configState),
+			RequirePairedNodes:      true,
+			RedeemBootstrapToken:    gatewayBootstrapRedeemer(configState, docsRepo),
 			OnDisconnect: func(disconnectCtx context.Context, info gatewayws.ConnectionInfo) {
+				sessionFileGrants.Drop(info.ID)
 				if controlTerminalManager != nil {
 					controlTerminalManager.DropConnection(info.ID)
 				}
@@ -7152,26 +7242,22 @@ func main() {
 			},
 			StaticHandler: webui.Handler(wsPath, gatewayWSToken),
 			ExtraHandlers: map[string]http.Handler{
+				artifactspkg.SessionFileGrantPrefix: &sessionFileGrants,
 				// Board widget frame host: view-ticket-authorized, sandboxed
 				// widget HTML (internal/gateway/board/framehost.go).
 				boardpkg.HTTPPathPrefix: boardpkg.NewFrameHandler(controlBoardStore),
+				editoracp.OperatorPath:  editorACPHandler(ctx, gatewayWSToken, configState, docsRepo, controlToolRegistry, memoryIndex),
 			},
-			HandleRequest: func(ctx context.Context, req gatewayprotocol.RequestFrame) (any, *gatewayprotocol.ErrorShape) {
-				principal, _ := gatewayws.PrincipalFromContext(ctx)
-				res, err := handleControlRPCRequest(ctx, gatewayControlRPCInbound(principal, req), bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)
-				if err != nil {
-					return nil, mapGatewayWSError(err)
-				}
-				if strings.TrimSpace(res.Error) != "" {
-					return nil, gatewayprotocol.NewError(gatewayprotocol.ErrorCodeUnavailable, res.Error, nil)
-				}
-				return res.Result, nil
-			},
+			HandleRequest: nativeNodeGateway(nodeInvocations, configState, meetingTranscriptGateway(meetingArchive, gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
+				return handleControlRPCRequest(ctx, in, bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)
+			}))),
 		})
 		if err != nil {
 			log.Fatalf("start gateway ws runtime: %v", err)
 		}
+		log.Printf("gateway websocket listening on %s", wsRuntime.Addr())
 		sessionCoordinator.SetBroadcaster(wsRuntime.Broadcast)
+		pluginApprovalLedger.SetTransitionPublisher(publishPluginApprovalTransition(wsRuntime.Broadcast))
 		wsEmitter = newObservedEventEmitter(gatewayws.NewRuntimeEmitter(wsRuntime), eventBuffer)
 		setControlWSEmitter(wsEmitter)
 		// WS-A/A7: PTY terminal sessions stream output to the owning connection.
@@ -7188,6 +7274,20 @@ func main() {
 		controlWorktrees = worktreespkg.NewService(filepath.Join(workspace.ResolveWorkspaceDir(configState.Get(), ""), ".metiq", "worktrees"))
 	}
 
+	outboxCtx, cancelOutbox := context.WithCancel(ctx)
+	outboxDone := make(chan struct{})
+	go func() {
+		defer close(outboxDone)
+		docsRepo.RunSessionOutbox(outboxCtx, sessionCoordinator.BroadcastSessionChange, func(err error) { log.Printf("session outbox: %v", err) })
+	}()
+	defer func() { cancelOutbox(); <-outboxDone }()
+
+	stopRemoteChat, remoteChatErr := startRemoteChat(ctx, controlServices.relay.keyer, docsRepo)
+	if remoteChatErr != nil {
+		log.Printf("remote chat not started: %v", remoteChatErr)
+	} else {
+		defer stopRemoteChat()
+	}
 	controlConfigFilePath = configFilePath
 	controlServices.handlers.configFilePath = configFilePath
 	// Baseline for hot-reload agent-runtime diffing (swarmstr-v2uq).
@@ -7197,6 +7297,7 @@ func main() {
 	// config mutation. Disk persistence is handled before successful Set() calls
 	// in mutation paths so callers do not observe success when write-back fails.
 	configState.SetOnChange(func(doc state.ConfigDoc) {
+		memoryMaintenanceChanges.Notify()
 		channels.ConfigureChannelAccounts(doc.NostrChannels)
 		// Bump prompt section cache generation so next prompt build recomputes.
 		bumpPromptConfigGeneration()
@@ -8049,6 +8150,9 @@ func main() {
 		if err != nil {
 			return nil, err
 		}
+		if res.Error != "" {
+			return nil, errors.New(res.Error)
+		}
 		return res.Result, nil
 	}
 	controlServices.handlers.cronExecutorMu.Unlock()
@@ -8093,25 +8197,18 @@ func main() {
 					started := time.Now()
 					jobCtx, cancel := context.WithTimeout(ctx, cfgTimeouts.CronJobExec(configState.Get().CronCfg))
 					defer cancel()
-					_, execErr := func() (any, error) {
-						controlServices.handlers.cronExecutorMu.RLock()
-						exec := controlCronExecutor
-						controlServices.handlers.cronExecutorMu.RUnlock()
-						if exec == nil {
-							return nil, fmt.Errorf("cron executor not ready")
-						}
-						return exec(jobCtx, jobCopy.Method, jobCopy.Params)
-					}()
-					status := "ok"
+					controlServices.handlers.cronExecutorMu.RLock()
+					exec := controlCronExecutor
+					controlServices.handlers.cronExecutorMu.RUnlock()
+					run, execErr := executeRetainedCronRun(ctx, jobCtx, controlServices.session.cronJobs, docsRepo, transcriptRepo, controlAgentJobs, jobCopy, exec)
 					if execErr != nil {
-						status = "error"
 						log.Printf("cron job %s (%s) failed: %v", jobCopy.ID, jobCopy.Method, execErr)
 					}
-					controlServices.session.cronJobs.RecordRun(jobCopy.ID, status, time.Since(started).Milliseconds())
+
 					emitControlWSEvent(gatewayws.EventCronResult, gatewayws.CronResultPayload{
 						TS:         time.Now().UnixMilli(),
 						JobID:      jobCopy.ID,
-						Succeeded:  status == "ok",
+						Succeeded:  run.Status == "ok" && execErr == nil,
 						DurationMS: time.Since(started).Milliseconds(),
 					})
 				}()
@@ -8521,6 +8618,8 @@ func handleControlRPCRequest(
 		taskService:       svc.tasks.service,
 		transcriptRepo:    transcriptRepo,
 		memoryIndex:       memoryIndex,
+		memoryProjection:  controlMemoryProjection,
+		memoryArchiveDir:  defaultSessionArchiveDir(),
 		configState:       configState,
 		tools:             tools,
 		pluginMgr:         pluginMgr,
@@ -8729,7 +8828,7 @@ func handleACPMessage(
 			prepared.Turn.Tools = turnTools
 			prepared.Turn.Executor = turnExecutor
 			prepared.Turn.ToolEventSink = toolLifecyclePersistenceSink(controlServices.session.sessionStore, sessionID, toolLifecycleEmitter(runtimeEventEmitterFunc(emitControlWSEvent), agentID))
-			prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: sessionID, AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
+			prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: sessionID, WorkingDir: sessionPromptWorkingDir(controlServices.session.sessionStore, sessionID), AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: turnTools})
 			prepared.Turn.TurnID = msg.TaskID
 			if len(seedHistory) > 0 {
 				mergedHistory := make([]agent.ConversationMessage, 0, len(prepared.Turn.History)+len(seedHistory))
@@ -9122,7 +9221,7 @@ func autoResolveProviderOverride(model string, providers map[string]state.Provid
 	}
 	// Also scan for any entry with a matching family prefix in its key.
 	for key, pe := range providers {
-		if strings.HasPrefix(strings.ToLower(key), family) {
+		if pe.ProviderID == "" && strings.HasPrefix(strings.ToLower(key), family) {
 			return providerOverrideForEntry(key, pe)
 		}
 	}
@@ -9290,7 +9389,9 @@ func preprocessAttachments(ctx context.Context, text string, atts []methods.Atta
 				continue
 			}
 			if extracted != "" {
-				text += "\n[PDF content]:\n" + extracted
+				text += "\n" + agent.WrapExternalPromptData(extracted, agent.ExternalPromptDataOptions{
+					Source: agent.ExternalContentSourceDocument, Label: "PDF attachment", IncludeWarning: true,
+				})
 			}
 
 		case ma.IsImage():
@@ -9415,26 +9516,14 @@ func persistToolTraces(
 			Unix:      nowUnix,
 			Meta:      meta,
 		}
+		if receipt := trace.FileReceipt; receipt != nil && trace.Error == "" {
+			entry.FileWorkspaceRoot, entry.FileWorkspaceName = receipt.Root, receipt.Name
+		}
 		if _, err := transcriptRepo.PutEntry(ctx, entry); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
-}
-
-// suppressStreamEnd wraps a RuntimeEventSink to drop RuntimeEventStreamEnd events.
-// Used in the planning-only continuation path to prevent the first turn's
-// stream-end from terminating the shared chatStream before the continuation resolves.
-func suppressStreamEnd(sink agent.RuntimeEventSink) agent.RuntimeEventSink {
-	if sink == nil {
-		return nil
-	}
-	return func(evt agent.RuntimeEvent) {
-		if evt.Type == agent.RuntimeEventStreamEnd {
-			return
-		}
-		sink(evt)
-	}
 }
 
 func mediaGenerationOutputDir(cfg state.ConfigDoc, kind string) string {

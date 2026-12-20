@@ -160,6 +160,7 @@ func (s *SlackPlugin) Connect(
 		signingSecret:  strings.TrimSpace(signingSecret),
 		defaultBlocks:  defaultBlocks,
 		onMessage:      onMessage,
+		seenMessages:   channels.NewSeenCache(),
 		done:           make(chan struct{}),
 		restScheduler:  channels.NewRESTScheduler(1, 1),
 	}
@@ -197,6 +198,7 @@ func HandleWebhook(channelID string, w http.ResponseWriter, r *http.Request) {
 const slackAPIBase = "https://slack.com/api"
 
 type slackBot struct {
+	seenMessages   *channels.SeenCache
 	mu             sync.Mutex
 	channelID      string
 	token          string
@@ -376,6 +378,15 @@ func (b *slackBot) RemoveReaction(ctx context.Context, eventID, emoji string) er
 }
 
 // ─── EditHandle ──────────────────────────────────────────────────────────────
+
+// DraftTextLimit is a conservative single-edit budget. Configured root blocks
+// change the normal delivery shape, while the thread sender is text-only.
+func (b *slackBot) DraftTextLimit(threadID string) int {
+	if threadID == "" && len(b.defaultBlocks) != 0 {
+		return 0
+	}
+	return 4000
+}
 
 // EditMessage updates the text of a previously sent Slack message.
 // eventID must be of the form "slack-{ts}".
@@ -615,6 +626,9 @@ func (b *slackBot) processSlackEvent(event slackEvent) {
 		return
 	}
 	if text == "" && mediaURL == "" {
+		return
+	}
+	if event.Ts != "" && b.seenMessages != nil && b.seenMessages.Add(event.Ts) {
 		return
 	}
 	rawThreadID := strings.TrimSpace(event.ThreadTS)

@@ -10,6 +10,8 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 
+	"metiq/internal/nostr/relaypool"
+
 	"metiq/internal/nostr/nip66"
 )
 
@@ -371,57 +373,16 @@ func ProbeRelayREQ(ctx context.Context, relayURL string) RelayHealthResult {
 		return fail(fmt.Errorf("relay URL is empty"))
 	}
 
-	relay, err := nostr.RelayConnect(ctx, relayURL, nostr.RelayOptions{})
+	pool := relaypool.NewPool()
+	defer pool.Close("health probe complete")
+	err := pool.FetchRelay(ctx, relayURL, nostr.Filter{
+		Kinds: []nostr.Kind{1}, Since: nostr.Now(), Limit: 1,
+	}, func(nostr.Event) bool { return false })
 	if err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("relay health-check subscription ended before response: %w", err))
 	}
-	defer relay.Close()
+	return RelayHealthResult{URL: relayURL, Reachable: true, Latency: time.Since(start)}
 
-	maxWaitForEOSE := 5 * time.Second
-	if deadline, ok := ctx.Deadline(); ok {
-		if remaining := time.Until(deadline) - 250*time.Millisecond; remaining > 0 && remaining < maxWaitForEOSE {
-			maxWaitForEOSE = remaining
-		}
-	}
-
-	sub, err := relay.Subscribe(ctx, nostr.Filter{
-		Kinds: []nostr.Kind{1},
-		Since: nostr.Timestamp(time.Now().Unix()),
-		Limit: 1,
-	}, nostr.SubscriptionOptions{
-		Label:          "relay-health",
-		MaxWaitForEOSE: maxWaitForEOSE,
-	})
-	if err != nil {
-		return fail(fmt.Errorf("relay subscription failed: %w", err))
-	}
-	defer sub.Unsub()
-
-	for {
-		select {
-		case _, ok := <-sub.Events:
-			if !ok {
-				return fail(fmt.Errorf("relay health-check event stream ended before response"))
-			}
-			return RelayHealthResult{URL: relayURL, Reachable: true, Latency: time.Since(start)}
-		case <-sub.EndOfStoredEvents:
-			return RelayHealthResult{URL: relayURL, Reachable: true, Latency: time.Since(start)}
-		case reason := <-sub.ClosedReason:
-			reason = strings.TrimSpace(reason)
-			if reason == "" {
-				return fail(fmt.Errorf("relay closed health-check subscription"))
-			}
-			return fail(fmt.Errorf("relay closed health-check subscription: %s", reason))
-		case <-sub.Context.Done():
-			if err := ctx.Err(); err != nil {
-				return fail(err)
-			}
-			if err := relay.ConnectionError; err != nil {
-				return fail(err)
-			}
-			return fail(fmt.Errorf("relay health-check subscription ended before response"))
-		}
-	}
 }
 
 func normalizeRelayURLs(relays []string) []string {

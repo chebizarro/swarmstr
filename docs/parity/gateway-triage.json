@@ -1,74 +1,168 @@
 {
   "schema_version": 1,
-  "category_values": ["implement", "accepted-deviation", "implemented-native-equivalent", "defer"],
+  "category_values": [
+    "implement",
+    "accepted-deviation",
+    "implemented-native-equivalent",
+    "defer"
+  ],
   "notes": "Every advertised OpenClaw gateway method is classified by its leading method group, with explicit method_equivalents for fully implemented Metiq-native shapes that intentionally do not provide OpenClaw client compatibility. 'implement' includes methods already present in Metiq and methods assigned to a future workstream; this file does not implement those methods.",
   "groups": [
     {
       "id": "core-runtime",
-      "prefixes": ["agent", "agents", "audit", "commands", "config", "diagnostics", "gateway", "health", "last-heartbeat", "logs", "models", "secrets", "send", "set-heartbeats", "status", "system", "system-event", "system-presence", "tasks", "tools", "update", "usage", "wake", "wizard"],
+      "prefixes": [
+        "agent",
+        "agents",
+        "audit",
+        "commands",
+        "config",
+        "diagnostics",
+        "gateway",
+        "health",
+        "last-heartbeat",
+        "logs",
+        "models",
+        "secrets",
+        "send",
+        "set-heartbeats",
+        "status",
+        "system",
+        "system-event",
+        "system-presence",
+        "tools",
+        "update",
+        "usage",
+        "wake",
+        "wizard",
+        "backup",
+        "debugProxy",
+        "storage",
+        "systems",
+        "transcripts"
+      ],
       "category": "implement",
       "workstream": "WS-A/core",
       "rationale": "Core operator/runtime methods are part of the supported or planned Metiq control surface; gaps remain backlog rather than accepted incompatibilities."
     },
     {
       "id": "sessions-chat-v4",
-      "prefixes": ["approval", "chat", "session", "sessions", "ui"],
+      "prefixes": [
+        "approval",
+        "chat",
+        "session",
+        "sessions",
+        "ui",
+        "canvas",
+        "computer"
+      ],
       "category": "implement",
       "workstream": "WS-A",
       "rationale": "Session lifecycle, collaboration, approvals, and protocol-v4 chat are the primary WS-A parity target."
     },
     {
       "id": "gateway-lifecycle",
-      "prefixes": ["channels", "cron", "device", "exec", "node"],
+      "prefixes": [
+        "channels",
+        "cron",
+        "device",
+        "exec",
+        "node"
+      ],
       "category": "implement",
       "workstream": "WS-A",
       "rationale": "Channel lifecycle, cron, approvals, and node/device management map to WS-A items A3 and A5-A8."
     },
     {
       "id": "memory-health",
-      "prefixes": ["doctor", "memory", "migrations"],
+      "prefixes": [
+        "doctor",
+        "memory",
+        "migrations"
+      ],
       "category": "implement",
       "workstream": "WS-C",
       "rationale": "Memory diagnostics and migration controls align with the existing memory subsystem and WS-C lifecycle work."
     },
     {
       "id": "plugin-skill-security",
-      "prefixes": ["hooks", "plugin", "plugins", "skills"],
+      "prefixes": [
+        "hooks",
+        "plugin",
+        "plugins",
+        "skills",
+        "catalog",
+        "templates",
+        "toolUsage",
+        "webSearch"
+      ],
       "category": "implement",
       "workstream": "WS-G",
       "rationale": "Plugin approvals, package lifecycle, and skill curation belong to the WS-G platform/security roadmap."
     },
     {
       "id": "media-and-messaging",
-      "prefixes": ["message", "talk", "tts", "voicewake"],
+      "prefixes": [
+        "message",
+        "talk",
+        "tts",
+        "voicewake",
+        "mentions",
+        "presence"
+      ],
       "category": "implement",
       "workstream": "WS-D/runtime",
       "rationale": "Messaging and media methods extend existing channel, voice, and TTS capabilities rather than defining an incompatible product boundary."
     },
     {
       "id": "nostr-user-identity",
-      "prefixes": ["users"],
+      "prefixes": [
+        "users"
+      ],
       "category": "implement",
       "workstream": "Nostr identity",
       "rationale": "Metiq implements durable profiles, preferences, and configured role metadata keyed by authenticated Nostr pubkey; email-primary account semantics remain an explicit identity adaptation."
     },
     {
       "id": "product-specific-host-surfaces",
-      "prefixes": ["desktop", "portal", "progressCard", "projects", "push", "worker"],
+      "prefixes": [
+        "desktop",
+        "portal",
+        "progressCard",
+        "projects",
+        "push",
+        "worker",
+        "openclawId",
+        "themes"
+      ],
       "category": "accepted-deviation",
       "workstream": "none",
       "rationale": "Browser push, hosted projects/GitHub, desktop workers, portals, and progress cards depend on OpenClaw product runtimes that Metiq does not own; Nostr notifications, operator-managed repositories/worktrees, durable tasks, and the Metiq Web UI are the supported boundaries."
     },
     {
       "id": "openclaw-branded-control-ui",
-      "prefixes": ["controlUi", "openclaw"],
+      "prefixes": [
+        "controlUi",
+        "openclaw"
+      ],
       "category": "accepted-deviation",
       "workstream": "none",
       "rationale": "These methods are OpenClaw-branded editor/setup or Control UI integrations; Metiq exposes its own Web UI and migration surfaces instead."
     },
     {
       "id": "workspace-interactive-surfaces-a7",
-      "prefixes": ["artifacts", "attach", "board", "conversations", "environments", "fs", "mcp", "question", "taskSuggestions", "terminal", "worktrees"],
+      "prefixes": [
+        "artifacts",
+        "attach",
+        "board",
+        "conversations",
+        "environments",
+        "fs",
+        "mcp",
+        "question",
+        "taskSuggestions",
+        "terminal",
+        "worktrees"
+      ],
       "category": "implement",
       "workstream": "WS-A/A7",
       "rationale": "Terminal PTY sessions (including the attach/list/text/upload helpers), attach.* MCP-loopback grants, workspace-rooted fs.listDir, the git worktree lifecycle, the per-session board store (including the view-ticket surface and sandboxed frame host), gateway conversations, the durable question.* operator-question lifecycle, the ephemeral taskSuggestions.* registry, and the mcp.app.* MCP-App view surface are implemented as WS-native gateway surfaces in the A7 pass."
@@ -124,7 +218,28 @@
     "openclaw.setup.prepare.start": "setup.prepare.start",
     "openclaw.setup.verify": "setup.verify"
   },
+  "method_categories": {
+    "chat.inject": "accepted-deviation",
+    "exec.approvals.native.commit": "defer"
+  },
   "method_notes": {
+    "transcripts.list": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
+    "transcripts.get": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
+    "transcripts.export": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
+    "transcripts.status": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
+    "cron.history": "Pages an exact retained native agent execution by runId or runAtMs, never the entire shared session. Non-chat and legacy runs have no transcript binding.",
+    "memory.get": "Version-2 exact metiq provider references over stored records; foreign, stale and unsupported fragments do not fall back to another source. Private content requires admin on shared gateways.",
+    "memory.status": "Version-2 memory provider health; authenticated operator, no private record data.",
+    "chat.pendingInputs.dismiss": "Session-write and physical-session fenced dismissal. Rejects live queued inputs; does not reveal another caller’s inputs.",
+    "chat.steerNow": "Controls a caller-owned admitted steering input by its client run ID. Only a fully interruptible native tool batch is cancelled; the parent run continues.",
+    "sessions.steerTarget": "Opt-in lookup of a unique current physical session and steerable active run, or null.",
+    "sessions.steerActive": "Opt-in, exact target and durable idempotent mailbox receipt; consumes at a native model boundary, never transfers to a later run.",
+    "cron.acknowledgeFailure": "Durably advances the authenticated profile dismissal for an exact failure, or adopts the current mark.",
+    "chat.pendingInputs.own": "Lists, recovers, or bulk-dismisses only the caller’s retired inputs, including after access revocation. No standalone recover RPC at the pin.",
+    "device.pair.code": "Metiq D8 native issuance shape: an authorized operator selects scopes and receives a single-use, ten-minute bootstrap credential. The pinned upstream hidden RPC instead signals or decides a pending short-code request; the wire contracts are not interchangeable.",
+    "chat.inject": "Intentionally unadvertised: the hidden upstream injection path bypasses Metiq's authenticated Nostr/session ingress and its event-driven routing and admission rules.",
+    "exec.approvals.native.commit": "Deferred to 7.3/6.2. At the pinned revision this admin method fences the current execution state owner with expectedOwnerId, validates current policy or approval provenance, and atomically commits matched-rule usage and any allow-always grants before returning authorized:true. It is not exec.approval.resolve or a native client acknowledgment.",
+    "sessions.patchMany": "Atomic presentation metadata updates and request-order outcomes on the SQLite session authority. Unlike the pinned OpenClaw API, any failed fence aborts the entire batch. Unsupported mutation fields and relay-only backends fail closed; committed revisions are delivered by the outbox.",
     "openclaw.setup.detect": "Metiq-native equivalent (swarmstr-nuqy; intentionally not OpenClaw-client-compatible): inspects durable pre-identity onboarding, identity, preparation, verification, and activation readiness state.",
     "openclaw.setup.activate": "Metiq-native equivalent (swarmstr-nuqy; intentionally not OpenClaw-client-compatible): atomically commits bootstrap/live config, enables normal work acceptance, and permanently seals the setup window.",
     "openclaw.setup.auth.start": "Metiq-native equivalent (swarmstr-nuqy; intentionally not OpenClaw-client-compatible): provisions a Nostr identity by generated keypair, imported nsec, or paired NIP-46 signer.",

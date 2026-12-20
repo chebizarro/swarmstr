@@ -745,6 +745,7 @@ footer.drag-over { outline: 2px dashed var(--info); outline-offset: -0.35rem; }
   <div class="main">
     <div id="messages"></div>
     <footer>
+      <details id="chat-operator"><summary>Session files, reactions and steering</summary><div id="chat-operator-body"></div></details>
       <div class="run-controls" aria-label="Run controls">
         <button class="control-btn stop" id="abort-run" disabled>Stop run</button>
         <span class="spacer"></span>
@@ -1349,6 +1350,487 @@ const TOKEN   = '{{.Token}}';
     if (text) addMsg(text, role);
   }
 
+  // Each call below has a fixed method, explicit inputs, and a response projector.
+  function panelButton(host, label, run) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'mini-btn';
+    button.textContent = label;
+    button.addEventListener('click', run);
+    host.appendChild(button);
+    return button;
+  }
+
+  function operatorForm(host, label, method, fields, params, render, current, signal, confirmation) {
+    const inputs = fields.map(([key, title, required, tag]) => {
+      const input = document.createElement(tag || 'input');
+      input.setAttribute('aria-label', title);
+      input.placeholder = title;
+      host.appendChild(input);
+      return [key, input, required];
+    });
+    const status = document.createElement('div');
+    status.setAttribute('role', 'status');
+    let last, busy = false, dirty = false;
+    async function request(values) {
+      if (!current() || busy) return;
+      busy = button.disabled = true;
+      status.textContent = 'Loading…';
+      try {
+        const reply = await operatorCall(method, values, signal);
+        if (!current()) return;
+        status.textContent = '';
+        render(status, reply || {}, values, request);
+      } catch (err) {
+        if (current()) status.textContent = operatorError(err);
+      } finally {
+        busy = button.disabled = false;
+        if (dirty) { dirty = false; refresh(); }
+      }
+    }
+    const button = panelButton(host, label, () => {
+      if (!current() || busy) return;
+      const values = {};
+      for (const [key, input, required] of inputs) {
+        const value = (input.value || '').trim();
+        if (!value && required) { status.textContent = 'Required: ' + input.placeholder; return; }
+        if (value) values[key] = value;
+      }
+      let wire;
+      try { wire = params(values); } catch (err) { status.textContent = err.message; return; }
+      if (confirmation && !window.confirm(confirmation)) return;
+      last = wire;
+      return request(wire);
+    });
+    host.appendChild(status);
+    function refresh() {
+      if (!current() || (!last && inputs.some(([, , required]) => required))) return;
+      if (busy) { dirty = true; return; }
+      return request(last || params({}));
+    }
+    return { refresh, selected: () => last };
+  }
+
+  function wireMillis(value) {
+    const ms = Number(value);
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(ms)) throw new Error('Enter a timestamp in milliseconds.');
+    return ms;
+  }
+
+  let cronOperator;
+  function showCronOperator(grid, token) {
+    const current = () => isViewCurrent('cron', token);
+    const history = operatorForm(addMgmtCard(grid, 'Cron run history'), 'Read run history',
+      'cron.history', [['id', 'Job ID', true], ['runId', 'Run ID, or enter timestamp'], ['runAtMs', 'Run timestamp (ms)']],
+      v => {
+        if (!!v.runId === !!v.runAtMs) throw new Error('Enter one run selector.');
+        return v.runId ? { id: v.id, runId: v.runId, limit: 50 } : { id: v.id, runAtMs: wireMillis(v.runAtMs), limit: 50 };
+      },
+      (host, res, values, request) => {
+        addRows(host, Array.isArray(res.messages) ? res.messages : [], (row, msg) => {
+          addKV(row, operatorFields(msg, ['role', 'timestamp', 'content']));
+        });
+        if (typeof res.nextCursor === 'string') {
+          panelButton(host, 'Next page', () => request({ ...values, cursor: res.nextCursor }));
+        }
+      }, current);
+    cronOperator = { current, history };
+    operatorForm(addMgmtCard(grid, 'Acknowledge cron failure'), 'Acknowledge failure',
+      'cron.acknowledgeFailure', [['id', 'Job ID', true], ['failedAtMs', 'Exact failure timestamp (ms)', true]],
+      v => ({ id: v.id, failedAtMs: wireMillis(v.failedAtMs) }),
+      (host, res) => { host.textContent = res.acknowledgedAtMs == null ? 'Failure no longer matches.' : 'Failure acknowledged.'; },
+      current, undefined, 'Acknowledge this exact cron failure?');
+  }
+
+  // A capability URL is never displayed or used as HTML. Only accept the
+  // gateway's same-origin lease path, not arbitrary links from an RPC result.
+  function sessionLeasePath(path) {
+    return typeof path === 'string' && /^\/__metiq__\/session-files\/[0-9a-f]{64}$/.test(path) ? path : null;
+  }
+
+  let chatOperator;
+  function resetChatOperator() {
+    const old = chatOperator;
+    chatOperator = null;
+    if (!old) return;
+    old.release?.();
+    old.controller.abort();
+    $('chat-operator-body').textContent = '';
+  }
+
+  function mountChatOperator(sid) {
+    const details = $('chat-operator');
+    if (chatOperator?.sid === sid || !details.open || !connected) return;
+    resetChatOperator();
+    const host = $('chat-operator-body');
+    const state = chatOperator = { sid, controller: new AbortController() };
+    const signal = state.controller.signal;
+    const current = () => chatOperator === state && mainView === 'chat' && sessionID === sid && connected;
+    const card = label => addMgmtCard(host, label);
+    const file = card('Session files');
+    const fileFields = [['path', 'Workspace-relative file path', true], ['messageEntryId', 'Message entry ID (optional)']];
+    const ref = v => ({ sessionKey: sid, ...v });
+    operatorForm(file, 'Stat file', 'sessions.files.stat', fileFields,
+      v => ({ sessionKey: sid, files: [v] }), (node, res) => {
+        addRows(node, Array.isArray(res.files) ? res.files : [], (row, item) =>
+          addKV(row, operatorFields(item, ['path', 'status', 'sizeBytes', 'mimeType'])));
+      }, current, signal);
+    operatorForm(file, 'Download file', 'sessions.files.download', fileFields, ref, (node, res) => {
+      const path = sessionLeasePath(res.url);
+      if (!path) { node.textContent = 'Download unavailable.'; return; }
+      const link = document.createElement('a');
+      link.href = path;
+      link.download = '';
+      link.referrerPolicy = 'no-referrer';
+      link.textContent = 'Save authorized file';
+      node.appendChild(link);
+    }, current, signal);
+    operatorForm(file, 'Preview supplied static HTML', 'sessions.files.preview',
+      [...fileFields, ['html', 'Static HTML source for this path', true, 'textarea']],
+      v => {
+        state.release?.();
+        return { ...ref(v), allowScripts: false };
+      }, (node, res, { sessionKey, path, messageEntryId }) => {
+        const src = sessionLeasePath(res.sandboxPath);
+        if (res.status !== 'ready' || !src || typeof res.previewId !== 'string') {
+          node.textContent = 'Static preview unavailable.';
+          return;
+        }
+        const frame = document.createElement('iframe');
+        frame.title = 'Static session file preview';
+        frame.setAttribute('sandbox', '');
+        frame.referrerPolicy = 'no-referrer';
+        frame.src = src;
+        node.appendChild(frame);
+        state.release = () => {
+          state.release = null;
+          frame.remove();
+          operatorCall('sessions.files.preview.release', { sessionKey, path, messageEntryId, previewId: res.previewId }).catch(() => {});
+        };
+        panelButton(node, 'Close preview', () => { state.release?.(); node.textContent = 'Preview closed.'; });
+      }, current, signal);
+
+    const reactions = card('Session reactions');
+    state.reactions = operatorForm(reactions, 'Refresh reactions', 'session.reactions.list', [],
+      () => ({ sessionKey: sid }), (node, res) => {
+        const rows = Object.entries(res.reactions || {}).flatMap(([messageId, items]) =>
+          Array.isArray(items) ? items.map(item => ({ messageId, emoji: item?.emoji, count: item?.count })) : []);
+        addRows(node, rows, (row, item) => addKV(row, operatorFields(item, ['messageId', 'emoji', 'count'])));
+      }, current, signal);
+    for (const remove of [false, true]) {
+      operatorForm(reactions, remove ? 'Remove reaction' : 'Set reaction', 'session.reactions.set',
+        [['messageId', 'Message ID', true], ['emoji', 'Emoji', true]],
+        v => ({ sessionKey: sid, ...v, remove }),
+        (node, res) => { node.textContent = 'Reaction updated.'; state.reactions.refresh(); }, current, signal);
+    }
+
+    const pending = card('My retired inputs');
+    state.pending = operatorForm(pending, 'Refresh retired inputs', 'chat.pendingInputs.own', [],
+      () => ({ sessionKey: sid }), (node, res, values, request) => {
+        addRows(node, Array.isArray(res.pendingInputs?.items) ? res.pendingInputs.items : [], (row, item) => {
+          addKV(row, operatorFields(item, ['id', 'acceptedAt', 'state']));
+          if (typeof item.id !== 'string' || typeof res.sessionId !== 'string') return;
+          panelButton(row, 'Recover into composer', async () => {
+            if (!current()) return;
+            try {
+              const reply = await operatorCall('chat.pendingInputs.own', { sessionKey: sid, inputId: item.id }, signal);
+              if (current() && typeof reply?.text === 'string') {
+                if (input.value && !window.confirm('Replace the current draft?')) return;
+                input.value = reply.text;
+                updateComposerState();
+              }
+            } catch (err) { if (current()) row.append(operatorError(err)); }
+          });
+          panelButton(row, 'Dismiss input', async () => {
+            if (!current() || !window.confirm('Permanently dismiss this retired input?')) return;
+            try {
+              await operatorCall('chat.pendingInputs.dismiss', { sessionKey: sid, sessionId: res.sessionId, inputIds: [item.id] }, signal);
+              if (current()) state.pending.refresh();
+            } catch (err) { if (current()) row.append(operatorError(err)); }
+          });
+        });
+        if (Number.isSafeInteger(res.pendingInputs?.nextBefore)) {
+          panelButton(node, 'Older inputs', () => request({ ...values, before: res.pendingInputs.nextBefore }));
+        }
+      }, current, signal);
+
+    const steering = card('Active run steering');
+    let target;
+    state.steering = operatorForm(steering, 'Find active run', 'sessions.steerTarget', [],
+      () => ({ sessionKey: sid }), (node, res) => {
+        target = res.target;
+        if (!target?.sessionId || !target.runId) { node.textContent = 'No active target.'; return; }
+        addKV(node, operatorFields(target, ['runId']));
+      }, current, signal);
+    operatorForm(steering, 'Steer this run', 'sessions.steerActive', [['message', 'Steering message', true]],
+      v => {
+        if (!target?.sessionId || !target.runId) throw new Error('Find the active run first.');
+        return { sessionKey: sid, sessionId: target.sessionId, runId: target.runId, idempotencyKey: crypto.randomUUID(), ...v };
+      }, (node, res, values) => {
+        node.textContent = res.status === 'accepted' ? 'Steering accepted.' : 'Steering rejected.';
+        if (res.status === 'accepted' && res.inputId === values.idempotencyKey) {
+          panelButton(node, 'Request immediate admission', async () => {
+            if (!current()) return;
+            try {
+              const reply = await operatorCall('chat.steerNow', {
+                sessionKey: sid, sessionId: values.sessionId, runId: res.inputId,
+              }, signal);
+              if (current()) {
+                const statuses = { settled: 'Input already settled.', interrupted: 'Active tools interrupted.',
+                  idle: 'No active tool batch to interrupt.', blocked: 'Active tools cannot be interrupted.',
+                  unavailable: 'Immediate steering unavailable.' };
+                node.textContent = Object.hasOwn(statuses, reply?.status) ? statuses[reply.status] : 'Admission status unavailable.';
+              }
+            } catch (err) { if (current()) node.append(operatorError(err)); }
+          });
+        }
+      }, current, signal);
+    state.invalidateTarget = () => { target = null; };
+    state.reactions.refresh();
+    state.pending.refresh();
+  }
+
+  $('chat-operator').addEventListener('toggle', () => {
+    if ($('chat-operator').open && mainView === 'chat' && sessionID) mountChatOperator(sessionID);
+    else resetChatOperator();
+  });
+
+  function handleParityOperatorEvent(event, payload) {
+    if (event === 'cron.result' && cronOperator?.current() && payload?.job_id === cronOperator.history.selected()?.id) {
+      cronOperator.history.refresh();
+    }
+    const view = chatOperator;
+    if (!view || mainView !== 'chat' || sessionID !== view.sid || payload?.sessionKey !== view.sid) return;
+    if (event === 'session.reaction') view.reactions.refresh();
+    if (event === 'chat' && ['final', 'error', 'aborted'].includes(payload.state)) {
+      view.invalidateTarget();
+      view.pending.refresh();
+    }
+  }
+  // Each panel declares its wire projection. Never render a raw RPC response:
+  // secrets.store.list in particular includes resolved values for env entries.
+  const operatorRoutes = {
+    activity: ['Activity / logs / debug', ['cron.result', 'task', 'sessions.changed'], [
+      ['Gateway status', 'status.get', null, ['version', 'uptime_ms']],
+      ['Runtime diagnostics', 'diagnostics.capabilities', null, [
+        'process.version', 'process.platform', 'process.arch', 'execution.profile',
+        'capabilities.executableMemory.state', 'capabilities.codeGenerationFromStrings.state',
+        'capabilities.interpreter.state', 'capabilities.debugger.state', 'capabilities.cpuProfiling.state',
+        'capabilities.heapSampling.state', 'capabilities.heapSnapshot.state', 'nativeCompatibility.qualification',
+      ]],
+      ['Recent logs (snapshot)', 'logs.tail', 'lines', [], { limit: 50 }],
+    ]],
+    providers: ['Providers / secrets', ['config.updated'], [
+      ['Provider status', 'models.authStatus', 'providers', ['provider', 'model', 'configured', 'authenticated', 'authMethod', 'source', 'enabled']],
+      ['Stored secret references', 'secrets.store.list', 'entries', ['name', 'kind']],
+      ['MCP OAuth status', 'mcp.authStatus', 'servers', ['serverName', 'state']],
+    ]],
+    plugins: ['Plugins', ['plugin.surface.changed'], [
+      ['Installed plugins', 'plugins.list', 'plugins', ['id', 'name', 'enabled', 'loaded', 'version']],
+    ]],
+    worktrees: ['Worktrees', [], [
+      ['Managed worktrees', 'worktrees.list', 'worktrees', ['name', 'branch', 'path', 'ownerKind', 'removedAt']],
+    ]],
+    canvas: ['Canvas', ['canvas.update'], [
+      ['Agent canvases', 'canvas.list', 'canvases', ['id', 'content_type', 'updated_at']],
+    ]],
+    approvals: ['Approvals', ['exec.approval.requested', 'exec.approval.resolved'], [
+      ['Exec approvals', 'approval.list', 'pending', ['id', 'status']],
+      ['Plugin approvals (snapshot; use Refresh)', 'plugin.approval.list', 'approvals', ['id', 'status', 'pluginId']],
+    ]],
+    questions: ['Questions', ['question.requested', 'question.resolved'], [
+      ['Questions', 'question.list', 'questions', ['id', 'status', 'prompt']],
+    ]],
+    devices: ['Devices', ['device.pair.changed'], [
+      ['Pending devices', 'device.pair.list', 'pending', ['request_id', 'device_id', 'label']],
+      ['Paired devices', 'device.pair.list', 'paired', ['id', 'device_id', 'label']],
+    ]],
+    search: ['Memory search / status', ['config.updated'], [
+      ['Results', 'memory.search', 'results', ['topic', 'text', 'session_id']],
+    ]],
+    access: ['Connection / access', [], []],
+    'skill-workshop': ['Skills library', [], [
+      ['Library entries', 'skills.library.list', 'entries', ['skillId', 'slug', 'name', 'revision', 'shared', 'enabled']],
+    ]],
+    'memory-import': ['Memory import', [], []],
+  };
+  // These events have other connection-wide consumers.
+  const sharedOperatorEvents = new Set(['cron.result', 'config.updated', 'exec.approval.requested', 'exec.approval.resolved', 'question.requested', 'question.resolved', 'task', 'sessions.changed']);
+  let operatorView;
+
+  function leaveOperatorView() {
+    const old = operatorView;
+    operatorView = null;
+    if (!old) return;
+    old.controller.abort();
+    if (old.events.length && connected) callMethod('events.unsubscribe', { events: old.events }).catch(() => {});
+  }
+
+  function operatorError(error) {
+    const code = error && (error.details && error.details.code || error.code);
+    if (code === 'UNSUPPORTED' || code === 'METHOD_NOT_FOUND') return 'Unsupported by this gateway.';
+    if (code === 'PERMISSION' || /^METHOD_.*_REQUIRED$/.test(code || '') ||
+        /permission|missing scope|forbidden|unauthorized|not authorized/i.test(error && error.message || '')) return 'Permission denied.';
+    return connected ? 'Request failed.' : 'Gateway disconnected.';
+  }
+
+  function operatorCall(method, params, signal) {
+    if (!gatewayMethodAdvertised(method)) return Promise.reject({ code: 'UNSUPPORTED' });
+    return callMethod(method, params, signal);
+  }
+
+  function operatorFields(record, fields) {
+    return fields.flatMap(key => {
+      const value = key.split('.').reduce((field, part) => field?.[part], record);
+      return ['string', 'number', 'boolean'].includes(typeof value) ? [[key, value]] : [];
+    });
+  }
+
+  function renderCanvasContent(row, canvas) {
+    if (typeof canvas.data !== 'string') return;
+    if (String(canvas.content_type || '').split(';')[0].trim().toLowerCase() !== 'text/html') {
+      const pre = document.createElement('pre');
+      pre.textContent = canvas.data;
+      row.appendChild(pre);
+      return;
+    }
+    const frame = document.createElement('iframe');
+    frame.title = 'Canvas preview';
+    frame.className = 'board-frame';
+    frame.setAttribute('sandbox', '');
+    frame.referrerPolicy = 'no-referrer';
+    frame.srcdoc = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">${canvas.data}`;
+    row.appendChild(frame);
+  }
+
+  function renderOperatorRow(view, row, method, record, fields) {
+    if (method === 'logs.tail') { row.textContent = typeof record === 'string' ? record : ''; return; }
+    addKV(row, operatorFields(record, fields));
+    if (method !== 'canvas.list' || !record || typeof record.id !== 'string') return;
+    const button = document.createElement('button');
+    button.textContent = 'Preview';
+    row.appendChild(button);
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        const result = await operatorCall('canvas.get', { id: record.id }, view.controller.signal);
+        if (view === operatorView && result && result.canvas) renderCanvasContent(row, result.canvas);
+      } catch (error) {
+        if (view === operatorView) { row.append(operatorError(error)); button.disabled = false; }
+      }
+    });
+  }
+
+  async function refreshOperatorView(view) {
+    if (view !== operatorView) return;
+    if (view.loading) { view.dirty = true; return; }
+    view.loading = true;
+    const replies = new Map();
+    await Promise.all(view.panels.map(async ([, method, key, fields, params], index) => {
+      const card = view.cards[index];
+      if (method === 'memory.search') {
+        if (!view.query) { card.textContent = 'Enter a memory search query.'; return; }
+        params = { query: view.query, limit: 25 };
+      }
+      try {
+        if (!replies.has(method)) replies.set(method, operatorCall(method, params || {}, view.controller.signal));
+        const result = await replies.get(method);
+        if (view !== operatorView) return;
+        card.textContent = '';
+        if (key === null) {
+          const rows = operatorFields(result, fields);
+          if (rows.length) addKV(card, rows);
+          else card.textContent = 'No items';
+          return;
+        }
+        const items = Array.isArray(result) ? result : result && (result[key] || (method === 'approval.list' ? result.approvals || result.items : null));
+        addRows(card, Array.isArray(items) ? items : [], (row, record) => renderOperatorRow(view, row, method, record, fields));
+      } catch (error) {
+        if (view === operatorView) card.textContent = operatorError(error);
+      }
+    }));
+    view.loading = false;
+    if (view.dirty) { view.dirty = false; return refreshOperatorView(view); }
+  }
+
+  function handleOperatorEvent(event) {
+    const view = operatorView;
+    if (!view || !connected || !view.wanted.includes(event)) return;
+    view.refreshDetails?.();
+    if (view.activity) {
+      const item = document.createElement('li');
+      item.textContent = event;
+      view.activity.prepend(item);
+      if (view.activity.childElementCount > 50) view.activity.lastElementChild.remove();
+    } else refreshOperatorView(view);
+  }
+
+  async function showOperatorView(name) {
+    const [title, wanted, panels] = operatorRoutes[name];
+    const { grid } = beginManagementView(title);
+    const controls = addMgmtCard(grid, 'Gateway');
+    if (!connected) { controls.append('Gateway disconnected.'); return; }
+    if (name === 'access') {
+      addKV(controls, [['Protocol', 4], ['State', 'Connected'], ['Granted scopes', [...gatewayScopes].join(', ') || 'None']]);
+      return;
+    }
+    if (!panels.length) { controls.append('Unsupported by this gateway.'); return; }
+    const view = operatorView = { wanted, panels, controller: new AbortController(), events: [], cards: [] };
+    if (name === 'activity') {
+      const activity = addMgmtCard(grid, 'Live activity (events since opening this view)');
+      view.activity = document.createElement('ul');
+      activity.appendChild(view.activity);
+    }
+    panels.forEach(([label]) => {
+      const body = document.createElement('div');
+      body.textContent = 'Loading…';
+      addMgmtCard(grid, label).appendChild(body);
+      view.cards.push(body);
+    });
+    if (name === 'search') {
+      const status = operatorForm(addMgmtCard(grid, 'Memory status'), 'Check memory status',
+        'memory.status', [['agentId', 'Agent ID (optional)']], v => v,
+        (host, res) => addKV(host, operatorFields(res, ['agentId', 'providerId', 'status', 'version'])),
+        () => view === operatorView, view.controller.signal);
+      view.refreshDetails = status.refresh;
+      status.refresh();
+    }
+    if (name === 'plugins') {
+      const inspect = operatorForm(addMgmtCard(grid, 'Plugin inspection'), 'Inspect plugin',
+        'plugins.inspect', [['pluginId', 'Installed plugin ID', true]], v => v,
+        (host, res) => addKV(host, operatorFields(res, [
+          'plugin.id', 'plugin.name', 'plugin.installed', 'plugin.enabled', 'plugin.version',
+          'source.kind', 'trust.disposition',
+        ])), () => view === operatorView, view.controller.signal);
+      view.refreshDetails = inspect.refresh;
+    }
+    if (name === 'skill-workshop') {
+      operatorForm(addMgmtCard(grid, 'Read skill revision'), 'Inspect revision', 'skills.library.read',
+        [['skillId', 'Skill ID', true], ['revision', 'Revision (optional)']], v => v,
+        (host, res) => addKV(host, operatorFields(res.entry || res, ['skillId', 'slug', 'name', 'revision', 'enabled'])),
+        () => view === operatorView, view.controller.signal);
+    }
+    const button = document.createElement('button');
+    if (name === 'search') {
+      const query = document.createElement('input');
+      query.setAttribute('aria-label', 'Memory search query');
+      controls.appendChild(query);
+      query.addEventListener('keydown', e => { if (e.key === 'Enter') button.click(); });
+      button.textContent = 'Search';
+      button.addEventListener('click', () => { view.query = query.value.trim(); refreshOperatorView(view); });
+    } else {
+      button.textContent = 'Refresh';
+      button.addEventListener('click', () => refreshOperatorView(view));
+    }
+    controls.appendChild(button);
+    const events = wanted.filter(event => gatewayEventAdvertised(event) && !sharedOperatorEvents.has(event));
+    if (events.length) {
+      view.events = events;
+      try { await callMethod('events.subscribe', { events }, view.controller.signal); }
+      catch (error) { if (view === operatorView) controls.append('Live updates unavailable. ' + operatorError(error)); }
+    }
+    return refreshOperatorView(view);
+  }
   function beginManagementView(title, subtitle) {
     finalizeStreaming();
     toolCards = {};
@@ -1885,6 +2367,7 @@ const TOKEN   = '{{.Token}}';
 
   async function showCronView(token) {
     const { grid } = beginManagementView('Cron', 'Scheduled jobs: list, add, run, and remove.');
+    showCronOperator(grid, token);
     const [listRes, runsRes] = await Promise.all([callSafe('cron.list', {}), callSafe('cron.runs', {})]);
     if (!isViewCurrent('cron', token)) return;
     const jobs = resultItems(listRes, 'jobs');
@@ -2186,10 +2669,14 @@ const TOKEN   = '{{.Token}}';
     }
   }
 
-  function openManagementView(view) {
+  function openManagementView(view, selected = null) {
+    leaveOperatorView();
+    cancelSessionHistory();
     closeSidebarOnMobile();
     mainView = view;
     const token = ++viewSeq;
+    resetChatOperator();
+    if (Object.hasOwn(operatorRoutes, view)) return showOperatorView(view);
     if (view === 'conversations') return showConversationsView(token);
     if (view === 'artifacts') return showArtifactsView(token);
     if (view === 'environments') return showEnvironmentsView(token);
@@ -2199,8 +2686,8 @@ const TOKEN   = '{{.Token}}';
     if (view === 'mcp') return showMCPView(token);
     if (view === 'skills') return showSkillsView(token);
     if (view === 'dashboard') return showDashboardView(token);
-    if (view === 'agents') return showAgentsView(null, token);
-    if (view === 'channels') return showChannelsView(null, token);
+    if (view === 'agents') return showAgentsView(selected, token);
+    if (view === 'channels') return showChannelsView(selected, token);
     if (view === 'config') return showConfigView(token);
     if (view === 'usage') return showUsageView(token);
     if (view === 'terminal') return showTerminalView(token);
@@ -3384,30 +3871,49 @@ const TOKEN   = '{{.Token}}';
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame));
   }
 
-  function callMethod(method, params) {
+  function callMethod(method, params, signal) {
     return new Promise((resolve, reject) => {
       if (!ws || ws.readyState !== WebSocket.OPEN) {
         reject({ message: 'gateway is not connected' });
         return;
       }
+      if (signal && signal.aborted) {
+        reject({ code: 'CANCELLED' });
+        return;
+      }
       const descriptor = gatewayMethodDescriptors.get(method);
       if (descriptor && descriptor.scope && descriptor.scope !== 'dynamic' && descriptor.scope !== 'node') {
-        const allowed = gatewayScopes.has(descriptor.scope) || (descriptor.scope === 'operator.read' && gatewayScopes.has('operator.write'));
+        const allowed = gatewayScopes.has(descriptor.scope) ||
+          (descriptor.scope === 'operator.read' && gatewayScopes.has('operator.write')) ||
+          (descriptor.scope === 'operator.sessions.read' && (gatewayScopes.has('operator.read') || gatewayScopes.has('operator.write')));
         if (!allowed) {
-          reject({ message: 'missing scope: ' + descriptor.scope });
+          reject({ code: 'PERMISSION', message: 'missing scope: ' + descriptor.scope });
           return;
         }
       }
       const id = nextID();
-      pendingResolvers[id] = { resolve, reject };
+      const abort = () => {
+        delete pendingResolvers[id];
+        reject({ code: 'CANCELLED' });
+      };
+      if (signal) signal.addEventListener('abort', abort, { once: true });
+      const finish = fn => value => {
+        if (signal) signal.removeEventListener('abort', abort);
+        fn(value);
+      };
+      pendingResolvers[id] = { resolve: finish(resolve), reject: finish(reject) };
       sendFrame({ type: 'request', id, method, params: params || {} });
     });
   }
 
   // ── WS event dispatcher ───────────────────────────────────────────────────
+  function eventSessionID(event, payload) {
+    return payload && (event === 'chat' ? payload.sessionKey : (payload.session_id || payload.session));
+  }
+
   function shouldBufferLiveEvent(event, payload) {
     if (mainView !== 'chat' || !historyLoadingSessionID || !payload) return false;
-    const eventSession = event === 'chat' ? payload.sessionKey : (payload.session_id || payload.session);
+    const eventSession = eventSessionID(event, payload);
     if (eventSession !== historyLoadingSessionID) return false;
     return event === 'chat' || event === 'agent.status' || event === 'chat.message' ||
       event === 'tool.start' || event === 'tool.progress' || event === 'tool.result' || event === 'tool.error';
@@ -3418,6 +3924,8 @@ const TOKEN   = '{{.Token}}';
       bufferedLiveEvents.push({ event, payload });
       return;
     }
+    handleOperatorEvent(event);
+    handleParityOperatorEvent(event, payload);
     switch (event) {
       case 'agent.status':
         if (payload) {
@@ -3532,7 +4040,7 @@ const TOKEN   = '{{.Token}}';
         break;
       }
       case 'config.updated':
-        addMsg('Config reloaded.', 'system');
+        if (mainView === 'chat') addMsg('Config reloaded.', 'system');
         loadAgents();
         break;
       case 'channel.message':
@@ -3574,12 +4082,19 @@ const TOKEN   = '{{.Token}}';
   }
 
   // ── WebSocket connect ─────────────────────────────────────────────────────
+  let gatewayHistoryDelta = false;
+
   function connect() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(proto + '//' + location.host + WS_PATH);
+    const socket = ws = new WebSocket(proto + '//' + location.host + WS_PATH);
+    const setupEvents = [];
+    const queueEvents = [];
+    const isQueueEvent = event => /^(exec\.approval|plugin\.approval|question)\./.test(event);
+    let queuesReady = false;
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {};
     ws.onmessage = async (ev) => {
+      if (ws !== socket) return;
       let frame;
       try { frame = JSON.parse(ev.data); } catch { return; }
 
@@ -3603,16 +4118,16 @@ const TOKEN   = '{{.Token}}';
                 if (!hello || hello.protocol !== 4) throw new Error('gateway protocol v4 is required');
                 const advertised = new Set((hello.features && hello.features.events) || []);
                 gatewayAdvertisedEvents = advertised;
+                gatewayHistoryDelta = hello.features.chatHistoryDelta === true;
                 if (!advertised.has('chat')) throw new Error('gateway does not advertise protocol-v4 chat events');
                 const descriptors = (hello.features && hello.features.methodDescriptors) || [];
                 if (!Array.isArray(descriptors) || descriptors.length === 0) throw new Error('gateway does not advertise method descriptors');
                 gatewayMethodDescriptors = new Map(descriptors.filter(item => item && item.name).map(item => [item.name, item]));
                 gatewayScopes = new Set((hello.auth && hello.auth.scopes) || []);
-                const wanted = ['chat', 'agent.status', 'tool.start', 'tool.progress', 'tool.result', 'tool.error', 'exec.approval.requested', 'exec.approval.resolved', 'plugin.approval.requested', 'plugin.approval.resolved', 'config.updated', 'channel.message', 'node.invoke.progress', 'session.typing', 'session.suggestion', 'session.placement', 'sessions.changed', 'session.operation', 'session.tool', 'question.requested', 'question.resolved', 'task', 'task.suggestion', 'board.changed', 'mcp.app.viewCreated'];
+                const wanted = ['chat', 'agent.status', 'tool.start', 'tool.progress', 'tool.result', 'tool.error', 'exec.approval.requested', 'exec.approval.resolved', 'plugin.approval.requested', 'plugin.approval.resolved', 'config.updated', 'channel.message', 'node.invoke.progress', 'session.typing', 'session.suggestion', 'session.placement', 'sessions.changed', 'session.operation', 'session.tool', 'question.requested', 'question.resolved', 'task', 'task.suggestion', 'board.changed', 'mcp.app.viewCreated', 'cron.result', 'session.reaction'];
                 const events = wanted.filter(name => advertised.has(name));
                 await callMethod('events.subscribe', { events });
-                await reconcilePendingApprovals();
-                await reconcilePendingQuestions();
+                if (ws !== socket) return;
                 connected = true;
                 reconnectDelay = 1500;
                 chatRunSeq.clear();
@@ -3625,10 +4140,24 @@ const TOKEN   = '{{.Token}}';
                   addMsg('Resuming session history…', 'system');
                   updateRunControls();
                   loadSessionHistory(sessionID);
-                } else if (!sessionID && mainView === 'chat') {
+                } else if (mainView === 'chat') {
                   addMsg(t('connected'), 'system');
+                } else {
+                  openManagementView(mainView);
                 }
+                // Reconcile optional queues without making their scopes a connection prerequisite.
+                const queues = Promise.allSettled([
+                  gatewayMethodAdvertised('approval.list') && reconcilePendingApprovals(),
+                  gatewayMethodAdvertised('question.list') && reconcilePendingQuestions()
+                ]);
+                setupEvents.splice(0).forEach(item => onEvent(item.event, item.payload));
+                queues.then(() => {
+                  if (ws !== socket) return;
+                  queuesReady = true;
+                  queueEvents.splice(0).forEach(item => onEvent(item.event, item.payload));
+                });
               } catch (err) {
+                if (ws !== socket) return;
                 setConnected(false, 'protocol setup failed');
                 addMsg('Connection refused: ' + (err && err.message || 'protocol setup failed'), 'error-msg');
                 if (ws) ws.close(1008, 'protocol setup failed');
@@ -3641,7 +4170,9 @@ const TOKEN   = '{{.Token}}';
           };
           return;
         }
-        onEvent(frame.event, frame.payload);
+        if (!queuesReady && isQueueEvent(frame.event)) queueEvents.push(frame);
+        else if (!connected) setupEvents.push(frame);
+        else onEvent(frame.event, frame.payload);
         return;
       }
 
@@ -3655,21 +4186,30 @@ const TOKEN   = '{{.Token}}';
       }
     };
 
-    ws.onerror = () => setConnected(null, 'connection error');
+    ws.onerror = () => { if (ws === socket) setConnected(null, 'connection error'); };
     ws.onclose = () => {
+      if (ws !== socket) return;
+      ws = null;
       connected = false;
+      cancelSessionHistory();
+      resetChatOperator();
+      if (Object.hasOwn(operatorRoutes, mainView)) openManagementView(mainView);
       gatewayMethodDescriptors = new Map();
       gatewayScopes = new Set();
       gatewayAdvertisedEvents = new Set();
       finalizeStreaming();
       setRunActive(false);
       handleTerminalDisconnect();
+      approvalQueue = [];
+      questionQueue = [];
+      showNextApproval();
+      showNextQuestion();
       setConnected(null, 'reconnecting in ' + (reconnectDelay / 1000).toFixed(1) + 's…');
       Object.values(pendingResolvers).forEach(resolver => resolver.reject({ message: 'gateway disconnected' }));
       pendingResolvers = {};
       hideThinking();
       setTimeout(() => {
-        reconnectDelay = Math.min(reconnectDelay * 1.5, 15000);
+        reconnectDelay = Math.min(reconnectDelay * 2, 15000);
         connect();
       }, reconnectDelay);
     };
@@ -3739,8 +4279,7 @@ const TOKEN   = '{{.Token}}';
         el.className = 'sidebar-item';
         el.innerHTML = `<span class="channel-dot"></span>${c.id || '—'}<div class="sub">${c.type || ''}</div>`;
         el.addEventListener('click', () => {
-          mainView = 'channels';
-          showChannelsView(c, ++viewSeq);
+          openManagementView('channels', c);
           closeSidebarOnMobile();
         });
         channelsList.appendChild(el);
@@ -3762,8 +4301,7 @@ const TOKEN   = '{{.Token}}';
         el.className = 'sidebar-item' + (a.id === activeAgentID ? ' active' : '');
         el.innerHTML = `<div>${a.id || a.agent_id}</div><div class="sub">${a.model || ''}</div>`;
         el.addEventListener('click', () => {
-          mainView = 'agents';
-          showAgentsView(a, ++viewSeq);
+          openManagementView('agents', a);
           closeSidebarOnMobile();
         });
         agentsList.appendChild(el);
@@ -3773,41 +4311,65 @@ const TOKEN   = '{{.Token}}';
 
   function truncate(s, n) { return s && s.length > n ? s.slice(0, n) + '…' : (s || ''); }
 
+  let sessionHistoryRequest;
+  let sessionHistorySnapshot;
+
+  function cancelSessionHistory() {
+    if (sessionHistoryRequest) sessionHistoryRequest.abort();
+    sessionHistoryRequest = null;
+    historyLoadingSessionID = null;
+    bufferedLiveEvents = [];
+  }
+
   async function loadSessionHistory(sid) {
+    if (sessionID !== sid || mainView !== 'chat') return;
+    mountChatOperator(sid);
+    const previousEvents = historyLoadingSessionID === sid ? bufferedLiveEvents : [];
+    cancelSessionHistory();
+    const controller = sessionHistoryRequest = new AbortController();
+    const current = () => sessionHistoryRequest === controller && sessionID === sid && mainView === 'chat';
     historyLoadingSessionID = sid;
-    bufferedLiveEvents = bufferedLiveEvents.filter(item => !(item.payload && item.payload.session_id === sid));
+    bufferedLiveEvents = previousEvents;
     try {
-      const res = await callMethod('chat.history', { session_id: sid, limit: 200 });
-      if (sid !== sessionID) return;
-      const entries = res && (res.entries || res.items || res.transcript || []);
+      const params = { session_id: sid, limit: 200 };
+      const previous = gatewayHistoryDelta && sessionHistorySnapshot?.sid === sid ? sessionHistorySnapshot : null;
+      if (previous?.cursor) {
+        params.cursor = previous.cursor;
+        params.knownState = previous.state;
+      }
+      const res = await callMethod('chat.history', params, controller.signal);
+      if (!current()) return;
+      const page = res && (res.messages || res.entries || res.items || res.transcript) || [];
+      const delta = res?.kind === 'delta' && previous;
+      const entries = delta ? previous.entries.concat(page).slice(-params.limit) : page;
+      const run = res && Object.hasOwn(res, 'inFlightRun') ? res.inFlightRun : delta?.run;
+      sessionHistorySnapshot = { sid, entries, run, cursor: res?.deltaCursor, state: res?.stateRevision };
+      hideThinking();
       msgs.innerHTML = '';
       toolCards = {};
-      if (!entries || !entries.length) {
-        addMsg(t('noMessages'), 'system');
-        return;
+      if (!entries.length) addMsg(t('noMessages'), 'system');
+      else entries.forEach(renderHistoryEntry);
+      if (run !== undefined) {
+        setRunActive(!!run, sid);
+        if (run && !streamingBubble) showThinking();
       }
-      entries.forEach(renderHistoryEntry);
     } catch (err) {
-      if (sid !== sessionID) return;
+      if (!current()) return;
       msgs.innerHTML = '';
       addMsg('⚠️ ' + t('errorLoadHistory') + ': ' + (err && err.message ? err.message : 'request failed'), 'error-msg');
     } finally {
-      if (historyLoadingSessionID === sid) {
-        historyLoadingSessionID = null;
-        const replay = [];
-        bufferedLiveEvents = bufferedLiveEvents.filter(item => {
-          if (item.payload && item.payload.session_id === sid) {
-            replay.push(item);
-            return false;
-          }
-          return true;
-        });
+      if (current()) {
+        const replay = bufferedLiveEvents;
+        cancelSessionHistory();
         replay.forEach(item => onEvent(item.event, item.payload));
       }
     }
   }
 
   function switchSession(sid) {
+    leaveOperatorView();
+    cancelSessionHistory();
+    if (sid !== sessionID) sessionHistorySnapshot = null;
     sessionID = sid;
     localStorage.setItem('metiq_session', sid);
     mainView = 'chat';
@@ -4055,6 +4617,8 @@ const TOKEN   = '{{.Token}}';
       } else if (btn.dataset.view && btn.dataset.view !== 'chat') {
         openManagementView(btn.dataset.view);
       } else {
+        leaveOperatorView();
+        cancelSessionHistory();
         mainView = 'chat';
         viewSeq++;
         closeSidebarOnMobile();
@@ -4065,6 +4629,9 @@ const TOKEN   = '{{.Token}}';
   });
 
   $('new-session-btn').addEventListener('click', () => {
+    leaveOperatorView();
+    cancelSessionHistory();
+    resetChatOperator();
     sessionID = null;
     localStorage.removeItem('metiq_session');
     mainView = 'chat';
@@ -4134,6 +4701,9 @@ const TOKEN   = '{{.Token}}';
     const text = input.value.trim();
     if (attachmentReadsPending > 0) { composerError('Attachments are still loading.'); return; }
     if ((!text && !pendingAttachments.length) || !connected) return;
+    const sentFrom = sessionID;
+    const sentView = viewSeq;
+    const stillSelected = () => mainView === 'chat' && viewSeq === sentView && sessionID === sentFrom;
     const attachments = pendingAttachments.slice();
     attachmentReadGeneration++;
     pendingAttachments = [];
@@ -4151,8 +4721,10 @@ const TOKEN   = '{{.Token}}';
     try {
       const activityBeforeSend = chatActivityVersion;
       const result = await callMethod('sessions.send', { key: sessionID || undefined, message: text, attachments });
+      if (!stillSelected()) { loadSessions(); return; }
       if (result && result.session_id && result.session_id !== sessionID) {
         sessionID = result.session_id;
+        mountChatOperator(sessionID);
         localStorage.setItem('metiq_session', sessionID);
         if (activeRun && !activeRunSessionID) activeRunSessionID = sessionID;
         updateRunControls();
@@ -4167,6 +4739,7 @@ const TOKEN   = '{{.Token}}';
         setRunActive(false, sessionID);
       }
     } catch (err) {
+      if (!stillSelected()) return;
       finalizeStreaming();
       hideThinking();
       setRunActive(false, activeRunSessionID || sessionID);

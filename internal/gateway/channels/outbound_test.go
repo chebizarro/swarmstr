@@ -8,6 +8,8 @@ import (
 	"fiatjaf.com/nostr/nip29"
 
 	metricspkg "metiq/internal/metrics"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 func outHasTag(evt nostr.Event, name, val string) bool {
@@ -105,7 +107,7 @@ func TestResolveNIP29ACKAsReaction_DefaultOn(t *testing.T) {
 
 func TestNIP29SendReply_ACKConversion(t *testing.T) {
 	newChannel := func(ackAsReaction bool) (*NIP29GroupChannel, *channelFakePublisher) {
-		publisher := &channelFakePublisher{results: []nostr.PublishResult{{RelayURL: "wss://relay.test"}}}
+		publisher := &channelFakePublisher{results: []relaypool.PublishResult{{RelayURL: "wss://relay.test"}}}
 		return &NIP29GroupChannel{
 			gad:           nip29.GroupAddress{Relay: "wss://relay.test", ID: "group"},
 			keyer:         testKeyer(t),
@@ -165,7 +167,7 @@ func TestNIP29SendReply_ACKConversion(t *testing.T) {
 
 func TestNIP29SendTargeted(t *testing.T) {
 	newChannel := func(ackAsReaction bool) (*NIP29GroupChannel, *channelFakePublisher) {
-		publisher := &channelFakePublisher{results: []nostr.PublishResult{{RelayURL: "wss://relay.test"}}}
+		publisher := &channelFakePublisher{results: []relaypool.PublishResult{{RelayURL: "wss://relay.test"}}}
 		return &NIP29GroupChannel{
 			gad:           nip29.GroupAddress{Relay: "wss://relay.test", ID: "group"},
 			keyer:         testKeyer(t),

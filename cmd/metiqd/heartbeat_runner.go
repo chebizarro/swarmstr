@@ -469,7 +469,7 @@ func (s *daemonServices) executeHeartbeatAgentRun(ctx context.Context, run heart
 		SessionID: run.SessionID,
 		Message:   run.Prompt,
 		TimeoutMS: run.TimeoutMS,
-	}, runtime, fallbacks, run.RuntimeLabels, s.session.memoryStore)
+	}, runtime, fallbacks, run.RuntimeLabels, s.session.memoryStore, nil)
 	if result.Err != nil {
 		return result.Err
 	}

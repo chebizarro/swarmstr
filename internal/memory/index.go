@@ -5,12 +5,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"metiq/internal/store/state"
@@ -55,6 +57,10 @@ type IndexedMemory struct {
 type Index struct {
 	mu                  sync.RWMutex
 	saveMu              sync.Mutex
+	sourceMu            sync.RWMutex
+	ingestMu            sync.RWMutex
+	forgetMu            sync.Mutex
+	lifecycle           lifecycleDisk
 	path                string
 	generation          uint64
 	persistedGeneration uint64
@@ -84,6 +90,10 @@ type PreCompactionFlusher interface {
 }
 
 func DefaultIndexPath() (string, error) {
+	if testing.Testing() {
+		// Never resolve the operator's real index from a test binary.
+		return "", errors.New("memory: default index path is disabled under test; pass an explicit path")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -107,6 +117,9 @@ func OpenIndex(path string) (*Index, error) {
 		cacheCap: 256,
 	}
 	if err := idx.load(); err != nil {
+		return nil, err
+	}
+	if err := idx.loadLifecycle(); err != nil {
 		return nil, err
 	}
 	return idx, nil
@@ -162,7 +175,7 @@ func (i *Index) Add(doc state.MemoryDoc) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
-	if strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
+	if i.blockedLocked(doc.SessionID, doc.MemoryID) || strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
 		return
 	}
 	im := IndexedMemory{
@@ -668,4 +681,18 @@ func queryTokens(s string) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// GetMemoryRecord resolves an exact ID without tokenizing it as a search query.
+func (i *Index) GetMemoryRecord(ctx context.Context, id string) (MemoryRecord, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return MemoryRecord{}, false, err
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	item, ok := i.docs[id]
+	if !ok || (item.MemStatus != "" && item.MemStatus != state.MemStatusActive) {
+		return MemoryRecord{}, false, nil
+	}
+	return MemoryRecordFromIndexed(item), true, nil
 }

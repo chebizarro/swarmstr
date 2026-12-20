@@ -3,7 +3,7 @@ module metiq
 go 1.25.10
 
 require (
-	fiatjaf.com/nostr v0.0.0-20260902034142-316ef6591fa2
+	fiatjaf.com/nostr v0.0.0-20260913065642-3a206607a952
 	git.sharegap.net/cascadia/cascadia-go v1.2.1
 	github.com/anthropics/anthropic-sdk-go v1.27.1
 	github.com/aws/aws-sdk-go-v2 v1.43.0
@@ -20,6 +20,7 @@ require (
 	github.com/fatih/color v1.19.0
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/github/copilot-sdk/go v0.1.32
+	github.com/godbus/dbus/v5 v5.2.2
 	github.com/google/jsonschema-go v0.4.2
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3

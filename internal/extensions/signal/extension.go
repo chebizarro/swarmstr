@@ -43,6 +43,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"metiq/internal/extensions/channelmedia"
+	"metiq/internal/extensions/streamfallback"
 	"metiq/internal/gateway/channels"
 	"metiq/internal/plugins/sdk"
 )
@@ -109,6 +111,7 @@ func (p *SignalPlugin) Capabilities() sdk.ChannelCapabilities {
 	return sdk.ChannelCapabilities{
 		Typing:          true,
 		Reactions:       true,
+		Reply:           true,
 		Media:           true,
 		DirectTextMedia: true,
 		MultiAccount:    true,
@@ -350,6 +353,7 @@ func (p *SignalPlugin) Connect(
 		routesByID:     map[string]signalReactionRoute{},
 		routesByTarget: map[string]string{},
 		activeTyping:   map[string]bool{},
+		seen:           channels.NewSeenCache(),
 	}
 
 	// Prefer the event-driven signal-cli JSON-RPC WebSocket receive stream. REST
@@ -357,7 +361,8 @@ func (p *SignalPlugin) Connect(
 	runCtx, cancel := context.WithCancel(ctx)
 	bot.cancel = cancel
 	registerSignalBot(channelID, bot)
-	go bot.run(runCtx)
+	bot.stopped = make(chan struct{})
+	go func() { defer close(bot.stopped); bot.run(runCtx) }()
 	return bot, nil
 }
 
@@ -388,6 +393,9 @@ func registeredSignalBot(accountID string) *signalBot {
 }
 
 type signalBot struct {
+	seen           *channels.SeenCache
+	stopped        chan struct{}
+	closeOnce      sync.Once
 	mu             sync.Mutex
 	channelID      string
 	apiURL         string
@@ -413,19 +421,20 @@ func (b *signalBot) ID() string { return b.channelID }
 func (b *signalBot) ReactionLevel() string { return b.reactionLevel }
 
 func (b *signalBot) Close() {
-	signalBotRegistry.Lock()
-	if signalBotRegistry.bots[b.channelID] == b {
-		delete(signalBotRegistry.bots, b.channelID)
-	}
-	signalBotRegistry.Unlock()
-	if b.cancel != nil {
-		b.cancel()
-	}
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
+		signalBotRegistry.Lock()
+		if signalBotRegistry.bots[b.channelID] == b {
+			delete(signalBotRegistry.bots, b.channelID)
+		}
+		signalBotRegistry.Unlock()
+		if b.cancel != nil {
+			b.cancel()
+		}
 		close(b.done)
-	}
+		if b.stopped != nil {
+			<-b.stopped
+		}
+	})
 }
 
 // ─── Polling (explicit opt-in fallback) ─────────────────────────────────────
@@ -548,6 +557,9 @@ func (b *signalBot) deliverEnvelope(env signalEnvelope) {
 	}
 	text := strings.TrimSpace(dm.Message)
 	if dm.Reaction != nil {
+		if b.duplicateEnvelope(env) {
+			return
+		}
 		if routed := b.routeReaction(sender, env.Envelope.Timestamp, *dm.Reaction); routed != "" {
 			b.onMessage(sdk.InboundChannelMessage{
 				ChannelID: b.channelID,
@@ -562,6 +574,9 @@ func (b *signalBot) deliverEnvelope(env signalEnvelope) {
 	if text == "" && mediaURL == "" {
 		return
 	}
+	if b.duplicateEnvelope(env) {
+		return
+	}
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID: b.channelID,
 		SenderID:  sender,
@@ -570,6 +585,11 @@ func (b *signalBot) deliverEnvelope(env signalEnvelope) {
 		MediaURL:  mediaURL,
 		MediaMIME: mediaMIME,
 	})
+}
+
+func (b *signalBot) duplicateEnvelope(env signalEnvelope) bool {
+	return b.seen != nil && env.Envelope.Source != "" && env.Envelope.Timestamp > 0 &&
+		b.seen.Add(signalEventID(env.Envelope.Source, env.Envelope.Timestamp))
 }
 
 // ─── Event-driven receive (signal-cli JSON-RPC WebSocket) ─────────────────────
@@ -589,7 +609,7 @@ func (b *signalBot) run(ctx context.Context) {
 	if b.allowPolling {
 		poll = b.poll
 	}
-	channels.SuperviseReceiveStream(ctx, "signal: channel="+b.channelID, b.dialWS, b.readWS, poll)
+	channels.SuperviseReceiveStream(ctx, "signal: channel="+b.channelID, streamfallback.Dial(b.dialWS, poll), b.readWS, nil)
 }
 
 func (b *signalBot) wsURL() string {
@@ -606,9 +626,9 @@ func (b *signalBot) wsURL() string {
 func (b *signalBot) dialWS(ctx context.Context) (*websocket.Conn, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(dialCtx, b.wsURL(), nil)
+	conn, resp, err := websocket.Dial(dialCtx, b.wsURL(), nil)
 	if err != nil {
-		return nil, err
+		return nil, streamfallback.Handshake(resp, err)
 	}
 	conn.SetReadLimit(1 << 20)
 	return conn, nil
@@ -646,6 +666,8 @@ type signalSendRequest struct {
 	Recipients        []string `json:"recipients"`
 	Message           string   `json:"message"`
 	Base64Attachments []string `json:"base64_attachments,omitempty"`
+	QuoteTimestamp    int64    `json:"quote_timestamp,omitempty"`
+	QuoteAuthor       string   `json:"quote_author,omitempty"`
 }
 
 type signalSendResult struct {
@@ -659,6 +681,30 @@ func signalEventID(author string, timestamp int64) string {
 
 func (b *signalBot) Send(ctx context.Context, text string) error {
 	_, err := b.SendWithReceipt(ctx, text)
+	return err
+}
+
+// SendReply sends a Signal quote, not a thread reply.
+func (b *signalBot) SendReply(ctx context.Context, eventID, text string) error {
+	id, prefixed := strings.CutPrefix(eventID, "signal-")
+	sep := strings.LastIndexByte(id, '-')
+	if !prefixed || sep <= 0 {
+		return fmt.Errorf("signal: invalid quote event ID %q", eventID)
+	}
+	author := id[:sep]
+	timestamp, err := strconv.ParseInt(id[sep+1:], 10, 64)
+	if err != nil || timestamp <= 0 || strings.TrimSpace(author) != author {
+		return fmt.Errorf("signal: invalid quote event ID %q", eventID)
+	}
+	recipient, err := b.target(ctx)
+	if err != nil {
+		return err
+	}
+	defer b.clearTypingIfActive(ctx, recipient)
+	_, err = sendSignalRequest(ctx, b.httpClient, b.apiURL, signalSendRequest{
+		Number: b.account, Recipients: []string{recipient}, Message: text,
+		QuoteTimestamp: timestamp, QuoteAuthor: author,
+	})
 	return err
 }
 

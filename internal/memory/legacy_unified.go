@@ -16,6 +16,9 @@ func QueryMemoryRecords(ctx context.Context, store Store, q MemoryQuery) ([]Memo
 }
 
 func WriteMemoryRecord(ctx context.Context, store Store, rec MemoryRecord) error {
+	if i := lifecycleIndex(store); i != nil && i.blocked(rec.Source.SessionID, rec.ID) {
+		return ErrSessionForgotten
+	}
 	if typed, ok := any(store).(interface {
 		WriteMemoryRecord(context.Context, MemoryRecord) error
 	}); ok {

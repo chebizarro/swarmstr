@@ -22,6 +22,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/policy"
 )
@@ -56,12 +57,13 @@ type ConnectionInfo struct {
 // A successful decision binds the presented token to one device, role, and
 // approved scope set before the signed connect proof is accepted.
 type DeviceTokenDecision struct {
-	OK      bool
-	Role    string
-	Scopes  []string
-	Subject string
-	Reason  string
-	Code    string
+	OK           bool
+	Role         string
+	Scopes       []string
+	Subject      string
+	CredentialID string
+	Reason       string
+	Code         string
 }
 
 type DeviceTokenValidator func(protocol.ConnectParams, string) DeviceTokenDecision
@@ -102,12 +104,16 @@ type RuntimeOptions struct {
 	// AfterResponse runs after a request response frame has been written. It is
 	// used by the first-run onboarding runtime to transition into normal startup
 	// only after setup.activate has received its acknowledgement.
-	AfterResponse       func(context.Context, protocol.RequestFrame, bool)
-	ValidateDeviceToken DeviceTokenValidator
-	OnDisconnect        func(context.Context, ConnectionInfo)
+	AfterResponse        func(context.Context, protocol.RequestFrame, bool)
+	ValidateDeviceToken  DeviceTokenValidator
+	RequirePairedNodes   bool
+	RedeemBootstrapToken func(context.Context, protocol.ConnectParams) (string, error)
+	OnDisconnect         func(context.Context, ConnectionInfo)
 	// StartupReady reports whether sidecar-backed methods may be dispatched.
 	// Nil means ready, which matches runtimes started after daemon initialization.
 	StartupReady func() bool
+	// ChatHistoryDelta declares cursor support in the installed chat.history handler.
+	ChatHistoryDelta bool
 	// StaticHandler, when non-nil, is mounted at "/" in the same HTTP server
 	// as the WebSocket endpoint.  It is called only when the request path
 	// does not match Path (the WS path).
@@ -119,8 +125,10 @@ type RuntimeOptions struct {
 }
 
 type Runtime struct {
-	opts RuntimeOptions
-	srv  *http.Server
+	inputs   inputBroker
+	opts     RuntimeOptions
+	srv      *http.Server
+	listener net.Listener
 
 	mu      sync.RWMutex
 	clients map[string]*client
@@ -143,9 +151,10 @@ type chatChunkCoalescer struct {
 }
 
 type client struct {
-	id        string
-	conn      *websocket.Conn
-	connected protocol.ConnectParams
+	attendedInput atomic.Bool
+	id            string
+	conn          *websocket.Conn
+	connected     protocol.ConnectParams
 
 	subMu              sync.RWMutex
 	subscriptions      map[string]struct{}
@@ -260,8 +269,13 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		allMethods = append(allMethods, name)
 	}
 
+	listener, err := net.Listen("tcp", opts.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen gateway WebSocket: %w", err)
+	}
 	r := &Runtime{
 		opts:              opts,
+		listener:          listener,
 		clients:           map[string]*client{},
 		rateState:         map[string]rateWindow{},
 		allowedMethods:    buildAllowedMethods(allMethods),
@@ -281,7 +295,7 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 
 	r.srv = &http.Server{
-		Addr:              opts.Addr,
+		Addr:              listener.Addr().String(),
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
@@ -290,11 +304,11 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = r.srv.Shutdown(shutdownCtx)
+		_ = r.Shutdown(shutdownCtx)
 	}()
 
 	go func() {
-		if err := r.srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := r.srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Printf("gateway ws runtime error: %v", err)
 		}
 	}()
@@ -377,6 +391,9 @@ func (r *Runtime) IsConnectionActive(connID string) bool {
 }
 
 func (r *Runtime) broadcastImmediate(event string, payload any) {
+	if event == EventNodeInvokeRequest || event == EventNodeInvokeCancel {
+		return
+	}
 	r.mu.RLock()
 	clients := make([]*client, 0, len(r.clients))
 	for _, c := range r.clients {
@@ -387,6 +404,16 @@ func (r *Runtime) broadcastImmediate(event string, payload any) {
 	emit := func(name string, emitPayload any) {
 		for _, c := range clients {
 			if !c.isSubscribed(name) {
+				continue
+			}
+			if (name == EventPluginApprovalRequested || name == EventPluginApprovalResolved) &&
+				(!c.principal.Authenticated || c.principal.Role != "operator" ||
+					(c.principal.ScopesEnforced && !scopeAllowed(protocol.MethodScopeOperatorApprovals, c.principal.Scopes))) {
+				continue
+			}
+			if name == EventSessionReaction && (c.principal.Role != "operator" ||
+				(c.principal.ScopesEnforced && !scopeAllowed(protocol.MethodScopeOperatorSessionsRead, c.principal.Scopes)) ||
+				r.opts.EventAuthorizer == nil) {
 				continue
 			}
 			if isSessionMessageEvent(name) && !c.acceptsSessionMessagePayload(emitPayload) {
@@ -432,8 +459,12 @@ func (r *Runtime) enqueueCoalescedChatChunk(payload ChatDeltaEvent) {
 		entry.payload.DeltaText += payload.DeltaText
 	}
 	entry.payload.Seq = payload.Seq
-	entry.payload.Message = payload.Message
-	entry.payload.Usage = payload.Usage
+	if payload.Message != nil {
+		entry.payload.Message = payload.Message
+	}
+	if payload.Usage != nil {
+		entry.payload.Usage = payload.Usage
+	}
 	if payload.AgentID != "" {
 		entry.payload.AgentID = payload.AgentID
 	}
@@ -478,7 +509,7 @@ func (r *Runtime) flushCoalescedChatChunkLocked(key string) {
 	if entry.timer != nil {
 		entry.timer.Stop()
 	}
-	if entry.payload.DeltaText != "" {
+	if entry.payload.Replace || entry.payload.DeltaText != "" || entry.payload.Message != nil || entry.payload.Usage != nil {
 		r.broadcastImmediate(EventChat, entry.payload)
 	}
 }
@@ -549,6 +580,10 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, "invalid connect")
 		return
 	}
+	if auth := connect.Auth; auth != nil && (auth.ApprovalRuntimeToken != "" || auth.AgentRuntimeIdentityToken != "") {
+		log.Printf("gateway ws: ignored unsupported connect runtime auth tokens")
+		auth.ApprovalRuntimeToken, auth.AgentRuntimeIdentityToken = "", ""
+	}
 	negotiated, err := protocol.NegotiateProtocol(connect.MinProtocol, connect.MaxProtocol)
 	if err != nil {
 		message := "protocol mismatch"
@@ -600,29 +635,49 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	decision := r.evaluateAuth(req, connect)
-	if !decision.OK {
-		_ = writeFrame(req.Context(), conn, map[string]any{
-			"type":  protocol.FrameTypeResponse,
-			"id":    reqFrame.ID,
-			"ok":    false,
-			"error": protocol.NewError(protocol.ErrorCodeInvalidRequest, "unauthorized", map[string]any{"reason": decision.Reason, "code": decision.Code}),
-		})
-		_ = conn.Close(websocket.StatusPolicyViolation, "unauthorized")
-		return
-	}
+	var decision authDecision
+	var issuedToken string
+	if connect.Auth.BootstrapToken != nil {
+		var shape *protocol.ErrorShape
+		decision, issuedToken, shape = r.redeemBootstrapConnect(handshakeCtx, req, connect, nonce)
+		if shape != nil {
+			_ = writeFrame(req.Context(), conn, map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": shape})
+			_ = conn.Close(websocket.StatusPolicyViolation, "bootstrap pairing rejected")
+			return
+		}
+	} else {
+		decision = r.evaluateAuth(req, connect)
+		if !decision.OK {
+			_ = writeFrame(req.Context(), conn, map[string]any{
+				"type":  protocol.FrameTypeResponse,
+				"id":    reqFrame.ID,
+				"ok":    false,
+				"error": protocol.NewError(protocol.ErrorCodeInvalidRequest, "unauthorized", map[string]any{"reason": decision.Reason, "code": decision.Code}),
+			})
+			_ = conn.Close(websocket.StatusPolicyViolation, "unauthorized")
+			return
+		}
 
-	if err := r.validateDevicePolicy(req, connect, nonce, decision); err != nil {
-		_ = writeFrame(req.Context(), conn, map[string]any{
-			"type":  protocol.FrameTypeResponse,
-			"id":    reqFrame.ID,
-			"ok":    false,
-			"error": err,
-		})
-		_ = conn.Close(websocket.StatusPolicyViolation, "device policy")
-		return
+		if err := r.validateDevicePolicy(req, connect, nonce, decision); err != nil {
+			_ = writeFrame(req.Context(), conn, map[string]any{
+				"type":  protocol.FrameTypeResponse,
+				"id":    reqFrame.ID,
+				"ok":    false,
+				"error": err,
+			})
+			_ = conn.Close(websocket.StatusPolicyViolation, "device policy")
+			return
+		}
 	}
 	principal := r.controlPrincipal(req, connect, decision)
+	if issuedToken != "" {
+		principal.Method = "device-token"
+	}
+	if r.opts.RequirePairedNodes && principal.Role == "node" && principal.Method != "device-token" {
+		_ = writeFrame(req.Context(), conn, map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": protocol.NewError(protocol.ErrorCodeInvalidRequest, "approved node pairing required", map[string]any{"code": "DEVICE_AUTH_NOT_PAIRED"})})
+		return
+	}
+	connect.Auth = nil // Credentials are handshake-only.
 
 	c := &client{
 		id:              connID,
@@ -660,12 +715,14 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			Methods:           append([]string{}, r.opts.Methods...),
 			Events:            append([]string{}, r.opts.Events...),
 			MethodDescriptors: r.listMethodDescriptors(),
+			ChatHistoryDelta:  r.opts.ChatHistoryDelta && r.isMethodAllowed("chat.history"),
 		},
 		Snapshot: r.snapshot(),
 		Auth: &protocol.HelloAuth{
-			Role:       principal.Role,
-			Scopes:     append([]string{}, principal.Scopes...),
-			IssuedAtMS: time.Now().UnixMilli(),
+			Role:        principal.Role,
+			Scopes:      append([]string{}, principal.Scopes...),
+			IssuedAtMS:  time.Now().UnixMilli(),
+			DeviceToken: issuedToken,
 		},
 		Policy: protocol.HelloPolicy{
 			MaxPayload:       int(r.opts.MaxPayloadSize),
@@ -681,10 +738,25 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		"payload": hello,
 	})
 
+	connectionCtx, cancelConnection := context.WithCancel(req.Context())
+	var observations sync.WaitGroup
+	defer func() {
+		cancelConnection()
+		observations.Wait()
+	}()
+	observation := make(chan struct{}, 1)
 	for {
-		_, data, err := conn.Read(req.Context())
+		kind, data, err := conn.Read(connectionCtx)
 		if err != nil {
 			return
+		}
+		var binary []byte
+		if kind == websocket.MessageBinary {
+			data, binary, err = protocol.SplitNodeArtifactFrame(data)
+			if err != nil {
+				_ = conn.Close(websocket.StatusUnsupportedData, "invalid artifact frame")
+				return
+			}
 		}
 		frameAny, err := protocol.ParseGatewayFrame(data)
 		if err != nil {
@@ -700,6 +772,10 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		if !ok {
 			continue
 		}
+		if binary != nil && reqFrame.Method != methods.MethodNodeArtifactUpload {
+			_ = conn.Close(websocket.StatusUnsupportedData, "invalid binary method")
+			return
+		}
 		if !r.isMethodAllowed(reqFrame.Method) {
 			_ = c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{
 				"type":  protocol.FrameTypeResponse,
@@ -709,7 +785,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			})
 			continue
 		}
-		if shape := r.admitMethod(c, principal, reqFrame.Method); shape != nil {
+		if shape := r.admitMethod(c, principal, reqFrame.Method, reqFrame.Params); shape != nil {
 			c.bumpUnauthorized(shape)
 			_ = c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": shape})
 			if c.shouldClose(r.opts.UnauthorizedBurstMax) {
@@ -736,9 +812,41 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		reqCtx := contextWithLocalConnection(
-			contextWithControlConnection(contextWithControlPrincipal(req.Context(), principal), c.id),
+			contextWithControlConnection(contextWithControlPrincipal(connectionCtx, principal), c.id),
 			isLoopbackRemote(remoteIP),
 		)
+		reqCtx = context.WithValue(reqCtx, nodeRuntimeKey{}, r)
+		if binary != nil {
+			reqCtx = context.WithValue(reqCtx, nodeArtifactKey{}, binary)
+		}
+		if r.methodDescriptors[strings.TrimSpace(reqFrame.Method)].Observation || (c.attendedInput.Load() && attendedInputMethod(strings.TrimSpace(reqFrame.Method))) {
+			// Keep reading frames so the peer's close cancels the observation.
+			select {
+			case observation <- struct{}{}:
+				observations.Add(1)
+				go func(ctx context.Context, frame protocol.RequestFrame) {
+					defer observations.Done()
+					defer func() { <-observation }()
+					payload, shape := r.opts.HandleRequest(ctx, frame)
+					if ctx.Err() != nil {
+						return
+					}
+					response := map[string]any{"type": protocol.FrameTypeResponse, "id": frame.ID, "ok": shape == nil}
+					if shape != nil {
+						response["error"] = shape
+					} else {
+						response["payload"] = payload
+					}
+					_ = c.writeFrame(ctx, r.writeTimeout(), response)
+					if r.opts.AfterResponse != nil {
+						r.opts.AfterResponse(ctx, frame, shape == nil)
+					}
+				}(reqCtx, reqFrame)
+			default:
+				_ = c.writeFrame(connectionCtx, r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": protocol.NewError(protocol.ErrorCodeUnavailable, "an observation is already pending", nil)})
+			}
+			continue
+		}
 		payload, shape := r.opts.HandleRequest(reqCtx, reqFrame)
 		if shape != nil {
 			c.bumpUnauthorized(shape)
@@ -762,6 +870,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 
 func (r *Runtime) handleInternalRequest(c *client, req protocol.RequestFrame) (bool, any, *protocol.ErrorShape) {
 	switch strings.TrimSpace(req.Method) {
+	case methods.MethodOperatorInputList, methods.MethodOperatorInputResolve:
+		payload, shape := r.handleOperatorInput(c, req)
+		return true, payload, shape
 	case MethodEventsList:
 		return true, map[string]any{"events": c.listSubscriptions()}, nil
 	case MethodEventsSubscribe:
@@ -772,6 +883,13 @@ func (r *Runtime) handleInternalRequest(c *client, req protocol.RequestFrame) (b
 		normalized, err := normalizeEventList(sub.Events, r.opts.Events)
 		if err != nil {
 			return true, nil, protocol.NewError(protocol.ErrorCodeInvalidRequest, err.Error(), nil)
+		}
+		if c.principal.Role == "node" {
+			for _, name := range normalized {
+				if name != EventNodeInvokeRequest && name != EventNodeInvokeCancel {
+					return true, nil, protocol.NewError(protocol.ErrorCodeInvalidRequest, "node event not allowed", nil)
+				}
+			}
 		}
 		c.addSubscriptions(normalized)
 		if containsSessionMessageEvent(normalized) {
@@ -852,13 +970,20 @@ func (r *Runtime) handleInternalRequest(c *client, req protocol.RequestFrame) (b
 	}
 }
 
-// Shutdown stops the HTTP/WebSocket runtime and waits for the listener to
-// release its address.
+// Addr returns the bound WebSocket address, including an OS-assigned port.
+func (r *Runtime) Addr() string { return r.srv.Addr }
+
+// Shutdown stops HTTP admission and releases the listening address.
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	if r == nil || r.srv == nil {
 		return nil
 	}
-	return r.srv.Shutdown(ctx)
+	err := r.srv.Shutdown(ctx)
+	// Serve may not yet have registered the synchronously bound listener.
+	if r.listener != nil {
+		_ = r.listener.Close()
+	}
+	return err
 }
 
 func (r *Runtime) snapshot() protocol.Snapshot {
@@ -901,16 +1026,19 @@ type authDecision struct {
 	Scopes         []string
 	ScopesEnforced bool
 	Subject        string
+	CredentialID   string
 }
 
 type ControlPrincipal struct {
-	Authenticated  bool
-	PubKey         string
-	Subject        string
-	Method         string
-	Role           string
-	Scopes         []string
-	ScopesEnforced bool
+	Authenticated            bool
+	PubKey                   string
+	Subject                  string
+	Method                   string
+	Role                     string
+	Scopes                   []string
+	ScopesEnforced           bool
+	DeviceCredentialID       string `json:"-"`
+	SharedTokenAuthenticated bool   `json:"-"`
 }
 
 type controlPrincipalContextKey struct{}
@@ -975,7 +1103,7 @@ func LocalConnectionFromContext(ctx context.Context) bool {
 func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams) authDecision {
 	token := connectAuthCredential(connect.Auth)
 	role := normalizedConnectRole(connect.Role)
-	if r.isTrustedProxyAuth(req) {
+	if !(r.opts.RequirePairedNodes && role == "node") && r.isTrustedProxyAuth(req) {
 		scopes := normalizedScopes(connect.Scopes)
 		if role == "operator" && len(scopes) == 0 {
 			scopes = defaultOperatorScopes()
@@ -984,7 +1112,7 @@ func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams
 	}
 
 	configuredToken := strings.TrimSpace(r.opts.Token)
-	if configuredToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(configuredToken)) == 1 {
+	if !(r.opts.RequirePairedNodes && role == "node") && configuredToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(configuredToken)) == 1 {
 		scopes := normalizedScopes(connect.Scopes)
 		if role == "operator" && len(scopes) == 0 {
 			scopes = defaultOperatorScopes()
@@ -1006,6 +1134,7 @@ func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams
 				Scopes:         normalizedScopes(paired.Scopes),
 				ScopesEnforced: true,
 				Subject:        strings.TrimSpace(paired.Subject),
+				CredentialID:   paired.CredentialID,
 			}
 		}
 		if paired.Code != "" || paired.Reason != "" {
@@ -1024,12 +1153,14 @@ func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams
 
 func (r *Runtime) controlPrincipal(req *http.Request, connect protocol.ConnectParams, auth authDecision) ControlPrincipal {
 	principal := ControlPrincipal{
-		Authenticated:  auth.OK,
-		Method:         auth.Method,
-		Role:           normalizedConnectRole(nonEmpty(auth.Role, connect.Role)),
-		Scopes:         append([]string{}, auth.Scopes...),
-		ScopesEnforced: auth.ScopesEnforced,
-		Subject:        strings.TrimSpace(auth.Subject),
+		Authenticated:            auth.OK,
+		Method:                   auth.Method,
+		Role:                     normalizedConnectRole(nonEmpty(auth.Role, connect.Role)),
+		Scopes:                   append([]string{}, auth.Scopes...),
+		ScopesEnforced:           auth.ScopesEnforced,
+		Subject:                  strings.TrimSpace(auth.Subject),
+		DeviceCredentialID:       auth.CredentialID,
+		SharedTokenAuthenticated: auth.Method == "token",
 	}
 	if strings.EqualFold(strings.TrimSpace(auth.Method), "none") {
 		principal.Authenticated = false
@@ -1040,7 +1171,7 @@ func (r *Runtime) controlPrincipal(req *http.Request, connect protocol.ConnectPa
 		principal.Subject = user
 		return principal
 	}
-	if hasNostrAuthorizationHeader(req) {
+	if auth.Method != "bootstrap-token" && hasNostrAuthorizationHeader(req) {
 		if nip98 := policy.AuthenticateControlCall(req, nil, r.opts.HandshakeTTL); nip98.Authenticated {
 			principal.Authenticated = true
 			principal.PubKey = strings.ToLower(strings.TrimSpace(nip98.CallerPubKey))
@@ -1097,7 +1228,7 @@ func (r *Runtime) validateDevicePolicy(req *http.Request, connect protocol.Conne
 	}
 	isControlUI := strings.EqualFold(strings.TrimSpace(connect.Client.ID), "control-ui")
 	isLocalClient := isLoopbackRemote(clientIP(req.RemoteAddr)) && isLocalOrigin(req.Header.Get("Origin"))
-	requireDevice := role == "node"
+	requireDevice := role == "node" || auth.Method == "bootstrap-token"
 	if isControlUI && !isLocalClient && !r.opts.AllowInsecureControlUI && auth.Method != "trusted-proxy" {
 		requireDevice = true
 	}
@@ -1358,14 +1489,15 @@ func buildMethodDescriptors(descriptors []protocol.MethodDescriptor, methods []s
 		return out, nil
 	}
 	validScopes := map[string]bool{
-		protocol.MethodScopeOperatorRead:      true,
-		protocol.MethodScopeOperatorWrite:     true,
-		protocol.MethodScopeOperatorAdmin:     true,
-		protocol.MethodScopeOperatorApprovals: true,
-		protocol.MethodScopeOperatorQuestions: true,
-		protocol.MethodScopeOperatorPairing:   true,
-		protocol.MethodScopeNode:              true,
-		protocol.MethodScopeDynamic:           true,
+		protocol.MethodScopeOperatorRead:         true,
+		protocol.MethodScopeOperatorSessionsRead: true,
+		protocol.MethodScopeOperatorWrite:        true,
+		protocol.MethodScopeOperatorAdmin:        true,
+		protocol.MethodScopeOperatorApprovals:    true,
+		protocol.MethodScopeOperatorQuestions:    true,
+		protocol.MethodScopeOperatorPairing:      true,
+		protocol.MethodScopeNode:                 true,
+		protocol.MethodScopeDynamic:              true,
 	}
 	for _, descriptor := range descriptors {
 		name := strings.TrimSpace(descriptor.Name)
@@ -1407,7 +1539,7 @@ func (r *Runtime) listMethodDescriptors() []protocol.MethodDescriptor {
 	return out
 }
 
-func (r *Runtime) admitMethod(c *client, principal ControlPrincipal, method string) *protocol.ErrorShape {
+func (r *Runtime) admitMethod(c *client, principal ControlPrincipal, method string, params ...json.RawMessage) *protocol.ErrorShape {
 	if r == nil || len(r.methodDescriptors) == 0 {
 		return nil
 	}
@@ -1416,6 +1548,12 @@ func (r *Runtime) admitMethod(c *client, principal ControlPrincipal, method stri
 		return protocol.NewError(protocol.ErrorCodeInvalidRequest, "method descriptor unavailable", map[string]any{"code": "METHOD_DESCRIPTOR_MISSING"})
 	}
 	role := normalizedConnectRole(principal.Role)
+	if role == "node" && principal.Method == "device-token" {
+		switch descriptor.Name {
+		case MethodEventsSubscribe, MethodEventsUnsubscribe, MethodEventsList:
+			return nil // node event names are constrained in handleInternalRequest
+		}
+	}
 	if descriptor.Scope == protocol.MethodScopeNode {
 		if role != "node" || !principal.Authenticated {
 			return protocol.NewError(protocol.ErrorCodeInvalidRequest, "node role required", map[string]any{"code": "METHOD_NODE_ROLE_REQUIRED", "method": descriptor.Name})
@@ -1427,8 +1565,24 @@ func (r *Runtime) admitMethod(c *client, principal ControlPrincipal, method stri
 		if !principal.Authenticated && descriptor.Scope != protocol.MethodScopeOperatorRead {
 			return protocol.NewError(protocol.ErrorCodeInvalidRequest, "authentication required", map[string]any{"code": "METHOD_AUTH_REQUIRED", "method": descriptor.Name})
 		}
-		if descriptor.Scope != protocol.MethodScopeDynamic && principal.ScopesEnforced && !scopeAllowed(descriptor.Scope, principal.Scopes) {
-			return protocol.NewError(protocol.ErrorCodeInvalidRequest, "missing scope: "+descriptor.Scope, map[string]any{"code": "METHOD_SCOPE_REQUIRED", "method": descriptor.Name, "scope": descriptor.Scope})
+		scope := descriptor.Scope
+		if scope == protocol.MethodScopeDynamic && (descriptor.Name == methods.MethodSessionsMove || descriptor.Name == methods.MethodSessionsPatchMany) {
+			var raw json.RawMessage
+			if len(params) > 0 {
+				raw = params[0]
+			}
+			if descriptor.Name == methods.MethodSessionsPatchMany {
+				scope = methods.SessionsPatchManyScope(raw)
+			} else {
+				scope = methods.SessionsMoveScope(raw)
+			}
+		}
+		allowed := scopeAllowed(scope, principal.Scopes)
+		if descriptor.Name == methods.MethodSessionsPatchMany && scope == protocol.MethodScopeOperatorWrite {
+			allowed = allowed || scopeAllowed(protocol.MethodScopeOperatorAdmin, principal.Scopes)
+		}
+		if scope != protocol.MethodScopeDynamic && principal.ScopesEnforced && !allowed {
+			return protocol.NewError(protocol.ErrorCodeInvalidRequest, "missing scope: "+scope, map[string]any{"code": "METHOD_SCOPE_REQUIRED", "method": descriptor.Name, "scope": scope})
 		}
 	}
 	if descriptor.Startup == protocol.MethodStartupUnavailableUntilSidecars && r.opts.StartupReady != nil && !r.opts.StartupReady() {
@@ -1499,13 +1653,14 @@ func defaultOperatorScopes() []string {
 		protocol.MethodScopeOperatorPairing,
 		protocol.MethodScopeOperatorQuestions,
 		protocol.MethodScopeOperatorRead,
+		protocol.MethodScopeOperatorSessionsRead,
 		protocol.MethodScopeOperatorWrite,
 	}
 }
 
 func scopeAllowed(required string, scopes []string) bool {
 	for _, scope := range scopes {
-		if scope == required || (required == protocol.MethodScopeOperatorRead && scope == protocol.MethodScopeOperatorWrite) {
+		if scope == required || (required == protocol.MethodScopeOperatorRead && scope == protocol.MethodScopeOperatorWrite) || (required == protocol.MethodScopeOperatorSessionsRead && (scope == protocol.MethodScopeOperatorRead || scope == protocol.MethodScopeOperatorWrite)) {
 			return true
 		}
 	}
@@ -1719,7 +1874,7 @@ func containsSessionMessageEvent(events []string) bool {
 }
 
 func isSessionMessageEvent(event string) bool {
-	return event == EventChat || event == EventChatMessage
+	return event == EventChat || event == EventChatMessage || event == EventSessionReaction
 }
 
 func (c *client) setAllSessionMessages(enabled bool) {
@@ -1791,6 +1946,8 @@ func sessionMessagePayloadKey(payload any) string {
 		return p.SessionKey
 	case ChatMessagePayload:
 		return p.SessionID
+	case interface{ SessionMessageKey() string }:
+		return p.SessionMessageKey()
 	default:
 		return ""
 	}

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 const (
@@ -309,7 +311,7 @@ func fipsAdvertValidationFailure(ev nostr.Event, allowedAuthors map[string]struc
 	return ""
 }
 
-func PublishFIPSAdvert(ctx context.Context, pool *nostr.Pool, keyer nostr.Keyer, relays []string, protocol string, ttl time.Duration, advert FIPSOverlayAdvert) (string, error) {
+func PublishFIPSAdvert(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, relays []string, protocol string, ttl time.Duration, advert FIPSOverlayAdvert) (string, error) {
 	if pool == nil {
 		return "", fmt.Errorf("publish fips advert: pool is required")
 	}

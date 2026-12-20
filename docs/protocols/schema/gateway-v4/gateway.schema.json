@@ -1,0 +1,3486 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:metiq:gateway:v4",
+  "title": "Metiq gateway v4 native client wire contract",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Request"
+    },
+    {
+      "$ref": "#/$defs/Response"
+    },
+    {
+      "$ref": "#/$defs/Event"
+    }
+  ],
+  "$defs": {
+    "OperatorInput": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "mcp-elicitation",
+            "skill-warning"
+          ]
+        },
+        "sessionKey": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "form",
+            "url"
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "object"
+        },
+        "message": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "ingest",
+            "dependency"
+          ]
+        },
+        "digest": {
+          "type": "string"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "message",
+        "expiresAtMs"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "skill-warning"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "target",
+              "operation"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "mcp-elicitation"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "sessionKey",
+              "runId",
+              "server",
+              "tool",
+              "mode"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "const": "url"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "url"
+            ],
+            "not": {
+              "required": [
+                "schema"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "OperatorInputListParams": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "OperatorInputListResult": {
+      "type": "object",
+      "properties": {
+        "pending": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OperatorInput"
+          }
+        }
+      },
+      "required": [
+        "pending"
+      ],
+      "additionalProperties": false
+    },
+    "OperatorInputResolveParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "accept",
+            "decline",
+            "cancel"
+          ]
+        },
+        "content": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "action"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "decline",
+                  "cancel"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "content"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "OperatorInputResolveResult": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "additionalProperties": false
+    },
+    "OperatorInputResolved": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "accept",
+            "decline",
+            "cancel"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "PluginApprovalRecord": {
+      "type": "object",
+      "required": [
+        "id",
+        "action",
+        "createdAtMs",
+        "expiresAtMs",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "approved",
+            "denied",
+            "expired"
+          ]
+        },
+        "decision": {
+          "enum": [
+            "approve",
+            "deny"
+          ]
+        }
+      }
+    },
+    "ApprovalList": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "ApprovalListResult": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "status": {
+            "const": "pending"
+          },
+          "allowedDecisions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expiresAtMs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "allowedDecisions",
+          "expiresAtMs"
+        ]
+      }
+    },
+    "ApprovalRequested": {
+      "type": "object",
+      "properties": {
+        "ts_ms": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "command_argv": {
+          "type": [
+            "null",
+            "array"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "host": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "analysis_warnings": {
+          "type": [
+            "null",
+            "array"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "analysis_summary": {
+          "type": "string"
+        },
+        "analysis_signature": {
+          "type": "string"
+        },
+        "allow_always_available": {
+          "type": "boolean"
+        },
+        "allow_always_reason": {
+          "type": "string"
+        },
+        "approval_mode": {
+          "type": "string"
+        },
+        "requested_at": {
+          "type": "integer"
+        },
+        "expires_at": {
+          "type": "integer"
+        },
+        "timeout_ms": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ts_ms",
+        "id"
+      ]
+    },
+    "ApprovalResolve": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "decision": {
+          "enum": [
+            "allow-once",
+            "allow-always",
+            "deny",
+            "approve"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "decision"
+      ],
+      "additionalProperties": false
+    },
+    "ApprovalResolveResult": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "status": {
+          "type": "string"
+        },
+        "decision": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "resolved": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "ok",
+        "id",
+        "decision",
+        "resolved"
+      ]
+    },
+    "ApprovalResolved": {
+      "type": "object",
+      "properties": {
+        "ts_ms": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "decision": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ts_ms",
+        "id",
+        "decision"
+      ]
+    },
+    "Challenge": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event"
+        },
+        "event": {
+          "const": "connect.challenge"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "nonce": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "ts": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "nonce",
+            "ts"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "event",
+        "payload"
+      ]
+    },
+    "ChallengePayload": {
+      "type": "object",
+      "properties": {
+        "nonce": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "ts": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "nonce",
+        "ts"
+      ]
+    },
+    "Chat": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ChatStatus"
+        },
+        {
+          "$ref": "#/$defs/ChatDelta"
+        },
+        {
+          "$ref": "#/$defs/ChatFinal"
+        },
+        {
+          "$ref": "#/$defs/ChatAborted"
+        },
+        {
+          "$ref": "#/$defs/ChatError"
+        }
+      ]
+    },
+    "ChatAbort": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id"
+      ]
+    },
+    "ChatAbortResult": {
+      "type": "object",
+      "properties": {
+        "aborted": {
+          "type": "boolean"
+        },
+        "abortedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "aborted_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "aborted",
+        "aborted_count"
+      ]
+    },
+    "ChatAborted": {
+      "type": "object",
+      "properties": {
+        "localModelMayStillBeFinishing": {
+          "type": "boolean"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sessionKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "spawnedBy": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "const": "aborted"
+        },
+        "message": {},
+        "errorMessage": {
+          "type": "string"
+        },
+        "stopReason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "sessionKey",
+        "seq",
+        "state"
+      ]
+    },
+    "ChatDelta": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sessionKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "spawnedBy": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "const": "delta"
+        },
+        "message": {},
+        "deltaText": {
+          "type": "string"
+        },
+        "replace": {
+          "type": "boolean"
+        },
+        "usage": {}
+      },
+      "required": [
+        "runId",
+        "sessionKey",
+        "seq",
+        "state",
+        "deltaText"
+      ]
+    },
+    "ChatError": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sessionKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "spawnedBy": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "const": "error"
+        },
+        "message": {},
+        "errorMessage": {
+          "type": "string"
+        },
+        "errorKind": {
+          "enum": [
+            "refusal",
+            "timeout",
+            "rate_limit",
+            "context_length",
+            "state_contention",
+            "unknown"
+          ]
+        },
+        "usage": {},
+        "stopReason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "sessionKey",
+        "seq",
+        "state"
+      ]
+    },
+    "ChatFinal": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sessionKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "spawnedBy": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "const": "final"
+        },
+        "message": {},
+        "usage": {},
+        "stopReason": {
+          "type": "string"
+        },
+        "yielded": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "runId",
+        "sessionKey",
+        "seq",
+        "state"
+      ]
+    },
+    "ChatHistory": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "beforeCursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        },
+        "knownState": {
+          "type": "object",
+          "properties": {
+            "pendingInputs": {
+              "type": "string"
+            },
+            "inFlightRun": {
+              "type": "string"
+            },
+            "activity": {
+              "type": "string"
+            },
+            "commands": {
+              "type": "string"
+            },
+            "sessionInfo": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "sessionKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "session_id"
+          ]
+        },
+        {
+          "required": [
+            "sessionKey"
+          ]
+        }
+      ]
+    },
+    "ChatSend": {
+      "type": "object",
+      "properties": {
+        "to": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "text": {
+          "type": "string"
+        },
+        "idempotency_key": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "base64": {
+                "type": "string"
+              },
+              "mime_type": {
+                "type": "string"
+              },
+              "filename": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          }
+        },
+        {
+          "required": [
+            "attachments"
+          ],
+          "properties": {
+            "attachments": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    },
+    "ChatSendResult": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ]
+    },
+    "ChatStatus": {
+      "type": "object",
+      "properties": {
+        "retry": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "properties": {
+            "attempt": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10
+            },
+            "maxAttempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10
+            },
+            "reason": {
+              "enum": [
+                "rate_limit",
+                "overloaded",
+                "server_error",
+                "timeout",
+                "output_limit"
+              ]
+            },
+            "retryAt": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "attempt",
+            "maxAttempts",
+            "reason"
+          ]
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sessionKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "spawnedBy": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "const": "status"
+        },
+        "phase": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "sessionKey",
+        "seq",
+        "state",
+        "phase"
+      ]
+    },
+    "ConnectParams": {
+      "type": "object",
+      "properties": {
+        "minProtocol": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxProtocol": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "client": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "displayName": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            },
+            "platform": {
+              "type": "string"
+            },
+            "deviceFamily": {
+              "type": "string"
+            },
+            "modelIdentifier": {
+              "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            },
+            "instanceId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "version",
+            "platform",
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        "caps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "permissions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "pathEnv": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "device": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "publicKey": {
+              "type": "string"
+            },
+            "signature": {
+              "type": "string"
+            },
+            "signedAt": {
+              "type": "integer"
+            },
+            "nonce": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "publicKey",
+            "signature",
+            "signedAt",
+            "nonce"
+          ],
+          "additionalProperties": false
+        },
+        "auth": {
+          "type": "object",
+          "properties": {
+            "bootstrapToken": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "approvalRuntimeToken": {
+              "type": "string"
+            },
+            "agentRuntimeIdentityToken": {
+              "type": "string"
+            },
+            "token": {
+              "type": "string"
+            },
+            "deviceToken": {
+              "type": "string"
+            },
+            "password": {
+              "type": "string"
+            },
+            "nonce": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "nonce"
+          ]
+        },
+        "locale": {
+          "type": "string"
+        },
+        "userAgent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "minProtocol",
+        "maxProtocol",
+        "client",
+        "auth"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "auth": {
+                "required": [
+                  "bootstrapToken"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "device",
+              "scopes"
+            ],
+            "properties": {
+              "scopes": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "auth": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "token"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "deviceToken"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "password"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Event": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event"
+        },
+        "event": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "payload": {},
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stateVersion": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "properties": {
+            "presence": {
+              "type": "integer"
+            },
+            "health": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "presence",
+            "health"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "event"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "operator.input.requested"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/OperatorInput"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "operator.input.resolved"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/OperatorInputResolved"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "connect.challenge"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/ChallengePayload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "chat"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/Chat"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "plugin.approval.requested"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/PluginApprovalRecord"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "plugin.approval.resolved"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/PluginApprovalRecord"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "exec.approval.requested"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/ApprovalRequested"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "exec.approval.resolved"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/ApprovalResolved"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "node.invoke.progress"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/NodeProgressEvent"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "node.invoke.request"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/NodeInvokeRequestEvent"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "node.invoke.cancel"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/NodeInvocationRef"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "node.invoke.result"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/NodeResultReceipt"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "EventSubscriptions": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "events"
+      ]
+    },
+    "EventsSubscribe": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "additionalProperties": false
+    },
+    "EventsUnsubscribe": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "additionalProperties": false
+    },
+    "HelloOK": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "hello-ok"
+        },
+        "protocol": {
+          "enum": [
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        "server": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string"
+            },
+            "connId": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "version",
+            "connId"
+          ]
+        },
+        "features": {
+          "type": "object",
+          "properties": {
+            "methods": {
+              "type": [
+                "null",
+                "array"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "events": {
+              "type": [
+                "null",
+                "array"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "methodDescriptors": {
+              "type": [
+                "null",
+                "array"
+              ],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "string"
+                  },
+                  "since": {
+                    "type": "string"
+                  },
+                  "startup": {
+                    "type": "string"
+                  },
+                  "controlPlaneWrite": {
+                    "type": "boolean"
+                  },
+                  "observation": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "scope"
+                ]
+              }
+            },
+            "chatHistoryDelta": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "methods",
+            "events"
+          ]
+        },
+        "snapshot": {
+          "type": "object",
+          "properties": {
+            "presence": {
+              "type": [
+                "null",
+                "array"
+              ],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "host": {
+                    "type": "string"
+                  },
+                  "ip": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  },
+                  "platform": {
+                    "type": "string"
+                  },
+                  "deviceFamily": {
+                    "type": "string"
+                  },
+                  "modelIdentifier": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "lastInputSeconds": {
+                    "type": "integer"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "ts": {
+                    "type": "integer"
+                  },
+                  "deviceId": {
+                    "type": "string"
+                  },
+                  "roles": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "scopes": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "instanceId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ts"
+                ]
+              }
+            },
+            "health": {},
+            "stateVersion": {
+              "type": "object",
+              "properties": {
+                "presence": {
+                  "type": "integer"
+                },
+                "health": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "presence",
+                "health"
+              ]
+            },
+            "uptimeMs": {
+              "type": "integer"
+            },
+            "configPath": {
+              "type": "string"
+            },
+            "stateDir": {
+              "type": "string"
+            },
+            "authMode": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "presence",
+            "health",
+            "stateVersion",
+            "uptimeMs"
+          ]
+        },
+        "canvasHostUrl": {
+          "type": "string"
+        },
+        "auth": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "properties": {
+            "deviceToken": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "scopes": {
+              "type": [
+                "null",
+                "array"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "issuedAtMs": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "role",
+            "scopes"
+          ]
+        },
+        "policy": {
+          "type": "object",
+          "properties": {
+            "maxPayload": {
+              "type": "integer"
+            },
+            "maxBufferedBytes": {
+              "type": "integer"
+            },
+            "tickIntervalMs": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "maxPayload",
+            "maxBufferedBytes",
+            "tickIntervalMs"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "protocol",
+        "server",
+        "features",
+        "snapshot",
+        "policy"
+      ]
+    },
+    "HistoryResult": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "full",
+            "delta"
+          ]
+        },
+        "sessionKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "messages": {
+          "type": "array",
+          "items": {}
+        },
+        "entries": {
+          "type": "array",
+          "items": {}
+        },
+        "deltaCursor": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "olderCursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        },
+        "stateRevision": {
+          "type": "object",
+          "properties": {}
+        },
+        "pendingInputs": {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {}
+            }
+          },
+          "required": [
+            "items"
+          ]
+        },
+        "inFlightRun": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "activity": {
+          "type": "array",
+          "items": {}
+        }
+      },
+      "required": [
+        "kind",
+        "messages",
+        "deltaCursor"
+      ]
+    },
+    "NodeAck": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string"
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "node_id"
+      ],
+      "additionalProperties": false
+    },
+    "NodeDMInvoke": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "node.invoke"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "args": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "run_id",
+        "command",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "NodeEvent": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "run_id",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "NodeInvoke": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "timeout_ms": {
+          "type": "integer"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "NodePendingAction": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "args": {
+          "type": "object",
+          "properties": {}
+        },
+        "idempotency_key": {
+          "type": "string"
+        },
+        "enqueued_at_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expires_at_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "node_id",
+        "command",
+        "enqueued_at_ms"
+      ]
+    },
+    "NodePendingReceipt": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "acked_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remaining_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "node_id",
+        "acked_ids",
+        "remaining_count"
+      ]
+    },
+    "NodeProgress": {
+      "type": "object",
+      "properties": {
+        "invoke_id": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "chunk": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "invoke_id",
+        "node_id",
+        "seq",
+        "chunk"
+      ],
+      "additionalProperties": false
+    },
+    "NodeProgressEvent": {
+      "type": "object",
+      "properties": {
+        "ts_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "invoke_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "chunk": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ts_ms",
+        "invoke_id",
+        "node_id",
+        "seq",
+        "chunk"
+      ]
+    },
+    "NodePull": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "NodePullResult": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "actions": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/NodePendingAction"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "node_id",
+        "actions"
+      ]
+    },
+    "NodeResult": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "result": {},
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ],
+      "additionalProperties": false
+    },
+    "PairCode": {
+      "type": "object",
+      "properties": {
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "scopes"
+      ],
+      "additionalProperties": false
+    },
+    "PairCodeResult": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "expiresAtMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "code",
+        "expiresAtMs",
+        "scopes"
+      ]
+    },
+    "Request": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "req"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "params": {}
+      },
+      "required": [
+        "type",
+        "id",
+        "method"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "operator.input.list"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "params"
+            ],
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/OperatorInputListParams"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "operator.input.resolve"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "params"
+            ],
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/OperatorInputResolveParams"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "connect"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ConnectParams"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "events.subscribe"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/EventsSubscribe"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "events.unsubscribe"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/EventsUnsubscribe"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "chat.send"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ChatSend"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "chat.abort"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ChatAbort"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "chat.history"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ChatHistory"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "sessions.list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/SessionsList"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "exec.approval.list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ApprovalList"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "exec.approval.resolve"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ApprovalResolve"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "device.pair.code"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/PairCode"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "node.invoke"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/NodeInvoke"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "node.invoke.progress"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/NodeProgress"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "node.invoke.result"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/NodeResult"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "node.event"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/NodeEvent"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "node.pending.pull"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/NodePull"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "node.pending.ack"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/NodeAck"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "node.invoke.cancel"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/NodeInvocationRef"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "node.artifact.upload"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/NodeArtifactUpload"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "transcripts.list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/TranscriptsList"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "transcripts.get"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/TranscriptsGet"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "transcripts.export"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/TranscriptsExport"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "transcripts.status"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/TranscriptsStatus"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Response": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "res"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "payload": {},
+        "error": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "details": true,
+            "retryable": {
+              "type": "boolean"
+            },
+            "retryAfterMs": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "ok"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "ok": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "error"
+            ],
+            "properties": {
+              "error": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "message": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "details": {},
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "retryAfterMs": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SessionsList": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "activeMinutes": {
+          "type": "integer"
+        },
+        "includeGlobal": {
+          "type": "boolean"
+        },
+        "includeUnknown": {
+          "type": "boolean"
+        },
+        "includeDerivedTitles": {
+          "type": "boolean"
+        },
+        "includeLastMessage": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "spawnedBy": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "search": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionsListResult": {
+      "type": "object",
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            },
+            "required": [
+              "key"
+            ]
+          }
+        }
+      },
+      "required": [
+        "sessions"
+      ]
+    },
+    "NodeInvocationRef": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "node_id",
+        "run_id"
+      ],
+      "additionalProperties": false
+    },
+    "NodeInvokeRequestEvent": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "object"
+        },
+        "deadline_ms": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "node_id",
+        "run_id",
+        "command",
+        "args",
+        "deadline_ms"
+      ],
+      "additionalProperties": false
+    },
+    "NodeArtifactUpload": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "mime_type": {
+          "enum": [
+            "image/png",
+            "image/jpeg",
+            "video/mp4",
+            "audio/wav",
+            "application/octet-stream"
+          ]
+        }
+      },
+      "required": [
+        "node_id",
+        "run_id",
+        "sha256",
+        "mime_type"
+      ],
+      "additionalProperties": false
+    },
+    "NodeArtifactReceipt": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 524288
+        }
+      },
+      "required": [
+        "node_id",
+        "run_id",
+        "artifact_id",
+        "sha256",
+        "size_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "NodeCancelReceipt": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ok": {
+          "const": true
+        },
+        "cancel_requested": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "node_id",
+        "run_id",
+        "ok",
+        "cancel_requested"
+      ],
+      "additionalProperties": false
+    },
+    "NodeResultReceipt": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "error",
+            "cancelled"
+          ]
+        },
+        "result": {},
+        "error": {
+          "type": "string"
+        },
+        "ok": {
+          "const": true
+        },
+        "updated_at": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "ok",
+        "node_id",
+        "run_id",
+        "status",
+        "result",
+        "error",
+        "updated_at"
+      ]
+    },
+    "TranscriptSource": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "posthoc-transcript"
+        },
+        "accountId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "providerId",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptSession": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string",
+          "maxLength": 512,
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "providerName": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/TranscriptSource"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "stoppedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastUtteranceAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "activeSubscription": {
+          "type": "boolean"
+        },
+        "utteranceCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "participants": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hasSummary": {
+          "type": "boolean"
+        },
+        "agentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "summarySource": {
+          "enum": [
+            "model",
+            "heuristic"
+          ]
+        },
+        "overview": {
+          "type": "string",
+          "maxLength": 280
+        }
+      },
+      "required": [
+        "selector",
+        "sessionId",
+        "providerId",
+        "providerName",
+        "source",
+        "startedAt",
+        "stoppedAt",
+        "updatedAt",
+        "lastUtteranceAt",
+        "active",
+        "activeSubscription",
+        "utteranceCount",
+        "participants",
+        "hasSummary",
+        "agentId"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptUtterance": {
+      "type": "object",
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "speakerLabel": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "final": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sequence",
+        "id",
+        "speakerLabel",
+        "text",
+        "final"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptSummary": {
+      "type": "object",
+      "properties": {
+        "generatedAt": {
+          "type": "string"
+        },
+        "overview": {
+          "type": "string"
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "actionItems": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "risks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "participants": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "markdown": {
+          "type": "string"
+        },
+        "utteranceCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source": {
+          "enum": [
+            "model",
+            "heuristic"
+          ]
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "generatedAt",
+        "overview",
+        "decisions",
+        "actionItems",
+        "risks",
+        "participants",
+        "markdown",
+        "utteranceCount"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptProvider": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "availability": {
+          "const": "enabled"
+        },
+        "sourceKinds": {
+          "type": "array",
+          "items": {
+            "const": "posthoc-transcript"
+          }
+        },
+        "canImport": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "providerId",
+        "name",
+        "availability",
+        "sourceKinds",
+        "canImport"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsList": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 1024,
+          "minLength": 1
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "providerId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "accountId": {
+          "type": "string",
+          "maxLength": 256,
+          "minLength": 1
+        },
+        "agentId": {
+          "type": "string",
+          "maxLength": 256,
+          "minLength": 1
+        },
+        "startedAfter": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "startedBefore": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "TranscriptsGet": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string",
+          "maxLength": 512,
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 1024,
+          "minLength": 1
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "includeUtterances": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "selector"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsExport": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string",
+          "maxLength": 512,
+          "minLength": 1
+        },
+        "format": {
+          "enum": [
+            "markdown",
+            "jsonl"
+          ]
+        }
+      },
+      "required": [
+        "selector",
+        "format"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsStatus": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "TranscriptsListResult": {
+      "type": "object",
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TranscriptSession"
+          },
+          "maxItems": 200
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 1024,
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessions",
+        "nextCursor"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsGetResult": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/TranscriptSession"
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 1024,
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "$ref": "#/$defs/TranscriptSummary"
+        },
+        "utterances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TranscriptUtterance"
+          },
+          "maxItems": 2000
+        }
+      },
+      "required": [
+        "session",
+        "nextCursor"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsExportResult": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string",
+          "maxLength": 512,
+          "minLength": 1
+        },
+        "filename": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "encoding": {
+          "const": "base64"
+        },
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304
+        }
+      },
+      "required": [
+        "selector",
+        "filename",
+        "mimeType",
+        "encoding",
+        "data",
+        "sizeBytes"
+      ],
+      "additionalProperties": false
+    },
+    "TranscriptsStatusResult": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TranscriptProvider"
+          }
+        },
+        "configuredSources": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "active": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "latestTranscript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptSession"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "omitted": {
+          "type": "object",
+          "properties": {
+            "providers": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "configuredSources": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "active": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "providers",
+            "configuredSources",
+            "active"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "enabled",
+        "providers",
+        "configuredSources",
+        "active",
+        "latestTranscript",
+        "omitted"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

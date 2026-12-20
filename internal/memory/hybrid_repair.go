@@ -339,6 +339,8 @@ func (h *HybridIndex) repairBackendParity(ctx context.Context, limit int) Backen
 	if h == nil || h.backend == nil || h.repairQueue == nil || h.repairQueue.len() == 0 {
 		return result
 	}
+	h.Index.ingestMu.RLock()
+	defer h.Index.ingestMu.RUnlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -354,6 +356,10 @@ func (h *HybridIndex) repairBackendParity(ctx context.Context, limit int) Backen
 		repaired := false
 		switch entry.Kind {
 		case backendRepairKindAdd:
+			if h.Index.blocked(entry.Doc.SessionID, entry.MemoryID) {
+				repaired = true
+				break
+			}
 			mem, exists := h.indexedMemoryByID(entry.MemoryID)
 			if !exists {
 				repaired = h.repairBackendDelete(ctx, entry.MemoryID)

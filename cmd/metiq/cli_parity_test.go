@@ -2,14 +2,19 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
 type cliParitySnapshot struct {
 	SchemaVersion int `json:"schema_version"`
-	Summary       struct {
+	Reference     struct {
+		Revision string `json:"revision"`
+	} `json:"reference"`
+	Summary struct {
 		OpenClawCommandCount int            `json:"openclaw_command_count"`
 		StatusCounts         map[string]int `json:"status_counts"`
 	} `json:"summary"`
@@ -44,11 +49,27 @@ func TestCLIParityCatalogMatchesClassificationsAndRegistry(t *testing.T) {
 	if snap.SchemaVersion != 2 {
 		t.Fatalf("unexpected CLI parity schema version: %d", snap.SchemaVersion)
 	}
-	if snap.Summary.OpenClawCommandCount != len(snap.Groups) {
+	// This is the upstream projection, not a count of Metiq commands. Local
+	// additions change classifications, not the frozen command set.
+	const frozenCommandCount = 72
+	if snap.Summary.OpenClawCommandCount != frozenCommandCount || len(snap.Groups) != frozenCommandCount {
 		t.Fatalf("CLI command summary mismatch: summary=%d groups=%d", snap.Summary.OpenClawCommandCount, len(snap.Groups))
 	}
 
-	validStatuses := map[string]struct{}{"implemented": {}, "deviation": {}, "missing": {}}
+	var baseline struct {
+		OpenClaw struct {
+			Commit string `json:"commit"`
+		} `json:"openclaw"`
+	}
+	readCLIParityJSON(t, filepath.Join(docsPath, "baseline.json"), &baseline)
+	if baseline.OpenClaw.Commit == "" || snap.Reference.Revision != baseline.OpenClaw.Commit {
+		t.Fatalf("CLI catalog revision %q does not match frozen revision %q", snap.Reference.Revision, baseline.OpenClaw.Commit)
+	}
+	var projected map[string][]string
+	readCLIParityJSON(t, filepath.Join("..", "paritygen", "testdata", "openclaw-6462ce248-cli.json"), &projected)
+	var source cliClassificationSource
+	readCLIParityJSON(t, filepath.Join(docsPath, "cli-classifications.json"), &source)
+	actual := map[string][]string{}
 	registry := newCommandRegistry("")
 	seen := map[string]struct{}{}
 	statusCounts := map[string]int{}
@@ -57,7 +78,7 @@ func TestCLIParityCatalogMatchesClassificationsAndRegistry(t *testing.T) {
 			t.Fatalf("duplicate CLI parity entry %q", entry.Name)
 		}
 		seen[entry.Name] = struct{}{}
-		if _, ok := validStatuses[entry.Status]; !ok {
+		if !slices.Contains(source.StatusValues, entry.Status) {
 			t.Fatalf("CLI entry %q has unknown status %q", entry.Name, entry.Status)
 		}
 		if entry.ReferenceSource != "core" && entry.ReferenceSource != "subcli" {
@@ -66,6 +87,11 @@ func TestCLIParityCatalogMatchesClassificationsAndRegistry(t *testing.T) {
 		if entry.Status != "implemented" && entry.Rationale == "" {
 			t.Fatalf("CLI entry %q requires a rationale for status %q", entry.Name, entry.Status)
 		}
+		actual[entry.ReferenceSource] = append(actual[entry.ReferenceSource], entry.Name)
+		classification := cliClassification{entry.Status, entry.MetiqCommand, entry.MetiqEntry, entry.Rationale}
+		if want, ok := source.Classifications[entry.Name]; !ok || classification != want {
+			t.Fatalf("CLI entry %q classification = %+v, want %+v (present: %t)", entry.Name, classification, want, ok)
+		}
 		statusCounts[entry.Status]++
 
 		target := entry.MetiqCommand
@@ -73,51 +99,28 @@ func TestCLIParityCatalogMatchesClassificationsAndRegistry(t *testing.T) {
 			target = entry.Name
 		}
 		if target != "" {
-			if _, ok := registry.byName[target]; !ok {
+			command, ok := registry.byName[target]
+			if !ok {
 				t.Fatalf("CLI entry %q maps to unregistered Metiq command %q", entry.Name, target)
+			}
+			if _, err := command.handler(); err != nil {
+				t.Fatalf("CLI entry %q maps to Metiq command %q without a loadable handler: %v", entry.Name, target, err)
 			}
 		}
 	}
-	if len(statusCounts) != len(snap.Summary.StatusCounts) {
-		t.Fatalf("CLI status summary key drift: got=%v summary=%v", statusCounts, snap.Summary.StatusCounts)
-	}
-	for status, count := range statusCounts {
-		if snap.Summary.StatusCounts[status] != count {
-			t.Fatalf("CLI status summary drift: got=%v summary=%v", statusCounts, snap.Summary.StatusCounts)
-		}
-	}
-	if snap.Summary.OpenClawCommandCount != 70 {
-		t.Fatalf("expected current 70-command OpenClaw snapshot, got %d", snap.Summary.OpenClawCommandCount)
-	}
-	if len(seen) != 70 {
+	if !maps.Equal(statusCounts, snap.Summary.StatusCounts) {
 		t.Fatalf("CLI status summary drift: got=%v summary=%v", statusCounts, snap.Summary.StatusCounts)
 	}
-
-	assertCLIParityEntry(t, snap.Groups, "gateway", "implemented", "gw")
-	assertCLIParityEntry(t, snap.Groups, "exec-approvals", "implemented", "approvals")
-	assertCLIParityEntry(t, snap.Groups, "automations", "implemented", "cron")
-	assertCLIParityEntry(t, snap.Groups, "triage", "implemented", "diagnostics")
-	assertCLIParityEntry(t, snap.Groups, "node", "deviation", "")
-	for _, name := range []string{"claws", "audit", "promos", "exec-approvals", "users", "worker", "fleet", "worktrees", "attach", "database", "telemetry", "connect", "resume"} {
+	for name := range source.Classifications {
 		if _, ok := seen[name]; !ok {
-			t.Fatalf("refreshed OpenClaw CLI group %q is missing", name)
+			t.Fatalf("CLI classification %q has no catalog entry", name)
 		}
 	}
-}
-
-func assertCLIParityEntry(t *testing.T, entries []cliParityEntry, name, status, metiqCommand string) {
-	t.Helper()
-	for _, entry := range entries {
-		if entry.Name != name {
-			continue
+	for _, group := range []string{"core", "subcli"} {
+		if len(projected[group]) == 0 || !slices.Equal(actual[group], projected[group]) {
+			t.Fatalf("CLI %s projection drift: catalog=%v frozen=%v", group, actual[group], projected[group])
 		}
-		if entry.Status != status || entry.MetiqCommand != metiqCommand {
-			t.Fatalf("CLI entry %q = {status:%q metiq_command:%q}, want {status:%q metiq_command:%q}",
-				name, entry.Status, entry.MetiqCommand, status, metiqCommand)
-		}
-		return
 	}
-	t.Fatalf("CLI entry %q not found", name)
 }
 
 func readCLIParityJSON(t *testing.T, path string, out any) {

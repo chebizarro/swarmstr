@@ -32,6 +32,7 @@ type SessionEntry struct {
 	SessionID string `json:"session_id"`
 
 	// Session lifecycle / fork metadata.
+	SkillLibrarySelections        []SkillLibrarySelection      `json:"skill_library_selections,omitempty"`
 	SessionFile                   string                       `json:"session_file,omitempty"`
 	SpawnedBy                     string                       `json:"spawned_by,omitempty"`
 	SpawnedWorkspace              string                       `json:"spawned_workspace_dir,omitempty"`
@@ -69,12 +70,13 @@ type SessionEntry struct {
 	TaskState *TaskState `json:"task_state,omitempty"`
 
 	// Agent / model / provider routing state.
-	AgentID          string           `json:"agent_id,omitempty"`
-	MemoryScope      AgentMemoryScope `json:"memory_scope,omitempty"`
-	ProviderOverride string           `json:"provider_override,omitempty"`
-	ModelOverride    string           `json:"model_override,omitempty"`
-	ModelProvider    string           `json:"model_provider,omitempty"`
-	Model            string           `json:"model,omitempty"`
+	AgentID           string           `json:"agent_id,omitempty"`
+	MemoryScope       AgentMemoryScope `json:"memory_scope,omitempty"`
+	ProviderOverride  string           `json:"provider_override,omitempty"`
+	ModelOverride     string           `json:"model_override,omitempty"`
+	ProviderProfileID string           `json:"provider_profile_id,omitempty"`
+	ModelProvider     string           `json:"model_provider,omitempty"`
+	Model             string           `json:"model,omitempty"`
 
 	// Per-session behavior levels and flags.
 	Verbose        bool   `json:"verbose,omitempty"`
@@ -299,34 +301,35 @@ type CompactionCheckpointRef struct {
 func (e SessionEntry) CarryOverFlags(newSessionID string) SessionEntry {
 	now := time.Now().UTC()
 	return SessionEntry{
-		SessionID:        newSessionID,
-		SpawnedWorkspace: e.SpawnedWorkspace,
-		AgentID:          e.AgentID,
-		MemoryScope:      e.MemoryScope,
-		ProviderOverride: e.ProviderOverride,
-		ModelOverride:    e.ModelOverride,
-		ModelProvider:    e.ModelProvider,
-		Model:            e.Model,
-		Verbose:          e.Verbose,
-		Thinking:         e.Thinking,
-		TTSAuto:          e.TTSAuto,
-		FastMode:         e.FastMode,
-		VerboseLevel:     e.VerboseLevel,
-		ReasoningLevel:   e.ReasoningLevel,
-		ThinkingLevel:    e.ThinkingLevel,
-		ResponseUsage:    e.ResponseUsage,
-		QueueMode:        e.QueueMode,
-		QueueDebounceMS:  e.QueueDebounceMS,
-		QueueCap:         e.QueueCap,
-		QueueDrop:        e.QueueDrop,
-		SendSuppressed:   e.SendSuppressed,
-		Label:            e.Label,
-		FallbackFrom:     e.FallbackFrom,
-		FallbackTo:       e.FallbackTo,
-		FallbackReason:   e.FallbackReason,
-		FallbackAt:       e.FallbackAt,
-		CreatedAt:        now,
-		UpdatedAt:        now,
+		SessionID:         newSessionID,
+		SpawnedWorkspace:  e.SpawnedWorkspace,
+		AgentID:           e.AgentID,
+		MemoryScope:       e.MemoryScope,
+		ProviderOverride:  e.ProviderOverride,
+		ModelOverride:     e.ModelOverride,
+		ProviderProfileID: e.ProviderProfileID,
+		ModelProvider:     e.ModelProvider,
+		Model:             e.Model,
+		Verbose:           e.Verbose,
+		Thinking:          e.Thinking,
+		TTSAuto:           e.TTSAuto,
+		FastMode:          e.FastMode,
+		VerboseLevel:      e.VerboseLevel,
+		ReasoningLevel:    e.ReasoningLevel,
+		ThinkingLevel:     e.ThinkingLevel,
+		ResponseUsage:     e.ResponseUsage,
+		QueueMode:         e.QueueMode,
+		QueueDebounceMS:   e.QueueDebounceMS,
+		QueueCap:          e.QueueCap,
+		QueueDrop:         e.QueueDrop,
+		SendSuppressed:    e.SendSuppressed,
+		Label:             e.Label,
+		FallbackFrom:      e.FallbackFrom,
+		FallbackTo:        e.FallbackTo,
+		FallbackReason:    e.FallbackReason,
+		FallbackAt:        e.FallbackAt,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 }
 
@@ -1181,6 +1184,7 @@ func cloneSessionEntries(in map[string]SessionEntry) map[string]SessionEntry {
 
 func cloneSessionEntry(in SessionEntry) SessionEntry {
 	out := in
+	out.SkillLibrarySelections = append([]SkillLibrarySelection(nil), in.SkillLibrarySelections...)
 	if in.TranscriptBranchHeads != nil {
 		out.TranscriptBranchHeads = append([]string(nil), in.TranscriptBranchHeads...)
 	}
@@ -1448,4 +1452,31 @@ func cloneMemoryRecallSample(in MemoryRecallSample) MemoryRecallSample {
 		}
 	}
 	return out
+}
+
+// WithSessionID fences a short external admission against session rollover.
+// The action must not re-enter this store.
+func (s *SessionStore) WithSessionID(key, id string, action func(SessionEntry) error) (bool, error) {
+	if s == nil || key == "" || id == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[key]
+	if !ok || entry.SessionID != id {
+		return false, nil
+	}
+	return true, action(cloneSessionEntry(entry))
+}
+
+// RestoreMovedSessionRoute changes only the previously dispatched route. It
+// never replaces a rolled-over, archived, or independently edited entry.
+func (s *SessionStore) RestoreMovedSessionRoute(key string, p SessionPlacementDoc) error {
+	return s.mutateEntryAndJournal(key, func(e *SessionEntry) error {
+		if e.SessionID != p.ConversationID || e.Archived || e.AgentID != p.AgentID || e.ProviderOverride != p.Backend {
+			return fmt.Errorf("invalid request: session route changed during move")
+		}
+		e.AgentID, e.ProviderOverride = p.PreviousAgentID, p.PreviousBackend
+		return nil
+	})
 }

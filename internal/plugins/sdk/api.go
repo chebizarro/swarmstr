@@ -532,6 +532,26 @@ type InboundChannelMessage struct {
 	MediaURL string
 	// MediaMIME is the MIME type of the attached media, if present.
 	MediaMIME string
+	// Attachments contains bounded, sniffed bytes staged by the adapter.
+	Attachments []InboundAttachment
+	// LoadAttachment is a lazy adapter-owned loader, invoked only after host admission.
+	LoadAttachment func(context.Context) (InboundAttachment, error)
+}
+
+type InboundAttachment struct {
+	Name string
+	MIME string
+	Data []byte
+}
+
+// VoiceNoteHandle optionally sends audio with native voice-note metadata.
+type VoiceNoteHandle interface {
+	SendVoiceNote(context.Context, []byte, string, VoiceNoteMetadata) error
+}
+
+type VoiceNoteMetadata struct {
+	DurationSeconds float64
+	Waveform        []byte
 }
 
 // ─── Shared outbound media contract ──────────────────────────────────────────
@@ -573,6 +593,13 @@ type DirectTextMediaPayload struct {
 }
 
 // ─── Channel capabilities ─────────────────────────────────────────────────────
+
+// DraftTextHandle opts a real adapter into receipt-backed text previews.
+// Return zero when a draft edit cannot preserve normal delivery shape.
+// This does not replace the advertised edit capability or receipt checks.
+type DraftTextHandle interface {
+	DraftTextLimit(threadID string) int
+}
 
 // ChannelCapabilities declares which optional features a channel plugin supports.
 // Callers check capabilities before invoking optional ChannelHandle methods.
@@ -748,6 +775,23 @@ func ChannelConstructors() map[string]func() ChannelPlugin {
 		out[k] = v
 	}
 	return out
+}
+
+// ChannelConstructorsWithAliases returns the accepted configuration spellings
+// for the channel constructors compiled into the current process.
+func ChannelConstructorsWithAliases() map[string]func() ChannelPlugin {
+	ctors := ChannelConstructors()
+	if ctor, ok := ctors["nextcloud-talk"]; ok {
+		if _, exists := ctors["nextcloud"]; !exists {
+			ctors["nextcloud"] = ctor
+		}
+	}
+	if ctor, ok := ctors["nextcloud"]; ok {
+		if _, exists := ctors["nextcloud-talk"]; !exists {
+			ctors["nextcloud-talk"] = ctor
+		}
+	}
+	return ctors
 }
 
 // ChannelPlugin is the factory interface for an external channel integration.

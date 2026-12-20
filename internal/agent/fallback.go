@@ -102,6 +102,15 @@ func (fc *FallbackChain) Chat(ctx context.Context, messages []LLMMessage, tools 
 		return nil, fmt.Errorf("fallback chain: no candidates configured")
 	}
 
+	if rounds := toolRound(ctx); rounds != nil && rounds.afterTools {
+		idx, ok := rounds.fallback[fc]
+		if !ok && len(fc.candidates) != 1 {
+			return nil, errOpaqueContinuation
+		}
+		candidate := fc.candidates[idx]
+		return candidate.Provider.Chat(ctx, messages, normalizeToolsForProvider(candidate.Provider, tools), chatOptionsForCandidate(opts, candidate.Provider))
+	}
+
 	// Single candidate: skip fallback logic, but still honor that candidate's
 	// provider-native cache toggles.
 	if len(fc.candidates) == 1 {
@@ -126,6 +135,12 @@ func (fc *FallbackChain) Chat(ctx context.Context, messages []LLMMessage, tools 
 		resp, err, usedAttempts := fc.chatCandidateWithRetry(ctx, candidate, messages, tools, opts)
 		attempts += usedAttempts
 		if err == nil {
+			if rounds := toolRound(ctx); rounds != nil {
+				if rounds.fallback == nil {
+					rounds.fallback = make(map[*FallbackChain]int)
+				}
+				rounds.fallback[fc] = idx
+			}
 			if attempts > 1 {
 				log.Printf("fallback: succeeded with %s/%s after %d attempts", candidate.Name, candidate.Model, attempts)
 			}
@@ -166,6 +181,7 @@ func (fc *FallbackChain) chatCandidateWithRetry(ctx context.Context, candidate F
 		candidateTools := normalizeToolsForProvider(candidate.Provider, tools)
 		resp, err := candidate.Provider.Chat(callCtx, messages, candidateTools, chatOptionsForCandidate(opts, candidate.Provider))
 		cancel()
+		recordChatUsage(ctx, resp, err)
 		if err == nil {
 			if attempt > 0 {
 				log.Printf("fallback: %s/%s succeeded after provider retry %d", candidate.Name, candidate.Model, attempt)
@@ -352,6 +368,9 @@ func warnIfFallbackPromptCacheProfileMismatch(primary PromptCacheProfile, candid
 // classifyError classifies an error into a failover reason.
 // Context.Canceled returns reasonUnknown (non-retriable by convention).
 // Context.DeadlineExceeded returns reasonTimeout.
+// FailoverReason reports the provider failure category without exposing credentials or diagnostic text.
+func FailoverReason(err error) string { return string(classifyError(err)) }
+
 func classifyError(err error) failoverReason {
 	if err == nil {
 		return reasonUnknown

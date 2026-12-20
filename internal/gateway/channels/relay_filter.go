@@ -8,6 +8,8 @@ import (
 	nostr "fiatjaf.com/nostr"
 
 	nostruntime "metiq/internal/nostr/runtime"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // RelayFilterEvent is a raw Nostr event delivered by a receive-only relay
@@ -38,7 +40,7 @@ type RelayFilterChannel struct {
 	filter   nostr.Filter
 	keyer    nostr.Keyer
 	relays   []string
-	pool     *nostr.Pool
+	pool     *relaypool.Pool
 	ownsPool bool
 	cancel   context.CancelFunc
 	onEvent  func(RelayFilterEvent)
@@ -56,7 +58,7 @@ func NewRelayFilterChannel(parent context.Context, opts RelayFilterChannelOption
 	}
 
 	var keyer nostr.Keyer
-	var pool *nostr.Pool
+	var pool *relaypool.Pool
 	ownsPool := false
 	if opts.Hub != nil {
 		keyer = opts.Hub.Keyer()
@@ -185,7 +187,7 @@ func isVerifiedRelayFilterEvent(ev nostr.Event) bool {
 	return ev.CheckID() && ev.VerifySignature()
 }
 
-func relayFilterClosedError(rc nostr.RelayClosed) error {
+func relayFilterClosedError(rc relaypool.RelayClosed) error {
 	if rc.HandledAuth {
 		return nil
 	}

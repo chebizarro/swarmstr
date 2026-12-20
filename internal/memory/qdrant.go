@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -1108,6 +1109,11 @@ type HybridIndex struct {
 }
 
 func (h *HybridIndex) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
+	h.Index.ingestMu.RLock()
+	defer h.Index.ingestMu.RUnlock()
+	if h.Index.blocked(doc.SessionID, doc.MemoryID) {
+		return
+	}
 	h.Index.Add(doc)
 	if ctxBackend, ok := h.backend.(interface {
 		AddWithContext(context.Context, state.MemoryDoc)
@@ -1128,12 +1134,12 @@ func (h *HybridIndex) SearchWithContext(ctx context.Context, query string, limit
 	}); ok {
 		results := ctxBackend.SearchWithContext(ctx, query, limit)
 		if len(results) > 0 {
-			return results
+			return h.Index.visible(results)
 		}
 	} else {
 		results := h.backend.Search(query, limit)
 		if len(results) > 0 {
-			return results
+			return h.Index.visible(results)
 		}
 	}
 	return h.Index.Search(query, limit)
@@ -1146,12 +1152,12 @@ func (h *HybridIndex) SearchSessionWithContext(ctx context.Context, sessionID, q
 	}); ok {
 		results := ctxBackend.SearchSessionWithContext(ctx, sessionID, query, limit)
 		if len(results) > 0 {
-			return results
+			return h.Index.visible(results)
 		}
 	} else {
 		results := h.backend.SearchSession(sessionID, query, limit)
 		if len(results) > 0 {
-			return results
+			return h.Index.visible(results)
 		}
 	}
 	return h.Index.SearchSession(sessionID, query, limit)
@@ -1162,6 +1168,9 @@ func (h *HybridIndex) SearchSessionWithContext(ctx context.Context, sessionID, q
 const maxPersistConcurrency = 8
 
 func NewHybridIndex(idx *Index, backend Backend) *HybridIndex {
+	if mirror, ok := backend.(*IndexBackend); ok && idx != nil && filepath.Clean(mirror.idx.path) == filepath.Clean(idx.path) {
+		backend = &IndexBackend{idx: idx}
+	}
 	h := &HybridIndex{Index: idx, backend: backend}
 	if idx != nil && backend != nil {
 		h.repairQueue = newBackendRepairQueue(idx.path)
@@ -1242,7 +1251,7 @@ func (h *HybridIndex) ListSession(sessionID string, limit int) []IndexedMemory {
 		return local
 	}
 	backend := h.backend.ListSession(sessionID, effectiveLimit)
-	return mergeHybridExactList(backend, local, effectiveLimit)
+	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
 }
 
 func (h *HybridIndex) ListByTopic(topic string, limit int) []IndexedMemory {
@@ -1253,7 +1262,7 @@ func (h *HybridIndex) ListByTopic(topic string, limit int) []IndexedMemory {
 		return local
 	}
 	backend := h.backend.ListByTopic(topic, effectiveLimit)
-	return mergeHybridExactList(backend, local, effectiveLimit)
+	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
 }
 
 func (h *HybridIndex) Compact(maxEntries int) int {
@@ -1381,7 +1390,7 @@ func (h *HybridIndex) ListByType(memType string, limit int) []IndexedMemory {
 		return local
 	}
 	backend := h.backend.ListByType(memType, effectiveLimit)
-	return mergeHybridExactList(backend, local, effectiveLimit)
+	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
 }
 
 func (h *HybridIndex) ListByTaskID(taskID string, limit int) []IndexedMemory {
@@ -1392,7 +1401,7 @@ func (h *HybridIndex) ListByTaskID(taskID string, limit int) []IndexedMemory {
 		return local
 	}
 	backend := h.backend.ListByTaskID(taskID, effectiveLimit)
-	return mergeHybridExactList(backend, local, effectiveLimit)
+	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
 }
 
 func (h *HybridIndex) Add(doc state.MemoryDoc) {

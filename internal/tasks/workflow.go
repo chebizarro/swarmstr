@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -176,16 +177,20 @@ type StepRun struct {
 
 // WorkflowOrchestrator manages workflow execution.
 type WorkflowOrchestrator struct {
-	mu          sync.RWMutex
-	definitions map[string]*WorkflowDefinition
-	runs        map[string]*WorkflowRun
-	ledger      *Ledger
-	emitter     *EventEmitter
-	store       WorkflowStore
-	executor    StepExecutor
+	// mu protects live runs and serializes their persistence.
+	mu              sync.RWMutex
+	definitions     map[string]*WorkflowDefinition
+	runs            map[string]*WorkflowRun
+	ledger          *Ledger
+	emitter         *EventEmitter
+	store           WorkflowStore
+	executor        StepExecutor
+	onRunTransition func(string, WorkflowStatus)
+	recovery        map[string]bool // loaded runs: false = pending, true = reconciling
 }
 
-// WorkflowStore persists workflow definitions and runs.
+// WorkflowStore persists workflow definitions and runs. SaveRun is serialized
+// under the orchestrator lock and must not call back into the orchestrator.
 type WorkflowStore interface {
 	LoadDefinitions(ctx context.Context) ([]*WorkflowDefinition, error)
 	LoadRuns(ctx context.Context) ([]*WorkflowRun, error)
@@ -193,7 +198,8 @@ type WorkflowStore interface {
 	SaveRun(ctx context.Context, run *WorkflowRun) error
 }
 
-// StepExecutor executes workflow steps.
+// StepExecutor executes workflow steps on a private run snapshot and a working
+// step. The orchestrator commits step edits, not edits to the rest of the run.
 type StepExecutor interface {
 	ExecuteStep(ctx context.Context, run *WorkflowRun, step *StepRun, def *StepDefinition) error
 }
@@ -205,11 +211,14 @@ type OrchestratorConfig struct {
 	Ledger   *Ledger
 	Emitter  *EventEmitter
 	Executor StepExecutor
+	// OnRunTransition observes run status changes after the save attempt and
+	// outside the orchestrator lock. Calls may be concurrent and out of order.
+	OnRunTransition func(runID string, status WorkflowStatus)
 }
 
 type workflowRunRecovery struct {
-	run *WorkflowRun
-	def *WorkflowDefinition
+	run      *WorkflowRun
+	snapshot *WorkflowRun
 }
 
 type workflowStepReconciliation struct {
@@ -233,12 +242,14 @@ func NewWorkflowOrchestrator(cfg OrchestratorConfig) (*WorkflowOrchestrator, err
 	}
 
 	o := &WorkflowOrchestrator{
-		definitions: make(map[string]*WorkflowDefinition),
-		runs:        make(map[string]*WorkflowRun),
-		ledger:      cfg.Ledger,
-		emitter:     cfg.Emitter,
-		store:       store,
-		executor:    cfg.Executor,
+		definitions:     make(map[string]*WorkflowDefinition),
+		runs:            make(map[string]*WorkflowRun),
+		ledger:          cfg.Ledger,
+		emitter:         cfg.Emitter,
+		store:           store,
+		executor:        cfg.Executor,
+		onRunTransition: cfg.OnRunTransition,
+		recovery:        make(map[string]bool),
 	}
 
 	// Load existing definitions and runs
@@ -261,7 +272,7 @@ func (o *WorkflowOrchestrator) loadDefinitions(ctx context.Context) error {
 		if def == nil || strings.TrimSpace(def.ID) == "" {
 			continue
 		}
-		o.definitions[def.ID] = def
+		o.definitions[def.ID] = cloneWorkflowValue(def)
 	}
 	return nil
 }
@@ -275,7 +286,10 @@ func (o *WorkflowOrchestrator) loadRuns(ctx context.Context) error {
 		if run == nil || strings.TrimSpace(run.RunID) == "" {
 			continue
 		}
-		o.runs[run.RunID] = run
+		o.runs[run.RunID] = cloneWorkflowValue(run)
+		if !workflowRunTerminal(run.Status) {
+			o.recovery[run.RunID] = false
+		}
 	}
 	return nil
 }
@@ -323,7 +337,7 @@ func (o *WorkflowOrchestrator) RegisterDefinition(ctx context.Context, def Workf
 	}
 
 	o.mu.Lock()
-	o.definitions[def.ID] = &def
+	o.definitions[def.ID] = cloneWorkflowValue(&def)
 	o.mu.Unlock()
 
 	// Persist
@@ -343,7 +357,7 @@ func (o *WorkflowOrchestrator) GetDefinition(ctx context.Context, id string) (*W
 	if !ok {
 		return nil, fmt.Errorf("workflow %q not found", id)
 	}
-	return def, nil
+	return cloneWorkflowValue(def), nil
 }
 
 // ListDefinitions returns all workflow definitions.
@@ -353,7 +367,7 @@ func (o *WorkflowOrchestrator) ListDefinitions(ctx context.Context) []*WorkflowD
 
 	defs := make([]*WorkflowDefinition, 0, len(o.definitions))
 	for _, def := range o.definitions {
-		defs = append(defs, def)
+		defs = append(defs, cloneWorkflowValue(def))
 	}
 	return defs
 }
@@ -365,12 +379,17 @@ func (o *WorkflowOrchestrator) StartRun(ctx context.Context, workflowID string, 
 		return nil, err
 	}
 
+	inputs = cloneWorkflowValue(inputs)
+
 	// Validate required inputs
 	for name, spec := range def.Inputs {
 		if spec.Required {
 			if _, ok := inputs[name]; !ok {
 				if spec.Default == nil {
 					return nil, fmt.Errorf("required input %q not provided", name)
+				}
+				if inputs == nil {
+					inputs = make(map[string]any)
 				}
 				inputs[name] = spec.Default
 			}
@@ -407,12 +426,10 @@ func (o *WorkflowOrchestrator) StartRun(ctx context.Context, workflowID string, 
 
 	o.mu.Lock()
 	o.runs[runID] = run
+	snapshot := cloneWorkflowValue(run)
+	_ = o.saveRunLocked(ctx, run)
 	o.mu.Unlock()
-
-	// Persist
-	if err := o.saveRun(ctx, run); err != nil {
-		// Log but don't fail
-	}
+	o.notifyRunTransition(runID, "", snapshot.Status)
 
 	// Emit event
 	if o.emitter != nil {
@@ -430,11 +447,67 @@ func (o *WorkflowOrchestrator) StartRun(ctx context.Context, workflowID string, 
 	// Schedule ready steps
 	go o.scheduleReadySteps(context.Background(), run, def)
 
-	return run, nil
+	return snapshot, nil
 }
 
-func (o *WorkflowOrchestrator) saveRun(ctx context.Context, run *WorkflowRun) error {
-	return o.store.SaveRun(ctx, run)
+// saveRunLocked persists a detached snapshot in mutation order.
+func (o *WorkflowOrchestrator) saveRunLocked(ctx context.Context, run *WorkflowRun) error {
+	return o.store.SaveRun(ctx, cloneWorkflowValue(run))
+}
+
+func (o *WorkflowOrchestrator) notifyRunTransition(runID string, before, after WorkflowStatus) {
+	if before != after && o.onRunTransition != nil {
+		o.onRunTransition(runID, after)
+	}
+}
+
+// cloneWorkflowValue copies JSON-shaped workflow data without changing Go
+// types (for example, typed slices, integer inputs and TaskUsage outputs).
+func cloneWorkflowValue[T any](value T) T {
+	return cloneWorkflowReflect(reflect.ValueOf(&value).Elem()).Interface().(T)
+}
+
+func cloneWorkflowReflect(v reflect.Value) reflect.Value {
+	out := reflect.New(v.Type()).Elem()
+	switch v.Kind() {
+	case reflect.Interface, reflect.Pointer:
+		if !v.IsNil() {
+			if v.Kind() == reflect.Pointer {
+				out.Set(reflect.New(v.Type().Elem()))
+				out.Elem().Set(cloneWorkflowReflect(v.Elem()))
+			} else {
+				out.Set(cloneWorkflowReflect(v.Elem()))
+			}
+		}
+	case reflect.Map:
+		if !v.IsNil() {
+			out.Set(reflect.MakeMapWithSize(v.Type(), v.Len()))
+			for it := v.MapRange(); it.Next(); {
+				out.SetMapIndex(it.Key(), cloneWorkflowReflect(it.Value()))
+			}
+		}
+	case reflect.Slice:
+		if !v.IsNil() {
+			out.Set(reflect.MakeSlice(v.Type(), v.Len(), v.Len()))
+			for i := 0; i < v.Len(); i++ {
+				out.Index(i).Set(cloneWorkflowReflect(v.Index(i)))
+			}
+		}
+	case reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			out.Index(i).Set(cloneWorkflowReflect(v.Index(i)))
+		}
+	case reflect.Struct:
+		out.Set(v)
+		for i := 0; i < v.NumField(); i++ {
+			if out.Field(i).CanSet() {
+				out.Field(i).Set(cloneWorkflowReflect(v.Field(i)))
+			}
+		}
+	default:
+		out.Set(v)
+	}
+	return out
 }
 
 // RecoverNonTerminalRuns reconciles durable workflow runs after daemon startup
@@ -451,46 +524,48 @@ func (o *WorkflowOrchestrator) RecoverNonTerminalRuns(ctx context.Context) error
 	recoveries := o.recoverableRuns()
 	var firstErr error
 	for _, rec := range recoveries {
-		if rec.run == nil || rec.def == nil {
-			continue
-		}
-		changed, err := o.reconcileChildStepState(ctx, rec.run, rec.def)
+		outcomes, err := o.reconcileChildStepState(ctx, rec.snapshot)
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
-		if changed {
-			if saveErr := o.saveRun(ctx, rec.run); saveErr != nil && firstErr == nil {
+		o.mu.Lock()
+		run := rec.run
+		before := run.Status
+		if !workflowRunTerminal(before) && applyChildStepState(run, outcomes) {
+			if saveErr := o.saveRunLocked(ctx, run); saveErr != nil && firstErr == nil {
 				firstErr = saveErr
 			}
 		}
-		if rec.run.Status == WorkflowStatusRunning {
-			recoveryCtx := context.WithoutCancel(ctx)
-			go o.scheduleReadySteps(recoveryCtx, rec.run, rec.def)
+		after := run.Status
+		def := cloneWorkflowValue(o.definitions[run.WorkflowID])
+		delete(o.recovery, run.RunID)
+		o.mu.Unlock()
+		o.notifyRunTransition(rec.snapshot.RunID, before, after)
+		if after == WorkflowStatusRunning && def != nil {
+			go o.scheduleReadySteps(context.WithoutCancel(ctx), run, def)
 		}
 	}
 	return firstErr
 }
 
 func (o *WorkflowOrchestrator) recoverableRuns() []workflowRunRecovery {
-	o.mu.RLock()
-	defer o.mu.RUnlock()
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	recoveries := make([]workflowRunRecovery, 0)
-	for _, run := range o.runs {
-		if run == nil || workflowRunTerminal(run.Status) {
+	for id, reconciling := range o.recovery {
+		run := o.runs[id]
+		if reconciling || workflowRunTerminal(run.Status) || o.definitions[run.WorkflowID] == nil {
 			continue
 		}
-		def := o.definitions[run.WorkflowID]
-		if def == nil {
-			continue
-		}
-		recoveries = append(recoveries, workflowRunRecovery{run: run, def: def})
+		o.recovery[id] = true
+		recoveries = append(recoveries, workflowRunRecovery{run: run, snapshot: cloneWorkflowValue(run)})
 	}
 	return recoveries
 }
 
-func (o *WorkflowOrchestrator) reconcileChildStepState(ctx context.Context, run *WorkflowRun, _ *WorkflowDefinition) (bool, error) {
-	if o == nil || o.ledger == nil || run == nil {
-		return false, nil
+func (o *WorkflowOrchestrator) reconcileChildStepState(ctx context.Context, run *WorkflowRun) ([]workflowStepReconciliation, error) {
+	if o.ledger == nil {
+		return nil, nil
 	}
 	outcomes := make([]workflowStepReconciliation, 0, len(run.Steps))
 	var firstErr error
@@ -510,12 +585,11 @@ func (o *WorkflowOrchestrator) reconcileChildStepState(ctx context.Context, run 
 			outcomes = append(outcomes, outcome)
 		}
 	}
-	if len(outcomes) == 0 {
-		return false, firstErr
-	}
+	return outcomes, firstErr
+}
 
-	o.mu.Lock()
-	defer o.mu.Unlock()
+// applyChildStepState runs under the orchestrator lock.
+func applyChildStepState(run *WorkflowRun, outcomes []workflowStepReconciliation) bool {
 	stepIndex := make(map[string]*StepRun, len(run.Steps))
 	for i := range run.Steps {
 		stepIndex[run.Steps[i].StepID] = &run.Steps[i]
@@ -546,7 +620,7 @@ func (o *WorkflowOrchestrator) reconcileChildStepState(ctx context.Context, run 
 		run.UpdatedAt = now
 		finalizeWorkflowRunIfDone(run, now)
 	}
-	return changed, firstErr
+	return changed
 }
 
 func (o *WorkflowOrchestrator) reconcileStepFromLedger(ctx context.Context, step *StepRun) (workflowStepReconciliation, error) {
@@ -588,13 +662,13 @@ func (o *WorkflowOrchestrator) reconcileStepFromLedger(ctx context.Context, step
 // GetRun retrieves a workflow run by ID.
 func (o *WorkflowOrchestrator) GetRun(ctx context.Context, runID string) (*WorkflowRun, error) {
 	o.mu.RLock()
+	defer o.mu.RUnlock()
 	run, ok := o.runs[runID]
-	o.mu.RUnlock()
 
 	if !ok {
 		return nil, fmt.Errorf("workflow run %q not found", runID)
 	}
-	return run, nil
+	return cloneWorkflowValue(run), nil
 }
 
 // ListRuns returns workflow runs, optionally filtered.
@@ -610,7 +684,7 @@ func (o *WorkflowOrchestrator) ListRuns(ctx context.Context, workflowID string, 
 		if status != "" && run.Status != status {
 			continue
 		}
-		runs = append(runs, run)
+		runs = append(runs, cloneWorkflowValue(run))
 	}
 	return runs
 }
@@ -625,19 +699,20 @@ func (o *WorkflowOrchestrator) CancelRun(ctx context.Context, runID, reason stri
 	}
 
 	if run.Status != WorkflowStatusRunning && run.Status != WorkflowStatusPaused {
+		status := run.Status
 		o.mu.Unlock()
-		return fmt.Errorf("workflow run %q is not active (status: %s)", runID, run.Status)
+		return fmt.Errorf("workflow run %q is not active (status: %s)", runID, status)
 	}
 
 	now := time.Now().Unix()
+	before := run.Status
 	run.Status = WorkflowStatusCancelled
 	run.EndedAt = now
 	run.UpdatedAt = now
 	run.Error = reason
+	_ = o.saveRunLocked(ctx, run)
 	o.mu.Unlock()
-
-	// Persist
-	_ = o.saveRun(ctx, run)
+	o.notifyRunTransition(runID, before, WorkflowStatusCancelled)
 
 	return nil
 }
@@ -658,9 +733,10 @@ func (o *WorkflowOrchestrator) PauseRun(ctx context.Context, runID string) error
 
 	run.Status = WorkflowStatusPaused
 	run.UpdatedAt = time.Now().Unix()
+	err := o.saveRunLocked(ctx, run)
 	o.mu.Unlock()
-
-	return o.saveRun(ctx, run)
+	o.notifyRunTransition(runID, WorkflowStatusRunning, WorkflowStatusPaused)
+	return err
 }
 
 // ResumeRun resumes a paused workflow.
@@ -679,25 +755,30 @@ func (o *WorkflowOrchestrator) ResumeRun(ctx context.Context, runID string) erro
 
 	run.Status = WorkflowStatusRunning
 	run.UpdatedAt = time.Now().Unix()
+	workflowID := run.WorkflowID
+	def := cloneWorkflowValue(o.definitions[workflowID])
+	var err error
+	if def != nil {
+		err = o.saveRunLocked(ctx, run)
+	}
 	o.mu.Unlock()
-
-	// Get definition and schedule ready steps
-	def, err := o.GetDefinition(ctx, run.WorkflowID)
-	if err != nil {
-		return err
+	o.notifyRunTransition(runID, WorkflowStatusPaused, WorkflowStatusRunning)
+	if def == nil {
+		return fmt.Errorf("workflow %q not found", workflowID)
 	}
 
 	go o.scheduleReadySteps(context.Background(), run, def)
-	return o.saveRun(ctx, run)
+	return err
 }
 
 // scheduleReadySteps finds and executes steps that are ready to run.
 func (o *WorkflowOrchestrator) scheduleReadySteps(ctx context.Context, run *WorkflowRun, def *WorkflowDefinition) {
 	o.mu.Lock()
-	if run.Status != WorkflowStatusRunning {
+	if run.Status != WorkflowStatusRunning || o.recovery[run.RunID] {
 		o.mu.Unlock()
 		return
 	}
+	delete(o.recovery, run.RunID)
 
 	// Build step index
 	stepIndex := make(map[string]*StepRun)
@@ -711,7 +792,11 @@ func (o *WorkflowOrchestrator) scheduleReadySteps(ctx context.Context, run *Work
 	}
 
 	// Find ready steps
-	var readySteps []*StepRun
+	type readyStep struct {
+		step *StepRun
+		def  *StepDefinition
+	}
+	var readySteps []readyStep
 	for i := range run.Steps {
 		step := &run.Steps[i]
 		if step.Status != StepStatusPending && step.Status != StepStatusBlocked {
@@ -738,7 +823,7 @@ func (o *WorkflowOrchestrator) scheduleReadySteps(ctx context.Context, run *Work
 
 		if ready {
 			step.Status = StepStatusReady
-			readySteps = append(readySteps, step)
+			readySteps = append(readySteps, readyStep{step, stepDef})
 		} else if len(stepDef.Dependencies) > 0 {
 			step.Status = StepStatusBlocked
 		}
@@ -746,13 +831,8 @@ func (o *WorkflowOrchestrator) scheduleReadySteps(ctx context.Context, run *Work
 	o.mu.Unlock()
 
 	// Execute ready steps
-	for _, step := range readySteps {
-		stepDef := defIndex[step.StepID]
-		if stepDef == nil {
-			continue
-		}
-
-		o.executeStep(ctx, run, step, stepDef)
+	for _, ready := range readySteps {
+		o.executeStep(ctx, run, ready.step, ready.def)
 	}
 }
 
@@ -918,6 +998,19 @@ func (o *WorkflowOrchestrator) executeStep(ctx context.Context, run *WorkflowRun
 	step.StartedAt = time.Now().Unix()
 	run.CurrentStep = step.StepID
 	run.UpdatedAt = time.Now().Unix()
+	executionRun := cloneWorkflowValue(run)
+	runID, workflowID := run.RunID, run.WorkflowID
+	stepID, stepName, attempt := step.StepID, step.StepName, step.Attempt
+	var executionStep *StepRun
+	for i := range run.Steps {
+		if step == &run.Steps[i] {
+			executionStep = &executionRun.Steps[i]
+			break
+		}
+	}
+	if executionStep == nil {
+		executionStep = cloneWorkflowValue(step)
+	}
 	o.mu.Unlock()
 
 	// Emit step event
@@ -926,25 +1019,38 @@ func (o *WorkflowOrchestrator) executeStep(ctx context.Context, run *WorkflowRun
 			Type:      EventWorkflowStep,
 			Timestamp: time.Now().Unix(),
 			Meta: map[string]any{
-				"run_id":    run.RunID,
-				"step_id":   step.StepID,
-				"step_name": step.StepName,
+				"run_id":    runID,
+				"step_id":   stepID,
+				"step_name": stepName,
 				"status":    "running",
-				"attempt":   step.Attempt,
+				"attempt":   attempt,
 			},
 		})
 	}
 
+	executionCtx := context.WithValue(ctx, workflowStepCheckpointKey{}, func(ctx context.Context, update *StepRun) error {
+		// Nested steps are not separate entries in WorkflowRun.Steps.
+		if update != executionStep {
+			return nil
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		applyWorkflowStepEdits(step, update)
+		run.UpdatedAt = time.Now().Unix()
+		return o.saveRunLocked(ctx, run)
+	})
 	var err error
-	if handled, builtinErr := o.executeBuiltInStep(ctx, run, step, def); handled {
+	if handled, builtinErr := o.executeBuiltInStep(executionCtx, executionRun, executionStep, cloneWorkflowValue(def)); handled {
 		err = builtinErr
 	} else if o.executor != nil {
-		err = o.executor.ExecuteStep(ctx, run, step, def)
+		err = o.executor.ExecuteStep(executionCtx, executionRun, executionStep, cloneWorkflowValue(def))
 	} else {
 		err = fmt.Errorf("no step executor configured")
 	}
 
 	o.mu.Lock()
+	before := run.Status
+	applyWorkflowStepEdits(step, executionStep)
 	now := time.Now().Unix()
 	step.EndedAt = now
 	run.UpdatedAt = now
@@ -965,9 +1071,11 @@ func (o *WorkflowOrchestrator) executeStep(ctx context.Context, run *WorkflowRun
 				step.Status = StepStatusSkipped
 			} else {
 				step.Status = StepStatusFailed
-				run.Status = WorkflowStatusFailed
-				run.EndedAt = now
-				run.Error = fmt.Sprintf("step %s failed: %s", step.StepID, err.Error())
+				if !workflowRunTerminal(run.Status) {
+					run.Status = WorkflowStatusFailed
+					run.EndedAt = now
+					run.Error = fmt.Sprintf("step %s failed: %s", step.StepID, err.Error())
+				}
 			}
 		}
 	} else {
@@ -977,40 +1085,18 @@ func (o *WorkflowOrchestrator) executeStep(ctx context.Context, run *WorkflowRun
 
 	accumulateWorkflowUsage(run, step)
 
-	// Check if workflow is complete
-	if run.Status == WorkflowStatusRunning {
-		allDone := true
-		allSuccess := true
-		for _, s := range run.Steps {
-			if s.Status == StepStatusPending || s.Status == StepStatusReady || s.Status == StepStatusRunning || s.Status == StepStatusBlocked {
-				allDone = false
-				break
-			}
-			if s.Status == StepStatusFailed {
-				allSuccess = false
-			}
-		}
-
-		if allDone {
-			if allSuccess {
-				run.Status = WorkflowStatusCompleted
-			} else {
-				run.Status = WorkflowStatusFailed
-			}
-			run.EndedAt = now
-		}
-	}
+	finalizeWorkflowRunIfDone(run, now)
+	after, stepStatus := run.Status, step.Status
+	_ = o.saveRunLocked(ctx, run)
 	o.mu.Unlock()
-
-	// Persist
-	_ = o.saveRun(ctx, run)
+	o.notifyRunTransition(runID, before, after)
 
 	// Emit completion event
 	if o.emitter != nil {
 		eventType := EventWorkflowStep
-		if run.Status == WorkflowStatusCompleted {
+		if after == WorkflowStatusCompleted {
 			eventType = EventWorkflowDone
-		} else if run.Status == WorkflowStatusFailed {
+		} else if after == WorkflowStatusFailed {
 			eventType = EventWorkflowFailed
 		}
 
@@ -1018,21 +1104,43 @@ func (o *WorkflowOrchestrator) executeStep(ctx context.Context, run *WorkflowRun
 			Type:      eventType,
 			Timestamp: now,
 			Meta: map[string]any{
-				"run_id":    run.RunID,
-				"step_id":   step.StepID,
-				"step_name": step.StepName,
-				"status":    string(step.Status),
+				"run_id":    runID,
+				"step_id":   stepID,
+				"step_name": stepName,
+				"status":    string(stepStatus),
 			},
 		})
 	}
 
 	// Schedule next ready steps if workflow is still running
-	if run.Status == WorkflowStatusRunning {
-		def, err := o.GetDefinition(ctx, run.WorkflowID)
+	if after == WorkflowStatusRunning {
+		def, err := o.GetDefinition(ctx, workflowID)
 		if err == nil {
 			go o.scheduleReadySteps(ctx, run, def)
 		}
 	}
+}
+
+type workflowStepCheckpointKey struct{}
+
+// CheckpointWorkflowStep persists edits to the working step before the executor
+// returns (for example, a child task/run link needed for crash recovery).
+// Call synchronously during ExecuteStep, before editing the step again.
+// handled is false when ctx does not belong to an orchestrated execution.
+func CheckpointWorkflowStep(ctx context.Context, step *StepRun) (handled bool, err error) {
+	checkpoint, ok := ctx.Value(workflowStepCheckpointKey{}).(func(context.Context, *StepRun) error)
+	if !ok {
+		return false, nil
+	}
+	return true, checkpoint(ctx, step)
+}
+
+func applyWorkflowStepEdits(step, update *StepRun) {
+	step.TaskID = update.TaskID
+	step.RunID = update.RunID
+	step.Input = cloneWorkflowValue(update.Input)
+	step.Output = cloneWorkflowValue(update.Output)
+	step.Meta = cloneWorkflowValue(update.Meta)
 }
 
 func (o *WorkflowOrchestrator) executeBuiltInStep(ctx context.Context, run *WorkflowRun, step *StepRun, def *StepDefinition) (bool, error) {
@@ -1146,6 +1254,7 @@ func (o *WorkflowOrchestrator) executeParallelStep(ctx context.Context, run *Wor
 	var wg sync.WaitGroup
 	for i := range def.Config.Substeps {
 		sub := def.Config.Substeps[i]
+		subRun := cloneWorkflowValue(run)
 		wg.Add(1)
 		go func(subDef StepDefinition) {
 			defer wg.Done()
@@ -1156,7 +1265,7 @@ func (o *WorkflowOrchestrator) executeParallelStep(ctx context.Context, run *Wor
 				Status:   StepStatusRunning,
 				Attempt:  1,
 			}
-			if handled, err := o.executeBuiltInStep(ctx, run, subStep, &subDef); handled {
+			if handled, err := o.executeBuiltInStep(ctx, subRun, subStep, &subDef); handled {
 				errCh <- err
 				return
 			}
@@ -1164,7 +1273,7 @@ func (o *WorkflowOrchestrator) executeParallelStep(ctx context.Context, run *Wor
 				errCh <- fmt.Errorf("no step executor configured")
 				return
 			}
-			errCh <- o.executor.ExecuteStep(ctx, run, subStep, &subDef)
+			errCh <- o.executor.ExecuteStep(ctx, subRun, subStep, &subDef)
 		}(sub)
 	}
 	wg.Wait()

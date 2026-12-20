@@ -84,6 +84,101 @@ func TestResolveSkillAgentDefinitions(t *testing.T) {
 	}
 }
 
+type terminalFaultRunStore struct {
+	RunStore
+	failTerminal bool
+}
+
+func (s terminalFaultRunStore) Upsert(rec SubagentRunRecord) error {
+	if s.failTerminal && rec.ExecutionStatus == ExecutionTerminal {
+		return errors.New("fixture refuses terminal write")
+	}
+	return s.RunStore.Upsert(rec)
+}
+
+func TestHookObservesOnlyCommittedTransition(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		name := "commit"
+		if fail {
+			name = "persist failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			store := terminalFaultRunStore{RunStore: newMemoryRunStore(), failTerminal: fail}
+			runs, err := NewRegistryWithStore(store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := NewOrchestrator(runs, DefaultConfig())
+			rt, err := agent.NewProviderRuntime(agent.EchoProvider{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := o.RegisterDefinition(AgentDefinition{ID: "child", Runtime: rt}); err != nil {
+				t.Fatal(err)
+			}
+			invoker := pluginhooks.NewHookInvoker(nil, nil)
+			start, err := pluginhooks.MapClaudeHookEvent("SubagentStart")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop, err := pluginhooks.MapClaudeHookEvent("SubagentStop")
+			if err != nil {
+				t.Fatal(err)
+			}
+			started, ended := make(chan *SubagentRunRecord, 1), make(chan *SubagentRunRecord, 1)
+			invoker.RegisterNative(start, "start", 0, func(_ context.Context, payload any) (any, error) {
+				started <- runs.Get(payload.(pluginhooks.SubagentSpawnedEvent).RunID)
+				return map[string]any{"reject": true}, nil
+			})
+			invoker.RegisterNative(stop, "stop", 0, func(_ context.Context, payload any) (any, error) {
+				select {
+				case startRecord := <-started:
+					if startRecord != nil && startRecord.EndedAt == 0 {
+						ended <- runs.Get(startRecord.RunID)
+					} else {
+						ended <- nil
+					}
+				default:
+					ended <- nil
+				}
+				return map[string]any{"reject": true}, nil
+			})
+			h, err := o.Spawn(context.Background(), SpawnRequest{AgentID: "child", ParentSessionID: "parent", Task: "fixture", HookInvoker: invoker})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = h.Wait(context.Background())
+			if (err != nil) != fail {
+				t.Fatalf("terminal error = %v (fail=%v)", err, fail)
+			}
+			if fail {
+				select {
+				case rec := <-ended:
+					t.Fatalf("observer saw uncommitted end: %+v", rec)
+				default:
+				}
+				select {
+				case rec := <-started:
+					if rec == nil || rec.EndedAt != 0 {
+						t.Fatalf("invalid committed start: %+v", rec)
+					}
+				default:
+					t.Fatal("no committed start observed")
+				}
+			} else {
+				select {
+				case rec := <-ended:
+					if rec == nil || rec.ExecutionStatus != ExecutionTerminal || rec.Outcome == nil || rec.Outcome.Status != "ok" {
+						t.Fatalf("end observed before commit: %+v", rec)
+					}
+				default:
+					t.Fatal("no committed end observed")
+				}
+			}
+		})
+	}
+}
+
 func TestOrchestratorStreamsResultAndLifecycleHooks(t *testing.T) {
 	providerRuntime, err := agent.NewProviderRuntime(agent.EchoProvider{}, nil)
 	if err != nil {

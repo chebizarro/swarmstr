@@ -21,7 +21,6 @@ import (
 	"metiq/internal/memory"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
-
 )
 
 // ---------------------------------------------------------------------------
@@ -501,7 +500,10 @@ func persistMemories(
 	docs []state.MemoryDoc,
 ) {
 	for _, doc := range docs {
-		if _, err := repo.Put(ctx, doc); err != nil {
+		if err := memory.WithSessionSourceWrite(index, doc.SessionID, func() error { _, err := repo.Put(ctx, doc); return err }); err != nil {
+			if err == memory.ErrSessionForgotten {
+				continue
+			}
 			log.Printf("persist memory failed memory_id=%s err=%v", doc.MemoryID, err)
 			continue
 		}
@@ -514,11 +516,3 @@ func persistMemories(
 		}
 	}
 }
-
-
-
-
-
-
-
-

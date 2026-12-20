@@ -14,6 +14,7 @@ import (
 	pluginhooks "metiq/internal/plugins/hooks"
 	"metiq/internal/policy"
 	sessioncheckpoint "metiq/internal/session/checkpoint"
+	"metiq/internal/store/state"
 )
 
 // ErrTurnInterrupted marks an intentional user interrupt of an active turn.
@@ -45,6 +46,12 @@ type ConversationMessage struct {
 }
 
 type Turn struct {
+	contextCalibration *contextCalibration
+	// SkillTools, when non-nil, further narrows the turn's existing authority.
+	SkillTools map[string]bool
+	// SkillCommand dispatches an explicit user invocation without a model call.
+	SkillCommand *ToolCall
+
 	SessionID string
 	// TurnID is an optional caller-supplied correlation identifier for
 	// observability. metiq maps Nostr event IDs into this field.
@@ -90,6 +97,7 @@ type Turn struct {
 	// thinking config block).  The caller should ensure MaxOutputTokens (if set)
 	// is strictly greater than ThinkingBudget.
 	ThinkingBudget int
+	Reasoning      ReasoningPolicy
 	// ToolEventSink receives start/progress/result/error events emitted by the
 	// shared tool loop. Leave nil when runtime tool events are not needed.
 	ToolEventSink ToolLifecycleSink
@@ -127,7 +135,8 @@ type Turn struct {
 
 	// SteeringDrain non-blockingly returns additional user input that arrived
 	// while this turn was active. Agentic loops drain it at model boundaries.
-	SteeringDrain func(context.Context) []InjectedUserInput
+	SteeringDrain   func(context.Context) []InjectedUserInput
+	SteeringControl *RunSteeringControl
 
 	// DeferredTools holds tool definitions that are deferred from inline
 	// sending. When non-nil and non-empty, the agentic loop registers a
@@ -148,10 +157,14 @@ type ImageRef struct {
 }
 
 type TurnResult struct {
-	Text       string
-	ToolTraces []ToolTrace
-	Outcome    TurnOutcome
-	StopReason TurnStopReason
+	// Yielded indicates an intentional successful yield, not a provider failure.
+	Yielded bool `json:"-"`
+	// LocalModelMayStillBeFinishing must be set by a runtime that knows cancellation did not stop generation.
+	LocalModelMayStillBeFinishing bool `json:"-"`
+	Text                          string
+	ToolTraces                    []ToolTrace
+	Outcome                       TurnOutcome
+	StopReason                    TurnStopReason
 	// HistoryDelta is the ordered sequence of conversation messages produced
 	// during this turn.  On a plain text turn it contains one assistant message.
 	// On tool turns it contains assistant tool-call messages, tool result
@@ -159,7 +172,8 @@ type TurnResult struct {
 	// these into the context engine so future turns see prior tool usage.
 	HistoryDelta []ConversationMessage
 	// Usage reports token consumption for the turn (if the provider supports it).
-	Usage TurnUsage
+	Usage      TurnUsage
+	Accounting *state.UsageAttempt `json:"-"`
 }
 
 // TurnUsage holds provider-reported token counts for a single turn.
@@ -288,7 +302,7 @@ func BuildTurnResultMetadata(result TurnResult, err error) (TurnResultMetadata, 
 	if err != nil {
 		var te *TurnExecutionError
 		if errors.As(err, &te) {
-			if te.Partial.Usage.InputTokens > 0 || te.Partial.Usage.OutputTokens > 0 {
+			if te.Partial.Usage != (TurnUsage{}) {
 				meta.Usage = te.Partial.Usage
 			}
 		}
@@ -347,9 +361,10 @@ type StreamingRuntime interface {
 }
 
 type ProviderRuntime struct {
-	provider  Provider
-	tools     ToolExecutor
-	lifecycle *runtimeLifecycleState
+	provider    Provider
+	tools       ToolExecutor
+	lifecycle   *runtimeLifecycleState
+	calibration *contextCalibration
 }
 
 // ToolCallToRef converts a ToolCall (with map args) to a ToolCallRef (with
@@ -362,7 +377,7 @@ func NewProviderRuntime(provider Provider, tools ToolExecutor) (*ProviderRuntime
 	if provider == nil {
 		return nil, fmt.Errorf("provider is required")
 	}
-	return &ProviderRuntime{provider: provider, tools: tools, lifecycle: newRuntimeLifecycleState()}, nil
+	return &ProviderRuntime{provider: provider, tools: tools, lifecycle: newRuntimeLifecycleState(), calibration: new(contextCalibration)}, nil
 }
 
 func NewRuntimeFromEnv(tools ToolExecutor) (Runtime, error) {
@@ -371,6 +386,22 @@ func NewRuntimeFromEnv(tools ToolExecutor) (Runtime, error) {
 		return nil, err
 	}
 	return NewProviderRuntime(provider, tools)
+}
+
+// WithProvider preserves the current executor and lifecycle while changing inference routing.
+func (r *ProviderRuntime) WithProvider(provider Provider) Runtime {
+	calibration := new(contextCalibration)
+	if rotating, ok := provider.(*RotatingProvider); ok && rotating.calibrationRoute != "" {
+		key := calibrationRoute{ring: rotating.Ring, route: rotating.calibrationRoute}
+		calibration = r.lifecycle.contextCalibration(key)
+	}
+	return &ProviderRuntime{provider: provider, tools: r.tools, lifecycle: r.lifecycle, calibration: calibration}
+}
+
+// IsolatedCompletion creates a tool-free runtime without the source runtime's
+// lifecycle hooks. Utility completions must not act on a backing session.
+func (r *ProviderRuntime) IsolatedCompletion() *ProviderRuntime {
+	return &ProviderRuntime{provider: r.provider, lifecycle: newRuntimeLifecycleState()}
 }
 
 // Filtered returns a Runtime that only permits tool calls in the allowed set.
@@ -383,13 +414,15 @@ func (r *ProviderRuntime) Filtered(allowed map[string]bool) Runtime {
 		return r
 	}
 	return &ProviderRuntime{
-		provider:  r.provider,
-		tools:     FilteredToolExecutor(r.tools, allowed),
-		lifecycle: r.lifecycle,
+		provider:    r.provider,
+		tools:       FilteredToolExecutor(r.tools, allowed),
+		lifecycle:   r.lifecycle,
+		calibration: r.calibration,
 	}
 }
 
 func (r *ProviderRuntime) ProcessTurn(ctx context.Context, turn Turn) (result TurnResult, err error) {
+	r.PrepareContextBudget(&turn)
 	turn.ToolEventSink = toolLifecycleSinkForRuntime(turn.ToolEventSink, turn.RuntimeEventSink)
 	ctx = ensureMutationTrackingContext(ctx)
 	turn.UserText = strings.TrimSpace(turn.UserText)
@@ -419,18 +452,32 @@ func (r *ProviderRuntime) ProcessTurn(ctx context.Context, turn Turn) (result Tu
 	if turn.Executor == nil {
 		turn.Executor = trackedTools
 	}
+	if turn.SkillTools != nil {
+		narrowSkillTurn(&turn)
+		trackedTools = turn.Executor
+	}
+	ctx = withDelegationTools(ctx, turn.Executor)
+	if turn.SkillCommand != nil {
+		return r.runSkillCommand(ctx, turn, nil)
+	}
 	gen, err := r.provider.Generate(ctx, turn)
 	if err != nil {
-		return TurnResult{}, turnCancellationCause(ctx, err)
+		return TurnResult{Usage: providerUsageToTurnUsage(gen.Usage), Accounting: gen.Accounting}, turnCancellationCause(ctx, err)
 	}
 	result, err = r.buildResult(ctx, turn, gen, trackedTools)
 	if err != nil {
-		return TurnResult{}, err
+		return result, err
 	}
 	emitTurnUsageRuntimeEvent(turn, result.Usage)
 	runContextAfterTurn(ctx, turn, result)
 	runPostSamplingHooks(ctx, turn, result)
 	return result, nil
+}
+
+// SupportsSteering reports whether this runtime drains input at model boundaries.
+func (r *ProviderRuntime) SupportsSteering() bool {
+	_, ok := r.provider.(StreamingAgenticProvider)
+	return ok
 }
 
 // ProcessTurnStreaming processes a turn with incremental text delivery.
@@ -439,6 +486,7 @@ func (r *ProviderRuntime) ProcessTurn(ctx context.Context, turn Turn) (result Tu
 // the full text is delivered in one onChunk call.  Tool calls are executed
 // after streaming completes using the configured ToolExecutor.
 func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, onChunk func(text string)) (result TurnResult, err error) {
+	r.PrepareContextBudget(&turn)
 	turn.ToolEventSink = toolLifecycleSinkForRuntime(turn.ToolEventSink, turn.RuntimeEventSink)
 	ctx = ensureMutationTrackingContext(ctx)
 	turn.UserText = strings.TrimSpace(turn.UserText)
@@ -463,10 +511,19 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 	if turn.Executor == nil {
 		turn.Executor = trackedTools
 	}
+	if turn.SkillTools != nil {
+		narrowSkillTurn(&turn)
+		trackedTools = turn.Executor
+	}
+	ctx = withDelegationTools(ctx, turn.Executor)
+	if turn.SkillCommand != nil {
+		return r.runSkillCommand(ctx, turn, onChunk)
+	}
 
 	emitStreamLifecycleRuntimeEvent(turn, RuntimeEventStreamStart, nil)
 	var gen ProviderResult
 	var lastStreamUsage ProviderUsage
+	var singleShotStream, streamedText bool
 
 	startedAt := time.Now()
 	if asp, ok := r.provider.(StreamingAgenticProvider); ok {
@@ -485,6 +542,7 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 		gen, err = asp.GenerateStreaming(ctx, turn, streamedDelta)
 		emitProviderRoundtripSpan(ctx, "stream_agentic", turn, startedAt, err)
 	} else if sp, ok := r.provider.(EventStreamingProvider); ok {
+		singleShotStream = true
 		var normalizer *toolrepair.StreamNormalizer
 		if len(turn.Tools) > 0 {
 			defs := make([]toolrepair.ToolDefinition, 0, len(turn.Tools))
@@ -500,6 +558,7 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 			if text == "" {
 				return
 			}
+			streamedText = true
 			normalizedText.WriteString(text)
 			if onChunk != nil {
 				onChunk(text)
@@ -549,19 +608,26 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 		}
 		emitProviderRoundtripSpan(ctx, "stream_events", turn, startedAt, err)
 	} else if sp, ok := r.provider.(StreamingProvider); ok {
-		gen, err = sp.Stream(ctx, turn, runtimeEventStreamingCallback(turn, onChunk))
+		singleShotStream = true
+		publish := runtimeEventStreamingCallback(turn, onChunk)
+		gen, err = sp.Stream(ctx, turn, func(text string) {
+			if text != "" && publish != nil {
+				streamedText = true
+				publish(text)
+			}
+		})
 		emitProviderRoundtripSpan(ctx, "stream", turn, startedAt, err)
 	} else {
 		gen, err = r.provider.Generate(ctx, turn)
 		emitProviderRoundtripSpan(ctx, "stream_generate", turn, startedAt, err)
-		if err == nil && onChunk != nil {
+		if err == nil && (onChunk != nil || turn.RuntimeEventSink != nil) {
 			runtimeEventStreamingCallback(turn, onChunk)(gen.Text)
 		}
 	}
 	if err != nil {
 		err = turnCancellationCause(ctx, err)
 		emitStreamLifecycleRuntimeEvent(turn, RuntimeEventStreamError, err)
-		return TurnResult{}, err
+		return TurnResult{Usage: providerUsageToTurnUsage(gen.Usage), Accounting: gen.Accounting}, err
 	}
 
 	// A streamed round that returns tool calls with no accompanying text means
@@ -572,13 +638,20 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 	// model synthesis → repeat) and produces a real answer. Only do this when
 	// nothing user-visible was streamed (blank text) so we never duplicate
 	// streamed text or re-execute tools the caller already saw.
-	if len(gen.ToolCalls) > 0 && strings.TrimSpace(gen.Text) == "" && turn.Executor != nil {
+	if singleShotStream && !streamedText && ctx.Err() == nil && len(gen.ToolTraces) == 0 && len(gen.HistoryDelta) == 0 &&
+		len(gen.ToolCalls) > 0 && strings.TrimSpace(gen.Text) == "" && turn.Executor != nil {
 		log.Printf("agent: streamed round returned %d tool call(s) without text; running agentic loop session=%s turn=%s", len(gen.ToolCalls), turn.SessionID, turn.TurnID)
 		streamedGen := gen
+		// The first call has settled; record it before the internal retry.
+		usageRecorder(ctx).record(providerUsageToTurnUsage(gen.Usage), gen.Accounting, nil)
+		before := usageRecorder(ctx).count()
 		lastStreamUsage = ProviderUsage{}
 		fallbackStartedAt := time.Now()
 		fallbackGen, fallbackErr := r.provider.Generate(ctx, turn)
 		emitProviderRoundtripSpan(ctx, "stream_fallback_generate", turn, fallbackStartedAt, fallbackErr)
+		if usageRecorder(ctx).count() == before {
+			usageRecorder(ctx).record(providerUsageToTurnUsage(fallbackGen.Usage), fallbackGen.Accounting, fallbackErr)
+		}
 		if fallbackErr != nil {
 			err = turnCancellationCause(ctx, fallbackErr)
 			emitStreamLifecycleRuntimeEvent(turn, RuntimeEventStreamError, err)
@@ -606,7 +679,7 @@ func (r *ProviderRuntime) ProcessTurnStreaming(ctx context.Context, turn Turn, o
 	result, err = r.buildResult(ctx, turn, gen, trackedTools)
 	if err != nil {
 		emitStreamLifecycleRuntimeEvent(turn, RuntimeEventStreamError, err)
-		return TurnResult{}, err
+		return result, err
 	}
 	if !hasProviderUsage(lastStreamUsage) || !providerUsageEqual(lastStreamUsage, gen.Usage) {
 		emitTurnUsageRuntimeEvent(turn, result.Usage)
@@ -650,7 +723,7 @@ func runtimeEventStreamingCallback(turn Turn, onChunk func(text string)) func(st
 		if onChunk != nil {
 			onChunk(text)
 		}
-		if strings.TrimSpace(text) == "" {
+		if text == "" {
 			return
 		}
 		emitRuntimeEvent(turn.RuntimeEventSink, RuntimeEvent{
@@ -770,6 +843,7 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 		Outcome:      gen.Outcome,
 		StopReason:   gen.StopReason,
 		HistoryDelta: RedactConversationMessagesForPersistence(tools, gen.HistoryDelta),
+		Accounting:   gen.Accounting,
 		Usage: TurnUsage{
 			InputTokens:         gen.Usage.InputTokens,
 			OutputTokens:        gen.Usage.OutputTokens,
@@ -778,6 +852,9 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 		},
 	}
 	for _, call := range gen.ToolCalls {
+		if ctx.Err() != nil {
+			break
+		}
 		descriptor, _ := ToolDescriptorForExecutor(tools, call.Name)
 		trace := ToolTrace{
 			Call:       NewToolRedactor().RedactToolCall(call, descriptor),
@@ -790,6 +867,7 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 		}
 		toolCtx := ContextWithToolPolicy(ctx, turn.ToolPolicy, turn.ToolPolicyAgentID)
 		execResult := executeSingleToolCall(toolCtx, tools, call, turn.SessionID, turn.TurnID, turn.ToolEventSink, turn.Trace, turn.HookInvoker)
+		trace.FileReceipt = execResult.FileReceipt
 		if strings.HasPrefix(execResult.Content, "error: ") {
 			trace.Error = strings.TrimPrefix(execResult.Content, "error: ")
 		} else {
@@ -798,8 +876,13 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 		result.ToolTraces = append(result.ToolTraces, trace)
 	}
 
+	if err := ctx.Err(); err != nil {
+		result.Outcome = TurnOutcomeAborted
+		result.StopReason = TurnStopReasonCancelled
+		return result, &TurnExecutionError{Cause: turnCancellationCause(ctx, err), Partial: result}
+	}
 	if result.Text == "" && len(result.ToolTraces) == 0 {
-		return TurnResult{}, fmt.Errorf("provider returned empty response")
+		return result, fmt.Errorf("provider returned empty response")
 	}
 	if result.Text == "" && len(result.ToolTraces) > 0 {
 		// Safety net: the agentic loop and streaming fallback should produce

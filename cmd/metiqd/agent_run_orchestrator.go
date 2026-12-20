@@ -2,61 +2,80 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"path/filepath"
+
 	"metiq/internal/agent"
+	subagentstore "metiq/internal/agent/subagent"
+	"metiq/internal/autoreply"
 	"metiq/internal/gateway/methods"
 	gatewayws "metiq/internal/gateway/ws"
+	mcppkg "metiq/internal/mcp"
 	"metiq/internal/memory"
 	"metiq/internal/store/state"
 	cfgTimeouts "metiq/internal/timeouts"
 )
 
 type agentRunController struct {
-	runtimeConfig  *runtimeConfigStore
-	sessionStore   *state.SessionStore
-	sessionRouter  *agent.AgentSessionRouter
-	agentRegistry  *agent.AgentRuntimeRegistry
-	defaultRuntime agent.Runtime
-	jobs           *agentJobRegistry
-	subagents      *SubagentRegistry
-	emitEvent      func(string, any)
-	daemonCtx      context.Context
-	runWG          *sync.WaitGroup
-	runMu          *sync.Mutex
-	runClosed      *bool
+	inputOwner         *gatewayws.OperatorInputOwner
+	operatorChat       bool
+	runtimeConfig      *runtimeConfigStore
+	sessionStore       *state.SessionStore
+	transcriptRepo     *state.TranscriptRepository
+	sessionRouter      *agent.AgentSessionRouter
+	agentRegistry      *agent.AgentRuntimeRegistry
+	defaultRuntime     agent.Runtime
+	jobs               *agentJobRegistry
+	steering           targetedSteering
+	subagents          *SubagentRegistry
+	emitEvent          func(string, any)
+	daemonCtx          context.Context
+	runWG              *sync.WaitGroup
+	runMu              *sync.Mutex
+	runClosed          *bool
+	transcripts        *state.TranscriptRepository
+	subagentTurn       *subagentExecution
+	profileCredentials sessionProfileCredentials
 }
 
 func currentAgentRunController() agentRunController {
 	if controlServices != nil {
 		return agentRunController{
-			runtimeConfig:  controlServices.runtimeConfig,
-			sessionStore:   controlServices.session.sessionStore,
-			sessionRouter:  controlServices.session.sessionRouter,
-			agentRegistry:  controlServices.session.agentRegistry,
-			defaultRuntime: controlServices.session.agentRuntime,
-			jobs:           controlServices.session.agentJobs,
-			subagents:      controlServices.session.subagents,
-			emitEvent:      controlServices.emitWSEvent,
-			daemonCtx:      controlServices.lifecycleCtx,
-			runWG:          controlServices.agentRunWG,
-			runMu:          controlServices.agentRunMu,
-			runClosed:      controlServices.agentRunClosed,
+			runtimeConfig:      controlServices.runtimeConfig,
+			sessionStore:       controlServices.session.sessionStore,
+			transcriptRepo:     controlServices.transcriptRepo,
+			sessionRouter:      controlServices.session.sessionRouter,
+			agentRegistry:      controlServices.session.agentRegistry,
+			defaultRuntime:     controlServices.session.agentRuntime,
+			jobs:               controlServices.session.agentJobs,
+			steering:           targetedSteering{runs: controlServices.session.chatCancels, sessions: controlServices.session.sessionStore, sharing: controlServices.session.sessionCoordinator, docs: controlServices.docsRepo, transcripts: controlServices.transcriptRepo, config: controlServices.runtimeConfig},
+			subagents:          controlServices.session.subagents,
+			emitEvent:          controlServices.emitWSEvent,
+			daemonCtx:          controlServices.lifecycleCtx,
+			runWG:              controlServices.agentRunWG,
+			runMu:              controlServices.agentRunMu,
+			runClosed:          controlServices.agentRunClosed,
+			transcripts:        controlServices.transcriptRepo,
+			profileCredentials: sessionProfileCredentials{rings: controlServices.handlers.keyRings, secrets: controlServices.handlers.secretsStore},
 		}
 	}
 	// Fallback: use package-level globals (test compatibility).
 	return agentRunController{
-		runtimeConfig:  controlRuntimeConfig,
-		sessionStore:   controlSessionStore,
-		sessionRouter:  controlSessionRouter,
-		agentRegistry:  controlAgentRegistry,
-		defaultRuntime: controlAgentRuntime,
-		jobs:           controlAgentJobs,
-		subagents:      controlSubagents,
+		runtimeConfig:      controlRuntimeConfig,
+		profileCredentials: sessionProfileCredentials{rings: controlKeyRings},
+		sessionStore:       controlSessionStore,
+		sessionRouter:      controlSessionRouter,
+		agentRegistry:      controlAgentRegistry,
+		defaultRuntime:     controlAgentRuntime,
+		jobs:               controlAgentJobs,
+		subagents:          controlSubagents,
 	}
 }
 
@@ -67,7 +86,7 @@ func (c agentRunController) runContext() context.Context {
 	return context.Background()
 }
 
-func (c agentRunController) emit(event string, payload any) {
+func (c agentRunController) Emit(event string, payload any) {
 	if c.emitEvent != nil {
 		c.emitEvent(event, payload)
 		return
@@ -87,12 +106,25 @@ func (c agentRunController) resolveInboundChannelRuntime(configuredAgentID, sess
 	if agentID == "" {
 		agentID = "main"
 	}
+	rt := c.defaultRuntime
 	if c.agentRegistry != nil {
-		if rt := c.agentRegistry.Get(agentID); rt != nil {
-			return agentID, rt
+		if selected := c.agentRegistry.Get(agentID); selected != nil {
+			rt = selected
 		}
 	}
-	return agentID, c.defaultRuntime
+	entry := sessionRuntimeSettings(c.sessionStore, sessionID)
+	if entry.RuntimeMetadata().Pinned() {
+		var cfg state.ConfigDoc
+		if c.runtimeConfig != nil {
+			cfg = c.runtimeConfig.Get()
+		}
+		pinned, _, err := c.profileCredentials.withPin(rt, cfg, agentID, entry)
+		if err != nil {
+			return agentID, sessionPinErrorRuntime{err}
+		}
+		rt = pinned
+	}
+	return agentID, rt
 }
 
 func applySessionsSpawn(ctx context.Context, req methods.SessionsSpawnRequest, cfg state.ConfigDoc, docsRepo *state.DocsRepository, memoryIndex memory.Store) (map[string]any, error) {
@@ -136,6 +168,21 @@ func positiveConfigInt(v any) int {
 }
 
 func (c agentRunController) applySessionsSpawn(ctx context.Context, req methods.SessionsSpawnRequest, cfg state.ConfigDoc, docsRepo *state.DocsRepository, memoryIndex memory.Store) (map[string]any, error) {
+	return c.spawnSubagent(ctx, req, cfg, docsRepo, memoryIndex, nil)
+}
+
+func (c agentRunController) spawnSubagent(ctx context.Context, req methods.SessionsSpawnRequest, cfg state.ConfigDoc, docsRepo *state.DocsRepository, memoryIndex memory.Store, previous *subagentstore.SubagentRunRecord) (map[string]any, error) {
+	var err error
+	req, err = req.Normalize()
+	if err != nil {
+		return nil, err
+	}
+	if req.Context != "" && req.Context != "isolated" && req.Context != "fork" {
+		return nil, fmt.Errorf("context must be isolated or fork")
+	}
+	if req.Sandbox != "" && req.Sandbox != "inherit" && req.Sandbox != "require" {
+		return nil, fmt.Errorf("sandbox must be inherit or require")
+	}
 	if c.defaultRuntime == nil || c.jobs == nil {
 		return nil, fmt.Errorf("agent runtime not configured")
 	}
@@ -145,31 +192,16 @@ func (c agentRunController) applySessionsSpawn(ctx context.Context, req methods.
 	if removed := c.subagents.CleanupStale(time.Now()); removed > 0 {
 		log.Printf("subagent registry stale cleanup removed=%d", removed)
 	}
-	maxLiveSubagents := resolveMaxLiveSubagents(cfg)
-
-	parentDepth := 0
-	if req.ParentSessionID != "" {
-		parentDepth = c.subagents.DepthOf(req.ParentSessionID)
+	if req.AgentID == "" && req.ParentSessionID != "" {
+		req.AgentID = c.subagentCreatorID(ctx, req.ParentSessionID)
 	}
-	childDepth := parentDepth + 1
-	if childDepth > maxSubagentDepth {
-		return nil, fmt.Errorf("subagent depth limit %d exceeded", maxSubagentDepth)
+	exec, err := prepareSubagentExecution(ctx, c, req, cfg, docsRepo, previous)
+	if err != nil {
+		return nil, err
 	}
-
-	runID := fmt.Sprintf("spawn-%d", time.Now().UnixNano())
-	sessionID := fmt.Sprintf("spawn-sess-%d", time.Now().UnixNano())
-
-	rec, ok := c.subagents.Spawn(runID, sessionID, req.ParentSessionID, childDepth, req.Message, maxLiveSubagents)
-	if !ok {
-		if childDepth > maxSubagentDepth {
-			return nil, fmt.Errorf("subagent depth limit %d exceeded", maxSubagentDepth)
-		}
-		return nil, fmt.Errorf("subagent live count limit %d exceeded", maxLiveSubagents)
-	}
-
 	var rt agent.Runtime
-	if c.agentRegistry != nil && req.AgentID != "" {
-		rt = c.agentRegistry.Get(req.AgentID)
+	if c.agentRegistry != nil && exec.agentID != "" {
+		rt = c.agentRegistry.Get(exec.agentID)
 	}
 	if rt == nil {
 		rt = c.defaultRuntime
@@ -178,51 +210,95 @@ func (c agentRunController) applySessionsSpawn(ctx context.Context, req methods.
 		return nil, fmt.Errorf("agent runtime not configured")
 	}
 
-	rt = applyAgentProfileFilter(ctx, rt, sessionID, cfg, docsRepo)
-
-	resolvedAgentID := defaultAgentID(req.AgentID)
-	agentReq := methods.AgentRequest{
-		SessionID:   sessionID,
-		Message:     req.Message,
-		Context:     req.Context,
-		MemoryScope: req.MemoryScope,
-		TimeoutMS:   req.TimeoutMS,
+	resolvedAgentID := exec.agentID
+	var parentRunID string
+	if c.sessionStore != nil {
+		if parent, ok := c.sessionStore.Get(req.ParentSessionID); ok {
+			parentRunID = parent.ActiveRunID
+		}
 	}
-	persistSessionMemoryScope(c.sessionStore, sessionID, resolvedAgentID, req.MemoryScope)
+	orch := &subagentstore.Orchestrator{}
+	rec, err := orch.SpawnManaged(ctx, subagentstore.SpawnRequest{
+		AgentID: resolvedAgentID, ParentSessionID: req.ParentSessionID, Task: req.Message,
+	}, subagentstore.ManagedLifecycle{
+		Admit: func(record subagentstore.SubagentRunRecord) (subagentstore.SubagentRunRecord, error) {
+			record.ParentRunID = parentRunID
+			record.Managed = exec.options
+			if previous != nil {
+				record.PreviousRunID, record.ChildSessionKey = previous.RunID, previous.ChildSessionKey
+			}
+			if parentRunID == "" {
+				record.ParentRunID = agent.RunIDFromContext(ctx)
+			}
+			admitted, err := c.subagents.admit(record, resolveMaxLiveSubagents(cfg))
+			if err == nil {
+				record.Depth, record.StartedAt, record.Generation = admitted.Depth, admitted.StartedAt, admitted.Generation
+			}
+			return record, err
+		},
+		Launch: func(record subagentstore.SubagentRunRecord) error {
+			return c.launchSubagent(ctx, record, docsRepo, memoryIndex, rt, exec)
+		},
+		Refuse: func(runID string, err error) { c.subagents.Finish(runID, "", err.Error()) },
+	})
+	if err != nil {
+		return nil, err
+	}
+	return methods.ApplyCompatResponseAliases(map[string]any{
+		"run_id": rec.RunID, "session_id": rec.ChildSessionKey,
+		"parent_session_id": rec.RequesterSessionKey, "depth": rec.Depth,
+		"status": "accepted", "accepted_at": rec.StartedAt, "generation": rec.Generation,
+	}), nil
+}
+
+func (c agentRunController) launchSubagent(ctx context.Context, record subagentstore.SubagentRunRecord, docsRepo *state.DocsRepository, memoryIndex memory.Store, rt agent.Runtime, exec *subagentExecution) error {
+	runID, sessionID, resolvedAgentID := record.RunID, record.ChildSessionKey, record.AgentID
+	if exec.options.Tools != nil {
+		rt = filterRuntimeByAllowedTools(rt, explicitSubagentToolSet(exec.options.Tools))
+	}
+	agentReq := methods.AgentRequest{
+		SessionID: sessionID, Message: record.Task,
+		MemoryScope: state.AgentMemoryScope(exec.options.MemoryScope), TimeoutMS: exec.options.TimeoutMS,
+	}
+	if docsRepo != nil && record.PreviousRunID == "" {
+		if _, err := docsRepo.PutSession(ctx, sessionID, state.SessionDoc{Version: 1, SessionID: sessionID, SandboxRequirement: exec.options.Sandbox, Meta: map[string]any{"session_mode": "private"}}); err != nil {
+			return fmt.Errorf("persist child sandbox policy: %w", err)
+		}
+	}
 	if c.sessionStore != nil {
 		se := c.sessionStore.GetOrNew(sessionID)
 		se.AgentID = resolvedAgentID
 		se.SpawnedBy = "sessions.spawn"
-		if parentEntry, ok := c.sessionStore.Get(req.ParentSessionID); ok {
+		se.MemoryScope = agentReq.MemoryScope
+		if parentEntry, ok := c.sessionStore.Get(record.RequesterSessionKey); ok {
 			if strings.TrimSpace(parentEntry.ActiveTaskID) != "" {
 				se.ParentTaskID = strings.TrimSpace(parentEntry.ActiveTaskID)
 				se.ParentRunID = strings.TrimSpace(parentEntry.ActiveRunID)
 			}
 		}
 		if putErr := c.sessionStore.Put(sessionID, se); putErr != nil {
-			log.Printf("session store put failed session=%s: %v", sessionID, putErr)
+			return fmt.Errorf("persist child session %s: %w", sessionID, putErr)
 		}
 	}
 
 	jobs := c.jobs
 	subagents := c.subagents
-	snapshot := jobs.Begin(runID, sessionID)
-	if err := c.launchManagedRun(runID, agentReq, rt, nil, nil, memoryIndex, jobs, func(final agentJobSnapshot, found bool) {
-		if found && subagents != nil {
-			subagents.Finish(runID, final.Result, final.Err)
-		}
-	}); err != nil {
-		return nil, err
+	if capable, ok := rt.(interface{ SupportsSteering() bool }); ok && capable.SupportsSteering() {
+		exec.mailboxes = autoreply.NewSteeringMailboxRegistry(subagentQueueSettings.Cap, subagentQueueSettings.Drop)
 	}
-
-	return methods.ApplyCompatResponseAliases(map[string]any{
-		"run_id":            runID,
-		"session_id":        sessionID,
-		"parent_session_id": rec.ParentSessionID,
-		"depth":             rec.Depth,
-		"status":            "accepted",
-		"accepted_at":       snapshot.StartedAt,
-	}), nil
+	c.daemonCtx, exec.cancel = context.WithCancel(c.runContext())
+	c.subagentTurn = exec
+	subagents.mu.Lock()
+	subagents.controls[runID] = exec
+	subagents.mu.Unlock()
+	jobs.Begin(runID, sessionID)
+	return c.launchManagedRun(runID, agentReq, rt, nil, nil, memoryIndex, jobs, func(final agentJobSnapshot, found bool) {
+		exec.cancel()
+		if !found {
+			final.Err = "subagent worker outcome unavailable"
+		}
+		subagents.Finish(runID, final.Result, final.Err)
+	})
 }
 
 type agentRunFinalizer func(final agentJobSnapshot, found bool)
@@ -261,6 +337,18 @@ func (c agentRunController) launchManagedRun(runID string, req methods.AgentRequ
 		}
 		return launchErr
 	}
+	releaseChat, releaseProjection := func() {}, func() {}
+	if c.operatorChat {
+		var acquired bool
+		baseCtx, releaseChat, acquired = c.steering.runs.begin(req.SessionID, baseCtx, false)
+		if !acquired {
+			if c.runMu != nil {
+				c.runMu.Unlock()
+			}
+			return fmt.Errorf("session already has an active run")
+		}
+		releaseProjection = c.steering.runs.trackProjectedChatRun(req.SessionID, runID, c.runAgentID(req.SessionID))
+	}
 	tracked := c.runWG != nil
 	if c.runWG != nil {
 		c.runWG.Add(1)
@@ -272,6 +360,8 @@ func (c agentRunController) launchManagedRun(runID string, req methods.AgentRequ
 		if tracked {
 			defer ctrl.runWG.Done()
 		}
+		defer releaseChat()
+		defer releaseProjection()
 		ctrl.executeAgentRunWithFallbacks(baseCtx, runID, req, primary, fallbacks, runtimeLabels, memoryIndex, jobs)
 		if final, found := jobs.Get(runID); found {
 			if finalizer != nil {
@@ -316,36 +406,37 @@ type agentRunAttemptResult struct {
 }
 
 func runAgentTurnWithFallbacks(baseCtx context.Context, req methods.AgentRequest, primary agent.Runtime, fallbacks []agent.Runtime, runtimeLabels []string, memoryIndex memory.Store) agentRunAttemptResult {
-	return currentAgentRunController().runAgentTurnWithFallbacks(baseCtx, req, primary, fallbacks, runtimeLabels, memoryIndex)
+	return currentAgentRunController().runAgentTurnWithFallbacks(baseCtx, req, primary, fallbacks, runtimeLabels, memoryIndex, nil)
 }
 
-func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, req methods.AgentRequest, primary agent.Runtime, fallbacks []agent.Runtime, runtimeLabels []string, memoryIndex memory.Store) agentRunAttemptResult {
+func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, req methods.AgentRequest, primary agent.Runtime, fallbacks []agent.Runtime, runtimeLabels []string, memoryIndex memory.Store, output *gatewayws.RuntimeChatProjection) agentRunAttemptResult {
+	if memory.SessionForgotten(memoryIndex, req.SessionID) {
+		return agentRunAttemptResult{Err: memory.ErrSessionForgotten}
+	}
 	if primary == nil {
 		return agentRunAttemptResult{Err: fmt.Errorf("agent runtime not configured")}
 	}
 	timeout := time.Duration(req.TimeoutMS) * time.Millisecond
 	if timeout <= 0 {
-		timeout = cfgTimeouts.SubagentDefault(c.runtimeConfig.Get().Timeouts)
+		if c.runtimeConfig != nil {
+			timeout = cfgTimeouts.SubagentDefault(c.runtimeConfig.Get().Timeouts)
+		} else {
+			timeout = cfgTimeouts.SubagentDefault(state.ConfigDoc{}.Timeouts)
+		}
 	}
 	ctx, cancel := context.WithTimeout(baseCtx, timeout)
 	defer cancel()
 
-	agentID := ""
-	if c.sessionRouter != nil {
-		agentID = c.sessionRouter.Get(req.SessionID)
-	}
-	if agentID == "" {
-		agentID = "main"
-	}
+	agentID := c.runAgentID(req.SessionID)
 
-	c.emit(gatewayws.EventAgentStatus, gatewayws.AgentStatusPayload{
+	c.Emit(gatewayws.EventAgentStatus, gatewayws.AgentStatusPayload{
 		TS:      time.Now().UnixMilli(),
 		AgentID: agentID,
 		Status:  "thinking",
 		Session: req.SessionID,
 	})
 	defer func() {
-		c.emit(gatewayws.EventAgentStatus, gatewayws.AgentStatusPayload{
+		c.Emit(gatewayws.EventAgentStatus, gatewayws.AgentStatusPayload{
 			TS:      time.Now().UnixMilli(),
 			AgentID: agentID,
 			Status:  "idle",
@@ -353,27 +444,120 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 		})
 	}()
 
-	runtimesToTry := append([]agent.Runtime{primary}, fallbacks...)
 	cfg := state.ConfigDoc{}
 	if c.runtimeConfig != nil {
 		cfg = c.runtimeConfig.Get()
 	}
+	entry := sessionRuntimeSettings(c.sessionStore, req.SessionID)
+	var pinnedModel string
+	if entry.RuntimeMetadata().Pinned() {
+		pinned, model, err := c.profileCredentials.withPin(primary, cfg, agentID, entry)
+		if err != nil {
+			return agentRunAttemptResult{Err: err}
+		}
+		primary, pinnedModel = pinned, model
+		fallbacks = nil // An explicit pin forbids changing the model or profile.
+	}
+	runtimesToTry := append([]agent.Runtime{primary}, fallbacks...)
 	scopeCtx := resolveMemoryScopeContext(ctx, cfg, nil, c.sessionStore, req.SessionID, agentID, req.MemoryScope)
+	workspace := workspaceDirForAgent(cfg, agentID)
+	if c.inputOwner != nil && filepath.IsAbs(workspace) {
+		ctx = mcppkg.WithAttendedCallbacks(ctx, mcppkg.CallbackOptions{
+			Identity: mcppkg.CallbackIdentity{Principal: c.inputOwner.Subject(), Workspace: workspace},
+			UI:       gatewayMCPInput{owner: c.inputOwner, session: req.SessionID, run: agent.RunIDFromContext(ctx)},
+		})
+	}
+	if c.subagentTurn != nil && (!scopeCtx.Enabled() || scopeCtx.Scope == state.AgentMemoryScopeLocal) {
+		// Disabled memory scopes otherwise fall back to unscoped recall.
+		scopeCtx = memory.ScopedContext{Scope: state.AgentMemoryScopeLocal, AgentID: agentID, SessionID: req.SessionID}
+		workspace = ""
+	}
 	persistSessionMemoryScope(c.sessionStore, req.SessionID, agentID, scopeCtx.Scope)
 	ctx = contextWithMemoryScope(ctx, scopeCtx)
-	prepared := buildAgentRunTurn(ctx, req, memoryIndex, scopeCtx, workspaceDirForAgent(cfg, agentID), c.sessionStore)
-	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, AgentID: agentID, Channel: "nostr", StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools})
+	prepared := buildAgentRunTurn(ctx, req, memoryIndex, scopeCtx, workspace, c.sessionStore)
+	channel, thinking := "nostr", entry.ThinkingLevel
+	if editor, ok := ctx.Value(editorTurnKey{}).(editorTurn); ok {
+		channel = "editor-acp"
+		if editor.session.Thinking != "" {
+			thinking = editor.session.Thinking
+		}
+		for _, msg := range editor.session.History {
+			prepared.Turn.History = append(prepared.Turn.History, agent.ConversationMessage{Role: msg.Role, Content: msg.Text})
+		}
+	}
+	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, WorkingDir: sessionPromptWorkingDir(c.sessionStore, req.SessionID), AgentID: agentID, Channel: channel, StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools, SessionThinkingLevel: thinking, SessionModel: pinnedModel})
 	turn := prepared.Turn
+	if c.operatorChat {
+		entries, err := c.transcriptRepo.ListSessionAll(ctx, req.SessionID)
+		if err != nil {
+			return agentRunAttemptResult{Err: err}
+		}
+		for _, e := range entries[max(0, len(entries)-50):] {
+			if (e.Role == "user" || e.Role == "assistant") && e.Meta["message_kind"] != "tool_call" {
+				turn.History = append(turn.History, agent.ConversationMessage{Role: e.Role, Content: e.Text})
+			}
+		}
+		if err := c.persistOperatorChatMessage(ctx, req.SessionID, agent.RunIDFromContext(ctx), "user", req.Message); err != nil {
+			return agentRunAttemptResult{Err: err}
+		}
+		turn.ToolEventSink = toolLifecycleEmitter(c, agentID)
+	}
+	if err := preparePluginTurn(ctx, controlHookInvoker, agentID, &turn); err != nil {
+		return agentRunAttemptResult{Err: err}
+	}
+	if c.subagentTurn == nil {
+		if err := applySkillInvocation(&turn, cfg, agentID, workspace); err != nil {
+			return agentRunAttemptResult{Err: err}
+		}
+		if err := applySessionLibrarySkills(&turn, c.sessionStore, entry, cfg, workspace); err != nil {
+			return agentRunAttemptResult{Err: err}
+		}
+		defer c.steering.bind(ctx, &turn, req.SessionID, entry.SessionID, agent.RunIDFromContext(ctx), agentID)()
+	} else {
+		defer c.steering.runs.trackProjectedChatRun(req.SessionID, agent.RunIDFromContext(ctx), agentID)()
+	}
+	turn.Reasoning = sessionReasoningPolicy(cfg, agentID, entry)
+	if c.subagentTurn != nil {
+		c.subagentTurn.decorateTurn(&turn, agent.RunIDFromContext(ctx))
+	}
+	toolMayHaveRun := trackTurnToolActivity(&turn)
 	var result *agent.TurnResult
 	var lastErr error
 	attempt := agentRunAttemptResult{}
 	turnStartedAt := time.Now()
+	turnID := agent.RunIDFromContext(ctx)
+	if turnID == "" {
+		turnID = turn.TurnID
+	}
+	usage := &agent.UsageRecorder{}
+	ctx = agent.WithUsageRecorder(ctx, usage)
+	defer func() {
+		var terminal agent.TurnResult
+		if result != nil {
+			terminal = *result
+		}
+		recordTerminalUsage(ctx, c.transcriptRepo, req.SessionID, turnID, time.Now(), terminal, attempt.Err, usage)
+	}()
 	for i, rt := range runtimesToTry {
 		if rt == nil {
 			continue
 		}
+		if lastErr != nil {
+			if ctx.Err() != nil {
+				lastErr = ctx.Err()
+				break
+			}
+			output.RetryAttempt(i+1, len(runtimesToTry), lastErr)
+		}
 		var r agent.TurnResult
-		r, lastErr = rt.ProcessTurn(ctx, turn)
+		r, lastErr = processTurnWithChatOutput(ctx, rt, turn, output)
+		if lastErr == nil && c.subagentTurn != nil {
+			if ctx.Err() != nil {
+				lastErr = ctx.Err()
+			} else {
+				lastErr = c.subagentTurn.validateResult(r.Text)
+			}
+		}
 		if lastErr == nil {
 			if i > 0 {
 				attempt.FallbackUsed = true
@@ -386,12 +570,18 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 			// Build commitment state from tool traces and apply the guard to
 			// warn users when the agent makes promises without concrete actions.
 			commitState := agent.BuildCommitmentStateFromTraces(result.ToolTraces)
-			if guardedText, modified := agent.ApplyCommitmentGuard(result.Text, commitState); modified {
+			if guardedText, modified := agent.ApplyCommitmentGuard(result.Text, commitState); modified && (c.subagentTurn == nil || c.subagentTurn.schema == nil) {
 				result.Text = guardedText
 			}
 			break
 		}
-		if i < len(runtimesToTry)-1 && isRetryableAgentError(lastErr) {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			break
+		}
+		partial, _ := agent.PartialTurnResult(lastErr)
+		if i < len(runtimesToTry)-1 && !toolMayHaveRun.Load() && len(r.ToolTraces) == 0 && len(partial.ToolTraces) == 0 &&
+			!errors.Is(lastErr, context.Canceled) && !errors.Is(lastErr, context.DeadlineExceeded) && isRetryableAgentError(lastErr) {
 			log.Printf("executeAgentRun session=%s fallback attempt %d/%d err=%v", req.SessionID, i+1, len(runtimesToTry)-1, lastErr)
 			if attempt.FallbackReason == "" {
 				attempt.FallbackReason = strings.TrimSpace(lastErr.Error())
@@ -402,17 +592,17 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	}
 
 	if lastErr != nil {
-		turnTelemetry := buildTurnTelemetry("", turnStartedAt, time.Now(), agent.TurnResult{}, lastErr, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
+		turnTelemetry := buildTurnTelemetry(turnID, turnStartedAt, time.Now(), agent.TurnResult{}, lastErr, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
 		persistTurnTelemetry(c.sessionStore, req.SessionID, turnTelemetry)
-		c.emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
+		c.Emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
 		attempt.Err = lastErr
 		return attempt
 	}
 	if result == nil {
 		err := fmt.Errorf("all runtimes returned nil result")
-		turnTelemetry := buildTurnTelemetry("", turnStartedAt, time.Now(), agent.TurnResult{}, err, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
+		turnTelemetry := buildTurnTelemetry(turnID, turnStartedAt, time.Now(), agent.TurnResult{}, err, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
 		persistTurnTelemetry(c.sessionStore, req.SessionID, turnTelemetry)
-		c.emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
+		c.Emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
 		attempt.Err = err
 		return attempt
 	}
@@ -434,9 +624,21 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 			log.Printf("session store put failed session=%s: %v", req.SessionID, putErr)
 		}
 	}
-	turnTelemetry := buildTurnTelemetry("", turnStartedAt, time.Now(), *result, nil, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
+	turnTelemetry := buildTurnTelemetry(turnID, turnStartedAt, time.Now(), *result, nil, attempt.FallbackUsed, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason, false)
 	persistTurnTelemetry(c.sessionStore, req.SessionID, turnTelemetry)
-	c.emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
+	c.Emit(gatewayws.EventTurnResult, turnTelemetryPayload(agentID, req.SessionID, turnTelemetry))
+	if c.operatorChat {
+		if err := ctx.Err(); err != nil {
+			attempt.Err = err
+			return attempt
+		}
+		if strings.TrimSpace(result.Text) != "" {
+			if err := c.persistOperatorChatMessage(ctx, req.SessionID, agent.RunIDFromContext(ctx), "assistant", result.Text); err != nil {
+				attempt.Err = err
+				return attempt
+			}
+		}
+	}
 	attempt.Result = result
 	return attempt
 }
@@ -446,11 +648,14 @@ func executeAgentRunWithFallbacks(baseCtx context.Context, runID string, req met
 }
 
 func (c agentRunController) executeAgentRunWithFallbacks(baseCtx context.Context, runID string, req methods.AgentRequest, primary agent.Runtime, fallbacks []agent.Runtime, runtimeLabels []string, memoryIndex memory.Store, jobs *agentJobRegistry) {
+	var output *gatewayws.RuntimeChatProjection
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("panic in executeAgentRun runID=%s panic=%v", runID, r)
+			err := fmt.Errorf("agent runtime panic: %v", r)
+			output.Finish(agent.TurnResult{}, err)
 			if jobs != nil {
-				jobs.Finish(runID, "", fmt.Errorf("agent runtime panic: %v", r))
+				jobs.Finish(runID, "", err)
 			}
 		}
 	}()
@@ -465,19 +670,83 @@ func (c agentRunController) executeAgentRunWithFallbacks(baseCtx context.Context
 		baseCtx = context.Background()
 	}
 	baseCtx = agent.ContextWithRunID(baseCtx, runID)
-	attempt := c.runAgentTurnWithFallbacks(baseCtx, req, primary, fallbacks, runtimeLabels, memoryIndex)
+	agentID := c.runAgentID(req.SessionID)
+	output = gatewayws.NewRuntimeChatProjection(gatewayws.NewChatStream(c, runID, req.SessionID, agentID), c, agentID)
+	output.Start()
+	attempt := c.runAgentTurnWithFallbacks(baseCtx, req, primary, fallbacks, runtimeLabels, memoryIndex, output)
+	if c.subagentTurn != nil {
+		c.subagents.mu.Lock()
+		if c.subagentTurn.stopping && attempt.Err == nil {
+			attempt.Err = context.Canceled
+		}
+		c.subagentTurn.stopping = true
+		c.subagents.mu.Unlock()
+	}
 	if attempt.FallbackUsed {
 		jobs.SetFallback(runID, attempt.FallbackFrom, attempt.FallbackTo, attempt.FallbackReason)
 	}
 	if attempt.Err != nil {
+		output.Finish(agent.TurnResult{}, attempt.Err)
 		jobs.Finish(runID, "", attempt.Err)
 		return
 	}
 	if attempt.Result == nil {
-		jobs.Finish(runID, "", fmt.Errorf("all runtimes returned nil result"))
+		err := fmt.Errorf("all runtimes returned nil result")
+		output.Finish(agent.TurnResult{}, err)
+		jobs.Finish(runID, "", err)
 		return
 	}
+	output.Finish(*attempt.Result, nil)
 	jobs.Finish(runID, attempt.Result.Text, nil)
+}
+
+func (c agentRunController) persistOperatorChatMessage(ctx context.Context, session, run, role, text string) error {
+	_, err := c.transcriptRepo.PutEntry(ctx, state.TranscriptEntryDoc{
+		SessionID: session, EntryID: "turn:" + run + ":" + role, Role: role, Text: text,
+		Meta: map[string]any{"run_id": run},
+	})
+	return err
+}
+
+func (c agentRunController) runAgentID(sessionID string) string {
+	if c.subagentTurn != nil {
+		return c.subagentTurn.agentID
+	}
+	if c.sessionRouter != nil {
+		if id := c.sessionRouter.Get(sessionID); id != "" {
+			return id
+		}
+	}
+	return "main"
+}
+
+// A started tool may have changed external state even if it returned an error
+// or the runtime never produced a completed trace. Fail closed on replay.
+func trackTurnToolActivity(turn *agent.Turn) *atomic.Bool {
+	var started atomic.Bool
+	next := turn.ToolEventSink
+	turn.ToolEventSink = func(evt agent.ToolLifecycleEvent) {
+		switch evt.Type {
+		case agent.ToolLifecycleEventStart, agent.ToolLifecycleEventResult, agent.ToolLifecycleEventError:
+			started.Store(true)
+		}
+		if next != nil {
+			next(evt)
+		}
+	}
+	return &started
+}
+
+func processTurnWithChatOutput(ctx context.Context, rt agent.Runtime, turn agent.Turn, output *gatewayws.RuntimeChatProjection) (agent.TurnResult, error) {
+	return agent.CaptureRuntimeUsage(ctx, func() (agent.TurnResult, error) {
+		if output != nil {
+			turn.RuntimeEventSink = output.RuntimeEventSink()
+			if sr, ok := rt.(agent.StreamingRuntime); ok {
+				return sr.ProcessTurnStreaming(ctx, turn, output.LegacyDelta)
+			}
+		}
+		return rt.ProcessTurn(ctx, turn)
+	})
 }
 
 func runtimeLabelAt(labels []string, idx int) string {

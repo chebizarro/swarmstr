@@ -1,0 +1,27 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "MetiqKit",
+    platforms: [.macOS(.v15)],
+    products: [.library(name: "MetiqKit", targets: ["MetiqKit"]), .library(name: "MetiqNode", targets: ["MetiqNode"])],
+    dependencies: [
+        .package(url: "https://github.com/21-DOT-DEV/swift-secp256k1", exact: "0.21.1"),
+        .package(url: "https://github.com/krzyzanowskim/CryptoSwift", exact: "1.8.4"),
+    ],
+    targets: [
+        .target(name: "MetiqIdentity", dependencies: [
+            .product(name: "libsecp256k1", package: "swift-secp256k1"),
+            .product(name: "CryptoSwift", package: "CryptoSwift"),
+        ]),
+        .testTarget(name: "MetiqIdentityTests", dependencies: ["MetiqIdentity"]),
+        .target(name: "MetiqKit", dependencies: ["MetiqIdentity"], exclude: ["RelayChat/README.md"]),
+        .executableTarget(name: "MetiqApp", dependencies: ["MetiqKit", "MetiqIdentity"]),
+        .testTarget(name: "MetiqAppTests", dependencies: ["MetiqApp", "MetiqKit"]),
+        .target(name: "MetiqNode", dependencies: ["MetiqKit"]),
+        .testTarget(name: "MetiqNodeTests", dependencies: ["MetiqNode", "MetiqKit"]),
+        .executableTarget(name: "MetiqConformance", dependencies: ["MetiqKit", "MetiqNode"]),
+        .testTarget(name: "MetiqKitTests", dependencies: ["MetiqKit", "MetiqIdentity"]),
+        .executableTarget(name: "MetiqRelayChatFixture", dependencies: ["MetiqKit", "MetiqIdentity"]),
+    ]
+)

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 const defaultTransferBatch = 50
@@ -185,17 +187,21 @@ func Sync(ctx context.Context, relayURL string, filter nostr.Filter, source nost
 	}
 
 transfer:
+	// NEG-* negotiation never uses the pinned Relay.Publish callback map.
+	// Ordinary transfers use the OK/CLOSED-aware transport.
+	pool := relaypool.NewPool()
+	defer pool.Close("NIP-77 transfer complete")
 	sortIDs(result.LocalOnly)
 	sortIDs(result.RemoteOnly)
 	if target != nil {
-		count, err := transferIDs(ctx, relay, target, filter, result.RemoteOnly, batch)
+		count, err := transferIDs(ctx, pool, relayURL, target, filter, result.RemoteOnly, batch)
 		result.Downloaded = count
 		if err != nil {
 			return result, fmt.Errorf("download reconciled events: %w", err)
 		}
 	}
 	if source != nil {
-		count, err := publishEvents(ctx, relay, uploadEvents, result.LocalOnly)
+		count, err := publishEvents(ctx, pool, relayURL, uploadEvents, result.LocalOnly)
 		result.Uploaded = count
 		if err != nil {
 			return result, fmt.Errorf("upload reconciled events: %w", err)
@@ -215,7 +221,7 @@ func writeFrame(relay *nostr.Relay, frame Frame) error {
 	return nil
 }
 
-func transferIDs(ctx context.Context, from nostr.Querier, to nostr.Publisher, original nostr.Filter, ids []nostr.ID, batch int) (int, error) {
+func transferIDs(ctx context.Context, pool *relaypool.Pool, url string, to nostr.Publisher, original nostr.Filter, ids []nostr.ID, batch int) (int, error) {
 	transferred := 0
 	for start := 0; start < len(ids); start += batch {
 		end := start + batch
@@ -227,25 +233,38 @@ func transferIDs(ctx context.Context, from nostr.Querier, to nostr.Publisher, or
 			requested[id] = struct{}{}
 		}
 		received := make(map[nostr.ID]struct{}, len(requested))
-		for event := range from.QueryEvents(nostr.Filter{IDs: ids[start:end]}) {
+		var transferErr error
+		fetchErr := pool.FetchRelay(ctx, url, nostr.Filter{IDs: ids[start:end]}, func(event nostr.Event) bool {
 			if err := ctx.Err(); err != nil {
-				return transferred, err
+				transferErr = err
+				return false
 			}
 			if _, ok := requested[event.ID]; !ok {
-				return transferred, fmt.Errorf("received unsolicited event %s", event.ID.Hex())
+				transferErr = fmt.Errorf("received unsolicited event %s", event.ID.Hex())
+				return false
 			}
 			if _, duplicate := received[event.ID]; duplicate {
-				continue
+				return true
 			}
 			if err := validateEvent(event, original); err != nil {
-				return transferred, fmt.Errorf("invalid event %s: %w", event.ID.Hex(), err)
+				transferErr = fmt.Errorf("invalid event %s: %w", event.ID.Hex(), err)
+				return false
 			}
 			if err := to.Publish(ctx, event); err != nil {
-				return transferred, err
+				transferErr = err
+				return false
 			}
 			received[event.ID] = struct{}{}
 			transferred++
+			return true
+		})
+		if transferErr != nil {
+			return transferred, transferErr
 		}
+		if fetchErr != nil {
+			return transferred, fetchErr
+		}
+
 		if len(received) != len(requested) {
 			return transferred, fmt.Errorf("relay omitted %d requested events", len(requested)-len(received))
 		}
@@ -253,14 +272,14 @@ func transferIDs(ctx context.Context, from nostr.Querier, to nostr.Publisher, or
 	return transferred, nil
 }
 
-func publishEvents(ctx context.Context, relay nostr.Publisher, events map[nostr.ID]nostr.Event, ids []nostr.ID) (int, error) {
+func publishEvents(ctx context.Context, pool *relaypool.Pool, url string, events map[nostr.ID]nostr.Event, ids []nostr.ID) (int, error) {
 	published := 0
 	for _, id := range ids {
 		event, ok := events[id]
 		if !ok {
 			return published, fmt.Errorf("local source omitted event %s", id.Hex())
 		}
-		if err := relay.Publish(ctx, event); err != nil {
+		if err := pool.PublishRelay(ctx, url, event).Error; err != nil {
 			return published, err
 		}
 		published++

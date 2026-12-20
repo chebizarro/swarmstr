@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -84,5 +85,188 @@ func TestPreserveGatewayNotesUsesExplicitTriageOverride(t *testing.T) {
 	}
 	if _, ok := triage.MethodNotes["logs.tail"]; ok {
 		t.Fatal("empty snapshot note should not create a triage note")
+	}
+}
+
+func TestGatewayTriageMethodOverride(t *testing.T) {
+	descriptors := []descriptor{{"sessions.fixtureDeferred", true}, {"chat.inject", false}, {"sessions.list", true}}
+	cfg := triageConfig{
+		CategoryValues:   []string{"implement", "defer", "accepted-deviation"},
+		Groups:           []triageGroup{{ID: "sessions", Prefixes: []string{"sessions"}, Category: "implement", Rationale: "catalog"}},
+		MethodCategories: map[string]string{"sessions.fixtureDeferred": "defer", "chat.inject": "accepted-deviation"},
+		MethodNotes:      map[string]string{"sessions.fixtureDeferred": "no multi-session transaction", "chat.inject": "bypasses ingress"},
+	}
+	snapshot, _, err := buildGatewaySnapshot(descriptors, sourceMetadata{}, "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Entries) != 2 || snapshot.Entries[0].Triage != "defer" || snapshot.Entries[0].Status != "missing" || snapshot.Entries[1].Triage != "implement" {
+		t.Fatalf("unexpected snapshot entries: %+v", snapshot.Entries)
+	}
+	cfg.MethodCategories["sessions.list"] = "defer"
+	cfg.MethodNotes["sessions.list"] = "fixture"
+	if _, _, err := buildGatewaySnapshot(descriptors, sourceMetadata{}, "", cfg); err == nil {
+		t.Fatal("advertised method accepted a defer override")
+	}
+}
+
+func TestDescriptorScannerIgnoresNestedAndQuotedNames(t *testing.T) {
+	raw := []byte(`
+// const rows = [{ name: "fake" }];
+const rows = [
+  { name: 'real', description: "escaped \" ] as const", nested: {name: "ignore", advertise: false} },
+  /* nested ] as const */ { name: "hidden", advertise: false, note: 'it\'s hidden' },
+];
+`)
+	got, err := parseDescriptorArray(raw, "const rows", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []descriptor{{"real", true}, {"hidden", false}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestScannerRejectsUnsupportedRows(t *testing.T) {
+	for _, code := range []string{
+		`const rows = [{name: "a"}, ...other];`,
+		`const rows = [{name: "a", ...other}];`,
+		`const rows = [{name: getName()}];`,
+		`const rows = [{name: "a"}, {name: "a"}];`,
+		`const rows = [{name: "a", advertise: condition()}];`,
+		`const rows = [{name: "a", [getKey()]: false}];`,
+		`const rows = [{name: "a"}].map(project);`,
+		`const rows = [{name: "a"}]; const rows = [{name: "b"}];`,
+		`const rows = [{name: "a"} /* unfinished`,
+	} {
+		if _, err := parseDescriptorArray([]byte(code), "const rows", true); err == nil {
+			t.Errorf("accepted %s", code)
+		}
+	}
+}
+
+func TestGatewayPolicyStaticSpread(t *testing.T) {
+	options, err := scan([]byte(`const HIDDEN = { advertise: false } as const;
+const OTHER = { lifetime: "observation" } as const;
+const HIDDEN_OTHER = { ...HIDDEN, ...OTHER } as const;`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ in, want string }{
+		{"HIDDEN_OTHER", "false"},
+		{"{ ...HIDDEN, advertise: true }", "true"},
+		{"{ advertise: true, ...HIDDEN }", "false"},
+		{"{ ...unknown }", "error"},
+		{"{ ...makePolicy() }", "error"},
+	} {
+		tokens, _ := scan([]byte(test.in))
+		got, err := advertise(tokens, options, 0)
+		if err != nil {
+			got = "error"
+		}
+		if got != test.want {
+			t.Errorf("%s: got %q, want %q", test.in, got, test.want)
+		}
+	}
+}
+
+func TestOpenClawPinnedProjection(t *testing.T) {
+	root := os.Getenv("OPENCLAW_ROOT")
+	if root == "" {
+		t.Skip("set OPENCLAW_ROOT to the frozen reference checkout")
+	}
+	src, err := resolveSource(root, "6462ce248aba93d1c858816d05a02969c28e2b1c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, sub, _, err := src.cli()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{}
+	if err := readJSON("testdata/openclaw-6462ce248-cli.json", &want); err != nil {
+		t.Fatal(err)
+	}
+	for key, rows := range map[string][]descriptor{"core": core, "subcli": sub} {
+		names := make([]string, 0, len(rows))
+		for _, row := range rows {
+			names = append(names, row.Name)
+		}
+		if !slices.Equal(names, want[key]) {
+			t.Errorf("%s = %v, want %v", key, names, want[key])
+		}
+	}
+	gateway, _, err := src.gateway()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := 0
+	for _, row := range gateway {
+		if !row.Advertised {
+			hidden++
+		}
+	}
+	if len(gateway) != 589 || hidden != 27 {
+		t.Errorf("gateway total/hidden = %d/%d, want 589/27", len(gateway), hidden)
+	}
+}
+
+func TestRevisionReaderIgnoresWorktreeAndMovingHead(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if _, err := gitOutput(root, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write := func(value string) {
+		t.Helper()
+		path := filepath.Join(root, gatewayDescriptorPath)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(value), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`const CORE_GATEWAY_METHOD_SPECS = [{name:"pinned"}];`)
+	git("add", ".")
+	git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "first")
+	src, err := resolveSource(root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(`const CORE_GATEWAY_METHOD_SPECS = [{name:"new"}];`)
+	git("add", ".")
+	git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "second")
+	write("invalid dirty descriptor")
+	got, _, err := src.gateway()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []descriptor{{"pinned", true}}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestOutputStagingFailureDoesNotReplaceEarlierOutput(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first")
+	if err := os.WriteFile(first, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := replaceOutputs([]outputFile{{first, []byte("new")}, {filepath.Join(root, "missing", "next"), []byte("new")}})
+	if err == nil {
+		t.Fatal("expected staging error")
+	}
+	got, err := os.ReadFile(first)
+	if err != nil || string(got) != "old" {
+		t.Fatalf("first output changed: %q, %v", got, err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("staging cleanup: %v, %v", entries, err)
 	}
 }

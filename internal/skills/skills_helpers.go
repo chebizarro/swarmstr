@@ -45,7 +45,7 @@ func CheckRequirements(req Requirements) (missing Requirements, eligible bool) {
 		currentOS := runtime.GOOS
 		found := false
 		for _, osName := range req.OS {
-			if strings.EqualFold(strings.TrimSpace(osName), currentOS) {
+			if normalizeSkillOS(osName) == normalizeSkillOS(currentOS) {
 				found = true
 				break
 			}

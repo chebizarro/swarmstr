@@ -7,6 +7,8 @@ import (
 	"math"
 	"strings"
 	"unicode/utf8"
+
+	"metiq/internal/gateway/protocol"
 )
 
 type NodePairRequest struct {
@@ -45,6 +47,69 @@ type NodePairVerifyRequest struct {
 }
 
 type DevicePairListRequest struct{}
+
+type DeviceScopeUpgradeRequest struct {
+	Scopes []string `json:"scopes"`
+}
+
+type DeviceScopeUpgradeWaitRequest struct {
+	RequestID string `json:"request_id"`
+}
+
+func DecodeDeviceScopeUpgradeParams(raw json.RawMessage) (DeviceScopeUpgradeRequest, error) {
+	req, err := decodeMethodParams[DeviceScopeUpgradeRequest](raw)
+	if err != nil {
+		return req, err
+	}
+	for i, scope := range req.Scopes {
+		req.Scopes[i] = strings.TrimSpace(scope)
+	}
+	return req, ValidateDeviceOperatorScopes(req.Scopes)
+}
+
+type DevicePairCodeRequest struct {
+	Scopes []string `json:"scopes"`
+}
+
+func DecodeDevicePairCodeParams(raw json.RawMessage) (DevicePairCodeRequest, error) {
+	req, err := decodeMethodParams[DevicePairCodeRequest](raw)
+	if err != nil {
+		return req, err
+	}
+	return req, ValidateDeviceOperatorScopes(req.Scopes)
+}
+
+func ValidateDeviceOperatorScopes(scopes []string) error {
+	seen := map[string]bool{}
+	if len(scopes) == 0 {
+		return fmt.Errorf("scopes are required")
+	}
+	for _, scope := range scopes {
+		switch scope {
+		case protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite, protocol.MethodScopeOperatorAdmin,
+			protocol.MethodScopeOperatorApprovals, protocol.MethodScopeOperatorPairing, protocol.MethodScopeOperatorQuestions:
+		default:
+			return fmt.Errorf("invalid operator scope %q", scope)
+		}
+		if seen[scope] {
+			return fmt.Errorf("duplicate operator scope %q", scope)
+		}
+		seen[scope] = true
+	}
+	return nil
+}
+
+func DecodeDeviceScopeUpgradeWaitParams(raw json.RawMessage) (DeviceScopeUpgradeWaitRequest, error) {
+	req, err := decodeMethodParams[DeviceScopeUpgradeWaitRequest](raw)
+	if err != nil {
+		return req, err
+	}
+	req.RequestID = strings.TrimSpace(req.RequestID)
+	if req.RequestID == "" {
+		return req, fmt.Errorf("requestId is required")
+	}
+	return req, nil
+}
 
 type DevicePairApproveRequest struct {
 	RequestID string `json:"request_id"`

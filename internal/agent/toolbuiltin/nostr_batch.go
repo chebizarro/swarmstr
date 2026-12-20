@@ -147,12 +147,7 @@ func NostrPublishBatchTool(opts NostrToolOpts) agent.ToolFunc {
 				}
 				var lastErr error
 				for _, relayURL := range relays {
-					r, rErr := pool.EnsureRelay(relayURL)
-					if rErr != nil {
-						lastErr = rErr
-						continue
-					}
-					if pErr := r.Publish(pubCtx, evt); pErr != nil {
+					if pErr := pool.PublishRelay(pubCtx, relayURL, evt).Error; pErr != nil {
 						lastErr = pErr
 						continue
 					}

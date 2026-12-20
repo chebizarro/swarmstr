@@ -11,6 +11,8 @@
       } else if (btn.dataset.view && btn.dataset.view !== 'chat') {
         openManagementView(btn.dataset.view);
       } else {
+        leaveOperatorView();
+        cancelSessionHistory();
         mainView = 'chat';
         viewSeq++;
         closeSidebarOnMobile();
@@ -21,6 +23,9 @@
   });
 
   $('new-session-btn').addEventListener('click', () => {
+    leaveOperatorView();
+    cancelSessionHistory();
+    resetChatOperator();
     sessionID = null;
     localStorage.removeItem('metiq_session');
     mainView = 'chat';

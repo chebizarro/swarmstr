@@ -61,3 +61,35 @@ func DurationMillis(start time.Time) int64 {
 	}
 	return time.Since(start).Milliseconds()
 }
+
+func (i *HookInvoker) EmitBeforeCompaction(ctx context.Context, event BeforeCompactionEvent) (BeforeCompactionResult, error) {
+	result, err := i.Emit(ctx, registry.HookBeforeCompaction, event, EmitOptions{StopOnReject: !event.Forced})
+	var out BeforeCompactionResult
+	if result != nil {
+		out.Reject, out.Reason = result.Rejected, result.RejectReason
+		out.Annotation, _ = result.Mutation["annotation"].(string)
+	}
+	return out, err
+}
+
+func (i *HookInvoker) EmitAfterCompaction(ctx context.Context, event AfterCompactionEvent) error {
+	_, err := i.Emit(context.WithoutCancel(ctx), registry.HookAfterCompaction, event, EmitOptions{})
+	return err
+}
+
+func (i *HookInvoker) EmitAgentTurnPrepare(ctx context.Context, event AgentTurnPrepareEvent) ([]AgentTurnPrepareResult, error) {
+	result, err := i.Emit(ctx, registry.HookAgentTurnPrepare, event, EmitOptions{StopOnReject: true})
+	if result == nil {
+		return nil, err
+	}
+	if result.Rejected {
+		return []AgentTurnPrepareResult{{Reject: true, Reason: result.RejectReason}}, err
+	}
+	out := make([]AgentTurnPrepareResult, 0, len(result.Mutations))
+	for _, mutation := range result.Mutations {
+		prepend, _ := mutation["prependContext"].(string)
+		appendContext, _ := mutation["appendContext"].(string)
+		out = append(out, AgentTurnPrepareResult{PrependContext: prepend, AppendContext: appendContext})
+	}
+	return out, err
+}

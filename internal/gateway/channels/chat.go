@@ -32,8 +32,10 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 
-	nostruntime "metiq/internal/nostr/runtime"
 	nostrmeta "metiq/internal/nostr/metadata"
+	nostruntime "metiq/internal/nostr/runtime"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // KindChat is the NIP-C7 chat message kind.
@@ -64,7 +66,7 @@ type ChatChannel struct {
 	rootTag  string
 	keyer    nostr.Keyer
 	relays   []string
-	pool     *nostr.Pool
+	pool     *relaypool.Pool
 	ownsPool bool
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -89,7 +91,7 @@ func NewChatChannel(parent context.Context, opts ChatChannelOptions) (*ChatChann
 	}
 
 	var keyer nostr.Keyer
-	var pool *nostr.Pool
+	var pool *relaypool.Pool
 	ownsPool := false
 
 	if opts.Hub != nil {

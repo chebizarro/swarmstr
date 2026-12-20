@@ -16,6 +16,7 @@
 package userprofiles
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -505,4 +506,57 @@ func toProfile(rec record) Profile {
 		p.Role = &v
 	}
 	return p
+}
+
+const CronFailureDismissalsKey = "ui.inbox.cronFailed"
+
+// AcknowledgeCronFailure advances the caller's durable per-job high-water mark.
+// Adopt preserves an existing mark, including an acknowledgement from a client
+// that previously stored its dismissals in the same preference.
+func (m *Manager) AcknowledgeCronFailure(ctx context.Context, profileID, jobID string, failedAt int64, adopt bool) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	rec, ok := m.profiles[profileID]
+	if !ok {
+		return 0, ErrNotFound
+	}
+	if m.storagePath == "" {
+		return 0, fmt.Errorf("cron dismissal persistence unavailable")
+	}
+	receipts := map[string]int64{}
+	if raw := rec.Preferences[CronFailureDismissalsKey]; len(raw) > 0 {
+		var existing map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &existing); err != nil {
+			return 0, err
+		}
+		for id, value := range existing {
+			var ms *int64
+			if json.Unmarshal(value, &ms) == nil && ms != nil && *ms >= 0 {
+				receipts[id] = *ms
+			}
+		}
+	}
+	if old, ok := receipts[jobID]; ok && (adopt || old >= failedAt) {
+		return old, nil
+	}
+	receipts[jobID] = failedAt
+	raw, err := json.Marshal(receipts)
+	if err != nil {
+		return 0, err
+	}
+	next := cloneRecord(rec)
+	if next.Preferences == nil {
+		next.Preferences = map[string]json.RawMessage{}
+	}
+	next.Preferences[CronFailureDismissalsKey] = raw
+	next.UpdatedAt = m.nowMs()
+	m.profiles[profileID] = next
+	if err := m.persistLocked(); err != nil {
+		m.profiles[profileID] = rec
+		return 0, err
+	}
+	return failedAt, nil
 }

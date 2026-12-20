@@ -10,7 +10,7 @@ type ServerConfig struct {
 	Args []string `json:"args,omitempty"`
 	// Env are environment variables to set for the server process (stdio only).
 	Env map[string]string `json:"env,omitempty"`
-	// Type is "stdio", "sse", or "http". Auto-detected if empty.
+	// Type is "stdio", "http", "sse" (HTTP alias), or "sse-legacy". Auto-detected if empty.
 	Type string `json:"type,omitempty"`
 	// URL is used for SSE/HTTP transport.
 	URL string `json:"url,omitempty"`

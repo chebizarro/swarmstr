@@ -12,6 +12,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/nostr/nip51"
+	"metiq/internal/nostr/relaypool"
 )
 
 // ─── Follow list cache (for BFS) ──────────────────────────────────────────────
@@ -319,7 +320,7 @@ func fetchFollows(ctx context.Context, pubkeyHex string, relays []string) ([]str
 		return nil, err
 	}
 
-	pool := nostr.NewPool()
+	pool := relaypool.NewPool()
 	defer pool.Close("fetchFollows done")
 
 	f := nostr.Filter{

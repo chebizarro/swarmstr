@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"metiq/internal/plugins/manifest"
 	"metiq/internal/plugins/registry"
 	"metiq/internal/sandbox"
 )
@@ -34,21 +35,11 @@ type ClaudeCommandResult struct {
 	ExitCode int    `json:"exit_code,omitempty"`
 }
 
-func MapClaudeHookEvent(event string) (registry.HookEvent, bool) {
-	switch strings.TrimSpace(event) {
-	case "PreToolUse":
-		return registry.HookBeforeToolCall, true
-	case "PostToolUse":
-		return registry.HookAfterToolCall, true
-	case "Stop":
-		return registry.HookAgentEnd, true
-	case "UserPromptSubmit":
-		return registry.HookAgentTurnPrepare, true
-	case "SessionStart":
-		return registry.HookSessionStart, true
-	default:
-		return "", false
-	}
+// MapClaudeHookEvent resolves Claude names to Metiq lifecycle events. The
+// post-transition observers cannot reject or mutate committed state.
+func MapClaudeHookEvent(event string) (registry.HookEvent, error) {
+	mapped, err := manifest.ResolveClaudeHookEvent(event)
+	return registry.HookEvent(mapped), err
 }
 
 func ExpandClaudePluginRoot(command, pluginRoot string) string {

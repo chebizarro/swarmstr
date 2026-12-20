@@ -1,0 +1,57 @@
+name: Linux sandbox and secret service
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Linux test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap dbus gnome-keyring
+
+      - name: Test native sandbox containment and fail-closed profiles
+        shell: bash
+        run: |
+          test -x /usr/bin/bwrap
+          command -v dbus-daemon
+          # On the ephemeral runner only, allow unprivileged user namespaces
+          # while testing bwrap, then restore the runner setting.
+          knob=kernel.apparmor_restrict_unprivileged_userns
+          if original=$(sysctl -n "$knob" 2>/dev/null) && [[ "$original" != 0 ]]; then
+            trap 'sudo sysctl -w "$knob=$original"' EXIT
+            sudo sysctl -w "$knob=0"
+          fi
+          go test -v -count=1 -timeout=90s -run '^(TestNativeSandboxContainment|TestSandboxDriverFailsClosed)$' ./internal/sandbox
+
+      - name: Test secrets package
+        run: go test -v -count=1 -timeout=90s ./internal/secrets
+
+      - name: Round trip against a private GNOME Keyring
+        shell: bash
+        run: |
+          keyring_home=$(mktemp -d)
+          trap 'rm -rf "$keyring_home"' EXIT
+          export GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)"
+          export HOME="$keyring_home"
+          export XDG_DATA_HOME="$HOME/data" XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/run"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          unset GNOME_KEYRING_CONTROL DISPLAY WAYLAND_DISPLAY
+          dbus-run-session -- bash -euo pipefail -c '
+            printf %s qualification-only | gnome-keyring-daemon --unlock --components=secrets
+            METIQ_TEST_LIVE_SECRET_SERVICE=1 go test -v -count=1 -timeout=90s -run "^TestSecretServiceLive$" ./internal/secrets
+          '

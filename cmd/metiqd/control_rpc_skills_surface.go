@@ -27,6 +27,10 @@ import (
 func (h controlRPCHandler) handleSkillsSurfaceRPC(ctx context.Context, in nostruntime.ControlRPCInbound, method string, cfg state.ConfigDoc) (nostruntime.ControlRPCResult, bool, error) {
 	docsRepo := h.deps.docsRepo
 	switch method {
+	case methods.MethodSkillsLibraryList, methods.MethodSkillsLibraryRead, methods.MethodSkillsLibrarySave, methods.MethodSkillsLibraryMutate,
+		methods.MethodSkillsLibraryActivate, methods.MethodSkillsLibraryImport, methods.MethodSkillsLibraryUpload:
+		res, err := h.handleSkillLibrary(ctx, in, method, cfg)
+		return res, true, err
 	case methods.MethodSkillsSearch:
 		req, err := methods.DecodeSkillsSearchParams(in.Params)
 		if err != nil {

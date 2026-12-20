@@ -35,6 +35,7 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	r := &commandRegistry{byName: map[string]*cliCommand{}}
 	add := func(cmd cliCommand) { r.add(cmd) }
 	addLazy := func(cmd cliCommand, run func([]string) error) {
+		cmd, run = withGatewayCommands(cmd, run)
 		cmd.Load = func() (func([]string) error, error) { return run, nil }
 		add(cmd)
 	}
@@ -50,6 +51,14 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	addLazy(cliCommand{Name: "logs", Summary: "tail recent daemon log lines (--lines N)", Group: "Daemon Status"}, runLogs)
 	addLazy(cliCommand{Name: "observe", Summary: "inspect structured runtime events/logs (--event, --wait)", Group: "Daemon Status"}, runObserve)
 
+	addLazy(cliCommand{Name: "chat", Summary: "stream, attach to, or resume a gateway chat", Group: "Agent Management"}, runChat)
+	addLazy(cliCommand{Name: "agent", Summary: "submit a non-streaming agent turn", Group: "Agent Management"}, nil)
+	addLazy(cliCommand{Name: "audit", Summary: "browse daemon lifecycle activity", Group: "Daemon Status"}, nil)
+	addLazy(cliCommand{Name: "devices", Summary: "manage gateway device pairing requests", Group: "Other"}, nil)
+	addLazy(cliCommand{Name: "pairing", Summary: "manage channel DM access requests", Group: "Channels & Skills"}, nil)
+	addLazy(cliCommand{Name: "tools", Summary: "inspect tools and agent tool profiles", Group: "Agent Management"}, nil)
+	addLazy(cliCommand{Name: "worktrees", Summary: "inspect daemon-managed worktrees", Group: "Other"}, nil)
+
 	addLazy(cliCommand{Name: "agents", Summary: "agent management", Group: "Agent Management"}, runAgents)
 	addLazy(cliCommand{Name: "models", Summary: "model management", Group: "Agent Management"}, runModels)
 
@@ -60,6 +69,8 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 		"skills check       check skill readiness",
 		"skills info <id>   show one skill in detail",
 		"skills install     install a skill option",
+		"skills ingest      import a pinned skill with provenance",
+		"skills digest      calculate a skill tree pin",
 		"skills enable <id> enable a skill",
 		"skills disable <id> disable a skill",
 		"skills lint <path>  lint skill manifests for CI/editor use",
@@ -73,7 +84,10 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	addLazy(cliCommand{Name: "configure", Summary: "guided configuration flow", Group: "Config"}, runInteractiveSetup)
 
 	addLazy(cliCommand{Name: "secrets", Summary: "secret management", Group: "Secrets"}, runSecrets)
-	addLazy(cliCommand{Name: "mcp", Summary: "MCP management", Group: "Secrets"}, runMCP)
+	addLazy(cliCommand{Name: "mcp", Summary: "MCP management", Group: "Secrets", Details: []string{
+		"mcp call             call a tool with local interactive approvals",
+		"mcp serve --stdio    serve allowlisted read-only workspace resources",
+	}}, runMCP)
 
 	addLazy(cliCommand{Name: "plugins", Summary: "plugin management", Group: "Plugins", Details: []string{
 		"plugins list                 list installed plugins",
@@ -89,6 +103,7 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	addLazy(cliCommand{Name: "daemon", Summary: "daemon lifecycle management", Group: "Daemon Lifecycle"}, runDaemon)
 	addLazy(cliCommand{Name: "gw", Aliases: []string{"gateway"}, Summary: "gateway method passthrough", Group: "Gateway Passthrough"}, runGW)
 	addLazy(cliCommand{Name: "acp", Summary: "run and inspect ACP-backed coding agents", Group: "Gateway Passthrough", Details: []string{
+		"acp serve [--bootstrap PATH]  serve Zed Agent Client Protocol over stdio",
 		"acp dispatch --target-pubkey <pubkey> --instructions <text>",
 		"acp pipeline '{\"steps\":[...]}'",
 		"acp status",

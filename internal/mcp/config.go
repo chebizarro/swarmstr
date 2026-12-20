@@ -535,7 +535,7 @@ func serverApproved(policy Policy, name string) bool {
 
 func isRemoteServer(cfg ServerConfig) bool {
 	switch transportTypeForSignature(cfg) {
-	case "sse", "http":
+	case "sse", "http", "sse-legacy":
 		return true
 	default:
 		return false
@@ -799,7 +799,7 @@ func getServerSignature(cfg ServerConfig) string {
 			return ""
 		}
 		return hashedServerSignature(transportType, data)
-	case "sse", "http":
+	case "sse", "http", "sse-legacy":
 		if cfg.URL == "" {
 			return ""
 		}
@@ -837,7 +837,7 @@ func hashedServerSignature(transport string, canonical []byte) string {
 func CredentialKey(cfg ServerConfig) string {
 	cfg = normalizeServerConfig(cfg)
 	transportType := transportTypeForSignature(cfg)
-	if transportType != "sse" && transportType != "http" {
+	if !isRemoteServer(cfg) {
 		return ""
 	}
 	if cfg.URL == "" {
@@ -925,7 +925,7 @@ func headersWithoutAuthorization(headers map[string]string) map[string]string {
 
 func transportTypeForSignature(cfg ServerConfig) string {
 	switch cfg.Type {
-	case "stdio", "sse", "http":
+	case "stdio", "sse", "http", "sse-legacy":
 		return cfg.Type
 	case "":
 		if cfg.URL != "" {

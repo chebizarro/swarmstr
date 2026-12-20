@@ -11,6 +11,8 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/shared"
+
+	"metiq/internal/store/state"
 )
 
 // ─── OpenAI ChatProvider ─────────────────────────────────────────────────────
@@ -21,11 +23,12 @@ import (
 
 // OpenAIChatProviderChat makes a single OpenAI Chat Completions API call.
 type OpenAIChatProviderChat struct {
-	BaseURL     string
-	APIKey      string
-	Model       string
-	Client      *http.Client
-	PromptCache *PromptCacheProfile
+	requireLegacyMaxTokens bool
+	BaseURL                string
+	APIKey                 string
+	Model                  string
+	Client                 *http.Client
+	PromptCache            *PromptCacheProfile
 	// ContextWindowTokens is passed as num_ctx to Ollama-compatible endpoints
 	// to override the default 2048 context window. Zero means use provider default.
 	ContextWindowTokens int
@@ -92,6 +95,10 @@ func (p *OpenAIChatProviderChat) Chat(ctx context.Context, messages []LLMMessage
 	params := openai.ChatCompletionNewParams{
 		Model:    shared.ChatModel(model),
 		Messages: sdkMsgs,
+	}
+	applyRequiredChatMaxTokens(&params, p.requireLegacyMaxTokens, opts.MaxTokens)
+	if err := applyOpenAIChatReasoning(baseURL, &params, opts); err != nil {
+		return nil, err
 	}
 	// Enable stored completions for OpenAI response caching when configured.
 	if p.Store {
@@ -164,6 +171,10 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 		Messages:      openAISDKMessages(messages),
 		StreamOptions: openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)},
 	}
+	applyRequiredChatMaxTokens(&params, p.requireLegacyMaxTokens, opts.MaxTokens)
+	if err := applyOpenAIChatReasoning(baseURL, &params, opts); err != nil {
+		return nil, err
+	}
 	if p.Store {
 		params.Store = openai.Bool(true)
 	}
@@ -197,10 +208,15 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 	maxToolIndex := -1
 	var textBuf strings.Builder
 	var usage ProviderUsage
+	var accounting *state.UsageAttempt
+	var actualModel string
 	finishReason := ""
 
 	for stream.Next() {
 		chunk := stream.Current()
+		if chunk.Model != "" {
+			actualModel = chunk.Model
+		}
 		if chunk.JSON.Usage.Valid() {
 			usage = ProviderUsage{
 				InputTokens:     chunk.Usage.PromptTokens,
@@ -208,6 +224,7 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 				CacheReadTokens: chunk.Usage.PromptTokensDetails.CachedTokens,
 			}
 			usage = normalizeOpenAICompatibleUsage(chunk.Usage.RawJSON(), usage)
+			accounting = openAIUsageAccounting(actualModel, usage, chunk.Usage)
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -245,7 +262,7 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return nil, fmt.Errorf("openai stream: %w", err)
+		return &LLMResponse{Usage: usage, Accounting: accounting}, fmt.Errorf("openai stream: %w", err)
 	}
 
 	var toolCalls []ToolCall
@@ -265,11 +282,43 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 		Content:          textBuf.String(),
 		ToolCalls:        toolCalls,
 		Usage:            usage,
+		Accounting:       accounting,
 		NeedsToolResults: finishReason == "tool_calls" || len(toolCalls) > 0,
 	}, nil
 }
 
 var _ StreamingChatProvider = (*OpenAIChatProviderChat)(nil)
+
+// A few compatible APIs require the legacy max_tokens field even though it is
+// optional on other routes. Keep that wire requirement out of generic requests.
+func applyRequiredChatMaxTokens(params *openai.ChatCompletionNewParams, required bool, limit int) {
+	if required {
+		if limit <= 0 {
+			limit = 4096
+		}
+		params.MaxTokens = openai.Int(int64(limit))
+	}
+}
+
+func applyOpenAIChatReasoning(baseURL string, params *openai.ChatCompletionNewParams, opts ChatOptions) error {
+	api := ""
+	if officialOpenAIBase(baseURL) {
+		api = "openai-chat"
+	}
+	r, err := resolveReasoning(api, string(params.Model), opts)
+	if r.effort != "" {
+		params.ReasoningEffort = shared.ReasoningEffort(r.effort)
+	}
+	return err
+}
+
+func officialOpenAIBase(baseURL string) bool {
+	switch strings.TrimRight(strings.TrimSpace(baseURL), "/") {
+	case "", "https://api.openai.com", "https://api.openai.com/v1":
+		return true
+	}
+	return false
+}
 
 func openAIResponseFormatOptions(format *ResponseFormatConfig) []option.RequestOption {
 	if format == nil || format.Type == "" || format.Type == ResponseFormatText {
@@ -417,10 +466,29 @@ func openAISDKMessages(messages []LLMMessage) []openai.ChatCompletionMessagePara
 	return sdkMsgs
 }
 
+func openAIUsageAccounting(model string, usage ProviderUsage, raw openai.CompletionUsage) *state.UsageAttempt {
+	input := usage.InputTokens
+	// OpenAI prompt_tokens already includes cached prompt tokens.
+	if raw.JSON.PromptTokens.Valid() && raw.PromptTokensDetails.JSON.CachedTokens.Valid() && raw.PromptTokensDetails.CachedTokens <= input {
+		input -= raw.PromptTokensDetails.CachedTokens
+	}
+	return &state.UsageAttempt{
+		Model:               model,
+		InputTokens:         reportedCount(input, raw.JSON.PromptTokens.Valid() || usage.InputTokens > 0),
+		OutputTokens:        reportedCount(usage.OutputTokens, raw.JSON.CompletionTokens.Valid() || usage.OutputTokens > 0),
+		CacheReadTokens:     reportedCount(usage.CacheReadTokens, raw.PromptTokensDetails.JSON.CachedTokens.Valid() || usage.CacheReadTokens > 0),
+		CacheCreationTokens: knownPositive(usage.CacheCreationTokens),
+	}
+}
+
 // parseOpenAISDKResponse converts an SDK ChatCompletion to LLMResponse.
 func parseOpenAISDKResponse(resp *openai.ChatCompletion) *LLMResponse {
+	usage := normalizeOpenAICompatibleUsage(resp.Usage.RawJSON(), ProviderUsage{
+		InputTokens: resp.Usage.PromptTokens, OutputTokens: resp.Usage.CompletionTokens, CacheReadTokens: resp.Usage.PromptTokensDetails.CachedTokens,
+	})
+	accounting := openAIUsageAccounting(resp.Model, usage, resp.Usage)
 	if len(resp.Choices) == 0 {
-		return &LLMResponse{}
+		return &LLMResponse{Usage: usage, Accounting: accounting}
 	}
 
 	choice := resp.Choices[0]
@@ -441,13 +509,10 @@ func parseOpenAISDKResponse(resp *openai.ChatCompletion) *LLMResponse {
 	}
 
 	return &LLMResponse{
-		Content:   strings.TrimSpace(choice.Message.Content),
-		ToolCalls: toolCalls,
-		Usage: ProviderUsage{
-			InputTokens:     resp.Usage.PromptTokens,
-			OutputTokens:    resp.Usage.CompletionTokens,
-			CacheReadTokens: resp.Usage.PromptTokensDetails.CachedTokens,
-		},
+		Content:          strings.TrimSpace(choice.Message.Content),
+		ToolCalls:        toolCalls,
+		Usage:            usage,
+		Accounting:       accounting,
 		NeedsToolResults: choice.FinishReason == "tool_calls",
 	}
 }

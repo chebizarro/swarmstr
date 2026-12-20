@@ -2,22 +2,25 @@
   "schema_version": 2,
   "source": {
     "project": "openclaw",
-    "revision": "c7cf49ec346d0d2f21627ae6429f775252d9eec2",
+    "revision": "6462ce248aba93d1c858816d05a02969c28e2b1c",
     "files": {
-      "src/gateway/methods/core-descriptors.ts": "cb99a2554dd02c3bb8d615cff660907ff9bde1fb87cf01848e073dc5ebfdbcd3"
+      "src/gateway/methods/core-descriptor-options.ts": "6d50dd49b950f5ce45f3ec381200216a9aa845f19a81c418731738ed4fe72e75",
+      "src/gateway/methods/core-descriptors.appended.ts": "d9cef0c45f7d271c75995b8fdd8ef217b8fd2dff4f99fe7939556f705a55da67",
+      "src/gateway/methods/core-descriptors.ts": "821b5325a23385490d412341e8479042a91905b9456caaf2cc539d94c0dcd6d4"
     }
   },
-  "captured_at": "2026-08-31",
+  "captured_at": "2026-12-18",
   "summary": {
-    "openclaw_defined_count": 393,
-    "openclaw_method_count": 371,
-    "hidden_method_count": 22,
-    "implemented": 334,
+    "openclaw_defined_count": 589,
+    "openclaw_method_count": 562,
+    "hidden_method_count": 27,
+    "implemented": 358,
     "partial": 0,
-    "missing": 37,
+    "missing": 204,
     "triage_category_counts": {
-      "accepted-deviation": 23,
-      "implement": 343,
+      "accepted-deviation": 49,
+      "defer": 1,
+      "implement": 507,
       "implemented-native-equivalent": 5
     }
   },
@@ -45,60 +48,6 @@
       "status": "implemented",
       "metiq_method": "doctor.memory.status",
       "notes": "",
-      "triage": "implement",
-      "triage_group": "memory-health",
-      "workstream": "WS-C"
-    },
-    {
-      "method": "doctor.memory.dreamDiary",
-      "status": "implemented",
-      "metiq_method": "doctor.memory.dreamDiary",
-      "notes": "Reads/lists the durable, structured dream-diary store (dated {phase, candidates-considered, promoted-record-ids, counts, narrative} entries) persisted per consolidation cycle and mirrored NIP-44 encrypted through the memory outbox. swarmstr-qc53.1/.4.",
-      "triage": "implement",
-      "triage_group": "memory-health",
-      "workstream": "WS-C"
-    },
-    {
-      "method": "doctor.memory.backfillDreamDiary",
-      "status": "implemented",
-      "metiq_method": "doctor.memory.backfillDreamDiary",
-      "notes": "Replays consolidation over existing memories (promotion tier), bucketing activity by UTC day, to synthesize retroactive dated diary entries for the trailing 30 days. Idempotent via a partial unique index on synthetic (scope,date,phase). swarmstr-qc53.4.",
-      "triage": "implement",
-      "triage_group": "memory-health",
-      "workstream": "WS-C"
-    },
-    {
-      "method": "doctor.memory.resetDreamDiary",
-      "status": "implemented",
-      "metiq_method": "doctor.memory.resetDreamDiary",
-      "notes": "Clears the diary store for a scope. Per-scope + confirmation-token gated (tokenless call previews the required token; mismatch rejected). Runs under the store maintenance lock. Does not touch underlying memory records. swarmstr-qc53.4.",
-      "triage": "implement",
-      "triage_group": "memory-health",
-      "workstream": "WS-C"
-    },
-    {
-      "method": "doctor.memory.resetGroundedShortTerm",
-      "status": "implemented",
-      "metiq_method": "doctor.memory.resetGroundedShortTerm",
-      "notes": "Demotes/unpromotes the grounded-short-term buffer (recency-bounded, source-cited view over the promotion tier) by clearing promotion markers — reversible, never deletes. Per-scope + confirmation-token gated. swarmstr-qc53.3/.4.",
-      "triage": "implement",
-      "triage_group": "memory-health",
-      "workstream": "WS-C"
-    },
-    {
-      "method": "doctor.memory.repairDreamingArtifacts",
-      "status": "implemented",
-      "metiq_method": "doctor.memory.repairDreamingArtifacts",
-      "notes": "Repairs consolidated-record integrity via memory.RepairMemoryHealth (supersession/index/dedupe). swarmstr's 'dreaming artifacts' are the promoted/consolidated memory records.",
-      "triage": "implement",
-      "triage_group": "memory-health",
-      "workstream": "WS-C"
-    },
-    {
-      "method": "doctor.memory.dedupeDreamDiary",
-      "status": "implemented",
-      "metiq_method": "doctor.memory.dedupeDreamDiary",
-      "notes": "No persisted dream-diary artifact in swarmstr; dedupes the analogous consolidated/promoted memory records via CompactMemoryRecords.",
       "triage": "implement",
       "triage_group": "memory-health",
       "workstream": "WS-C"
@@ -554,6 +503,14 @@
       "workstream": "none"
     },
     {
+      "method": "openclaw.setup.activate.start",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "openclaw-branded-control-ui",
+      "workstream": "none"
+    },
+    {
       "method": "openclaw.setup.auth.start",
       "status": "implemented",
       "metiq_method": "setup.auth.start",
@@ -1004,31 +961,84 @@
       "workstream": "Nostr identity"
     },
     {
-      "method": "tasks.list",
-      "status": "implemented",
-      "metiq_method": "tasks.list",
+      "method": "users.listAuthLinks",
+      "status": "missing",
       "notes": "",
       "triage": "implement",
-      "triage_group": "core-runtime",
-      "workstream": "WS-A/core"
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
     },
     {
-      "method": "tasks.get",
-      "status": "implemented",
-      "metiq_method": "tasks.get",
+      "method": "users.listModelAccounts",
+      "status": "missing",
       "notes": "",
       "triage": "implement",
-      "triage_group": "core-runtime",
-      "workstream": "WS-A/core"
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
     },
     {
-      "method": "tasks.cancel",
-      "status": "implemented",
-      "metiq_method": "tasks.cancel",
+      "method": "users.selectModelAccount",
+      "status": "missing",
       "notes": "",
       "triage": "implement",
-      "triage_group": "core-runtime",
-      "workstream": "WS-A/core"
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.linkAuthProfile",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.unlinkAuthProfile",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.authConnect.start",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.authConnect.answer",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.authConnect.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.authConnect.cancel",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.authConnect.catalog",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
     },
     {
       "method": "taskSuggestions.list",
@@ -1229,6 +1239,15 @@
       "workstream": "WS-A"
     },
     {
+      "method": "sessions.files.download",
+      "status": "implemented",
+      "metiq_method": "sessions.files.download",
+      "notes": "One-use, bounded HTTP attachment grant revalidates session access, incarnation, workspace and file digest at redemption.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
       "method": "sessions.files.set",
       "status": "implemented",
       "metiq_method": "sessions.files.set",
@@ -1278,6 +1297,69 @@
       "status": "implemented",
       "metiq_method": "skills.status",
       "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "skills.library.list",
+      "status": "implemented",
+      "metiq_method": "skills.library.list",
+      "notes": "Profile-visible personal/shared/team entries and exact session selections.",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "skills.library.read",
+      "status": "implemented",
+      "metiq_method": "skills.library.read",
+      "notes": "Returns validated immutable revisions and support files; session selectors must match a selected revision.",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "skills.library.save",
+      "status": "implemented",
+      "metiq_method": "skills.library.save",
+      "notes": "Revision-fenced publish with strict bundle bounds, lint, before_install, lockfile and atomic index publication.",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "skills.library.mutate",
+      "status": "implemented",
+      "metiq_method": "skills.library.mutate",
+      "notes": "Expected-revision ownership-gated sharing, team transfer, enable/disable, removal and rollback.",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "skills.library.activate",
+      "status": "implemented",
+      "metiq_method": "skills.library.activate",
+      "notes": "Session-write and physical-conversation fenced pins; applies vetted prompt content and only narrows tools on the next managed turn.",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "skills.library.import",
+      "status": "implemented",
+      "metiq_method": "skills.library.import",
+      "notes": "ClawHub release and tree SHA-256 must be explicitly operator-pinned. Uses the established installer, including optional verified local mirror.",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "skills.library.upload",
+      "status": "implemented",
+      "metiq_method": "skills.library.upload",
+      "notes": "Profile-owned sized chunks and digest-checked archive commit through the same policy and provenance pipeline.",
       "triage": "implement",
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
@@ -1634,33 +1716,6 @@
       "workstream": "WS-A"
     },
     {
-      "method": "sessions.compaction.list",
-      "status": "implemented",
-      "metiq_method": "sessions.compaction.list",
-      "notes": "Reads persisted per-session checkpoint metadata newest-first.",
-      "triage": "implement",
-      "triage_group": "sessions-chat-v4",
-      "workstream": "WS-A"
-    },
-    {
-      "method": "sessions.compaction.branch",
-      "status": "implemented",
-      "metiq_method": "sessions.compaction.branch",
-      "notes": "Creates a new session from a verified durable pre-compaction snapshot.",
-      "triage": "implement",
-      "triage_group": "sessions-chat-v4",
-      "workstream": "WS-A"
-    },
-    {
-      "method": "sessions.compaction.restore",
-      "status": "implemented",
-      "metiq_method": "sessions.compaction.restore",
-      "notes": "CAS-restores a verified durable checkpoint snapshot while preserving the prior branch.",
-      "triage": "implement",
-      "triage_group": "sessions-chat-v4",
-      "workstream": "WS-A"
-    },
-    {
       "method": "sessions.branches.list",
       "status": "implemented",
       "metiq_method": "sessions.branches.list",
@@ -1700,15 +1755,6 @@
       "method": "sessions.create",
       "status": "implemented",
       "metiq_method": "sessions.create",
-      "notes": "",
-      "triage": "implement",
-      "triage_group": "sessions-chat-v4",
-      "workstream": "WS-A"
-    },
-    {
-      "method": "sessions.recover",
-      "status": "implemented",
-      "metiq_method": "sessions.recover",
       "notes": "",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
@@ -2489,7 +2535,7 @@
     {
       "method": "controlUi.githubPreview",
       "status": "missing",
-      "notes": "Honest UNAVAILABLE (accepted-deviation). swarmstr wires no GitHub/git-forge integration, so PR/branch preview data cannot be produced without a fabricated stub. Left unimplemented consistent with the openclaw-branded-control-ui deviation. Follow-up: swarmstr-uhup.",
+      "notes": "Intentional control-UI divergence (swarmstr-uhup): Metiq has no authoritative GitHub/git-forge integration or pull-request event source; operator-managed repositories, worktrees, boards, and artifacts are not presented as live forge preview data.",
       "triage": "accepted-deviation",
       "triage_group": "openclaw-branded-control-ui",
       "workstream": "none"
@@ -2943,6 +2989,24 @@
       "workstream": "WS-A"
     },
     {
+      "method": "session.reactions.set",
+      "status": "implemented",
+      "metiq_method": "session.reactions.set",
+      "notes": "Native current-transcript reaction projection, physically session-fenced with durable actor attribution. Channel mirroring is skipped without a native delivery binding.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "session.reactions.list",
+      "status": "implemented",
+      "metiq_method": "session.reactions.list",
+      "notes": "Native current-transcript reaction projection, physically session-fenced with durable actor attribution. Channel mirroring is skipped without a native delivery binding.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
       "method": "session.typing",
       "status": "implemented",
       "metiq_method": "session.typing",
@@ -2953,24 +3017,27 @@
     },
     {
       "method": "sessions.companion.ask",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.companion.ask",
+      "notes": "Profile-owned, bounded tool-free completion from the current physical conversation. Configured runtime only; no attachments, model or reasoning overrides.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
     },
     {
       "method": "sessions.companion.state",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.companion.state",
+      "notes": "Reads completed exchanges for the requesting authenticated profile and physical conversation.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
     },
     {
       "method": "sessions.companion.reset",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.companion.reset",
+      "notes": "Cancels an exact caller-owned ask or clears the caller-owned thread.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -3012,24 +3079,6 @@
       "workstream": "WS-G"
     },
     {
-      "method": "tasks.retry",
-      "status": "implemented",
-      "metiq_method": "tasks.retry",
-      "notes": "",
-      "triage": "implement",
-      "triage_group": "core-runtime",
-      "workstream": "WS-A/core"
-    },
-    {
-      "method": "tasks.dismiss",
-      "status": "implemented",
-      "metiq_method": "tasks.dismiss",
-      "notes": "",
-      "triage": "implement",
-      "triage_group": "core-runtime",
-      "workstream": "WS-A/core"
-    },
-    {
       "method": "audit.run.inspect",
       "status": "implemented",
       "metiq_method": "audit.run.inspect",
@@ -3040,8 +3089,9 @@
     },
     {
       "method": "sessions.patchMany",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.patchMany",
+      "notes": "Atomic presentation metadata updates and request-order outcomes on the SQLite session authority. Unlike the pinned OpenClaw API, any failed fence aborts the entire batch. Unsupported mutation fields and relay-only backends fail closed; committed revisions are delivered by the outbox.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -3056,8 +3106,9 @@
     },
     {
       "method": "sessions.catalog.startTerminal",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.catalog.startTerminal",
+      "notes": "Admin-only local Codex and Claude launch plans with explicit CLI executable/home and unconfined opt-in, workspace containment and connection-owned PTY. Node catalog launch is not supported.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -3181,7 +3232,8 @@
     },
     {
       "method": "device.scopes.requestUpgrade",
-      "status": "missing",
+      "status": "implemented",
+      "metiq_method": "device.scopes.requestUpgrade",
       "notes": "",
       "triage": "implement",
       "triage_group": "gateway-lifecycle",
@@ -3189,7 +3241,8 @@
     },
     {
       "method": "device.scopes.waitUpgrade",
-      "status": "missing",
+      "status": "implemented",
+      "metiq_method": "device.scopes.waitUpgrade",
       "notes": "",
       "triage": "implement",
       "triage_group": "gateway-lifecycle",
@@ -3221,8 +3274,9 @@
     },
     {
       "method": "sessions.move",
-      "status": "missing",
-      "notes": "",
+      "status": "implemented",
+      "metiq_method": "sessions.move",
+      "notes": "Native move-to-gateway preserves the key and physical conversation and compares placement generation, backend/environment identity and owner epoch. Profile/device migration and source abandonment are unavailable.",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
       "workstream": "WS-A"
@@ -3310,7 +3364,8 @@
     },
     {
       "method": "session.members.listEvidence",
-      "status": "missing",
+      "status": "implemented",
+      "metiq_method": "session.members.listEvidence",
       "notes": "",
       "triage": "implement",
       "triage_group": "sessions-chat-v4",
@@ -3318,6 +3373,1506 @@
     },
     {
       "method": "plugins.inspect",
+      "status": "implemented",
+      "metiq_method": "plugins.inspect",
+      "notes": "Local ID/catalog selectors project persisted registry data and exact admission-time package trust. Admin-only manager custody and in-flight predecessor retention. No remote ClawHub catalog inspection.",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "users.github.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.github.authorize.start",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.github.authorize.poll",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.github.authorize.cancel",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.github.disconnect",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "sessions.github.options",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "sessions.github.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "sessions.github.confirm",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "sessions.title.prepare",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "users.mentionable",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "mentions.list",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "media-and-messaging",
+      "workstream": "WS-D/runtime"
+    },
+    {
+      "method": "mentions.dismiss",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "media-and-messaging",
+      "workstream": "WS-D/runtime"
+    },
+    {
+      "method": "transcripts.list",
+      "status": "implemented",
+      "metiq_method": "transcripts.list",
+      "notes": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "transcripts.get",
+      "status": "implemented",
+      "metiq_method": "transcripts.get",
+      "notes": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "models.authOrderSet",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "canvas.document.view",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "plugins.controlUi.list",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "plugins.controlUi.reload",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "plugins.controlUi.report",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "plugins.controlUi.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "update.runs.get",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "update.runs.list",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "gateway.suspend.handoff",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "transcripts.export",
+      "status": "implemented",
+      "metiq_method": "transcripts.export",
+      "notes": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "transcripts.status",
+      "status": "implemented",
+      "metiq_method": "transcripts.status",
+      "notes": "Authenticated WebSocket only, with a configured meeting provider. See meeting-transcripts.md.",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "update.report",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "session.publicShare.set",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "plugins.catalog.browse",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "plugins.catalog.categories",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "plugins.catalog.get",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "environments.prepare",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "models.authRefresh",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "models.authLogin",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "models.authSetApiKey",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "sessions.storage.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "sessions.storage.run",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "plugins.reload",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "canvas.document.preview",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "computer.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "computer.invoke",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "sessions.activitySummary.ensure",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "controlUi.sessionPullRequests.checks",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "openclaw-branded-control-ui",
+      "workstream": "none"
+    },
+    {
+      "method": "diagnostics.cpuProfile",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "talk.voice.get",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "media-and-messaging",
+      "workstream": "WS-D/runtime"
+    },
+    {
+      "method": "talk.voice.set",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "media-and-messaging",
+      "workstream": "WS-D/runtime"
+    },
+    {
+      "method": "talk.voice.complete",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "media-and-messaging",
+      "workstream": "WS-D/runtime"
+    },
+    {
+      "method": "plugins.credentials.inspect",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "plugins.skills.read",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "diagnostics.heapProfile",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "desktop.release",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "mcp.authLogin",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.authLogout",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "environments.session.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "environments.session.create",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "environments.session.destroy",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "environments.session.exec",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "sessions.setInvolvement",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "transcripts.summarize",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "controlUi.linkPreview",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "openclaw-branded-control-ui",
+      "workstream": "none"
+    },
+    {
+      "method": "themes.list",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "themes.get",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "themes.set",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "themes.import",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "controlUi.githubDetail",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "openclaw-branded-control-ui",
+      "workstream": "none"
+    },
+    {
+      "method": "progressCard.refresh",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "webSearch.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "webSearch.test",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "sessions.providerReview.continue",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "users.linkChannelIdentity",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.unlinkChannelIdentity",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.listChannelIdentities",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.personalFile.get",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.personalFile.set",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "portal.session.list",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "portal.session.open",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "portal.session.close",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "cron.history",
+      "status": "implemented",
+      "metiq_method": "cron.history",
+      "notes": "Pages an exact retained native agent execution by runId or runAtMs, never the entire shared session. Non-chat and legacy runs have no transcript binding.",
+      "triage": "implement",
+      "triage_group": "gateway-lifecycle",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "presence.activity",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "media-and-messaging",
+      "workstream": "WS-D/runtime"
+    },
+    {
+      "method": "presence.query",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "media-and-messaging",
+      "workstream": "WS-D/runtime"
+    },
+    {
+      "method": "users.merge",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "gateway.stop.request",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "diagnostics.heapSnapshot",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "sessions.catalog.import",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "backup.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "backup.recordOutcome",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "storage.locations.list",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "storage.locations.probe",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "mcp.app.onboard",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.app.discover",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.app.launch",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.app.settings",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.app.mention",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.app.formResource",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.app.modelContext",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.app.removeModelContext",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.app.writeResource",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.app.subscribeResource",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.app.unsubscribeResource",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "mcp.app.openFile",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "memory.get",
+      "status": "implemented",
+      "metiq_method": "memory.get",
+      "notes": "Version-2 exact metiq provider references over stored records; foreign, stale and unsupported fragments do not fall back to another source. Private content requires admin on shared gateways.",
+      "triage": "implement",
+      "triage_group": "memory-health",
+      "workstream": "WS-C"
+    },
+    {
+      "method": "memory.status",
+      "status": "implemented",
+      "metiq_method": "memory.status",
+      "notes": "Version-2 memory provider health; authenticated operator, no private record data.",
+      "triage": "implement",
+      "triage_group": "memory-health",
+      "workstream": "WS-C"
+    },
+    {
+      "method": "sessions.files.assets",
+      "status": "implemented",
+      "metiq_method": "sessions.files.assets",
+      "notes": "Bounded base64 workspace-relative assets. No external URI or workspace escape.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "templates.catalog.search",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.catalog.detail",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.catalog.preview",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.drafts.create",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.drafts.read",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.drafts.save",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.drafts.review",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.drafts.signIn",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.drafts.publish",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.add.plan",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.add.apply",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "worktrees.recoverFile",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "worktrees.recoverRemoval",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "worktrees.retireSnapshot",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "sessions.processes.list",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "sessions.processes.stop",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "catalog.browse",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "catalog.searchKeywords",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "memory.search.owner",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "memory-health",
+      "workstream": "WS-C"
+    },
+    {
+      "method": "secrets.store.import",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "secrets.store.allowedHosts",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "users.background.get",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.background.upload",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "users.background.remove",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "debugProxy.capture",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "openclaw.setup.auto",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "openclaw-branded-control-ui",
+      "workstream": "none"
+    },
+    {
+      "method": "environments.adoptSuggestedProfile",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "ui.command.result",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "mcp.events.list",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "projects.checkoutOptions",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "chat.predict",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "openclaw.setup.runtime.start",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "openclaw-branded-control-ui",
+      "workstream": "none"
+    },
+    {
+      "method": "sessions.github.action",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "skills.files.get",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "agents.avatar.generate",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "exec.approvals.native.commit",
+      "status": "missing",
+      "notes": "Deferred to 7.3/6.2. At the pinned revision this admin method fences the current execution state owner with expectedOwnerId, validates current policy or approval provenance, and atomically commits matched-rule usage and any allow-always grants before returning authorized:true. It is not exec.approval.resolve or a native client acknowledgment.",
+      "triage": "defer",
+      "triage_group": "gateway-lifecycle",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "chat.pendingInputs.dismiss",
+      "status": "implemented",
+      "metiq_method": "chat.pendingInputs.dismiss",
+      "notes": "Session-write and physical-session fenced dismissal. Rejects live queued inputs; does not reveal another caller’s inputs.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "update.recovery.cleanup",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "diagnostics.capabilities",
+      "status": "implemented",
+      "metiq_method": "diagnostics.capabilities",
+      "notes": "Reports Go runtime capabilities without probing executable memory or enabling profiling.",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "cron.bind",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "gateway-lifecycle",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "talk.client.say",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "media-and-messaging",
+      "workstream": "WS-D/runtime"
+    },
+    {
+      "method": "sessions.github.readiness",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "sessions.files.preview",
+      "status": "implemented",
+      "metiq_method": "sessions.files.preview",
+      "notes": "Static HTML only, sandboxed HTTP lease with inlined raster assets. Active HTML and upstream script/stylesheet preview are unsupported.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "sessions.files.preview.release",
+      "status": "implemented",
+      "metiq_method": "sessions.files.preview.release",
+      "notes": "Releases a preview grant only for its creating connection and exact file binding.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "users.channelIdentity",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "nostr-user-identity",
+      "workstream": "Nostr identity"
+    },
+    {
+      "method": "sessions.groups.create",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "sessions.catalog.resolve",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "openclawId.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "openclawId.people",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "openclawId.authority",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "openclawId.account",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "chat.steerNow",
+      "status": "implemented",
+      "metiq_method": "chat.steerNow",
+      "notes": "Controls a caller-owned admitted steering input by its client run ID. Only a fully interruptible native tool batch is cancelled; the parent run continues.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "toolUsage.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "toolUsage.import",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "toolUsage.reset",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "sessions.steerTarget",
+      "status": "implemented",
+      "metiq_method": "sessions.steerTarget",
+      "notes": "Opt-in lookup of a unique current physical session and steerable active run, or null.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "sessions.steerActive",
+      "status": "implemented",
+      "metiq_method": "sessions.steerActive",
+      "notes": "Opt-in, exact target and durable idempotent mailbox receipt; consumes at a native model boundary, never transfers to a later run.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "openclaw.setup.options",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "openclaw-branded-control-ui",
+      "workstream": "none"
+    },
+    {
+      "method": "sessions.files.stat",
+      "status": "implemented",
+      "metiq_method": "sessions.files.stat",
+      "notes": "Classifies native workspace paths. Historical references need an exact native tool receipt in the currently authorized workspace.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "skills.categories",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "projects.moveSessionOptions",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "projects.moveSession",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "cron.acknowledgeFailure",
+      "status": "implemented",
+      "metiq_method": "cron.acknowledgeFailure",
+      "notes": "Durably advances the authenticated profile dismissal for an exact failure, or adopts the current mark.",
+      "triage": "implement",
+      "triage_group": "gateway-lifecycle",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "projects.rename",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "product-specific-host-surfaces",
+      "workstream": "none"
+    },
+    {
+      "method": "sessions.catalog.route",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "session.members.setAccess",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "chat.pendingInputs.own",
+      "status": "implemented",
+      "metiq_method": "chat.pendingInputs.own",
+      "notes": "Lists, recovers, or bulk-dismisses only the caller’s retired inputs, including after access revocation. No standalone recover RPC at the pin.",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "models.authProfileRename",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "templates.add.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "mcp.authStatus",
+      "status": "implemented",
+      "metiq_method": "mcp.authStatus",
+      "notes": "Reports saved OAuth credential status without exposing credentials or refreshing them.",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "worktrees.sessionOwners",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "workspace-interactive-surfaces-a7",
+      "workstream": "WS-A/A7"
+    },
+    {
+      "method": "chat.videoUpload",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "systems.history",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "core-runtime",
+      "workstream": "WS-A/core"
+    },
+    {
+      "method": "talk.dictation.recovery",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "media-and-messaging",
+      "workstream": "WS-D/runtime"
+    },
+    {
+      "method": "sessions.trajectoryArchive.status",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "sessions.trajectoryArchive.ack",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "openclaw.setup.welcome",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "openclaw-branded-control-ui",
+      "workstream": "none"
+    },
+    {
+      "method": "openclaw.setup.welcome.start",
+      "status": "missing",
+      "notes": "",
+      "triage": "accepted-deviation",
+      "triage_group": "openclaw-branded-control-ui",
+      "workstream": "none"
+    },
+    {
+      "method": "templates.scripts.list",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.scripts.review",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "templates.scripts.enable",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "plugin-skill-security",
+      "workstream": "WS-G"
+    },
+    {
+      "method": "session.members.revokeToolGrant",
+      "status": "missing",
+      "notes": "",
+      "triage": "implement",
+      "triage_group": "sessions-chat-v4",
+      "workstream": "WS-A"
+    },
+    {
+      "method": "plugins.recipes",
       "status": "missing",
       "notes": "",
       "triage": "implement",

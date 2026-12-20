@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -73,18 +74,31 @@ type mcpAuthFile struct {
 
 // NewStore creates a Store with the given .env file paths.
 // If no paths are given, the default path (~/.metiq/.env) is used.
+//
+// Inside a test binary (testing.Testing()), the store has no write path to the
+// operator's real state: there is no OS vault backend and no default
+// ~/.metiq/mcp-auth.json. Tests opt in explicitly with SetBackend and
+// SetMCPAuthPath. Without this guard, a fixture writing an MCP credential
+// replaced the operator's real keychain record set. Read-only .env defaults
+// stay HOME-relative so tests can sandbox them with t.Setenv("HOME", ...).
 func NewStore(paths []string) *Store {
+	underTest := testing.Testing()
 	if len(paths) == 0 {
 		paths = defaultPaths()
 	}
-	fallback := NewFileBackend(defaultMCPAuthPath())
+	mcpAuthPath := ""
+	var backend SecretBackend
+	if !underTest {
+		mcpAuthPath = defaultMCPAuthPath()
+		backend = NewOSBackend()
+	}
 	return &Store{
 		sources:     paths,
 		values:      map[string]string{},
-		mcpAuthPath: defaultMCPAuthPath(),
+		mcpAuthPath: mcpAuthPath,
 		mcpAuth:     map[string]MCPAuthCredential{},
-		backend:     NewOSBackend(),
-		fallback:    fallback,
+		backend:     backend,
+		fallback:    NewFileBackend(mcpAuthPath),
 	}
 }
 
@@ -246,8 +260,17 @@ func (s *Store) PutMCPCredential(key string, cred MCPAuthCredential) error {
 	if s.mcpAuth == nil {
 		s.mcpAuth = map[string]MCPAuthCredential{}
 	}
+	previous, hadPrevious := s.mcpAuth[key]
 	s.mcpAuth[key] = normalizeMCPAuthCredential(cred)
-	return s.saveMCPAuthLocked()
+	if err := s.saveMCPAuthLocked(); err != nil {
+		if hadPrevious {
+			s.mcpAuth[key] = previous
+		} else {
+			delete(s.mcpAuth, key)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Store) DeleteMCPCredential(key string) (bool, error) {
@@ -257,11 +280,16 @@ func (s *Store) DeleteMCPCredential(key string) (bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.mcpAuth[key]; !ok {
+	previous, ok := s.mcpAuth[key]
+	if !ok {
 		return false, nil
 	}
 	delete(s.mcpAuth, key)
-	return true, s.saveMCPAuthLocked()
+	if err := s.saveMCPAuthLocked(); err != nil {
+		s.mcpAuth[key] = previous
+		return false, err
+	}
+	return true, nil
 }
 
 // Resolution is the result of resolving a single reference.
@@ -385,6 +413,10 @@ func (s *Store) loadMCPAuthLocked() error {
 		if err == nil && found {
 			return s.loadMCPAuthJSONLocked([]byte(raw))
 		}
+		if isNativeVaultFailure(err) {
+			s.mcpAuth = map[string]MCPAuthCredential{}
+			return err
+		}
 		if err != nil && !errors.Is(err, errSecretNotFound) {
 			s.warnings = append(s.warnings, fmt.Sprintf("secret backend %s unavailable, using plaintext fallback: %v", s.backend.Name(), err))
 		}
@@ -407,6 +439,9 @@ func (s *Store) loadMCPAuthLocked() error {
 	if s.backend != nil {
 		if err := s.backend.Set(mcpAuthBackendKey, raw); err == nil {
 			s.warnings = append(s.warnings, "mcp auth migrated to OS-backed secret storage; plaintext fallback file remains for rollback")
+		} else if isNativeVaultFailure(err) {
+			s.mcpAuth = map[string]MCPAuthCredential{}
+			return err
 		}
 	}
 	return nil
@@ -440,6 +475,8 @@ func (s *Store) saveMCPAuthLocked() error {
 				_ = s.fallback.Delete(mcpAuthBackendKey)
 			}
 			return nil
+		} else if isNativeVaultFailure(err) {
+			return err
 		} else {
 			s.warnings = append(s.warnings, fmt.Sprintf("secret backend %s unavailable, using plaintext fallback: %v", s.backend.Name(), err))
 		}

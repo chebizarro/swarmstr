@@ -1,0 +1,12 @@
+version: 1
+name: Metiq CI
+system: x86_64-linux
+on:
+  push:
+    branches: [main, master]
+  pull_request: {}
+jobs:
+  go:
+    build: checks.x86_64-linux.go-unit
+  desktop:
+    build: checks.x86_64-linux.desktop

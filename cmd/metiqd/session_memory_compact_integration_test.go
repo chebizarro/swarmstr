@@ -57,7 +57,8 @@ func TestTrySessionMemoryCompact_PassesLastSummarizedBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cr, ok := trySessionMemoryCompact(ctx, engine, "sess-a", path, "msg-09")
+	cr, err := compactUsingSessionMemory(ctx, engine, "sess-a", path, "msg-09", ctxengine.DefaultSessionMemoryCompactConfig)
+	ok := err == nil && cr.Compacted
 	if !ok || !cr.Compacted {
 		t.Fatalf("expected session-memory compaction, ok=%v result=%+v", ok, cr)
 	}

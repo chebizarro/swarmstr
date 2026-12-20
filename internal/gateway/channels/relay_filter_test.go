@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 func mustSignedRelayFilterEvent(t *testing.T) nostr.Event {
@@ -37,7 +39,7 @@ func TestIsVerifiedRelayFilterEvent(t *testing.T) {
 }
 
 func TestRelayFilterClosedErrorHandlesNilRelay(t *testing.T) {
-	err := relayFilterClosedError(nostr.RelayClosed{Reason: "rate-limited"})
+	err := relayFilterClosedError(relaypool.RelayClosed{Reason: "rate-limited"})
 	if err == nil {
 		t.Fatal("expected CLOSED error")
 	}
@@ -50,7 +52,7 @@ func TestRelayFilterClosedErrorHandlesNilRelay(t *testing.T) {
 }
 
 func TestRelayFilterClosedErrorUsesRelayURL(t *testing.T) {
-	err := relayFilterClosedError(nostr.RelayClosed{
+	err := relayFilterClosedError(relaypool.RelayClosed{
 		Reason: "policy",
 		Relay:  &nostr.Relay{URL: "wss://relay.example"},
 	})
@@ -63,7 +65,7 @@ func TestRelayFilterClosedErrorUsesRelayURL(t *testing.T) {
 }
 
 func TestRelayFilterClosedErrorReturnsNilForHandledAuth(t *testing.T) {
-	if err := relayFilterClosedError(nostr.RelayClosed{HandledAuth: true}); err != nil {
+	if err := relayFilterClosedError(relaypool.RelayClosed{HandledAuth: true}); err != nil {
 		t.Fatalf("expected nil for handled auth close, got %v", err)
 	}
 }

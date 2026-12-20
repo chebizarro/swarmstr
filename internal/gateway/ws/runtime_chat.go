@@ -1,11 +1,14 @@
 package ws
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
 
 	"metiq/internal/agent"
+	"metiq/internal/store/state"
 )
 
 // RuntimeChatProjection maps the provider-neutral runtime event stream onto the
@@ -21,10 +24,26 @@ type RuntimeChatProjection struct {
 	started       bool
 	ended         bool
 	legacyPending []string
+	observeDelta  func(string, bool)
 }
 
 func NewRuntimeChatProjection(stream *ChatStream, emitter EventEmitter, agentID string) *RuntimeChatProjection {
 	return &RuntimeChatProjection{stream: stream, emitter: emitter, agentID: strings.TrimSpace(agentID)}
+}
+
+// ObserveDeltas attaches a nonblocking observer to the normalized draft stream.
+// Set it before Start; provider lifecycle events are not forwarded.
+func (p *RuntimeChatProjection) ObserveDeltas(observe func(string, bool)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.observeDelta = observe
+}
+
+func (p *RuntimeChatProjection) projectDelta(text string, replace bool) {
+	p.stream.Delta(text, replace)
+	if p.observeDelta != nil {
+		p.observeDelta(text, replace)
+	}
 }
 
 // RuntimeEventSink returns the stable callback installed on agent.Turn. The
@@ -36,9 +55,7 @@ func (p *RuntimeChatProjection) RuntimeEventSink() agent.RuntimeEventSink {
 	return p.HandleRuntimeEvent
 }
 
-// Start establishes the initial chat state synchronously. Runtime stream-start
-// events are idempotent with this call so callback-only and structured runtimes
-// share the same ordering contract.
+// Start publishes the status owned by the outer run.
 func (p *RuntimeChatProjection) Start() {
 	if p == nil || p.stream == nil {
 		return
@@ -64,7 +81,7 @@ func (p *RuntimeChatProjection) LegacyDelta(text string) {
 	p.startLocked()
 	p.legacyPending = append(p.legacyPending, text)
 	p.text += text
-	p.stream.Delta(text, false)
+	p.projectDelta(text, false)
 }
 
 func (p *RuntimeChatProjection) startLocked() {
@@ -86,9 +103,14 @@ func (p *RuntimeChatProjection) HandleRuntimeEvent(evt agent.RuntimeEvent) {
 	}
 
 	switch evt.Type {
-	case agent.RuntimeEventStreamStart:
-		p.startLocked()
 	case agent.RuntimeEventAssistantDelta:
+		if evt.Replace {
+			p.startLocked()
+			p.legacyPending = nil
+			p.text = evt.Delta
+			p.projectDelta(evt.Delta, true)
+			return
+		}
 		if evt.Delta == "" {
 			return
 		}
@@ -98,16 +120,20 @@ func (p *RuntimeChatProjection) HandleRuntimeEvent(evt agent.RuntimeEvent) {
 			return
 		}
 		p.text += evt.Delta
-		p.stream.Delta(evt.Delta, false)
+		p.projectDelta(evt.Delta, false)
 	case agent.RuntimeEventAssistantMessage:
 		if evt.Message == nil {
 			return
 		}
-		// The terminal assistant message is authoritative after stream
-		// normalization/tool-call repair, so refresh the visible content even
-		// when it differs from the raw deltas already delivered.
+		// This snapshot can correct stream normalization, but it is still a
+		// draft until the outer run supplies its result.
+		p.startLocked()
+		p.legacyPending = nil
 		p.text = evt.Message.Content
 		p.stream.DeltaWithMetadata(p.text, true, ChatAssistantMessage(p.text), chatUsageFromTurnUsage(p.usage))
+		if p.observeDelta != nil {
+			p.observeDelta(p.text, true)
+		}
 	case agent.RuntimeEventUsage:
 		p.usage = evt.Usage
 	case agent.RuntimeEventThinkingDelta:
@@ -129,19 +155,89 @@ func (p *RuntimeChatProjection) HandleRuntimeEvent(evt agent.RuntimeEvent) {
 				},
 			})
 		}
-	case agent.RuntimeEventStreamEnd:
-		p.ended = true
-		p.stream.Final(ChatAssistantMessage(p.text), chatUsageFromTurnUsage(p.usage), "", false)
-	case agent.RuntimeEventStreamError:
-		p.ended = true
-		aborted, kind, stopReason := classifyRuntimeChatError(evt.Error)
-		message := ChatAssistantMessage(p.text)
-		if aborted {
-			p.stream.Aborted(message, evt.Error, stopReason)
-			return
-		}
-		p.stream.Error(message, evt.Error, kind, chatUsageFromTurnUsage(p.usage), stopReason)
 	}
+}
+
+// ResetAttempt discards the outgoing draft before a permitted retry begins.
+func (p *RuntimeChatProjection) ResetAttempt() { p.resetAttempt(nil) }
+
+// RetryAttempt announces an actual retry, then invalidates the outgoing draft.
+func (p *RuntimeChatProjection) RetryAttempt(attempt, maxAttempts int, cause error) {
+	var retry *ChatRetryInfo
+	switch reason := agent.FailoverReason(cause); reason {
+	case "rate_limit", "overloaded", "timeout":
+		if attempt > 1 && attempt <= maxAttempts && maxAttempts <= 10 {
+			retry = &ChatRetryInfo{Attempt: attempt, MaxAttempts: maxAttempts, Reason: reason, RetryAt: time.Now().UnixMilli()}
+		}
+	}
+	p.resetAttempt(retry)
+}
+
+func (p *RuntimeChatProjection) resetAttempt(retry *ChatRetryInfo) {
+	if p == nil || p.stream == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ended {
+		return
+	}
+	p.legacyPending = nil
+	p.usage = agent.TurnUsage{}
+	if retry != nil {
+		p.startLocked()
+		p.stream.status(ChatPhaseStartingModel, retry)
+	}
+	if p.text != "" {
+		p.text = ""
+		p.stream.Delta("", true)
+	}
+}
+
+// Finish publishes the outer run's result. Provider stream end/error events
+// are attempt-local and never terminate the chat run.
+func (p *RuntimeChatProjection) Finish(result agent.TurnResult, err error) {
+	if p == nil || p.stream == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ended {
+		return
+	}
+	p.startLocked()
+	p.ended = true
+	p.legacyPending = nil
+	usage := chatUsageFromTurnUsage(result.Usage)
+	stopReason := string(result.StopReason)
+	if err == nil {
+		if p.text != "" && p.text != result.Text {
+			p.stream.Delta(result.Text, true)
+		}
+		p.stream.Final(ChatAssistantMessage(result.Text), usage, stopReason, result.Yielded)
+		return
+	}
+	if usage == nil {
+		usage = chatUsageFromTurnUsage(p.usage)
+	}
+	aborted, kind, classifiedReason := classifyRuntimeChatError(err)
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, agent.ErrTurnInterrupted):
+		aborted, classifiedReason = true, "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		aborted, kind, stopReason = false, ChatErrorTimeout, "timeout"
+	}
+	message := ChatAssistantMessage(p.text)
+	if aborted {
+		var partial *agent.TurnExecutionError
+		local := result.LocalModelMayStillBeFinishing || (errors.As(err, &partial) && partial.Partial.LocalModelMayStillBeFinishing)
+		p.stream.aborted(message, err.Error(), classifiedReason, local)
+		return
+	}
+	if stopReason == "" {
+		stopReason = classifiedReason
+	}
+	p.stream.Error(message, err.Error(), kind, usage, stopReason)
 }
 
 func runtimeSessionID(evt agent.RuntimeEvent, stream *ChatStream) string {
@@ -171,20 +267,25 @@ func chatUsageFromTurnUsage(usage agent.TurnUsage) any {
 	}
 }
 
-func classifyRuntimeChatError(message string) (aborted bool, kind ChatErrorKind, stopReason string) {
-	normalized := strings.ToLower(strings.TrimSpace(message))
+func classifyRuntimeChatError(err error) (aborted bool, kind ChatErrorKind, stopReason string) {
+	if errors.Is(err, state.ErrTranscriptRevisionConflict) {
+		return false, ChatErrorStateContention, "state_contention"
+	}
+	normalized := strings.ToLower(strings.TrimSpace(err.Error()))
+	// Older runtimes may not wrap cancellation in a typed sentinel.
 	switch {
-	case strings.Contains(normalized, "context canceled"), strings.Contains(normalized, "cancelled"),
-		strings.Contains(normalized, "canceled"), strings.Contains(normalized, "interrupted"), strings.Contains(normalized, "aborted"):
+	case strings.Contains(normalized, "canceled"), strings.Contains(normalized, "cancelled"), strings.Contains(normalized, "interrupted"), strings.Contains(normalized, "aborted"):
 		return true, ChatErrorUnknown, "canceled"
-	case strings.Contains(normalized, "deadline exceeded"), strings.Contains(normalized, "timed out"), strings.Contains(normalized, "timeout"):
+	}
+	switch agent.FailoverReason(err) {
+	case "timeout":
 		return false, ChatErrorTimeout, "timeout"
-	case strings.Contains(normalized, "rate_limit"), strings.Contains(normalized, "rate limit"),
-		strings.Contains(normalized, "too many requests"), strings.Contains(normalized, "http 429"), strings.Contains(normalized, "status 429"):
+	case "rate_limit":
 		return false, ChatErrorRateLimit, "rate_limit"
-	case strings.Contains(normalized, "context_length"), strings.Contains(normalized, "context length"),
-		strings.Contains(normalized, "context window"), strings.Contains(normalized, "too many tokens"), strings.Contains(normalized, "prompt is too long"):
+	case "context_overflow":
 		return false, ChatErrorContextLength, "context_length"
+	}
+	switch {
 	case strings.Contains(normalized, "refusal"), strings.Contains(normalized, "refused"), strings.Contains(normalized, "safety policy"):
 		return false, ChatErrorRefusal, "refusal"
 	default:

@@ -172,10 +172,10 @@ func TestSQLiteCorruptionRebuildsFromMarkdownAndSessionSummariesWithoutBackup(t 
 		t.Fatalf("corrupt db: %v", err)
 	}
 	b, err := OpenSQLiteBackendWithRecoveryOptions(dbPath, SQLiteRecoveryOptions{
-		BackupEnabled:       false,
-		BackupEnabledSet:    true,
-		RebuildDurableRoots: []string{filepath.Join(workspaceDir, ".metiq", "agent-memory")},
-		RebuildWorkspaceDir: workspaceDir,
+		BackupEnabled:         false,
+		BackupEnabledSet:      true,
+		RebuildDurableRoots:   []string{filepath.Join(workspaceDir, ".metiq", "agent-memory")},
+		RebuildSessionSources: []SessionMemorySource{{WorkspaceDir: workspaceDir, SessionID: "session-1"}},
 		Now: func() time.Time {
 			return time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)
 		},
@@ -191,7 +191,7 @@ func TestSQLiteCorruptionRebuildsFromMarkdownAndSessionSummariesWithoutBackup(t 
 	if err := b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE source_kind = ?`, MemorySourceKindSessionSummary).Scan(&summaries); err != nil {
 		t.Fatalf("count summaries: %v", err)
 	}
-	if summaries == 0 {
-		t.Fatalf("expected session summary records to be rebuilt")
+	if summaries != 1 {
+		t.Fatalf("expected one session summary with an authoritative session key")
 	}
 }

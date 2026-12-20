@@ -9,6 +9,8 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 func concordTestMaterial(t *testing.T) (ConcordJoinMaterial, string) {
@@ -144,10 +146,10 @@ type concordCapturePublisher struct {
 	event nostr.Event
 }
 
-func (p *concordCapturePublisher) PublishMany(_ context.Context, relays []string, event nostr.Event) chan nostr.PublishResult {
+func (p *concordCapturePublisher) PublishMany(_ context.Context, relays []string, event nostr.Event) chan relaypool.PublishResult {
 	p.event = event
-	out := make(chan nostr.PublishResult, 1)
-	out <- nostr.PublishResult{RelayURL: relays[0]}
+	out := make(chan relaypool.PublishResult, 1)
+	out <- relaypool.PublishResult{RelayURL: relays[0]}
 	close(out)
 	return out
 }
@@ -239,10 +241,10 @@ func TestConcordControlPolicyIsOwnerRooted(t *testing.T) {
 func TestNewConcordChannelSubscribesInviteControlAndChatPlanes(t *testing.T) {
 	original := channelSubscribeManyNotifyClosed
 	calls := make(chan subscriptionCall, 3)
-	channelSubscribeManyNotifyClosed = func(ctx context.Context, _ *nostr.Pool, relays []string, filter nostr.Filter, _ nostr.SubscriptionOptions) (<-chan nostr.RelayEvent, <-chan nostr.RelayClosed) {
+	channelSubscribeManyNotifyClosed = func(ctx context.Context, _ *relaypool.Pool, relays []string, filter nostr.Filter, _ nostr.SubscriptionOptions) (<-chan nostr.RelayEvent, <-chan relaypool.RelayClosed) {
 		calls <- subscriptionCall{relays: append([]string(nil), relays...), filter: filter}
 		events := make(chan nostr.RelayEvent)
-		closed := make(chan nostr.RelayClosed)
+		closed := make(chan relaypool.RelayClosed)
 		go func() {
 			<-ctx.Done()
 			close(events)

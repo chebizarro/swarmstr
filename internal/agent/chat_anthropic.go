@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
+
+	"metiq/internal/store/state"
 )
 
 // ─── Anthropic ChatProvider (using official SDK) ─────────────────────────────
@@ -24,10 +26,10 @@ import (
 // AnthropicChatProvider makes a single Anthropic Messages API call.
 type AnthropicChatProvider struct {
 	client      *anthropic.Client
-	model       string                 // model name from config, e.g. "claude-haiku-4-5"
-	tokenSource func() (string, error) // for OAuth; nil for API key auth
-	httpClient  *http.Client           // optional custom HTTP client (for testing)
-	baseURL     string                 // optional custom base URL (for testing)
+	model       string                                // model name from config, e.g. "claude-haiku-4-5"
+	tokenSource func(context.Context) (string, error) // for OAuth; nil for API key auth
+	httpClient  *http.Client                          // optional custom HTTP client (for testing)
+	baseURL     string                                // optional custom base URL (for testing)
 	promptCache *PromptCacheProfile
 }
 
@@ -88,6 +90,14 @@ func WithAnthropicPromptCacheProfile(profile PromptCacheProfile) AnthropicChatOp
 // NewAnthropicChatProviderOAuth creates a ChatProvider for Anthropic using OAuth.
 // tokenSource is called before each request to get a fresh access token.
 func NewAnthropicChatProviderOAuth(initialToken string, tokenSource func() (string, error), opts ...AnthropicChatOption) *AnthropicChatProvider {
+	var source func(context.Context) (string, error)
+	if tokenSource != nil {
+		source = func(context.Context) (string, error) { return tokenSource() }
+	}
+	return newScopedAnthropicOAuth(initialToken, source, opts...)
+}
+
+func newScopedAnthropicOAuth(initialToken string, tokenSource func(context.Context) (string, error), opts ...AnthropicChatOption) *AnthropicChatProvider {
 	p := &AnthropicChatProvider{tokenSource: tokenSource}
 	for _, o := range opts {
 		o(p)
@@ -111,10 +121,14 @@ const anthropicStructuredOutputToolName = "structured_output"
 // makes a single API call, and converts the response back.
 func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage, tools []ToolDefinition, opts ChatOptions) (*LLMResponse, error) {
 	messages = PrepareTranscriptMessages(messages, ResolveAnthropicTranscriptPolicy(p.modelOrDefault()))
+	replay, err := continuationBlocks(ctx, p, messages)
+	if err != nil {
+		return nil, err
+	}
 	var system []anthropic.TextBlockParam
 	var anthropicMessages []anthropic.MessageParam
 
-	for _, msg := range messages {
+	for i, msg := range messages {
 		switch msg.Role {
 		case "system":
 			if len(msg.SystemParts) > 0 && opts.CacheSystem {
@@ -139,6 +153,9 @@ func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage,
 
 		case "assistant":
 			blocks := buildAnthropicSDKAssistantContent(msg)
+			if blocksRaw := replay[i]; len(blocksRaw) != 0 {
+				blocks = anthropicReplayBlocks(blocksRaw)
+			}
 			anthropicMessages = append(anthropicMessages, anthropic.NewAssistantMessage(blocks...))
 
 		case "tool":
@@ -176,17 +193,12 @@ func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage,
 		params.Tools = translateToolsToSDK(tools, opts.CacheTools)
 	}
 
-	// Extended thinking
-	if opts.ThinkingBudget > 0 {
-		budget := int64(opts.ThinkingBudget)
-		if budget >= maxTokens {
-			budget = maxTokens - 1
-		}
-		params.Thinking = anthropic.ThinkingConfigParamOfEnabled(budget)
+	if err := applyAnthropicReasoning(&params, &opts); err != nil {
+		return nil, err
 	}
 
 	// Build request options.
-	reqOpts, err := p.requestOptions(opts)
+	reqOpts, err := p.requestOptions(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -194,26 +206,30 @@ func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage,
 	// Make the API call.
 	resp, err := p.client.Messages.New(ctx, params, reqOpts...)
 	if err != nil {
-		// Dump the raw request/response for debugging invalid_request_error.
 		var apierr *anthropic.Error
 		if errors.As(err, &apierr) {
-			if f, ferr := os.OpenFile("/tmp/strand-api-debug.txt", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); ferr == nil {
-				fmt.Fprintf(f, "=== REQUEST ===\n%s\n\n=== RESPONSE ===\n%s\n", apierr.DumpRequest(true), apierr.DumpResponse(true))
-				f.Close()
-			}
-			log.Printf("anthropic DEBUG: request/response dumped to /tmp/strand-api-debug.txt")
+			log.Printf("anthropic: API request failed (HTTP status=%d)", apierr.StatusCode)
+		}
+		if len(replay) != 0 && ctx.Err() == nil {
+			return nil, errOpaqueContinuation
 		}
 		return nil, fmt.Errorf("anthropic API: %w", err)
 	}
 
-	return parseAnthropicSDKResponseWithOptions(resp, opts), nil
+	result := parseAnthropicSDKResponseWithOptions(resp, opts)
+	if toolRound(ctx) != nil && result.NeedsToolResults {
+		if blocks := anthropicOpaqueBlocks(resp); len(blocks) != 0 {
+			result.continuation = &opaqueContinuation{p, blocks}
+		}
+	}
+	return result, nil
 }
 
-func (p *AnthropicChatProvider) requestOptions(opts ChatOptions) ([]option.RequestOption, error) {
+func (p *AnthropicChatProvider) requestOptions(ctx context.Context, opts ChatOptions) ([]option.RequestOption, error) {
 	if p.tokenSource != nil {
 		// OAuth path: use Bearer token auth and include the full set of beta
 		// flags required for Claude Code OAuth sessions.
-		tok, err := p.tokenSource()
+		tok, err := p.tokenSource(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("anthropic oauth: refreshing token: %w", err)
 		}
@@ -233,9 +249,13 @@ func (p *AnthropicChatProvider) requestOptions(opts ChatOptions) ([]option.Reque
 // the returned ProviderResult.
 func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []LLMMessage, tools []ToolDefinition, opts ChatOptions, sessionID, turnID string, sink RuntimeEventSink, onChunk func(string)) (ProviderResult, error) {
 	messages = PrepareTranscriptMessages(messages, ResolveAnthropicTranscriptPolicy(p.modelOrDefault()))
+	replay, err := continuationBlocks(ctx, p, messages)
+	if err != nil {
+		return ProviderResult{}, err
+	}
 	var system []anthropic.TextBlockParam
 	var anthropicMessages []anthropic.MessageParam
-	for _, msg := range messages {
+	for i, msg := range messages {
 		switch msg.Role {
 		case "system":
 			if len(msg.SystemParts) > 0 && opts.CacheSystem {
@@ -256,7 +276,7 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 		case "user":
 			anthropicMessages = append(anthropicMessages, anthropic.NewUserMessage(buildAnthropicSDKUserContent(msg)...))
 		case "assistant":
-			anthropicMessages = append(anthropicMessages, anthropic.NewAssistantMessage(buildAnthropicSDKAssistantContent(msg)...))
+			anthropicMessages = append(anthropicMessages, anthropic.NewAssistantMessage(anthropicAssistantBlocks(msg, replay[i])...))
 		case "tool":
 			anthropicMessages = append(anthropicMessages, anthropic.NewUserMessage(anthropic.NewToolResultBlock(msg.ToolCallID, msg.Content, false)))
 		}
@@ -276,14 +296,10 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 	} else if len(tools) > 0 {
 		params.Tools = translateToolsToSDK(tools, opts.CacheTools)
 	}
-	if opts.ThinkingBudget > 0 {
-		budget := int64(opts.ThinkingBudget)
-		if budget >= maxTokens {
-			budget = maxTokens - 1
-		}
-		params.Thinking = anthropic.ThinkingConfigParamOfEnabled(budget)
+	if err := applyAnthropicReasoning(&params, &opts); err != nil {
+		return ProviderResult{}, err
 	}
-	reqOpts, err := p.requestOptions(opts)
+	reqOpts, err := p.requestOptions(ctx, opts)
 	if err != nil {
 		return ProviderResult{}, err
 	}
@@ -301,21 +317,37 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 	var maxToolIndex int64 = -1
 	var textBuf strings.Builder
 	var usage ProviderUsage
+	var accounting state.UsageAttempt
 
+	var accumulated anthropic.Message
+	var originalBlocks []json.RawMessage
 	for stream.Next() {
 		evt := stream.Current()
+		if toolRound(ctx) != nil {
+			if err := accumulated.Accumulate(evt); err != nil {
+				return ProviderResult{}, errOpaqueContinuation
+			}
+		}
 		switch evt.Type {
+		case "message_start":
+			message := evt.AsMessageStart().Message
+			accounting = anthropicUsageAccounting(message)
+			// The start frame does not know the eventual output count.
+			accounting.OutputTokens = nil
+			usage.InputTokens = message.Usage.InputTokens
+			usage.CacheReadTokens = message.Usage.CacheReadInputTokens
+			usage.CacheCreationTokens = message.Usage.CacheCreationInputTokens
 		case "content_block_start":
 			start := evt.AsContentBlockStart()
+			if toolRound(ctx) != nil {
+				originalBlocks = append(originalBlocks, json.RawMessage(start.ContentBlock.RawJSON()))
+			}
 			blockTypes[start.Index] = start.ContentBlock.Type
 			if start.ContentBlock.Type == "tool_use" {
 				toolAcc[start.Index] = &toolCallAcc{ID: start.ContentBlock.ID, Name: start.ContentBlock.Name}
 				if start.Index > maxToolIndex {
 					maxToolIndex = start.Index
 				}
-			}
-			if start.ContentBlock.Type == "thinking" && start.ContentBlock.Thinking != "" {
-				emitRuntimeEvent(sink, RuntimeEvent{Type: RuntimeEventThinkingDelta, SessionID: sessionID, TurnID: turnID, Delta: start.ContentBlock.Thinking})
 			}
 		case "content_block_delta":
 			delta := evt.AsContentBlockDelta()
@@ -326,10 +358,6 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 					if onChunk != nil {
 						onChunk(delta.Delta.Text)
 					}
-				}
-			case "thinking_delta":
-				if delta.Delta.Thinking != "" {
-					emitRuntimeEvent(sink, RuntimeEvent{Type: RuntimeEventThinkingDelta, SessionID: sessionID, TurnID: turnID, Delta: delta.Delta.Thinking})
 				}
 			case "input_json_delta":
 				if blockTypes[delta.Index] == "tool_use" {
@@ -348,11 +376,17 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 		case "message_delta":
 			md := evt.AsMessageDelta()
 			usage.OutputTokens = int64(md.Usage.OutputTokens)
+			if md.Usage.JSON.OutputTokens.Valid() {
+				accounting.OutputTokens = reportedCount(usage.OutputTokens, true)
+			}
 			emitRuntimeEvent(sink, RuntimeEvent{Type: RuntimeEventUsage, SessionID: sessionID, TurnID: turnID, Usage: TurnUsage{OutputTokens: usage.OutputTokens}})
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return ProviderResult{}, fmt.Errorf("anthropic stream: %w", err)
+		if len(replay) != 0 && ctx.Err() == nil {
+			return ProviderResult{Usage: usage, Accounting: &accounting}, errOpaqueContinuation
+		}
+		return ProviderResult{Usage: usage, Accounting: &accounting}, fmt.Errorf("anthropic stream: %w", err)
 	}
 
 	var toolCalls []ToolCall
@@ -367,16 +401,30 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 		}
 		toolCalls = append(toolCalls, ToolCall{ID: acc.ID, Name: acc.Name, Args: args})
 	}
-	return ProviderResult{Text: textBuf.String(), ToolCalls: toolCalls, Usage: usage}, nil
+	result := ProviderResult{Text: textBuf.String(), ToolCalls: toolCalls, Usage: usage, Accounting: &accounting}
+	if len(toolCalls) != 0 {
+		if blocks := anthropicOpaqueBlocks(&accumulated); len(blocks) != 0 {
+			var err error
+			result.opaqueBlocks, err = anthropicStreamReplayBlocks(originalBlocks, accumulated.Content)
+			if err != nil {
+				return result, err
+			}
+		}
+	}
+	return result, nil
 }
 
 // ChatStream implements StreamingChatProvider for the Anthropic ChatProvider.
 func (p *AnthropicChatProvider) ChatStream(ctx context.Context, messages []LLMMessage, tools []ToolDefinition, opts ChatOptions, onDelta func(text string)) (*LLMResponse, error) {
 	res, err := p.StreamMessages(ctx, messages, tools, opts, "", "", nil, onDelta)
 	if err != nil {
-		return nil, err
+		return providerResultToLLMResponse(res), err
 	}
-	return providerResultToLLMResponse(res), nil
+	result := providerResultToLLMResponse(res)
+	if len(res.opaqueBlocks) != 0 {
+		result.continuation = &opaqueContinuation{p, res.opaqueBlocks}
+	}
+	return result, nil
 }
 
 var _ StreamingChatProvider = (*AnthropicChatProvider)(nil)
@@ -406,6 +454,67 @@ func buildAnthropicSDKUserContent(msg LLMMessage) []anthropic.ContentBlockParamU
 }
 
 // buildAnthropicSDKAssistantContent converts assistant message to SDK blocks.
+func anthropicOpaqueBlocks(msg *anthropic.Message) []json.RawMessage {
+	private := false
+	for _, block := range msg.Content {
+		if block.Type == "thinking" || block.Type == "redacted_thinking" {
+			private = true
+			break
+		}
+	}
+	if !private {
+		return nil
+	}
+	blocks := make([]json.RawMessage, 0, len(msg.Content))
+	for _, block := range msg.Content {
+		blocks = append(blocks, json.RawMessage(block.RawJSON()))
+	}
+	return blocks
+}
+
+// Merge deltas into the original wire variant. Marshaling the SDK's flattened
+// response union would otherwise inject zero fields belonging to other variants.
+func anthropicStreamReplayBlocks(original []json.RawMessage, content []anthropic.ContentBlockUnion) ([]json.RawMessage, error) {
+	if len(original) != len(content) {
+		return nil, errOpaqueContinuation
+	}
+	for i, block := range content {
+		var wire map[string]any
+		if json.Unmarshal(original[i], &wire) != nil {
+			return nil, errOpaqueContinuation
+		}
+		switch block.Type {
+		case "thinking":
+			wire["thinking"], wire["signature"] = block.Thinking, block.Signature
+		case "text":
+			wire["text"] = block.Text
+		case "tool_use":
+			wire["input"] = block.Input
+		}
+		raw, err := json.Marshal(wire)
+		if err != nil {
+			return nil, errOpaqueContinuation
+		}
+		original[i] = raw
+	}
+	return original, nil
+}
+
+func anthropicReplayBlocks(raw []json.RawMessage) []anthropic.ContentBlockParamUnion {
+	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(raw))
+	for _, block := range raw {
+		blocks = append(blocks, param.Override[anthropic.ContentBlockParamUnion](block))
+	}
+	return blocks
+}
+
+func anthropicAssistantBlocks(msg LLMMessage, replay []json.RawMessage) []anthropic.ContentBlockParamUnion {
+	if len(replay) != 0 {
+		return anthropicReplayBlocks(replay)
+	}
+	return buildAnthropicSDKAssistantContent(msg)
+}
+
 func buildAnthropicSDKAssistantContent(msg LLMMessage) []anthropic.ContentBlockParamUnion {
 	var blocks []anthropic.ContentBlockParamUnion
 	if msg.Content != "" {
@@ -480,12 +589,39 @@ func buildSDKInputSchema(d ToolDefinition) anthropic.ToolInputSchemaParam {
 }
 
 // buildAnthropicBetaHeader returns the beta features header value.
+func applyAnthropicReasoning(params *anthropic.MessageNewParams, opts *ChatOptions) error {
+	r, err := resolveReasoning("anthropic", string(params.Model), *opts)
+	if err != nil {
+		return err
+	}
+	opts.ThinkingBudget = r.budget
+	switch {
+	case r.adaptive:
+		params.Thinking.OfAdaptive = &anthropic.ThinkingConfigAdaptiveParam{}
+		params.OutputConfig.Effort = anthropic.OutputConfigEffort(r.effort)
+	case r.budgetSet:
+		params.Thinking = anthropic.ThinkingConfigParamOfEnabled(int64(r.budget))
+	}
+	return nil
+}
+
 func buildAnthropicBetaHeader(opts ChatOptions) string {
 	headers := []string{"prompt-caching-2024-07-31"}
 	if opts.ThinkingBudget > 0 {
 		headers = append(headers, "interleaved-thinking-2025-05-14")
 	}
 	return strings.Join(headers, ",")
+}
+
+func anthropicUsageAccounting(message anthropic.Message) state.UsageAttempt {
+	u := message.Usage
+	return state.UsageAttempt{
+		Model:               string(message.Model),
+		InputTokens:         reportedCount(u.InputTokens, u.JSON.InputTokens.Valid()),
+		OutputTokens:        reportedCount(u.OutputTokens, u.JSON.OutputTokens.Valid()),
+		CacheReadTokens:     reportedCount(u.CacheReadInputTokens, u.JSON.CacheReadInputTokens.Valid()),
+		CacheCreationTokens: reportedCount(u.CacheCreationInputTokens, u.JSON.CacheCreationInputTokens.Valid()),
+	}
 }
 
 // parseAnthropicSDKResponse converts an SDK response to an LLMResponse.
@@ -532,7 +668,9 @@ func parseAnthropicSDKResponseWithOptions(resp *anthropic.Message, opts ChatOpti
 	usage.CacheReadTokens = int64(resp.Usage.CacheReadInputTokens)
 	usage.CacheCreationTokens = int64(resp.Usage.CacheCreationInputTokens)
 
+	accounting := anthropicUsageAccounting(*resp)
 	return &LLMResponse{
+		Accounting:       &accounting,
 		Content:          content.String(),
 		ToolCalls:        toolCalls,
 		Usage:            usage,
@@ -547,12 +685,14 @@ func parseAnthropicSDKResponseWithOptions(resp *anthropic.Message, opts ChatOpti
 // interface backwards-compatible.
 
 // Stream implements StreamingProvider for Anthropic. It emits user-visible text
-// through onChunk and emits extended-thinking deltas on turn.RuntimeEventSink as
-// RuntimeEventThinkingDelta when Anthropic sends thinking_delta blocks.
+// through onChunk; extended-thinking blocks are private to tool replay.
 func (p *AnthropicProvider) Stream(ctx context.Context, turn Turn, onChunk func(text string)) (ProviderResult, error) {
 	chat, ok := p.chatProvider().(*AnthropicChatProvider)
 	if !ok || chat == nil {
 		return ProviderResult{}, fmt.Errorf("anthropic stream: chat provider unavailable")
+	}
+	if len(turn.Tools) != 0 && turn.Executor != nil {
+		return generateWithAgenticLoopStreaming(ctx, chat, turn, p.SystemPrompt, "anthropic", onChunk)
 	}
 	profile := p.PromptCacheProfile()
 	messages := buildLLMMessagesFromTurnWithProfile(turn, p.SystemPrompt, profile)
@@ -560,7 +700,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, turn Turn, onChunk func(
 	return chat.StreamMessages(ctx, messages, turn.Tools, opts, turn.SessionID, turn.TurnID, turn.RuntimeEventSink, onChunk)
 }
 
-// StreamEvents exposes Anthropic text, thinking, tool-call, usage, and terminal
+// StreamEvents exposes Anthropic text, tool-call, usage, and terminal
 // events through the provider-neutral stream contract.
 func (p *AnthropicProvider) StreamEvents(ctx context.Context, turn Turn, emit ProviderStreamEventSink) (ProviderResult, error) {
 	return legacyStreamAsEvents(ctx, turn, emit, p.Stream)
@@ -592,8 +732,8 @@ func (p *AnthropicProvider) chatProvider() ChatProvider {
 
 	// Check for OAuth credentials.
 	if access, refresh, isOAuth := ParseAnthropicOAuthCredential(apiKey); isOAuth {
-		return NewAnthropicChatProviderOAuth(access, func() (string, error) {
-			return p.resolveOAuthToken(access, refresh)
+		return newScopedAnthropicOAuth(access, func(ctx context.Context) (string, error) {
+			return p.resolveOAuthToken(ctx, access, refresh)
 		}, opts...)
 	}
 
@@ -601,30 +741,27 @@ func (p *AnthropicProvider) chatProvider() ChatProvider {
 }
 
 // resolveOAuthToken returns a valid access token, refreshing if needed.
-func (p *AnthropicProvider) resolveOAuthToken(access, refresh string) (string, error) {
-	oauthTokenCache.mu.Lock()
-	if oauthTokenCache.access != "" && time.Now().Before(oauthTokenCache.expiry) {
-		tok := oauthTokenCache.access
-		oauthTokenCache.mu.Unlock()
-		return tok, nil
+func (p *AnthropicProvider) resolveOAuthToken(ctx context.Context, access, refresh string) (string, error) {
+	cache := &p.oauth
+	if scoped := credentialStateFrom(ctx, p.APIKey); scoped != nil {
+		cache = &scoped.oauth
 	}
-	oauthTokenCache.mu.Unlock()
-
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.access != "" && time.Now().Before(cache.expiry) {
+		return cache.access, nil
+	}
+	if cache.refresh != "" {
+		refresh = cache.refresh
+	}
 	if refresh == "" {
 		return access, nil
 	}
-
-	newAccess, newRefresh, err := AnthropicOAuthRefresh(context.Background(), refresh)
+	newAccess, newRefresh, err := AnthropicOAuthRefresh(ctx, refresh)
 	if err != nil {
-		return access, nil // fallback to original token
+		return access, nil
 	}
-
-	oauthTokenCache.mu.Lock()
-	oauthTokenCache.access = newAccess
-	oauthTokenCache.refresh = newRefresh
-	oauthTokenCache.expiry = time.Now().Add(55 * time.Minute)
-	oauthTokenCache.mu.Unlock()
-
+	cache.access, cache.refresh, cache.expiry = newAccess, newRefresh, time.Now().Add(55*time.Minute)
 	return newAccess, nil
 }
 

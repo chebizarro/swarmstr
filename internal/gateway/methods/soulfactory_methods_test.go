@@ -34,14 +34,16 @@ func TestSoulFactoryMethodsUseRequestReplayPolicy(t *testing.T) {
 	}
 }
 
-func TestSupportedMethodsIncludesSoulFactoryMethods(t *testing.T) {
+func TestSupportedMethodsIncludesOnlyEnabledSoulFactoryMethods(t *testing.T) {
 	supported := map[string]struct{}{}
 	for _, method := range SupportedMethods() {
 		supported[method] = struct{}{}
 	}
 	for _, method := range SoulFactoryMethods() {
-		if _, ok := supported[method]; !ok {
-			t.Fatalf("%s not found in supported methods", method)
+		_, advertised := supported[method]
+		want := method == MethodSoulFactoryProvision || method == MethodSoulFactorySuspend
+		if advertised != want {
+			t.Errorf("%s advertised=%t, want %t", method, advertised, want)
 		}
 	}
 }

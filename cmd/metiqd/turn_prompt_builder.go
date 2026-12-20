@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -9,11 +10,14 @@ import (
 	"metiq/internal/agent"
 	toolbuiltin "metiq/internal/agent/toolbuiltin"
 	hookspkg "metiq/internal/hooks"
+	pluginhooks "metiq/internal/plugins/hooks"
+	"metiq/internal/plugins/registry"
 	"metiq/internal/store/state"
 	"metiq/internal/workspace"
 )
 
 type turnPromptBuilderParams struct {
+	WorkingDir           string // from the caller's captured session state
 	Config               state.ConfigDoc
 	SessionID            string
 	AgentID              string
@@ -24,6 +28,7 @@ type turnPromptBuilderParams struct {
 	Context              string
 	Tools                []agent.ToolDefinition
 	SessionThinkingLevel string
+	SessionModel         string
 }
 
 type builtTurnPrompt struct {
@@ -40,21 +45,35 @@ func applyPromptEnvelopeToPreparedTurn(prepared preparedAgentRunTurn, params tur
 	return prepared
 }
 
+func sessionPromptWorkingDir(sessions *state.SessionStore, sessionID string) string {
+	if sessions != nil && sessionID != "" {
+		if entry, ok := sessions.Get(sessionID); ok {
+			return entry.SpawnedWorkspace
+		}
+	}
+	return ""
+}
+
 func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 	agentID := defaultAgentID(params.AgentID)
 	currentGen := promptConfigGeneration.Load()
+	wsDir, agentSystemPrompt, agentModel, agentThinkingLevel := resolvePromptAgentConfig(params.Config, agentID)
+	bootstrapRoot, workingDir, bootstrapPathErr := agent.ResolveProjectBootstrapPaths(wsDir, strings.TrimSpace(params.WorkingDir))
 	// The cached stable prompt bakes the effective thinking level into its
 	// Runtime section (the slow path folds SessionThinkingLevel into the stable
 	// context below). Key the cache on the session thinking level so a
 	// mid-session thinking-level change invalidates the warm entry instead of
 	// silently reusing the level captured at first cache fill (swarmstr-2yhb).
-	cacheKey := promptSectionCacheKey(agentID, params.SessionThinkingLevel)
+	cacheKey := promptSectionCacheKey(agentID, params.SessionThinkingLevel) + "\x00" + bootstrapRoot + "\x00" + workingDir
+	if params.SessionModel != "" {
+		cacheKey += "\x00" + params.SessionModel
+	}
 
 	// ── Fast path: check prompt section cache ───────────────────────────────
 	// The static system prompt (bootstrap + agent system prompt + stable
 	// runtime context) is identical between turns for the same agent unless
 	// config changes. Cache it to improve provider prompt cache hit rates.
-	if cached, ok := globalPromptSectionCache.get(cacheKey, currentGen); ok {
+	if cached, ok := globalPromptSectionCache.get(cacheKey, currentGen); ok && bootstrapPathErr == nil {
 		// Cache hit — only recompute per-turn portions (tools, time).
 		contextBudget := agent.ComputeContextBudget(
 			agent.ProfileFromContextWindowTokens(cached.contextWindowTokens))
@@ -93,9 +112,11 @@ func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 	}
 
 	// ── Slow path: full computation ─────────────────────────────────────────
-	wsDir, agentSystemPrompt, agentModel, agentThinkingLevel := resolvePromptAgentConfig(params.Config, agentID)
-	if agentThinkingLevel == "" {
-		agentThinkingLevel = strings.TrimSpace(params.SessionThinkingLevel)
+	if level := strings.TrimSpace(params.SessionThinkingLevel); level != "" && level != "inherit" {
+		agentThinkingLevel = level
+	}
+	if params.SessionModel != "" {
+		agentModel = params.SessionModel
 	}
 	if params.SelfNPub == "" && params.SelfPubkey != "" {
 		params.SelfNPub = toolbuiltin.NostrNPubFromHex(params.SelfPubkey)
@@ -103,6 +124,9 @@ func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 
 	// ── Context budget resolution ───────────────────────────────────────────
 	ctxWindow := contextWindowForAgent(params.Config, agentID)
+	if params.SessionModel != "" {
+		ctxWindow = agent.ResolveModelContext(params.SessionModel).ContextWindowTokens
+	}
 	maxCtx := maxContextTokensForAgent(params.Config, agentID)
 	effectiveWindow := ctxWindow
 	if maxCtx > 0 && maxCtx < effectiveWindow {
@@ -115,8 +139,14 @@ func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 	bootstrapMaxChars, bootstrapTotalMaxChars := agent.ScaleBootstrapBudget(contextBudget)
 
 	bootstrapWarnings := make([]string, 0)
-	bootstrapFiles, warnings := agent.LoadWorkspaceBootstrapFiles(wsDir, agent.DefaultBootstrapFileNames())
-	bootstrapWarnings = append(bootstrapWarnings, warnings...)
+	var bootstrapFiles []agent.WorkspaceBootstrapFile
+	if bootstrapPathErr != nil {
+		bootstrapWarnings = append(bootstrapWarnings, bootstrapPathErr.Error())
+	} else {
+		var warnings []string
+		bootstrapFiles, warnings = agent.LoadProjectBootstrapFiles(bootstrapRoot, workingDir, agent.DefaultBootstrapFileNames())
+		bootstrapWarnings = append(bootstrapWarnings, warnings...)
+	}
 	var hm *hookspkg.Manager
 	if controlServices != nil {
 		hm = controlServices.handlers.hooksMgr
@@ -142,7 +172,7 @@ func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 		stableStaticPrompt = memoryBootstrapper.prepend(context.Background(), params.SessionID, agentID, stableStaticPrompt)
 	}
 	if bootstrapPrompt := agent.RenderBootstrapPromptContext(contextFiles); bootstrapPrompt != "" {
-		stableStaticPrompt = joinPromptSections(stableStaticPrompt, bootstrapPrompt)
+		stableStaticPrompt = joinPromptSections(stableStaticPrompt, "Workspace guidance below is subordinate to managed policy and agent configuration.", bootstrapPrompt)
 	}
 	if agentSystemPrompt != "" {
 		stableStaticPrompt = joinPromptSections(stableStaticPrompt, agentSystemPrompt)
@@ -169,11 +199,13 @@ func buildTurnPromptEnvelope(params turnPromptBuilderParams) builtTurnPrompt {
 	stableStaticPrompt = joinPromptSections(stableStaticPrompt, buildTurnRuntimeStableContext(runtimeParams))
 
 	// Cache the stable portion for subsequent turns.
-	globalPromptSectionCache.set(cacheKey, promptSectionCacheEntry{
-		staticSystemPrompt:  stableStaticPrompt,
-		contextWindowTokens: modelProfile.ContextWindowTokens,
-		configGeneration:    currentGen,
-	})
+	if bootstrapPathErr == nil {
+		globalPromptSectionCache.set(cacheKey, promptSectionCacheEntry{
+			staticSystemPrompt:  stableStaticPrompt,
+			contextWindowTokens: modelProfile.ContextWindowTokens,
+			configGeneration:    currentGen,
+		})
+	}
 
 	// Now add the per-turn tool-dependent sections.
 	turnTools := params.Tools
@@ -322,4 +354,40 @@ func dedupeBootstrapFiles(files []agent.WorkspaceBootstrapFile) []agent.Workspac
 		out = append(out, file)
 	}
 	return out
+}
+
+var errPluginTurnRejected = errors.New("prompt blocked by plugin hook")
+
+func preparePluginTurn(ctx context.Context, invoker *pluginhooks.HookInvoker, agentID string, turn *agent.Turn) error {
+	if invoker == nil || !invoker.HasHandlers(registry.HookAgentTurnPrepare) {
+		return ctx.Err()
+	}
+	event := pluginhooks.AgentTurnPrepareEvent{
+		BaseEvent:        pluginhooks.BaseEvent{SessionID: turn.SessionID, AgentID: agentID, TurnID: turn.TurnID},
+		Prompt:           turn.UserText,
+		Messages:         make([]pluginhooks.Message, 0, len(turn.History)),
+		QueuedInjections: []struct{}{},
+	}
+	for _, msg := range turn.History {
+		event.Messages = append(event.Messages, pluginhooks.Message{Role: msg.Role, Content: msg.Content})
+	}
+	results, err := invoker.EmitAgentTurnPrepare(ctx, event)
+	if err != nil {
+		log.Printf("agent_turn_prepare hook session=%s: %v", turn.SessionID, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var before, after string
+	for _, result := range results {
+		if result.Reject {
+			return errPluginTurnRejected
+		}
+		before = joinPromptSections(before, result.PrependContext)
+		after = joinPromptSections(after, result.AppendContext)
+	}
+	if before != "" || after != "" {
+		turn.Context = joinPromptSections(joinPromptSections(before, turn.Context), after)
+	}
+	return nil
 }

@@ -43,9 +43,10 @@ const (
 
 // SQLiteBackend implements the Backend interface using SQLite with FTS5.
 type SQLiteBackend struct {
-	mu   sync.RWMutex
-	db   *sql.DB
-	path string
+	mu                sync.RWMutex
+	db                *sql.DB
+	path              string
+	maintenanceWakeup MaintenanceWakeup
 
 	// Cache for search results (similar to Index)
 	cache    map[string][]IndexedMemory
@@ -235,6 +236,10 @@ func openSQLiteBackendWithoutRecovery(path string) (*SQLiteBackend, error) {
 		db.Close()
 		return nil, fmt.Errorf("init unified schema: %w", err)
 	}
+	if err := backend.initForgetSchema(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := backend.BackfillUnifiedFromChunks(context.Background()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("backfill unified schema: %w", err)
@@ -407,41 +412,55 @@ type sqliteReadWriter interface {
 
 // Add indexes a new memory document.
 func (b *SQLiteBackend) Add(doc state.MemoryDoc) {
-	_ = b.ensureUnifiedSchema()
+	if b.ensureUnifiedSchema() != nil {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	rec, err := b.insertMemoryDocWithExecutor(b.db, doc)
+	tx, err := b.db.Begin()
 	if err != nil {
 		return
 	}
-	b.bumpMemoryWriteCountersLocked(rec.UpdatedAt)
+	defer tx.Rollback()
+	if changed, err := b.insertMemoryDocWithExecutor(tx, doc); err != nil || !changed {
+		return
+	}
+	if err := bumpMemoryWriteCounters(tx, 1); err != nil || tx.Commit() != nil {
+		return
+	}
 	b.clearCacheLocked()
+	b.maintenanceWakeup.Notify()
 }
 
 // insertMemoryDocWithExecutor writes both the legacy chunk and its unified
 // record/source projection through db or tx. Callers hold b.mu.
-func (b *SQLiteBackend) insertMemoryDocWithExecutor(exec sqliteReadWriter, doc state.MemoryDoc) (MemoryRecord, error) {
+func (b *SQLiteBackend) insertMemoryDocWithExecutor(exec sqliteReadWriter, doc state.MemoryDoc) (bool, error) {
 	var err error
 	doc, err = NormalizeMemoryDocProvenance(doc)
 	if err != nil {
-		return MemoryRecord{}, err
+		return false, err
 	}
 	if strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
-		return MemoryRecord{}, fmt.Errorf("memory id and text are required")
+		return false, fmt.Errorf("memory id and text are required")
 	}
 
 	keywords := ""
 	if len(doc.Keywords) > 0 {
 		data, err := json.Marshal(doc.Keywords)
 		if err != nil {
-			return MemoryRecord{}, err
+			return false, err
 		}
 		keywords = string(data)
 	}
 	now := time.Now().Unix()
 	if doc.Unix == 0 {
-		doc.Unix = now
+		err := exec.QueryRow(`SELECT unix FROM chunks WHERE id = ?`, doc.MemoryID).Scan(&doc.Unix)
+		if err == sql.ErrNoRows {
+			doc.Unix = now
+		} else if err != nil {
+			return false, err
+		}
 	}
 
 	var existingOrigin, existingSession string
@@ -449,37 +468,53 @@ func (b *SQLiteBackend) insertMemoryDocWithExecutor(exec sqliteReadWriter, doc s
 	existingErr := exec.QueryRow(`SELECT origin_class, session_kind, external_tool_taint, network_taint, recalled_content FROM chunks WHERE id = ?`, doc.MemoryID).
 		Scan(&existingOrigin, &existingSession, &existingExternal, &existingNetwork, &existingRecalled)
 	if existingErr != nil && existingErr != sql.ErrNoRows {
-		return MemoryRecord{}, existingErr
+		return false, existingErr
 	}
 	if existingErr == nil && (existingOrigin != doc.OriginClass || existingSession != doc.SessionKind ||
 		existingExternal != boolInt(doc.ExternalToolTaint) || existingNetwork != boolInt(doc.NetworkTaint) || existingRecalled != boolInt(doc.RecalledContent)) {
-		return MemoryRecord{}, fmt.Errorf("memory %q provenance is immutable", doc.MemoryID)
+		return false, fmt.Errorf("memory %q provenance is immutable", doc.MemoryID)
 	}
 
-	if _, err := exec.Exec(`
-		INSERT OR REPLACE INTO chunks (
+	const columns = `
 			id, session_id, role, topic, text, keywords, unix,
 			type, goal_id, task_id, run_id, episode_kind,
 			confidence, source, reviewed_at, reviewed_by, expires_at,
 			mem_status, superseded_by, invalidated_at, invalidated_by, invalidate_reason,
 			origin_class, session_kind, external_tool_taint, network_taint, recalled_content,
-			hash, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
+			hash`
+	values := []any{
 		doc.MemoryID, doc.SessionID, doc.Role, doc.Topic, doc.Text, keywords, doc.Unix,
 		doc.Type, doc.GoalID, doc.TaskID, doc.RunID, doc.EpisodeKind,
 		doc.Confidence, doc.Source, doc.ReviewedAt, doc.ReviewedBy, doc.ExpiresAt,
 		doc.MemStatus, doc.SupersededBy, doc.InvalidatedAt, doc.InvalidatedBy, doc.InvalidateReason,
 		doc.OriginClass, doc.SessionKind, boolInt(doc.ExternalToolTaint), boolInt(doc.NetworkTaint), boolInt(doc.RecalledContent),
-		contentHash(doc.Text), now,
-	); err != nil {
-		return MemoryRecord{}, err
+		contentHash(doc.Text),
 	}
-	rec := MemoryRecordFromDoc(doc)
-	if err := b.writeMemoryRecordWithExecutor(exec, rec); err != nil {
-		return MemoryRecord{}, err
+	args := append(append([]any{}, values...), now, doc.MemoryID)
+	args = append(args, values...)
+	params := placeholders(len(values))
+	res, err := exec.Exec(`INSERT OR REPLACE INTO chunks (`+columns+`, updated_at) SELECT `+params+`, ?
+		WHERE NOT EXISTS (SELECT 1 FROM chunks WHERE id = ? AND (`+columns+`) IS (`+params+`))`, args...)
+	if err != nil {
+		return false, err
 	}
-	return rec, nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	// A replay must not replace a unified record modified since the legacy
+	// chunk was originally ingested. Still restore a missing projection.
+	if n == 0 {
+		var exists int
+		if err := exec.QueryRow(`SELECT EXISTS (SELECT 1 FROM memory_records WHERE id = ?)`, doc.MemoryID).Scan(&exists); err != nil {
+			return false, err
+		}
+		if exists != 0 {
+			return false, nil
+		}
+	}
+	_, err = b.writeMemoryRecordWithExecutor(exec, MemoryRecordFromDoc(doc))
+	return err == nil, err
 }
 
 func (b *SQLiteBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
@@ -823,10 +858,18 @@ func (b *SQLiteBackend) Store(sessionID, text string, tags []string) string {
 
 // Delete removes the memory entry with the given ID.
 func (b *SQLiteBackend) Delete(id string) bool {
+	if b.ensureUnifiedSchema() != nil {
+		return false
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	result, err := b.db.Exec(`DELETE FROM chunks WHERE id = ?`, id)
+	tx, err := b.db.Begin()
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`DELETE FROM chunks WHERE id = ?`, id)
 	if err != nil {
 		return false
 	}
@@ -835,8 +878,11 @@ func (b *SQLiteBackend) Delete(id string) bool {
 	if err != nil || affected == 0 {
 		return false
 	}
-
+	if err := bumpMemoryWriteCounters(tx, 1); err != nil || tx.Commit() != nil {
+		return false
+	}
 	b.clearCacheLocked()
+	b.maintenanceWakeup.Notify()
 	return true
 }
 

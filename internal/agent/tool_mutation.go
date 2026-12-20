@@ -31,6 +31,7 @@ var mutatingToolNames = map[string]bool{
 	"process":        true,
 	"message":        true,
 	"sessions_spawn": true,
+	"session_spawn":  true,
 	"sessions_send":  true,
 	"cron":           true,
 	"cron_add":       true,
@@ -270,7 +271,7 @@ func IsMutatingToolCall(toolName string, args interface{}) bool {
 		return false
 
 	case "subagents":
-		return action == "kill" || action == "steer"
+		return action == "kill" || action == "steer" || action == "cancel" || action == "send_input" || action == "resume"
 
 	case "session_status":
 		if model, ok := record["model"].(string); ok {

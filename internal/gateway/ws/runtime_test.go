@@ -11,14 +11,104 @@ import (
 	nostr "fiatjaf.com/nostr"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"metiq/internal/gateway/protocol"
+	"metiq/internal/gateway/protocol/contractfixture"
+	"metiq/pkg/metiqclient"
 )
+
+func TestDeviceV3SigningMatchesServer(t *testing.T) {
+	vectors, err := contractfixture.DeviceVectors()
+	if err != nil || len(vectors) == 0 {
+		t.Fatalf("device vectors: %v", err)
+	}
+	for _, v := range vectors {
+		t.Run(v.Name, func(t *testing.T) {
+			p := v.Connect
+			pk, err := devicePublicKeyRawBytes(p.Device.PublicKey)
+			if err != nil || hex.EncodeToString(pk) != v.PublicKeyHex || protocol.DeviceIDFromRawPublicKey(pk) != p.Device.ID {
+				t.Fatal("device ID mismatch")
+			}
+			if got := hex.EncodeToString([]byte(protocol.DeviceAuthPayloadV3(p.Device, p, p.Role))); got != v.PreimageHex {
+				t.Fatalf("preimage mismatch: %s", got)
+			}
+			if p.Device.Nonce != p.Auth.Nonce || !verifyDeviceSignatureForConnect(p.Device, p, p.Role, connectAuthCredential(p.Auth)) {
+				t.Fatal("server rejected fixture signature")
+			}
+		})
+	}
+
+	r := &Runtime{
+		opts:    RuntimeOptions{Token: "secret", Version: "test", HandshakeTTL: 2 * time.Second, MaxPayloadSize: 1 << 20, AuthRateLimitPerMin: 20},
+		clients: map[string]*client{}, rateState: map[string]rateWindow{},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(r.handleWS))
+	defer srv.Close()
+	for _, tc := range []struct {
+		name   string
+		creds  metiqclient.Credentials
+		scopes []string
+	}{
+		{"token", metiqclient.Credentials{Token: "\u2003secret\t", DeviceToken: "wrong", Password: "wrong"}, []string{"operator.write", "operator.read"}},
+		{"deviceToken", metiqclient.Credentials{Token: "\u2003", DeviceToken: " secret ", Password: "wrong"}, []string{"operator.read", "operator.write"}},
+		{"password", metiqclient.Credentials{Token: " ", DeviceToken: "\u2003", Password: " secret\n"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+			signer := &testDeviceSigner{key: key}
+			before := time.Now().UnixMilli()
+			c, err := metiqclient.Dial(ctx, metiqclient.Options{
+				Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http"),
+				Client:   metiqclient.ClientMetadata{ID: " cli\u2003", Version: "test", Mode: " CLI ", Platform: "\u2003LINUX-Ä ", DeviceFamily: " GNÖME\t"},
+				Role:     " NODE ", Scopes: tc.scopes, DeviceSigner: signer,
+				Credentials: func(context.Context) (metiqclient.Credentials, error) { return tc.creds, nil },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if c.Features().Role != "node" {
+				t.Fatalf("unexpected grant: %+v", c.Features())
+			}
+			parts := strings.Split(signer.payload, "|")
+			if len(parts) != 11 || parts[8] == "" {
+				t.Fatalf("invalid signed preimage: %q", signer.payload)
+			}
+			signedAt, err := strconv.ParseInt(parts[6], 10, 64)
+			if err != nil || signedAt < before || signedAt > time.Now().UnixMilli() {
+				t.Fatalf("invalid milliseconds: %q", parts[6])
+			}
+			id := sha256.Sum256(key.Public().(ed25519.PublicKey))
+			want := strings.Join([]string{"v3", hex.EncodeToString(id[:]), "cli", "CLI", "node", strings.Join(tc.scopes, ","), parts[6], "secret", parts[8], "linux-Ä", "gnÖme"}, "|")
+			if signer.payload != want {
+				t.Fatalf("signed %q, want %q", signer.payload, want)
+			}
+		})
+	}
+}
+
+type testDeviceSigner struct {
+	key     ed25519.PrivateKey
+	payload string
+}
+
+func (s *testDeviceSigner) PublicKey(context.Context) (ed25519.PublicKey, error) {
+	return s.key.Public().(ed25519.PublicKey), nil
+}
+
+func (s *testDeviceSigner) Sign(_ context.Context, payload []byte) ([]byte, error) {
+	s.payload = string(payload)
+	return ed25519.Sign(s.key, payload), nil
+}
 
 func TestHandshakeConnectSuccess(t *testing.T) {
 	r := &Runtime{
@@ -904,7 +994,8 @@ func signedTestDevice(t *testing.T, connectParams map[string]any, role string, s
 		SignedAt:  signedAt,
 		Nonce:     nonce,
 	}
-	payload := buildDeviceAuthPayloadV3(device, connect, role, token)
+	connect.Auth = &protocol.ConnectAuth{Token: token}
+	payload := protocol.DeviceAuthPayloadV3(device, connect, role)
 	sig := ed25519.Sign(priv, []byte(payload))
 	return map[string]any{
 		"id":        deviceID,
@@ -973,5 +1064,81 @@ func writeJSON(t *testing.T, ctx context.Context, conn *websocket.Conn, value an
 	}
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatalf("write frame: %v", err)
+	}
+}
+
+func TestConnectToleratesUnknownAuthTokens(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r, err := Start(ctx, RuntimeOptions{Addr: "127.0.0.1:0", Token: "shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Shutdown(ctx)
+	for _, tc := range []struct {
+		name string
+		auth map[string]any
+		want bool
+	}{
+		{"optional", map[string]any{"token": "shared", "approvalRuntimeToken": "ignored-a", "agentRuntimeIdentityToken": "ignored-b"}, true},
+		{"unsupported_only", map[string]any{"approvalRuntimeToken": "shared", "agentRuntimeIdentityToken": "shared"}, false},
+		{"typo", map[string]any{"token": "shared", "agentRuntimeTokenTypo": "ignored"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := dialWS(t, ctx, "http://"+r.Addr()+"/ws")
+			defer conn.CloseNow()
+			nonce := readChallengeNonce(t, ctx, conn)
+			params := baseNodeConnectParams(nonce)
+			params["role"] = "operator"
+			tc.auth["nonce"] = nonce
+			params["auth"] = tc.auth
+			writeConnectCustom(t, ctx, conn, params)
+			if response := readUntilResponse(t, ctx, conn); response["ok"] != tc.want {
+				t.Fatalf("connect response: %#v", response)
+			}
+		})
+	}
+}
+
+func TestBootstrapConnectRejectsMixedCredentialsAndMissingProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var redemptions atomic.Int64
+	r, err := Start(ctx, RuntimeOptions{Addr: "127.0.0.1:0", Token: "shared", RedeemBootstrapToken: func(context.Context, protocol.ConnectParams) (string, error) {
+		redemptions.Add(1)
+		return "should-not-be-issued", nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Shutdown(ctx)
+	for _, mixed := range []bool{false, true} {
+		conn := dialWS(t, ctx, "http://"+r.Addr()+"/ws")
+		nonce := readChallengeNonce(t, ctx, conn)
+		token := "fixture-code"
+		params := protocol.ConnectParams{
+			MinProtocol: 1, MaxProtocol: 4, Role: "operator", Scopes: []string{"operator.read"},
+			Client: protocol.ConnectClient{ID: "fixture", Version: "test", Platform: "test", Mode: "app"},
+			Auth:   &protocol.ConnectAuth{BootstrapToken: &token, Nonce: nonce},
+		}
+		if mixed {
+			params.Auth.Token = "shared"
+			key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+			pub := key.Public().(ed25519.PublicKey)
+			params.Device = &protocol.ConnectDevice{
+				ID: protocol.DeviceIDFromRawPublicKey(pub), PublicKey: base64.RawURLEncoding.EncodeToString(pub),
+				Nonce: nonce, SignedAt: time.Now().UnixMilli(),
+			}
+			params.Device.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(protocol.DeviceAuthPayloadV3(params.Device, params, params.Role))))
+		}
+		writeJSON(t, ctx, conn, map[string]any{"type": "req", "id": "connect", "method": "connect", "params": params})
+		response := readUntilResponse(t, ctx, conn)
+		conn.CloseNow()
+		if response["ok"] != false {
+			t.Fatalf("invalid bootstrap connect: mixed=%v", mixed)
+		}
+	}
+	if redemptions.Load() != 0 {
+		t.Fatal("invalid handshake reached redemption")
 	}
 }

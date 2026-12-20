@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -14,7 +15,7 @@ import (
 
 func runMCP(args []string) error {
 	if len(args) == 0 {
-		fmt.Fprintf(os.Stderr, "mcp subcommands: list, get, put, add, remove, test, reconnect, auth\n")
+		fmt.Fprintf(os.Stderr, "mcp subcommands: list, get, put, add, remove, test, reconnect, auth, call, serve\n")
 		return fmt.Errorf("missing subcommand")
 	}
 	switch args[0] {
@@ -34,8 +35,12 @@ func runMCP(args []string) error {
 		return runMCPReconnect(args[1:])
 	case "auth":
 		return runMCPAuth(args[1:])
+	case "call":
+		return runMCPCall(args[1:])
+	case "serve":
+		return runMCPServe(args[1:])
 	default:
-		fmt.Fprintf(os.Stderr, "mcp subcommands: list, get, put, add, remove, test, reconnect, auth\n")
+		fmt.Fprintf(os.Stderr, "mcp subcommands: list, get, put, add, remove, test, reconnect, auth, call, serve\n")
 		return fmt.Errorf("unknown subcommand: %s", args[0])
 	}
 }
@@ -404,7 +409,7 @@ func prepareMCPMutationCommand(name string, args []string) (string, map[string]a
 	fs.StringVar(&bootstrapPath, "bootstrap", "", "bootstrap config path")
 	fs.StringVar(&adminAddr, "admin-addr", "", "admin API address (host:port)")
 	fs.StringVar(&adminToken, "admin-token", "", "admin API bearer token")
-	fs.StringVar(&transport, "transport", "", "transport: stdio, sse, or http")
+	fs.StringVar(&transport, "transport", "", "transport: stdio, sse, sse-legacy, or http")
 	fs.StringVar(&command, "command", "", "stdio command")
 	fs.StringVar(&url, "url", "", "remote MCP URL")
 	fs.BoolVar(&disabled, "disabled", false, "store the server disabled in config")
@@ -452,7 +457,7 @@ func prepareMCPProbeCommand(name string, args []string) (string, map[string]any,
 	fs.StringVar(&bootstrapPath, "bootstrap", "", "bootstrap config path")
 	fs.StringVar(&adminAddr, "admin-addr", "", "admin API address (host:port)")
 	fs.StringVar(&adminToken, "admin-token", "", "admin API bearer token")
-	fs.StringVar(&transport, "transport", "", "transport: stdio, sse, or http")
+	fs.StringVar(&transport, "transport", "", "transport: stdio, sse, sse-legacy, or http")
 	fs.StringVar(&command, "command", "", "stdio command")
 	fs.StringVar(&url, "url", "", "remote MCP URL")
 	fs.IntVar(&timeoutMS, "timeout-ms", 0, "optional test timeout in milliseconds")
@@ -492,8 +497,8 @@ func buildMCPServerConfig(transport, command, url string, args []string, env, he
 	transport = strings.ToLower(strings.TrimSpace(transport))
 	command = strings.TrimSpace(command)
 	url = strings.TrimSpace(url)
-	if transport != "" && transport != "stdio" && transport != "sse" && transport != "http" {
-		return nil, fmt.Errorf("transport must be one of stdio, sse, or http")
+	if transport != "" && transport != "stdio" && transport != "sse" && transport != "sse-legacy" && transport != "http" {
+		return nil, fmt.Errorf("transport must be one of stdio, sse, sse-legacy, or http")
 	}
 	if command != "" && url != "" {
 		return nil, fmt.Errorf("command and url are mutually exclusive")
@@ -511,7 +516,7 @@ func buildMCPServerConfig(transport, command, url string, args []string, env, he
 	if transport == "stdio" && command == "" {
 		return nil, fmt.Errorf("--command is required for stdio transport")
 	}
-	if (transport == "sse" || transport == "http") && url == "" {
+	if transport != "stdio" && url == "" {
 		return nil, fmt.Errorf("--url is required for remote MCP transport")
 	}
 	config := map[string]any{"enabled": !disabled, "type": transport}
@@ -532,7 +537,7 @@ func buildMCPServerConfig(transport, command, url string, args []string, env, he
 	}
 	oauthEnabled := strings.TrimSpace(oauthClientID) != "" || strings.TrimSpace(oauthAuthorizeURL) != "" || strings.TrimSpace(oauthTokenURL) != "" || strings.TrimSpace(oauthClientSecretRef) != "" || len(oauthScopes) > 0 || oauthUsePKCE
 	if oauthEnabled {
-		if transport != "sse" && transport != "http" {
+		if transport != "sse" && transport != "sse-legacy" && transport != "http" {
 			return nil, fmt.Errorf("oauth flags require remote MCP transport")
 		}
 		if strings.TrimSpace(oauthClientID) == "" || strings.TrimSpace(oauthAuthorizeURL) == "" || strings.TrimSpace(oauthTokenURL) == "" {
@@ -621,14 +626,21 @@ func openBrowserURL(rawURL string) error {
 	if rawURL == "" {
 		return fmt.Errorf("url is required")
 	}
-	var cmd *exec.Cmd
+	cmd := browserCommand(context.Background(), rawURL)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+func browserCommand(ctx context.Context, rawURL string) *exec.Cmd {
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", rawURL)
+		return exec.CommandContext(ctx, "open", rawURL)
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL)
+		return exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", rawURL)
 	default:
-		cmd = exec.Command("xdg-open", rawURL)
+		return exec.CommandContext(ctx, "xdg-open", rawURL)
 	}
-	return cmd.Start()
 }

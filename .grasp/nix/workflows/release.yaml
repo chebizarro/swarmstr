@@ -1,0 +1,35 @@
+version: 1
+name: Metiq release candidates
+system: x86_64-linux
+reuse: never
+# Authorized manual triggers bind the same refs/tags/... explicitly.
+on:
+  push:
+    tags: ['v*']
+jobs:
+  linux:
+    run: release-linux
+    artifacts:
+      linux: {path: linux, storage: individual, package: linux}
+      darwin-raw: {path: darwin-raw, storage: individual, package: darwin-raw}
+  macos:
+    needs: [linux]
+    inputs:
+      linux:
+        artifacts: {darwin-raw: required}
+    system: aarch64-darwin
+    run: release-macos
+    requirements:
+      environment:
+        /configuration/executor: {eq: tart}
+        /configuration/full-xcode: {eq: true}
+    artifacts:
+      macos: {path: macos, storage: individual, package: macos}
+  aggregate:
+    needs: [linux, macos]
+    run: release-aggregate
+    artifacts:
+      metadata: {path: metadata, storage: individual, package: metadata}
+    public-outputs:
+      manifest: metadata/manifest.unsigned.json
+      sha256sums: metadata/SHA256SUMS

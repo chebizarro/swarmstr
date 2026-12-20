@@ -936,10 +936,15 @@ func TestHandleACPMessage_CleansUpWorkerTaskState_OnCancel(t *testing.T) {
 
 func TestHandleACPMessage_CleansUpWorkerTaskState_OnTimeout(t *testing.T) {
 	entered := make(chan struct{})
+	// checked holds the turn open until the test has observed the active
+	// worker state. Cleanup only runs after generate returns, so the 25ms task
+	// deadline cannot clear the state before the assertion under load.
+	checked := make(chan struct{})
 	var once sync.Once
 	provider := &capturingProvider{
 		generate: func(ctx context.Context, turn agent.Turn) (agent.ProviderResult, error) {
 			once.Do(func() { close(entered) })
+			<-checked
 			<-ctx.Done()
 			return agent.ProviderResult{}, ctx.Err()
 		},
@@ -962,6 +967,7 @@ func TestHandleACPMessage_CleansUpWorkerTaskState_OnTimeout(t *testing.T) {
 	}()
 	<-entered
 	requireACPWorkerTaskActive(t, docsRepo, "acp:peer-pubkey", "task-clean-timeout")
+	close(checked)
 	if err := <-done; err != nil {
 		t.Fatalf("handleACPMessage: %v", err)
 	}

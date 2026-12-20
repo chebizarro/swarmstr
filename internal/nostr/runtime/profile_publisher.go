@@ -19,6 +19,8 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+
+	"metiq/internal/nostr/relaypool"
 )
 
 // ProfilePublisherOptions configures the profile publisher.
@@ -26,7 +28,7 @@ type ProfilePublisherOptions struct {
 	// Keyer is used to sign kind:0 events. Required.
 	Keyer nostr.Keyer
 	// Pool is the shared relay pool. If nil, a dedicated pool is created.
-	Pool *nostr.Pool
+	Pool *relaypool.Pool
 	// Relays is the initial set of relay URLs to publish to.
 	Relays []string
 	// Profile is the initial desired profile fields (from config extra.profile).
@@ -41,7 +43,7 @@ type ProfilePublisherOptions struct {
 // ProfilePublisher manages routine kind:0 profile metadata publishing.
 type ProfilePublisher struct {
 	mu        sync.Mutex
-	pool      *nostr.Pool
+	pool      *relaypool.Pool
 	ownsPool  bool
 	keyer     nostr.Keyer
 	pubkey    nostr.PubKey
@@ -187,6 +189,9 @@ func profileMetadataValidationFailure(ev nostr.Event, expectedAuthor nostr.PubKe
 	if !ev.VerifySignature() {
 		return "invalid_signature"
 	}
+	if ev.CreatedAt <= 0 {
+		return "created_at_invalid"
+	}
 	if timestampTooFarFuture(int64(ev.CreatedAt), time.Now(), inboundEventMaxFutureSkew) {
 		return "created_at_future"
 	}
@@ -222,7 +227,8 @@ func (pp *ProfilePublisher) publishIfNeeded() {
 		if reason := profileMetadataValidationFailure(ev, pp.pubkey); reason != "" {
 			continue
 		}
-		if best == nil || ev.CreatedAt > best.CreatedAt {
+		if best == nil || ev.CreatedAt > best.CreatedAt ||
+			(ev.CreatedAt == best.CreatedAt && ev.ID.Hex() < best.ID.Hex()) {
 			cp := ev
 			best = &cp
 		}
@@ -236,6 +242,14 @@ func (pp *ProfilePublisher) publishIfNeeded() {
 
 	// Merge desired fields into existing.
 	merged := mergeProfileFields(existing, desired)
+	var imageTags nostr.Tags
+	if best != nil {
+		oldPicture, _ := existing["picture"].(string)
+		oldBanner, _ := existing["banner"].(string)
+		picture, _ := merged["picture"].(string)
+		banner, _ := merged["banner"].(string)
+		imageTags = profileImageTags(profileImageTags(best.Tags, oldPicture, oldBanner), picture, banner)
+	}
 	mergedHash := profileHash(merged)
 
 	// Skip if nothing changed and we've published this profile before.
@@ -249,6 +263,7 @@ func (pp *ProfilePublisher) publishIfNeeded() {
 	evt := nostr.Event{
 		Kind:      0,
 		Content:   string(content),
+		Tags:      imageTags,
 		CreatedAt: nostr.Timestamp(time.Now().Unix()),
 	}
 	if err := pp.keyer.SignEvent(pp.ctx, &evt); err != nil {

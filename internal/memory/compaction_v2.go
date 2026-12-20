@@ -101,9 +101,9 @@ func normalizeComparableText(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-func applyStaleFlag(db *sql.DB, rec MemoryRecord, now time.Time, reason string) bool {
+func applyStaleFlag(db *sql.DB, rec MemoryRecord, now time.Time, reason string) (bool, error) {
 	if reason == "" || rec.Pinned || isDurableRecord(rec) {
-		return false
+		return false, nil
 	}
 	meta := cloneMetadata(rec.Metadata)
 	if meta == nil {
@@ -111,13 +111,13 @@ func applyStaleFlag(db *sql.DB, rec MemoryRecord, now time.Time, reason string) 
 	}
 	if v, ok := meta["stale"].(bool); ok && v {
 		if s, ok := meta["stale_reason"].(string); ok && s == reason {
-			return false
+			return false, nil
 		}
 	}
 	meta["stale"] = true
 	meta["stale_reason"] = reason
 	_, err := db.Exec(`UPDATE memory_records SET metadata = ?, updated_at = ? WHERE id = ?`, recordJSON(meta), now.Unix(), rec.ID)
-	return err == nil
+	return err == nil, err
 }
 
 func staleReason(rec MemoryRecord, now time.Time, episodeCutoff time.Time) string {

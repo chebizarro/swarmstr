@@ -36,7 +36,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"sync"
@@ -54,7 +57,11 @@ func init() {
 }
 
 // DiscordPlugin is the factory for Discord Bot channel instances.
-type DiscordPlugin struct{}
+type DiscordPlugin struct {
+	mediaFetch mediaFetcher
+	gatewayURL string
+	httpClient *http.Client
+}
 
 func (d *DiscordPlugin) ID() string   { return "discord" }
 func (d *DiscordPlugin) Type() string { return "Discord Bot" }
@@ -92,9 +99,9 @@ func (d *DiscordPlugin) ConfigSchema() map[string]any {
 func (d *DiscordPlugin) Capabilities() sdk.ChannelCapabilities {
 	return sdk.ChannelCapabilities{
 		Typing:          true,
+		Audio:           true,
 		Reactions:       true,
 		Threads:         true,
-		Audio:           false,
 		Edit:            true,
 		MultiAccount:    true,
 		Media:           true,
@@ -269,8 +276,9 @@ func (d *DiscordPlugin) Connect(
 		slashCommand:     strings.TrimSpace(commandName),
 		onMessage:        onMessage,
 		done:             make(chan struct{}),
-		gatewayURL:       discordGatewayURL,
-		restScheduler:    channels.NewRESTScheduler(5, 5),
+		gatewayURL:       d.gatewayURL,
+		httpClient:       d.httpClient, mediaFetch: d.mediaFetch, seen: channels.NewSeenCache(), stopped: make(chan struct{}),
+		restScheduler: channels.NewRESTScheduler(5, 5),
 	}
 
 	if bot.applicationID != "" {
@@ -278,7 +286,9 @@ func (d *DiscordPlugin) Connect(
 			log.Printf("discord: slash command registration failed channel=%s: %v", channelID, err)
 		}
 	}
-	go bot.runGateway(ctx)
+	runCtx, cancel := context.WithCancel(ctx)
+	bot.cancel = cancel
+	go func() { defer close(bot.stopped); bot.runGateway(runCtx) }()
 	log.Printf("discord: gateway started for channel %s (discord_channel=%s)", channelID, discordChannelID)
 	return bot, nil
 }
@@ -293,6 +303,11 @@ const (
 var defaultDiscordRESTScheduler = channels.NewRESTScheduler(5, 5)
 
 type discordBot struct {
+	mediaFetch        mediaFetcher
+	seen              *channels.SeenCache
+	closeOnce         sync.Once
+	cancel            context.CancelFunc
+	stopped           chan struct{}
 	mu                sync.Mutex
 	channelID         string
 	token             string
@@ -444,11 +459,13 @@ func (b *discordBot) DeleteMessage(ctx context.Context, eventID string) error {
 }
 
 func (b *discordBot) Close() {
-	select {
-	case <-b.done:
-	default:
+	b.closeOnce.Do(func() {
 		close(b.done)
-	}
+		if b.cancel != nil {
+			b.cancel()
+			<-b.stopped
+		}
+	})
 }
 
 // ─── TypingHandle ─────────────────────────────────────────────────────────────
@@ -465,7 +482,11 @@ func (b *discordBot) SendTyping(ctx context.Context, _ int) error {
 	if err != nil {
 		return fmt.Errorf("discord sendTyping: %w", err)
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("discord sendTyping: HTTP %d: %s", resp.StatusCode, raw)
+	}
 	return nil
 }
 
@@ -551,17 +572,92 @@ func (b *discordBot) SendInThread(ctx context.Context, threadID, text string) er
 	return err
 }
 
-// SendAudio is intentionally unsupported: the Discord REST API has no raw-audio
-// message primitive (voice is a real-time voice-channel feature outside the
-// sdk.AudioHandle shape), and silently posting a text placeholder would drop the
-// caller's audio bytes. The plugin therefore advertises Audio:false and returns
-// an explicit error so callers fail loudly instead of losing data. To deliver
-// hosted audio, use the discord.send_media gateway method with a media_url.
-func (b *discordBot) SendAudio(_ context.Context, _ []byte, format string) error {
-	if strings.TrimSpace(format) == "" {
-		format = "audio"
+type mediaFetcher func(context.Context, string, map[string]string, channels.SafeHTTPOptions) (channels.MediaBlob, error)
+
+// ResolveMedia downloads an attachment only from Discord's public CDN.
+func (b *discordBot) ResolveMedia(ctx context.Context, ref string) (channels.MediaBlob, error) {
+	u, err := url.Parse(ref)
+	if err != nil || u == nil || u.Scheme != "https" || u.User != nil || u.Port() != "" ||
+		(!strings.EqualFold(u.Hostname(), "cdn.discordapp.com") && !strings.EqualFold(u.Hostname(), "media.discordapp.net")) ||
+		!strings.HasPrefix(u.Path, "/attachments/") {
+		return channels.MediaBlob{}, fmt.Errorf("discord: invalid CDN attachment reference")
 	}
-	return fmt.Errorf("discord %s: raw %s audio delivery is not supported; use the discord.send_media gateway method with a hosted media_url", b.channelID, format)
+	fetch := b.mediaFetch
+	if fetch == nil {
+		fetch = channels.FetchSafe
+	}
+	return fetch(ctx, ref, nil, channels.SafeHTTPOptions{
+		AllowedHosts: []string{"cdn.discordapp.com", "media.discordapp.net"}, MaxBytes: channels.DefaultMaxMediaBytes,
+	})
+}
+
+// SendAudio uploads an ordinary Discord audio attachment.
+func (b *discordBot) SendAudio(ctx context.Context, audio []byte, format string) error {
+	return b.SendVoiceNote(ctx, audio, format, sdk.VoiceNoteMetadata{})
+}
+
+func (b *discordBot) SendVoiceNote(ctx context.Context, audio []byte, format string, metadata sdk.VoiceNoteMetadata) error {
+	const maxBytes = 10 << 20
+	if len(audio) == 0 || len(audio) > maxBytes {
+		return fmt.Errorf("discord: audio must be between 1 and %d bytes", maxBytes)
+	}
+	format = strings.ToLower(strings.TrimSpace(format))
+	mime := http.DetectContentType(audio)
+	switch {
+	case format == "mp3" && mime == "audio/mpeg":
+	case format == "wav" && mime == "audio/wave":
+	case format == "ogg" && mime == "application/ogg":
+		mime = "audio/ogg"
+	default:
+		return fmt.Errorf("discord: unsupported or mismatched audio format %q (%s)", format, mime)
+	}
+	filename := "audio." + format
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	attachment := map[string]any{"id": 0, "filename": filename}
+	payload := map[string]any{"attachments": []any{attachment}}
+	if metadata.DurationSeconds > 0 && !math.IsInf(metadata.DurationSeconds, 0) && len(metadata.Waveform) > 0 && len(metadata.Waveform) <= 256 {
+		payload["flags"] = 1 << 13
+		attachment["duration_secs"] = metadata.DurationSeconds
+		attachment["waveform"] = metadata.Waveform // encoding/json encodes []byte as base64.
+	}
+	rawPayload, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	if err := writer.WriteField("payload_json", string(rawPayload)); err != nil {
+		return err
+	}
+	headers := textproto.MIMEHeader{}
+	headers.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files[0]"; filename=%q`, filename))
+	headers.Set("Content-Type", mime)
+	part, err := writer.CreatePart(headers)
+	if err != nil {
+		return err
+	}
+	if _, err := part.Write(audio); err != nil {
+		return err
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	endpoint := fmt.Sprintf("%s/channels/%s/messages", discordAPIBase, b.discordChannelID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", b.token)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	resp, err := discordDo(ctx, b.client(30*time.Second), b.restScheduler, req)
+	if err != nil {
+		return fmt.Errorf("discord audio: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("discord audio: HTTP %d: %s", resp.StatusCode, raw)
+	}
+	return nil
 }
 
 func (b *discordBot) runGateway(ctx context.Context) {
@@ -588,7 +684,7 @@ func (b *discordBot) runGateway(ctx context.Context) {
 		case <-time.After(backoff):
 		}
 		if backoff < 60*time.Second {
-			backoff *= 2
+			backoff = min(backoff*2, 60*time.Second)
 		}
 	}
 }
@@ -640,8 +736,17 @@ func (b *discordBot) gatewaySession(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
+	var seqMu sync.Mutex
 	var seq *int
+	writeHeartbeat := func() error {
+		seqMu.Lock()
+		defer seqMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return conn.WriteJSON(map[string]any{"op": 1, "d": seq})
+	}
 	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		return err
@@ -693,7 +798,7 @@ func (b *discordBot) gatewaySession(ctx context.Context) error {
 			case <-sessionDone:
 				return
 			case <-ticker.C:
-				if err := conn.WriteJSON(map[string]any{"op": 1, "d": seq}); err != nil {
+				if err := writeHeartbeat(); err != nil {
 					return
 				}
 			}
@@ -721,7 +826,9 @@ func (b *discordBot) gatewaySession(ctx context.Context) error {
 			return err
 		}
 		if env.S != nil {
+			seqMu.Lock()
 			seq = env.S
+			seqMu.Unlock()
 		}
 		switch env.Op {
 		case 0:
@@ -732,7 +839,7 @@ func (b *discordBot) gatewaySession(ctx context.Context) error {
 				b.handleGatewayInteraction(ctx, env.D)
 			}
 		case 1:
-			if err := conn.WriteJSON(map[string]any{"op": 1, "d": seq}); err != nil {
+			if err := writeHeartbeat(); err != nil {
 				return err
 			}
 		case 7, 9:
@@ -759,7 +866,7 @@ func (b *discordBot) handleGatewayMessage(raw json.RawMessage) {
 		mediaURL = msg.Attachments[0].URL
 		mediaMIME = msg.Attachments[0].ContentType
 		if strings.TrimSpace(text) == "" {
-			text = mediaURL
+			text = "[Discord attachment]"
 		}
 	}
 	if strings.TrimSpace(text) == "" && mediaURL == "" {
@@ -783,6 +890,16 @@ func (b *discordBot) handleGatewayMessage(raw json.RawMessage) {
 	if ts, err := time.Parse(time.RFC3339Nano, msg.Timestamp); err == nil {
 		createdAt = ts.Unix()
 	}
+	if msg.ID != "" && b.seen != nil && b.seen.Add(msg.ID) {
+		return
+	}
+	var loadAttachment func(context.Context) (sdk.InboundAttachment, error)
+	if mediaURL != "" {
+		loadAttachment = func(ctx context.Context) (sdk.InboundAttachment, error) {
+			blob, err := b.ResolveMedia(ctx, mediaURL)
+			return sdk.InboundAttachment{MIME: blob.MIME, Data: blob.Data}, err
+		}
+	}
 	b.onMessage(sdk.InboundChannelMessage{
 		ChannelID:      b.channelID,
 		SenderID:       senderID,
@@ -793,6 +910,7 @@ func (b *discordBot) handleGatewayMessage(raw json.RawMessage) {
 		ReplyToEventID: replyToEventID,
 		MediaURL:       mediaURL,
 		MediaMIME:      mediaMIME,
+		LoadAttachment: loadAttachment,
 	})
 }
 

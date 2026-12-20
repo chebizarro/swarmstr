@@ -14,25 +14,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
 	"metiq/internal/gateway/methods"
-)
-
-const (
-	gatewayDescriptorPath = "src/gateway/methods/core-descriptors.ts"
-	coreCLIDescriptorPath = "src/cli/program/core-command-descriptors.ts"
-	subCLIDescriptorPath  = "src/cli/program/subcli-descriptors.ts"
-)
-
-var (
-	arrayAssignmentRE = regexp.MustCompile(`=\s*\[`)
-	objectNameRE      = regexp.MustCompile(`name:\s*"([^"]+)"`)
-	tupleNameRE       = regexp.MustCompile(`(?m)^\s*\[\s*"([^"]+)"`)
 )
 
 type descriptor struct {
@@ -52,6 +38,7 @@ type triageConfig struct {
 	Groups            []triageGroup     `json:"groups"`
 	MethodEquivalents map[string]string `json:"method_equivalents"`
 	MethodNotes       map[string]string `json:"method_notes"`
+	MethodCategories  map[string]string `json:"method_categories"`
 }
 
 type triageGroup struct {
@@ -147,6 +134,7 @@ type outputFile struct {
 func main() {
 	var (
 		openclawRoot = flag.String("openclaw-root", "", "path to an OpenClaw checkout")
+		openclawRev  = flag.String("openclaw-rev", "HEAD", "OpenClaw commit or ref to read")
 		repoRoot     = flag.String("repo-root", ".", "path to the swarmstr checkout")
 		check        = flag.Bool("check", false, "verify generated files without writing")
 		gatewayOnly  = flag.Bool("gateway-only", false, "refresh only gateway and core-method snapshots, preserving CLI parity")
@@ -157,81 +145,75 @@ func main() {
 		fatal(errors.New("--openclaw-root is required (or use scripts/refresh-parity.sh)"))
 	}
 
-	files, err := generate(filepath.Clean(*repoRoot), filepath.Clean(*openclawRoot), *gatewayOnly)
+	files, err := generate(filepath.Clean(*repoRoot), filepath.Clean(*openclawRoot), *openclawRev, *gatewayOnly)
 	if err != nil {
 		fatal(err)
 	}
-	for _, file := range files {
-		if *check {
+	if *check {
+		for _, file := range files {
 			current, err := os.ReadFile(file.Path)
 			if err != nil {
-				fatal(fmt.Errorf("read generated file %s: %w", file.Path, err))
+				fatal(err)
 			}
 			if !bytes.Equal(current, file.Data) {
 				fatal(fmt.Errorf("%s is stale; run scripts/refresh-parity.sh", file.Path))
 			}
-			continue
 		}
-		if err := os.WriteFile(file.Path, file.Data, 0o644); err != nil {
-			fatal(fmt.Errorf("write %s: %w", file.Path, err))
-		}
-		fmt.Printf("updated %s\n", file.Path)
+		return
+	}
+	if err := replaceOutputs(files); err != nil {
+		fatal(err)
 	}
 }
 
-func generate(repoRoot, openclawRoot string, gatewayOnly bool) ([]outputFile, error) {
-	gatewayRaw, err := os.ReadFile(filepath.Join(openclawRoot, gatewayDescriptorPath))
-	if err != nil {
-		return nil, fmt.Errorf("read gateway descriptors: %w", err)
+func replaceOutputs(files []outputFile) error {
+	staged := make([]string, 0, len(files))
+	defer func() {
+		for _, path := range staged {
+			os.Remove(path)
+		}
+	}()
+	for _, file := range files {
+		f, err := os.CreateTemp(filepath.Dir(file.Path), ".paritygen-*")
+		if err != nil {
+			return err
+		}
+		staged = append(staged, f.Name())
+		err = f.Chmod(0o644)
+		if err == nil {
+			_, err = f.Write(file.Data)
+		}
+		if err := errors.Join(err, f.Close()); err != nil {
+			return err
+		}
 	}
-	gatewayDescriptors, err := parseDescriptorArray(gatewayRaw, "const CORE_GATEWAY_METHOD_SPECS", true)
-	if err != nil {
-		return nil, fmt.Errorf("parse gateway descriptors: %w", err)
+	for i, file := range files {
+		if err := os.Rename(staged[i], file.Path); err != nil {
+			return err
+		}
+		fmt.Printf("updated %s\n", file.Path)
 	}
+	return nil
+}
 
-	var coreCLI, subCLI []descriptor
-	var coreCLIRaw, subCLIRaw []byte
-	if !gatewayOnly {
-		coreCLIRaw, err = os.ReadFile(filepath.Join(openclawRoot, coreCLIDescriptorPath))
-		if err != nil {
-			return nil, fmt.Errorf("read core CLI descriptors: %w", err)
-		}
-		subCLIRaw, err = os.ReadFile(filepath.Join(openclawRoot, subCLIDescriptorPath))
-		if err != nil {
-			return nil, fmt.Errorf("read sub-CLI descriptors: %w", err)
-		}
-		coreCLI, err = parseDescriptorArray(coreCLIRaw, "const coreCliCommandCatalog", false)
-		if err != nil {
-			return nil, fmt.Errorf("parse core CLI descriptors: %w", err)
-		}
-		subCLI, err = parseDescriptorArray(subCLIRaw, "const subCliCommandCatalog", false)
-		if err != nil {
-			return nil, fmt.Errorf("parse sub-CLI descriptors: %w", err)
-		}
-	}
-
-	revision, capturedAt, err := gitMetadata(openclawRoot)
+func generate(repoRoot, openclawRoot, rev string, gatewayOnly bool) ([]outputFile, error) {
+	src, err := resolveSource(openclawRoot, rev)
 	if err != nil {
 		return nil, err
 	}
-	gatewaySource := sourceMetadata{
-		Project:  "openclaw",
-		Revision: revision,
-		Files: map[string]string{
-			gatewayDescriptorPath: sha256Hex(gatewayRaw),
-		},
+	gatewayDescriptors, gatewaySource, err := src.gateway()
+	if err != nil {
+		return nil, err
 	}
+	var coreCLI, subCLI []descriptor
 	var cliSource sourceMetadata
 	if !gatewayOnly {
-		cliSource = sourceMetadata{
-			Project:  "openclaw",
-			Revision: revision,
-			Files: map[string]string{
-				coreCLIDescriptorPath: sha256Hex(coreCLIRaw),
-				subCLIDescriptorPath:  sha256Hex(subCLIRaw),
-			},
+		coreCLI, subCLI, cliSource, err = src.cli()
+		if err != nil {
+			return nil, err
 		}
 	}
+	capturedAt := src.date
 
 	var triage triageConfig
 	if err := readJSON(filepath.Join(repoRoot, "docs/parity/gateway-triage.json"), &triage); err != nil {
@@ -301,63 +283,6 @@ func generate(repoRoot, openclawRoot string, gatewayOnly bool) ([]outputFile, er
 	return files, nil
 }
 
-func parseDescriptorArray(raw []byte, marker string, advertised bool) ([]descriptor, error) {
-	text := string(raw)
-	markerAt := strings.Index(text, marker)
-	if markerAt < 0 {
-		return nil, fmt.Errorf("marker %q not found", marker)
-	}
-	body := text[markerAt:]
-	start := arrayAssignmentRE.FindStringIndex(body)
-	if start == nil {
-		// CLI catalogs wrap the descriptor array in defineCommandDescriptorCatalog(...).
-		const catalogStart = "defineCommandDescriptorCatalog(["
-		catalogAt := strings.Index(body, catalogStart)
-		if catalogAt < 0 {
-			return nil, fmt.Errorf("descriptor array start not found after %q", marker)
-		}
-		body = body[catalogAt+len(catalogStart):]
-	} else {
-		body = body[start[1]:]
-	}
-	end := strings.Index(body, "] as const")
-	if end < 0 {
-		return nil, fmt.Errorf("descriptor array end not found after %q", marker)
-	}
-	body = body[:end]
-
-	matches := objectNameRE.FindAllStringSubmatchIndex(body, -1)
-	if len(matches) == 0 {
-		// Current gateway catalogs use tuple rows while older gateway and current
-		// CLI catalogs use object descriptors. A tuple name is always the first
-		// string in a top-level row; anchoring at the start of a line avoids
-		// treating strings in policy objects as descriptors.
-		matches = tupleNameRE.FindAllStringSubmatchIndex(body, -1)
-	}
-	if len(matches) == 0 {
-		return nil, fmt.Errorf("no descriptor names found after %q", marker)
-	}
-	seen := map[string]struct{}{}
-	out := make([]descriptor, 0, len(matches))
-	for i, match := range matches {
-		name := body[match[2]:match[3]]
-		if _, ok := seen[name]; ok {
-			return nil, fmt.Errorf("duplicate descriptor %q", name)
-		}
-		seen[name] = struct{}{}
-		chunkEnd := len(body)
-		if i+1 < len(matches) {
-			chunkEnd = matches[i+1][0]
-		}
-		chunk := body[match[0]:chunkEnd]
-		out = append(out, descriptor{
-			Name:       name,
-			Advertised: !advertised || !strings.Contains(chunk, "advertise: false"),
-		})
-	}
-	return out, nil
-}
-
 func preserveGatewayNotes(path string, triage *triageConfig) error {
 	var previous gatewaySnapshot
 	if err := readJSON(path, &previous); err != nil {
@@ -398,7 +323,25 @@ func buildGatewaySnapshot(descriptors []descriptor, source sourceMetadata, captu
 		}
 	}
 
-	supported := stringSet(methods.SupportedMethods())
+	supported := stringSet(methods.WithMeetingTranscriptMethods(methods.SupportedMethods()))
+	defined := make(map[string]bool, len(descriptors))
+	for _, descriptor := range descriptors {
+		defined[descriptor.Name] = true
+	}
+	for method, category := range triage.MethodCategories {
+		if !defined[method] {
+			return gatewaySnapshot{}, nil, fmt.Errorf("stale gateway triage override for %q", method)
+		}
+		if _, ok := validCategories[category]; !ok || category == "implemented-native-equivalent" {
+			return gatewaySnapshot{}, nil, fmt.Errorf("invalid gateway triage override %q for %q", category, method)
+		}
+		if strings.TrimSpace(triage.MethodNotes[method]) == "" {
+			return gatewaySnapshot{}, nil, fmt.Errorf("gateway triage override for %q requires a method note", method)
+		}
+		if _, advertised := supported[method]; advertised && (category == "defer" || category == "accepted-deviation") {
+			return gatewaySnapshot{}, nil, fmt.Errorf("gateway triage override %q is advertised by Metiq", method)
+		}
+	}
 	usedPrefixes := map[string]struct{}{}
 	implemented := map[string]struct{}{}
 	summary := gatewaySummary{
@@ -422,6 +365,9 @@ func buildGatewaySnapshot(descriptors []descriptor, source sourceMetadata, captu
 		status := "missing"
 		metiqMethod := ""
 		triageCategory := group.Category
+		if category := triage.MethodCategories[descriptor.Name]; category != "" {
+			triageCategory = category
+		}
 		if _, ok := supported[descriptor.Name]; ok {
 			status = "implemented"
 			metiqMethod = descriptor.Name
@@ -519,18 +465,6 @@ func buildCLISnapshot(core, sub []descriptor, source sourceMetadata, capturedAt 
 		},
 		Groups: entries,
 	}, nil
-}
-
-func gitMetadata(root string) (revision, capturedAt string, err error) {
-	revisionRaw, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
-	if err != nil {
-		return "", "", fmt.Errorf("resolve OpenClaw revision: %w", err)
-	}
-	dateRaw, err := exec.Command("git", "-C", root, "show", "-s", "--format=%cs", "HEAD").Output()
-	if err != nil {
-		return "", "", fmt.Errorf("resolve OpenClaw revision date: %w", err)
-	}
-	return strings.TrimSpace(string(revisionRaw)), strings.TrimSpace(string(dateRaw)), nil
 }
 
 func readJSON(path string, out any) error {
