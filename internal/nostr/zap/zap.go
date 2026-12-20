@@ -168,7 +168,7 @@ func Send(ctx context.Context, opts SendOpts, lud16, recipientPubkeyHex, noteID 
 	}
 
 	zapReq := nostr.Event{
-		Kind:      9734,
+		Kind:      nostr.KindZapRequest,
 		Content:   comment,
 		CreatedAt: nostr.Timestamp(time.Now().Unix()),
 		Tags:      tags,

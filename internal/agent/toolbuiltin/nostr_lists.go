@@ -219,7 +219,7 @@ func RegisterListTools(tools *agent.ToolRegistry, opts NostrListToolOpts) {
 		// Also publish NIP-09 deletion event.
 		aTag := fmt.Sprintf("%d:%s:%s", kind, pk.Hex(), dtag)
 		delEvt := nostr.Event{
-			Kind:      5,
+			Kind:      nostr.KindDeletion,
 			CreatedAt: nostr.Now(),
 			Tags:      nostr.Tags{{"a", aTag}},
 			Content:   "list deleted",

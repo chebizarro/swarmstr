@@ -264,7 +264,7 @@ func NostrProfileSetTool(opts NostrToolOpts) agent.ToolFunc {
 		// Step 4: Sign and publish.
 		content, _ := json.Marshal(existing)
 		evt := nostr.Event{
-			Kind:      0,
+			Kind:      nostr.KindProfileMetadata,
 			Content:   string(content),
 			CreatedAt: nostr.Timestamp(time.Now().Unix()),
 		}

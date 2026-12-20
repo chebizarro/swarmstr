@@ -119,7 +119,7 @@ func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
 				tags = append(tags, nostr.Tag{"e", id})
 			}
 			evt := nostr.Event{
-				Kind:      5,
+				Kind:      nostr.KindDeletion,
 				CreatedAt: nostr.Now(),
 				Tags:      tags,
 				Content:   reason,
@@ -206,7 +206,7 @@ func RegisterNIPTools(tools *agent.ToolRegistry, opts NostrToolOpts) {
 			tags[0] = append(tags[0], relayHint)
 		}
 		evt := nostr.Event{
-			Kind:      7,
+			Kind:      nostr.KindReaction,
 			CreatedAt: nostr.Now(),
 			Tags:      tags,
 			Content:   content,

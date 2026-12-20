@@ -260,7 +260,7 @@ func (c *Client) makeAuthToken(ctx context.Context, method, rawURL, sha256Hex, m
 	}
 
 	evt := nostr.Event{
-		Kind:      24242, // BUD-11 Blossom auth
+		Kind:      nostr.KindBlobs, // BUD-11 Blossom auth
 		CreatedAt: nostr.Now(),
 		Tags:      tags,
 		Content:   "",

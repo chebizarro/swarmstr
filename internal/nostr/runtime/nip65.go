@@ -596,7 +596,7 @@ func PublishNIP65(ctx context.Context, pool *relaypool.Pool, keyer nostr.Keyer, 
 	}
 
 	evt := nostr.Event{
-		Kind:      10002,
+		Kind:      nostr.KindRelayListMetadata,
 		CreatedAt: nostr.Now(),
 		Tags:      tags,
 		Content:   "",
@@ -646,7 +646,7 @@ func PublishNIP02ContactList(ctx context.Context, pool *relaypool.Pool, keyer no
 	}
 
 	evt := nostr.Event{
-		Kind:      3,
+		Kind:      nostr.KindFollowList,
 		CreatedAt: nostr.Now(),
 		Tags:      tags,
 		Content:   "",
@@ -1052,7 +1052,7 @@ func publishKind10050(ctx context.Context, pool *relaypool.Pool, keyer nostr.Key
 		tags = append(tags, nostr.Tag{"relay", r})
 	}
 	evt := nostr.Event{
-		Kind:      10050,
+		Kind:      nostr.KindDMRelayList,
 		CreatedAt: nostr.Now(),
 		Tags:      tags,
 		Content:   "",
