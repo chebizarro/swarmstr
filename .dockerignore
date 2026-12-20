@@ -50,14 +50,6 @@ prompt-exports/
 node_modules
 **/node_modules
 
-# Script artifacts not needed in build
-scripts/dev/
-scripts/docs-i18n/
-scripts/e2e/
-scripts/repro/
-scripts/pre-commit/
-scripts/shell-helpers/
-
 # Dotenv files (secrets — never bake into image)
 .env
 .env.*
