@@ -64,14 +64,8 @@ jobs:
         with:
           go-version-file: go.mod
       - if: matrix.linux
-        uses: actions/checkout@v4
-        with:
-          repository: chebizarro/nostrc
-          github-server-url: https://github.com
-          ref: e56af6891c4337e0f78ed6327a5d5f6afefbe2de
-          path: dist/nostrc
-          submodules: recursive
-          persist-credentials: false
+        name: Fetch pinned nostrc
+        run: bash scripts/ci/fetch-pinned.sh https://github.com/chebizarro/nostrc e56af6891c4337e0f78ed6327a5d5f6afefbe2de dist/nostrc --submodules
       - if: matrix.linux
         run: |
           sudo apt-get update
@@ -155,14 +149,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/checkout@v4
-        with:
-          repository: chebizarro/nostrc
-          github-server-url: https://github.com
-          ref: e56af6891c4337e0f78ed6327a5d5f6afefbe2de
-          path: dist/nostrc
-          submodules: recursive
-          persist-credentials: false
+      - name: Fetch pinned nostrc
+        run: bash scripts/ci/fetch-pinned.sh https://github.com/chebizarro/nostrc e56af6891c4337e0f78ed6327a5d5f6afefbe2de dist/nostrc --submodules
       - run: RELEASE_NOSTRC_SOURCE="$PWD/dist/nostrc" bash scripts/release/assemble.sh "$RELEASE_REF"
       - uses: actions/upload-artifact@v4
         with:

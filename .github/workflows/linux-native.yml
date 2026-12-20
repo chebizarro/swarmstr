@@ -25,14 +25,7 @@ jobs:
             libportal-dev dbus-x11 xvfb xauth gnome-keyring libqrencode-dev \
             cmake libsecp256k1-dev libwebsockets-dev libssl-dev libcurl4-openssl-dev libnsync-dev libjson-glib-dev
       - name: Check out pinned nostrc
-        uses: actions/checkout@v4
-        with:
-          repository: chebizarro/nostrc
-          github-server-url: https://github.com
-          ref: e56af6891c4337e0f78ed6327a5d5f6afefbe2de
-          path: .ci-nostrc
-          submodules: recursive
-          persist-credentials: false
+        run: bash scripts/ci/fetch-pinned.sh https://github.com/chebizarro/nostrc e56af6891c4337e0f78ed6327a5d5f6afefbe2de .ci-nostrc --submodules
       - name: Build nostrc for relay chat and identity
         run: |
           cmake -S .ci-nostrc -B "$RUNNER_TEMP/nostrc-build" -G Ninja \

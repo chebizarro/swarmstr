@@ -8,7 +8,7 @@
 #  4. Verify the binary exits cleanly with --version
 set -euo pipefail
 
-INSTALL_URL="${METIQ_INSTALL_URL:-https://raw.githubusercontent.com/metiq/metiq/main/scripts/install.sh}"
+INSTALL_URL="${METIQ_INSTALL_URL:-https://raw.githubusercontent.com/chebizarro/swarmstr/master/scripts/install.sh}"
 INSTALL_TAG="${METIQ_INSTALL_TAG:-latest}"
 DRY_RUN="${DRY_RUN:-0}"
 METIQ_INSTALL_SKIP_DOWNLOAD="${METIQ_INSTALL_SKIP_DOWNLOAD:-0}"

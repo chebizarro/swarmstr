@@ -71,8 +71,11 @@ jobs:
 
       - name: Run smoke test container
         run: |
+          # Test this commit's installer, not whatever is published.
           docker run --rm \
             -v /tmp/metiqd-linux-amd64:/usr/local/bin/metiqd:ro \
+            -v "$PWD/scripts/install.sh:/opt/install.sh:ro" \
+            -e METIQ_INSTALL_URL=file:///opt/install.sh \
             -e METIQ_INSTALL_SKIP_DOWNLOAD=1 \
             metiq-install-smoke
 
@@ -107,6 +110,11 @@ jobs:
 
       - name: Run nonroot smoke test container
         run: |
+          # No release is published yet, so install the locally built binary;
+          # the real download path is covered by test-install-sh-local.sh.
           docker run --rm \
             -v /tmp/metiqd-linux-amd64:/tmp/metiqd-linux-amd64:ro \
+            -v "$PWD/scripts/install.sh:/opt/install.sh:ro" \
+            -e METIQ_INSTALL_URL=file:///opt/install.sh \
+            -e METIQ_INSTALL_SKIP_DOWNLOAD=1 \
             metiq-install-smoke-nonroot

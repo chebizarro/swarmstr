@@ -3,7 +3,7 @@
 # Runs as an unprivileged user; the binary should land in $HOME/.local/bin.
 set -euo pipefail
 
-INSTALL_URL="${METIQ_INSTALL_URL:-https://raw.githubusercontent.com/metiq/metiq/main/scripts/install.sh}"
+INSTALL_URL="${METIQ_INSTALL_URL:-https://raw.githubusercontent.com/chebizarro/swarmstr/master/scripts/install.sh}"
 SKIP_DOWNLOAD="${METIQ_INSTALL_SKIP_DOWNLOAD:-0}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 

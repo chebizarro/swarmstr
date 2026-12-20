@@ -31,12 +31,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Checkout FIPS daemon
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ env.FIPS_REPOSITORY }}
-          github-server-url: https://github.com
-          ref: ${{ env.FIPS_REF }}
-          path: fips
+        run: bash scripts/ci/fetch-pinned.sh "https://github.com/$FIPS_REPOSITORY" "$FIPS_REF" fips
 
       - name: Set up Go
         uses: actions/setup-go@v5

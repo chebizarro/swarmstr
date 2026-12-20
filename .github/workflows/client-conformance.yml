@@ -30,14 +30,7 @@ jobs:
       - run: bash scripts/client-conformance.sh "${{ matrix.client }}"
       - name: Check out pinned nostrc for relay chat
         if: matrix.client == 'c'
-        uses: actions/checkout@v4
-        with:
-          repository: chebizarro/nostrc
-          github-server-url: https://github.com
-          ref: e56af6891c4337e0f78ed6327a5d5f6afefbe2de
-          path: .ci-nostrc
-          submodules: recursive
-          persist-credentials: false
+        run: bash scripts/ci/fetch-pinned.sh https://github.com/chebizarro/nostrc e56af6891c4337e0f78ed6327a5d5f6afefbe2de .ci-nostrc --submodules
       - name: Build relay chat dependencies
         if: matrix.client == 'c'
         run: |
