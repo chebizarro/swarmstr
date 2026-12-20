@@ -493,3 +493,48 @@ func TestOpenAIChatProvider_ContextWindowTokensPassedThrough(t *testing.T) {
 		t.Fatalf("expected 16384, got %d", turn.ContextWindowTokens)
 	}
 }
+
+func TestOpenAIChatProvider_StreamSendsAssistantToolCallsFromHistory(t *testing.T) {
+	var capturedBody struct {
+		Messages []struct {
+			Role       string `json:"role"`
+			ToolCallID string `json:"tool_call_id"`
+			ToolCalls  []struct {
+				ID string `json:"id"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	client := &http.Client{Transport: openAIRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(req.Body).Decode(&capturedBody); err != nil {
+			t.Fatalf("decode stream request body: %v", err)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(openAIStreamResponseBody())),
+		}, nil
+	})}
+	provider := &OpenAIChatProvider{BaseURL: "http://localhost:8080/v1", Model: "local-model", Client: client}
+	turn := Turn{
+		UserText: "and now?",
+		History: []ConversationMessage{
+			{Role: "user", Content: "what time is it?"},
+			{Role: "assistant", ToolCalls: []ToolCallRef{{ID: "call-1", Name: "clock", ArgsJSON: "{}"}}},
+			{Role: "tool", ToolCallID: "call-1", Content: "noon"},
+		},
+	}
+	if _, err := provider.Stream(context.Background(), turn, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i, msg := range capturedBody.Messages {
+		if msg.Role != "tool" {
+			continue
+		}
+		if i == 0 || capturedBody.Messages[i-1].Role != "assistant" ||
+			len(capturedBody.Messages[i-1].ToolCalls) != 1 || capturedBody.Messages[i-1].ToolCalls[0].ID != msg.ToolCallID {
+			t.Fatalf("tool result %q is not preceded by its assistant tool call: %+v", msg.ToolCallID, capturedBody.Messages)
+		}
+		return
+	}
+	t.Fatalf("tool result missing from request: %+v", capturedBody.Messages)
+}
