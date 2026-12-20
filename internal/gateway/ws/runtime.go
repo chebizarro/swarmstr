@@ -122,6 +122,10 @@ type RuntimeOptions struct {
 	// to handlers mounted on the same HTTP server, taking precedence over
 	// StaticHandler for their subtrees.
 	ExtraHandlers map[string]http.Handler
+	// ExactMethods admits only Methods and InternalMethodDescriptors, without
+	// the built-in events.* and sessions.* subscription methods. The first-run
+	// onboarding gateway uses it to expose nothing but setup.*.
+	ExactMethods bool
 }
 
 type Runtime struct {
@@ -251,7 +255,7 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 
 	allDescriptors := append([]protocol.MethodDescriptor{}, opts.MethodDescriptors...)
 	allDescriptors = append(allDescriptors, opts.InternalMethodDescriptors...)
-	descriptors, err := buildMethodDescriptors(allDescriptors, opts.Methods)
+	descriptors, err := buildMethodDescriptors(allDescriptors, allowedMethodSet(opts.Methods, opts.ExactMethods))
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +282,7 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		listener:          listener,
 		clients:           map[string]*client{},
 		rateState:         map[string]rateWindow{},
-		allowedMethods:    buildAllowedMethods(allMethods),
+		allowedMethods:    allowedMethodSet(allMethods, opts.ExactMethods),
 		methodDescriptors: descriptors,
 		internalMethods:   internalMethods,
 		chatCoalesce:      map[string]*chatChunkCoalescer{},
@@ -1483,7 +1487,7 @@ func clientIP(remoteAddr string) string {
 	return host
 }
 
-func buildMethodDescriptors(descriptors []protocol.MethodDescriptor, methods []string) (map[string]protocol.MethodDescriptor, error) {
+func buildMethodDescriptors(descriptors []protocol.MethodDescriptor, allowed map[string]struct{}) (map[string]protocol.MethodDescriptor, error) {
 	out := make(map[string]protocol.MethodDescriptor, len(descriptors))
 	if len(descriptors) == 0 {
 		return out, nil
@@ -1516,7 +1520,7 @@ func buildMethodDescriptors(descriptors []protocol.MethodDescriptor, methods []s
 		descriptor.Name = name
 		out[name] = descriptor
 	}
-	for name := range buildAllowedMethods(methods) {
+	for name := range allowed {
 		if _, ok := out[name]; !ok {
 			return nil, fmt.Errorf("gateway method %q is missing a descriptor", name)
 		}
@@ -1675,6 +1679,10 @@ func nonEmpty(value, fallback string) string {
 }
 
 func buildAllowedMethods(methods []string) map[string]struct{} {
+	return allowedMethodSet(methods, false)
+}
+
+func allowedMethodSet(methods []string, exact bool) map[string]struct{} {
 	out := map[string]struct{}{}
 	for _, method := range methods {
 		m := strings.TrimSpace(method)
@@ -1682,6 +1690,9 @@ func buildAllowedMethods(methods []string) map[string]struct{} {
 			continue
 		}
 		out[m] = struct{}{}
+	}
+	if exact {
+		return out
 	}
 	out[MethodEventsList] = struct{}{}
 	out[MethodEventsSubscribe] = struct{}{}
@@ -1701,7 +1712,7 @@ func (r *Runtime) isMethodAllowed(method string) bool {
 	}
 	allowed := r.allowedMethods
 	if len(allowed) == 0 {
-		allowed = buildAllowedMethods(r.opts.Methods)
+		allowed = allowedMethodSet(r.opts.Methods, r.opts.ExactMethods)
 	}
 	_, ok := allowed[m]
 	return ok

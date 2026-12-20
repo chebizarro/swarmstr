@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"strings"
 	"testing"
 
@@ -76,15 +75,5 @@ func TestCompletionGeneratedFromRegistryIncludesSetupCommands(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("completion missing %q: %s", want, out)
 		}
-	}
-}
-
-func TestInteractiveSetupUsesProvidedPath(t *testing.T) {
-	var out bytes.Buffer
-	if err := interactiveSetup(strings.NewReader(""), &out, "/tmp/metiq-config.json"); err != nil {
-		t.Fatalf("interactive setup failed: %v", err)
-	}
-	if !strings.Contains(out.String(), "Using config path: /tmp/metiq-config.json") {
-		t.Fatalf("unexpected setup output: %s", out.String())
 	}
 }

@@ -13,29 +13,27 @@ no npm, no node_modules.
 
 ## Installation methods
 
-### Binary download (recommended)
-
-Download the pre-built binary from GitHub Releases:
+### Install script (recommended)
 
 ```bash
-# Linux x86_64
-curl -fsSL https://github.com/your-org/metiq/releases/latest/download/metiqd-linux-amd64 \
-  -o /usr/local/bin/metiqd && chmod +x /usr/local/bin/metiqd
-
-# Linux ARM64 (Raspberry Pi, AWS Graviton)
-curl -fsSL https://github.com/your-org/metiq/releases/latest/download/metiqd-linux-arm64 \
-  -o /usr/local/bin/metiqd && chmod +x /usr/local/bin/metiqd
-
-# macOS ARM64 (Apple Silicon)
-curl -fsSL https://github.com/your-org/metiq/releases/latest/download/metiqd-darwin-arm64 \
-  -o /usr/local/bin/metiqd && chmod +x /usr/local/bin/metiqd
+curl -fsSL https://raw.githubusercontent.com/chebizarro/swarmstr/master/scripts/install.sh | bash
 ```
 
-### Install script
+The script:
 
-```bash
-curl -fsSL https://metiq.dev/install.sh | bash
-```
+1. detects your platform (Linux or macOS, `amd64` or `arm64`; Rosetta shells get the native arm64 build);
+2. resolves the latest GitHub release, or the tag you pass with `--version vX.Y.Z`;
+3. downloads `metiq-<tag>-<os>-<arch>.tar.gz` and `SHA256SUMS`, verifies the checksum and rejects archives with anything other than flat regular files;
+4. installs `metiq` and `metiqd` into `~/.local/bin` (`--prefix DIR` changes this; it never uses `sudo`);
+5. runs `metiq onboard` on your terminal. Onboarding creates or imports your agent's Nostr identity, sets relays, workspace, model provider and capability advert, verifies them live, activates the configuration and offers to install `metiqd` as a user service (systemd or launchd).
+
+If a `metiqd` service is already installed, the script upgrades the binaries and restarts the service instead of onboarding again.
+
+Useful options: `--no-onboard` (install only), `--no-service` (onboard without the service step), `--base-url URL --version vX.Y.Z` (install from a mirror such as a Blossom/GRASP CI release directory) and `--dry-run`. Without a terminal (CI, provisioning), the script installs and prints the `metiq onboard` command to run later.
+
+Interrupted onboarding can be resumed with `metiq onboard --setup-token <token>`; the token is printed when onboarding stops early.
+
+Windows uses `scripts/install.ps1`.
 
 ### From source
 
@@ -71,10 +69,7 @@ See [Docker](/install/docker) for full setup.
 
 ## After installing
 
-1. Create `~/.metiq/bootstrap.json` with your private key and relays — see [Setup](/start/setup).
-2. Create `~/.metiq/config.json` — see [Configuration](/gateway/configuration).
-3. Start the daemon: `metiqd` or `systemctl start metiqd`. 
-4. Verify: `metiq status`. 
+Run `metiq onboard` (the install script does this for you). It drives `metiqd`'s loopback-only first-run setup: identity, relays, workspace, provider and capability advert, live verification, then activation, and optionally `metiq daemon install`. Hand-written `bootstrap.json` and `config.json` files still work. See [Setup](/start/setup) and [Configuration](/gateway/configuration).
 
 ## Verify installation
 

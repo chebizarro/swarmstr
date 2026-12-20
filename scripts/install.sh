@@ -1,270 +1,235 @@
 #!/usr/bin/env bash
-# metiq installer
-# Usage: curl -fsSL https://metiq.dev/install.sh | bash
-# Or:    curl -fsSL https://metiq.dev/install.sh | bash -s -- --prefix /usr/local
-
+# Install the latest (or a pinned) metiq release for this machine, verify it,
+# and run first-run onboarding.
+#
+#   curl -fsSL https://raw.githubusercontent.com/chebizarro/swarmstr/master/scripts/install.sh | bash
+#   bash install.sh --version v1.2.3 --prefix ~/.local --no-onboard
+#
+# Release contract (scripts/release/README.md): each release publishes
+# metiq-<tag>-<os>-<arch>.tar.gz (flat archive with `metiq` and `metiqd`) and
+# a SHA256SUMS file. Supported: linux/darwin × amd64/arm64. Windows uses
+# scripts/install.ps1.
+#
+# Options (environment equivalents in parentheses):
+#   --version TAG     release tag, e.g. v1.2.3 (METIQ_VERSION; default: latest)
+#   --prefix DIR      install root; binaries go to DIR/bin (METIQ_PREFIX; default: ~/.local)
+#   --base-url URL    directory holding the release assets, e.g. a Blossom/GRASP
+#                     mirror; requires --version (METIQ_RELEASE_BASE_URL)
+#   --repo OWNER/NAME GitHub repository (METIQ_GITHUB_REPO; default: chebizarro/swarmstr)
+#   --no-onboard      skip `metiq onboard` (METIQ_NO_ONBOARD=1)
+#   --no-service      onboard without offering the OS service (METIQ_NO_SERVICE=1)
+#   --dry-run         print the plan; no network, writes or service changes (DRY_RUN=1)
 set -euo pipefail
 
-# ── Colours ───────────────────────────────────────────────────────────────────
-ACCENT='\033[38;2;100;180;255m'   # nostr-blue
-SUCCESS='\033[38;2;0;229;180m'    # teal
-WARN='\033[38;2;255;176;32m'      # amber
-ERR='\033[38;2;230;57;70m'        # red
-MUTED='\033[38;2;90;100;128m'     # dim
-NC='\033[0m'
+REPO="${METIQ_GITHUB_REPO:-chebizarro/swarmstr}"
+VERSION="${METIQ_VERSION:-}"
+PREFIX="${METIQ_PREFIX:-${PREFIX:-$HOME/.local}}"
+BASE_URL="${METIQ_RELEASE_BASE_URL:-}"
+NO_ONBOARD="${METIQ_NO_ONBOARD:-0}"
+NO_SERVICE="${METIQ_NO_SERVICE:-0}"
+DRY_RUN="${DRY_RUN:-0}"
 
-info()    { printf "${MUTED}·${NC} %s\n" "$*"; }
-success() { printf "${SUCCESS}✓${NC} %s\n" "$*"; }
-warn()    { printf "${WARN}!${NC} %s\n" "$*" >&2; }
-error()   { printf "${ERR}✗${NC} %s\n" "$*" >&2; }
-banner()  {
-  printf "\n"
-  printf "${ACCENT}  ⚡ metiq installer${NC}\n"
-  printf "${MUTED}  Nostr-native AI agent daemon.${NC}\n"
-  printf "\n"
+say()  { printf '==> %s\n' "$*"; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
+die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Install the latest (or a pinned) metiq release, verify it, and run onboarding.
+
+Usage: install.sh [--version vX.Y.Z] [--prefix DIR] [--base-url URL]
+                  [--repo OWNER/NAME] [--no-onboard] [--no-service] [--dry-run]
+
+  --version TAG     release tag (METIQ_VERSION; default: latest GitHub release)
+  --prefix DIR      binaries go to DIR/bin (METIQ_PREFIX; default: ~/.local)
+  --base-url URL    asset directory of a mirror, e.g. Blossom; needs --version
+  --repo OWNER/NAME GitHub repository (METIQ_GITHUB_REPO)
+  --no-onboard      skip `metiq onboard` (METIQ_NO_ONBOARD=1)
+  --no-service      do not offer the OS service during onboarding (METIQ_NO_SERVICE=1)
+  --dry-run         print the plan only (DRY_RUN=1)
+EOF
 }
 
-# ── Defaults ──────────────────────────────────────────────────────────────────
-PREFIX="${PREFIX:-}"
-TAG="${TAG:-latest}"
-INSTALL_SYSTEMD="${INSTALL_SYSTEMD:-auto}"   # auto | yes | no
-GITHUB_REPO="${GITHUB_REPO:-metiq/metiq}"
-CONFIG_DIR="${HOME}/.metiq"
-DRY_RUN="${DRY_RUN:-}"
-
-# ── Arg parse ─────────────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --prefix)       PREFIX="$2"; shift 2 ;;
-    --prefix=*)     PREFIX="${1#*=}"; shift ;;
-    --tag)          TAG="$2"; shift 2 ;;
-    --tag=*)        TAG="${1#*=}"; shift ;;
-    --no-systemd)   INSTALL_SYSTEMD=no; shift ;;
-    --systemd)      INSTALL_SYSTEMD=yes; shift ;;
-    --dry-run)      DRY_RUN=1; shift ;;
-    -h|--help)
-      echo "Usage: install.sh [--prefix DIR] [--tag TAG] [--no-systemd] [--dry-run]"
-      exit 0
-      ;;
-    *) warn "Unknown option: $1"; shift ;;
+    --version|--tag) VERSION="${2:?--version needs a value}"; shift 2 ;;
+    --version=*|--tag=*) VERSION="${1#*=}"; shift ;;
+    --prefix) PREFIX="${2:?--prefix needs a value}"; shift 2 ;;
+    --prefix=*) PREFIX="${1#*=}"; shift ;;
+    --base-url) BASE_URL="${2:?--base-url needs a value}"; shift 2 ;;
+    --base-url=*) BASE_URL="${1#*=}"; shift ;;
+    --repo) REPO="${2:?--repo needs a value}"; shift 2 ;;
+    --repo=*) REPO="${1#*=}"; shift ;;
+    --no-onboard) NO_ONBOARD=1; shift ;;
+    --no-service) NO_SERVICE=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown option: $1 (see --help)" ;;
   esac
 done
 
-banner
+# ---- helpers ----------------------------------------------------------------
 
-# ── Platform detection ────────────────────────────────────────────────────────
-OS="$(uname -s)"
-ARCH="$(uname -m)"
-
-case "$OS" in
-  Linux)   GOOS=linux ;;
-  Darwin)  GOOS=darwin ;;
-  *)       error "Unsupported OS: $OS"; exit 1 ;;
-esac
-
-case "$ARCH" in
-  x86_64|amd64)  GOARCH=amd64 ;;
-  arm64|aarch64) GOARCH=arm64 ;;
-  armv7l)        GOARCH=arm ;;
-  *)             error "Unsupported architecture: $ARCH"; exit 1 ;;
-esac
-
-success "Detected: ${GOOS}/${GOARCH}"
-
-# ── Resolve install prefix ────────────────────────────────────────────────────
-if [[ -z "$PREFIX" ]]; then
-  if [[ "$GOOS" == "darwin" ]] && command -v brew &>/dev/null; then
-    PREFIX="$(brew --prefix)"
-    info "Using Homebrew prefix: $PREFIX"
-  elif [[ -w /usr/local/bin ]]; then
-    PREFIX=/usr/local
-  else
-    PREFIX="${HOME}/.local"
-    mkdir -p "${PREFIX}/bin"
+detect_platform() {
+  local os arch
+  case "$(uname -s)" in
+    Linux)  os=linux ;;
+    Darwin) os=darwin ;;
+    MINGW*|MSYS*|CYGWIN*) die "Windows: use scripts/install.ps1 from PowerShell" ;;
+    *) die "unsupported operating system: $(uname -s)" ;;
+  esac
+  case "$(uname -m)" in
+    x86_64|amd64)  arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) die "unsupported CPU architecture: $(uname -m)" ;;
+  esac
+  # An x86_64 shell under Rosetta still gets the native arm64 build.
+  if [[ $os == darwin && $arch == amd64 && "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" == 1 ]]; then
+    arch=arm64
   fi
-fi
-BIN_DIR="${PREFIX}/bin"
-
-# ── Resolve download URL ──────────────────────────────────────────────────────
-resolve_url() {
-  local tag="$1"
-  if [[ "$tag" == "latest" ]]; then
-    # Query GitHub releases API for latest
-    local api_url="https://api.github.com/repos/${GITHUB_REPO}/releases/latest"
-    if command -v curl &>/dev/null; then
-      tag=$(curl -fsSL "$api_url" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')
-    elif command -v wget &>/dev/null; then
-      tag=$(wget -qO- "$api_url" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')
-    else
-      error "curl or wget is required"
-      exit 1
-    fi
-    [[ -z "$tag" ]] && { error "Could not determine latest release tag"; exit 1; }
-    info "Resolved latest tag: $tag"
-  fi
-  echo "https://github.com/${GITHUB_REPO}/releases/download/${tag}/metiqd-${GOOS}-${GOARCH}"
+  printf '%s-%s\n' "$os" "$arch"
 }
 
-DOWNLOAD_URL="$(resolve_url "$TAG")"
-info "Download URL: $DOWNLOAD_URL"
+need() { command -v "$1" >/dev/null 2>&1 || die "required tool not found: $1"; }
 
-# ── Download ──────────────────────────────────────────────────────────────────
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-TMP_BIN="${TMP_DIR}/metiqd"
-
-if [[ -n "$DRY_RUN" ]]; then
-  info "[DRY RUN] Would download: $DOWNLOAD_URL → ${BIN_DIR}/metiqd"
-else
-  info "Downloading metiqd …"
-  if command -v curl &>/dev/null; then
-    curl -fsSL --progress-bar "$DOWNLOAD_URL" -o "$TMP_BIN"
-  elif command -v wget &>/dev/null; then
-    wget -q --show-progress "$DOWNLOAD_URL" -O "$TMP_BIN"
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
   else
-    error "curl or wget is required"
-    exit 1
+    die "need sha256sum or shasum to verify downloads"
   fi
-  chmod +x "$TMP_BIN"
-  success "Downloaded"
-fi
-
-# ── Install binary ────────────────────────────────────────────────────────────
-if [[ -n "$DRY_RUN" ]]; then
-  info "[DRY RUN] Would install to: ${BIN_DIR}/metiqd"
-else
-  mkdir -p "$BIN_DIR"
-  if [[ -w "$BIN_DIR" ]]; then
-    mv "$TMP_BIN" "${BIN_DIR}/metiqd"
-  else
-    sudo mv "$TMP_BIN" "${BIN_DIR}/metiqd"
-  fi
-  success "Installed to ${BIN_DIR}/metiqd"
-fi
-
-# ── Create config dir ─────────────────────────────────────────────────────────
-ENV_FILE="${CONFIG_DIR}/.env"
-if [[ -n "$DRY_RUN" ]]; then
-  info "[DRY RUN] Would create config dir: $CONFIG_DIR"
-elif [[ ! -d "$CONFIG_DIR" ]]; then
-  mkdir -p "$CONFIG_DIR"
-  success "Created config dir: $CONFIG_DIR"
-fi
-
-if [[ -z "$DRY_RUN" && ! -f "$ENV_FILE" ]]; then
-  cat > "$ENV_FILE" <<'EOF'
-# metiq environment configuration
-# Copy the relevant keys and fill in your values.
-
-# ── Nostr ─────────────────────────────────────────────────────────────────────
-# Your agent's Nostr private key (hex or nsec bech32)
-#METIQ_NOSTR_KEY=
-
-# Relay URLs (comma-separated)
-#METIQ_NOSTR_RELAYS=wss://<relay-1>,wss://<relay-2>,wss://<relay-3>
-
-# ── LLM providers ─────────────────────────────────────────────────────────────
-#ANTHROPIC_API_KEY=
-#OPENAI_API_KEY=
-#GEMINI_API_KEY=
-#XAI_API_KEY=
-#GROQ_API_KEY=
-#MISTRAL_API_KEY=
-#OPENROUTER_API_KEY=
-#TOGETHER_API_KEY=
-
-# Default model (e.g. claude-sonnet-4-5, gpt-4o, gemini-2.0-flash, grok-3)
-#METIQ_DEFAULT_MODEL=claude-sonnet-4-5
-
-# ── Browser sandbox (optional) ────────────────────────────────────────────────
-# URL of a running Playwright proxy (see scripts/docker/)
-#METIQ_BROWSER_URL=http://localhost:3500
-
-# ── Skills ───────────────────────────────────────────────────────────────────
-# Override location of managed (user-installed) skills
-#METIQ_MANAGED_SKILLS_DIR=${HOME}/.metiq/skills
-EOF
-  success "Created ${ENV_FILE}"
-fi
-
-# ── Systemd user service (Linux only) ─────────────────────────────────────────
-install_systemd() {
-  local service_dir="${HOME}/.config/systemd/user"
-  local unit_src
-  unit_src="$(dirname "$0")/systemd/metiqd.service"
-
-  if [[ ! -f "$unit_src" ]]; then
-    # inline the unit if the scripts/ tree isn't alongside the installer
-    unit_src="${TMP_DIR}/metiqd.service"
-    cat > "$unit_src" <<EOF
-[Unit]
-Description=metiq daemon
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-EnvironmentFile=%h/.metiq/.env
-ExecStart=${BIN_DIR}/metiqd
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-EOF
-  fi
-
-  mkdir -p "$service_dir"
-  cp "$unit_src" "${service_dir}/metiqd.service"
-  systemctl --user daemon-reload
-  systemctl --user enable --now metiqd.service
-  success "Systemd user service installed and started"
 }
 
-if [[ "$GOOS" == "linux" ]]; then
-  case "$INSTALL_SYSTEMD" in
-    yes)
-      if [[ -n "$DRY_RUN" ]]; then
-        info "[DRY RUN] Would install systemd user service"
-      else
-        install_systemd
-      fi
-      ;;
-    no)
-      info "Skipping systemd service (--no-systemd)"
-      ;;
-    auto)
-      if command -v systemctl &>/dev/null && systemctl --user show-environment &>/dev/null 2>&1; then
-        if [[ -n "$DRY_RUN" ]]; then
-          info "[DRY RUN] Would install systemd user service (auto-detected)"
-        else
-          install_systemd
-        fi
-      else
-        info "systemd not available, skipping service setup"
-      fi
-      ;;
-  esac
+# file:// is accepted so mirrors and CI fixtures can be local directories.
+fetch() { curl --proto '=https,file' --tlsv1.2 -fsSL --retry 3 -o "$2" "$1"; }
+
+resolve_latest() {
+  local api="https://api.github.com/repos/$REPO/releases/latest" body tag
+  body="$(curl --proto '=https' --tlsv1.2 -fsSL -H 'Accept: application/vnd.github+json' "$api")" \
+    || die "could not query $api (no published release yet? pass --version)"
+  tag="$(printf '%s\n' "$body" | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+  [[ -n $tag ]] || die "latest release of $REPO has no tag_name"
+  printf '%s\n' "$tag"
+}
+
+# Reject anything but flat regular files before extracting.
+check_archive() {
+  local verbose names entry
+  verbose="$(tar -tvzf "$1")" || die "archive is not a readable tar.gz"
+  names="$(tar -tzf "$1")" || die "archive is not a readable tar.gz"
+  [[ -n $names ]] || die "archive is empty"
+  while IFS= read -r entry; do
+    [[ -z $entry || ${entry:0:1} == - ]] || die "archive contains a non-regular entry: $entry"
+  done <<< "$verbose"
+  while IFS= read -r entry; do
+    case "$entry" in
+      ""|*/*|.*|*..*) die "archive contains an unsafe path: $entry" ;;
+    esac
+  done <<< "$names"
+}
+
+# ---- plan -------------------------------------------------------------------
+
+PLATFORM="$(detect_platform)"
+BIN_DIR="$PREFIX/bin"
+if [[ -n $BASE_URL && -z $VERSION ]]; then
+  die "--base-url requires --version (mirrors have no 'latest')"
 fi
 
-# ── PATH hint ─────────────────────────────────────────────────────────────────
-if [[ ":$PATH:" != *":${BIN_DIR}:"* ]]; then
-  warn "${BIN_DIR} is not in your PATH."
-  case "$SHELL" in
-    */zsh)  printf "  Add to ~/.zshrc:   ${MUTED}export PATH=\"%s:\$PATH\"${NC}\n" "$BIN_DIR" ;;
-    */fish) printf "  Add to config:    ${MUTED}fish_add_path %s${NC}\n" "$BIN_DIR" ;;
-    *)      printf "  Add to ~/.bashrc:  ${MUTED}export PATH=\"%s:\$PATH\"${NC}\n" "$BIN_DIR" ;;
-  esac
+if [[ $DRY_RUN == 1 ]]; then
+  say "dry run: no downloads, writes or service changes"
+  echo "  platform:  $PLATFORM"
+  echo "  release:   ${VERSION:-latest from github.com/$REPO}"
+  echo "  source:    ${BASE_URL:-https://github.com/$REPO/releases/download/<tag>}"
+  echo "  asset:     metiq-${VERSION:-<tag>}-$PLATFORM.tar.gz (+ SHA256SUMS)"
+  echo "  install:   $BIN_DIR/metiq, $BIN_DIR/metiqd"
+  if [[ $NO_ONBOARD == 1 ]]; then echo "  onboard:   skipped"; else echo "  onboard:   metiq onboard (interactive terminal only)"; fi
+  exit 0
 fi
 
-printf "\n"
-printf "${ACCENT}⚡ metiq installed!${NC}\n"
-printf "\n"
-info "Config:  ${CONFIG_DIR}/.env"
-info "Binary:  ${BIN_DIR}/metiqd"
-printf "\n"
-info "Next steps:"
-info "  1. Edit ${CONFIG_DIR}/.env and add your Nostr key + API keys"
-info "  2. Run: metiqd"
-info "  3. Send a DM on Nostr to your agent's pubkey"
-printf "\n"
+need curl
+need tar
+[[ -n $VERSION ]] || { say "Resolving latest release of $REPO"; VERSION="$(resolve_latest)"; }
+[[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "release tag must look like vX.Y.Z, got: $VERSION"
+[[ -n $BASE_URL ]] || BASE_URL="https://github.com/$REPO/releases/download/$VERSION"
+BASE_URL="${BASE_URL%/}"
+ASSET="metiq-$VERSION-$PLATFORM.tar.gz"
+
+# ---- download and verify ----------------------------------------------------
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/metiq-install.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+say "Downloading $ASSET"
+fetch "$BASE_URL/$ASSET" "$WORK/$ASSET" || die "download failed: $BASE_URL/$ASSET"
+fetch "$BASE_URL/SHA256SUMS" "$WORK/SHA256SUMS" || die "download failed: $BASE_URL/SHA256SUMS"
+
+expected="$(awk -v n="$ASSET" '$2 == n || $2 == "*" n { print $1; exit }' "$WORK/SHA256SUMS")"
+[[ $expected =~ ^[0-9a-f]{64}$ ]] || die "SHA256SUMS has no entry for $ASSET"
+actual="$(sha256_of "$WORK/$ASSET")"
+[[ $actual == "$expected" ]] || die "checksum mismatch for $ASSET (expected $expected, got $actual)"
+say "Checksum verified"
+
+check_archive "$WORK/$ASSET"
+mkdir "$WORK/x"
+tar -xzf "$WORK/$ASSET" -C "$WORK/x"
+for bin in metiq metiqd; do
+  [[ -f "$WORK/x/$bin" ]] || die "archive is missing $bin"
+  chmod 0755 "$WORK/x/$bin"
+done
+"$WORK/x/metiq" version >/dev/null 2>&1 || die "downloaded metiq does not run on this machine"
+
+# ---- install ----------------------------------------------------------------
+
+mkdir -p "$BIN_DIR"
+[[ -w $BIN_DIR ]] || die "$BIN_DIR is not writable; choose another --prefix (this installer never uses sudo)"
+for bin in metiq metiqd; do
+  # Same-directory rename keeps each switch atomic for running shells/services.
+  cp "$WORK/x/$bin" "$BIN_DIR/.$bin.new"
+  mv -f "$BIN_DIR/.$bin.new" "$BIN_DIR/$bin"
+done
+say "Installed metiq $VERSION to $BIN_DIR"
+
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) warn "$BIN_DIR is not on PATH; add: export PATH=\"$BIN_DIR:\$PATH\"" ;;
+esac
+# An older install elsewhere (e.g. /usr/local/bin from the legacy installer)
+# would shadow this one or keep serving an existing service.
+for bin in metiq metiqd; do
+  found="$(command -v "$bin" 2>/dev/null || true)"
+  if [[ -n $found && $found != "$BIN_DIR/$bin" ]]; then
+    warn "another $bin is first on PATH: $found (remove it or reinstall with --prefix $(dirname "$(dirname "$found")"))"
+  fi
+done
+
+METIQ="$BIN_DIR/metiq"
+
+# An upgrade restarts an existing service and leaves configuration alone.
+service_state="$("$METIQ" daemon --service --json status 2>/dev/null \
+  | sed -n 's/.*"state":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 || true)"
+if [[ -n $service_state && $service_state != not-installed ]]; then
+  say "Restarting the existing metiqd service"
+  "$METIQ" daemon --service restart || warn "service restart failed; run: metiq daemon --service restart"
+  exit 0
+fi
+
+# ---- onboarding -------------------------------------------------------------
+
+if [[ $NO_ONBOARD == 1 ]]; then
+  say "Skipping onboarding. Run it later with: $METIQ onboard"
+  exit 0
+fi
+onboard_args=(onboard --metiqd "$BIN_DIR/metiqd")
+if [[ $NO_SERVICE == 1 ]]; then onboard_args+=(--no-service); fi
+# `curl | bash` consumes stdin, so prompts read from the controlling terminal.
+if ! { : </dev/tty; } 2>/dev/null; then
+  say "No interactive terminal; run onboarding later with: $METIQ onboard"
+  exit 0
+fi
+say "Starting onboarding"
+rm -rf "$WORK"
+trap - EXIT
+exec "$METIQ" "${onboard_args[@]}" </dev/tty

@@ -144,7 +144,7 @@ func TestInternalMethodDescriptorIsDispatchableButNotAdvertised(t *testing.T) {
 func TestCoreMethodDescriptorsSatisfyRuntimeRegistry(t *testing.T) {
 	names := append([]string{}, methods.SupportedMethods()...)
 	names = append(names, MethodEventsList, MethodEventsSubscribe, MethodEventsUnsubscribe)
-	if _, err := buildMethodDescriptors(methods.MethodDescriptors(names), names); err != nil {
+	if _, err := buildMethodDescriptors(methods.MethodDescriptors(names), buildAllowedMethods(names)); err != nil {
 		t.Fatalf("production descriptor catalog rejected: %v", err)
 	}
 }
@@ -155,14 +155,14 @@ func TestBuildMethodDescriptorsRequiresCompleteValidMetadata(t *testing.T) {
 	for name := range allNames {
 		descriptors = append(descriptors, protocol.MethodDescriptor{Name: name, Scope: protocol.MethodScopeOperatorRead})
 	}
-	if _, err := buildMethodDescriptors(descriptors, []string{"status"}); err != nil {
+	if _, err := buildMethodDescriptors(descriptors, buildAllowedMethods([]string{"status"})); err != nil {
 		t.Fatalf("complete descriptors rejected: %v", err)
 	}
-	if _, err := buildMethodDescriptors(descriptors[:len(descriptors)-1], []string{"status"}); err == nil {
+	if _, err := buildMethodDescriptors(descriptors[:len(descriptors)-1], buildAllowedMethods([]string{"status"})); err == nil {
 		t.Fatal("missing descriptor should fail")
 	}
 	descriptors[0].Scope = "invalid"
-	if _, err := buildMethodDescriptors(descriptors, []string{"status"}); err == nil {
+	if _, err := buildMethodDescriptors(descriptors, buildAllowedMethods([]string{"status"})); err == nil {
 		t.Fatal("invalid descriptor scope should fail")
 	}
 }
@@ -207,5 +207,38 @@ func TestPluginApprovalFanoutRequiresApprovalsScope(t *testing.T) {
 				t.Fatalf("missing %s", event)
 			}
 		}
+	}
+}
+
+// The first-run onboarding gateway exposes only setup.* and must start without
+// descriptors for the built-in subscription methods (regression: it refused to
+// start with "events.subscribe is missing a descriptor").
+func TestExactMethodsRuntimeStartsWithOnlyListedMethods(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	names := []string{methods.MethodSetupDetect, methods.MethodSetupActivate}
+	r, err := Start(ctx, RuntimeOptions{
+		Addr:              "127.0.0.1:0",
+		Methods:           names,
+		MethodDescriptors: methods.MethodDescriptors(names),
+		ExactMethods:      true,
+	})
+	if err != nil {
+		t.Fatalf("start exact-method runtime: %v", err)
+	}
+	if !r.isMethodAllowed(methods.MethodSetupDetect) {
+		t.Fatal("listed method not dispatchable")
+	}
+	for _, builtin := range []string{MethodEventsSubscribe, MethodEventsList, MethodSessionsSubscribe} {
+		if r.isMethodAllowed(builtin) {
+			t.Fatalf("built-in %q admitted on an exact-method runtime", builtin)
+		}
+	}
+	if _, err := Start(ctx, RuntimeOptions{
+		Addr:              "127.0.0.1:0",
+		Methods:           names,
+		MethodDescriptors: methods.MethodDescriptors(names),
+	}); err == nil {
+		t.Fatal("non-exact runtime must still require built-in descriptors")
 	}
 }

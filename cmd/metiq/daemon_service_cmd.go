@@ -36,7 +36,7 @@ func runDaemonCommand(args []string, out, diagnostics io.Writer, newBackend func
 	var spec daemonservice.Spec
 	var useService, asJSON bool
 	fs.BoolVar(&useService, "service", false, "use the OS service instead of the manual daemon")
-	fs.BoolVar(&asJSON, "json", false, "emit one structured JSON result")
+	fs.BoolVar(&asJSON, "json", jsonFlagDefault(), "emit one structured JSON result")
 	fs.BoolVar(&spec.ReconcileLegacy, "reconcile-legacy", false, "back up and replace a recognized stopped legacy systemd unit")
 	fs.StringVar(&spec.Identity, "service-identity", "", `Windows virtual account (NT SERVICE\Metiqd)`)
 	fs.StringVar(&spec.StateHome, "state-home", "", "explicit Windows service home (state lives in its .metiq subdirectory)")

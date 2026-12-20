@@ -139,6 +139,7 @@ func runFirstRunOnboarding(bootstrapPath, configPath, addrOverride, tokenOverrid
 		Path:              wsPath,
 		Token:             gatewayToken,
 		Methods:           onboardingMethodNames,
+		ExactMethods:      true,
 		MethodDescriptors: methods.MethodDescriptors(onboardingMethodNames),
 		Version:           version,
 		HandleRequest: func(callCtx context.Context, req gatewayprotocol.RequestFrame) (any, *gatewayprotocol.ErrorShape) {

@@ -1,10 +1,7 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
-	"io"
-	"os"
 	"sort"
 	"strings"
 
@@ -80,7 +77,7 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	addLazy(cliCommand{Name: "config", Summary: "config management", Group: "Config"}, runConfig)
 	addLazy(cliCommand{Name: "lists", Aliases: []string{"list"}, Summary: "runtime list docs", Group: "Config"}, runLists)
 	addLazy(cliCommand{Name: "setup", Summary: "interactive first-run setup", Group: "Config"}, runInteractiveSetup)
-	addLazy(cliCommand{Name: "onboard", Summary: "guided onboarding checklist", Group: "Config"}, runInteractiveSetup)
+	addLazy(cliCommand{Name: "onboard", Summary: "guided first-run onboarding (identity, relays, provider, service)", Group: "Config"}, runInteractiveSetup)
 	addLazy(cliCommand{Name: "configure", Summary: "guided configuration flow", Group: "Config"}, runInteractiveSetup)
 
 	addLazy(cliCommand{Name: "secrets", Summary: "secret management", Group: "Secrets"}, runSecrets)
@@ -469,40 +466,5 @@ func runBootstrapCheck(bootstrapPath string, _ []string) error {
 	}
 	fmt.Printf("bootstrap ok: relays=%d state_kind=%d transcript_kind=%d\n",
 		len(cfg.Relays), cfg.EffectiveStateKind(), cfg.EffectiveTranscriptKind())
-	return nil
-}
-
-func runInteractiveSetup(args []string) error {
-	in := os.Stdin
-	out := os.Stdout
-	path := ""
-	if len(args) >= 2 && args[0] == "--path" {
-		path = args[1]
-	}
-	return interactiveSetup(in, out, path)
-}
-
-func interactiveSetup(in io.Reader, out io.Writer, path string) error {
-	reader := bufio.NewReader(in)
-	fmt.Fprintln(out, "Metiq setup")
-	if strings.TrimSpace(path) == "" {
-		def, err := config.DefaultConfigPath()
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "Config path [%s]: ", def)
-		line, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return err
-		}
-		path = strings.TrimSpace(line)
-		if path == "" {
-			path = def
-		}
-	}
-	fmt.Fprintf(out, "Using config path: %s\n", path)
-	fmt.Fprintln(out, "Next steps:")
-	fmt.Fprintln(out, "  1. Run `metiq config validate --path <path>` to verify configuration.")
-	fmt.Fprintln(out, "  2. Run `metiq daemon start --bootstrap <path>` when ready.")
 	return nil
 }

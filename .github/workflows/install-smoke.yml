@@ -6,6 +6,8 @@ on:
       - master
     paths:
       - "scripts/install.sh"
+      - "scripts/test-install-sh-local.sh"
+      - "cmd/metiq/onboard_cmd.go"
       - "scripts/docker/install-sh-smoke/**"
       - "scripts/docker/install-sh-common/**"
       - ".github/workflows/install-smoke.yml"
@@ -47,6 +49,9 @@ jobs:
         run: |
           DRY_RUN=1 bash scripts/install.sh
           echo "install.sh dry-run passed"
+
+      - name: Install from a local 8.2 release fixture (checksum, archive safety, onboarding handoff)
+        run: bash scripts/test-install-sh-local.sh
 
       - name: Validate install.sh syntax (shellcheck)
         run: |
