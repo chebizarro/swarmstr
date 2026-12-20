@@ -185,8 +185,8 @@ See the [GRASP release runbook](../../docs/release/grasp-ci.md) for provider
 requirements and the pure stable-tag mechanism used by these workflows.
 
 The nostrc lock was generated from the local Git commit
-`2c11af4cdc8c541fc45e2f464dbd907b090cff80` including submodules. The
+`a69c848d4c09187daa216c010d587ed0c39cee93` including submodules. The
 checked-in input and lock point to HTTPS at the same revision and NAR hash.
 CI can fetch it once that commit is published on the nostrc remote. Until
 then, local Nix verification can use `--no-write-lock-file --override-input
-nostrc 'git+file:///absolute/path/to/nostrc?rev=2c11af4cdc8c541fc45e2f464dbd907b090cff80&submodules=1'`.
+nostrc 'git+file:///absolute/path/to/nostrc?rev=a69c848d4c09187daa216c010d587ed0c39cee93&submodules=1'`.

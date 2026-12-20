@@ -2,7 +2,7 @@
   description = "Metiq Go release candidates";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/0e2dde18830097658f3ca17be8bc44da96460bc5";
-  inputs.nostrc.url = "git+https://github.com/chebizarro/nostrc?rev=2c11af4cdc8c541fc45e2f464dbd907b090cff80&submodules=1";
+  inputs.nostrc.url = "git+https://github.com/chebizarro/nostrc?rev=a69c848d4c09187daa216c010d587ed0c39cee93&submodules=1";
   # Keep the static relay library and GTK consumers on one dependency set.
   inputs.nostrc.inputs.nixpkgs.follows = "nixpkgs";
 

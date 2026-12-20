@@ -10,7 +10,7 @@ of this workflow.
 
 ## Prerequisites
 
-- Publish nostrc commit `2c11af4c` and its pinned recursive submodules so the
+- Publish nostrc commit `a69c848d` and its pinned recursive submodules so the
   committed flake lock is fetchable on a fresh provider.
 - Announce the metiq repo on the GRASP host via NIP-34 (kind 30617). Configure
   the repository relay hint so providers can read the exact 3063 events there;

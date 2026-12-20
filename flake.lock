@@ -42,16 +42,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797737391,
-        "narHash": "sha256-Z95YB8cRCZ045kmO4zBL9V3M7qKRwHP6WIR/9EOqc2o=",
-        "rev": "2c11af4cdc8c541fc45e2f464dbd907b090cff80",
-        "revCount": 7304,
+        "lastModified": 1797752814,
+        "narHash": "sha256-8JF+qQhyjMwiW1wwUtfrJ18k2qNq1j9OUWntoeKSQD0=",
+        "rev": "a69c848d4c09187daa216c010d587ed0c39cee93",
+        "revCount": 7306,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/chebizarro/nostrc"
       },
       "original": {
-        "rev": "2c11af4cdc8c541fc45e2f464dbd907b090cff80",
+        "rev": "a69c848d4c09187daa216c010d587ed0c39cee93",
         "submodules": true,
         "type": "git",
         "url": "https://github.com/chebizarro/nostrc"
