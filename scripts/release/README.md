@@ -101,3 +101,54 @@ Release-manifest signatures cover all platforms, including Linux. The release
 owner, key provisioning, signed manifest, appcast, publication gate and
 installer/updater remain 8.3/8.4 work. No candidate here is promoted to
 `latest` or installed by these scripts.
+
+## Nix Go release candidates (GRASP CI)
+
+Nix owns the build graph. On `x86_64-linux`, `nix build --no-link .#release-go`
+builds six `metiq-<tag>-<os>-<arch>` archives (Linux and Darwin `.tar.gz`,
+Windows `.zip`; amd64 and arm64 each), four
+`metiq-<tag>-image-<default|slim>-linux-<amd64|arm64>.tar.gz` Docker-loadable
+archives, and a `SHA256SUMS` covering all ten files. The individual outputs are
+`go-<os>-<arch>`, `archive-<os>-<arch>`, and
+`image-<default|slim>-linux-<arch>`. On Linux and Darwin, native `default`
+contains both executables; `metiq` and `metiqd` expose them separately. No GTK,
+DEB, RPM, macOS app/DMG, signing, or publication is included. Those producers
+can join the graph separately without changing the Go archive contract.
+
+`nix flake check -L` on x86_64 Linux runs the offline Go vet/unit checks, compares
+the archive names against the Python release matrix, executes both extracted
+Linux amd64 binaries to check their stamps, and checks the executable format and
+architecture of both binaries in each archive. Use a Nix runner with sandboxing
+enabled for network isolation. The exact pinned Go version is checked against
+`go.mod` at evaluation. On dependency updates, rebuild `.#go-vendor` with a
+temporary fake hash and replace it with the reported hash before committing.
+
+The default tag is `v0.0.0` (dry run). To build for a stable tag, run from the
+repository root at the committed tag:
+
+```sh
+tag=v1.2.3
+test -z "$(git status --porcelain)" &&
+test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$(git rev-parse HEAD)" &&
+nix build --no-link --impure --expr "
+  (builtins.getFlake (\"git+file://\" + toString ./.)).packages.x86_64-linux.release-go.override {
+    releaseTag = \"$tag\";
+  }"
+```
+
+The override only supplies the tag; Nix supplies the commit and archive epoch
+from the Git flake. The override rejects a dirty Git flake or a source without
+`self.rev`. The Git preflight additionally checks untracked files (outside the
+Nix Git snapshot) and confirms the tag points at HEAD. Do not use a `path:`
+flake reference for a tagged release.
+
+The images use pinned Nix runtime packages rather than Debian bookworm and apt.
+Both include the baseline command-line tools, Go Task, the bundled skills, the
+same entrypoint, and the root-to-`metiq` (UID/GID 1000) drop via `gosu`. Default
+includes extra general-purpose shell tools; slim omits them. Package builds and
+versions differ from Debian (including Go Task 3.48.0 instead of 3.50.0),
+Git uses the minimal build, and Dockerfile opt-in
+Python/Node/browser/Docker layers and arbitrary apt packages are not included.
+The ARM image uses ARM runtime packages from the Nix binary cache when built on
+x86_64; a cache miss requires an ARM builder for those packages. The Go
+executables themselves are always built by the x86_64 builder for all targets.
