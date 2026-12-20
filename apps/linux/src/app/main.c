@@ -497,7 +497,6 @@ static void present_setup_full(Desktop *w, json_t *existing, gboolean rotate)
     AdwDialog *dialog = adw_alert_dialog_new(rotate ? "Rotate and Pair Device Key?" : "Trust This Daemon?",
         rotate ? "A new device key and profile will be paired with this daemon. This does not revoke the old device; remove its pairing separately when the new connection is ready." :
         "Confirm the address and the daemon’s bootstrap file before pairing. Pairing grants this device access to chats, questions and command approvals.");
-    adw_dialog_set_content_width(dialog, 480);
     AdwAlertDialog *alert = ADW_ALERT_DIALOG(dialog);
     AdwPreferencesGroup *fields = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
     s->endpoint = ADW_ENTRY_ROW(adw_entry_row_new());
@@ -520,6 +519,8 @@ static void present_setup_full(Desktop *w, json_t *existing, gboolean rotate)
     adw_alert_dialog_add_responses(alert, "cancel", "_Cancel", "pair", "_Trust and Pair", NULL);
     adw_alert_dialog_set_close_response(alert, "cancel");
     adw_alert_dialog_set_response_appearance(alert, "pair", ADW_RESPONSE_SUGGESTED);
+    /* No adw_dialog_set_content_width(): AdwAlertDialog sizes itself, and on
+     * libadwaita 1.5.0 (Ubuntu 24.04) setting it segfaults in measure. */
     g_object_set_data_full(G_OBJECT(dialog), "setup", s, setup_free);
     g_signal_connect(alert, "response", G_CALLBACK(setup_response), s);
     adw_dialog_present(dialog, GTK_WIDGET(w->window));

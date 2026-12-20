@@ -45,6 +45,19 @@ static gboolean smoke_quit(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+static gboolean smoke_send(gpointer data);
+
+/* Chat starts only once the daemon is ready and the setup alert is gone, so
+ * the hidden-window check later cannot hit a still-open dialog. */
+static void smoke_paired(Desktop *w)
+{
+    if (w->smoke_step != 1 || !g_object_get_data(G_OBJECT(w->window), "smoke-ready") ||
+        !g_object_get_data(G_OBJECT(w->window), "smoke-dialog-closed")) return;
+    receipt("paired and subscribed");
+    w->smoke_step = 2;
+    g_idle_add(smoke_send, w);
+}
+
 static gboolean smoke_send(gpointer data)
 {
     Desktop *w = data;
@@ -58,9 +71,8 @@ static void smoke_changed(Desktop *w, AppChange which)
 {
     AppState state = app_controller_state(w->controller);
     if (which == APP_STATE && state == APP_READY && w->smoke_step == 1) {
-        receipt("paired and subscribed");
-        w->smoke_step = 2;
-        g_idle_add(smoke_send, w);
+        g_object_set_data(G_OBJECT(w->window), "smoke-ready", GINT_TO_POINTER(1));
+        smoke_paired(w);
     }
     if (which == APP_CHAT && state == APP_READY && w->smoke_step == 2 &&
         !strcmp(gtk_label_get_text(GTK_LABEL(UI(w, "preview"))), "contract ")) {
@@ -87,6 +99,21 @@ static void smoke_changed(Desktop *w, AppChange which)
     }
 }
 
+static void smoke_dialog_closed(AdwDialog *dialog, Desktop *w)
+{
+    g_object_set_data(G_OBJECT(dialog), "smoke-closed", GINT_TO_POINTER(1));
+    g_object_set_data(G_OBJECT(w->window), "smoke-dialog-closed", GINT_TO_POINTER(1));
+    smoke_paired(w);
+}
+
+static gboolean smoke_close_dialog(GtkWidget *widget, GdkFrameClock *clock, gpointer data)
+{
+    (void)clock; (void)data;
+    if (g_object_get_data(G_OBJECT(widget), "smoke-closed")) return G_SOURCE_REMOVE;
+    adw_dialog_close(ADW_DIALOG(widget));
+    return g_object_get_data(G_OBJECT(widget), "smoke-closed") ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
+}
+
 static void smoke_start(Desktop *w)
 {
     const char *endpoint = g_getenv("METIQ_SMOKE_ENDPOINT"), *boot = g_getenv("METIQ_SMOKE_BOOTSTRAP");
@@ -96,12 +123,15 @@ static void smoke_start(Desktop *w)
     g_action_group_activate_action(G_ACTION_GROUP(w->app), "add", NULL);
     AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(w->window));
     g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
-    g_object_ref(dialog);
     Setup *s = g_object_get_data(G_OBJECT(dialog), "setup");
     gtk_editable_set_text(GTK_EDITABLE(s->endpoint), endpoint);
     gtk_editable_set_text(GTK_EDITABLE(s->path), boot);
     g_signal_emit_by_name(dialog, "response", "pair");
-    adw_dialog_close(dialog);
-    g_object_unref(dialog);
     g_assert_nonnull(w->profile);
+    /* libadwaita 1.5 (Ubuntu 24.04) opens a presented dialog's sheet from a
+     * frame tick after map; adw_dialog_close() before that is silently
+     * ignored, the alert stays up, and the later window close only dismisses
+     * it. Close from the frame clock until libadwaita reports ::closed. */
+    g_signal_connect(dialog, "closed", G_CALLBACK(smoke_dialog_closed), w);
+    gtk_widget_add_tick_callback(GTK_WIDGET(dialog), smoke_close_dialog, NULL, NULL);
 }
