@@ -34,6 +34,10 @@ for bin in metiq metiqd; do
   lipo -verify_arch "$slice" "$contents/Helpers/$bin"
   cmp "$scratch/bundle/$bin" "$contents/Helpers/$bin"
 done
-[[ $("$contents/Helpers/metiq" --no-color version) == "metiq version $tag" ]]
-[[ $("$contents/Helpers/metiqd" --version) == "metiqd $tag ($commit)" ]]
+if [[ $(uname -m) == "$slice" ]]; then
+  [[ $("$contents/Helpers/metiq" --no-color version) == "metiq version $tag" ]]
+  [[ $("$contents/Helpers/metiqd" --version) == "metiqd $tag ($commit)" ]]
+else
+  echo "Skipping execution of foreign $slice helpers; slices and archive contents checked"
+fi
 echo 'macOS artifact verification passed: disk image, bundle stamps, architecture and matching helpers'

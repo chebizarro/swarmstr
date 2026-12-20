@@ -7,6 +7,9 @@ case "$output" in
   *) echo 'Output must be an absolute path ending in /Metiq.app' >&2; exit 2 ;;
 esac
 args=(--package-path "$package" --configuration "${METIQ_SWIFT_CONFIGURATION:-debug}")
+if [[ -n "${METIQ_SWIFT_ARCH:-}" ]]; then
+  args+=(--arch "$METIQ_SWIFT_ARCH")
+fi
 if [[ -n "${METIQ_SWIFT_SCRATCH_PATH:-}" ]]; then
   args+=(--scratch-path "$METIQ_SWIFT_SCRATCH_PATH" --manifest-cache local
          --cache-path "$METIQ_SWIFT_SCRATCH_PATH/cache"
@@ -14,7 +17,7 @@ if [[ -n "${METIQ_SWIFT_SCRATCH_PATH:-}" ]]; then
          --security-path "$METIQ_SWIFT_SCRATCH_PATH/security")
 fi
 if [[ ${METIQ_SWIFT_CONFIGURATION:-debug} == release ]]; then
-  args+=(--only-use-versions-from-resolved-file)
+  args+=(--only-use-versions-from-resolved-file --disable-keychain)
 fi
 if [[ ${METIQ_EXPERIMENTAL_RELAY_CHAT:-0} == 1 ]]; then
   args+=(-Xswiftc -DMETIQ_EXPERIMENTAL_RELAY_CHAT)
