@@ -291,3 +291,48 @@ func sha256Hex(preimage []byte) string {
 	hash := sha256.Sum256(preimage)
 	return fmt.Sprintf("%x", hash)
 }
+
+type failingPutRepository struct {
+	paymentstate.PaymentAttemptRepository
+	fail error
+}
+
+func (r *failingPutRepository) Put(ctx context.Context, record paymentstate.PaymentAttemptRecord) error {
+	if r.fail != nil {
+		return r.fail
+	}
+	return r.PaymentAttemptRepository.Put(ctx, record)
+}
+
+func TestCoordinatorReconcileLookupFailureReportsPersistError(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	preimage := []byte("0123456789abcdef0123456789abcdef")
+	repository := &failingPutRepository{PaymentAttemptRepository: paymentstate.NewMemoryPaymentAttemptRepository()}
+	lookupErr := errors.New("lookup unavailable")
+	payer := &testPayer{id: "wallet"}
+	payer.payFunc = func(_ context.Context, request PaymentRequest) (PaymentResult, error) {
+		return PaymentResult{Status: PaymentStatusInFlight, PaymentHash: request.PaymentHash}, nil
+	}
+	payer.lookupFunc = func(context.Context, PaymentLookup) (PaymentResult, error) {
+		return PaymentResult{}, lookupErr
+	}
+	decoder := invoiceDecoderFor(now, map[string]struct {
+		preimage []byte
+		amount   int64
+		expiry   time.Time
+	}{"invoice": {preimage: preimage, amount: 2_000, expiry: now.Add(time.Hour)}})
+	coordinator := newTestCoordinator(t, now, decoder, payer, repository, 10_000)
+
+	if _, err := coordinator.PayInvoice(context.Background(), "invoice"); err != nil {
+		t.Fatalf("first payment: %v", err)
+	}
+	storeErr := errors.New("disk full")
+	repository.fail = storeErr
+	result, err := coordinator.PayInvoice(context.Background(), "invoice")
+	if result.Status != PaymentStatusInFlight {
+		t.Fatalf("status = %q, want in-flight", result.Status)
+	}
+	if !errors.Is(err, lookupErr) || !errors.Is(err, storeErr) {
+		t.Fatalf("err = %v, want both lookup and persist errors", err)
+	}
+}

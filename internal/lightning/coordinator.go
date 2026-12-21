@@ -288,7 +288,9 @@ func (c *Coordinator) reconcileExisting(ctx context.Context, record paymentstate
 		record.LastLookupAt, record.UpdatedAt = &lookupAt, lookupAt
 		if err != nil {
 			record.State = paymentstate.PaymentAttemptInFlight
-			_ = c.attempts.Put(context.WithoutCancel(ctx), record)
+			if persistErr := c.attempts.Put(context.WithoutCancel(ctx), record); persistErr != nil {
+				err = errors.Join(err, fmt.Errorf("persist in-flight Lightning payment: %w", persistErr))
+			}
 			return PaymentResult{Status: PaymentStatusInFlight, PaymentHash: decoded.PaymentHash}, true, err
 		}
 		result = normalizePaymentResult(result, request)
