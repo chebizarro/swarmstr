@@ -436,7 +436,7 @@ func parseCommunikeyTarget(ev nostr.Event, community string) (CommunikeyTarget, 
 	if dCount != 1 || kCount != 1 || reference == nil || len(communities) < 1 || len(communities) > 12 || communityCount != 1 {
 		return CommunikeyTarget{}, fmt.Errorf("invalid targeted publication shape")
 	}
-	if originalKind == nostr.KindSimpleGroupChatMessage || originalKind == nostr.Kind(11) {
+	if originalKind == nostr.KindSimpleGroupChatMessage || originalKind == nostr.KindSimpleGroupThread {
 		return CommunikeyTarget{}, fmt.Errorf("kinds 9 and 11 are community-exclusive and cannot be targeted")
 	}
 	author := ev.PubKey.Hex()

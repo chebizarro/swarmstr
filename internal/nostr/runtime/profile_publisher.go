@@ -261,7 +261,7 @@ func (pp *ProfilePublisher) publishIfNeeded() {
 	// periodically (the ticker fires and lastHash won't match after restart).
 	content, _ := json.Marshal(merged)
 	evt := nostr.Event{
-		Kind:      0,
+		Kind:      nostr.KindProfileMetadata,
 		Content:   string(content),
 		Tags:      imageTags,
 		CreatedAt: nostr.Timestamp(time.Now().Unix()),

@@ -242,7 +242,7 @@ func TestBuildNIP29DeletionEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev.Kind != NIP29RoomDeletionKind {
+	if ev.Kind != nostr.KindSimpleGroupDeleteEvent {
 		t.Errorf("kind = %d, want 9005", ev.Kind)
 	}
 	if ev.Content != "spam" {

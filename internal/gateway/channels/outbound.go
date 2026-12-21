@@ -15,9 +15,6 @@ import (
 	nostr "fiatjaf.com/nostr"
 )
 
-// NIP29RoomDeletionKind is the NIP-29 relay-managed delete-event kind.
-const NIP29RoomDeletionKind = nostr.Kind(9005)
-
 var pureACKReactions = map[string]string{
 	"got it":       "👍",
 	"on it":        "✅",
@@ -113,7 +110,7 @@ func BuildNIP29DeletionEvent(groupID, targetEventID, reason string, recentIDs []
 	}
 	tags = append(tags, nostr.Tag{"e", targetEventID})
 	return nostr.Event{
-		Kind:      NIP29RoomDeletionKind,
+		Kind:      nostr.KindSimpleGroupDeleteEvent,
 		Content:   reason,
 		Tags:      tags,
 		CreatedAt: nostr.Timestamp(time.Now().Unix()),

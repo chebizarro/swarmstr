@@ -11,6 +11,7 @@ import (
 	"time"
 
 	nostr "fiatjaf.com/nostr"
+	cascadia "git.sharegap.net/cascadia/cascadia-go"
 
 	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/relaypool"
@@ -374,7 +375,7 @@ func (b *FleetTaskBridge) subscriptionFilters() []nostr.Filter {
 	}
 	sort.Slice(taskPubkeys, func(i, j int) bool { return taskPubkeys[i].Hex() < taskPubkeys[j].Hex() })
 	filters := []nostr.Filter{{
-		Kinds:   []nostr.Kind{nostr.Kind(30900)},
+		Kinds:   []nostr.Kind{cascadia.CAS_CP_STATE},
 		Authors: taskPubkeys,
 		Tags:    nostr.TagMap{"schema": {TaskStateSchemaV2}},
 	}}
@@ -463,7 +464,7 @@ func (b *FleetTaskBridge) subscribeLoop() {
 				}
 				goto resubscribe
 			case relayEvent := <-eventsCh:
-				if relayEvent.Event.Kind == nostr.Kind(30900) {
+				if relayEvent.Event.Kind == cascadia.CAS_CP_STATE {
 					if err := b.ingestTask(relayEvent.Event); err != nil {
 						b.logf("fleet tasks: ignored task event %s: %v", relayEvent.Event.ID.Hex(), err)
 					}

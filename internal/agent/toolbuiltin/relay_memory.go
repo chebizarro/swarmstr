@@ -259,7 +259,7 @@ func RegisterRelayMemoryTools(tools *agent.ToolRegistry, opts RelayMemoryToolOpt
 		}
 
 		delEvt := nostr.Event{
-			Kind:      5,
+			Kind:      nostr.KindDeletion,
 			CreatedAt: nostr.Now(),
 			Tags:      nostr.Tags{{"e", eventID}},
 			Content:   "forgotten",

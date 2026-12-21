@@ -16,7 +16,7 @@ const (
 	// durable memory sync. The d tag scopes records by namespace and record ID.
 	// Shared project namespaces use latest-created_at wins; CRDT conflict
 	// resolution is intentionally deferred to a later phase.
-	MemoryNostrKindDurable = nostr.Kind(30078)
+	MemoryNostrKindDurable = nostr.KindApplicationSpecificData
 	MemoryNostrVersion     = 1
 )
 

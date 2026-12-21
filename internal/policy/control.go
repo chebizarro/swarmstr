@@ -54,7 +54,7 @@ func AuthenticateControlCall(r *http.Request, payload []byte, maxAge time.Durati
 	if !evt.VerifySignature() {
 		return ControlAuth{Reason: "invalid nostr authorization signature"}
 	}
-	if evt.Kind != nostr.Kind(27235) {
+	if evt.Kind != nostr.KindHTTPAuth {
 		return ControlAuth{Reason: "invalid nostr authorization event kind"}
 	}
 	methodTag := evt.Tags.Find("method")

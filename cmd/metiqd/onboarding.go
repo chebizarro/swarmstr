@@ -389,7 +389,7 @@ func (s *onboardingService) Verify(ctx context.Context, token string) (map[strin
 	keyer, signerErr := s.opts.ResolveSigner(ctx, bootstrap)
 	signerOK := signerErr == nil
 	if signerOK {
-		event := nostr.Event{Kind: 1, CreatedAt: nostr.Now(), Content: "metiq onboarding readiness"}
+		event := nostr.Event{Kind: nostr.KindTextNote, CreatedAt: nostr.Now(), Content: "metiq onboarding readiness"}
 		signerErr = keyer.SignEvent(ctx, &event)
 		signerOK = signerErr == nil && event.CheckID() && event.VerifySignature()
 	}

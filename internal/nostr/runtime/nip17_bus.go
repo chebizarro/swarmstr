@@ -32,6 +32,7 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip59"
+	cascadia "git.sharegap.net/cascadia/cascadia-go"
 
 	metricspkg "metiq/internal/metrics"
 
@@ -501,7 +502,7 @@ func (b *NIP17Bus) publishNIP17Rumor(ctx context.Context, rumor nostr.Event, rec
 		}
 		modify := func(*nostr.Event) {}
 		if ephemeral {
-			modify = func(evt *nostr.Event) { evt.Kind = nostr.Kind(21059) }
+			modify = func(evt *nostr.Event) { evt.Kind = cascadia.NIP59_EPHEMERAL_GIFT_WRAP }
 		}
 		wrap, err := wrapPrivateRumor(ctx, b.kr, recipient, rumor, modify)
 		if err != nil {
@@ -724,7 +725,7 @@ func (b *NIP17Bus) perRelaySubscribe(
 		}
 
 		filter := nostr.Filter{
-			Kinds: []nostr.Kind{nostr.KindGiftWrap, nostr.Kind(21059)},
+			Kinds: []nostr.Kind{nostr.KindGiftWrap, cascadia.NIP59_EPHEMERAL_GIFT_WRAP},
 			Tags:  nostr.TagMap{"p": []string{b.public.Hex()}},
 			Since: since,
 		}
@@ -895,7 +896,7 @@ func (b *NIP17Bus) emitErr(err error) {
 }
 
 func (b *NIP17Bus) validateGiftWrapEvent(evt nostr.Event, now time.Time) error {
-	if evt.Kind != nostr.KindGiftWrap && evt.Kind != nostr.Kind(21059) {
+	if evt.Kind != nostr.KindGiftWrap && evt.Kind != cascadia.NIP59_EPHEMERAL_GIFT_WRAP {
 		return fmt.Errorf("unexpected kind=%d", evt.Kind)
 	}
 	if !evt.Tags.ContainsAny("p", []string{b.public.Hex()}) {
