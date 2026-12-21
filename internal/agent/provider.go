@@ -529,19 +529,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, turn Turn, onChunk func
 	profile := p.PromptCacheProfile()
 	// Build messages using the same converter as the ChatProvider.
 	llmMsgs := buildLLMMessagesFromTurnWithProfile(turn, "", profile)
-	sdkMsgs := make([]openai.ChatCompletionMessageParamUnion, 0, len(llmMsgs))
-	for _, m := range llmMsgs {
-		switch m.Role {
-		case "system":
-			sdkMsgs = append(sdkMsgs, openai.SystemMessage(m.Content))
-		case "user":
-			sdkMsgs = append(sdkMsgs, buildOpenAISDKUserContent(m))
-		case "assistant":
-			sdkMsgs = append(sdkMsgs, openai.AssistantMessage(m.Content))
-		case "tool":
-			sdkMsgs = append(sdkMsgs, openai.ToolMessage(m.Content, m.ToolCallID))
-		}
-	}
+	sdkMsgs := openAISDKMessages(llmMsgs)
 
 	params := openai.ChatCompletionNewParams{
 		Model:         shared.ChatModel(model),
