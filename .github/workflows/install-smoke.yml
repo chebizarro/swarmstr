@@ -9,6 +9,7 @@ on:
       - "scripts/test-install-sh-local.sh"
       - "cmd/metiq/onboard_cmd.go"
       - "scripts/docker/install-sh-smoke/**"
+      - "scripts/docker/install-sh-nonroot/**"
       - "scripts/docker/install-sh-common/**"
       - ".github/workflows/install-smoke.yml"
   workflow_dispatch:
@@ -53,10 +54,17 @@ jobs:
       - name: Install from a local 8.2 release fixture (checksum, archive safety, onboarding handoff)
         run: bash scripts/test-install-sh-local.sh
 
+      - name: Install native desktop fixture on Ubuntu 24.04
+        run: |
+          docker run --rm \
+            -v "$PWD/scripts/install.sh:/opt/install.sh:ro" \
+            -v "$PWD/scripts/docker/install-sh-smoke/desktop.sh:/opt/desktop.sh:ro" \
+            ubuntu:24.04 bash /opt/desktop.sh /opt/install.sh
+
       - name: Validate install.sh syntax (shellcheck)
         run: |
           if command -v shellcheck &>/dev/null; then
-            shellcheck -S warning scripts/install.sh
+            shellcheck -S warning scripts/install.sh scripts/test-install-sh-local.sh scripts/docker/install-sh-smoke/desktop.sh
           else
             bash -n scripts/install.sh
             echo "shellcheck not available; used bash -n for syntax check"
