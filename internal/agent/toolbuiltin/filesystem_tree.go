@@ -45,7 +45,7 @@ func FileTreeTool(opts FilesystemOpts) agent.ToolFunc {
 		}
 		resolved, err := opts.resolvePath(path)
 		if err != nil {
-			return "", fmt.Errorf("file_tree: %v", err)
+			return "", fmt.Errorf("file_tree: %w", err)
 		}
 		path = resolved
 

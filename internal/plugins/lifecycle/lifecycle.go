@@ -430,7 +430,7 @@ func (m *Manager) Install(ctx context.Context, mf manifest.Manifest, installPath
 
 	// Validate manifest
 	if err := manifest.Validate(&mf); err != nil {
-		return nil, fmt.Errorf("invalid manifest: %v", err)
+		return nil, fmt.Errorf("invalid manifest: %w", err)
 	}
 
 	// Validate scope
@@ -651,7 +651,7 @@ func (m *Manager) update(ctx context.Context, pluginID string, scope *Scope, new
 	// Validate new manifest
 	if err := manifest.Validate(&newManifest); err != nil {
 		m.mu.Unlock()
-		return fmt.Errorf("invalid manifest: %v", err)
+		return fmt.Errorf("invalid manifest: %w", err)
 	}
 	if newManifest.ID != plugin.PluginID {
 		m.mu.Unlock()

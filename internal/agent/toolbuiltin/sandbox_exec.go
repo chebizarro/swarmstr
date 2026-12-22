@@ -115,14 +115,14 @@ func SandboxExecTool() agent.ToolFunc {
 		// Create isolated temp directory.
 		tmpDir, err := os.MkdirTemp("", "sandbox-*")
 		if err != nil {
-			return "", fmt.Errorf("sandbox_exec: create temp dir: %v", err)
+			return "", fmt.Errorf("sandbox_exec: create temp dir: %w", err)
 		}
 		defer os.RemoveAll(tmpDir)
 
 		// Write code to the canonical filename.
 		codePath := filepath.Join(tmpDir, lang.file)
 		if err := os.WriteFile(codePath, []byte(code), 0644); err != nil {
-			return "", fmt.Errorf("sandbox_exec: write code: %v", err)
+			return "", fmt.Errorf("sandbox_exec: write code: %w", err)
 		}
 
 		// Go needs a go.mod for `go run .` to work.

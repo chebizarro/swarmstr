@@ -51,7 +51,7 @@ func GrepSearchTool(opts FilesystemOpts) agent.ToolFunc {
 		}
 		resolved, err := opts.resolvePath(dir)
 		if err != nil {
-			return "", fmt.Errorf("grep_search: %v", err)
+			return "", fmt.Errorf("grep_search: %w", err)
 		}
 		dir = resolved
 
@@ -123,7 +123,7 @@ func runRipgrep(ctx context.Context, rgPath, dir, pattern, includeGlob string, f
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("grep_search: timed out")
 		}
-		return "", fmt.Errorf("grep_search (rg): %v", err)
+		return "", fmt.Errorf("grep_search (rg): %w", err)
 	}
 
 	return parseRipgrepJSON(string(out), maxResults)
@@ -229,7 +229,7 @@ func runGrepFallback(ctx context.Context, dir, pattern, includeGlob string, fixe
 			raw, _ := json.Marshal(result)
 			return string(raw), nil
 		}
-		return "", fmt.Errorf("grep_search (grep): %v", err)
+		return "", fmt.Errorf("grep_search (grep): %w", err)
 	}
 
 	var matches []grepMatch

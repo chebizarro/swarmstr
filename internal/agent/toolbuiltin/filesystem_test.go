@@ -2,6 +2,7 @@ package toolbuiltin
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,8 +182,8 @@ func TestReadFileTool_NotExists(t *testing.T) {
 	opts := FilesystemOpts{WorkspaceDir: func() string { return dir }}
 	fn := ReadFileTool(opts)
 	_, err := fn(context.Background(), map[string]any{"path": "nonexistent.txt"})
-	if err == nil {
-		t.Fatal("expected error for missing file")
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected error wrapping os.ErrNotExist; got %v", err)
 	}
 }
 

@@ -78,12 +78,12 @@ func ReadFileTool(opts FilesystemOpts) agent.ToolFunc {
 		root := opts.workspaceDir()
 		resolved, err := resolveFilesystemPath(root, path)
 		if err != nil {
-			return "", fmt.Errorf("read_file: %v", err)
+			return "", fmt.Errorf("read_file: %w", err)
 		}
 		path = resolved
 		info, err := os.Stat(path)
 		if err != nil {
-			return "", fmt.Errorf("read_file: %v", err)
+			return "", fmt.Errorf("read_file: %w", err)
 		}
 		if !info.Mode().IsRegular() {
 			return "", fmt.Errorf("read_file: %q is not a regular file", path)
@@ -94,12 +94,12 @@ func ReadFileTool(opts FilesystemOpts) agent.ToolFunc {
 		// loading the entire file into memory.
 		f, err := os.Open(path)
 		if err != nil {
-			return "", fmt.Errorf("read_file: %v", err)
+			return "", fmt.Errorf("read_file: %w", err)
 		}
 		defer f.Close()
 		raw, err := io.ReadAll(io.LimitReader(f, maxReadBytes+1))
 		if err != nil {
-			return "", fmt.Errorf("read_file: %v", err)
+			return "", fmt.Errorf("read_file: %w", err)
 		}
 
 		truncated := int64(len(raw)) > maxReadBytes
@@ -162,17 +162,17 @@ func WriteFileTool(opts FilesystemOpts) agent.ToolFunc {
 		root := opts.workspaceDir()
 		resolved, err := resolveFilesystemPath(root, path)
 		if err != nil {
-			return "", fmt.Errorf("write_file: %v", err)
+			return "", fmt.Errorf("write_file: %w", err)
 		}
 		path = resolved
 		// Ensure parent directory exists.
 		if dir := filepath.Dir(path); dir != "" {
 			if err := os.MkdirAll(dir, 0755); err != nil {
-				return "", fmt.Errorf("write_file: create parent dirs: %v", err)
+				return "", fmt.Errorf("write_file: create parent dirs: %w", err)
 			}
 		}
 		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
-			return "", fmt.Errorf("write_file: %v", err)
+			return "", fmt.Errorf("write_file: %w", err)
 		}
 		agent.RecordToolFileReceipt(ctx, root, path)
 		return fmt.Sprintf("wrote %d bytes to %s", len(content), path), nil
@@ -217,12 +217,12 @@ func ListDirTool(opts FilesystemOpts) agent.ToolFunc {
 		}
 		resolved, err := opts.resolvePath(path)
 		if err != nil {
-			return "", fmt.Errorf("list_dir: %v", err)
+			return "", fmt.Errorf("list_dir: %w", err)
 		}
 		path = resolved
 		entries, err := os.ReadDir(path)
 		if err != nil {
-			return "", fmt.Errorf("list_dir: %v", err)
+			return "", fmt.Errorf("list_dir: %w", err)
 		}
 		if len(entries) == 0 {
 			return "(empty directory)", nil
@@ -271,11 +271,11 @@ func MakeDirTool(opts FilesystemOpts) agent.ToolFunc {
 		}
 		resolved, err := opts.resolvePath(path)
 		if err != nil {
-			return "", fmt.Errorf("make_dir: %v", err)
+			return "", fmt.Errorf("make_dir: %w", err)
 		}
 		path = resolved
 		if err := os.MkdirAll(path, 0755); err != nil {
-			return "", fmt.Errorf("make_dir: %v", err)
+			return "", fmt.Errorf("make_dir: %w", err)
 		}
 		return fmt.Sprintf("directory created: %s", path), nil
 	}

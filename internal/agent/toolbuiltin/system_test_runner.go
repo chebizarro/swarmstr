@@ -178,7 +178,7 @@ func runGoTests(ctx context.Context, dir string, args map[string]any, runFilter 
 		if stderr != "" {
 			return "", fmt.Errorf("test_run[go]: %s", stderr)
 		}
-		return "", fmt.Errorf("test_run[go]: %v", runErr)
+		return "", fmt.Errorf("test_run[go]: %w", runErr)
 	}
 
 	result := testRunResult{Framework: "go", DurationMs: elapsed.Milliseconds()}

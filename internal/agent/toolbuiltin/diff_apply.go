@@ -47,14 +47,14 @@ func DiffApplyTool(opts FilesystemOpts) agent.ToolFunc {
 		}
 		resolved, err := opts.resolvePath(baseDir)
 		if err != nil {
-			return "", fmt.Errorf("diff_apply: %v", err)
+			return "", fmt.Errorf("diff_apply: %w", err)
 		}
 		baseDir = resolved
 
 		// Parse the unified diff into per-file patch sets.
 		patches, err := parseUnifiedDiff(diff)
 		if err != nil {
-			return "", fmt.Errorf("diff_apply: %v", err)
+			return "", fmt.Errorf("diff_apply: %w", err)
 		}
 		if len(patches) == 0 {
 			return "", fmt.Errorf("diff_apply: no hunks found in diff")
@@ -245,7 +245,7 @@ func parseUnifiedDiff(diff string) ([]filePatch, error) {
 			}
 			h, err := parseHunkHeader(line)
 			if err != nil {
-				return nil, fmt.Errorf("line %d: %v", i+1, err)
+				return nil, fmt.Errorf("line %d: %w", i+1, err)
 			}
 			currentHunk = &h
 			continue
@@ -307,14 +307,14 @@ func parseHunkHeader(line string) (hunk, error) {
 	h := hunk{}
 	origStart, origCount, err := parseRange(fields[0])
 	if err != nil {
-		return hunk{}, fmt.Errorf("original range: %v", err)
+		return hunk{}, fmt.Errorf("original range: %w", err)
 	}
 	h.origStart = origStart
 	h.origCount = origCount
 
 	newStart, newCount, err := parseRange(fields[1])
 	if err != nil {
-		return hunk{}, fmt.Errorf("new range: %v", err)
+		return hunk{}, fmt.Errorf("new range: %w", err)
 	}
 	h.newStart = newStart
 	h.newCount = newCount

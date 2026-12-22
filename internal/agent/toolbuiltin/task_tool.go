@@ -107,7 +107,7 @@ func TaskTool(opts FilesystemOpts) agent.ToolFunc {
 		}
 		resolvedPath, err := opts.resolvePath(path)
 		if err != nil {
-			return "", fmt.Errorf("task: %v", err)
+			return "", fmt.Errorf("task: %w", err)
 		}
 		absPath, err := filepath.Abs(resolvedPath)
 		if err != nil {
@@ -217,7 +217,7 @@ func runTaskfile(ctx context.Context, opts FilesystemOpts, path string, args map
 	}
 	resolvedDir, err := opts.resolvePath(directory)
 	if err != nil {
-		return "", fmt.Errorf("task: %v", err)
+		return "", fmt.Errorf("task: %w", err)
 	}
 	absDir, err := filepath.Abs(resolvedDir)
 	if err != nil {

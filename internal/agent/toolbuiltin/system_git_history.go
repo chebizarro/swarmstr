@@ -72,7 +72,7 @@ func GitLogTool(ctx context.Context, args map[string]any) (string, error) {
 
 	out, err := runGit(ctx, dir, gitArgs...)
 	if err != nil {
-		return "", fmt.Errorf("git_log: %v — %s", err, out)
+		return "", fmt.Errorf("git_log: %w — %s", err, out)
 	}
 
 	var commits []gitLogEntry
@@ -224,7 +224,7 @@ func GitBlameTool(ctx context.Context, args map[string]any) (string, error) {
 
 	out, err := runGit(ctx, dir, gitArgs...)
 	if err != nil {
-		return "", fmt.Errorf("git_blame: %v — %s", err, out)
+		return "", fmt.Errorf("git_blame: %w — %s", err, out)
 	}
 
 	entries := parseBlamePortable(out)
