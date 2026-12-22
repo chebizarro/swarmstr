@@ -65,12 +65,12 @@ func (b Budget) prepareTurn(turn *agent.Turn) (int64, error) {
 }
 
 type budgetTracker struct {
-	mu             sync.Mutex
-	budget         Budget
-	inputEstimate  int64
-	callbackOutput int64
-	eventOutput    int64
-	providerUsage  agent.TurnUsage
+	mu            sync.Mutex
+	budget        Budget
+	inputEstimate int64
+	callbackBytes int
+	eventBytes    int
+	providerUsage agent.TurnUsage
 }
 
 func newBudgetTracker(budget Budget, inputEstimate int64) *budgetTracker {
@@ -80,7 +80,7 @@ func newBudgetTracker(budget Budget, inputEstimate int64) *budgetTracker {
 func (t *budgetTracker) observeCallback(text string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.callbackOutput += int64(ctxengine.EstimateTextTokens(text))
+	t.callbackBytes += len(text)
 	return t.budget.exceeded(t.usageLocked())
 }
 
@@ -88,7 +88,7 @@ func (t *budgetTracker) observeEvent(event agent.RuntimeEvent) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if event.Type == agent.RuntimeEventAssistantDelta || event.Type == agent.RuntimeEventThinkingDelta {
-		t.eventOutput += int64(ctxengine.EstimateTextTokens(event.Delta))
+		t.eventBytes += len(event.Delta)
 	}
 	if event.Usage.InputTokens > t.providerUsage.InputTokens {
 		t.providerUsage.InputTokens = event.Usage.InputTokens
@@ -116,10 +116,7 @@ func (t *budgetTracker) usageLocked() agent.TurnUsage {
 	if usage.InputTokens < t.inputEstimate {
 		usage.InputTokens = t.inputEstimate
 	}
-	streamedOutput := t.callbackOutput
-	if t.eventOutput > streamedOutput {
-		streamedOutput = t.eventOutput
-	}
+	streamedOutput := int64(ctxengine.EstimateTokensCeil(max(t.callbackBytes, t.eventBytes), ctxengine.DefaultCharsPerToken))
 	if usage.OutputTokens < streamedOutput {
 		usage.OutputTokens = streamedOutput
 	}

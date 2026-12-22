@@ -197,6 +197,21 @@ func TestExtractPreview(t *testing.T) {
 	}
 }
 
+func TestExtractPreview_UTF8AndWordBoundary(t *testing.T) {
+	prefix := strings.Repeat("a", compressPreviewMaxChars-1)
+	blanks := strings.Repeat("\n", 9) + strings.Repeat(" ", compressPreviewMaxChars-10)
+	word := strings.Repeat("a", compressPreviewMaxChars-10)
+	for _, tc := range []struct{ input, want string }{
+		{prefix + "🙂", prefix + "..."},
+		{blanks + "\u3000", blanks + "..."}, // All whitespace takes the fallback path.
+		{word + " " + strings.Repeat("🙂", 5), word + "..."},
+	} {
+		if got := extractPreview(tc.input); got != tc.want {
+			t.Errorf("extractPreview(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
 func TestExtractTrailingNumber(t *testing.T) {
 	tests := []struct {
 		input string

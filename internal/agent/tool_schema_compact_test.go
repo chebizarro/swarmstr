@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -83,20 +84,36 @@ func TestCompressToolDefinitionByPressure_ModeratePressure(t *testing.T) {
 	}
 }
 
-func TestCompressToolDefinitionByPressure_AggressivePressure(t *testing.T) {
-	def := makeLargeTool("test_tool", 300, 3)
-	compressed := CompressToolDefinitionByPressure(def, 0.85)
+func TestCompressToolDefinitionByPressure_PreservesInputContract(t *testing.T) {
+	def := makeLargeTool("test_tool", 300, 0)
+	def.InputJSONSchema = map[string]any{"type": "object", "additionalProperties": false}
+	def.Parameters.Required = []string{"values"}
+	prop := ToolParamProp{Type: "array", Items: &ToolParamProp{Type: "string", Enum: []string{"a"}}, Default: []string{"a"}}
+	def.Parameters.Properties["values"] = prop
+	p := prop
+	p.Description = "Accepted values"
+	def.Parameters.Properties["values"] = p
 
-	if len(compressed.Description) > 82 {
-		t.Errorf("aggressive pressure should truncate description to ~80, got len=%d", len(compressed.Description))
+	compressed := CompressToolDefinitionByPressure(def, 0.65)
+	if !reflect.DeepEqual(compressed.InputJSONSchema, def.InputJSONSchema) {
+		t.Errorf("raw schema changed: %#v", compressed.InputJSONSchema)
 	}
-	for _, prop := range compressed.Parameters.Properties {
-		if prop.Description != "" {
-			t.Errorf("aggressive pressure should strip param descriptions, got %q", prop.Description)
-		}
+	want := ToolParameters{Type: "object", Required: []string{"values"}, Properties: map[string]ToolParamProp{"values": prop}}
+	if !reflect.DeepEqual(compressed.Parameters, want) {
+		t.Errorf("want only parameter description removed; got %#v", compressed.Parameters)
 	}
-	if compressed.InputJSONSchema != nil {
-		t.Error("aggressive pressure should clear InputJSONSchema")
+	if len(compressed.Description) > 82 || def.Parameters.Properties["values"].Description != p.Description {
+		t.Error("expected truncated tool description and unchanged input definition")
+	}
+}
+
+func TestFitToolDefinitions_SortsByCompressedCost(t *testing.T) {
+	largeSchema := makeLargeTool("large_schema", 0, 0)
+	largeSchema.Parameters.Properties["value"] = ToolParamProp{Type: "string", Enum: []string{strings.Repeat("x", 250)}}
+	largeDescription := makeLargeTool("large_description", 1000, 0)
+	doFit := FitToolDefinitions([]ToolDefinition{largeSchema, largeDescription}, ContextBudget{ToolDefsMax: 160}, nil)
+	if len(doFit) != 1 || doFit[0].Name != largeDescription.Name {
+		t.Fatalf("expected only the tool that fits after compression, got %#v", doFit)
 	}
 }
 
@@ -229,6 +246,7 @@ func TestTruncateStr(t *testing.T) {
 		{"hello", 10, "hello"},
 		{"hello", 5, "hello"},
 		{"hello world", 5, "hell…"},
+		{"caféteria", 5, "caf…"},
 		{"hello", 1, "…"},
 		{"", 5, ""},
 	}

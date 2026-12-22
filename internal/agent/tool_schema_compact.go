@@ -3,6 +3,8 @@ package agent
 import (
 	"encoding/json"
 	"sort"
+
+	ctxengine "metiq/internal/context"
 )
 
 // ─── Tool definition compression ─────────────────────────────────────────────
@@ -43,81 +45,40 @@ func EstimateToolDefinitionChars(def ToolDefinition) int {
 	return chars
 }
 
-// CompressToolDefinitionByPressure strips optional fields from a definition
+// CompressToolDefinitionByPressure trims descriptions without altering the input schema
 // based on a compression pressure gradient (0.0 = no compression, 1.0 = max).
 //
 // Pressure thresholds:
 //   - < 0.05: no compression (return as-is)
 //   - < 0.35: light — truncate description to 200ch, param descriptions to 60ch
 //   - < 0.65: moderate — truncate description to 150ch, param descriptions to 40ch
-//   - ≥ 0.65: aggressive — truncate description to 80ch, strip param descriptions,
-//     clear InputJSONSchema
+//   - ≥ 0.65: aggressive — truncate description to 80ch, strip param descriptions
 func CompressToolDefinitionByPressure(def ToolDefinition, pressure float64) ToolDefinition {
 	if pressure < 0.05 {
 		return def
 	}
 
-	compressed := ToolDefinition{
-		Name:            def.Name,
-		Description:     def.Description,
-		InputJSONSchema: def.InputJSONSchema,
-		Parameters: ToolParameters{
-			Type:     def.Parameters.Type,
-			Required: def.Parameters.Required,
-		},
-	}
-
+	descLimit, paramLimit := 200, 60
 	switch {
 	case pressure >= 0.65:
-		// Aggressive: strip param descriptions, minimal tool description.
-		compressed.Description = truncateStr(def.Description, 80)
-		if len(def.Parameters.Properties) > 0 {
-			props := make(map[string]ToolParamProp, len(def.Parameters.Properties))
-			for name, prop := range def.Parameters.Properties {
-				props[name] = ToolParamProp{
-					Type: prop.Type,
-					Enum: prop.Enum,
-				}
-			}
-			compressed.Parameters.Properties = props
-		}
-		compressed.InputJSONSchema = nil
-
+		descLimit, paramLimit = 80, 0
 	case pressure >= 0.35:
-		// Moderate: truncate descriptions.
-		compressed.Description = truncateStr(def.Description, 150)
-		if len(def.Parameters.Properties) > 0 {
-			props := make(map[string]ToolParamProp, len(def.Parameters.Properties))
-			for name, prop := range def.Parameters.Properties {
-				props[name] = ToolParamProp{
-					Type:        prop.Type,
-					Description: truncateStr(prop.Description, 40),
-					Enum:        prop.Enum,
-					Items:       prop.Items,
-					Default:     prop.Default,
-				}
-			}
-			compressed.Parameters.Properties = props
-		}
-
-	default:
-		// Light: gentle truncation.
-		compressed.Description = truncateStr(def.Description, 200)
-		if len(def.Parameters.Properties) > 0 {
-			props := make(map[string]ToolParamProp, len(def.Parameters.Properties))
-			for name, prop := range def.Parameters.Properties {
-				props[name] = ToolParamProp{
-					Type:        prop.Type,
-					Description: truncateStr(prop.Description, 60),
-					Enum:        prop.Enum,
-					Items:       prop.Items,
-					Default:     prop.Default,
-				}
-			}
-			compressed.Parameters.Properties = props
-		}
+		descLimit, paramLimit = 150, 40
 	}
 
+	compressed := def
+	compressed.Description = truncateStr(def.Description, descLimit)
+	if len(def.Parameters.Properties) > 0 {
+		compressed.Parameters.Properties = make(map[string]ToolParamProp, len(def.Parameters.Properties))
+		for name, prop := range def.Parameters.Properties {
+			if paramLimit == 0 {
+				prop.Description = ""
+			} else {
+				prop.Description = truncateStr(prop.Description, paramLimit)
+			}
+			compressed.Parameters.Properties[name] = prop
+		}
+	}
 	return compressed
 }
 
@@ -152,49 +113,41 @@ func FitToolDefinitions(defs []ToolDefinition, budget ContextBudget, criticalToo
 		criticalSet[name] = true
 	}
 
-	// Partition into critical and regular.
-	var critical, regular []ToolDefinition
-	for _, def := range defs {
-		if criticalSet[def.Name] {
-			critical = append(critical, def)
-		} else {
-			regular = append(regular, def)
-		}
-	}
-
-	// Sort each partition by estimated size (smallest first).
-	sortBySize := func(s []ToolDefinition) {
-		sort.Slice(s, func(i, j int) bool {
-			return EstimateToolDefinitionChars(s[i]) < EstimateToolDefinitionChars(s[j])
-		})
-	}
-	sortBySize(critical)
-	sortBySize(regular)
-
-	// Compute compression pressure from the ratio of total tool chars to budget.
 	totalEstChars := 0
 	for _, def := range defs {
 		totalEstChars += EstimateToolDefinitionChars(def)
 	}
 	pressure := CompressionPressure(budget.ToolDefsMax, totalEstChars)
-	compress := func(def ToolDefinition) ToolDefinition {
-		return CompressToolDefinitionByPressure(def, pressure)
+
+	type sizedTool struct {
+		def  ToolDefinition
+		cost int
 	}
+	var critical, regular []sizedTool
+	for _, def := range defs {
+		def = CompressToolDefinitionByPressure(def, pressure)
+		tool := sizedTool{def: def, cost: EstimateToolDefinitionChars(def)}
+		if criticalSet[def.Name] {
+			critical = append(critical, tool)
+		} else {
+			regular = append(regular, tool)
+		}
+	}
+	sort.Slice(critical, func(i, j int) bool { return critical[i].cost < critical[j].cost })
+	sort.Slice(regular, func(i, j int) bool { return regular[i].cost < regular[j].cost })
 
 	remaining := budget.ToolDefsMax
 	var result []ToolDefinition
 
 	// Always include critical tools first.
-	for _, def := range critical {
-		c := compress(def)
-		cost := EstimateToolDefinitionChars(c)
-		if remaining-cost < 0 && len(result) > 0 {
+	for _, tool := range critical {
+		if remaining < tool.cost && len(result) > 0 {
 			// If even after compression a critical tool doesn't fit and we
 			// already have at least one tool, skip to avoid zero-tool state.
 			continue
 		}
-		result = append(result, c)
-		remaining -= cost
+		result = append(result, tool.def)
+		remaining -= tool.cost
 	}
 
 	// Fill remaining with regular tools (respecting both char budget and count cap).
@@ -202,17 +155,12 @@ func FitToolDefinitions(defs []ToolDefinition, budget ContextBudget, criticalToo
 	if maxCount <= 0 {
 		maxCount = 200 // no cap
 	}
-	for _, def := range regular {
-		if len(result) >= maxCount {
+	for _, tool := range regular {
+		if len(result) >= maxCount || remaining < tool.cost {
 			break
 		}
-		c := compress(def)
-		cost := EstimateToolDefinitionChars(c)
-		if remaining-cost < 0 {
-			break
-		}
-		result = append(result, c)
-		remaining -= cost
+		result = append(result, tool.def)
+		remaining -= tool.cost
 	}
 
 	return result
@@ -253,8 +201,5 @@ func truncateStr(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	if maxLen <= 1 {
-		return "…"
-	}
-	return s[:maxLen-1] + "…"
+	return ctxengine.TruncateUTF8(s, maxLen-1) + "…"
 }

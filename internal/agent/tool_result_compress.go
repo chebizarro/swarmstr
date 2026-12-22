@@ -3,6 +3,8 @@ package agent
 import (
 	"fmt"
 	"strings"
+
+	ctxengine "metiq/internal/context"
 )
 
 // ─── Historical tool result compression ───────────────────────────────────────
@@ -191,16 +193,16 @@ func extractPreview(content string) string {
 		}
 		if len(trimmed) > compressPreviewMaxChars {
 			// Cut at word boundary if possible.
-			cut := compressPreviewMaxChars
-			if space := strings.LastIndex(trimmed[:cut], " "); space > cut/2 {
-				cut = space
+			preview := ctxengine.TruncateUTF8(trimmed, compressPreviewMaxChars)
+			if space := strings.LastIndex(preview, " "); space > compressPreviewMaxChars/2 {
+				preview = preview[:space]
 			}
-			return trimmed[:cut] + "..."
+			return preview + "..."
 		}
 		return trimmed
 	}
 	if len(content) > compressPreviewMaxChars {
-		return content[:compressPreviewMaxChars] + "..."
+		return ctxengine.TruncateUTF8(content, compressPreviewMaxChars) + "..."
 	}
 	return content
 }
