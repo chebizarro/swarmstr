@@ -6,29 +6,33 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"metiq/internal/store/state"
 )
 
 func TestDispatcher_RegisterAndDeliver(t *testing.T) {
-	d := NewDispatcher()
-	taskID := "t1"
-	ch := d.Register(taskID)
+	synctest.Test(t, func(t *testing.T) {
+		d := NewDispatcher()
+		taskID := "t1"
+		d.Register(taskID)
 
-	go func() {
-		time.Sleep(10 * time.Millisecond)
-		d.Deliver(TaskResult{TaskID: taskID, Text: "done"})
-	}()
-
-	result, err := d.Wait(context.Background(), taskID, time.Second)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result.Text != "done" {
-		t.Fatalf("expected 'done', got %q", result.Text)
-	}
-	_ = ch
+		go func() {
+			result, err := d.Wait(context.Background(), taskID, time.Second)
+			if err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+			if result.Text != "done" {
+				t.Errorf("expected 'done', got %q", result.Text)
+			}
+		}()
+		synctest.Wait()
+		if !d.Deliver(TaskResult{TaskID: taskID, Text: "done"}) {
+			t.Error("delivery was not accepted")
+		}
+		synctest.Wait()
+	})
 }
 
 func TestDispatcher_DeliveryBeforeWaitWinsTerminalRace(t *testing.T) {
@@ -51,37 +55,42 @@ func TestDispatcher_DeliveryBeforeWaitWinsTerminalRace(t *testing.T) {
 }
 
 func TestDispatcher_Timeout(t *testing.T) {
-	d := NewDispatcher()
-	taskID := "t2"
-	d.Register(taskID)
-	_, err := d.Wait(context.Background(), taskID, 30*time.Millisecond)
-	if err == nil {
-		t.Fatal("expected timeout error")
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("timeout does not wrap DeadlineExceeded: %v", err)
-	}
-	var timeoutErr AcpError
-	if !errors.As(err, &timeoutErr) || timeoutErr.DetailCode != AcpDetailCodeTurnTimeout {
-		t.Fatalf("timeout shape = %+v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d := NewDispatcher()
+		taskID := "t2"
+		d.Register(taskID)
+		_, err := d.Wait(context.Background(), taskID, 30*time.Millisecond)
+		if err == nil {
+			t.Fatal("expected timeout error")
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timeout does not wrap DeadlineExceeded: %v", err)
+		}
+		var timeoutErr AcpError
+		if !errors.As(err, &timeoutErr) || timeoutErr.DetailCode != AcpDetailCodeTurnTimeout {
+			t.Fatalf("timeout shape = %+v", err)
+		}
+	})
 }
 
 func TestDispatcher_ContextCancel(t *testing.T) {
-	d := NewDispatcher()
-	taskID := "t3"
-	d.Register(taskID)
+	synctest.Test(t, func(t *testing.T) {
+		d := NewDispatcher()
+		taskID := "t3"
+		d.Register(taskID)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(10 * time.Millisecond)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			_, err := d.Wait(ctx, taskID, 5*time.Second)
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("expected context cancellation error, got %v", err)
+			}
+		}()
+		synctest.Wait()
 		cancel()
-	}()
-
-	_, err := d.Wait(ctx, taskID, 5*time.Second)
-	if err == nil {
-		t.Fatal("expected context cancellation error")
-	}
+		synctest.Wait()
+	})
 }
 
 func TestDispatcher_Cancel(t *testing.T) {
@@ -105,8 +114,6 @@ func TestDispatcher_PendingCount(t *testing.T) {
 		t.Fatalf("expected 2 pending, got %d", d.PendingCount())
 	}
 	d.Deliver(TaskResult{TaskID: "x1", Text: "ok"})
-	// Allow the delivery goroutine to run.
-	time.Sleep(5 * time.Millisecond)
 	if d.PendingCount() != 1 {
 		t.Fatalf("expected 1 pending after deliver, got %d", d.PendingCount())
 	}
@@ -129,11 +136,7 @@ func TestPipeline_Sequential(t *testing.T) {
 		if payload.Instructions == "" {
 			t.Fatal("expected instructions in payload")
 		}
-		// Simulate async result delivery.
-		go func() {
-			time.Sleep(5 * time.Millisecond)
-			d.Deliver(TaskResult{TaskID: taskID, Text: "result-" + peerPubKey})
-		}()
+		d.Deliver(TaskResult{TaskID: taskID, Text: "result-" + peerPubKey})
 		return nil
 	}
 
@@ -164,10 +167,7 @@ func TestPipeline_Parallel(t *testing.T) {
 		if payload.Instructions == "" {
 			t.Fatal("expected instructions in payload")
 		}
-		go func() {
-			time.Sleep(10 * time.Millisecond)
-			d.Deliver(TaskResult{TaskID: taskID, Text: "par-" + peerPubKey})
-		}()
+		d.Deliver(TaskResult{TaskID: taskID, Text: "par-" + peerPubKey})
 		return nil
 	}
 
@@ -189,10 +189,7 @@ func TestPipeline_Parallel(t *testing.T) {
 func TestPipeline_Parallel_PropagatesWorkerError(t *testing.T) {
 	d := NewDispatcher()
 	sendFn := func(ctx context.Context, peerPubKey, taskID string, payload TaskPayload) error {
-		go func() {
-			time.Sleep(5 * time.Millisecond)
-			d.Deliver(TaskResult{TaskID: taskID, Text: "", Error: "worker failed"})
-		}()
+		d.Deliver(TaskResult{TaskID: taskID, Text: "", Error: "worker failed"})
 		return nil
 	}
 
@@ -238,10 +235,7 @@ func TestPipeline_Sequential_PreservesRuntimeHints(t *testing.T) {
 
 	sendFn := func(ctx context.Context, peerPubKey, taskID string, payload TaskPayload) error {
 		got = payload
-		go func() {
-			time.Sleep(5 * time.Millisecond)
-			d.Deliver(TaskResult{TaskID: taskID, Text: "ok"})
-		}()
+		d.Deliver(TaskResult{TaskID: taskID, Text: "ok"})
 		return nil
 	}
 
@@ -278,19 +272,16 @@ func TestPipeline_Sequential_PreservesRuntimeHints(t *testing.T) {
 func TestPipeline_Sequential_PreservesWorkerMetadata(t *testing.T) {
 	d := NewDispatcher()
 	sendFn := func(ctx context.Context, peerPubKey, taskID string, payload TaskPayload) error {
-		go func() {
-			time.Sleep(5 * time.Millisecond)
-			d.Deliver(TaskResult{
-				TaskID:       taskID,
-				Text:         "ok",
-				SenderPubKey: peerPubKey,
-				Worker: &WorkerMetadata{
-					SessionID:       "acp:" + peerPubKey,
-					AgentID:         "worker",
-					HistoryEntryIDs: []string{"acp:task:seed:0", "turn:task:assistant:0"},
-				},
-			})
-		}()
+		d.Deliver(TaskResult{
+			TaskID:       taskID,
+			Text:         "ok",
+			SenderPubKey: peerPubKey,
+			Worker: &WorkerMetadata{
+				SessionID:       "acp:" + peerPubKey,
+				AgentID:         "worker",
+				HistoryEntryIDs: []string{"acp:task:seed:0", "turn:task:assistant:0"},
+			},
+		})
 		return nil
 	}
 

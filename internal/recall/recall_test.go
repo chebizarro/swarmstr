@@ -13,7 +13,7 @@ import (
 
 type stubSearcher struct {
 	hits  []memory.IndexedMemory
-	delay time.Duration
+	block <-chan struct{}
 	calls int
 	mu    sync.Mutex
 }
@@ -22,8 +22,8 @@ func (s *stubSearcher) Search(query string, limit int) []memory.IndexedMemory {
 	s.mu.Lock()
 	s.calls++
 	s.mu.Unlock()
-	if s.delay > 0 {
-		time.Sleep(s.delay)
+	if s.block != nil {
+		<-s.block
 	}
 	if limit < len(s.hits) {
 		return s.hits[:limit]
@@ -73,6 +73,8 @@ func TestIsNoRecallValue(t *testing.T) {
 
 func TestResultCache_SetGetExpiry(t *testing.T) {
 	c := newResultCache(100)
+	now := time.Unix(1, 0)
+	c.now = func() time.Time { return now }
 	c.set("k1", Result{Status: StatusOK, Summary: "test"}, time.Hour)
 	got, ok := c.get("k1")
 	if !ok || got.Summary != "test" {
@@ -81,7 +83,7 @@ func TestResultCache_SetGetExpiry(t *testing.T) {
 
 	// Expired entry.
 	c.set("k2", Result{Status: StatusOK, Summary: "expired"}, 1*time.Millisecond)
-	time.Sleep(5 * time.Millisecond)
+	now = now.Add(5 * time.Millisecond)
 	_, ok = c.get("k2")
 	if ok {
 		t.Fatal("expired entry should be evicted")
@@ -308,10 +310,9 @@ func TestRecall_EmptyHitsReturnsEmpty(t *testing.T) {
 func TestRecall_Timeout(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.TimeoutMS = 1 // 1ms timeout
-	searcher := &stubSearcher{
-		hits:  []memory.IndexedMemory{{Text: "slow result"}},
-		delay: 100 * time.Millisecond,
-	}
+	release := make(chan struct{})
+	defer close(release)
+	searcher := &stubSearcher{hits: []memory.IndexedMemory{{Text: "slow result"}}, block: release}
 	e := NewEngine(cfg, searcher)
 
 	r := e.Recall(context.Background(), RecallRequest{
@@ -582,7 +583,11 @@ func TestRecall_CircuitBreakerOpenAndCooldown(t *testing.T) {
 	cfg.TimeoutMS = 1
 	cfg.CircuitBreakerFailureThreshold = 1
 	cfg.CircuitBreakerCooldown = 5 * time.Millisecond
-	e := NewEngine(cfg, &stubSearcher{delay: 20 * time.Millisecond})
+	release := make(chan struct{})
+	defer close(release)
+	e := NewEngine(cfg, &stubSearcher{block: release})
+	now := time.Unix(1, 0)
+	e.now = func() time.Time { return now }
 	first := e.Recall(context.Background(), RecallRequest{AgentID: "main", SessionKey: "sess-cb", ChatType: ChatTypeDirect, LatestMessage: "one"})
 	if first.Status != StatusTimeout {
 		t.Fatalf("first status=%q, want timeout", first.Status)
@@ -591,7 +596,7 @@ func TestRecall_CircuitBreakerOpenAndCooldown(t *testing.T) {
 	if open.Status != StatusCircuitOpen {
 		t.Fatalf("breaker status=%q, want circuit_open", open.Status)
 	}
-	time.Sleep(8 * time.Millisecond)
+	now = now.Add(cfg.CircuitBreakerCooldown)
 	after := e.Recall(context.Background(), RecallRequest{AgentID: "main", SessionKey: "sess-cb", ChatType: ChatTypeDirect, LatestMessage: "three"})
 	if after.Status == StatusCircuitOpen {
 		t.Fatalf("breaker should allow probe after cooldown: %+v", after)

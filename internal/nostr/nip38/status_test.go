@@ -302,8 +302,6 @@ func TestSetStatus_Enabled_UpdatesState(t *testing.T) {
 	defer h.Stop()
 
 	h.SetStatus(ctx, StatusTyping, "composing reply", 0)
-	// Give the goroutine a moment to dispatch (the state update is synchronous).
-	time.Sleep(10 * time.Millisecond)
 
 	h.mu.Lock()
 	cur := h.current
@@ -335,9 +333,7 @@ func TestSetIdle_Enabled_UpdatesState(t *testing.T) {
 
 	// First set to typing, then back to idle
 	h.SetStatus(ctx, StatusTyping, "working", 0)
-	time.Sleep(5 * time.Millisecond)
 	h.SetIdle(ctx)
-	time.Sleep(5 * time.Millisecond)
 
 	h.mu.Lock()
 	cur := h.current
@@ -367,7 +363,6 @@ func TestSetTyping_Enabled_UpdatesState(t *testing.T) {
 	defer h.Stop()
 
 	h.SetTyping(ctx, "my-note")
-	time.Sleep(5 * time.Millisecond)
 
 	h.mu.Lock()
 	cur := h.current
@@ -397,7 +392,6 @@ func TestSetUpdating_Enabled_UpdatesState(t *testing.T) {
 	defer h.Stop()
 
 	h.SetUpdating(ctx, "running tool")
-	time.Sleep(5 * time.Millisecond)
 
 	h.mu.Lock()
 	cur := h.current

@@ -242,6 +242,7 @@ type cachedResult struct {
 }
 
 type resultCache struct {
+	now     func() time.Time
 	mu      sync.Mutex
 	entries map[string]cachedResult
 	maxSize int
@@ -253,6 +254,7 @@ func newResultCache(maxSize int) *resultCache {
 	}
 	return &resultCache{
 		entries: make(map[string]cachedResult),
+		now:     time.Now,
 		maxSize: maxSize,
 	}
 }
@@ -264,7 +266,7 @@ func (c *resultCache) get(key string) (Result, bool) {
 	if !ok {
 		return Result{}, false
 	}
-	if time.Now().After(entry.expiresAt) {
+	if c.now().After(entry.expiresAt) {
 		delete(c.entries, key)
 		return Result{}, false
 	}
@@ -275,7 +277,7 @@ func (c *resultCache) set(key string, result Result, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sweepLocked()
-	c.entries[key] = cachedResult{result: result, expiresAt: time.Now().Add(ttl)}
+	c.entries[key] = cachedResult{result: result, expiresAt: c.now().Add(ttl)}
 	// Evict oldest if over capacity.
 	for len(c.entries) > c.maxSize {
 		var oldest string
@@ -293,7 +295,7 @@ func (c *resultCache) set(key string, result Result, ttl time.Duration) {
 }
 
 func (c *resultCache) sweepLocked() {
-	now := time.Now()
+	now := c.now()
 	for k, v := range c.entries {
 		if now.After(v.expiresAt) {
 			delete(c.entries, k)
@@ -394,6 +396,7 @@ type Engine struct {
 	toggles  *sessionToggles
 	statuses map[string]Result
 	breakers map[string]providerBreaker
+	now      func() time.Time
 }
 
 // NewEngine creates an active recall engine with the given configuration
@@ -406,6 +409,7 @@ func NewEngine(cfg Config, store MemorySearcher) *Engine {
 		toggles:  newSessionToggles(),
 		statuses: map[string]Result{},
 		breakers: map[string]providerBreaker{},
+		now:      time.Now,
 	}
 }
 
@@ -815,7 +819,7 @@ func (e *Engine) breakerOpen(cfg Config) bool {
 	e.mu.RLock()
 	b := e.breakers[key]
 	e.mu.RUnlock()
-	return b.Failures >= threshold && time.Since(b.OpenedAt) < cooldown
+	return b.Failures >= threshold && e.now().Sub(b.OpenedAt) < cooldown
 }
 
 func (e *Engine) recordFailure(cfg Config) {
@@ -832,7 +836,7 @@ func (e *Engine) recordFailure(cfg Config) {
 	b := e.breakers[key]
 	b.Failures++
 	if b.Failures >= threshold && b.OpenedAt.IsZero() {
-		b.OpenedAt = time.Now()
+		b.OpenedAt = e.now()
 	}
 	e.breakers[key] = b
 }
