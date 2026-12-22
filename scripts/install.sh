@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the latest (or a pinned) metiq release for this machine, verify it,
-# and run first-run onboarding.
+# and run first-run onboarding. Linux desktops can use native packages.
 #
 #   curl -fsSL https://raw.githubusercontent.com/chebizarro/swarmstr/master/scripts/install.sh | bash
 #   bash install.sh --version v1.2.3 --prefix ~/.local --no-onboard
@@ -10,21 +10,14 @@
 # a SHA256SUMS file. Supported: linux/darwin × amd64/arm64. Windows uses
 # scripts/install.ps1.
 #
-# Options (environment equivalents in parentheses):
-#   --version TAG     release tag, e.g. v1.2.3 (METIQ_VERSION; default: latest)
-#   --prefix DIR      install root; binaries go to DIR/bin (METIQ_PREFIX; default: ~/.local)
-#   --base-url URL    directory holding the release assets, e.g. a Blossom/GRASP
-#                     mirror; requires --version (METIQ_RELEASE_BASE_URL)
-#   --repo OWNER/NAME GitHub repository (METIQ_GITHUB_REPO; default: chebizarro/swarmstr)
-#   --no-onboard      skip `metiq onboard` (METIQ_NO_ONBOARD=1)
-#   --no-service      onboard without offering the OS service (METIQ_NO_SERVICE=1)
-#   --dry-run         print the plan; no network, writes or service changes (DRY_RUN=1)
+# See --help for options and environment equivalents.
 set -euo pipefail
 
 REPO="${METIQ_GITHUB_REPO:-chebizarro/swarmstr}"
 VERSION="${METIQ_VERSION:-}"
 PREFIX="${METIQ_PREFIX:-${PREFIX:-$HOME/.local}}"
 BASE_URL="${METIQ_RELEASE_BASE_URL:-}"
+NO_DESKTOP="${METIQ_NO_DESKTOP:-0}"
 NO_ONBOARD="${METIQ_NO_ONBOARD:-0}"
 NO_SERVICE="${METIQ_NO_SERVICE:-0}"
 DRY_RUN="${DRY_RUN:-0}"
@@ -38,15 +31,21 @@ usage() {
 Install the latest (or a pinned) metiq release, verify it, and run onboarding.
 
 Usage: install.sh [--version vX.Y.Z] [--prefix DIR] [--base-url URL]
-                  [--repo OWNER/NAME] [--no-onboard] [--no-service] [--dry-run]
+                  [--repo OWNER/NAME] [--no-desktop] [--no-onboard]
+                  [--no-service] [--dry-run]
 
-  --version TAG     release tag (METIQ_VERSION; default: latest GitHub release)
-  --prefix DIR      binaries go to DIR/bin (METIQ_PREFIX; default: ~/.local)
-  --base-url URL    asset directory of a mirror, e.g. Blossom; needs --version
+  --version TAG     release tag (METIQ_VERSION; default: latest stable or newest
+                    prerelease on GitHub; automatic lookup requires python3)
+  --prefix DIR      CLI-only binaries go to DIR/bin (METIQ_PREFIX; default: ~/.local)
+  --base-url URL    trusted asset mirror (METIQ_RELEASE_BASE_URL; needs --version)
   --repo OWNER/NAME GitHub repository (METIQ_GITHUB_REPO)
+  --no-desktop      skip the Linux desktop package transaction (METIQ_NO_DESKTOP=1)
   --no-onboard      skip `metiq onboard` (METIQ_NO_ONBOARD=1)
   --no-service      do not offer the OS service during onboarding (METIQ_NO_SERVICE=1)
   --dry-run         print the plan only (DRY_RUN=1)
+
+On a graphical Linux session, supported systems use sudo apt-get or dnf to
+install verified packages. Only use a repository or mirror you trust.
 EOF
 }
 
@@ -60,6 +59,7 @@ while [[ $# -gt 0 ]]; do
     --base-url=*) BASE_URL="${1#*=}"; shift ;;
     --repo) REPO="${2:?--repo needs a value}"; shift 2 ;;
     --repo=*) REPO="${1#*=}"; shift ;;
+    --no-desktop) NO_DESKTOP=1; shift ;;
     --no-onboard) NO_ONBOARD=1; shift ;;
     --no-service) NO_SERVICE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -103,15 +103,103 @@ sha256_of() {
 }
 
 # file:// is accepted so mirrors and CI fixtures can be local directories.
-fetch() { curl --proto '=https,file' --tlsv1.2 -fsSL --retry 3 -o "$2" "$1"; }
+fetch() { curl -q --proto '=https,file' --tlsv1.2 -fsSL --retry 3 -o "$2" "$1"; }
 
 resolve_latest() {
-  local api="https://api.github.com/repos/$REPO/releases/latest" body tag
-  body="$(curl --proto '=https' --tlsv1.2 -fsSL -H 'Accept: application/vnd.github+json' "$api")" \
-    || die "could not query $api (no published release yet? pass --version)"
-  tag="$(printf '%s\n' "$body" | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
-  [[ -n $tag ]] || die "latest release of $REPO has no tag_name"
-  printf '%s\n' "$tag"
+  need python3
+  python3 - "https://api.github.com/repos/$REPO/releases" <<'PY'
+import json
+import subprocess
+import sys
+
+api = sys.argv[1]
+
+def get(suffix):
+    response = subprocess.check_output([
+        'curl', '-q', '--proto', '=https', '--tlsv1.2', '-sSL',
+        '-H', 'Accept: application/vnd.github+json', '-w', '\n%{http_code}', api + suffix,
+    ], text=True)
+    body, status = response.rstrip().rsplit('\n', 1)
+    if status == '404' and suffix == '/latest':
+        return None
+    if status != '200':
+        raise ValueError(f'GitHub returned HTTP {status} for {api + suffix}')
+    return json.loads(body)
+
+try:
+    release = get('/latest')
+    if release is None:
+        # Compare publication dates, not tag strings or tagged commit dates.
+        candidates = []
+        page = 1
+        while True:
+            releases = get(f'?per_page=100&page={page}')
+            candidates.extend(r for r in releases if not r['draft'] and r['published_at'])
+            if len(releases) < 100:
+                break
+            page += 1
+        release = max(candidates, key=lambda r: (not r['prerelease'], r['published_at']))
+    print(release['tag_name'])
+except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+    sys.exit(f'error: could not resolve a published GitHub release ({exc}); pass --version')
+PY
+}
+
+checksum_entry() {
+  awk -v n="$1" '$2 == n || $2 == "*" n { print $1; exit }' "$WORK/SHA256SUMS"
+}
+
+fetch_verified() {
+  local asset=$1 expected actual
+  expected="$(checksum_entry "$asset")"
+  [[ $expected =~ ^[0-9a-f]{64}$ ]] || die "SHA256SUMS has no valid entry for $asset"
+  say "Downloading $asset"
+  fetch "$BASE_URL/$asset" "$WORK/$asset" || die "download failed: $BASE_URL/$asset"
+  actual="$(sha256_of "$WORK/$asset")"
+  [[ $actual == "$expected" ]] || die "checksum mismatch for $asset (expected $expected, got $actual)"
+  say "Checksum verified: $asset"
+}
+
+plan_desktop() {
+  local distro version=${VERSION#v} arch=${PLATFORM#*-} rpm_arch
+  if [[ $NO_DESKTOP == 1 ]]; then DESKTOP_SKIP='disabled'; return; fi
+  if [[ $PLATFORM != linux-* ]]; then DESKTOP_SKIP='Linux only'; return; fi
+  if [[ -z ${WAYLAND_DISPLAY:-} && ${DISPLAY:-} != :* && ${DISPLAY:-} != unix:* ]]; then
+    DESKTOP_SKIP='no graphical session'; return
+  fi
+  distro=$(if [[ -r /etc/os-release ]]; then . /etc/os-release; printf '%s %s' "${ID:-}" "${ID_LIKE:-}"; fi)
+  case " $distro " in
+    *' debian '*|*' ubuntu '*) PACKAGE_MANAGER=apt-get ;;
+    *' fedora '*) PACKAGE_MANAGER=dnf ;;
+    *) DESKTOP_SKIP='unsupported distribution'; return ;;
+  esac
+  if ! command -v "$PACKAGE_MANAGER" >/dev/null; then DESKTOP_SKIP="$PACKAGE_MANAGER not found"; return; fi
+  if ! command -v sudo >/dev/null; then DESKTOP_SKIP='sudo not found'; return; fi
+
+  # Archives use the full Git tag; native packages use only its numeric core.
+  version=${version%%-*}
+  version=${version:-<version>}
+  if [[ $PACKAGE_MANAGER == apt-get ]]; then
+    PACKAGE_SUFFIX="_${version}_${arch}.deb"
+  else
+    case $arch in amd64) rpm_arch=x86_64 ;; arm64) rpm_arch=aarch64 ;; esac
+    PACKAGE_SUFFIX="-$version-1.$rpm_arch.rpm"
+  fi
+}
+
+install_desktop() {
+  local cli="metiq$PACKAGE_SUFFIX" desktop="metiq-desktop$PACKAGE_SUFFIX"
+  if [[ -z $(checksum_entry "$desktop") ]]; then
+    say "Skipping desktop: no $desktop in SHA256SUMS"
+    return 1
+  fi
+  fetch_verified "$cli"
+  fetch_verified "$desktop"
+  say "Installing desktop and its matching CLI packages via sudo $PACKAGE_MANAGER"
+  if ! sudo "$PACKAGE_MANAGER" install -y "$WORK/$cli" "$WORK/$desktop"; then
+    warn "Desktop package installation failed (check sudo and GTK/libadwaita requirements); continuing with CLI only"
+    return 1
+  fi
 }
 
 # Reject anything but flat regular files before extracting.
@@ -138,59 +226,86 @@ if [[ -n $BASE_URL && -z $VERSION ]]; then
   die "--base-url requires --version (mirrors have no 'latest')"
 fi
 
+if [[ $DRY_RUN != 1 && -z $VERSION ]]; then
+  need curl
+  say "Resolving latest release of $REPO"
+  VERSION="$(resolve_latest)"
+fi
+tag_pattern='^v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$'
+[[ -z $VERSION && $DRY_RUN == 1 || $VERSION =~ $tag_pattern ]] ||
+  die "expected vX.Y.Z, optionally with -alpha.N, -beta.N, or -rc.N; got: $VERSION"
+DESKTOP_SKIP=
+plan_desktop
+
 if [[ $DRY_RUN == 1 ]]; then
   say "dry run: no downloads, writes or service changes"
   echo "  platform:  $PLATFORM"
-  echo "  release:   ${VERSION:-latest from github.com/$REPO}"
+  echo "  release:   ${VERSION:-latest stable or newest prerelease from github.com/$REPO}"
   echo "  source:    ${BASE_URL:-https://github.com/$REPO/releases/download/<tag>}"
-  echo "  asset:     metiq-${VERSION:-<tag>}-$PLATFORM.tar.gz (+ SHA256SUMS)"
-  echo "  install:   $BIN_DIR/metiq, $BIN_DIR/metiqd"
+  if [[ -n $DESKTOP_SKIP ]]; then
+    echo "  desktop:   skipped ($DESKTOP_SKIP)"
+  else
+    echo "  desktop:   verify metiq$PACKAGE_SUFFIX and metiq-desktop$PACKAGE_SUFFIX against SHA256SUMS"
+    echo "             sudo $PACKAGE_MANAGER install -y both packages (CLI in /usr/bin)"
+  fi
+  echo "  CLI-only:  metiq-${VERSION:-<tag>}-$PLATFORM.tar.gz (+ SHA256SUMS) -> $BIN_DIR"
   if [[ $NO_ONBOARD == 1 ]]; then echo "  onboard:   skipped"; else echo "  onboard:   metiq onboard (interactive terminal only)"; fi
   exit 0
 fi
 
 need curl
-need tar
-[[ -n $VERSION ]] || { say "Resolving latest release of $REPO"; VERSION="$(resolve_latest)"; }
-[[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "release tag must look like vX.Y.Z, got: $VERSION"
 [[ -n $BASE_URL ]] || BASE_URL="https://github.com/$REPO/releases/download/$VERSION"
 BASE_URL="${BASE_URL%/}"
 ASSET="metiq-$VERSION-$PLATFORM.tar.gz"
 
-# ---- download and verify ----------------------------------------------------
+# ---- download and install ---------------------------------------------------
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/metiq-install.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
+# apt distinguishes local package paths from repository names by their prefix.
+WORK=$(cd -- "$WORK" && pwd -P)
 
-say "Downloading $ASSET"
-fetch "$BASE_URL/$ASSET" "$WORK/$ASSET" || die "download failed: $BASE_URL/$ASSET"
+install_cli() {
+  need tar
+  fetch_verified "$ASSET"
+  check_archive "$WORK/$ASSET"
+  mkdir "$WORK/x"
+  tar -xzf "$WORK/$ASSET" -C "$WORK/x"
+  local bin
+  for bin in metiq metiqd; do
+    [[ -f "$WORK/x/$bin" ]] || die "archive is missing $bin"
+    chmod 0755 "$WORK/x/$bin"
+  done
+  "$WORK/x/metiq" version >/dev/null 2>&1 || die "downloaded metiq does not run on this machine"
+
+  mkdir -p "$BIN_DIR"
+  [[ -w $BIN_DIR ]] || die "$BIN_DIR is not writable; choose another --prefix (CLI-only install does not use sudo)"
+  for bin in metiq metiqd; do
+    # Same-directory rename keeps each switch atomic for running shells/services.
+    cp "$WORK/x/$bin" "$BIN_DIR/.$bin.new"
+    mv -f "$BIN_DIR/.$bin.new" "$BIN_DIR/$bin"
+  done
+  say "Installed metiq $VERSION to $BIN_DIR"
+}
+
 fetch "$BASE_URL/SHA256SUMS" "$WORK/SHA256SUMS" || die "download failed: $BASE_URL/SHA256SUMS"
-
-expected="$(awk -v n="$ASSET" '$2 == n || $2 == "*" n { print $1; exit }' "$WORK/SHA256SUMS")"
-[[ $expected =~ ^[0-9a-f]{64}$ ]] || die "SHA256SUMS has no entry for $ASSET"
-actual="$(sha256_of "$WORK/$ASSET")"
-[[ $actual == "$expected" ]] || die "checksum mismatch for $ASSET (expected $expected, got $actual)"
-say "Checksum verified"
-
-check_archive "$WORK/$ASSET"
-mkdir "$WORK/x"
-tar -xzf "$WORK/$ASSET" -C "$WORK/x"
-for bin in metiq metiqd; do
-  [[ -f "$WORK/x/$bin" ]] || die "archive is missing $bin"
-  chmod 0755 "$WORK/x/$bin"
-done
-"$WORK/x/metiq" version >/dev/null 2>&1 || die "downloaded metiq does not run on this machine"
-
-# ---- install ----------------------------------------------------------------
-
-mkdir -p "$BIN_DIR"
-[[ -w $BIN_DIR ]] || die "$BIN_DIR is not writable; choose another --prefix (this installer never uses sudo)"
-for bin in metiq metiqd; do
-  # Same-directory rename keeps each switch atomic for running shells/services.
-  cp "$WORK/x/$bin" "$BIN_DIR/.$bin.new"
-  mv -f "$BIN_DIR/.$bin.new" "$BIN_DIR/$bin"
-done
-say "Installed metiq $VERSION to $BIN_DIR"
+if [[ -n $DESKTOP_SKIP ]]; then
+  say "Skipping desktop: $DESKTOP_SKIP"
+  install_cli
+elif install_desktop; then
+  # Keep earlier prefix paths working without retaining a second binary pair.
+  if [[ ! $BIN_DIR -ef /usr/bin ]]; then
+    for bin in metiq metiqd; do
+      if [[ -f $BIN_DIR/$bin || -L $BIN_DIR/$bin ]]; then
+        ln -sfnT -- "/usr/bin/$bin" "$BIN_DIR/$bin" || warn "could not replace $BIN_DIR/$bin with a link to /usr/bin/$bin"
+      fi
+    done
+  fi
+  BIN_DIR=/usr/bin
+  say "Installed Metiq desktop and metiq $VERSION in /usr/bin"
+else
+  install_cli
+fi
 
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
@@ -200,7 +315,7 @@ esac
 # would shadow this one or keep serving an existing service.
 for bin in metiq metiqd; do
   found="$(command -v "$bin" 2>/dev/null || true)"
-  if [[ -n $found && $found != "$BIN_DIR/$bin" ]]; then
+  if [[ -n $found && ! $found -ef $BIN_DIR/$bin ]]; then
     warn "another $bin is first on PATH: $found (remove it or reinstall with --prefix $(dirname "$(dirname "$found")"))"
   fi
 done
