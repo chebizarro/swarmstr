@@ -277,6 +277,24 @@ func TestPruneContextMessages_SoftTrim(t *testing.T) {
 	}
 }
 
+func TestPruneContextMessages_UsesBytePressureAndKeepsWholeRunes(t *testing.T) {
+	cfg := DefaultContextPruningConfig()
+	cfg.KeepLastAssistants = 1
+	cfg.SoftTrimRatio = 0.5
+	cfg.SoftTrim = SoftTrimConfig{MaxChars: 10, HeadChars: 2, TailChars: 1}
+	cfg.HardClear.Enabled = false
+	messages := []PrunableMessage{
+		{Role: "user", Content: "read"},
+		{Role: "tool_result", ToolName: "read_file", Content: strings.Repeat("🙂", 100)},
+		{Role: "assistant", Content: "done"},
+	}
+
+	result := PruneContextMessages(messages, 200, cfg)
+	if got := result.Messages[1].Content; result.SoftTrimCount != 1 || !strings.HasPrefix(got, "🙂🙂\n...\n🙂\n") {
+		t.Fatalf("expected byte pressure to trigger rune-based trimming, got %q", got)
+	}
+}
+
 func TestPruneContextMessages_ProtectsRecentAssistants(t *testing.T) {
 	cfg := DefaultContextPruningConfig()
 	cfg.KeepLastAssistants = 2

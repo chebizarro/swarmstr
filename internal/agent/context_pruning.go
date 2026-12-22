@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	ctxengine "metiq/internal/context"
 )
 
 // ContextPruningConfig controls how context is pruned when it exceeds limits.
@@ -93,21 +95,12 @@ type PruningResult struct {
 	ProtectedIndices map[int]bool
 }
 
-// CharsPerToken is an estimate for calculating token budgets from char counts
-const CharsPerToken = 4
-
-// EstimateMessageChars estimates the character count for a message
+// EstimateMessageChars estimates message bytes, including role/structure overhead.
 func EstimateMessageChars(msg PrunableMessage) int {
-	// Base estimate on content length
-	chars := utf8.RuneCountInString(msg.Content)
-
-	// Add overhead for role/structure
-	chars += 20
-
-	return chars
+	return len(msg.Content) + 20
 }
 
-// EstimateTotalChars estimates total characters across all messages
+// EstimateTotalChars estimates total bytes across all messages.
 func EstimateTotalChars(messages []PrunableMessage) int {
 	total := 0
 	for _, msg := range messages {
@@ -232,12 +225,6 @@ func PruneContextMessages(messages []PrunableMessage, contextWindowTokens int, c
 		return result
 	}
 
-	charWindow := contextWindowTokens * CharsPerToken
-	if charWindow <= 0 {
-		result.PrunedChars = result.OriginalChars
-		return result
-	}
-
 	// Find protected regions
 	cutoffIndex := findAssistantCutoffIndex(messages, cfg.KeepLastAssistants)
 	if cutoffIndex < 0 {
@@ -261,7 +248,7 @@ func PruneContextMessages(messages []PrunableMessage, contextWindowTokens int, c
 
 	// Calculate current ratio
 	totalChars := result.OriginalChars
-	ratio := float64(totalChars) / float64(charWindow)
+	ratio := float64(ctxengine.EstimateTokensCeil(totalChars, ctxengine.DefaultCharsPerToken)) / float64(contextWindowTokens)
 
 	if ratio < cfg.SoftTrimRatio {
 		result.PrunedChars = totalChars
@@ -300,7 +287,7 @@ func PruneContextMessages(messages []PrunableMessage, contextWindowTokens int, c
 		}
 	}
 
-	ratio = float64(totalChars) / float64(charWindow)
+	ratio = float64(ctxengine.EstimateTokensCeil(totalChars, ctxengine.DefaultCharsPerToken)) / float64(contextWindowTokens)
 	if ratio < cfg.HardClearRatio || !cfg.HardClear.Enabled {
 		result.PrunedChars = totalChars
 		return result
@@ -328,7 +315,7 @@ func PruneContextMessages(messages []PrunableMessage, contextWindowTokens int, c
 		totalChars += afterChars - beforeChars
 		result.HardClearCount++
 
-		ratio = float64(totalChars) / float64(charWindow)
+		ratio = float64(ctxengine.EstimateTokensCeil(totalChars, ctxengine.DefaultCharsPerToken)) / float64(contextWindowTokens)
 	}
 
 	result.PrunedChars = totalChars
@@ -360,8 +347,8 @@ type PruningStats struct {
 
 // GetPruningStats calculates statistics from a PruningResult
 func GetPruningStats(result PruningResult) PruningStats {
-	originalTokens := result.OriginalChars / CharsPerToken
-	prunedTokens := result.PrunedChars / CharsPerToken
+	originalTokens := ctxengine.EstimateTokensCeil(result.OriginalChars, ctxengine.DefaultCharsPerToken)
+	prunedTokens := ctxengine.EstimateTokensCeil(result.PrunedChars, ctxengine.DefaultCharsPerToken)
 	reduction := 0.0
 	if originalTokens > 0 {
 		reduction = float64(originalTokens-prunedTokens) / float64(originalTokens) * 100
