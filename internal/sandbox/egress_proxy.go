@@ -6,13 +6,17 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"metiq/internal/netpolicy"
@@ -214,7 +218,64 @@ func (p *sandboxEgressProxy) authorizeTarget(ctx context.Context, address string
 const (
 	dockerEgressRelayAlias = "metiq-egress-proxy"
 	dockerEgressRelayPort  = 18080
+	dockerEgressRelayImage = "alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
+	dockerEgressOwnerLabel = "metiq.sandbox.owner"
 )
+
+// Owner values identify a process on this Docker client host. A process
+// with a reused PID is treated as live; uncertainty must not stop a sandbox.
+var dockerEgressOwnerPrefix = func() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/%d/", host, os.Getuid())
+}()
+
+var dockerEgressOwnerArg = "--label=" + dockerEgressOwnerLabel + "=" + dockerEgressOwnerPrefix + strconv.Itoa(os.Getpid())
+
+func collectOrphanedDockerEgress(ctx context.Context) error {
+	if dockerEgressOwnerPrefix == "" {
+		return nil
+	}
+	var errs []error
+	for _, kind := range []string{"container", "network"} {
+		args := []string{kind, "ls", "--no-trunc", "--filter=label=" + dockerEgressOwnerLabel,
+			`--format={{.ID}} {{.Label "` + dockerEgressOwnerLabel + `"}}`}
+		if kind == "container" {
+			args = append(args, "--all")
+		}
+		output, err := exec.CommandContext(ctx, "docker", args...).Output()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("list egress %ss: %w", kind, err))
+			continue
+		}
+		for _, line := range strings.Split(string(output), "\n") {
+			id, owner, _ := strings.Cut(line, " ")
+			pidText, local := strings.CutPrefix(owner, dockerEgressOwnerPrefix)
+			pid, err := strconv.Atoi(pidText)
+			if id == "" || !local || err != nil || pid <= 0 {
+				continue
+			}
+			proc, err := os.FindProcess(pid)
+			if err == nil {
+				err = proc.Signal(syscall.Signal(0))
+				_ = proc.Release()
+			}
+			if !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
+				continue
+			}
+			args := []string{kind, "rm"}
+			if kind == "container" {
+				args = append(args, "--force")
+			}
+			if output, err := exec.CommandContext(ctx, "docker", append(args, id)...).CombinedOutput(); err != nil {
+				errs = append(errs, fmt.Errorf("remove egress %s %s: %w: %s", kind, id, err, strings.TrimSpace(string(output))))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
 
 // startDockerEgressRelay places a fixed-command relay on the internal sandbox
 // network. Only this trusted sidecar receives the host-gateway mapping; the
@@ -228,12 +289,12 @@ func startDockerEgressRelay(ctx context.Context, network string, upstreamPort in
 	name := "metiq-egress-relay-" + suffix
 	forward := fmt.Sprintf("while true; do nc -l -p %d -e nc host.docker.internal %d; done", dockerEgressRelayPort, upstreamPort)
 	args := []string{
-		"run", "--detach", "--rm", "--name=" + name,
+		"run", "--detach", "--rm", "--name=" + name, dockerEgressOwnerArg,
 		"--network=" + network, "--network-alias=" + dockerEgressRelayAlias,
 		"--add-host=host.docker.internal:host-gateway",
 		"--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
 		"--pids-limit=32", "--user=65532:65532",
-		"alpine:3", "sh", "-c", forward,
+		dockerEgressRelayImage, "sh", "-c", forward,
 	}
 	if output, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("start sandbox egress relay: %w: %s", err, strings.TrimSpace(string(output)))
@@ -252,7 +313,7 @@ func createInternalDockerNetwork(ctx context.Context) (string, func(), error) {
 		return "", nil, err
 	}
 	name := "metiq-egress-" + suffix
-	if output, err := exec.CommandContext(ctx, "docker", "network", "create", "--driver=bridge", "--internal", name).CombinedOutput(); err != nil {
+	if output, err := exec.CommandContext(ctx, "docker", "network", "create", "--driver=bridge", "--internal", dockerEgressOwnerArg, name).CombinedOutput(); err != nil {
 		return "", nil, fmt.Errorf("create internal sandbox network: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	cleanup := func() {

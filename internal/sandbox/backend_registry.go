@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"sort"
 	"strings"
@@ -68,6 +69,7 @@ func init() {
 		if err := dockerAvailabilityCheck(context.Background()); err != nil {
 			return nil, err
 		}
+		dockerEgressStartupGC()
 		return &DockerSandbox{cfg: cfg}, nil
 	}})
 	mustRegisterBackend(BackendFunc{BackendName: "nop", Constructor: func(cfg Config) (SandboxRunner, error) {
@@ -150,6 +152,14 @@ func normalizeDriver(name string) string {
 // mapping, not container execution) can stub it out instead of depending on a
 // warm Docker daemon on the host or CI runner.
 var dockerAvailabilityCheck = CheckDockerAvailability
+
+var dockerEgressStartupGC = sync.OnceFunc(func() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := collectOrphanedDockerEgress(ctx); err != nil {
+		slog.Warn("sandbox egress startup cleanup incomplete", "error", err)
+	}
+})
 
 // CheckDockerAvailability verifies that the default isolation backend can accept
 // work. It returns an actionable error instead of falling back to host execution.
