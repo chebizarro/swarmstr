@@ -3,6 +3,8 @@ package agent
 import (
 	"encoding/json"
 	"sort"
+
+	ctxengine "metiq/internal/context"
 )
 
 // ─── Tool definition compression ─────────────────────────────────────────────
@@ -199,8 +201,5 @@ func truncateStr(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	if maxLen <= 1 {
-		return "…"
-	}
-	return s[:maxLen-1] + "…"
+	return ctxengine.TruncateUTF8(s, maxLen-1) + "…"
 }

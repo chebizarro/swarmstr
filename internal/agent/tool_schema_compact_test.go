@@ -246,6 +246,7 @@ func TestTruncateStr(t *testing.T) {
 		{"hello", 10, "hello"},
 		{"hello", 5, "hello"},
 		{"hello world", 5, "hell…"},
+		{"caféteria", 5, "caf…"},
 		{"hello", 1, "…"},
 		{"", 5, ""},
 	}

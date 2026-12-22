@@ -46,6 +46,18 @@ func TestSelectCompactUserPrompt_Truncation(t *testing.T) {
 	}
 }
 
+func TestCompactUserPromptsKeepWholeRunes(t *testing.T) {
+	prefix := strings.Repeat("x", 499)
+	transcript := prefix + "🙂"
+	want := prefix + "\n\n[...transcript truncated...]"
+	if got := SelectCompactUserPrompt(TierMicro, transcript, 500); !strings.HasSuffix(got, want) {
+		t.Errorf("tier prompt did not truncate at a rune boundary: %q", got)
+	}
+	if got := SelectCompactUserPromptForBudget(ContextBudget{EffectiveChars: 500}, transcript); !strings.HasSuffix(got, want) {
+		t.Errorf("budget prompt did not truncate at a rune boundary: %q", got)
+	}
+}
+
 func TestCompactOutputMaxTokens_TierScaling(t *testing.T) {
 	micro := CompactOutputMaxTokens(TierMicro)
 	small := CompactOutputMaxTokens(TierSmall)

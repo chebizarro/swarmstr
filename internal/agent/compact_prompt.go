@@ -1,6 +1,10 @@
 package agent
 
-import "fmt"
+import (
+	"fmt"
+
+	ctxengine "metiq/internal/context"
+)
 
 // ─── Compaction prompts for small context windows ─────────────────────────────
 //
@@ -29,7 +33,7 @@ func SelectCompactSystemPrompt(tier ContextTier) string {
 // maxTranscriptChars limits how much history is included; 0 means no limit.
 func SelectCompactUserPrompt(tier ContextTier, transcript string, maxTranscriptChars int) string {
 	if maxTranscriptChars > 0 && len(transcript) > maxTranscriptChars {
-		transcript = transcript[:maxTranscriptChars] + "\n\n[...transcript truncated...]"
+		transcript = ctxengine.TruncateUTF8(transcript, maxTranscriptChars) + "\n\n[...transcript truncated...]"
 	}
 
 	switch tier {
@@ -88,7 +92,7 @@ func SelectCompactUserPromptForBudget(budget ContextBudget, transcript string) s
 		maxTranscript = 500
 	}
 	if len(transcript) > maxTranscript {
-		transcript = transcript[:maxTranscript] + "\n\n[...transcript truncated...]"
+		transcript = ctxengine.TruncateUTF8(transcript, maxTranscript) + "\n\n[...transcript truncated...]"
 	}
 
 	switch {

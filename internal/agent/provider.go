@@ -17,6 +17,7 @@ import (
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/shared"
 
+	ctxengine "metiq/internal/context"
 	"metiq/internal/store/state"
 )
 
@@ -190,11 +191,8 @@ func (p *HTTPChatProvider) Chat(ctx context.Context, messages []LLMMessage, tool
 		}
 	}
 
-	contextText := systemBuilder.String()
 	const maxContextBytes = 16 * 1024
-	if len(contextText) > maxContextBytes {
-		contextText = truncateUTF8ByBytes(contextText, maxContextBytes)
-	}
+	contextText := ctxengine.TruncateUTF8(systemBuilder.String(), maxContextBytes)
 
 	body, err := json.Marshal(httpChatRequest{
 		SessionID: p.SessionID,
@@ -239,23 +237,6 @@ func (p *HTTPChatProvider) Chat(ctx context.Context, messages []LLMMessage, tool
 		ToolCalls:        out.ToolCalls,
 		NeedsToolResults: len(out.ToolCalls) > 0,
 	}, nil
-}
-
-func truncateUTF8ByBytes(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && (s[cut]&0xC0) == 0x80 {
-		cut--
-	}
-	if cut == 0 {
-		return ""
-	}
-	return s[:cut]
 }
 
 func boolEnv(key string) bool {

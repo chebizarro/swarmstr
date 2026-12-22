@@ -9,25 +9,23 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unicode/utf8"
 )
 
-func TestTruncateUTF8ByBytes_DoesNotSplitRunes(t *testing.T) {
-	input := strings.Repeat("🙂", 5000)
-	out := truncateUTF8ByBytes(input, 16*1024)
-	if len(out) > 16*1024 {
-		t.Fatalf("len(out) = %d, want <= %d", len(out), 16*1024)
-	}
-	if !utf8.ValidString(out) {
-		t.Fatal("output is not valid UTF-8")
-	}
-}
-
-func TestTruncateUTF8ByBytes_PreservesASCIIPrefix(t *testing.T) {
-	input := "hello world"
-	out := truncateUTF8ByBytes(input, 5)
-	if out != "hello" {
-		t.Fatalf("out = %q, want %q", out, "hello")
+func TestHTTPChatProvider_TruncatesContextAtRuneBoundary(t *testing.T) {
+	prefix := strings.Repeat("a", 16*1024-1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req httpChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		} else if req.Context != prefix {
+			t.Errorf("context did not retain exactly the prefix before the partial rune (got %d bytes)", len(req.Context))
+		}
+		_, _ = fmt.Fprint(w, `{"text":"ok"}`)
+	}))
+	defer srv.Close()
+	provider := &HTTPChatProvider{URL: srv.URL, Client: srv.Client()}
+	if _, err := provider.Chat(context.Background(), []LLMMessage{{Role: "system", Content: prefix + "🙂"}}, nil, ChatOptions{}); err != nil {
+		t.Fatal(err)
 	}
 }
 
