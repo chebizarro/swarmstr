@@ -359,6 +359,33 @@ func TestOrchestratorPropagatesOutputHintAndCancelsMidStream(t *testing.T) {
 	}
 }
 
+func TestOrchestratorStreamBudgetIsIndependentOfChunkBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+	}{
+		{"single", []string{"123456789"}},
+		{"split", []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime := &streamingBudgetRuntime{seen: make(chan agent.Turn, 1), chunks: tc.chunks}
+			orchestrator := NewOrchestrator(nil, DefaultConfig())
+			if err := orchestrator.RegisterDefinition(AgentDefinition{ID: "worker", Runtime: runtime}); err != nil {
+				t.Fatal(err)
+			}
+			handle, err := orchestrator.Spawn(context.Background(), SpawnRequest{
+				AgentID: "worker", ParentSessionID: "s", Task: "bounded", Budget: Budget{MaxOutputTokens: 3},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := handle.Wait(context.Background()); err != nil {
+				t.Fatalf("nine streamed bytes should fit a three-token budget: %v", err)
+			}
+		})
+	}
+}
+
 func TestOrchestratorSpawnHookCanReject(t *testing.T) {
 	runtime := &blockingRuntime{started: make(chan agent.Turn, 1)}
 	orchestrator := NewOrchestrator(nil, DefaultConfig())
