@@ -51,21 +51,21 @@ func (s WorkerState) IsTerminal() bool {
 
 // WorkerEvent records a lifecycle event for a delegated worker.
 type WorkerEvent struct {
-	EventID     string         `json:"event_id"`
-	TaskID      string         `json:"task_id"`
-	RunID       string         `json:"run_id"`
-	GoalID      string         `json:"goal_id,omitempty"`
-	StepID      string         `json:"step_id,omitempty"`
-	WorkerID    string         `json:"worker_id"`
-	State       WorkerState    `json:"state"`
-	Message     string         `json:"message,omitempty"`
-	Progress    *ProgressInfo  `json:"progress,omitempty"`
-	RejectInfo  *RejectInfo    `json:"reject_info,omitempty"`
-	ResultRef   string         `json:"result_ref,omitempty"`
-	Error       string         `json:"error,omitempty"`
-	Usage       state.TaskUsage `json:"usage,omitempty"`
-	CreatedAt   int64          `json:"created_at"`
-	Meta        map[string]any `json:"meta,omitempty"`
+	EventID    string          `json:"event_id"`
+	TaskID     string          `json:"task_id"`
+	RunID      string          `json:"run_id"`
+	GoalID     string          `json:"goal_id,omitempty"`
+	StepID     string          `json:"step_id,omitempty"`
+	WorkerID   string          `json:"worker_id"`
+	State      WorkerState     `json:"state"`
+	Message    string          `json:"message,omitempty"`
+	Progress   *ProgressInfo   `json:"progress,omitempty"`
+	RejectInfo *RejectInfo     `json:"reject_info,omitempty"`
+	ResultRef  string          `json:"result_ref,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	Usage      state.TaskUsage `json:"usage,omitempty"`
+	CreatedAt  int64           `json:"created_at"`
+	Meta       map[string]any  `json:"meta,omitempty"`
 }
 
 // ProgressInfo captures progress metadata.

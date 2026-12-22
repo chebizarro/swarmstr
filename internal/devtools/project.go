@@ -16,11 +16,11 @@ import (
 
 // FileSearchResult represents a file matching a search query.
 type FileSearchResult struct {
-	Path         string        `json:"path"`
-	RelativePath string        `json:"relative_path"`
-	IsDir        bool          `json:"is_dir"`
-	Size         int64         `json:"size,omitempty"`
-	Matches      []LineMatch   `json:"matches,omitempty"`
+	Path         string      `json:"path"`
+	RelativePath string      `json:"relative_path"`
+	IsDir        bool        `json:"is_dir"`
+	Size         int64       `json:"size,omitempty"`
+	Matches      []LineMatch `json:"matches,omitempty"`
 }
 
 // LineMatch represents a line matching a content search.

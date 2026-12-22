@@ -530,11 +530,11 @@ func TestEndToEnd_ResolvedAuthorityInGovernance(t *testing.T) {
 	config := AuthorityLayer{
 		Source: AuthSourceConfig,
 		Authority: state.TaskAuthority{
-			AutonomyMode:  state.AutonomyFull,
-			CanAct:        true,
-			CanDelegate:   true,
-			RiskClass:     state.RiskClassLow,
-			AllowedTools:  []string{"read", "write", "deploy"},
+			AutonomyMode: state.AutonomyFull,
+			CanAct:       true,
+			CanDelegate:  true,
+			RiskClass:    state.RiskClassLow,
+			AllowedTools: []string{"read", "write", "deploy"},
 		},
 	}
 	// Goal: narrows to plan_approval, medium risk, denies deploy.

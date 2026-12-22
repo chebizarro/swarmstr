@@ -55,11 +55,11 @@ type ProviderInvoker interface {
 
 // Registry stores registered search/fetch providers.
 type Registry struct {
-	mu            sync.RWMutex
-	searchByID    map[string]WebSearchProvider
-	fetchByID     map[string]WebFetchProvider
-	searchOrder   []string
-	fetchOrder    []string
+	mu          sync.RWMutex
+	searchByID  map[string]WebSearchProvider
+	fetchByID   map[string]WebFetchProvider
+	searchOrder []string
+	fetchOrder  []string
 }
 
 func NewRegistry() *Registry {
@@ -148,10 +148,14 @@ func (r *Registry) FirstWebFetchProvider() (WebFetchProvider, bool) {
 }
 
 // registerWebSearchProvider supports plugin-side registration naming.
-func registerWebSearchProvider(p WebSearchProvider) error { return DefaultRegistry().RegisterWebSearchProvider(p) }
+func registerWebSearchProvider(p WebSearchProvider) error {
+	return DefaultRegistry().RegisterWebSearchProvider(p)
+}
 
 // registerWebFetchProvider supports plugin-side registration naming.
-func registerWebFetchProvider(p WebFetchProvider) error { return DefaultRegistry().RegisterWebFetchProvider(p) }
+func registerWebFetchProvider(p WebFetchProvider) error {
+	return DefaultRegistry().RegisterWebFetchProvider(p)
+}
 
 // RegisterWebSearchProvider registers a global web search provider.
 func RegisterWebSearchProvider(p WebSearchProvider) error { return registerWebSearchProvider(p) }

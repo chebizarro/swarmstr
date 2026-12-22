@@ -206,10 +206,10 @@ func TestBuildCancelRequest_Budget(t *testing.T) {
 func TestBuildTakeoverRequest(t *testing.T) {
 	v := SLAViolation{Type: "heartbeat_timeout", TaskID: "t1", RunID: "r1", WorkerID: "w1", DetectedAt: 100}
 	partial := &PartialResult{
-		WorkerID:  "w1",
-		Output:    "partial work",
-		IsUsable:  true,
-		Usage:     state.TaskUsage{TotalTokens: 500},
+		WorkerID: "w1",
+		Output:   "partial work",
+		IsUsable: true,
+		Usage:    state.TaskUsage{TotalTokens: 500},
 	}
 	req := BuildTakeoverRequest(v, partial, 1, 3)
 	if req.PreviousWorker != "w1" {

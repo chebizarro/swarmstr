@@ -147,8 +147,8 @@ func TestDecodeRepoEvent_Empty(t *testing.T) {
 
 func TestDecodeRepoEvent_ShortTags(t *testing.T) {
 	ev := testNostrEvent(int(events.KindRepoAnnouncement), "", nostr.Tags{
-		{"d"},                // too short
-		{"r", "abc123"},     // no "euc" marker — should not set EarliestCommit
+		{"d"},           // too short
+		{"r", "abc123"}, // no "euc" marker — should not set EarliestCommit
 	})
 	r := decodeRepoEvent(ev)
 	if r.ID != "" {
@@ -350,4 +350,3 @@ func testNostrEvent(kind int, content string, tags nostr.Tags) nostr.Event {
 	ev.Tags = tags
 	return ev
 }
-

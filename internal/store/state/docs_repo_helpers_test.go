@@ -6,8 +6,8 @@ import (
 
 func TestSessionActivityUnix(t *testing.T) {
 	tests := []struct {
-		name        string
-		doc         SessionDoc
+		name         string
+		doc          SessionDoc
 		wantActivity int64
 	}{
 		{"reply newer", SessionDoc{LastReplyAt: 200, LastInboundAt: 100}, 200},

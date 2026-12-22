@@ -12,9 +12,9 @@ const (
 )
 
 type RenderOptions struct {
-	AlreadyRenderedGroupID   string
-	AlreadyRenderedSubject   string
-	MaxPayloadChars          int
+	AlreadyRenderedGroupID string
+	AlreadyRenderedSubject string
+	MaxPayloadChars        int
 }
 
 var payloadReductions = []func(map[string]any){

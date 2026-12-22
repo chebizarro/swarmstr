@@ -67,4 +67,3 @@ func nostrWriteSuccessEnvelope(tool, eventID string, kind int, targets map[strin
 	raw, _ := json.Marshal(out)
 	return string(raw)
 }
-

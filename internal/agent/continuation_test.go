@@ -10,9 +10,9 @@ func TestBuildPlanningOnlyContinuation(t *testing.T) {
 		{Role: "user", Content: "Please update the config file."},
 	}
 	base := Turn{
-		History: baseHistory,
-		Context: "some dynamic context",
-		TurnID:  "turn-1",
+		History:  baseHistory,
+		Context:  "some dynamic context",
+		TurnID:   "turn-1",
 		UserText: "Please update the config file.",
 	}
 

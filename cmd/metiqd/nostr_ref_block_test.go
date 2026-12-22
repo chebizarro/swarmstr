@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	nostr "fiatjaf.com/nostr"
 	"metiq/internal/gateway/channels"
 	"metiq/internal/nostr/refresolve"
 	"metiq/internal/store/state"
-	nostr "fiatjaf.com/nostr"
 
 	nostrmeta "metiq/internal/nostr/metadata"
 )
@@ -254,10 +254,10 @@ func TestResolveReferenceContextConfig_Override(t *testing.T) {
 		Extra: map[string]any{
 			"nostr": map[string]any{
 				"reference_context": map[string]any{
-					"enabled":       false,
-					"max_refs":      1,
+					"enabled":         false,
+					"max_refs":        1,
 					"max_block_chars": 100,
-					"relay_fetch":   false,
+					"relay_fetch":     false,
 				},
 			},
 		},

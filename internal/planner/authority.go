@@ -31,8 +31,8 @@ const (
 // Layers are applied in order; each successive layer can only narrow
 // (never widen) the effective authority.
 type AuthorityLayer struct {
-	Source    AuthoritySource    `json:"source"`
-	Label     string             `json:"label,omitempty"`
+	Source    AuthoritySource     `json:"source"`
+	Label     string              `json:"label,omitempty"`
 	Authority state.TaskAuthority `json:"authority"`
 }
 

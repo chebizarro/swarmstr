@@ -49,7 +49,7 @@ func TestOutputRing_ReadNew_Incremental(t *testing.T) {
 func TestOutputRing_ReadNew_Wrap(t *testing.T) {
 	r := newOutputRing(8) // small buffer
 	r.Write([]byte("12345678"))
-	r.ReadNew() // consume all
+	r.ReadNew()               // consume all
 	r.Write([]byte("ABCDEF")) // wraps around
 	got := r.ReadNew()
 	if got != "ABCDEF" {

@@ -33,12 +33,12 @@ type openAIChatCompletionRequest struct {
 
 // openAIChatCompletionResponse is the non-streaming response envelope.
 type openAIChatCompletionResponse struct {
-	ID      string                      `json:"id"`
-	Object  string                      `json:"object"`
-	Created int64                       `json:"created"`
-	Model   string                      `json:"model"`
+	ID      string                       `json:"id"`
+	Object  string                       `json:"object"`
+	Created int64                        `json:"created"`
+	Model   string                       `json:"model"`
 	Choices []openAIChatCompletionChoice `json:"choices"`
-	Usage   openAIChatCompletionUsage   `json:"usage"`
+	Usage   openAIChatCompletionUsage    `json:"usage"`
 }
 
 type openAIChatCompletionChoice struct {
@@ -66,10 +66,10 @@ type openAIChatCompletionUsage struct {
 
 // openAIChatCompletionChunk is a single SSE chunk in streaming mode.
 type openAIChatCompletionChunk struct {
-	ID      string                      `json:"id"`
-	Object  string                      `json:"object"`
-	Created int64                       `json:"created"`
-	Model   string                      `json:"model"`
+	ID      string                       `json:"id"`
+	Object  string                       `json:"object"`
+	Created int64                        `json:"created"`
+	Model   string                       `json:"model"`
 	Choices []openAIChatCompletionChoice `json:"choices"`
 }
 
@@ -232,10 +232,10 @@ func setSSEHeaders(w http.ResponseWriter) {
 // ── Handler ─────────────────────────────────────────────────────────────────
 
 const (
-	openAIMaxBodyBytes         = 2 << 20 // 2 MiB
-	openAIDefaultModel         = "metiq"
-	openAIAgentTimeoutMS       = 120_000    // 2 minutes
-	openAIWriteDeadlineExtend  = 3 * time.Minute
+	openAIMaxBodyBytes        = 2 << 20 // 2 MiB
+	openAIDefaultModel        = "metiq"
+	openAIAgentTimeoutMS      = 120_000 // 2 minutes
+	openAIWriteDeadlineExtend = 3 * time.Minute
 )
 
 func finishReasonStop() *string {

@@ -143,10 +143,10 @@ func TestRenderRoomInboundBlockNIP29Reply(t *testing.T) {
 	rootID := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	parentID := "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 	msg := channels.InboundMessage{
-		Protocol:  nostrmeta.ProtocolNIP29,
+		Protocol:   nostrmeta.ProtocolNIP29,
 		FromPubKey: sender,
-		Text:      "hello in the group!",
-		EventID:   "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+		Text:       "hello in the group!",
+		EventID:    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
 		Tags: []nostr.Tag{
 			{"e", rootID, "", "root"},
 			{"e", parentID, "", "reply"},

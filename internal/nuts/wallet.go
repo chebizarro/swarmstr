@@ -2,13 +2,14 @@
 // for privacy-preserving ecash payments.
 //
 // This package implements the core NUT-00 through NUT-06 specifications:
-//   NUT-00: Basic token format (V3 base64url encoded proofs)
-//   NUT-01: Mint public keys
-//   NUT-02: Keysets
-//   NUT-03: Swap (split) tokens
-//   NUT-04: Mint tokens (Lightning → ecash)
-//   NUT-05: Melt tokens (ecash → Lightning payment)
-//   NUT-06: Mint info
+//
+//	NUT-00: Basic token format (V3 base64url encoded proofs)
+//	NUT-01: Mint public keys
+//	NUT-02: Keysets
+//	NUT-03: Swap (split) tokens
+//	NUT-04: Mint tokens (Lightning → ecash)
+//	NUT-05: Melt tokens (ecash → Lightning payment)
+//	NUT-06: Mint info
 //
 // Note: This is a client-only implementation (no mint). It interfaces with
 // compatible Cashu mints via their REST APIs.
@@ -28,10 +29,10 @@ import (
 
 // Proof is a single Cashu proof (unblinded token).
 type Proof struct {
-	Amount  int    `json:"amount"`
-	ID      string `json:"id"`      // keyset ID
-	Secret  string `json:"secret"`
-	C       string `json:"C"`       // unblinded signature
+	Amount int    `json:"amount"`
+	ID     string `json:"id"` // keyset ID
+	Secret string `json:"secret"`
+	C      string `json:"C"` // unblinded signature
 }
 
 // Token is a V3 Cashu token (a collection of proofs with mint URL and unit).
@@ -59,10 +60,10 @@ type MintInfo struct {
 
 // Keyset is a NUT-02 mint keyset.
 type Keyset struct {
-	ID       string            `json:"id"`
-	Unit     string            `json:"unit"`
-	Active   bool              `json:"active"`
-	Keys     map[string]string `json:"keys"` // amount -> pubkey
+	ID     string            `json:"id"`
+	Unit   string            `json:"unit"`
+	Active bool              `json:"active"`
+	Keys   map[string]string `json:"keys"` // amount -> pubkey
 }
 
 // MintQuote is a NUT-04 mint quote (Lightning invoice).
@@ -79,7 +80,7 @@ type MeltQuote struct {
 	Amount     int    `json:"amount"`
 	Unit       string `json:"unit"`
 	FeeReserve int    `json:"fee_reserve"`
-	State      string `json:"state"`    // "UNPAID", "PENDING", or "PAID"
+	State      string `json:"state"` // "UNPAID", "PENDING", or "PAID"
 	Expiry     int64  `json:"expiry"`
 	Preimage   string `json:"payment_preimage,omitempty"`
 }

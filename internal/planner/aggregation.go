@@ -108,13 +108,13 @@ type WorkerResult struct {
 type AggregationDecision string
 
 const (
-	AggDecisionSelected  AggregationDecision = "selected"   // a single result was selected
-	AggDecisionAgreed    AggregationDecision = "agreed"     // quorum reached agreement
-	AggDecisionApproved  AggregationDecision = "approved"   // reviewer approved worker output
-	AggDecisionRejected  AggregationDecision = "rejected"   // reviewer rejected; needs rework
-	AggDecisionPending   AggregationDecision = "pending"    // not enough results yet
-	AggDecisionNoQuorum  AggregationDecision = "no_quorum"  // quorum not reached
-	AggDecisionTimedOut  AggregationDecision = "timed_out"  // timed out waiting for results
+	AggDecisionSelected AggregationDecision = "selected"  // a single result was selected
+	AggDecisionAgreed   AggregationDecision = "agreed"    // quorum reached agreement
+	AggDecisionApproved AggregationDecision = "approved"  // reviewer approved worker output
+	AggDecisionRejected AggregationDecision = "rejected"  // reviewer rejected; needs rework
+	AggDecisionPending  AggregationDecision = "pending"   // not enough results yet
+	AggDecisionNoQuorum AggregationDecision = "no_quorum" // quorum not reached
+	AggDecisionTimedOut AggregationDecision = "timed_out" // timed out waiting for results
 )
 
 // AggregationOutcome is the output of an aggregation run.

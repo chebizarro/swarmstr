@@ -250,9 +250,9 @@ func TestDiffPlans_AddedRemovedChanged(t *testing.T) {
 		PlanID:   "plan-1",
 		Revision: 2,
 		Steps: []state.PlanStep{
-			{StepID: "a", Title: "Step A", Instructions: "do A", Status: state.PlanStepStatusCompleted}, // unchanged
+			{StepID: "a", Title: "Step A", Instructions: "do A", Status: state.PlanStepStatusCompleted},                   // unchanged
 			{StepID: "b", Title: "Step B revised", Instructions: "do B differently", Status: state.PlanStepStatusPending}, // changed
-			{StepID: "d", Title: "Step D", Instructions: "new step", Status: state.PlanStepStatusPending}, // added
+			{StepID: "d", Title: "Step D", Instructions: "new step", Status: state.PlanStepStatusPending},                 // added
 			// c removed
 		},
 	}

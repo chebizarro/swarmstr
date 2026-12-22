@@ -92,15 +92,15 @@ func TestBudgetTracker_Collector(t *testing.T) {
 
 func TestPercentUsed_AllDimensions(t *testing.T) {
 	budget := state.TaskBudget{
-		MaxTotalTokens:  10000,
-		MaxToolCalls:    20,
-		MaxDelegations:  5,
+		MaxTotalTokens:   10000,
+		MaxToolCalls:     20,
+		MaxDelegations:   5,
 		MaxCostMicrosUSD: 1000000,
 	}
 	usage := state.TaskUsage{
-		TotalTokens:  5000,
-		ToolCalls:    10,
-		Delegations:  2,
+		TotalTokens:   5000,
+		ToolCalls:     10,
+		Delegations:   2,
 		CostMicrosUSD: 500000,
 	}
 	pct := computePercentUsed(budget, usage)

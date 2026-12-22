@@ -15,13 +15,13 @@ import (
 type TaskState struct {
 	Brief         string   `json:"brief,omitempty"`          // what the task is about
 	CurrentStage  string   `json:"current_stage,omitempty"`  // current phase or step
-	Decisions     []string `json:"decisions,omitempty"`       // key decisions made (capped)
-	Constraints   []string `json:"constraints,omitempty"`     // constraints discovered (capped)
-	OpenQuestions []string `json:"open_questions,omitempty"`  // unresolved questions (capped)
-	ArtifactRefs  []string `json:"artifact_refs,omitempty"`   // produced artifact paths (capped)
-	HandoffNote   string   `json:"handoff_note,omitempty"`    // what a resuming session should know
-	NextAction    string   `json:"next_action,omitempty"`     // immediate next step
-	UpdatedAt     int64    `json:"updated_at,omitempty"`      // last update unix timestamp
+	Decisions     []string `json:"decisions,omitempty"`      // key decisions made (capped)
+	Constraints   []string `json:"constraints,omitempty"`    // constraints discovered (capped)
+	OpenQuestions []string `json:"open_questions,omitempty"` // unresolved questions (capped)
+	ArtifactRefs  []string `json:"artifact_refs,omitempty"`  // produced artifact paths (capped)
+	HandoffNote   string   `json:"handoff_note,omitempty"`   // what a resuming session should know
+	NextAction    string   `json:"next_action,omitempty"`    // immediate next step
+	UpdatedAt     int64    `json:"updated_at,omitempty"`     // last update unix timestamp
 }
 
 const (

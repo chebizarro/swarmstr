@@ -22,11 +22,11 @@ const (
 
 // grepMatch is a single search result.
 type grepMatch struct {
-	File       string `json:"file"`
-	Line       int    `json:"line"`
-	Column     int    `json:"column,omitempty"`
-	Text       string `json:"text"`
-	ContextPre string `json:"context_pre,omitempty"`
+	File        string `json:"file"`
+	Line        int    `json:"line"`
+	Column      int    `json:"column,omitempty"`
+	Text        string `json:"text"`
+	ContextPre  string `json:"context_pre,omitempty"`
 	ContextPost string `json:"context_post,omitempty"`
 }
 
@@ -307,18 +307,18 @@ var GrepSearchDef = agent.ToolDefinition{
 		Required: []string{"pattern"},
 	},
 	ParamAliases: map[string]string{
-		"dir":       "directory",
-		"path":      "directory",
-		"folder":    "directory",
-		"query":     "pattern",
-		"search":    "pattern",
-		"regex":     "pattern",
-		"glob":      "include",
-		"filter":    "include",
-		"literal":   "fixed_strings",
-		"limit":     "max_results",
-		"max":       "max_results",
-		"count":     "max_results",
-		"context":   "context_lines",
+		"dir":     "directory",
+		"path":    "directory",
+		"folder":  "directory",
+		"query":   "pattern",
+		"search":  "pattern",
+		"regex":   "pattern",
+		"glob":    "include",
+		"filter":  "include",
+		"literal": "fixed_strings",
+		"limit":   "max_results",
+		"max":     "max_results",
+		"count":   "max_results",
+		"context": "context_lines",
 	},
 }

@@ -3,6 +3,9 @@ set -e
 
 echo "🔍 Running pre-push CI checks..."
 
+echo "→ gofmt"
+bash scripts/check-gofmt.sh
+
 echo "→ go vet"
 go vet ./...
 

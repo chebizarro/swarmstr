@@ -152,13 +152,13 @@ type Label struct {
 }
 
 type Handling struct {
-	ExpiresAt      int64   `json:"expires_at,omitempty"`
-	ContentWarning string  `json:"content_warning,omitempty"`
-	Protected      bool    `json:"protected,omitempty"`
-	AltText        string  `json:"alt,omitempty"`
-	Client         string  `json:"client,omitempty"`
+	ExpiresAt      int64    `json:"expires_at,omitempty"`
+	ContentWarning string   `json:"content_warning,omitempty"`
+	Protected      bool     `json:"protected,omitempty"`
+	AltText        string   `json:"alt,omitempty"`
+	Client         string   `json:"client,omitempty"`
 	Hashtags       []string `json:"hashtags,omitempty"`
-	Labels         []Label `json:"labels,omitempty"`
+	Labels         []Label  `json:"labels,omitempty"`
 }
 
 type CommunityFacts struct {

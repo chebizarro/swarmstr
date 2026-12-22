@@ -38,10 +38,10 @@ func New(provider agent.Provider, opts ...Option) *Planner {
 
 // PlanRequest holds the inputs for plan generation.
 type PlanRequest struct {
-	Goal        state.GoalSpec
-	Context     string // optional additional context / constraints
-	MaxSteps    int    // 0 = use default (10)
-	SessionID   string
+	Goal      state.GoalSpec
+	Context   string // optional additional context / constraints
+	MaxSteps  int    // 0 = use default (10)
+	SessionID string
 }
 
 // GeneratePlan produces a structured PlanSpec from a goal.
@@ -64,9 +64,9 @@ func (p *Planner) GeneratePlan(ctx context.Context, req PlanRequest) (state.Plan
 	prompt := buildPlannerPrompt(goal, req.Context, maxSteps)
 
 	turn := agent.Turn{
-		SessionID:         req.SessionID,
-		TurnID:            fmt.Sprintf("planner:%s", goal.GoalID),
-		UserText:          prompt,
+		SessionID:          req.SessionID,
+		TurnID:             fmt.Sprintf("planner:%s", goal.GoalID),
+		UserText:           prompt,
 		StaticSystemPrompt: plannerSystemPrompt,
 	}
 

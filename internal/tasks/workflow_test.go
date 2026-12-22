@@ -196,8 +196,8 @@ func TestWorkflowAccumulatesUsageFromStepOutput(t *testing.T) {
 	exec := &workflowTestExecutor{onExecute: func(step *StepRun, def *StepDefinition) {
 		step.Output = map[string]any{
 			"usage": map[string]any{
-				"total_tokens":   11,
-				"tool_calls":     2,
+				"total_tokens":    11,
+				"tool_calls":      2,
 				"cost_micros_usd": int64(50),
 			},
 		}

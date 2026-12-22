@@ -133,9 +133,9 @@ func TestNarrowAuthority_AllowedAgentsIntersection(t *testing.T) {
 
 func TestNarrowAuthority_MaxDelegationDepth(t *testing.T) {
 	tests := []struct {
-		name           string
-		parent, child  int
-		want           int
+		name          string
+		parent, child int
+		want          int
 	}{
 		{"both set, parent smaller", 2, 5, 2},
 		{"both set, child smaller", 5, 3, 3},
@@ -489,11 +489,11 @@ func TestResolveAuthority_CannotWidenParent(t *testing.T) {
 	child := AuthorityLayer{
 		Source: AuthSourceTask,
 		Authority: state.TaskAuthority{
-			AutonomyMode:       state.AutonomyFull, // tries to widen
-			CanAct:             true,                // tries to widen
-			CanDelegate:        true,                // tries to widen
-			RiskClass:          state.RiskClassLow,  // tries to widen
-			MaxDelegationDepth: 10,                  // tries to widen
+			AutonomyMode:       state.AutonomyFull,                // tries to widen
+			CanAct:             true,                              // tries to widen
+			CanDelegate:        true,                              // tries to widen
+			RiskClass:          state.RiskClassLow,                // tries to widen
+			MaxDelegationDepth: 10,                                // tries to widen
 			AllowedTools:       []string{"read", "write", "exec"}, // tries to widen
 		},
 	}

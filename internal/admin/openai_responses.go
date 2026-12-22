@@ -76,7 +76,7 @@ type responsesOutputTextPart struct {
 
 // responsesOutputItem represents an output item in a response.
 type responsesOutputItem struct {
-	Type    string                    `json:"type"`              // "message" or "function_call"
+	Type    string                    `json:"type"` // "message" or "function_call"
 	ID      string                    `json:"id"`
 	Role    string                    `json:"role,omitempty"`    // "assistant" for message items
 	Content []responsesOutputTextPart `json:"content,omitempty"` // for message items

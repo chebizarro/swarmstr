@@ -57,11 +57,11 @@ func Parse(expr string) (Schedule, error) {
 // ─── 5-field parser ──────────────────────────────────────────────────────────
 
 type fieldSchedule struct {
-	minute  []bool // indexed 0–59
-	hour    []bool // indexed 0–23
-	dom     []bool // indexed 1–31
-	month   []bool // indexed 1–12
-	dow     []bool // indexed 0–6 (0=Sunday)
+	minute []bool // indexed 0–59
+	hour   []bool // indexed 0–23
+	dom    []bool // indexed 1–31
+	month  []bool // indexed 1–12
+	dow    []bool // indexed 0–6 (0=Sunday)
 }
 
 func parseFields(expr string) (*fieldSchedule, error) {

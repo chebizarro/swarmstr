@@ -305,9 +305,9 @@ func TestBudgetExceeded_Reasons(t *testing.T) {
 func TestBudget_InheritanceScenario(t *testing.T) {
 	// Goal sets a wide budget.
 	goalBudget := TaskBudget{
-		MaxTotalTokens:  100000,
-		MaxToolCalls:    50,
-		MaxDelegations:  5,
+		MaxTotalTokens:   100000,
+		MaxToolCalls:     50,
+		MaxDelegations:   5,
 		MaxCostMicrosUSD: 1000000,
 	}
 

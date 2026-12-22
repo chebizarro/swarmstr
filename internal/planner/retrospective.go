@@ -129,9 +129,9 @@ func ShouldGenerate(policy RetroPolicy, run state.TaskRun) bool {
 
 // RetroInput bundles the data needed to generate a retrospective.
 type RetroInput struct {
-	Run          state.TaskRun
-	Feedback     []state.FeedbackRecord
-	Proposals    []state.PolicyProposal
+	Run       state.TaskRun
+	Feedback  []state.FeedbackRecord
+	Proposals []state.PolicyProposal
 	// WhatWorked / WhatFailed / Improvements can be supplied by the caller
 	// (e.g. from an LLM summarisation step). If empty, the engine
 	// derives them from structured data.

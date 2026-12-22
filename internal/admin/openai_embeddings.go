@@ -21,10 +21,10 @@ type embeddingsRequest struct {
 
 // embeddingsResponse is the OpenAI embeddings response.
 type embeddingsResponse struct {
-	Object string             `json:"object"`
-	Data   []embeddingObject  `json:"data"`
-	Model  string             `json:"model"`
-	Usage  embeddingsUsage    `json:"usage"`
+	Object string            `json:"object"`
+	Data   []embeddingObject `json:"data"`
+	Model  string            `json:"model"`
+	Usage  embeddingsUsage   `json:"usage"`
 }
 
 // embeddingObject is a single embedding result.

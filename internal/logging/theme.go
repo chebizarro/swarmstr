@@ -32,11 +32,11 @@ func hexToRGB(hex string) (int, int, int) {
 	if len(hex) != 7 || hex[0] != '#' {
 		return 255, 255, 255 // fallback to white
 	}
-	
+
 	r, _ := strconv.ParseInt(hex[1:3], 16, 64)
 	g, _ := strconv.ParseInt(hex[3:5], 16, 64)
 	b, _ := strconv.ParseInt(hex[5:7], 16, 64)
-	
+
 	return int(r), int(g), int(b)
 }
 
@@ -44,11 +44,11 @@ func hexToRGB(hex string) (int, int, int) {
 func createColorFunc(hexColor string) func(string, ...interface{}) string {
 	r, g, b := hexToRGB(hexColor)
 	c := color.RGB(r, g, b)
-	
+
 	if !shouldUseColor() {
 		c.DisableColor()
 	}
-	
+
 	return c.Sprintf
 }
 

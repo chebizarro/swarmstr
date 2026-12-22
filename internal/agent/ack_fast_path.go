@@ -67,8 +67,8 @@ var ackExecutionNormalizedSet = map[string]struct{}{
 	"los geht s": {},
 	"weiter":     {},
 	// Japanese
-	"やって":      {},
-	"進めて":      {},
+	"やって":     {},
+	"進めて":     {},
 	"そのまま進めて": {},
 	// French
 	"allez y": {},

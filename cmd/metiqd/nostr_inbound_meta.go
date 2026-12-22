@@ -4,12 +4,12 @@ import (
 	"context"
 	"strings"
 
+	nostr "fiatjaf.com/nostr"
 	"metiq/internal/gateway/channels"
 	"metiq/internal/store/state"
-	nostr "fiatjaf.com/nostr"
 
-	"metiq/internal/nostr/refresolve"
 	nostrmeta "metiq/internal/nostr/metadata"
+	"metiq/internal/nostr/refresolve"
 	nostruntime "metiq/internal/nostr/runtime"
 )
 

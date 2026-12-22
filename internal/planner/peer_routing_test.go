@@ -365,13 +365,13 @@ func TestPeerCapability_JSON(t *testing.T) {
 
 func TestTaskRequirements_JSON(t *testing.T) {
 	r := TaskRequirements{
-		RequiredTools:     []string{"verify"},
-		RequiredTags:      []string{"reviewer"},
-		MinAutonomy:       state.AutonomyPlanApproval,
-		NeedsDelegation:   true,
-		MinTokenBudget:    5000,
-		MaxRiskClass:      state.RiskClassMedium,
-		AllowedAgents:     []string{"a1", "a2"},
+		RequiredTools:   []string{"verify"},
+		RequiredTags:    []string{"reviewer"},
+		MinAutonomy:     state.AutonomyPlanApproval,
+		NeedsDelegation: true,
+		MinTokenBudget:  5000,
+		MaxRiskClass:    state.RiskClassMedium,
+		AllowedAgents:   []string{"a1", "a2"},
 	}
 	data, err := json.Marshal(r)
 	if err != nil {

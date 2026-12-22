@@ -45,22 +45,22 @@ import (
 // daemonServices owns the dependencies needed by extracted handler files.
 // Constructed once in main() after all components are started.
 type daemonServices struct {
-	relay          relayPolicyServices
-	emitter        gatewayws.EventEmitter
-	emitterMu      *sync.RWMutex
-	session        sessionServices
-	handlers       handlerServices
-	runtimeConfig  *runtimeConfigStore
-	docsRepo          *state.DocsRepository
-	transcriptRepo    *state.TranscriptRepository
-	nostrRefResolver  *refresolve.Chained
-	tasks          taskRuntimeServices
-	pubKeyHex      string
-	restartCh      chan int
-	lifecycleCtx   context.Context
-	agentRunWG     *sync.WaitGroup
-	agentRunMu     *sync.Mutex
-	agentRunClosed *bool
+	relay            relayPolicyServices
+	emitter          gatewayws.EventEmitter
+	emitterMu        *sync.RWMutex
+	session          sessionServices
+	handlers         handlerServices
+	runtimeConfig    *runtimeConfigStore
+	docsRepo         *state.DocsRepository
+	transcriptRepo   *state.TranscriptRepository
+	nostrRefResolver *refresolve.Chained
+	tasks            taskRuntimeServices
+	pubKeyHex        string
+	restartCh        chan int
+	lifecycleCtx     context.Context
+	agentRunWG       *sync.WaitGroup
+	agentRunMu       *sync.Mutex
+	agentRunClosed   *bool
 }
 
 // taskRuntimeServices groups the daemon-owned task ledger/service stack. The

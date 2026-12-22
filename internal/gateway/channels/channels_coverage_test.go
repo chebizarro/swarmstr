@@ -182,10 +182,10 @@ func TestTypingKeepalive_Defaults(t *testing.T) {
 
 type fakeHandle struct{}
 
-func (f fakeHandle) ID() string                                       { return "fake-ch" }
-func (f fakeHandle) Type() string                                     { return "test" }
-func (f fakeHandle) Send(ctx context.Context, text string) error      { return nil }
-func (f fakeHandle) Close()                                           {}
+func (f fakeHandle) ID() string                                  { return "fake-ch" }
+func (f fakeHandle) Type() string                                { return "test" }
+func (f fakeHandle) Send(ctx context.Context, text string) error { return nil }
+func (f fakeHandle) Close()                                      {}
 
 func TestExtensionHandle(t *testing.T) {
 	h := &ExtensionHandle{handle: fakeHandle{}}

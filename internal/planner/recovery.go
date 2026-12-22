@@ -40,14 +40,14 @@ const (
 // OrphanedRun describes a task run that was in-flight at the time of daemon
 // restart and needs recovery.
 type OrphanedRun struct {
-	Run        state.TaskRun              `json:"run"`
-	Task       state.TaskSpec             `json:"task"`
-	Journal    *state.WorkflowJournalDoc  `json:"journal,omitempty"`
+	Run        state.TaskRun                `json:"run"`
+	Task       state.TaskSpec               `json:"task"`
+	Journal    *state.WorkflowJournalDoc    `json:"journal,omitempty"`
 	Checkpoint *state.WorkflowCheckpointDoc `json:"checkpoint,omitempty"`
-	Reason     OrphanReason               `json:"reason"`
-	Action     RecoveryAction             `json:"action"`
-	ActionNote string                     `json:"action_note,omitempty"`
-	DetectedAt int64                      `json:"detected_at"`
+	Reason     OrphanReason                 `json:"reason"`
+	Action     RecoveryAction               `json:"action"`
+	ActionNote string                       `json:"action_note,omitempty"`
+	DetectedAt int64                        `json:"detected_at"`
 }
 
 // RecoverySummary is returned by the recovery scan.

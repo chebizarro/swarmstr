@@ -270,9 +270,9 @@ type indexedMemoryMMR struct {
 	score  float64
 }
 
-func (m indexedMemoryMMR) MMRScore() float64   { return m.score }
-func (m indexedMemoryMMR) MMRContent() string  { return m.memory.Text }
-func (m indexedMemoryMMR) MMRID() string       { return m.memory.MemoryID }
+func (m indexedMemoryMMR) MMRScore() float64  { return m.score }
+func (m indexedMemoryMMR) MMRContent() string { return m.memory.Text }
+func (m indexedMemoryMMR) MMRID() string      { return m.memory.MemoryID }
 
 // ApplyMMRToSearchResults applies MMR re-ranking to memory search results.
 // The score for each memory is computed based on its position in the original
@@ -308,9 +308,9 @@ type ScoredIndexedMemory struct {
 	Score  float64
 }
 
-func (m ScoredIndexedMemory) MMRScore() float64   { return m.Score }
-func (m ScoredIndexedMemory) MMRContent() string  { return m.Memory.Text }
-func (m ScoredIndexedMemory) MMRID() string       { return m.Memory.MemoryID }
+func (m ScoredIndexedMemory) MMRScore() float64  { return m.Score }
+func (m ScoredIndexedMemory) MMRContent() string { return m.Memory.Text }
+func (m ScoredIndexedMemory) MMRID() string      { return m.Memory.MemoryID }
 
 // ApplyMMRToScoredResults applies MMR re-ranking to scored memory results.
 func ApplyMMRToScoredResults(results []ScoredIndexedMemory, cfg MMRConfig) []ScoredIndexedMemory {

@@ -80,26 +80,26 @@ type ArtifactEntry struct {
 
 // Issue represents a warning or error found during migration.
 type Issue struct {
-	Severity    Severity `json:"severity"`
-	Phase       Phase    `json:"phase"`
-	Path        string   `json:"path,omitempty"`
-	Message     string   `json:"message"`
-	Suggestion  string   `json:"suggestion,omitempty"`
-	ManualReview bool    `json:"manual_review,omitempty"`
+	Severity     Severity `json:"severity"`
+	Phase        Phase    `json:"phase"`
+	Path         string   `json:"path,omitempty"`
+	Message      string   `json:"message"`
+	Suggestion   string   `json:"suggestion,omitempty"`
+	ManualReview bool     `json:"manual_review,omitempty"`
 }
 
 // Report is the migration result.
 type Report struct {
-	SourceDir       string          `json:"source_dir"`
-	TargetDir       string          `json:"target_dir"`
-	SourceAgent     string          `json:"source_agent,omitempty"`
-	MigrationDate   time.Time       `json:"migration_date"`
-	Phase           Phase           `json:"phase"`
-	Success         bool            `json:"success"`
-	Artifacts       []ArtifactEntry `json:"artifacts"`
-	Issues          []Issue         `json:"issues"`
-	OmittedPaths    []string        `json:"omitted_paths,omitempty"`
-	DurationMs      int64           `json:"duration_ms"`
+	SourceDir     string          `json:"source_dir"`
+	TargetDir     string          `json:"target_dir"`
+	SourceAgent   string          `json:"source_agent,omitempty"`
+	MigrationDate time.Time       `json:"migration_date"`
+	Phase         Phase           `json:"phase"`
+	Success       bool            `json:"success"`
+	Artifacts     []ArtifactEntry `json:"artifacts"`
+	Issues        []Issue         `json:"issues"`
+	OmittedPaths  []string        `json:"omitted_paths,omitempty"`
+	DurationMs    int64           `json:"duration_ms"`
 }
 
 // MemoryFrontmatter is the YAML front-matter injected into memory files.

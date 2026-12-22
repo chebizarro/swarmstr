@@ -26,12 +26,12 @@ func (f *fakeProvider) Generate(_ context.Context, _ agent.Turn) (agent.Provider
 
 func validGoal() state.GoalSpec {
 	return state.GoalSpec{
-		GoalID:       "goal-1",
-		Title:        "Deploy the widget service",
-		Instructions: "Build, test, and deploy the widget service to production.",
-		Constraints:  []string{"Must pass CI"},
+		GoalID:          "goal-1",
+		Title:           "Deploy the widget service",
+		Instructions:    "Build, test, and deploy the widget service to production.",
+		Constraints:     []string{"Must pass CI"},
 		SuccessCriteria: []string{"Service is healthy on production"},
-		Priority:     state.TaskPriorityHigh,
+		Priority:        state.TaskPriorityHigh,
 	}
 }
 

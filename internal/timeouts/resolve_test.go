@@ -21,10 +21,10 @@ func TestSecsHelper(t *testing.T) {
 
 func TestTurnTimeout(t *testing.T) {
 	tests := []struct {
-		name       string
-		ac         state.AgentConfig
-		defaultS   int
-		want       time.Duration
+		name     string
+		ac       state.AgentConfig
+		defaultS int
+		want     time.Duration
 	}{
 		{"zero uses default", state.AgentConfig{}, 180, 180 * time.Second},
 		{"positive overrides", state.AgentConfig{TurnTimeoutSecs: 60}, 180, 60 * time.Second},

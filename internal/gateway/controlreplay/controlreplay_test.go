@@ -58,10 +58,10 @@ func TestMethodPolicy_UnknownDefaultsToEventOnly(t *testing.T) {
 
 func TestMethodPolicy_TrimsWhitespace(t *testing.T) {
 	cases := map[string]Policy{
-		"  health  ":         EventAndRequest,
+		"  health  ":          EventAndRequest,
 		"\tsecrets.resolve\n": None,
-		"  soulfactory.x ":   EventAndRequest,
-		"  agent.run ":       EventOnly,
+		"  soulfactory.x ":    EventAndRequest,
+		"  agent.run ":        EventOnly,
 	}
 	for method, want := range cases {
 		if got := MethodPolicy(method); got != want {

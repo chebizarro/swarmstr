@@ -103,10 +103,10 @@ type ReviewResult struct {
 
 // ReviewEvidence is a specific citation in the review.
 type ReviewEvidence struct {
-	Ref     string `json:"ref"`               // artifact name, output section, etc.
-	Excerpt string `json:"excerpt,omitempty"`  // relevant snippet
-	Comment string `json:"comment,omitempty"`  // reviewer's note on this evidence
-	Supports bool  `json:"supports"`           // does this evidence support the verdict?
+	Ref      string `json:"ref"`               // artifact name, output section, etc.
+	Excerpt  string `json:"excerpt,omitempty"` // relevant snippet
+	Comment  string `json:"comment,omitempty"` // reviewer's note on this evidence
+	Supports bool   `json:"supports"`          // does this evidence support the verdict?
 }
 
 // CriterionResult is the reviewer's assessment of a single acceptance criterion.

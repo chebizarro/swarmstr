@@ -33,9 +33,9 @@ func TestFileWatchAddListRemove(t *testing.T) {
 	}
 
 	if _, err := toolAdd(context.Background(), map[string]any{
-		"name":       "log-watch",
-		"session_id": "sess-1",
-		"path":       f,
+		"name":        "log-watch",
+		"session_id":  "sess-1",
+		"path":        f,
 		"event_types": []any{"write"},
 		"ttl_seconds": float64(30),
 		"max_events":  float64(5),
@@ -90,10 +90,10 @@ func TestFileWatchAdd_ContainsFilter(t *testing.T) {
 	}
 
 	if _, err := toolAdd(context.Background(), map[string]any{
-		"name":       "contains-watch",
-		"session_id": "sess-2",
-		"path":       f,
-		"contains":   "ERROR",
+		"name":        "contains-watch",
+		"session_id":  "sess-2",
+		"path":        f,
+		"contains":    "ERROR",
 		"event_types": []any{"write"},
 		"ttl_seconds": float64(10),
 		"max_events":  float64(1),

@@ -14,7 +14,7 @@ const (
 	SchemaCascadiaLoomWorkerV1 = "cascadia.loom.worker.v1"
 
 	// Control-Plane Schemas
-	SchemaCascadiaLoomJobV1 = "cascadia.loom-job.v1"
+	SchemaCascadiaLoomJobV1   = "cascadia.loom-job.v1"
 	SchemaCascadiaSoulStateV1 = "cascadia.soul-state.v1"
 
 	// Audit Schemas
@@ -23,9 +23,9 @@ const (
 	SchemaCascadiaAuditAgentV1      = "cascadia.audit.agent.v1"
 
 	// Intent Schemas
-	SchemaCascadiaIntentDeployV1  = "cascadia.intent.deploy.v1"
-	SchemaCascadiaIntentAgentV1   = "cascadia.intent.agent.v1"
-	SchemaCascadiaIntentWorkerV1  = "cascadia.intent.worker.v1"
+	SchemaCascadiaIntentDeployV1   = "cascadia.intent.deploy.v1"
+	SchemaCascadiaIntentAgentV1    = "cascadia.intent.agent.v1"
+	SchemaCascadiaIntentWorkerV1   = "cascadia.intent.worker.v1"
 	SchemaCascadiaIntentApprovalV1 = "cascadia.intent.approval.v1"
 )
 
@@ -143,10 +143,10 @@ const (
 	MethodServiceDelete   = "service/delete"
 
 	// Worker methods
-	MethodWorkerCordon          = "worker/cordon"
-	MethodWorkerUncordon        = "worker/uncordon"
-	MethodWorkerDrain           = "worker/drain"
-	MethodWorkerUndrain         = "worker/undrain"
+	MethodWorkerCordon           = "worker/cordon"
+	MethodWorkerUncordon         = "worker/uncordon"
+	MethodWorkerDrain            = "worker/drain"
+	MethodWorkerUndrain          = "worker/undrain"
 	MethodWorkerMaintenanceEnter = "worker/maintenance-enter"
 	MethodWorkerMaintenanceExit  = "worker/maintenance-exit"
 
@@ -161,8 +161,8 @@ const (
 	MethodCIRetry       = "ci/retry"
 
 	// MCP standard methods
-	MethodToolsList  = "tools/list"
-	MethodToolsCall  = "tools/call"
+	MethodToolsList     = "tools/list"
+	MethodToolsCall     = "tools/call"
 	MethodResourcesList = "resources/list"
 	MethodResourcesRead = "resources/read"
 	MethodPromptsList   = "prompts/list"

@@ -34,7 +34,7 @@ type inboxEntry struct {
 // RPCCorrelator manages pending agent RPC reply waiters and an async inbox.
 type RPCCorrelator struct {
 	mu      sync.Mutex
-	waiters map[string]*rpcWaiter // key: hex pubkey of expected sender
+	waiters map[string]*rpcWaiter   // key: hex pubkey of expected sender
 	inbox   map[string][]inboxEntry // key: hex pubkey of sender
 }
 

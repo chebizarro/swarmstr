@@ -33,7 +33,7 @@ type Plan struct {
 	ID           string   `json:"id"`
 	Type         PlanType `json:"type"`
 	Label        string   `json:"label"`
-	Schedule     string   `json:"schedule"`      // cron expression
+	Schedule     string   `json:"schedule"`       // cron expression
 	Instructions string   `json:"instructions"`   // what the agent should do
 	Tags         []string `json:"tags,omitempty"` // e.g. ["nostr", "dev"]
 	CreatedAt    int64    `json:"created_at"`
@@ -45,8 +45,8 @@ type HistoryEntry struct {
 	PlanID    string   `json:"plan_id"`
 	Type      PlanType `json:"type"`
 	Label     string   `json:"label"`
-	Action    string   `json:"action"`    // short description of what was done
-	EventID   string   `json:"event_id"`  // nostr event ID if applicable
+	Action    string   `json:"action"`   // short description of what was done
+	EventID   string   `json:"event_id"` // nostr event ID if applicable
 	Unix      int64    `json:"unix"`
 	SessionID string   `json:"session_id,omitempty"`
 }
@@ -54,9 +54,9 @@ type HistoryEntry struct {
 // RateLimitConfig controls how many actions of each type can be taken
 // within a sliding window.
 type RateLimitConfig struct {
-	PostsPerDay    int `json:"posts_per_day"`    // default 10
-	FollowsPerDay  int `json:"follows_per_day"`  // default 20
-	EngagesPerDay  int `json:"engages_per_day"`  // default 30
+	PostsPerDay   int `json:"posts_per_day"`   // default 10
+	FollowsPerDay int `json:"follows_per_day"` // default 20
+	EngagesPerDay int `json:"engages_per_day"` // default 30
 }
 
 // DefaultRateLimitConfig returns conservative defaults.
@@ -88,8 +88,8 @@ func NewPlanner(limits RateLimitConfig) *Planner {
 		limits.EngagesPerDay = 30
 	}
 	return &Planner{
-		plans:   map[string]*Plan{},
-		limits:  limits,
+		plans:  map[string]*Plan{},
+		limits: limits,
 	}
 }
 

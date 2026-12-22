@@ -16,12 +16,12 @@ import (
 // ─── git_status ───────────────────────────────────────────────────────────────
 
 type gitStatusResult struct {
-	Branch    string           `json:"branch"`
-	Staged    []gitFileEntry   `json:"staged,omitempty"`
-	Modified  []gitFileEntry   `json:"modified,omitempty"`
-	Untracked []string         `json:"untracked,omitempty"`
-	Conflicts []gitFileEntry   `json:"conflicts,omitempty"`
-	Clean     bool             `json:"clean"`
+	Branch    string         `json:"branch"`
+	Staged    []gitFileEntry `json:"staged,omitempty"`
+	Modified  []gitFileEntry `json:"modified,omitempty"`
+	Untracked []string       `json:"untracked,omitempty"`
+	Conflicts []gitFileEntry `json:"conflicts,omitempty"`
+	Clean     bool           `json:"clean"`
 }
 
 type gitFileEntry struct {

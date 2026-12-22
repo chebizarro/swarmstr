@@ -118,7 +118,7 @@ func TestParsePublishPolicy(t *testing.T) {
 		{"off", PublishPolicyOff},
 		{"disabled", PublishPolicyOff},
 		{"none", PublishPolicyOff},
-		{"", PublishPolicyBlock},       // default
+		{"", PublishPolicyBlock},        // default
 		{"unknown", PublishPolicyBlock}, // default
 	}
 	for _, tc := range tests {
