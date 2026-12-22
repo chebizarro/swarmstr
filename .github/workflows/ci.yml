@@ -47,6 +47,9 @@ jobs:
       - name: Web UI protocol fixtures
         run: node --test internal/webui/*.test.cjs
 
+      - name: Check Go formatting
+        run: bash scripts/check-gofmt.sh
+
       - name: Vet
         run: go vet ./...
 
