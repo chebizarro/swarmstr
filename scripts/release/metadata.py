@@ -18,10 +18,16 @@ def git(*args):
 
 
 def version(tag):
-    # Stable tags only. The component widths also fit Apple's CFBundleVersion.
-    if not re.fullmatch(r'v(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]?)\.(?:0|[1-9][0-9]?)', tag):
-        raise ValueError('expected a stable vMAJOR.MINOR.PATCH tag (4/2/2 digits maximum)')
-    return tag[1:]
+    # Apple's bundle versions use only the numeric core.
+    match = re.fullmatch(
+        r'v((?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]?)\.(?:0|[1-9][0-9]?))'
+        r'(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*))?', tag)
+    if not match:
+        raise ValueError('expected vMAJOR.MINOR.PATCH (4/2/2 digits maximum), optionally with -alpha.N, -beta.N or -rc.N')
+    # Reserve room for the longest asset basename (the arm64 desktop RPM).
+    if len(f'metiq-desktop-{tag[1:]}-1.aarch64.rpm') > 255:
+        raise ValueError('release tag is too long for package filenames')
+    return match[1]
 
 
 def identity(ref):
@@ -37,15 +43,16 @@ def identity(ref):
 
 
 def matrix(tag):
-    number = version(tag)
+    version(tag)
+    tagver = tag[1:]
     names = {}
     for arch, rpm_arch in [('amd64', 'x86_64'), ('arm64', 'aarch64')]:
         for os, ext in [('linux', 'tar.gz'), ('darwin', 'tar.gz'), ('windows', 'zip')]:
             names[f'metiq-{tag}-{os}-{arch}.{ext}'] = (os, arch, 'cli-daemon')
         names[f'Metiq-{tag}-darwin-{arch}.dmg'] = ('darwin', arch, 'desktop')
         for pkg, component in [('metiq', 'cli-daemon'), ('metiq-desktop', 'desktop')]:
-            names[f'{pkg}_{number}_{arch}.deb'] = ('linux', arch, component)
-            names[f'{pkg}-{number}-1.{rpm_arch}.rpm'] = ('linux', arch, component)
+            names[f'{pkg}_{tagver}_{arch}.deb'] = ('linux', arch, component)
+            names[f'{pkg}-{tagver}-1.{rpm_arch}.rpm'] = ('linux', arch, component)
     return names
 
 

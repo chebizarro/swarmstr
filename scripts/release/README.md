@@ -1,11 +1,16 @@
 # Metiq release producer (8.2)
 
-This workflow builds **candidates**, not public releases. Use GitHub Actions
-**Run workflow** to rehearse the entire unsigned matrix. A push of a protected
-stable `vMAJOR.MINOR.PATCH` tag builds from that exact commit; tag creation and
-protection are owner operations. The older Docker workflow still handles
-container images separately. It no longer publishes standalone binaries to a
-GitHub Release on the same tag.
+Use GitHub Actions **Run workflow** to rehearse the entire unsigned matrix
+without publishing. Pushing a protected `vMAJOR.MINOR.PATCH` tag builds from
+that exact commit and publishes the validated candidate to GitHub Releases.
+Tags ending in `-alpha.N`, `-beta.N` or `-rc.N` publish as prereleases, not as
+`latest`. The older Docker workflow still handles container images separately.
+
+Before pushing a tag, create an **Active tag ruleset** in **Settings → Rulesets**
+that includes `v*`. Enable **Restrict updates** and **Restrict deletions** so
+release tags cannot be moved or removed by ordinary contributors. If you also
+restrict creation, the release owner must be on the bypass list to push the new
+tag. The workflow requires `GITHUB_REF_PROTECTED=true` and never creates a tag.
 
 ## Local unsigned build
 
@@ -13,7 +18,7 @@ From a native macOS or Linux checkout, with `bash`, `git`, Go, and Python ≥3.1
 
 ```sh
 bash scripts/release/assemble.sh --dry-run
-# Or supply an existing stable tag at a clean HEAD:
+# Or supply an existing release tag at a clean HEAD:
 bash scripts/release/assemble.sh v1.2.3
 ```
 
@@ -74,12 +79,20 @@ matrix, `SHA256SUMS` and `manifest.unsigned.json`. The latter has the 8.3
 schema (`schema_version`, `tag`, `commit`, and an ordered array of name, OS,
 arch, component, byte size and SHA-256). It is **not** a trust assertion or
 install authority. CI fails if a required asset is missing or unexpected.
-Hashes are taken after any protected platform finalization.
+Hashes are taken after any protected platform finalization. The publish job
+rechecks `SHA256SUMS` and uploads the same files to GitHub Releases. Linux
+package filenames use the tag without `v` (e.g. `metiq_0.1.0-alpha.1_amd64.deb`
+and `metiq-0.1.0-alpha.1-1.x86_64.rpm`). Inside both packages, the version is
+`0.1.0~alpha.1`, which sorts before `0.1.0`; desktop dependencies require that
+exact native package version. Stable package names and versions are unchanged.
+Archives, disk images and embedded release tags use the full tag; the macOS
+bundle version fields use the numeric core.
 
 ## 8.3 adapter boundary
 
-The workflow has no publishing permission. `workflow_dispatch` and local
-assembly never use secrets. On protected tag pushes only, the repository
+Only the GitHub Release publish job has `contents: write`.
+`workflow_dispatch` and local assembly never use signing credentials. On
+protected tag pushes only, the repository
 variable `METIQ_RELEASE_SIGNING_ENABLED=true` enables a separate job using the
 `release-signing` environment. Configure that environment with release tag
 restrictions and required reviewers before enabling it. Its inputs are the
@@ -98,9 +111,9 @@ adapter failure is a hard error, not a successful signature.
 | `METIQ_WINDOWS_SIGN_CREDENTIALS` | `windows-sign.sh METIQ_EXE METIQD_EXE`: apply and verify Authenticode in place before ZIP creation. This adapter runs on Linux; use a compatible tool/service or move the signing lane to Windows in 8.3. |
 
 Release-manifest signatures cover all platforms, including Linux. The release
-owner, key provisioning, signed manifest, appcast, publication gate and
-installer/updater remain 8.3/8.4 work. No candidate here is promoted to
-`latest` or installed by these scripts.
+owner, key provisioning, signed manifest, appcast and signed update path remain
+8.3/8.4 work. GitHub Releases can publish unsigned assets; `SHA256SUMS` detects
+byte mismatches but is not a signature.
 
 ## Nix release candidates (GRASP CI)
 

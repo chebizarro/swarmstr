@@ -13,6 +13,7 @@ env:
 
 jobs:
   release-tests:
+    if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -80,7 +81,8 @@ jobs:
       - if: matrix.macos
         run: |
           xcodebuild -version
-          swift test --package-path "$PWD/apps/macos" --scratch-path "$PWD/dist/swift-test"
+          swift test --package-path "$PWD/apps/macos" --scratch-path "$PWD/dist/swift-test" \
+            --only-use-versions-from-resolved-file --disable-keychain
       - run: bash scripts/release/assemble.sh "$RELEASE_REF"
       - if: matrix.macos
         run: bash scripts/release/verify-macos.sh "$RELEASE_REF" "${RELEASE_TARGET#*-}" "$PWD/dist/release/ci"
@@ -141,7 +143,7 @@ jobs:
           dnf install -y git tar gzip xz findutils file binutils gcc gcc-c++ make cmake meson ninja-build \
             rpm-build python3 pkgconf-pkg-config gtk4-devel libadwaita-devel glib2-devel libsoup3-devel \
             jansson-devel libsodium-devel libsecret-devel libportal-devel libsecp256k1-devel \
-            libwebsockets-devel openssl-devel libcurl-devel json-glib-devel
+            libwebsockets-devel openssl-devel libcurl-devel json-glib-devel qrencode-devel
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -240,3 +242,34 @@ jobs:
           name: release-candidate
           path: dist/release/final/*
           if-no-files-found: error
+
+  release-publish:
+    needs: release-manifest
+    # An intentionally skipped release-sign must not block a successful unsigned manifest.
+    if: >-
+      ${{ !cancelled() && needs.release-manifest.result == 'success' &&
+          github.event_name == 'push' && github.ref_type == 'tag' &&
+          github.ref_protected && !github.event.deleted }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-candidate
+          path: dist/release/final
+      - name: Publish the complete release candidate
+        working-directory: dist/release/final
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum --check SHA256SUMS
+          # The manifest job has already validated the tag with metadata.py.
+          args=()
+          if [[ $RELEASE_REF == *-* ]]; then
+            args+=(--prerelease --latest=false)
+          fi
+          gh release create "$RELEASE_REF" --verify-tag --title "$RELEASE_REF" \
+            --generate-notes "${args[@]}" -- ./*
