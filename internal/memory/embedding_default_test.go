@@ -1,8 +1,11 @@
 package memory
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"metiq/internal/store/state"
@@ -127,6 +130,35 @@ func (p recordingProvider) Embed(_ context.Context, text string) ([]float32, err
 	}
 	// Unknown text: a distinct constant vector so it never accidentally matches.
 	return []float32{0, 0, 1}, nil
+}
+
+func TestLanceDBAddLogsIndexingFailures(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	var calls []string
+	for _, tc := range []struct {
+		stage    string
+		provider MemoryEmbeddingProvider
+	}{
+		{"embed", &OllamaEmbeddingProvider{BaseURL: ":invalid"}},
+		{"upsert", recordingProvider{vectors: map[string][]float32{"sample": {0}}, calls: &calls}},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			logs.Reset()
+			b, err := OpenLanceDBBackendWithProvider(filepath.Join(t.TempDir(), "vectors.json"), tc.provider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			b.AddWithContext(context.Background(), state.MemoryDoc{MemoryID: "failed-id", Text: "sample"})
+			if got := logs.String(); !strings.Contains(got, tc.stage) || !strings.Contains(got, `"failed-id"`) {
+				t.Fatalf("expected %s failure with memory ID in logs; got %q", tc.stage, got)
+			}
+		})
+	}
 }
 
 // TestLocalVectorRecallUsesConfiguredProvider proves that both indexing and

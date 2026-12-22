@@ -209,7 +209,7 @@ func executeChain(ctx context.Context, toolReg *agent.ToolRegistry, chain *Chain
 			case "stop":
 				res.Status = "failed"
 				results = append(results, res)
-				return results, fmt.Errorf("stopped at step %q (%s): %v", stepName, step.Tool, err)
+				return results, fmt.Errorf("stopped at step %q (%s): %w", stepName, step.Tool, err)
 			case "skip":
 				res.Status = "skipped"
 			case "continue":

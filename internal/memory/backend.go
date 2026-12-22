@@ -269,14 +269,17 @@ func (b *LanceDBBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc
 	}
 	vec, err := b.provider.Embed(ctx, doc.Text)
 	if err != nil {
+		log.Printf("memory: local-vector embed failed for %q: %v", doc.MemoryID, err)
 		return
 	}
-	_ = b.store.Upsert(ctx, []lancedb.VectorDocument{{
+	if err := b.store.Upsert(ctx, []lancedb.VectorDocument{{
 		ID:       doc.MemoryID,
 		Text:     doc.Text,
 		Vector:   vec,
 		Metadata: memoryDocMetadata(doc),
-	}})
+	}}); err != nil {
+		log.Printf("memory: local-vector upsert failed for %q: %v", doc.MemoryID, err)
+	}
 }
 
 func (b *LanceDBBackend) Search(query string, limit int) []IndexedMemory {

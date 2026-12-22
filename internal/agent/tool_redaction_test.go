@@ -86,6 +86,7 @@ func TestToolRedactorUsesDescriptorSensitivityMarkers(t *testing.T) {
 	call := ToolCall{Name: "custom", Args: map[string]any{
 		"opaque": "descriptor-secret",
 		"label":  "safe-label",
+		"values": []any{"first-opaque-value", "second-opaque-value"},
 	}}
 	descriptor := ToolDescriptor{
 		Name: "custom",
@@ -94,6 +95,7 @@ func TestToolRedactorUsesDescriptorSensitivityMarkers(t *testing.T) {
 			"properties": map[string]any{
 				"opaque": map[string]any{"type": "string", "x-sensitive": true},
 				"label":  map[string]any{"type": "string"},
+				"values": map[string]any{"type": "array", "items": map[string]any{"format": "password"}},
 			},
 		},
 	}
@@ -101,6 +103,9 @@ func TestToolRedactorUsesDescriptorSensitivityMarkers(t *testing.T) {
 	safe := NewToolRedactor().RedactToolCall(call, descriptor)
 	if safe.Args["opaque"] != RedactedToolValue {
 		t.Fatalf("descriptor-sensitive field = %#v", safe.Args["opaque"])
+	}
+	if values, ok := safe.Args["values"].([]any); !ok || len(values) != 2 || values[0] != RedactedToolValue || values[1] != RedactedToolValue {
+		t.Fatalf("descriptor-sensitive array = %#v", safe.Args["values"])
 	}
 	if safe.Args["label"] != "safe-label" {
 		t.Fatalf("safe descriptor field changed: %#v", safe.Args["label"])

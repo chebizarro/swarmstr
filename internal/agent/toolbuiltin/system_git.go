@@ -38,7 +38,7 @@ func GitStatusTool(ctx context.Context, args map[string]any) (string, error) {
 	// Porcelain v2 for machine-readable output.
 	out, err := runGit(ctx, dir, "status", "--porcelain=v2", "--branch", "-uall")
 	if err != nil {
-		return "", fmt.Errorf("git_status: %v", err)
+		return "", fmt.Errorf("git_status: %w", err)
 	}
 
 	result := gitStatusResult{Branch: strings.TrimSpace(branch)}
@@ -208,7 +208,7 @@ func GitDiffTool(ctx context.Context, args map[string]any) (string, error) {
 	// Get the actual diff.
 	diffOut, err := runGit(ctx, dir, gitArgs...)
 	if err != nil {
-		return "", fmt.Errorf("git_diff: %v", err)
+		return "", fmt.Errorf("git_diff: %w", err)
 	}
 
 	result := gitDiffResult{}

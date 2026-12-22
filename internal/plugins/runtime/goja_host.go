@@ -786,7 +786,7 @@ func wrapPluginExecutionError(prefix string, err error) error {
 		return fmt.Errorf("%s: %w", prefix, unavailable)
 	}
 	if namespace := missingHostNamespaceFromError(err); namespace != "" {
-		return fmt.Errorf("%s: %w: %v", prefix, &HostUnavailableError{Namespace: namespace}, err)
+		return fmt.Errorf("%s: %w: %w", prefix, &HostUnavailableError{Namespace: namespace}, err)
 	}
 	return fmt.Errorf("%s: %w", prefix, err)
 }

@@ -38,14 +38,14 @@ func FileEditTool(opts FilesystemOpts) agent.ToolFunc {
 		root := opts.workspaceDir()
 		resolved, err := resolveFilesystemPath(root, path)
 		if err != nil {
-			return "", fmt.Errorf("file_edit: %v", err)
+			return "", fmt.Errorf("file_edit: %w", err)
 		}
 		path = resolved
 
 		// Read current content.
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("file_edit: %v", err)
+			return "", fmt.Errorf("file_edit: %w", err)
 		}
 		content := string(raw)
 		bytesBefore := len(raw)
@@ -53,7 +53,7 @@ func FileEditTool(opts FilesystemOpts) agent.ToolFunc {
 		// Parse edit operations.
 		ops, err := parseEditOps(args)
 		if err != nil {
-			return "", fmt.Errorf("file_edit: %v", err)
+			return "", fmt.Errorf("file_edit: %w", err)
 		}
 		if len(ops) == 0 {
 			return "", fmt.Errorf("file_edit: at least one edit operation is required (provide 'search'+'replace' or 'edits' array)")
@@ -80,7 +80,7 @@ func FileEditTool(opts FilesystemOpts) agent.ToolFunc {
 
 		// Write back.
 		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
-			return "", fmt.Errorf("file_edit: write: %v", err)
+			return "", fmt.Errorf("file_edit: write: %w", err)
 		}
 
 		result := fileEditResult{

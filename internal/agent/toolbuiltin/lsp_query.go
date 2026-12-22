@@ -201,16 +201,16 @@ func startLSPServer(ctx context.Context, lang, rootDir string) (*lspServer, erro
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, fmt.Errorf("lsp stdin pipe: %v", err)
+		return nil, fmt.Errorf("lsp stdin pipe: %w", err)
 	}
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("lsp stdout pipe: %v", err)
+		return nil, fmt.Errorf("lsp stdout pipe: %w", err)
 	}
 	cmd.Stderr = io.Discard // prevent buffer fill-up
 
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("lsp start %s: %v", cmdName, err)
+		return nil, fmt.Errorf("lsp start %s: %w", cmdName, err)
 	}
 
 	s := &lspServer{
@@ -231,7 +231,7 @@ func startLSPServer(ctx context.Context, lang, rootDir string) (*lspServer, erro
 	// Send initialize + initialized handshake.
 	if err := s.initialize(ctx); err != nil {
 		s.close()
-		return nil, fmt.Errorf("lsp initialize: %v", err)
+		return nil, fmt.Errorf("lsp initialize: %w", err)
 	}
 
 	return s, nil
@@ -685,7 +685,7 @@ func parseLSPSymbols(raw json.RawMessage) ([]lspSymbolResult, error) {
 			Location lspLocation `json:"location"`
 		}
 		if err := json.Unmarshal(raw, &symInfos); err != nil {
-			return nil, fmt.Errorf("cannot parse SymbolInformation: %v", err)
+			return nil, fmt.Errorf("cannot parse SymbolInformation: %w", err)
 		}
 		var result []lspSymbolResult
 		for _, si := range symInfos {
@@ -708,7 +708,7 @@ func parseLSPSymbols(raw json.RawMessage) ([]lspSymbolResult, error) {
 		Children       json.RawMessage `json:"children,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &docSymbols); err != nil {
-		return nil, fmt.Errorf("cannot parse DocumentSymbol: %v", err)
+		return nil, fmt.Errorf("cannot parse DocumentSymbol: %w", err)
 	}
 	var result []lspSymbolResult
 	for _, ds := range docSymbols {
@@ -886,7 +886,7 @@ func LSPQueryTool(reg *LSPRegistry, opts FilesystemOpts) agent.ToolFunc {
 		// Resolve workspace-relative path.
 		resolved, err := opts.resolvePath(filePath)
 		if err != nil {
-			return "", fmt.Errorf("lsp_query: %v", err)
+			return "", fmt.Errorf("lsp_query: %w", err)
 		}
 		filePath = resolved
 
@@ -905,17 +905,17 @@ func LSPQueryTool(reg *LSPRegistry, opts FilesystemOpts) agent.ToolFunc {
 		// Get or start the LSP server.
 		server, err := reg.getOrStart(ctx, lang, rootDir)
 		if err != nil {
-			return "", fmt.Errorf("lsp_query: %v", err)
+			return "", fmt.Errorf("lsp_query: %w", err)
 		}
 
 		// Read file and ensure it's open in the LSP server.
 		content, err := os.ReadFile(filePath)
 		if err != nil {
-			return "", fmt.Errorf("lsp_query: read file: %v", err)
+			return "", fmt.Errorf("lsp_query: read file: %w", err)
 		}
 		uri := pathToFileURI(filePath)
 		if err := server.ensureOpen(uri, lspLanguageID(lang), string(content)); err != nil {
-			return "", fmt.Errorf("lsp_query: open file: %v", err)
+			return "", fmt.Errorf("lsp_query: open file: %w", err)
 		}
 
 		switch action {
@@ -974,7 +974,7 @@ func LSPQueryTool(reg *LSPRegistry, opts FilesystemOpts) agent.ToolFunc {
 		case "symbols":
 			syms, err := server.symbols(ctx, uri)
 			if err != nil {
-				return "", fmt.Errorf("lsp_query: %v", err)
+				return "", fmt.Errorf("lsp_query: %w", err)
 			}
 			if syms == nil {
 				syms = []lspSymbolResult{}
@@ -1003,7 +1003,7 @@ func lspDoPositionQuery(
 	}
 	result, err := fn(ctx, uri, line-1, char-1)
 	if err != nil {
-		return "", fmt.Errorf("lsp_query: %v", err)
+		return "", fmt.Errorf("lsp_query: %w", err)
 	}
 	raw, _ := json.Marshal(result)
 	return string(raw), nil

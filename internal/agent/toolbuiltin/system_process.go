@@ -205,12 +205,12 @@ func (r *ProcessRegistry) spawn(_ context.Context, sessionID, command, dir strin
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
 		procCancel()
-		return "", fmt.Errorf("process_spawn: stdin pipe: %v", err)
+		return "", fmt.Errorf("process_spawn: stdin pipe: %w", err)
 	}
 
 	if err := cmd.Start(); err != nil {
 		procCancel()
-		return "", fmt.Errorf("process_spawn: %v", err)
+		return "", fmt.Errorf("process_spawn: %w", err)
 	}
 
 	entry := &processEntry{
@@ -281,7 +281,7 @@ func (r *ProcessRegistry) send(id, input string) error {
 	}
 	_, err := io.WriteString(entry.stdin, input)
 	if err != nil {
-		return fmt.Errorf("process_send: %v", err)
+		return fmt.Errorf("process_send: %w", err)
 	}
 	return nil
 }
@@ -616,7 +616,7 @@ func ProcessExecTool(ctx context.Context, args map[string]any) (string, error) {
 		} else if exitErr, ok := err.(*exec.ExitError); ok {
 			result["exit_code"] = exitErr.ExitCode()
 		} else {
-			return "", fmt.Errorf("process_exec: %v", err)
+			return "", fmt.Errorf("process_exec: %w", err)
 		}
 	}
 

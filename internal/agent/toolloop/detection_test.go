@@ -218,6 +218,12 @@ func TestHashToolCall_Deterministic(t *testing.T) {
 	}
 }
 
+func TestHashToolCall_NilArgsEqualEmpty(t *testing.T) {
+	if HashToolCall("foo", nil) != HashToolCall("foo", map[string]any{}) {
+		t.Fatal("expected identical hashes for nil and empty params")
+	}
+}
+
 func TestHashToolCall_DifferentToolNames(t *testing.T) {
 	a := HashToolCall("foo", map[string]any{"x": 1})
 	b := HashToolCall("bar", map[string]any{"x": 1})

@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -165,51 +164,19 @@ func (s *State) Reset() {
 
 // HashToolCall produces a deterministic hash of toolName + params.
 func HashToolCall(toolName string, params map[string]any) string {
+	if params == nil {
+		params = map[string]any{}
+	}
 	return toolName + ":" + digestStable(params)
 }
 
 func digestStable(v any) string {
-	s := stableStringify(v)
-	h := sha256.Sum256([]byte(s))
+	b, err := json.Marshal(v)
+	if err != nil {
+		b = []byte(fmt.Sprintf("%v", v))
+	}
+	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
-}
-
-func stableStringify(v any) string {
-	if v == nil {
-		return "null"
-	}
-	switch val := v.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(val))
-		for k := range val {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		out := "{"
-		for i, k := range keys {
-			if i > 0 {
-				out += ","
-			}
-			kb, _ := json.Marshal(k)
-			out += string(kb) + ":" + stableStringify(val[k])
-		}
-		return out + "}"
-	case []any:
-		out := "["
-		for i, item := range val {
-			if i > 0 {
-				out += ","
-			}
-			out += stableStringify(item)
-		}
-		return out + "]"
-	default:
-		b, err := json.Marshal(v)
-		if err != nil {
-			return fmt.Sprintf("%v", v)
-		}
-		return string(b)
-	}
 }
 
 // hashOutcome produces a hash of the tool result/error for no-progress detection.

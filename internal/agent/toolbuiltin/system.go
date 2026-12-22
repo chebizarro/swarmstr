@@ -165,7 +165,7 @@ func BashExecTool(ctx context.Context, args map[string]any) (string, error) {
 			return string(raw), fmt.Errorf("exit status %d", result.ExitCode)
 		} else {
 			// Could not even start the process.
-			return "", fmt.Errorf("bash_exec: %v", err)
+			return "", fmt.Errorf("bash_exec: %w", err)
 		}
 	}
 
