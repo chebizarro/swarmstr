@@ -84,11 +84,13 @@ func TestClaim_MentionOverride(t *testing.T) {
 
 func TestClaim_MentionExpired(t *testing.T) {
 	tr := NewTracker(TrackerConfig{MentionTTL: 1 * time.Millisecond})
+	now := time.Unix(1, 0)
+	tr.now = func() time.Time { return now }
 	tr.Claim("agent-a", "slack", "thread-1")
 	tr.TrackMention("agent-b", "slack", "thread-1")
 
-	// Wait for mention to expire.
-	time.Sleep(5 * time.Millisecond)
+	// Advance past the mention TTL.
+	now = now.Add(5 * time.Millisecond)
 
 	r := tr.Claim("agent-b", "slack", "thread-1")
 	if r.Allowed {
@@ -120,10 +122,12 @@ func TestClaim_EnforcedChannelsScoping(t *testing.T) {
 
 func TestClaim_OwnerTTL(t *testing.T) {
 	tr := NewTracker(TrackerConfig{OwnerTTL: 1 * time.Millisecond})
+	now := time.Unix(1, 0)
+	tr.now = func() time.Time { return now }
 	tr.Claim("agent-a", "slack", "thread-1")
 
-	// Wait for ownership to expire.
-	time.Sleep(5 * time.Millisecond)
+	// Advance past the owner TTL.
+	now = now.Add(5 * time.Millisecond)
 
 	// Now agent-b should be able to claim.
 	r := tr.Claim("agent-b", "slack", "thread-1")
@@ -195,8 +199,10 @@ func TestIsMentioned_Basic(t *testing.T) {
 
 func TestIsMentioned_Expiry(t *testing.T) {
 	tr := NewTracker(TrackerConfig{MentionTTL: 1 * time.Millisecond})
+	now := time.Unix(1, 0)
+	tr.now = func() time.Time { return now }
 	tr.TrackMention("agent-b", "slack", "thread-1")
-	time.Sleep(5 * time.Millisecond)
+	now = now.Add(5 * time.Millisecond)
 	if tr.IsMentioned("agent-b", "slack", "thread-1") {
 		t.Fatal("expired mention should return false")
 	}
@@ -228,8 +234,10 @@ func TestOwner_Claimed(t *testing.T) {
 
 func TestOwner_Expired(t *testing.T) {
 	tr := NewTracker(TrackerConfig{OwnerTTL: 1 * time.Millisecond})
+	now := time.Unix(1, 0)
+	tr.now = func() time.Time { return now }
 	tr.Claim("agent-a", "slack", "thread-1")
-	time.Sleep(5 * time.Millisecond)
+	now = now.Add(5 * time.Millisecond)
 	if owner := tr.Owner("slack", "thread-1"); owner != "" {
 		t.Fatalf("expired owner = %q, want empty", owner)
 	}
@@ -362,10 +370,12 @@ func TestSweepExpired_CleansOwnersAndMentions(t *testing.T) {
 		OwnerTTL:   1 * time.Millisecond,
 		MentionTTL: 1 * time.Millisecond,
 	})
+	now := time.Unix(1, 0)
+	tr.now = func() time.Time { return now }
 	tr.Claim("agent-a", "slack", "thread-1")
 	tr.TrackMention("agent-b", "slack", "thread-1")
 
-	time.Sleep(5 * time.Millisecond)
+	now = now.Add(5 * time.Millisecond)
 
 	// Next claim triggers sweep.
 	tr.Claim("agent-c", "slack", "thread-2")

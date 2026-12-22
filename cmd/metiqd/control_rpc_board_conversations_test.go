@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"metiq/internal/agent/toolbuiltin"
 	"metiq/internal/autoreply"
@@ -133,9 +132,10 @@ func TestBoardEventNoticeSteering(t *testing.T) {
 
 // fakeConversationChannel implements channels.Channel for nostr conversation sends.
 type fakeConversationChannel struct {
-	mu   sync.Mutex
-	id   string
-	sent []string
+	mu     sync.Mutex
+	id     string
+	sent   []string
+	sendCh chan string
 }
 
 func (f *fakeConversationChannel) ID() string   { return f.id }
@@ -144,6 +144,9 @@ func (f *fakeConversationChannel) Send(_ context.Context, text string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, text)
+	if f.sendCh != nil {
+		f.sendCh <- text
+	}
 	return nil
 }
 func (f *fakeConversationChannel) Close() {}
@@ -213,6 +216,7 @@ func TestConversationsListAndSendNostrGroup(t *testing.T) {
 func TestConversationsTurnReplyAndCancel(t *testing.T) {
 	h, ch := newConversationsTestHandler(t)
 	registry := h.deps.conversations
+	ch.sendCh = make(chan string, 3)
 
 	// Observe a direct extension conversation is unnecessary for the nostr
 	// group flow: list to register the group ref.
@@ -231,13 +235,14 @@ func TestConversationsTurnReplyAndCancel(t *testing.T) {
 		done <- turnOutcome{result, err}
 	}()
 
-	// Wait for the waiter to register, then deliver the correlated reply.
-	deadline := time.Now().Add(2 * time.Second)
-	for !registry.HasPendingTurn(ref) {
-		if time.Now().After(deadline) {
-			t.Fatal("turn waiter never registered")
+	// The RPC registers the waiter before invoking the channel's Send hook.
+	select {
+	case msg := <-ch.sendCh:
+		if msg != "ping" {
+			t.Fatalf("unexpected outbound message: %q", msg)
 		}
-		time.Sleep(5 * time.Millisecond)
+	case outcome := <-done:
+		t.Fatalf("turn finished before sending: %+v", outcome)
 	}
 	if !registry.NotifyInbound(ref, conversationspkg.Reply{MessageID: "m-9", Text: "pong", Timestamp: 42}) {
 		t.Fatal("reply was not consumed")
@@ -267,6 +272,15 @@ func TestConversationsTurnReplyAndCancel(t *testing.T) {
 		t.Fatalf("expected timeout status: %+v", got)
 	}
 
+	select {
+	case msg := <-ch.sendCh:
+		if msg != "ping2" {
+			t.Fatalf("unexpected outbound message: %q", msg)
+		}
+	default:
+		t.Fatal("timed-out turn did not send")
+	}
+
 	// Cancel with no pending turn returns cancelled=false.
 	result, err = workspaceSurfaceCall(t, h, methods.MethodConversationsTurnCancel, `{"agentId":"main","turnId":"t-2"}`)
 	if err != nil {
@@ -281,12 +295,13 @@ func TestConversationsTurnReplyAndCancel(t *testing.T) {
 		result, err := workspaceSurfaceCall(t, h, methods.MethodConversationsTurn, `{"agentId":"main","turnId":"t-3","conversationRef":"`+ref+`","message":"ping3","timeoutMs":60000}`)
 		done <- turnOutcome{result, err}
 	}()
-	deadline = time.Now().Add(2 * time.Second)
-	for !registry.HasPendingTurn(ref) {
-		if time.Now().After(deadline) {
-			t.Fatal("cancel-target waiter never registered")
+	select {
+	case msg := <-ch.sendCh:
+		if msg != "ping3" {
+			t.Fatalf("unexpected outbound message: %q", msg)
 		}
-		time.Sleep(5 * time.Millisecond)
+	case outcome := <-done:
+		t.Fatalf("cancel target finished before sending: %+v", outcome)
 	}
 	result, err = workspaceSurfaceCall(t, h, methods.MethodConversationsTurnCancel, `{"agentId":"main","turnId":"t-3"}`)
 	if err != nil {

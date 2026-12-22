@@ -6,82 +6,83 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 func TestDebouncer_SingleMessage(t *testing.T) {
-	var mu sync.Mutex
-	var got []string
+	synctest.Test(t, func(t *testing.T) {
+		var got []string
 
-	d := NewDebouncer(50*time.Millisecond, func(key string, msgs []string) {
-		mu.Lock()
-		got = append(got, msgs...)
-		mu.Unlock()
+		d := NewDebouncer(50*time.Millisecond, func(key string, msgs []string) {
+			got = append(got, msgs...)
+		})
+
+		d.Submit("ch:user", "hello")
+		<-time.After(50 * time.Millisecond)
+		synctest.Wait()
+
+		if len(got) != 1 || got[0] != "hello" {
+			t.Fatalf("expected [hello], got %v", got)
+		}
 	})
-
-	d.Submit("ch:user", "hello")
-	time.Sleep(100 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(got) != 1 || got[0] != "hello" {
-		t.Fatalf("expected [hello], got %v", got)
-	}
 }
 
 func TestDebouncer_Coalesces(t *testing.T) {
-	var mu sync.Mutex
-	var calls [][]string
+	synctest.Test(t, func(t *testing.T) {
+		var calls [][]string
 
-	d := NewDebouncer(80*time.Millisecond, func(key string, msgs []string) {
-		mu.Lock()
-		calls = append(calls, msgs)
-		mu.Unlock()
+		d := NewDebouncer(80*time.Millisecond, func(key string, msgs []string) {
+			calls = append(calls, msgs)
+		})
+
+		// Submit three messages quickly; they should be coalesced into one flush.
+		d.Submit("ch:user", "a")
+		<-time.After(20 * time.Millisecond)
+		d.Submit("ch:user", "b")
+		<-time.After(20 * time.Millisecond)
+		d.Submit("ch:user", "c")
+
+		// The original deadline must not flush after later submissions reset it.
+		<-time.After(40 * time.Millisecond)
+		synctest.Wait()
+		if len(calls) != 0 {
+			t.Fatalf("flushed at the original deadline: %v", calls)
+		}
+
+		<-time.After(40 * time.Millisecond)
+		synctest.Wait()
+
+		if len(calls) != 1 {
+			t.Fatalf("expected 1 flush call, got %d", len(calls))
+		}
+		if len(calls[0]) != 3 {
+			t.Fatalf("expected 3 messages in flush, got %v", calls[0])
+		}
 	})
-
-	// Submit three messages quickly; they should be coalesced into one flush.
-	d.Submit("ch:user", "a")
-	time.Sleep(20 * time.Millisecond)
-	d.Submit("ch:user", "b")
-	time.Sleep(20 * time.Millisecond)
-	d.Submit("ch:user", "c")
-
-	// Wait for debounce window to expire.
-	time.Sleep(200 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(calls) != 1 {
-		t.Fatalf("expected 1 flush call, got %d", len(calls))
-	}
-	if len(calls[0]) != 3 {
-		t.Fatalf("expected 3 messages in flush, got %v", calls[0])
-	}
 }
 
 func TestDebouncer_IndependentKeys(t *testing.T) {
-	var mu sync.Mutex
-	flushed := map[string][]string{}
+	synctest.Test(t, func(t *testing.T) {
+		flushed := map[string][]string{}
 
-	d := NewDebouncer(50*time.Millisecond, func(key string, msgs []string) {
-		mu.Lock()
-		flushed[key] = msgs
-		mu.Unlock()
+		d := NewDebouncer(50*time.Millisecond, func(key string, msgs []string) {
+			flushed[key] = msgs
+		})
+
+		d.Submit("ch:alice", "hello alice")
+		d.Submit("ch:bob", "hello bob")
+
+		<-time.After(50 * time.Millisecond)
+		synctest.Wait()
+
+		if len(flushed["ch:alice"]) != 1 {
+			t.Fatalf("alice: expected 1 message, got %v", flushed["ch:alice"])
+		}
+		if len(flushed["ch:bob"]) != 1 {
+			t.Fatalf("bob: expected 1 message, got %v", flushed["ch:bob"])
+		}
 	})
-
-	d.Submit("ch:alice", "hello alice")
-	d.Submit("ch:bob", "hello bob")
-
-	time.Sleep(150 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(flushed["ch:alice"]) != 1 {
-		t.Fatalf("alice: expected 1 message, got %v", flushed["ch:alice"])
-	}
-	if len(flushed["ch:bob"]) != 1 {
-		t.Fatalf("bob: expected 1 message, got %v", flushed["ch:bob"])
-	}
 }
 
 func TestDebouncer_FlushAll(t *testing.T) {

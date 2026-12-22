@@ -46,6 +46,7 @@ type Tracker struct {
 	owners   map[string]ownerEntry // "channelID\x00threadID" → owner
 	mentions map[string]time.Time  // "channelID\x00threadID\x00agentID" → mention time
 	cfg      TrackerConfig
+	now      func() time.Time
 }
 
 // NewTracker creates a Tracker with the given configuration.
@@ -57,6 +58,7 @@ func NewTracker(cfg TrackerConfig) *Tracker {
 		owners:   make(map[string]ownerEntry),
 		mentions: make(map[string]time.Time),
 		cfg:      cfg,
+		now:      time.Now,
 	}
 }
 
@@ -102,7 +104,7 @@ func (t *Tracker) Claim(agentID, channelID, threadID string) ClaimResult {
 		return ClaimResult{Allowed: true, Owner: agentID, Reason: "channel not enforced"}
 	}
 
-	now := time.Now()
+	now := t.now()
 	key := threadKey(channelID, threadID)
 
 	t.mu.Lock()
@@ -156,7 +158,7 @@ func (t *Tracker) TrackMention(agentID, channelID, threadID string) {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.mentions[mentionKey(channelID, threadID, agentID)] = time.Now()
+	t.mentions[mentionKey(channelID, threadID, agentID)] = t.now()
 }
 
 // IsMentioned returns true if agentID was recently @-mentioned in the thread.
@@ -171,7 +173,7 @@ func (t *Tracker) IsMentioned(agentID, channelID, threadID string) bool {
 	if !ok {
 		return false
 	}
-	return time.Since(mTime) < t.cfg.MentionTTL
+	return t.now().Sub(mTime) < t.cfg.MentionTTL
 }
 
 // Owner returns the agent ID that currently owns a thread, or "" if unclaimed.
@@ -186,7 +188,7 @@ func (t *Tracker) Owner(channelID, threadID string) string {
 	if !ok {
 		return ""
 	}
-	if t.cfg.OwnerTTL > 0 && time.Since(entry.ClaimedAt) >= t.cfg.OwnerTTL {
+	if t.cfg.OwnerTTL > 0 && t.now().Sub(entry.ClaimedAt) >= t.cfg.OwnerTTL {
 		return "" // expired
 	}
 	return entry.AgentID
@@ -202,7 +204,7 @@ func (t *Tracker) Reset() {
 
 // Stats returns a snapshot of tracker state for debugging/monitoring.
 func (t *Tracker) Stats() TrackerStats {
-	now := time.Now()
+	now := t.now()
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 

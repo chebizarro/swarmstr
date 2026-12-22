@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	nostr "fiatjaf.com/nostr"
@@ -3009,8 +3010,12 @@ func TestHandleControlRPCRequest_OperationalBundles(t *testing.T) {
 		t.Fatalf("unexpected resolved wait payload: %#v", res.Result)
 	}
 
+	registered := make(chan string, 2)
+	controlExecApprovals.onWaitRegistered = func(id string) { registered <- id }
+
 	ctxCancel, cancelFunc := context.WithCancel(context.Background())
-	done := make(chan bool)
+	defer cancelFunc()
+	done := make(chan bool, 1)
 	go func() {
 		res2, _ := handleControlRPCRequest(ctxCancel, nostruntime.ControlRPCInbound{FromPubKey: "caller", Method: methods.MethodExecApprovalRequest, Params: json.RawMessage(`{"command":"ls test-cancel"}`)}, nil, nil, nil, nil, nil, nil, nil, nil, nil, cfgState, nil, nil, time.Now())
 		payload2, _ := res2.Result.(map[string]any)
@@ -3022,7 +3027,11 @@ func TestHandleControlRPCRequest_OperationalBundles(t *testing.T) {
 		}
 		done <- true
 	}()
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-registered:
+	case <-done:
+		t.Fatal("approval wait finished before registering")
+	}
 	cancelFunc()
 	<-done
 
@@ -3044,7 +3053,16 @@ func TestHandleControlRPCRequest_OperationalBundles(t *testing.T) {
 		payload5, _ := res5.Result.(map[string]any)
 		done2 <- payload5
 	}()
-	time.Sleep(50 * time.Millisecond)
+	for range 2 {
+		select {
+		case id := <-registered:
+			if id != approvalID3 {
+				t.Fatalf("unexpected approval waiter: %q", id)
+			}
+		case result := <-done2:
+			t.Fatalf("approval wait finished before both waiters registered: %#v", result)
+		}
+	}
 	_, _ = handleControlRPCRequest(context.Background(), nostruntime.ControlRPCInbound{FromPubKey: "caller", Method: methods.MethodExecApprovalResolve, Params: json.RawMessage(fmt.Sprintf(`{"id":%q,"decision":"approve"}`, approvalID3))}, nil, nil, nil, nil, nil, nil, nil, nil, nil, cfgState, nil, nil, time.Now())
 
 	result1 := <-done2
@@ -4200,57 +4218,59 @@ func TestUpdateSessionDocSerializesConcurrentMutations(t *testing.T) {
 }
 
 func TestHandleControlRPCRequest_SessionsResetWaitsForTurnRelease(t *testing.T) {
-	prevTurns := controlSessionTurns
-	controlSessionTurns = autoreply.NewSessionTurns()
-	defer func() { controlSessionTurns = prevTurns }()
+	synctest.Test(t, func(t *testing.T) {
+		prevTurns := controlSessionTurns
+		controlSessionTurns = autoreply.NewSessionTurns()
+		defer func() { controlSessionTurns = prevTurns }()
 
-	release, ok := controlSessionTurns.TryAcquire("s1")
-	if !ok {
-		t.Fatal("expected to acquire session turn slot")
-	}
+		release, ok := controlSessionTurns.TryAcquire("s1")
+		if !ok {
+			t.Fatal("expected to acquire session turn slot")
+		}
 
-	store := newTestStore()
-	docs := state.NewDocsRepository(store, "author")
-	transcript := state.NewTranscriptRepository(store, "author")
-	cfgState := newRuntimeConfigStore(state.ConfigDoc{Control: state.ControlPolicy{RequireAuth: false}})
-	if _, err := docs.PutSession(context.Background(), "s1", state.SessionDoc{Version: 1, SessionID: "s1", PeerPubKey: "peer", LastInboundAt: 10, LastReplyAt: 20, Meta: map[string]any{"active_turn": true}}); err != nil {
-		t.Fatalf("seed session: %v", err)
-	}
+		store := newTestStore()
+		docs := state.NewDocsRepository(store, "author")
+		transcript := state.NewTranscriptRepository(store, "author")
+		cfgState := newRuntimeConfigStore(state.ConfigDoc{Control: state.ControlPolicy{RequireAuth: false}})
+		if _, err := docs.PutSession(context.Background(), "s1", state.SessionDoc{Version: 1, SessionID: "s1", PeerPubKey: "peer", LastInboundAt: 10, LastReplyAt: 20, Meta: map[string]any{"active_turn": true}}); err != nil {
+			t.Fatalf("seed session: %v", err)
+		}
 
-	done := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		_, err := handleControlRPCRequest(ctx, nostruntime.ControlRPCInbound{
-			FromPubKey: "caller",
-			Method:     methods.MethodSessionsReset,
-			Params:     json.RawMessage(`{"session_id":"s1"}`),
-		}, nil, nil, newChatAbortRegistry(), nil, nil, nil, docs, transcript, nil, cfgState, nil, nil, time.Now())
-		done <- err
-	}()
+		done := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_, err := handleControlRPCRequest(ctx, nostruntime.ControlRPCInbound{
+				FromPubKey: "caller",
+				Method:     methods.MethodSessionsReset,
+				Params:     json.RawMessage(`{"session_id":"s1"}`),
+			}, nil, nil, newChatAbortRegistry(), nil, nil, nil, docs, transcript, nil, cfgState, nil, nil, time.Now())
+			done <- err
+		}()
 
-	time.Sleep(75 * time.Millisecond)
-	select {
-	case err := <-done:
-		t.Fatalf("reset returned before turn release: %v", err)
-	default:
-	}
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("reset returned before turn release: %v", err)
+		default:
+		}
 
-	release()
-	if err := <-done; err != nil {
-		t.Fatalf("reset after release: %v", err)
-	}
+		release()
+		if err := <-done; err != nil {
+			t.Fatalf("reset after release: %v", err)
+		}
 
-	session, err := docs.GetSession(context.Background(), "s1")
-	if err != nil {
-		t.Fatalf("get session: %v", err)
-	}
-	if session.LastInboundAt != 0 || session.LastReplyAt != 0 {
-		t.Fatalf("expected reset timestamps cleared, got %#v", session)
-	}
-	if len(session.Meta) != 0 {
-		t.Fatalf("expected reset meta cleared, got %#v", session.Meta)
-	}
+		session, err := docs.GetSession(context.Background(), "s1")
+		if err != nil {
+			t.Fatalf("get session: %v", err)
+		}
+		if session.LastInboundAt != 0 || session.LastReplyAt != 0 {
+			t.Fatalf("expected reset timestamps cleared, got %#v", session)
+		}
+		if len(session.Meta) != 0 {
+			t.Fatalf("expected reset meta cleared, got %#v", session.Meta)
+		}
+	})
 }
 
 func TestRunSessionsPruneSkipsBusySession(t *testing.T) {
@@ -4304,129 +4324,133 @@ func TestRunSessionsPruneSkipsBusySession(t *testing.T) {
 }
 
 func TestRunSessionsPruneRechecksEligibilityAfterRelease(t *testing.T) {
-	prevTurns := controlSessionTurns
-	controlSessionTurns = autoreply.NewSessionTurns()
-	defer func() { controlSessionTurns = prevTurns }()
+	synctest.Test(t, func(t *testing.T) {
+		prevTurns := controlSessionTurns
+		controlSessionTurns = autoreply.NewSessionTurns()
+		defer func() { controlSessionTurns = prevTurns }()
 
-	release, ok := controlSessionTurns.TryAcquire("s1")
-	if !ok {
-		t.Fatal("expected to acquire session turn slot")
-	}
+		release, ok := controlSessionTurns.TryAcquire("s1")
+		if !ok {
+			t.Fatal("expected to acquire session turn slot")
+		}
 
-	store := newTestStore()
-	docs := state.NewDocsRepository(store, "author")
-	transcript := state.NewTranscriptRepository(store, "author")
-	oldUnix := time.Now().Add(-48 * time.Hour).Unix()
-	if _, err := docs.PutSession(context.Background(), "s1", state.SessionDoc{Version: 1, SessionID: "s1", PeerPubKey: "peer", LastInboundAt: oldUnix}); err != nil {
-		t.Fatalf("seed session: %v", err)
-	}
-	if _, err := transcript.PutEntry(context.Background(), state.TranscriptEntryDoc{Version: 1, SessionID: "s1", EntryID: "e1", Role: "user", Text: "hello", Unix: oldUnix}); err != nil {
-		t.Fatalf("seed transcript: %v", err)
-	}
+		store := newTestStore()
+		docs := state.NewDocsRepository(store, "author")
+		transcript := state.NewTranscriptRepository(store, "author")
+		oldUnix := time.Now().Add(-48 * time.Hour).Unix()
+		if _, err := docs.PutSession(context.Background(), "s1", state.SessionDoc{Version: 1, SessionID: "s1", PeerPubKey: "peer", LastInboundAt: oldUnix}); err != nil {
+			t.Fatalf("seed session: %v", err)
+		}
+		if _, err := transcript.PutEntry(context.Background(), state.TranscriptEntryDoc{Version: 1, SessionID: "s1", EntryID: "e1", Role: "user", Text: "hello", Unix: oldUnix}); err != nil {
+			t.Fatalf("seed transcript: %v", err)
+		}
 
-	done := make(chan struct {
-		result map[string]any
-		err    error
-	}, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		result, err := runSessionsPrune(ctx, docs, transcript, methods.SessionsPruneRequest{OlderThanDays: 1}, "manual")
-		done <- struct {
+		done := make(chan struct {
 			result map[string]any
 			err    error
-		}{result: result, err: err}
-	}()
+		}, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			result, err := runSessionsPrune(ctx, docs, transcript, methods.SessionsPruneRequest{OlderThanDays: 1}, "manual")
+			done <- struct {
+				result map[string]any
+				err    error
+			}{result: result, err: err}
+		}()
 
-	time.Sleep(75 * time.Millisecond)
-	if err := updateSessionDoc(context.Background(), docs, "s1", "peer", func(session *state.SessionDoc) error {
-		session.LastInboundAt = time.Now().Unix()
-		return nil
-	}); err != nil {
-		t.Fatalf("refresh session activity: %v", err)
-	}
-	release()
+		synctest.Wait()
+		if err := updateSessionDoc(context.Background(), docs, "s1", "peer", func(session *state.SessionDoc) error {
+			session.LastInboundAt = time.Now().Unix()
+			return nil
+		}); err != nil {
+			t.Fatalf("refresh session activity: %v", err)
+		}
+		release()
 
-	out := <-done
-	if out.err != nil {
-		t.Fatalf("runSessionsPrune: %v", out.err)
-	}
-	if got := out.result["deleted_count"].(int); got != 0 {
-		t.Fatalf("expected deleted_count=0 after activity refresh, got %d", got)
-	}
-	if got := out.result["skipped_count"].(int); got != 1 {
-		t.Fatalf("expected skipped_count=1 after activity refresh, got %d", got)
-	}
-	session, err := docs.GetSession(context.Background(), "s1")
-	if err != nil {
-		t.Fatalf("get session: %v", err)
-	}
-	if deleted, _ := session.Meta["deleted"].(bool); deleted {
-		t.Fatalf("expected reactivated session to remain undeleted: %#v", session)
-	}
-	entries, err := transcript.ListSession(context.Background(), "s1", 10)
-	if err != nil {
-		t.Fatalf("list transcript: %v", err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("expected transcript entry to remain, got %d", len(entries))
-	}
+		out := <-done
+		if out.err != nil {
+			t.Fatalf("runSessionsPrune: %v", out.err)
+		}
+		if got := out.result["deleted_count"].(int); got != 0 {
+			t.Fatalf("expected deleted_count=0 after activity refresh, got %d", got)
+		}
+		if got := out.result["skipped_count"].(int); got != 1 {
+			t.Fatalf("expected skipped_count=1 after activity refresh, got %d", got)
+		}
+		session, err := docs.GetSession(context.Background(), "s1")
+		if err != nil {
+			t.Fatalf("get session: %v", err)
+		}
+		if deleted, _ := session.Meta["deleted"].(bool); deleted {
+			t.Fatalf("expected reactivated session to remain undeleted: %#v", session)
+		}
+		entries, err := transcript.ListSession(context.Background(), "s1", 10)
+		if err != nil {
+			t.Fatalf("list transcript: %v", err)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("expected transcript entry to remain, got %d", len(entries))
+		}
+	})
 }
 
 func TestRotateSessionCoordinatedWaitsBeforeMutatingRouterState(t *testing.T) {
-	prevTurns := controlSessionTurns
-	controlSessionTurns = autoreply.NewSessionTurns()
-	defer func() { controlSessionTurns = prevTurns }()
+	synctest.Test(t, func(t *testing.T) {
+		prevTurns := controlSessionTurns
+		controlSessionTurns = autoreply.NewSessionTurns()
+		defer func() { controlSessionTurns = prevTurns }()
 
-	release, ok := controlSessionTurns.TryAcquire("s1")
-	if !ok {
-		t.Fatal("expected to acquire session turn slot")
-	}
+		release, ok := controlSessionTurns.TryAcquire("s1")
+		if !ok {
+			t.Fatal("expected to acquire session turn slot")
+		}
 
-	store := newTestStore()
-	transcript := state.NewTranscriptRepository(store, "author")
-	if _, err := transcript.PutEntry(context.Background(), state.TranscriptEntryDoc{Version: 1, SessionID: "s1", EntryID: "e1", Role: "user", Text: "hello", Unix: time.Now().Unix()}); err != nil {
-		t.Fatalf("seed transcript: %v", err)
-	}
-	sessionRouter := agent.NewAgentSessionRouter()
-	sessionRouter.Assign("s1", "agent-x")
-	var seen sync.Map
-	seen.Store("s1", struct{}{})
+		store := newTestStore()
+		transcript := state.NewTranscriptRepository(store, "author")
+		if _, err := transcript.PutEntry(context.Background(), state.TranscriptEntryDoc{Version: 1, SessionID: "s1", EntryID: "e1", Role: "user", Text: "hello", Unix: time.Now().Unix()}); err != nil {
+			t.Fatalf("seed transcript: %v", err)
+		}
+		sessionRouter := agent.NewAgentSessionRouter()
+		sessionRouter.Assign("s1", "agent-x")
+		var seen sync.Map
+		seen.Store("s1", struct{}{})
 
-	dir := t.TempDir()
-	sessionStore, err := state.NewSessionStore(filepath.Join(dir, "sessions.json"))
-	if err != nil {
-		t.Fatalf("new session store: %v", err)
-	}
-	if err := sessionStore.Put("s1", state.SessionEntry{SessionID: "s1", SessionFile: "x"}); err != nil {
-		t.Fatalf("seed session store: %v", err)
-	}
+		dir := t.TempDir()
+		sessionStore, err := state.NewSessionStore(filepath.Join(dir, "sessions.json"))
+		if err != nil {
+			t.Fatalf("new session store: %v", err)
+		}
+		if err := sessionStore.Put("s1", state.SessionEntry{SessionID: "s1", SessionFile: "x"}); err != nil {
+			t.Fatalf("seed session store: %v", err)
+		}
 
-	done := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		done <- rotateSessionCoordinated(ctx, "s1", "test", false, newChatAbortRegistry(), nil, sessionRouter, &seen, nil, transcript, sessionStore, state.ConfigDoc{})
-	}()
+		done := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			done <- rotateSessionCoordinated(ctx, "s1", "test", false, newChatAbortRegistry(), nil, sessionRouter, &seen, nil, transcript, sessionStore, state.ConfigDoc{})
+		}()
 
-	time.Sleep(75 * time.Millisecond)
-	if got := sessionRouter.Get("s1"); got != "agent-x" {
-		t.Fatalf("router mutated before turn release: %q", got)
-	}
-	if _, ok := seen.Load("s1"); !ok {
-		t.Fatal("seenChannelSessions mutated before turn release")
-	}
+		synctest.Wait()
+		if got := sessionRouter.Get("s1"); got != "agent-x" {
+			t.Fatalf("router mutated before turn release: %q", got)
+		}
+		if _, ok := seen.Load("s1"); !ok {
+			t.Fatal("seenChannelSessions mutated before turn release")
+		}
 
-	release()
-	if err := <-done; err != nil {
-		t.Fatalf("rotateSessionCoordinated: %v", err)
-	}
-	if got := sessionRouter.Get("s1"); got != "" {
-		t.Fatalf("expected router cleared after release, got %q", got)
-	}
-	if _, ok := seen.Load("s1"); ok {
-		t.Fatal("expected seenChannelSessions cleared after release")
-	}
+		release()
+		if err := <-done; err != nil {
+			t.Fatalf("rotateSessionCoordinated: %v", err)
+		}
+		if got := sessionRouter.Get("s1"); got != "" {
+			t.Fatalf("expected router cleared after release, got %q", got)
+		}
+		if _, ok := seen.Load("s1"); ok {
+			t.Fatal("expected seenChannelSessions cleared after release")
+		}
+	})
 }
 
 func TestPersistAndIngestTurnHistory_PersistsTurnResultMetadata(t *testing.T) {
@@ -4545,66 +4569,68 @@ func TestPersistAndIngestTurnHistory_PersistsPartialTurnResultMetadata(t *testin
 }
 
 func TestDeleteSessionCoordinatedWaitsAndDoesNotCreatePhantomSessionDoc(t *testing.T) {
-	prevTurns := controlSessionTurns
-	controlSessionTurns = autoreply.NewSessionTurns()
-	defer func() { controlSessionTurns = prevTurns }()
+	synctest.Test(t, func(t *testing.T) {
+		prevTurns := controlSessionTurns
+		controlSessionTurns = autoreply.NewSessionTurns()
+		defer func() { controlSessionTurns = prevTurns }()
 
-	release, ok := controlSessionTurns.TryAcquire("missing")
-	if !ok {
-		t.Fatal("expected to acquire session turn slot")
-	}
+		release, ok := controlSessionTurns.TryAcquire("missing")
+		if !ok {
+			t.Fatal("expected to acquire session turn slot")
+		}
 
-	store := newTestStore()
-	docs := state.NewDocsRepository(store, "author")
-	transcript := state.NewTranscriptRepository(store, "author")
-	sessionRouter := agent.NewAgentSessionRouter()
-	sessionRouter.Assign("missing", "agent-x")
-	var seen sync.Map
-	seen.Store("missing", struct{}{})
+		store := newTestStore()
+		docs := state.NewDocsRepository(store, "author")
+		transcript := state.NewTranscriptRepository(store, "author")
+		sessionRouter := agent.NewAgentSessionRouter()
+		sessionRouter.Assign("missing", "agent-x")
+		var seen sync.Map
+		seen.Store("missing", struct{}{})
 
-	dir := t.TempDir()
-	sessionStore, err := state.NewSessionStore(filepath.Join(dir, "sessions.json"))
-	if err != nil {
-		t.Fatalf("new session store: %v", err)
-	}
-	if err := sessionStore.Put("missing", state.SessionEntry{SessionID: "missing", SessionFile: "x"}); err != nil {
-		t.Fatalf("seed session store: %v", err)
-	}
+		dir := t.TempDir()
+		sessionStore, err := state.NewSessionStore(filepath.Join(dir, "sessions.json"))
+		if err != nil {
+			t.Fatalf("new session store: %v", err)
+		}
+		if err := sessionStore.Put("missing", state.SessionEntry{SessionID: "missing", SessionFile: "x"}); err != nil {
+			t.Fatalf("seed session store: %v", err)
+		}
 
-	done := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		done <- deleteSessionCoordinated(ctx, "missing", newChatAbortRegistry(), nil, sessionRouter, &seen, docs, transcript, sessionStore)
-	}()
+		done := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			done <- deleteSessionCoordinated(ctx, "missing", newChatAbortRegistry(), nil, sessionRouter, &seen, docs, transcript, sessionStore)
+		}()
 
-	time.Sleep(75 * time.Millisecond)
-	if got := sessionRouter.Get("missing"); got != "agent-x" {
-		t.Fatalf("router mutated before turn release: %q", got)
-	}
-	if _, ok := seen.Load("missing"); !ok {
-		t.Fatal("seenChannelSessions mutated before turn release")
-	}
-	if _, err := docs.GetSession(context.Background(), "missing"); !errors.Is(err, state.ErrNotFound) {
-		t.Fatalf("expected no session doc before release, got err=%v", err)
-	}
+		synctest.Wait()
+		if got := sessionRouter.Get("missing"); got != "agent-x" {
+			t.Fatalf("router mutated before turn release: %q", got)
+		}
+		if _, ok := seen.Load("missing"); !ok {
+			t.Fatal("seenChannelSessions mutated before turn release")
+		}
+		if _, err := docs.GetSession(context.Background(), "missing"); !errors.Is(err, state.ErrNotFound) {
+			t.Fatalf("expected no session doc before release, got err=%v", err)
+		}
 
-	release()
-	if err := <-done; err != nil {
-		t.Fatalf("deleteSessionCoordinated: %v", err)
-	}
-	if got := sessionRouter.Get("missing"); got != "" {
-		t.Fatalf("expected router cleared after release, got %q", got)
-	}
-	if _, ok := seen.Load("missing"); ok {
-		t.Fatal("expected seenChannelSessions cleared after release")
-	}
-	if _, err := docs.GetSession(context.Background(), "missing"); !errors.Is(err, state.ErrNotFound) {
-		t.Fatalf("expected no phantom session doc after delete, got err=%v", err)
-	}
-	if _, ok := sessionStore.Get("missing"); ok {
-		t.Fatal("expected session store entry deleted")
-	}
+		release()
+		if err := <-done; err != nil {
+			t.Fatalf("deleteSessionCoordinated: %v", err)
+		}
+		if got := sessionRouter.Get("missing"); got != "" {
+			t.Fatalf("expected router cleared after release, got %q", got)
+		}
+		if _, ok := seen.Load("missing"); ok {
+			t.Fatal("expected seenChannelSessions cleared after release")
+		}
+		if _, err := docs.GetSession(context.Background(), "missing"); !errors.Is(err, state.ErrNotFound) {
+			t.Fatalf("expected no phantom session doc after delete, got err=%v", err)
+		}
+		if _, ok := sessionStore.Get("missing"); ok {
+			t.Fatal("expected session store entry deleted")
+		}
+	})
 }
 
 func methodsAnyToStringMapForTest(value any) (map[string]string, error) {
