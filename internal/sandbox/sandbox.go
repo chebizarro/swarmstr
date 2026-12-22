@@ -450,7 +450,7 @@ func (s *DockerSandbox) dockerRunArgsWithEgress(image string, cmd []string, env 
 	if egress != nil {
 		// The untrusted container joins only the internal network. Host gateway
 		// resolution is deliberately confined to the policy-proxy relay sidecar.
-		dockerArgs = append(dockerArgs, "--network="+egress.network)
+		dockerArgs = append(dockerArgs, "--network="+egress.network, dockerEgressOwnerArg)
 	} else if s.cfg.dockerNetworkDisabled() {
 		dockerArgs = append(dockerArgs, "--network=none")
 	}

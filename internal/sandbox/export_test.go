@@ -11,7 +11,8 @@ import (
 // depending on a warm Docker daemon on the host or CI runner.
 func StubDockerAvailability(t *testing.T, err error) {
 	t.Helper()
-	orig := dockerAvailabilityCheck
+	orig, origGC := dockerAvailabilityCheck, dockerEgressStartupGC
 	dockerAvailabilityCheck = func(context.Context) error { return err }
-	t.Cleanup(func() { dockerAvailabilityCheck = orig })
+	dockerEgressStartupGC = func() {}
+	t.Cleanup(func() { dockerAvailabilityCheck, dockerEgressStartupGC = orig, origGC })
 }
