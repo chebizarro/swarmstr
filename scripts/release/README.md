@@ -80,11 +80,13 @@ schema (`schema_version`, `tag`, `commit`, and an ordered array of name, OS,
 arch, component, byte size and SHA-256). It is **not** a trust assertion or
 install authority. CI fails if a required asset is missing or unexpected.
 Hashes are taken after any protected platform finalization. The publish job
-rechecks `SHA256SUMS` and uploads the same files to GitHub Releases. Package
-filenames and native package/bundle versions use the numeric core (e.g. `0.1.0`);
-archives, disk images and embedded release tags use the full tag. Native package
-managers therefore do not order prerelease packages separately from other builds
-of the same numeric version.
+rechecks `SHA256SUMS` and uploads the same files to GitHub Releases. Linux
+package filenames use the tag without `v` (e.g. `metiq_0.1.0-alpha.1_amd64.deb`
+and `metiq-0.1.0-alpha.1-1.x86_64.rpm`). Inside both packages, the version is
+`0.1.0~alpha.1`, which sorts before `0.1.0`; desktop dependencies require that
+exact native package version. Stable package names and versions are unchanged.
+Archives, disk images and embedded release tags use the full tag; the macOS
+bundle version fields use the numeric core.
 
 ## 8.3 adapter boundary
 

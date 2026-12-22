@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
-out=$1 version=$2 arch=$3 format=$4
+out=$1 tagver=$2 arch=$3 format=$4
 [[ $(uname -s) == Linux ]]
+# Package managers sort ~ before the final release; public assets retain the tag spelling.
+version=${tagver/-/\~}
 work="$out/linux"
 mkdir -- "$work"
 cd -- "$work"
@@ -76,7 +78,7 @@ if [[ $format == deb ]]; then
       fi
       printf 'Description: Metiq %s\n' "$([[ $pkg == metiq ]] && echo 'CLI and daemon' || echo 'GTK desktop')"
     } > "$work/$pkg/DEBIAN/control"
-    deb="$out/assets/${pkg}_${version}_$arch.deb"
+    deb="$out/assets/${pkg}_${tagver}_$arch.deb"
     dpkg-deb --root-owner-group --build "$work/$pkg" "$deb"
     test "$(dpkg-deb -f "$deb" Version)" = "$version"
     test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
@@ -103,8 +105,8 @@ if [[ $format == rpm ]]; then
       --define '_buildhost metiq-release' --define 'use_source_date_epoch_as_buildtime 1' \
       --define 'clamp_mtime_to_source_date_epoch 1' --define '__os_install_post %{nil}' \
       --define 'debug_package %{nil}' "$spec"
-    rpm="$out/assets/$pkg-$version-1.$rpm_arch.rpm"
-    cp -- "$work/rpmbuild/RPMS/$rpm_arch/$(basename -- "$rpm")" "$rpm"
+    rpm="$out/assets/$pkg-$tagver-1.$rpm_arch.rpm"
+    cp -- "$work/rpmbuild/RPMS/$rpm_arch/$pkg-$version-1.$rpm_arch.rpm" "$rpm"
     test "$(rpm -qp --qf '%{VERSION}-%{RELEASE}.%{ARCH}' "$rpm")" = "$version-1.$rpm_arch"
   done
 fi

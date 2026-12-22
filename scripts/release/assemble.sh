@@ -83,7 +83,7 @@ if [[ $os == darwin ]]; then
   plutil -insert MetiqReleaseCommit -string "$commit" "$app/Contents/Info.plist"
 fi
 if [[ $os == linux && $format != none ]]; then
-  bash "$here/linux-packages.sh" "$out" "$number" "$arch" "$format"
+  bash "$here/linux-packages.sh" "$out" "${tag#v}" "$arch" "$format"
 fi
 # Local and build jobs never consume signing credentials, even if inherited.
 bash "$here/finish.sh" "$ref" "$target" "$out/stage" "$out/assets"

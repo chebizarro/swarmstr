@@ -2,6 +2,8 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import platform
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -34,13 +36,44 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 metadata.version(invalid)
 
-    def test_prerelease_identity_preserves_tag_and_numeric_package_version(self):
+    def test_prerelease_identity_preserves_tag_and_numeric_bundle_version(self):
         for suffix in ('alpha.1', 'beta.10', 'rc.2'):
             tag = f'v0.1.0-{suffix}'
             with self.subTest(tag=tag):
                 with patch.object(metadata, 'git', side_effect=[COMMIT, COMMIT, '', '1700000000']) as git:
                     self.assertEqual(metadata.identity(tag), (tag, '0.1.0', COMMIT, 1700000000))
                 git.assert_any_call('rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}')
+
+    def test_prerelease_tag_fits_native_package_filename(self):
+        prefix = 'v0.1.0-alpha.'
+        longest = prefix + '1' * (228 - len(prefix))
+        self.assertEqual(max(map(len, metadata.matrix(longest))), 255)
+        with self.assertRaisesRegex(ValueError, 'too long'):
+            metadata.version(longest + '1')
+
+    @unittest.skipUnless(platform.system() == 'Linux' and shutil.which('dpkg-deb')
+                         and shutil.which('dpkg'), 'requires Debian packaging tools on Linux')
+    def test_deb_versions_sort_prerelease_before_stable(self):
+        arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
+        if arch is None:
+            self.skipTest('not a supported release architecture')
+        versions = {}
+        script = Path(metadata.__file__).with_name('linux-packages.sh')
+        for tagver, expected in [('0.1.0', '0.1.0'), ('0.1.0-alpha.1', '0.1.0~alpha.1')]:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                stage = out / 'stage' / 'bin'
+                stage.mkdir(parents=True)
+                (out / 'assets').mkdir()
+                for bin_name in ('metiq', 'metiqd'):
+                    (stage / bin_name).write_bytes(b'packaging fixture\n')
+                subprocess.run(['bash', script, out, tagver, arch, 'deb', '--cli-only'], check=True)
+                name = out / 'assets' / f'metiq_{tagver}_{arch}.deb'
+                versions[tagver] = subprocess.check_output(
+                    ['dpkg-deb', '-f', name, 'Version'], text=True).strip()
+                self.assertEqual(versions[tagver], expected)
+        subprocess.run(['dpkg', '--compare-versions', versions['0.1.0-alpha.1'],
+                        'lt', versions['0.1.0']], check=True)
 
     def test_manifest_schema_and_hashes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -64,17 +97,17 @@ class ReleaseTests(unittest.TestCase):
                 metadata.manifest(TAG, COMMIT, path)
 
     def test_complete_matrix_and_cli_outputs(self):
-        for ref, tag, number in (('--dry-run', 'v0.0.0', '0.0.0'),
-                                 ('v0.1.0-alpha.1', 'v0.1.0-alpha.1', '0.1.0')):
+        for ref, tag, tagver in (('--dry-run', 'v0.0.0', '0.0.0'),
+                                 ('v0.1.0-alpha.1', 'v0.1.0-alpha.1', '0.1.0-alpha.1')):
             with self.subTest(ref=ref), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp)
                 expected = {
                     *(f'metiq-{tag}-{os}-{arch}.{ext}' for arch in ('amd64', 'arm64')
                       for os, ext in [('linux', 'tar.gz'), ('darwin', 'tar.gz'), ('windows', 'zip')]),
                     *(f'Metiq-{tag}-darwin-{arch}.dmg' for arch in ('amd64', 'arm64')),
-                    *(f'{pkg}_{number}_{arch}.deb' for arch in ('amd64', 'arm64')
+                    *(f'{pkg}_{tagver}_{arch}.deb' for arch in ('amd64', 'arm64')
                       for pkg in ('metiq', 'metiq-desktop')),
-                    *(f'{pkg}-{number}-1.{arch}.rpm' for arch in ('x86_64', 'aarch64')
+                    *(f'{pkg}-{tagver}-1.{arch}.rpm' for arch in ('x86_64', 'aarch64')
                       for pkg in ('metiq', 'metiq-desktop')),
                 }
                 for name in expected:
