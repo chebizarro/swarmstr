@@ -490,8 +490,8 @@ func TestExecuteChain_AutoStepNames(t *testing.T) {
 	chain := &ChainDef{
 		Name: "test",
 		Steps: []ChainStep{
-			{Tool: "echo", Args: map[string]any{"text": "a"}},  // no name
-			{Tool: "echo", Args: map[string]any{"text": "b"}},  // no name
+			{Tool: "echo", Args: map[string]any{"text": "a"}}, // no name
+			{Tool: "echo", Args: map[string]any{"text": "b"}}, // no name
 		},
 	}
 

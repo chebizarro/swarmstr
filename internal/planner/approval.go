@@ -27,15 +27,15 @@ func NewPlanController(planner *Planner) *PlanController {
 
 // PlanPreview is a read-only summary of a plan for operator review.
 type PlanPreview struct {
-	Plan            state.PlanSpec     `json:"plan"`
-	ReadySteps      []state.PlanStep   `json:"ready_steps"`
-	BlockedSteps    []state.PlanStep   `json:"blocked_steps"`
-	CompletedSteps  []state.PlanStep   `json:"completed_steps"`
-	FailedSteps     []state.PlanStep   `json:"failed_steps"`
-	TotalSteps      int                `json:"total_steps"`
+	Plan            state.PlanSpec       `json:"plan"`
+	ReadySteps      []state.PlanStep     `json:"ready_steps"`
+	BlockedSteps    []state.PlanStep     `json:"blocked_steps"`
+	CompletedSteps  []state.PlanStep     `json:"completed_steps"`
+	FailedSteps     []state.PlanStep     `json:"failed_steps"`
+	TotalSteps      int                  `json:"total_steps"`
 	ApprovalHistory []state.PlanApproval `json:"approval_history,omitempty"`
-	NeedsApproval   bool               `json:"needs_approval"`
-	AutonomyMode    state.AutonomyMode `json:"autonomy_mode"`
+	NeedsApproval   bool                 `json:"needs_approval"`
+	AutonomyMode    state.AutonomyMode   `json:"autonomy_mode"`
 }
 
 // Preview builds a read-only summary for operator review.
@@ -197,12 +197,12 @@ func (c *PlanController) Reject(req RejectRequest) (state.PlanSpec, state.PlanAp
 
 // AmendRequest holds parameters for requesting amendments to a plan.
 type AmendRequest struct {
-	Plan        state.PlanSpec
-	Goal        state.GoalSpec
-	Actor       string
-	Feedback    string // operator feedback to guide revision
-	SessionID   string
-	Now         int64
+	Plan      state.PlanSpec
+	Goal      state.GoalSpec
+	Actor     string
+	Feedback  string // operator feedback to guide revision
+	SessionID string
+	Now       int64
 }
 
 // Amend triggers a plan revision based on operator feedback. The plan

@@ -15,10 +15,10 @@ type fakeFetchCall struct {
 }
 
 type fakeFetcher struct {
-	events   []nostr.RelayEvent
-	delay    time.Duration
+	events     []nostr.RelayEvent
+	delay      time.Duration
 	fetchCalls []fakeFetchCall
-	mu       chan struct{}
+	mu         chan struct{}
 }
 
 func (f *fakeFetcher) Fetch(_ context.Context, relays []string, filter nostr.Filter) <-chan nostr.RelayEvent {

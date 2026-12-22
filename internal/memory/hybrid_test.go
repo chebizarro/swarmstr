@@ -259,7 +259,7 @@ func TestBM25RankToScore(t *testing.T) {
 		rank     float64
 		expected float64
 	}{
-		{-10.0, 10.0 / 11.0},  // High relevance (more negative)
+		{-10.0, 10.0 / 11.0}, // High relevance (more negative)
 		{-1.0, 0.5},          // Medium relevance
 		{0.0, 1.0 / 1.0},     // Perfect match (rare)
 		{1.0, 0.5},           // Low relevance (positive)

@@ -38,8 +38,8 @@ func TestParseInt(t *testing.T) {
 		{"0", 0},
 		{"42", 42},
 		{"100", 100},
-		{"-", 0},   // binary file indicator
-		{"", 0},    // empty string
+		{"-", 0},    // binary file indicator
+		{"", 0},     // empty string
 		{"12a", 12}, // ignores non-digits
 	}
 	for _, tt := range tests {

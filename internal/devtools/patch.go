@@ -31,12 +31,12 @@ type PatchHunk struct {
 
 // PatchFile represents a patch for a single file.
 type PatchFile struct {
-	OldPath string      // Original file path (may be /dev/null)
-	NewPath string      // New file path (may be /dev/null)
-	Hunks   []PatchHunk // Patch hunks
-	IsNew   bool        // True if this is a new file
-	IsDelete bool       // True if this deletes a file
-	Mode    string      // File mode if specified
+	OldPath  string      // Original file path (may be /dev/null)
+	NewPath  string      // New file path (may be /dev/null)
+	Hunks    []PatchHunk // Patch hunks
+	IsNew    bool        // True if this is a new file
+	IsDelete bool        // True if this deletes a file
+	Mode     string      // File mode if specified
 }
 
 // Patch represents a complete patch that may affect multiple files.

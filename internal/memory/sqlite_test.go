@@ -292,7 +292,7 @@ func TestBuildFTSQuery(t *testing.T) {
 	}{
 		{"hello world", `"hello" AND "world"`},
 		{"", ""},
-		{"a", ""}, // Too short after filtering
+		{"a", ""},      // Too short after filtering
 		{"the is", ""}, // All stopwords
 		{"golang programming", `"golang" AND "programming"`},
 	}

@@ -50,11 +50,11 @@ type BudgetStatus struct {
 // (it has its own sync.Mutex), so RecordTurn and Status can be called
 // concurrently without BudgetTracker holding its lock for collector access.
 type BudgetTracker struct {
-	mu          sync.RWMutex     // protects budget, exhaustions only
+	mu          sync.RWMutex // protects budget, exhaustions only
 	taskID      string
 	runID       string
 	budget      state.TaskBudget
-	collector   *UsageCollector  // independently thread-safe via its own sync.Mutex
+	collector   *UsageCollector // independently thread-safe via its own sync.Mutex
 	exhaustions []ExhaustionEvent
 }
 
@@ -131,7 +131,7 @@ func (bt *BudgetTracker) Status() BudgetStatus {
 		PercentUsed:       percentUsed,
 		Status:            statusStr,
 		ExhaustionHistory: history,
-		Source:             source,
+		Source:            source,
 		ComputedAt:        time.Now().Unix(),
 	}
 }

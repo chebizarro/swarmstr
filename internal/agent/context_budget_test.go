@@ -141,13 +141,13 @@ func TestCompressionPressure(t *testing.T) {
 		budget, total int
 		wantPressure  float64
 	}{
-		{10000, 5000, 0.0},    // budget exceeds total
-		{10000, 10000, 0.0},   // budget equals total
-		{5000, 10000, 0.5},    // half budget
-		{1000, 10000, 0.9},    // 10% budget
-		{0, 10000, 1.0},       // zero budget
-		{10000, 0, 0.0},       // zero total
-		{10000, -1, 0.0},      // negative total
+		{10000, 5000, 0.0},  // budget exceeds total
+		{10000, 10000, 0.0}, // budget equals total
+		{5000, 10000, 0.5},  // half budget
+		{1000, 10000, 0.9},  // 10% budget
+		{0, 10000, 1.0},     // zero budget
+		{10000, 0, 0.0},     // zero total
+		{10000, -1, 0.0},    // negative total
 	}
 	for _, tt := range tests {
 		got := CompressionPressure(tt.budget, tt.total)
@@ -377,5 +377,3 @@ func TestComputeContextBudget_FixedUseIncludesMemoryRecall(t *testing.T) {
 		t.Errorf("HistoryMax = %d, want %d (effective %d - fixedUse %d)", b.HistoryMax, expectedHistory, b.EffectiveChars, fixedUse)
 	}
 }
-
-

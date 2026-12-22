@@ -25,9 +25,9 @@ import (
 )
 
 const (
-	maxSandboxTimeout = 120         // seconds
-	defaultSBTimeout  = 30          // seconds
-	maxSBOutput       = 64 * 1024   // 64 KiB per stream
+	maxSandboxTimeout = 120       // seconds
+	defaultSBTimeout  = 30        // seconds
+	maxSBOutput       = 64 * 1024 // 64 KiB per stream
 )
 
 // ─── Language specifications ─────────────────────────────────────────────────

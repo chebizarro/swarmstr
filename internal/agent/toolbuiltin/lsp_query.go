@@ -129,8 +129,8 @@ type lspNotification struct {
 }
 
 type lspResponse struct {
-	ID     int64            `json:"id"`
-	Result json.RawMessage  `json:"result,omitempty"`
+	ID     int64             `json:"id"`
+	Result json.RawMessage   `json:"result,omitempty"`
 	Error  *lspResponseError `json:"error,omitempty"`
 }
 
@@ -309,11 +309,11 @@ func (s *lspServer) writeMessage(data []byte) error {
 
 func (s *lspServer) handleMessage(msg []byte) {
 	var envelope struct {
-		ID     *json.RawMessage `json:"id"`
-		Method string           `json:"method"`
-		Result json.RawMessage  `json:"result"`
+		ID     *json.RawMessage  `json:"id"`
+		Method string            `json:"method"`
+		Result json.RawMessage   `json:"result"`
 		Error  *lspResponseError `json:"error"`
-		Params json.RawMessage  `json:"params"`
+		Params json.RawMessage   `json:"params"`
 	}
 	if err := json.Unmarshal(msg, &envelope); err != nil {
 		return

@@ -26,8 +26,8 @@ type ReplanPolicy string
 
 const (
 	ReplanPolicyAuto     ReplanPolicy = "auto"     // replan automatically on trigger
-	ReplanPolicyApproval ReplanPolicy = "approval"  // queue for operator approval
-	ReplanPolicyDisabled ReplanPolicy = "disabled"  // never replan
+	ReplanPolicyApproval ReplanPolicy = "approval" // queue for operator approval
+	ReplanPolicyDisabled ReplanPolicy = "disabled" // never replan
 )
 
 // ReplanRequest holds inputs for generating a plan revision.
@@ -45,18 +45,18 @@ type ReplanRequest struct {
 
 // PlanRevision captures what changed between two plan versions.
 type PlanRevision struct {
-	PlanID      string            `json:"plan_id"`
-	FromVersion int               `json:"from_revision"`
-	ToVersion   int               `json:"to_revision"`
-	Trigger     ReplanTrigger     `json:"trigger"`
-	Reason      string            `json:"reason,omitempty"`
-	Actor       string            `json:"actor,omitempty"`
-	CreatedAt   int64             `json:"created_at"`
-	StepsAdded  []string          `json:"steps_added,omitempty"`
-	StepsRemoved []string         `json:"steps_removed,omitempty"`
-	StepsChanged []string         `json:"steps_changed,omitempty"`
-	Evidence    map[string]string `json:"evidence,omitempty"`
-	Meta        map[string]any    `json:"meta,omitempty"`
+	PlanID       string            `json:"plan_id"`
+	FromVersion  int               `json:"from_revision"`
+	ToVersion    int               `json:"to_revision"`
+	Trigger      ReplanTrigger     `json:"trigger"`
+	Reason       string            `json:"reason,omitempty"`
+	Actor        string            `json:"actor,omitempty"`
+	CreatedAt    int64             `json:"created_at"`
+	StepsAdded   []string          `json:"steps_added,omitempty"`
+	StepsRemoved []string          `json:"steps_removed,omitempty"`
+	StepsChanged []string          `json:"steps_changed,omitempty"`
+	Evidence     map[string]string `json:"evidence,omitempty"`
+	Meta         map[string]any    `json:"meta,omitempty"`
 }
 
 // NeedsReplan examines a plan and returns a trigger if replanning is warranted.

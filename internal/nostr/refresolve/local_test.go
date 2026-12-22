@@ -15,7 +15,7 @@ type fakeTranscriptLookup struct {
 }
 
 type fakeEntry struct {
-	doc     state.TranscriptEntryDoc
+	doc      state.TranscriptEntryDoc
 	notFound bool
 }
 

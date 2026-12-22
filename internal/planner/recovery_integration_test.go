@@ -337,10 +337,10 @@ func TestIntegration_MixedOrphanBatch(t *testing.T) {
 	cfg.Now = fixedTime(now)
 
 	runs := []state.TaskRun{
-		runningRun("run-1", "task-1", now-120),    // recent with checkpoint → resume
-		runningRun("run-2", "task-2", now-300),    // no checkpoint → fail
-		runningRun("run-3", "task-3", now-7200),   // stale → fail
-		completedRun("run-4", "task-4"),           // terminal → skip
+		runningRun("run-1", "task-1", now-120),  // recent with checkpoint → resume
+		runningRun("run-2", "task-2", now-300),  // no checkpoint → fail
+		runningRun("run-3", "task-3", now-7200), // stale → fail
+		completedRun("run-4", "task-4"),         // terminal → skip
 	}
 
 	orphans := DetectOrphans(ctx, fetcher, runs, cfg)

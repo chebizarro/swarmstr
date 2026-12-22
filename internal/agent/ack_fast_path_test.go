@@ -74,20 +74,20 @@ func TestIsAckExecutionPrompt(t *testing.T) {
 		"bet",
 		"send it",
 		"run it",
-		"  ok  ",     // with whitespace
-		"ok!",        // with punctuation
-		"OK!!!",      // with multiple punctuation
-		"...ok",      // with leading punctuation
-		"let's go",   // with apostrophe
-		"lets go",    // without apostrophe
+		"  ok  ",   // with whitespace
+		"ok!",      // with punctuation
+		"OK!!!",    // with multiple punctuation
+		"...ok",    // with leading punctuation
+		"let's go", // with apostrophe
+		"lets go",  // without apostrophe
 		// Non-English
-		"تمام",      // Arabic
+		"تمام",    // Arabic
 		"やって",     // Japanese
 		"進めて",     // Japanese
-		"mach es",   // German
-		"hazlo",     // Spanish
-		"fais le",   // French
-		"해줘",       // Korean
+		"mach es", // German
+		"hazlo",   // Spanish
+		"fais le", // French
+		"해줘",      // Korean
 	}
 
 	for _, text := range positives {
@@ -109,14 +109,14 @@ func TestIsAckExecutionPrompt(t *testing.T) {
 		"please check the file",               // directive, not ACK
 		"ok\nok",                              // multi-line
 		"this is a much longer message that exceeds the 80 character limit for ACK prompts to prevent false positives", // too long
-		"hello",           // not an ACK
-		"thanks",          // not an ACK
-		"good morning",    // not an ACK
-		"I agree",         // agreement but not ACK pattern
-		"let me think",    // not approval
-		"maybe",           // not definitive
-		"possibly",        // not definitive
-		"not sure",        // not approval
+		"hello",        // not an ACK
+		"thanks",       // not an ACK
+		"good morning", // not an ACK
+		"I agree",      // agreement but not ACK pattern
+		"let me think", // not approval
+		"maybe",        // not definitive
+		"possibly",     // not definitive
+		"not sure",     // not approval
 	}
 
 	for _, text := range negatives {
@@ -130,9 +130,9 @@ func TestIsAckExecutionPrompt(t *testing.T) {
 
 func TestGetAckFastPathInstruction(t *testing.T) {
 	tests := []struct {
-		name        string
-		input       string
-		wantEmpty   bool
+		name      string
+		input     string
+		wantEmpty bool
 	}{
 		{"ACK returns instruction", "ok", false},
 		{"ACK with punctuation returns instruction", "go ahead!", false},
@@ -217,21 +217,21 @@ func TestAckPromptEdgeCases(t *testing.T) {
 	}{
 		// Exactly at boundary (80 chars)
 		{"exactly 80 chars ACK", "ok" + string(make([]byte, 78)), false}, // padded ok is not in set
-		
+
 		// Unicode edge cases
 		{"full-width characters", "ＯＫ", true},
 		{"mixed width", "ok", true},
-		
+
 		// Whitespace edge cases
 		{"tabs", "\tok\t", true},
 		{"only whitespace", "   ", false},
 		{"newline only", "\n", false},
-		
+
 		// Punctuation edge cases
 		{"only punctuation", "!!!", false},
 		{"punctuation and ACK", "!ok!", true},
 		{"dash prefix", "-ok", true},
-		
+
 		// Case sensitivity
 		{"all caps", "LGTM", true},
 		{"alternating case", "LgTm", true},

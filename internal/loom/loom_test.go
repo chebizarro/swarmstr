@@ -10,7 +10,10 @@ import (
 // ─── Constants ──────────────────────────────────────────────��─────────────────
 
 func TestKindConstants(t *testing.T) {
-	tests := []struct{ name string; got, want int }{
+	tests := []struct {
+		name      string
+		got, want int
+	}{
 		{"WorkerAdvertisement", KindWorkerAdvertisement, 10100},
 		{"JobRequest", KindJobRequest, 5100},
 		{"JobStatus", KindJobStatus, 30100},

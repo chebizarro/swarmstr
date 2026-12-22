@@ -16,7 +16,7 @@ func Example_cyberwave() {
 	fmt.Println(logging.Theme.Warn("⚠ Rate limit: 90%"))
 	fmt.Println(logging.Theme.Error("✗ Failed to connect"))
 	fmt.Println(logging.Theme.Muted("• Debug: processing request"))
-	
+
 	// With subsystem prefixes
 	logging.LogInfo("http: request received from 192.168.1.1")
 	logging.LogSuccess("db: migration complete")
@@ -28,13 +28,13 @@ func Example_cyberwave() {
 func Example_migration() {
 	// Before: log.Printf("server: listening on %s", addr)
 	logging.LogInfo("server: listening on %s", ":8080")
-	
+
 	// Before: log.Printf("ERROR: connection failed: %v", err)
 	logging.LogError("connection failed: %v", "timeout")
-	
+
 	// Before: log.Printf("WARNING: rate limit approaching")
 	logging.LogWarn("rate limit approaching")
-	
+
 	// Before: log.Printf("DEBUG: processing request %s", id)
 	logging.LogDebug("processing request %s", "req-123")
 }
@@ -64,7 +64,7 @@ func TestColorFunctions(t *testing.T) {
 	if result == "" {
 		t.Error("Theme.Accent returned empty string")
 	}
-	
+
 	result = logging.Theme.Info("test")
 	if result == "" {
 		t.Error("Theme.Info returned empty string")

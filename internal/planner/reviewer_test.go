@@ -307,7 +307,7 @@ func TestFormatReviewResult(t *testing.T) {
 func TestFormatReviewRequest(t *testing.T) {
 	req := ReviewRequest{
 		TaskID: "t1", RunID: "r1", ReviewerID: "rev-1", WorkerID: "w1",
-		Instructions: "check correctness",
+		Instructions:       "check correctness",
 		AcceptanceCriteria: []state.TaskAcceptanceCriterion{{Description: "is correct"}},
 	}
 	s := FormatReviewRequest(req)
@@ -322,9 +322,9 @@ func TestReviewResult_JSON(t *testing.T) {
 	r := ReviewResult{
 		TaskID: "t1", RunID: "r1", ReviewerID: "rev-1",
 		Verdict: ReviewApproved, Comments: "good", Confidence: 0.95,
-		Evidence: []ReviewEvidence{{Ref: "output", Supports: true}},
+		Evidence:        []ReviewEvidence{{Ref: "output", Supports: true}},
 		CriteriaResults: []CriterionResult{{Description: "ok", Passed: true}},
-		ReviewedAt: 12345, Duration: 5 * time.Second,
+		ReviewedAt:      12345, Duration: 5 * time.Second,
 	}
 	data, err := json.Marshal(r)
 	if err != nil {

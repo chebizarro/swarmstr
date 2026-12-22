@@ -174,9 +174,9 @@ func TestNormalizeModelID(t *testing.T) {
 	}{
 		{"lemmy-local/google_gemma-4-26B-A4B-it-Q4_K_M.gguf", "google_gemma-4-26B-A4B-it-Q4_K_M"},
 		{"lmstudio/mistral-7b.ggml", "mistral-7b"},
-		{"phi-3-mini-4k", "phi-3-mini-4k"},           // no prefix or extension
-		{"local/model.bin", "model"},                   // .bin extension
-		{"a/b/c/model-name.gguf", "model-name"},        // nested slashes
+		{"phi-3-mini-4k", "phi-3-mini-4k"},      // no prefix or extension
+		{"local/model.bin", "model"},            // .bin extension
+		{"a/b/c/model-name.gguf", "model-name"}, // nested slashes
 		{"", ""},
 	}
 	for _, tt := range tests {

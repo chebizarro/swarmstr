@@ -77,11 +77,11 @@ func TestResolveRejectsInvalidAnswers(t *testing.T) {
 	m := NewManager()
 	rec, _ := m.Request(RequestParams{Questions: testQuestions()})
 	cases := []AnswerSet{
-		{Answers: map[string][]string{"unknown": {"x"}}},                       // not part of request
-		{Answers: map[string][]string{}},                                       // missing answer
-		{Answers: map[string][]string{"approach": {""}}},                       // empty answer
-		{Answers: map[string][]string{"approach": {"Refactor", "Rewrite"}}},    // multi on single-select
-		{Answers: map[string][]string{"approach": {"Something else"}}},         // unknown option
+		{Answers: map[string][]string{"unknown": {"x"}}},                    // not part of request
+		{Answers: map[string][]string{}},                                    // missing answer
+		{Answers: map[string][]string{"approach": {""}}},                    // empty answer
+		{Answers: map[string][]string{"approach": {"Refactor", "Rewrite"}}}, // multi on single-select
+		{Answers: map[string][]string{"approach": {"Something else"}}},      // unknown option
 	}
 	for i, answers := range cases {
 		if _, _, err := m.Resolve(rec.ID, answers, ""); err == nil {

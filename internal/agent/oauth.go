@@ -29,9 +29,9 @@ const (
 	// safe to embed (it is public).
 	ghCopilotClientID = "Iv1.b507a08c87ecfe98"
 
-	ghDeviceAuthURL = "https://github.com/login/device/code"
-	ghTokenURL      = "https://github.com/login/oauth/access_token"
-	ghCopilotAPIURL = "https://api.githubcopilot.com"
+	ghDeviceAuthURL        = "https://github.com/login/device/code"
+	ghTokenURL             = "https://github.com/login/oauth/access_token"
+	ghCopilotAPIURL        = "https://api.githubcopilot.com"
 	ghCopilotTokenCacheEnv = "GITHUB_COPILOT_TOKEN"
 )
 

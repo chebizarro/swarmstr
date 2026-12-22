@@ -55,30 +55,30 @@ type VerificationEvent struct {
 
 // VerificationSummary is the persisted verification state for a task/run.
 type VerificationSummary struct {
-	TaskID       string                `json:"task_id"`
-	RunID        string                `json:"run_id"`
-	Policy       state.VerificationPolicy `json:"policy"`
-	TotalChecks  int                   `json:"total_checks"`
-	PassedChecks int                   `json:"passed_checks"`
-	FailedChecks int                   `json:"failed_checks"`
-	PendingChecks int                  `json:"pending_checks"`
-	ErrorChecks  int                   `json:"error_checks"`
-	Passed       bool                  `json:"passed"`
-	VerifiedAt   int64                 `json:"verified_at,omitempty"`
-	VerifiedBy   string                `json:"verified_by,omitempty"`
-	Duration     time.Duration         `json:"duration,omitempty"`
-	CheckDetails []CheckDetail         `json:"check_details"`
-	GateDecision string                `json:"gate_decision,omitempty"`
+	TaskID        string                   `json:"task_id"`
+	RunID         string                   `json:"run_id"`
+	Policy        state.VerificationPolicy `json:"policy"`
+	TotalChecks   int                      `json:"total_checks"`
+	PassedChecks  int                      `json:"passed_checks"`
+	FailedChecks  int                      `json:"failed_checks"`
+	PendingChecks int                      `json:"pending_checks"`
+	ErrorChecks   int                      `json:"error_checks"`
+	Passed        bool                     `json:"passed"`
+	VerifiedAt    int64                    `json:"verified_at,omitempty"`
+	VerifiedBy    string                   `json:"verified_by,omitempty"`
+	Duration      time.Duration            `json:"duration,omitempty"`
+	CheckDetails  []CheckDetail            `json:"check_details"`
+	GateDecision  string                   `json:"gate_decision,omitempty"`
 }
 
 // CheckDetail is a per-check summary for the verification record.
 type CheckDetail struct {
-	CheckID    string `json:"check_id"`
-	Type       string `json:"type"`
-	Required   bool   `json:"required"`
-	Status     string `json:"status"`
-	Result     string `json:"result,omitempty"`
-	Evidence   string `json:"evidence,omitempty"`
+	CheckID     string `json:"check_id"`
+	Type        string `json:"type"`
+	Required    bool   `json:"required"`
+	Status      string `json:"status"`
+	Result      string `json:"result,omitempty"`
+	Evidence    string `json:"evidence,omitempty"`
 	EvaluatedBy string `json:"evaluated_by,omitempty"`
 	EvaluatedAt int64  `json:"evaluated_at,omitempty"`
 }

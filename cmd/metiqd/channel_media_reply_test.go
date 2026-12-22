@@ -60,9 +60,11 @@ type fakeMediaAudioChannel struct {
 	fakeAudioChannel
 }
 
-func (f *fakeMediaAudioChannel) ID() string                                 { return "fake" }
-func (f *fakeMediaAudioChannel) Send(ctx context.Context, text string) error { return f.fakeMediaChannel.Send(ctx, text) }
-func (f *fakeMediaAudioChannel) Close()                                     {}
+func (f *fakeMediaAudioChannel) ID() string { return "fake" }
+func (f *fakeMediaAudioChannel) Send(ctx context.Context, text string) error {
+	return f.fakeMediaChannel.Send(ctx, text)
+}
+func (f *fakeMediaAudioChannel) Close() {}
 
 var (
 	_ sdk.MediaHandle = (*fakeMediaChannel)(nil)

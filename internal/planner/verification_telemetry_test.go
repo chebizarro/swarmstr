@@ -60,8 +60,8 @@ func TestEmitHelpers_NilTelemetry(t *testing.T) {
 func TestEmitRuntimeEvents_AllChecksPassed(t *testing.T) {
 	tel := NewVerificationTelemetry(nil)
 	result := RuntimeResult{
-		Passed:  true,
-		Summary: "2/2 passed",
+		Passed:   true,
+		Summary:  "2/2 passed",
 		Duration: 50 * time.Millisecond,
 		CheckResults: []CheckResult{
 			{CheckID: "s1", Type: state.VerificationCheckSchema, Outcome: CheckOutcome{Passed: true, Result: "ok"}},
@@ -328,8 +328,8 @@ func TestEndToEnd_TelemetryPipeline(t *testing.T) {
 
 	// 1. Runtime evaluation.
 	runtimeResult := RuntimeResult{
-		Passed:  false,
-		Summary: "1/2 passed",
+		Passed:   false,
+		Summary:  "1/2 passed",
 		Duration: 50 * time.Millisecond,
 		CheckResults: []CheckResult{
 			{CheckID: "s1", Type: state.VerificationCheckSchema, Outcome: CheckOutcome{Passed: true, Result: "ok"}, Duration: 10 * time.Millisecond},

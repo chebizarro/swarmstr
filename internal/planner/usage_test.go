@@ -13,9 +13,9 @@ import (
 
 func TestTurnUsage_EffectiveTokens_ProviderPreferred(t *testing.T) {
 	tu := TurnUsage{
-		InputTokens:          1000,
-		OutputTokens:         500,
-		SyntheticInputTokens: 900,
+		InputTokens:           1000,
+		OutputTokens:          500,
+		SyntheticInputTokens:  900,
 		SyntheticOutputTokens: 450,
 	}
 	if got := tu.EffectiveInputTokens(); got != 1000 {
@@ -183,10 +183,10 @@ func TestUsageCollector_HasProviderData(t *testing.T) {
 
 func TestUsageCollector_Breakdown(t *testing.T) {
 	c := NewUsageCollector("run-1", "task-1")
-	c.RecordTurn(TurnUsage{InputTokens: 100})                                     // provider
-	c.RecordTurn(TurnUsage{SyntheticInputTokens: 100})                            // synthetic
-	c.RecordTurn(TurnUsage{InputTokens: 100, SyntheticOutputTokens: 50})          // mixed
-	c.RecordTurn(TurnUsage{InputTokens: 200, OutputTokens: 100})                  // provider
+	c.RecordTurn(TurnUsage{InputTokens: 100})                            // provider
+	c.RecordTurn(TurnUsage{SyntheticInputTokens: 100})                   // synthetic
+	c.RecordTurn(TurnUsage{InputTokens: 100, SyntheticOutputTokens: 50}) // mixed
+	c.RecordTurn(TurnUsage{InputTokens: 200, OutputTokens: 100})         // provider
 
 	b := c.Breakdown()
 	if b.TotalTurns != 4 {

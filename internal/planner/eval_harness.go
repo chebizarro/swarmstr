@@ -22,7 +22,7 @@ type EvalCase struct {
 	Title       string         `json:"title"`
 	Description string         `json:"description,omitempty"`
 	Input       string         `json:"input"`                // the prompt or scenario input
-	Expected    string         `json:"expected,omitempty"`    // expected output (substring, pattern, or semantic)
+	Expected    string         `json:"expected,omitempty"`   // expected output (substring, pattern, or semantic)
 	MatchMode   EvalMatchMode  `json:"match_mode,omitempty"` // how to compare actual vs expected
 	Tags        []string       `json:"tags,omitempty"`
 	Weight      float64        `json:"weight,omitempty"` // 0 means 1.0
@@ -135,21 +135,21 @@ func DefaultAcceptanceThreshold() AcceptanceThreshold {
 
 // EvalResult is the full outcome of evaluating a proposal against a suite.
 type EvalResult struct {
-	EvalID     string           `json:"eval_id"`
-	SuiteID    string           `json:"suite_id"`
-	ProposalID string           `json:"proposal_id"`
-	VersionID  string           `json:"version_id,omitempty"` // if evaluated against a specific version
+	EvalID     string `json:"eval_id"`
+	SuiteID    string `json:"suite_id"`
+	ProposalID string `json:"proposal_id"`
+	VersionID  string `json:"version_id,omitempty"` // if evaluated against a specific version
 
 	CaseResults []EvalCaseResult `json:"case_results"`
 
 	// Aggregate metrics.
-	TotalCases  int     `json:"total_cases"`
-	PassedCases int     `json:"passed_cases"`
-	FailedCases int     `json:"failed_cases"`
-	ErrorCases  int     `json:"error_cases"`
-	PassRate    float64 `json:"pass_rate"`
+	TotalCases    int     `json:"total_cases"`
+	PassedCases   int     `json:"passed_cases"`
+	FailedCases   int     `json:"failed_cases"`
+	ErrorCases    int     `json:"error_cases"`
+	PassRate      float64 `json:"pass_rate"`
 	WeightedScore float64 `json:"weighted_score"`
-	Regressions int     `json:"regressions"` // cases that passed in baseline but failed here
+	Regressions   int     `json:"regressions"` // cases that passed in baseline but failed here
 
 	// Gate decision.
 	GateDecision EvalGateDecision `json:"gate_decision"`

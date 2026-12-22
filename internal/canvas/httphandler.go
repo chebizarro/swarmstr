@@ -54,10 +54,10 @@ type Handler struct {
 	wsPath     string
 	liveReload bool
 
-	mu      sync.Mutex
-	conns   map[*websocket.Conn]struct{}
-	timer   *time.Timer
-	closed  bool
+	mu     sync.Mutex
+	conns  map[*websocket.Conn]struct{}
+	timer  *time.Timer
+	closed bool
 }
 
 // NewHandler creates a new canvas HTTP handler.

@@ -713,7 +713,7 @@ func TestGenerateClaimID(t *testing.T) {
 	if !strings.HasPrefix(id2, "claim_") {
 		t.Errorf("expected claim ID to start with 'claim_', got %q", id2)
 	}
-	
+
 	// Different text should produce different IDs
 	id3 := generateClaimID("different claim")
 	if id1 == id3 {

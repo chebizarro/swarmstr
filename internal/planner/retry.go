@@ -110,13 +110,13 @@ const (
 
 // RetryDecision describes the result of evaluating a failure against the retry policy.
 type RetryDecision struct {
-	Action        RetryAction     `json:"action"`
-	Reason        string          `json:"reason"`
-	BackoffDelay  time.Duration   `json:"backoff_delay,omitempty"`
-	AttemptsUsed  int             `json:"attempts_used"`
-	AttemptsMax   int             `json:"attempts_max"`
-	FailureClass  FailureClass    `json:"failure_class"`
-	SideEffectSafe bool           `json:"side_effect_safe"`
+	Action         RetryAction   `json:"action"`
+	Reason         string        `json:"reason"`
+	BackoffDelay   time.Duration `json:"backoff_delay,omitempty"`
+	AttemptsUsed   int           `json:"attempts_used"`
+	AttemptsMax    int           `json:"attempts_max"`
+	FailureClass   FailureClass  `json:"failure_class"`
+	SideEffectSafe bool          `json:"side_effect_safe"`
 }
 
 // ShouldRetry reports whether the decision recommends retrying.

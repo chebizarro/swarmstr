@@ -187,7 +187,7 @@ func TestResolveNostrRoomPolicy_PlanningOnlyContinuation(t *testing.T) {
 	}
 	// CamelCase takes priority over snake_case
 	p = ResolveNostrRoomPolicy(map[string]any{
-		"planningOnlyContinuation":  false,
+		"planningOnlyContinuation":   false,
 		"planning_only_continuation": true,
 	})
 	if p.PlanningOnlyContinuation {

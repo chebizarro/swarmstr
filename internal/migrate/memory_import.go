@@ -2,7 +2,8 @@
 //
 // This file provides functionality to import memories from OpenClaw's SQLite
 // databases into swarmstr's new SQLite backend. OpenClaw stores memory in:
-//   ~/.openclaw/agents/<id>/memory/<id>.sqlite
+//
+//	~/.openclaw/agents/<id>/memory/<id>.sqlite
 //
 // The importer:
 //  1. Scans for OpenClaw memory databases

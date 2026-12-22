@@ -11,7 +11,7 @@ type fakeConfiguredProvider struct {
 	voices []string
 }
 
-func (p *fakeConfiguredProvider) ID() string      { return p.id }
+func (p *fakeConfiguredProvider) ID() string       { return p.id }
 func (p *fakeConfiguredProvider) Name() string     { return "Fake " + p.id }
 func (p *fakeConfiguredProvider) Voices() []string { return p.voices }
 func (p *fakeConfiguredProvider) Configured() bool { return true }

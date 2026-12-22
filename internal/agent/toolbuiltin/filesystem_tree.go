@@ -21,9 +21,9 @@ const (
 )
 
 type treeEntry struct {
-	Name  string       `json:"name"`
-	Type  string       `json:"type"` // "file" or "dir"
-	Size  int64        `json:"size,omitempty"`
+	Name     string      `json:"name"`
+	Type     string      `json:"type"` // "file" or "dir"
+	Size     int64       `json:"size,omitempty"`
 	Children []treeEntry `json:"children,omitempty"`
 }
 

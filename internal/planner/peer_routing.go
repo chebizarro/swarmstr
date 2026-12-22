@@ -12,20 +12,20 @@ import (
 // PeerCapability describes what a peer agent can do. This is typically
 // built from capability announcements, local registry data, or config.
 type PeerCapability struct {
-	AgentID       string              `json:"agent_id"`
-	Name          string              `json:"name,omitempty"`
-	Model         string              `json:"model,omitempty"`
-	ToolProfile   string              `json:"tool_profile,omitempty"` // minimal|coding|messaging|full
-	EnabledTools  []string            `json:"enabled_tools,omitempty"`
-	AutonomyMode  state.AutonomyMode  `json:"autonomy_mode,omitempty"`
-	CanDelegate   bool                `json:"can_delegate,omitempty"`
-	CanVerify     bool                `json:"can_verify,omitempty"`
-	MaxTokens     int                 `json:"max_tokens,omitempty"`
-	MaxToolCalls  int                 `json:"max_tool_calls,omitempty"`
-	RiskClass     state.RiskClass     `json:"risk_class,omitempty"`
-	Tags          []string            `json:"tags,omitempty"` // e.g. "reviewer", "coder", "researcher"
-	Available     bool                `json:"available"`
-	Meta          map[string]any      `json:"meta,omitempty"`
+	AgentID      string             `json:"agent_id"`
+	Name         string             `json:"name,omitempty"`
+	Model        string             `json:"model,omitempty"`
+	ToolProfile  string             `json:"tool_profile,omitempty"` // minimal|coding|messaging|full
+	EnabledTools []string           `json:"enabled_tools,omitempty"`
+	AutonomyMode state.AutonomyMode `json:"autonomy_mode,omitempty"`
+	CanDelegate  bool               `json:"can_delegate,omitempty"`
+	CanVerify    bool               `json:"can_verify,omitempty"`
+	MaxTokens    int                `json:"max_tokens,omitempty"`
+	MaxToolCalls int                `json:"max_tool_calls,omitempty"`
+	RiskClass    state.RiskClass    `json:"risk_class,omitempty"`
+	Tags         []string           `json:"tags,omitempty"` // e.g. "reviewer", "coder", "researcher"
+	Available    bool               `json:"available"`
+	Meta         map[string]any     `json:"meta,omitempty"`
 }
 
 // HasTool reports whether the peer has a specific tool enabled.
@@ -80,11 +80,11 @@ type TaskRequirements struct {
 
 // RoutingDecision is the result of evaluating a peer against task requirements.
 type RoutingDecision struct {
-	AgentID     string   `json:"agent_id"`
-	Eligible    bool     `json:"eligible"`
-	Score       float64  `json:"score"` // 0.0–1.0 suitability
-	Reasons     []string `json:"reasons,omitempty"`
-	Rejections  []string `json:"rejections,omitempty"`
+	AgentID    string   `json:"agent_id"`
+	Eligible   bool     `json:"eligible"`
+	Score      float64  `json:"score"` // 0.0–1.0 suitability
+	Reasons    []string `json:"reasons,omitempty"`
+	Rejections []string `json:"rejections,omitempty"`
 }
 
 // RoutingResult is the output of routing a task to available peers.

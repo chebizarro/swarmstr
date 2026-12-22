@@ -26,10 +26,10 @@ type FileStore struct {
 
 // StoreDoc is the on-disk representation of the task ledger.
 type StoreDoc struct {
-	Version   int                      `json:"version"`
-	Tasks     map[string]*LedgerEntry  `json:"tasks"`
-	Runs      map[string]*RunEntry     `json:"runs"`
-	UpdatedAt int64                    `json:"updated_at"`
+	Version   int                     `json:"version"`
+	Tasks     map[string]*LedgerEntry `json:"tasks"`
+	Runs      map[string]*RunEntry    `json:"runs"`
+	UpdatedAt int64                   `json:"updated_at"`
 }
 
 const (

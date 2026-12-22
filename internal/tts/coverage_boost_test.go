@@ -114,10 +114,10 @@ func TestOpenAIConvert_CancelledContext(t *testing.T) {
 
 type errorProvider struct{}
 
-func (p *errorProvider) ID() string                                                   { return "err" }
-func (p *errorProvider) Name() string                                                 { return "Error Provider" }
-func (p *errorProvider) Voices() []string                                             { return []string{"v1"} }
-func (p *errorProvider) Configured() bool                                             { return true }
+func (p *errorProvider) ID() string       { return "err" }
+func (p *errorProvider) Name() string     { return "Error Provider" }
+func (p *errorProvider) Voices() []string { return []string{"v1"} }
+func (p *errorProvider) Configured() bool { return true }
 func (p *errorProvider) Convert(_ context.Context, _, _ string) ([]byte, string, error) {
 	return nil, "", fmt.Errorf("convert failed")
 }
@@ -171,10 +171,10 @@ type bigProvider struct {
 	data []byte
 }
 
-func (p *bigProvider) ID() string        { return "bigp" }
-func (p *bigProvider) Name() string      { return "Big" }
-func (p *bigProvider) Voices() []string  { return []string{"v1"} }
-func (p *bigProvider) Configured() bool  { return true }
+func (p *bigProvider) ID() string       { return "bigp" }
+func (p *bigProvider) Name() string     { return "Big" }
+func (p *bigProvider) Voices() []string { return []string{"v1"} }
+func (p *bigProvider) Configured() bool { return true }
 func (p *bigProvider) Convert(_ context.Context, _, _ string) ([]byte, string, error) {
 	return p.data, "wav", nil
 }

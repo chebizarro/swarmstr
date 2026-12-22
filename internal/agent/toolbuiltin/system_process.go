@@ -145,10 +145,10 @@ type processEntry struct {
 
 // ProcessRegistry manages background process handles.
 type ProcessRegistry struct {
-	mu      sync.Mutex
-	entries map[string]*processEntry
-	nextID  int
-	bgCtx   context.Context    // long-lived context for spawned processes
+	mu       sync.Mutex
+	entries  map[string]*processEntry
+	nextID   int
+	bgCtx    context.Context // long-lived context for spawned processes
 	bgCancel context.CancelFunc
 }
 
@@ -156,7 +156,7 @@ func NewProcessRegistry() *ProcessRegistry {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &ProcessRegistry{
 		entries:  make(map[string]*processEntry),
-		bgCtx:   ctx,
+		bgCtx:    ctx,
 		bgCancel: cancel,
 	}
 }

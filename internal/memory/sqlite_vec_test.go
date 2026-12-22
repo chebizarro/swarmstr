@@ -431,7 +431,7 @@ func TestSQLiteVectorSearch_Basic(t *testing.T) {
 	defer vs.Close()
 
 	// Add vectors - all have some similarity with query
-	vs.Add("mem1", []float32{1, 0, 0})             // similarity 1.0
+	vs.Add("mem1", []float32{1, 0, 0})                    // similarity 1.0
 	vs.Add("mem2", normalizeVector([]float32{1, 0.5, 0})) // similarity ~0.89
 	vs.Add("mem3", normalizeVector([]float32{1, 1, 0}))   // similarity ~0.71
 

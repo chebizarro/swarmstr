@@ -123,8 +123,8 @@ func (s *Store) Ack(req AckRequest) (map[string]any, error) {
 	items := s.pruneLocked(nodeID, now)
 	if len(req.IDs) == 0 {
 		return map[string]any{
-			"node_id":       nodeID,
-			"acked_ids":     []string{},
+			"node_id":         nodeID,
+			"acked_ids":       []string{},
 			"remaining_count": len(items),
 		}, nil
 	}
@@ -174,11 +174,11 @@ func (s *Store) Drain(req DrainRequest) (map[string]any, error) {
 	s.byNode[nodeID] = rest
 	s.revision[nodeID]++
 	return map[string]any{
-		"node_id":        nodeID,
-		"actions":        drained,
-		"drained_count":  len(drained),
+		"node_id":         nodeID,
+		"actions":         drained,
+		"drained_count":   len(drained),
 		"remaining_count": len(rest),
-		"revision":       s.revision[nodeID],
+		"revision":        s.revision[nodeID],
 	}, nil
 }
 

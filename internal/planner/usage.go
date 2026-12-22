@@ -32,9 +32,9 @@ type TurnUsage struct {
 	SyntheticOutputTokens int64 `json:"synthetic_output_tokens,omitempty"`
 
 	// Observed dimensions (always recorded when available).
-	ToolCalls    int   `json:"tool_calls,omitempty"`
-	Delegations  int   `json:"delegations,omitempty"`
-	WallClockMS  int64 `json:"wall_clock_ms,omitempty"`
+	ToolCalls     int   `json:"tool_calls,omitempty"`
+	Delegations   int   `json:"delegations,omitempty"`
+	WallClockMS   int64 `json:"wall_clock_ms,omitempty"`
 	CostMicrosUSD int64 `json:"cost_micros_usd,omitempty"`
 
 	// Source indicates whether the token counts come from the provider.
@@ -199,11 +199,11 @@ func AggregateUsage(usages ...state.TaskUsage) state.TaskUsage {
 
 // UsageSummary provides a human-readable summary of usage relative to a budget.
 type UsageSummary struct {
-	Usage     state.TaskUsage    `json:"usage"`
-	Budget    state.TaskBudget   `json:"budget"`
+	Usage     state.TaskUsage      `json:"usage"`
+	Budget    state.TaskBudget     `json:"budget"`
 	Exceeded  state.BudgetExceeded `json:"exceeded"`
-	Remaining state.TaskBudget   `json:"remaining"`
-	Source    SourceBreakdown    `json:"source"`
+	Remaining state.TaskBudget     `json:"remaining"`
+	Source    SourceBreakdown      `json:"source"`
 }
 
 // Summarize produces a full usage summary including budget comparison.

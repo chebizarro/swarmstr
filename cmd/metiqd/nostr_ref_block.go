@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"metiq/internal/nostr/refresolve"
 	nostrmeta "metiq/internal/nostr/metadata"
+	"metiq/internal/nostr/refresolve"
 )
 
 // renderReferencedBlock resolves and renders referenced Nostr events into a

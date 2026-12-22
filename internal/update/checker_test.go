@@ -18,7 +18,7 @@ func TestIsNewer(t *testing.T) {
 		{"2.0.0", "1.9.9", true},
 		{"1.0.0", "1.0.0", false},
 		{"v2.0.0", "v1.0.0", true},
-		{"1.0.0", "0.9.9-dev", true},   // dev suffix makes base older
+		{"1.0.0", "0.9.9-dev", true}, // dev suffix makes base older
 		{"1.0.1", "1.0.0", true},
 		{"1.0.0", "1.0.1", false},
 		{"0.0.0-dev", "0.0.0-dev", false},

@@ -40,8 +40,8 @@ func TestRunTurnWithPlanningContinuation_ToolUsingText(t *testing.T) {
 		func(turn agent.Turn) (agent.TurnResult, error) {
 			calls++
 			return agent.TurnResult{
-				Text:        "I've done it.",
-				ToolTraces:  []agent.ToolTrace{{Call: agent.ToolCall{Name: "read"}}},
+				Text:       "I've done it.",
+				ToolTraces: []agent.ToolTrace{{Call: agent.ToolCall{Name: "read"}}},
 			}, nil
 		},
 	)
@@ -72,8 +72,8 @@ func TestRunTurnWithPlanningContinuation_PlanningOnlyRetry(t *testing.T) {
 			}
 			// Second call (continuation): actual work
 			return agent.TurnResult{
-				Text:        "Found the bug on line 42. Fixed it.",
-				ToolTraces:  []agent.ToolTrace{{Call: agent.ToolCall{Name: "read"}}},
+				Text:       "Found the bug on line 42. Fixed it.",
+				ToolTraces: []agent.ToolTrace{{Call: agent.ToolCall{Name: "read"}}},
 				HistoryDelta: []agent.ConversationMessage{
 					{Role: "assistant", Content: "I'll review the code and get back to you."},
 				},

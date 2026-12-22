@@ -35,8 +35,8 @@ func parentTask() state.TaskSpec {
 			MaxDelegations: 5,
 			MaxRuntimeMS:   60000,
 		},
-		MemoryScope: state.AgentMemoryScopeProject,
-		ToolProfile: "coding",
+		MemoryScope:  state.AgentMemoryScopeProject,
+		ToolProfile:  "coding",
 		EnabledTools: []string{"nostr_fetch", "nostr_publish"},
 	}
 }

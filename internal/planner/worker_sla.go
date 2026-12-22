@@ -31,9 +31,9 @@ type WorkerSLA struct {
 // DefaultWorkerSLA returns conservative defaults.
 func DefaultWorkerSLA() WorkerSLA {
 	return WorkerSLA{
-		MaxDuration:       5 * time.Minute,
-		HeartbeatInterval: 30 * time.Second,
-		HeartbeatGrace:    10 * time.Second,
+		MaxDuration:        5 * time.Minute,
+		HeartbeatInterval:  30 * time.Second,
+		HeartbeatGrace:     10 * time.Second,
 		AllowPartialResult: true,
 	}
 }
@@ -64,11 +64,11 @@ func (s WorkerSLA) EffectiveHeartbeatTimeout() time.Duration {
 type CancelReason string
 
 const (
-	CancelReasonParent      CancelReason = "parent_cancelled"
-	CancelReasonTimeout     CancelReason = "timeout"
-	CancelReasonBudget      CancelReason = "budget_exceeded"
-	CancelReasonSuperseded  CancelReason = "superseded"
-	CancelReasonOperator    CancelReason = "operator"
+	CancelReasonParent     CancelReason = "parent_cancelled"
+	CancelReasonTimeout    CancelReason = "timeout"
+	CancelReasonBudget     CancelReason = "budget_exceeded"
+	CancelReasonSuperseded CancelReason = "superseded"
+	CancelReasonOperator   CancelReason = "operator"
 )
 
 // CancelRequest is issued by the parent to cancel a delegated worker.
@@ -86,16 +86,16 @@ type CancelRequest struct {
 
 // PartialResult captures incomplete but useful output from a worker.
 type PartialResult struct {
-	WorkerID      string          `json:"worker_id"`
-	RunID         string          `json:"run_id"`
-	Output        string          `json:"output,omitempty"`
-	ResultRef     string          `json:"result_ref,omitempty"`
-	Progress      *ProgressInfo   `json:"progress,omitempty"`
-	Usage         state.TaskUsage `json:"usage,omitempty"`
-	Reason        string          `json:"reason,omitempty"` // why partial
-	IsUsable      bool            `json:"is_usable"`        // parent can use this
-	CompletedAt   int64           `json:"completed_at"`
-	Meta          map[string]any  `json:"meta,omitempty"`
+	WorkerID    string          `json:"worker_id"`
+	RunID       string          `json:"run_id"`
+	Output      string          `json:"output,omitempty"`
+	ResultRef   string          `json:"result_ref,omitempty"`
+	Progress    *ProgressInfo   `json:"progress,omitempty"`
+	Usage       state.TaskUsage `json:"usage,omitempty"`
+	Reason      string          `json:"reason,omitempty"` // why partial
+	IsUsable    bool            `json:"is_usable"`        // parent can use this
+	CompletedAt int64           `json:"completed_at"`
+	Meta        map[string]any  `json:"meta,omitempty"`
 }
 
 // ── Takeover ────────────────────────────────────────────────────────────────
@@ -104,10 +104,10 @@ type PartialResult struct {
 type TakeoverReason string
 
 const (
-	TakeoverReasonTimeout   TakeoverReason = "timeout"
-	TakeoverReasonRejected  TakeoverReason = "rejected"
-	TakeoverReasonFailed    TakeoverReason = "failed"
-	TakeoverReasonPartial   TakeoverReason = "partial_insufficient"
+	TakeoverReasonTimeout  TakeoverReason = "timeout"
+	TakeoverReasonRejected TakeoverReason = "rejected"
+	TakeoverReasonFailed   TakeoverReason = "failed"
+	TakeoverReasonPartial  TakeoverReason = "partial_insufficient"
 )
 
 // TakeoverRequest represents a parent reassigning a task to a new worker.
@@ -129,12 +129,12 @@ type TakeoverRequest struct {
 
 // SLAViolation describes a detected SLA breach.
 type SLAViolation struct {
-	Type        string `json:"type"` // "heartbeat_timeout", "duration_exceeded", "budget_exceeded"
-	WorkerID    string `json:"worker_id"`
-	TaskID      string `json:"task_id"`
-	RunID       string `json:"run_id"`
-	Message     string `json:"message"`
-	DetectedAt  int64  `json:"detected_at"`
+	Type       string `json:"type"` // "heartbeat_timeout", "duration_exceeded", "budget_exceeded"
+	WorkerID   string `json:"worker_id"`
+	TaskID     string `json:"task_id"`
+	RunID      string `json:"run_id"`
+	Message    string `json:"message"`
+	DetectedAt int64  `json:"detected_at"`
 }
 
 // SLAAction is the recommended response to an SLA violation.

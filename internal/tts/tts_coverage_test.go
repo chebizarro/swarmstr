@@ -46,8 +46,8 @@ type fakeProvider struct {
 	configured bool
 }
 
-func (f *fakeProvider) ID() string   { return f.id }
-func (f *fakeProvider) Name() string { return f.id }
+func (f *fakeProvider) ID() string       { return f.id }
+func (f *fakeProvider) Name() string     { return f.id }
 func (f *fakeProvider) Voices() []string { return nil }
 func (f *fakeProvider) Configured() bool { return f.configured }
 func (f *fakeProvider) Convert(ctx context.Context, text, voice string) ([]byte, string, error) {

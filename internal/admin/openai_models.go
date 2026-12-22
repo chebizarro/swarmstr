@@ -17,7 +17,7 @@ type openAIModelObject struct {
 	ID         string `json:"id"`
 	Object     string `json:"object"`
 	Created    int64  `json:"created"`
-	OwnedBy   string `json:"owned_by"`
+	OwnedBy    string `json:"owned_by"`
 	Permission []any  `json:"permission"`
 }
 
@@ -44,7 +44,7 @@ func toOpenAIModel(id string) openAIModelObject {
 		ID:         id,
 		Object:     "model",
 		Created:    0,
-		OwnedBy:   DefaultModelOwnedBy,
+		OwnedBy:    DefaultModelOwnedBy,
 		Permission: []any{},
 	}
 }

@@ -28,13 +28,13 @@ import (
 // ─── test_run (polyglot) ──────────────────────────────────────────────────────
 
 type testRunResult struct {
-	Framework  string           `json:"framework"`
-	Passed     int              `json:"passed"`
-	Failed     int              `json:"failed"`
-	Skipped    int              `json:"skipped"`
-	DurationMs int64            `json:"duration_ms"`
-	Failures   []testFailure    `json:"failures,omitempty"`
-	Packages   []testPkgResult  `json:"packages,omitempty"`
+	Framework  string          `json:"framework"`
+	Passed     int             `json:"passed"`
+	Failed     int             `json:"failed"`
+	Skipped    int             `json:"skipped"`
+	DurationMs int64           `json:"duration_ms"`
+	Failures   []testFailure   `json:"failures,omitempty"`
+	Packages   []testPkgResult `json:"packages,omitempty"`
 }
 
 type testFailure struct {
@@ -456,25 +456,25 @@ func runJestTests(ctx context.Context, dir, runFilter string) (string, error) {
 
 // jestResult is the root JSON structure from jest --json.
 type jestResult struct {
-	Success    bool             `json:"success"`
-	NumPassed  int              `json:"numPassedTests"`
-	NumFailed  int              `json:"numFailedTests"`
-	NumPending int              `json:"numPendingTests"`
+	Success     bool              `json:"success"`
+	NumPassed   int               `json:"numPassedTests"`
+	NumFailed   int               `json:"numFailedTests"`
+	NumPending  int               `json:"numPendingTests"`
 	TestResults []jestSuiteResult `json:"testResults"`
 }
 
 type jestSuiteResult struct {
-	Name        string            `json:"name"`
-	Status      string            `json:"status"` // passed, failed
+	Name             string           `json:"name"`
+	Status           string           `json:"status"` // passed, failed
 	AssertionResults []jestTestResult `json:"assertionResults"`
 	// Jest also uses "testResults" in some versions.
 	TestResults []jestTestResult `json:"testResults,omitempty"`
 }
 
 type jestTestResult struct {
-	FullName string   `json:"fullName"`
-	Title    string   `json:"title"`
-	Status   string   `json:"status"` // passed, failed, pending
+	FullName        string   `json:"fullName"`
+	Title           string   `json:"title"`
+	Status          string   `json:"status"` // passed, failed, pending
 	FailureMessages []string `json:"failureMessages"`
 }
 
@@ -571,14 +571,14 @@ func runVitestTests(ctx context.Context, dir, runFilter string) (string, error) 
 
 // vitestResult matches vitest --reporter=json output.
 type vitestResult struct {
-	NumPassedTests  int                `json:"numPassedTests"`
-	NumFailedTests  int                `json:"numFailedTests"`
-	NumPendingTests int                `json:"numPendingTests"`
+	NumPassedTests  int                 `json:"numPassedTests"`
+	NumFailedTests  int                 `json:"numFailedTests"`
+	NumPendingTests int                 `json:"numPendingTests"`
 	TestResults     []vitestSuiteResult `json:"testResults"`
 }
 
 type vitestSuiteResult struct {
-	Name           string              `json:"name"`
+	Name             string             `json:"name"`
 	AssertionResults []vitestTestResult `json:"assertionResults"`
 }
 

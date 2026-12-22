@@ -36,19 +36,19 @@ import (
 
 // CompiledTopic represents a curated topic page with consolidated knowledge.
 type CompiledTopic struct {
-	ID          string    `json:"id"`
-	Topic       string    `json:"topic"`
-	Title       string    `json:"title"`
-	Summary     string    `json:"summary"`
-	Claims      []Claim   `json:"claims,omitempty"`
-	Sources     []Source  `json:"sources,omitempty"`
-	LastUpdated int64     `json:"last_updated"`
-	CreatedAt   int64     `json:"created_at"`
-	Version     int       `json:"version"`
-	ReviewedAt  int64     `json:"reviewed_at,omitempty"`
-	ReviewedBy  string    `json:"reviewed_by,omitempty"`
-	Status      string    `json:"status"` // draft, reviewed, stale
-	Freshness   float64   `json:"freshness"`
+	ID          string   `json:"id"`
+	Topic       string   `json:"topic"`
+	Title       string   `json:"title"`
+	Summary     string   `json:"summary"`
+	Claims      []Claim  `json:"claims,omitempty"`
+	Sources     []Source `json:"sources,omitempty"`
+	LastUpdated int64    `json:"last_updated"`
+	CreatedAt   int64    `json:"created_at"`
+	Version     int      `json:"version"`
+	ReviewedAt  int64    `json:"reviewed_at,omitempty"`
+	ReviewedBy  string   `json:"reviewed_by,omitempty"`
+	Status      string   `json:"status"` // draft, reviewed, stale
+	Freshness   float64  `json:"freshness"`
 }
 
 // Claim represents a single piece of knowledge with provenance.
@@ -59,44 +59,44 @@ type Claim struct {
 	SourceIDs    []string `json:"source_ids"`
 	CreatedAt    int64    `json:"created_at"`
 	LastVerified int64    `json:"last_verified,omitempty"`
-	Supersedes   string   `json:"supersedes,omitempty"`   // ID of claim this replaces
+	Supersedes   string   `json:"supersedes,omitempty"`    // ID of claim this replaces
 	SupersededBy string   `json:"superseded_by,omitempty"` // ID of replacing claim
-	Contradicts  []string `json:"contradicts,omitempty"`  // IDs of contradicting claims
+	Contradicts  []string `json:"contradicts,omitempty"`   // IDs of contradicting claims
 }
 
 // Source represents a memory that contributed to knowledge.
 type Source struct {
-	MemoryID    string  `json:"memory_id"`
-	SessionID   string  `json:"session_id,omitempty"`
-	Text        string  `json:"text"`
-	Relevance   float64 `json:"relevance"`
-	CreatedAt   int64   `json:"created_at"`
+	MemoryID  string  `json:"memory_id"`
+	SessionID string  `json:"session_id,omitempty"`
+	Text      string  `json:"text"`
+	Relevance float64 `json:"relevance"`
+	CreatedAt int64   `json:"created_at"`
 }
 
 // ─── Review Artifacts ────────────────────────────────────────────────────────
 
 // ReviewArtifact represents pending work for operator review.
 type ReviewArtifact struct {
-	ID          string         `json:"id"`
-	Type        ReviewType     `json:"type"`
-	Priority    int            `json:"priority"`
-	Topic       string         `json:"topic,omitempty"`
-	Candidates  []ReviewItem   `json:"candidates,omitempty"`
-	Suggestion  string         `json:"suggestion,omitempty"`
-	Status      ReviewStatus   `json:"status"`
-	CreatedAt   int64          `json:"created_at"`
-	ReviewedAt  int64          `json:"reviewed_at,omitempty"`
-	ReviewedBy  string         `json:"reviewed_by,omitempty"`
-	Decision    string         `json:"decision,omitempty"`
-	Notes       string         `json:"notes,omitempty"`
+	ID         string       `json:"id"`
+	Type       ReviewType   `json:"type"`
+	Priority   int          `json:"priority"`
+	Topic      string       `json:"topic,omitempty"`
+	Candidates []ReviewItem `json:"candidates,omitempty"`
+	Suggestion string       `json:"suggestion,omitempty"`
+	Status     ReviewStatus `json:"status"`
+	CreatedAt  int64        `json:"created_at"`
+	ReviewedAt int64        `json:"reviewed_at,omitempty"`
+	ReviewedBy string       `json:"reviewed_by,omitempty"`
+	Decision   string       `json:"decision,omitempty"`
+	Notes      string       `json:"notes,omitempty"`
 }
 
 // ReviewItem is a single item requiring review.
 type ReviewItem struct {
-	MemoryID   string  `json:"memory_id"`
-	Text       string  `json:"text"`
-	Score      float64 `json:"score"`
-	Reason     string  `json:"reason"`
+	MemoryID string  `json:"memory_id"`
+	Text     string  `json:"text"`
+	Score    float64 `json:"score"`
+	Reason   string  `json:"reason"`
 }
 
 // ReviewType categorizes review artifacts.
@@ -434,12 +434,12 @@ func (m *CurationManager) ResolveReviewArtifact(id, decision, reviewedBy, notes 
 
 // BackfillResult represents the result of a backfill operation.
 type BackfillResult struct {
-	FilesScanned     int      `json:"files_scanned"`
-	MemoriesFound    int      `json:"memories_found"`
-	CandidatesFound  int      `json:"candidates_found"`
-	ReviewsCreated   int      `json:"reviews_created"`
-	Errors           []string `json:"errors,omitempty"`
-	DurationMs       int64    `json:"duration_ms"`
+	FilesScanned    int      `json:"files_scanned"`
+	MemoriesFound   int      `json:"memories_found"`
+	CandidatesFound int      `json:"candidates_found"`
+	ReviewsCreated  int      `json:"reviews_created"`
+	Errors          []string `json:"errors,omitempty"`
+	DurationMs      int64    `json:"duration_ms"`
 }
 
 // BackfillFromDirectory scans historical memory files for curation candidates.
@@ -585,10 +585,10 @@ func extractMemoriesFromMarkdown(content, path string) []IndexedMemory {
 
 // ContradictionResult represents detected contradictions.
 type ContradictionResult struct {
-	Claim1    Claim   `json:"claim1"`
-	Claim2    Claim   `json:"claim2"`
-	Reason    string  `json:"reason"`
-	Severity  float64 `json:"severity"` // 0.0-1.0
+	Claim1   Claim   `json:"claim1"`
+	Claim2   Claim   `json:"claim2"`
+	Reason   string  `json:"reason"`
+	Severity float64 `json:"severity"` // 0.0-1.0
 }
 
 // DetectContradictions finds potentially contradicting claims in a topic.
