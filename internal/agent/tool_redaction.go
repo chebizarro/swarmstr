@@ -119,7 +119,12 @@ func (r ToolRedactor) redactValue(value any, schema map[string]any) any {
 	case []any:
 		out := make([]any, len(v))
 		itemSchema, _ := schema["items"].(map[string]any)
+		sensitive := sensitiveToolSchema(itemSchema)
 		for i, item := range v {
+			if sensitive {
+				out[i] = RedactedToolValue
+				continue
+			}
 			out[i] = r.redactValue(item, itemSchema)
 		}
 		return out
