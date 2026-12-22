@@ -18,10 +18,13 @@ def git(*args):
 
 
 def version(tag):
-    # Stable tags only. The component widths also fit Apple's CFBundleVersion.
-    if not re.fullmatch(r'v(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]?)\.(?:0|[1-9][0-9]?)', tag):
-        raise ValueError('expected a stable vMAJOR.MINOR.PATCH tag (4/2/2 digits maximum)')
-    return tag[1:]
+    # Keep the numeric core for native package names and Apple's bundle versions.
+    match = re.fullmatch(
+        r'v((?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]?)\.(?:0|[1-9][0-9]?))'
+        r'(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*))?', tag)
+    if not match:
+        raise ValueError('expected vMAJOR.MINOR.PATCH (4/2/2 digits maximum), optionally with -alpha.N, -beta.N or -rc.N')
+    return match[1]
 
 
 def identity(ref):
