@@ -35,26 +35,29 @@ run_install() {
 }
 
 echo "==> Stable release preference and prerelease-only fallback"
-# Fake only the GitHub API and map asset URLs to local files using real curl.
+# Fake only GitHub's release pages and map asset URLs to local files using real curl.
 cat > "$WORK/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -eu
+web=https://github.com/chebizarro/swarmstr
+# The resolver probes for published assets with a HEAD request.
+if [[ " $* " == *' -fsI '* ]]; then
+  [[ $RELEASE_MODE == alpha && ${!#} == */download/v0.0.1-alpha.2/SHA256SUMS ]] && exit 0
+  exit 22
+fi
 case ${*: -1} in
   */releases/latest)
     case $RELEASE_MODE in
-      stable) printf '{"tag_name":"v0.0.1"}\n200' ;;
-      alpha) printf '{"message":"Not Found"}\n404' ;;
-      forbidden) printf '{"message":"Forbidden"}\n403' ;;
+      stable) printf '%s' "$web/releases/tag/v0.0.1" ;;
+      alpha) printf '%s' "$web/releases" ;;
+      unreachable) exit 22 ;;
     esac ;;
-  */releases\?per_page=100\&page=1)
+  */releases.atom)
     [[ $RELEASE_MODE == alpha ]] || exit 2
-    cat <<'JSON'
-[{"tag_name":"v0.0.2-alpha.1","draft":true,"prerelease":true,"published_at":"2026-12-04T00:00:00Z"},
- {"tag_name":"v0.0.1-alpha.1","draft":false,"prerelease":true,"published_at":"2026-12-01T00:00:00Z"},
- {"tag_name":"v0.0.1-alpha.2","draft":false,"prerelease":true,"published_at":"2026-12-02T00:00:00Z"}]
-200
-JSON
-    ;;
+    # Newest first; v0.0.2-alpha.1 is a bare tag with no release assets.
+    for tag in v0.0.2-alpha.1 v0.0.1-alpha.2 v0.0.1-alpha.1; do
+      printf '    <link rel="alternate" type="text/html" href="%s/releases/tag/%s"/>\n' "$web" "$tag"
+    done ;;
   */releases/download/v0.0.1/*|*/releases/download/v0.0.1-alpha.2/*)
     url=${!#}
     case $RELEASE_MODE:$url in
@@ -62,7 +65,7 @@ JSON
       *) exit 2 ;;
     esac
     "$REAL_CURL" "${@:1:$#-1}" "$FIXTURE/${url##*/}" ;;
-  *) exit 2 ;;
+  *) exit 22 ;;
 esac
 EOF
 chmod +x "$WORK/bin/curl"
@@ -73,8 +76,8 @@ run_lookup() {
 }
 run_lookup stable
 run_lookup alpha
-if out="$(run_lookup forbidden 2>&1)"; then echo 'accepted HTTP 403' >&2; exit 1; fi
-grep -q 'HTTP 403' <<< "$out"
+if out="$(run_lookup unreachable 2>&1)"; then echo 'resolved without GitHub' >&2; exit 1; fi
+grep -q 'could not reach' <<< "$out"
 for mode in stable alpha; do
   [[ -x "$WORK/$mode/bin/metiq" && -x "$WORK/$mode/bin/metiqd" ]]
 done
