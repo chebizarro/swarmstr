@@ -21,26 +21,34 @@ curl -fsSL https://raw.githubusercontent.com/chebizarro/swarmstr/master/scripts/
 
 The script:
 
-1. detects your platform (Linux or macOS, `amd64` or `arm64`; Rosetta shells get the native arm64 build);
-2. resolves the latest GitHub release, or the tag you pass with `--version vX.Y.Z`;
-3. downloads `metiq-<tag>-<os>-<arch>.tar.gz` and `SHA256SUMS`, verifies the checksum and rejects archives with anything other than flat regular files;
-4. installs `metiq` and `metiqd` into `~/.local/bin` (`--prefix DIR` changes this; it never uses `sudo`);
-5. runs `metiq onboard` on your terminal. Onboarding creates or imports your agent's Nostr identity, sets relays, workspace, model provider and capability advert, verifies them live, activates the configuration and offers to install `metiqd` as a user service (systemd or launchd).
+1. detects your platform (Linux `amd64`/`arm64`, macOS; Rosetta shells get the native arm64 build);
+2. resolves the latest stable GitHub release, or the newest prerelease while there is no stable one, or the tag you pass with `--version vX.Y.Z`;
+3. on a graphical Linux session (Wayland or X11) on Ubuntu/Debian or Fedora, downloads `metiq` and `metiq-desktop` `.deb`/`.rpm` packages, verifies them against `SHA256SUMS` and installs both with `sudo apt-get` or `sudo dnf`. The CLI then lives in `/usr/bin`. Any earlier `~/.local/bin` copies become symlinks to it;
+4. otherwise, or if the package install fails, downloads `metiq-<tag>-<os>-<arch>.tar.gz` and `SHA256SUMS`, verifies the checksum, rejects archives with anything other than flat regular files, and installs `metiq` and `metiqd` into `~/.local/bin` (`--prefix DIR` changes this; this path never uses `sudo`);
+5. runs `metiq onboard` on your terminal (it reads `/dev/tty`, so piping into `bash` works). Onboarding creates or imports your agent's Nostr identity, sets relays, workspace, model provider and capability advert, verifies them live, activates the configuration and offers to install `metiqd` as a user service (systemd or launchd).
 
 If a `metiqd` service is already installed, the script upgrades the binaries and restarts the service instead of onboarding again.
 
-Useful options: `--no-onboard` (install only), `--no-service` (onboard without the service step), `--base-url URL --version vX.Y.Z` (install from a mirror such as a Blossom/GRASP CI release directory) and `--dry-run`. Without a terminal (CI, provisioning), the script installs and prints the `metiq onboard` command to run later.
+Pass options with `bash -s -- <options>`. Useful options are:
+
+- `--no-desktop` (or `METIQ_NO_DESKTOP=1`): CLI only, no `sudo`;
+- `--no-onboard`: install only;
+- `--no-service`: onboard without the service step;
+- `--base-url URL --version vX.Y.Z`: install from a mirror such as a Blossom/GRASP CI release directory;
+- `--dry-run`: print the plan only.
+
+Without a terminal (CI, provisioning), the script installs and prints the `metiq onboard` command to run later.
 
 Interrupted onboarding can be resumed with `metiq onboard --setup-token <token>`; the token is printed when onboarding stops early.
 
-Windows uses `scripts/install.ps1`.
+Prereleases may omit platforms; their release notes list what is missing (v0.1.0-alpha.2 has no `darwin-arm64` build). Windows has no working installer yet (`scripts/install.ps1` is being fixed). Download the `.zip` from the release page instead.
 
 ### From source
 
 Requirements: Go 1.22+
 
 ```bash
-git clone https://github.com/your-org/metiq.git
+git clone https://github.com/chebizarro/swarmstr.git metiq
 cd metiq
 go build -o dist/metiqd ./cmd/metiqd/
 go build -o dist/metiq ./cmd/metiq/
@@ -74,6 +82,7 @@ Run `metiq onboard` (the install script does this for you). It drives `metiqd`'s
 ## Verify installation
 
 ```bash
+metiq version
 metiqd --version
 metiq health
 ```

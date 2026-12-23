@@ -27,6 +27,38 @@ Metiq runs AI agents that communicate over the Nostr relay network. Any device r
 
 ---
 
+## Install
+
+> **Alpha.** The current release, [v0.1.0-alpha.2](https://github.com/chebizarro/swarmstr/releases/tag/v0.1.0-alpha.2), is a test prerelease. Expect rough edges and report problems as issues.
+
+On Linux or an Intel Mac:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chebizarro/swarmstr/master/scripts/install.sh | bash
+```
+
+The script picks the latest stable release (or the newest prerelease while there is no stable one) and verifies every download against the release's `SHA256SUMS`. What it installs depends on the machine:
+
+- **Desktop Linux** (a GNOME or other graphical session on Ubuntu/Debian or Fedora): the Metiq desktop app and the `metiq`/`metiqd` CLI, as native `.deb` or `.rpm` packages via `sudo apt-get` or `sudo dnf`. It asks for your password once.
+- **Anywhere else** (servers, other distributions, Intel Macs): `metiq` and `metiqd` in `~/.local/bin`, without `sudo`. If the desktop packages fail to install, the script also falls back to this.
+
+It then runs `metiq onboard`. Onboarding creates or imports your agent's Nostr identity and sets its relays, workspace and model provider. It can also install `metiqd` as a user service.
+
+Pass options after `bash -s --`, for example `curl -fsSL … | bash -s -- --dry-run`:
+
+| Option | Effect |
+|---|---|
+| `--version vX.Y.Z` | install a specific release |
+| `--no-desktop` | CLI only, even on a desktop session |
+| `--no-onboard` | install without running onboarding |
+| `--no-service` | onboard without offering the background service |
+| `--prefix DIR` | CLI-only install location (default `~/.local`) |
+| `--dry-run` | print the plan without downloading or changing anything |
+
+Check the result with `metiq version`. Apple Silicon Macs are not in this prerelease, and Windows is not yet supported by an installer. On Windows, download the `.zip` from the [release page](https://github.com/chebizarro/swarmstr/releases). See [docs/install](docs/install/index.md) for Docker and other methods.
+
+---
+
 ## Quick start
 
 ### Prerequisites
@@ -34,10 +66,10 @@ Metiq runs AI agents that communicate over the Nostr relay network. Any device r
 - Go 1.21+
 - A Nostr private key (hex or `nsec…`)
 
-### Build
+### Build from source
 
 ```sh
-git clone https://github.com/your-org/metiq
+git clone https://github.com/chebizarro/swarmstr metiq
 cd metiq
 go build ./cmd/metiqd ./cmd/metiq
 ```
