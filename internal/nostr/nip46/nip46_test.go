@@ -2,6 +2,7 @@ package nip46
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -190,6 +191,13 @@ func TestBunkerClientServerFullFlow(t *testing.T) {
 }
 
 func TestConnectBunkerAllowsUnsupportedSwitchRelays(t *testing.T) {
+	// Grotto (nostrc) words the rejection "unsupported_method".
+	for _, rejection := range []string{"unsupported method", "unsupported_method"} {
+		t.Run(rejection, func(t *testing.T) { testConnectBunkerSwitchRelaysRejected(t, rejection) })
+	}
+}
+
+func testConnectBunkerSwitchRelaysRejected(t *testing.T, rejection string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	handler := newLocalKeyer(nostr.Generate())
@@ -203,7 +211,7 @@ func TestConnectBunkerAllowsUnsupportedSwitchRelays(t *testing.T) {
 		},
 		AuthorizeOperation: func(_ context.Context, _ nostr.PubKey, method string, _ nostr.Kind) error {
 			if method == MethodSwitchRelays {
-				return fmt.Errorf("unsupported method")
+				return errors.New(rejection)
 			}
 			return nil
 		},

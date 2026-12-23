@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"sync"
 	"time"
 
@@ -28,10 +27,12 @@ func (e *RPCError) Error() string {
 	return fmt.Sprintf("NIP-46 %s: %s", e.Method, e.Message)
 }
 
-func isUnsupportedMethod(err error, method string) bool {
+// switch_relays is optional in NIP-46 and signers word their rejection
+// differently ("unsupported method", "unsupported_method"), so any signer
+// error for it keeps the current relays. Transport errors still fail.
+func signerDeclined(err error, method string) bool {
 	var remoteErr *RPCError
-	return errors.As(err, &remoteErr) && remoteErr.Method == method &&
-		strings.EqualFold(strings.TrimSpace(remoteErr.Message), "unsupported method")
+	return errors.As(err, &remoteErr) && remoteErr.Method == method
 }
 
 type ClientOptions struct {
@@ -135,7 +136,7 @@ func ConnectBunker(ctx context.Context, clientKey nostr.SecretKey, rawURL string
 		client.Close()
 		return nil, err
 	}
-	if _, err := client.SwitchRelays(ctx); err != nil && !isUnsupportedMethod(err, MethodSwitchRelays) {
+	if _, err := client.SwitchRelays(ctx); err != nil && !signerDeclined(err, MethodSwitchRelays) {
 		client.Close()
 		return nil, err
 	}
@@ -196,7 +197,7 @@ func AcceptNostrConnect(ctx context.Context, clientKey nostr.SecretKey, rawURL s
 				client.Close()
 				return nil, err
 			}
-			if _, err := client.SwitchRelays(ctx); err != nil && !isUnsupportedMethod(err, MethodSwitchRelays) {
+			if _, err := client.SwitchRelays(ctx); err != nil && !signerDeclined(err, MethodSwitchRelays) {
 				client.Close()
 				return nil, err
 			}
