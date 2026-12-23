@@ -41,7 +41,7 @@ Without a terminal (CI, provisioning), the script installs and prints the `metiq
 
 Interrupted onboarding can be resumed with `metiq onboard --setup-token <token>`; the token is printed when onboarding stops early.
 
-Prereleases may omit platforms; their release notes list what is missing (v0.1.0-alpha.2 has no `darwin-arm64` build). Windows has no working installer yet (`scripts/install.ps1` is being fixed). Download the `.zip` from the release page instead.
+Prereleases may omit platforms whose build failed; their release notes list what is missing, and the installer says so. Windows has no working installer yet (`scripts/install.ps1` is being fixed). Download the `.zip` from the release page instead.
 
 ### From source
 
