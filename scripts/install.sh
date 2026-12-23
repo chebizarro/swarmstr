@@ -152,6 +152,9 @@ checksum_entry() {
 fetch_verified() {
   local asset=$1 expected actual
   expected="$(checksum_entry "$asset")"
+  if [[ -z $expected && $PLATFORM == darwin-* && $VERSION == *-* ]]; then
+    die "Release $VERSION does not include $asset for $PLATFORM; use --version with a release that supports this platform."
+  fi
   [[ $expected =~ ^[0-9a-f]{64}$ ]] || die "SHA256SUMS has no valid entry for $asset"
   say "Downloading $asset"
   fetch "$BASE_URL/$asset" "$WORK/$asset" || die "download failed: $BASE_URL/$asset"

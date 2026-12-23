@@ -3,12 +3,17 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      omit_darwin_arm64:
+        description: Test a partial prerelease without scheduling the darwin-arm64 build
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 env:
-  RELEASE_REF: ${{ github.event_name == 'push' && github.ref_name || '--dry-run' }}
+  RELEASE_REF: ${{ github.event_name == 'push' && github.ref_name || (inputs.omit_darwin_arm64 && '--dry-run-prerelease' || '--dry-run') }}
   PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:
@@ -16,23 +21,28 @@ jobs:
     if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      prerelease: ${{ steps.identity.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Check release identity and tag protection
+        id: identity
         run: |
           if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF_PROTECTED != true ]]; then
             echo 'Release tags must be protected by a tag ruleset' >&2
             exit 1
           fi
-          python3 scripts/release/metadata.py identity -- "$RELEASE_REF"
+          identity=$(python3 scripts/release/metadata.py identity -- "$RELEASE_REF")
+          read -r tag _ <<< "$identity"
+          if [[ $tag == *-* ]]; then echo 'prerelease=true' >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - run: |
-          python3 scripts/release/test_metadata.py
+          python3 -m unittest discover -s scripts/release -p 'test_*.py'
           go build ./...
           go vet ./...
           go test ./cmd/metiq ./cmd/metiqd ./internal/daemonservice
@@ -45,18 +55,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-amd64, runner: ubuntu-24.04, linux: true }
-          - { target: linux-arm64, runner: ubuntu-24.04-arm, linux: true }
-          - { target: darwin-amd64, runner: macos-15-intel, macos: true }
-          - { target: darwin-arm64, runner: macos-15, macos: true }
+          - { target: linux-amd64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
           - { target: windows-amd64, runner: ubuntu-24.04 }
           - { target: windows-arm64, runner: ubuntu-24.04 }
-    env:
+    env: &build_env
       RELEASE_RUN: ci
       RELEASE_TARGET: ${{ matrix.target }}
-      RELEASE_LINUX_FORMAT: ${{ matrix.linux && 'deb' || '' }}
+      RELEASE_LINUX_FORMAT: ${{ startsWith(matrix.target, 'linux-') && 'deb' || '' }}
       RELEASE_REPRO_CHECK: '1'
-    steps:
+    steps: &build_steps
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -64,10 +72,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - if: matrix.linux
+      - if: startsWith(matrix.target, 'linux-')
         name: Fetch pinned nostrc
         run: bash scripts/ci/fetch-pinned.sh https://github.com/chebizarro/nostrc e56af6891c4337e0f78ed6327a5d5f6afefbe2de dist/nostrc --submodules
-      - if: matrix.linux
+      - if: startsWith(matrix.target, 'linux-')
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake meson ninja-build pkg-config dpkg-dev \
@@ -75,18 +83,18 @@ jobs:
             libsodium-dev libsecret-1-dev libportal-dev libsecp256k1-dev libwebsockets-dev \
             libssl-dev libcurl4-openssl-dev libjson-glib-dev libqrencode-dev
           echo "RELEASE_NOSTRC_SOURCE=$GITHUB_WORKSPACE/dist/nostrc" >> "$GITHUB_ENV"
-      - if: matrix.macos
+      - if: startsWith(matrix.target, 'darwin-')
         run: |
           echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
-      - if: matrix.macos
+      - if: startsWith(matrix.target, 'darwin-')
         run: |
           xcodebuild -version
           swift test --package-path "$PWD/apps/macos" --scratch-path "$PWD/dist/swift-test" \
             --only-use-versions-from-resolved-file --disable-keychain
       - run: bash scripts/release/assemble.sh "$RELEASE_REF"
-      - if: matrix.macos
+      - if: startsWith(matrix.target, 'darwin-')
         run: bash scripts/release/verify-macos.sh "$RELEASE_REF" "${RELEASE_TARGET#*-}" "$PWD/dist/release/ci"
-      - if: matrix.linux
+      - if: startsWith(matrix.target, 'linux-')
         run: |
           identity=$(python3 scripts/release/metadata.py identity -- "$RELEASE_REF")
           read -r tag _ commit _ <<< "$identity"
@@ -101,9 +109,9 @@ jobs:
             file "$exe" | grep -E "PE32[+].*$machine"
           done
       - name: Stage signing input (preserve executable modes)
-        if: github.event_name == 'push' && !matrix.linux && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
+        if: github.event_name == 'push' && !startsWith(matrix.target, 'linux-') && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
         run: COPYFILE_DISABLE=1 tar -cf "$PWD/dist/signing-input.tar" -C "$PWD/dist/release/ci/stage" .
-      - if: github.event_name == 'push' && !matrix.linux && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
+      - if: github.event_name == 'push' && !startsWith(matrix.target, 'linux-') && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: signing-input-${{ matrix.target }}
@@ -119,6 +127,30 @@ jobs:
             dist/release/ci/assets/*.dmg
             dist/release/ci/assets/*.deb
           if-no-files-found: error
+
+  # Keep separate results so a Darwin cancellation cannot mask a required build failure.
+  release-build-darwin-amd64:
+    needs: release-tests
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        include:
+          - { target: darwin-amd64 }
+    env: *build_env
+    steps: *build_steps
+
+  release-build-darwin-arm64:
+    needs: release-tests
+    if: github.event_name != 'workflow_dispatch' || !inputs.omit_darwin_arm64
+    runs-on: macos-15
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        include:
+          - { target: darwin-arm64 }
+    env: *build_env
+    steps: *build_steps
 
   linux-rpm:
     needs: release-tests
@@ -163,19 +195,22 @@ jobs:
           if-no-files-found: error
 
   release-sign:
-    needs: [release-build, linux-rpm]
-    if: github.event_name == 'push' && github.ref_protected && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
+    needs: [release-tests, release-build, release-build-darwin-amd64, release-build-darwin-arm64, linux-rpm]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref_protected && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true' &&
+          needs.release-build.result == 'success' && needs.linux-rpm.result == 'success' &&
+          (needs.release-tests.outputs.prerelease == 'true' ||
+           (needs.release-build-darwin-amd64.result == 'success' && needs.release-build-darwin-arm64.result == 'success')) }}
     environment: release-signing
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target == 'darwin-amd64' && 'macos-15-intel' || matrix.target == 'darwin-arm64' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: darwin-amd64, runner: macos-15-intel, macos: true }
-          - { target: darwin-arm64, runner: macos-15, macos: true }
-          - { target: windows-amd64, runner: ubuntu-24.04 }
-          - { target: windows-arm64, runner: ubuntu-24.04 }
+        target: [darwin-amd64, darwin-arm64, windows-amd64, windows-arm64]
+        exclude:
+          - target: ${{ needs.release-build-darwin-amd64.result != 'success' && 'darwin-amd64' || '' }}
+          - target: ${{ needs.release-build-darwin-arm64.result != 'success' && 'darwin-arm64' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -192,11 +227,11 @@ jobs:
       - name: Optional platform signing and notarization (8.3 adapters)
         env:
           TARGET: ${{ matrix.target }}
-          METIQ_MAC_SIGN_CREDENTIALS: ${{ matrix.macos && secrets.METIQ_MAC_SIGN_CREDENTIALS || '' }}
-          METIQ_MAC_NOTARY_CREDENTIALS: ${{ matrix.macos && secrets.METIQ_MAC_NOTARY_CREDENTIALS || '' }}
-          METIQ_WINDOWS_SIGN_CREDENTIALS: ${{ !matrix.macos && secrets.METIQ_WINDOWS_SIGN_CREDENTIALS || '' }}
+          METIQ_MAC_SIGN_CREDENTIALS: ${{ startsWith(matrix.target, 'darwin-') && secrets.METIQ_MAC_SIGN_CREDENTIALS || '' }}
+          METIQ_MAC_NOTARY_CREDENTIALS: ${{ startsWith(matrix.target, 'darwin-') && secrets.METIQ_MAC_NOTARY_CREDENTIALS || '' }}
+          METIQ_WINDOWS_SIGN_CREDENTIALS: ${{ startsWith(matrix.target, 'windows-') && secrets.METIQ_WINDOWS_SIGN_CREDENTIALS || '' }}
         run: bash scripts/release/finish.sh "$RELEASE_REF" "$TARGET" "$PWD/dist/signing/stage" "$PWD/dist/signing/assets" --sign
-      - if: matrix.macos
+      - if: startsWith(matrix.target, 'darwin-')
         env:
           TARGET: ${{ matrix.target }}
         run: bash scripts/release/verify-macos.sh "$RELEASE_REF" "${TARGET#*-}" "$PWD/dist/signing"
@@ -207,8 +242,13 @@ jobs:
           if-no-files-found: error
 
   release-manifest:
-    needs: [release-build, linux-rpm, release-sign]
-    if: ${{ !cancelled() && needs.release-build.result == 'success' && needs.linux-rpm.result == 'success' && (needs.release-sign.result == 'skipped' || needs.release-sign.result == 'success') }}
+    needs: [release-tests, release-build, release-build-darwin-amd64, release-build-darwin-arm64, linux-rpm, release-sign]
+    if: >-
+      ${{ !cancelled() && needs.release-build.result == 'success' && needs.linux-rpm.result == 'success' &&
+          (needs.release-tests.outputs.prerelease == 'true' ||
+           (needs.release-build-darwin-amd64.result == 'success' && needs.release-build-darwin-arm64.result == 'success')) &&
+          (needs.release-sign.result == 'success' ||
+           (needs.release-sign.result == 'skipped' && (github.event_name != 'push' || vars.METIQ_RELEASE_SIGNING_ENABLED != 'true'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -220,16 +260,16 @@ jobs:
         run: echo 'Protected signing job skipped; all assets are unsigned.'
       - uses: actions/download-artifact@v4
         with:
-          pattern: unsigned-*
+          pattern: unsigned-{linux-*,windows-*,rpm-*${{ needs.release-build-darwin-amd64.result == 'success' && ',darwin-amd64' || '' }}${{ needs.release-build-darwin-arm64.result == 'success' && ',darwin-arm64' || '' }}}
           path: dist/release/final
           merge-multiple: true
       - uses: actions/download-artifact@v4
         if: needs.release-sign.result == 'success'
         with:
-          pattern: finalized-*
+          pattern: finalized-{windows-amd64,windows-arm64${{ needs.release-build-darwin-amd64.result == 'success' && ',darwin-amd64' || '' }}${{ needs.release-build-darwin-arm64.result == 'success' && ',darwin-arm64' || '' }}}
           path: dist/release/platform-finalized
           merge-multiple: true
-      - name: Hash the final bytes and require the complete matrix
+      - name: Hash the final bytes and validate the release matrix
         run: |
           if [[ -d "$PWD/dist/release/platform-finalized" ]]; then
             for file in "$PWD/dist/release/platform-finalized/"*; do
@@ -239,6 +279,9 @@ jobs:
             done
           fi
           python3 scripts/release/metadata.py manifest --complete -- "$RELEASE_REF" "$PWD/dist/release/final"
+          cd dist/release/final
+          sha256sum --check SHA256SUMS
+          jq -r '.missing_targets[]? | "Missing prerelease target: \(.)"' manifest.unsigned.json
       - uses: actions/upload-artifact@v4
         with:
           name: release-candidate
@@ -261,7 +304,7 @@ jobs:
         with:
           name: release-candidate
           path: dist/release/final
-      - name: Publish the complete release candidate
+      - name: Publish the validated release candidate
         working-directory: dist/release/final
         env:
           GH_TOKEN: ${{ github.token }}
@@ -272,6 +315,10 @@ jobs:
           args=()
           if [[ $RELEASE_REF == *-* ]]; then
             args+=(--prerelease --latest=false)
+            missing=$(jq -r '(.missing_targets // []) | join(", ")' manifest.unsigned.json)
+            if [[ -n $missing ]]; then
+              args+=(--notes "Platforms unavailable in this prerelease: $missing.")
+            fi
           fi
           gh release create "$RELEASE_REF" --verify-tag --title "$RELEASE_REF" \
             --generate-notes "${args[@]}" -- ./*

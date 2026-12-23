@@ -11,6 +11,7 @@ import tarfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+DRY_RUN_TAGS = {'--dry-run': 'v0.0.0', '--dry-run-prerelease': 'v0.0.0-alpha.0'}
 
 
 def git(*args):
@@ -32,9 +33,9 @@ def version(tag):
 
 def identity(ref):
     commit = git('rev-parse', 'HEAD')
-    tag = 'v0.0.0' if ref == '--dry-run' else ref
+    tag = DRY_RUN_TAGS.get(ref, ref)
     number = version(tag)
-    if ref != '--dry-run':
+    if ref not in DRY_RUN_TAGS:
         if git('rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}') != commit:
             raise ValueError('tag must point to the checked-out HEAD')
         if git('status', '--porcelain', '--untracked-files=normal'):
@@ -86,9 +87,17 @@ def manifest(tag, commit, directory, complete=False, *, grasp=False):
         entries.append(dict(name=path.name, os=os, arch=arch, component=component,
                             size=path.stat().st_size, sha256=digest))
     missing = expected.keys() - {entry['name'] for entry in entries}
-    if not entries or (complete and missing):
-        raise ValueError(f'incomplete asset set: {", ".join(sorted(missing))}')
-    return dict(schema_version=1, tag=tag, commit=commit, artifacts=entries)
+    result = dict(schema_version=1, tag=tag, commit=commit, artifacts=entries)
+    required_missing = missing
+    if complete and not grasp and '-' in tag:
+        # A missing build omits both the CLI archive and desktop disk image.
+        absent_darwin = {fields[:2] for fields in expected.values() if fields[0] == 'darwin'}
+        absent_darwin.difference_update((entry['os'], entry['arch']) for entry in entries)
+        required_missing = {name for name in missing if expected[name][:2] not in absent_darwin}
+        result['missing_targets'] = sorted('-'.join(target) for target in absent_darwin)
+    if not entries or (complete and required_missing):
+        raise ValueError(f'incomplete asset set: {", ".join(sorted(required_missing))}')
+    return result
 
 
 def archive(source, dest, epoch):
@@ -141,10 +150,13 @@ def main():
             print(tag, number, commit, epoch)
         else:
             result = manifest(tag, commit, args.directory, args.complete, grasp=args.grasp)
-            for name, contents in {
-                'manifest.unsigned.json': json.dumps(result, **({'separators': (',', ':')} if args.grasp else {'indent': 2})) + '\n',
-                'SHA256SUMS': ''.join(f"{a['sha256']}  {a['name']}\n" for a in result['artifacts']),
-            }.items():
+            manifest_name = 'manifest.unsigned.json'
+            manifest_text = json.dumps(result, **({'separators': (',', ':')} if args.grasp else {'indent': 2})) + '\n'
+            sums = ''.join(f"{a['sha256']}  {a['name']}\n" for a in result['artifacts'])
+            # For GitHub prereleases cover every published file except SHA256SUMS itself.
+            if 'missing_targets' in result:
+                sums += f'{hashlib.sha256(manifest_text.encode()).hexdigest()}  {manifest_name}\n'
+            for name, contents in {manifest_name: manifest_text, 'SHA256SUMS': sums}.items():
                 with (args.directory / name).open('x', encoding='utf-8') as out:
                     out.write(contents)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:

@@ -16,7 +16,7 @@ sign=0
 case $mode in
   unsigned) echo "$target: signing and notarization skipped (unsigned build)";;
   --sign)
-    [[ $ref != --dry-run ]] || { echo 'Signing is not allowed for dry runs' >&2; exit 2; }
+    [[ $ref != --dry-run* ]] || { echo 'Signing is not allowed for dry runs' >&2; exit 2; }
     sign=1;;
   *) exit 2;;
 esac
