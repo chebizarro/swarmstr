@@ -243,3 +243,17 @@ func TestStartFirstRunDaemonRelaysSignerApprovalLink(t *testing.T) {
 		t.Fatalf("approval link not relayed: %q", notice.String())
 	}
 }
+
+func TestPromptPrepareSkipsCapabilityAdvertOnBlankEndpoint(t *testing.T) {
+	p, out := testPrompter(strings.Join([]string{"wss://r1", "", "", "openai", "k", "", ""}, "\n") + "\n")
+	req, err := promptPrepare(p, "tok", "/work")
+	if err != nil {
+		t.Fatalf("promptPrepare: %v\n%s", err, out)
+	}
+	if _, ok := req["capability_advert"]; ok {
+		t.Fatalf("blank endpoint must not send an advert: %v", req)
+	}
+	if strings.Contains(out.String(), "Signal relays") {
+		t.Fatalf("blank endpoint must not ask NAT follow-ups:\n%s", out)
+	}
+}

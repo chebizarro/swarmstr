@@ -34,8 +34,8 @@ State writes occur after each successful transition, so a crash resumes at the l
 
 - `setup.detect` reports bootstrap identity presence, durable phase, prepared/verified status, and whether activation is possible. It never returns secret material.
 - `setup.auth.start` provisions exactly one signer using one of three Metiq-native modes: generate a local keypair, import an `nsec`, or pair a NIP-46 `bunker://` signer using the existing keyer/NIP-46 implementation. Generated secret material is returned only on the first successful generation and is otherwise kept in the protected pending state.
-- `setup.prepare.start` stages the NIP-65 read/write relay list, kind-37195 advert, main workspace, and provider credentials. It does not publish, update live runtime configuration, or begin accepting work.
-- `setup.verify` checks every configured relay with an event-driven REQ/EOSE probe, verifies that the pending keyer can sign, publishes the NIP-65 list and kind-37195 advert while checking relay OK results, and confirms configured provider authentication without returning credentials. All checklist items must pass.
+- `setup.prepare.start` stages the NIP-65 read/write relay list, the optional kind-37195 advert, main workspace, and provider credentials. It does not publish, update live runtime configuration, or begin accepting work.
+- `setup.verify` checks every configured relay with an event-driven REQ/EOSE probe, verifies that the pending keyer can sign, publishes the NIP-65 list and, when one was staged, the kind-37195 advert while checking relay OK results, and confirms configured provider authentication without returning credentials. All checklist items must pass.
 - `setup.activate` requires a successful verification for the current prepared revision. It atomically commits the live configuration and bootstrap signer/relays, then atomically seals and scrubs the onboarding state. In first-run mode, the local onboarding gateway is shut down only after its activation response is written; startup then continues with the committed identity and normal work admission.
 
 ## Commit and recovery rules
