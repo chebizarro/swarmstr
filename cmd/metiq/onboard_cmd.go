@@ -358,24 +358,24 @@ func promptPrepare(p *prompter, token, defaultWorkspace string) (map[string]any,
 	if model != "" {
 		provider["model"] = model
 	}
-	fmt.Fprintln(p.out, "Capability advert endpoint: a public address peers can reach, e.g. udp:203.0.113.7:7444,")
-	fmt.Fprintln(p.out, "tcp:agent.example.org:7444, tor:<onion>:7444 — or \"nat\" to rely on relay signalling + STUN.")
-	endpoint, err := p.require("Endpoint")
-	if err != nil {
+	req := map[string]any{
+		"setup_token":   token,
+		"read_relays":   read,
+		"write_relays":  write,
+		"workspace_dir": workspace,
+		"providers":     map[string]any{strings.ToLower(providerID): provider},
+	}
+	fmt.Fprintln(p.out, "Optional capability advert endpoint for the experimental FIPS mesh: a public address")
+	fmt.Fprintln(p.out, "peers can reach, e.g. udp:203.0.113.7:7444, tcp:agent.example.org:7444, tor:<onion>:7444,")
+	fmt.Fprintln(p.out, "or \"nat\" to rely on relay signalling + STUN. Press Enter to skip.")
+	endpoint, err := p.ask("Endpoint", "")
+	if err != nil || strings.TrimSpace(endpoint) == "" {
+		return req, err
+	}
+	if req["capability_advert"], err = buildCapabilityAdvert(p, endpoint, write); err != nil {
 		return nil, err
 	}
-	advert, err := buildCapabilityAdvert(p, endpoint, write)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"setup_token":       token,
-		"read_relays":       read,
-		"write_relays":      write,
-		"workspace_dir":     workspace,
-		"providers":         map[string]any{strings.ToLower(providerID): provider},
-		"capability_advert": advert,
-	}, nil
+	return req, nil
 }
 
 func buildCapabilityAdvert(p *prompter, endpoint string, writeRelays []string) (map[string]any, error) {

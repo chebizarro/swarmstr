@@ -39,12 +39,12 @@ type onboardingIdentity struct {
 }
 
 type onboardingPrepared struct {
-	Revision         string                        `json:"revision"`
-	ReadRelays       []string                      `json:"read_relays"`
-	WriteRelays      []string                      `json:"write_relays"`
-	WorkspaceDir     string                        `json:"workspace_dir"`
-	Providers        state.ProvidersConfig         `json:"providers"`
-	CapabilityAdvert nostruntime.FIPSOverlayAdvert `json:"capability_advert"`
+	Revision         string                         `json:"revision"`
+	ReadRelays       []string                       `json:"read_relays"`
+	WriteRelays      []string                       `json:"write_relays"`
+	WorkspaceDir     string                         `json:"workspace_dir"`
+	Providers        state.ProvidersConfig          `json:"providers"`
+	CapabilityAdvert *nostruntime.FIPSOverlayAdvert `json:"capability_advert,omitempty"`
 }
 
 type onboardingCheck struct {
@@ -406,10 +406,10 @@ func (s *onboardingService) Verify(ctx context.Context, token string) (map[strin
 		pool := nostruntime.NewPoolNIP42(keyer)
 		defer pool.Close("onboarding verification complete")
 		nip65ID, signerErr = s.opts.PublishNIP65(ctx, pool, keyer, allRelays, prepared.ReadRelays, prepared.WriteRelays)
-		if signerErr == nil {
-			advertID, signerErr = s.opts.PublishAdvert(ctx, pool, keyer, allRelays, prepared.CapabilityAdvert)
+		if signerErr == nil && prepared.CapabilityAdvert != nil {
+			advertID, signerErr = s.opts.PublishAdvert(ctx, pool, keyer, allRelays, *prepared.CapabilityAdvert)
 		}
-		publishOK = signerErr == nil && nip65ID != "" && advertID != ""
+		publishOK = signerErr == nil && nip65ID != "" && (prepared.CapabilityAdvert == nil || advertID != "")
 	}
 	if nip65ID != "" {
 		publishDetails["nip65_event_id"] = nip65ID
@@ -517,7 +517,9 @@ func (s *onboardingService) pendingConfigLocked() state.ConfigDoc {
 	if out.Extra == nil {
 		out.Extra = map[string]any{}
 	}
-	out.Extra["onboarding_capability_advert"] = s.state.Prepared.CapabilityAdvert
+	if s.state.Prepared.CapabilityAdvert != nil {
+		out.Extra["onboarding_capability_advert"] = *s.state.Prepared.CapabilityAdvert
+	}
 	return out
 }
 

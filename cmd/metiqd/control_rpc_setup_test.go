@@ -21,8 +21,8 @@ import (
 	"metiq/internal/store/state"
 )
 
-func testOnboardingAdvert() nostruntime.FIPSOverlayAdvert {
-	return nostruntime.FIPSOverlayAdvert{
+func testOnboardingAdvert() *nostruntime.FIPSOverlayAdvert {
+	return &nostruntime.FIPSOverlayAdvert{
 		Identifier: nostruntime.FIPSOverlayAdvertIdentifier,
 		Version:    nostruntime.FIPSOverlayAdvertVersion,
 		Endpoints: []nostruntime.FIPSOverlayEndpointAdvert{
@@ -75,7 +75,17 @@ func callSetup(t *testing.T, h controlRPCHandler, ctx context.Context, method st
 }
 
 func TestOnboardingHandlersDurableIdempotentResumeAndSeal(t *testing.T) {
+	t.Run("with capability advert", func(t *testing.T) { testOnboardingFlow(t, testOnboardingAdvert()) })
+	// The FIPS advert is optional; onboarding must complete without publishing one.
+	t.Run("without capability advert", func(t *testing.T) { testOnboardingFlow(t, nil) })
+}
+
+func testOnboardingFlow(t *testing.T, advert *nostruntime.FIPSOverlayAdvert) {
 	opts, nip65Calls, advertCalls := testOnboardingOptions(t)
+	wantAdverts := int32(0)
+	if advert != nil {
+		wantAdverts = 1
+	}
 	svc, token, err := openOnboardingService(opts)
 	if err != nil {
 		t.Fatalf("open onboarding: %v", err)
@@ -131,7 +141,7 @@ func TestOnboardingHandlersDurableIdempotentResumeAndSeal(t *testing.T) {
 		Providers: state.ProvidersConfig{
 			"openai": {Enabled: true, APIKey: "test-secret"},
 		},
-		CapabilityAdvert: testOnboardingAdvert(),
+		CapabilityAdvert: advert,
 	}
 	prepared, err := callSetup(t, h, ctx, methods.MethodSetupPrepareStart, prepareReq, nil)
 	if err != nil {
@@ -169,7 +179,7 @@ func TestOnboardingHandlersDurableIdempotentResumeAndSeal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("idempotent setup.verify: %v", err)
 	}
-	if verifiedAgain.Result.(map[string]any)["resumed"] != true || nip65Calls.Load() != 1 || advertCalls.Load() != 1 {
+	if verifiedAgain.Result.(map[string]any)["resumed"] != true || nip65Calls.Load() != 1 || advertCalls.Load() != wantAdverts {
 		t.Fatalf("verify resume=%#v nip65=%d advert=%d", verifiedAgain.Result, nip65Calls.Load(), advertCalls.Load())
 	}
 
@@ -189,6 +199,9 @@ func TestOnboardingHandlersDurableIdempotentResumeAndSeal(t *testing.T) {
 	}
 	if len(live.Relays.Read) != 1 || len(live.Relays.Write) != 1 || len(live.Providers) != 1 || len(live.Agents) != 1 {
 		t.Fatalf("committed config = %#v", live)
+	}
+	if _, stored := live.Extra["onboarding_capability_advert"]; stored != (advert != nil) {
+		t.Fatalf("committed advert stored=%t, want %t", stored, advert != nil)
 	}
 	for _, path := range []string{opts.StatePath, opts.BootstrapPath} {
 		info, err := os.Stat(path)

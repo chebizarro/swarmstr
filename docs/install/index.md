@@ -25,7 +25,7 @@ The script:
 2. resolves the latest stable GitHub release, or the newest prerelease while there is no stable one, or the tag you pass with `--version vX.Y.Z`;
 3. on a graphical Linux session (Wayland or X11) on Ubuntu/Debian or Fedora, downloads `metiq` and `metiq-desktop` `.deb`/`.rpm` packages, verifies them against `SHA256SUMS` and installs both with `sudo apt-get` or `sudo dnf`. The CLI then lives in `/usr/bin`. Any earlier `~/.local/bin` copies become symlinks to it;
 4. otherwise, or if the package install fails, downloads `metiq-<tag>-<os>-<arch>.tar.gz` and `SHA256SUMS`, verifies the checksum, rejects archives with anything other than flat regular files, and installs `metiq` and `metiqd` into `~/.local/bin` (`--prefix DIR` changes this; this path never uses `sudo`);
-5. runs `metiq onboard` on your terminal (it reads `/dev/tty`, so piping into `bash` works). Onboarding creates or imports your agent's Nostr identity, sets relays, workspace, model provider and capability advert, verifies them live, activates the configuration and offers to install `metiqd` as a user service (systemd or launchd).
+5. runs `metiq onboard` on your terminal (it reads `/dev/tty`, so piping into `bash` works). Onboarding creates or imports your agent's Nostr identity, sets relays, workspace, model provider and an optional FIPS capability advert, verifies them live, activates the configuration and offers to install `metiqd` as a user service (systemd or launchd).
 
 If a `metiqd` service is already installed, the script upgrades the binaries and restarts the service instead of onboarding again.
 
@@ -77,7 +77,7 @@ See [Docker](/install/docker) for full setup.
 
 ## After installing
 
-Run `metiq onboard` (the install script does this for you). It drives `metiqd`'s loopback-only first-run setup: identity, relays, workspace, provider and capability advert, live verification, then activation, and optionally `metiq daemon install`. Hand-written `bootstrap.json` and `config.json` files still work. See [Setup](/start/setup) and [Configuration](/gateway/configuration).
+Run `metiq onboard` (the install script does this for you). It drives `metiqd`'s loopback-only first-run setup: identity, relays, workspace, provider, an optional capability advert, live verification, then activation, and optionally `metiq daemon install`. Hand-written `bootstrap.json` and `config.json` files still work. See [Setup](/start/setup) and [Configuration](/gateway/configuration).
 
 ## Verify installation
 

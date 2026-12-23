@@ -66,12 +66,12 @@ func DecodeSetupAuthStartParams(params json.RawMessage) (SetupAuthStartRequest, 
 // SetupPrepareStartRequest stages all configuration required by verification.
 // The shape is intentionally Metiq-native rather than OpenClaw-compatible.
 type SetupPrepareStartRequest struct {
-	SetupToken       string                        `json:"setup_token"`
-	ReadRelays       []string                      `json:"read_relays"`
-	WriteRelays      []string                      `json:"write_relays"`
-	WorkspaceDir     string                        `json:"workspace_dir"`
-	Providers        state.ProvidersConfig         `json:"providers"`
-	CapabilityAdvert nostruntime.FIPSOverlayAdvert `json:"capability_advert"`
+	SetupToken       string                         `json:"setup_token"`
+	ReadRelays       []string                       `json:"read_relays"`
+	WriteRelays      []string                       `json:"write_relays"`
+	WorkspaceDir     string                         `json:"workspace_dir"`
+	Providers        state.ProvidersConfig          `json:"providers"`
+	CapabilityAdvert *nostruntime.FIPSOverlayAdvert `json:"capability_advert,omitempty"`
 }
 
 func (r SetupPrepareStartRequest) Normalize() (SetupPrepareStartRequest, error) {
@@ -101,11 +101,15 @@ func (r SetupPrepareStartRequest) Normalize() (SetupPrepareStartRequest, error) 
 		providers[id] = entry
 	}
 	r.Providers = providers
-	advert, err := nostruntime.ValidateFIPSOverlayAdvert(r.CapabilityAdvert)
-	if err != nil {
-		return r, fmt.Errorf("setup.prepare.start: capability_advert: %w", err)
+	// The FIPS capability advert is optional: agents without a reachable
+	// endpoint onboard without one.
+	if r.CapabilityAdvert != nil {
+		advert, err := nostruntime.ValidateFIPSOverlayAdvert(*r.CapabilityAdvert)
+		if err != nil {
+			return r, fmt.Errorf("setup.prepare.start: capability_advert: %w", err)
+		}
+		r.CapabilityAdvert = &advert
 	}
-	r.CapabilityAdvert = advert
 	return r, nil
 }
 
