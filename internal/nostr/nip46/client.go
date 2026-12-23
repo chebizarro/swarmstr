@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"reflect"
 	"sync"
 	"time"
@@ -213,6 +214,7 @@ func (c *Client) replaceSubscription(relays []string) error {
 		return c.ctx.Err()
 	}
 	subCtx, subCancel := context.WithCancel(c.ctx)
+	log.Printf("NIP-46 listening for signer %s replies on %v", c.remoteSigner.Hex(), relays)
 	filter := nostr.Filter{Kinds: []nostr.Kind{Kind}, Authors: []nostr.PubKey{c.remoteSigner}, Tags: nostr.TagMap{"p": []string{c.clientPub.Hex()}}, Since: nostr.Now()}
 	sub := c.transport.Subscribe(subCtx, relays, filter)
 	oldCancel := c.subCancel
@@ -232,8 +234,11 @@ func (c *Client) consume(ctx context.Context, sub Subscription) {
 		case <-ctx.Done():
 			return
 		case err, ok := <-sub.Closed:
-			if ok && err != nil && c.onClosed != nil {
-				c.onClosed(err)
+			if ok && err != nil {
+				log.Printf("NIP-46 reply subscription closed: %v", err)
+				if c.onClosed != nil {
+					c.onClosed(err)
+				}
 			}
 		case event, ok := <-sub.Events:
 			if !ok {
@@ -245,7 +250,9 @@ func (c *Client) consume(ctx context.Context, sub Subscription) {
 }
 
 func (c *Client) handleResponse(event nostr.Event) {
+	// Every drop is logged: a silently ignored reply leaves the caller waiting.
 	if err := validateProtocolEvent(event, c.remoteSigner, c.clientPub, c.now()); err != nil {
+		log.Printf("NIP-46 dropped event %s from %s: %v", event.ID.Hex(), event.PubKey.Hex(), err)
 		return
 	}
 	c.mu.Lock()
@@ -262,18 +269,22 @@ func (c *Client) handleResponse(event nostr.Event) {
 	c.mu.Unlock()
 	plain, err := nip44.Decrypt(event.Content, c.conversationKey)
 	if err != nil {
+		log.Printf("NIP-46 dropped event %s: NIP-44 decrypt failed: %v", event.ID.Hex(), err)
 		return
 	}
 	var response Response
 	if json.Unmarshal([]byte(plain), &response) != nil || response.ID == "" {
+		log.Printf("NIP-46 dropped event %s: reply is not a NIP-46 response", event.ID.Hex())
 		return
 	}
 	c.mu.RLock()
 	ch := c.pending[response.ID]
 	c.mu.RUnlock()
 	if ch == nil {
+		log.Printf("NIP-46 dropped event %s: no pending request %s", event.ID.Hex(), response.ID)
 		return
 	}
+	log.Printf("NIP-46 reply to request %s received in event %s", response.ID, event.ID.Hex())
 	if response.Result == "auth_url" && response.Error != "" {
 		if c.onAuth != nil {
 			c.onAuth(response.Error)
@@ -347,8 +358,10 @@ func (c *Client) RPC(ctx context.Context, method string, params []string) (strin
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
 	if err := c.transport.Publish(ctx, relays, event); err != nil {
+		log.Printf("NIP-46 %s request %s not published: %v", method, id, err)
 		return "", err
 	}
+	log.Printf("NIP-46 %s request %s published in event %s to %v; waiting for the signer", method, id, event.ID.Hex(), relays)
 	select {
 	case <-ctx.Done():
 		return "", ctx.Err()

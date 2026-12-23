@@ -242,6 +242,15 @@ func TestStartFirstRunDaemonRelaysSignerApprovalLink(t *testing.T) {
 	if !strings.Contains(notice.String(), "Open this link:\n  https://signer.example/approve?id=1\n") {
 		t.Fatalf("approval link not relayed: %q", notice.String())
 	}
+	// The log keeps the daemon's output but never the setup token.
+	d.Stop()
+	logged, err := os.ReadFile(onboardLogPath(filepath.Join(dir, "bootstrap.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logged), firstRunGatewayMarker) || strings.Contains(string(logged), firstRunTokenMarker) {
+		t.Fatalf("onboarding log = %q", logged)
+	}
 }
 
 func TestPromptPrepareSkipsCapabilityAdvertOnBlankEndpoint(t *testing.T) {

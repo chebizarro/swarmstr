@@ -141,7 +141,7 @@ func onboardFirstRun(ctx context.Context, p *prompter, o onboardOptions) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(p.out, "Starting metiqd in first-run onboarding mode…")
+		fmt.Fprintf(p.out, "Starting metiqd in first-run onboarding mode (log: %s)…\n", onboardLogPath(o.bootstrap))
 		daemon, err = startFirstRunDaemon(ctx, bin, o.bootstrap, o.config, token == "", p.out)
 		if err != nil {
 			if daemon != nil && daemon.setupToken != "" {
@@ -247,7 +247,8 @@ func onboardIdentity(ctx context.Context, p *prompter, c setupCaller, token stri
 			return err
 		}
 		req["mode"], req["signer_url"] = "nip46", url
-		fmt.Fprintln(p.out, "Waiting for the remote signer: approve the connection in your signer app (Ctrl-C to cancel)…")
+		fmt.Fprintln(p.out, "Waiting for the remote signer: approve the connection in your signer app (Ctrl-C to cancel).")
+		fmt.Fprintln(p.out, "NIP-46 progress is written to the metiqd log shown when onboarding started.")
 	default:
 		return fmt.Errorf("unknown identity choice %q", choice)
 	}
@@ -514,6 +515,10 @@ func parseFirstRunLine(line string) (token, wsURL string) {
 	return token, wsURL
 }
 
+func onboardLogPath(bootstrap string) string {
+	return filepath.Join(filepath.Dir(bootstrap), "onboard-metiqd.log")
+}
+
 // startFirstRunDaemon launches metiqd and waits for its gateway announcement
 // (and, for a fresh onboarding, the one-time setup token, which metiqd prints
 // only when it creates the onboarding state).
@@ -536,7 +541,14 @@ func startFirstRunDaemon(ctx context.Context, bin, bootstrap, cfg string, needTo
 	if err != nil {
 		return nil, err
 	}
+	// metiqd's log is the only record of relay and signer progress during
+	// setup; keep it (minus the setup token) where the operator can read it.
+	logFile, err := os.OpenFile(onboardLogPath(bootstrap), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open onboarding log: %w", err)
+	}
 	if err := cmd.Start(); err != nil {
+		logFile.Close()
 		return nil, fmt.Errorf("start %s: %w", bin, err)
 	}
 	d := &firstRunDaemon{cmd: cmd, done: make(chan error, 1), gatewayToken: gatewayToken}
@@ -544,10 +556,14 @@ func startFirstRunDaemon(ctx context.Context, bin, bootstrap, cfg string, needTo
 	lines := make(chan announce, 4)
 	var tail []string
 	go func() {
+		defer logFile.Close()
 		sc := bufio.NewScanner(stderr)
 		sc.Buffer(make([]byte, 64*1024), 1<<20)
 		for sc.Scan() {
 			line := sc.Text()
+			if !strings.Contains(line, firstRunTokenMarker) {
+				fmt.Fprintln(logFile, line)
+			}
 			// A remote signer's approval link is only ever logged by metiqd.
 			if i := strings.Index(line, config.NIP46AuthURLMarker); i >= 0 {
 				fmt.Fprintf(notice, "\nYour signer requires approval. Open this link:\n  %s\n", strings.TrimSpace(line[i+len(config.NIP46AuthURLMarker):]))
