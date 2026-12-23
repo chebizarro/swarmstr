@@ -35,7 +35,7 @@ Usage: install.sh [--version vX.Y.Z] [--prefix DIR] [--base-url URL]
                   [--no-service] [--dry-run]
 
   --version TAG     release tag (METIQ_VERSION; default: latest stable or newest
-                    prerelease on GitHub; automatic lookup requires python3)
+                    prerelease on GitHub)
   --prefix DIR      CLI-only binaries go to DIR/bin (METIQ_PREFIX; default: ~/.local)
   --base-url URL    trusted asset mirror (METIQ_RELEASE_BASE_URL; needs --version)
   --repo OWNER/NAME GitHub repository (METIQ_GITHUB_REPO)
@@ -105,44 +105,27 @@ sha256_of() {
 # file:// is accepted so mirrors and CI fixtures can be local directories.
 fetch() { curl -q --proto '=https,file' --tlsv1.2 -fsSL --retry 3 -o "$2" "$1"; }
 
+# Use github.com, not api.github.com: anonymous API calls share a 60/hour quota per IP.
 resolve_latest() {
-  need python3
-  python3 - "https://api.github.com/repos/$REPO/releases" <<'PY'
-import json
-import subprocess
-import sys
-
-api = sys.argv[1]
-
-def get(suffix):
-    response = subprocess.check_output([
-        'curl', '-q', '--proto', '=https', '--tlsv1.2', '-sSL',
-        '-H', 'Accept: application/vnd.github+json', '-w', '\n%{http_code}', api + suffix,
-    ], text=True)
-    body, status = response.rstrip().rsplit('\n', 1)
-    if status == '404' and suffix == '/latest':
-        return None
-    if status != '200':
-        raise ValueError(f'GitHub returned HTTP {status} for {api + suffix}')
-    return json.loads(body)
-
-try:
-    release = get('/latest')
-    if release is None:
-        # Compare publication dates, not tag strings or tagged commit dates.
-        candidates = []
-        page = 1
-        while True:
-            releases = get(f'?per_page=100&page={page}')
-            candidates.extend(r for r in releases if not r['draft'] and r['published_at'])
-            if len(releases) < 100:
-                break
-            page += 1
-        release = max(candidates, key=lambda r: (not r['prerelease'], r['published_at']))
-    print(release['tag_name'])
-except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
-    sys.exit(f'error: could not resolve a published GitHub release ({exc}); pass --version')
-PY
+  local web="https://github.com/$REPO" location tag tags
+  location=$(curl -q --proto '=https' --tlsv1.2 -fsS --retry 3 -o /dev/null -w '%{redirect_url}' "$web/releases/latest") \
+    || die "could not reach $web/releases/latest; pass --version"
+  if [[ $location == "$web/releases/tag/"* ]]; then
+    printf '%s\n' "${location##*/}"
+    return
+  fi
+  # No stable release. The feed lists newest first but also includes bare tags,
+  # so take the first entry whose release has published assets.
+  tags=$(curl -q --proto '=https' --tlsv1.2 -fsSL --retry 3 "$web/releases.atom" \
+    | sed -n 's|.*href="[^"]*/releases/tag/\([^"]*\)".*|\1|p') \
+    || die "could not read $web/releases.atom; pass --version"
+  while read -r tag; do
+    if [[ -n $tag ]] && curl -q --proto '=https' --tlsv1.2 -fsI -o /dev/null "$web/releases/download/$tag/SHA256SUMS"; then
+      printf '%s\n' "$tag"
+      return
+    fi
+  done <<< "$tags"
+  die "no published release of $REPO found; pass --version"
 }
 
 checksum_entry() {
