@@ -16,9 +16,11 @@ run_install() { run WAYLAND_DISPLAY=wayland-0 bash "$installer" "$@"; }
 assert_output() { grep -Fq -- "$1" <<< "$out" || { printf '%s\n' "$out"; return 1; }; }
 arch=$(dpkg --print-architecture)
 tag=v0.0.1-alpha.2
-number=0.0.1
-cli="metiq_${number}_${arch}.deb"
-desktop="metiq-desktop_${number}_${arch}.deb"
+# Filenames carry the tag version; package metadata sorts prereleases with ~.
+filever=${tag#v}
+pkgver=0.0.1~alpha.2
+cli="metiq_${filever}_${arch}.deb"
+desktop="metiq-desktop_${filever}_${arch}.deb"
 asset="metiq-$tag-linux-$arch.tar.gz"
 
 out=$(run_install --version "$tag" --dry-run)
@@ -57,13 +59,13 @@ Name=Metiq (installer fixture)
 Exec=metiq-desktop
 EOF
 control() {
-  printf 'Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: Installer smoke <nobody@example.invalid>\nDescription: Metiq install smoke fixture\n' "$1" "$number" "$arch"
+  printf 'Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: Installer smoke <nobody@example.invalid>\nDescription: Metiq install smoke fixture\n' "$1" "$pkgver" "$arch"
 }
 control metiq > "$work/cli/DEBIAN/control"
 dpkg-deb --root-owner-group --build "$work/cli" "$work/release/$cli"
 tar -czf "$work/release/$asset" -C "$work/cli/usr/bin" metiq metiqd
 build_desktop() {
-  { control metiq-desktop; printf 'Depends: metiq (= %s), libgtk-4-1 (>= %s), libadwaita-1-0 (>= 1.5)\n' "$number" "$1"; } > "$work/desktop/DEBIAN/control"
+  { control metiq-desktop; printf 'Depends: metiq (= %s), libgtk-4-1 (>= %s), libadwaita-1-0 (>= 1.5)\n' "$pkgver" "$1"; } > "$work/desktop/DEBIAN/control"
   dpkg-deb --root-owner-group --build "$work/desktop" "$work/release/$desktop"
   (cd "$work/release" && sha256sum "$cli" "$desktop" "$asset" > SHA256SUMS)
 }
@@ -94,7 +96,7 @@ assert_output "Checksum verified: $cli"
 assert_output "Checksum verified: $desktop"
 [[ ! -e /home/tester/fresh/bin ]]
 for package in metiq metiq-desktop; do
-  [[ $(dpkg-query -W -f='${Status}:${Version}' "$package") == "install ok installed:$number" ]]
+  [[ $(dpkg-query -W -f='${Status}:${Version}' "$package") == "install ok installed:$pkgver" ]]
 done
 [[ $(run metiq version) == "metiq version $tag" ]]
 [[ -x /usr/bin/metiqd && -x /usr/bin/metiq-desktop ]]

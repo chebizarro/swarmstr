@@ -179,8 +179,7 @@ plan_desktop() {
   if ! command -v "$PACKAGE_MANAGER" >/dev/null; then DESKTOP_SKIP="$PACKAGE_MANAGER not found"; return; fi
   if ! command -v sudo >/dev/null; then DESKTOP_SKIP='sudo not found'; return; fi
 
-  # Archives use the full Git tag; native packages use only its numeric core.
-  version=${version%%-*}
+  # Package filenames use the tag version; only package metadata uses ~ for prereleases.
   version=${version:-<version>}
   if [[ $PACKAGE_MANAGER == apt-get ]]; then
     PACKAGE_SUFFIX="_${version}_${arch}.deb"
