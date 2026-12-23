@@ -123,9 +123,56 @@ class ReleaseTests(unittest.TestCase):
                 result = json.loads((path / 'manifest.unsigned.json').read_text())
                 self.assertEqual(result['tag'], tag)
                 self.assertEqual([entry['name'] for entry in result['artifacts']], sorted(expected))
-                self.assertEqual((path / 'SHA256SUMS').read_text().splitlines(), [
-                    f'{hashlib.sha256(name.encode()).hexdigest()}  {name}' for name in sorted(expected)
-                ])
+                sums = [f'{hashlib.sha256(name.encode()).hexdigest()}  {name}' for name in sorted(expected)]
+                if '-' in tag:
+                    self.assertEqual(result['missing_targets'], [])
+                    digest = hashlib.sha256((path / 'manifest.unsigned.json').read_bytes()).hexdigest()
+                    sums.append(f'{digest}  manifest.unsigned.json')
+                self.assertEqual((path / 'SHA256SUMS').read_text().splitlines(), sums)
+
+    def test_partial_darwin_prerelease_dry_run(self):
+        tag = 'v0.0.0-alpha.0'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            expected = {name for name, fields in metadata.matrix(tag).items()
+                        if fields[:2] != ('darwin', 'arm64')}
+            for name in expected:
+                (path / name).write_bytes(name.encode())
+            subprocess.run(['python3', '-B', metadata.__file__, 'manifest', '--complete',
+                            '--', '--dry-run-prerelease', tmp], check=True)
+            manifest_path = path / 'manifest.unsigned.json'
+            result = json.loads(manifest_path.read_text())
+            self.assertEqual(result['tag'], tag)
+            self.assertEqual(result['missing_targets'], ['darwin-arm64'])
+            self.assertEqual({entry['name'] for entry in result['artifacts']}, expected)
+            sums = (path / 'SHA256SUMS').read_text().splitlines()
+            self.assertEqual(sums, [
+                f'{hashlib.sha256((path / name).read_bytes()).hexdigest()}  {name}'
+                for name in [*sorted(expected), manifest_path.name]
+            ])
+
+    def test_prerelease_rejects_missing_required_assets(self):
+        tag = 'v1.2.3-rc.1'
+        assets = metadata.matrix(tag)
+        for missing in (f'metiq-{tag}-linux-arm64.tar.gz', 'metiq-desktop_1.2.3-rc.1_arm64.deb',
+                        'metiq-1.2.3-rc.1-1.aarch64.rpm', f'metiq-{tag}-windows-arm64.zip',
+                        f'Metiq-{tag}-darwin-arm64.dmg'):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp)
+                for name in assets.keys() - {missing}:
+                    (path / name).write_bytes(b'asset')
+                with self.assertRaisesRegex(ValueError, 'incomplete asset set') as exc:
+                    metadata.manifest(tag, COMMIT, path, complete=True)
+                self.assertIn(missing, str(exc.exception))
+
+    def test_stable_rejects_missing_darwin_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for name, fields in metadata.matrix(TAG).items():
+                if fields[:2] != ('darwin', 'arm64'):
+                    (path / name).write_bytes(b'asset')
+            with self.assertRaisesRegex(ValueError, 'incomplete asset set: .*darwin-arm64'):
+                metadata.manifest(TAG, COMMIT, path, complete=True)
 
     def test_archive_bytes_ignore_source_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:

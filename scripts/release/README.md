@@ -74,8 +74,8 @@ metadata is a project-license placeholder pending owner confirmation; included
 nostrc and nsync notices are carried in the desktop package. Older distro
 compatibility beyond the build baselines is not asserted without install tests.
 
-`release-candidate` is an Actions artifact containing the complete 16-file
-matrix, `SHA256SUMS` and `manifest.unsigned.json`. The latter has the 8.3
+`release-candidate` is an Actions artifact containing the platform assets,
+`SHA256SUMS` and `manifest.unsigned.json`. The latter has the 8.3
 schema (`schema_version`, `tag`, `commit`, and an ordered array of name, OS,
 arch, component, byte size and SHA-256). It is **not** a trust assertion or
 install authority. CI fails if a required asset is missing or unexpected.
@@ -87,6 +87,19 @@ and `metiq-0.1.0-alpha.1-1.x86_64.rpm`). Inside both packages, the version is
 exact native package version. Stable package names and versions are unchanged.
 Archives, disk images and embedded release tags use the full tag; the macOS
 bundle version fields use the numeric core.
+
+Stable tags require all 16 platform assets. GitHub prereleases can omit both
+assets for a Darwin target whose build fails or is cancelled. Linux and Windows
+remain required, as does signing success when signing is enabled. Prerelease
+manifests list `missing_targets`; the release notes also identify any missing
+targets. Prerelease `SHA256SUMS` covers the manifest and every published
+platform asset (not itself).
+
+To exercise the partial path without a tag or publication, dispatch the release
+workflow with `omit_darwin_arm64=true`. This skips the ARM Mac build and uses
+the synthetic `v0.0.0-alpha.0` identity. The manifest job should log
+`Missing prerelease target: darwin-arm64` and upload `release-candidate`;
+signing and publishing should both be skipped.
 
 ## 8.3 adapter boundary
 
