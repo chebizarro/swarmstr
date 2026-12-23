@@ -28,10 +28,10 @@ for pair in "CFBundleShortVersionString:$number" "CFBundleVersion:$number" \
             "MetiqReleaseTag:$tag" "MetiqReleaseCommit:$commit"; do
   test "$(plutil -extract "${pair%%:*}" raw -o - "$plist")" = "${pair#*:}"
 done
-lipo -verify_arch "$slice" "$contents/MacOS/MetiqApp"
+lipo "$contents/MacOS/MetiqApp" -verify_arch "$slice"
 for bin in metiq metiqd; do
   test -x "$contents/Helpers/$bin"
-  lipo -verify_arch "$slice" "$contents/Helpers/$bin"
+  lipo "$contents/Helpers/$bin" -verify_arch "$slice"
   cmp "$scratch/bundle/$bin" "$contents/Helpers/$bin"
 done
 if [[ $(uname -m) == "$slice" ]]; then
