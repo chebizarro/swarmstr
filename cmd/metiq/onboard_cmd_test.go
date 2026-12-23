@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"metiq/internal/config"
 )
 
 type fakeSetupCall struct {
@@ -212,5 +215,31 @@ func TestOnboardRefusesInterruptedStateWithoutToken(t *testing.T) {
 	err := onboardFirstRun(context.Background(), p, onboardOptions{bootstrap: bs, config: filepath.Join(dir, "c.json")})
 	if err == nil || !strings.Contains(err.Error(), "--setup-token") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestStartFirstRunDaemonRelaysSignerApprovalLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake metiqd is a shell script")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "metiqd")
+	// The approval link precedes the announcements, so it is relayed before startup returns.
+	script := fmt.Sprintf("#!/bin/sh\necho '2026/12/23 10:00:00 %shttps://signer.example/approve?id=1' >&2\necho '%stok' >&2\necho '%sws://127.0.0.1:1/ws' >&2\n",
+		config.NIP46AuthURLMarker, firstRunTokenMarker, firstRunGatewayMarker)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var notice bytes.Buffer
+	d, err := startFirstRunDaemon(context.Background(), bin, filepath.Join(dir, "bootstrap.json"), filepath.Join(dir, "config.json"), true, &notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Stop()
+	if d.setupToken != "tok" || d.wsURL != "ws://127.0.0.1:1/ws" {
+		t.Fatalf("announcement = %q %q", d.setupToken, d.wsURL)
+	}
+	if !strings.Contains(notice.String(), "Open this link:\n  https://signer.example/approve?id=1\n") {
+		t.Fatalf("approval link not relayed: %q", notice.String())
 	}
 }

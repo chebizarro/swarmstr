@@ -142,7 +142,7 @@ func onboardFirstRun(ctx context.Context, p *prompter, o onboardOptions) error {
 			return err
 		}
 		fmt.Fprintln(p.out, "Starting metiqd in first-run onboarding mode…")
-		daemon, err = startFirstRunDaemon(ctx, bin, o.bootstrap, o.config, token == "")
+		daemon, err = startFirstRunDaemon(ctx, bin, o.bootstrap, o.config, token == "", p.out)
 		if err != nil {
 			if daemon != nil && daemon.setupToken != "" {
 				printResumeHint(p, daemon.setupToken, o)
@@ -247,6 +247,7 @@ func onboardIdentity(ctx context.Context, p *prompter, c setupCaller, token stri
 			return err
 		}
 		req["mode"], req["signer_url"] = "nip46", url
+		fmt.Fprintln(p.out, "Waiting for the remote signer: approve the connection in your signer app (Ctrl-C to cancel)…")
 	default:
 		return fmt.Errorf("unknown identity choice %q", choice)
 	}
@@ -516,7 +517,7 @@ func parseFirstRunLine(line string) (token, wsURL string) {
 // startFirstRunDaemon launches metiqd and waits for its gateway announcement
 // (and, for a fresh onboarding, the one-time setup token, which metiqd prints
 // only when it creates the onboarding state).
-func startFirstRunDaemon(ctx context.Context, bin, bootstrap, cfg string, needToken bool) (*firstRunDaemon, error) {
+func startFirstRunDaemon(ctx context.Context, bin, bootstrap, cfg string, needToken bool, notice io.Writer) (*firstRunDaemon, error) {
 	addr, err := freeLoopbackAddr()
 	if err != nil {
 		return nil, fmt.Errorf("reserve loopback port: %w", err)
@@ -547,6 +548,11 @@ func startFirstRunDaemon(ctx context.Context, bin, bootstrap, cfg string, needTo
 		sc.Buffer(make([]byte, 64*1024), 1<<20)
 		for sc.Scan() {
 			line := sc.Text()
+			// A remote signer's approval link is only ever logged by metiqd.
+			if i := strings.Index(line, config.NIP46AuthURLMarker); i >= 0 {
+				fmt.Fprintf(notice, "\nYour signer requires approval. Open this link:\n  %s\n", strings.TrimSpace(line[i+len(config.NIP46AuthURLMarker):]))
+				continue
+			}
 			if tok, url := parseFirstRunLine(line); tok != "" || url != "" {
 				lines <- announce{tok, url}
 				continue

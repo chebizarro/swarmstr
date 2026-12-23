@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"net/url"
 	"os"
 	"strings"
@@ -120,6 +121,10 @@ func IsBunkerURL(cfg BootstrapConfig) bool {
 // signer and returns a keyer.BunkerSigner.
 //
 // pool may be nil (a fresh pool will be created for the bunker connection).
+// NIP46AuthURLMarker prefixes the log line carrying a remote signer's
+// auth_url challenge; metiq onboard relays it from metiqd's stderr.
+const NIP46AuthURLMarker = "NIP-46 bunker auth required — visit: "
+
 func ResolveSigner(ctx context.Context, cfg BootstrapConfig, pool *relaypool.Pool) (nostr.Keyer, error) {
 	raw := strings.TrimSpace(cfg.SignerURL)
 
@@ -160,7 +165,7 @@ func ResolveSigner(ctx context.Context, cfg BootstrapConfig, pool *relaypool.Poo
 		client, err := internalnip46.ConnectBunker(ctx, clientSK, raw,
 			internalnip46.NewPoolTransport(pool, clientSK), permissions,
 			internalnip46.ClientMetadata{Name: "swarmstr agent"},
-			func(authURL string) { fmt.Printf("NIP-46 bunker auth required — visit: %s\n", authURL) })
+			func(authURL string) { log.Printf("%s%s", NIP46AuthURLMarker, authURL) })
 		if err != nil {
 			return nil, fmt.Errorf("connect bunker %q: %w", raw, err)
 		}
