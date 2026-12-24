@@ -110,7 +110,11 @@ func runOnboard(ctx context.Context, p *prompter, o onboardOptions) error {
 			return err
 		}
 	}
-	return offerDaemonService(p, o)
+	if err := offerDaemonService(p, o); err != nil {
+		return err
+	}
+	fmt.Fprintf(p.out, "\nTo pair metiq-desktop, choose the daemon's bootstrap file:\n  %s\n", o.bootstrap)
+	return nil
 }
 
 func bootstrapHasIdentity(path string) (bool, error) {
@@ -351,14 +355,11 @@ func promptPrepare(p *prompter, token, defaultWorkspace string) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	model, err := p.ask("Default model (optional)", "")
+	model, err := askOnboardModel(p, providerID)
 	if err != nil {
 		return nil, err
 	}
-	provider := map[string]any{"api_key": apiKey}
-	if model != "" {
-		provider["model"] = model
-	}
+	provider := map[string]any{"api_key": apiKey, "model": model}
 	req := map[string]any{
 		"setup_token":   token,
 		"read_relays":   read,
@@ -417,6 +418,25 @@ func setupCall(ctx context.Context, c setupCaller, method string, params any, ou
 		return fmt.Errorf("%s: decode result: %w", method, err)
 	}
 	return nil
+}
+
+// askOnboardModel asks for the main agent's model; the daemon cannot answer
+// chats without one. Anthropic gets the same default the daemon uses.
+func askOnboardModel(p *prompter, providerID string) (string, error) {
+	def := ""
+	if strings.EqualFold(strings.TrimSpace(providerID), "anthropic") {
+		def = "claude-sonnet-4-5"
+	}
+	for {
+		model, err := p.ask("Model (e.g. claude-sonnet-4-5, gpt-4.1, openrouter/<vendor>/<model>)", def)
+		if err != nil {
+			return "", err
+		}
+		if model = strings.TrimSpace(model); model != "" {
+			return model, nil
+		}
+		fmt.Fprintln(p.out, "A model is required so the agent can answer chats.")
+	}
 }
 
 func offerDaemonService(p *prompter, o onboardOptions) error {

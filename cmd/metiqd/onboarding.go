@@ -472,6 +472,9 @@ func (s *onboardingService) Activate(token string) (map[string]any, error) {
 		return nil, fmt.Errorf("setup.activate: current preparation has not passed verification")
 	}
 	bootstrap := s.pendingBootstrapLocked()
+	if err := provisionLocalGateway(&bootstrap); err != nil {
+		return nil, fmt.Errorf("setup.activate: %w", err)
+	}
 	live := s.pendingConfigLocked()
 	if err := config.WriteConfigFile(s.opts.ConfigPath, live); err != nil {
 		return nil, fmt.Errorf("setup.activate: commit live config: %w", err)
@@ -488,6 +491,31 @@ func (s *onboardingService) Activate(token string) (map[string]any, error) {
 	return map[string]any{"ok": true, "sealed": true, "activated": true, "public_key": bootstrapIdentityPublicKey(bootstrap)}, nil
 }
 
+// defaultGatewayWSListenAddr is the loopback address metiq-desktop and the
+// metiq CLI expect the daemon's gateway websocket on.
+const defaultGatewayWSListenAddr = "127.0.0.1:18789"
+
+// provisionLocalGateway gives an activated daemon a loopback gateway
+// websocket with its own bearer token, so local clients (metiq-desktop, the
+// metiq CLI) can pair using the private bootstrap file. Operator-set values
+// are kept.
+func provisionLocalGateway(bootstrap *config.BootstrapConfig) error {
+	if strings.TrimSpace(bootstrap.GatewayWSListenAddr) == "" {
+		bootstrap.GatewayWSListenAddr = defaultGatewayWSListenAddr
+	}
+	if strings.TrimSpace(bootstrap.GatewayWSPath) == "" {
+		bootstrap.GatewayWSPath = "/ws"
+	}
+	if strings.TrimSpace(bootstrap.GatewayWSToken) == "" {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			return fmt.Errorf("generate gateway token: %w", err)
+		}
+		bootstrap.GatewayWSToken = hex.EncodeToString(buf)
+	}
+	return nil
+}
+
 func (s *onboardingService) pendingBootstrapLocked() config.BootstrapConfig {
 	out := s.bootstrap
 	out.PrivateKey = s.state.Identity.PrivateKey
@@ -502,16 +530,30 @@ func (s *onboardingService) pendingConfigLocked() state.ConfigDoc {
 	out.Relays = state.RelayPolicy{Read: append([]string{}, s.state.Prepared.ReadRelays...), Write: append([]string{}, s.state.Prepared.WriteRelays...)}
 	out.Providers = cloneProviders(s.state.Prepared.Providers)
 	agents := append(state.AgentsConfig{}, out.Agents...)
-	updated := false
+	mainIndex := -1
 	for i := range agents {
 		if strings.EqualFold(strings.TrimSpace(agents[i].ID), "main") {
-			agents[i].WorkspaceDir = s.state.Prepared.WorkspaceDir
-			updated = true
+			mainIndex = i
 			break
 		}
 	}
-	if !updated {
-		agents = append(agents, state.AgentConfig{ID: "main", WorkspaceDir: s.state.Prepared.WorkspaceDir})
+	if mainIndex < 0 {
+		agents = append(agents, state.AgentConfig{ID: "main"})
+		mainIndex = len(agents) - 1
+	}
+	agents[mainIndex].WorkspaceDir = s.state.Prepared.WorkspaceDir
+	// The daemon only builds a runtime for agents with a model, so point
+	// "main" at the onboarded provider unless the operator already chose one.
+	if strings.TrimSpace(agents[mainIndex].Model) == "" {
+		providerIDs := make([]string, 0, len(s.state.Prepared.Providers))
+		for id := range s.state.Prepared.Providers {
+			providerIDs = append(providerIDs, id)
+		}
+		sort.Strings(providerIDs)
+		if len(providerIDs) > 0 {
+			agents[mainIndex].Provider = providerIDs[0]
+			agents[mainIndex].Model = s.state.Prepared.Providers[providerIDs[0]].Model
+		}
 	}
 	out.Agents = agents
 	if out.Extra == nil {

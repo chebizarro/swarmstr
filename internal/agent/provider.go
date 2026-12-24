@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -97,16 +98,40 @@ func (EchoProvider) Generate(_ context.Context, turn Turn) (ProviderResult, erro
 	return ProviderResult{Text: "ack: " + turn.UserText}, nil
 }
 
-// IsEchoRuntime reports whether rt is a ProviderRuntime backed by EchoProvider.
-// Used after config loading to detect the startup stub and auto-promote a real
-// agent as the default runtime.
-func IsEchoRuntime(rt Runtime) bool {
+// ErrNoProviderConfigured is returned for turns handled before any model
+// provider has been configured.
+var ErrNoProviderConfigured = errors.New("no model provider is configured: set a model for agent \"main\" in the runtime config (metiq onboard does this), or set METIQ_AGENT_PROVIDER")
+
+// UnconfiguredProvider is the startup default when the environment names no
+// provider. Config-declared agents replace it once runtime config loads; until
+// then every turn fails with ErrNoProviderConfigured rather than being faked.
+type UnconfiguredProvider struct{}
+
+func (UnconfiguredProvider) Generate(context.Context, Turn) (ProviderResult, error) {
+	return ProviderResult{}, ErrNoProviderConfigured
+}
+
+// IsPlaceholderRuntime reports whether rt is the startup stub (unconfigured
+// or explicit echo), looking through wrappers that implement Unwrap. Used
+// after config loading to auto-promote a real agent
+// as the default runtime.
+func IsPlaceholderRuntime(rt Runtime) bool {
+	for {
+		wrapper, ok := rt.(interface{ Unwrap() Runtime })
+		if !ok {
+			break
+		}
+		rt = wrapper.Unwrap()
+	}
 	pr, ok := rt.(*ProviderRuntime)
 	if !ok {
 		return false
 	}
-	_, echo := pr.provider.(EchoProvider)
-	return echo
+	switch pr.provider.(type) {
+	case EchoProvider, UnconfiguredProvider:
+		return true
+	}
+	return false
 }
 
 type HTTPProvider struct {
@@ -327,10 +352,12 @@ func NewProviderFromEnv() (Provider, error) {
 			}
 			return &AnthropicProvider{Model: model, APIKey: apiKey}, nil
 		}
-		if err := requireEchoProviderOptIn(); err != nil {
-			return nil, err
+		if echoProviderAllowed() {
+			return EchoProvider{}, nil
 		}
-		return EchoProvider{}, nil
+		// The usual case: providers come from runtime config, applied after
+		// it loads. Echo is never chosen without the explicit opt-in.
+		return UnconfiguredProvider{}, nil
 	case "echo":
 		if err := requireEchoProviderOptIn(); err != nil {
 			return nil, err

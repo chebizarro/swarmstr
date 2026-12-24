@@ -46,6 +46,9 @@ func wrapRuntimeForSuspend(rt agent.Runtime, coordinator *suspendpkg.Coordinator
 	return &suspendAdmissionRuntime{base: rt, coordinator: coordinator}
 }
 
+// Unwrap exposes the admitted runtime (e.g. for agent.IsPlaceholderRuntime).
+func (r *suspendAdmissionRuntime) Unwrap() agent.Runtime { return r.base }
+
 func (r *suspendAdmissionRuntime) withLease(ctx context.Context, run func(context.Context) (agent.TurnResult, error)) (agent.TurnResult, error) {
 	if hasSuspendAdmission(ctx) {
 		return run(ctx)

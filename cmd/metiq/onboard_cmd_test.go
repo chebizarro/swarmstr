@@ -119,7 +119,7 @@ func TestOnboardWizardResumesAfterIdentityAndRetriesVerification(t *testing.T) {
 		},
 		"setup.activate": {`{"activated":true,"public_key":"pk2"}`},
 	}}
-	round := []string{"wss://bad", "", "", "openai", "k", "", "nat", "", "stun.example.org:3478"}
+	round := []string{"wss://bad", "", "", "openai", "k", "gpt-4.1", "nat", "", "stun.example.org:3478"}
 	input := strings.Join(append(append(round, "y"), round...), "\n") + "\n"
 	p, out := testPrompter(input)
 	if err := onboardWizard(context.Background(), p, f, "tok", onboardOptions{}); err != nil {
@@ -254,10 +254,16 @@ func TestStartFirstRunDaemonRelaysSignerApprovalLink(t *testing.T) {
 }
 
 func TestPromptPrepareSkipsCapabilityAdvertOnBlankEndpoint(t *testing.T) {
-	p, out := testPrompter(strings.Join([]string{"wss://r1", "", "", "openai", "k", "", ""}, "\n") + "\n")
+	p, out := testPrompter(strings.Join([]string{"wss://r1", "", "", "openai", "k", "", "gpt-4.1", ""}, "\n") + "\n")
 	req, err := promptPrepare(p, "tok", "/work")
 	if err != nil {
 		t.Fatalf("promptPrepare: %v\n%s", err, out)
+	}
+	if !strings.Contains(out.String(), "A model is required") {
+		t.Fatalf("blank model was not re-prompted:\n%s", out)
+	}
+	if model := req["providers"].(map[string]any)["openai"].(map[string]any)["model"]; model != "gpt-4.1" {
+		t.Fatalf("model = %v", model)
 	}
 	if _, ok := req["capability_advert"]; ok {
 		t.Fatalf("blank endpoint must not send an advert: %v", req)

@@ -3397,7 +3397,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// agent as the default runtime.  This prevents the EchoProvider stub
 	// from handling DMs meant for the configured model.
 	if registered := agentRegistry.Registered(); len(registered) > 0 {
-		if agent.IsEchoRuntime(agentRuntime) {
+		if agent.IsPlaceholderRuntime(agentRuntime) {
 			promotedID := registered[0]
 			promotedRT := agentRegistry.Get(promotedID)
 			agentRegistry.SetDefault(promotedRT)
@@ -3405,6 +3405,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			controlAgentRuntime = promotedRT
 			log.Printf("agent config: auto-promoted %q as default runtime (no \"main\" agent declared)", promotedID)
 		}
+	}
+	if agent.IsPlaceholderRuntime(agentRegistry.Get("main")) {
+		log.Printf("⚠️  %v — chats will fail until one is configured", agent.ErrNoProviderConfigured)
 	}
 
 	// Pre-seed session→agent assignments from persisted session meta.

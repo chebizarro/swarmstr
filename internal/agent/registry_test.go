@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -297,14 +298,17 @@ func TestBuildRuntimeForModel_empty_errors(t *testing.T) {
 	}
 }
 
-func TestNewProviderFromEnv_missingConfigRequiresEchoOptIn(t *testing.T) {
+func TestNewProviderFromEnv_missingConfigIsUnconfiguredNotEcho(t *testing.T) {
 	clearProviderCredentialEnv(t)
-	_, err := NewProviderFromEnv()
-	if err == nil {
-		t.Fatal("expected missing provider config without echo opt-in to fail closed")
+	p, err := NewProviderFromEnv()
+	if err != nil {
+		t.Fatalf("missing env provider must not stop daemon startup (config supplies providers): %v", err)
 	}
-	if !strings.Contains(err.Error(), "METIQ_AGENT_ALLOW_ECHO=true") {
-		t.Fatalf("expected echo opt-in error, got: %v", err)
+	if _, ok := p.(UnconfiguredProvider); !ok {
+		t.Fatalf("expected UnconfiguredProvider, got %T", p)
+	}
+	if _, err := p.Generate(context.Background(), Turn{UserText: "hi"}); !errors.Is(err, ErrNoProviderConfigured) {
+		t.Fatalf("unconfigured turn err = %v, want ErrNoProviderConfigured", err)
 	}
 }
 

@@ -539,19 +539,23 @@ func TestBuildResult_ToolErrorSummarised(t *testing.T) {
 	}
 }
 
-func TestIsEchoRuntime(t *testing.T) {
+func TestIsPlaceholderRuntime(t *testing.T) {
 	echoRT, _ := NewProviderRuntime(EchoProvider{}, nil)
-	if !IsEchoRuntime(echoRT) {
+	if !IsPlaceholderRuntime(echoRT) {
 		t.Fatal("expected EchoProvider runtime to be detected")
+	}
+	unconfiguredRT, _ := NewProviderRuntime(UnconfiguredProvider{}, nil)
+	if !IsPlaceholderRuntime(unconfiguredRT) {
+		t.Fatal("expected UnconfiguredProvider runtime to be detected")
 	}
 
 	realRT, _ := NewProviderRuntime(&OpenAIChatProvider{Model: "gpt-4o"}, nil)
-	if IsEchoRuntime(realRT) {
+	if IsPlaceholderRuntime(realRT) {
 		t.Fatal("expected non-echo runtime to return false")
 	}
 
 	// nil runtime
-	if IsEchoRuntime(nil) {
+	if IsPlaceholderRuntime(nil) {
 		t.Fatal("nil runtime should return false")
 	}
 }

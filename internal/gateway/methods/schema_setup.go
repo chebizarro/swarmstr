@@ -97,6 +97,10 @@ func (r SetupPrepareStartRequest) Normalize() (SetupPrepareStartRequest, error) 
 		if strings.TrimSpace(entry.APIKey) == "" && len(entry.APIKeys) == 0 {
 			return r, fmt.Errorf("setup.prepare.start: provider %q credentials are required", id)
 		}
+		entry.Model = strings.TrimSpace(entry.Model)
+		if entry.Model == "" {
+			return r, fmt.Errorf("setup.prepare.start: provider %q model is required", id)
+		}
 		entry.Enabled = true
 		providers[id] = entry
 	}

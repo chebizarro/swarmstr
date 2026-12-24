@@ -139,7 +139,7 @@ func testOnboardingFlow(t *testing.T, advert *nostruntime.FIPSOverlayAdvert) {
 		WriteRelays:  []string{"wss://write.example"},
 		WorkspaceDir: filepath.Join(t.TempDir(), "workspace"),
 		Providers: state.ProvidersConfig{
-			"openai": {Enabled: true, APIKey: "test-secret"},
+			"openai": {Enabled: true, APIKey: "test-secret", Model: "gpt-4.1"},
 		},
 		CapabilityAdvert: advert,
 	}
@@ -190,8 +190,17 @@ func testOnboardingFlow(t *testing.T, advert *nostruntime.FIPSOverlayAdvert) {
 	if activated.Result.(map[string]any)["sealed"] != true {
 		t.Fatalf("activation = %#v", activated.Result)
 	}
-	if _, err := config.LoadBootstrap(opts.BootstrapPath); err != nil {
+	committed, err := config.LoadBootstrap(opts.BootstrapPath)
+	if err != nil {
 		t.Fatalf("load committed bootstrap: %v", err)
+	}
+	// Local clients (metiq-desktop, metiq CLI) pair from the private bootstrap
+	// file, so activation must leave a loopback gateway with a token.
+	if committed.GatewayWSListenAddr != defaultGatewayWSListenAddr || committed.GatewayWSPath != "/ws" || len(committed.GatewayWSToken) != 64 {
+		t.Fatalf("gateway not provisioned: addr=%q path=%q token len=%d", committed.GatewayWSListenAddr, committed.GatewayWSPath, len(committed.GatewayWSToken))
+	}
+	if info, err := os.Stat(opts.BootstrapPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("bootstrap mode = %v, %v; metiq-desktop requires 0600", info.Mode().Perm(), err)
 	}
 	live, err := config.LoadConfigFile(opts.ConfigPath)
 	if err != nil {
@@ -199,6 +208,10 @@ func testOnboardingFlow(t *testing.T, advert *nostruntime.FIPSOverlayAdvert) {
 	}
 	if len(live.Relays.Read) != 1 || len(live.Relays.Write) != 1 || len(live.Providers) != 1 || len(live.Agents) != 1 {
 		t.Fatalf("committed config = %#v", live)
+	}
+	// The daemon builds a runtime only for agents with a model.
+	if main := live.Agents[0]; main.ID != "main" || main.Provider != "openai" || main.Model != "gpt-4.1" {
+		t.Fatalf("main agent not wired to onboarded provider: %#v", main)
 	}
 	if _, stored := live.Extra["onboarding_capability_advert"]; stored != (advert != nil) {
 		t.Fatalf("committed advert stored=%t, want %t", stored, advert != nil)
@@ -368,4 +381,14 @@ func mustLoadBootstrap(t *testing.T, path string) config.BootstrapConfig {
 		t.Fatal(err)
 	}
 	return got
+}
+
+func TestProvisionLocalGatewayKeepsOperatorSettings(t *testing.T) {
+	bs := config.BootstrapConfig{GatewayWSListenAddr: "127.0.0.1:9999", GatewayWSPath: "/rpc", GatewayWSToken: "operator-token"}
+	if err := provisionLocalGateway(&bs); err != nil {
+		t.Fatal(err)
+	}
+	if bs.GatewayWSListenAddr != "127.0.0.1:9999" || bs.GatewayWSPath != "/rpc" || bs.GatewayWSToken != "operator-token" {
+		t.Fatalf("operator gateway settings overwritten: %#v", bs)
+	}
 }
