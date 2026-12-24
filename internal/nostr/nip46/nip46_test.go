@@ -155,6 +155,13 @@ func TestBunkerClientServerFullFlow(t *testing.T) {
 		t.Fatal("invalid remote signature")
 	}
 
+	// Signers serialise an empty tag list as [], so an untagged template
+	// (nil Tags) must still be accepted.
+	untagged := nostr.Event{Kind: 1, CreatedAt: nostr.Now(), Content: "untagged"}
+	if err := client.SignEvent(ctx, &untagged); err != nil {
+		t.Fatalf("sign untagged event: %v", err)
+	}
+
 	peer := newLocalKeyer(nostr.Generate())
 	ciphertext, err := client.Encrypt(ctx, "nip44", peer.sk.Public())
 	if err != nil {
@@ -181,7 +188,7 @@ func TestBunkerClientServerFullFlow(t *testing.T) {
 	}
 	transport.mu.Lock()
 	defer transport.mu.Unlock()
-	want := []string{MethodConnect, MethodGetPublicKey, MethodSwitchRelays, MethodSignEvent, MethodNIP44Encrypt, MethodNIP04Encrypt, MethodPing, MethodLogout}
+	want := []string{MethodConnect, MethodGetPublicKey, MethodSwitchRelays, MethodSignEvent, MethodSignEvent, MethodNIP44Encrypt, MethodNIP04Encrypt, MethodPing, MethodLogout}
 	if fmt.Sprint(transport.methods) != fmt.Sprint(want) {
 		t.Fatalf("methods: got %v want %v", transport.methods, want)
 	}
@@ -420,5 +427,32 @@ func TestRequestsAlwaysEncodeParamsAsArray(t *testing.T) {
 	}
 	if !methods[MethodGetPublicKey] || !methods[MethodSwitchRelays] {
 		t.Fatalf("parameterless methods not exercised: %v", methods)
+	}
+}
+
+func TestChangedUnsignedField(t *testing.T) {
+	base := nostr.Event{Kind: 1, CreatedAt: 100, Content: "c", Tags: nostr.Tags{{"p", "x"}}}
+	cases := []struct {
+		name   string
+		mutate func(*nostr.Event)
+		want   string
+	}{
+		{"unchanged", func(*nostr.Event) {}, ""},
+		{"kind", func(e *nostr.Event) { e.Kind = 2 }, "kind"},
+		{"content", func(e *nostr.Event) { e.Content = "d" }, "content"},
+		{"created_at", func(e *nostr.Event) { e.CreatedAt = 101 }, "created_at"},
+		{"tag value", func(e *nostr.Event) { e.Tags = nostr.Tags{{"p", "y"}} }, "tags"},
+		{"tag added", func(e *nostr.Event) { e.Tags = append(e.Tags, nostr.Tag{"t", "z"}) }, "tags"},
+	}
+	for _, tc := range cases {
+		signed := base
+		signed.Tags = append(nostr.Tags(nil), base.Tags...)
+		tc.mutate(&signed)
+		if got := changedUnsignedField(base, signed); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := changedUnsignedField(nostr.Event{Tags: nil}, nostr.Event{Tags: nostr.Tags{}}); got != "" {
+		t.Errorf("nil vs empty tags reported as changed: %q", got)
 	}
 }

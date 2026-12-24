@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -414,12 +414,15 @@ func (c *Client) SignEvent(ctx context.Context, event *nostr.Event) error {
 		return fmt.Errorf("NIP-46 sign_event requires event")
 	}
 	template := *event
+	if template.Tags == nil {
+		template.Tags = nostr.Tags{}
+	}
 	unsigned := struct {
 		Kind      nostr.Kind      `json:"kind"`
 		Content   string          `json:"content"`
 		Tags      nostr.Tags      `json:"tags"`
 		CreatedAt nostr.Timestamp `json:"created_at"`
-	}{event.Kind, event.Content, event.Tags, event.CreatedAt}
+	}{template.Kind, template.Content, template.Tags, template.CreatedAt}
 	payload, err := encodeJSON(unsigned)
 	if err != nil {
 		return err
@@ -439,11 +442,28 @@ func (c *Client) SignEvent(ctx context.Context, event *nostr.Event) error {
 	if signed.PubKey != pk || !signed.CheckID() || !signed.VerifySignature() {
 		return fmt.Errorf("NIP-46 signer returned invalid event")
 	}
-	if signed.Kind != template.Kind || signed.Content != template.Content || signed.CreatedAt != template.CreatedAt || !reflect.DeepEqual(signed.Tags, template.Tags) {
-		return fmt.Errorf("NIP-46 signer changed unsigned event fields")
+	if field := changedUnsignedField(template, signed); field != "" {
+		return fmt.Errorf("NIP-46 signer changed unsigned event field %q", field)
 	}
 	*event = signed
 	return nil
+}
+
+// changedUnsignedField reports the first unsigned field the signer altered.
+// Tags compare by value, so a signer that returns [] for an empty tag list
+// is not treated as having changed it.
+func changedUnsignedField(template, signed nostr.Event) string {
+	switch {
+	case signed.Kind != template.Kind:
+		return "kind"
+	case signed.Content != template.Content:
+		return "content"
+	case signed.CreatedAt != template.CreatedAt:
+		return "created_at"
+	case !slices.EqualFunc(signed.Tags, template.Tags, func(a, b nostr.Tag) bool { return slices.Equal(a, b) }):
+		return "tags"
+	}
+	return ""
 }
 
 func (c *Client) Encrypt(ctx context.Context, plaintext string, recipient nostr.PubKey) (string, error) {
