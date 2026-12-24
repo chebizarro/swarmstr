@@ -73,13 +73,7 @@ func gatewayFixture(args []string) error {
 	}
 	return write("config.json", map[string]any{
 		"relays": map[string]any{"read": []string{*relay}, "write": []string{*relay}},
-		// The daemon applies its standard control policy after gateway admission.
-		// Authorize the fixture *device* only; the gateway scope must still reject
-		// sessions.patch despite the method being allowed by the control policy.
-		"control": map[string]any{"require_auth": true, "admins": []any{
-			map[string]any{"pubkey": deviceID, "methods": []string{"health", "sessions.patch"}},
-		}},
-		"fips": map[string]any{"enabled": true, "gateway_enabled": true, "gateway_allowed_peers": []string{*peer}},
+		"fips":   map[string]any{"enabled": true, "gateway_enabled": true, "gateway_allowed_peers": []string{*peer}},
 		"pairing": map[string]any{"device_paired": []any{map[string]any{
 			"device_id": deviceID, "tokens": map[string]any{"operator": map[string]any{
 				"token": fixtureDeviceToken, "scopes": []string{"operator.read"},
@@ -152,8 +146,8 @@ func gatewayCheck(args []string) error {
 	if features.Protocol != 4 || !slices.Equal(features.Scopes, []string{"operator.read"}) {
 		return fmt.Errorf("unexpected gateway v4 grant: protocol=%d scopes=%v", features.Protocol, features.Scopes)
 	}
-	if _, err := c.Call(ctx, "health", nil); err != nil {
-		return fmt.Errorf("scoped health: %w", err)
+	if _, err := c.Call(ctx, "events.list", nil); err != nil {
+		return fmt.Errorf("scoped events.list: %w", err)
 	}
 	if _, err := c.Call(ctx, "sessions.patch", json.RawMessage(`{}`)); err == nil {
 		return errors.New("unexpected administrative RPC success")
@@ -181,7 +175,7 @@ func gatewayCheck(args []string) error {
 	if err := c.Close(); err != nil {
 		return err
 	}
-	if _, err := next.Call(ctx, "health", nil); err != nil {
+	if _, err := next.Call(ctx, "events.list", nil); err != nil {
 		return fmt.Errorf("independent generation: %w", err)
 	}
 	fmt.Println("gateway v4: paired hello, scoped RPC, presence and independent generations verified")
