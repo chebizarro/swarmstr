@@ -456,6 +456,13 @@ func offerDaemonService(p *prompter, o onboardOptions) error {
 		fmt.Fprintf(p.out, "Start the agent later with:\n  metiq daemon start --bootstrap %s\n", o.bootstrap)
 		return nil
 	}
+	// A service daemon left running from before onboarding holds the old
+	// bootstrap (no identity, no gateway), and install refuses to change a
+	// running registration, so stop it first. Stop is a no-op when the service
+	// is not installed or not running.
+	if err := runDaemon([]string{"--service", "stop"}); err != nil {
+		return fmt.Errorf("stop existing daemon service: %w", err)
+	}
 	args := []string{"install", "--bootstrap", o.bootstrap, "--config", o.config}
 	if o.metiqd != "" {
 		args = append(args, "--bin", o.metiqd)
