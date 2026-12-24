@@ -54,6 +54,7 @@ func gatewayFixture(args []string) error {
 		return err
 	}
 	sum := sha256.Sum256(pub)
+	deviceID := hex.EncodeToString(sum[:])
 	if err := os.WriteFile(filepath.Join(*dir, "device.seed"), priv.Seed(), 0600); err != nil {
 		return err
 	}
@@ -71,9 +72,16 @@ func gatewayFixture(args []string) error {
 		return err
 	}
 	return write("config.json", map[string]any{
+		"relays": map[string]any{"read": []string{*relay}, "write": []string{*relay}},
+		// The daemon applies its standard control policy after gateway admission.
+		// Authorize the fixture *device* only; the gateway scope must still reject
+		// sessions.patch despite the method being allowed by the control policy.
+		"control": map[string]any{"require_auth": true, "admins": []any{
+			map[string]any{"pubkey": deviceID, "methods": []string{"health", "sessions.patch"}},
+		}},
 		"fips": map[string]any{"enabled": true, "gateway_enabled": true, "gateway_allowed_peers": []string{*peer}},
 		"pairing": map[string]any{"device_paired": []any{map[string]any{
-			"device_id": hex.EncodeToString(sum[:]), "tokens": map[string]any{"operator": map[string]any{
+			"device_id": deviceID, "tokens": map[string]any{"operator": map[string]any{
 				"token": fixtureDeviceToken, "scopes": []string{"operator.read"},
 			}},
 		}}},
@@ -101,7 +109,7 @@ func gatewayCheck(args []string) error {
 			return err
 		}
 		defer c.Close()
-		_, err = c.Call(ctx, "health", nil)
+		_, err = c.Call(ctx, "events.list", nil)
 		return err
 	}
 	if c, err := metiqclient.DialFIPS(ctx, opts, *peer); err == nil {
@@ -167,13 +175,8 @@ func gatewayCheck(args []string) error {
 		return fmt.Errorf("second generation: %w", err)
 	}
 	defer next.Close()
-	select {
-	case event, ok := <-sub.Events:
-		if !ok || event.Name != "presence" || !strings.Contains(string(event.Payload), "\"fips-reconnected\"") {
-			return fmt.Errorf("unexpected presence event: %+v", event)
-		}
-	case <-ctx.Done():
-		return fmt.Errorf("presence delivery: %w", ctx.Err())
+	if err := waitGatewayPresence(ctx, sub, opts.Client.InstanceID); err != nil {
+		return err
 	}
 	if err := c.Close(); err != nil {
 		return err
@@ -183,4 +186,33 @@ func gatewayCheck(args []string) error {
 	}
 	fmt.Println("gateway v4: paired hello, scoped RPC, presence and independent generations verified")
 	return nil
+}
+
+func waitGatewayPresence(ctx context.Context, sub *metiqclient.Subscription, instance string) error {
+	for {
+		select {
+		case event, ok := <-sub.Events:
+			if !ok {
+				return fmt.Errorf("presence subscription ended: %v", sub.State().Err)
+			}
+			var payload struct {
+				Presence []struct {
+					InstanceID string `json:"instanceId"`
+				}
+			}
+			if event.Name != "presence" {
+				return fmt.Errorf("unexpected event %q", event.Name)
+			}
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				return fmt.Errorf("invalid presence payload: %w", err)
+			}
+			for _, entry := range payload.Presence {
+				if entry.InstanceID == instance {
+					return nil
+				}
+			}
+		case <-ctx.Done():
+			return fmt.Errorf("presence delivery: %w", ctx.Err())
+		}
+	}
 }
