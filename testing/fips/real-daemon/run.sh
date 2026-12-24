@@ -3,10 +3,12 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
-COMPOSE=(docker compose -f "$HERE/docker-compose.yml")
-PROBE_BIN="${TMPDIR:-/tmp}/swarmstr-fips-probe-${USER:-user}"
-SERVER_A_LOG="${TMPDIR:-/tmp}/swarmstr-e7-a.log"
-SERVER_B_LOG="${TMPDIR:-/tmp}/swarmstr-e7-b.log"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/swarmstr-fips.XXXXXXXX")"
+COMPOSE=(docker compose -p "swarmstr-fips-$$" -f "$HERE/docker-compose.yml")
+PROBE_BIN="$WORK_DIR/swarmstr-fips-probe"
+SERVER_A_LOG="$WORK_DIR/server-a.log"
+SERVER_B_LOG="$WORK_DIR/server-b.log"
+FIPS_REF="adff28a104951e4aa68809ae07cf960a15831183"
 FIPS_TEST_IMAGE="${FIPS_TEST_IMAGE:-fips-test:latest}"
 FIPS_REAL_DAEMON_REQUIRED="${FIPS_REAL_DAEMON_REQUIRED:-0}"
 FIPS_DIAGNOSTICS_DIR="${FIPS_DIAGNOSTICS_DIR:-}"
@@ -14,21 +16,25 @@ export FIPS_TEST_IMAGE
 
 NPUB_A="npub1sjlh2c3x9w7kjsqg2ay080n2lff2uvt325vpan33ke34rn8l5jcqawh57m"
 NPUB_B="npub1tdwa4vjrjl33pcjdpf2t4p027nl86xrx24g4d3avg4vwvayr3g8qhd84le"
-NODE_A="swarmstr-fips-e7-a"
-NODE_B="swarmstr-fips-e7-b"
-RELAY="swarmstr-fips-e7-relay"
+NODE_A=""
+NODE_B=""
+RELAY=""
 STARTED=false
 
 cleanup() {
-  "$STARTED" && "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
-  rm -f "$PROBE_BIN" "$SERVER_A_LOG" "$SERVER_B_LOG"
+  if "$STARTED"; then
+    "${COMPOSE[@]}" down -v --remove-orphans >&2 || return 1
+  fi
+  rm -rf -- "$WORK_DIR"
 }
 diagnostics() {
   for container in "$RELAY" "$NODE_A" "$NODE_B"; do
+    [[ -n "$container" ]] || continue
     echo "--- $container logs ---" >&2
     docker logs "$container" 2>&1 | tail -100 >&2 || true
   done
   for container in "$NODE_A" "$NODE_B"; do
+    [[ -n "$container" ]] || continue
     echo "--- $container peers ---" >&2
     docker exec "$container" fipsctl show peers >&2 || true
     echo "--- $container links ---" >&2
@@ -48,7 +54,7 @@ on_exit() {
       diagnostics
     fi
   fi
-  cleanup
+  cleanup || status=1
   exit "$status"
 }
 trap on_exit EXIT
@@ -66,6 +72,12 @@ if ! docker image inspect "$FIPS_TEST_IMAGE" >/dev/null 2>&1; then
   exit 0
 fi
 
+revision="$(docker image inspect "$FIPS_TEST_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+if [[ "$revision" != "$FIPS_REF" ]]; then
+  echo "Expected FIPS image revision $FIPS_REF, got '${revision:-unlabeled}'" >&2
+  exit 1
+fi
+
 case "$(docker image inspect "$FIPS_TEST_IMAGE" --format '{{.Architecture}}')" in
   amd64|x86_64) GOARCH=amd64 ;;
   arm64|aarch64) GOARCH=arm64 ;;
@@ -77,65 +89,91 @@ export FIPS_TEST_PLATFORM
 echo "==> Building swarmstr probe for linux/$GOARCH"
 (
   cd "$ROOT"
-  GOCACHE="${GOCACHE:-/tmp/swarmstr-go-cache}" CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" \
+  CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" \
     go build -tags=experimental_fips -o "$PROBE_BIN" \
     ./testing/fips/real-daemon/cmd/swarmstr-fips-probe
 )
 chmod 755 "$PROBE_BIN"
 export PROBE_BIN
 
-"${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
-echo "==> Starting relay and two real FIPS daemons from $FIPS_TEST_IMAGE"
-STARTED=true
-"${COMPOSE[@]}" up -d --wait --wait-timeout 90
-
-# This bounded loop is a daemon/link readiness health check, not message
-# completion. Application delivery below completes only from explicit callbacks.
-echo "==> Waiting for Nostr-discovered peer links"
-for pair in "$NODE_A:$NPUB_B" "$NODE_B:$NPUB_A"; do
-  container="${pair%%:*}"
-  peer="${pair#*:}"
-  ready=false
-  for _ in {1..60}; do
-    if docker exec "$container" ping -6 -c 1 -W 1 "$peer.fips" >/dev/null 2>&1; then
+# Docker replays persisted logs before following, so readiness records cannot
+# be lost between container startup and attaching the log reader. Scope to the
+# current start so that the restart check cannot consume stale readiness.
+wait_log() {
+  local container="$1" marker="$2" started line pid ready=false
+  local deadline=$((SECONDS + 60))
+  started="$(docker inspect --format '{{.State.StartedAt}}' "$container")"
+  exec 9< <(exec docker logs --since "$started" --follow "$container" 2>&1)
+  pid=$!
+  while (( SECONDS < deadline )) && IFS= read -r -t "$((deadline - SECONDS))" line <&9; do
+    if [[ "$line" == *"$marker"* ]]; then
       ready=true
       break
     fi
-    sleep 1
   done
-  $ready || { echo "peer link did not converge for $container" >&2; exit 1; }
-done
+  exec 9<&-
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  "$ready" || { echo "Missing readiness record '$marker' in $container" >&2; return 1; }
+}
 
-echo "==> Validating signed kind-37195 adverts through REQ/EVENT/EOSE"
+wait_ready() {
+  local line
+  if ! IFS= read -r -t 65 line || [[ "$line" != READY ]]; then
+    echo "Missing probe readiness record: ${line:-no output}" >&2
+    return 1
+  fi
+}
+
+check_node() {
+  local container="$1" npub="$2"
+  wait_log "$container" 'Control socket listening'
+  wait_log "$container" 'IPv6 adapter status socket listening'
+  wait_log "$container" 'DNS responder started for .fips domain'
+  docker exec "$container" /usr/local/bin/swarmstr-fips-probe status --self "$npub"
+}
+
+echo "==> Starting isolated relay from Compose"
+STARTED=true
+"${COMPOSE[@]}" up -d relay
+RELAY="$("${COMPOSE[@]}" ps -q relay)"
+wait_log "$RELAY" 'Nostr relay listening on'
+
+# EOSE arms the subscription before either daemon can publish. Completion is
+# both validated EVENTs, not the (initially empty) backfill boundary.
+mkfifo "$WORK_DIR/advert"
 docker exec "$RELAY" /usr/local/bin/swarmstr-fips-probe advert \
-  --relay ws://127.0.0.1:7777 --authors "$NPUB_A,$NPUB_B"
+  --relay ws://127.0.0.1:7777 --authors "$NPUB_A,$NPUB_B" >"$WORK_DIR/advert" &
+ADVERT=$!
+exec 3<"$WORK_DIR/advert"
+wait_ready <&3
+
+echo "==> Starting two real FIPS daemons from $FIPS_TEST_IMAGE"
+"${COMPOSE[@]}" up -d fips-a fips-b
+NODE_A="$("${COMPOSE[@]}" ps -q fips-a)"
+NODE_B="$("${COMPOSE[@]}" ps -q fips-b)"
+check_node "$NODE_A" "$NPUB_A"
+check_node "$NODE_B" "$NPUB_B"
+wait "$ADVERT"
+cat <&3
+exec 3<&-
+
+echo "==> Waiting for Nostr-discovered peer links"
+wait_log "$NODE_A" 'Connection promoted to active peer'
+wait_log "$NODE_B" 'Connection promoted to active peer'
 
 echo "==> Starting production DM/control listeners"
-docker exec "$NODE_A" rm -f /tmp/swarmstr-e7-a.ready
-docker exec "$NODE_B" rm -f /tmp/swarmstr-e7-b.ready
+mkfifo "$WORK_DIR/a" "$WORK_DIR/b"
 docker exec "$NODE_A" /usr/local/bin/swarmstr-fips-probe serve \
-  --self "$NPUB_A" --peer "$NPUB_B" --expect-text "B to A" \
-  --ready-file /tmp/swarmstr-e7-a.ready >"$SERVER_A_LOG" 2>&1 &
+  --self "$NPUB_A" --peer "$NPUB_B" --expect-text "B to A" >"$WORK_DIR/a" 2>"$SERVER_A_LOG" &
 SERVER_A=$!
+exec 4<"$WORK_DIR/a"
 docker exec "$NODE_B" /usr/local/bin/swarmstr-fips-probe serve \
-  --self "$NPUB_B" --peer "$NPUB_A" --expect-text "A to B" \
-  --ready-file /tmp/swarmstr-e7-b.ready >"$SERVER_B_LOG" 2>&1 &
+  --self "$NPUB_B" --peer "$NPUB_A" --expect-text "A to B" >"$WORK_DIR/b" 2>"$SERVER_B_LOG" &
 SERVER_B=$!
-
-# Listener readiness is a health check. No delivery assertion polls.
-for marker in "$NODE_A:/tmp/swarmstr-e7-a.ready" "$NODE_B:/tmp/swarmstr-e7-b.ready"; do
-  container="${marker%%:*}"
-  path="${marker#*:}"
-  ready=false
-  for _ in {1..30}; do
-    if docker exec "$container" test -f "$path"; then
-      ready=true
-      break
-    fi
-    sleep 1
-  done
-  $ready || { echo "application listener did not become ready in $container" >&2; exit 1; }
-done
+exec 5<"$WORK_DIR/b"
+wait_ready <&4
+wait_ready <&5
 
 echo "==> Verifying fail-closed sender authentication"
 docker exec "$NODE_A" /usr/local/bin/swarmstr-fips-probe send-raw \
@@ -159,7 +197,14 @@ docker exec "$NODE_B" /usr/local/bin/swarmstr-fips-probe control \
 
 wait "$SERVER_A"
 wait "$SERVER_B"
-cat "$SERVER_A_LOG"
-cat "$SERVER_B_LOG"
+cat "$SERVER_A_LOG" "$SERVER_B_LOG"
+cat <&4
+cat <&5
+exec 4<&- 5<&-
+
+echo "==> Verifying identity and adapter status after restart"
+"${COMPOSE[@]}" restart fips-a fips-b
+check_node "$NODE_A" "$NPUB_A"
+check_node "$NODE_B" "$NPUB_B"
 
 echo "real FIPS daemon interoperability PASSED"

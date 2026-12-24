@@ -120,7 +120,7 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 		}
 		var fipsHealth any
 		if fipsHealthOpts != nil {
-			fipsHealth = toolbuiltin.BuildFIPSHealthInfo(*fipsHealthOpts)
+			fipsHealth = toolbuiltin.BuildFIPSHealthInfo(ctx, *fipsHealthOpts)
 		}
 		return nostruntime.ControlRPCResult{Result: methods.StatusResponse{
 			PubKey:        pubkey,

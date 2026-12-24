@@ -9,8 +9,9 @@ import (
 // endpoint and bounded local dial timeout.
 func fipsControlClientOptionsFromConfig(cfg state.FIPSConfig) nostruntime.FIPSControlClientOptions {
 	return nostruntime.FIPSControlClientOptions{
-		ControlSocket: cfg.ControlSocket,
-		DialTimeout:   cfg.EffectiveConnTimeout(),
+		ControlSocket:     cfg.ControlSocket,
+		IPv6ControlSocket: cfg.IPv6ControlSocket,
+		DialTimeout:       cfg.EffectiveConnTimeout(),
 	}
 }
 

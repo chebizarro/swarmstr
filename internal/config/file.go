@@ -580,6 +580,9 @@ func mapRawToConfigDoc(raw map[string]any) state.ConfigDoc {
 		if v, ok := fipsRaw["control_socket"].(string); ok {
 			fips.ControlSocket = strings.TrimSpace(v)
 		}
+		if v, ok := fipsRaw["ipv6_control_socket"].(string); ok {
+			fips.IPv6ControlSocket = strings.TrimSpace(v)
+		}
 		if v, ok := fipsRaw["agent_port"].(float64); ok {
 			fips.AgentPort = int(v)
 		}

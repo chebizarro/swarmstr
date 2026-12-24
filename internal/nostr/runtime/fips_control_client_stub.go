@@ -5,13 +5,7 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"time"
 )
-
-type FIPSControlClientOptions struct {
-	ControlSocket string
-	DialTimeout   time.Duration
-}
 
 type FIPSControlClient struct{}
 
@@ -73,6 +67,10 @@ func (c *FIPSControlClient) Endpoint() (network, address string) { return "", ""
 
 func (c *FIPSControlClient) DaemonState(context.Context) (string, error) {
 	return "", fmt.Errorf("fips control client: not compiled")
+}
+
+func (c *FIPSControlClient) ShowStatus(context.Context) (FIPSStatusSummary, error) {
+	return FIPSStatusSummary{}, fmt.Errorf("fips control client: not compiled")
 }
 
 func (c *FIPSControlClient) ShowCache(context.Context) (FIPSCacheSummary, error) {

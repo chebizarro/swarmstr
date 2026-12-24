@@ -6,7 +6,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -35,6 +39,128 @@ func TestParseFIPSControlEndpoint(t *testing.T) {
 				t.Fatalf("endpoint = %#v, want network=%q address=%q", got, tt.wantNetwork, tt.wantAddress)
 			}
 		})
+	}
+}
+
+func statusSocket(t *testing.T, network, address string, respond func(net.Conn)) string {
+	t.Helper()
+	listener, err := net.Listen(network, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			if _, err := bufio.NewReader(conn).ReadString('\n'); err == nil {
+				respond(conn)
+			}
+			_ = conn.Close()
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func TestFIPSStatusAdapterAvailability(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix socket derivation")
+	}
+	const legacy = `{"status":"ok","data":{"state":"running","tun_state":"active","tun_name":"legacy","effective_ipv6_mtu":1203}}` + "\n"
+	const core = `{"status":"ok","data":{"state":"running"}}` + "\n"
+	const adapter = `{"status":"ok","data":{"tun_state":"active","tun_name":"fips0","effective_ipv6_mtu":1203}}` + "\n"
+	for _, tc := range []struct {
+		name, core, adapter string
+		explicit            bool
+		availability        FIPSAdapterAvailability
+		tunName             string
+	}{
+		{"split", core, adapter, false, FIPSAdapterAvailable, "fips0"},
+		{"legacy", legacy, "", false, FIPSAdapterLegacyCore, "legacy"},
+		{"missing", core, "", false, FIPSAdapterUnavailable, ""},
+		{"explicit", legacy, adapter, true, FIPSAdapterAvailable, "fips0"},
+		{"explicit-missing", legacy, "", true, FIPSAdapterUnavailable, ""},
+		{"invalid", legacy, `{"status":"ok","data":{"tun_state":false}}` + "\n", false, FIPSAdapterInvalidResponse, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Keep the Unix sockaddr well below macOS's length limit.
+			dir, err := os.MkdirTemp("/tmp", "fipc-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			coreAddress := filepath.Join(dir, "node.ctl")
+			statusSocket(t, "unix", coreAddress, func(conn net.Conn) { _, _ = io.WriteString(conn, tc.core) })
+			adapterAddress := filepath.Join(dir, "node-ipv6tun.ctl")
+			opts := FIPSControlClientOptions{ControlSocket: coreAddress}
+			if tc.explicit {
+				adapterAddress = filepath.Join(dir, "override.sock")
+				opts.IPv6ControlSocket = adapterAddress
+			}
+			if tc.adapter != "" {
+				statusSocket(t, "unix", adapterAddress, func(conn net.Conn) { _, _ = io.WriteString(conn, tc.adapter) })
+			}
+			client, err := NewFIPSControlClient(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := client.ShowStatus(context.Background())
+			if err != nil || got.State != "running" || got.IPv6Adapter != tc.availability || got.TUNName != tc.tunName {
+				t.Fatalf("status state=%q adapter=%q TUN=%q: %v", got.State, got.IPv6Adapter, got.TUNName, err)
+			}
+		})
+	}
+}
+
+func TestFIPSControlPostDialCancellation(t *testing.T) {
+	request := make(chan struct{})
+	address := statusSocket(t, "tcp", "127.0.0.1:0", func(conn net.Conn) {
+		close(request)
+		_, _ = io.Copy(io.Discard, conn)
+	})
+	client, err := NewFIPSControlClient(FIPSControlClientOptions{ControlSocket: address})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := client.DaemonState(ctx); done <- err }()
+	select {
+	case <-request:
+	case <-time.After(5 * time.Second):
+		t.Fatal("core query did not reach server")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("DaemonState error = %v, want cancellation", err)
+	}
+}
+
+func TestFIPSDaemonStateDoesNotQueryAdapter(t *testing.T) {
+	core := statusSocket(t, "tcp", "127.0.0.1:0", func(conn net.Conn) {
+		_, _ = io.WriteString(conn, "{\"status\":\"ok\",\"data\":{\"state\":\"running\"}}\n")
+	})
+	adapterRequests := make(chan struct{}, 1)
+	adapter := statusSocket(t, "tcp", "127.0.0.1:0", func(conn net.Conn) {
+		adapterRequests <- struct{}{}
+		_, _ = io.WriteString(conn, "{}\n")
+	})
+	client, err := NewFIPSControlClient(FIPSControlClientOptions{ControlSocket: core, IPv6ControlSocket: adapter})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := client.DaemonState(context.Background())
+	if err != nil || state != "running" {
+		t.Fatalf("DaemonState = %q, %v", state, err)
+	}
+	select {
+	case <-adapterRequests:
+		t.Fatal("selector lifecycle query contacted the IPv6 adapter")
+	default:
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -23,14 +24,11 @@ type fipsControlEndpoint struct {
 	Address string
 }
 
-type FIPSControlClientOptions struct {
-	ControlSocket string
-	DialTimeout   time.Duration
-}
-
 type FIPSControlClient struct {
-	endpoint    fipsControlEndpoint
-	dialTimeout time.Duration
+	endpoint     fipsControlEndpoint
+	ipv6Endpoint fipsControlEndpoint
+	ipv6Explicit bool
+	dialTimeout  time.Duration
 }
 
 // FIPSProbeStart describes a diagnostic probe admitted by the local daemon.
@@ -85,62 +83,6 @@ type FIPSRoutingSummary struct {
 	Discovery              FIPSDiscoveryCounters
 	ErrorSignals           FIPSErrorSignalCounters
 	Congestion             FIPSCongestionCounters
-}
-
-// FIPSStatusSummary mirrors the FIPS v0.4.0 show_status data payload.
-type FIPSStatusSummary struct {
-	Version             string                 `json:"version"`
-	Npub                string                 `json:"npub"`
-	NodeAddr            string                 `json:"node_addr"`
-	IPv6Addr            string                 `json:"ipv6_addr"`
-	State               string                 `json:"state"`
-	IsLeafOnly          bool                   `json:"is_leaf_only"`
-	IsRoot              bool                   `json:"is_root"`
-	Root                string                 `json:"root"`
-	Persistent          bool                   `json:"persistent"`
-	PeerCount           int                    `json:"peer_count"`
-	SessionCount        int                    `json:"session_count"`
-	LinkCount           int                    `json:"link_count"`
-	TransportCount      int                    `json:"transport_count"`
-	ConnectionCount     int                    `json:"connection_count"`
-	TransportPeerCounts map[string]int         `json:"transport_peer_counts"`
-	TUNState            string                 `json:"tun_state"`
-	TUNName             string                 `json:"tun_name"`
-	EffectiveIPv6MTU    int                    `json:"effective_ipv6_mtu"`
-	ControlSocket       string                 `json:"control_socket"`
-	PID                 json.RawMessage        `json:"pid"`
-	ExePath             string                 `json:"exe_path"`
-	UptimeSecs          json.RawMessage        `json:"uptime_secs"`
-	EstimatedMeshSize   *int                   `json:"estimated_mesh_size"`
-	Forwarding          FIPSForwardingCounters `json:"forwarding"`
-	Sparklines          map[string][]*float64  `json:"sparklines"`
-}
-
-type FIPSForwardingCounters struct {
-	DecodeErrorBytes       int64 `json:"decode_error_bytes"`
-	DecodeErrorPackets     int64 `json:"decode_error_packets"`
-	DeliveredBytes         int64 `json:"delivered_bytes"`
-	DeliveredPackets       int64 `json:"delivered_packets"`
-	DropMTUExceededBytes   int64 `json:"drop_mtu_exceeded_bytes"`
-	DropMTUExceededPackets int64 `json:"drop_mtu_exceeded_packets"`
-	DropNoRouteBytes       int64 `json:"drop_no_route_bytes"`
-	DropNoRoutePackets     int64 `json:"drop_no_route_packets"`
-	DropSendErrorBytes     int64 `json:"drop_send_error_bytes"`
-	DropSendErrorPackets   int64 `json:"drop_send_error_packets"`
-	ForwardedBytes         int64 `json:"forwarded_bytes"`
-	ForwardedPackets       int64 `json:"forwarded_packets"`
-	OriginatedBytes        int64 `json:"originated_bytes"`
-	OriginatedPackets      int64 `json:"originated_packets"`
-	ReceivedBytes          int64 `json:"received_bytes"`
-	ReceivedPackets        int64 `json:"received_packets"`
-	RouteCrosslinkAscend   int64 `json:"route_crosslink_ascend"`
-	RouteCrosslinkDescend  int64 `json:"route_crosslink_descend"`
-	RouteDirectPeer        int64 `json:"route_direct_peer"`
-	RouteTreeDown          int64 `json:"route_tree_down"`
-	RouteTreeDownCross     int64 `json:"route_tree_down_cross"`
-	RouteTreeUp            int64 `json:"route_tree_up"`
-	TTLExhaustedBytes      int64 `json:"ttl_exhausted_bytes"`
-	TTLExhaustedPackets    int64 `json:"ttl_exhausted_packets"`
 }
 
 type FIPSDiscoveryCounters struct {
@@ -341,7 +283,24 @@ func NewFIPSControlClient(opts FIPSControlClientOptions) (*FIPSControlClient, er
 	if dialTimeout <= 0 {
 		dialTimeout = 2 * time.Second
 	}
-	return &FIPSControlClient{endpoint: endpoint, dialTimeout: dialTimeout}, nil
+	c := &FIPSControlClient{endpoint: endpoint, dialTimeout: dialTimeout}
+	if value := strings.TrimSpace(opts.IPv6ControlSocket); value != "" {
+		c.ipv6Explicit = true
+		c.ipv6Endpoint, err = parseFIPSControlEndpoint(value)
+		if err != nil {
+			return nil, fmt.Errorf("IPv6 adapter endpoint: %w", err)
+		}
+	} else if endpoint.Network == "unix" {
+		name := filepath.Base(endpoint.Address)
+		if name != "." && name != ".." && name != string(filepath.Separator) && !strings.HasPrefix(endpoint.Address, "@") {
+			ext := filepath.Ext(name)
+			if ext == name { // Rust Path treats a leading dot alone as part of the stem.
+				ext = ""
+			}
+			c.ipv6Endpoint = fipsControlEndpoint{Network: "unix", Address: filepath.Join(filepath.Dir(endpoint.Address), strings.TrimSuffix(name, ext)+"-ipv6tun"+ext)}
+		}
+	}
+	return c, nil
 }
 
 func (c *FIPSControlClient) Endpoint() (network, address string) {
@@ -362,14 +321,60 @@ func (c *FIPSControlClient) ShowCache(ctx context.Context) (FIPSCacheSummary, er
 
 func (c *FIPSControlClient) ShowStatus(ctx context.Context) (FIPSStatusSummary, error) {
 	var out FIPSStatusSummary
-	data, err := c.query(ctx, "show_status", nil)
+	if c == nil {
+		return out, fmt.Errorf("fips control client: nil client")
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.dialTimeout)
+	defer cancel()
+	data, err := c.queryEndpoint(ctx, c.endpoint, "show_status", nil)
 	if err != nil {
 		return out, err
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	// Do not decode legacy adapter fields as part of the core result. Bad
+	// adapter data on either socket must not erase valid core diagnostics.
+	core := struct {
+		*FIPSStatusSummary
+		TUNState         json.RawMessage `json:"tun_state"`
+		TUNName          json.RawMessage `json:"tun_name"`
+		EffectiveIPv6MTU json.RawMessage `json:"effective_ipv6_mtu"`
+	}{FIPSStatusSummary: &out}
+	if err := json.Unmarshal(data, &core); err != nil {
 		return out, err
 	}
+	out.IPv6Adapter = FIPSAdapterNotConfigured
+	if c.ipv6Endpoint.Network != "" {
+		adapter, err := c.queryEndpoint(ctx, c.ipv6Endpoint, "show_status", nil)
+		switch {
+		case err == nil && decodeFIPSAdapterStatus(adapter, &out):
+			out.IPv6Adapter = FIPSAdapterAvailable
+		case err == nil || errors.Is(err, errFIPSControlResponse):
+			out.IPv6Adapter = FIPSAdapterInvalidResponse
+		case errors.Is(err, os.ErrPermission):
+			out.IPv6Adapter = FIPSAdapterPermissionDenied
+		default:
+			out.IPv6Adapter = FIPSAdapterUnavailable
+		}
+		if c.ipv6Explicit || !errors.Is(err, os.ErrNotExist) {
+			return out, nil
+		}
+	}
+	if decodeFIPSAdapterStatus(data, &out) {
+		out.IPv6Adapter = FIPSAdapterLegacyCore
+	}
 	return out, nil
+}
+
+func decodeFIPSAdapterStatus(data json.RawMessage, out *FIPSStatusSummary) bool {
+	var adapter struct {
+		State *string `json:"tun_state"`
+		Name  *string `json:"tun_name"`
+		MTU   *uint16 `json:"effective_ipv6_mtu"`
+	}
+	if json.Unmarshal(data, &adapter) != nil || adapter.State == nil || adapter.Name == nil || adapter.MTU == nil {
+		return false
+	}
+	out.TUNState, out.TUNName, out.EffectiveIPv6MTU = *adapter.State, *adapter.Name, int(*adapter.MTU)
+	return true
 }
 
 // StartProbe admits a daemon diagnostic probe and returns immediately.
@@ -410,8 +415,14 @@ func (c *FIPSControlClient) CancelProbe(ctx context.Context, probeID uint64) err
 
 // DaemonState returns the local daemon lifecycle state for transport selection.
 func (c *FIPSControlClient) DaemonState(ctx context.Context) (string, error) {
-	status, err := c.ShowStatus(ctx)
+	data, err := c.query(ctx, "show_status", nil)
 	if err != nil {
+		return "", err
+	}
+	var status struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(data, &status); err != nil {
 		return "", err
 	}
 	return status.State, nil
@@ -490,15 +501,25 @@ func (c *FIPSControlClient) query(ctx context.Context, command string, params an
 	if c == nil {
 		return nil, fmt.Errorf("fips control client: nil client")
 	}
+	ctx, cancel := context.WithTimeout(ctx, c.dialTimeout)
+	defer cancel()
+	return c.queryEndpoint(ctx, c.endpoint, command, params)
+}
+
+var errFIPSControlResponse = errors.New("invalid fips control response")
+
+func (c *FIPSControlClient) queryEndpoint(ctx context.Context, endpoint fipsControlEndpoint, command string, params any) (json.RawMessage, error) {
 	if command == "" {
 		return nil, fmt.Errorf("fips control client: command is required")
 	}
-	dialer := net.Dialer{Timeout: c.dialTimeout}
-	conn, err := dialer.DialContext(ctx, c.endpoint.Network, c.endpoint.Address)
+	dialer := net.Dialer{}
+	conn, err := dialer.DialContext(ctx, endpoint.Network, endpoint.Address)
 	if err != nil {
-		return nil, fmt.Errorf("fips control client: dial %s %s: %w", c.endpoint.Network, c.endpoint.Address, err)
+		return nil, fmt.Errorf("fips control client: dial %s %s: %w", endpoint.Network, endpoint.Address, err)
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
@@ -509,14 +530,18 @@ func (c *FIPSControlClient) query(ctx context.Context, command string, params an
 		Params  any    `json:"params,omitempty"`
 	}{Command: command, Params: params}
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		return nil, fmt.Errorf("fips control client: write request: %w", err)
+		return nil, fmt.Errorf("fips control client: write request: %w", errors.Join(ctx.Err(), err))
 	}
 
 	line, err := bufio.NewReader(conn).ReadBytes('\n')
 	if err != nil {
-		return nil, fmt.Errorf("fips control client: read response: %w", err)
+		return nil, fmt.Errorf("fips control client: read response: %w", errors.Join(ctx.Err(), err))
 	}
-	return parseFIPSControlData(line)
+	data, err := parseFIPSControlData(line)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errFIPSControlResponse, err)
+	}
+	return data, nil
 }
 
 func parseFIPSControlEndpoint(value string) (fipsControlEndpoint, error) {

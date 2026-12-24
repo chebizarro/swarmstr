@@ -71,6 +71,8 @@ func run(args []string) error {
 		return runRelay(args[1:])
 	case "advert":
 		return runAdvert(args[1:])
+	case "status":
+		return runStatus(args[1:])
 	case "serve":
 		return runServe(args[1:])
 	case "send":
@@ -120,7 +122,6 @@ func runServe(args []string) error {
 	self := fs.String("self", "", "local npub or hex pubkey")
 	peer := fs.String("peer", "", "authenticated peer npub or hex pubkey")
 	expectText := fs.String("expect-text", "", "expected DM text")
-	readyFile := fs.String("ready-file", "", "readiness marker written after listeners bind")
 	deadline := fs.Duration("deadline", 60*time.Second, "failure-only completion bound")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -194,11 +195,6 @@ func runServe(args []string) error {
 	defer control.Close()
 	if err := control.Start(); err != nil {
 		return err
-	}
-	if *readyFile != "" {
-		if err := os.WriteFile(*readyFile, []byte("ready\n"), 0o600); err != nil {
-			return err
-		}
 	}
 	fmt.Println("READY")
 
@@ -655,8 +651,12 @@ func runRelay(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	log.Printf("Nostr relay listening on %s", *listen)
-	return http.ListenAndServe(*listen, newRelayServer())
+	listener, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	log.Printf("Nostr relay listening on %s", listener.Addr())
+	return http.Serve(listener, newRelayServer())
 }
 
 func runAdvert(args []string) error {
@@ -677,19 +677,28 @@ func runAdvert(args []string) error {
 		}
 		expected[hexAuthor] = struct{}{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	if len(expected) == 0 {
+		return errors.New("at least one advert author is required")
+	}
+	authorHex := make([]string, 0, len(expected))
+	for author := range expected {
+		authorHex = append(authorHex, author)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, *relayURL, nil)
 	if err != nil {
 		return err
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	request, _ := json.Marshal([]any{"REQ", "advert-check", map[string]any{"kinds": []int{runtime.FIPSOverlayAdvertKind}, "#d": []string{runtime.FIPSOverlayAdvertIdentifier}}})
+	const subID = "advert-check"
+	request, _ := json.Marshal([]any{"REQ", subID, map[string]any{"kinds": []int{runtime.FIPSOverlayAdvertKind}, "authors": authorHex, "#d": []string{runtime.FIPSOverlayAdvertIdentifier}}})
 	if err := conn.Write(ctx, websocket.MessageText, request); err != nil {
 		return err
 	}
 	seen := make(map[string]struct{})
-	for {
+	eose := false
+	for !eose || len(seen) != len(expected) {
 		_, payload, err := conn.Read(ctx)
 		if err != nil {
 			return err
@@ -700,9 +709,11 @@ func runAdvert(args []string) error {
 		}
 		var command string
 		_ = json.Unmarshal(parts[0], &command)
+		var id string
+		_ = json.Unmarshal(parts[1], &id)
 		switch command {
 		case "EVENT":
-			if len(parts) != 3 {
+			if id != subID || len(parts) != 3 {
 				continue
 			}
 			var event nostr.Event
@@ -719,13 +730,43 @@ func runAdvert(args []string) error {
 				seen[event.PubKey.Hex()] = struct{}{}
 			}
 		case "EOSE":
-			for author := range expected {
-				if _, ok := seen[author]; !ok {
-					return fmt.Errorf("EOSE before expected kind-37195 advert from %s", author)
-				}
+			if id == subID && !eose {
+				eose = true
+				fmt.Println("READY")
 			}
-			fmt.Printf("ADVERTS_OK count=%d\n", len(seen))
-			return nil
+		case "CLOSED":
+			if id == subID {
+				return fmt.Errorf("advert subscription closed: %s", payload)
+			}
+		case "AUTH":
+			return errors.New("isolated advert fixture unexpectedly requires relay AUTH")
 		}
 	}
+	fmt.Printf("ADVERTS_OK count=%d\n", len(seen))
+	return nil
+}
+
+func runStatus(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	self := fs.String("self", "", "expected persistent node npub")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	client, err := runtime.NewFIPSControlClient(runtime.FIPSControlClientOptions{})
+	if err != nil {
+		return err
+	}
+	status, err := client.ShowStatus(context.Background())
+	if err != nil {
+		return err
+	}
+	version, _, _ := strings.Cut(status.Version, " ")
+	if version != "0.6.0" || status.Npub != *self || !status.Persistent {
+		return fmt.Errorf("unexpected core status: version=%q npub=%q persistent=%t", status.Version, status.Npub, status.Persistent)
+	}
+	if status.IPv6Adapter != runtime.FIPSAdapterAvailable || status.TUNState != "active" || status.TUNName != "fips0" || status.EffectiveIPv6MTU <= 0 {
+		return fmt.Errorf("unexpected IPv6 adapter status: %s %q %q MTU=%d", status.IPv6Adapter, status.TUNState, status.TUNName, status.EffectiveIPv6MTU)
+	}
+	fmt.Printf("STATUS_OK version=%s npub=%s adapter=%s mtu=%d\n", status.Version, status.Npub, status.IPv6Adapter, status.EffectiveIPv6MTU)
+	return nil
 }
