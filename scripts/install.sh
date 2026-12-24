@@ -308,9 +308,16 @@ done
 METIQ="$BIN_DIR/metiq"
 
 # An upgrade restarts an existing service and leaves configuration alone.
+# It only counts as an upgrade when the default bootstrap already holds an
+# identity: a service left behind after ~/.metiq was removed or moved aside
+# points at nothing, so fall through to onboarding, which replaces it.
 service_state="$("$METIQ" daemon --service --json status 2>/dev/null \
   | sed -n 's/.*"state":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 || true)"
-if [[ -n $service_state && $service_state != not-installed ]]; then
+bootstrap_onboarded() {
+  local f="$HOME/.metiq/bootstrap.json"
+  [[ -f $f ]] && grep -Eq '"(private_key|signer_url)"[[:space:]]*:[[:space:]]*"[^"]+' "$f"
+}
+if [[ -n $service_state && $service_state != not-installed ]] && bootstrap_onboarded; then
   say "Restarting the existing metiqd service"
   "$METIQ" daemon --service restart || warn "service restart failed; run: metiq daemon --service restart"
   exit 0
