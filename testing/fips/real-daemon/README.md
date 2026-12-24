@@ -1,124 +1,67 @@
-# Real FIPS daemon interoperability (opt-in)
+# Real FIPS daemon interoperability
 
-This suite is the real-daemon counterpart to the loopback tests in
-`internal/nostr/runtime/fips_integration_test.go`. It runs two privileged FIPS
-Linux daemons with real `fips0` TUN interfaces and a small event-driven Nostr
-relay, then executes the production swarmstr FIPS transport against them.
+This suite runs two Linux FIPS v0.6.0 daemons with real `fips0` interfaces, an
+isolated Nostr relay, and the production swarmstr FIPS transport probe. The gate
+checks persistent node identities before and after restart, separate IPv6 adapter
+status, signed kind-37195 adverts, peer link formation, `.fips` DNS identity
+priming, and bidirectional DM/control delivery and sender rejection.
 
-## Coverage
-
-The runner validates:
-
-- both daemons publish signed kind-37195 adverts using the
-  `d=fips-overlay-v1`, `protocol`, `version`, `expiration`, and structured
-  endpoint schema;
-- discovery is performed via `REQ` / `EVENT` / `EOSE`, and both daemons form
-  links from those adverts;
-- `.fips` DNS resolution primes daemon identity state;
-- bidirectional version-1 DM and control frames cross real FIPS TUN paths;
-- authenticated socket identities match claimed senders; forged DM and control
-  claims are rejected;
-- delivery completion comes from DM/control callbacks, not sleep-based polling.
-
-The bounded shell loops only check daemon, link, and listener health.
+The relay socket bind and the advert subscription's EOSE arm the fixture before
+either node starts. Docker's daemon logs supply core, adapter, DNS and link
+readiness. The probe emits `READY` after both application listeners bind and
+observes delivery through callbacks. Deadlines bound failures, not success.
 
 ## Run
-
-The suite deliberately does not pull or synthesize a daemon image. It uses a
-locally built FIPS test image and skips cleanly when that image is absent:
-
-```bash
-./testing/fips/real-daemon/run.sh
-# SKIP: real FIPS daemon image 'fips-test:latest' is unavailable ...
-```
-
-Make absence fatal in CI:
 
 ```bash
 FIPS_REAL_DAEMON_REQUIRED=1 ./testing/fips/real-daemon/run.sh
 ```
 
-Persist failure diagnostics before containers are removed:
+Without `FIPS_REAL_DAEMON_REQUIRED=1`, a missing image reports a skip. An
+existing image with a missing or wrong revision label fails. Override the image
+with `FIPS_TEST_IMAGE` and optionally set `FIPS_TEST_PLATFORM` to match its
+architecture. Docker needs `NET_ADMIN`, `/dev/net/tun`, and IPv6. Set
+`FIPS_DIAGNOSTICS_DIR=artifacts/fips-real-daemon` to preserve bounded logs and
+peer/link diagnostics on failure.
+
+The two checked-in `.key` files are public, test-only hex keys. Compose installs
+each one as mode `0600` beside `fips.yaml` in that node's private `0700` writable
+container directory. Restarts keep that directory and do not replace the key;
+Compose teardown removes it. Never use those keys outside the isolated fixture.
+The `open` rendezvous policy here is for discovery coverage, not a deployment
+recommendation.
+
+## Build the image
+
+In a disposable checkout of `jmcorgan/fips` at
+`adff28a104951e4aa68809ae07cf960a15831183`, use the pinned Rust toolchain
+(1.94.1) and Linux prerequisites (`libclang-dev`, `libdbus-1-dev`, `pkg-config`
+on Debian). The Cargo package is `fips-mesh`; the binary and example names did
+not change. From that checkout on Linux:
 
 ```bash
-FIPS_DIAGNOSTICS_DIR=artifacts/fips-real-daemon \
-FIPS_REAL_DAEMON_REQUIRED=1 \
-./testing/fips/real-daemon/run.sh
+cargo build --release --locked -p fips-mesh --bins --example native-echo --example native-surface
+install -m 0755 target/release/{fips,fipsctl,fipstop,fips-gateway} testing/docker/
+install -m 0755 target/release/examples/{native-echo,native-surface} testing/docker/
+docker build --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
+  -t fips-test:latest testing/docker
 ```
 
-The diagnostics directory receives bounded daemon/relay logs, peer/link state,
-and any application-listener logs.
+On macOS, run the Linux build in Docker using a Linux Rust image and the same
+dependencies; native macOS binaries cannot run in this image.
 
-Select another local image or platform:
+## CI and deployments
 
-```bash
-FIPS_TEST_IMAGE=my-fips:test \
-FIPS_TEST_PLATFORM=linux/amd64 \
-./testing/fips/real-daemon/run.sh
-```
+`.github/workflows/fips-real-daemon.yml` fetches the exact v0.6.0 commit, builds
+this image for `linux/amd64`, and runs the mandatory suite for relevant PRs,
+on a nightly schedule, or by manual dispatch. Failure diagnostics are retained
+for seven days.
 
-Docker must support privileged containers, `NET_ADMIN`, `/dev/net/tun`, and
-IPv6. The image must contain `fips`, `fipsctl`, `dnsmasq`, `ping`, and the FIPS
-test image's usual runtime libraries.
-
-## Building the daemon image
-
-Using the reference checkout at `/Users/bizarro/Documents/Dev/fips`:
-
-### Linux
-
-```bash
-cd /Users/bizarro/Documents/Dev/fips
-./testing/scripts/build.sh
-# produces fips-test:latest
-```
-
-### macOS cross-build
-
-The FIPS build script uses `cargo-zigbuild` and the
-`x86_64-unknown-linux-musl` target:
-
-```bash
-cargo install cargo-zigbuild
-rustup target add x86_64-unknown-linux-musl
-cd /Users/bizarro/Documents/Dev/fips
-DOCKER_DEFAULT_PLATFORM=linux/amd64 ./testing/scripts/build.sh
-docker image inspect fips-test:latest
-```
-
-Run that image under Docker Desktop emulation with:
-
-```bash
-FIPS_TEST_PLATFORM=linux/amd64 ./testing/fips/real-daemon/run.sh
-```
-
-The reference build script is authoritative; keep these commands aligned with
-`fips/testing/scripts/build.sh` if its target or image name changes.
-
-## Linux CI
-
-`.github/workflows/fips-real-daemon.yml` is the mandatory Linux execution path.
-It runs for relevant pull requests, nightly, and by manual dispatch. The job:
-
-1. checks out `jmcorgan/fips` v0.5.0 at pinned commit
-   `80f8f965aa872296edbce84ade9949ece2596602` (`FIPS_REF`);
-2. caches the Cargo registry, git dependencies, and release build separately
-   from the Docker layer cache;
-3. builds all daemon binaries with the FIPS checkout's pinned Rust toolchain;
-4. builds and loads `fips-test:latest` for `linux/amd64`;
-5. runs this suite with `FIPS_REAL_DAEMON_REQUIRED=1`; and
-6. uploads failure diagnostics for seven days.
-
-Update `FIPS_REF` deliberately when swarmstr adopts a newer daemon revision.
-The pin keeps nightly results reproducible and prevents an unrelated daemon
-branch update from silently changing the interop contract.
-
-## Local Docker Desktop result (2026-07-24)
-
-A plain Docker build completed once supplied with all four binaries, so the
-previous Docker Desktop metadata hang was not reproduced. The locally available
-native macOS binaries cannot run in the Linux image (`Exec format error`), and
-this host does not currently have `cargo-zigbuild` or a Linux Rust target
-installed. Use the documented macOS cross-build above for another local attempt;
-the Linux workflow avoids that cross-compilation dependency and is the reliable
-mandatory path.
+Outside the fixture, follow the pinned upstream
+[v0.6 migration guide](https://github.com/jmcorgan/fips/blob/adff28a104951e4aa68809ae07cf960a15831183/docs/how-to/upgrade-a-node-to-v0.6.md)
+and verify the public key before and after upgrading. The Metiq config's
+`fips.control_socket` selects the core control endpoint. For Unix sockets the
+adapter defaults to the same path with `-ipv6tun` before the extension (for
+example `/run/fips/control-ipv6tun.sock`). Use `fips.ipv6_control_socket` for
+an override or a TCP adapter endpoint. Grant the Metiq process access through
+the daemon's socket ownership/group, not by changing live socket modes.

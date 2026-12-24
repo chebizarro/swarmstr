@@ -37,6 +37,11 @@ type FIPSPeerHealth struct {
 // the sidecar control socket provides it. Providers may leave fields nil when
 // connected to older daemons.
 type FIPSObservability struct {
+	DaemonState         string                      `json:"daemon_state,omitempty"`
+	IPv6Adapter         string                      `json:"ipv6_adapter,omitempty"`
+	TUNState            string                      `json:"tun_state,omitempty"`
+	TUNName             string                      `json:"tun_name,omitempty"`
+	EffectiveIPv6MTU    int                         `json:"effective_ipv6_mtu,omitempty"`
 	Metrics             map[string]map[string]int64 `json:"metrics,omitempty"`
 	RejectCounters      map[string]map[string]int64 `json:"reject_counters,omitempty"`
 	Forwarding          map[string]int64            `json:"forwarding,omitempty"`

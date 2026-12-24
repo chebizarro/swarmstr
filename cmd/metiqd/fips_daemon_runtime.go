@@ -66,6 +66,19 @@ func (r *fipsDaemonRuntime) healthOptions() *toolbuiltin.FIPSStatusOpts {
 		return nil
 	}
 	return &toolbuiltin.FIPSStatusOpts{
+		Observability: func(ctx context.Context) *toolbuiltin.FIPSObservability {
+			status, err := r.control.ShowStatus(ctx)
+			if err != nil {
+				return nil
+			}
+			return &toolbuiltin.FIPSObservability{
+				DaemonState:      status.State,
+				IPv6Adapter:      string(status.IPv6Adapter),
+				TUNState:         status.TUNState,
+				TUNName:          status.TUNName,
+				EffectiveIPv6MTU: status.EffectiveIPv6MTU,
+			}
+		},
 		Transport: func() *toolbuiltin.FIPSTransportHealth {
 			addr := r.transport.ListenerAddr()
 			return &toolbuiltin.FIPSTransportHealth{

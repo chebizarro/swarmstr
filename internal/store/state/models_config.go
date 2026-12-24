@@ -120,6 +120,8 @@ type FIPSConfig struct {
 	// or tcp:// endpoint. Empty means auto-resolve using FIPS-compatible defaults.
 	// Used to query advisory mesh state without gating optimistic FIPS sends.
 	ControlSocket string `json:"control_socket,omitempty"`
+	// IPv6ControlSocket overrides the separate FIPS IPv6 adapter status endpoint.
+	IPv6ControlSocket string `json:"ipv6_control_socket,omitempty"`
 
 	// AgentPort is the FSP port for agent-to-agent messages over the mesh.
 	// The agent listens on this port (bound to its fd00::/8 address) for

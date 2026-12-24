@@ -18,7 +18,7 @@ concurrency:
 
 env:
   FIPS_REPOSITORY: jmcorgan/fips
-  FIPS_REF: 80f8f965aa872296edbce84ade9949ece2596602
+  FIPS_REF: adff28a104951e4aa68809ae07cf960a15831183 # v0.6.0
 
 jobs:
   interop:
@@ -78,8 +78,7 @@ jobs:
         # programs (native-echo / native-surface), which cargo only builds when
         # examples are requested explicitly.
         run: |
-          cargo build --release --locked
-          cargo build --release --locked --example native-echo --example native-surface
+          cargo build --release --locked -p fips-mesh --bins --example native-echo --example native-surface
 
       - name: Prepare FIPS image context
         run: |
@@ -100,6 +99,7 @@ jobs:
           load: true
           platforms: linux/amd64
           tags: fips-test:latest
+          labels: org.opencontainers.image.revision=${{ env.FIPS_REF }}
           cache-from: type=gha,scope=fips-real-daemon
           cache-to: type=gha,mode=max,scope=fips-real-daemon
 
