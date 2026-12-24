@@ -71,6 +71,10 @@ func run(args []string) error {
 		return runRelay(args[1:])
 	case "advert":
 		return runAdvert(args[1:])
+	case "gateway-fixture":
+		return gatewayFixture(args[1:])
+	case "gateway-check":
+		return gatewayCheck(args[1:])
 	case "status":
 		return runStatus(args[1:])
 	case "serve":

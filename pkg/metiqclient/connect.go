@@ -17,7 +17,9 @@ import (
 
 // Options configures one connection generation. A zero protocol range requests v4.
 type Options struct {
-	Endpoint                       string
+	Endpoint string
+	// FIPSInterface is used only by DialFIPS (default fips0).
+	FIPSInterface                  string
 	MinProtocol, MaxProtocol       int
 	Client                         ClientMetadata
 	Role                           string
@@ -73,7 +75,11 @@ func Dial(ctx context.Context, opts Options) (*Client, error) {
 	if opts.MinProtocol < 1 || opts.MinProtocol > opts.MaxProtocol {
 		return nil, fmt.Errorf("connect: invalid protocol range")
 	}
-	conn, _, err := websocket.Dial(ctx, opts.Endpoint, nil)
+	return dialGateway(ctx, opts, nil)
+}
+
+func dialGateway(ctx context.Context, opts Options, dialOpts *websocket.DialOptions) (*Client, error) {
+	conn, _, err := websocket.Dial(ctx, opts.Endpoint, dialOpts)
 	if err != nil {
 		return nil, fmt.Errorf("dial gateway websocket %s: %w", opts.Endpoint, err)
 	}

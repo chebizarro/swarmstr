@@ -291,3 +291,36 @@ configured at startup. There are no transcript events.
 Keep filters fixed when reusing a cursor. Selectors and cursors are not portable
 between gateway implementations. See [meeting transcript archive](../parity/meeting-transcripts.md)
 for provider configuration and storage.
+
+### Experimental FIPS transport (Go, Linux)
+
+FIPS v4 is a separate WebSocket endpoint at `ws://[<derived-peer-ipv6>]:1339/ws`.
+Set `fips.enabled` and `fips.gateway_enabled` in metiqd's runtime config; the
+ordinary gateway WebSocket must also be configured. Set
+`fips.gateway_allowed_peers` to the admitted FIPS npubs or 32-byte hex pubkeys
+(empty denies all). Changes to these settings require a daemon restart.
+Ports 1337 and 1338 and the ordinary WebSocket path are unchanged.
+
+The daemon binds the exact IPv6 address derived from its identity, on the TUN
+reported by the local FIPS sidecar. The accepted socket's peer npub grants only
+transport admission and is logged for audit. A FIPS connection still uses
+the normal v4 signed device handshake and must present a paired device
+credential or complete the existing proof-of-possession bootstrap flow.
+Shared gateway tokens, trusted-proxy headers, and loopback status do not grant
+access on this listener. The listener serves no UI or other HTTP endpoints.
+
+With `-tags experimental_fips` on Linux, Go consumers can call
+`metiqclient.DialFIPS(ctx, opts, expectedPeer)`. Leave `opts.Endpoint` empty
+and set `opts.FIPSInterface` if the local sidecar does not use `fips0`. Use the
+local sidecar's DNS resolver for `.fips`; the client requires its answer to
+include the exact IPv6 address derived from the independently trusted peer.
+Interface binding must succeed before TCP connects. There are no proxies,
+redirects, TLS pins, or automatic fallbacks. Credentials and the device signer
+are consulted only after the constrained WebSocket receives its gateway
+challenge. FIPS supplies the peer-authenticated encrypted transport; ordinary
+remote WebSocket profiles continue to use their existing WSS trust policy.
+
+Untagged builds and non-Linux platforms refuse this transport. Linux also
+refuses it if the TUN cannot be verified or the kernel rejects socket binding.
+The local sidecar and network administrator are trusted. Native clients and
+existing ordinary-WS CLI profiles are not implicitly opted into FIPS.

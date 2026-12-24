@@ -7,6 +7,12 @@ on:
       - "go.mod"
       - "go.sum"
       - "internal/nostr/runtime/**"
+      - "internal/gateway/**"
+      - "internal/config/**"
+      - "internal/store/state/**"
+      - "cmd/metiqd/**"
+      - "pkg/metiqclient/**"
+      - "docs/protocols/schema/gateway-v4/**"
       - "testing/fips/**"
   schedule:
     - cron: "17 9 * * *"
@@ -115,5 +121,50 @@ jobs:
         with:
           name: fips-real-daemon-diagnostics
           path: artifacts/fips-real-daemon
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Save the verified FIPS image for gateway conformance
+        run: docker save fips-test:latest | gzip -1 > fips-test.tar.gz
+
+      - name: Share FIPS image
+        uses: actions/upload-artifact@v4
+        with:
+          name: fips-test-image
+          path: fips-test.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  remote-fips-v4:
+    name: remote-fips-v4
+    needs: interop
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: fips-test-image
+      - name: Load the same release image used by interop
+        run: docker load -i fips-test.tar.gz
+      - name: Test gateway trust boundaries
+        run: |
+          go test -tags=experimental_fips ./pkg/metiqclient ./internal/gateway/ws -run 'TestFIPSGateway|TestFIPSPeerNpubGrantsNothing'
+      - name: Run real gateway v4 conformance
+        env:
+          FIPS_DIAGNOSTICS_DIR: artifacts/remote-fips-v4
+          FIPS_REAL_DAEMON_REQUIRED: "1"
+          FIPS_TEST_PLATFORM: linux/amd64
+          FIPS_GATEWAY_V4: "1"
+        run: ./testing/fips/real-daemon/run.sh
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: remote-fips-v4-diagnostics
+          path: artifacts/remote-fips-v4
           if-no-files-found: warn
           retention-days: 7

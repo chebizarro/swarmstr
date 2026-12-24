@@ -65,3 +65,15 @@ adapter defaults to the same path with `-ipv6tun` before the extension (for
 example `/run/fips/control-ipv6tun.sock`). Use `fips.ipv6_control_socket` for
 an override or a TCP adapter endpoint. Grant the Metiq process access through
 the daemon's socket ownership/group, not by changing live socket modes.
+
+## Remote gateway v4
+
+`FIPS_REAL_DAEMON_REQUIRED=1 FIPS_GATEWAY_V4=1 ./testing/fips/real-daemon/run.sh`
+uses the same pinned image, isolated relay, fixture identities, and
+event-driven sidecar readiness as the interop run. It starts production
+`metiqd` in node A's network namespace with a disposable pairing catalog,
+then uses the Go client from node B. It checks ordinary loopback WS,
+rejects an admitted transport peer without device auth, and exercises a
+paired v4 handshake, read RPC, admin scope denial, and presence subscription
+across independent gateway connection generations. The hosted
+`remote-fips-v4` job loads the image artifact produced by the interop job.

@@ -5778,8 +5778,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		log.Fatalf("dm transport: no transport available (NIP-17: %v, NIP-04: %v)", nip17err, nip04err)
 	}
 
+	var fipsRuntime *fipsDaemonRuntime
 	if runtimeCfg.FIPS.Enabled {
-		fipsRuntime, fipsErr := startFIPSDaemonRuntime(runtimeCfg.FIPS, pubKeyHex, bus, dmOnMessage, dmOnError)
+		var fipsErr error
+		fipsRuntime, fipsErr = startFIPSDaemonRuntime(runtimeCfg.FIPS, pubKeyHex, bus, dmOnMessage, dmOnError)
 		if fipsErr != nil {
 			log.Printf("dm transport: FIPS unavailable (%v); continuing with relay transport", fipsErr)
 		} else {
@@ -7187,6 +7189,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	controlServices.relay.controlBus = controlBus
 	defer controlBus.Close()
 
+	var wsRuntime *gatewayws.Runtime
 	if gatewayWSAddr != "" {
 		wsMethods := gatewayWSMethods(configState.Get())
 		if meetingArchive != nil {
@@ -7197,7 +7200,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if wsPath == "" {
 			wsPath = "/ws"
 		}
-		wsRuntime, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{
+		wsRuntime, err = gatewayws.Start(ctx, gatewayws.RuntimeOptions{
 			Addr:              gatewayWSAddr,
 			Path:              wsPath,
 			Token:             gatewayWSToken,
@@ -7275,6 +7278,15 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		controlTalkClients = talkpkg.NewClientStore(realtimeVoiceRegistry, steeringMailboxes)
 		// WS-A/A7: git worktree lifecycle, rooted under the workspace container.
 		controlWorktrees = worktreespkg.NewService(filepath.Join(workspace.ResolveWorkspaceDir(configState.Get(), ""), ".metiq", "worktrees"))
+	}
+
+	if runtimeCfg.FIPS.GatewayEnabled {
+		stop, err := startFIPSGateway(ctx, runtimeCfg.FIPS, pubKeyHex, fipsRuntime, wsRuntime)
+		if err != nil {
+			log.Printf("FIPS gateway websocket refused startup: %v", err)
+		} else {
+			defer stop()
+		}
 	}
 
 	outboxCtx, cancelOutbox := context.WithCancel(ctx)
