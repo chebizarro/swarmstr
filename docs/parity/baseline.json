@@ -66,14 +66,16 @@
   },
   "fips": {
     "url": "https://github.com/jmcorgan/fips.git",
-    "commit": "d455548737b3f76bb1d0cf0d7119204aee54b705",
-    "commit_date": "2026-12-18T03:03:22Z",
+    "commit": "adff28a104951e4aa68809ae07cf960a15831183",
+    "commit_date": "2026-12-21T21:10:48Z",
     "blobs": {
-      "Cargo.toml": "94ae60fe5fc2c89818237f73e6f291d955cc7330",
-      "RELEASE-NOTES.md": "8961ce45dd3015c7570127db3ef8640433d8e61f",
-      "docs/how-to/upgrade-a-node-to-v0.6.md": "92b087cf1a1d80829202a194efeaa43c61f847af"
+      "Cargo.toml": "b6e451ad3fcf61b173f640336db6ef4bf946eede",
+      "RELEASE-NOTES.md": "7137a86768b2d6447c8dfcb2845d0501c8b65b04",
+      "docs/how-to/upgrade-a-node-to-v0.6.md": "6b1987abce06bc31a3546bb5fe8caa24f85af4a4"
     },
-    "version": "0.6.0-dev",
-    "tag_verification": "v0.6.0 absent locally; pinned release notes say not yet released. Do not infer released v0.6.0 compatibility."
+    "version": "0.6.0",
+    "tag": "v0.6.0",
+    "tag_object": "e72ad54b07d321db3e156142d17f9f4ae5a3ba41",
+    "tag_verification": "The upstream refs/tags/v0.6.0 ref resolves to the annotated tag object recorded above, which peels to the recorded commit. Object identity only; tag signature and live interoperability were not verified."
   }
 }
