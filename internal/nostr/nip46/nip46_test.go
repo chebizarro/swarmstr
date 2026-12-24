@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -454,5 +455,59 @@ func TestChangedUnsignedField(t *testing.T) {
 	}
 	if got := changedUnsignedField(nostr.Event{Tags: nil}, nostr.Event{Tags: nostr.Tags{}}); got != "" {
 		t.Errorf("nil vs empty tags reported as changed: %q", got)
+	}
+}
+
+func TestRPCRetriesSignerRateLimit(t *testing.T) {
+	defer func(d time.Duration) { rateLimitRetryDelay = d }(rateLimitRetryDelay)
+	rateLimitRetryDelay = 0
+	for _, tc := range []struct {
+		name     string
+		refusals int
+		wantErr  bool
+	}{
+		{"recovers", 2, false},
+		{"gives up", rateLimitRetries + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			handler := newLocalKeyer(nostr.Generate())
+			user := newLocalKeyer(nostr.Generate())
+			var signCalls atomic.Int32
+			server, err := NewServer(ctx, ServerOptions{
+				Handler: handler, User: user, Relays: []string{"wss://relay.example"},
+				AuthorizeConnect: func(_ context.Context, _ nostr.PubKey, _ string, requested PermissionSet, _ ClientMetadata) (PermissionSet, error) {
+					return requested, nil
+				},
+				AuthorizeOperation: func(_ context.Context, _ nostr.PubKey, method string, _ nostr.Kind) error {
+					if method == MethodSignEvent && int(signCalls.Add(1)) <= tc.refusals {
+						return errors.New("org.nostr.Signer.Error.RateLimited")
+					}
+					return nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			permissions, _ := ParsePermissions("sign_event")
+			bunkerURL := "bunker://" + handler.sk.Public().Hex() + "?relay=wss%3A%2F%2Frelay.example"
+			client, err := ConnectBunker(ctx, nostr.Generate(), bunkerURL, newLoopTransport(server), permissions, ClientMetadata{Name: "agent"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			event := nostr.Event{Kind: 1, CreatedAt: nostr.Now(), Content: "rate limited"}
+			err = client.SignEvent(ctx, &event)
+			if tc.wantErr != (err != nil) {
+				t.Fatalf("SignEvent err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.wantErr && !signerRateLimited(err) {
+				t.Fatalf("final error should be the rate-limit refusal, got %v", err)
+			}
+			if want := min(tc.refusals+1, rateLimitRetries+1); int(signCalls.Load()) != want {
+				t.Fatalf("sign_event attempts = %d, want %d", signCalls.Load(), want)
+			}
+		})
 	}
 }

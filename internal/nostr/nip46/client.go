@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -326,7 +327,46 @@ func hasPTag(tags nostr.Tags, pubkey string) bool {
 	return false
 }
 
+// rateLimitRetryDelay is the first backoff after a signer rate-limit reply;
+// it doubles on each further attempt. A variable so tests need not wait.
+var rateLimitRetryDelay = 250 * time.Millisecond
+
+const rateLimitRetries = 4
+
+// signerRateLimited reports whether the signer explicitly refused the request
+// as rate limited (Grotto: org.nostr.Signer.Error.RateLimited or rate_limited).
+func signerRateLimited(err error) bool {
+	var remoteErr *RPCError
+	if !errors.As(err, &remoteErr) {
+		return false
+	}
+	msg := strings.ToLower(remoteErr.Message)
+	return strings.Contains(msg, "ratelimited") || strings.Contains(msg, "rate_limited") || strings.Contains(msg, "rate limited")
+}
+
+// RPC sends one request and waits for its reply. A rate-limit refusal is an
+// explicit signer response, so the request is re-sent (with a fresh id) after
+// an exponential backoff, a bounded number of times.
 func (c *Client) RPC(ctx context.Context, method string, params []string) (string, error) {
+	delay := rateLimitRetryDelay
+	for attempt := 0; ; attempt++ {
+		result, err := c.rpcOnce(ctx, method, params)
+		if err == nil || attempt == rateLimitRetries || !signerRateLimited(err) {
+			return result, err
+		}
+		log.Printf("NIP-46 signer rate-limited %s; retrying in %s", method, delay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", err
+		case <-timer.C:
+		}
+		delay *= 2
+	}
+}
+
+func (c *Client) rpcOnce(ctx context.Context, method string, params []string) (string, error) {
 	if !knownMethod(method) {
 		return "", fmt.Errorf("unsupported NIP-46 method %q", method)
 	}
