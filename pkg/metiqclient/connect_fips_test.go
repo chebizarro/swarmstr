@@ -74,7 +74,7 @@ func TestFIPSGatewayNoProxyOrRedirect(t *testing.T) {
 	}
 }
 
-func TestFIPSGatewayRejectsMissingOrNonTUNAdapter(t *testing.T) {
+func TestFIPSGatewayRefusesUnavailableSidecar(t *testing.T) {
 	for _, iface := range []string{"not_a_fips_tun", "lo"} {
 		_, err := dialFIPS(t.Context(), Options{FIPSInterface: iface}, fixturePeer, fixtureLookup, runtime.DialFIPSGatewayTCP)
 		if err == nil || !strings.Contains(err.Error(), "FIPS gateway") {

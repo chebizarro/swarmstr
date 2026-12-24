@@ -73,14 +73,42 @@ func ListenFIPSGateway(ctx context.Context, iface string, ip net.IP) (net.Listen
 	return lc.Listen(ctx, "tcp6", net.JoinHostPort(ip.String(), FIPSGatewayPort))
 }
 
-func DialFIPSGatewayTCP(ctx context.Context, iface string, ip net.IP) (net.Conn, error) {
+// FIPSGatewayAdapter derives the local source address from the sidecar's
+// reported identity. Both directions must verify this address on its TUN.
+func FIPSGatewayAdapter(status FIPSStatusSummary) (net.IP, error) {
+	if status.IPv6Adapter != FIPSAdapterAvailable || status.TUNState != "active" || status.TUNName == "" {
+		return nil, fmt.Errorf("FIPS gateway: no active sidecar TUN (%s)", status.IPv6Adapter)
+	}
+	pk, err := ParsePubKey(status.Npub)
+	if err != nil {
+		return nil, fmt.Errorf("FIPS gateway: invalid local sidecar identity: %w", err)
+	}
+	return FIPSIPv6FromPubkey(pk.Hex())
+}
+
+func DialFIPSGatewayTCP(ctx context.Context, expectedInterface string, ip net.IP) (net.Conn, error) {
 	if len(ip) != net.IPv6len || ip[0] != 0xfd {
 		return nil, fmt.Errorf("FIPS gateway: exact peer FIPS IPv6 required")
 	}
-	control, err := fipsGatewaySocketControl(iface, nil)
+	client, err := NewFIPSControlClient(FIPSControlClientOptions{})
 	if err != nil {
 		return nil, err
 	}
-	d := net.Dialer{Control: control}
+	status, err := client.ShowStatus(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("FIPS gateway: read local sidecar status: %w", err)
+	}
+	localIP, err := FIPSGatewayAdapter(status)
+	if err != nil {
+		return nil, err
+	}
+	if expectedInterface != "" && expectedInterface != status.TUNName {
+		return nil, fmt.Errorf("FIPS gateway: expected sidecar TUN %q, got %q", expectedInterface, status.TUNName)
+	}
+	control, err := fipsGatewaySocketControl(status.TUNName, localIP)
+	if err != nil {
+		return nil, err
+	}
+	d := net.Dialer{Control: control, LocalAddr: &net.TCPAddr{IP: localIP}}
 	return d.DialContext(ctx, "tcp6", net.JoinHostPort(ip.String(), FIPSGatewayPort))
 }

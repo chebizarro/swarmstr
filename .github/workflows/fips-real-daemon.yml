@@ -152,7 +152,7 @@ jobs:
         run: docker load -i fips-test.tar.gz
       - name: Test gateway trust boundaries
         run: |
-          go test -tags=experimental_fips ./pkg/metiqclient ./internal/gateway/ws -run 'TestFIPSGateway|TestFIPSPeerNpubGrantsNothing'
+          go test -race -tags=experimental_fips ./pkg/metiqclient ./internal/gateway/ws ./internal/nostr/runtime ./cmd/metiqd -run 'TestFIPSGateway|TestFIPSPeerNpubGrantsNothing'
       - name: Run real gateway v4 conformance
         env:
           FIPS_DIAGNOSTICS_DIR: artifacts/remote-fips-v4

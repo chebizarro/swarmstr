@@ -311,10 +311,11 @@ access on this listener. The listener serves no UI or other HTTP endpoints.
 
 With `-tags experimental_fips` on Linux, Go consumers can call
 `metiqclient.DialFIPS(ctx, opts, expectedPeer)`. Leave `opts.Endpoint` empty
-and set `opts.FIPSInterface` if the local sidecar does not use `fips0`. Use the
+and optionally set `opts.FIPSInterface` to require a specific local TUN. Use the
 local sidecar's DNS resolver for `.fips`; the client requires its answer to
 include the exact IPv6 address derived from the independently trusted peer.
-Interface binding must succeed before TCP connects. There are no proxies,
+The client verifies the sidecar-reported TUN and its derived local address;
+interface binding must succeed before TCP connects. There are no proxies,
 redirects, TLS pins, or automatic fallbacks. Credentials and the device signer
 are consulted only after the constrained WebSocket receives its gateway
 challenge. FIPS supplies the peer-authenticated encrypted transport; ordinary

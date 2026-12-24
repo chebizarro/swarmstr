@@ -121,6 +121,17 @@ func gatewayCheck(args []string) error {
 		return errors.New("invalid fixture signer")
 	}
 	opts.DeviceSigner = gatewaySigner(seed)
+	wrongAdapter := opts
+	wrongAdapter.FIPSInterface = "lo"
+	wrongAdapter.Credentials = func(context.Context) (metiqclient.Credentials, error) {
+		return metiqclient.Credentials{}, errors.New("credential provider used before adapter verification")
+	}
+	if c, err := metiqclient.DialFIPS(ctx, wrongAdapter, *peer); err == nil {
+		c.Close()
+		return errors.New("connected through wrong local adapter")
+	} else if !strings.Contains(err.Error(), "expected sidecar TUN") {
+		return fmt.Errorf("expected wrong adapter rejection: %w", err)
+	}
 	opts.Credentials = func(context.Context) (metiqclient.Credentials, error) {
 		return metiqclient.Credentials{DeviceToken: fixtureDeviceToken}, nil
 	}

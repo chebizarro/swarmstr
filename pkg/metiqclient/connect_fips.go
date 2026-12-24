@@ -14,7 +14,7 @@ import (
 )
 
 // DialFIPS establishes a v4 gateway connection over the configured local
-// FIPS TUN (FIPSInterface, default fips0). expectedPeer must be trusted by the
+// FIPS TUN (FIPSInterface optionally pins its name). expectedPeer must be trusted by the
 // caller, independently of DNS. It does not grant any gateway privileges.
 func DialFIPS(ctx context.Context, opts Options, expectedPeer string) (*Client, error) {
 	return dialFIPS(ctx, opts, expectedPeer, nil, runtime.DialFIPSGatewayTCP)
@@ -38,10 +38,6 @@ func dialFIPS(ctx context.Context, opts Options, expectedPeer string,
 	if err != nil {
 		return nil, err
 	}
-	iface := opts.FIPSInterface
-	if iface == "" {
-		iface = "fips0"
-	}
 	authority := net.JoinHostPort(ip.String(), runtime.FIPSGatewayPort)
 	transport := &http.Transport{
 		DisableKeepAlives: true,
@@ -49,7 +45,7 @@ func dialFIPS(ctx context.Context, opts Options, expectedPeer string,
 			if network != "tcp" || addr != authority {
 				return nil, fmt.Errorf("FIPS gateway: unexpected dial target %s %s", network, addr)
 			}
-			return dial(ctx, iface, ip)
+			return dial(ctx, opts.FIPSInterface, ip)
 		},
 	}
 	defer transport.CloseIdleConnections()

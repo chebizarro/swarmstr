@@ -18,7 +18,7 @@ import (
 // Options configures one connection generation. A zero protocol range requests v4.
 type Options struct {
 	Endpoint string
-	// FIPSInterface is used only by DialFIPS (default fips0).
+	// FIPSInterface optionally requires a specific local sidecar TUN for DialFIPS.
 	FIPSInterface                  string
 	MinProtocol, MaxProtocol       int
 	Client                         ClientMetadata
