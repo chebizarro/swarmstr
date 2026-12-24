@@ -447,7 +447,7 @@ func offerDaemonService(p *prompter, o onboardOptions) error {
 	install := o.serviceYes
 	if !install {
 		var err error
-		install, err = p.confirm("\nInstall metiqd as a background service and start it now", true)
+		install, err = p.confirm("\nInstall metiqd as a background service, start it now and at login", true)
 		if err != nil {
 			return err
 		}
@@ -463,7 +463,7 @@ func offerDaemonService(p *prompter, o onboardOptions) error {
 	if err := runDaemon([]string{"--service", "stop"}); err != nil {
 		return fmt.Errorf("stop existing daemon service: %w", err)
 	}
-	args := []string{"install", "--bootstrap", o.bootstrap, "--config", o.config}
+	args := []string{"install", "--autostart", "--bootstrap", o.bootstrap, "--config", o.config}
 	if o.metiqd != "" {
 		args = append(args, "--bin", o.metiqd)
 	}
@@ -473,7 +473,7 @@ func offerDaemonService(p *prompter, o onboardOptions) error {
 	if err := runDaemon([]string{"--service", "start"}); err != nil {
 		return fmt.Errorf("start daemon service: %w", err)
 	}
-	fmt.Fprintln(p.out, "✓ metiqd service installed and started. Check it with: metiq daemon --service status")
+	fmt.Fprintln(p.out, "✓ metiqd service installed, started, and set to start at login. Check it with: metiq daemon --service status")
 	return nil
 }
 

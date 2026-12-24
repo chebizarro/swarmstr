@@ -47,6 +47,9 @@ type Spec struct {
 	Binary, Bootstrap, Config, Log string
 	StateHome, Identity            string // explicit Windows service home and identity
 	ReconcileLegacy                bool
+	// Autostart starts the daemon at user login (systemd user default.target,
+	// launchd RunAtLoad). Off by default: registration alone never activates.
+	Autostart bool
 }
 
 func (s Spec) args() []string {

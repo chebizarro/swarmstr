@@ -38,6 +38,7 @@ func runDaemonCommand(args []string, out, diagnostics io.Writer, newBackend func
 	fs.BoolVar(&useService, "service", false, "use the OS service instead of the manual daemon")
 	fs.BoolVar(&asJSON, "json", jsonFlagDefault(), "emit one structured JSON result")
 	fs.BoolVar(&spec.ReconcileLegacy, "reconcile-legacy", false, "back up and replace a recognized stopped legacy systemd unit")
+	fs.BoolVar(&spec.Autostart, "autostart", false, "start the daemon service at login (install only)")
 	fs.StringVar(&spec.Identity, "service-identity", "", `Windows virtual account (NT SERVICE\Metiqd)`)
 	fs.StringVar(&spec.StateHome, "state-home", "", "explicit Windows service home (state lives in its .metiq subdirectory)")
 	fs.StringVar(&pidFile, "pid-file", "", "manual daemon PID file (default: ~/.metiq/metiqd.pid)")

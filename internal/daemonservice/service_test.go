@@ -310,3 +310,82 @@ func TestStateLockLifetime(t *testing.T) {
 	}
 	next()
 }
+
+func TestServiceAutostart(t *testing.T) {
+	ctx := context.Background()
+	t.Run("systemd", func(t *testing.T) {
+		home := t.TempDir()
+		path := filepath.Join(home, ".config", "systemd", "user", unitName)
+		var commands []string
+		enabled := false
+		d := systemd{home, path, func(_ context.Context, name string, args ...string) (string, error) {
+			commands = append(commands, args[1])
+			switch args[1] {
+			case "show":
+				if _, err := os.Stat(path); os.IsNotExist(err) {
+					return "LoadState=not-found\n", errors.New("not found")
+				}
+				return fmt.Sprintf("LoadState=loaded\nFragmentPath=%s\nActiveState=inactive\nMainPID=0\nDropInPaths=\n", path), nil
+			case "enable":
+				data, _ := os.ReadFile(path)
+				if !autostartUnit(data) {
+					t.Fatal("enable called on a unit without [Install]")
+				}
+				enabled = true
+			case "disable":
+				data, _ := os.ReadFile(path)
+				if !autostartUnit(data) {
+					t.Fatal("disable must run while the unit still has [Install]")
+				}
+				enabled = false
+			case "daemon-reload", "stop":
+			default:
+				t.Fatalf("unexpected action %q", args[1])
+			}
+			return "", nil
+		}}
+		spec := fixtureSpec(home)
+		spec.Autostart = true
+		if err := d.Install(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(path)
+		if !strings.Contains(string(data), "[Install]\nWantedBy=default.target\n") || !enabled {
+			t.Fatalf("autostart not registered: enabled=%v\n%s", enabled, data)
+		}
+		if slices.Contains(commands, "start") {
+			t.Fatalf("autostart registration started the daemon: %v", commands)
+		}
+		spec.Autostart = false
+		if err := d.Install(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+		if data, _ := os.ReadFile(path); enabled || autostartUnit(data) {
+			t.Fatalf("autostart not removed on reinstall: enabled=%v", enabled)
+		}
+		spec.Autostart = true
+		if err := d.Install(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Uninstall(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if enabled {
+			t.Fatal("uninstall left the default.target.wants link")
+		}
+	})
+	t.Run("launchd", func(t *testing.T) {
+		spec := fixtureSpec(t.TempDir())
+		for _, autostart := range []bool{false, true} {
+			spec.Autostart = autostart
+			plist, err := launchdPlist(spec, "/Users/test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("<key>RunAtLoad</key><%t/>", autostart)
+			if !strings.Contains(string(plist), want) {
+				t.Fatalf("autostart=%v plist missing %s:\n%s", autostart, want, plist)
+			}
+		}
+	})
+}

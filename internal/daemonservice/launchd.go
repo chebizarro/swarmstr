@@ -39,10 +39,10 @@ func launchdPlist(s Spec, home string) ([]byte, error) {
 <!-- %s -->
 <plist version="1.0"><dict>
 <key>Label</key><string>%s</string>
-<key>RunAtLoad</key><false/>
+<key>RunAtLoad</key><%t/>
 <key>ExitTimeOut</key><integer>45</integer>
 <key>ProgramArguments</key><array>
-`, xml.Header, marker, agentLabel)
+`, xml.Header, marker, agentLabel, s.Autostart)
 	for _, arg := range append([]string{s.Binary, "--service-home", home, "--service-log", s.Log}, s.args()...) {
 		// encoding/xml replaces invalid XML characters; reject rather than silently
 		// writing a different path.

@@ -3,7 +3,7 @@
 Manual `metiq daemon start|stop|restart|status` is unchanged by service registration. To opt into supervisor ownership, use:
 
 ```sh
-metiq daemon install --bin /absolute/path/to/metiqd
+metiq daemon install --bin /absolute/path/to/metiqd [--autostart]
 metiq daemon start --service
 metiq daemon status --service --json
 metiq daemon restart --service
@@ -11,13 +11,13 @@ metiq daemon stop --service
 metiq daemon uninstall
 ```
 
-`install` registers without launching or enabling login/boot startup. Finish local onboarding and preflight before requesting `start`. Stop a manual daemon before requesting service start. Bundling the binaries does not register or start a service; clients using a remote profile must not invoke these local operations implicitly.
+`install` registers without launching. It enables start at login only with `--autostart`, which `metiq onboard` passes when you accept the background service. Finish local onboarding and preflight before requesting `start`. Stop a manual daemon before requesting service start. Bundling the binaries does not register or start a service; clients using a remote profile must not invoke these local operations implicitly.
 
 `register-service` and `unregister-service` are aliases. Registration takes `--bin`, `--bootstrap`, `--config`, and `--log-file`; Unix defaults are the sibling or PATH binary and the corresponding files under `~/.metiq`. Paths are resolved to absolute paths; do not pass credentials on the command line. PID file and admin API flags belong to manual mode; the supervisor tracks service PIDs itself. Uninstall removes the owned registration and stops its process; it does not delete configuration, logs, state or migration backups.
 
-- **Linux:** Uses the user's systemd manager and `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/metiqd.service`. No root service, linger, or `enable`. The packaged/shipped and default shell-installer legacy templates are recognized by their directives, not just their filename. Stop a recognized legacy service yourself, then run `metiq daemon install --reconcile-legacy` to save `metiqd.service.legacy-backup`, disable the old boot/login activation, and replace the registration. A customized unit, mask or override is a conflict; review it before migrating manually.
-- **macOS:** Uses the logged-in GUI user and `~/Library/LaunchAgents/com.metiq.metiqd.plist`. Start explicitly loads the job if needed and requests a launch. Stop unloads the job but retains its plist so it can be started again. Registration has no `RunAtLoad` or `KeepAlive` activation.
-- **Windows:** Manual mode remains an option without elevation. SCM registration requires an elevated terminal, `--service-identity "NT SERVICE\Metiqd"`, and explicit absolute `--state-home` and `--bootstrap` paths. Provision a local, dedicated service home and a separately onboarded service bootstrap; grant the virtual account read/execute on the binary, read on its bootstrap, and write access to the service state/log locations. Protect those locations and the binary from modification by untrusted users. No ACLs or secrets are copied from the interactive account. Default config/log/state are under `<state-home>\.metiq`. To change SCM registration options, uninstall and reinstall; data is retained. SCM changes require elevation; status depends on SCM query permissions.
+- **Linux:** Uses the user's systemd manager and `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/metiqd.service`. No root service or linger. `--autostart` adds `[Install] WantedBy=default.target` and runs `systemctl --user enable` (start at login, not at boot without a session); reinstalling without it or uninstalling disables it again. The packaged/shipped and default shell-installer legacy templates are recognized by their directives, not just their filename. Stop a recognized legacy service yourself, then run `metiq daemon install --reconcile-legacy` to save `metiqd.service.legacy-backup`, disable the old boot/login activation, and replace the registration. A customized unit, mask or override is a conflict; review it before migrating manually.
+- **macOS:** Uses the logged-in GUI user and `~/Library/LaunchAgents/com.metiq.metiqd.plist`. Start explicitly loads the job if needed and requests a launch. Stop unloads the job but retains its plist so it can be started again. Registration sets `RunAtLoad` only with `--autostart` (start at login) and never sets `KeepAlive`.
+- **Windows:** Manual mode remains an option without elevation. SCM registration requires an elevated terminal, `--service-identity "NT SERVICE\Metiqd"`, and explicit absolute `--state-home` and `--bootstrap` paths. Provision a local, dedicated service home and a separately onboarded service bootstrap; grant the virtual account read/execute on the binary, read on its bootstrap, and write access to the service state/log locations. Protect those locations and the binary from modification by untrusted users. No ACLs or secrets are copied from the interactive account. Default config/log/state are under `<state-home>\.metiq`. To change SCM registration options, uninstall and reinstall; data is retained. `--autostart` does not change the SCM start type. SCM changes require elevation; status depends on SCM query permissions.
 
 ## Structured results
 

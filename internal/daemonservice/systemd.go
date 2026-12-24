@@ -41,7 +41,7 @@ func systemdUnit(s Spec, home string) []byte {
 	for i := range args {
 		args[i] = systemdArg(args[i])
 	}
-	return []byte(fmt.Sprintf(`# %s
+	unit := fmt.Sprintf(`# %s
 [Unit]
 Description=metiq daemon — Nostr-native AI agent
 After=network-online.target
@@ -55,8 +55,16 @@ Restart=on-failure
 RestartPreventExitStatus=%d
 RestartSec=5
 TimeoutStopSec=45
-`, marker, strings.Join(args, " "), ExitConfig))
+`, marker, strings.Join(args, " "), ExitConfig)
+	if s.Autostart {
+		unit += "\n[Install]\nWantedBy=default.target\n"
+	}
+	return []byte(unit)
 }
+
+// autostartUnit reports whether a managed unit carries login activation, so
+// install and uninstall know whether a default.target.wants link exists.
+func autostartUnit(data []byte) bool { return bytes.Contains(data, []byte("\n[Install]\n")) }
 
 // Compare known legacy templates by their effective lines (ignore comments
 // and blank lines, not directives). A matching name or ExecStart alone is not
@@ -193,11 +201,26 @@ func (d systemd) Install(ctx context.Context, s Spec) error {
 	} else if data != nil && !bytes.Equal(data, desired) && st.State != Stopped && st.State != Failed {
 		return fmt.Errorf("stop metiqd before changing its service registration")
 	}
+	// Drop a previous login activation before the unit loses its [Install]
+	// section; systemd cannot disable a unit it no longer knows how to enable.
+	if !s.Autostart && managedUnit(data) && autostartUnit(data) {
+		if err := d.command(ctx, "disable", unitName); err != nil {
+			return err
+		}
+	}
 	if err := publishDescriptor(d.path, desired, data); err != nil {
 		return err
 	}
 	// Reload even on rerun, so an interrupted registration can be repaired.
-	return d.command(ctx, "daemon-reload")
+	if err := d.command(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+	if s.Autostart {
+		// enable only links the unit into default.target.wants; it does not
+		// start the daemon now.
+		return d.command(ctx, "enable", unitName)
+	}
+	return nil
 }
 
 func (d systemd) Status(ctx context.Context) (Status, error) {
@@ -245,6 +268,11 @@ func (d systemd) Uninstall(ctx context.Context) error {
 	if data != nil {
 		if err := d.Stop(ctx); err != nil {
 			return err
+		}
+		if autostartUnit(data) {
+			if err := d.command(ctx, "disable", unitName); err != nil {
+				return err
+			}
 		}
 		if err := removeDescriptor(d.path, data); err != nil {
 			return err
