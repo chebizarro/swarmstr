@@ -21,8 +21,6 @@ import (
 	"net"
 	"sync"
 	"time"
-
-	"fiatjaf.com/nostr/nip19"
 )
 
 // fipsFrameType discriminates agent message frame types.
@@ -370,32 +368,12 @@ func (ft *FIPSTransport) PrimeIdentity(ctx context.Context, pubkey string) error
 }
 
 func (ft *FIPSTransport) primeDaemonIdentity(ctx context.Context, pubkeyHex string) error {
-	pk, err := ParsePubKey(pubkeyHex)
+	canonicalPubkey, _, err := ResolveFIPSPeer(ctx, pubkeyHex, ft.lookupIP)
 	if err != nil {
-		return fmt.Errorf("parse pubkey: %w", err)
+		return err
 	}
-	canonicalPubkey := pk.Hex()
-	expectedIP, err := FIPSIPv6FromPubkey(canonicalPubkey)
-	if err != nil {
-		return fmt.Errorf("derive expected IPv6: %w", err)
-	}
-
-	lookup := ft.lookupIP
-	if lookup == nil {
-		lookup = net.DefaultResolver.LookupIP
-	}
-	name := nip19.EncodeNpub(pk) + ".fips"
-	ips, err := lookup(ctx, "ip6", name)
-	if err != nil {
-		return fmt.Errorf("resolve %s: %w", name, err)
-	}
-	for _, ip := range ips {
-		if ip.Equal(expectedIP) {
-			ft.cacheIdentity(canonicalPubkey)
-			return nil
-		}
-	}
-	return fmt.Errorf("resolve %s: expected %s, got %v", name, expectedIP, ips)
+	ft.cacheIdentity(canonicalPubkey)
+	return nil
 }
 
 func (ft *FIPSTransport) cacheIdentity(pubkeyHex string) {

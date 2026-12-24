@@ -12,6 +12,7 @@ FIPS_REF="adff28a104951e4aa68809ae07cf960a15831183"
 FIPS_TEST_IMAGE="${FIPS_TEST_IMAGE:-fips-test:latest}"
 FIPS_REAL_DAEMON_REQUIRED="${FIPS_REAL_DAEMON_REQUIRED:-0}"
 FIPS_DIAGNOSTICS_DIR="${FIPS_DIAGNOSTICS_DIR:-}"
+FIPS_GATEWAY_V4="${FIPS_GATEWAY_V4:-0}"
 export FIPS_TEST_IMAGE
 
 NPUB_A="npub1sjlh2c3x9w7kjsqg2ay080n2lff2uvt325vpan33ke34rn8l5jcqawh57m"
@@ -50,6 +51,7 @@ on_exit() {
       diagnostics 2>&1 | tee "$FIPS_DIAGNOSTICS_DIR/diagnostics.log" >&2
       [[ -f "$SERVER_A_LOG" ]] && cp "$SERVER_A_LOG" "$FIPS_DIAGNOSTICS_DIR/server-a.log"
       [[ -f "$SERVER_B_LOG" ]] && cp "$SERVER_B_LOG" "$FIPS_DIAGNOSTICS_DIR/server-b.log"
+      [[ -f "$WORK_DIR/metiqd.log" ]] && cp "$WORK_DIR/metiqd.log" "$FIPS_DIAGNOSTICS_DIR/metiqd.log"
     else
       diagnostics
     fi
@@ -161,6 +163,12 @@ exec 3<&-
 echo "==> Waiting for Nostr-discovered peer links"
 wait_log "$NODE_A" 'Connection promoted to active peer'
 wait_log "$NODE_B" 'Connection promoted to active peer'
+
+if [[ "$FIPS_GATEWAY_V4" == "1" ]]; then
+  source "$HERE/gateway-v4.sh"
+  run_gateway_v4
+  exit 0
+fi
 
 echo "==> Starting production DM/control listeners"
 mkfifo "$WORK_DIR/a" "$WORK_DIR/b"

@@ -49,8 +49,9 @@ var ErrDisabled = errors.New("gateway ws: disabled (no listen address configured
 type RequestHandler func(context.Context, protocol.RequestFrame) (any, *protocol.ErrorShape)
 
 type ConnectionInfo struct {
-	ID        string
-	Principal ControlPrincipal
+	ID           string
+	Principal    ControlPrincipal
+	FIPSPeerNpub string // transport audit metadata, never a principal
 }
 
 // DeviceTokenDecision is returned by the daemon's persisted-pairing validator.
@@ -173,6 +174,7 @@ type client struct {
 	closeOnce      sync.Once
 	disconnectOnce sync.Once
 	principal      ControlPrincipal
+	fipsPeerNpub   string
 
 	authMu       sync.Mutex
 	unauthorized int
@@ -535,6 +537,11 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "bye")
+	peer := fipsPeer(req)
+	if peer != "" {
+		stop := context.AfterFunc(req.Context(), func() { _ = conn.CloseNow() })
+		defer stop()
+	}
 	conn.SetReadLimit(r.opts.MaxPayloadSize)
 
 	connID := randomID()
@@ -589,7 +596,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		auth.ApprovalRuntimeToken, auth.AgentRuntimeIdentityToken = "", ""
 	}
 	negotiated, err := protocol.NegotiateProtocol(connect.MinProtocol, connect.MaxProtocol)
-	if err != nil {
+	if err != nil || (peer != "" && negotiated != 4) {
 		message := "protocol mismatch"
 		reason := "protocol_mismatch"
 		closeReason := "protocol mismatch"
@@ -692,6 +699,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		eventQueue:      make(chan any, r.eventBufferSize()),
 		eventDone:       make(chan struct{}),
 		principal:       principal,
+		fipsPeerNpub:    peer,
 	}
 	go c.runEventWriter(r)
 	r.mu.Lock()
@@ -817,7 +825,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		}
 		reqCtx := contextWithLocalConnection(
 			contextWithControlConnection(contextWithControlPrincipal(connectionCtx, principal), c.id),
-			isLoopbackRemote(remoteIP),
+			peer == "" && isLoopbackRemote(remoteIP),
 		)
 		reqCtx = context.WithValue(reqCtx, nodeRuntimeKey{}, r)
 		if binary != nil {
@@ -1113,7 +1121,8 @@ func LocalConnectionFromContext(ctx context.Context) bool {
 func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams) authDecision {
 	token := connectAuthCredential(connect.Auth)
 	role := normalizedConnectRole(connect.Role)
-	if !(r.opts.RequirePairedNodes && role == "node") && r.isTrustedProxyAuth(req) {
+	fips := fipsPeer(req) != ""
+	if !fips && !(r.opts.RequirePairedNodes && role == "node") && r.isTrustedProxyAuth(req) {
 		scopes := normalizedScopes(connect.Scopes)
 		if role == "operator" && len(scopes) == 0 {
 			scopes = defaultOperatorScopes()
@@ -1122,7 +1131,7 @@ func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams
 	}
 
 	configuredToken := strings.TrimSpace(r.opts.Token)
-	if !(r.opts.RequirePairedNodes && role == "node") && configuredToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(configuredToken)) == 1 {
+	if !fips && !(r.opts.RequirePairedNodes && role == "node") && configuredToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(configuredToken)) == 1 {
 		scopes := normalizedScopes(connect.Scopes)
 		if role == "operator" && len(scopes) == 0 {
 			scopes = defaultOperatorScopes()
@@ -1152,6 +1161,9 @@ func (r *Runtime) evaluateAuth(req *http.Request, connect protocol.ConnectParams
 		}
 	}
 
+	if fips {
+		return authDecision{Reason: "device_not_paired", Code: "DEVICE_AUTH_NOT_PAIRED"}
+	}
 	if configuredToken != "" {
 		if token == "" {
 			return authDecision{Reason: "token_missing", Code: "AUTH_TOKEN_MISSING"}
@@ -1181,7 +1193,7 @@ func (r *Runtime) controlPrincipal(req *http.Request, connect protocol.ConnectPa
 		principal.Subject = user
 		return principal
 	}
-	if auth.Method != "bootstrap-token" && hasNostrAuthorizationHeader(req) {
+	if fipsPeer(req) == "" && auth.Method != "bootstrap-token" && hasNostrAuthorizationHeader(req) {
 		if nip98 := policy.AuthenticateControlCall(req, nil, r.opts.HandshakeTTL); nip98.Authenticated {
 			principal.Authenticated = true
 			principal.PubKey = strings.ToLower(strings.TrimSpace(nip98.CallerPubKey))
@@ -1237,8 +1249,8 @@ func (r *Runtime) validateDevicePolicy(req *http.Request, connect protocol.Conne
 		role = "operator"
 	}
 	isControlUI := strings.EqualFold(strings.TrimSpace(connect.Client.ID), "control-ui")
-	isLocalClient := isLoopbackRemote(clientIP(req.RemoteAddr)) && isLocalOrigin(req.Header.Get("Origin"))
-	requireDevice := role == "node" || auth.Method == "bootstrap-token"
+	isLocalClient := fipsPeer(req) == "" && isLoopbackRemote(clientIP(req.RemoteAddr)) && isLocalOrigin(req.Header.Get("Origin"))
+	requireDevice := fipsPeer(req) != "" || role == "node" || auth.Method == "bootstrap-token"
 	if isControlUI && !isLocalClient && !r.opts.AllowInsecureControlUI && auth.Method != "trusted-proxy" {
 		requireDevice = true
 	}
@@ -1430,7 +1442,9 @@ func (r *Runtime) notifyDisconnect(c *client) {
 	if c == nil || r.opts.OnDisconnect == nil {
 		return
 	}
-	c.disconnectOnce.Do(func() { r.opts.OnDisconnect(context.Background(), ConnectionInfo{ID: c.id, Principal: c.principal}) })
+	c.disconnectOnce.Do(func() {
+		r.opts.OnDisconnect(context.Background(), ConnectionInfo{ID: c.id, Principal: c.principal, FIPSPeerNpub: c.fipsPeerNpub})
+	})
 }
 
 func (r *Runtime) dropClient(c *client, reason string) {

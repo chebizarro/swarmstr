@@ -111,6 +111,10 @@ type ACPConfig struct {
 //
 // All FIPS functionality requires the experimental_fips build tag.
 type FIPSConfig struct {
+	// GatewayEnabled opts into the FIPS-only gateway WebSocket on TCP 1339.
+	GatewayEnabled bool `json:"gateway_enabled,omitempty"`
+	// GatewayAllowedPeers grants transport admission only (empty denies all).
+	GatewayAllowedPeers []string `json:"gateway_allowed_peers,omitempty"`
 	// Enabled activates the FIPS transport. Requires experimental_fips build tag
 	// and a persistent identity (nsec must be set in bootstrap config).
 	Enabled bool `json:"enabled"`

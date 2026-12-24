@@ -574,6 +574,8 @@ func mapRawToConfigDoc(raw map[string]any) state.ConfigDoc {
 	// ── fips (typed) ──────────────────────────────────────────────────────────
 	if fipsRaw, ok := raw["fips"].(map[string]any); ok {
 		fips := state.FIPSConfig{}
+		fips.GatewayEnabled, _ = fipsRaw["gateway_enabled"].(bool)
+		fips.GatewayAllowedPeers = toStringSlice(fipsRaw["gateway_allowed_peers"])
 		if v, ok := fipsRaw["enabled"].(bool); ok {
 			fips.Enabled = v
 		}
@@ -933,6 +935,24 @@ func parseRawConfigMap(raw map[string]any) (state.ConfigDoc, error) {
 	if errs := detectUnknownConfigKeys(raw); len(errs) > 0 {
 		return state.ConfigDoc{}, fmt.Errorf("unsupported config fields:\n  - %s", strings.Join(errs, "\n  - "))
 	}
+	if fips, ok := raw["fips"].(map[string]any); ok {
+		if enable, present := fips["gateway_enabled"]; present {
+			if _, ok := enable.(bool); !ok {
+				return state.ConfigDoc{}, fmt.Errorf("fips.gateway_enabled must be a boolean")
+			}
+		}
+		if rawPeers, present := fips["gateway_allowed_peers"]; present {
+			peers, ok := rawPeers.([]any)
+			if !ok {
+				return state.ConfigDoc{}, fmt.Errorf("fips.gateway_allowed_peers must be a list of public keys")
+			}
+			for i, peer := range peers {
+				if key, ok := peer.(string); !ok || strings.TrimSpace(key) == "" {
+					return state.ConfigDoc{}, fmt.Errorf("fips.gateway_allowed_peers[%d] must be a public key", i)
+				}
+			}
+		}
+	}
 	doc := mapRawToConfigDoc(raw)
 	if err := validateConcordChannelConfigs(doc.NostrChannels); err != nil {
 		return state.ConfigDoc{}, err
@@ -1039,7 +1059,7 @@ func detectUnknownConfigKeys(raw map[string]any) []string {
 				"claim_settlement_seconds",
 			})...)
 		case "fips":
-			errs = append(errs, detectUnknownMapKeys("fips", value, []string{"enabled", "control_socket", "agent_port", "control_port", "transport_pref", "peers", "conn_timeout", "reach_cache_ttl"})...)
+			errs = append(errs, detectUnknownMapKeys("fips", value, []string{"enabled", "control_socket", "ipv6_control_socket", "agent_port", "control_port", "transport_pref", "peers", "conn_timeout", "reach_cache_ttl", "gateway_enabled", "gateway_allowed_peers"})...)
 		case "grpc":
 			errs = append(errs, detectUnknownGRPCKeys(value)...)
 		case "extra":
