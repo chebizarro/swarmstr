@@ -70,7 +70,6 @@ jobs:
           key: ${{ runner.os }}-cargo-fips-${{ env.FIPS_REF }}-${{ hashFiles('fips/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-fips-${{ env.FIPS_REF }}-
-            ${{ runner.os }}-cargo-fips-
 
       - name: Build FIPS daemon binaries
         working-directory: fips

@@ -4,11 +4,15 @@ x-node: &node
   entrypoint: ["/bin/sh", "-ec"]
   command:
     - |
-      install -d -m 0700 /var/lib/fips-fixture
-      install -m 0600 /fixture/fips.yaml /var/lib/fips-fixture/fips.yaml
-      if [ ! -e /var/lib/fips-fixture/fips.key ]; then
-        install -m 0600 /fixture/fips.key /var/lib/fips-fixture/fips.key
+      state=/var/lib/fips-fixture
+      if [ ! -d "$$state" ]; then
+        install -d -m 0700 "$$state"
+        install -m 0600 /fixture/fips.yaml "$$state/fips.yaml"
+        install -m 0600 /fixture/fips.key "$$state/fips.key"
       fi
+      # Do not reseed a missing key on restart or let FIPS generate one:
+      # the persistence assertion must exercise the original state.
+      test -s "$$state/fips.key"
       printf 'nameserver 127.0.0.1\noptions ndots:0\n' >/etc/resolv.conf
       dnsmasq
       exec fips --config /var/lib/fips-fixture/fips.yaml

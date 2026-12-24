@@ -44,7 +44,7 @@ as if they were local.
 
 - Docker with Compose v2
 - A persistent Nostr identity (`nsec`) for the agent
-- The FIPS daemon image (`ghcr.io/jmcorgan/fips:latest`)
+- A FIPS v0.6.0 daemon image from the release pinned in `docs/parity/baseline.json`
 - metiqd built with `-tags experimental_fips`
 
 ## Step 1: Prepare the Identity
@@ -52,22 +52,23 @@ as if they were local.
 Both the FIPS daemon and metiqd **must use the same Nostr keypair**. The
 agent's `nsec` is the FIPS node identity — this is the core design principle.
 
-```bash
-# Your agent's nsec (same one used in .env or config)
-export AGENT_NSEC="nsec1..."
-export AGENT_NPUB="npub1..."
-```
+Provision the agent's existing private key into `fips.key`, one nsec line,
+mode `0600`, beside `fips.yaml` in a private directory owned by the FIPS
+service user. Do not put the key in YAML or pass it on the command line.
+When upgrading, follow the pinned upstream
+[v0.6 migration guide](https://github.com/jmcorgan/fips/blob/adff28a104951e4aa68809ae07cf960a15831183/docs/how-to/upgrade-a-node-to-v0.6.md),
+keep a backup, and verify that the daemon reports the same npub before and
+after the upgrade.
 
 ## Step 2: Create the FIPS Daemon Config
 
-Create `fips.yaml` in your deployment directory:
+Create `fips.yaml` in the private `fips-config` directory beside `fips.key`:
 
 ```yaml
 # fips.yaml — FIPS daemon configuration for agent sidecar
 node:
   identity:
-    # MUST match the agent's nsec — this IS the mesh identity
-    nsec: "${AGENT_NSEC}"
+    persistent: true
 
 tun:
   enabled: true
@@ -123,18 +124,19 @@ compose file:
 ```yaml
 services:
   fips:
-    image: ghcr.io/jmcorgan/fips:latest
+    image: ${FIPS_IMAGE:?set FIPS_IMAGE to the pinned v0.6.0 image}
     restart: unless-stopped
     cap_add:
       - NET_ADMIN           # required for TUN interface
     devices:
       - /dev/net/tun        # TUN device access
     volumes:
-      - ./fips.yaml:/etc/fips/fips.yaml:ro
+      - ./fips-config:/etc/fips
+      - fips-run:/run/fips
     ports:
       - "2121:2121/udp"     # FIPS UDP transport
     healthcheck:
-      test: ["CMD", "fipsctl", "status"]
+      test: ["CMD", "fipsctl", "show", "status"]
       interval: 30s
       timeout: 5s
       start_period: 10s
@@ -156,12 +158,24 @@ services:
       HOME: /data
     volumes:
       - metiq-data:/data
+      - fips-run:/run/fips:ro
 
 volumes:
   metiq-data:
+  fips-run:
 ```
 
 ### Key Points
+
+- The core status socket is `/run/fips/control.sock`. In v0.6.0, TUN state,
+  name, and effective MTU come from `/run/fips/control-ipv6tun.sock`. The
+  mount shares only the runtime directory, not the key directory. Configure
+  the Metiq service with the numeric `fips` group ID from the daemon image
+  if it needs group access. Do not change permissions on live sockets.
+- Override the core endpoint with `fips.control_socket`. Metiq derives the
+  Unix adapter path from it; for nonstandard endpoints, set
+  `fips.ipv6_control_socket` explicitly. An adapter error does not change
+  the core lifecycle status used by transport selection.
 
 - **`network_mode: "service:fips"`** — metiqd shares the FIPS container's
   network stack. It sees `fips0`, can bind to `fd00::/8` addresses, and
@@ -183,7 +197,7 @@ Verify the mesh is working:
 
 ```bash
 # Check FIPS daemon status
-docker compose exec fips fipsctl status
+docker compose exec fips fipsctl show status
 
 # Check TUN interface
 docker compose exec fips ip addr show fips0
@@ -235,7 +249,7 @@ SELinux policy.
 1. Check firewall: UDP port 2121 must be open for inbound/outbound
 2. Verify static peers in `fips.yaml` are correct and reachable
 3. Check FIPS logs: `docker compose logs fips`
-4. Verify mesh connectivity: `docker compose exec fips fipsctl peers`
+4. Verify mesh connectivity: `docker compose exec fips fipsctl show peers`
 
 ### FIPS sends fail, relay fallback works
 
@@ -264,7 +278,7 @@ namespace using Linux network namespaces directly:
 ip netns add agent-mesh
 
 # Start FIPS daemon in the namespace
-ip netns exec agent-mesh fipsd --config /etc/fips/fips.yaml &
+ip netns exec agent-mesh fips --config /etc/fips/fips.yaml &
 
 # Start metiqd in the same namespace
 ip netns exec agent-mesh metiqd &
@@ -276,9 +290,10 @@ naturally, and the `fips0` TUN interface will be visible to both processes.
 ## Security Notes
 
 - The FIPS listener binds to the agent's own `fd00::/8` address, not `[::]`.
-  This prevents arbitrary IPv6 hosts from injecting messages.
+  Binding a destination address does not by itself restrict packets to the
+  FIPS interface; use deployment-level ingress restrictions where required.
 - Over FIPS paths, NIP-44 encryption is NOT applied. Instead, messages are
   protected by FSP end-to-end encryption (Noise XK) and FMP hop-by-hop
   encryption (Noise IK) — two layers of transport encryption.
-- The `nsec` must be protected. In Docker, use secrets or environment
-  variable injection rather than baking it into config files.
+- Protect the agent key and the daemon's `fips.key`. Do not bake either into
+  an image or share FIPS's configuration directory with the Metiq container.

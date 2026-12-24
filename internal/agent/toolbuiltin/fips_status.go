@@ -152,19 +152,20 @@ func FIPSStatusTool(opts FIPSStatusOpts) func(context.Context, map[string]any) (
 // FIPSHealthInfo is the JSON-friendly summary of FIPS mesh health,
 // suitable for inclusion in the status.get response.
 type FIPSHealthInfo struct {
-	Enabled            bool   `json:"enabled"`
-	TransportListening bool   `json:"transport_listening"`
-	TransportAddr      string `json:"transport_addr,omitempty"`
-	ControlListening   bool   `json:"control_listening"`
-	ControlAddr        string `json:"control_addr,omitempty"`
-	ActiveConnections  int    `json:"active_connections"`
-	Preference         string `json:"preference,omitempty"`
-	FIPSPeerCount      int    `json:"fips_peer_count"`
+	Enabled            bool               `json:"enabled"`
+	TransportListening bool               `json:"transport_listening"`
+	TransportAddr      string             `json:"transport_addr,omitempty"`
+	ControlListening   bool               `json:"control_listening"`
+	ControlAddr        string             `json:"control_addr,omitempty"`
+	ActiveConnections  int                `json:"active_connections"`
+	Preference         string             `json:"preference,omitempty"`
+	FIPSPeerCount      int                `json:"fips_peer_count"`
+	Observability      *FIPSObservability `json:"observability,omitempty"`
 }
 
 // BuildFIPSHealthInfo constructs FIPSHealthInfo from the same providers used
 // by the fips_status tool. Returns nil if FIPS is not enabled.
-func BuildFIPSHealthInfo(opts FIPSStatusOpts) *FIPSHealthInfo {
+func BuildFIPSHealthInfo(ctx context.Context, opts FIPSStatusOpts) *FIPSHealthInfo {
 	if opts.Transport == nil && opts.Control == nil && opts.Selector == nil && opts.Observability == nil {
 		return nil
 	}
@@ -194,6 +195,9 @@ func BuildFIPSHealthInfo(opts FIPSStatusOpts) *FIPSHealthInfo {
 	}
 	if opts.Peers != nil {
 		info.FIPSPeerCount = len(opts.Peers())
+	}
+	if opts.Observability != nil {
+		info.Observability = opts.Observability(ctx)
 	}
 
 	return info

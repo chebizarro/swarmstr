@@ -125,14 +125,14 @@ func TestFIPSStatusTool_TransportOnly(t *testing.T) {
 }
 
 func TestBuildFIPSHealthInfo_Nil(t *testing.T) {
-	info := BuildFIPSHealthInfo(FIPSStatusOpts{})
+	info := BuildFIPSHealthInfo(t.Context(), FIPSStatusOpts{})
 	if info != nil {
 		t.Error("expected nil when no providers set")
 	}
 }
 
 func TestBuildFIPSHealthInfo_Full(t *testing.T) {
-	info := BuildFIPSHealthInfo(FIPSStatusOpts{
+	info := BuildFIPSHealthInfo(t.Context(), FIPSStatusOpts{
 		Transport: func() *FIPSTransportHealth {
 			return &FIPSTransportHealth{
 				Listening:         true,
@@ -148,6 +148,9 @@ func TestBuildFIPSHealthInfo_Full(t *testing.T) {
 		},
 		Peers: func() []FIPSPeerHealth {
 			return []FIPSPeerHealth{{Name: "A", Pubkey: "aa"}, {Name: "B", Pubkey: "bb"}}
+		},
+		Observability: func(context.Context) *FIPSObservability {
+			return &FIPSObservability{DaemonState: "running", IPv6Adapter: "permission-denied"}
 		},
 	})
 
@@ -168,6 +171,9 @@ func TestBuildFIPSHealthInfo_Full(t *testing.T) {
 	}
 	if info.Preference != "relay-first" {
 		t.Errorf("preference = %q, want relay-first", info.Preference)
+	}
+	if got := info.Observability; got == nil || got.DaemonState != "running" || got.IPv6Adapter != "permission-denied" {
+		t.Fatalf("observability = %+v, want running core and denied IPv6 adapter", got)
 	}
 	if info.FIPSPeerCount != 2 {
 		t.Errorf("fips_peer_count = %d, want 2", info.FIPSPeerCount)
