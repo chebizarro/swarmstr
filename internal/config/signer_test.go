@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	nostr "fiatjaf.com/nostr"
+
 	"fiatjaf.com/nostr/nip19"
+	internalnip46 "metiq/internal/nostr/nip46"
 )
 
 // testHexKey is a valid 64-char hex private key for testing.
@@ -303,4 +306,23 @@ func TestResolveNIP46ClientKeyRejectsMissingFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected missing client key file to fail")
 	}
+}
+
+func TestAgentSignerPermissionsScopeUnattendedKinds(t *testing.T) {
+	raw := agentSignerPermissions()
+	perms, err := internalnip46.ParsePermissions(raw)
+	if err != nil {
+		t.Fatalf("parse %q: %v", raw, err)
+	}
+	// Signers such as Grotto pre-grant only kind-scoped tokens at pairing.
+	for _, kind := range agentSignerKinds {
+		token := fmt.Sprintf("sign_event:%d", kind)
+		if !strings.Contains(","+perms.String()+",", ","+token+",") {
+			t.Errorf("perms %q missing %s", perms.String(), token)
+		}
+	}
+	if !perms.Allows(internalnip46.MethodSignEvent, nostr.KindTextNote) {
+		t.Error("bare sign_event dropped: tool-driven publishing would be refused")
+	}
+	t.Logf("perms: %s", perms.String())
 }

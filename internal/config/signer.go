@@ -15,6 +15,7 @@ import (
 	"fiatjaf.com/nostr/keyer"
 	"fiatjaf.com/nostr/nip19"
 
+	"metiq/internal/nostr/events"
 	internalnip46 "metiq/internal/nostr/nip46"
 
 	"metiq/internal/nostr/relaypool"
@@ -158,7 +159,7 @@ func ResolveSigner(ctx context.Context, cfg BootstrapConfig, pool *relaypool.Poo
 		if err != nil {
 			return nil, fmt.Errorf("resolve bunker client key: %w", err)
 		}
-		permissions, err := internalnip46.ParsePermissions("sign_event,nip04_encrypt,nip04_decrypt,nip44_encrypt,nip44_decrypt")
+		permissions, err := internalnip46.ParsePermissions(agentSignerPermissions())
 		if err != nil {
 			return nil, err
 		}
@@ -284,4 +285,32 @@ func KeypairFromHex(hexKey string) (nsec, npub string, err error) {
 	sk := nostr.SecretKey(skArr)
 	pk := sk.Public()
 	return nip19.EncodeNsec(skArr), nip19.EncodeNpub(pk), nil
+}
+
+// agentSignerKinds are the event kinds the daemon signs on its own, without a
+// user in the loop: relay-persisted state and config, relay lists, NIP-17 DM
+// seals, status, the capability advert and relay/HTTP auth. Requesting them as
+// kind-scoped sign_event permissions lets a signer grant them at pairing
+// (Grotto only pre-grants sign_event:<kind>); otherwise each one is an
+// approval prompt, and time-bounded flows such as desktop device pairing fail.
+var agentSignerKinds = []nostr.Kind{
+	nostr.Kind(events.KindAppData),          // 30078 state, config and transcript docs
+	nostr.KindRelayListMetadata,             // 10002 NIP-65 relay list
+	nostr.Kind(10050),                       // NIP-17 DM relay list
+	nostr.Kind(events.KindSeal),             // 13 NIP-17 seal
+	nostr.Kind(30315),                       // NIP-38 user status
+	nostr.Kind(events.CAS_AGENT_CAPABILITY), // capability advert
+	nostr.KindClientAuthentication,          // 22242 NIP-42 relay AUTH
+	nostr.Kind(27235),                       // NIP-98 HTTP auth
+}
+
+// agentSignerPermissions is the NIP-46 perms request for the agent daemon.
+// Bare sign_event stays so tool-driven publishing of other kinds still reaches
+// the signer, which may prompt for it.
+func agentSignerPermissions() string {
+	perms := []string{"sign_event", "nip04_encrypt", "nip04_decrypt", "nip44_encrypt", "nip44_decrypt"}
+	for _, kind := range agentSignerKinds {
+		perms = append(perms, fmt.Sprintf("sign_event:%d", kind))
+	}
+	return strings.Join(perms, ",")
 }
