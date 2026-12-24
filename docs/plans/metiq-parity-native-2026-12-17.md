@@ -5,7 +5,8 @@ Bring Metiq (swarmstr, Go daemon `metiqd` + CLI `metiq`) back to parity with the
 
 ## User decisions (Phase 1.5)
 - **Baseline:** pull all references to latest.
-  - Pulled: claude-code `dc2e70d` (2026-12-17), codex `3acc7769ec5` (2026-12-18), fips `d4555487` (v0.6.0, 2026-12-18).
+  - Pulled: claude-code `dc2e70d` (2026-12-17), codex `3acc7769ec5` (2026-12-18).
+  - FIPS comparison baseline: published `v0.6.0`, peeled commit `adff28a104951e4aa68809ae07cf960a15831183` (2026-12-21); see `docs/parity/baseline.json` for the annotated tag object and tree blobs. Historical only: the December 18 snapshot used `d4555487` (`0.6.0-dev`).
   - openclaw *(refreshed 2026-12-18)*: `/Users/bizarro/Documents/Dev/openclaw` is now a shallow clone of `github.com/openclaw/openclaw` at `6462ce248aba93d1c858816d05a02969c28e2b1c` (2026-12-18). It has no history, so comparisons are by content. The first pass used `a06612710e6` (2026-10-08); the "Delta refresh" notes throughout this plan record what changed.
   - nips *(refreshed)*: local `master` at `5478be7` is upstream through `6de9d24` (2026-12-16), plus the local NIP-BRO-01 commit on top. Every NIP commit this plan cites is present.
   - hermes-agent-main is a zip extract with no git SHA.
@@ -61,7 +62,7 @@ The August plan (`docs/plans/parity-plan-2026-08-31.md`, 29/29) delivered durabl
 - The December audit first used openclaw `a06612710e6` (2026-10-08), then re-audited against `6462ce248` (2026-12-18). The current comparison point is `6462ce248`.
 - Codex `3acc7769ec5`.
 - Claude Code `dc2e70d`. That checkout has public docs, plugins and changelog only, no runtime source, so claude-code comparisons rest on hook names, plugin formats and the changelog.
-- FIPS `d4555487`, the recorded v0.6.0 candidate.
+- FIPS `v0.6.0` at `adff28a104951e4aa68809ae07cf960a15831183`, the published comparison baseline, not a live interoperability result.
 - nostrc `f6b9e0995`.
 - Hermes: a ZIP with no commit.
 - NIPs: `5478be7` (upstream through `6de9d24`), with the local NIP-BRO-01 commit kept separate.
@@ -881,7 +882,7 @@ Coverage per NIP:
   - Compatibility changes to emitted events need a read-before-write rollout, with fixtures for both old and new shapes.
 
 **5.3 FIPS sidecar v0.6.0.**
-- **CI pin and artifacts.** Upgrade `.github/workflows/fips-real-daemon.yml:20-21` (currently `80f8f965…`, the v0.5.0 era) to the verified v0.6.0 commit. Fix the `target/release` binary copy paths (`:90-95`) for the actual split-crate outputs.
+- **CI pin and artifacts.** The only remaining executable old FIPS pin is `.github/workflows/fips-real-daemon.yml` (`FIPS_REF: 80f8f965aa872296edbce84ade9949ece2596602`), a temporary v0.5-era compatibility pin also documented in `testing/fips/real-daemon/README.md`. Switch it to the peeled `v0.6.0` commit in `docs/parity/baseline.json` only when 5.3 lands the matching build and fixture changes atomically. Fix the `target/release` binary copy paths (`:90-95`) for the actual split-crate outputs. Prior CI results apply only to the old pin; they do not qualify v0.6.0.
 - **Fixture identities:**
   - Move test identities out of YAML (`testing/fips/real-daemon/configs/node-{a,b}.yaml:3` set `nsec:`, which v0.6 refuses at start) into per-node persistent `fips.key` files with `node.identity.persistent: true`.
   - Write the key files to test-owned private directories.
