@@ -2,6 +2,7 @@ package nip46
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/keyer"
 	"fiatjaf.com/nostr/nip04"
+	"fiatjaf.com/nostr/nip44"
 )
 
 type localKeyer struct {
@@ -366,5 +368,57 @@ func TestServerRejectsUnsignedAndDuplicateEvents(t *testing.T) {
 	bad := nostr.Event{Kind: Kind, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", handler.sk.Public().Hex()}}, Content: "bad"}
 	if _, _, err := server.HandleEvent(ctx, bad); err == nil {
 		t.Fatal("accepted unsigned request")
+	}
+}
+
+// Grotto (nostrc) rejects "params":null before it can answer, so a parameterless
+// get_public_key or switch_relays must still send an empty array.
+func TestRequestsAlwaysEncodeParamsAsArray(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handler := newLocalKeyer(nostr.Generate())
+	user := newLocalKeyer(nostr.Generate())
+	server, err := NewServer(ctx, ServerOptions{
+		Handler: handler, User: user, Relays: []string{"wss://relay.example"},
+		AuthorizeConnect: func(_ context.Context, _ nostr.PubKey, _ string, requested PermissionSet, _ ClientMetadata) (PermissionSet, error) {
+			return requested, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := newLoopTransport(server)
+	clientKey := nostr.Generate()
+	client, err := ConnectBunker(ctx, clientKey, "bunker://"+handler.sk.Public().Hex()+"?relay=wss%3A%2F%2Frelay.example", transport, PermissionSet{}, ClientMetadata{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	conversation, err := nip44.GenerateConversationKey(handler.sk.Public(), clientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport.mu.Lock()
+	published := append([]nostr.Event(nil), transport.published...)
+	transport.mu.Unlock()
+	methods := map[string]bool{}
+	for _, event := range published {
+		plain, err := nip44.Decrypt(event.Content, conversation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(plain), &raw); err != nil {
+			t.Fatal(err)
+		}
+		var method string
+		_ = json.Unmarshal(raw["method"], &method)
+		methods[method] = true
+		if params := string(raw["params"]); params == "" || params[0] != '[' {
+			t.Fatalf("%s request params = %s, want a JSON array: %s", method, params, plain)
+		}
+	}
+	if !methods[MethodGetPublicKey] || !methods[MethodSwitchRelays] {
+		t.Fatalf("parameterless methods not exercised: %v", methods)
 	}
 }

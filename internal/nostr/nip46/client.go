@@ -335,6 +335,11 @@ func (c *Client) RPC(ctx context.Context, method string, params []string) (strin
 		return "", fmt.Errorf("generate NIP-46 request id: %w", err)
 	}
 	id := hex.EncodeToString(idBytes)
+	// NIP-46 params is always an array of strings. A nil slice would encode
+	// as null, which strict signers (Grotto) cannot parse and drop unanswered.
+	if params == nil {
+		params = []string{}
+	}
 	payload, err := encodeJSON(Request{ID: id, Method: method, Params: params})
 	if err != nil {
 		return "", err
