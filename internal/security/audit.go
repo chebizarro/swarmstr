@@ -121,7 +121,7 @@ func Audit(opts AuditOptions) AuditReport {
 	findings = append(findings, auditPluginIntegrity(opts.PluginPaths)...)
 	findings = append(findings, auditPluginSafety(opts.PluginPaths)...)
 
-	findings = append(findings, checkStateDocEncryption(bs, opts.ConfigDoc)...)
+	findings = append(findings, checkStateDocEncryption(opts.ConfigDoc)...)
 	findings = append(findings, checkPublishGuardPolicy(bs, opts.ConfigDoc)...)
 	findings = append(findings, checkSandboxNopDriver(bs, opts.ConfigDoc)...)
 	findings = append(findings, checkDockerSandboxHardening(bs, opts.ConfigDoc)...)
@@ -475,7 +475,7 @@ func checkE2EChannelPolicy(cfg state.ConfigDoc) []Finding {
 	return findings
 }
 
-func checkStateDocEncryption(bs map[string]any, cfg *state.ConfigDoc) []Finding {
+func checkStateDocEncryption(cfg *state.ConfigDoc) []Finding {
 	if cfg != nil {
 		if cfg.StorageEncryptEnabled() {
 			return nil
@@ -488,17 +488,11 @@ func checkStateDocEncryption(bs map[string]any, cfg *state.ConfigDoc) []Finding 
 				"Legacy plaintext docs remain readable for migration and will be re-encrypted on the next write.",
 		}}
 	}
-	enabled, _ := bs["enable_nip44"].(bool)
-	message := "Runtime storage encryption could not be verified without a live config document"
-	if !enabled {
-		message = "Runtime storage encryption could not be verified and bootstrap NIP-44 transport encryption is disabled"
-	}
 	return []Finding{{
-		CheckID:  "nip44-disabled",
-		Severity: SeverityWarn,
-		Message:  message,
-		Remediation: "Verify storage.encrypt: true in runtime config. " +
-			"bootstrap enable_nip44 protects DM/control transport, not relay-persisted state docs.",
+		CheckID:     "nip44-disabled",
+		Severity:    SeverityWarn,
+		Message:     "Runtime storage encryption could not be verified without a live config document",
+		Remediation: "Verify storage.encrypt: true in runtime config.",
 	}}
 }
 

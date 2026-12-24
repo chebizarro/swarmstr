@@ -72,8 +72,9 @@ Nostr configuration is split between the **bootstrap config** (local file, start
 | `private_key` | string | nsec or hex private key |
 | `relays` | string[] | Nostr relay WebSocket URLs |
 | `signer_url` | string | Alternative: bunker URL or env:// reference |
-| `enable_nip44` | bool | Enable NIP-44 encryption (recommended) |
-| `enable_nip17` | bool | Enable NIP-17 gift-wrapped DMs |
+| `enable_legacy_nip04` | bool | Also accept and send legacy NIP-04 DMs (off by default) |
+
+NIP-17 gift-wrapped, NIP-44-encrypted DMs are always enabled; there is no switch to turn them off.
 
 ### Runtime config (ConfigDoc)
 

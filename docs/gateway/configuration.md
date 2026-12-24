@@ -47,8 +47,6 @@ Default location: `~/.metiq/bootstrap.json` (override with the `--bootstrap` fla
   "admin_token": "${METIQ_ADMIN_TOKEN}",
   "gateway_ws_listen_addr": "127.0.0.1:18789",
   "gateway_ws_token": "${METIQ_GATEWAY_TOKEN}",
-  "enable_nip44": true,           // NIP-44 encrypted DMs (recommended)
-  "enable_nip17": true,           // NIP-17 gift-wrapped DMs
 
   "model_context_overrides": {    // Optional: override context window sizes
     "lemmy-local/": 8192,         // Pattern matches model ID prefixes (case-insensitive)

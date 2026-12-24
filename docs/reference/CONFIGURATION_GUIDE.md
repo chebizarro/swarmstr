@@ -57,10 +57,8 @@ The `bootstrap.json` file contains startup configuration loaded **before** conne
   "control_signer_url": "bunker://...",
   "control_target_pubkey": "npub1... or hex",
   
-  // === Encryption ===
-  "enable_nip44": true,
-  "enable_nip17": true,
-  "enable_ai_hub_kinds": false,
+  // DMs always use NIP-17 gift wraps (NIP-44 encrypted); legacy NIP-04 is
+  // opt-in via "enable_legacy_nip04": true.
   
   // === Config/Transcript Kinds (NIP-78 KindAppData) ===
   "state_kind": 30078,

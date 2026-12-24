@@ -47,7 +47,7 @@ func TestAuditStateDocEncryptionDisabledFinding(t *testing.T) {
 func TestAuditStateDocEncryptionUnknownWithoutConfigDoc(t *testing.T) {
 	tmpDir := t.TempDir()
 	bootstrapPath := filepath.Join(tmpDir, "bootstrap.json")
-	if err := os.WriteFile(bootstrapPath, []byte(`{"enable_nip44":true}`), 0o600); err != nil {
+	if err := os.WriteFile(bootstrapPath, []byte(`{"relays":["wss://relay.example"]}`), 0o600); err != nil {
 		t.Fatalf("WriteFile bootstrap: %v", err)
 	}
 	report := Audit(AuditOptions{BootstrapPath: bootstrapPath})

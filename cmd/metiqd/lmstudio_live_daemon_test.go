@@ -969,9 +969,7 @@ func newLiveDaemonHarnessCustom(t *testing.T, relayURL, model string, opts liveD
   "private_key": %q,
   "relays": [%q],
   "admin_listen_addr": %q,
-  "admin_token": %q,
-  "enable_nip17": false,
-  "enable_nip44": false
+  "admin_token": %q
 }
 `, privateKey, relayURL, adminAddr, token)
 	if err := os.WriteFile(bootstrapPath, []byte(bootstrap), 0o644); err != nil {
