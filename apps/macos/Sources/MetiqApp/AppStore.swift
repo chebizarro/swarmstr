@@ -4,6 +4,7 @@ import Observation
 import MetiqKit
 
 @MainActor @Observable final class AppStore {
+    private(set) var profilesLoaded = false
     private(set) var profiles: [NativeProfile] = []
     private(set) var profileID: UUID?
     private(set) var contexts: [UUID: DaemonContext] = [:]
@@ -51,6 +52,7 @@ import MetiqKit
         monitor?.start(queue: DispatchQueue(label: "org.metiq.desktop.network"))
         startup = Task { [weak self] in
             guard let self else { return }
+            defer { profilesLoaded = true }
             do {
                 let rows = try await service.store.list()
                 guard !quitting else { return }
@@ -58,7 +60,7 @@ import MetiqKit
                 if let defaults {
                     offlineChoices = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, DesktopStorageLifecycle.enabled(for: $0, defaults: defaults)) })
                 }
-                if profileID == nil, let saved = defaults?.string(forKey: Self.selectionKey),
+                if integration?.receivedLink != true, profileID == nil, let saved = defaults?.string(forKey: Self.selectionKey),
                    let id = UUID(uuidString: saved) { activate(id) }
             } catch {
                 guard !quitting else { return }
@@ -72,6 +74,17 @@ import MetiqKit
         for context in contexts.values { context.networkChanged() }
     }
 
+    func navigationContext(_ id: UUID) -> DaemonContext? {
+        if let existing = contexts[id] { return existing }
+        guard !quitting, !pairing, let profile = profiles.first(where: { $0.id == id }) else { return nil }
+        let context = DaemonContext(profile: profile, delay: delay, connect: connect, cache: lifecycle(profile))
+        context.navigationOnly = true
+        context.integration = integration
+        contexts[id] = context
+        context.start()
+        return context
+    }
+
     @discardableResult func activate(_ id: UUID) -> DaemonContext? {
         guard !quitting, !pairing, let profile = profiles.first(where: { $0.id == id }) else { return nil }
         let context = contexts[id] ?? DaemonContext(profile: profile, delay: delay, connect: connect, cache: lifecycle(profile))
@@ -82,6 +95,7 @@ import MetiqKit
             defaults?.set(id.uuidString.lowercased(), forKey: Self.selectionKey)
             identity.select(service.vault(profile) as? any ManagedDeviceVault)
         }
+        context.navigationOnly = false
         context.start()
         return context
     }

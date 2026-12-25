@@ -84,7 +84,7 @@ extension GatewayConnection: OperatorConnection {}
     private var quitting = false
     private(set) var outboxRows: [DesktopOutbox.Row] = []
     private(set) var durableComposer = false
-    @ObservationIgnored private var sessionsReconciled = false
+    private(set) var sessionsReconciled = false
     @ObservationIgnored private var outboxRunning = false
     @ObservationIgnored private var outboxDirty = false
     @ObservationIgnored private var outboxReconcile = false
@@ -95,14 +95,16 @@ extension GatewayConnection: OperatorConnection {}
 
     var outbox: DesktopOutbox? { cache?.outbox }
 
-    func outboxChanged() async {
+    func outboxChanged(explicitSend: Bool = false) async {
         guard let outbox, let rows = try? await outbox.rows(), self.outbox === outbox else { return }
         outboxRows = rows
-        refreshOutbox()
+        refreshOutbox(explicitSend: explicitSend)
     }
 
-    func refreshOutbox(reconcile: Bool = false) {
-        guard !restartPaused, durableComposer, sessionsReconciled, let outbox, let owner, let fence, let device = owner.pairedDeviceID else { return }
+    var navigationOnly = false
+
+    func refreshOutbox(reconcile: Bool = false, explicitSend: Bool = false) {
+        guard (!navigationOnly || explicitSend), !restartPaused, durableComposer, sessionsReconciled, let outbox, let owner, let fence, let device = owner.pairedDeviceID else { return }
         outboxDirty = true
         outboxReconcile = outboxReconcile || reconcile
         if outboxRunning { return }
@@ -541,7 +543,7 @@ extension GatewayConnection: OperatorConnection {}
         guard let owner, let fence else { return [] }
         let result = try? await owner.call(DesktopContract.Method.method_agents_list.rawValue, params: .object([:]))
         guard self.fence == fence else { return [] }
-        return Set(result?["agents"]?.array?.compactMap { $0["id"]?.string } ?? []).sorted()
+        return Set(result?["agents"]?.array?.compactMap { $0["agent_id"]?.string } ?? []).sorted()
     }
 
     func surfaceCall(_ rpc: SurfaceRPC, params: [String: JSONValue], fence: Fence, preserveRejection: Bool = false) async throws -> JSONValue {

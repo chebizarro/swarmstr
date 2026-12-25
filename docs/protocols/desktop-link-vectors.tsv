@@ -1,0 +1,25 @@
+# expected section[:session] or reject, tab, raw link
+chat	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat
+chat:agent:main:one	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=ch%61t&session=agent%3Amain%3Aone
+settings	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=settings
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=unknown
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=ch%2561t
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&session=a%252Fb
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&%73ection=chat
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&token=x
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&action=send
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&session=https%3A%2F%2Flocalhost
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=settings&session=x
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat#fragment
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=%00chat
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=ch%a
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&session=a%00b
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+reject	metiq://open/?profile=12345678-abcd-4111-8111-123456789abc&section=chat
+reject	metiq://user@open?profile=12345678-abcd-4111-8111-123456789abc&section=chat
+reject	metiq://open:80?profile=12345678-abcd-4111-8111-123456789abc&section=chat
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&session=https:localhost
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&session=127.0.0.1%3A9999
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&session=nsec1redacted
+reject	metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&session=ncryptsec1redacted

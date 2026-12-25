@@ -44,6 +44,11 @@ import OSLog
         store?.start()
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.count == 1, let url = urls.first else { return }
+        integration.openLink(url.absoluteString)
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) { integration.refreshLogin() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows visible: Bool) -> Bool {
         if !visible, let open = integration.openWindow { open(); return false }
@@ -53,6 +58,7 @@ import OSLog
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        integration.stopHotkey()
         guard let store else { return .terminateNow }
         guard !terminating else { return .terminateLater }
         terminating = true
@@ -96,7 +102,6 @@ struct DesktopApp: App {
             Button("Open Metiq") { activate("main") }
             if OSIntegration.allows(.feature_quick_entry) {
                 Button("Quick Entry") {
-                    activate("main")
                     delegate.integration.openQuickEntry()
                 }.disabled(context?.availability(.feature_history) != .available)
             }

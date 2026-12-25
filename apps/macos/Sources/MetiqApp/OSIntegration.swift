@@ -80,7 +80,37 @@ enum DesktopIcon: String {
     private(set) var loginStatus = SMAppService.Status.notRegistered
     private(set) var settingsMessage: String?
     @ObservationIgnored var openWindow: (() -> Void)?
+    struct LinkRequest: Equatable {
+        let id = UUID()
+        let link: DesktopLink?
+    }
+    private(set) var linkRequest: LinkRequest?
+    private(set) var receivedLink = false
+    private(set) var hotkeyDigit = 0
+    private(set) var hotkeyStatus: String?
+    @ObservationIgnored private lazy var hotkey = DesktopHotkey { [weak self] in self?.openQuickEntry() }
     private(set) var quickEntry = false
+
+    func openLink(_ raw: String) {
+        guard Self.allows(.feature_deep_links) else { return }
+        receivedLink = true
+        linkRequest = LinkRequest(link: DesktopLink(raw))
+        NSApp.activate()
+        openWindow?()
+    }
+
+    func finishLink(_ id: UUID) {
+        if linkRequest?.id == id { linkRequest = nil }
+    }
+
+    func configureHotkey(_ digit: Int) {
+        guard Self.allows(.feature_quick_entry) else { return }
+        hotkeyDigit = (0...9).contains(digit) ? digit : 0
+        UserDefaults.standard.set(hotkeyDigit, forKey: "QuickEntryGlobalDigit")
+        hotkeyStatus = hotkey.configure(hotkeyDigit)
+    }
+
+    func stopHotkey() { hotkey.stop() }
     private(set) var pending: NotificationRoute?
     private(set) var revision = UUID()
     private var center: UNUserNotificationCenter? {
@@ -94,6 +124,7 @@ enum DesktopIcon: String {
 
     func start() {
         refreshLogin()
+        configureHotkey(UserDefaults.standard.integer(forKey: "QuickEntryGlobalDigit"))
         guard Self.allows(.feature_notification_routing), let center else { return }
         center.delegate = self
         center.setNotificationCategories(Set(NotificationRoute.Section.allCategories))
@@ -147,6 +178,8 @@ enum DesktopIcon: String {
         pending = nil
         quickEntry = true
         revision = UUID()
+        NSApp.activate()
+        openWindow?()
     }
 
     func takeQuickEntry() -> Bool {

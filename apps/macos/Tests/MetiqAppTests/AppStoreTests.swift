@@ -563,6 +563,25 @@ private actor RetryDial {
         #expect(FeatureAvailability(.feature_legacy_composer, grant: readOnly.grant) == .denied)
     }
 
+    @Test func PaletteDestinationsNeverWrite() async throws {
+        let client = try FakeConnection(sessionRows: [.object(["key": .string("bound"), "agentId": .string("alpha")])])
+        let (app, context, workspace) = try await makeStore(client)
+        try await until { context.sessionsReconciled }
+        let routes = DesktopContract.Route.allCases.map { PaletteRow(label: $0.rawValue, profile: nil, destination: .init($0)) }
+        let rows = routes + [
+            .init(label: "Daemon", profile: context.profile.id, destination: .init(.route_overview)),
+            .init(label: "Agent", profile: context.profile.id, destination: .init(session: "bound")),
+            .init(label: "Session", profile: context.profile.id, destination: .init(session: "bound"))
+        ]
+        for row in rows {
+            row.select(in: workspace, context: app.navigationContext)
+            #expect(workspace.destination == row.destination)
+        }
+        try await until { workspace.history != nil }
+        #expect(await client.writes.isEmpty)
+        _ = await app.shutdown()
+    }
+
     private static func watch(_ check: @MainActor @Sendable () -> Bool) async {
         while !Task.isCancelled {
             let change = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))

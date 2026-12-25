@@ -44,6 +44,14 @@ struct ProfileSettings: View {
                     Task { await service.call(operation) }
                 }.disabled(service.busy || store.quitting || (serviceAction != .status && service.lastResult?.state == nil))
             }
+            Section("Quick Entry") {
+                Picker("Global Shortcut", selection: Binding(get: { integration.hotkeyDigit }, set: integration.configureHotkey)) {
+                    Text("Off").tag(0)
+                    ForEach(1...9, id: \.self) { Text("⌘⌥⇧\($0)").tag($0) }
+                }
+                Text(integration.hotkeyStatus ?? "Use ⌘⇧J or the Quick Entry menu command in Metiq.")
+                    .foregroundStyle(.secondary)
+            }
             Section("Background") {
                 Text("Closing windows keeps the connection active. Quit Metiq from the menu bar to disconnect.")
                 OSIntegrationSettings(integration: integration)
