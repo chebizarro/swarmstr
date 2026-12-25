@@ -24,21 +24,21 @@ internal static class TasksContract
     {
         if (context.Connection != owner || context.Status != "ready" || !Allows(owner, Edit, "tasks.update"))
             throw new GatewayException("denied");
-        var id = snapshot.Text("task_id") ?? throw new GatewayException("protocol");
+        var id = snapshot.String("task_id") ?? throw new GatewayException("protocol");
         var revision = snapshot.GetProperty("revision");
         var changes = new Dictionary<string, string>();
-        if (snapshot.Text("title") != title) changes.Add("title", title);
-        if (snapshot.Text("instructions") != instructions) changes.Add("instructions", instructions);
+        if (snapshot.String("title") != title) changes.Add("title", title);
+        if (snapshot.String("instructions") != instructions) changes.Add("instructions", instructions);
         if (changes.Count == 0) return "applied";
         if (context.Storage is not { Enabled: true } storage)
         {
             await Call(owner, Edit, "tasks.update", new { task_id = id, expected_revision = revision, changes }, cancel);
             return "applied";
         }
-        if (owner.PairedDeviceId is not { } device) throw new GatewayException("closed");
+        if (owner.PairedDeviceId is null) throw new GatewayException("closed");
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var payload = JsonSerializer.SerializeToElement(changes);
-        var edit = await storage.UsePendingEditsAsync(device, edits =>
+        var edit = await storage.StageTaskEditAsync(owner, edits =>
             edits.Save(new(id), revision, JsonSerializer.SerializeToElement(
                 changes.Keys.ToDictionary(key => key, key => snapshot.TryGetProperty(key, out var value) ? value : JsonSerializer.SerializeToElement<object?>(null))), payload, now));
         cancel.ThrowIfCancellationRequested();

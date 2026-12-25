@@ -102,7 +102,7 @@ internal sealed class TasksPage : IDisposable
         try { await action(); }
         catch (GatewayException ex) { if (Current) status.Text = ex.IsPermissionDenial || ex.Code == "denied" ? "The daemon denied access." : "Could not confirm the operation. Refresh before trying again."; }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-        catch (Exception ex) when (ex is InvalidOperationException or JsonException or IOException or Microsoft.Data.Sqlite.SqliteException)
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or JsonException or IOException or Microsoft.Data.Sqlite.SqliteException)
         { if (Current) status.Text = "The task data or local edit could not be read."; }
         finally
         {
@@ -220,13 +220,13 @@ internal sealed class TasksPage : IDisposable
         result.Children.Add(Label($"{task.Text("title")} · {state}\n{task.Text("instructions")}"));
         result.Children.Add(Label("Agent: " + (task.Text("assigned_agent") ?? "Unassigned")));
         result.Children.Add(Label("Dependencies: " + string.Join(", ", Items(task, "dependencies").Select(d => d.GetString()))));
-        result.Children.Add(Label("Authority: " + (task.At("authority").Text("mode") ?? "Not specified")));
+        result.Children.Add(Label("Authority: " + (task.At("authority").Text("autonomy_mode") ?? "Not specified")));
         foreach (var run in Items(detail, "runs")) result.Children.Add(Label($"{run.Text("run_id")} · {run.Text("status")}"));
         if (task.Text("plan_id") is { Length: > 0 } planId && Allows(TasksContract.Plans, "plans.get"))
             result.Children.Add(Button("View plan", () => { plan = planId; tab.SelectedIndex = 1; }));
         if (task.Text("session_id") is { Length: > 0 } session && Allows(TasksContract.Boards, "board.get"))
             result.Children.Add(Button("View board", () => { board = session; tab.SelectedIndex = 3; }));
-        if ((state is "pending" or "planned" or "ready" or "blocked") && Allows(TasksContract.Edit, "tasks.update"))
+        if ((state is "pending" or "planned" or "ready" or "blocked") && string.IsNullOrEmpty(task.Text("current_run_id")) && Allows(TasksContract.Edit, "tasks.update"))
             result.Children.Add(Button("Edit task…", () => _ = Edit(task)));
         if ((state is "pending" or "planned" or "ready" or "blocked" or "failed") && Allows(TasksContract.Actions, "tasks.resume"))
             result.Children.Add(Button("Resume task", () => Mutate(TasksContract.Actions, "tasks.resume", new { task_id = id })));
