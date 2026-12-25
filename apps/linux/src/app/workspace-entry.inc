@@ -283,3 +283,10 @@ static void hotkey_changed(AdwComboRow *row, GParamSpec *spec G_GNUC_UNUSED, Wor
     global_shortcut_configure(w->desktop->shortcut, adw_combo_row_get_selected(row));
     adw_action_row_set_subtitle(ADW_ACTION_ROW(row), global_shortcut_status(w->desktop->shortcut));
 }
+
+
+static void talk_hotkey_changed(AdwComboRow *row, GParamSpec *spec G_GNUC_UNUSED, WorkspaceWindow *w)
+{
+    global_shortcut_configure(w->desktop->talk_shortcut, adw_combo_row_get_selected(row));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(row), global_shortcut_status(w->desktop->talk_shortcut));
+}

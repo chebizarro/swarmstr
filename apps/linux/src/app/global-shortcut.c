@@ -12,9 +12,9 @@ struct GlobalShortcut {
     GApplication *app; /* cleared on shutdown; async operations own a ref to this state */
     GDBusConnection *bus;
     char *request, *session, *owner, *path;
-    guint response, activated, closed, watch, generation, refs;
+    guint response, activated, deactivated, closed, watch, generation, refs;
     int digit;
-    gboolean binding, active;
+    gboolean binding, active, talk, held;
     const char *status;
 };
 typedef struct { GlobalShortcut *state; guint generation; } Call;
@@ -54,6 +54,10 @@ static void reset(GlobalShortcut *s)
     s->generation++;
     unsubscribe(s, &s->response);
     unsubscribe(s, &s->activated);
+    unsubscribe(s, &s->deactivated);
+    if (s->held && s->app)
+        g_action_group_activate_action(G_ACTION_GROUP(s->app), "os-talk-ptt", g_variant_new_boolean(FALSE));
+    s->held = FALSE;
     unsubscribe(s, &s->closed);
     close_object(s, &s->request, REQUEST);
     close_object(s, &s->session, SESSION);
@@ -73,7 +77,7 @@ static void result(GlobalShortcut *s, const char *status)
 static void failed(GlobalShortcut *s)
 {
     reset(s);
-    result(s, FALLBACK);
+    result(s, s->talk ? "Global Talk shortcut was denied, is unavailable, or is in use. Hold F8 in Talk instead." : FALLBACK);
 }
 
 static void request_returned(GObject *source, GAsyncResult *res, gpointer data)
@@ -86,7 +90,7 @@ static void request_returned(GObject *source, GAsyncResult *res, gpointer data)
 }
 
 static void signal_activated(GDBusConnection *bus G_GNUC_UNUSED, const char *sender G_GNUC_UNUSED,
-    const char *path G_GNUC_UNUSED, const char *interface G_GNUC_UNUSED, const char *signal G_GNUC_UNUSED,
+    const char *path G_GNUC_UNUSED, const char *interface G_GNUC_UNUSED, const char *signal,
     GVariant *args, gpointer data)
 {
     GlobalShortcut *s = data;
@@ -94,8 +98,13 @@ static void signal_activated(GDBusConnection *bus G_GNUC_UNUSED, const char *sen
     const char *session, *id;
     g_variant_get_child(args, 0, "&o", &session);
     g_variant_get_child(args, 1, "&s", &id);
-    if (!strcmp(s->session, session) && !strcmp(id, "quick-entry"))
-        g_action_group_activate_action(G_ACTION_GROUP(s->app), "os-quick-entry", NULL);
+    if (g_strcmp0(s->session, session) || strcmp(id, s->talk ? "talk-ptt" : "quick-entry")) return;
+    if (s->talk) {
+        gboolean pressed = !strcmp(signal, "Activated");
+        if (pressed == s->held) return;
+        s->held = pressed;
+        g_action_group_activate_action(G_ACTION_GROUP(s->app), "os-talk-ptt", g_variant_new_boolean(pressed));
+    } else g_action_group_activate_action(G_ACTION_GROUP(s->app), "os-quick-entry", NULL);
 }
 
 static void session_closed(GDBusConnection *bus G_GNUC_UNUSED, const char *sender G_GNUC_UNUSED,
@@ -135,12 +144,13 @@ static void response(GDBusConnection *bus G_GNUC_UNUSED, const char *sender G_GN
     const char *id, *trigger = NULL;
     if (!bindings || g_variant_n_children(bindings) != 1) { failed(s); return; }
     g_variant_get_child(bindings, 0, "(&s@a{sv})", &id, &props);
-    if (strcmp(id, "quick-entry") || !g_variant_lookup(props, "trigger_description", "&s", &trigger) || !*trigger) {
+    if (strcmp(id, s->talk ? "talk-ptt" : "quick-entry") || !g_variant_lookup(props, "trigger_description", "&s", &trigger) || !*trigger) {
         failed(s);
         return;
     }
     s->active = TRUE;
-    result(s, "Global shortcut is active. Check your desktop shortcut settings for the assigned keys.");
+    result(s, s->talk ? "Hold the assigned shortcut to speak in an open Talk session." :
+                       "Global shortcut is active. Check your desktop shortcut settings for the assigned keys.");
 }
 
 static void request(GlobalShortcut *s, gboolean bind)
@@ -165,10 +175,10 @@ static void request(GlobalShortcut *s, gboolean bind)
         GVariantBuilder shortcuts, props;
         g_variant_builder_init(&shortcuts, G_VARIANT_TYPE("a(sa{sv})"));
         g_variant_builder_init(&props, G_VARIANT_TYPE_VARDICT);
-        g_autofree char *trigger = g_strdup_printf("CTRL+ALT+SHIFT+%d", s->digit);
-        g_variant_builder_add(&props, "{sv}", "description", g_variant_new_string("Open Metiq Quick Entry"));
+        g_autofree char *trigger = g_strdup_printf(s->talk ? "CTRL+ALT+%d" : "CTRL+ALT+SHIFT+%d", s->digit);
+        g_variant_builder_add(&props, "{sv}", "description", g_variant_new_string(s->talk ? "Metiq Talk Push-to-Talk" : "Open Metiq Quick Entry"));
         g_variant_builder_add(&props, "{sv}", "preferred_trigger", g_variant_new_string(trigger));
-        g_variant_builder_add(&shortcuts, "(sa{sv})", "quick-entry", &props);
+        g_variant_builder_add(&shortcuts, "(sa{sv})", s->talk ? "talk-ptt" : "quick-entry", &props);
         parameters = g_variant_new("(oa(sa{sv})sa{sv})", s->session, &shortcuts, "", &opts);
     }
     g_dbus_connection_call(s->bus, s->owner, DESKTOP, SHORTCUTS,
@@ -183,6 +193,8 @@ static void appeared(GDBusConnection *bus, const char *name G_GNUC_UNUSED, const
     s->owner = g_strdup(owner);
     s->activated = g_dbus_connection_signal_subscribe(bus, owner, SHORTCUTS,
         "Activated", DESKTOP, NULL, G_DBUS_SIGNAL_FLAGS_NONE, signal_activated, s, NULL);
+    if (s->talk) s->deactivated = g_dbus_connection_signal_subscribe(bus, owner, SHORTCUTS,
+        "Deactivated", DESKTOP, NULL, G_DBUS_SIGNAL_FLAGS_NONE, signal_activated, s, NULL);
     request(s, FALSE);
 }
 
@@ -191,12 +203,13 @@ static void vanished(GDBusConnection *bus G_GNUC_UNUSED, const char *name G_GNUC
     failed(data);
 }
 
-GlobalShortcut *global_shortcut_new(GApplication *app, const char *config_path)
+static GlobalShortcut *create_shortcut(GApplication *app, const char *config_path, gboolean talk)
 {
     GlobalShortcut *s = g_new0(GlobalShortcut, 1);
     s->app = app;
     s->refs = 1;
-    s->path = config_path ? g_strdup(config_path) : g_build_filename(g_get_user_config_dir(), "metiq", "quick-entry", NULL);
+    s->talk = talk;
+    s->path = config_path ? g_strdup(config_path) : g_build_filename(g_get_user_config_dir(), "metiq", talk ? "talk-ptt" : "quick-entry", NULL);
     g_autofree char *value = NULL;
     gsize len = 0;
     if (g_file_get_contents(s->path, &value, &len, NULL) && len == 1 && *value >= '1' && *value <= '9') {
@@ -206,6 +219,16 @@ GlobalShortcut *global_shortcut_new(GApplication *app, const char *config_path)
                                    appeared, vanished, s, NULL);
     }
     return s;
+}
+
+GlobalShortcut *global_shortcut_new(GApplication *app, const char *path)
+{
+    return create_shortcut(app, path, FALSE);
+}
+
+GlobalShortcut *global_talk_shortcut_new(GApplication *app, const char *path)
+{
+    return create_shortcut(app, path, TRUE);
 }
 
 void global_shortcut_free(GlobalShortcut *s)
@@ -228,7 +251,8 @@ void global_shortcut_configure(GlobalShortcut *s, int digit)
     char value = '0' + digit;
     if (g_mkdir_with_parents(dir, 0700) || !g_file_set_contents_full(s->path, &value, 1,
             G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL)) {
-        result(s, "Could not save the global shortcut preference. Use the menu or Ctrl+Shift+J.");
+        result(s, s->talk ? "Could not save the Talk shortcut. Hold F8 in Talk instead." :
+                           "Could not save the global shortcut preference. Use the menu or Ctrl+Shift+J.");
         return;
     }
     result(s, digit ? "Waiting for the desktop shortcut portal…" : "Global shortcut is off.");

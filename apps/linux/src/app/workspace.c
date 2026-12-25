@@ -150,7 +150,7 @@ static void open_talk(GtkButton *button G_GNUC_UNUSED, WorkspaceWindow *w)
     GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(button));
     if (GTK_IS_WINDOW(root) && w->profile && w->desktop->vault &&
         allows(w, METIQ_DESKTOP_FEATURE_talk_relay))
-        talk_present(GTK_WINDOW(root), w->profile, w->desktop->vault);
+        talk_present(G_APPLICATION(w->desktop->app), GTK_WINDOW(root), w->profile, w->desktop->vault);
 }
 
 static void composer_state(WorkspaceWindow *w)
@@ -1735,6 +1735,20 @@ static void settings(WorkspaceWindow *w)
         adw_preferences_group_add(entry, GTK_WIDGET(row));
         adw_preferences_page_add(page, entry);
     }
+    if (w->desktop->talk_shortcut) {
+        AdwPreferencesGroup *talk = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+        adw_preferences_group_set_title(talk, "Talk");
+        AdwComboRow *row = ADW_COMBO_ROW(adw_combo_row_new());
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Global Push-to-Talk");
+        g_autoptr(GtkStringList) choices = gtk_string_list_new((const char *[]){"Off", "Ctrl+Alt+1", "Ctrl+Alt+2",
+            "Ctrl+Alt+3", "Ctrl+Alt+4", "Ctrl+Alt+5", "Ctrl+Alt+6", "Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9", NULL});
+        adw_combo_row_set_model(row, G_LIST_MODEL(choices));
+        adw_combo_row_set_selected(row, global_shortcut_digit(w->desktop->talk_shortcut));
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), global_shortcut_status(w->desktop->talk_shortcut));
+        g_signal_connect(row, "notify::selected", G_CALLBACK(talk_hotkey_changed), w);
+        adw_preferences_group_add(talk, GTK_WIDGET(row));
+        adw_preferences_page_add(page, talk);
+    }
     adw_preferences_dialog_add(dialog, page);
     adw_dialog_present(ADW_DIALOG(dialog), GTK_WIDGET(w->window));
 }
@@ -1908,6 +1922,8 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
         if (app_os_local(METIQ_DESKTOP_FEATURE_quick_entry)) quick_entry(w);
     } else if (!strcmp(name, "palette")) {
         if (app_os_local(METIQ_DESKTOP_FEATURE_command_palette)) palette_open(w);
+    } else if (!strcmp(name, "os-talk-ptt")) {
+        talk_global_ptt(G_APPLICATION(desktop->app), g_variant_get_boolean(target));
     } else if (!strcmp(name, "hotkey-status")) {
         if (gtk_widget_get_visible(GTK_WIDGET(w->window))) toast(w, g_variant_get_string(target, NULL));
     } else if (!strcmp(name, "os-service-status")) {
@@ -2061,6 +2077,7 @@ void workspace_open(Desktop *desktop)
         desktop->os = app_os_new(app, restore_without_tray, desktop);
     if (!(g_application_get_flags(app) & G_APPLICATION_NON_UNIQUE) && app_os_local(METIQ_DESKTOP_FEATURE_quick_entry))
         desktop->shortcut = global_shortcut_new(app, NULL);
+    if (desktop->shortcut) desktop->talk_shortcut = global_talk_shortcut_new(app, NULL);
 #endif
     w->desktop = desktop;
     w->ui = gtk_builder_new_from_resource("/org/metiq/Desktop/window.ui");
@@ -2174,7 +2191,7 @@ void workspace_install_actions(Desktop *desktop)
 {
     AdwApplication *app = desktop->app;
     const GActionEntry actions[] = {
-        ACTION("palette", NULL), ACTION("hotkey-status", "s"),
+        ACTION("palette", NULL), ACTION("hotkey-status", "s"), ACTION("os-talk-ptt", "b"),
         ACTION("os-open", NULL), ACTION("os-quick-entry", NULL), ACTION("os-service-status", NULL),
         ACTION("notification-route", "(sss)"), ACTION("add", NULL), ACTION("pair", NULL), ACTION("profile", "s"), ACTION("reconnect", NULL),
         ACTION("disconnect", NULL), ACTION("new", NULL), ACTION("send", NULL), ACTION("steer", NULL), ACTION("attach", NULL), ACTION("chat-controls", NULL), ACTION("stop", NULL), ACTION("close", NULL),

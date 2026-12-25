@@ -22,6 +22,20 @@ static void barge_in(void)
     g_queue_push_tail(&fake.output, (void *)"audio");
     talk_barge_in(&fake.muted, flush, cancel, &fake);
     g_assert_true(fake.cancelled);
+    fake = (Fake){0};
+    g_queue_push_tail(&fake.output, (void *)"audio");
+    TalkVAD vad = {0};
+    guint8 pcm[1920] = {0};
+    g_assert_false(talk_detect_barge_in(&vad, pcm, sizeof(pcm), 24000, 1, 0.5, fake.muted));
+    for (guint i = 0; i < G_N_ELEMENTS(pcm) / 2; i++) {
+        guint16 sample = i % 80 < 40 ? 4000 : (guint16)-4000;
+        pcm[i * 2] = sample & 0xff;
+        pcm[i * 2 + 1] = sample >> 8;
+    }
+    if (talk_detect_barge_in(&vad, pcm, sizeof(pcm), 24000, 1, 0.5, fake.muted))
+        talk_barge_in(&fake.muted, flush, cancel, &fake);
+    g_assert_true(fake.cancelled);
+    g_assert_false(talk_detect_barge_in(&vad, pcm, sizeof(pcm), 24000, 1, 0.5, fake.muted));
 }
 
 static void memory_only(void)
@@ -52,10 +66,17 @@ static void memory_only(void)
     g_assert_cmpint(g_rmdir(path), ==, 0);
 }
 
+static void released_turn(void)
+{
+    g_assert_null(talk_drained_method(TRUE));
+    g_assert_cmpstr(talk_drained_method(FALSE), ==, "talk.session.endTurn");
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/voice/TalkBargeInFlushesPlayback", barge_in);
     g_test_add_func("/voice/TalkAudioNeverPersisted", memory_only);
+    g_test_add_func("/voice/TalkReleasedTurnCommitsAfterDrain", released_turn);
     return g_test_run();
 }

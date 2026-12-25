@@ -12,7 +12,13 @@
 
 typedef struct {
     GtkWindow *window;
-    GtkWidget *status, *turn, *interrupt, *connect, *mode;
+    GApplication *app;
+    GtkWidget *status, *turn, *interrupt, *connect, *mode, *privacy;
+    TalkFormat input, output;
+    TalkVAD vad;
+    double sensitivity;
+    gint64 playing_until;
+    gboolean monitoring, global_held;
     MetiqClient *client;
     MetiqSubscription *events;
     TalkAudio *device;
@@ -24,6 +30,9 @@ typedef struct {
 
 static void stop(Voice *v, const char *message)
 {
+    v->monitoring = v->global_held = FALSE;
+    v->playing_until = 0;
+    v->vad = (TalkVAD){0};
     g_clear_handle_id(&v->audio_watch, g_source_remove);
     g_clear_pointer(&v->device, talk_audio_close);
     talk_chunks_clear(&v->chunks);
@@ -97,6 +106,7 @@ static gboolean parse_format(json_t *obj, TalkFormat *format, gboolean allow_non
     return TRUE;
 }
 
+static void monitor_start(Voice *v, gsize bytes);
 static void receive(MetiqSubscription *sub, Voice *v)
 {
     g_autoptr(MetiqSubscription) keep = g_object_ref(sub);
@@ -120,18 +130,55 @@ static void receive(MetiqSubscription *sub, Voice *v)
                 disconnect(v, "Talk playback stopped.");
                 return;
             }
+            monitor_start(v, count);
         }
     }
 }
 
 static void set_turn(Voice *, gboolean);
 static void capture_next(Voice *v);
+static void interrupt(Voice *v);
+static void monitor_stop(Voice *v)
+{
+    if (!v->monitoring) return;
+    v->monitoring = FALSE;
+    talk_audio_record(v->device, FALSE);
+    g_clear_handle_id(&v->audio_watch, g_source_remove);
+    v->vad = (TalkVAD){0};
+    v->playing_until = 0;
+}
 static gboolean audio_ready(gint fd G_GNUC_UNUSED, GIOCondition condition G_GNUC_UNUSED, gpointer data)
 {
     Voice *v = data;
+    if (v->monitoring) {
+        if (g_get_monotonic_time() >= v->playing_until) {
+            monitor_stop(v);
+            return G_SOURCE_REMOVE;
+        }
+        g_autoptr(GBytes) audio = talk_audio_pull(v->device);
+        gsize size = 0;
+        const guint8 *pcm = audio ? g_bytes_get_data(audio, &size) : NULL;
+        if (pcm && talk_detect_barge_in(&v->vad, pcm, size, v->input.rate, v->input.channels, v->sensitivity, v->suppress)) {
+            interrupt(v);
+            return G_SOURCE_REMOVE;
+        }
+        return G_SOURCE_CONTINUE;
+    }
     v->audio_watch = 0;
     capture_next(v);
     return G_SOURCE_REMOVE;
+}
+static void monitor_start(Voice *v, gsize bytes)
+{
+    if (!v->output.rate || !v->output.channels) return;
+    v->playing_until = MAX(g_get_monotonic_time(), v->playing_until) +
+                       (gint64)bytes * G_USEC_PER_SEC / (v->output.rate * v->output.channels * 2);
+    if (!v->monitoring) {
+        v->monitoring = TRUE;
+        v->vad = (TalkVAD){0};
+        talk_audio_record(v->device, TRUE);
+        v->audio_watch = g_unix_fd_add(talk_audio_fd(v->device), G_IO_IN, audio_ready, v);
+    }
 }
 static void appended(GObject *source, GAsyncResult *res, gpointer data)
 {
@@ -162,12 +209,12 @@ static void capture_next(Voice *v)
         g_autoptr(json_t) params = json_pack("{s:s,s:s}", "session_id", v->id, "audioBase64", encoded);
         v->pending = TRUE;
         rpc(v, "talk.session.appendAudio", params, appended);
-    } else if (!v->pressed) {
+    } else if (talk_drained_method(v->pressed)) {
         v->recording = FALSE;
         v->suppress = FALSE;
         v->pending = TRUE;
         gtk_button_set_label(GTK_BUTTON(v->turn), "Start Turn");
-        session_rpc(v, "talk.session.endTurn", ended);
+        session_rpc(v, talk_drained_method(v->pressed), ended);
     } else if (!v->audio_watch) {
         v->audio_watch = g_unix_fd_add(talk_audio_fd(v->device), G_IO_IN, audio_ready, v);
     }
@@ -208,7 +255,8 @@ static void cancel_playback(gpointer data)
 }
 static void interrupt(Voice *v)
 {
-    if (!v->device || v->pending) return;
+    if (!v->device || v->pending || v->suppress) return;
+    monitor_stop(v);
     talk_barge_in(&v->suppress, flush_playback, cancel_playback, v);
 }
 static void set_turn(Voice *v, gboolean pressed)
@@ -219,7 +267,12 @@ static void set_turn(Voice *v, gboolean pressed)
         talk_audio_record(v->device, FALSE);
         g_clear_handle_id(&v->audio_watch, g_source_remove);
         capture_next(v);
-    } else if (pressed && !v->recording) interrupt(v);
+    } else if (pressed && !v->recording && !v->pending) {
+        if (v->suppress) {
+            v->pending = TRUE;
+            session_rpc(v, "talk.session.startTurn", started);
+        } else interrupt(v);
+    }
 }
 static void turn_clicked(GtkButton *button G_GNUC_UNUSED, Voice *v) { set_turn(v, !v->pressed); }
 static void interrupt_clicked(GtkButton *button G_GNUC_UNUSED, Voice *v) { if (!v->recording) interrupt(v); }
@@ -236,7 +289,9 @@ static void key_up(GtkEventControllerKey *k G_GNUC_UNUSED, guint key, guint code
 
 static gboolean device_error(gpointer data)
 {
-    disconnect(data, "Audio device unavailable. Check microphone permissions in system settings.");
+    Voice *v = data;
+    gtk_widget_set_visible(v->privacy, TRUE);
+    disconnect(v, "Audio device unavailable. Check microphone permissions in system settings.");
     return G_SOURCE_REMOVE;
 }
 
@@ -247,11 +302,12 @@ static void created(GObject *source, GAsyncResult *res, gpointer data)
     Voice *v = current(req, METIQ_CLIENT(source));
     if (!v) return;
     json_t *p = payload(reply);
-    TalkFormat input = {0}, output = {0};
+    v->input = v->output = (TalkFormat){0};
     v->id = g_strdup(app_string(p, "sessionId"));
-    if (!v->id || !parse_format(json_object_get(p, "inputAudio"), &input, FALSE) ||
-        !parse_format(json_object_get(p, "outputAudio"), &output, TRUE) ||
-        !(v->device = talk_audio_open(input, output))) {
+    if (!v->id || !parse_format(json_object_get(p, "inputAudio"), &v->input, FALSE) ||
+        !parse_format(json_object_get(p, "outputAudio"), &v->output, TRUE) ||
+        !(v->device = talk_audio_open(v->input, v->output))) {
+        gtk_widget_set_visible(v->privacy, TRUE);
         disconnect(v, "Talk could not start. Check microphone access in system settings.");
         return;
     }
@@ -282,6 +338,9 @@ static void configured(GObject *source, GAsyncResult *res, gpointer data)
     Voice *v = current(req, c);
     if (!v) return;
     if (!payload(reply)) { disconnect(v, "Talk configuration is unavailable."); return; }
+    json_t *config = json_object_get(payload(reply), "config");
+    json_t *sensitivity = json_object_get(json_object_get(config, "talk"), "barge_in_sensitivity");
+    v->sensitivity = json_is_number(sensitivity) ? CLAMP(json_number_value(sensitivity), 0., 1.) : 0.5;
     const char *events[] = {AUDIO, CLOSED, TRANSCRIPT, NULL};
     metiq_client_subscribe_async(c, metiq_client_generation(c), events, 32, NULL, subscribed, request(v));
 }
@@ -309,13 +368,37 @@ static void socket_closed(MetiqClient *c G_GNUC_UNUSED, guint64 gen G_GNUC_UNUSE
 {
     stop(v, "Talk ended. Start talk to reconnect.");
 }
-static void unmapped(GtkWidget *window G_GNUC_UNUSED, Voice *v) { disconnect(v, NULL); }
-static void activation(GtkWindow *window, GParamSpec *spec G_GNUC_UNUSED, Voice *v)
+static void unmapped(GtkWidget *window G_GNUC_UNUSED, Voice *v)
 {
-    if (!gtk_window_is_active(window)) set_turn(v, FALSE);
+    if (g_object_get_data(G_OBJECT(v->app), "active-talk") == v)
+        g_object_set_data(G_OBJECT(v->app), "active-talk", NULL);
+    disconnect(v, NULL);
 }
 
-void talk_present(GtkWindow *parent, const json_t *profile, MetiqVault *vault)
+void talk_global_ptt(GApplication *app, gboolean pressed)
+{
+    Voice *v = g_object_get_data(G_OBJECT(app), "active-talk");
+    if (!v || !v->device || pressed == v->global_held) return;
+    v->global_held = pressed;
+    set_turn(v, pressed);
+}
+static void activation(GtkWindow *window, GParamSpec *spec G_GNUC_UNUSED, Voice *v)
+{
+    if (!gtk_window_is_active(window) && !v->global_held) set_turn(v, FALSE);
+}
+
+static void open_privacy(GtkButton *button G_GNUC_UNUSED, Voice *v)
+{
+    g_autofree char *program = g_find_program_in_path("gnome-control-center");
+    if (program) {
+        g_autofree char *quoted = g_shell_quote(program);
+        g_autofree char *command = g_strconcat(quoted, " privacy", NULL);
+        g_autoptr(GAppInfo) settings = g_app_info_create_from_commandline(command, "Privacy Settings", 0, NULL);
+        if (settings && g_app_info_launch(settings, NULL, NULL, NULL)) return;
+    }
+    gtk_label_set_text(GTK_LABEL(v->status), "Open your desktop’s privacy settings and allow Metiq to use the microphone.");
+}
+void talk_present(GApplication *app, GtkWindow *parent, const json_t *profile, MetiqVault *vault)
 {
     g_autofree char *slot = app_profile_slot(profile);
     MetiqClientOptions options = {.endpoint = app_string(profile, "endpoint"), .profile = slot,
@@ -325,6 +408,9 @@ void talk_present(GtkWindow *parent, const json_t *profile, MetiqVault *vault)
     if (!client) return;
     Voice *v = g_new0(Voice, 1);
     v->client = client;
+    v->app = app;
+    if (g_object_get_data(G_OBJECT(app), "active-talk")) { free_voice(v); return; }
+    g_object_set_data(G_OBJECT(app), "active-talk", v);
     v->window = GTK_WINDOW(gtk_window_new());
     gtk_window_set_title(v->window, "Talk");
     gtk_window_set_transient_for(v->window, parent);
@@ -348,6 +434,10 @@ void talk_present(GtkWindow *parent, const json_t *profile, MetiqVault *vault)
     v->connect = gtk_button_new_with_label("Start Talk");
     v->turn = gtk_button_new_with_label("Start Turn");
     v->interrupt = gtk_button_new_with_label("Interrupt");
+    v->privacy = gtk_button_new_with_label("Open Privacy Settings");
+    gtk_widget_set_visible(v->privacy, FALSE);
+    g_signal_connect(v->privacy, "clicked", G_CALLBACK(open_privacy), v);
+    gtk_box_append(GTK_BOX(box), v->privacy);
     gtk_widget_set_sensitive(v->connect, talk_audio_available());
     gtk_widget_set_sensitive(v->turn, FALSE);
     gtk_widget_set_sensitive(v->interrupt, FALSE);

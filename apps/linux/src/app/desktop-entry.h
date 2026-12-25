@@ -17,6 +17,7 @@ LinkResolution desktop_link_resolve(const DesktopLink *, gboolean loaded, gboole
                                     gboolean sessions_allowed, gboolean has_session);
 
 typedef struct GlobalShortcut GlobalShortcut;
+GlobalShortcut *global_talk_shortcut_new(GApplication *, const char *config_path);
 GlobalShortcut *global_shortcut_new(GApplication *, const char *config_path);
 void global_shortcut_free(GlobalShortcut *);
 int global_shortcut_digit(GlobalShortcut *);

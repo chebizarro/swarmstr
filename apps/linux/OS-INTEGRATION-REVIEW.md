@@ -44,15 +44,19 @@ and webrtcdsp/webrtcechoprobe is the maintained native audio stack, not a
 replacement widget. Optional build dependency: `libgstreamer-plugins-base1.0-dev`
 (`gstreamer-app-1.0`); runtime: `gstreamer1.0-pipewire`,
 `gstreamer1.0-plugins-base`, and `gstreamer1.0-plugins-bad` with WebRTC DSP.
-The Debian 13 CI image lacks the development package. No raw, unprocessed
+The native CI build requires these dependencies and checks the dynamic link
+and the PipeWire and WebRTC DSP elements. No raw, unprocessed
 capture fallback and no web view.
 
 G9 manual hardware checks: speaker echo cancellation — NOT RUN; latency —
 NOT RUN; barge-in feel — NOT RUN; device change mid-session — NOT RUN;
 denied microphone — NOT RUN. The CI container has no audio device.
 
-The W8.4 shortcut opens Quick Entry. It does not register Talk press/release;
-focused F8 is the push-to-talk fallback, not a qualified global PTT binding.
-The typed settings catalog does not currently expose the Talk provider/voice
-fields. Clients read `talk.config` without requesting secrets and do not expose
-unqualified config fields as editable.
+An independent opt-in Talk shortcut reuses the W8.4 registration. The portal sends Activated and Deactivated for hold-to-talk.
+If registration is denied, unavailable, or in conflict, hold F8 in an open
+Talk session. Shortcuts never open a microphone session on their own.
+
+While playing assistant audio, the echo-processed input goes only to an
+on-device PCM activity detector. A voiced run cancels output once; it does not
+upload microphone frames or start a turn. Settings exposes the typed, bounded
+barge-in sensitivity, and the nonsecret Read Aloud provider and voice defaults.
