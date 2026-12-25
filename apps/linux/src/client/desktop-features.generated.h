@@ -95,8 +95,7 @@
 #define METIQ_DESKTOP_METHOD_mcp_app_readResource "mcp.app.readResource"
 #define METIQ_DESKTOP_METHOD_mcp_app_updateModelContext "mcp.app.updateModelContext"
 #define METIQ_DESKTOP_METHOD_mcp_app_view "mcp.app.view"
-#define METIQ_DESKTOP_METHOD_mcp_auth_clear "mcp.auth.clear"
-#define METIQ_DESKTOP_METHOD_mcp_auth_refresh "mcp.auth.refresh"
+#define METIQ_DESKTOP_METHOD_mcp_auth_cancel "mcp.auth.cancel"
 #define METIQ_DESKTOP_METHOD_mcp_auth_start "mcp.auth.start"
 #define METIQ_DESKTOP_METHOD_mcp_authStatus "mcp.authStatus"
 #define METIQ_DESKTOP_METHOD_mcp_get "mcp.get"
@@ -469,8 +468,7 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_mcp_app_readResource, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_app_updateModelContext, "core", "operator.write", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_app_view, "core", "operator.read", NULL, NULL, false },
-    { METIQ_DESKTOP_METHOD_mcp_auth_clear, "core", "operator.admin", NULL, NULL, false },
-    { METIQ_DESKTOP_METHOD_mcp_auth_refresh, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_mcp_auth_cancel, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_auth_start, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_authStatus, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_get, "core", "operator.read", NULL, NULL, false },
@@ -886,9 +884,9 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ "operator.admin", "operator.read", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_mcp_oauth, METIQ_DESKTOP_ROUTE_capabilities, "operator", "online", "unqualified", NULL,
-      (const char *const[]){ METIQ_DESKTOP_METHOD_mcp_auth_clear, METIQ_DESKTOP_METHOD_mcp_auth_refresh, METIQ_DESKTOP_METHOD_mcp_auth_start, NULL },
+      (const char *const[]){ METIQ_DESKTOP_METHOD_mcp_auth_cancel, METIQ_DESKTOP_METHOD_mcp_auth_start, METIQ_DESKTOP_METHOD_mcp_authStatus, NULL },
       (const char *const[]){ NULL },
-      (const char *const[]){ "operator.admin", NULL },
+      (const char *const[]){ "operator.admin", "operator.read", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_mcp_read, METIQ_DESKTOP_ROUTE_capabilities, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_mcp_authStatus, METIQ_DESKTOP_METHOD_mcp_get, METIQ_DESKTOP_METHOD_mcp_list, NULL },

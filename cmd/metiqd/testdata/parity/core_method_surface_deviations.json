@@ -53,6 +53,7 @@
     "list.put",
     "mcp.auth.clear",
     "mcp.auth.refresh",
+    "mcp.auth.cancel",
     "mcp.auth.start",
     "mcp.get",
     "mcp.list",

@@ -197,8 +197,7 @@ public enum DesktopContract {
         case method_mcp_app_readResource = "mcp.app.readResource"
         case method_mcp_app_updateModelContext = "mcp.app.updateModelContext"
         case method_mcp_app_view = "mcp.app.view"
-        case method_mcp_auth_clear = "mcp.auth.clear"
-        case method_mcp_auth_refresh = "mcp.auth.refresh"
+        case method_mcp_auth_cancel = "mcp.auth.cancel"
         case method_mcp_auth_start = "mcp.auth.start"
         case method_mcp_authStatus = "mcp.authStatus"
         case method_mcp_get = "mcp.get"
@@ -458,8 +457,7 @@ public enum DesktopContract {
         .method_mcp_app_readResource: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_app_updateModelContext: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_app_view: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
-        .method_mcp_auth_clear: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
-        .method_mcp_auth_refresh: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_mcp_auth_cancel: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_auth_start: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_authStatus: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_get: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -794,7 +792,7 @@ public enum DesktopContract {
             methods: [.method_mcp_put, .method_mcp_reconnect, .method_mcp_remove, .method_mcp_test, ], events: [.event_mcp_lifecycle, ], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
         .feature_mcp_oauth: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
-            methods: [.method_mcp_auth_clear, .method_mcp_auth_refresh, .method_mcp_auth_start, ], events: [], allScopes: ["operator.admin", ],
+            methods: [.method_mcp_auth_cancel, .method_mcp_auth_start, .method_mcp_authStatus, ], events: [], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
         .feature_mcp_read: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_mcp_authStatus, .method_mcp_get, .method_mcp_list, ], events: [], allScopes: ["operator.read", ],

@@ -210,8 +210,7 @@ internal static class DesktopContract
         internal const string Method_mcp_app_readResource = "mcp.app.readResource";
         internal const string Method_mcp_app_updateModelContext = "mcp.app.updateModelContext";
         internal const string Method_mcp_app_view = "mcp.app.view";
-        internal const string Method_mcp_auth_clear = "mcp.auth.clear";
-        internal const string Method_mcp_auth_refresh = "mcp.auth.refresh";
+        internal const string Method_mcp_auth_cancel = "mcp.auth.cancel";
         internal const string Method_mcp_auth_start = "mcp.auth.start";
         internal const string Method_mcp_authStatus = "mcp.authStatus";
         internal const string Method_mcp_get = "mcp.get";
@@ -464,8 +463,7 @@ internal static class DesktopContract
         [Method.Method_mcp_app_readResource] = new("core", "operator.read", null, null, false),
         [Method.Method_mcp_app_updateModelContext] = new("core", "operator.write", null, null, false),
         [Method.Method_mcp_app_view] = new("core", "operator.read", null, null, false),
-        [Method.Method_mcp_auth_clear] = new("core", "operator.admin", null, null, false),
-        [Method.Method_mcp_auth_refresh] = new("core", "operator.admin", null, null, false),
+        [Method.Method_mcp_auth_cancel] = new("core", "operator.admin", null, null, false),
         [Method.Method_mcp_auth_start] = new("core", "operator.admin", null, null, false),
         [Method.Method_mcp_authStatus] = new("core", "operator.read", null, null, false),
         [Method.Method_mcp_get] = new("core", "operator.read", null, null, false),
@@ -806,7 +804,7 @@ internal static class DesktopContract
             List(Method.Method_mcp_put, Method.Method_mcp_reconnect, Method.Method_mcp_remove, Method.Method_mcp_test), List(Event.Event_mcp_lifecycle), List("operator.admin", "operator.read"),
             NoExceptions),
         [Feature.Feature_mcp_oauth] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
-            List(Method.Method_mcp_auth_clear, Method.Method_mcp_auth_refresh, Method.Method_mcp_auth_start), List(), List("operator.admin"),
+            List(Method.Method_mcp_auth_cancel, Method.Method_mcp_auth_start, Method.Method_mcp_authStatus), List(), List("operator.admin", "operator.read"),
             NoExceptions),
         [Feature.Feature_mcp_read] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
             List(Method.Method_mcp_authStatus, Method.Method_mcp_get, Method.Method_mcp_list), List(), List("operator.read"),

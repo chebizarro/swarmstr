@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -32,6 +33,8 @@ type mcpAuthController struct {
 	configDoc   func() state.ConfigDoc
 	httpClient  *http.Client
 	refreshSkew time.Duration
+	flowMu      sync.Mutex
+	flows       map[string]*mcpOAuthFlow
 }
 
 func newMCPAuthController(manager **mcppkg.Manager, tools *agent.ToolRegistry, secrets *secretspkg.Store, configDoc func() state.ConfigDoc) *mcpAuthController {
@@ -42,6 +45,7 @@ func newMCPAuthController(manager **mcppkg.Manager, tools *agent.ToolRegistry, s
 		configDoc:   configDoc,
 		httpClient:  http.DefaultClient,
 		refreshSkew: 30 * time.Second,
+		flows:       make(map[string]*mcpOAuthFlow),
 	}
 }
 
@@ -70,7 +74,13 @@ func (c *mcpAuthController) status(cfg state.ConfigDoc, now time.Time) (map[stri
 				recheckAt = cred.Expiry
 			}
 		}
-		servers = append(servers, map[string]string{"serverName": name, "state": state})
+		row := map[string]string{"serverName": name, "state": state}
+		c.flowMu.Lock()
+		if f := c.flows[name]; f != nil && f.configKey == mcppkg.CredentialKey(server.ServerConfig) {
+			row["flowId"], row["flowState"] = f.id, f.state
+		}
+		c.flowMu.Unlock()
+		servers = append(servers, row)
 	}
 	sort.Slice(servers, func(i, j int) bool { return servers[i]["serverName"] < servers[j]["serverName"] })
 	out := map[string]any{"servers": servers}
@@ -95,6 +105,7 @@ func (c *mcpAuthController) applyStart(ctx context.Context, req methods.MCPAuthS
 	}
 	return map[string]any{
 		"ok":             true,
+		"flowId":         started.FlowID,
 		"server":         req.Server,
 		"authorize_url":  started.AuthorizeURL,
 		"callback_url":   started.CallbackURL,
@@ -147,7 +158,30 @@ func (c *mcpAuthController) applyClear(_ context.Context, req methods.MCPAuthCle
 	}, nil
 }
 
+// The flow receipt is separate from the OAuth state token. It is safe to
+// report through gateway status, and cannot be used as a browser callback.
+type mcpOAuthFlow struct {
+	id, configKey, state string // protected by flowMu
+	cancel               context.CancelFunc
+	exchanging           bool
+}
+
+func (c *mcpAuthController) cancelFlow(server, id string) (map[string]any, error) {
+	c.flowMu.Lock()
+	defer c.flowMu.Unlock()
+	f := c.flows[server]
+	if f == nil || f.id != id {
+		return nil, fmt.Errorf("mcp authorization flow not found")
+	}
+	if f.state == "pending" {
+		f.state = "cancelled"
+		f.cancel()
+	}
+	return map[string]any{"ok": true, "flowId": f.id, "flowState": f.state}, nil
+}
+
 type mcpOAuthFlowStart struct {
+	FlowID       string
 	AuthorizeURL string
 	CallbackURL  string
 	ExpiresAt    time.Time
@@ -225,18 +259,70 @@ func (c *mcpAuthController) startOAuthFlow(serverName string, cfg mcppkg.ServerC
 	if flowTimeout < time.Minute {
 		flowTimeout = time.Minute
 	}
+	flowID, err := randomURLToken(18)
+	if err != nil {
+		_ = ln.Close()
+		return mcpOAuthFlowStart{}, err
+	}
 	flowCtx, cancel := context.WithTimeout(context.Background(), flowTimeout)
+	flow := &mcpOAuthFlow{id: flowID, configKey: mcppkg.CredentialKey(cfg), state: "pending", cancel: cancel}
+	c.flowMu.Lock()
+	for name, existing := range c.flows {
+		if name != serverName && len(c.flows) >= 128 && existing.state != "pending" {
+			delete(c.flows, name)
+		}
+	}
+	if previous := c.flows[serverName]; previous != nil && previous.state == "pending" {
+		c.flowMu.Unlock()
+		cancel()
+		_ = ln.Close()
+		return mcpOAuthFlowStart{}, fmt.Errorf("authorization already pending for %s", serverName)
+	}
+	if len(c.flows) >= 128 && c.flows[serverName] == nil {
+		c.flowMu.Unlock()
+		cancel()
+		_ = ln.Close()
+		return mcpOAuthFlowStart{}, fmt.Errorf("too many authorization flows")
+	}
+	c.flows[serverName] = flow
+	c.flowMu.Unlock()
 	mux := http.NewServeMux()
 	srv := &http.Server{Handler: mux}
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
-		defer cancel()
 		query := r.URL.Query()
-		if errText := strings.TrimSpace(query.Get("error")); errText != "" {
-			writeOAuthHTML(w, http.StatusBadRequest, "MCP auth failed", errText)
-			return
-		}
 		if strings.TrimSpace(query.Get("state")) != stateToken {
 			writeOAuthHTML(w, http.StatusBadRequest, "MCP auth failed", "state mismatch")
+			return
+		}
+		c.flowMu.Lock()
+		if flow.state != "pending" || flow.exchanging || flowCtx.Err() != nil {
+			c.flowMu.Unlock()
+			writeOAuthHTML(w, http.StatusConflict, "MCP auth closed", "The authorization flow is no longer accepting callbacks.")
+			return
+		}
+		flow.exchanging = true
+		c.flowMu.Unlock()
+		defer func() {
+			c.flowMu.Lock()
+			if flow.state == "pending" {
+				if flowCtx.Err() == context.DeadlineExceeded {
+					flow.state = "expired"
+				} else {
+					flow.state = "failed"
+				}
+			}
+			c.flowMu.Unlock()
+			cancel()
+		}()
+		if errText := strings.TrimSpace(query.Get("error")); errText != "" {
+			if errText == "access_denied" {
+				c.flowMu.Lock()
+				if flow.state == "pending" && flowCtx.Err() == nil {
+					flow.state = "cancelled"
+				}
+				c.flowMu.Unlock()
+			}
+			writeOAuthHTML(w, http.StatusBadRequest, "MCP auth failed", errText)
 			return
 		}
 		code := strings.TrimSpace(query.Get("code"))
@@ -244,23 +330,12 @@ func (c *mcpAuthController) startOAuthFlow(serverName string, cfg mcppkg.ServerC
 			writeOAuthHTML(w, http.StatusBadRequest, "MCP auth failed", "missing authorization code")
 			return
 		}
-		exchangeCtx, exchangeCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		exchangeCtx, exchangeCancel := context.WithTimeout(flowCtx, 30*time.Second)
 		defer exchangeCancel()
 		exchangeOpts := []oauth2.AuthCodeOption{}
 		if verifier != "" {
 			exchangeOpts = append(exchangeOpts, oauth2.SetAuthURLParam("code_verifier", verifier))
 		}
-		ok := false
-		defer func() {
-			go func() {
-				shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer shutdownCancel()
-				_ = srv.Shutdown(shutdownCtx)
-			}()
-			if !ok {
-				log.Printf("[mcp] oauth flow failed for %s", serverName)
-			}
-		}()
 		tok, err := oauthClient.Exchange(exchangeCtx, code, exchangeOpts...)
 		if err != nil {
 			message := err.Error()
@@ -279,16 +354,31 @@ func (c *mcpAuthController) startOAuthFlow(serverName string, cfg mcppkg.ServerC
 		} else if current.ClientSecret != "" {
 			cred.ClientSecret = current.ClientSecret
 		}
-		if err := c.secrets.PutMCPCredential(mcppkg.CredentialKey(cfg), cred); err != nil {
+		c.flowMu.Lock()
+		if flow.state != "pending" || flowCtx.Err() != nil {
+			c.flowMu.Unlock()
+			writeOAuthHTML(w, http.StatusConflict, "MCP auth closed", "The authorization flow was closed.")
+			return
+		}
+		err = c.secrets.PutMCPCredential(mcppkg.CredentialKey(cfg), cred)
+		if err == nil {
+			flow.state = "completed"
+		}
+		c.flowMu.Unlock()
+		if err != nil {
 			writeOAuthHTML(w, http.StatusInternalServerError, "MCP auth failed", err.Error())
 			return
 		}
 		go c.reconcile(serverName, "mcp auth callback", true)
 		writeOAuthHTML(w, http.StatusOK, "MCP auth complete", fmt.Sprintf("Credentials stored for %s. You can close this window.", serverName))
-		ok = true
 	})
 	go func() {
 		<-flowCtx.Done()
+		c.flowMu.Lock()
+		if flow.state == "pending" {
+			flow.state = "expired"
+		}
+		c.flowMu.Unlock()
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutdownCancel()
 		_ = srv.Shutdown(shutdownCtx)
@@ -299,6 +389,7 @@ func (c *mcpAuthController) startOAuthFlow(serverName string, cfg mcppkg.ServerC
 		}
 	}()
 	return mcpOAuthFlowStart{
+		FlowID:       flowID,
 		AuthorizeURL: authorizeURL,
 		CallbackURL:  callbackURL,
 		ExpiresAt:    time.Now().UTC().Add(flowTimeout),

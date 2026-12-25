@@ -204,6 +204,7 @@ var adminDispatchRegistry = []struct {
 		MethodMCPAuthStart,
 		MethodMCPAuthRefresh,
 		MethodMCPAuthClear,
+		MethodMCPAuthCancel,
 		MethodSecretsReload,
 		MethodSecretsResolve,
 		MethodSecretsStoreList,

@@ -41,6 +41,8 @@ func applyPluginInstallRuntime(ctx context.Context, docsRepo *state.DocsReposito
 
 func (s *daemonServices) applyPluginInstallRuntime(ctx context.Context, docsRepo *state.DocsRepository, configState *runtimeConfigStore, req methods.PluginsInstallRequest) (map[string]any, error) {
 	cfg := configState.Get()
+	baseHash := cfg.Hash()
+	cfg.Extra = cloneMapAny(cfg.Extra)
 	install := map[string]any{}
 	for key, value := range req.Install {
 		install[key] = value
@@ -153,8 +155,10 @@ func (s *daemonServices) applyPluginInstallRuntime(ctx context.Context, docsRepo
 		if ref != "" {
 			install["ref"] = ref
 		}
-		if installResult.ResolvedVersion != "" {
-			install["version"] = installResult.ResolvedVersion
+		// The Git installer returns a commit SHA, not a manifest version.
+		// Keep the SHA in the install provenance and read the package version.
+		if pkg, err := installer.LoadOpenClawManifest(installPath); err == nil && pkg.Version != "" {
+			install["version"] = pkg.Version
 		}
 		if installResult.ResolvedSpec != "" {
 			install["resolvedSpec"] = installResult.ResolvedSpec
@@ -265,7 +269,7 @@ func (s *daemonServices) applyPluginInstallRuntime(ctx context.Context, docsRepo
 	if includeLoadPath && source == "path" && sourcePath != "" {
 		next = appendPluginLoadPath(next, sourcePath)
 	}
-	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next, persistRuntimeConfigFile); err != nil {
+	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, baseHash, next, persistRuntimeConfigFile); err != nil {
 		return nil, err
 	}
 	record := lifecycleInstallRecord(installed)
@@ -301,6 +305,8 @@ func (s *daemonServices) applyPluginInstallRuntime(ctx context.Context, docsRepo
 
 func applyPluginUninstallRuntime(ctx context.Context, docsRepo *state.DocsRepository, configState *runtimeConfigStore, req methods.PluginsUninstallRequest) (map[string]any, error) {
 	cfg := configState.Get()
+	baseHash := cfg.Hash()
+	cfg.Extra = cloneMapAny(cfg.Extra)
 	var installRecord map[string]any
 	if cfg.Extra != nil {
 		if rawExt, ok := cfg.Extra["extensions"].(map[string]any); ok {
@@ -320,7 +326,7 @@ func applyPluginUninstallRuntime(ctx context.Context, docsRepo *state.DocsReposi
 	var actions methods.PluginUninstallActions
 	actions.Entry = true
 	actions.Install = true
-	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next, persistRuntimeConfigFile); err != nil {
+	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, baseHash, next, persistRuntimeConfigFile); err != nil {
 		return nil, err
 	}
 	warnings := []string{}
@@ -345,6 +351,8 @@ func applyPluginUninstallRuntime(ctx context.Context, docsRepo *state.DocsReposi
 
 func applyPluginUpdateRuntime(ctx context.Context, docsRepo *state.DocsRepository, configState *runtimeConfigStore, req methods.PluginsUpdateRequest) (map[string]any, error) {
 	cfg := configState.Get()
+	baseHash := cfg.Hash()
+	cfg.Extra = cloneMapAny(cfg.Extra)
 	runner := func(pluginID string, record map[string]any, dryRun bool) methods.PluginUpdateResult {
 		currentVersion := strings.TrimSpace(getString(record, "version"))
 		source := strings.ToLower(strings.TrimSpace(getString(record, "source")))
@@ -391,6 +399,12 @@ func applyPluginUpdateRuntime(ctx context.Context, docsRepo *state.DocsRepositor
 			return methods.PluginUpdateResult{Status: methods.PluginUpdateStatusError, Message: fmt.Sprintf("%s update failed: %v", source, err)}
 		}
 		nextVersion := res.ResolvedVersion
+		if source == "git" {
+			nextVersion = currentVersion
+			if pkg, err := installer.LoadOpenClawManifest(installPath); err == nil && pkg.Version != "" {
+				nextVersion = pkg.Version
+			}
+		}
 		if nextVersion == "" {
 			nextVersion = pinned
 		}
@@ -405,7 +419,7 @@ func applyPluginUpdateRuntime(ctx context.Context, docsRepo *state.DocsRepositor
 			patch["integrity"] = res.Integrity
 		}
 		status := methods.PluginUpdateStatusUpdated
-		if nextVersion == currentVersion && nextVersion != "" {
+		if source != "git" && nextVersion == currentVersion && nextVersion != "" {
 			status = methods.PluginUpdateStatusUnchanged
 		}
 		return methods.PluginUpdateResult{
@@ -428,7 +442,7 @@ func applyPluginUpdateRuntime(ctx context.Context, docsRepo *state.DocsRepositor
 			return nil, err
 		}
 		next = lc.ApplyToConfig(cfg)
-		if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next, persistRuntimeConfigFile); err != nil {
+		if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, baseHash, next, persistRuntimeConfigFile); err != nil {
 			return nil, err
 		}
 	}

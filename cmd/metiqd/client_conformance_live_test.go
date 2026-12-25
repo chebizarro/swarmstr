@@ -162,12 +162,25 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		cfg = strings.Replace(cfg, `"approvals": {"tools": [[]]}`, `"approvals": {"tools": []}`, 1)
 	}
 	capture := newDesktopCapture(t, root, provider.URL, relay.URL())
-	if capture != nil {
+	if capture != nil || os.Getenv("METIQ_W73_LIVE") != "" {
 		skillDir := filepath.Join(root, "home", ".metiq", "skills", "desktop-fixture")
 		if err := os.MkdirAll(skillDir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(desktopSkill), 0600); err != nil {
+		skill := desktopSkill
+		if os.Getenv("METIQ_W73_LIVE") != "" {
+			download := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/w73-fixture-bin" {
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprint(w, "W7.3 download fixture")
+			}))
+			defer download.Close()
+			skill = "---\nname: desktop-fixture\ndescription: Synthetic fixture\nmetadata:\n  openclaw:\n    install:\n" +
+				"      - id: fixture-download\n        kind: download\n        url: " + download.URL + "/w73-fixture-bin\n---\nFixture only.\n"
+		}
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skill), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -571,6 +584,11 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		if os.Getenv("METIQ_W99_LIVE_ROOT") != "" {
 			terminal.review(c, root)
 		}
+	}
+	if os.Getenv("METIQ_W73_LIVE") != "" {
+		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},
+			append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+		verifyDesktopCapabilities(ctx, t, admin, root)
 	}
 	if os.Getenv("METIQ_W76_LIVE") != "" {
 		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},

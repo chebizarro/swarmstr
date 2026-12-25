@@ -47,7 +47,7 @@ must all be present, and server authorization always wins.
 | capabilities | mcp-app-interactive | mcp.app.callTool, mcp.app.updateModelContext |  | operator: operator.write | online | unqualified | **blocked** |  |
 | capabilities | mcp-app-read | mcp.app.view, mcp.app.listTools, mcp.app.listResources, mcp.app.listResourceTemplates, mcp.app.readResource | mcp.app.viewCreated | operator: operator.read | online | unqualified | **blocked** |  |
 | capabilities | mcp-edit | mcp.put, mcp.reconnect, mcp.remove, mcp.test | mcp.lifecycle | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
-| capabilities | mcp-oauth | mcp.auth.clear, mcp.auth.refresh, mcp.auth.start |  | operator: operator.admin | online | unqualified | **blocked** | No successful OAuth handshake captured. |
+| capabilities | mcp-oauth | mcp.auth.cancel, mcp.auth.start, mcp.authStatus |  | operator: operator.admin, operator.read | online | unqualified | **blocked** | Desktop browser callback flows are local-daemon only. |
 | capabilities | mcp-read | mcp.authStatus, mcp.get, mcp.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | library | memory-browse | memory.list |  | operator | online | planned | **blocked** |  |
 | library | memory-forget | memory.forget |  | operator: operator.admin | online | unqualified | **blocked** |  |

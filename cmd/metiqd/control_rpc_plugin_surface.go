@@ -27,6 +27,7 @@ import (
 	pluginapprovalpkg "metiq/internal/gateway/pluginapproval"
 	gatewayws "metiq/internal/gateway/ws"
 	nostruntime "metiq/internal/nostr/runtime"
+	"metiq/internal/plugins/lifecycle"
 	"metiq/internal/store/state"
 )
 
@@ -296,8 +297,30 @@ func (h controlRPCHandler) handlePluginSurfaceRPC(ctx context.Context, in nostru
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		commit, err := commitRuntimeConfigMutation(ctx, h.deps.docsRepo, h.deps.configState, configMutationCommitRequest{
-			BaseHash: req.BaseHash,
+			BaseHash:        req.BaseHash,
+			SkipIfUnchanged: true,
 			BuildNext: func(current state.ConfigDoc) (state.ConfigDoc, error) {
+				// The lifecycle is authoritative when present; changing only its
+				// compatibility entry would be lost on the next refresh.
+				current.Extra = cloneMapAny(current.Extra)
+				lc := lifecycle.NewManager(lifecycle.DefaultLifecycleConfig(), ".")
+				if err := lc.LoadFromConfig(current); err != nil {
+					return current, err
+				}
+				if _, exists := lc.Resolve(req.PluginID); exists {
+					change := lc.Disable
+					if req.Enabled {
+						change = lc.Enable
+					}
+					if err := change(ctx, req.PluginID); err != nil {
+						return current, err
+					}
+					projection := lc.ApplyToConfig(state.ConfigDoc{})
+					extensions := pluginExtensions(current)
+					if extensions != nil {
+						extensions["lifecycle"] = pluginExtensions(projection)["lifecycle"]
+					}
+				}
 				return methods.ApplyConfigSet(current, "plugins.entries."+req.PluginID+".enabled", req.Enabled)
 			},
 		})

@@ -197,3 +197,20 @@ func DecodeSecretsReloadParams(params json.RawMessage) (SecretsReloadRequest, er
 func DecodeSecretsResolveParams(params json.RawMessage) (SecretsResolveRequest, error) {
 	return decodeMethodParams[SecretsResolveRequest](params)
 }
+
+type MCPAuthCancelRequest struct {
+	Server string `json:"server"`
+	FlowID string `json:"flowId"`
+}
+
+func DecodeMCPAuthCancelParams(params json.RawMessage) (MCPAuthCancelRequest, error) {
+	req, err := decodeMethodParams[MCPAuthCancelRequest](params)
+	if err != nil {
+		return req, err
+	}
+	req.Server = strings.TrimSpace(req.Server)
+	if req.Server == "" || len(req.FlowID) != 24 {
+		return req, fmt.Errorf("server and flowId are required")
+	}
+	return req, nil
+}
