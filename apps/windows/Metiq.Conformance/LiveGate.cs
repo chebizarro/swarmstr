@@ -118,16 +118,20 @@ internal static class LiveGate
                 var binding = NativeProfile.Create(endpoint, false);
                 Console.WriteLine("Live stage: issue setup code");
                 // Synthetic issuer also owns the device bound into the setup code.
+                const string session = "contract-live";
                 string code;
                 await using (var issuer = await Dial("token", shared, [.. scopes, "operator.admin"]))
                 {
                     var result = await issuer.CallAsync("device.pair.code", new { scopes }, cancel);
                     code = result.String("code") ?? throw new InvalidDataException("no setup code");
+                    // Without a durable session, the legacy agent call streams but has no history to reconcile.
+                    var created = await issuer.CallAsync("sessions.create", new { key = session, label = "Windows conformance" }, cancel);
+                    Check.That(created.At("ok").ValueKind == JsonValueKind.True && created.String("key") == session,
+                        "fixture session was not created");
                 }
                 Console.WriteLine("Live stage: redeem and stream");
                 string token;
                 var events = new[] { "chat", "exec.approval.requested", "exec.approval.resolved" };
-                const string session = "contract-live";
                 await using (var paired = await Dial("bootstrapToken", code, scopes))
                 {
                     token = paired.IssuedToken ?? throw new InvalidDataException("no device token");
