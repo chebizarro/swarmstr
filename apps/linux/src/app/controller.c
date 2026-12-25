@@ -20,13 +20,14 @@ static const char * const methods[] = {
 };
 static const AppChange changes[] = {APP_SESSIONS, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_CONNECTIONS, APP_CONNECTIONS, APP_CONNECTIONS, APP_CONNECTIONS, APP_CONNECTIONS};
 static const char * const events[] = {
-    "chat", "tool.start", "tool.progress", "tool.result", "tool.error", "sessions.changed",
+    "chat", "sessions.changed",
     "exec.approval.requested", "exec.approval.resolved", "question.requested", "question.resolved",
     "channels.status.changed", "channel.pairing.requested", "channel.pairing.resolved",
     "device.pair.changed", "node.pair.requested", "node.pair.resolved", NULL
 };
 static const char * const surface_event_features[] = {
-    METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_FEATURE_daemon_health, METIQ_DESKTOP_FEATURE_typed_settings_read, NULL
+    METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_FEATURE_daemon_health, METIQ_DESKTOP_FEATURE_typed_settings_read,
+    METIQ_DESKTOP_FEATURE_tool_activity, NULL
 };
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
@@ -67,7 +68,8 @@ struct AppController {
     gboolean cache_running, restoring_history, sessions_saved, history_saved;
     MetiqProfileStore *pairing_store; /* borrowed until the fenced pairing completes */
     Read reads[N_READS];
-    char *session, *tool, *run_status, *accepted, *offline_device, *offline_session;
+    char *session, *run_status, *accepted, *offline_device, *offline_session;
+    json_t *tools;
     gboolean daemon_busy;
     GQueue terminal_runs;
     MetiqChatPreview preview;
@@ -159,7 +161,7 @@ static void clear_selection(AppController *c)
     g_clear_pointer(&c->messages, json_decref);
     desktop_history_clear(&c->history);
     c->history_saved = c->restoring_history = FALSE;
-    g_clear_pointer(&c->tool, g_free);
+    g_clear_pointer(&c->tools, json_decref);
     g_clear_pointer(&c->run_status, g_free);
     g_clear_pointer(&c->accepted, g_free);
     g_queue_clear_full(&c->terminal_runs, g_free);
@@ -1100,14 +1102,39 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
             change(c, APP_CHAT, NULL);
         }
     } else if (g_str_has_prefix(name, "tool.") && c->session &&
-               !g_strcmp0(c->session, app_string(p, "session_id"))) {
+               !g_strcmp0(c->session, app_string(p, "session_id")) &&
+               app_surface_gate(c, app_surface_feature(METIQ_DESKTOP_FEATURE_tool_activity)) == SURFACE_OK) {
+        const char *turn = app_string(p, "turn_id"), *call_id = app_string(p, "tool_call_id");
         const char *tool = app_string(p, "tool_name");
-        if (tool) {
-            g_free(c->tool);
-            c->tool = g_strdup_printf("%s: %s", !strcmp(name, "tool.error") ? "Tool failed" :
-                         !strcmp(name, "tool.result") ? "Tool completed" : "Running tool", tool);
-            change(c, APP_CHAT, NULL);
+        if (!turn || !*turn || !call_id || !*call_id || !tool || !*tool) return;
+        if (!c->tools) c->tools = json_array();
+        size_t i;
+        json_t *row;
+        json_array_foreach(c->tools, i, row)
+            if (!strcmp(turn, app_string(row, "turn")) && !strcmp(call_id, app_string(row, "call"))) break;
+        row = json_array_get(c->tools, i);
+        if (json_is_true(json_object_get(row, "terminal"))) return;
+        const char *state, *detail = app_string(row, "detail");
+        gboolean terminal = FALSE;
+        if (!strcmp(name, "tool.start")) state = "Running";
+        else if (!strcmp(name, "tool.progress")) {
+            state = row ? app_string(row, "state") : "Preparing";
+            const char *progress = app_string(json_object_get(p, "data"), "message");
+            if (progress) detail = progress;
+        } else if (!strcmp(name, "tool.result")) {
+            state = "Finished"; detail = app_string(p, "result"); terminal = TRUE;
+        } else if (!strcmp(name, "tool.error")) {
+            state = "Failed"; detail = app_string(p, "error"); terminal = TRUE;
+        } else return;
+        if (detail && strlen(detail) > 65536) detail = NULL;
+        json_t *next = json_pack("{s:s,s:s,s:s,s:s,s:s,s:b}", "turn", turn, "call", call_id,
+                                "name", tool, "state", state, "detail", detail ? detail : "", "terminal", terminal);
+        if (row) json_array_set_new(c->tools, i, next);
+        else {
+            if (json_array_size(c->tools) == 128) json_array_remove(c->tools, 0);
+            json_array_append_new(c->tools, next);
         }
+        change(c, APP_CHAT, NULL);
     } else if (g_str_has_prefix(name, "exec.approval.")) invalidate(c, APPROVALS);
     else if (g_str_has_prefix(name, "question.")) invalidate(c, QUESTIONS);
     else if (!strcmp(name, "sessions.changed")) { invalidate(c, SESSIONS); invalidate(c, HISTORY); }
@@ -1174,7 +1201,7 @@ static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
 static void start_subscription(AppController *c)
 {
     const json_t *available = json_object_get(json_object_get(c->hello, "features"), "events");
-    const char *names[G_N_ELEMENTS(events) + 5] = {0};
+    const char *names[G_N_ELEMENTS(events) + 9] = {0};
     guint n = 0;
     for (guint i = 0; events[i]; i++)
         if (app_contains(available, events[i])) {
@@ -1457,7 +1484,6 @@ void app_controller_send(AppController *c, const char *message, const char *agen
         app_controller_busy(c) || !app_controller_allows(c, "agent")) return;
     c->submitting = TRUE;
     metiq_chat_preview_clear(&c->preview);
-    g_clear_pointer(&c->tool, g_free);
     g_free(c->run_status);
     c->run_status = g_strdup("Sending…");
     g_autoptr(json_t) params = json_pack("{s:s,s:s,s:b}", "session_id", c->session, "message", message,
@@ -1552,7 +1578,7 @@ void app_controller_network_changed(AppController *c)
         metiq_client_reset_backoff(c->client);
 }
 const char *app_controller_session(AppController *c) { return c->session; }
-const char *app_controller_tool(AppController *c) { return c->tool; }
+const json_t *app_controller_tools(AppController *c) { return c ? c->tools : NULL; }
 const char *app_controller_run_status(AppController *c) { return c->run_status; }
 gboolean app_controller_busy(AppController *c)
 {

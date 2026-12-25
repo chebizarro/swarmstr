@@ -280,6 +280,11 @@ static void timeline_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkL
     gtk_label_set_selectable(GTK_LABEL(body), TRUE);
     gtk_box_append(GTK_BOX(box), heading);
     gtk_box_append(GTK_BOX(box), body);
+    GtkWidget *tool = gtk_expander_new("Tool Result");
+    GtkWidget *tool_detail = label(NULL);
+    gtk_label_set_selectable(GTK_LABEL(tool_detail), TRUE);
+    gtk_expander_set_child(GTK_EXPANDER(tool), tool_detail);
+    gtk_box_append(GTK_BOX(box), tool);
     gtk_list_item_set_child(item, box);
     gtk_list_item_set_activatable(item, FALSE);
 }
@@ -291,8 +296,16 @@ static void timeline_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkLi
     const char *row = gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item)));
     const char *separator = strchr(row, '\n');
     g_autofree char *title = g_strndup(row, separator - row);
+    GtkWidget *body = gtk_widget_get_next_sibling(heading);
+    GtkExpander *tool = GTK_EXPANDER(gtk_widget_get_next_sibling(body));
+    gboolean saved_tool = !strcmp(title, "Tool Result");
+    gtk_widget_set_visible(heading, !saved_tool);
+    gtk_widget_set_visible(body, !saved_tool);
+    gtk_widget_set_visible(GTK_WIDGET(tool), saved_tool);
+    gtk_expander_set_expanded(tool, FALSE);
+    gtk_label_set_text(GTK_LABEL(gtk_expander_get_child(tool)), saved_tool ? separator + 1 : "");
     gtk_label_set_text(GTK_LABEL(heading), title);
-    gtk_label_set_text(GTK_LABEL(gtk_widget_get_next_sibling(heading)), separator + 1);
+    gtk_label_set_text(GTK_LABEL(body), saved_tool ? "" : separator + 1);
 }
 
 static void update_timeline(WorkspaceWindow *w, const json_t *messages)
@@ -305,6 +318,7 @@ static void update_timeline(WorkspaceWindow *w, const json_t *messages)
         const char *title = g_strcmp0(role, "assistant") == 0 ? "Assistant" :
                             g_strcmp0(role, "user") == 0 ? "You" :
                             g_strcmp0(role, "tool") == 0 ? "Tool Result" : NULL;
+        if (!g_strcmp0(role, "tool")) text = app_string(json_object_get(row, "meta"), "tool_call_id");
         if (title && text && *text) g_ptr_array_add(rows, g_strconcat(title, "\n", text, NULL));
     }
     guint old = g_list_model_get_n_items(G_LIST_MODEL(w->timeline)), count = rows->len;
@@ -327,6 +341,46 @@ static void update_timeline(WorkspaceWindow *w, const json_t *messages)
         g_ptr_array_insert(rows, count - suffix, NULL);
         gtk_string_list_splice(w->timeline, prefix, old - prefix - suffix,
                                (const char *const *)rows->pdata + prefix);
+    }
+}
+
+static char *tool_card_key(const json_t *row)
+{
+    const char *turn = app_string(row, "turn");
+    return g_strdup_printf("%zu:%s%s", strlen(turn), turn, app_string(row, "call"));
+}
+
+static void render_tool_cards(WorkspaceWindow *w, const json_t *rows)
+{
+    GtkWidget *box = UI(w, "chat_tools");
+    g_autoptr(GHashTable) by_key = g_hash_table_new(g_str_hash, g_str_equal);
+    for (GtkWidget *child = gtk_widget_get_first_child(box); child; child = gtk_widget_get_next_sibling(child))
+        g_hash_table_insert(by_key, g_object_get_data(G_OBJECT(child), "tool-key"), child);
+    size_t i;
+    json_t *row;
+    json_array_foreach(rows, i, row) {
+        g_autofree char *key = tool_card_key(row);
+        GtkWidget *card = g_hash_table_lookup(by_key, key);
+        if (!card) {
+            card = gtk_expander_new(NULL);
+            GtkWidget *body = label(NULL);
+            gtk_label_set_selectable(GTK_LABEL(body), TRUE);
+            gtk_expander_set_child(GTK_EXPANDER(card), body);
+            gtk_box_append(GTK_BOX(box), card);
+            g_object_set_data_full(G_OBJECT(card), "tool-key", g_steal_pointer(&key), g_free);
+        } else g_hash_table_remove(by_key, key);
+        const char *state = app_string(row, "state");
+        const char *detail = app_string(row, "detail");
+        g_autofree char *title = g_strdup_printf("%s — %s", app_string(row, "name"), state);
+        gtk_expander_set_label(GTK_EXPANDER(card), title);
+        gtk_label_set_text(GTK_LABEL(gtk_expander_get_child(GTK_EXPANDER(card))), *detail ? detail : state);
+    }
+    GHashTableIter iter;
+    gpointer item;
+    g_hash_table_iter_init(&iter, by_key);
+    while (g_hash_table_iter_next(&iter, NULL, &item)) {
+        g_hash_table_iter_remove(&iter);
+        gtk_box_remove(GTK_BOX(box), item);
     }
 }
 
@@ -357,9 +411,9 @@ static void render_chat(WorkspaceWindow *w, gboolean rebuild, const char *error)
     const MetiqChatPreview *p = app_controller_preview(c);
     gtk_label_set_text(GTK_LABEL(UI(w, "preview")), or_empty(p->text));
     gtk_widget_set_visible(UI(w, "preview"), p->text && *p->text);
-    const char *run = app_controller_run_status(c), *tool = app_controller_tool(c);
-    g_autofree char *activity = run && tool ? g_strconcat(run, "\n", tool, NULL) : g_strdup(run ? run : tool);
-    gtk_label_set_text(GTK_LABEL(UI(w, "activity")), or_empty(activity));
+    const char *run = app_controller_run_status(c);
+    gtk_label_set_text(GTK_LABEL(UI(w, "activity")), or_empty(run));
+    render_tool_cards(w, app_controller_tools(c));
     composer_state(w);
 }
 

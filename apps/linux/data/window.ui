@@ -185,6 +185,7 @@
                                                 <property name="spacing">8</property>
                                                 <child><object class="GtkLabel" id="preview"><property name="wrap">true</property><property name="wrap-mode">word-char</property><property name="selectable">true</property><property name="xalign">0</property></object></child>
                                                 <child><object class="GtkLabel" id="activity"><property name="wrap">true</property><property name="wrap-mode">word-char</property><property name="xalign">0</property><style><class name="dim-label"/></style></object></child>
+                                                <child><object class="GtkBox" id="chat_tools"><property name="orientation">vertical</property><property name="spacing">4</property></object></child>
                                                 <child><object class="GtkBox" id="outbox"><property name="orientation">vertical</property><property name="spacing">8</property></object></child>
                                                 <child><object class="GtkBox" id="approvals"><property name="orientation">vertical</property><property name="spacing">8</property></object></child>
                                                 <child><object class="GtkBox" id="questions"><property name="orientation">vertical</property><property name="spacing">8</property></object></child>
