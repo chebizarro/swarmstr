@@ -5,9 +5,13 @@
   "plannedMethods": [
     "chat.submit",
     "chat.submitStatus",
-    "diagnostics.doctor"
+    "diagnostics.doctor",
+    "memory.list",
+    "memory.put",
+    "worktrees.diff",
+    "worktrees.status"
   ],
-  "plannedEvents": [],
+  "plannedEvents": ["canvas.deleted"],
   "resultDefs": {
     "chat.abort": "ChatAbortResult",
     "chat.history": "HistoryResult",
@@ -38,9 +42,29 @@
     "capabilities",
     "connections",
     "settings",
-    "diagnostics"
+    "diagnostics",
+    "workspace"
   ],
   "features": [
+    {"id":"board-frame","route":"tasks","methods":["board.action","board.data.read","board.event","board.prompt.authorize"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"canvas-read","route":"library","methods":["canvas.get","canvas.list"],"events":["canvas.update"],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"canvas-delete-refresh","route":"library","methods":["canvas.get"],"events":["canvas.deleted"],"grantPredicate":"operator","offlineMode":"online","status":"planned","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"mcp-app-read","route":"capabilities","methods":["mcp.app.view","mcp.app.listTools","mcp.app.listResources","mcp.app.listResourceTemplates","mcp.app.readResource"],"events":["mcp.app.viewCreated"],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"mcp-app-interactive","route":"capabilities","methods":["mcp.app.callTool","mcp.app.updateModelContext"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"memory-search","route":"library","methods":["memory.get","memory.search","memory.status"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"memory-standing-intents","route":"library","methods":["memory.intents.arm","memory.intents.cancel"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"memory-forget","route":"library","methods":["memory.forget"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"memory-browse","route":"library","methods":["memory.list"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"planned","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"memory-write","route":"library","methods":["memory.put"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"planned","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"session-files","route":"workspace","methods":["sessions.files.list","sessions.files.get","sessions.files.preview","sessions.files.preview.release"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"session-files-reveal","route":"workspace","methods":["sessions.files.reveal"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"talk-relay","route":"chat","methods":["talk.catalog","talk.config","talk.session.create","talk.session.appendAudio","talk.session.startTurn","talk.session.endTurn","talk.session.cancelOutput","talk.session.close"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"talk-speak","route":"chat","methods":["talk.speak"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"terminal-native","route":"workspace","methods":["terminal.open","terminal.attach","terminal.list","terminal.input","terminal.resize","terminal.close","terminal.upload"],"events":["terminal.data","terminal.exit"],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{},"note":"Requires the DD9 base64 stream and a qualified native terminal component."},
+    {"id":"wake-word","route":"chat","methods":["wake"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"worktree-list","route":"workspace","methods":["worktrees.list"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"worktree-manage","route":"workspace","methods":["worktrees.branches","worktrees.create","worktrees.remove","worktrees.restore","worktrees.gc"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"worktree-review","route":"workspace","methods":["worktrees.status","worktrees.diff"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"planned","minimumDaemonBuild":null,"platformExceptions":{}},
     {"id": "agents-edit", "route": "settings", "methods": ["agents.assign", "agents.create", "agents.delete", "agents.files.set", "agents.unassign", "agents.update"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "agent-files-read", "route": "settings", "methods": ["agents.files.get", "agents.files.list"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "agents-read", "route": "settings", "methods": ["agents.list"], "events": [], "grantPredicate": "operator", "offlineMode": "snapshot", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},

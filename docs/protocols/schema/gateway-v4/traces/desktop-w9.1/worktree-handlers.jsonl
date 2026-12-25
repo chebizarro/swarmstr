@@ -1,0 +1,14 @@
+{"generation":1,"id":"rpc-001","method":"worktrees.branches","op":"expect","params":{"includeRepositoryStatus":true,"repoRoot":"/fixture/worktree/repo"},"side":"server"}
+{"generation":1,"id":"rpc-001","op":"reply","payload":{"branches":[{"name":"main","kind":"local"}],"defaultBranch":"main","headBranch":"main","repositoryStatus":"git"},"side":"server"}
+{"generation":1,"id":"rpc-002","method":"worktrees.create","op":"expect","params":{"name":"review","repoRoot":"/fixture/worktree/repo"},"side":"server"}
+{"generation":1,"id":"rpc-002","op":"reply","payload":{"baseRef":"HEAD","branch":"worktree/review","createdAt":1798170875992,"id":"wt_6cc5b3de0a7558ed_review","lastActiveAt":1798170875992,"name":"review","ownerKind":"manual","path":"/fixture/worktree/managed/6cc5b3de0a7558ed/review","repoFingerprint":"6cc5b3de0a7558ed","repoRoot":"/fixture/worktree/repo"},"side":"server"}
+{"generation":1,"id":"rpc-003","method":"worktrees.list","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-003","op":"reply","payload":{"worktrees":[{"baseRef":"HEAD","branch":"worktree/review","createdAt":1798170875992,"id":"wt_6cc5b3de0a7558ed_review","lastActiveAt":1798170875992,"name":"review","ownerKind":"manual","path":"/fixture/worktree/managed/6cc5b3de0a7558ed/review","repoFingerprint":"6cc5b3de0a7558ed","repoRoot":"/fixture/worktree/repo"}]},"side":"server"}
+{"generation":1,"id":"rpc-004","method":"worktrees.remove","op":"expect","params":{"id":"wt_6cc5b3de0a7558ed_review"},"side":"server"}
+{"generation":1,"id":"rpc-004","op":"reply","payload":{"removed":true},"side":"server"}
+{"generation":1,"id":"rpc-005","method":"worktrees.restore","op":"expect","params":{"id":"wt_6cc5b3de0a7558ed_review"},"side":"server"}
+{"generation":1,"id":"rpc-005","op":"reply","payload":{"baseRef":"HEAD","branch":"worktree/review","createdAt":1798170875992,"id":"wt_6cc5b3de0a7558ed_review","lastActiveAt":1798170876065,"name":"review","ownerKind":"manual","path":"/fixture/worktree/managed/6cc5b3de0a7558ed/review","repoFingerprint":"6cc5b3de0a7558ed","repoRoot":"/fixture/worktree/repo"},"side":"server"}
+{"generation":1,"id":"rpc-006","method":"worktrees.remove","op":"expect","params":{"id":"wt_6cc5b3de0a7558ed_review"},"side":"server"}
+{"generation":1,"id":"rpc-006","op":"reply","payload":{"removed":true},"side":"server"}
+{"generation":1,"id":"rpc-007","method":"worktrees.gc","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-007","op":"reply","payload":{"orphansDeleted":1,"removed":["wt_6cc5b3de0a7558ed_review"],"snapshotsPruned":1},"side":"server"}

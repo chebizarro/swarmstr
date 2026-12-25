@@ -1,0 +1,14 @@
+{"generation":1,"id":"rpc-001","method":"mcp.app.view","op":"expect","params":{"sessionKey":"sess","viewId":"view_fixture"},"side":"server"}
+{"generation":1,"id":"rpc-001","op":"reply","payload":{"expiresAtMs":1798172285579,"html":"\u003cp\u003ePhase 9 fixture\u003c/p\u003e","messageSupported":true,"toolInput":{},"toolResult":"rendered","uiResourceUri":"ui://phase9/view","updateModelContextSupported":true},"side":"server"}
+{"generation":1,"id":"rpc-002","method":"mcp.app.listTools","op":"expect","params":{"sessionKey":"sess","viewId":"view_fixture"},"side":"server"}
+{"generation":1,"id":"rpc-002","op":"reply","payload":{"tools":[{"inputSchema":{"additionalProperties":false,"type":"object"},"name":"show"}]},"side":"server"}
+{"generation":1,"id":"rpc-003","method":"mcp.app.listResources","op":"expect","params":{"sessionKey":"sess","viewId":"view_fixture"},"side":"server"}
+{"generation":1,"id":"rpc-003","op":"reply","payload":{"resources":[{"mimeType":"text/html;profile=mcp-app","name":"view","uri":"ui://phase9/view"}]},"side":"server"}
+{"generation":1,"id":"rpc-004","method":"mcp.app.listResourceTemplates","op":"expect","params":{"sessionKey":"sess","viewId":"view_fixture"},"side":"server"}
+{"generation":1,"id":"rpc-004","op":"reply","payload":{"resourceTemplates":[]},"side":"server"}
+{"generation":1,"id":"rpc-005","method":"mcp.app.readResource","op":"expect","params":{"sessionKey":"sess","viewId":"view_fixture","uri":"ui://phase9/view"},"side":"server"}
+{"generation":1,"id":"rpc-005","op":"reply","payload":{"contents":[{"uri":"ui://phase9/view","mimeType":"text/html;profile=mcp-app","text":"\u003cp\u003ePhase 9 fixture\u003c/p\u003e"}]},"side":"server"}
+{"generation":1,"id":"rpc-006","method":"mcp.app.callTool","op":"expect","params":{"sessionKey":"sess","viewId":"view_fixture","toolName":"show","arguments":{}},"side":"server"}
+{"generation":1,"id":"rpc-006","op":"reply","payload":{"content":[{"type":"text","text":"rendered"},{"type":"resource_link","mimeType":"text/html;profile=mcp-app","uri":"ui://phase9/view","name":"view"}]},"side":"server"}
+{"generation":1,"id":"rpc-007","method":"mcp.app.updateModelContext","op":"expect","params":{"sessionKey":"sess","viewId":"view_fixture","content":[{"type":"text","text":"fixture selection"}]},"side":"server"}
+{"generation":1,"id":"rpc-007","op":"reply","payload":{"appended":true,"ok":true},"side":"server"}

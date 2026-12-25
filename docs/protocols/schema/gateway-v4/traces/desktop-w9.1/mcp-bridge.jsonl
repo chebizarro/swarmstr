@@ -1,0 +1,5 @@
+{"direction":"view-to-host","message":{"jsonrpc":"2.0","id":1,"method":"ui/initialize","params":{"appInfo":{"name":"clock","version":"1.0.0"},"appCapabilities":{},"protocolVersion":"2026-01-26"}}}
+{"direction":"host-to-view","message":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-01-26","hostInfo":{"name":"Metiq test host","version":"1.0.0"},"hostCapabilities":{},"hostContext":{}}}}
+{"direction":"view-to-host","message":{"jsonrpc":"2.0","method":"ui/notifications/initialized"}}
+{"direction":"host-to-view","message":{"jsonrpc":"2.0","method":"ui/notifications/tool-input","params":{"arguments":{}}}}
+{"direction":"host-to-view","message":{"jsonrpc":"2.0","method":"ui/notifications/tool-result","params":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"clock","version":""}},"content":[{"type":"text","text":"2026-06-26T12:00:00Z"}],"structuredContent":{"result":"2026-06-26T12:00:00Z"},"isError":false,"resultType":"complete"}}}

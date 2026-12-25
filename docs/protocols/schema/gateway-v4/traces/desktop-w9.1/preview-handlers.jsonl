@@ -1,0 +1,4 @@
+{"generation":1,"id":"rpc-001","method":"sessions.files.preview","op":"expect","params":{"sessionKey":"file-session","path":"page.html","messageEntryId":"receipt","html":"\u003cp onclick='bad()'\u003esafe\u003c/p\u003e"},"side":"server"}
+{"generation":1,"id":"rpc-001","op":"reply","payload":{"html":"\u003chtml\u003e\u003chead\u003e\u003c/head\u003e\u003cbody\u003e\u003cp\u003esafe\u003c/p\u003e\u003c/body\u003e\u003c/html\u003e","omitted":0,"previewId":"preview_fixture","sandboxPath":"/fixture/preview","status":"ready"},"side":"server"}
+{"generation":1,"id":"rpc-002","method":"sessions.files.preview.release","op":"expect","params":{"sessionKey":"file-session","path":"page.html","messageEntryId":"receipt","previewId":"preview_fixture"},"side":"server"}
+{"generation":1,"id":"rpc-002","op":"reply","payload":{"released":true},"side":"server"}
