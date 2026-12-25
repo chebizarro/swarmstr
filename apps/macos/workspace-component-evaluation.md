@@ -54,3 +54,16 @@ G9 manual checks (not inferred from automated coverage):
 Automated replay results test the byte-to-renderer seam, not the visible
 widget or assistive technologies. A source-built daemon receipt is recorded
 in the desktop feature manifest notes.
+
+## W9.10 — managed worktrees and session Changes
+
+`swarmstr-5v4ua.62`, DD8: SwiftUI tabs and disclosure groups, a native
+confirmation dialog, and selectable `Text` backed by `AttributedString`.
+Use monospaced text, literal unified-diff markers, bold hunk/file headers,
+and addition/deletion colors. File boundaries are native disclosure groups;
+paging is explicit. Neither an editor nor a web view is needed. No new
+component or platform exception. The Changes tab uses only touched-file data
+and opens file content as selectable, read-only text.
+
+Interactive keyboard, VoiceOver, contrast, file paging, confirmation
+cancellation, and remote daemon workflows: **NOT RUN**.
