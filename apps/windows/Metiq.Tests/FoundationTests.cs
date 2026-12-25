@@ -31,6 +31,26 @@ public sealed class FoundationTests
     }
 
     [Fact]
+    public async Task FipsStopsBeforeTransport()
+    {
+        using var vectors = JsonDocument.Parse(File.ReadAllText(Fixture("vectors", "fips_derivation.json")));
+        foreach (var vector in vectors.RootElement.EnumerateArray())
+        {
+            var profile = new NativeProfile(1, Guid.NewGuid().ToString(), "fips",
+                $"ws://[{vector.String("ipv6")}]:1339/ws", Guid.NewGuid().ToString(), vector.String("npub"));
+            var error = await Assert.ThrowsAsync<NotSupportedException>(() => Gateway.DialNetworkAsync(profile,
+                () => throw new InvalidOperationException("FIPS must not read credentials"), CancellationToken.None));
+            Assert.Equal(NativeProfile.FipsUnavailable, error.Message);
+
+            foreach (var invalid in new[] { profile with { Endpoint = "ws://[fd00::1]:1339/ws" },
+                         profile with { Endpoint = "ws://[::1]:1339/ws" },
+                         profile with { Peer = profile.Peer![..^1] + "q" } })
+                await Assert.ThrowsAsync<InvalidDataException>(() => Gateway.DialNetworkAsync(invalid,
+                    () => throw new InvalidOperationException("FIPS must not read credentials"), CancellationToken.None));
+        }
+    }
+
+    [Fact]
     public void SharedProfileVectors()
     {
         var vectors = JsonNode.Parse(File.ReadAllText(Fixture("vectors", "native_profile.json")))!;

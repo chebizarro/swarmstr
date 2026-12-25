@@ -664,9 +664,11 @@ static AppTransport setup_transport(const Setup *s)
 static void setup_transport_changed(GObject *source G_GNUC_UNUSED, GParamSpec *spec G_GNUC_UNUSED, Setup *s)
 {
     gboolean local = setup_transport(s) == APP_TRANSPORT_LOCAL;
-    gboolean available = local || metiq_client_wss_supported();
+    gboolean available = local || (setup_transport(s) == APP_TRANSPORT_WSS && metiq_client_wss_supported());
     adw_alert_dialog_set_response_enabled(s->dialog, "pair", available);
-    if (!s->rotate) adw_alert_dialog_set_body(s->dialog, !available ?
+    if (s->existing && !g_strcmp0(app_string(s->existing, "transport"), "fips"))
+        adw_alert_dialog_set_body(s->dialog, APP_FIPS_UNAVAILABLE);
+    else if (!s->rotate) adw_alert_dialog_set_body(s->dialog, !available ?
         "Remote connections need a libsoup build with aggregate WebSocket message limits." : local ?
         "Confirm the loopback address. Use the daemon’s private bootstrap file or a setup code from an authorized operator." :
         "Confirm the address. Remote daemons require a trusted TLS certificate and a setup code from an authorized operator.");
@@ -719,6 +721,7 @@ static void present_setup_full(WorkspaceWindow *w, json_t *existing, gboolean ro
     AdwAlertDialog *alert = s->dialog = ADW_ALERT_DIALOG(dialog);
     AdwPreferencesGroup *fields = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
     if (!existing) {
+        adw_preferences_group_set_description(fields, APP_FIPS_UNAVAILABLE);
         const char *choices[] = {"Local (loopback)", "Remote (WSS)", NULL};
         g_autoptr(GtkStringList) options = gtk_string_list_new(choices);
         s->transport = ADW_COMBO_ROW(adw_combo_row_new());

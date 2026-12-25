@@ -660,6 +660,12 @@ static void connect_profile(AppController *c, const json_t *profile, json_t *aut
     c->pairing = auth != NULL;
     c->issuing = json_object_get(auth, "token") != NULL;
     c->pairing_store = pairing_store;
+    g_autoptr(GError) fips_error = NULL;
+    if (app_reject_unqualified_fips(profile, &fips_error)) {
+        state(c, g_error_matches(fips_error, METIQ_ERROR, METIQ_ERROR_UNSUPPORTED) ? APP_UNSUPPORTED : APP_FAILED,
+              fips_error->message);
+        return;
+    }
     switch (app_transport(profile)) {
     case APP_TRANSPORT_LOCAL:
         break;

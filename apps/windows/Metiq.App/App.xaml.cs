@@ -216,7 +216,7 @@ internal sealed class Shell
             context.Changed += Render;
         }
         catch (NotSupportedException)
-        { presentationError = "This transport is unavailable on Windows."; }
+        { presentationError = profile.Transport == "fips" ? NativeProfile.FipsUnavailable : "This transport is unavailable on Windows."; }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
         { presentationError = "Profile could not be activated."; }
         Render();
@@ -241,6 +241,7 @@ internal sealed class Shell
             var code = new PasswordBox { Header = "Single-use setup code" };
             var fields = new StackPanel { Spacing = 12 };
             fields.Children.Add(connectionType);
+            fields.Children.Add(new TextBlock { Text = NativeProfile.FipsUnavailable, TextWrapping = TextWrapping.Wrap });
             fields.Children.Add(endpoint);
             fields.Children.Add(code);
             fields.Children.Add(new TextBlock { Text = "Pair only with a daemon you trust. Ask an authorized operator for a setup code.", TextWrapping = TextWrapping.Wrap });

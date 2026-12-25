@@ -45,14 +45,23 @@ public sealed record NativeProfile(
         new NativeProfile(remote ? 2 : 1, Guid.NewGuid().ToString(), remote ? "wss" : "local",
             endpoint, Guid.NewGuid().ToString())));
 
+    public const string FipsUnavailable = "FIPS is unavailable: no verified host FIPS transport. Pair a separate WSS profile for remote access.";
+
     public Uri GatewayUri()
     {
         _ = Parse(JsonSerializer.Serialize(this));
-        if (Transport is not ("local" or "wss"))
+        if (Transport is not ("local" or "wss" or "fips"))
             throw new NotSupportedException("This profile is not available as a Windows gateway.");
         if (!Uri.TryCreate(Endpoint, UriKind.Absolute, out var uri) || uri.Port is <= 0 or > 65535 ||
             Endpoint.Split('/').Any(segment => segment is "." or ".."))
             throw new InvalidDataException("Invalid gateway address.");
+        if (Transport == "fips")
+        {
+            if (!System.Net.IPAddress.TryParse(uri.DnsSafeHost, out var host) ||
+                !FipsPeerAddress.Matches(Peer!, host))
+                throw new InvalidDataException("Invalid FIPS profile or peer address mismatch.");
+            throw new NotSupportedException(FipsUnavailable);
+        }
         return uri;
     }
 }
