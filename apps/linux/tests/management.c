@@ -1,5 +1,6 @@
 #include "../src/app/surfaces/management.h"
 #include "../src/app/surfaces/capabilities.h"
+#include "../src/app/surfaces/settings.h"
 
 typedef struct {
     guint sent, received;
@@ -91,6 +92,54 @@ static void oauth_origin(void)
         g_assert_false(capabilities_authorization_url(rejected[i], expected));
 }
 
+static void settings_matrix(void)
+{
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_typed_settings_read), METIQ_DESKTOP_METHOD_config_desktopSchema);
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_typed_settings_edit), METIQ_DESKTOP_METHOD_config_desktopPatch);
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_credentials), METIQ_DESKTOP_METHOD_secrets_store_set);
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_deferred_restart), METIQ_DESKTOP_METHOD_gateway_restart_request);
+}
+
+static void config_event_during_edit(void)
+{
+    SettingsDraft d = {.draft = json_pack("{s:s}", "dm.policy", "disabled")};
+    d.base = json_loads("{\"baseHash\":\"a\",\"values\":{\"dm.policy\":\"pairing\"}}", 0, NULL);
+    g_autoptr(json_t) snapshot = json_loads("{\"baseHash\":\"b\",\"values\":{\"dm.policy\":\"allowlist\"}}", 0, NULL);
+    settings_draft_receive(&d, snapshot);
+    g_assert_cmpstr(app_string(d.base, "baseHash"), ==, "a");
+    g_assert_cmpstr(app_string(d.draft, "dm.policy"), ==, "disabled");
+    g_assert_true(settings_draft_overlap(&d, "dm.policy"));
+    g_autoptr(json_t) choices = json_object();
+    settings_draft_review(&d, choices);
+    g_assert_nonnull(d.fresh);
+    json_object_set_new(choices, "dm.policy", json_true());
+    settings_draft_review(&d, choices);
+    g_assert_null(d.fresh);
+    g_assert_cmpstr(app_string(d.base, "baseHash"), ==, "b");
+    g_assert_cmpstr(app_string(d.draft, "dm.policy"), ==, "disabled");
+    settings_draft_clear(&d);
+}
+
+static gboolean restart_ready(gpointer data)
+{
+    guint *calls = data;
+    ++*calls;
+    return G_SOURCE_REMOVE;
+}
+static void deferred_restart_pauses_outbox(void)
+{
+    AppRestartBarrier gate = {0};
+    guint calls = 0;
+    g_assert_true(app_restart_barrier_begin(&gate, TRUE, restart_ready, &calls));
+    g_assert_true(gate.paused);
+    g_assert_cmpuint(calls, ==, 0);
+    g_assert_false(app_restart_barrier_begin(&gate, TRUE, restart_ready, &calls));
+    app_restart_barrier_drained(&gate);
+    g_assert_cmpuint(calls, ==, 1);
+    app_restart_barrier_drained(&gate);
+    g_assert_cmpuint(calls, ==, 1);
+}
+
 static json_t *trace(const char *file, const char *method, const char *marker)
 {
     g_autofree char *path = g_build_filename(g_getenv("METIQ_W11_TRACES"), file, NULL);
@@ -143,5 +192,8 @@ int main(int argc, char **argv)
     g_test_add_func("/management/projections", projections);
     g_test_add_func("/capabilities/feature-matrix", capabilities_matrix);
     g_test_add_func("/capabilities/oauth-origin", oauth_origin);
+    g_test_add_func("/settings/FeatureMatrix", settings_matrix);
+    g_test_add_func("/settings/ConfigEventDuringEdit", config_event_during_edit);
+    g_test_add_func("/settings/DeferredRestartPausesOutbox", deferred_restart_pauses_outbox);
     return g_test_run();
 }

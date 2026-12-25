@@ -598,6 +598,88 @@ static void terminal_replay_gap_is_marked(void)
     g_assert_cmpuint(offset, ==, 13);
 }
 
+typedef struct { GtkWidget *page; unsigned revision, writes; } SettingsPeer;
+
+static void settings_call(gpointer data, guint64 generation G_GNUC_UNUSED, const char *method,
+    json_t *params, GCancellable *cancel G_GNUC_UNUSED, AppReply reply, gpointer request_data)
+{
+    SettingsPeer *p = data;
+    json_t *payload = NULL;
+    if (g_str_equal(method, METIQ_DESKTOP_METHOD_config_desktopSchema))
+        payload = json_loads("{\"schemaVersion\":1,\"fields\":[{\"path\":\"agent.default_model\",\"label\":\"Default model\","
+            "\"group\":\"Models\",\"type\":\"string\",\"editable\":true,\"sensitive\":false,\"nullable\":false}]}", 0, NULL);
+    else if (g_str_equal(method, METIQ_DESKTOP_METHOD_config_desktopGet)) {
+        g_autofree char *hash = g_strnfill(64, 'a' + p->revision);
+        payload = json_pack("{s:s,s:{s:s}}", "baseHash", hash, "values", "agent.default_model",
+            p->revision == 0 ? "original" : p->revision == 1 ? "theirs" : "mine");
+    } else if (g_str_equal(method, METIQ_DESKTOP_METHOD_config_desktopPatch)) {
+        p->writes++;
+        g_autofree char *reviewed = g_strnfill(64, 'b');
+        g_assert_cmpstr(app_string(params, "baseHash"), ==, reviewed);
+        g_assert_cmpstr(app_string(params, "restart"), ==, "defer");
+        const json_t *patch = json_array_get(json_object_get(params, "changes"), 0);
+        g_assert_cmpstr(app_string(patch, "path"), ==, "agent.default_model");
+        g_assert_cmpstr(app_string(patch, "value"), ==, "mine");
+        p->revision++;
+        payload = json_pack("{s:b,s:b}", "ok", TRUE, "restart_pending", TRUE);
+    } else g_error("Unexpected settings call: %s", method);
+    g_autoptr(json_t) envelope = json_pack("{s:b,s:o}", "ok", TRUE, "payload", payload);
+    reply(envelope, NULL, request_data);
+}
+
+static void settings_changed(AppController *app, AppChange change, const char *notice G_GNUC_UNUSED, gpointer data)
+{
+    SettingsPeer *p = data;
+    if (change == APP_CONFIG_CHANGED) settings_bind(p->page, app, TRUE);
+}
+
+static GtkWidget *settings_control(GtkWidget *root, GType type, const char *button_label)
+{
+    if (g_type_is_a(G_OBJECT_TYPE(root), type) &&
+        (!button_label || g_strcmp0(button_label, gtk_button_get_label(GTK_BUTTON(root))) == 0)) return root;
+    for (GtkWidget *child = gtk_widget_get_first_child(root); child; child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *found = settings_control(child, type, button_label);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+static void settings_event_during_edit(void)
+{
+    g_autoptr(GtkWidget) page = g_object_ref_sink(settings_page_new());
+    SettingsPeer p = {.page = page};
+    AppController *c = app_controller_new_fake(settings_call, &p, settings_changed, &p);
+    g_autoptr(json_t) hello = json_loads("{\"server\":{\"version\":\"v0.1.0-alpha.11.w71\"},"
+        "\"auth\":{\"role\":\"operator\",\"scopes\":[\"operator.read\",\"operator.admin\"]},"
+        "\"features\":{\"methods\":[\"config.desktopSchema\",\"config.desktopGet\",\"config.desktopPatch\"],\"events\":[\"config.updated\"],"
+        "\"methodDescriptors\":[{\"name\":\"config.desktopSchema\",\"scope\":\"operator.read\"},"
+        "{\"name\":\"config.desktopGet\",\"scope\":\"operator.read\"},{\"name\":\"config.desktopPatch\",\"scope\":\"operator.admin\"}]}}", 0, NULL);
+    app_controller_fake_ready(c, 1, hello);
+    settings_bind(page, c, FALSE);
+    GtkWidget *model = settings_control(page, GTK_TYPE_ENTRY, NULL);
+    g_assert_nonnull(model);
+    g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(model)), ==, "original");
+    gtk_editable_set_text(GTK_EDITABLE(model), "mine");
+    p.revision++;
+    g_autoptr(json_t) event = json_pack("{s:s,s:{}}", "event", "config.updated", "payload");
+    app_controller_event(c, 1, event);
+    model = settings_control(page, GTK_TYPE_ENTRY, NULL);
+    g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(model)), ==, "mine");
+    GtkWidget *save = settings_control(page, GTK_TYPE_BUTTON, "Save Settings");
+    g_assert_false(gtk_widget_is_sensitive(save));
+    GtkWidget *choices = settings_control(page, GTK_TYPE_DROP_DOWN, NULL);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(choices), 1);
+    g_signal_emit_by_name(settings_control(page, GTK_TYPE_BUTTON, "Review and Rebase Draft"), "clicked");
+    g_assert_cmpuint(p.writes, ==, 0);
+    g_assert_true(gtk_widget_is_sensitive(save));
+    g_signal_emit_by_name(save, "clicked");
+    g_assert_cmpuint(p.writes, ==, 1);
+    g_assert_true(app_controller_restart_pending(c));
+    settings_bind(page, NULL, FALSE);
+    app_controller_quit(c);
+    app_controller_free(c);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -608,6 +690,7 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/QuitDrainsContexts", quit_drains_contexts);
     g_test_add_func("/workspace/ReconnectResumesAfterNetworkEvent", reconnect_resumes_after_network_event);
     g_test_add_func("/workspace/RoutesAndFocus", workspace_routes_and_focus);
+    g_test_add_func("/settings/ConfigEventDuringEditWidgets", settings_event_during_edit);
     g_test_add_func("/workspace/TerminalReplayGapIsMarked", terminal_replay_gap_is_marked);
     g_test_add_func("/workspace/FIPSStopsBeforeTransport", fips_stops_before_transport);
     g_test_add_func("/workspace/RemoteNeverReadsLocalBootstrap", remote_never_reads_local_bootstrap);

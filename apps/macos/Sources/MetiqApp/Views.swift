@@ -96,7 +96,10 @@ struct MainWindow: View {
             case .route_library: ArtifactLibrary(context: context).id(context.fence)
             case .route_workspace: WorkspacePage(context: context, terminal: context.terminal).id(context.profile.id)
             case .route_capabilities: CapabilitiesSurface(context: context).id(context.fence)
-            case .route_tasks, .route_settings:
+            case .route_settings:
+                if let fence = context.fence { SettingsSurface(context: context, fence: fence).id(fence) }
+                else { Text("Connect to a daemon to edit settings.") }
+            case .route_tasks:
                 Form { SectionFeatures(route: workspace.destination.section, context: context) }.formStyle(.grouped)
             }
         } else {

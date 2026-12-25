@@ -119,6 +119,7 @@ internal sealed class Shell
     private readonly ContentControl management = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private ManagementPage? managementPage;
     private CapabilitiesPage? capabilitiesPage;
+    private SettingsPage? settingsPage;
     private readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
@@ -355,13 +356,24 @@ internal sealed class Shell
             Route.Diagnostics => context is null ? "No active connection." : $"Gateway: {context.Status}",
             Route.Tasks or Route.Library when !app.WebEngineAvailable
                 => "HTML content is unavailable on this system.",
-            Route.Routines or Route.Library or Route.Workspace or Route.Capabilities => "",
+            Route.Routines or Route.Library or Route.Workspace or Route.Capabilities or Route.Settings => "",
             _ => "This workspace page is not yet available."
         };
         if (route == Route.Diagnostics)
             detail.Text += app.WebEngineAvailable ? "\nHTML engine: Installed" : "\nHTML engine: Unavailable";
         connections.Show(context, route == Route.Connections);
-        if (route == Route.Capabilities)
+        if (route == Route.Settings)
+        {
+            if (settingsPage?.Matches(context) != true)
+            {
+                ClearManagement();
+                settingsPage = new SettingsPage(context);
+                management.Content = settingsPage.Content;
+                settingsPage.Start();
+            }
+            else settingsPage.Update();
+        }
+        else if (route == Route.Capabilities)
         {
             if (capabilitiesPage?.Matches(context) != true)
             {
@@ -482,6 +494,8 @@ internal sealed class Shell
 
     private void ClearManagement()
     {
+        settingsPage?.Dispose();
+        settingsPage = null;
         capabilitiesPage?.Dispose();
         capabilitiesPage = null;
         managementPage?.Dispose();

@@ -25,7 +25,7 @@ static const char * const events[] = {
     "device.pair.changed", "node.pair.requested", "node.pair.resolved", NULL
 };
 static const char * const surface_event_features[] = {
-    METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_FEATURE_daemon_health, NULL
+    METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_FEATURE_daemon_health, METIQ_DESKTOP_FEATURE_typed_settings_read, NULL
 };
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
@@ -53,6 +53,11 @@ struct AppController {
     gboolean administrator, quitting, pairing, issuing, submitting, aborting, draining;
     gboolean deciding[2], routine_running;
     gboolean outbox_running, outbox_dirty, outbox_reconcile, sessions_reconciled;
+    gboolean restart_pending;
+    AppRestartBarrier restart_barrier;
+    AppFence restart_fence;
+    SurfaceReply restart_reply;
+    gpointer restart_data;
     gboolean storage_choice_pending, storage_choice;
     GPtrArray *outbox_rows;
     json_t *profile, *hello, *messages;
@@ -156,6 +161,7 @@ static void reset_wire(AppController *c, gboolean preserve_interrupted)
     c->fence.owner++;
     c->fence.generation = 0;
     c->routine_running = FALSE;
+    c->restart_barrier.paused = FALSE;
     c->sessions_reconciled = FALSE;
     g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
     if (!preserve_interrupted) {
@@ -366,7 +372,7 @@ static gboolean outbox_rpc_main(gpointer data)
     OutboxRPC *rpc = data;
     AppController *c = rpc->job->controller;
     if (!current(c, rpc->job->fence, FALSE) || !c->client || c->state != APP_READY ||
-        !app_controller_uses_outbox(c)) {
+        !app_controller_uses_outbox(c) || c->restart_barrier.paused) {
         outbox_rpc_settle(rpc, NULL, TRUE);
         return G_SOURCE_REMOVE;
     }
@@ -457,6 +463,7 @@ static void outbox_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoint
     OutboxJob *job = g_task_get_task_data(G_TASK(res));
     int rc = g_task_propagate_int(G_TASK(res), NULL);
     c->outbox_running = FALSE;
+    app_restart_barrier_drained(&c->restart_barrier);
     if (current(c, job->fence, FALSE)) {
         g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
         c->outbox_rows = g_steal_pointer(&job->rows);
@@ -494,7 +501,7 @@ static void run_outbox(AppController *c, OutboxJob *job)
 static void start_outbox(AppController *c, const char *text, gboolean reconcile, gboolean purge)
 {
     gboolean offline = text && c->state == APP_RECONNECTING && app_controller_can_queue(c);
-    if (c->quitting || (!purge && !offline && (c->state != APP_READY || !c->sessions_reconciled ||
+    if (c->quitting || (c->restart_barrier.paused && !text && !purge) || (!purge && !offline && (c->state != APP_READY || !c->sessions_reconciled ||
         !app_controller_uses_outbox(c) || !c->client))) return;
     if (c->outbox_running) {
         if (!text) { c->outbox_dirty = TRUE; c->outbox_reconcile |= reconcile; }
@@ -893,6 +900,7 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
     else if (g_str_has_prefix(name, "channel.pairing.")) invalidate(c, SENDERS);
     else if (!strcmp(name, "device.pair.changed")) invalidate(c, DEVICES);
     else if (g_str_has_prefix(name, "node.pair.")) invalidate(c, NODES);
+    else if (!strcmp(name, METIQ_DESKTOP_EVENT_config_updated)) change(c, APP_CONFIG_CHANGED, NULL);
     else if (!strcmp(name, METIQ_DESKTOP_EVENT_cron_tick) || !strcmp(name, METIQ_DESKTOP_EVENT_cron_result))
         change(c, APP_ROUTINES_CHANGED, NULL);
     else if (!strcmp(name, METIQ_DESKTOP_EVENT_health) || !strcmp(name, METIQ_DESKTOP_EVENT_shutdown))
@@ -944,7 +952,7 @@ static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
 static void start_subscription(AppController *c)
 {
     const json_t *available = json_object_get(json_object_get(c->hello, "features"), "events");
-    const char *names[G_N_ELEMENTS(events) + 4] = {0};
+    const char *names[G_N_ELEMENTS(events) + 5] = {0};
     guint n = 0;
     for (guint i = 0; events[i]; i++)
         if (app_contains(available, events[i])) {
@@ -1399,6 +1407,9 @@ static void surface_reply(json_t *envelope, const GError *error, gpointer data)
             !g_strcmp0(reason, "OPERATOR_ROLE_DENIED")) status = SURFACE_DENIED;
         else if (!error && json_is_true(json_object_get(envelope, "ok")) &&
                  (payload = json_object_get(envelope, "payload"))) status = SURFACE_OK;
+        else if (!g_strcmp0(code, "INVALID_REQUEST") &&
+                 !g_strcmp0(app_string(json_object_get(remote, "details"), "resource"), "config")) status = SURFACE_CONFLICT;
+        else if (!error && code && json_is_false(json_object_get(envelope, "ok"))) status = SURFACE_REJECTED;
         else status = SURFACE_FAILED;
     }
     request->reply(status, payload, request->data);
@@ -1410,6 +1421,67 @@ static void surface_real_reply(GObject *source, GAsyncResult *result, gpointer d
     g_autoptr(GError) error = NULL;
     g_autoptr(json_t) reply = metiq_client_call_finish(METIQ_CLIENT(source), result, &error);
     surface_reply(reply, error, data);
+}
+
+typedef struct { AppController *c; AppFence fence; SurfaceReply reply; gpointer data; } RestartRequest;
+
+static void restart_result(SurfaceStatus status, const json_t *payload, gpointer data)
+{
+    g_autofree RestartRequest *r = data;
+    AppController *c = r->c;
+    if (current(c, r->fence, FALSE)) {
+        if (status == SURFACE_OK && json_is_true(json_object_get(payload, "scheduled")))
+            c->restart_pending = FALSE;
+        else if (status == SURFACE_DENIED || status == SURFACE_UNAVAILABLE || status == SURFACE_REJECTED) {
+            c->restart_barrier.paused = FALSE;
+            app_controller_refresh_outbox(c);
+        } else if (status == SURFACE_OK) status = SURFACE_FAILED;
+    }
+    r->reply(status, payload, r->data);
+}
+
+void app_restart_barrier_drained(AppRestartBarrier *barrier)
+{
+    GSourceFunc ready = barrier->ready;
+    barrier->ready = NULL;
+    if (ready) ready(barrier->data);
+}
+
+gboolean app_restart_barrier_begin(AppRestartBarrier *barrier, gboolean draining, GSourceFunc ready, gpointer data)
+{
+    if (barrier->paused || barrier->ready) return FALSE;
+    barrier->paused = TRUE;
+    barrier->ready = ready;
+    barrier->data = data;
+    if (!draining) app_restart_barrier_drained(barrier);
+    return TRUE;
+}
+
+static gboolean issue_restart(gpointer data)
+{
+    AppController *c = data;
+    RestartRequest *r = g_new(RestartRequest, 1);
+    *r = (RestartRequest){c, c->restart_fence, c->restart_reply, c->restart_data};
+    c->restart_reply = NULL;
+    if (!current(c, r->fence, FALSE)) { restart_result(SURFACE_STALE, NULL, r); return G_SOURCE_REMOVE; }
+    g_autoptr(json_t) params = json_object();
+    app_surface_call(c, app_surface_feature(METIQ_DESKTOP_FEATURE_deferred_restart),
+                     METIQ_DESKTOP_METHOD_gateway_restart_request, params, restart_result, r);
+    return G_SOURCE_REMOVE;
+}
+
+gboolean app_controller_restart_pending(AppController *c) { return c && c->restart_pending; }
+void app_controller_mark_restart_pending(AppController *c) { c->restart_pending = TRUE; }
+void app_controller_restart_after_preflight(AppController *c, AppFence fence, SurfaceReply reply, gpointer data)
+{
+    if (!c || !current(c, fence, FALSE) || c->restart_barrier.paused || c->restart_reply) {
+        reply(SURFACE_STALE, NULL, data);
+        return;
+    }
+    c->restart_fence = fence;
+    c->restart_reply = reply;
+    c->restart_data = data;
+    app_restart_barrier_begin(&c->restart_barrier, c->outbox_running, issue_restart, c);
 }
 
 void app_surface_call(AppController *c, const MetiqDesktopFeatureRule *rule, const char *method,

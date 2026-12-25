@@ -26,11 +26,11 @@ must all be present, and server authorization always wins.
 | connections | channels-live-status | channels.status, events.subscribe | channels.status.changed | operator: operator.read | online | qualified | v0.1.0-alpha.11 | W7.2: TestLiveGatewayClientConformance with METIQ_CONNECTIONS_STATUS_LIVE=1 verifies logout, event delivery and paired reread. Version is the v4 compatibility floor; alpha.11 lacks the required event and remains ineligible. |
 | connections | channels-read | channels.list, channels.status |  | operator: operator.read | online | baseline | v0.1.0-alpha.11 | TestLiveGatewayClientConformance checks both reads with a paired operator. Prior build: W1.1 previous/wire.jsonl. |
 | overview | command-palette |  |  | local | local | local | — |  |
-| settings | credentials | config.desktopSetCredential, secrets.store.delete, secrets.store.list, secrets.store.set |  | operator: operator.admin | online | unqualified | **blocked** |  |
+| settings | credentials | config.desktopSetCredential, secrets.store.delete, secrets.store.list, secrets.store.set |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w71 |  |
 | overview | daemon-health | health, status | health, shutdown | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: health and status reads; health and shutdown subscription acknowledged. |
 | settings | daemon-service |  |  | local | local | local | — |  |
 | overview | deep-links |  |  | local | local | local | — |  |
-| settings | deferred-restart | config.desktopPatch, gateway.restart.preflight, gateway.restart.request |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
+| settings | deferred-restart | config.desktopPatch, gateway.restart.preflight, gateway.restart.request |  | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w71 |  |
 | connections | device-management | device.pair.approve, device.pair.list, device.pair.reject, device.pair.remove, device.pair.rename, device.token.revoke, device.token.rotate | device.pair.changed | operator: operator.pairing | online | qualified | v0.1.0-alpha.11 | W7.2: TestLiveGatewayClientConformance with METIQ_CONNECTIONS_PAIRING_LIVE=1 verifies setup-code redemption, live decisions on fixture requests, rename, rotation, revocation, removal and rejected reconnects. |
 | connections | device-pair-code | device.pair.code |  | operator: operator.admin | online | baseline | v0.1.0-alpha.11 |  |
 | chat | direct-messages | chat.send, sessions.send |  | operator: operator.write | online | unqualified | **blocked** |  |
@@ -98,8 +98,8 @@ must all be present, and server authorization always wins.
 | tasks | task-suggestions | taskSuggestions.accept, taskSuggestions.dismiss, taskSuggestions.list | task.suggestion | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |
 | workspace | terminal-native | terminal.open, terminal.attach, terminal.list, terminal.input, terminal.resize, terminal.close, terminal.upload | terminal.data, terminal.exit | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w99 | windows: No qualified native control for unpackaged WinUI 3 ARM64/x64; no web fallback (swarmstr-5v4ua.61).; W9.9 source-built daemon: base64 list/open/input/resize/upload/close/attach and exit, separate chat connection during terminal overflow. Clients also require the advertised base64 encoding. |
 | chat | tool-activity | events.subscribe | tool.error, tool.progress, tool.result, tool.start | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
-| settings | typed-settings-edit | config.desktopGet, config.desktopPatch, config.desktopSchema | config.updated | operator: operator.admin, operator.read | pending-edit | unqualified | **blocked** |  |
-| settings | typed-settings-read | config.desktopGet, config.desktopSchema | config.updated | operator: operator.read | snapshot | unqualified | **blocked** |  |
+| settings | typed-settings-edit | config.desktopGet, config.desktopPatch, config.desktopSchema | config.updated | operator: operator.admin, operator.read | pending-edit | qualified | v0.1.0-alpha.11.w71 |  |
+| settings | typed-settings-read | config.desktopGet, config.desktopSchema | config.updated | operator: operator.read | snapshot | qualified | v0.1.0-alpha.11.w71 |  |
 | overview | usage | usage.cost, usage.status |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: usage.status and usage.cost with an authenticated operator. |
 | settings | user-badge | users.self |  | operator: operator.read | online | unqualified | **blocked** |  |
 | settings | user-roles | users.list, users.setRole |  | operator: operator.admin, operator.read | online | unqualified | **blocked** | Discover the optional role-ceiling switch control.enforce_user_roles via config.desktopSchema. Scope ceilings are not tenant isolation. |

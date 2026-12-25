@@ -4,8 +4,9 @@ import Testing
 @testable import MetiqKit
 
 struct ManagementSurfacesTests {
-    @Test(arguments: [RoutineData.list, LibraryData.list, OverviewData.health, OverviewData.usage, DoctorData.report, RoutineData.run])
-    @MainActor func featureMatrix(_ rpc: SurfaceRPC) async throws {
+    @MainActor @Test(arguments: [RoutineData.list, LibraryData.list, OverviewData.health, OverviewData.usage,
+        DoctorData.report, RoutineData.run, SettingsRPC.schema, SettingsRPC.patch, SettingsRPC.set, SettingsRPC.restart])
+    func featureMatrix(_ rpc: SurfaceRPC) async throws {
         let feature = try #require(DesktopContract.features[rpc.feature])
         let baseline = "v0.1.0-alpha.11"
         let descriptors = feature.methods.map { method in

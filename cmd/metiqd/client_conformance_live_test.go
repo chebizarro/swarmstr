@@ -143,11 +143,16 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	cfgPath := filepath.Join(root, "home/.metiq/config.json")
 	// The built subprocess is not a Go test binary. HOME isolates its files,
 	// but does not isolate the macOS login Keychain or Linux Secret Service.
-	boot, err := json.Marshal(map[string]any{
+	bootConfig := map[string]any{
 		"private_key": randomSecretKeyHex(t), "relays": []string{relay.URL()},
 		"admin_listen_addr": "127.0.0.1:0", "gateway_ws_listen_addr": "127.0.0.1:0",
 		"gateway_ws_token": "contract-fixture-shared", "secret_backend": map[string]string{"type": "none"},
-	})
+	}
+	settingsLive := os.Getenv("METIQ_W71_LIVE") == "1"
+	if settingsLive {
+		bootConfig["secret_backend"] = desktopSettingsVault(t)
+	}
+	boot, err := json.Marshal(bootConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +189,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if settingsLive {
+		cfg = strings.Replace(cfg, `"providers": {`, `"providers": {"openai": {"api_key": "original-fixture-credential"},`, 1)
+	}
 	if pairingLive {
 		cfg = connectionsPairingFixture(t, ctx, cfg)
 	}
@@ -194,6 +202,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	cmd := exec.CommandContext(ctx, bin, "--bootstrap", bootPath, "--config", cfgPath)
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + filepath.Join(root, "home"), "XDG_CONFIG_HOME=" + filepath.Join(root, "config"), "XDG_STATE_HOME=" + filepath.Join(root, "state"), "XDG_CACHE_HOME=" + filepath.Join(root, "cache"), "XDG_DATA_HOME=" + filepath.Join(root, "data"), "TMPDIR=" + filepath.Join(root, "tmp"), "LANG=C", "METIQ_AGENT_PROVIDER=http", "METIQ_AGENT_HTTP_URL=" + provider.URL + "/unexpected-provider", "LMSTUDIO_BASE_URL=" + provider.URL + "/v1"}
+	if settingsLive {
+		cmd.Env = append(cmd.Env, "METIQ_W71_VAULT_TOKEN=w71-fixture-vault")
+	}
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -599,6 +610,12 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		testConnectionsPairing(t, ctx, "ws://"+addr+"/ws", c)
 	}
 
+	if settingsLive {
+		verifyDesktopSettings(ctx, t, c, func() *metiqclient.Client {
+			return dial(metiqclient.Credentials{Token: "contract-fixture-shared"},
+				append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+		}, cfgPath)
+	}
 	if capture != nil {
 		runDesktopCapture(ctx, capture, issuer, c, func() *metiqclient.Client {
 			return dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
