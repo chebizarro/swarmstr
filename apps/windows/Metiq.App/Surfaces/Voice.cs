@@ -71,6 +71,7 @@ internal sealed partial class Shell
         TalkRelay? relay = null;
         Task? driver = null;
         Task? send = null;
+        Task? monitorTask = null;
         CancellationTokenSource? monitor = null;
         bool pressed = false, busy = false;
         var toggle = new TalkHotkey();
@@ -152,9 +153,10 @@ internal sealed partial class Shell
             session = run;
             start.IsEnabled = false;
             using var engine = new AudioEngine();
+            IOperatorConnection? owner = null;
             try
             {
-                await using var peer = await context.OpenTalkConnection(run.Token);
+                var peer = owner = await context.OpenTalkConnection(run.Token);
                 if (!TalkRelay.Available(peer)) throw new GatewayException("unsupported");
                 var config = await peer.CallAsync("talk.config", new { }, run.Token);
                 var setting = config.At("config").At("talk").At("barge_in_sensitivity");
@@ -175,8 +177,8 @@ internal sealed partial class Shell
                 {
                     if (!relay.Handle(item)) break;
                     if (item.Name == "talk.session.audio" && engine.HasPlayback && send is null &&
-                        !busy && !relay.OutputCancelled && monitor is null)
-                        _ = WatchSpeech(engine, relay, format, sensitivity, run);
+                        !busy && !relay.OutputCancelled && monitor is null && (monitorTask is null || monitorTask.IsCompleted))
+                        monitorTask = WatchSpeech(engine, relay, format, sensitivity, run);
                     if (item.Name == "talk.session.transcript" && item.Payload.String("sessionId") == id)
                         message.Text = item.Payload.String("text") ?? "";
                 }
@@ -187,7 +189,10 @@ internal sealed partial class Shell
                 run.Cancel();
                 StopMonitor();
                 engine.StopCapture();
+                if (monitorTask is { } observer) await observer;
+                monitorTask = null;
                 if (send is { } writer) await writer;
+                if (owner is not null) await owner.DisposeAsync();
                 send = null;
                 device = null;
                 relay = null;
@@ -237,7 +242,7 @@ internal sealed partial class Shell
         {
             if (!toggle.Held && args.WindowActivationState == WindowActivationState.Deactivated) await SetPressed(false);
         }
-        app.ActiveTalkToggle = () => device is null ? Task.CompletedTask : toggle.Press(SetPressed);
+        app.ActiveTalkToggle = () => device is null ? Task.CompletedTask : toggle.Press(pressed, SetPressed);
         Window.Activated += WindowActivation;
         context.Changed += Changed;
         try { await ShowEntryDialog(dialog); }

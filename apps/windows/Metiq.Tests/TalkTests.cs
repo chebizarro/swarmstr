@@ -71,8 +71,13 @@ public sealed class TalkTests
         var relay = new TalkRelay(new Peer(trace), new FakeAudio(trace), "voice");
         var shortcut = new TalkHotkey();
         Task SetTurn(bool pressed) => pressed ? relay.StartTurn(CancellationToken.None) : relay.EndTurn(CancellationToken.None);
-        await shortcut.Press(SetTurn);
-        await shortcut.Press(SetTurn);
+        await shortcut.Press(false, SetTurn);
+        await shortcut.Press(true, SetTurn);
+        Assert.Equal(new[] { "talk.session.startTurn", "talk.session.endTurn" }, trace);
+        trace.Clear();
+        await SetTurn(true); // F8 started a turn without arming the global toggle.
+        await shortcut.Press(true, SetTurn);
+        Assert.False(shortcut.Held);
         Assert.Equal(new[] { "talk.session.startTurn", "talk.session.endTurn" }, trace);
     }
 

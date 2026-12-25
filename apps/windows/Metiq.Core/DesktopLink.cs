@@ -108,9 +108,9 @@ public sealed class TalkHotkey
             ? "Global Talk toggle is active. Press once to start a turn and again to end it." : Unavailable;
 
     public bool Held { get; private set; }
-    public Task Press(Func<bool, Task> setTurn)
+    public Task Press(bool turnRequested, Func<bool, Task> setTurn)
     {
-        Held = !Held;
+        Held = !turnRequested;
         return setTurn(Held);
     }
 
