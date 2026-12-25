@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import MetiqKit
 import Testing
 @testable import MetiqApp
 
@@ -27,6 +28,79 @@ private struct CacheFixture {
     }
 
     func cleanup() { try? FileManager.default.removeItem(at: root) }
+}
+
+@Test func OutboxCommitBeforeSend() async throws {
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let store = try await f.open()
+    let outbox = DesktopOutbox(binding: f.binding, store: store)
+    let id = try await outbox.enqueue(session: "s", text: "hello", agent: nil, cacheAllowed: true)
+    let initial = try await store.outboxRows()
+    #expect(initial.map(\.state) == [.queued])
+    try await outbox.drain(for: f.binding, idleSessions: ["s"], reconcile: false) { method, params in
+        #expect(method == .method_chat_submit)
+        let inFlight = try await store.outboxRows()
+        #expect(inFlight.map(\.state) == [.sending])
+        #expect(params["clientMessageId"]?.string == id.uuidString.lowercased())
+        return .result(.object(["clientMessageId": .string(id.uuidString.lowercased()), "sessionKey": .string("s"),
+                                "state": .string("accepted"), "runId": .string("run")]))
+    }
+    let outstanding = try await store.outboxRows()
+    #expect(outstanding.isEmpty)
+    try await store.close()
+}
+
+@Test func OutboxAmbiguousNeverReplays() async throws {
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let store = try await f.open()
+    let outbox = DesktopOutbox(binding: f.binding, store: store)
+    let id = try await outbox.enqueue(session: "s", text: "hello", agent: nil, cacheAllowed: true)
+    let rows = try await store.outboxRows()
+    let queued = try #require(rows.first)
+    let dispatched = try await store.advanceOutbox(queued, to: .sending, now: 1)
+    #expect(dispatched)
+    try await store.close()
+    let reopened = try await f.open(authenticated: false)
+    let recovered = DesktopOutbox(binding: f.binding, store: reopened)
+    for _ in 0..<2 {
+        try await recovered.drain(for: f.binding, idleSessions: ["s"], reconcile: true) { method, params in
+            #expect(method == .method_chat_submitStatus)
+            #expect(params["clientMessageId"]?.string == id.uuidString.lowercased())
+            return .result(.object(["state": .string("notFound")]))
+        }
+        let outstanding = try await reopened.outboxRows()
+        #expect(outstanding.map(\.state) == [.ambiguous])
+    }
+    try await reopened.close()
+}
+
+@Test func OutboxProfileSwitchDoesNotRetarget() async throws {
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let store = try await f.open()
+    let outbox = DesktopOutbox(binding: f.binding, store: store)
+    _ = try await outbox.enqueue(session: "s", text: "hello", agent: nil, cacheAllowed: true)
+    let other = DesktopCacheNamespace(profile: UUID(), credential: f.binding.credential,
+                                      device: f.binding.device, role: f.binding.role)
+    try await outbox.drain(for: other, idleSessions: ["s"], reconcile: true) { _, _ in
+        Issue.record("Different profile must not send or reconcile the row")
+        return .frameNotWritten
+    }
+    let initial = try await store.outboxRows()
+    #expect(initial.map(\.state) == [.queued])
+    try await store.close()
+}
+
+@Test func OutboxTransitionTable() {
+    let expected: [DesktopOutbox.State: Set<DesktopOutbox.State>] = [
+        .queued: [.sending], .sending: [.queued, .acknowledged, .failed, .ambiguous],
+        .ambiguous: [.acknowledged, .failed], .acknowledged: [], .failed: []
+    ]
+    for from in DesktopOutbox.State.allCases {
+        #expect(Set(DesktopOutbox.State.allCases.filter { from.permits($0) }) == expected[from])
+    }
 }
 
 @Test func CacheLockedAndDiskFullPreserveDraft() async throws {

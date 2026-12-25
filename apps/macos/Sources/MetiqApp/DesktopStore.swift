@@ -143,6 +143,33 @@ actor DesktopStore {
         return id
     }
 
+    func outboxRows() async throws -> [DesktopOutbox.Row] {
+        guard let queue else { throw Failure.closed }
+        return try await queue.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT message_id,session_lookup,body,state FROM outbox
+                WHERE state != 'acknowledged' ORDER BY ordinal
+                """).map { row in
+                guard let state = DesktopOutbox.State(rawValue: row["state"]) else { throw Failure.schema }
+                return DesktopOutbox.Row(id: row["message_id"], session: row["session_lookup"],
+                                         body: row["body"], state: state)
+            }
+        }
+    }
+
+    func advanceOutbox(_ row: DesktopOutbox.Row, to next: DesktopOutbox.State,
+                       receipt: String? = nil, failureCode: String? = nil, now: Int64) async throws -> Bool {
+        guard row.state.permits(next) else { throw Failure.policy }
+        guard let queue else { throw Failure.closed }
+        return try await queue.write { db in
+            try db.execute(sql: """
+                UPDATE outbox SET state=?,receipt=?,failure_code=?,updated_ms=?
+                WHERE message_id=? AND state=?
+                """, arguments: [next.rawValue, receipt, failureCode, now, row.id, row.state.rawValue])
+            return db.changesCount == 1
+        }
+    }
+
     func saveSnapshot(for binding: DesktopCacheNamespace, kind: SnapshotKind, lookup: String,
                       displayJSON: String, incognito: Bool, cacheAllowed: Bool, now: Int64) async throws {
         guard binding == namespace, !incognito, now >= 0, kind != .history || (cacheAllowed && !lookup.isEmpty) else { throw Failure.policy }
