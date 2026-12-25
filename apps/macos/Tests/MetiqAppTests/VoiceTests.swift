@@ -28,6 +28,7 @@ private actor Wire: OperatorConnection {
             let pcm: JSONValue = .object(["encoding": .string("pcm16"), "sampleRateHz": .integer(24000), "channels": .integer(1)])
             return .object(["sessionId": .string("talk"), "inputAudio": pcm, "outputAudio": pcm])
         }
+        if method == "talk.config" { return .object([:]) }
         receipt.yield(method)
         if method == "talk.session.appendAudio" { receipt.yield(params?["audioBase64"]?.string ?? "") }
         return .object(["cancelled": .bool(true)])
@@ -61,7 +62,7 @@ private actor Wire: OperatorConnection {
     let talk = TalkMode(profile: profile, dial: { _ in wire }, audio: { device }, permit: { true })
     var steps = receipt.stream.makeAsyncIterator()
     talk.start()
-    #expect(await steps.next() == "ready")
+    #expect(await steps.next(isolation: #isolation) == "ready")
     return (talk, wire, device, steps)
 }
 
@@ -70,11 +71,11 @@ private actor Wire: OperatorConnection {
     defer { talk.stop() }
     var steps = trace
     await wire.play(Data([0, 1]))
-    #expect(await steps.next() == "play")
+    #expect(await steps.next(isolation: #isolation) == "play")
     #expect(device.playback.count == 1)
     talk.interrupt()
-    #expect(await steps.next() == "flush")
-    #expect(await steps.next() == "talk.session.cancelOutput")
+    #expect(await steps.next(isolation: #isolation) == "flush")
+    #expect(await steps.next(isolation: #isolation) == "talk.session.cancelOutput")
     #expect(device.playback.isEmpty)
 }
 
@@ -84,15 +85,15 @@ private actor Wire: OperatorConnection {
     var steps = trace
     talk.setPressed(true)
     for event in ["flush", "talk.session.cancelOutput", "talk.session.startTurn", "capture"] {
-        #expect(await steps.next() == event)
+        #expect(await steps.next(isolation: #isolation) == event)
     }
     let first = Data(repeating: 0x49, count: 32768)
     let second = Data([0x55, 0xab])
     device.input.continuation.yield(first + second)
     for chunk in [first, second] {
-        #expect(await steps.next() == "talk.session.appendAudio")
-        #expect(await steps.next() == chunk.base64EncodedString())
+        #expect(await steps.next(isolation: #isolation) == "talk.session.appendAudio")
+        #expect(await steps.next(isolation: #isolation) == chunk.base64EncodedString())
     }
     talk.setPressed(false)
-    #expect(await steps.next() == "talk.session.endTurn")
+    #expect(await steps.next(isolation: #isolation) == "talk.session.endTurn")
 }

@@ -61,6 +61,7 @@ import SwiftUI
                 throw CancellationError()
             }
             guard run == epoch else { throw CancellationError() }
+            _ = try await call(.method_talk_config, fresh, [:])
             let events = try await fresh.subscribe(["talk.session.audio", "talk.session.transcript", "talk.session.closed"], buffer: 32)
             let response = try await call(.method_talk_session_create, fresh, ["mode": .string(transcription ? "transcription" : "realtime")])
             guard run == epoch else { throw CancellationError() }

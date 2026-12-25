@@ -39,3 +39,9 @@ G9 manual hardware checks: speaker echo cancellation — NOT RUN; latency —
 NOT RUN; barge-in feel — NOT RUN; device change mid-session — NOT RUN;
 denied microphone then Settings — NOT RUN. Requires an interactive signed
 bundle and audio devices.
+
+The W8.4 shortcut opens Quick Entry. It does not register Talk press/release;
+focused F8 is the push-to-talk fallback, not a qualified global PTT binding.
+The typed settings catalog does not currently expose the Talk provider/voice
+fields. Clients read `talk.config` without requesting secrets and do not expose
+unqualified config fields as editable.
