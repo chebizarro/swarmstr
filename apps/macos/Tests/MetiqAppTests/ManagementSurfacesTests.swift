@@ -1,0 +1,72 @@
+import Foundation
+import Testing
+@testable import MetiqApp
+@testable import MetiqKit
+
+struct ManagementSurfacesTests {
+    @Test(arguments: [RoutineData.list, LibraryData.list, OverviewData.health, OverviewData.usage, DoctorData.report, RoutineData.run])
+    @MainActor func featureMatrix(_ rpc: SurfaceRPC) async throws {
+        let feature = try #require(DesktopContract.features[rpc.feature])
+        let baseline = "v0.1.0-alpha.11"
+        let descriptors = feature.methods.map { method in
+            ["name": method.rawValue, "scope": DesktopContract.methods[method]?.scope ?? ""]
+        }
+        func grant(methods: [String], scopes: [String]) throws -> GatewayGrant {
+            let hello: [String: Any] = [
+                "type": "hello-ok", "protocol": 4, "server": ["connId": "matrix", "version": baseline],
+                "auth": ["role": "operator", "scopes": scopes],
+                "features": ["methods": methods, "events": feature.events.map(\.rawValue), "methodDescriptors": descriptors],
+            ]
+            return try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: JSONSerialization.data(withJSONObject: hello)))
+        }
+        let methods = feature.methods.map(\.rawValue)
+        var dispatched = 0
+        let missing = try grant(methods: methods.filter { $0 != rpc.method.rawValue }, scopes: ["operator.admin"])
+        await #expect(throws: GatewayFailure.unsupported) {
+            try await rpc.call(grant: missing, minimum: baseline) { _, _ in dispatched += 1; return .null }
+        }
+        let noScope = try grant(methods: methods, scopes: [])
+        await #expect(throws: GatewayFailure.permissionDenied) {
+            try await rpc.call(grant: noScope, minimum: baseline) { _, _ in dispatched += 1; return .null }
+        }
+        #expect(dispatched == 0)
+        let admitted = try grant(methods: methods, scopes: ["operator.admin"])
+        let denial = try JSONDecoder().decode(GatewayRejection.self, from: Data(#"{"code":"FORBIDDEN","message":"denied"}"#.utf8))
+        await #expect(throws: GatewayRejection.self) {
+            try await rpc.call(grant: admitted, minimum: baseline) { _, _ in dispatched += 1; throw denial }
+        }
+        #expect(dispatched == 1)
+    }
+
+    @Test func w11Projections() throws {
+        #expect(try RoutineData.jobs(trace("cron.list")).first?.id == "desktop-cron")
+        #expect(try RoutineData.runs(trace("cron.runs", containing: "fixture-manual")).first?.detail == "ok")
+        let artifacts = try LibraryData.artifacts(trace("artifacts.list", containing: "fixture.txt"))
+        #expect(artifacts.first?.detail == "fixture.txt")
+        #expect(try LibraryData.details(trace("artifacts.get", containing: "fixture.txt")).rows.contains(.init(id: "Size", detail: "15 bytes")))
+        #expect(try OverviewData.healthRows(trace("health")).first?.detail == "Healthy")
+        #expect(try OverviewData.statusRows(trace("status")).first?.detail == "0 s")
+        #expect(try OverviewData.usageRows(trace("usage.status")).contains(.init(id: "Control Calls", detail: "30")))
+    }
+
+    @Test func doctorProjectionIncludesRemediation() throws {
+        let payload = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"checks":[{"id":"bootstrap","status":"fail","message":"Bootstrap file is missing or inaccessible."}]}"#.utf8))
+        #expect(try DoctorData.checks(payload).first?.detail.contains("check the bootstrap file") == true)
+    }
+
+    private func trace(_ method: String, containing marker: String = "") throws -> JSONValue {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let directory = root.appendingPathComponent("docs/protocols/schema/gateway-v4/traces/desktop-w1.1/current")
+        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).sorted(by: { $0.path < $1.path }) {
+            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+            for (request, reply) in zip(lines, lines.dropFirst()) {
+                let request = try JSONDecoder().decode(JSONValue.self, from: Data(request.utf8))
+                guard request["method"]?.string == method, marker.isEmpty || reply.contains(marker) else { continue }
+                let response = try JSONDecoder().decode(JSONValue.self, from: Data(reply.utf8))
+                if response["id"] == request["id"], let result = response["payload"] { return result }
+            }
+        }
+        throw GatewayFailure.protocolViolation
+    }
+}

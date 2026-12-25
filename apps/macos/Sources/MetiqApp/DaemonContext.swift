@@ -43,6 +43,8 @@ extension GatewayConnection: OperatorConnection {}
     private(set) var questions: [QuestionRequest] = []
     private(set) var connectionReads: [Read: JSONValue] = [:]
     private(set) var reading: Set<Read> = []
+    private(set) var cronRevision = 0
+    private(set) var healthRevision = 0
     private(set) var readErrors: [Read: String] = [:]
     @ObservationIgnored private var owner: (any OperatorConnection)?
     @ObservationIgnored private var driver: Task<Void, Never>?
@@ -114,7 +116,8 @@ extension GatewayConnection: OperatorConnection {}
                     let features: [DesktopContract.Feature] = [
                         .feature_sessions, .feature_history, .feature_legacy_composer,
                         .feature_tool_activity, .feature_approvals_read, .feature_questions_read,
-                        .feature_channels_live_status, .feature_sender_pairing, .feature_device_management, .feature_node_management
+                        .feature_channels_live_status, .feature_sender_pairing, .feature_device_management, .feature_node_management,
+                        .feature_routine_read, .feature_daemon_health
                     ]
                     let names = Set(features.filter { FeatureAvailability($0, grant: connection.grant) == .available }
                         .flatMap { DesktopContract.features[$0]?.events ?? [] }.map(\.rawValue))
@@ -293,6 +296,8 @@ extension GatewayConnection: OperatorConnection {}
         let name = DesktopContract.Event(rawValue: event.push.name)
         if let read = ConnectionsContract.invalidatedRead(name) { refresh(read); return }
         switch name {
+        case .event_cron_tick, .event_cron_result: cronRevision += 1
+        case .event_health, .event_shutdown: healthRevision += 1
         case .event_sessions_changed: refresh(.sessions)
         case .event_exec_approval_requested, .event_exec_approval_resolved: refresh(.approvals)
         case .event_question_requested, .event_question_resolved: refresh(.questions)
@@ -314,6 +319,26 @@ extension GatewayConnection: OperatorConnection {}
         let result = try await owner.call(action.method.rawValue, params: .object(action.params))
         guard self.fence == fence, !Task.isCancelled else { throw GatewayFailure.closed }
         return result
+    }
+
+    func surfaceCall(_ rpc: SurfaceRPC, params: [String: JSONValue], fence: Fence) async throws -> JSONValue {
+        guard self.fence == fence, let owner else { throw GatewayFailure.closed }
+        let reply = try await rpc.call(params: params, grant: grant,
+                                      minimum: DesktopContract.features[rpc.feature]?.minimumDaemonBuild) {
+            try await owner.call($0, params: $1)
+        }
+        guard self.fence == fence else { throw GatewayFailure.closed }
+        return reply
+    }
+
+    func runRoutine(_ id: String, fence: Fence) async throws {
+        let key = "cron/" + id
+        guard self.fence == fence, pendingWrites.insert(key).inserted else { throw GatewayFailure.closed }
+        defer { if self.fence == fence { pendingWrites.remove(key) } }
+        let result = try await surfaceCall(RoutineData.run, params: ["id": .string(id)], fence: fence)
+        guard result["ok"]?.bool == true, result["run"]?["job_id"]?.string == id else {
+            throw GatewayFailure.indeterminate
+        }
     }
 
     func history(session: String, previous: ChatHistorySnapshot?, fence: Fence) async throws -> ChatHistorySnapshot {

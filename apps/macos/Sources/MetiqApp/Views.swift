@@ -72,6 +72,7 @@ struct MainWindow: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         LabeledContent("Connection", value: context.phase.rawValue)
+                        OverviewMetrics(context: context).id(workspace.context?.fence)
                         Inbox(store: workspace)
                         SectionFeatures(route: .route_overview, context: context)
                     }.padding()
@@ -91,7 +92,9 @@ struct MainWindow: View {
                     }
                     ConnectionsSurface(context: context).id(context.fence)
                 }.formStyle(.grouped)
-            case .route_tasks, .route_routines, .route_library, .route_capabilities, .route_settings, .route_workspace:
+            case .route_routines: Routines(context: context).id(context.fence)
+            case .route_library: ArtifactLibrary(context: context).id(context.fence)
+            case .route_tasks, .route_capabilities, .route_settings, .route_workspace:
                 Form { SectionFeatures(route: workspace.destination.section, context: context) }.formStyle(.grouped)
             }
         } else {

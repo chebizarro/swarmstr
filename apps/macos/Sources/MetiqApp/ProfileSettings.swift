@@ -121,6 +121,7 @@ struct Diagnostics: View {
             ForEach([DaemonContext.Read.sessions, .approvals, .questions], id: \.self) { read in
                 if let error = context.readErrors[read] { LabeledContent(String(describing: read).capitalized, value: error) }
             }
+            DoctorChecks(context: context).id(context.fence)
             SectionFeatures(route: .route_diagnostics, context: context)
         }.formStyle(.grouped)
     }
