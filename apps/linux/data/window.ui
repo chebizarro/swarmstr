@@ -20,6 +20,12 @@
               </object>
             </child>
             <child>
+              <object class="AdwBanner" id="pending_edits_banner">
+                <property name="title">Pending edits are ready for review</property>
+                <property name="button-label">Review Pending Edits…</property>
+              </object>
+            </child>
+            <child>
               <object class="AdwNavigationSplitView" id="split">
                 <property name="vexpand">true</property>
                 <property name="min-sidebar-width">215</property>

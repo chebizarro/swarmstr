@@ -220,6 +220,47 @@ private let editSchema: JSONValue = .object(["schemaVersion": .integer(1), "fiel
     .object(["path": .string("providers.openai.api_key"), "type": .string("string"), "editable": .bool(false), "sensitive": .bool(true)]),
 ])])
 
+@Test @MainActor func PendingEditorsAreOnlineOnlyWhenStorageIsDisabled() async throws {
+    let suite = "metiq-pending-test-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let fixture = CacheFixture()
+    defer { fixture.cleanup() }
+    let profile = try NativeProfile(id: fixture.binding.profile, transport: .local,
+        endpoint: "ws://127.0.0.1:3210/ws", credentialRef: fixture.binding.credential)
+    let cache = DesktopStorageLifecycle(profile: profile, root: fixture.root, defaults: defaults, vault: fixture.vault)
+    try await cache.authenticate(device: fixture.binding.device, role: .operator)
+    try await cache.reopenSaved()
+    #expect(cache.pendingEdits == nil)
+    #expect(try await cache.saved(.configSchema) == nil)
+    #expect(try await cache.saved(.tasks) == nil)
+}
+
+@Test func PendingEditNeverAutoApplies() async throws {
+    let fixture = CacheFixture()
+    defer { fixture.cleanup() }
+    let db = try await fixture.open()
+    let edits = DesktopPendingEdits(binding: fixture.binding, store: db)
+    let row = try await edits.save(target: .task("task"), base: .integer(1), originals: ["title": .string("base")], changes: ["title": .string("mine")], now: 1)
+    let review = try await edits.reviewOnConnect(now: 2) { method, _ in
+        #expect(method == "tasks.get")
+        return .object(["task": .object(["task_id": .string("task"), "revision": .integer(2), "title": .string("theirs")])])
+    }
+    #expect(review.count == 1)
+    let conflict = try #require(review.first)
+    #expect(conflict.id == row.id && conflict.state == .conflict)
+    try await edits.revise(conflict, base: .integer(2), current: ["title": .string("theirs")], keep: ["title"], now: 3)
+    let draft = try #require(try await edits.list().first)
+    #expect(draft.state == .draft)
+    let applied = try await edits.submit(draft.target, reviewed: draft, now: 4) { method, params in
+        #expect(method == "tasks.update")
+        #expect(params["expected_revision"] == .integer(2))
+        return .object(["task": .object(["task_id": .string("task"), "revision": .integer(3)])])
+    }
+    #expect(applied.state == .applied)
+    try await db.close()
+}
+
 @Test func PendingEditMergesPerTarget() async throws {
     let fixture = CacheFixture()
     defer { fixture.cleanup() }

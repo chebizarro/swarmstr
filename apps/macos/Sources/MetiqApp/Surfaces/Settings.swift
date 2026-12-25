@@ -75,7 +75,13 @@ private struct SettingsSchema: Decodable {
 
 struct SettingsSurface: View {
     let context: DaemonContext
-    let fence: DaemonContext.Fence
+    let fence: DaemonContext.Fence?
+    @State private var cachedSchema: JSONValue?
+    @State private var pending: DesktopPendingEdits.Edit?
+    private var canEdit: Bool {
+        fence == nil ? context.pendingEdits != nil && cachedSchema != nil :
+            context.availability(.feature_typed_settings_edit) == .available
+    }
     @State private var fields: [SettingsField] = []
     @State private var draft = SettingsDraft()
     @State private var choices: [String: Bool] = [:]
@@ -95,19 +101,27 @@ struct SettingsSurface: View {
         Form {
             TenancySection(context: context)
             let read = context.availability(.feature_typed_settings_read)
-            if read != .available { Text(read == .denied ? "Permission denied." : "Settings unavailable on this daemon.") }
+            if fence == nil {
+                Text(canEdit ? "Saved Settings / Offline. Changes are held for review." : "Connect to a daemon to edit settings. No offline editor is available.")
+            }
+            if fence != nil && read != .available { Text(read == .denied ? "Permission denied." : "Settings unavailable on this daemon.") }
             else {
                 Button("Refresh") { run { try await load() } }.disabled(busy)
                 if busy { ProgressView() }
                 if !message.isEmpty { Text(message) }
                 if fields.isEmpty, draft.base != nil { Text("No settings available.") }
                 ForEach(groups, id: \.self) { group in
-                    Section(group) { ForEach(fields.filter { $0.group == group }) { field in fieldRow(field) } }
+                    Section(group) {
+                        ForEach(fields.filter { $0.group == group }) { field in
+                            fieldRow(field)
+                            if !field.sensitive { PendingEditField(context: context, target: .config, field: field.path, row: pending) }
+                        }
+                    }
                 }
-                if context.availability(.feature_typed_settings_edit) == .available {
-                    if draft.stale || observed != context.configRevision { merge }
-                    Button("Save Settings") { run { try await save() } }
-                        .disabled(busy || draft.changes.isEmpty || draft.stale || observed != context.configRevision || invalidInput)
+                if canEdit {
+                    if fence != nil && (draft.stale || observed != context.configRevision) { merge }
+                    Button(context.pendingEdits != nil ? "Save Pending Settings" : "Save Settings") { run { try await save() } }
+                        .disabled(busy || draft.changes.isEmpty || draft.stale || (fence != nil && observed != context.configRevision) || invalidInput)
                 }
                 if context.availability(.feature_credentials) == .available { credentialForm }
                 if context.configRestartPending {
@@ -117,7 +131,10 @@ struct SettingsSurface: View {
             }
         }
         .formStyle(.grouped)
-        .task { await perform { try await load() } }
+        .task(id: fence == nil && context.pendingEdits != nil) { await perform { try await load() } }
+        .task(id: context.pendingEditRevision) {
+            pending = try? await context.pendingEdits?.list().first { $0.target == .config && $0.state != .applied }
+        }
         .onChange(of: context.configRevision) { _, _ in
             if !busy { run { try await load() } }
         }
@@ -125,7 +142,7 @@ struct SettingsSurface: View {
             Button("Clear Credential", role: .destructive) { run { try await credential(SettingsRPC.delete, ["name": .string(secretName)]) } }
         } message: { Text("Any provider using this name may stop working.") }
         .confirmationDialog("Restart Daemon?", isPresented: Binding(get: { restartSummary != nil }, set: { if !$0 { restartSummary = nil } })) {
-            Button("Restart Daemon") { run { try await context.restartAfterPreflight(fence: fence) } }
+            Button("Restart Daemon") { if let fence { run { try await context.restartAfterPreflight(fence: fence) } } }
         } message: { Text(restartSummary ?? "") }
     }
 
@@ -138,7 +155,7 @@ struct SettingsSurface: View {
     @ViewBuilder private func fieldRow(_ f: SettingsField) -> some View {
         if f.sensitive {
             LabeledContent(f.label, value: value(f).bool == true ? "Configured" : "Not configured")
-        } else if !f.editable || context.availability(.feature_typed_settings_edit) != .available {
+        } else if !f.editable || !canEdit {
             LabeledContent(f.label, value: Self.display(value(f)))
         } else {
             Group {
@@ -224,16 +241,38 @@ struct SettingsSurface: View {
     }
 
     private func call(_ rpc: SurfaceRPC, _ params: [String: JSONValue] = [:]) async throws -> JSONValue {
-        try await context.surfaceCall(rpc, params: params, fence: fence)
+        guard let fence else { throw GatewayFailure.closed }
+        return try await context.surfaceCall(rpc, params: params, fence: fence)
     }
     private func load() async throws {
         let revision = context.configRevision
-        let schema = try await call(SettingsRPC.schema).decode(SettingsSchema.self)
+        let rawSchema: JSONValue
+        let rawValues: JSONValue
+        if fence != nil {
+            rawSchema = try await call(SettingsRPC.schema)
+            rawValues = try await call(SettingsRPC.read)
+        } else {
+            guard let schema = try await context.cache?.saved(.configSchema),
+                  let values = try await context.cache?.saved(.config), context.fence == nil else { return }
+            rawSchema = schema; rawValues = values
+        }
+        let schema = try rawSchema.decode(SettingsSchema.self)
         guard schema.schemaVersion == 1, Set(schema.fields.map(\.path)).count == schema.fields.count else {
             throw GatewayFailure.protocolViolation
         }
-        let snapshot = try await SettingsSnapshot(call(SettingsRPC.read), fields: schema.fields)
-        guard !Task.isCancelled else { return }
+        let snapshot = try SettingsSnapshot(rawValues, fields: schema.fields)
+        guard !Task.isCancelled, context.fence == fence else { return }
+        if fence != nil {
+            // Persist only published non-sensitive fields, not even secret presence or defaults.
+            let safe = schema.fields.filter { !$0.sensitive }
+            let paths = Set(safe.map(\.path))
+            let safeSchema = JSONValue.object(["schemaVersion": .integer(1), "fields": .array((rawSchema["fields"]?.array ?? []).filter { paths.contains($0["path"]?.string ?? "") })])
+            do {
+                try await context.cache?.save(.configSchema, projection: safeSchema)
+                try await context.cache?.save(.config, projection: .object(["baseHash": .string(snapshot.baseHash), "values": .object(snapshot.values.filter { paths.contains($0.key) })]))
+            } catch { message = "Could not save the offline settings snapshot." }
+            cachedSchema = safeSchema
+        } else { cachedSchema = rawSchema }
         let safeFields = Set(schema.fields.filter { $0.editable && !$0.sensitive }.map(\.path))
         let dropped = !Set(draft.changes.keys).isSubset(of: safeFields)
         if dropped {
@@ -284,7 +323,15 @@ struct SettingsSurface: View {
         if restart { context.configRestartPending = true }
     }
     private func save() async throws {
-        guard let hash = draft.base?.baseHash, !draft.stale, observed == context.configRevision, !invalidInput else { return }
+        guard let base = draft.base, !draft.stale, (fence == nil || observed == context.configRevision), !invalidInput else { return }
+        let hash = base.baseHash
+        if let edits = context.pendingEdits, let cachedSchema {
+            _ = try await edits.save(target: .config, base: .string(hash), originals: base.values, changes: draft.changes, schema: cachedSchema, now: nowMS())
+            context.pendingEditRevision += 1
+            draft.changes = [:]; inputs = [:]; message = "Settings saved for review. Nothing was submitted."
+            return
+        }
+        guard fence != nil, context.cache?.enabled != true else { throw GatewayFailure.closed }
         let changes = draft.changes.sorted { $0.key < $1.key }.map { JSONValue.object(["path": .string($0.key), "value": $0.value]) }
         do { try accept(await call(SettingsRPC.patch, ["baseHash": .string(hash), "changes": .array(changes), "restart": .string("defer")])) }
         catch {
@@ -312,12 +359,12 @@ struct SettingsSurface: View {
         Task { await perform(operation) }
     }
     private func perform(_ operation: @MainActor () async throws -> Void) async {
-        guard !busy, context.fence == fence, context.availability(.feature_typed_settings_read) == .available else { return }
+        guard !busy, context.fence == fence, (fence == nil || context.availability(.feature_typed_settings_read) == .available) else { return }
         busy = true
         defer { busy = false }
         do {
             try await operation()
-            while !Task.isCancelled, let observed, observed != context.configRevision { try await load() }
+            while !Task.isCancelled, let fence, fence == context.fence, let observed, observed != context.configRevision { try await load() }
         } catch {
             if !Task.isCancelled { message = failure(error) }
         }

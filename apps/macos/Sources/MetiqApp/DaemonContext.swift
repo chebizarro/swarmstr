@@ -420,6 +420,7 @@ extension GatewayConnection: OperatorConnection {}
         do {
             try await cache.reopenSaved()
             try Task.checkCancellation()
+            pendingEditRevision += 1
             if let rows = try await cache.saved(.sessions)?.array {
                 let restored = Self.sessionRows(rows)
                 savedSessions = restored; sessions = restored; sessionsSaved = true
@@ -539,11 +540,42 @@ extension GatewayConnection: OperatorConnection {}
         return result
     }
 
+    var pendingEditRevision = 0
+
+    var pendingEdits: DesktopPendingEdits? {
+        _ = pendingEditRevision
+        return cache?.enabled == true ? cache?.pendingEdits : nil
+    }
+
+    func pendingEditApplied(_ target: DesktopPendingEdits.Target) {
+        if target == .config { configRevision += 1 }
+        else { taskRevision += 1 }
+    }
+
+    func pendingEditRPC(_ method: String, params: JSONValue, fence: Fence) async throws -> JSONValue? {
+        let rpc: SurfaceRPC
+        switch method {
+        case "config.desktopSchema": rpc = SettingsRPC.schema
+        case "config.desktopGet": rpc = SettingsRPC.read
+        case "config.desktopPatch": rpc = SettingsRPC.patch
+        case "tasks.get": rpc = TaskRPC.detail
+        case "tasks.update": rpc = TaskRPC.update
+        default: throw GatewayFailure.unsupported
+        }
+        try Task.checkCancellation()
+        return try await surfaceCall(rpc, params: params.object ?? [:], fence: fence, preserveRejection: true)
+    }
+
     func workspaceAgents() async -> [String] {
-        guard let owner, let fence else { return [] }
+        guard let owner, let fence else {
+            let saved = try? await cache?.saved(.agents)
+            return saved?.array?.compactMap(\.string) ?? []
+        }
         let result = try? await owner.call(DesktopContract.Method.method_agents_list.rawValue, params: .object([:]))
-        guard self.fence == fence else { return [] }
-        return Set(result?["agents"]?.array?.compactMap { $0["agent_id"]?.string } ?? []).sorted()
+        guard self.fence == fence, let agents = result?["agents"]?.array else { return [] }
+        let ids = Set(agents.compactMap { $0["agent_id"]?.string }).sorted()
+        try? await cache?.save(.agents, projection: .array(ids.map(JSONValue.string)))
+        return ids
     }
 
     func surfaceCall(_ rpc: SurfaceRPC, params: [String: JSONValue], fence: Fence, preserveRejection: Bool = false) async throws -> JSONValue {

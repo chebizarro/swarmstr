@@ -13,7 +13,8 @@ actor DesktopPendingEdits {
     }
     enum State: String, Sendable { case draft, submitting, applied, conflict, failed }
     enum Failure: Error { case invalidEdit, staleDraft, busy, missing, invalidReply }
-    struct Edit: Sendable {
+    struct Edit: Identifiable, Sendable {
+        var assignments: [String: JSONValue] { DesktopPendingEdits.assignments(self) }
         let id: String
         let target: Target
         let body: JSONValue
@@ -41,6 +42,64 @@ actor DesktopPendingEdits {
         }
     }
 
+    static func current(_ target: Target, rpc: RPC) async throws -> (JSONValue, [String: JSONValue]) {
+        switch target {
+        case .config:
+            let reply = try await rpc("config.desktopGet", .object([:]))
+            guard let base = reply?["baseHash"], base.string != nil, let values = reply?["values"]?.object else { throw Failure.invalidReply }
+            return (base, values)
+        case .task(let id):
+            let reply = try await rpc("tasks.get", .object(["task_id": .string(id)]))
+            guard let task = reply?["task"]?.object, task["task_id"]?.string == id,
+                  let base = task["revision"], base.integer != nil else { throw Failure.invalidReply }
+            return (base, task)
+        }
+    }
+
+    /// Reconnect comes here, never through submit. It can only read the daemon.
+    func reviewOnConnect(now: Int64, rpc: RPC) async throws -> [Edit] {
+        for row in try await list() {
+            if row.state == .submitting {
+                _ = try? await reconcile(row.target, now: now, rpc: rpc)
+            } else if row.state == .draft {
+                if row.target == .config,
+                   let invalid = try? await Self.checkSchema(row.assignments, rpc: rpc), !invalid.isEmpty {
+                    try await store.pendingEditTransaction(for: binding) { db in
+                        guard let stored = try Self.read(db, row.target), stored.id == row.id,
+                              stored.body == row.body, stored.state == .draft else { return }
+                        try Self.transition(db, stored, .failed, code: "schema_changed", body: Self.schemaFailureBody(row, invalid), now: now)
+                    }
+                    continue
+                }
+                guard let (latest, _) = try? await Self.current(row.target, rpc: rpc) else { continue }
+                if row.body[row.target.baseKey] != latest {
+                    try await store.pendingEditTransaction(for: binding) { db in
+                        guard let stored = try Self.read(db, row.target), stored.id == row.id,
+                              stored.body == row.body, stored.state == .draft else { return }
+                        try Self.transition(db, stored, .conflict, now: now)
+                    }
+                }
+            }
+        }
+        return try await list().filter { $0.state != .applied }
+    }
+
+    func discardFields(_ fields: Set<String>, from reviewed: Edit, now: Int64) async throws {
+        try await store.pendingEditTransaction(for: binding) { db in
+            guard let row = try Self.read(db, reviewed.target), row.id == reviewed.id, row.body == reviewed.body,
+                  row.state == reviewed.state, row.state != .submitting else { throw Failure.staleDraft }
+            let changes = row.assignments.filter { !fields.contains($0.key) }
+            if changes.isEmpty {
+                try db.execute(sql: "DELETE FROM pending_edit WHERE row_id=?", arguments: [row.id])
+            } else {
+                var body = row.body.object ?? [:]
+                body["changes"] = Self.wireChanges(row.target, changes)
+                body["originals"] = .object((row.body["originals"]?.object ?? [:]).filter { changes[$0.key] != nil })
+                try Self.transition(db, row, row.state, code: row.failureCode, body: Self.encode(.object(body)), now: now, from: row.state)
+            }
+        }
+    }
+
     /// The caller supplies the cached, display-safe schema and field originals.
     func save(target: Target, base: JSONValue, originals: [String: JSONValue], changes: [String: JSONValue],
               schema: JSONValue? = nil, now: Int64) async throws -> Edit {
@@ -64,7 +123,11 @@ actor DesktopPendingEdits {
         }
         let assignments = normalized
         return try await store.pendingEditTransaction(for: binding) { db in
-            let previous = try Self.read(db, target)
+            let existing = try Self.read(db, target)
+            if let existing, existing.state == .applied {
+                try db.execute(sql: "DELETE FROM pending_edit WHERE row_id=?", arguments: [existing.id])
+            }
+            let previous = existing?.state == .applied ? nil : existing
             if let previous, previous.state != .draft || previous.body[target.baseKey] != base { throw Failure.staleDraft }
             var merged = previous.map(Self.assignments) ?? [:]
             var first = previous?.body["originals"]?.object ?? [:]
@@ -88,6 +151,27 @@ actor DesktopPendingEdits {
             // Use the same number representation as a subsequent database read.
             let persisted = try JSONDecoder().decode(JSONValue.self, from: Data(encoded.utf8))
             return Edit(id: id, target: target, body: persisted, state: .draft, failureCode: nil)
+        }
+    }
+
+    /// Replace only the exact row the user reviewed, without crossing the wire.
+    func revise(_ reviewed: Edit, base: JSONValue, current: [String: JSONValue],
+                keep: Set<String>, now: Int64) async throws {
+        guard reviewed.state == .conflict || reviewed.state == .failed,
+              keep.isSubset(of: Set(reviewed.assignments.keys)) else { throw Failure.staleDraft }
+        try await store.pendingEditTransaction(for: binding) { db in
+            guard let row = try Self.read(db, reviewed.target), row.id == reviewed.id,
+                  row.body == reviewed.body, row.state == reviewed.state else { throw Failure.staleDraft }
+            if keep.isEmpty {
+                try db.execute(sql: "DELETE FROM pending_edit WHERE row_id=?", arguments: [row.id])
+                return
+            }
+            var body = row.body.object ?? [:]
+            body[row.target.baseKey] = base
+            body["originals"] = .object(Dictionary(uniqueKeysWithValues: keep.map { ($0, current[$0] ?? .null) }))
+            body["changes"] = Self.wireChanges(row.target, row.assignments.filter { keep.contains($0.key) })
+            body["invalid_fields"] = nil
+            try Self.transition(db, row, .draft, body: Self.encode(.object(body)), now: now, from: row.state)
         }
     }
 
@@ -189,13 +273,17 @@ actor DesktopPendingEdits {
     }
 
     private func schemaFailed(_ edit: Edit, _ fields: [String], now: Int64) async throws -> Outcome {
+        try await finish(edit, .failed, code: "schema_changed", body: Self.schemaFailureBody(edit, fields), now: now)
+    }
+
+    private static func schemaFailureBody(_ edit: Edit, _ fields: [String]) throws -> String {
         var body = edit.body.object ?? [:]
         var originals = body["originals"]?.object ?? [:], changes = Self.assignments(edit)
         for field in fields { originals.removeValue(forKey: field); changes.removeValue(forKey: field) }
         body["originals"] = .object(originals)
         body["changes"] = Self.wireChanges(edit.target, changes)
         body["invalid_fields"] = .array(fields.map(JSONValue.string))
-        return try await finish(edit, .failed, code: "schema_changed", body: Self.encode(.object(body)), now: now)
+        return try Self.encode(.object(body))
     }
 
     private static func transition(_ db: Database, _ edit: Edit, _ state: State, code: String? = nil,

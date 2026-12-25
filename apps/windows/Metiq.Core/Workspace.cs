@@ -217,6 +217,15 @@ public sealed partial class DaemonContext
     private string? lastDurableDevice;
     public NativeProfile Profile { get; }
     public DesktopStorageLifecycle? Storage { get; }
+    internal long PendingEditRevision { get; private set; }
+    internal void PendingEditsChanged() { PendingEditRevision++; Changed?.Invoke(); }
+    internal void PendingEditApplied(DesktopPendingEdits.Target target, DesktopPendingEdits.Outcome outcome)
+    {
+        ConfigRestartPending |= outcome.RestartPending;
+        if (outcome.State != "applied") return;
+        if (target.TaskId is null) ConfigRevision++;
+        else TasksRevision++;
+    }
     private bool UseOutbox(IOperatorConnection connection) =>
         UsesOutbox(Storage?.Enabled == true, connection.Allows("chat.submit"), connection.Allows("chat.submitStatus"));
     internal static bool UsesOutbox(bool enabled, bool submit, bool status) => enabled && submit && status;

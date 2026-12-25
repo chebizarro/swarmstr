@@ -156,6 +156,8 @@ struct MainWindow: View {
 
     @ViewBuilder private var detail: some View {
         if let context = workspace.context {
+            VStack(spacing: 0) {
+            if let fence = context.fence { PendingEditPrompt(context: context, fence: fence).id(fence) }
             switch workspace.destination.section {
             case .route_chat: chat(context)
             case .route_overview:
@@ -191,11 +193,11 @@ struct MainWindow: View {
                 }.id(context.profile.id)
             case .route_capabilities: CapabilitiesSurface(context: context).id(context.fence)
             case .route_settings:
-                if let fence = context.fence { SettingsSurface(context: context, fence: fence).id(fence) }
-                else { Text("Connect to a daemon to edit settings.") }
+                SettingsSurface(context: context, fence: context.fence).id(context.phase).id(context.fence)
             case .route_tasks:
-                TasksSurface(context: context).id(context.fence)
+                TasksSurface(context: context).id(context.phase).id(context.fence)
             }
+            }.id(context.profile.id)
         } else {
             ContentUnavailableView {
                 Label("Connect to Metiq", systemImage: "personalhotspot")

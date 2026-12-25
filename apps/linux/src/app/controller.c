@@ -67,7 +67,7 @@ struct AppController {
     gpointer restart_data;
     gboolean storage_choice_pending, storage_choice;
     GPtrArray *outbox_rows;
-    json_t *profile, *hello, *messages, *saved_sessions, *mcp_apps;
+    json_t *profile, *hello, *messages, *saved_sessions, *mcp_apps, *pending_rows;
     DesktopHistory history;
     GQueue cache_jobs;
     gboolean cache_running, restoring_history, sessions_saved, history_saved;
@@ -275,6 +275,7 @@ void app_controller_free(AppController *c)
     g_assert(c->quitting && !c->pending);
     g_clear_object(&c->selection);
     g_clear_object(&c->connection);
+    g_clear_pointer(&c->pending_rows, json_decref);
     g_clear_pointer(&c->profile, json_decref);
     g_clear_pointer(&c->vault, metiq_vault_unref);
     g_free(c->session);
@@ -404,9 +405,13 @@ static gboolean outbox_rpc_main(gpointer data)
 {
     OutboxRPC *rpc = data;
     AppController *c = rpc->job->controller;
+    const char *feature = !strcmp(rpc->method, "tasks.update") ? METIQ_DESKTOP_FEATURE_task_edit :
+        !strcmp(rpc->method, "tasks.get") ? METIQ_DESKTOP_FEATURE_task_read :
+        !strcmp(rpc->method, "config.desktopPatch") ? METIQ_DESKTOP_FEATURE_typed_settings_edit :
+        METIQ_DESKTOP_FEATURE_typed_settings_read;
     if (!current(c, rpc->job->fence, FALSE) || !c->client || c->state != APP_READY ||
-        (rpc->edit ? !app_controller_offline_storage(c) ||
-            app_surface_gate(c, app_surface_feature(METIQ_DESKTOP_FEATURE_task_edit)) != SURFACE_OK :
+        (rpc->edit ? !app_controller_offline_storage(c) || !app_controller_allows(c, rpc->method) ||
+            app_surface_gate(c, app_surface_feature(feature)) != SURFACE_OK :
             !app_controller_uses_outbox(c)) || c->restart_barrier.paused) {
         outbox_rpc_settle(rpc, NULL, TRUE);
         return G_SOURCE_REMOVE;
@@ -447,18 +452,20 @@ static json_t *task_edit_rpc(const char *method, const json_t *params, gpointer 
 
 typedef struct {
     OutboxJob *binding;
-    json_t *task, *changes;
+    json_t *args, *result, *rows;
     SurfaceReply reply;
     gpointer user;
-    MetiqPendingEditState outcome;
+    AppEditAction action;
+    gboolean online, restart_pending, config_applied, task_applied;
 } TaskEditJob;
 
 static void task_edit_free(gpointer data)
 {
     TaskEditJob *job = data;
     outbox_job_free(job->binding);
-    json_decref(job->task);
-    json_decref(job->changes);
+    json_decref(job->args);
+    json_decref(job->result);
+    json_decref(job->rows);
     g_free(job);
 }
 
@@ -467,15 +474,61 @@ static void task_edit_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointe
     TaskEditJob *job = data;
     OutboxJob *owner = job->binding;
     MetiqDesktopStore *store = NULL;
-    int rc = metiq_storage_open(owner->profile, owner->device, TRUE, NULL, &store);
+    if (!owner->device) owner->device = metiq_storage_saved_device(owner->profile);
+    int rc = metiq_storage_open(owner->profile, owner->device, job->online, NULL, &store);
     MetiqCacheBinding binding = {app_string(owner->profile, "id"), app_string(owner->profile, "credential_ref"),
         owner->device, "operator"};
-    g_autoptr(MetiqPendingEdit) saved = NULL;
     gint64 now = g_get_real_time() / 1000;
-    if (!rc) rc = metiq_pending_edit_save(store, &binding, app_string(job->task, "task_id"),
-        json_object_get(job->task, "revision"), job->task, job->changes, NULL, now, &saved);
-    gboolean restart_pending = FALSE;
-    if (!rc) rc = metiq_pending_edit_submit(store, &binding, saved, now, task_edit_rpc, owner, &job->outcome, &restart_pending);
+    json_t *args = job->args;
+    if (rc) goto done;
+    switch (job->action) {
+    case EDIT_STAGE: {
+        g_autoptr(MetiqPendingEdit) saved = NULL;
+        rc = metiq_pending_edit_save(store, &binding, app_string(args, "task_id"), json_object_get(args, "base"),
+            json_object_get(args, "originals"), json_object_get(args, "changes"), json_object_get(args, "schema"), now, &saved);
+        if (!rc) job->result = json_pack("{s:b}", "pending", TRUE);
+        break;
+    }
+    case EDIT_SNAPSHOT_READ: case EDIT_SNAPSHOT_SAVE: {
+        json_int_t kind = json_integer_value(json_object_get(args, "kind"));
+        if (kind < METIQ_CACHE_TASKS || kind > METIQ_CACHE_AGENTS) { rc = SQLITE_MISMATCH; break; }
+        g_autofree char *wire = NULL, *read = NULL;
+        if (job->action == EDIT_SNAPSHOT_SAVE) wire = json_dumps(json_object_get(args, "projection"), JSON_COMPACT);
+        rc = metiq_desktop_store_snapshot(store, &binding, kind, "", FALSE, TRUE, now, wire, &read);
+        if (read) job->result = json_loads(read, JSON_REJECT_DUPLICATES, NULL);
+        break;
+    }
+    case EDIT_REVISE: {
+        json_t *row = json_object_get(args, "row");
+        MetiqPendingEdit reviewed = {(char *)app_string(row, "id"), (char *)app_string(row, "task_id"),
+            (char *)app_string(row, "state"), NULL, json_object_get(row, "body")};
+        rc = metiq_pending_edit_revise(store, &binding, &reviewed, json_object_get(args, "keep"),
+            json_object_get(args, "base"), json_object_get(args, "current"), now);
+        break;
+    }
+    case EDIT_APPLY: {
+        size_t i; json_t *row;
+        json_array_foreach(args, i, row) {
+            MetiqPendingEdit reviewed = {(char *)app_string(row, "id"), (char *)app_string(row, "task_id"),
+                (char *)app_string(row, "state"), NULL, json_object_get(row, "body")};
+            MetiqPendingEditState outcome;
+            gboolean restart = FALSE;
+            rc = metiq_pending_edit_submit(store, &binding, &reviewed, now, task_edit_rpc, owner, &outcome, &restart);
+            if (rc) break;
+            job->restart_pending |= restart;
+            if (outcome == METIQ_EDIT_APPLIED) {
+                if (reviewed.task_id) job->task_applied = TRUE; else job->config_applied = TRUE;
+            }
+        }
+        break;
+    }
+    case EDIT_REVIEW: break;
+    }
+    if (job->action <= EDIT_REVISE) {
+        int review = metiq_pending_edit_review(store, &binding, now, job->online ? task_edit_rpc : NULL, owner, &job->rows);
+        if (!rc) rc = review;
+    }
+ done:
     metiq_desktop_store_close(&store);
     g_task_return_int(task, rc);
 }
@@ -485,11 +538,21 @@ static void task_edit_done(GObject *source G_GNUC_UNUSED, GAsyncResult *result, 
     AppController *c = data;
     TaskEditJob *job = g_task_get_task_data(G_TASK(result));
     int rc = g_task_propagate_int(G_TASK(result), NULL);
-    SurfaceStatus status = !current(c, job->binding->fence, FALSE) ? SURFACE_STALE :
-        rc ? SURFACE_FAILED : job->outcome == METIQ_EDIT_APPLIED ? SURFACE_OK :
-        job->outcome == METIQ_EDIT_CONFLICT ? SURFACE_CONFLICT : SURFACE_REJECTED;
+    gboolean active = current(c, job->binding->fence, FALSE) && app_controller_offline_storage(c);
+    SurfaceStatus status = !active ? SURFACE_STALE : rc ? SURFACE_FAILED : SURFACE_OK;
     c->cache_running = FALSE;
-    job->reply(status, NULL, job->user);
+    if (active && job->rows) {
+        if (job->online && !c->offline_device) c->offline_device = g_strdup(job->binding->device);
+        g_clear_pointer(&c->pending_rows, json_decref);
+        c->pending_rows = g_steal_pointer(&job->rows);
+        change(c, APP_PENDING_EDITS, NULL);
+    }
+    if (active && job->restart_pending) app_controller_mark_restart_pending(c);
+    if (active && job->config_applied) change(c, APP_CONFIG_CHANGED, NULL);
+    if (active && job->task_applied) change(c, APP_TASKS_CHANGED, NULL);
+    if (job->reply) job->reply(status, job->result, job->user);
+    else if (active && rc && (job->action == EDIT_APPLY || job->action == EDIT_REVISE))
+        change(c, APP_NOTICE, "Pending edit operation could not be confirmed");
     c->pending--;
     run_storage(c);
     delete_when_drained(c);
@@ -502,7 +565,7 @@ void app_controller_save_task(AppController *c, json_t *task, json_t *changes, S
     SurfaceStatus gate = app_surface_gate(c, feature);
     const char *id = app_string(task, "task_id");
     json_t *revision = json_object_get(task, "revision");
-    if (gate != SURFACE_OK || !id || !json_is_integer(revision) || c->state != APP_READY) {
+    if ((!app_controller_offline_editor(c) && (gate != SURFACE_OK || c->state != APP_READY)) || !id || !json_is_integer(revision)) {
         reply(gate == SURFACE_OK ? SURFACE_UNAVAILABLE : gate, NULL, user);
         return;
     }
@@ -511,13 +574,33 @@ void app_controller_save_task(AppController *c, json_t *task, json_t *changes, S
         app_surface_call(c, feature, METIQ_DESKTOP_METHOD_tasks_update, params, reply, user);
         return;
     }
-    const char *device = c->client ? metiq_client_paired_device_id(c->client) : NULL;
-    if (!device) { reply(SURFACE_UNAVAILABLE, NULL, user); return; }
+    g_autoptr(json_t) args = json_pack("{s:s,s:O,s:O,s:O}", "task_id", id, "base", revision, "originals", task, "changes", changes);
+    app_controller_edit(c, EDIT_STAGE, args, reply, user);
+}
+
+const json_t *app_controller_pending_rows(AppController *c)
+{
+    return app_controller_offline_storage(c) ? c->pending_rows : NULL;
+}
+
+gboolean app_controller_offline_editor(AppController *c)
+{
+    return c && c->state != APP_READY && c->offline_device && app_controller_offline_storage(c);
+}
+
+void app_controller_edit(AppController *c, AppEditAction action, json_t *args, SurfaceReply reply, gpointer user)
+{
+    gboolean online = c && c->state == APP_READY;
+    const char *device = online && c->client ? metiq_client_paired_device_id(c->client) : c ? c->offline_device : NULL;
+    if (!device || !app_controller_offline_storage(c) || (!online && (action == EDIT_APPLY || action == EDIT_SNAPSHOT_SAVE))) {
+        if (reply) reply(SURFACE_UNAVAILABLE, NULL, user);
+        return;
+    }
     OutboxJob *owner = g_new0(OutboxJob, 1);
     *owner = (OutboxJob){.controller = c, .fence = c->fence, .profile = json_incref(c->profile),
         .main = g_main_context_ref_thread_default(), .device = g_strdup(device)};
     TaskEditJob *job = g_new0(TaskEditJob, 1);
-    *job = (TaskEditJob){owner, json_incref(task), json_incref(changes), reply, user, METIQ_EDIT_DRAFT};
+    *job = (TaskEditJob){.binding = owner, .args = args ? json_deep_copy(args) : NULL, .reply = reply, .user = user, .action = action, .online = online};
     c->pending++;
     g_autoptr(GTask) pending = g_task_new(NULL, NULL, task_edit_done, c);
     g_task_set_task_data(pending, job, task_edit_free);
@@ -695,6 +778,9 @@ void app_controller_set_offline_storage(AppController *c, gboolean enabled)
         change(c, APP_SESSIONS, NULL);
         change(c, APP_HISTORY, NULL);
     }
+    if (!enabled) g_clear_pointer(&c->pending_rows, json_decref);
+    else app_controller_edit(c, EDIT_REVIEW, NULL, NULL, NULL);
+    change(c, APP_PENDING_EDITS, NULL);
     change(c, APP_CHAT, NULL);
 }
 
@@ -768,6 +854,7 @@ static void cache_done(GObject *source G_GNUC_UNUSED, GAsyncResult *result, gpoi
         if (!rc && metiq_storage_enabled(c->profile)) {
             g_free(c->offline_device);
             c->offline_device = g_strdup(job->device);
+            app_controller_edit(c, EDIT_REVIEW, NULL, NULL, NULL);
             g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
             c->outbox_rows = g_steal_pointer(&job->rows);
             if (json_is_array(job->projection)) {
@@ -1333,6 +1420,7 @@ static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
             c->subscription = g_steal_pointer(&sub);
             g_signal_connect(c->subscription, "available", G_CALLBACK(drain), c);
             state(c, APP_READY, NULL);
+            app_controller_edit(c, EDIT_REVIEW, NULL, NULL, NULL);
             drain(c->subscription, c);
             load_views(c);
         }
@@ -1531,6 +1619,7 @@ static void connect_profile(AppController *c, const json_t *profile, json_t *aut
     reset_wire(c, FALSE);
     drop_client(c);
     g_clear_pointer(&c->session, g_free);
+    g_clear_pointer(&c->pending_rows, json_decref);
     g_clear_pointer(&c->profile, json_decref);
     c->profile = json_deep_copy(profile);
     c->administrator = json_is_true(json_object_get(auth, "requestAdmin"));
@@ -1711,9 +1800,12 @@ const json_t *app_controller_mcp_apps(AppController *c) { return c ? c->mcp_apps
 void app_controller_disconnect(AppController *c)
 {
     if (c->quitting || c->device_delete) return;
+    g_autofree char *saved_device = g_strdup(c->offline_device);
     reset_wire(c, FALSE);
     drop_client(c);
+    c->offline_device = g_steal_pointer(&saved_device);
     state(c, APP_DISCONNECTED, "Disconnected from the daemon");
+    app_controller_edit(c, EDIT_REVIEW, NULL, NULL, NULL);
 }
 
 void app_controller_network_changed(AppController *c)

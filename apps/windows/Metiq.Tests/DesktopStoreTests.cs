@@ -40,6 +40,38 @@ public sealed class DesktopStoreTests : IDisposable
         """);
 
     [WindowsCacheFact]
+    public async Task PendingEditorsAreOnlineOnlyWhenStorageIsDisabled()
+    {
+        Directory.CreateDirectory(root);
+        var profile = new NativeProfile(1, binding.Profile.ToString(), "local", "ws://127.0.0.1:3210/ws", binding.Credential.ToString());
+        var storage = new DesktopStorageLifecycle(root, profile, Vault);
+        Assert.False(storage.Enabled);
+        Assert.Null(storage.PendingDevice);
+        Assert.Equal(JsonValueKind.Undefined, (await storage.ReadEditorSnapshotAsync(DesktopSnapshotKind.ConfigSchema)).ValueKind);
+        Assert.Equal(JsonValueKind.Undefined, (await storage.ReadEditorSnapshotAsync(DesktopSnapshotKind.Tasks)).ValueKind);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => storage.UsePendingEditsAsync(binding.Device, edits => edits.List()));
+    }
+
+    [WindowsCacheFact]
+    public void PendingEditNeverAutoApplies()
+    {
+        using var store = Open();
+        var edits = new DesktopPendingEdits(store, binding);
+        var row = edits.Save(new("task"), Json("1"), Json("""{"title":"base"}"""), Json("""{"title":"mine"}"""), 1);
+        var review = Assert.Single(edits.ReviewOnConnect(2, (method, _) => {
+            Assert.Equal("tasks.get", method);
+            return Json("""{"task":{"task_id":"task","revision":2,"title":"theirs"}}""");
+        }));
+        Assert.Equal(row.Id, review.Id);
+        Assert.Equal("conflict", review.State);
+        edits.Revise(review, ["title"], 3, Json("2"), Json("""{"title":"theirs"}"""));
+        Assert.Equal("applied", edits.Submit(Assert.Single(edits.List()), 4, (method, _) => {
+            Assert.Equal("tasks.update", method);
+            return Json("""{"task":{"task_id":"task","revision":3}}""");
+        }).State);
+    }
+
+    [WindowsCacheFact]
     public void PendingEditMergesPerTarget()
     {
         using var store = Open();

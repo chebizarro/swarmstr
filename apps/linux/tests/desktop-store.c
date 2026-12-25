@@ -330,6 +330,52 @@ static MetiqPendingEdit *save_edit(MetiqDesktopStore *store, const char *task_id
     return row;
 }
 
+static json_t *review_rpc(const char *method, const json_t *params, gpointer data)
+{
+    guint *writes = data;
+    if (!g_strcmp0(method, "tasks.get")) {
+        g_assert_cmpstr(json_string_value(json_object_get(params, "task_id")), ==, "one");
+        return json_loads("{\"ok\":true,\"payload\":{\"task\":{\"task_id\":\"one\",\"revision\":8,\"title\":\"theirs\"}}}", 0, NULL);
+    }
+    (*writes)++;
+    g_assert_cmpstr(method, ==, "tasks.update");
+    g_assert_cmpint(json_integer_value(json_object_get(params, "expected_revision")), ==, 8);
+    return json_loads("{\"ok\":true,\"payload\":{\"task\":{\"task_id\":\"one\",\"revision\":9}}}", 0, NULL);
+}
+
+static void PendingEditNeverAutoApplies(void)
+{
+    json_auto_t *profile = json_pack("{s:s,s:s,s:s}", "id", binding.profile, "credential_ref", binding.credential, "transport", "local");
+    MetiqDesktopStore *store = NULL;
+    g_assert_true(metiq_storage_set_choice(profile, FALSE));
+    g_assert_cmpint(metiq_storage_open(profile, binding.device, TRUE, collection, &store), ==, SQLITE_AUTH);
+    g_assert_true(metiq_storage_set_choice(profile, TRUE));
+    g_assert_cmpint(metiq_storage_open(profile, binding.device, TRUE, collection, &store), ==, SQLITE_OK);
+    g_autoptr(MetiqPendingEdit) saved = save_edit(store, "one", "{\"title\":\"base\"}", "{\"title\":\"mine\"}", 1);
+    guint writes = 0;
+    json_auto_t *rows = NULL;
+    g_assert_cmpint(metiq_pending_edit_review(store, &binding, 2, review_rpc, &writes, &rows), ==, SQLITE_OK);
+    g_assert_cmpuint(writes, ==, 0);
+    g_assert_cmpuint(json_array_size(rows), ==, 1);
+    json_t *row = json_array_get(rows, 0);
+    g_assert_cmpstr(json_string_value(json_object_get(row, "id")), ==, saved->id);
+    g_assert_cmpstr(json_string_value(json_object_get(row, "state")), ==, "conflict");
+    g_autoptr(GPtrArray) stored = NULL;
+    g_assert_cmpint(metiq_pending_edits_list(store, &binding, &stored), ==, SQLITE_OK);
+    json_auto_t *keep = json_pack("{s:b}", "title", TRUE);
+    g_assert_cmpint(metiq_pending_edit_revise(store, &binding, stored->pdata[0], keep,
+        json_object_get(row, "base"), json_object_get(row, "current"), 3), ==, SQLITE_OK);
+    g_clear_pointer(&stored, g_ptr_array_unref);
+    g_assert_cmpint(metiq_pending_edits_list(store, &binding, &stored), ==, SQLITE_OK);
+    MetiqPendingEditState state;
+    gboolean restart;
+    g_assert_cmpint(metiq_pending_edit_submit(store, &binding, stored->pdata[0], 4, review_rpc, &writes, &state, &restart), ==, SQLITE_OK);
+    g_assert_cmpuint(writes, ==, 1);
+    g_assert_cmpint(state, ==, METIQ_EDIT_APPLIED);
+    metiq_desktop_store_close(&store);
+    g_assert_cmpint(metiq_storage_purge(profile, collection), ==, SQLITE_OK);
+}
+
 static void PendingEditMergesPerTarget(void)
 {
     json_auto_t *profile = json_pack("{s:s,s:s,s:s}", "id", binding.profile, "credential_ref", binding.credential, "transport", "local");
@@ -506,6 +552,7 @@ int main(int argc, char **argv)
     g_test_add_func("/desktop-store/OutboxTransitionTable", OutboxTransitionTable);
     g_test_add_func("/desktop-store/OutboxStorageEnablementAndPurge", OutboxStorageEnablementAndPurge);
     g_test_add_func("/desktop-store/OutboxActionsRespectDispatchBoundary", OutboxActionsRespectDispatchBoundary);
+    g_test_add_func("/desktop-store/PendingEditNeverAutoApplies", PendingEditNeverAutoApplies);
     g_test_add_func("/desktop-store/PendingEditMergesPerTarget", PendingEditMergesPerTarget);
     g_test_add_func("/desktop-store/PendingEditIndeterminateReconcilesByValue", PendingEditIndeterminateReconcilesByValue);
     g_test_add_func("/desktop-store/PendingEditSchemaChangedDoesNotWrite", PendingEditSchemaChangedDoesNotWrite);

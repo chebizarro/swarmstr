@@ -57,6 +57,7 @@ import MetiqKit
         if Task.isCancelled { try await opened.close(); throw CancellationError() }
         store = opened
         outbox = DesktopOutbox(binding: binding, store: opened)
+        pendingEdits = DesktopPendingEdits(binding: binding, store: opened)
     }
 
     func saved(_ kind: DesktopStore.SnapshotKind, session: String = "") async throws -> JSONValue? {

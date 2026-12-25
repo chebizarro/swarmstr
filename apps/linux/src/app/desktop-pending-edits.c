@@ -172,7 +172,7 @@ static json_t *task_value(const char *key, json_t *value)
     return NULL;
 }
 
-static json_t *assignments(const MetiqPendingEdit *edit)
+json_t *metiq_pending_edit_assignments(const MetiqPendingEdit *edit)
 {
     json_t *moves = json_object_get(edit->body, "changes");
     if (edit->task_id) return json_copy(moves);
@@ -215,8 +215,13 @@ int metiq_pending_edit_save(MetiqDesktopStore *store, const MetiqCacheBinding *b
     g_autoptr(MetiqPendingEdit) old = NULL;
     rc = read_one(db, task_id, &old);
     if (rc) return rc;
+    if (old && equal(old->state, "applied")) {
+        rc = metiq_pending_edit_discard(store, binding, old->id);
+        if (rc) return rc;
+        g_clear_pointer(&old, metiq_pending_edit_free);
+    }
     if (old && (!equal(old->state, "draft") || !json_equal(json_object_get(old->body, base_key(task_id)), base))) return SQLITE_CONSTRAINT;
-    json_auto_t *merged = old ? assignments(old) : json_object();
+    json_auto_t *merged = old ? metiq_pending_edit_assignments(old) : json_object();
     json_auto_t *first = old ? json_copy(json_object_get(old->body, "originals")) : json_object();
     const char *key;
     json_t *value;
@@ -316,7 +321,7 @@ static int schema_failed(sqlite3 *db, const MetiqPendingEdit *row, json_t *inval
                          gint64 now, MetiqPendingEditState *state)
 {
     json_auto_t *body = json_deep_copy(row->body);
-    json_auto_t *changes = assignments(row);
+    json_auto_t *changes = metiq_pending_edit_assignments(row);
     json_t *originals = json_object_get(body, "originals");
     size_t i;
     json_t *name;
@@ -326,7 +331,7 @@ static int schema_failed(sqlite3 *db, const MetiqPendingEdit *row, json_t *inval
     }
     json_object_set(body, "invalid_fields", invalid);
     json_object_set_new(body, "changes", wire_changes(NULL, changes));
-    return transition(db, row, "submitting", METIQ_EDIT_FAILED, "schema_changed", body, now, state);
+    return transition(db, row, row->state, METIQ_EDIT_FAILED, "schema_changed", body, now, state);
 }
 
 int metiq_pending_edit_submit(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
@@ -345,7 +350,8 @@ int metiq_pending_edit_submit(MetiqDesktopStore *store, const MetiqCacheBinding 
         return SQLITE_CONSTRAINT;
     rc = transition(db, row, "draft", METIQ_EDIT_SUBMITTING, NULL, NULL, now, state);
     if (rc) return rc;
-    json_auto_t *changes = assignments(row);
+    g_free(row->state); row->state = g_strdup("submitting");
+    json_auto_t *changes = metiq_pending_edit_assignments(row);
     if (!row->task_id) {
         json_auto_t *invalid = schema_check(call, data, changes);
         if (!invalid) {
@@ -382,6 +388,110 @@ int metiq_pending_edit_submit(MetiqDesktopStore *store, const MetiqCacheBinding 
     return rc;
 }
 
+int metiq_pending_edit_revise(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
+    const MetiqPendingEdit *reviewed, const json_t *keep, json_t *base, json_t *current, gint64 now)
+{
+    sqlite3 *db;
+    int rc = metiq_desktop_store_pending_db(store, binding, &db);
+    if (rc) return rc;
+    g_autoptr(MetiqPendingEdit) row = NULL;
+    rc = read_one(db, reviewed->task_id, &row);
+    if (rc) return rc;
+    if (!row || !equal(row->id, reviewed->id) || !equal(row->state, reviewed->state) ||
+        equal(row->state, "submitting") || !json_equal(row->body, reviewed->body)) return SQLITE_CONSTRAINT;
+    json_auto_t *changes = metiq_pending_edit_assignments(row);
+    json_auto_t *originals = json_object();
+    json_t *source = base ? current : json_object_get(row->body, "originals");
+    const char *key; json_t *value; void *tmp;
+    json_object_foreach_safe(changes, tmp, key, value) {
+        if (!json_is_true(json_object_get(keep, key))) json_object_del(changes, key);
+        else {
+            json_t *original = json_object_get(source, key);
+            if (original && !safe_value(original)) return SQLITE_MISMATCH;
+            json_object_set(originals, key, original ?: json_null());
+        }
+    }
+    if (!json_object_size(changes)) return metiq_pending_edit_discard(store, binding, row->id);
+    json_auto_t *body = json_copy(row->body);
+    json_object_set_new(body, "changes", wire_changes(row->task_id, changes));
+    json_object_set(body, "originals", originals);
+    if (base) {
+        json_object_set(body, base_key(row->task_id), base);
+        json_object_del(body, "invalid_fields");
+    }
+    MetiqPendingEditState state = METIQ_EDIT_DRAFT;
+    if (!base) for (guint i = 0; i < G_N_ELEMENTS(states); i++) if (equal(states[i], row->state)) state = i;
+    return transition(db, row, row->state, state, base ? NULL : row->failure_code, body, now, &state);
+}
+
+/* Reconnect can only read and bring the local state up to date. */
+int metiq_pending_edit_review(MetiqDesktopStore *store, const MetiqCacheBinding *binding, gint64 now,
+    MetiqPendingEditCall call, gpointer data, json_t **result)
+{
+    *result = NULL;
+    g_autoptr(GPtrArray) rows = NULL;
+    int rc = metiq_pending_edits_list(store, binding, &rows);
+    if (rc) return rc;
+    json_auto_t *projected = json_array();
+    sqlite3 *db;
+    rc = metiq_desktop_store_pending_db(store, binding, &db);
+    if (rc) return rc;
+    for (guint i = 0; i < rows->len; i++) {
+        MetiqPendingEdit *row = rows->pdata[i];
+        const char *id = row->task_id;
+        json_auto_t *reply = NULL;
+        json_t *base = NULL, *values = NULL;
+        if (equal(row->state, "applied")) continue;
+        g_autoptr(MetiqPendingEdit) updated = NULL;
+        if (call) {
+            if (!id && equal(row->state, "draft")) {
+                json_auto_t *changes = metiq_pending_edit_assignments(row);
+                json_auto_t *invalid = schema_check(call, data, changes);
+                if (json_array_size(invalid)) {
+                    MetiqPendingEditState state;
+                    rc = schema_failed(db, row, invalid, now, &state);
+                    if (!rc) rc = read_one(db, id, &updated);
+                    if (rc) return rc;
+                    row = updated;
+                }
+            }
+            if (equal(row->state, "submitting")) {
+                MetiqPendingEditState state;
+                if (!metiq_pending_edit_reconcile(store, binding, id, now, call, data, &state)) {
+                    if (state == METIQ_EDIT_APPLIED) continue;
+                    g_free(row->state); row->state = g_strdup(states[state]);
+                }
+            }
+            json_auto_t *params = id ? json_pack("{s:s}", "task_id", id) : json_object();
+            reply = call(id ? "tasks.get" : "config.desktopGet", params, data);
+            json_t *payload = json_object_get(reply, "payload");
+            if (json_is_true(json_object_get(reply, "ok"))) {
+                values = json_object_get(payload, id ? "task" : "values");
+                if (!id || equal(id, string_at(values, "task_id")))
+                    base = json_object_get(id ? values : payload, id ? "revision" : "baseHash");
+            }
+            if (base && equal(row->state, "draft") && !json_equal(base, json_object_get(row->body, base_key(id)))) {
+                MetiqPendingEditState state;
+                rc = transition(db, row, "draft", METIQ_EDIT_CONFLICT, NULL, NULL, now, &state);
+                if (rc) return rc;
+                g_free(row->state); row->state = g_strdup("conflict");
+            }
+        }
+        json_auto_t *changes = metiq_pending_edit_assignments(row);
+        json_auto_t *current = json_object();
+        const char *key; json_t *value;
+        json_object_foreach(changes, key, value) {
+            json_t *v = json_object_get(values, key);
+            if (v && safe_value(v)) json_object_set(current, key, v);
+        }
+        json_array_append_new(projected, json_pack("{s:s,s:s?,s:s,s:s?,s:O,s:O,s:O,s:O}",
+            "id", row->id, "task_id", id, "state", row->state, "failure_code", row->failure_code,
+            "body", row->body, "assignments", changes, "base", base ?: json_null(), "current", current));
+    }
+    *result = json_incref(projected);
+    return SQLITE_OK;
+}
+
 static gboolean same_value(json_t *a, json_t *b)
 {
     if (json_equal(a, b)) return TRUE;
@@ -411,7 +521,7 @@ int metiq_pending_edit_reconcile(MetiqDesktopStore *store, const MetiqCacheBindi
     json_t *values = json_object_get(json_object_get(reply, "payload"), task_id ? "task" : "values");
     if (!json_is_true(json_object_get(reply, "ok")) || !json_is_object(values) ||
         (task_id && !equal(string_at(values, "task_id"), task_id))) return SQLITE_IOERR;
-    json_auto_t *changes = assignments(row);
+    json_auto_t *changes = metiq_pending_edit_assignments(row);
     const char *key;
     json_t *value;
     gboolean matches = TRUE;
