@@ -51,9 +51,38 @@ an executable signature format. No binaries are discovered via `PATH`.
 status, keyboard-operable selection and explicit activation. The toolkit
 composition fits without an external widget or manifest exception.
 
+### macOS
+
+App Settings → **Local Metiq Service** uses `Contents/Helpers/metiq` in
+Metiq.app. The app checks path ownership, modes and ACLs, and uses Security
+framework code validation against the running app's Apple signing team and
+the exact helper identifiers (`org.metiq.desktop.helpers.metiq` and
+`org.metiq.desktop.helpers.metiqd`). Install also verifies and passes the
+absolute sibling `metiqd` path. An unsigned or ad-hoc development build
+cannot use production helpers; W8.5 supplies the nested pair with these
+signing identifiers.
+
+**DD8 evaluation (swarmstr-5v4ua.46):** SwiftUI `Section`, `LabeledContent`,
+`Picker` and `Button` fit the existing settings form and supply native
+labeling and keyboard navigation. No external widget or manifest exception.
+
 ### Windows user task
 
-**Windows user task:** `metiq daemon … --user-task --json`
+Connections → **Local Metiq Service** invokes the CLI at
+`%USERPROFILE%\AppData\Local\Metiq\Helpers\metiq.exe`. Use a stable, local,
+non-reparse directory with a protected owner/DACL. W8.5 must Authenticode-sign
+the app PE before MSIX packaging and sign both helper PEs with the same
+publisher certificate. The app verifies trust and leaf signer identity, not
+just the presence of a signature. A successful start or restart receipt is
+followed by an independently verified status call; a queued or stopped task
+is not reported as running.
+
+**DD8 evaluation (swarmstr-5v4ua.46):** WinUI `TextBlock`, `ComboBox` and
+`Button` provide a labeled, keyboard-operable selection and explicit command,
+with status marked as a polite live region. No external widget or manifest
+exception.
+
+`metiq daemon … --user-task --json`
 manages the per-user `Metiqd-<SID>` Task Scheduler registration for the current
 interactive user without elevation. It is demand-start unless a logon
 trigger is explicitly requested with `install --autostart`. Use `install`,
