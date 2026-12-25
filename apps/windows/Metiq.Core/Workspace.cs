@@ -122,7 +122,11 @@ public sealed class DaemonContext
                     .Where(connection.SupportsEvent).ToArray();
                 if (events.Length > 0) await connection.SubscribeAsync(events, stop.Token);
                 if (connection.Allows("sessions.list"))
-                    Sessions = await connection.CallAsync("sessions.list", new { }, stop.Token);
+                {
+                    var sessions = await connection.CallAsync("sessions.list", new { }, stop.Token);
+                    if (!Gateway.Valid("SessionsListResult", sessions)) throw new GatewayException("protocol");
+                    Sessions = sessions;
+                }
                 if (connection.Allows("exec.approval.list") &&
                     events.Contains("exec.approval.requested") && events.Contains("exec.approval.resolved"))
                     await RefreshApprovals(connection);

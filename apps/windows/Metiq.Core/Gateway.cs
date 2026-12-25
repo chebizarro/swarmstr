@@ -13,6 +13,7 @@ namespace Metiq;
 public sealed class GatewayException(string code) : Exception(code)
 {
     public string Code { get; } = code;
+    internal string? RemoteMessage { get; init; }
 }
 
 public readonly record struct GatewayEvent(string Name, JsonElement Payload);
@@ -237,7 +238,9 @@ public sealed class Gateway : IOperatorConnection
         var waiter = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         bool attempted = false;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, lifetime.Token);
-        await writer.WaitAsync(linked.Token).ConfigureAwait(false);
+        try { await writer.WaitAsync(linked.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+        { throw new GatewayException("closed"); }
         try
         {
             lock (gate)
@@ -381,7 +384,7 @@ public sealed class Gateway : IOperatorConnection
         var payload = frame.At("payload");
         if (ok == JsonValueKind.True && error.ValueKind == JsonValueKind.Undefined) return payload;
         if (ok == JsonValueKind.False && payload.ValueKind == JsonValueKind.Undefined &&
-            error.String("code") is { Length: > 0 } code) throw new GatewayException(code);
+            error.String("code") is { Length: > 0 } code) throw new GatewayException(code) { RemoteMessage = error.String("message") };
         throw new GatewayException("protocol");
     }
 

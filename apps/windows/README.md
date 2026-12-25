@@ -1,0 +1,42 @@
+# Metiq for Windows (W5.3)
+
+**Minimum:** Windows 11 24H2 (build 26100), ARM64 and x64. This is the qualification floor, not the Windows App SDK's oldest supported OS. It matches the SDK 26100 toolchain and first ARM64 test environment, without adding a downlevel matrix. The project pins Windows App SDK 1.8.260921001 and SDK BuildTools 10.0.26100.9457. x86 is not a target. WASAPI echo cancellation and other later integrations are not qualified here.
+
+## Build and qualify
+
+On Windows with .NET SDK 9 and Windows SDK 26100, from the repository root:
+
+```powershell
+dotnet test apps/windows/Metiq.sln -c Release --disable-build-servers -m:1
+dotnet build apps/windows/Metiq.App -c Release -r win-arm64 --disable-build-servers -m:1
+dotnet build apps/windows/Metiq.App -c Release -r win-arm64 --disable-build-servers -m:1 -p:Platform=ARM64 -p:EnableMsixTooling=true -p:GenerateAppxPackageOnBuild=true
+```
+
+Use `win-x64` and `-p:Platform=x64` for x64 packaging. The ordinary build is unpackaged and requires the matching Windows App Runtime. The third command uses [single-project MSIX](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/single-project-msix) and emits an **unsigned** internal package under `Metiq.App/AppPackages`. For installation testing, sign the package with an authorized test identity matching the manifest and use a disposable desktop account. Release signatures and helper installation are separate work.
+
+There is no C# case in the Unix `scripts/client-conformance.sh`; the Windows job is in `.github/workflows/client-conformance.yml`. The headless suite uses the shared signing and profile vectors and all top-level behavior traces. The nested `desktop-w1.1` handler captures are separate server evidence. Standalone commands:
+
+```powershell
+dotnet run -c Release --project apps/windows/Metiq.Conformance -- trace docs/protocols/schema/gateway-v4/traces
+$daemon = Join-Path $env:TEMP "metiqd-w53-$PID.exe"
+try {
+  $env:CGO_ENABLED = '0'
+  go build -o $daemon ./cmd/metiqd
+  if ($LASTEXITCODE) { throw 'Could not build the fixture daemon' }
+  dotnet run -c Release --project apps/windows/Metiq.Conformance -- live $daemon
+  if ($LASTEXITCODE) { throw 'Windows live gate failed' }
+} finally {
+  Remove-Item -LiteralPath $daemon -ErrorAction SilentlyContinue
+}
+```
+
+The live runner uses a real built daemon with synthetic credentials, an isolated bootstrap with `secret_backend: none`, a loopback relay/provider fixture, a startup event barrier, and process/tree cleanup. It does not qualify production relays/providers, a previous daemon version, or remote TLS deployment.
+
+## Workspace and trust
+
+- Nine native routes, per-window selection, and independently active contexts. Launch connects only the last selected profile. Close minimizes to the taskbar without disconnecting; Quit drains contexts without stopping the daemon. Later pages say unavailable instead of guessing methods.
+- **Pair…** accepts an authorized single-use setup code. Choose explicit literal-loopback `ws` or remote `wss`. Remote certificates must pass system PKI; no redirects, plaintext fallback, or local bootstrap import. Codes are not saved or automatically retried. On failure, ask the operator to check the pairing before issuing another code.
+- Profile JSON lives in sibling `Profiles`/`Profiles-v2` directories. A separate DPAPI vault keeps role- and binding-scoped keys and tokens. The token precedes profile publication. Removing a profile does not revoke the pairing. The store can read FIPS and relay-chat profiles, but neither dials as a Windows gateway.
+- The core links the [generated feature tables](Metiq.App/Gateway/DesktopFeatures.g.cs); regenerate only with `go run ./internal/gateway/protocol/contract/cmd/desktop-features`. No Nostr library is needed for the gateway. W5.7 and W5.9 own library selection, signer and relay chat; the shell does not implement node capture.
+
+See [the DD8 evaluation and interactive checks](WORKSPACE-REVIEW.md).

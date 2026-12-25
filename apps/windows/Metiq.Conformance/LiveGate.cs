@@ -69,7 +69,7 @@ internal static class LiveGate
                 agent = new { default_model = "lmstudio/contract-test" },
                 agents = new[] { new { id = "main", model = "lmstudio/contract-test", workspace_dir = workspace, enabled_tools = new[] { "my_identity" }, context_window = 8192 } },
                 providers = new { lmstudio = new { base_url = provider, extra = new { api = "openai-chat" } } },
-                control = new { require_auth = true, admins = new[] { new { pubkey = identity.Id } } },
+                control = new { require_auth = true, legacy_token_fallback = true, admins = new[] { new { pubkey = identity.Id } } },
                 storage = new { encrypt = false }
             }));
 
@@ -109,6 +109,7 @@ internal static class LiveGate
                 process.BeginErrorReadLine();
                 var endpoint = "ws://" + await ready.Task.WaitAsync(cancel) + "/ws";
                 var binding = NativeProfile.Create(endpoint, false);
+                Console.WriteLine("Live stage: issue setup code");
                 // Synthetic issuer also owns the device bound into the setup code.
                 string code;
                 await using (var issuer = await Dial("token", shared, [.. scopes, "operator.admin"]))
@@ -116,6 +117,7 @@ internal static class LiveGate
                     var result = await issuer.CallAsync("device.pair.code", new { scopes }, cancel);
                     code = result.String("code") ?? throw new InvalidDataException("no setup code");
                 }
+                Console.WriteLine("Live stage: redeem and stream");
                 string token;
                 var events = new[] { "chat", "exec.approval.requested", "exec.approval.resolved" };
                 const string session = "contract-live";
@@ -125,7 +127,9 @@ internal static class LiveGate
                     Check.That(paired.Protocol == 4 && paired.Scopes.ToHashSet().SetEquals(scopes) &&
                         !paired.Allows("device.pair.code"), "unexpected paired grant");
                     await paired.SubscribeAsync(events, cancel);
+                    Console.WriteLine("Live stage: submit the fixture turn");
                     var accepted = await paired.CallAsync("agent", new { session_id = session, message = "Say contract ok" }, cancel);
+                    Console.WriteLine("Live stage: await streamed text and terminal event");
                     var run = accepted.String("run_id") ?? throw new InvalidDataException("no admitted run");
                     var preview = new ChatPreview();
                     while (true)
@@ -140,6 +144,7 @@ internal static class LiveGate
                         break;
                     }
                 }
+                Console.WriteLine("Live stage: reconnect and reconcile");
                 await using var fresh = await Dial("deviceToken", token, scopes);
                 await fresh.SubscribeAsync(events, cancel);
                 var approvals = await fresh.CallAsync("exec.approval.list", new { }, cancel);

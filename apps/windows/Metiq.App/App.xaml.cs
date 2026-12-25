@@ -68,7 +68,10 @@ public partial class DesktopApp : Application
         quitting = true;
         NetworkChange.NetworkAddressChanged -= NetworkChanged;
         foreach (var shell in windows) shell.Stop();
-        try { await Desktop.QuitAsync(); }
+        try
+        {
+            await Task.WhenAll(windows.Select(shell => shell.DrainPairingAsync()).Append(Desktop.QuitAsync()));
+        }
         catch (GatewayException)
         {
             var first = windows.First();
@@ -103,7 +106,8 @@ internal sealed class Shell
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
     private bool stopping, updating;
-    private bool pairing;
+    private Task? pairing;
+    private ContentDialog? pairDialog;
     private string? presentationError;
     public Window Window { get; } = new() { Title = "Metiq" };
 
@@ -111,7 +115,7 @@ internal sealed class Shell
     {
         this.app = app;
         var toolbar = new CommandBar { DefaultLabelPosition = CommandBarDefaultLabelPosition.Right };
-        Command("Pair…", PairAsync);
+        Command("Pair…", () => pairing is { IsCompleted: false } ? pairing : pairing = PairAsync());
         Command("New window", () => { app.Open((picker.SelectedItem as NativeProfile)?.Id); return Task.CompletedTask; });
         Command("Disconnect", DisconnectAsync);
         Command("Quit", app.QuitAsync);
@@ -230,8 +234,6 @@ internal sealed class Shell
 
     private async Task PairAsync()
     {
-        if (pairing) return;
-        pairing = true;
         try
         {
             var connectionType = new ComboBox { Header = "Transport", ItemsSource = new[] { "Local loopback", "Remote (TLS)" }, SelectedIndex = 0 };
@@ -243,7 +245,10 @@ internal sealed class Shell
             fields.Children.Add(code);
             fields.Children.Add(new TextBlock { Text = "Pair only with a daemon you trust. Ask an authorized operator for a setup code.", TextWrapping = TextWrapping.Wrap });
             var dialog = new ContentDialog { Title = "Pair a daemon", Content = fields, PrimaryButtonText = "Pair", CloseButtonText = "Cancel", XamlRoot = navigation.XamlRoot };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary || stopping) return;
+            pairDialog = dialog;
+            var result = await dialog.ShowAsync();
+            pairDialog = null;
+            if (result != ContentDialogResult.Primary || stopping) return;
             var binding = NativeProfile.Create(endpoint.Text.Trim(), connectionType.SelectedIndex == 1);
             var secret = code.Password;
             code.Password = "";
@@ -262,7 +267,7 @@ internal sealed class Shell
                 Render();
             }
         }
-        finally { pairing = false; }
+        finally { pairDialog = null; }
     }
 
     private void Render()
@@ -294,9 +299,20 @@ internal sealed class Shell
         updating = false;
     }
 
+    public async Task DrainPairingAsync()
+    {
+        try { if (pairing is not null) await pairing; }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or
+            System.Security.Cryptography.CryptographicException)
+        {
+            // The originating command owns the error presentation.
+        }
+    }
+
     public void Stop()
     {
         stopping = true;
+        pairDialog?.Hide();
         if (workspace.Context is { } owner) owner.Changed -= Render;
         workspace.Hide();
         lifetime.Cancel();

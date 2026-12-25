@@ -26,5 +26,8 @@ try
 catch (Exception error)
 {
     Console.Error.WriteLine(error is GatewayException g ? $"Gateway gate failed: {g.Code}" : $"Conformance failed: {error.GetType().Name}");
+    if (error is GatewayException { Code: "NOT_LINKED", RemoteMessage: var reason } &&
+        reason is "forbidden: caller is not an admin" or "forbidden: no control admins configured" or "forbidden: session access denied")
+        Console.Error.WriteLine(reason);
     return 1;
 }
