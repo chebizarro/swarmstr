@@ -148,6 +148,11 @@ private struct ReviewPane: View {
     let context: DaemonContext
     let fence: DaemonContext.Fence
     let id: String
+    @State private var status: JSONValue?
+    @State private var states: [JSONValue] = []
+    @State private var statusCursor: String?
+    @State private var statusFailure = ""
+    @State private var statusBusy = false
     @State private var patches: [JSONValue] = []
     @State private var cursor: String?
     @State private var failure = ""
@@ -155,12 +160,19 @@ private struct ReviewPane: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            SurfaceRead(context, WorktreeReview.status, params: ["id": .string(id)], decode: { $0 }) { status in
+            if let status {
                 Text("\(status["branch"]?.string ?? "") · Ahead \(status["ahead"]?.integer ?? 0) · Behind \(status["behind"]?.integer ?? 0)")
-                if status["files"]?.array?.isEmpty == true { Text("No uncommitted changes.") }
-                ForEach(Array((status["files"]?.array ?? []).enumerated()), id: \.offset) { _, file in
+                if states.isEmpty && statusCursor == nil { Text("No uncommitted changes.") }
+                ForEach(Array(states.enumerated()), id: \.offset) { _, file in
                     Text(verbatim: "\(file["index"]?.string ?? "")\(file["worktree"]?.string ?? "")  \(file["path"]?.string ?? "")")
                 }
+            }
+            if !statusFailure.isEmpty { Text(statusFailure) }
+            if statusBusy { ProgressView() }
+            if let statusCursor {
+                Button("Load More Status Files") { Task { await loadStatus(statusCursor) } }.disabled(statusBusy)
+            } else if status == nil && !statusFailure.isEmpty {
+                Button("Reload Status") { Task { await loadStatus(nil) } }.disabled(statusBusy)
             }
             Text("Unified Diff").font(.headline)
             if !failure.isEmpty { Text(failure) }
@@ -178,6 +190,24 @@ private struct ReviewPane: View {
             if patches.isEmpty && !busy && failure.isEmpty { Text("No diff files.") }
             if patches.isEmpty && !busy && !failure.isEmpty { Button("Reload Diff") { Task { await load(nil) } } }
         }.task { await load(nil) }
+         .task { await loadStatus(nil) }
+    }
+
+    private func loadStatus(_ start: String?) async {
+        guard !statusBusy, context.fence == fence else { return }
+        statusBusy = true; statusFailure = ""
+        defer { statusBusy = false }
+        do {
+            var params: [String: JSONValue] = ["id": .string(id)]
+            if let start { params["cursor"] = .string(start) }
+            let page = try await context.surfaceCall(WorktreeReview.status, params: params, fence: fence)
+            guard !Task.isCancelled, let files = page["files"]?.array else { throw GatewayFailure.protocolViolation }
+            let next = page["cursor"]?.string
+            guard (next != nil) == (page["truncated"]?.bool == true),
+                  next == nil || (next != "" && next != start) else { throw GatewayFailure.protocolViolation }
+            if start == nil { status = page; states = files } else { states += files }
+            statusCursor = next
+        } catch { if !Task.isCancelled { statusFailure = errorText(error) } }
     }
 
     private func load(_ start: String?) async {

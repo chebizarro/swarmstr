@@ -113,20 +113,24 @@ static GtkWidget *text_view(const char *text, gboolean patch)
 
 static void load(Page *p);
 static void load_diff(Page *p, const char *id, const char *cursor);
+static void load_status(Page *p, const char *id, const char *cursor);
 
 static void more_clicked(GtkButton *button, Page *p)
 {
     g_autofree char *id = g_strdup(g_object_get_data(G_OBJECT(button), "id"));
     g_autofree char *cursor = g_strdup(g_object_get_data(G_OBJECT(button), "cursor"));
+    gboolean status_page = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "status-page"));
     gtk_box_remove(GTK_BOX(p->pane), GTK_WIDGET(button));
-    load_diff(p, id, cursor);
+    if (status_page) load_status(p, id, cursor);
+    else load_diff(p, id, cursor);
 }
 
-static void more_button(Page *p, const char *id, const char *cursor, const char *title)
+static void more_button(Page *p, const char *id, const char *cursor, const char *title, gboolean status_page)
 {
     GtkWidget *button = gtk_button_new_with_label(title);
     g_object_set_data_full(G_OBJECT(button), "id", g_strdup(id), g_free);
     g_object_set_data_full(G_OBJECT(button), "cursor", g_strdup(cursor), g_free);
+    g_object_set_data(G_OBJECT(button), "status-page", GINT_TO_POINTER(status_page));
     g_signal_connect(button, "clicked", G_CALLBACK(more_clicked), p);
     gtk_box_append(GTK_BOX(p->pane), button);
 }
@@ -141,7 +145,7 @@ static void diff_done(SurfaceStatus status, const json_t *out, gpointer data)
     json_t *files = json_object_get(out, "files");
     if (status != SURFACE_OK || !json_is_array(files) || (next && !g_strcmp0(next, r->cursor))) {
         notice(p, status == SURFACE_OK ? "Invalid diff page." : problem(status));
-        if (allowed(p, REVIEW)) more_button(p, r->id, r->cursor, "Retry Diff Page");
+        if (allowed(p, REVIEW)) more_button(p, r->id, r->cursor, "Retry Diff Page", FALSE);
         return;
     }
     notice(p, "");
@@ -157,7 +161,7 @@ static void diff_done(SurfaceStatus status, const json_t *out, gpointer data)
         gtk_expander_set_child(GTK_EXPANDER(file_view), text_view(patch ? patch : "", TRUE));
         gtk_box_append(GTK_BOX(p->pane), file_view);
     }
-    if (next && *next) more_button(p, r->id, next, "Load More Diff Files");
+    if (next && *next) more_button(p, r->id, next, "Load More Diff Files", FALSE);
 }
 
 static void load_diff(Page *p, const char *id, const char *cursor)
@@ -175,13 +179,21 @@ static void status_done(SurfaceStatus status, const json_t *out, gpointer data)
     if (!p) return;
     const char *branch = app_string(out, "branch");
     json_t *files = json_object_get(out, "files");
-    if (status != SURFACE_OK || !branch || !json_is_array(files)) {
-        notice(p, status == SURFACE_OK ? "Invalid worktree status." : problem(status)); return;
+    const char *next = app_string(out, "cursor");
+    if (status != SURFACE_OK || !branch || !json_is_array(files) ||
+        (next && (!*next || !g_strcmp0(next, r->cursor))) ||
+        (!!next != json_is_true(json_object_get(out, "truncated")))) {
+        notice(p, status == SURFACE_OK ? "Invalid worktree status page." : problem(status));
+        if (allowed(p, REVIEW)) more_button(p, r->id, r->cursor, "Retry Status Page", TRUE);
+        return;
     }
-    g_autofree char *heading = g_strdup_printf("%s · Ahead %lld · Behind %lld", branch,
-        (long long)json_integer_value(json_object_get(out, "ahead")), (long long)json_integer_value(json_object_get(out, "behind")));
-    gtk_box_append(GTK_BOX(p->pane), label(heading));
-    if (!json_array_size(files)) gtk_box_append(GTK_BOX(p->pane), label("No uncommitted changes."));
+    notice(p, "");
+    if (!r->cursor) {
+        g_autofree char *heading = g_strdup_printf("%s · Ahead %lld · Behind %lld", branch,
+            (long long)json_integer_value(json_object_get(out, "ahead")), (long long)json_integer_value(json_object_get(out, "behind")));
+        gtk_box_append(GTK_BOX(p->pane), label(heading));
+        if (!json_array_size(files) && !next) gtk_box_append(GTK_BOX(p->pane), label("No uncommitted changes."));
+    }
     size_t i; json_t *file;
     json_array_foreach(files, i, file) {
         const char *path = app_string(file, "path"), *index = app_string(file, "index"), *tree = app_string(file, "worktree");
@@ -189,8 +201,18 @@ static void status_done(SurfaceStatus status, const json_t *out, gpointer data)
         g_autofree char *text = g_strdup_printf("%s%s  %s", index ? index : "", tree ? tree : "", path);
         gtk_box_append(GTK_BOX(p->pane), label(text));
     }
-    gtk_box_append(GTK_BOX(p->pane), label("Unified Diff"));
-    load_diff(p, r->id, NULL);
+    if (next) more_button(p, r->id, next, "Load More Status Files", TRUE);
+    else {
+        gtk_box_append(GTK_BOX(p->pane), label("Unified Diff"));
+        load_diff(p, r->id, NULL);
+    }
+}
+
+static void load_status(Page *p, const char *id, const char *cursor)
+{
+    g_autoptr(json_t) params = json_pack("{s:s}", "id", id);
+    if (cursor) json_object_set_new(params, "cursor", json_string(cursor));
+    call(p, REVIEW, request(p, METIQ_DESKTOP_METHOD_worktrees_status, id, cursor, params), status_done);
 }
 
 static void file_done(SurfaceStatus status, const json_t *out, gpointer data)
@@ -215,9 +237,9 @@ static void select_row(GtkButton *button, Page *p)
     p->revision++;
     clear(p->pane);
     notice(p, "Loading…");
-    g_autoptr(json_t) params = p->changes ? json_pack("{s:s,s:s}", "sessionKey", p->session, "path", id) : json_pack("{s:s}", "id", id);
-    const char *method = p->changes ? METIQ_DESKTOP_METHOD_sessions_files_get : METIQ_DESKTOP_METHOD_worktrees_status;
-    call(p, p->changes ? TOUCHED : REVIEW, request(p, method, id, NULL, params), p->changes ? file_done : status_done);
+    if (!p->changes) { load_status(p, id, NULL); return; }
+    g_autoptr(json_t) params = json_pack("{s:s,s:s}", "sessionKey", p->session, "path", id);
+    call(p, TOUCHED, request(p, METIQ_DESKTOP_METHOD_sessions_files_get, id, NULL, params), file_done);
 }
 
 static void mutation_done(SurfaceStatus status, const json_t *result, gpointer data)

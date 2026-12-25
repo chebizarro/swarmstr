@@ -43,11 +43,16 @@ Use a dedicated connection; disconnect closes the talk session.
 
 ## Managed worktree review
 
-`worktrees.status {id}` and `worktrees.diff {id, base?, paths?, cursor?}`
+`worktrees.status {id, cursor?}` and `worktrees.diff {id, base?, paths?, cursor?}`
 require `operator.read` and use the same daemon-wide managed registry as
 `worktrees.list`. The `id` must name a live record. Neither operation accepts
 a directory. Status returns the branch, upstream (empty if none), ahead and
-behind counts, and porcelain v2 index/worktree states per file.
+behind counts, and up to 32 porcelain v2 index/worktree states per page (at
+most 256 KiB of JSON payload). `truncated: true` and an opaque `cursor` mean
+more status entries are available. Pass the cursor back with the same `id`;
+status and diff cursors are not interchangeable. Status pages order files by
+path and do not snapshot concurrent edits; refresh from the first page to
+start a new review. Older daemons may omit both pagination fields.
 
 Diff compares a commit (default `HEAD`) with the tracked working tree,
 including staged changes. Untracked files appear in status only. `paths`

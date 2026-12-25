@@ -12,7 +12,8 @@ import (
 type WorktreesListRequest struct{}
 
 type WorktreesStatusRequest struct {
-	ID string `json:"id"`
+	ID     string `json:"id"`
+	Cursor string `json:"cursor,omitempty"`
 }
 
 type WorktreesDiffRequest struct {
@@ -26,6 +27,9 @@ func DecodeWorktreesStatusParams(params json.RawMessage) (WorktreesStatusRequest
 	r, err := decodeMethodParams[WorktreesStatusRequest](params)
 	if err == nil {
 		err = validateWorktreeReviewID(r.ID)
+	}
+	if err == nil && len(r.Cursor) > 8192 {
+		err = fmt.Errorf("invalid worktree status cursor")
 	}
 	return r, err
 }

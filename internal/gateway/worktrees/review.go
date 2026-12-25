@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -42,6 +44,18 @@ func (b *reviewBuffer) Write(p []byte) (int, error) {
 }
 
 func reviewGit(ctx context.Context, dir string, limit int, args ...string) (string, error) {
+	out := &reviewBuffer{limit: limit}
+	err := runReviewGit(ctx, dir, out, args...)
+	if out.exceeded && ctx.Err() == nil {
+		return out.buf.String(), errReviewLimit
+	}
+	if err != nil {
+		return "", err
+	}
+	return out.buf.String(), nil
+}
+
+func runReviewGit(ctx context.Context, dir string, out io.Writer, args ...string) error {
 	cmd := workspace.GitCommand(ctx, dir, append([]string{"--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
 	// Do not inherit repository selectors (GIT_DIR, GIT_WORK_TREE, alternate
 	// indexes/object stores) or write an optional refreshed index on a read.
@@ -51,19 +65,15 @@ func reviewGit(ctx context.Context, dir string, limit int, args ...string) (stri
 		}
 	}
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
-	out := &reviewBuffer{limit: limit}
 	cmd.Stdout = out
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	if out.exceeded {
-		return out.buf.String(), errReviewLimit
+		return ctx.Err()
 	}
 	if err != nil {
-		return "", fmt.Errorf("git %s: %w", args[0], err)
+		return fmt.Errorf("git %s: %w", args[0], err)
 	}
-	return out.buf.String(), nil
+	return nil
 }
 
 // Caller holds the service lock so managed remove/restore cannot change the
@@ -102,11 +112,13 @@ func (s *Service) reviewDirectory(ctx context.Context, id string) (string, error
 }
 
 type ReviewStatus struct {
-	Branch   string            `json:"branch"`
-	Upstream string            `json:"upstream"`
-	Ahead    int               `json:"ahead"`
-	Behind   int               `json:"behind"`
-	Files    []ReviewFileState `json:"files"`
+	Branch    string            `json:"branch"`
+	Upstream  string            `json:"upstream"`
+	Ahead     int               `json:"ahead"`
+	Behind    int               `json:"behind"`
+	Files     []ReviewFileState `json:"files"`
+	Cursor    string            `json:"cursor,omitempty"`
+	Truncated bool              `json:"truncated"`
 }
 
 type ReviewFileState struct {
@@ -116,7 +128,41 @@ type ReviewFileState struct {
 	Unmerged bool   `json:"unmerged,omitempty"`
 }
 
-func (s *Service) Status(ctx context.Context, id string) (ReviewStatus, error) {
+// statusRecords streams one NUL-terminated porcelain record at a time.
+// Its bound covers a filesystem path plus Git's mode and object metadata.
+type statusRecords struct {
+	pending []byte
+	record  func(string) error
+}
+
+func (s *statusRecords) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		row, rest, complete := bytes.Cut(p, []byte{0})
+		if len(s.pending)+len(row) > 8192 {
+			return 0, errReviewLimit
+		}
+		s.pending = append(s.pending, row...)
+		if complete {
+			if err := s.record(string(s.pending)); err != nil {
+				return 0, err
+			}
+			s.pending = s.pending[:0]
+		}
+		p = rest
+	}
+	return n, nil
+}
+
+func (s *Service) Status(ctx context.Context, id, cursor string) (ReviewStatus, error) {
+	if len(cursor) > 8192 {
+		return ReviewStatus{}, fmt.Errorf("invalid worktree status cursor")
+	}
+	after, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil || len(after) > 4096 || bytes.ContainsRune(after, 0) {
+		return ReviewStatus{}, fmt.Errorf("invalid worktree status cursor")
+	}
+	afterPath := string(after)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	s.mu.Lock()
@@ -125,12 +171,25 @@ func (s *Service) Status(ctx context.Context, id string) (ReviewStatus, error) {
 	if err != nil {
 		return ReviewStatus{}, err
 	}
-	raw, err := reviewGit(ctx, dir, maxReviewInventory, append(workspace.GitStatusArgs(), "-z", "--no-renames", "--ignore-submodules=dirty")...)
-	if err != nil {
-		return ReviewStatus{}, err
+	result := ReviewStatus{Files: make([]ReviewFileState, 0, maxReviewPageFiles+1)}
+	// Keep only the smallest page plus one lookahead. Porcelain groups tracked
+	// and untracked rows separately, so stream both into the same path order.
+	add := func(file ReviewFileState) error {
+		if len(file.Path) > 4096 || file.Path == "" {
+			return fmt.Errorf("invalid worktree status path length")
+		}
+		if file.Path > afterPath {
+			i := sort.Search(len(result.Files), func(i int) bool { return result.Files[i].Path >= file.Path })
+			if i < maxReviewPageFiles+1 {
+				if len(result.Files) == maxReviewPageFiles+1 {
+					result.Files = result.Files[:maxReviewPageFiles]
+				}
+				result.Files = slices.Insert(result.Files, i, file)
+			}
+		}
+		return nil
 	}
-	result := ReviewStatus{Files: []ReviewFileState{}}
-	for _, rec := range strings.Split(raw, "\x00") {
+	rows := &statusRecords{record: func(rec string) error {
 		switch {
 		case rec == "" || strings.HasPrefix(rec, "# branch.oid "):
 		case strings.HasPrefix(rec, "# branch.head "):
@@ -139,10 +198,10 @@ func (s *Service) Status(ctx context.Context, id string) (ReviewStatus, error) {
 			result.Upstream = strings.TrimPrefix(rec, "# branch.upstream ")
 		case strings.HasPrefix(rec, "# branch.ab "):
 			if _, err := fmt.Sscanf(rec, "# branch.ab +%d -%d", &result.Ahead, &result.Behind); err != nil {
-				return ReviewStatus{}, err
+				return err
 			}
 		case strings.HasPrefix(rec, "? "):
-			result.Files = append(result.Files, ReviewFileState{Path: rec[2:], Index: "?", Worktree: "?"})
+			return add(ReviewFileState{Path: rec[2:], Index: "?", Worktree: "?"})
 		case strings.HasPrefix(rec, "1 ") || strings.HasPrefix(rec, "u "):
 			count := 9
 			if rec[0] == 'u' {
@@ -150,19 +209,36 @@ func (s *Service) Status(ctx context.Context, id string) (ReviewStatus, error) {
 			}
 			parts := strings.SplitN(rec, " ", count)
 			if len(parts) != count || len(parts[1]) != 2 {
-				return ReviewStatus{}, fmt.Errorf("invalid git status record")
+				return fmt.Errorf("invalid git status record")
 			}
-			result.Files = append(result.Files, ReviewFileState{Path: parts[count-1], Index: parts[1][:1], Worktree: parts[1][1:], Unmerged: rec[0] == 'u'})
+			return add(ReviewFileState{Path: parts[count-1], Index: parts[1][:1], Worktree: parts[1][1:], Unmerged: rec[0] == 'u'})
 		}
-	}
-	size, err := json.Marshal(result)
-	if err != nil {
+		return nil
+	}}
+	if err := runReviewGit(ctx, dir, rows, append(workspace.GitStatusArgs(), "-z", "--no-renames", "--ignore-submodules=dirty")...); err != nil {
 		return ReviewStatus{}, err
 	}
-	if len(size) > maxReviewReply {
-		return ReviewStatus{}, errReviewLimit
+	if len(rows.pending) != 0 {
+		return ReviewStatus{}, fmt.Errorf("incomplete git status record")
 	}
-	return result, nil
+	count := len(result.Files)
+	for n := min(count, maxReviewPageFiles); ; n-- {
+		result.Files = result.Files[:n]
+		result.Truncated = n < count
+		if result.Truncated {
+			if n == 0 {
+				return ReviewStatus{}, errReviewLimit
+			}
+			result.Cursor = base64.RawURLEncoding.EncodeToString([]byte(result.Files[n-1].Path))
+		}
+		wire, err := json.Marshal(result)
+		if err != nil {
+			return ReviewStatus{}, err
+		}
+		if len(wire) <= maxReviewReply {
+			return result, nil
+		}
+	}
 }
 
 type ReviewPatch struct {

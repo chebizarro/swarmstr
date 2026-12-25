@@ -68,7 +68,7 @@ func (h controlRPCHandler) handleWorkspaceSurfaceRPC(ctx context.Context, in nos
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
-		out, err := svc.Status(ctx, req.ID)
+		out, err := svc.Status(ctx, req.ID, req.Cursor)
 		return nostruntime.ControlRPCResult{Result: out}, true, err
 	case methods.MethodWorktreesDiff:
 		req, err := methods.DecodeWorktreesDiffParams(in.Params)
