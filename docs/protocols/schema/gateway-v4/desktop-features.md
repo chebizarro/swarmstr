@@ -55,6 +55,26 @@ The optional WhatsApp method catalog is derived from its adapter, but its
 feature remains blocked pending positive evidence. W9.1 adds the `workspace`
 route and phase-9 contracts here rather than adding generator branches.
 
+### W7.1 daemon qualification
+
+`v0.1.0-alpha.11.w71` is a source-built qualification candidate, not a
+published release. Exercise the standalone daemon with:
+
+```sh
+METIQ_W71_LIVE=1 METIQ_W71_EXPECT_BUILD=v0.1.0-alpha.11.w71 \
+  GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w71' \
+  bash scripts/client-conformance.sh go
+```
+
+This verifies the schema and allowlisted read, read-only write denial,
+`config.updated`, conditional conflict, secret preservation, deferred saves,
+write-only credential CRUD and OpenAI reference association, and restart
+preflight and scheduling acknowledgement. The configured Vault adapter
+uses a disposable loopback KV fixture, not an OS vault or production
+provider. The restart request is the last operation on the fixture daemon;
+this gate does not claim that a supervisor relaunched it. Native tests cover
+client-side draft review and the outbox barrier separately.
+
 ### W7.6 daemon qualification
 
 `v0.1.0-alpha.11.w76` is a source-built qualification candidate, not a published
