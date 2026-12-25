@@ -71,7 +71,7 @@ struct AppController {
     char *session, *run_status, *accepted, *offline_device, *offline_session;
     json_t *tools;
     char *reasoning, *reasoning_run, *reasoning_turn;
-    gboolean daemon_busy;
+    gboolean reasoning_truncated, daemon_busy;
     GQueue terminal_runs;
     MetiqChatPreview preview;
 };
@@ -156,6 +156,7 @@ static void clear_reasoning(AppController *c)
     g_clear_pointer(&c->reasoning, g_free);
     g_clear_pointer(&c->reasoning_run, g_free);
     g_clear_pointer(&c->reasoning_turn, g_free);
+    c->reasoning_truncated = FALSE;
 }
 
 static void clear_selection(AppController *c)
@@ -1118,9 +1119,10 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
         const char *turn = app_string(p, "turn_id"), *delta = app_string(p, "text");
         if (!turn || !*turn || !delta || !*delta) return;
         if (g_strcmp0(c->reasoning_turn, turn)) clear_reasoning(c);
+        if (c->reasoning_truncated) return;
         const char *prior = c->reasoning ? c->reasoning : "";
-        if (strlen(delta) > 32768 - strlen(prior)) return;
-        char *updated = g_strconcat(prior, delta, NULL);
+        c->reasoning_truncated = strlen(delta) > 32768 - strlen(prior);
+        char *updated = g_strconcat(prior, c->reasoning_truncated ? "\n[Reasoning truncated]" : delta, NULL);
         g_free(c->reasoning);
         c->reasoning = updated;
         if (!c->reasoning_turn) c->reasoning_turn = g_strdup(turn);
