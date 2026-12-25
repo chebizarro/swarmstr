@@ -503,6 +503,10 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			t.Fatalf("%s: missing channel list: %v", method, err)
 		}
 	}
+	if path := os.Getenv("METIQ_DESKTOP_CURRENT_CAPTURE"); path != "" {
+		captureDesktopCurrent(ctx, t, path, issuer, c, releaseSSE)
+		return
+	}
 	names := []string{"chat", "exec.approval.requested", "exec.approval.resolved"}
 	if mcpAppLive {
 		names = append(names, gatewayws.EventMcpAppViewCreated)

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
@@ -320,6 +321,53 @@ public sealed class DesktopStoreTests : IDisposable
             });
         Assert.Equal(2, requests);
         Assert.Equal(DesktopOutbox.State.Ambiguous, Assert.Single(reopened.OutboxRows(binding)).State);
+    }
+
+    [WindowsCacheFact]
+    public async Task OutboxAmbiguousNeverReplaysAfterProcessDeath()
+    {
+        Directory.CreateDirectory(root);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        Process Start(string phase)
+        {
+            var info = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            foreach (string arg in new[] { Path.Combine(AppContext.BaseDirectory, "Metiq.Conformance.dll"),
+                         "outbox-child", root, binding.Profile.ToString(), binding.Credential.ToString(), phase })
+                info.ArgumentList.Add(arg);
+            return Process.Start(info) ?? throw new InvalidOperationException("Unable to launch outbox fixture");
+        }
+        static async Task Stop(Process child)
+        {
+            if (!child.HasExited) child.Kill();
+            await child.WaitForExitAsync();
+        }
+        string? id;
+        using (var sender = Start("send"))
+        {
+            try
+            {
+                id = await sender.StandardOutput.ReadLineAsync(deadline.Token);
+                Assert.True(Guid.TryParse(id, out _), "Sender did not reach transport: " +
+                    (id is null ? await sender.StandardError.ReadToEndAsync(deadline.Token) : id));
+                sender.Kill();
+                await sender.WaitForExitAsync(deadline.Token);
+                Assert.NotEqual(0, sender.ExitCode);
+            }
+            finally { await Stop(sender); }
+        }
+        using var recovery = Start(id!);
+        try
+        {
+            await recovery.WaitForExitAsync(deadline.Token);
+            Assert.True(recovery.ExitCode == 0, await recovery.StandardError.ReadToEndAsync(deadline.Token));
+        }
+        finally { await Stop(recovery); }
     }
 
     [WindowsCacheFact]

@@ -90,6 +90,7 @@ func handleControlRPCRequest(
 		taskService:       svc.tasks.service,
 		transcriptRepo:    transcriptRepo,
 		chatReceipts:      svc.chatReceipts,
+		chatSubmitBarrier: daemonChatSubmitTestBarrier,
 		memoryIndex:       memoryIndex,
 		memoryProjection:  controlMemoryProjection,
 		memoryArchiveDir:  defaultSessionArchiveDir(),
