@@ -1,4 +1,5 @@
 #include "../src/app/desktop-store.c"
+#include "../src/app/desktop-pending-edits.h"
 #include "../src/app/desktop-outbox.h"
 #include "../src/app/desktop-storage-lifecycle.h"
 
@@ -264,6 +265,159 @@ static void OutboxActionsRespectDispatchBoundary(void)
     g_assert_cmpint(g_rmdir(root), ==, 0);
 }
 
+static const char edit_schema[] = "{\"schemaVersion\":1,\"fields\":["
+    "{\"path\":\"storage.encrypt\",\"type\":\"bool\",\"editable\":true,\"sensitive\":false},"
+    "{\"path\":\"agent.default_model\",\"type\":\"string\",\"editable\":true,\"sensitive\":false},"
+    "{\"path\":\"providers.openai.api_key\",\"type\":\"string\",\"editable\":false,\"sensitive\":true}]}";
+static const char edit_base[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+typedef struct {
+    MetiqDesktopStore *store;
+    guint patches;
+    gboolean lost, matches, changed_schema, conflict;
+} EditFixture;
+
+static json_t *edit_rpc(const char *method, const json_t *params, gpointer data)
+{
+    EditFixture *f = data;
+    if (g_str_equal(method, "config.desktopSchema")) {
+        json_t *payload = json_loads(f->changed_schema ?
+            "{\"schemaVersion\":1,\"fields\":[{\"path\":\"agent.default_model\",\"editable\":false,\"sensitive\":false,\"type\":\"string\"}]}" :
+            edit_schema, 0, NULL);
+        return json_pack("{s:b,s:o}", "ok", 1, "payload", payload);
+    }
+    if (g_str_equal(method, "config.desktopGet")) {
+        g_assert_true(f->lost);
+        return json_pack("{s:b,s:{s:{s:b}}}", "ok", 1, "payload", "values", "storage.encrypt", !f->matches);
+    }
+    if (g_str_equal(method, "tasks.update")) {
+        g_assert_cmpstr(json_string_value(json_object_get(params, "task_id")), ==, "one");
+        g_assert_cmpint(json_integer_value(json_object_get(params, "expected_revision")), ==, 7);
+        g_assert_cmpstr(json_string_value(json_object_get(json_object_get(params, "changes"), "title")), ==, "new");
+        return json_loads("{\"ok\":false,\"error\":{\"code\":\"INVALID_REQUEST\",\"details\":{\"resource\":\"task:one\",\"current_version\":8}}}", 0, NULL);
+    }
+    g_assert_cmpstr(method, ==, "config.desktopPatch");
+    f->patches++;
+    g_assert_false(f->changed_schema);
+    g_assert_cmpstr(json_string_value(json_object_get(params, "baseHash")), ==, edit_base);
+    g_assert_cmpstr(json_string_value(json_object_get(params, "restart")), ==, "defer");
+    g_assert_null(json_object_get(params, "originals"));
+    g_assert_cmpuint(json_array_size(json_object_get(params, "changes")), ==, (f->lost || f->conflict) ? 1 : 2);
+    g_autoptr(GPtrArray) rows = NULL;
+    g_assert_cmpint(metiq_pending_edits_list(f->store, &binding, &rows), ==, SQLITE_OK);
+    MetiqPendingEdit *config = NULL;
+    for (guint i = 0; i < rows->len; i++) {
+        MetiqPendingEdit *candidate = rows->pdata[i];
+        if (!candidate->task_id) config = candidate;
+    }
+    g_assert_nonnull(config);
+    g_assert_cmpstr(config->state, ==, "submitting");
+    if (f->lost) return NULL;
+    if (f->conflict) return json_loads("{\"ok\":false,\"error\":{\"code\":\"INVALID_REQUEST\",\"details\":{\"resource\":\"config\"}}}", 0, NULL);
+    return json_loads("{\"ok\":true,\"payload\":{\"ok\":true,\"hash\":\"new\",\"restart_pending\":true}}", 0, NULL);
+}
+
+static MetiqPendingEdit *save_edit(MetiqDesktopStore *store, const char *task_id, const char *originals,
+                                  const char *changes, gint64 now)
+{
+    json_auto_t *schema = json_loads(edit_schema, 0, NULL);
+    json_auto_t *original = json_loads(originals, 0, NULL);
+    json_auto_t *change = json_loads(changes, 0, NULL);
+    json_auto_t *base = task_id ? json_integer(7) : json_string(edit_base);
+    MetiqPendingEdit *row = NULL;
+    g_assert_cmpint(metiq_pending_edit_save(store, &binding, task_id, base, original, change, schema, now, &row), ==, SQLITE_OK);
+    return row;
+}
+
+static void PendingEditMergesPerTarget(void)
+{
+    json_auto_t *profile = json_pack("{s:s,s:s,s:s}", "id", binding.profile, "credential_ref", binding.credential, "transport", "local");
+    MetiqDesktopStore *store = NULL;
+    g_assert_true(metiq_storage_set_choice(profile, FALSE));
+    g_assert_cmpint(metiq_storage_open(profile, binding.device, TRUE, collection, &store), ==, SQLITE_AUTH);
+    g_assert_true(metiq_storage_set_choice(profile, TRUE));
+    g_assert_cmpint(metiq_storage_open(profile, binding.device, TRUE, collection, &store), ==, SQLITE_OK);
+    g_autoptr(MetiqPendingEdit) first = save_edit(store, NULL, "{\"storage.encrypt\":true}", "{\"storage.encrypt\":false}", 1);
+    g_autoptr(MetiqPendingEdit) merged = save_edit(store, NULL, "{\"storage.encrypt\":false,\"agent.default_model\":\"old\"}",
+        "{\"storage.encrypt\":true,\"agent.default_model\":\"new\"}", 2);
+    g_autoptr(MetiqPendingEdit) task = save_edit(store, "one", "{\"title\":\"old\"}", "{\"title\":\" new \"}", 3);
+    g_autoptr(MetiqPendingEdit) other = save_edit(store, "two", "{}", "{\"title\":\"other\"}", 4);
+    g_assert_cmpstr(first->id, ==, merged->id);
+    g_assert_true(json_is_true(json_object_get(json_object_get(merged->body, "originals"), "storage.encrypt")));
+    g_autoptr(GPtrArray) rows = NULL;
+    g_assert_cmpint(metiq_pending_edits_list(store, &binding, &rows), ==, SQLITE_OK);
+    g_assert_cmpuint(rows->len, ==, 3);
+    json_auto_t *base = json_string(edit_base), *schema = json_loads(edit_schema, 0, NULL);
+    json_auto_t *secret = json_pack("{s:s}", "providers.openai.api_key", "canary");
+    MetiqPendingEdit *invalid = NULL;
+    g_assert_cmpint(metiq_pending_edit_save(store, &binding, NULL, base, secret, secret, schema, 5, &invalid), ==, SQLITE_MISMATCH);
+    g_assert_null(invalid);
+    EditFixture fixture = {.store = store};
+    MetiqPendingEditState state;
+    gboolean restart;
+    g_assert_cmpint(metiq_pending_edit_submit(store, &binding, first, 6, edit_rpc, &fixture, &state, &restart), ==, SQLITE_CONSTRAINT);
+    g_assert_cmpint(metiq_pending_edit_submit(store, &binding, merged, 7, edit_rpc, &fixture, &state, &restart), ==, SQLITE_OK);
+    g_assert_cmpint(state, ==, METIQ_EDIT_APPLIED);
+    g_assert_true(restart);
+    g_assert_cmpuint(fixture.patches, ==, 1);
+    g_assert_cmpint(metiq_pending_edit_submit(store, &binding, task, 8, edit_rpc, &fixture, &state, &restart), ==, SQLITE_OK);
+    g_assert_cmpint(state, ==, METIQ_EDIT_CONFLICT);
+    g_assert_cmpint(metiq_pending_edit_discard(store, &binding, merged->id), ==, SQLITE_OK);
+    g_autoptr(MetiqPendingEdit) stale = save_edit(store, NULL, "{\"storage.encrypt\":true}", "{\"storage.encrypt\":false}", 9);
+    fixture.conflict = TRUE;
+    g_assert_cmpint(metiq_pending_edit_submit(store, &binding, stale, 10, edit_rpc, &fixture, &state, &restart), ==, SQLITE_OK);
+    g_assert_cmpint(state, ==, METIQ_EDIT_CONFLICT);
+    metiq_desktop_store_close(&store);
+    g_assert_cmpint(metiq_storage_purge(profile, collection), ==, SQLITE_OK);
+}
+
+static void PendingEditIndeterminateReconcilesByValue(void)
+{
+    for (int matches = 0; matches <= 1; matches++) {
+        g_autofree char *root = root_new();
+        MetiqDesktopStore *store = NULL;
+        g_assert_cmpint(metiq_desktop_store_open(&store, root, &binding, &binding, TRUE, collection), ==, SQLITE_OK);
+        g_autoptr(MetiqPendingEdit) edit = save_edit(store, NULL, "{\"storage.encrypt\":true}", "{\"storage.encrypt\":false}", 1);
+        EditFixture fixture = {.store = store, .lost = TRUE, .matches = matches};
+        MetiqPendingEditState state;
+        gboolean restart;
+        g_assert_cmpint(metiq_pending_edit_submit(store, &binding, edit, 2, edit_rpc, &fixture, &state, &restart), ==, SQLITE_OK);
+        g_assert_cmpint(state, ==, METIQ_EDIT_SUBMITTING);
+        g_assert_cmpint(metiq_pending_edit_discard(store, &binding, edit->id), ==, SQLITE_CONSTRAINT);
+        metiq_desktop_store_close(&store);
+        g_assert_cmpint(metiq_desktop_store_open(&store, root, &binding, NULL, TRUE, collection), ==, SQLITE_OK);
+        fixture.store = store;
+        g_assert_cmpint(metiq_pending_edit_reconcile(store, &binding, NULL, 3, edit_rpc, &fixture, &state), ==, SQLITE_OK);
+        g_assert_cmpint(state, ==, matches ? METIQ_EDIT_APPLIED : METIQ_EDIT_CONFLICT);
+        g_assert_cmpuint(fixture.patches, ==, 1);
+        g_assert_cmpint(metiq_desktop_store_purge(&store), ==, SQLITE_OK);
+        g_assert_cmpint(g_rmdir(root), ==, 0);
+    }
+}
+
+static void PendingEditSchemaChangedDoesNotWrite(void)
+{
+    g_autofree char *root = root_new();
+    MetiqDesktopStore *store = NULL;
+    g_assert_cmpint(metiq_desktop_store_open(&store, root, &binding, &binding, TRUE, collection), ==, SQLITE_OK);
+    g_autoptr(MetiqPendingEdit) edit = save_edit(store, NULL, "{\"agent.default_model\":\"old\"}",
+        "{\"agent.default_model\":\"canary\"}", 1);
+    EditFixture fixture = {.store = store, .changed_schema = TRUE};
+    MetiqPendingEditState state;
+    gboolean restart;
+    g_assert_cmpint(metiq_pending_edit_submit(store, &binding, edit, 2, edit_rpc, &fixture, &state, &restart), ==, SQLITE_OK);
+    g_assert_cmpint(state, ==, METIQ_EDIT_FAILED);
+    g_assert_cmpuint(fixture.patches, ==, 0);
+    g_autoptr(GPtrArray) rows = NULL;
+    g_assert_cmpint(metiq_pending_edits_list(store, &binding, &rows), ==, SQLITE_OK);
+    MetiqPendingEdit *failed = rows->pdata[0];
+    g_assert_cmpstr(failed->failure_code, ==, "schema_changed");
+    g_assert_cmpstr(json_string_value(json_array_get(json_object_get(failed->body, "invalid_fields"), 0)), ==, "agent.default_model");
+    g_assert_cmpuint(json_array_size(json_object_get(failed->body, "changes")), ==, 0);
+    g_assert_cmpint(metiq_desktop_store_purge(&store), ==, SQLITE_OK);
+    g_assert_cmpint(g_rmdir(root), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -276,5 +430,8 @@ int main(int argc, char **argv)
     g_test_add_func("/desktop-store/OutboxTransitionTable", OutboxTransitionTable);
     g_test_add_func("/desktop-store/OutboxStorageEnablementAndPurge", OutboxStorageEnablementAndPurge);
     g_test_add_func("/desktop-store/OutboxActionsRespectDispatchBoundary", OutboxActionsRespectDispatchBoundary);
+    g_test_add_func("/desktop-store/PendingEditMergesPerTarget", PendingEditMergesPerTarget);
+    g_test_add_func("/desktop-store/PendingEditIndeterminateReconcilesByValue", PendingEditIndeterminateReconcilesByValue);
+    g_test_add_func("/desktop-store/PendingEditSchemaChangedDoesNotWrite", PendingEditSchemaChangedDoesNotWrite);
     return g_test_run();
 }

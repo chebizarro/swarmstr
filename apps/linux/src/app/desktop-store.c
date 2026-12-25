@@ -1,5 +1,4 @@
-#include "desktop-store.h"
-#include <sqlite3.h>
+#include "desktop-store-private.h"
 #define SECRET_API_SUBJECT_TO_CHANGE
 #include <libsecret/secret.h>
 #include <sodium.h>
@@ -296,6 +295,21 @@ int metiq_desktop_store_snapshot(MetiqDesktopStore *s, const MetiqCacheBinding *
     return rc;
 }
 
+
+int metiq_desktop_store_pending_db(MetiqDesktopStore *s, const MetiqCacheBinding *binding, sqlite3 **db)
+{
+    *db = NULL;
+    g_autofree char *slot = slot_for(binding);
+    if (!s || !s->db || g_strcmp0(slot, s->slot)) return SQLITE_AUTH;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(SecretItem) key = find_key(s->collection, s->slot, &error);
+    if (!key || !secret_item_load_secret_sync(key, NULL, &error)) return SQLITE_AUTH;
+    g_autoptr(SecretValue) value = secret_item_get_secret(key);
+    gsize length = 0;
+    if (!value || !secret_value_get(value, &length) || length != 32) return SQLITE_AUTH;
+    *db = s->db;
+    return SQLITE_OK;
+}
 
 int metiq_desktop_store_enqueue_text(MetiqDesktopStore *s, const MetiqCacheBinding *binding,
     const char *lookup, gboolean incognito, gboolean allowed, gint64 now,

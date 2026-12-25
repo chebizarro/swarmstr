@@ -111,6 +111,31 @@ to the built `metiqd`), then running
 The harness provisions a disposable paired identity and session and uses an
 in-memory cache vault; it does not open the login Keychain.
 
+## Pending edits (W6.4)
+
+Drafts use the same enabled, unlocked binding as the outbox. Config has one
+row per binding; tasks have one row per task ID. A merge keeps the row ID,
+original base and each field's first original value. The caller supplies the
+cached typed schema and display-safe originals; no sensitive or uneditable
+config field can be added. A draft based on a different revision requires a
+new review, not an implicit rebase.
+
+Explicit submission checks that the reviewed draft is still current and
+commits `submitting` before dispatch. Config sends one `config.desktopPatch`
+with `restart: "defer"`; a task sends `tasks.update` with its expected revision.
+A structured precondition rejection yields `conflict`. Config validation also
+reads the fresh schema; changed fields yield `failed: schema_changed`, with
+`invalid_fields` naming the affected paths and their values removed from the
+row. Remaining assignments can be reviewed again against a fresh base. The
+row remains `submitting` if delivery is indeterminate. Reconnect/Refresh may
+call reconciliation, which reads `config.desktopGet` or `tasks.get` and compares
+only touched values. An unavailable read leaves the row unresolved; no path
+replays the mutation. Review, rebase choices and dismissal UI belong to W7.7.
+
+The macOS live fixture above also submits a task edit, discards its successful
+reply at the persistence boundary, reconnects to reconcile by value, and
+verifies that reusing the stale task revision conflicts.
+
 Tests use isolated vaults, a real SQLite page cap for `SQLITE_FULL`, and
 scan raw database and live WAL bytes after known data has been committed.
 These tests do not qualify live gateway policy or native GUI workflows.
