@@ -1669,6 +1669,8 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
 {
     WorkspaceWindow *w = data;
     if (w->desktop->quitting) return;
+    if (which == APP_MCP_APPS && w->route && !strcmp(w->route, METIQ_DESKTOP_ROUTE_capabilities))
+        capabilities_bind(w->capabilities, c);
     if (which == APP_STATE || which == APP_INBOX_CHANGED) inbox_extras_bind(UI(w, "inbox_extras"), c, which);
     if (w->route && (which == APP_STATE || which == APP_ROUTINES_CHANGED || which == APP_HEALTH_CHANGED)) {
         GtkWidget *page = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), w->route);

@@ -1,7 +1,7 @@
 #include "capabilities.h"
 
 typedef struct {
-    GtkWidget *root, *controls;
+    GtkWidget *root, *controls, *mcp_apps;
     GtkLabel *feedback;
     GtkBox *rows[5];
     GtkEditable *plugin_id, *path, *slug, *server, *endpoint;
@@ -549,6 +549,7 @@ void capabilities_bind(GtkWidget *widget, AppController *controller)
     Page *p = model(widget);
     AppFence fence = controller ? app_controller_fence(controller) : (AppFence){0};
     gboolean ready = controller && app_controller_state(controller) == APP_READY;
+    mcp_apps_bind(p->mcp_apps, ready ? controller : NULL);
     if (p->ready == ready && p->controller == controller && p->fence.owner == fence.owner && p->fence.generation == fence.generation && p->controls)
         return;
     p->controller = controller;
@@ -622,6 +623,9 @@ GtkWidget *capabilities_page_new(void)
     p->files = g_cancellable_new();
     p->denied = g_hash_table_new(g_str_hash, g_str_equal);
     p->feedback = GTK_LABEL(text(GTK_BOX(box), ""));
+    p->mcp_apps = mcp_apps_new();
+    gtk_box_append(GTK_BOX(box), p->mcp_apps);
+    mcp_apps_bind(p->mcp_apps, NULL);
     g_object_set_data_full(G_OBJECT(scroll), "capabilities", p, dispose);
     g_object_set_data(G_OBJECT(scroll), "body", box);
     return scroll;

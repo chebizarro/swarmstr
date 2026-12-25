@@ -2,13 +2,14 @@ app_ui = import('gnome').compile_resources('metiq-ui', '../../data/metiq.gresour
   source_dir: '../../data')
 app_sources = files('controller.c', 'trust.c', 'desktop-snapshots.c')
 management_sources = files('surfaces/management.c', 'surfaces/management-data.c')
+capability_sources = files('surfaces/capabilities.c', 'surfaces/mcp-apps.c')
 settings_sources = files('surfaces/settings.c')
 service_sources = files('service-controller.c')
 service_test = executable('metiq-service-controller-test', '../../tests/service-controller.c', service_sources,
   include_directories: include_directories('.'), dependencies: [client_dep])
 test('Desktop local service controller', service_test)
 vte = dependency('vte-2.91-gtk4')
-workspace_support = service_sources + files('onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/review.c', 'surfaces/capabilities.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + management_sources + settings_sources
+workspace_support = service_sources + files('onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
 workspace_sources = workspace_support + files('workspace.c')
 qrencode = dependency('libqrencode')
 # Upstream sqlcipher.pc reports the SQLite baseline, not the cipher release.
@@ -126,7 +127,7 @@ if host_machine.system() == 'linux' and dbus_session.found() and find_program('g
     args: files('../../tests/isolated-signer.sh') + [dbus_session.full_path(), store_test, 'vault'])
 endif
 
-management_test = executable('metiq-management-test', '../../tests/management.c', 'surfaces/capabilities.c', management_sources, settings_sources, app_sources, store_sources,
+management_test = executable('metiq-management-test', '../../tests/management.c', capability_sources, web_component_sources, management_sources, settings_sources, app_sources, store_sources,
   dependencies: [client_dep, gtk, adw, sqlcipher, secret])
 test('GTK management surfaces', management_test, env: [
   'METIQ_W11_TRACES=' + meson.project_source_root() / contract / 'traces/desktop-w1.1/current',

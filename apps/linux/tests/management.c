@@ -79,6 +79,8 @@ static void capabilities_matrix(void)
 {
     matrix_run(*app_surface_feature("skills-upload"), "skills.upload.begin");
     matrix_run(*app_surface_feature("mcp-oauth"), "mcp.auth.start");
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_mcp_app_read), METIQ_DESKTOP_METHOD_mcp_app_view);
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_mcp_app_interactive), METIQ_DESKTOP_METHOD_mcp_app_callTool);
 }
 
 static void tenancy_matrix(void)
