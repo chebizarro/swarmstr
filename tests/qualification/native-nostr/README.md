@@ -1,8 +1,18 @@
 # W5.7 qualification probes (not app dependencies)
 
-Results and limitations: [decision record](../../../docs/investigations/native-nostr-library-qualification.md). The harness uses pinned candidate revisions/package versions and the SHA-256-checked public NIP-44 vectors. It deliberately does **not** contain a Nostr implementation, an app adapter, or invented replacements for the missing shared byte-parity vectors. No gateway credentials, Keychain, Windows vault, or configured public relays are involved.
+Results and limitations: [decision record](../../../docs/investigations/native-nostr-library-qualification.md). The harness uses pinned candidate revisions/package versions and the SHA-256-checked public NIP-44 vectors. It deliberately does **not** contain a Nostr implementation or an app adapter. No gateway credentials, Keychain, Windows vault, or configured public relays are involved.
 
-## macOS
+## Selected nostrc fallback (native C diagnostics)
+
+On macOS, run `bash tests/qualification/native-nostr/run-nostrc-macos.sh /path/to/local/nostrc` from this checkout. The local Git object store must contain `e56af6891c4337e0f78ed6327a5d5f6afefbe2de`. The runner archives that exact tree into disposable home-directory scratch (no submodules needed for this headless target set), builds Release with CMake/Ninja and uses the host's C dependencies. It reports each stage's exit code and still runs loopback if a vector fails.
+
+The NIP-44 executable is nostrc's own SHA-256-pinned specification suite. Fixed-nonce encryption there exercises its test-only primitive assembly, not a public fixed-nonce API. `metiq-nostrc-vectors` consumes the shared `private_message.json`: exact decrypted bytes, canonical rumor ID, NIP-59 validation/unwrap and direct NIP-17 checks. Experimental chat tags/author constraints are checked by the fixture, not implied by generic `nip59_unwrap`. It prints `PASS`/`FAIL` for every row, including native behavior that disagrees with the shared strict envelope; it does not add app-side validation to turn a mismatch green.
+
+`metiq-nostrc-loopback` runs under `TestNostrcQualificationLoopback` in the existing Go relay-chat interop package. It uses a real local HTTP/WebSocket listener and the Go NIP-46 signer, not fake client transport calls. The relay waits for the backfill/realtime barrier before dropping the first socket, rejects one reconnect upgrade, then requires REQ, deduplicated delivery, EOSE and CLOSE on the replacement socket. The native code waits for protocol transitions, not sleeps; process deadlines fail the test. The signer modes pair and sign over loopback; they do not qualify signer-level terminal CLOSED recovery or external signer compatibility.
+
+On the Windows ARM64 VM, stage a clean archive of the same nostrc pin and these `nostrc-*` probe files under a disposable directory, using the required host-side VM lock. Use the [unmodified headless DLL build flags](../../../docs/investigations/windows-nostrc-abi-w5-9.md#windows-arm64-evidence), adding `-DCMAKE_PROJECT_INCLUDE=<absolute path to nostrc-probe.cmake>` to configure, then build `test_nip44_vectors metiq-nostrc-vectors metiq-nostrc-loopback nip11 nip42`. Do not inject linker flags to mask missing target dependencies. Once the link gate passes, put the build's native DLL directories and MSYS prefix on the subprocess PATH, run the two vector executables (pass the shared JSON path to `metiq-nostrc-vectors`), and set `METIQ_NOSTRC_FIXTURE` to the absolute `metiq-nostrc-loopback.exe` path before running the Go test. A C probe, on either host, does not qualify Swift or P/Invoke ABI, production key custody, trimming, or shipping artifact size/signing.
+
+## macOS shortlist
 
 From the repo root, with Swift 6.4 and Xcode selected:
 
