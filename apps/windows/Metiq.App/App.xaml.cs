@@ -21,6 +21,7 @@ public partial class DesktopApp : Application
     internal ProfileStore Profiles => profiles!;
     internal Pairing Pairing => new(Profiles, vault!);
     internal DesktopRegistry Desktop => desktop!;
+    internal bool WebEngineAvailable { get; private set; }
 
     public DesktopApp() => InitializeComponent();
 
@@ -37,6 +38,7 @@ public partial class DesktopApp : Application
             vault = new DpapiVault(root);
             desktop = new DesktopRegistry(profile => new DaemonContext(profile,
                 async (binding, cancel) => await global::Metiq.Gateway.DialAsync(binding, vault, cancel)));
+            WebEngineAvailable = WebComponentHost.EngineAvailable;
             NetworkChange.NetworkAddressChanged += NetworkChanged;
             Open(Profiles.Selected);
         }
@@ -290,9 +292,13 @@ internal sealed class Shell
             Route.Chat => context?.Status == "ready" ? "Select a session to read its history." : "Session history requires an active connection.",
             Route.Connections => "Pair, switch, or disconnect daemon profiles.",
             Route.Diagnostics => context is null ? "No active connection." : $"Gateway: {context.Status}",
+            Route.Tasks or Route.Library or Route.Capabilities or Route.Workspace when !app.WebEngineAvailable
+                => "HTML content is unavailable on this system.",
             Route.Routines or Route.Library => "",
             _ => "This workspace page is not yet available."
         };
+        if (route == Route.Diagnostics)
+            detail.Text += app.WebEngineAvailable ? "\nHTML engine: Installed" : "\nHTML engine: Unavailable";
         connections.Show(context, route == Route.Connections);
         if (route is Route.Routines or Route.Library or Route.Overview or Route.Diagnostics)
         {

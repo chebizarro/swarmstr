@@ -350,6 +350,7 @@
 #define METIQ_DESKTOP_FEATURE_user_badge "user-badge"
 #define METIQ_DESKTOP_FEATURE_user_roles "user-roles"
 #define METIQ_DESKTOP_FEATURE_wake_word "wake-word"
+#define METIQ_DESKTOP_FEATURE_web_component_engine "web-component-engine"
 #define METIQ_DESKTOP_FEATURE_whatsapp_link "whatsapp-link"
 #define METIQ_DESKTOP_FEATURE_worktree_list "worktree-list"
 #define METIQ_DESKTOP_FEATURE_worktree_manage "worktree-manage"
@@ -1169,6 +1170,11 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.write", NULL },
       NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_web_component_engine, METIQ_DESKTOP_ROUTE_diagnostics, "local", "local", "local", NULL,
+      (const char *const[]){ NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ NULL },
+      "swarmstr-5v4ua.58: optional WebKitGTK 6.0 build; static host only.", "swarmstr-5v4ua.58: requires system WKWebView; static host only.", "swarmstr-5v4ua.58: requires WebView2 Evergreen; static host only." },
     { METIQ_DESKTOP_FEATURE_whatsapp_link, METIQ_DESKTOP_ROUTE_connections, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_whatsappweb_auth_pair_code, METIQ_DESKTOP_METHOD_whatsappweb_auth_qr, METIQ_DESKTOP_METHOD_whatsappweb_auth_status, METIQ_DESKTOP_METHOD_whatsappweb_logout, NULL },
       (const char *const[]){ NULL },

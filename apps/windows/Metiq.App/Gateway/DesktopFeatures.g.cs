@@ -123,6 +123,7 @@ internal static class DesktopContract
         internal const string Feature_user_badge = "user-badge";
         internal const string Feature_user_roles = "user-roles";
         internal const string Feature_wake_word = "wake-word";
+        internal const string Feature_web_component_engine = "web-component-engine";
         internal const string Feature_whatsapp_link = "whatsapp-link";
         internal const string Feature_worktree_list = "worktree-list";
         internal const string Feature_worktree_manage = "worktree-manage";
@@ -975,6 +976,9 @@ internal static class DesktopContract
         [Feature.Feature_wake_word] = new(Route.Route_chat, "operator", "online", "unqualified", null,
             List(Method.Method_wake), List(), List("operator.write"),
             NoExceptions),
+        [Feature.Feature_web_component_engine] = new(Route.Route_diagnostics, "local", "local", "local", null,
+            List(), List(), List(),
+            Freeze(new Dictionary<string, string> { ["linux"] = "swarmstr-5v4ua.58: optional WebKitGTK 6.0 build; static host only.", ["macos"] = "swarmstr-5v4ua.58: requires system WKWebView; static host only.", ["windows"] = "swarmstr-5v4ua.58: requires WebView2 Evergreen; static host only.",  })),
         [Feature.Feature_whatsapp_link] = new(Route.Route_connections, "operator", "online", "unqualified", null,
             List(Method.Method_whatsappweb_auth_pair_code, Method.Method_whatsappweb_auth_qr, Method.Method_whatsappweb_auth_status, Method.Method_whatsappweb_logout), List(), List("operator.admin"),
             NoExceptions),
