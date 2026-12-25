@@ -35,24 +35,44 @@ struct PairingForm: View {
 
     init(store: AppStore, existing: NativeProfile? = nil) {
         self.store = store; self.existing = existing
-        _endpoint = State(initialValue: existing?.endpoint ?? "ws://127.0.0.1:8080/ws")
+        _endpoint = State(initialValue: existing?.endpoint ?? Self.localEndpoint)
+        _transport = State(initialValue: existing?.transport ?? .local)
     }
     @Environment(\.dismiss) private var dismiss
-    @State private var endpoint = "ws://127.0.0.1:8080/ws"
+    private static let localEndpoint = "ws://127.0.0.1:8080/ws"
+    @State private var endpoint: String
+    @State private var transport: NativeProfile.Transport
     @State private var path = ""
     @State private var code = ""
     @State private var confirmation = false
     var body: some View {
         Form {
-            Section("Local Daemon") {
+            Section("Daemon Connection") {
+                if existing == nil {
+                    Picker("Connection", selection: $transport) {
+                        Text("Local (loopback)").tag(NativeProfile.Transport.local)
+                        Text("Remote (WSS)").tag(NativeProfile.Transport.wss)
+                    }
+                    .onChange(of: transport) {
+                        endpoint = transport == .local ? Self.localEndpoint : ""
+                        path = ""
+                        code = ""
+                    }
+                }
                 TextField("WebSocket URL", text: $endpoint).disabled(existing != nil)
-                TextField("Daemon bootstrap file (absolute path)", text: $path)
-                SecureField("Setup code (optional)", text: $code)
-                Text("Use only the bootstrap file for this daemon, or get a single-use setup code from an authorized operator. A loopback address alone does not prove trust.")
-                    .foregroundStyle(.secondary)
+                if transport == .local {
+                    TextField("Daemon bootstrap file (absolute path)", text: $path)
+                    SecureField("Setup code (optional)", text: $code)
+                    Text("Use only the bootstrap file for this daemon, or get a single-use setup code from an authorized operator. A loopback address alone does not prove trust.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    SecureField("Setup code", text: $code)
+                    Text("Use a wss:// URL and a single-use setup code from an authorized operator. The certificate must be trusted by macOS.")
+                        .foregroundStyle(.secondary)
+                }
             }
             if let notice = store.pairingNotice { Text(notice) }
-            if let id = store.pendingDevice {
+            if transport == .local, let id = store.pendingDevice {
                 Text("Ask an authorized operator to run the following command if this device is pending:")
                 Text("metiq devices approve \(id)").font(.system(.body, design: .monospaced)).textSelection(.enabled)
                 Text("This app cannot receive private pairing events before admission. Request a setup code to finish pairing without the bootstrap file.")
@@ -61,12 +81,13 @@ struct PairingForm: View {
             HStack {
                 Spacer()
                 Button(store.phase == .pairing ? "Close" : "Done") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Review Trust…") { confirmation = true }.disabled(store.phase == .pairing || store.quitting)
+                Button("Review Trust…") { confirmation = true }
+                    .disabled(store.phase == .pairing || store.quitting || (transport == .wss && wireTrim(code).isEmpty))
             }
         }.formStyle(.grouped).frame(width: 540)
             .confirmationDialog("Trust This Daemon?", isPresented: $confirmation, titleVisibility: .visible) {
                 Button("Trust and Pair") {
-                    store.pair(endpoint: wireTrim(endpoint), path: path, code: wireTrim(code), rePair: existing)
+                    store.pair(endpoint: wireTrim(endpoint), transport: transport, path: path, code: wireTrim(code), rePair: existing)
                     code = ""
                 }
                 Button("Cancel", role: .cancel) {}

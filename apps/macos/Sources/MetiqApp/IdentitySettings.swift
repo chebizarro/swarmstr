@@ -98,7 +98,7 @@ struct IdentitySettings: View {
             HStack {
                 Button("Rotate Device Key…") { review(.rotateDevice) }.disabled(store.fingerprint == nil)
                 Button("Delete Device Key…") { review(.deleteDevice) }.disabled(store.fingerprint == nil)
-                Button("Pair Device Again…") { rePair = true }.disabled(app.phase == .connected || profile.transport != .local)
+                Button("Pair Device Again…") { rePair = true }.disabled(app.phase == .connected || (profile.transport != .local && profile.transport != .wss))
             }.disabled(app.phase == .pairing || app.quitting || store.deviceNotice != nil)
             if app.phase != .connected, let notice = app.notice { Text(notice).foregroundStyle(.secondary) }
             Text("The gateway device key is separate from your Nostr signer. A loopback address alone does not authorize pairing.")

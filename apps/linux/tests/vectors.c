@@ -112,6 +112,85 @@ static void persistent_profiles(void)
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void native_profiles(void)
+{
+    g_autofree gchar *path = g_build_filename(root, "vectors", "native_profile.json", NULL);
+    g_autoptr(json_t) doc = json_load_file(path, JSON_REJECT_DUPLICATES, NULL);
+    g_assert_nonnull(doc);
+    json_t *profiles = get(doc, "profiles"), *v;
+    const char *name;
+    json_object_foreach(profiles, name, v) g_assert_true(metiq_profile_validate(v, NULL));
+    const char *group;
+    json_t *cases;
+    size_t i;
+    json_object_foreach(get(doc, "endpoints"), group, cases) {
+        json_array_foreach(cases, i, v) {
+            g_test_message("%s: %s", group, json_string_value(v));
+            g_autoptr(json_t) row = json_deep_copy(get(profiles, "v2_wss"));
+            json_object_set(row, "endpoint", v);
+            g_assert_cmpint(!!metiq_profile_validate(row, NULL), ==, !strcmp(group, "accept"));
+        }
+    }
+    json_array_foreach(get(doc, "reject_profiles"), i, v) {
+        g_test_message("%s", str(v, "name"));
+        g_autoptr(json_t) row = json_deep_copy(get(profiles, str(v, "base")));
+        json_t *value;
+        json_object_foreach(get(v, "changes"), name, value) {
+            if (json_is_null(value)) json_object_del(row, name);
+            else json_object_set(row, name, value);
+        }
+        g_assert_false(metiq_profile_validate(row, NULL));
+    }
+    const json_t *layout = NULL;
+    json_array_foreach(get(doc, "storage_layouts"), i, v)
+        if (!strcmp(str(v, "platform"), "linux")) layout = v;
+    g_assert_nonnull(layout);
+    json_array_foreach(get(doc, "storage_cases"), i, v) {
+        g_test_message("%s", str(v, "name"));
+        g_autoptr(GError) error = NULL;
+        g_autofree gchar *temp = g_dir_make_tmp("metiq-native-profiles-XXXXXX", &error);
+        g_assert_no_error(error);
+        g_autofree gchar *v1 = g_build_filename(temp, str(layout, "v1"), NULL);
+        g_autofree gchar *v2 = g_build_filename(temp, str(layout, "v2"), NULL);
+        g_autofree gchar *nested = g_build_filename(v1, str(layout, "v2"), NULL);
+        g_autoptr(MetiqProfileStore) store = metiq_profile_store_new_directory(v1, &error);
+        g_assert_no_error(error);
+        g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
+        json_t *file;
+        size_t j;
+        json_array_foreach(get(v, "files"), j, file) {
+            const char *label = str(file, "directory");
+            const char *dir = !strcmp(label, "v1") ? v1 : !strcmp(label, "v2") ? v2 : nested;
+            json_t *row = get(profiles, str(file, "profile"));
+            g_assert_cmpint(g_mkdir_with_parents(dir, 0700), ==, 0);
+            g_autofree gchar *filename = g_strconcat(str(row, "id"), ".json", NULL);
+            gchar *target = g_build_filename(dir, filename, NULL);
+            g_ptr_array_add(paths, target);
+            g_assert_cmpint(json_dump_file(row, target, 0), ==, 0);
+        }
+        g_autoptr(json_t) rows = metiq_profile_store_list(store, &error);
+        if (get(v, "error")) {
+            g_assert_null(rows);
+            g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+        } else {
+            g_assert_no_error(error);
+            g_assert_cmpuint(json_array_size(rows), ==, json_array_size(get(v, "merged")));
+            json_t *expected;
+            json_array_foreach(get(v, "merged"), j, expected) {
+                json_t *row = get(profiles, json_string_value(expected));
+                g_autoptr(json_t) loaded = metiq_profile_store_load(store, str(row, "id"), &error);
+                g_assert_no_error(error);
+                g_assert_true(json_equal(loaded, row));
+            }
+        }
+        for (guint k = 0; k < paths->len; k++) g_assert_cmpint(g_unlink(paths->pdata[k]), ==, 0);
+        if (g_file_test(nested, G_FILE_TEST_EXISTS)) g_assert_cmpint(g_rmdir(nested), ==, 0);
+        if (g_file_test(v2, G_FILE_TEST_EXISTS)) g_assert_cmpint(g_rmdir(v2), ==, 0);
+        g_assert_cmpint(g_rmdir(v1), ==, 0);
+        g_assert_cmpint(g_rmdir(temp), ==, 0);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -121,5 +200,6 @@ int main(int argc, char **argv)
     g_test_add_func("/v4/vectors/fips", fips);
     g_test_add_func("/v4/codec", codec);
     g_test_add_func("/v4/profile-store/persistent", persistent_profiles);
+    g_test_add_func("/v4/profile-store/shared-vectors", native_profiles);
     return g_test_run();
 }

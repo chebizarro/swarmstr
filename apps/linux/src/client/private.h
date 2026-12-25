@@ -1,6 +1,8 @@
 #pragma once
 #include "metiq-client.h"
 
+gboolean metiq_valid_wss_endpoint(const gchar *endpoint);
+
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(json_t, json_decref)
 #define FRAME_MAX (16u * 1024u * 1024u)
 #define get json_object_get

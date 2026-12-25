@@ -370,6 +370,13 @@ func errorPhase(_ error: any Error) -> DaemonContext.Phase {
 }
 
 func errorText(_ error: any Error) -> String {
+    if let recovery = error as? PairingRecovery {
+        switch recovery {
+        case .remoteCodeRequired: return "Enter a setup code from an authorized operator."
+        case .tokenNotConfirmed: return "Pairing did not confirm token storage. Check Keychain and the daemon’s device status; request a fresh setup code."
+        case .profileNotSaved: return "Device token stored, but the profile could not be saved. Check profile storage and revoke the unused device on the daemon before pairing again."
+        }
+    }
     if error is PairingNeedsOperator { return "The selected 0600 bootstrap file is unavailable. Use an authorized operator to set up this device." }
     if let failure = error as? GatewayFailure {
         switch failure {

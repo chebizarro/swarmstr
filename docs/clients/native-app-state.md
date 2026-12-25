@@ -26,7 +26,7 @@ revokes a pairing nor deletes a vault item.
 | Transport | Endpoint and trust anchor |
 |---|---|
 | `local` (first-run default) | Plain WS to literal `127.0.0.1` or `[::1]`; no `peer_pubkey`. Same UID and explicit consent, not loopback alone, qualify the D8 bootstrap below. |
-| `wss` (schema v2; planned desktop dial support) | Exact configured scheme, host, port and path; system-PKI certificate with matching DNS name or IP. Explicit port 1–65535, simple path, no `peer_pubkey`, credentials, query, fragment or redirects. No TOFU, certificate bypass or plaintext fallback; normal certificate renewal does not require re-pairing. Pair by authorized setup code. |
+| `wss` (schema v2) | Exact configured scheme, host, port and path; system-PKI certificate with matching DNS name or IP. Explicit port 1–65535, simple path, no `peer_pubkey`, credentials, query, fragment or redirects. No TOFU, certificate bypass or plaintext fallback; normal certificate renewal does not require re-pairing. Pair by authorized setup code. |
 | `fips` | Plain WS to the expected peer's derived FIPS IPv6 address. Require the canonical lowercase server `npub` in `peer_pubkey`. Validate its checksum and the endpoint's address against the expected derivation before sending credentials, require the host FIPS transport, and disable proxies and redirects. No TLS pin and no gateway authority from the FIPS identity alone. |
 | `relay-chat` | WSS relay endpoint plus the expected daemon Nostr `npub` in `peer_pubkey`. Validate the key and authenticated sender using the relay-chat protocol. Relay TLS authenticates the relay, not the daemon. Never use gateway credentials on the relay. |
 
@@ -45,6 +45,11 @@ with optional numeric port and a simple path. Userinfo, query strings and
 fragments are not allowed. Profile validation is structural; it does not
 prove a valid dialing port, an npub checksum, endpoint reachability or
 authorization. Validate all consumed trust data before use, not just on save.
+Linux and macOS refuse to dial WSS paths with dot segments rather than
+letting the URL loader silently change the path. On Linux, WSS is unavailable
+unless the installed libsoup exposes an aggregate WebSocket message limit
+(`max-total-message-size`, available in libsoup 3.8). The app does not fall
+back to local WS when the installed library lacks that limit.
 
 Bind each gateway device key and credential to the profile and its role
 (operator or node). Use distinct effective vault slots keyed by
