@@ -1,5 +1,5 @@
 import Foundation
-import Security
+@preconcurrency import Security
 
 struct WebSocket: Sendable {
     static let readLimit = 16 << 20

@@ -50,7 +50,22 @@ jobs:
           meson setup "$RUNNER_TEMP/relay-chat" apps/linux -Drelay_chat=enabled
           meson test -C "$RUNNER_TEMP/relay-chat" --print-errorlogs -v
 
+  sqlcipher-amalgamation:
+    # sqlite3.c is generated, platform-independent source. SQLCipher's autosetup
+    # configure does not run under MSYS2, so generate it once on Linux.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash apps/windows/prepare-sqlcipher.sh "$RUNNER_TEMP/sqlite3.c"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sqlcipher-amalgamation
+          path: ${{ runner.temp }}/sqlite3.c
+          retention-days: 1
+
   windows-client-conformance:
+    needs: sqlcipher-amalgamation
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     strategy:
@@ -74,18 +89,18 @@ jobs:
           msystem: ${{ matrix.msys }}
           update: true
           install: >-
-            curl make
             mingw-w64-${{ matrix.mingw }}-clang
             mingw-w64-${{ matrix.mingw }}-openssl
+      - uses: actions/download-artifact@v4
+        with:
+          name: sqlcipher-amalgamation
+          path: ${{ runner.temp }}/sqlcipher
       - name: Build pinned SQLCipher runtime
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          target=$(mktemp -d)
-          trap 'rm -rf -- "$target"' EXIT
-          CC=clang bash apps/windows/prepare-sqlcipher.sh "$target/sqlite3.c"
           powershell.exe -NoProfile -File "$(cygpath -w apps/windows/build-sqlcipher.ps1)" \
-            -Amalgamation "$(cygpath -w "$target/sqlite3.c")" \
+            -Amalgamation "$(cygpath -w "$RUNNER_TEMP/sqlcipher/sqlite3.c")" \
             -MsysPrefix "$(cygpath -w "$MINGW_PREFIX")" -Architecture '${{ matrix.arch }}'
       - run: dotnet test apps/windows/Metiq.sln -c Release --disable-build-servers -m:1 -p:Platform=${{ matrix.platform }} -p:MetiqSqlCipherArch=${{ matrix.arch }}
       - run: dotnet build apps/windows/Metiq.App -c Release -r ${{ matrix.rid }} --disable-build-servers -m:1
