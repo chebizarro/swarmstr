@@ -47,6 +47,10 @@ extension GatewayConnection: OperatorConnection {}
     private(set) var questions: [QuestionRequest] = []
     private(set) var connectionReads: [Read: JSONValue] = [:]
     private(set) var reading: Set<Read> = []
+    private(set) var configRevision = 0
+    var configRestartPending = false
+    private var restartPaused = false
+    @ObservationIgnored private var outboxWork: Task<Void, Never>?
     private(set) var cronRevision = 0
     private(set) var healthRevision = 0
     private(set) var readErrors: [Read: String] = [:]
@@ -81,16 +85,16 @@ extension GatewayConnection: OperatorConnection {}
     }
 
     func refreshOutbox(reconcile: Bool = false) {
-        guard durableComposer, sessionsReconciled, let outbox, let owner, let fence, let device = owner.pairedDeviceID else { return }
+        guard !restartPaused, durableComposer, sessionsReconciled, let outbox, let owner, let fence, let device = owner.pairedDeviceID else { return }
         outboxDirty = true
         outboxReconcile = outboxReconcile || reconcile
         if outboxRunning { return }
         outboxRunning = true
         let binding = DesktopCacheNamespace(profile: profile.id, credential: profile.credentialRef,
                                              device: device, role: owner.grant.role.rawValue)
-        launch { [self] in
-            defer { outboxRunning = false }
-            while outboxDirty, self.fence == fence, !Task.isCancelled {
+        outboxWork = Task { [self] in
+            defer { outboxRunning = false; outboxWork = nil }
+            while outboxDirty, !restartPaused, self.fence == fence, !Task.isCancelled {
                 outboxDirty = false
                 let reconcile = outboxReconcile
                 outboxReconcile = false
@@ -109,7 +113,7 @@ extension GatewayConnection: OperatorConnection {}
                     }
                     guard self.fence == fence else { return }
                     try await outbox.drain(for: binding, idleSessions: idle, reconcile: reconcile) { method, params in
-                        if Task.isCancelled { return .frameNotWritten }
+                        guard !Task.isCancelled, await self.mayDrainOutbox(fence) else { return .frameNotWritten }
                         return .result(try await owner.call(method.rawValue, params: .object(params)))
                     }
                     let updated = try await outbox.rows()
@@ -120,6 +124,30 @@ extension GatewayConnection: OperatorConnection {}
                     notice = "The outbox could not be updated. Existing messages were not replayed."
                 }
             }
+        }
+    }
+
+    private func mayDrainOutbox(_ origin: Fence) -> Bool { !restartPaused && fence == origin }
+
+    func restartAfterPreflight(fence origin: Fence) async throws {
+        guard fence == origin, !restartPaused else { throw GatewayFailure.closed }
+        await SettingsRestartBarrier.pauseAndWait(pause: { restartPaused = true }, drain: outboxWork)
+        guard fence == origin, !Task.isCancelled else {
+            if fence == origin { restartPaused = false; refreshOutbox() }
+            throw GatewayFailure.closed
+        }
+        do {
+            let reply = try await surfaceCall(SettingsRPC.restart, params: [:], fence: origin)
+            guard reply["scheduled"]?.bool == true else { throw GatewayFailure.indeterminate }
+            configRestartPending = false
+        } catch {
+            // A lost reply may mean the daemon is about to restart. Keep delivery paused.
+            if error is GatewayRejection || (error as? GatewayFailure) == .permissionDenied ||
+                (error as? GatewayFailure) == .unsupported {
+                restartPaused = false
+                refreshOutbox(reconcile: true)
+            }
+            throw error
         }
     }
 
@@ -185,7 +213,7 @@ extension GatewayConnection: OperatorConnection {}
                         .feature_sessions, .feature_history, .feature_legacy_composer,
                         .feature_tool_activity, .feature_approvals_read, .feature_questions_read,
                         .feature_channels_live_status, .feature_sender_pairing, .feature_device_management, .feature_node_management,
-                        .feature_routine_read, .feature_daemon_health
+                        .feature_routine_read, .feature_daemon_health, .feature_typed_settings_read
                     ]
                     let names = Set(features.filter { FeatureAvailability($0, grant: connection.grant) == .available }
                         .flatMap { DesktopContract.features[$0]?.events ?? [] }.map(\.rawValue))
@@ -219,6 +247,7 @@ extension GatewayConnection: OperatorConnection {}
                     phase = isTransient(end) ? .reconnecting : errorPhase(end)
                     await connection.close()
                     for job in Array(work.values) { await job.value }
+                    await outboxWork?.value
                 } else {
                     // The drain owns node-before-operator ordering. A connection
                     // that never became the owner still belongs to this driver.
@@ -255,7 +284,9 @@ extension GatewayConnection: OperatorConnection {}
 
     private func invalidate(interrupted: Bool) {
         sessionsReconciled = false
+        restartPaused = false
         grant = nil
+        outboxWork?.cancel()
         for task in work.values { task.cancel() }
         reading = []; dirty = []; readRevision = [:]; pendingWrites = []
         sessions = []; approvals = []; questions = []; readErrors = [:]; connectionReads = [:]
@@ -291,6 +322,7 @@ extension GatewayConnection: OperatorConnection {}
             await owner?.close()
             await running?.value
             for job in Array(work.values) { await job.value }
+            await outboxWork?.value
             owner = nil
             if quitting { try? await cache?.close() }
             node = NodeCoordinator()
@@ -373,6 +405,7 @@ extension GatewayConnection: OperatorConnection {}
         let name = DesktopContract.Event(rawValue: event.push.name)
         if let read = ConnectionsContract.invalidatedRead(name) { refresh(read); return }
         switch name {
+        case .event_config_updated: configRevision += 1
         case .event_cron_tick, .event_cron_result: cronRevision += 1
         case .event_health, .event_shutdown: healthRevision += 1
         case .event_sessions_changed: refresh(.sessions)
