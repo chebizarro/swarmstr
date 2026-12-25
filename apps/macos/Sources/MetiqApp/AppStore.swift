@@ -13,6 +13,7 @@ import MetiqKit
     private(set) var pendingDevice: String?
     let identity = IdentityStore()
 
+    let onboardingMetadata: URL?
     private let service: DaemonProfiles
     private let connect: DaemonContext.Dial
     private let delay: DaemonContext.Delay
@@ -27,7 +28,8 @@ import MetiqKit
 
     init(profiles: DaemonProfiles, defaults: UserDefaults? = nil, monitorNetwork: Bool = false,
          delay: @escaping DaemonContext.Delay = { try await Task.sleep(for: $0) },
-         connect: DaemonContext.Dial? = nil, cacheRoot: URL? = nil) {
+         connect: DaemonContext.Dial? = nil, cacheRoot: URL? = nil, onboardingMetadata: URL? = nil) {
+        self.onboardingMetadata = onboardingMetadata
         service = profiles
         self.defaults = defaults
         self.cacheRoot = cacheRoot
@@ -80,6 +82,18 @@ import MetiqKit
         }
         context.start()
         return context
+    }
+
+    func onboardingVault(_ profile: NativeProfile) -> any DeviceVault { service.vault(profile) }
+
+    func saveOnboarded(_ profile: NativeProfile, managed: Bool) async throws {
+        try await service.store.save(profile)
+        if !profiles.contains(where: { $0.id == profile.id }) { profiles.append(profile) }
+        if managed, let defaults {
+            DesktopStorageLifecycle.recordManagedServiceAssociation("launchd", for: profile, defaults: defaults)
+            offlineChoices[profile.id] = DesktopStorageLifecycle.enabled(for: profile, defaults: defaults)
+            _ = activate(profile.id)
+        }
     }
 
     func pair(endpoint: String, transport: NativeProfile.Transport = .local, path: String, code: String, rePair: NativeProfile? = nil, offlineStorage: Bool? = nil, administrator: Bool = false) {

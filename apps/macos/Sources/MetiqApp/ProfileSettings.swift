@@ -48,7 +48,7 @@ struct ProfileSettings: View {
                 Text("Capture is not enabled in this build.")
             }
         }.formStyle(.grouped)
-            .sheet(isPresented: $add) { PairingForm(store: store) }
+            .sheet(isPresented: $add) { OnboardingSheet(app: store) }
     }
 }
 
@@ -56,9 +56,9 @@ struct PairingForm: View {
     let store: AppStore
     let existing: NativeProfile?
 
-    init(store: AppStore, existing: NativeProfile? = nil) {
+    init(store: AppStore, existing: NativeProfile? = nil, initialEndpoint: String? = nil) {
         self.store = store; self.existing = existing
-        _endpoint = State(initialValue: existing?.endpoint ?? Self.localEndpoint)
+        _endpoint = State(initialValue: existing?.endpoint ?? initialEndpoint.flatMap { $0.isEmpty ? nil : $0 } ?? Self.localEndpoint)
         _transport = State(initialValue: existing?.transport ?? .local)
         _offlineStorage = State(initialValue: existing.flatMap { store.offlineChoices[$0.id] } ?? false)
     }

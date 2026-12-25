@@ -53,7 +53,7 @@ final class ServiceController {
     }
 
     @discardableResult
-    func call(_ operation: Operation) async -> Result {
+    func call(_ operation: Operation, autostart: Bool = false) async -> Result {
         guard !busy else { return .busy }
         guard !Task.isCancelled else { return .cancelled }
         guard operation == .status || !needsStatus else { return .unknown }
@@ -61,7 +61,7 @@ final class ServiceController {
         defer { busy = false }
         let helper = self.helper, verify = self.verify
         var result = await Task.detached {
-            Self.invoke(helper, operation, verify: verify)
+            Self.invoke(helper, operation, autostart: autostart, verify: verify)
         }.value
         if operation != .status, result == .unknown || (Task.isCancelled && result.state != nil) {
             // Process exit is the barrier. Cancellation does not skip reconciliation.
@@ -86,7 +86,7 @@ final class ServiceController {
         struct Status: Decodable { let state: State }
     }
 
-    nonisolated private static func invoke(_ helper: URL, _ operation: Operation,
+    nonisolated private static func invoke(_ helper: URL, _ operation: Operation, autostart: Bool = false,
                                             verify: (URL) -> Bool) -> Result {
         let directory = helper.deletingLastPathComponent()
         let daemon = directory.appendingPathComponent("metiqd")
@@ -102,7 +102,7 @@ final class ServiceController {
         process.executableURL = helper
         process.currentDirectoryURL = directory
         process.arguments = ["daemon", "--service", "--json", operation.rawValue] +
-            (operation == .install ? ["--bin", daemon.path] : [])
+            (operation == .install ? ["--bin", daemon.path] + (autostart ? ["--autostart"] : []) : [])
         process.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = stdout
