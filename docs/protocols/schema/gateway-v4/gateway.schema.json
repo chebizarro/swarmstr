@@ -14,6 +14,203 @@
     }
   ],
   "$defs": {
+    "TasksUpdateParams": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "expected_revision",
+        "changes"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "changes": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "\\S"
+            },
+            "instructions": {
+              "type": "string",
+              "maxLength": 16384,
+              "pattern": "\\S"
+            },
+            "priority": {
+              "enum": [
+                "high",
+                "medium",
+                "low"
+              ]
+            },
+            "assigned_agent": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "\\S"
+            },
+            "dependencies": {
+              "type": "array",
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "TasksUpdateResult": {
+      "type": "object",
+      "required": [
+        "task"
+      ],
+      "properties": {
+        "task": {
+          "type": "object",
+          "required": [
+            "task_id",
+            "title",
+            "status",
+            "revision"
+          ],
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "\\S"
+            },
+            "title": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PlansGetParams": {
+      "type": "object",
+      "required": [
+        "plan_id"
+      ],
+      "properties": {
+        "plan_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PlansGetResult": {
+      "type": "object",
+      "required": [
+        "plan",
+        "approvals"
+      ],
+      "properties": {
+        "plan": {
+          "type": "object",
+          "required": [
+            "plan_id",
+            "revision",
+            "status"
+          ],
+          "properties": {
+            "plan_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "\\S"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "status": {
+              "type": "string"
+            }
+          }
+        },
+        "approvals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "plan_id",
+              "revision",
+              "decision",
+              "actor",
+              "created_at"
+            ],
+            "properties": {
+              "plan_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "\\S"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "decision": {
+                "enum": [
+                  "pending",
+                  "approved",
+                  "rejected",
+                  "amended"
+                ]
+              },
+              "actor": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "integer"
+              },
+              "meta": {
+                "type": "object"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "SetupVerifyParams": {
       "type": "object",
       "required": ["setup_token"],
@@ -2717,6 +2914,44 @@
             "properties": {
               "params": {
                 "$ref": "#/$defs/ChatAbort"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "tasks.update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/TasksUpdateParams"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "plans.get"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/PlansGetParams"
               }
             },
             "required": [

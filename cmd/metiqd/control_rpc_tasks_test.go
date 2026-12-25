@@ -3,6 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"metiq/internal/agent"
+	"metiq/internal/nostr/events"
+	"metiq/internal/planner"
+	"metiq/internal/tasks"
 	"path/filepath"
 	"testing"
 
@@ -85,3 +95,181 @@ func TestControlRPCTasksTraceIncludesVerificationAndWorkerTelemetry(t *testing.T
 		t.Fatalf("expected verification and delegation events in trace, got %+v", trace.Events)
 	}
 }
+
+// Uses the production Nostr source and SQLite authority with a loopback relay,
+// whose OK and EOSE frames are explicit barriers.
+func TestTaskUpdateRevisionAndCycle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	relay := newLocalNostrRelay(t)
+	defer relay.Close()
+	signer := newMainTestKeyer(t)
+	pk, err := signer.GetPublicKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := state.NewNostrStore(signer, []string{relay.URL()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Close()
+	legacy := state.NewDocsRepository(remote, pk.Hex())
+	seed := func(id, title string) {
+		t.Helper()
+		raw, err := json.Marshal(state.TaskSpec{TaskID: id, Title: title, Instructions: "do the work", Status: state.TaskStatusReady})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = remote.PutReplaceable(ctx, state.Address{Kind: events.KindAppData, PubKey: pk.Hex(), DTag: "metiq:task:" + id}, string(raw), [][]string{{"t", "task"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("a", "legacy A")
+	seed("b", "legacy B")
+	plan := state.PlanSpec{PlanID: "plan", Title: "Test plan", Status: state.PlanStatusDraft, Revision: 1, Steps: []state.PlanStep{{StepID: "s", Title: "Step", TaskID: "a"}}}
+	if _, err := legacy.PutPlan(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+
+	var notifications atomic.Int64
+	path := filepath.Join(t.TempDir(), "tasks.sqlite")
+	open := func() (*state.DocsRepository, controlRPCHandler, *tasks.Service) {
+		t.Helper()
+		docs := state.NewDocsRepository(remote, pk.Hex())
+		if err := docs.OpenTaskAuthority(ctx, path, func() { notifications.Add(1) }); err != nil {
+			t.Fatal(err)
+		}
+		svc := tasks.NewService(tasks.NewDocsStore(docs))
+		// An unregistered ID must not be considered known even with a default runtime.
+		agents := agent.NewAgentRuntimeRegistry(&taskEditTestRuntime{})
+		return docs, newControlRPCHandler(controlRPCDeps{docsRepo: docs, taskService: svc, agentRegistry: agents}), svc
+	}
+	docs, h, svc := open()
+	t.Cleanup(func() { _ = docs.CloseTaskAuthority() })
+	call := func(method, params string) (any, error) {
+		result, handled, err := h.handleTaskRPC(ctx, nostruntime.ControlRPCInbound{FromPubKey: "operator", Params: json.RawMessage(params)}, method)
+		if !handled {
+			t.Errorf("method not handled: %s", method)
+		}
+		return result.Result, err
+	}
+	get := func(id string) state.TaskSpec {
+		t.Helper()
+		v, err := call(methods.MethodTasksGet, fmt.Sprintf(`{"task_id":%q}`, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(methods.TasksGetResponse).Task
+	}
+	if got := get("a"); got.Revision != 1 || got.Title != "legacy A" {
+		t.Fatalf("migration: %+v", got)
+	}
+	if notifications.Load() != 0 {
+		t.Fatal("migration emitted a write notification")
+	}
+	for _, changes := range []string{`{"assigned_agent":"unknown"}`, `{"dependencies":["missing"]}`, `{"status":"completed"}`, `{"title":" "}`} {
+		if _, err := call(methods.MethodTasksUpdate, `{"task_id":"a","expected_revision":1,"changes":`+changes+`}`); err == nil {
+			t.Fatalf("accepted %s", changes)
+		}
+	}
+	if notifications.Load() != 0 || get("a").Revision != 1 {
+		t.Fatal("rejected edits changed state or emitted")
+	}
+	update := func(id string, rev int, changes string) (any, error) {
+		return call(methods.MethodTasksUpdate, fmt.Sprintf(`{"task_id":%q,"expected_revision":%d,"changes":%s}`, id, rev, changes))
+	}
+	changed, err := update("a", 1, `{"title":"edited A","dependencies":["b"]}`)
+	if err != nil || changed.(methods.TasksGetResponse).Task.Revision != 2 {
+		t.Fatalf("edit: %v / %v", changed, err)
+	}
+	if _, err := update("b", 1, `{"dependencies":["a"]}`); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("cycle: %v", err)
+	}
+	if _, err := update("a", 1, `{"title":"stale"}`); err == nil {
+		t.Fatal("stale edit accepted")
+	} else {
+		var conflict *methods.PreconditionConflictError
+		if !errors.As(err, &conflict) || conflict.CurrentVersion != 2 || conflict.ExpectedVersion != 1 {
+			t.Fatalf("conflict: %v", err)
+		}
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, title := range []string{"first", "second"} {
+		go func() { <-start; _, err := update("a", 2, fmt.Sprintf(`{"title":%q}`, title)); results <- err }()
+	}
+	close(start)
+	var commits, conflicts int
+	for range 2 {
+		err := <-results
+		var conflict *methods.PreconditionConflictError
+		if err == nil {
+			commits++
+		} else if errors.As(err, &conflict) && conflict.CurrentVersion == 3 {
+			conflicts++
+		} else {
+			t.Fatalf("concurrent edit: %v", err)
+		}
+	}
+	if commits != 1 || conflicts != 1 || notifications.Load() != 2 {
+		t.Fatal("CAS did not commit and invalidate exactly once")
+	}
+	seed("a", "remote replacement")
+	if got := get("a"); got.Revision != 3 || got.Title == "remote replacement" {
+		t.Fatalf("remote changed the daemon authority: %+v", got)
+	}
+
+	if _, err = call(methods.MethodTasksResume, `{"task_id":"b","decision":"approved"}`); err == nil {
+		t.Fatal("approval decision accepted without a pending approval")
+	}
+	if _, err = call(methods.MethodTasksResume, `{"task_id":"b"}`); err != nil {
+		t.Fatal(err)
+	}
+	running := get("b")
+	if running.Revision != 2 || running.CurrentRunID == "" {
+		t.Fatalf("resume did not advance revision and reserve run: %+v", running)
+	}
+	if _, err = update("b", running.Revision, `{"title":"busy"}`); err == nil {
+		t.Fatal("edited reserved task")
+	}
+	if err = svc.CancelTask(ctx, "b", "operator", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := get("b"); got.Revision != 3 || got.Status != state.TaskStatusCancelled {
+		t.Fatalf("cancel: %+v", got)
+	}
+	if notifications.Load() != 4 {
+		t.Fatalf("unexpected task invalidations: %d", notifications.Load())
+	}
+
+	controller, err := planner.NewStoredPlanController(nil, docs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = controller.Approve(planner.ApproveRequest{Plan: plan, Actor: "operator", Now: 20}); err != nil {
+		t.Fatal(err)
+	}
+	if err = docs.CloseTaskAuthority(); err != nil {
+		t.Fatal(err)
+	}
+	// An offline relay cannot affect any task or plan read after the cutover.
+	remote.Close()
+	docs, h, _ = open()
+	if got := get("a"); got.Revision != 3 || got.Title == "remote replacement" {
+		t.Fatalf("reopen: %+v", got)
+	}
+	if got := get("b"); got.Revision != 3 || got.Status != state.TaskStatusCancelled {
+		t.Fatalf("reopen cancel: %+v", got)
+	}
+	result, err := call(methods.MethodPlansGet, `{"plan_id":"plan"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection := result.(state.PlanProjection)
+	if projection.Plan.Status != state.PlanStatusActive || len(projection.Approvals) != 1 || projection.Approvals[0].Decision != state.PlanApprovalApproved || projection.Approvals[0].Revision != projection.Plan.Revision {
+		t.Fatalf("plan approval did not survive restart: %+v", projection)
+	}
+}
+
+// The edit path only enumerates registered agent IDs.
+type taskEditTestRuntime struct{ agent.Runtime }

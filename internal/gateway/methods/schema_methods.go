@@ -133,6 +133,8 @@ const (
 	MethodSessionsExport                     = "sessions.export"
 	MethodSessionsPrune                      = "sessions.prune"
 	MethodTasksCreate                        = "tasks.create"
+	MethodTasksUpdate                        = "tasks.update"
+	MethodPlansGet                           = "plans.get"
 	MethodTasksGet                           = "tasks.get"
 	MethodTasksList                          = "tasks.list"
 	MethodTasksCancel                        = "tasks.cancel"

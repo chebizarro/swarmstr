@@ -1,0 +1,15 @@
+# Daemon task revisions and plan reads
+
+`~/.metiq/tasks.sqlite` is the single-writer authority for task specs, runs, plans and plan approval records. Like the chat receipt ledger, it is opened under the daemon state-directory lock, uses SQLite transactions on one connection with `synchronous=EXTRA`, and returns success only after commit. Document payloads use the existing state envelope codec, and the database is bound to the configured Nostr author. Keep the database when backing up or moving a daemon. Do not share a state directory between daemons.
+
+## Cutover
+
+The first task or plan operation backfills the configured state relays for the daemon's author, kind 30078 and the `task`, `task_run` and `plan` type tags. Migration waits for EOSE; terminal CLOSED or transport errors and deadlines fail the attempt without marking migration complete. At each address the newest event wins, with the lowest event ID breaking same-second ties per NIP-01. Successful migration stores that snapshot and the cutover marker in one transaction. Task revisions begin at 1. Relay retention bounds what can be migrated; in-memory plan decisions from older processes cannot be recovered.
+
+After cutover the daemon neither republishes nor accepts replacements of those documents as task/plan state. A later relay replacement does not change the local revision or overwrite a local edit. Existing Nostr task lifecycle and fleet protocols remain separate, event-driven publications, not commit acknowledgements for `tasks.update`. Other daemons with the same key do not share revisions. Downgrading to software that only reads the relay will not see post-cutover changes.
+
+## Gateway behavior
+
+Task creation starts at revision 1. Task snapshots, transitions and run-linkage writes use the same ledger mutation lock and a database revision check; changes that write task and run records together commit them together. Missing legacy revisions read as 1. `tasks.update` compares the caller's revision before applying only the five editable fields, checks the reachable dependency graph under the mutation lock, and returns the committed task. A mismatch returns the common `-32010` precondition conflict with the expected and current revision. Re-read and review; do not blindly retry. The edit is an ordinary `operator.write` action, not a `ControlPlaneWrite`, and has no transport response replay. Each durable task, run or plan commit broadcasts an ID- and content-free `task` invalidation.
+
+`plans.get` is a fresh `operator.read`, like `tasks.get`; task and plan reads share the daemon's existing resource boundary (not a per-plan tenancy policy). It returns the stored plan and the decision records for its current revision. An empty projection does not assert approval. Server-side planner callers that record a decision use `NewStoredPlanController` to commit the resulting plan and decision atomically; there is no desktop plan-decision or DAG-edit API. `tasks.resume` can decide an actual pending task approval, not a plan approval. Plan auto-execution is not introduced here.

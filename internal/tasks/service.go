@@ -224,6 +224,18 @@ func (s *Service) ResumeTask(ctx context.Context, taskID string, decision Resume
 		return nil, nil, err
 	}
 
+	// A daemon approval decision requires an actual pending task transition.
+	// This is never interpreted as a decision on a PlanSpec.
+	if docs, ok := s.store.(*DocsStore); ok && docs.repo.HasTaskAuthority() {
+		pending := taskEntry.Task.Status == state.TaskStatusAwaitingApproval
+		if pending && decision == ResumeDecisionResume {
+			return nil, nil, fmt.Errorf("task %q requires an explicit approval decision", taskID)
+		}
+		if !pending && decision != ResumeDecisionResume {
+			return nil, nil, fmt.Errorf("task %q has no pending approval", taskID)
+		}
+	}
+
 	if decision == ResumeDecisionRejected {
 		return s.rejectTaskResume(ctx, taskEntry, actor, reason, decision)
 	}
@@ -234,7 +246,7 @@ func (s *Service) ResumeTask(ctx context.Context, taskID string, decision Resume
 			return nil, nil, fmt.Errorf("cannot resume task %q from status %q", taskID, taskEntry.Task.Status)
 		}
 		var err error
-		taskEntry, err = s.ledger.UpdateTaskStatusWithMeta(ctx, taskID, state.TaskStatusReady, actor, "tasks.service", reason, meta)
+		taskEntry, err = s.ledger.updateTaskStatus(ctx, taskID, state.TaskStatusReady, actor, "tasks.service", reason, meta, taskEntry.Task.Revision)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -339,6 +351,7 @@ func (s *Service) StartWorkerRun(ctx context.Context, task state.TaskSpec, sourc
 		}
 	} else {
 		// Preserve existing run linkage while saving caller-supplied task fields.
+		task.Revision = entry.Task.Revision
 		task.CurrentRunID = entry.Task.CurrentRunID
 		task.LastRunID = entry.Task.LastRunID
 		if task.CreatedAt == 0 {
@@ -449,6 +462,11 @@ func (s *Service) FinishWorkerRun(ctx context.Context, taskID, runID string, res
 		}
 	}
 
+	taskEntry, err = s.ledger.GetTask(ctx, taskID)
+	if err != nil {
+		return state.TaskSpec{}, state.TaskRun{}, err
+	}
+
 	task := taskEntry.Task.Normalize()
 	if task.Meta == nil {
 		task.Meta = map[string]any{}
@@ -518,7 +536,7 @@ func (s *Service) rejectTaskResume(ctx context.Context, taskEntry *LedgerEntry, 
 		if !state.AllowedTaskTransition(taskEntry.Task.Status, state.TaskStatusBlocked) {
 			return nil, nil, fmt.Errorf("cannot reject task %q from status %q", taskID, taskEntry.Task.Status)
 		}
-		taskEntry, err = s.ledger.UpdateTaskStatusWithMeta(ctx, taskID, state.TaskStatusBlocked, actor, "tasks.service", reason, meta)
+		taskEntry, err = s.ledger.updateTaskStatus(ctx, taskID, state.TaskStatusBlocked, actor, "tasks.service", reason, meta, taskEntry.Task.Revision)
 		if err != nil {
 			return nil, nil, err
 		}

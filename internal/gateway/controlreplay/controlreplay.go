@@ -31,6 +31,10 @@ func MethodPolicy(method string) Policy {
 		// Secret responses (including env-kind values) must never enter the
 		// durable control-response replay cache.
 		return None
+	case "tasks.update", "plans.get":
+		// A repeated edit must compare the current revision; plan reads must
+		// refresh the current approval projection, not a cached response.
+		return None
 	case "diagnostics.doctor":
 		// This method is a fresh gateway-only observation, never a replay.
 		return None

@@ -50,7 +50,7 @@ must all be present, and server authorization always wins.
 | connections | node-read | node.describe, node.list | node.presence | operator: operator.read | online | unqualified | **blocked** |  |
 | overview | notification-routing |  |  | local | local | local | — |  |
 | overview | operator-input | events.subscribe, operator.input.list, operator.input.resolve | operator.input.requested, operator.input.resolved | operator: operator.approvals, operator.read | online | unqualified | **blocked** |  |
-| tasks | plan-read | plans.get | task | operator | online | planned | **blocked** |  |
+| tasks | plan-read | plans.get | task | operator: operator.read | online | unqualified | **blocked** |  |
 | overview | plugin-approvals | events.subscribe, plugin.approval.list, plugin.approval.resolve | plugin.approval.requested, plugin.approval.resolved | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
 | capabilities | plugins-edit | plugins.install, plugins.refresh, plugins.setEnabled, plugins.uninstall, plugins.update |  | operator: operator.admin | online | unqualified | **blocked** | Path uninstall source-preservation contract unresolved. |
 | capabilities | plugins-read | plugins.inspect, plugins.list, plugins.search, plugins.uiDescriptors |  | operator: operator.read | online | unqualified | **blocked** |  |
@@ -78,7 +78,7 @@ must all be present, and server authorization always wins.
 | chat | targeted-steering | chat.steerNow, sessions.steerActive, sessions.steerTarget |  | operator: operator.write | online | unqualified | **blocked** |  |
 | tasks | task-actions | tasks.cancel, tasks.create, tasks.resume | task | operator: operator.write | online | unqualified | **blocked** |  |
 | tasks | task-diagnostics | tasks.doctor, tasks.trace |  | operator: operator.read | online | unqualified | **blocked** |  |
-| tasks | task-edit | tasks.get, tasks.update | task | operator: operator.read | pending-edit | planned | **blocked** |  |
+| tasks | task-edit | tasks.get, tasks.update | task | operator: operator.read, operator.write | pending-edit | unqualified | **blocked** |  |
 | tasks | task-order |  |  | local | local | local | — |  |
 | tasks | task-read | tasks.get, tasks.list | task | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | tasks | task-suggestions | taskSuggestions.accept, taskSuggestions.dismiss, taskSuggestions.list | task.suggestion | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |

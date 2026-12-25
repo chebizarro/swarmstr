@@ -716,6 +716,7 @@ func (g GoalSpec) Validate() error {
 
 // TaskSpec is the canonical persisted representation of a unit of work.
 type TaskSpec struct {
+	Revision           int                       `json:"revision,omitempty"`
 	Version            int                       `json:"version"`
 	TaskID             string                    `json:"task_id"`
 	GoalID             string                    `json:"goal_id,omitempty"`
@@ -746,6 +747,9 @@ type TaskSpec struct {
 }
 
 func (t TaskSpec) Normalize() TaskSpec {
+	if t.Revision <= 0 {
+		t.Revision = 1
+	}
 	if t.Version == 0 {
 		t.Version = 1
 	}

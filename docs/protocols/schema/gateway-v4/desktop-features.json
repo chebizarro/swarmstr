@@ -5,9 +5,7 @@
   "plannedMethods": [
     "chat.submit",
     "chat.submitStatus",
-    "diagnostics.doctor",
-    "plans.get",
-    "tasks.update"
+    "diagnostics.doctor"
   ],
   "plannedEvents": [],
   "resultDefs": {
@@ -20,6 +18,8 @@
     "config.desktopPatch": "DesktopConfigPatchResult",
     "config.desktopSchema": "DesktopConfigSchemaResult",
     "config.desktopSetCredential": "DesktopConfigPatchResult",
+    "plans.get": "PlansGetResult",
+    "tasks.update": "TasksUpdateResult",
     "device.pair.code": "PairCodeResult",
     "events.subscribe": "EventSubscriptions",
     "events.unsubscribe": "EventSubscriptions",
@@ -83,7 +83,7 @@
     {"id": "node-read", "route": "connections", "methods": ["node.describe", "node.list"], "events": ["node.presence"], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "notification-routing", "route": "overview", "methods": [], "events": [], "grantPredicate": "local", "offlineMode": "local", "status": "local", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "operator-input", "route": "overview", "methods": ["events.subscribe", "operator.input.list", "operator.input.resolve"], "events": ["operator.input.requested", "operator.input.resolved"], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
-    {"id": "plan-read", "route": "tasks", "methods": ["plans.get"], "events": ["task"], "grantPredicate": "operator", "offlineMode": "online", "status": "planned", "minimumDaemonBuild": null, "platformExceptions": {}},
+    {"id": "plan-read", "route": "tasks", "methods": ["plans.get"], "events": ["task"], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "plugin-approvals", "route": "overview", "methods": ["events.subscribe", "plugin.approval.list", "plugin.approval.resolve"], "events": ["plugin.approval.requested", "plugin.approval.resolved"], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "plugins-edit", "route": "capabilities", "methods": ["plugins.install", "plugins.refresh", "plugins.setEnabled", "plugins.uninstall", "plugins.update"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}, "note": "Path uninstall source-preservation contract unresolved."},
     {"id": "plugins-read", "route": "capabilities", "methods": ["plugins.inspect", "plugins.list", "plugins.search", "plugins.uiDescriptors"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
@@ -111,7 +111,7 @@
     {"id": "targeted-steering", "route": "chat", "methods": ["chat.steerNow", "sessions.steerActive", "sessions.steerTarget"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "task-actions", "route": "tasks", "methods": ["tasks.cancel", "tasks.create", "tasks.resume"], "events": ["task"], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "task-diagnostics", "route": "tasks", "methods": ["tasks.doctor", "tasks.trace"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
-    {"id": "task-edit", "route": "tasks", "methods": ["tasks.get", "tasks.update"], "events": ["task"], "grantPredicate": "operator", "offlineMode": "pending-edit", "status": "planned", "minimumDaemonBuild": null, "platformExceptions": {}},
+    {"id": "task-edit", "route": "tasks", "methods": ["tasks.get", "tasks.update"], "events": ["task"], "grantPredicate": "operator", "offlineMode": "pending-edit", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "task-order", "route": "tasks", "methods": [], "events": [], "grantPredicate": "local", "offlineMode": "local", "status": "local", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "task-read", "route": "tasks", "methods": ["tasks.get", "tasks.list"], "events": ["task"], "grantPredicate": "operator", "offlineMode": "snapshot", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "task-suggestions", "route": "tasks", "methods": ["taskSuggestions.accept", "taskSuggestions.dismiss", "taskSuggestions.list"], "events": ["task.suggestion"], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},

@@ -372,3 +372,18 @@ func toNostrKind(kind events.Kind) nostr.Kind {
 func toSwarmKind(kind nostr.Kind) events.Kind {
 	return events.Kind(kind)
 }
+
+func (s *NostrStore) backfillTaskDocuments(ctx context.Context, receive func(Event)) error {
+	f := nostr.Filter{
+		Kinds:   []nostr.Kind{toNostrKind(events.KindAppData)},
+		Authors: []nostr.PubKey{s.pub},
+		Tags:    nostr.TagMap{"t": {"task", "task_run", "plan"}},
+	}
+	return s.pool.Backfill(ctx, s.relays, f, func(row nostr.RelayEvent) {
+		e := row.Event
+		if e.PubKey == s.pub && e.Kind == toNostrKind(events.KindAppData) && e.CreatedAt > 0 &&
+			e.CreatedAt <= nostr.Timestamp(time.Now().Add(10*time.Minute).Unix()) && e.CheckID() && e.VerifySignature() {
+			receive(fromNostrEvent(e))
+		}
+	})
+}
