@@ -190,12 +190,8 @@ internal sealed class ManagementPage : IDisposable
         {
             var data = await Management.DownloadArtifactAsync(owner, artifact, operation.Token);
             if (!Current()) return;
-            // The WinAppSDK picker returns a path without creating a file.
-            var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(window.AppWindow.Id) { SuggestedFileName = "Artifact" };
-            var destination = await picker.PickSaveFileAsync();
-            if (destination is null || !Current()) return;
-            var path = destination.Path;
-            if (string.IsNullOrEmpty(path)) throw new IOException();
+            var path = ArtifactSaveDialog.SelectPath(WinRT.Interop.WindowNative.GetWindowHandle(window));
+            if (string.IsNullOrEmpty(path) || !Current()) return;
             var temporary = Path.Combine(Path.GetDirectoryName(path)!, $".metiq-download-{Guid.NewGuid():N}");
             await using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
