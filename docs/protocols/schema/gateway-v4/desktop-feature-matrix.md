@@ -104,6 +104,7 @@ must all be present, and server authorization always wins.
 | settings | user-badge | users.self |  | operator: operator.read | online | unqualified | **blocked** |  |
 | settings | user-roles | users.list, users.setRole |  | operator: operator.admin, operator.read | online | unqualified | **blocked** | Discover the optional role-ceiling switch control.enforce_user_roles via config.desktopSchema. Scope ceilings are not tenant isolation. |
 | chat | wake-word | wake |  | operator: operator.write | online | unqualified | **blocked** |  |
+| diagnostics | web-component-engine |  |  | local | local | local | — | linux: swarmstr-5v4ua.58: optional WebKitGTK 6.0 build; no web content when omitted.; macos: swarmstr-5v4ua.58: requires system WKWebView; scripted content uses per-view Lockdown Mode.; windows: swarmstr-5v4ua.58: requires WebView2 Evergreen; see Windows review for WebRTC egress limits.;  |
 | connections | whatsapp-link | whatsappweb.auth_pair_code, whatsappweb.auth_qr, whatsappweb.auth_status, whatsappweb.logout |  | operator: operator.admin | online | unqualified | **blocked** | W7.2: rejection-only captures; live QR and phone-code linking require a configured bridge and a phone. |
 | workspace | worktree-list | worktrees.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | workspace | worktree-manage | worktrees.branches, worktrees.create, worktrees.remove, worktrees.restore, worktrees.gc |  | operator: operator.admin, operator.write | online | unqualified | **blocked** |  |

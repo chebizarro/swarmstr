@@ -33,7 +33,13 @@ if not use_system_cipher
 endif
 store_sources = files('desktop-store.c')
 desktop_deps = [client_dep, gtk, adw, sqlcipher, secret, qrencode]
+web_component_sources = files('webview-host.c', 'webview-bridge.c')
+webkit = dependency('webkitgtk-6.0', required: get_option('web_component'))
 desktop_args = []
+if webkit.found()
+  desktop_args += ['-DMETIQ_HAVE_WEBKIT']
+  desktop_deps += [webkit]
+endif
 identity_sources = []
 desktop_links = []
 desktop_includes = []
@@ -53,7 +59,7 @@ if host_machine.system() == 'linux'
     desktop_deps += [portal]
   endif
 endif
-desktop_app = executable('metiq-desktop', 'main.c', workspace_sources, app_sources, store_sources, identity_sources, app_ui,
+desktop_app = executable('metiq-desktop', 'main.c', workspace_sources, web_component_sources, app_sources, store_sources, identity_sources, app_ui,
   dependencies: desktop_deps, link_whole: desktop_links, include_directories: desktop_includes,
   c_args: desktop_args, install: true)
 install_data('../../../../docs/clients/SQLCipher-LICENSE',
@@ -61,14 +67,14 @@ install_data('../../../../docs/clients/SQLCipher-LICENSE',
 install_data('../../data/org.metiq.Desktop.desktop', install_dir: get_option('datadir') / 'applications')
 install_data('../../data/org.metiq.Desktop.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 
-executable('metiq-gtk-smoke', 'main.c', workspace_sources, app_sources, app_ui,
+executable('metiq-gtk-smoke', 'main.c', workspace_sources, web_component_sources, app_sources, app_ui,
   dependencies: [client_dep, gtk, adw, qrencode], c_args: ['-DMETIQ_SMOKE'])
 
 controller_test = executable('metiq-controller-test', '../../tests/controller.c', app_sources,
   include_directories: include_directories('.'), dependencies: client_dep)
 test('GTK desktop controller', controller_test)
 
-workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', 'contexts.c', 'surfaces/connections.c', management_sources, app_sources, app_ui,
+workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', 'contexts.c', 'surfaces/connections.c', management_sources, web_component_sources, app_sources, app_ui,
   dependencies: [client_dep, soup, gtk, adw, qrencode])
 dbus_session = find_program('dbus-run-session', required: false)
 xvfb = find_program('xvfb-run', required: false)
@@ -81,6 +87,15 @@ elif dbus_session.found()
   test('GTK workspace', dbus_session, args: ['--', workspace_test], env: workspace_test_env)
 else
   test('GTK workspace', workspace_test, env: workspace_test_env)
+endif
+
+web_component_test = executable('metiq-web-component-test', '../../tests/web-component.c', web_component_sources,
+  include_directories: include_directories('.'), dependencies: desktop_deps, c_args: desktop_args)
+web_component_env = ['METIQ_WEB_BRIDGE_TRACES=' + meson.project_source_root() / contract / 'traces/desktop-w9.1']
+if webkit.found() and xvfb.found() and dbus_session.found()
+  test('Web component host', xvfb, args: ['-a', dbus_session.full_path(), '--', web_component_test], env: web_component_env)
+else
+  test('Web component host', web_component_test, env: web_component_env)
 endif
 
 if get_option('relay_chat').enabled()

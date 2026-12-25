@@ -1,6 +1,7 @@
 #include "workspace.h"
 #include "surfaces/connections.h"
 #include "surfaces/management.h"
+#include "webview-host.h"
 #include "desktop-features.generated.h"
 #ifdef METIQ_HAVE_SIGNER
 #include "signer-panel.h"
@@ -424,6 +425,15 @@ static void section_summary(WorkspaceWindow *w)
     } else g_string_append(text, "Select a daemon from Daemon Profiles to get started");
     for (guint i = 0; i < G_N_ELEMENTS(metiq_desktop_features); i++) {
         const MetiqDesktopFeatureRule *rule = &metiq_desktop_features[i];
+        if (!strcmp(rule->id, METIQ_DESKTOP_FEATURE_web_component_engine)) {
+            if (!strcmp(w->route, METIQ_DESKTOP_ROUTE_diagnostics) ||
+                (!metiq_web_component_engine_available() &&
+                 (!strcmp(w->route, METIQ_DESKTOP_ROUTE_tasks) || !strcmp(w->route, METIQ_DESKTOP_ROUTE_library) ||
+                  !strcmp(w->route, METIQ_DESKTOP_ROUTE_workspace) || !strcmp(w->route, METIQ_DESKTOP_ROUTE_capabilities))))
+                g_string_append(text, metiq_web_component_engine_available() ? "\n\nHTML engine: Installed" :
+                    "\n\nHTML content is unavailable in this build");
+            continue;
+        }
         if (!strcmp(rule->status, "local") ||
             (strcmp(rule->route, w->route) && strcmp(w->route, METIQ_DESKTOP_ROUTE_diagnostics))) continue;
         g_autofree char *name = g_strdup(rule->id);

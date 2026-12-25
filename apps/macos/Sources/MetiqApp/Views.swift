@@ -159,6 +159,9 @@ struct SectionFeatures: View {
 
     var body: some View {
         Section("Features") {
+            if !WebComponentHost.engineAvailable && [.route_tasks, .route_library, .route_capabilities, .route_workspace].contains(route) {
+                Text("HTML content is unavailable on this system.")
+            }
             ForEach(DesktopContract.Feature.allCases.filter { DesktopContract.features[$0]?.route == route }, id: \.self) { feature in
                 LabeledContent(feature.rawValue.replacingOccurrences(of: "-", with: " ").capitalized,
                                value: status(feature))
@@ -167,7 +170,10 @@ struct SectionFeatures: View {
     }
 
     private func status(_ feature: DesktopContract.Feature) -> String {
-        switch context.availability(feature) {
+        if feature == .feature_web_component_engine {
+            return WebComponentHost.engineAvailable ? "Installed" : "Unavailable on This System"
+        }
+        return switch context.availability(feature) {
         case .unsupported: "Unavailable on This Build"
         case .denied: "Permission Denied"
         case .disconnected: context.phase.rawValue

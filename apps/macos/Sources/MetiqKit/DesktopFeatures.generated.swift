@@ -112,6 +112,7 @@ public enum DesktopContract {
         case feature_user_badge = "user-badge"
         case feature_user_roles = "user-roles"
         case feature_wake_word = "wake-word"
+        case feature_web_component_engine = "web-component-engine"
         case feature_whatsapp_link = "whatsapp-link"
         case feature_worktree_list = "worktree-list"
         case feature_worktree_manage = "worktree-manage"
@@ -963,6 +964,9 @@ public enum DesktopContract {
         .feature_wake_word: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_wake, ], events: [], allScopes: ["operator.write", ],
             platformExceptions: [:]),
+        .feature_web_component_engine: .init(route: .route_diagnostics, grantPredicate: "local", offlineMode: "local", status: "local", minimumDaemonBuild: nil,
+            methods: [], events: [], allScopes: [],
+            platformExceptions: ["linux": "swarmstr-5v4ua.58: optional WebKitGTK 6.0 build; no web content when omitted.", "macos": "swarmstr-5v4ua.58: requires system WKWebView; scripted content uses per-view Lockdown Mode.", "windows": "swarmstr-5v4ua.58: requires WebView2 Evergreen; see Windows review for WebRTC egress limits.", ]),
         .feature_whatsapp_link: .init(route: .route_connections, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_whatsappweb_auth_pair_code, .method_whatsappweb_auth_qr, .method_whatsappweb_auth_status, .method_whatsappweb_logout, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),

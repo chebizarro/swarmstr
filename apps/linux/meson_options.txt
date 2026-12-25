@@ -1,2 +1,3 @@
 option('desktop', type: 'feature', value: 'auto', description: 'Build native GTK desktop app')
+option('web_component', type: 'feature', value: 'auto', description: 'Build the isolated WebKitGTK 6.0 content host')
 option('relay_chat', type: 'feature', value: 'disabled', description: 'Build provisional nostrc relay-chat library and fixtures')
