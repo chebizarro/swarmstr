@@ -145,7 +145,7 @@ func IsSensitiveControlMethod(method string) bool {
 		return true
 	case "exec.approvals.set", "exec.approval.resolve", "approval.resolve":
 		return true
-	case "mcp.put", "mcp.remove", "mcp.reconnect", "mcp.auth.start", "mcp.auth.refresh", "mcp.auth.clear", "secrets.reload", "secrets.resolve":
+	case "mcp.put", "mcp.remove", "mcp.reconnect", "mcp.auth.start", "mcp.auth.refresh", "mcp.auth.clear", "mcp.auth.cancel", "secrets.reload", "secrets.resolve":
 		return true
 	case "talk.mode", "voicewake.set", "tts.setprovider", "tts.enable", "tts.disable", "tts.convert", "browser.request":
 		return true

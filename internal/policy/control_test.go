@@ -107,7 +107,7 @@ func TestEvaluateControlCallAdminDeniedMethod(t *testing.T) {
 
 func TestEvaluateControlCallSensitiveMethodsRequireAuthenticatedAdmin(t *testing.T) {
 	cfg := state.ConfigDoc{Control: state.ControlPolicy{RequireAuth: false, AllowUnauthMethods: []string{"*", "config.*", "list.put"}}}
-	for _, method := range []string{"config.put", "config.set", "config.apply", "config.patch", "list.put", "secrets.resolve", "node.pending.pull"} {
+	for _, method := range []string{"config.put", "config.set", "config.apply", "config.patch", "list.put", "secrets.resolve", "node.pending.pull", "mcp.auth.start", "mcp.auth.cancel"} {
 		dec := EvaluateControlCall("", method, false, cfg)
 		if dec.Allowed {
 			t.Fatalf("expected unauthenticated %s to be rejected despite permissive config", method)
