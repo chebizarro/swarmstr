@@ -3,11 +3,12 @@
 typedef struct {
     GtkWidget *root, *controls;
     GtkLabel *feedback;
-    GtkBox *rows[4];
+    GtkBox *rows[5];
     GtkEditable *plugin_id, *path, *slug, *server, *endpoint;
+    GtkDropDown *source;
     AppController *controller;
     AppFence fence;
-    guint epoch;
+    guint epoch, read_generation;
     gboolean busy, ready;
     GHashTable *denied;
     GCancellable *files;
@@ -15,8 +16,9 @@ typedef struct {
 
 typedef struct {
     GWeakRef root;
-    guint epoch;
-    const char *feature, *method, *warning;
+    guint epoch, read_generation;
+    const char *feature, *method;
+    char *warning;
     json_t *params;
     guint panel;
     char *slug, *upload_id;
@@ -54,6 +56,7 @@ static void release(gpointer data)
     g_weak_ref_clear(&r->root);
     json_decref(r->params);
     g_free(r->slug);
+    g_free(r->warning);
     g_free(r->upload_id);
     g_clear_object(&r->stream);
     g_free(r);
@@ -98,6 +101,60 @@ static void failure(Page *p, Request *r, SurfaceStatus status)
         status == SURFACE_UNAVAILABLE ? "Unavailable on this connection" : "Operation not confirmed; it was not retried");
 }
 
+static GUri *https_endpoint(const char *raw)
+{
+    if (!raw) return NULL;
+    for (const guint8 *p = (const guint8 *)raw; *p; p++)
+        if (*p <= 32 || *p >= 127 || *p == '\\') return NULL;
+    const char *authority = strstr(raw, "://");
+    if (!authority) return NULL;
+    authority += 3;
+    for (const char *p = authority; *p && *p != '/' && *p != '?' && *p != '#'; p++)
+        if (*p == '%' || *p == '@') return NULL;
+    GUri *uri = g_uri_parse(raw, G_URI_FLAGS_NONE, NULL);
+    if (!uri) return NULL;
+    if (g_ascii_strcasecmp(g_uri_get_scheme(uri), "https") || !g_uri_get_host(uri) ||
+        !*g_uri_get_host(uri) || g_uri_get_userinfo(uri) || g_uri_get_fragment(uri)) {
+        g_uri_unref(uri);
+        return NULL;
+    }
+    return uri;
+}
+
+gboolean capabilities_authorization_url(const char *candidate, const char *descriptor)
+{
+    g_autoptr(GUri) uri = https_endpoint(candidate);
+    g_autoptr(GUri) expected = https_endpoint(descriptor);
+    if (!uri || !expected) return FALSE;
+    gint port = g_uri_get_port(uri), expected_port = g_uri_get_port(expected);
+    return !g_ascii_strcasecmp(g_uri_get_host(uri), g_uri_get_host(expected)) &&
+        (port == -1 ? 443 : port) == (expected_port == -1 ? 443 : expected_port);
+}
+
+static void browser_opened(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Request *r = data;
+    g_autoptr(GtkWidget) widget = NULL;
+    gboolean opened = gtk_uri_launcher_launch_finish(GTK_URI_LAUNCHER(source), result, NULL);
+    Page *p = live(r, &widget);
+    if (p) note(p, opened ? "Continue in the browser, then refresh authorization status" :
+        "The browser did not open. Cancel authorization or check its status.");
+    release(r);
+}
+
+static void rejected_url_cleanup(SurfaceStatus status, const json_t *reply G_GNUC_UNUSED, gpointer data)
+{
+    Request *r = data;
+    g_autoptr(GtkWidget) widget = NULL;
+    Page *p = live(r, &widget);
+    if (p) {
+        note(p, status == SURFACE_OK ? "The authorization URL failed validation. No browser was opened." :
+            "The authorization URL failed validation. No browser was opened; cancellation was not confirmed.");
+        reload(p);
+    }
+    release(r);
+}
+
 static void written(SurfaceStatus status, const json_t *reply, gpointer data)
 {
     Request *r = data;
@@ -113,7 +170,30 @@ static void written(SurfaceStatus status, const json_t *reply, gpointer data)
             if (!reason) reason = app_string(reply, "error");
             note(p, reason ? reason : "The daemon did not confirm the operation");
         } else {
-            if (!strcmp(r->method, "plugins.uninstall")) {
+            if (!strcmp(r->method, "mcp.auth.start")) {
+                const char *server = app_string(r->params, "server");
+                const char *flow = app_string(reply, "flowId");
+                const char *url = app_string(reply, "authorize_url");
+                GtkRoot *root = gtk_widget_get_root(widget);
+                if (!server || g_strcmp0(server, app_string(reply, "server")) || !flow || !*flow) {
+                    note(p, "The daemon did not return the authorization receipt");
+                } else if (!capabilities_authorization_url(url, r->warning) || !GTK_IS_WINDOW(root) ||
+                           !gtk_widget_get_mapped(widget)) {
+                    g_autoptr(json_t) params = json_pack("{s:s,s:s}", "server", server, "flowId", flow);
+                    app_surface_call(p->controller, app_surface_feature(r->feature), "mcp.auth.cancel",
+                        params, rejected_url_cleanup, r);
+                    return;
+                } else {
+                    g_autoptr(GtkUriLauncher) launch = gtk_uri_launcher_new(url);
+                    gtk_uri_launcher_launch(launch, GTK_WINDOW(root), p->files, browser_opened, r);
+                    reload(p);
+                    return;
+                }
+            } else if (!strcmp(r->method, "mcp.auth.cancel")) {
+                g_autofree char *state = g_strdup_printf("Daemon authorization state: %s",
+                    app_string(reply, "flowState") ? app_string(reply, "flowState") : "unknown");
+                note(p, state);
+            } else if (!strcmp(r->method, "plugins.uninstall")) {
                 json_t *flag = json_object_get(reply, "deletedFiles");
                 note(p, json_is_false(flag) ?
                     "Removed. The daemon reported deletedFiles: false; this does not prove the source was preserved." :
@@ -158,12 +238,23 @@ static void clicked(GtkButton *button, gpointer data)
     if (!strcmp(r->method, "plugins.install")) {
         const char *id = gtk_editable_get_text(p->plugin_id), *path = gtk_editable_get_text(p->path);
         if (!*id || !*path) { note(p, "Enter a plugin ID and daemon path"); release(r); return; }
+        gboolean git = gtk_drop_down_get_selected(p->source) == 1;
         r->params = json_pack("{s:s,s:{s:s,s:s}}", "plugin_id", id,
-            "install", "source", "path", "sourcePath", path);
+            "install", "source", git ? "git" : "path", git ? "url" : "sourcePath", path);
     } else if (!strcmp(r->method, "mcp.put")) {
         const char *name = gtk_editable_get_text(p->server), *url = gtk_editable_get_text(p->endpoint);
         if (!*name || !*url) { note(p, "Enter a server name and endpoint"); release(r); return; }
         r->params = json_pack("{s:s,s:{s:s,s:s}}", "server", name, "config", "type", "http", "url", url);
+    }
+    if (!strcmp(r->method, "mcp.auth.start")) {
+        if (!capabilities_authorization_url(template->warning, template->warning)) {
+            note(p, "The authorization descriptor does not contain a valid HTTPS origin");
+            release(r);
+            return;
+        }
+        r->warning = g_strdup(template->warning);
+        submit(r);
+        return;
     }
     if (!template->warning) { submit(r); return; }
     const char *title = gtk_button_get_label(button);
@@ -179,7 +270,7 @@ static void action(Page *p, GtkBox *box, const char *title, const char *feature,
     GtkWidget *button = gtk_button_new_with_label(title);
     Request *r = request(p, feature, method);
     r->params = params;
-    r->warning = warning;
+    r->warning = g_strdup(warning);
     gtk_widget_set_halign(button, GTK_ALIGN_START);
     gtk_widget_set_sensitive(button, allows(p, feature, method));
     g_signal_connect_data(button, "clicked", G_CALLBACK(clicked), r, release_closure, 0);
@@ -202,7 +293,7 @@ static void rendered(SurfaceStatus status, const json_t *reply, gpointer data)
     Request *r = data;
     g_autoptr(GtkWidget) widget = NULL;
     Page *p = live(r, &widget);
-    if (!p) { release(r); return; }
+    if (!p || p->read_generation != r->read_generation) { release(r); return; }
     GtkBox *box = p->rows[r->panel];
     if (status != SURFACE_OK) {
         if (status == SURFACE_DENIED) g_hash_table_add(p->denied, (gpointer)r->method);
@@ -211,13 +302,25 @@ static void rendered(SurfaceStatus status, const json_t *reply, gpointer data)
         release(r);
         return;
     }
-    const char *keys[] = {"plugins", "descriptors", "skills", "servers"};
+    const char *keys[] = {"plugins", "descriptors", "skills", "servers", "servers"};
     const json_t *rows = json_object_get(reply, keys[r->panel]);
     if (!json_is_array(rows)) text(box, "Invalid inventory reply");
     else if (!json_array_size(rows)) text(box, "No entries");
     size_t i;
     json_t *item;
     json_array_foreach(rows, i, item) {
+        if (r->panel == 4) {
+            const char *name = app_string(item, "serverName"), *flow = app_string(item, "flowId");
+            const char *state = app_string(item, "flowState");
+            if (!name) continue;
+            g_autofree char *label = g_strdup_printf("%s — %s", name,
+                state ? state : app_string(item, "state") ? app_string(item, "state") : "Unknown");
+            text(box, label);
+            if (flow && !g_strcmp0(state, "pending"))
+                action(p, box, "Cancel Authorization", "mcp-oauth", "mcp.auth.cancel",
+                    json_pack("{s:s,s:s}", "server", name, "flowId", flow), NULL);
+            continue;
+        }
         const char *id = app_string(item, r->panel == 2 ? "skillKey" : r->panel == 3 ? "name" : "id");
         if (!id || !*id) continue;
         const char *name = app_string(item, "name");
@@ -271,8 +374,13 @@ static void rendered(SurfaceStatus status, const json_t *reply, gpointer data)
             action(p, box, "Reconnect", "mcp-edit", "mcp.reconnect", json_pack("{s:s}", "server", id), NULL);
             action(p, box, "Remove…", "mcp-edit", "mcp.remove", json_pack("{s:s}", "server", id),
                 "This removes the server configuration from the daemon.");
-            if (json_is_true(json_object_get(item, "oauth_configured")))
-                text(box, "Browser authorization requires a daemon with cancellable authorization flows");
+            if (json_is_true(json_object_get(item, "oauth_configured"))) {
+                const char *expected = app_string(json_object_get(item, "oauth"), "authorize_url");
+                if (app_controller_is_local(p->controller) && expected)
+                    action(p, box, "Authorize in Browser", "mcp-oauth", "mcp.auth.start",
+                        json_pack("{s:s}", "server", id), expected);
+                else text(box, "Browser authorization is available only for a local daemon");
+            }
         }
     }
     release(r);
@@ -280,14 +388,16 @@ static void rendered(SurfaceStatus status, const json_t *reply, gpointer data)
 
 static void reload(Page *p)
 {
-    const char *features[] = {"plugins-read", "plugins-read", "skills-read", "mcp-read"};
-    const char *methods[] = {"plugins.list", "plugins.uiDescriptors", "skills.status", "mcp.list"};
+    p->read_generation++;
+    const char *features[] = {"plugins-read", "plugins-read", "skills-read", "mcp-read", "mcp-oauth"};
+    const char *methods[] = {"plugins.list", "plugins.uiDescriptors", "skills.status", "mcp.list", "mcp.authStatus"};
     for (guint i = 0; i < G_N_ELEMENTS(p->rows); i++) {
         GtkBox *box = p->rows[i];
         for (GtkWidget *child; (child = gtk_widget_get_first_child(GTK_WIDGET(box)));)
             gtk_box_remove(box, child);
         Request *r = request(p, features[i], methods[i]);
         r->panel = i;
+        r->read_generation = p->read_generation;
         g_autoptr(json_t) params = json_object();
         app_surface_call(p->controller, app_surface_feature(r->feature), r->method, params, rendered, r);
     }
@@ -422,6 +532,12 @@ static void choose_archive(GtkButton *button, gpointer data)
     gtk_file_dialog_open(dialog, GTK_WINDOW(root), p->files, file_selected, r);
 }
 
+static void refresh_roster(GtkButton *button G_GNUC_UNUSED, gpointer data)
+{
+    Page *p = data;
+    if (!p->busy && p->ready) reload(p);
+}
+
 void capabilities_bind(GtkWidget *widget, AppController *controller)
 {
     Page *p = model(widget);
@@ -444,7 +560,11 @@ void capabilities_bind(GtkWidget *widget, AppController *controller)
     busy(p, FALSE);
     if (!ready) { note(p, "Connect to a daemon to continue"); return; }
     note(p, "");
-    const char *titles[] = {"Plugins", "Plugin Descriptors", "Skills", "MCP Servers"};
+    GtkWidget *refresh = gtk_button_new_with_label("Refresh Capabilities");
+    gtk_widget_set_halign(refresh, GTK_ALIGN_START);
+    g_signal_connect(refresh, "clicked", G_CALLBACK(refresh_roster), p);
+    gtk_box_append(GTK_BOX(p->controls), refresh);
+    const char *titles[] = {"Plugins", "Plugin Descriptors", "Skills", "MCP Servers", "MCP Authorization"};
     for (guint i = 0; i < G_N_ELEMENTS(titles); ++i) {
         gtk_widget_add_css_class(text(GTK_BOX(p->controls), titles[i]), "title-3");
         p->rows[i] = GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL, 4));
@@ -452,8 +572,14 @@ void capabilities_bind(GtkWidget *widget, AppController *controller)
         if (i == 0) {
             gboolean install = allows(p, "plugins-edit", "plugins.install");
             p->plugin_id = entry(GTK_BOX(p->controls), "Plugin ID", install);
-            p->path = entry(GTK_BOX(p->controls), "Plugin path on daemon", install);
-            action(p, GTK_BOX(p->controls), "Install Local Plugin", "plugins-edit", "plugins.install", NULL, NULL);
+            const char *sources[] = {"Path on Daemon", "Git Repository", NULL};
+            p->source = GTK_DROP_DOWN(gtk_drop_down_new_from_strings(sources));
+            gtk_accessible_update_property(GTK_ACCESSIBLE(p->source), GTK_ACCESSIBLE_PROPERTY_LABEL, "Plugin source", -1);
+            gtk_widget_set_sensitive(GTK_WIDGET(p->source), install);
+            gtk_box_append(GTK_BOX(p->controls), GTK_WIDGET(p->source));
+            p->path = entry(GTK_BOX(p->controls), "Plugin path or repository URL", install);
+            action(p, GTK_BOX(p->controls), "Install Plugin…", "plugins-edit", "plugins.install", NULL,
+                "Install only plugins from a source you trust. This can replace an existing install.");
             action(p, GTK_BOX(p->controls), "Reload Plugins", "plugins-edit", "plugins.refresh", json_object(), NULL);
         } else if (i == 2) {
             gboolean upload = allows(p, "skills-upload", "skills.upload.begin");
