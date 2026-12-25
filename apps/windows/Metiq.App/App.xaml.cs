@@ -18,6 +18,7 @@ public partial class DesktopApp : Application
     private DispatcherQueue queue = null!;
     private Mutex? instance;
     private bool quitting;
+    private string root = null!;
     internal ProfileStore Profiles => profiles!;
     internal Pairing Pairing => new(Profiles, vault!);
     internal DesktopRegistry Desktop => desktop!;
@@ -41,11 +42,12 @@ public partial class DesktopApp : Application
         if (!isOwner) { instance.Dispose(); Exit(); return; }
         try
         {
-            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Metiq", "Desktop");
+            root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Metiq", "Desktop");
             profiles = new ProfileStore(root);
             vault = new DpapiVault(root);
             desktop = new DesktopRegistry(profile => new DaemonContext(profile,
-                async (binding, cancel) => await global::Metiq.Gateway.DialAsync(binding, vault, cancel)));
+                async (binding, cancel) => await global::Metiq.Gateway.DialAsync(binding, vault, cancel),
+                storage: Storage(profile)));
             WebEngineAvailable = WebComponentHost.EngineAvailable;
             NetworkChange.NetworkAddressChanged += NetworkChanged;
             Open(Profiles.Selected);
@@ -60,6 +62,8 @@ public partial class DesktopApp : Application
             failure.Activate();
         }
     }
+
+    internal DesktopStorageLifecycle Storage(NativeProfile profile) => new(root, profile, vault!);
 
     internal void Open(string? selected)
     {
@@ -118,6 +122,13 @@ internal sealed class Shell
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
     private readonly ConnectionsSurface connections;
+    private readonly TextBox draft = new() { Header = "Message", AcceptsReturn = true };
+    private readonly Button send = new() { Content = "Send" };
+    private readonly StackPanel composer = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly ToggleSwitch offline = new() { Header = "Allow Offline Storage" };
+    private readonly StackPanel storageSettings = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private bool sending;
+
     private bool stopping, updating;
     private Task? pairing;
     private ContentDialog? pairDialog;
@@ -153,8 +164,42 @@ internal sealed class Shell
         AutomationProperties.SetName(sessions, "Session");
         AutomationProperties.SetName(transcript, "Session history");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        composer.Children.Add(draft);
+        composer.Children.Add(send);
+        storageSettings.Children.Add(offline);
+        storageSettings.Children.Add(new TextBlock { Text = DesktopStorageLifecycle.Notice, TextWrapping = TextWrapping.Wrap });
+        offline.Toggled += async (_, _) =>
+        {
+            if (updating || stopping || workspace.Context is not { Storage: { } cache } context) return;
+            try { await cache.SetEnabledAsync(offline.IsOn); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
+            {
+                if (workspace.Context == context) presentationError = "Could not update offline storage.";
+            }
+            Render();
+        };
+        draft.TextChanged += (_, _) => send.IsEnabled = !sending && workspace.CanSend && !string.IsNullOrWhiteSpace(draft.Text);
+        send.Click += async (_, _) =>
+        {
+            if (sending || stopping || !workspace.CanSend) return;
+            sending = true;
+            Render();
+            var value = draft.Text;
+            var owner = workspace.Context;
+            var destination = workspace.Destination;
+            try
+            {
+                if (await workspace.SendAsync(value, lifetime.Token) && value == draft.Text) draft.Text = "";
+            }
+            catch (Exception e) when (e is GatewayException or IOException or UnauthorizedAccessException or
+                InvalidOperationException or OperationCanceledException or Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException)
+            {
+                if (workspace.Context == owner && workspace.Destination == destination) presentationError = "Send could not be confirmed. The draft was kept.";
+            }
+            finally { sending = false; Render(); }
+        };
         var panel = new StackPanel { Padding = new Thickness(20), Spacing = 12 };
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, management, sessions, transcript, connections.View })
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, management, sessions, transcript, composer, connections.View, storageSettings })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -259,6 +304,9 @@ internal sealed class Shell
             fields.Children.Add(new TextBlock { Text = NativeProfile.FipsUnavailable, TextWrapping = TextWrapping.Wrap });
             fields.Children.Add(endpoint);
             fields.Children.Add(code);
+            var cacheChoice = new ToggleSwitch { Header = "Allow Offline Storage", IsOn = false };
+            fields.Children.Add(cacheChoice);
+            fields.Children.Add(new TextBlock { Text = DesktopStorageLifecycle.Notice, TextWrapping = TextWrapping.Wrap });
             fields.Children.Add(new TextBlock { Text = "Pair only with a daemon you trust. Ask an authorized operator for a setup code.", TextWrapping = TextWrapping.Wrap });
             var dialog = new ContentDialog { Title = "Pair a daemon", Content = fields, PrimaryButtonText = "Pair", CloseButtonText = "Cancel", XamlRoot = navigation.XamlRoot };
             pairDialog = dialog;
@@ -273,6 +321,7 @@ internal sealed class Shell
             try
             {
                 await app.Pairing.RedeemAsync(binding, secret, timeout.Token);
+                await app.Storage(binding).SetEnabledAsync(cacheChoice.IsOn);
                 if (stopping) return;
                 RefreshPicker(binding.Id);
                 Select(binding);
@@ -324,6 +373,10 @@ internal sealed class Shell
         sessions.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         transcript.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         updating = true;
+        composer.Visibility = showChat && workspace.Destination.Resource is not null ? Visibility.Visible : Visibility.Collapsed;
+        send.IsEnabled = !sending && workspace.CanSend && !string.IsNullOrWhiteSpace(draft.Text);
+        storageSettings.Visibility = route == Route.Settings && context?.Storage is not null ? Visibility.Visible : Visibility.Collapsed;
+        offline.IsOn = context?.Storage?.Enabled ?? false;
         sessions.ItemsSource = showChat && context!.Sessions.TryObjectProperty("sessions", out var rows) && rows.ValueKind == JsonValueKind.Array
             ? rows.EnumerateArray().Select(row => row.Text("key")).OfType<string>().Distinct().ToArray() : Array.Empty<string>();
         sessions.SelectedItem = workspace.Destination.Resource;

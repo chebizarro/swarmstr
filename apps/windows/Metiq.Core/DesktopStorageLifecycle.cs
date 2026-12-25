@@ -1,0 +1,133 @@
+using System.Runtime.Versioning;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Metiq;
+
+/// <summary>Per-binding metadata and serialized, non-UI SQLCipher ownership.</summary>
+public sealed class DesktopStorageLifecycle
+{
+    public const string Notice = "Saves eligible chat data and queued messages on this device in an encrypted store. Offline data may not reflect access revoked while disconnected.";
+    private sealed record Metadata(bool? Choice, string? Service, string? Device);
+    private readonly string root, metadataFile;
+    private readonly NativeProfile profile;
+    private readonly IDesktopCacheVault vault;
+    private readonly SemaphoreSlim writer = new(1);
+    private Metadata metadata;
+    private DesktopStore? store;
+
+    [SupportedOSPlatform("windows")]
+    public DesktopStorageLifecycle(string root, NativeProfile profile, DpapiVault vault)
+        : this(root, profile, vault.DesktopCacheKeys()) { }
+
+    internal DesktopStorageLifecycle(string root, NativeProfile profile, IDesktopCacheVault vault)
+    {
+        this.root = Path.Combine(root, "DesktopCache");
+        this.profile = profile;
+        this.vault = vault;
+        string dir = Path.Combine(root, "DesktopStorage");
+        LocalFiles.EnsureDirectory(dir);
+        metadataFile = Path.Combine(dir, $"{Guid.Parse(profile.Id):D}-{Guid.Parse(profile.CredentialRef):D}.json");
+        if (File.Exists(metadataFile))
+        {
+            LocalFiles.RefuseReparsePoint(metadataFile);
+            metadata = JsonSerializer.Deserialize<Metadata>(File.ReadAllBytes(metadataFile)) ?? throw new InvalidDataException("Invalid storage preferences.");
+        }
+        else metadata = new(null, null, null);
+    }
+
+    internal static bool DefaultEnabled(string transport, string? service) =>
+        transport == "local" && !string.IsNullOrEmpty(service);
+
+    public bool Enabled => metadata.Choice ?? DefaultEnabled(profile.Transport, metadata.Service);
+
+    private void Save(Metadata next)
+    {
+        LocalFiles.Write(metadataFile, JsonSerializer.SerializeToUtf8Bytes(next), overwrite: true);
+        metadata = next;
+    }
+
+    private DesktopCacheBinding Bind(string device) =>
+        new(Guid.Parse(profile.Id), Guid.Parse(profile.CredentialRef), device, "operator");
+
+    private async Task<T> Run<T>(Func<T> action)
+    {
+        await writer.WaitAsync().ConfigureAwait(false);
+        try { return await Task.Run(action).ConfigureAwait(false); }
+        finally { writer.Release(); }
+    }
+
+    public Task SetEnabledAsync(bool enabled) => Run(() =>
+    {
+        Save(metadata with { Choice = enabled });
+        if (!enabled) Purge();
+        return true;
+    });
+
+    // Managed onboarding is the only source of this association.
+    internal Task RecordManagedServiceAsync(string service) => Run(() =>
+    {
+        if (DefaultEnabled(profile.Transport, service)) Save(metadata with { Service = service });
+        return true;
+    });
+
+    private void Purge()
+    {
+        store?.Dispose();
+        store = null;
+        if (metadata.Device is { } device)
+        {
+            DesktopStore.Purge(root, Bind(device), vault, DesktopCachePurge.Removal);
+            Save(metadata with { Device = null });
+        }
+    }
+
+    private DesktopOutbox Open(string device)
+    {
+        if (!Enabled) throw new InvalidOperationException("Offline storage is disabled.");
+        if (metadata.Device != device)
+        {
+            Purge();
+            Save(metadata with { Device = device });
+        }
+        var binding = Bind(device);
+        store ??= DesktopStore.Open(root, binding, binding, true, vault);
+        return new DesktopOutbox(store, binding);
+    }
+
+    internal Task EnqueueAsync(string device, string session, string text) => Run(() =>
+        Open(device).Enqueue(session, text, null, true));
+
+    internal Task DrainAsync(IOperatorConnection owner, bool reconcile, CancellationToken cancel) => Run(() =>
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (!Enabled || owner.PairedDeviceId is not { } device) return false;
+        var outbox = Open(device);
+        var binding = Bind(device);
+        var idle = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var session in store!.OutboxRows(binding).Where(row => row.State == DesktopOutbox.State.Queued)
+                     .Select(row => row.Session).Distinct(StringComparer.Ordinal))
+        {
+            try
+            {
+                var history = owner.CallAsync("chat.history", new { sessionKey = session }, cancel).GetAwaiter().GetResult();
+                if (history.String("cachePolicy") == "allowed" && history.At("inFlightRun").ValueKind != JsonValueKind.Object)
+                    idle.Add(session);
+            }
+            catch (GatewayException) { /* No authoritative idle snapshot for this session. */ }
+        }
+        outbox.Drain(binding, idle, reconcile, (method, parameters) =>
+        {
+            if (cancel.IsCancellationRequested) return new(null, FrameNotWritten: true);
+            try
+            {
+                var reply = owner.CallAsync(method, parameters, cancel).GetAwaiter().GetResult();
+                return new(reply.ValueKind == JsonValueKind.Object ? JsonNode.Parse(reply.GetRawText()) as JsonObject : null);
+            }
+            catch (Exception e) when (e is GatewayException or IOException or OperationCanceledException) { return new(null); }
+        });
+        return true;
+    });
+
+    internal Task CloseAsync() => Run(() => { store?.Dispose(); store = null; return true; });
+}

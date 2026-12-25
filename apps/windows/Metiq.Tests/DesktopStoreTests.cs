@@ -29,6 +29,38 @@ public sealed class DesktopStoreTests : IDisposable
     public void Dispose() => Directory.Delete(root, recursive: true);
 
     [WindowsCacheFact]
+    public async Task OutboxStorageEnablementAndPurge()
+    {
+        var local = NativeProfile.Create("ws://127.0.0.1:3210/ws", remote: false);
+        var remote = NativeProfile.Create("wss://example.test/ws", remote: true);
+        var owned = new DesktopStorageLifecycle(root, local, Vault);
+        var other = new DesktopStorageLifecycle(root, remote, Vault);
+        Assert.False(owned.Enabled);
+        await other.RecordManagedServiceAsync("managed");
+        Assert.False(other.Enabled);
+        await other.SetEnabledAsync(true);
+        Assert.True(other.Enabled);
+        await owned.RecordManagedServiceAsync("managed");
+        Assert.True(owned.Enabled);
+        await owned.EnqueueAsync("authenticated-device", "s", "hello");
+        var key = new DesktopCacheBinding(Guid.Parse(local.Id), Guid.Parse(local.CredentialRef), "authenticated-device", "operator");
+        Assert.NotNull(Vault.ReadKey(key.Slot));
+        await owned.SetEnabledAsync(false);
+        Assert.False(owned.Enabled);
+        Assert.Null(Vault.ReadKey(key.Slot));
+        Assert.False(Directory.Exists(Path.Combine(root, "DesktopCache", key.Slot)));
+    }
+
+    [WindowsCacheFact]
+    public void OutboxOlderDaemonUsesLegacyComposer()
+    {
+        Directory.CreateDirectory(root);
+        Assert.False(DaemonContext.UsesOutbox(true, false, true));
+        Assert.False(DaemonContext.UsesOutbox(false, true, true));
+        Assert.True(DaemonContext.UsesOutbox(true, true, true));
+    }
+
+    [WindowsCacheFact]
     public void OutboxCommitBeforeSend()
     {
         using var store = Open();
