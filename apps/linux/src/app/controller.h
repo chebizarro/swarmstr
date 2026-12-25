@@ -9,7 +9,7 @@ typedef enum {
     APP_DENIED, APP_UNSUPPORTED, APP_LOCKED, APP_UNPAIRED, APP_FAILED, APP_STOPPED
 } AppState;
 typedef enum {
-    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS, APP_ROUTINES_CHANGED, APP_HEALTH_CHANGED, APP_OUTBOX_COMMITTED, APP_OUTBOX_COPY, APP_CONFIG_CHANGED, APP_INBOX_CHANGED, APP_MCP_APPS, APP_TASKS_CHANGED
+    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS, APP_ROUTINES_CHANGED, APP_HEALTH_CHANGED, APP_OUTBOX_COMMITTED, APP_OUTBOX_COPY, APP_CONFIG_CHANGED, APP_INBOX_CHANGED, APP_MCP_APPS, APP_TASKS_CHANGED, APP_PENDING_EDITS
 } AppChange;
 typedef struct {
     guint64 owner, generation, selection;
@@ -85,6 +85,10 @@ gboolean app_controller_connection_action(AppController *, AppFence, const char 
     const char *method, json_t *, gboolean confirmed, const char *refresh, AppReply, gpointer);
 typedef enum { SURFACE_OK, SURFACE_UNAVAILABLE, SURFACE_DENIED, SURFACE_FAILED, SURFACE_STALE, SURFACE_CONFLICT, SURFACE_REJECTED } SurfaceStatus;
 typedef void (*SurfaceReply)(SurfaceStatus, const json_t *, gpointer);
+typedef enum { EDIT_REVIEW, EDIT_STAGE, EDIT_APPLY, EDIT_REVISE, EDIT_SNAPSHOT_READ, EDIT_SNAPSHOT_SAVE } AppEditAction;
+void app_controller_edit(AppController *, AppEditAction, json_t *, SurfaceReply, gpointer);
+const json_t *app_controller_pending_rows(AppController *);
+gboolean app_controller_offline_editor(AppController *);
 void app_controller_save_task(AppController *, json_t *task, json_t *changes, SurfaceReply, gpointer);
 const MetiqDesktopFeatureRule *app_surface_feature(const char *);
 SurfaceStatus app_surface_hello_gate(const json_t *, const MetiqDesktopFeatureRule *);

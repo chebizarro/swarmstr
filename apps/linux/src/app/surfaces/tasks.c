@@ -1,4 +1,5 @@
 #include "tasks.h"
+#include "settings.h"
 
 typedef enum { TASKS, PLANS, SUBAGENTS, BOARDS, SUGGESTIONS } Tab;
 typedef enum { LIST, DETAIL, PLAN, BOARD, SUGGEST, SUBAGENT_LIST, CREATE, EDIT, CANCEL, RESUME, ACCEPT, DISMISS, STEER, STOP } Op;
@@ -27,7 +28,7 @@ typedef struct {
     gboolean reading, dirty, writing;
     char *id, *plan, *board, *subagent_parent;
     GPtrArray *order;
-    json_t *inventory;
+    json_t *inventory, *agents;
 } Page;
 
 typedef struct { GWeakRef root; guint binding, selection; Op op; } Request;
@@ -91,6 +92,7 @@ static void add_text(GtkWidget *box, const char *value)
 static Tab active(Page *p) { return gtk_drop_down_get_selected(GTK_DROP_DOWN(p->tabs)); }
 static gboolean allowed(Page *p, Op op)
 {
+    if ((op == LIST || op == EDIT) && app_controller_offline_editor(p->c)) return TRUE;
     return p->c && app_controller_state(p->c) == APP_READY &&
         app_surface_gate(p->c, app_surface_feature(rules[op].feature)) == SURFACE_OK;
 }
@@ -297,11 +299,16 @@ static void render_detail(Page *p, const json_t *payload)
     const char *id = app_string(task, "task_id"), *status = app_string(task, "status");
     if (!id || g_strcmp0(id, p->id)) return;
     add_text(p->detail, app_string(task, "title"));
+    pending_edit_field(p->detail, p->c, id, "title", "Title");
     add_text(p->detail, app_string(task, "instructions"));
+    pending_edit_field(p->detail, p->c, id, "instructions", "Instructions");
     g_autofree char *metadata = g_strdup_printf("Status: %s · Agent: %s · Authority: %s", status ?: "Unknown",
         app_string(task, "assigned_agent") ?: "Unassigned",
         app_string(json_object_get(task, "authority"), "autonomy_mode") ?: "Not specified");
     add_text(p->detail, metadata);
+    const char *agent = app_string(task, "assigned_agent");
+    if (agent && app_controller_offline_editor(p->c) && !json_object_get(p->agents, agent))
+        add_text(p->detail, "Assigned agent is not in the saved catalog");
     g_autoptr(GString) dependencies = g_string_new("Dependencies:");
     size_t i; json_t *item;
     json_array_foreach(json_object_get(task, "dependencies"), i, item)
@@ -320,12 +327,50 @@ static void render_detail(Page *p, const json_t *payload)
     if (allowed(p, CANCEL) && !status_in(status, (const char *[]){"cancelled","completed",NULL})) action(p, p->detail, "Cancel Task…", CANCEL, id, NULL);
 }
 
+static void save_agents(SurfaceStatus status, const json_t *payload, gpointer data)
+{
+    Request *r = data;
+    g_autoptr(GtkWidget) root = g_weak_ref_get(&r->root);
+    Page *p = root ? g_object_get_data(G_OBJECT(root), "tasks") : NULL;
+    if (p && p->binding == r->binding && status == SURFACE_OK) {
+        g_autoptr(json_t) saved = json_object();
+        size_t i; json_t *row;
+        json_array_foreach(json_object_get(payload, "agents"), i, row) {
+            const char *id = app_string(row, "agent_id");
+            if (id) json_object_set_new(saved, id, json_true());
+        }
+        g_autoptr(json_t) args = json_pack("{s:i,s:O}", "kind", METIQ_CACHE_AGENTS, "projection", saved);
+        app_controller_edit(p->c, EDIT_SNAPSHOT_SAVE, args, NULL, NULL);
+    }
+    request_free(r);
+}
+
 static void render(Page *p, Op op, const json_t *payload)
 {
     json_t *row; size_t i;
     switch (op) {
     case LIST: {
         json_t *rows = json_object_get(payload, "tasks");
+        if (app_controller_state(p->c) == APP_READY && app_controller_offline_storage(p->c) && json_is_array(rows)) {
+            g_autoptr(json_t) saved = json_array();
+            json_array_foreach(rows, i, row) {
+                if (i == 500) break;
+                if (!app_string(row, "task_id")) continue;
+                json_t *safe = json_object();
+                const char *fields[] = {"task_id", "title", "instructions", "revision", "status", "current_run_id", "assigned_agent", "dependencies", NULL};
+                for (guint index = 0; fields[index]; index++) {
+                    json_t *v = json_object_get(row, fields[index]);
+                    if (v) json_object_set(safe, fields[index], v);
+                }
+                json_array_append_new(saved, safe);
+            }
+            g_autoptr(json_t) projection = json_pack("{s:O}", "tasks", saved);
+            g_autoptr(json_t) args = json_pack("{s:i,s:O}", "kind", METIQ_CACHE_TASKS, "projection", projection);
+            app_controller_edit(p->c, EDIT_SNAPSHOT_SAVE, args, NULL, NULL);
+            g_autoptr(json_t) empty = json_object();
+            app_surface_call(p->c, app_surface_feature(METIQ_DESKTOP_FEATURE_agents_read), METIQ_DESKTOP_METHOD_agents_list,
+                empty, save_agents, request(p, LIST));
+        }
         task_visual_order_reconcile(p->order, rows);
         json_object_clear(p->inventory);
         json_array_foreach(rows, i, row) {
@@ -334,8 +379,13 @@ static void render(Page *p, Op op, const json_t *payload)
         }
         render_order(p);
         if (p->id && json_object_get(p->inventory, p->id)) {
-            g_autoptr(json_t) args = json_pack("{s:s}", "task_id", p->id);
-            send(p, DETAIL, args);
+            if (app_controller_offline_editor(p->c)) {
+                g_autoptr(json_t) cached = json_pack("{s:O}", "task", json_object_get(p->inventory, p->id));
+                render_detail(p, cached);
+            } else {
+                g_autoptr(json_t) args = json_pack("{s:s}", "task_id", p->id);
+                send(p, DETAIL, args);
+            }
         } else { g_clear_pointer(&p->id, g_free); clear(p->detail); }
         break;
     }
@@ -424,7 +474,8 @@ static void done(SurfaceStatus status, const json_t *payload, gpointer data)
             gtk_widget_set_sensitive(p->root, TRUE);
         } else p->reading = FALSE;
         if (p->selection == r->selection) {
-            gtk_label_set_text(GTK_LABEL(p->notice), status == SURFACE_OK ? "" :
+            gtk_label_set_text(GTK_LABEL(p->notice), status == SURFACE_OK ? (json_is_true(json_object_get(payload, "pending")) ? "Task edit saved for review. Nothing was submitted." :
+                app_controller_offline_editor(p->c) ? "Saved Tasks / Offline" : "") :
                 status == SURFACE_DENIED ? "The daemon denied access" :
                 status == SURFACE_CONFLICT ? (r->op >= STEER ? "The subagent changed. Refresh before acting again." :
                     "The task changed. Refresh and review before editing again.") :
@@ -448,6 +499,21 @@ static void send(Page *p, Op op, json_t *args)
     app_surface_call(p->c, app_surface_feature(rules[op].feature), rules[op].method, args, done, r);
 }
 
+static void cached_agents(SurfaceStatus status, const json_t *payload, gpointer data)
+{
+    Request *r = data;
+    g_autoptr(GtkWidget) root = g_weak_ref_get(&r->root);
+    Page *p = root ? g_object_get_data(G_OBJECT(root), "tasks") : NULL;
+    if (p && p->binding == r->binding) {
+        g_clear_pointer(&p->agents, json_decref);
+        if (status == SURFACE_OK) p->agents = json_incref((json_t *)payload);
+        g_autoptr(json_t) args = json_pack("{s:i}", "kind", METIQ_CACHE_TASKS);
+        app_controller_edit(p->c, EDIT_SNAPSHOT_READ, args, done, r);
+        return;
+    }
+    request_free(r);
+}
+
 static void load(Page *p)
 {
     if (p->writing || p->reading) { p->dirty = TRUE; return; }
@@ -455,7 +521,14 @@ static void load(Page *p)
     Tab tab = active(p);
     gtk_widget_set_visible(p->lookup, tab == PLANS ? allowed(p, PLAN) : tab == SUBAGENTS ? allowed(p, SUBAGENT_LIST) : tab == BOARDS && allowed(p, BOARD));
     gtk_widget_set_visible(p->new_task, tab == TASKS && allowed(p, CREATE));
-    if (!p->c || app_controller_state(p->c) != APP_READY) return;
+    if (!p->c || app_controller_state(p->c) != APP_READY) {
+        if (tab == TASKS && app_controller_offline_editor(p->c)) {
+            p->reading = TRUE;
+            g_autoptr(json_t) args = json_pack("{s:i}", "kind", METIQ_CACHE_AGENTS);
+            app_controller_edit(p->c, EDIT_SNAPSHOT_READ, args, cached_agents, request(p, LIST));
+        } else gtk_label_set_text(GTK_LABEL(p->notice), "Connect to a daemon to edit tasks. No offline editor is available.");
+        return;
+    }
     g_autoptr(json_t) args = NULL;
     Op op;
     switch (tab) {
@@ -502,7 +575,7 @@ static void destroy(gpointer data)
 {
     Page *p = data;
     g_free(p->id); g_free(p->plan); g_free(p->board); g_free(p->subagent_parent);
-    g_ptr_array_unref(p->order); json_decref(p->inventory); g_free(p);
+    g_ptr_array_unref(p->order); json_decref(p->inventory); json_decref(p->agents); g_free(p);
 }
 
 GtkWidget *tasks_page_new(void)
@@ -555,7 +628,10 @@ void tasks_page_bind(GtkWidget *root, AppController *c, AppChange what)
             g_clear_pointer(&p->id, g_free); g_clear_pointer(&p->plan, g_free); g_clear_pointer(&p->board, g_free); g_clear_pointer(&p->subagent_parent, g_free);
         }
         clear(p->list); clear(p->detail); json_object_clear(p->inventory);
-        gtk_widget_set_sensitive(root, c && app_controller_state(c) == APP_READY);
+        gtk_widget_set_sensitive(root, c && (app_controller_state(c) == APP_READY || app_controller_offline_editor(c)));
         tab_changed(NULL, NULL, p);
-    } else if (what == APP_TASKS_CHANGED && p->c == c) load(p);
+    } else if ((what == APP_TASKS_CHANGED || what == APP_PENDING_EDITS) && p->c == c) {
+        gtk_widget_set_sensitive(root, !p->writing && (app_controller_state(c) == APP_READY || app_controller_offline_editor(c)));
+        load(p);
+    }
 }

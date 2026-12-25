@@ -1716,6 +1716,11 @@ static void settings(WorkspaceWindow *w)
     adw_dialog_present(ADW_DIALOG(dialog), GTK_WIDGET(w->window));
 }
 
+static void review_pending(AdwBanner *banner G_GNUC_UNUSED, WorkspaceWindow *w)
+{
+    pending_edit_prompt(GTK_WIDGET(w->window), controller(w));
+}
+
 static void change(AppController *c, AppChange which, const char *detail, gpointer data)
 {
     WorkspaceWindow *w = data;
@@ -1725,8 +1730,17 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
     if (which == APP_STATE || which == APP_SESSIONS || which == APP_HISTORY || which == APP_CHAT || which == APP_APPROVALS)
         app_os_update(w->desktop->os, c, app_string(w->profile, "id"), which,
                       gtk_window_is_active(w->window), detail != NULL && which == APP_APPROVALS);
+    if (which == APP_STATE) pending_edit_close(GTK_WIDGET(w->window));
+    if (which == APP_STATE || which == APP_PENDING_EDITS) {
+        adw_banner_set_revealed(ADW_BANNER(UI(w, "pending_edits_banner")),
+            c && app_controller_state(c) == APP_READY && json_array_size(app_controller_pending_rows(c)) != 0);
+    }
+    if (which == APP_PENDING_EDITS) {
+        GtkWidget *settings = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), METIQ_DESKTOP_ROUTE_settings);
+        if (settings) settings_pending_changed(g_object_get_data(G_OBJECT(settings), "settings-page"));
+    }
     if (which == APP_STATE || which == APP_INBOX_CHANGED) inbox_extras_bind(UI(w, "inbox_extras"), c, which);
-    if (w->route && (which == APP_STATE || which == APP_ROUTINES_CHANGED || which == APP_HEALTH_CHANGED || which == APP_TASKS_CHANGED)) {
+    if (w->route && (which == APP_STATE || which == APP_ROUTINES_CHANGED || which == APP_HEALTH_CHANGED || which == APP_TASKS_CHANGED || which == APP_PENDING_EDITS)) {
         GtkWidget *page = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), w->route);
         management_bind(g_object_get_data(G_OBJECT(page), "management"), c, which);
         tasks_page_bind(g_object_get_data(G_OBJECT(page), "tasks-page"), c, which);
@@ -2027,6 +2041,7 @@ void workspace_open(Desktop *desktop)
 #endif
     w->desktop = desktop;
     w->ui = gtk_builder_new_from_resource("/org/metiq/Desktop/window.ui");
+    g_signal_connect(UI(w, "pending_edits_banner"), "button-clicked", G_CALLBACK(review_pending), w);
     w->window = GTK_WINDOW(UI(w, "window"));
     g_object_set_data(G_OBJECT(w->window), "metiq-workspace", w);
     gtk_window_set_application(w->window, GTK_APPLICATION(app));

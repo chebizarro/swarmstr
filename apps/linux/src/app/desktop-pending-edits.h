@@ -28,5 +28,10 @@ typedef enum {
 } MetiqPendingEditState;
 int metiq_pending_edit_submit(MetiqDesktopStore *, const MetiqCacheBinding *, const MetiqPendingEdit *reviewed,
     gint64 now, MetiqPendingEditCall, gpointer, MetiqPendingEditState *, gboolean *restart_pending);
+json_t *metiq_pending_edit_assignments(const MetiqPendingEdit *);
+int metiq_pending_edit_review(MetiqDesktopStore *, const MetiqCacheBinding *, gint64,
+    MetiqPendingEditCall, gpointer, json_t **);
+int metiq_pending_edit_revise(MetiqDesktopStore *, const MetiqCacheBinding *, const MetiqPendingEdit *,
+    const json_t *keep, json_t *base, json_t *current, gint64);
 int metiq_pending_edit_reconcile(MetiqDesktopStore *, const MetiqCacheBinding *, const char *task_id,
     gint64 now, MetiqPendingEditCall, gpointer, MetiqPendingEditState *);
