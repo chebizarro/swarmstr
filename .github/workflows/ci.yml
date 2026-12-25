@@ -104,6 +104,20 @@ jobs:
             done
           done
 
+  windows-daemon:
+    name: Windows daemon lifecycle tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./internal/daemonservice/...
+        env:
+          METIQ_TEST_USER_TASK: registration
+      - run: go test ./cmd/metiqd -run '^(TestDesktopSetupHandoffResume|TestActivationResponsePrecedesHandoff)$'
+
   parity:
     name: Parity gate
     runs-on: ubuntu-latest

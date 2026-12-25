@@ -482,7 +482,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	fs.StringVar(&gatewayWSTrustedProxies, "gateway-ws-trusted-proxies", "", "optional comma-separated trusted proxy CIDRs/IPs for proxy-auth mode")
 	fs.BoolVar(&gatewayWSAllowInsecureControlUI, "gateway-ws-allow-insecure-control-ui", false, "allow control-ui without device identity outside localhost")
 	fs.StringVar(&pidFile, "pid-file", "", "write PID to this file on startup; removed on clean shutdown")
-	var supervised bool
+	var supervised, userTaskWorker bool
+	fs.BoolVar(&userTaskWorker, "user-task-worker", false, "enable Windows user task cancellation in supervised mode")
 	var serviceHome, serviceLog, handoffArg string
 	fs.BoolVar(&supervised, "supervised", false, "require completed onboarding before starting")
 	fs.StringVar(&serviceHome, "service-home", "", "supervisor-selected home directory")
@@ -536,6 +537,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		fatalf("desktop setup requires explicit absolute bootstrap and config paths in foreground mode")
 	}
 
+	if userTaskWorker && (runtime.GOOS != "windows" || !supervised || serviceHome == "" || serviceLog == "") {
+		fatalf("user task worker requires supervised Windows profile and log paths")
+	}
 	if serviceHome != "" {
 		if !supervised || !filepath.IsAbs(serviceHome) {
 			fatalf("--service-home requires supervised mode and an absolute path")
@@ -553,6 +557,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		fatalf("resolve daemon home: %v", err)
 	}
 	if handoff != nil {
+		if err := useDesktopFileOwner(); err != nil {
+			fatalf("desktop setup file owner: %v", err)
+		}
 		if err := prepareDesktopPaths(daemonservice.StateDir(homeDir), bootstrapPath, configFilePath, defaultOnboardingStatePath(bootstrapPath)); err != nil {
 			fatalf("desktop setup paths: %v", err)
 		}
@@ -564,6 +571,13 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		exit(daemonservice.ExitConfig)
 	}
 	defer releaseState()
+	if userTaskWorker {
+		closeWorker, err := daemonservice.WatchUserTask(homeDir, stop)
+		if err != nil {
+			fatalf("start user task cancellation: %v", err)
+		}
+		defer closeWorker()
+	}
 	chatReceipts, err := chatsubmit.Open(daemonservice.StateDir(homeDir), 100)
 	if err != nil {
 		log.Printf("open chat submit receipts: %v", err)

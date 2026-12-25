@@ -34,6 +34,47 @@ func (f *fakeDaemonService) Status(context.Context) (daemonservice.Status, error
 	return f.status, f.err
 }
 
+func TestDaemonUserTaskCLIJSON(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	bin := filepath.Join(home, "metiqd.exe")
+	if err := os.WriteFile(bin, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f := new(fakeDaemonService)
+	for _, tt := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"install", "--user-task", "--autostart", "--bin", bin}, true},
+		{[]string{"--user-task", "uninstall"}, true},
+		{[]string{"status", "--user-task", "--service"}, false},
+		{[]string{"install", "--user-task", "--state-home", home}, false},
+		{[]string{"start", "--user-task", "--", "--gateway-ws-addr", "0.0.0.0:8788"}, false},
+	} {
+		var out bytes.Buffer
+		called := false
+		err := runDaemonCommand(append([]string{"--json"}, tt.args...), &out, io.Discard,
+			func(string) (daemonservice.Backend, error) { t.Fatal("user task selected SCM"); return nil, nil },
+			func(h string) (daemonservice.Backend, error) {
+				called = true
+				if h != home {
+					t.Fatal("incorrect profile home")
+				}
+				return f, nil
+			})
+		var result daemonResult
+		if jsonErr := json.Unmarshal(out.Bytes(), &result); jsonErr != nil || result.Mode != "user-task" ||
+			result.OK != tt.ok || called != tt.ok || (err == nil) != tt.ok {
+			t.Fatalf("%v: %s, err: %v, called: %v", tt.args, out.String(), err, called)
+		}
+	}
+	if f.spec.StateHome != "" || !f.spec.Autostart || f.spec.Binary != bin || f.spec.Bootstrap != filepath.Join(home, ".metiq", "bootstrap.json") {
+		t.Fatalf("unexpected registration: %+v", f.spec)
+	}
+}
+
 func TestDaemonServiceCLIJSON(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -46,7 +87,7 @@ func TestDaemonServiceCLIJSON(t *testing.T) {
 	invoke := func(args ...string) (daemonResult, error) {
 		t.Helper()
 		var out bytes.Buffer
-		err := runDaemonCommand(args, &out, io.Discard, func(string) (daemonservice.Backend, error) { return f, nil })
+		err := runDaemonCommand(args, &out, io.Discard, func(string) (daemonservice.Backend, error) { return f, nil }, nil)
 		dec := json.NewDecoder(&out)
 		var r daemonResult
 		if jsonErr := dec.Decode(&r); jsonErr != nil {

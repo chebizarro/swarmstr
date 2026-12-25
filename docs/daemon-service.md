@@ -30,13 +30,16 @@ endpoints and locks; see [Multiple Instances](gateway/multiple-gateways.md).
 Linux retains the systemd user unit and macOS retains the launchd agent.
 Daemon start at login is separate from desktop app autostart.
 
-**Windows user task (W2.4, planned):** `metiq daemon … --user-task --json`
-will manage a fixed-name Task Scheduler registration for the current
+**Windows user task:** `metiq daemon … --user-task --json`
+manages the per-user `Metiqd-<SID>` Task Scheduler registration for the current
 interactive user without elevation. It is demand-start unless a logon
-trigger is explicitly requested. Verify the principal, action and absolute
-paths before acting; refuse foreign registrations and never fall back to a
-Startup-folder shortcut. Confirm stop by process exit after graceful
-cancellation, not by task state. Existing elevated SCM behavior is unchanged
+trigger is explicitly requested with `install --autostart`. Use `install`,
+`start`, `status`, `stop`, `restart`, or `uninstall`. Registration uses the
+current Windows profile for state; `--state-home` and `--service-identity`
+are SCM-only. The CLI verifies the principal, action and absolute paths,
+refuses foreign registrations and never falls back to a Startup-folder
+shortcut. Stop uses a same-user local cancellation pipe and confirms process
+exit. If startup has not exposed the pipe yet, query status before retrying. Existing elevated SCM behavior is unchanged
 and remains externally administered.
 
 For fresh local setup, the planned wizard (W8.2) uses the
@@ -57,4 +60,4 @@ Invoke the separately verified installed CLI by absolute path. With `--json`, st
 {"schema_version":1,"operation":"status","mode":"service","ok":true,"status":{"state":"running","readiness":"unknown","pid":1234}}
 ```
 
-Operations use canonical names even when invoked with an alias. `mode` is `manual` or `service`. On failure `ok` is false, `error` contains a diagnostic, `status` is omitted, and the CLI exits nonzero. A platform operation can have succeeded before its follow-up status query fails; query again before retrying. A successful command is not a readiness check. Service state includes `not-installed`, `stopped`, `starting`, `running`, `failed` and transient `stopping` (plus `paused` if SCM reports it). `pid` is omitted if unavailable. Readiness is `unknown` for running or starting processes; authenticate to the gateway to check readiness. For manual start the result describes the launch request, not successful daemon initialization.
+Operations use canonical names even when invoked with an alias. `mode` is `manual`, `service`, or `user-task`. On failure `ok` is false, `error` contains a diagnostic, `status` is omitted, and the CLI exits nonzero. A platform operation can have succeeded before its follow-up status query fails; query again before retrying. A successful command is not a readiness check. Service state includes `not-installed`, `stopped`, `starting`, `running`, `failed` and transient `stopping` (plus `paused` if SCM reports it). `pid` is omitted if unavailable. Readiness is `unknown` for running or starting processes; authenticate to the gateway to check readiness. For manual start the result describes the launch request, not successful daemon initialization.

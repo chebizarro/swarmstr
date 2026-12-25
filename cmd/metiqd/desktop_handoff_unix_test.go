@@ -8,6 +8,8 @@ import (
 	"testing"
 )
 
+func ownDesktopTestFile(*testing.T, string) {}
+
 func desktopTestPipe(t *testing.T) (*os.File, *os.File) {
 	t.Helper()
 	r, w, err := os.Pipe()

@@ -22,6 +22,24 @@ func desktopPipe(fd uintptr, _ bool) (*os.File, error) {
 	return os.NewFile(fd, "desktop-handoff"), nil
 }
 
+// An elevated token can default new file ownership to Administrators even
+// inside a user-owned directory. Handoff writers (including the state lock
+// and atomic replacements) must create files owned by the actual user SID.
+func useDesktopFileOwner() error {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_ADJUST_DEFAULT, &token); err != nil {
+		return err
+	}
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	// TOKEN_OWNER contains one PSID.
+	owner := user.User.Sid
+	return windows.SetTokenInformation(token, windows.TokenOwner, (*byte)(unsafe.Pointer(&owner)), uint32(unsafe.Sizeof(owner)))
+}
+
 // Use local, owner-only directories for the state lock and setup documents.
 // Temp-and-rename writers inherit the directory ACL, including on replacements.
 func prepareDesktopPaths(stateDir string, files ...string) error {
