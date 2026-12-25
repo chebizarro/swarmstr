@@ -45,7 +45,10 @@ struct ProfileSettings: View {
                 }.disabled(service.busy || store.quitting || (serviceAction != .status && service.lastResult?.state == nil))
             }
             Section("Quick Entry") {
-                Picker("Global Shortcut", selection: Binding(get: { integration.hotkeyDigit }, set: integration.configureHotkey)) {
+                // Explicit setters avoid Swift 6.2 IRGen crashes on bound actor-isolated methods.
+                Picker("Global Shortcut", selection: Binding(
+                    get: { integration.hotkeyDigit },
+                    set: { integration.configureHotkey($0) })) {
                     Text("Off").tag(0)
                     ForEach(1...9, id: \.self) { Text("⌘⌥⇧\($0)").tag($0) }
                 }
@@ -53,14 +56,18 @@ struct ProfileSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section("Talk") {
-                Toggle("Listen for Hey Metiq", isOn: Binding(get: { integration.wakeOptIn }, set: integration.configureWake))
+                Toggle("Listen for Hey Metiq", isOn: Binding(
+                    get: { integration.wakeOptIn },
+                    set: { integration.configureWake($0) }))
                 Text("Wake word detection uses the microphone on this Mac without sending audio. It pauses when the screen is locked and opens Talk for the selected daemon after detection.")
                     .foregroundStyle(.secondary)
                 if let message = integration.wakePermissionMessage ?? integration.wake.message {
                     Text(message)
                     Link("Microphone Settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
                 }
-                Picker("Global Push-to-Talk", selection: Binding(get: { integration.talkHotkeyDigit }, set: integration.configureTalkHotkey)) {
+                Picker("Global Push-to-Talk", selection: Binding(
+                    get: { integration.talkHotkeyDigit },
+                    set: { integration.configureTalkHotkey($0) })) {
                     Text("Off").tag(0)
                     ForEach(1...9, id: \.self) { Text("⌘⌥\($0)").tag($0) }
                 }
