@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.metiq.Desktop
+Exec=@metiq_desktop@ --gapplication-service

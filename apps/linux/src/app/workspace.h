@@ -1,6 +1,7 @@
 #pragma once
 #include <adwaita.h>
 #include "contexts.h"
+#include "os-integration.h"
 #ifdef METIQ_HAVE_PORTAL
 #include <libportal/portal.h>
 #endif
@@ -13,6 +14,7 @@ typedef struct {
     MetiqVault *vault;
     GPtrArray *rows;
     WorkspaceWindow *workspace;
+    AppOSIntegration *os;
     gboolean quitting, held, launch_hidden;
     gchar *selected_path, *selected_id;
 #ifdef METIQ_HAVE_PORTAL

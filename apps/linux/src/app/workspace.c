@@ -29,7 +29,7 @@ struct WorkspaceWindow {
     json_t *profile;        /* context binding, borrowed */
     GtkBuilder *ui;
     GtkWindow *window;
-    GtkWidget *connections, *terminal, *workspace_tabs, *worktrees, *changes, *capabilities, *tenancy, *agent_picker, *agent_expander;
+    GtkWidget *connections, *terminal, *workspace_tabs, *worktrees, *changes, *capabilities, *tenancy, *agent_picker, *agent_expander, *approval_inbox;
     GtkStringList *sessions, *timeline;
     guint64 timeline_epoch;
     GtkSingleSelection *selection;
@@ -861,15 +861,22 @@ static GtkWidget *prompt_group(GtkWidget *parent, const char *title)
     return box;
 }
 
-static void approval_rows(WorkspaceWindow *w, const char *err)
+static void render_approvals(WorkspaceWindow *w, GtkWidget *parent, gboolean inbox, const char *err)
 {
-    GtkWidget *parent = UI(w, "approvals");
     clear_box(parent);
+    if (!controller(w) || (inbox && !app_os_can_open(controller(w), METIQ_DESKTOP_FEATURE_approvals_read))) return;
+    if (inbox) {
+        GtkWidget *heading = label("Inbox");
+        gtk_widget_add_css_class(heading, "heading");
+        gtk_box_append(GTK_BOX(parent), heading);
+    }
     if (err) gtk_box_append(GTK_BOX(parent), label("Could not refresh approvals"));
     size_t i;
     json_t *row;
-    json_array_foreach(app_controller_approvals(controller(w)), i, row) {
-        if (!visible_prompt(w, row)) continue;
+    const json_t *rows = app_controller_approvals(controller(w));
+    if (inbox && !err && !json_array_size(rows)) gtk_box_append(GTK_BOX(parent), label("No pending approvals"));
+    json_array_foreach(rows, i, row) {
+        if (!inbox && !visible_prompt(w, row)) continue;
         const char *id = app_string(row, "id"), *command = app_string(row, "commandText");
         GtkWidget *box = prompt_group(parent, "Command Approval");
         gtk_box_append(GTK_BOX(box), label(command ? command : "Command details unavailable"));
@@ -895,6 +902,12 @@ static void approval_rows(WorkspaceWindow *w, const char *err)
             gtk_box_append(GTK_BOX(buttons), b);
         }
     }
+}
+
+static void approval_rows(WorkspaceWindow *w, const char *err)
+{
+    render_approvals(w, UI(w, "approvals"), FALSE, err);
+    if (w->approval_inbox) render_approvals(w, w->approval_inbox, TRUE, err);
 }
 
 static void question_rows(WorkspaceWindow *w, const char *err)
@@ -1060,10 +1073,8 @@ static void navigate(WorkspaceWindow *w, const char *route, gboolean show_detail
         gtk_widget_set_visible(UI(w, "sessions"), chat);
         gtk_widget_set_visible(UI(w, "sessions_heading"), chat);
         composer_state(w);
-        if (chat && controller(w)) {
-            approval_rows(w, NULL);
-            question_rows(w, NULL);
-        }
+        if (controller(w) && (chat || !strcmp(w->route, METIQ_DESKTOP_ROUTE_overview))) approval_rows(w, NULL);
+        if (chat && controller(w)) question_rows(w, NULL);
         section_summary(w);
         GtkWidget *page = gtk_stack_get_child_by_name(pages, w->route);
         management_bind(g_object_get_data(G_OBJECT(page), "management"), controller(w), APP_STATE);
@@ -1140,6 +1151,10 @@ static void make_sections(WorkspaceWindow *w)
             GtkWidget *summary = label(NULL);
             gtk_label_set_selectable(GTK_LABEL(summary), TRUE);
             gtk_box_append(GTK_BOX(box), summary);
+            if (!strcmp(route, METIQ_DESKTOP_ROUTE_overview)) {
+                w->approval_inbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+                gtk_box_append(GTK_BOX(box), w->approval_inbox);
+            }
             g_object_set_data(G_OBJECT(scroll), "summary", summary);
             if (!strcmp(route, METIQ_DESKTOP_ROUTE_tasks)) {
                 gtk_widget_set_visible(summary, FALSE);
@@ -1599,11 +1614,11 @@ static void portal_done(GObject *source, GAsyncResult *result, gpointer data)
 
 static void portal_clicked(GtkButton *button, WorkspaceWindow *w)
 {
-    if (w->desktop->portal_pending || w->desktop->quitting) return;
+    if (w->desktop->portal_pending || w->desktop->quitting || !app_os_local(METIQ_DESKTOP_FEATURE_app_autostart)) return;
     if (!w->desktop->portal) w->desktop->portal = xdp_portal_initable_new(NULL);
     if (!w->desktop->portal) { toast(w, "The background portal is not available"); return; }
     gboolean enable = g_object_get_data(G_OBJECT(button), "enable-login") != NULL;
-    GPtrArray *command = NULL;
+    g_autoptr(GPtrArray) command = NULL;
     if (enable) {
         command = g_ptr_array_new();
         g_ptr_array_add(command, "metiq-desktop");
@@ -1611,7 +1626,7 @@ static void portal_clicked(GtkButton *button, WorkspaceWindow *w)
     }
     w->desktop->portal_pending = TRUE;
     xdp_portal_request_background(w->desktop->portal, NULL,
-        "Keep receiving daemon updates without an open window", command,
+        "Open the Metiq desktop app when signing in", command,
         enable ? XDP_BACKGROUND_FLAG_AUTOSTART : XDP_BACKGROUND_FLAG_NONE,
         w->desktop->portal_cancel, portal_done, w);
 }
@@ -1663,12 +1678,14 @@ static void settings(WorkspaceWindow *w)
         adw_preferences_page_add(page, storage);
     }
 #ifdef METIQ_HAVE_PORTAL
-    AdwPreferencesGroup *background = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
-    adw_preferences_group_set_title(background, "Background");
-    adw_preferences_group_set_description(background, "Keep the selected daemon available when logging in");
-    add_portal_preference(background, w, TRUE);
-    add_portal_preference(background, w, FALSE);
-    adw_preferences_page_add(page, background);
+    if (app_os_local(METIQ_DESKTOP_FEATURE_app_autostart)) {
+        AdwPreferencesGroup *background = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+        adw_preferences_group_set_title(background, "Background");
+        adw_preferences_group_set_description(background, "Open the desktop app at login. This does not start or change the local daemon service.");
+        add_portal_preference(background, w, TRUE);
+        add_portal_preference(background, w, FALSE);
+        adw_preferences_page_add(page, background);
+    }
 #endif
     adw_preferences_dialog_add(dialog, page);
     adw_dialog_present(ADW_DIALOG(dialog), GTK_WIDGET(w->window));
@@ -1680,6 +1697,9 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
     if (w->desktop->quitting) return;
     if (which == APP_MCP_APPS && w->route && !strcmp(w->route, METIQ_DESKTOP_ROUTE_capabilities))
         capabilities_bind(w->capabilities, c);
+    if (which == APP_STATE || which == APP_SESSIONS || which == APP_HISTORY || which == APP_CHAT || which == APP_APPROVALS)
+        app_os_update(w->desktop->os, c, app_string(w->profile, "id"), which,
+                      gtk_window_is_active(w->window), detail != NULL && which == APP_APPROVALS);
     if (which == APP_STATE || which == APP_INBOX_CHANGED) inbox_extras_bind(UI(w, "inbox_extras"), c, which);
     if (w->route && (which == APP_STATE || which == APP_ROUTINES_CHANGED || which == APP_HEALTH_CHANGED || which == APP_TASKS_CHANGED)) {
         GtkWidget *page = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), w->route);
@@ -1718,7 +1738,7 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
             render_chat(w, TRUE, NULL);
             approval_rows(w, NULL);
             question_rows(w, NULL);
-        } else composer_state(w);
+        } else { approval_rows(w, NULL); composer_state(w); }
         section_summary(w);
         if (w->connections && g_strcmp0(w->route, METIQ_DESKTOP_ROUTE_connections))
             connections_page_update(w->connections, c, NULL);
@@ -1799,7 +1819,8 @@ static gboolean close_window(GtkWindow *window, WorkspaceWindow *w)
     else {
         w->epoch++;
         if (!w->desktop->held) { g_application_hold(G_APPLICATION(w->desktop->app)); w->desktop->held = TRUE; }
-        gtk_widget_set_visible(GTK_WIDGET(window), FALSE);
+        if (app_os_has_tray(w->desktop->os)) gtk_widget_set_visible(GTK_WIDGET(window), FALSE);
+        else gtk_window_minimize(window);
     }
     return TRUE;
 }
@@ -1808,13 +1829,43 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
 {
     Desktop *desktop = data;
     WorkspaceWindow *w = desktop->workspace;
-    if (!w || desktop->quitting) return;
+    if (desktop->quitting) return;
     const char *name = g_action_get_name(G_ACTION(action));
+    if (!w && !strcmp(name, "notification-route")) { workspace_open(desktop); w = desktop->workspace; }
+    if (!w) return;
     if (g_object_get_data(G_OBJECT(w->window), "deleting-device") && strcmp(name, "quit") && strcmp(name, "close")) {
         toast(w, "Wait for the device key deletion to finish");
         return;
     }
-    if (!strcmp(name, "quit")) quit(w);
+    if (!strcmp(name, "os-open")) workspace_open(desktop);
+    else if (!strcmp(name, "os-quick-entry")) {
+        if (app_os_local(METIQ_DESKTOP_FEATURE_quick_entry) && app_os_can_open(controller(w), METIQ_DESKTOP_FEATURE_history)) {
+            workspace_open(desktop);
+            g_action_group_activate_action(G_ACTION_GROUP(desktop->app), "new", NULL);
+        }
+    } else if (!strcmp(name, "os-service-status")) {
+        if (app_os_local(METIQ_DESKTOP_FEATURE_daemon_service)) {
+            workspace_open(desktop);
+            navigate(w, METIQ_DESKTOP_ROUTE_connections, TRUE);
+        }
+    } else if (!strcmp(name, "notification-route")) {
+        const char *profile, *section, *key;
+        if (!app_os_local(METIQ_DESKTOP_FEATURE_notification_routing) ||
+            !app_os_route(target, &profile, &section, &key)) return;
+        workspace_open(desktop);
+        if (g_strcmp0(profile, app_string(w->profile, "id"))) { navigate(w, METIQ_DESKTOP_ROUTE_overview, TRUE); return; }
+        if (!strcmp(section, "inbox") && app_os_can_open(controller(w), METIQ_DESKTOP_FEATURE_approvals_read))
+            navigate(w, METIQ_DESKTOP_ROUTE_overview, TRUE);
+        else if (!strcmp(section, "session") && app_os_can_open(controller(w), METIQ_DESKTOP_FEATURE_history) &&
+                 app_os_can_open(controller(w), METIQ_DESKTOP_FEATURE_sessions)) {
+            const json_t *rows = json_object_get(app_controller_sessions(controller(w)), "sessions");
+            size_t i; json_t *row;
+            json_array_foreach(rows, i, row) {
+                if (!g_strcmp0(key, app_string(row, "key"))) { select_session(w, key, NULL); return; }
+            }
+            navigate(w, METIQ_DESKTOP_ROUTE_overview, TRUE);
+        } else navigate(w, METIQ_DESKTOP_ROUTE_overview, TRUE);
+    } else if (!strcmp(name, "quit")) quit(w);
     else if (!strcmp(name, "close")) gtk_window_close(w->window);
     else if (!strcmp(name, "add")) add_profile(w);
     else if (!strcmp(name, "pair") && w->profile) present_setup(w, w->profile);
@@ -1915,19 +1966,32 @@ static void load_profiles(WorkspaceWindow *w)
 
 #endif
 
+#ifndef METIQ_SMOKE
+static void restore_without_tray(gpointer data)
+{
+    Desktop *desktop = data;
+    if (desktop->workspace && !desktop->quitting) workspace_open(desktop);
+}
+
+#endif
+
 void workspace_open(Desktop *desktop)
 {
     if (desktop->quitting) return;
     GApplication *app = G_APPLICATION(desktop->app);
     WorkspaceWindow *w = desktop->workspace;
     if (w) {
-        if (!w->desktop->launch_hidden) {
+        if (!w->desktop->launch_hidden || !app_os_has_tray(desktop->os)) {
             navigate(w, w->route, FALSE);
             gtk_window_present(w->window);
         }
         return;
     }
     w = desktop->workspace = g_new0(WorkspaceWindow, 1);
+#ifndef METIQ_SMOKE
+    if (!(g_application_get_flags(app) & G_APPLICATION_NON_UNIQUE))
+        desktop->os = app_os_new(app, restore_without_tray, desktop);
+#endif
     w->desktop = desktop;
     w->ui = gtk_builder_new_from_resource("/org/metiq/Desktop/window.ui");
     w->window = GTK_WINDOW(UI(w, "window"));
@@ -2004,7 +2068,7 @@ void workspace_open(Desktop *desktop)
             break;
         }
     }
-    if (!w->desktop->launch_hidden) gtk_window_present(w->window);
+    if (!w->desktop->launch_hidden || !app_os_has_tray(desktop->os)) gtk_window_present(w->window);
     else if (w->profile) {
         if (!w->desktop->held) { g_application_hold(app); w->desktop->held = TRUE; }
     } else quit(w);
@@ -2035,7 +2099,8 @@ void workspace_install_actions(Desktop *desktop)
 {
     AdwApplication *app = desktop->app;
     const GActionEntry actions[] = {
-        ACTION("add", NULL), ACTION("pair", NULL), ACTION("profile", "s"), ACTION("reconnect", NULL),
+        ACTION("os-open", NULL), ACTION("os-quick-entry", NULL), ACTION("os-service-status", NULL),
+        ACTION("notification-route", "(sss)"), ACTION("add", NULL), ACTION("pair", NULL), ACTION("profile", "s"), ACTION("reconnect", NULL),
         ACTION("disconnect", NULL), ACTION("new", NULL), ACTION("send", NULL), ACTION("steer", NULL), ACTION("attach", NULL), ACTION("chat-controls", NULL), ACTION("stop", NULL), ACTION("close", NULL),
         ACTION("quit", NULL), ACTION("about", NULL), ACTION("diagnostics", NULL), ACTION("preferences", NULL),
         ACTION("device-key", NULL), ACTION("refresh-outbox", NULL),

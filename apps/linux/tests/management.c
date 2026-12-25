@@ -55,16 +55,21 @@ static void matrix_run(MetiqDesktopFeatureRule rule, const char *method)
     g_autoptr(json_t) missing = hello(rule, method, TRUE), unscoped = hello(rule, NULL, FALSE),
         scoped = hello(rule, NULL, TRUE), params = json_object();
     app_controller_fake_ready(app, 1, missing);
+    guint before = fixture.sent;
     app_surface_call(app, &rule, method, params, completed, &fixture);
     g_assert_cmpint(fixture.status, ==, SURFACE_UNAVAILABLE);
+    g_assert_cmpuint(fixture.sent, ==, before);
     app_controller_fake_ready(app, 2, unscoped);
+    before = fixture.sent;
     app_surface_call(app, &rule, method, params, completed, &fixture);
     g_assert_cmpint(fixture.status, ==, SURFACE_DENIED);
-    g_assert_cmpuint(fixture.sent, ==, 0);
+    g_assert_cmpuint(fixture.sent, ==, before);
     app_controller_fake_ready(app, 3, scoped);
+    /* Baseline reads may bootstrap a projection on ready before our call. */
+    before = fixture.sent;
     app_surface_call(app, &rule, method, params, completed, &fixture);
     g_assert_cmpint(fixture.status, ==, SURFACE_DENIED);
-    g_assert_cmpuint(fixture.sent, ==, 1);
+    g_assert_cmpuint(fixture.sent, ==, before + 1);
     g_assert_cmpuint(fixture.received, ==, 3);
     app_controller_quit(app);
     app_controller_free(app);
@@ -74,6 +79,13 @@ static void matrix(gconstpointer data)
 {
     ManagementOperation op = GPOINTER_TO_UINT(data);
     matrix_run(*management_feature(op), management_method(op));
+}
+
+static void notification_route_matrix(void)
+{
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_approvals_read), METIQ_DESKTOP_METHOD_exec_approval_list);
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_sessions), METIQ_DESKTOP_METHOD_sessions_list);
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_history), METIQ_DESKTOP_METHOD_chat_history);
 }
 
 static void capabilities_matrix(void)
@@ -242,6 +254,7 @@ static void projections(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/management/NotificationRouteReadGate", notification_route_matrix);
     g_test_add_data_func("/management/routines", GUINT_TO_POINTER(MANAGEMENT_JOBS), matrix);
     g_test_add_data_func("/management/routine-run", GUINT_TO_POINTER(MANAGEMENT_RUN), matrix);
     g_test_add_data_func("/management/library", GUINT_TO_POINTER(MANAGEMENT_ARTIFACTS), matrix);
