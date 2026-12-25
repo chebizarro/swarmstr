@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import Observation
 import MetiqKit
 import Testing
 @testable import MetiqApp
@@ -55,6 +56,45 @@ private struct CacheFixture {
     #expect(!FileManager.default.fileExists(atPath: f.root.appending(path: f.binding.slot).path))
     let key = try await f.vault.desktopCacheKey(f.binding.slot)
     #expect(key == nil)
+}
+
+@Test @MainActor func SavedProjectionOpensBeforeDial() async throws {
+    let f = CacheFixture()
+    let suite = "metiq-snapshot-test-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite); f.cleanup() }
+    let profile = try NativeProfile(id: f.binding.profile, transport: .local, endpoint: "ws://127.0.0.1:3210/ws",
+                                    credentialRef: f.binding.credential)
+    DesktopStorageLifecycle.setChoice(true, for: profile, defaults: defaults)
+    let cache = DesktopStorageLifecycle(profile: profile, root: f.root, defaults: defaults, vault: f.vault)
+    try await cache.authenticate(device: f.binding.device, role: .operator)
+    try await cache.save(.sessions, projection: .array([.object(["key": .string("s"), "label": .string("Saved session")])]))
+    try await cache.save(.history, session: "s", projection: .array([
+        .object(["role": .string("user"), "text": .string("already saved")])]))
+    try await cache.close()
+    let dial = AsyncStream<Void>.makeStream()
+    let reached = AsyncStream<Void>.makeStream()
+    let probe = DaemonContext(profile: profile, delay: { _ in throw CancellationError() }, connect: { _ in
+        reached.continuation.yield(())
+        for await _ in dial.stream { }
+        throw CancellationError()
+    }, cache: cache)
+    let window = WorkspaceState()
+    window.bind(probe)
+    probe.start()
+    var iterator = reached.stream.makeAsyncIterator()
+    _ = await iterator.next()
+    #expect(probe.sessionsSaved)
+    #expect(probe.sessions.first?.id == "s")
+    window.navigate(WorkspaceDestination(session: "s"))
+    let settled = AsyncStream<Void>.makeStream()
+    withObservationTracking { _ = window.readingHistory } onChange: { settled.continuation.yield(()) }
+    var reading = settled.stream.makeAsyncIterator()
+    _ = await reading.next()
+    #expect(window.historySaved)
+    #expect(window.canQueue)
+    dial.continuation.finish()
+    _ = await probe.stop(quitting: true).value
 }
 
 @Test @MainActor func OutboxOlderDaemonUsesLegacyComposer() {

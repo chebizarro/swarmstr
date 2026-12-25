@@ -119,6 +119,7 @@ struct MainWindow: View {
                 HStack { sessionControls(context) }
                 VStack(alignment: .leading) { sessionControls(context) }
             }.padding()
+            if context.sessionsSaved { Text("Saved / Offline").foregroundStyle(.secondary) }
             if let error = context.readErrors[.sessions] { Text(error).foregroundStyle(.secondary) }
             if context.reading.contains(.sessions), context.sessions.isEmpty { ProgressView("Loading Sessions") }
             Divider()
@@ -226,6 +227,8 @@ struct Conversation: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
+                        if store.historySaved { Text("Saved / Offline").foregroundStyle(.secondary) }
+                        if store.hasOlder { Button("Load Older Messages") { store.loadOlder() }.disabled(store.readingHistory) }
                         if store.history == nil, store.readingHistory { ProgressView("Loading Conversation") }
                         if !store.allows(.feature_history) {
                             Label(store.context?.phase == .connected ? "History Unavailable" : (store.context?.phase.rawValue ?? "Disconnected"),

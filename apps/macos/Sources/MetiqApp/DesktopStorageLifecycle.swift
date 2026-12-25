@@ -48,6 +48,39 @@ import MetiqKit
                                      device: device, role: "operator")
     }
 
+    var device: String? { savedBinding?.device }
+
+    func reopenSaved() async throws {
+        guard enabled, store == nil, let binding = savedBinding else { return }
+        let opened = try await DesktopStore.open(root: root, namespace: binding, authenticated: nil,
+                                                enabled: true, vault: vault)
+        if Task.isCancelled { try await opened.close(); throw CancellationError() }
+        store = opened
+        outbox = DesktopOutbox(binding: binding, store: opened)
+    }
+
+    func saved(_ kind: DesktopStore.SnapshotKind, session: String = "") async throws -> JSONValue? {
+        guard enabled, let binding = savedBinding, let store,
+              let body = try await store.snapshot(for: binding, kind: kind, lookup: session,
+                  incognito: false, cacheAllowed: true, now: nowMS()) else { return nil }
+        let record = try JSONDecoder().decode(JSONValue.self, from: Data(body.utf8))
+        return record["source"]?.string == session ? record["projection"] : nil
+    }
+
+    func save(_ kind: DesktopStore.SnapshotKind, session: String = "", projection: JSONValue) async throws {
+        guard enabled, let binding = savedBinding, let store else { return }
+        try Task.checkCancellation()
+        let bytes = try JSONEncoder().encode(JSONValue.object(["source": .string(session), "projection": projection]))
+        try await store.saveSnapshot(for: binding, kind: kind, lookup: session,
+            displayJSON: String(decoding: bytes, as: UTF8.self), incognito: false, cacheAllowed: true, now: nowMS())
+    }
+
+    func removeSavedHistory(_ session: String) async throws {
+        guard enabled, let binding = savedBinding, let store else { return }
+        try Task.checkCancellation()
+        try await store.removeHistory(for: binding, session: session)
+    }
+
     func authenticate(device: String, role: GatewayRole) async throws {
         guard Self.enabled(for: profile, defaults: defaults), role == .operator, !device.isEmpty else { return }
         let binding = DesktopCacheNamespace(profile: profile.id, credential: profile.credentialRef,

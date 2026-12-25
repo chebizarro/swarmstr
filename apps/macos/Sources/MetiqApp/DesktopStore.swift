@@ -253,6 +253,14 @@ actor DesktopStore {
         return try await queue.write(body)
     }
 
+    func removeHistory(for binding: DesktopCacheNamespace, session: String) async throws {
+        guard binding == namespace, !session.isEmpty else { throw Failure.policy }
+        guard let queue else { throw Failure.closed }
+        try await queue.write { db in
+            try db.execute(sql: "DELETE FROM snapshot WHERE kind='history' AND lookup=?", arguments: [session])
+        }
+    }
+
     private static func prune(_ db: Database, now: Int64) throws {
         try db.execute(sql: """
             DELETE FROM snapshot WHERE last_read_ms <= ? OR row_id IN (

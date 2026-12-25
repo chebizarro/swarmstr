@@ -69,6 +69,7 @@ public struct ChatHistory: Sendable {
     public let cursor: String?
     public let stateRevision: [String: JSONValue]?
     public let projections: [String: JSONValue]
+    public let olderCursor: String?
 
     package static func params(session: String, previous: ChatHistorySnapshot?, useDelta: Bool) throws -> JSONValue {
         guard !wireTrim(session).isEmpty else { throw GatewayFailure.invalidRequest }
@@ -98,6 +99,7 @@ public struct ChatHistory: Sendable {
             cursor = nil
         }
         sessionKey = session
+        olderCursor = p["olderCursor"]?.string
         let revisionKeys = ["pendingInputs", "inFlightRun", "activity", "commands", "sessionInfo"]
         if let revision = p["stateRevision"] {
             guard let fields = revision.object else { throw GatewayFailure.protocolViolation }
@@ -127,6 +129,14 @@ public struct ChatHistorySnapshot: Sendable {
     public let stateRevision: [String: JSONValue]?
     public let messages: [JSONValue]
     public let projections: [String: JSONValue]
+
+    package init(sessionKey: String, cursor: String?, stateRevision: [String: JSONValue]?, messages: [JSONValue], projections: [String: JSONValue]) {
+        self.sessionKey = sessionKey
+        self.cursor = cursor
+        self.stateRevision = stateRevision
+        self.messages = messages
+        self.projections = projections
+    }
 }
 
 extension GatewayConnection {
@@ -169,7 +179,11 @@ enum DesktopRequests {
             strings = ["session_id"]
             guard nonblank("session_id") else { throw GatewayFailure.invalidRequest }
         case "chat.history":
-            strings = ["sessionKey", "cursor"]
+            strings = ["sessionKey", "cursor", "beforeCursor"]
+            if let before = fields["beforeCursor"] {
+                guard let value = before.string, (1...96).contains(value.utf8.count),
+                      fields["cursor"] == nil, fields["knownState"] == nil else { throw GatewayFailure.invalidRequest }
+            }
             ints = ["limit"]
             special = ["knownState"]
             guard nonblank("sessionKey") else { throw GatewayFailure.invalidRequest }

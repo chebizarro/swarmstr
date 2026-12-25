@@ -43,6 +43,9 @@ extension GatewayConnection: OperatorConnection {}
     private(set) var notice: String?
     private(set) var grant: GatewayGrant?
     private(set) var sessions: [Session] = []
+    private(set) var sessionsSaved = false
+    private var savedSessions: [Session]?
+    private var historyQueries: [String: DesktopHistoryQuery] = [:]
     private(set) var approvals: [Approval] = []
     private(set) var questions: [QuestionRequest] = []
     private(set) var connectionReads: [Read: JSONValue] = [:]
@@ -187,6 +190,7 @@ extension GatewayConnection: OperatorConnection {}
             _ = await previous?.value
             guard let self, !Task.isCancelled else { return }
             self.drain = nil
+            await self.restoreSnapshots()
             await self.run()
             if !Task.isCancelled, self.drain == nil { self.driver = nil }
         }
@@ -221,12 +225,16 @@ extension GatewayConnection: OperatorConnection {}
                     let stream = try await connection.subscribe(names.sorted(), buffer: 32)
                     try Task.checkCancellation()
                     guard drain == nil else { await connection.close(); return }
+                    if connection.pairedDeviceID != cache?.device || connection.grant.role != .operator {
+                        savedSessions = nil; sessions = []; sessionsSaved = false; historyQueries = [:]; outboxRows = []
+                    }
                     if let cache, let device = connection.pairedDeviceID {
                         do { try await cache.authenticate(device: device, role: connection.grant.role) }
                         catch is CancellationError { throw CancellationError() }
                         catch { notice = "Offline storage is unavailable. Existing data was not reset." }
                     }
                     try Task.checkCancellation()
+                    historyQueries = historyQueries.mapValues { DesktopHistoryQuery(saved: $0.saved) }
                     owner = connection
                     grant = connection.grant
                     durableComposer = Self.usesOutbox(storageEnabled: cache?.enabled == true, methods: connection.grant.methods)
@@ -256,7 +264,12 @@ extension GatewayConnection: OperatorConnection {}
             } catch { end = error }
             guard !Task.isCancelled, drain == nil else { return }
             notice = errorText(end)
-            guard isTransient(end) else { phase = errorPhase(end); return }
+            guard isTransient(end) else {
+                if errorPhase(end) == .denied { try? await cache?.purge() }
+                invalidate(interrupted: false)
+                phase = errorPhase(end)
+                return
+            }
             phase = .reconnecting
             if observedNetwork != networkRevision {
                 backoff = .milliseconds(250)
@@ -279,7 +292,7 @@ extension GatewayConnection: OperatorConnection {}
 
     private func isTransient(_ error: any Error) -> Bool {
         let failure = error as? GatewayFailure
-        return failure == .transport || failure == .deadline
+        return failure == .transport || failure == .deadline || failure == .overflow
     }
 
     private func invalidate(interrupted: Bool) {
@@ -289,7 +302,10 @@ extension GatewayConnection: OperatorConnection {}
         outboxWork?.cancel()
         for task in work.values { task.cancel() }
         reading = []; dirty = []; readRevision = [:]; pendingWrites = []
-        sessions = []; approvals = []; questions = []; readErrors = [:]; connectionReads = [:]
+        if !interrupted { savedSessions = nil; historyQueries = [:]; outboxRows = []; durableComposer = false }
+        else { historyQueries = historyQueries.mapValues { DesktopHistoryQuery(saved: $0.saved) } }
+        sessions = savedSessions ?? []; sessionsSaved = savedSessions != nil
+        approvals = []; questions = []; readErrors = [:]; connectionReads = [:]
         windows.values.forEach { $0.value?.connectionLost(interrupted: interrupted) }
     }
 
@@ -370,6 +386,29 @@ extension GatewayConnection: OperatorConnection {}
         }
     }
 
+    private static func sessionRows(_ rows: [JSONValue]) -> [Session] {
+        var seen = Set<String>()
+        return rows.compactMap { row in
+            guard let key = row["key"]?.string, !key.isEmpty, seen.insert(key).inserted else { return nil }
+            return Session(id: key, title: row["label"]?.string ?? row["displayName"]?.string ?? key)
+        }
+    }
+
+    private func restoreSnapshots() async {
+        guard let cache, cache.enabled else { return }
+        do {
+            try await cache.reopenSaved()
+            try Task.checkCancellation()
+            if let rows = try await cache.saved(.sessions)?.array {
+                let restored = Self.sessionRows(rows)
+                savedSessions = restored; sessions = restored; sessionsSaved = true
+                durableComposer = cache.outbox != nil
+                windows.values.forEach { $0.value?.refreshHistory() }
+            }
+            outboxRows = try await cache.outbox?.rows() ?? []
+        } catch { /* Missing or locked cache is not an empty authoritative snapshot. */ }
+    }
+
     private func fetch(_ read: Read, connection: any OperatorConnection) async throws -> (DaemonContext) -> Void {
         try Task.checkCancellation()
         switch read {
@@ -377,12 +416,17 @@ extension GatewayConnection: OperatorConnection {}
             let payload = try await connection.call(DesktopContract.Method.method_sessions_list.rawValue,
                                                     params: .object(["limit": .integer(100)]))
             guard let rows = payload?["sessions"]?.array else { throw GatewayFailure.protocolViolation }
-            var seen = Set<String>()
-            let result = rows.compactMap { row -> Session? in
-                guard let key = row["key"]?.string, !key.isEmpty, seen.insert(key).inserted else { return nil }
-                return Session(id: key, title: row["label"]?.string ?? row["displayName"]?.string ?? key)
+            let result = Self.sessionRows(rows)
+            var saved: [Session]?
+            if let cache, cache.enabled, let device = connection.pairedDeviceID, device == cache.device {
+                let allowed = Self.sessionRows(rows.filter { $0["cachePolicy"]?.string == "allowed" }.prefix(100).map { $0 })
+                let projection: JSONValue = .array(allowed.map { .object(["key": .string($0.id), "label": .string($0.title)]) })
+                do { try await cache.save(.sessions, projection: projection); saved = allowed } catch { }
             }
-            return { $0.sessions = result; $0.sessionsReconciled = true; $0.refreshOutbox(reconcile: true) }
+            return {
+                $0.savedSessions = saved; $0.sessionsSaved = false
+                $0.sessions = result; $0.sessionsReconciled = true; $0.refreshOutbox(reconcile: true)
+            }
         case .approvals:
             let payload = try await connection.call(DesktopContract.Method.method_exec_approval_list.rawValue, params: .object([:]))
             guard let rows = payload?.array else { throw GatewayFailure.protocolViolation }
@@ -408,12 +452,20 @@ extension GatewayConnection: OperatorConnection {}
         case .event_config_updated: configRevision += 1
         case .event_cron_tick, .event_cron_result: cronRevision += 1
         case .event_health, .event_shutdown: healthRevision += 1
-        case .event_sessions_changed: refresh(.sessions)
+        case .event_sessions_changed:
+            refresh(.sessions)
+            for session in Set(windows.values.compactMap { $0.value?.session }) { refreshHistory(session, invalidate: true) }
         case .event_exec_approval_requested, .event_exec_approval_resolved: refresh(.approvals)
         case .event_question_requested, .event_question_resolved: refresh(.questions)
         case .event_chat, .event_tool_start, .event_tool_result:
             if event.push.name == "chat", let chat = try? ChatEvent(event.push),
-               [.final, .error, .aborted].contains(chat.state) { refreshOutbox() }
+               [.final, .error, .aborted].contains(chat.state) {
+                refreshOutbox()
+                refresh(.sessions)
+                if windows.values.contains(where: { $0.value?.session == chat.sessionKey }) {
+                    refreshHistory(chat.sessionKey, invalidate: true)
+                }
+            }
             windows.values.forEach { $0.value?.receive(event) }
         default: break
         }
@@ -460,11 +512,25 @@ extension GatewayConnection: OperatorConnection {}
         }
     }
 
-    func history(session: String, previous: ChatHistorySnapshot?, fence: Fence) async throws -> ChatHistorySnapshot {
-        guard self.fence == fence, let owner, availability(.feature_history) == .available else {
-            throw GatewayFailure.unsupported
-        }
-        return try await owner.chatHistory(session: session, previous: previous).reconciling(previous)
+    func historyQuery(_ session: String) -> DesktopHistoryQuery? { historyQueries[session] }
+
+    func allowsSavedHistory(_ session: String) -> Bool {
+        cache?.enabled == true && savedSessions?.contains(where: { $0.id == session }) == true &&
+            (phase != .connected || availability(.feature_history) == .available)
+    }
+
+    func refreshHistory(_ session: String, invalidate: Bool = false) {
+        let live = availability(.feature_history) == .available ? owner : nil
+        let allowSaved = allowsSavedHistory(session)
+        guard live != nil || allowSaved else { return }
+        let query = historyQueries[session] ?? DesktopHistoryQuery()
+        if historyQueries[session] == nil { historyQueries[session] = query }
+        query.refresh(session: session, context: self, owner: live, invalidate: invalidate, allowSaved: allowSaved)
+    }
+
+    func loadOlder(_ session: String) {
+        guard availability(.feature_history) == .available, let owner else { return }
+        historyQueries[session]?.loadOlder(session: session, context: self, owner: owner)
     }
 
     func decide(_ row: Approval, decision: String, window: WorkspaceState, fence: WorkspaceState.Fence) {

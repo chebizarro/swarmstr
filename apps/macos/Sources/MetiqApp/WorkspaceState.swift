@@ -27,16 +27,24 @@ struct WorkspaceDestination: Hashable {
     private(set) var destination = WorkspaceDestination(.route_overview)
     private(set) var agent: String?
     private(set) var epoch = UUID()
-    private(set) var history: ChatHistorySnapshot?
+    private var historyQuery: DesktopHistoryQuery? { session.flatMap { context?.historyQuery($0) } }
+    var history: ChatHistorySnapshot? {
+        if historyQuery?.showingSaved == true && !historySaved { return nil }
+        return historyQuery?.display
+    }
+    var historySaved: Bool {
+        guard let session else { return false }
+        return historyQuery?.showingSaved == true && context?.allowsSavedHistory(session) == true
+    }
+    var hasOlder: Bool { historyQuery?.history.before != nil }
+    func loadOlder() { if let session { context?.loadOlder(session) } }
     private(set) var previews: [String: ChatPreview] = [:]
     private(set) var tools: [String: String] = [:]
-    private(set) var historyError: String?
+    var historyError: String? { historyQuery?.error }
     private(set) var notice: String?
-    private(set) var readingHistory = false
+    var readingHistory: Bool { historyQuery?.reading == true }
     private(set) var sending = false
-    private var eligibleOffline = false
-    @ObservationIgnored private var historyTask: Task<Void, Never>?
-    @ObservationIgnored private var historyDirty = false
+    private var eligibleOffline: Bool { history?.projections["cachePolicy"]?.string == "allowed" }
 
     var session: String? {
         if case .session(let key) = destination.resource { return key }
@@ -78,18 +86,10 @@ struct WorkspaceDestination: Hashable {
 
     private func resetPresentation() {
         epoch = UUID()
-        eligibleOffline = false
         connectionLost(interrupted: false)
     }
 
     func connectionLost(interrupted: Bool) {
-        if !interrupted { eligibleOffline = false }
-        historyTask?.cancel()
-        historyTask = nil
-        readingHistory = false
-        historyDirty = false
-        history = nil
-        historyError = nil
         tools = [:]
         notice = nil
         sending = false
@@ -99,29 +99,9 @@ struct WorkspaceDestination: Hashable {
     }
 
     func refreshHistory() {
-        guard let context, let session, let fence,
-              context.availability(.feature_history) == .available else { previews = [:]; return }
-        if readingHistory { historyDirty = true; return }
-        readingHistory = true
-        historyTask = context.launch { [weak self] in
-            while let self, matches(fence), !Task.isCancelled {
-                historyDirty = false
-                do {
-                    let result = try await context.history(session: session, previous: history, fence: fence.connection)
-                    guard matches(fence), !Task.isCancelled else { return }
-                    if !historyDirty {
-                        history = result
-                        eligibleOffline = result.projections["cachePolicy"]?.string == "allowed"
-                        previews = previews.filter { $0.value.generation == fence.connection.generation }
-                        historyError = nil
-                    }
-                } catch {
-                    guard matches(fence), !Task.isCancelled else { return }
-                    historyError = errorText(error)
-                }
-                if !historyDirty { readingHistory = false; historyTask = nil; return }
-            }
-        }
+        guard let context, let session else { return }
+        if let generation = context.fence?.generation { previews = previews.filter { $0.value.generation == generation } }
+        context.refreshHistory(session, invalidate: true)
     }
 
     func receive(_ event: GatewayEvent) {
@@ -134,7 +114,6 @@ struct WorkspaceDestination: Hashable {
                 ?? ChatPreview(generation: event.generation)
             guard (try? preview.apply(event)) == true else { return }
             previews[chat.runID] = preview
-            if preview.terminal { refreshHistory(); context.refresh(.sessions) }
         case .event_tool_start, .event_tool_result:
             let payload = event.push.payload
             guard payload?["session_id"]?.string == session, let id = payload?["tool_call_id"]?.string,
