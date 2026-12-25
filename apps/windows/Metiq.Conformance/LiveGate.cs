@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -22,6 +21,7 @@ internal static class LiveGate
         string[] scopes = ["operator.read", "operator.write", "operator.approvals"];
         try
         {
+            var relay = new ReplayRelay();
             await using var fixture = await LoopbackServer.StartAsync(async ctx =>
             {
                 if (ctx.Request.Path == "/v1/chat/completions")
@@ -37,20 +37,7 @@ internal static class LiveGate
                 }
                 if (!ctx.WebSockets.IsWebSocketRequest) { ctx.Response.StatusCode = 404; return; }
                 using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
-                try
-                {
-                    while (!cancel.IsCancellationRequested)
-                    {
-                        var (frame, _) = await LoopbackServer.Read(ws, cancel);
-                        if (frame.ValueKind == JsonValueKind.Undefined) break;
-                        var parts = frame.EnumerateArray().ToArray();
-                        if (parts[0].GetString() == "REQ")
-                            await LoopbackServer.Send(ws, new object[] { "EOSE", parts[1] }, cancel);
-                        else if (parts[0].GetString() == "EVENT")
-                            await LoopbackServer.Send(ws, new object[] { "OK", parts[1].GetProperty("id"), true, "" }, cancel);
-                    }
-                }
-                catch (Exception e) when (e is WebSocketException or OperationCanceledException) { }
+                await relay.RunAsync(ws, cancel);
             }, cancel);
 
             var boot = Path.Combine(root, "bootstrap.json");
@@ -160,6 +147,7 @@ internal static class LiveGate
                 await fresh.SubscribeAsync(events, cancel);
                 var approvals = await fresh.CallAsync("exec.approval.list", new { }, cancel);
                 Check.That(Gateway.Valid("ApprovalListResult", approvals), "invalid approval snapshot");
+                Console.WriteLine("Live stage: read durable session history");
                 var history = await fresh.CallAsync("chat.history", new { sessionKey = session }, cancel);
                 Check.That(new HistoryCheckpoint(session).Accept(history).Entries.GetArrayLength() != 0, "empty history");
                 Task<Gateway> Dial(string field, string secret, string[] grant) =>
