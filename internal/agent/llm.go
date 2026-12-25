@@ -119,6 +119,7 @@ type ResponseFormatConfig struct {
 
 // ChatOptions configures a single LLM API call.
 type ChatOptions struct {
+	setupProbe     bool // bounded single request, without SDK retries
 	MaxTokens      int
 	ThinkingBudget int
 	Reasoning      ReasoningPolicy

@@ -111,6 +111,7 @@ const (
 	MethodSessionVisibilitySet               = "session.visibility.set"
 	MethodSessionMembersList                 = "session.members.list"
 	MethodDiagnosticsCapabilities            = "diagnostics.capabilities"
+	MethodDiagnosticsDoctor                  = "diagnostics.doctor"
 	MethodChatSteerNow                       = "chat.steerNow"
 	MethodChatPendingInputsOwn               = "chat.pendingInputs.own"
 	MethodChatPendingInputsDismiss           = "chat.pendingInputs.dismiss"

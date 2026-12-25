@@ -310,6 +310,8 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 	switch method {
 	case methods.MethodSupportedMethods:
 		return nostruntime.ControlRPCResult{Result: supportedMethods(cfg)}, nil
+	case methods.MethodDiagnosticsDoctor:
+		return h.handleDoctorRPC(ctx, in, cfg)
 	case methods.MethodDiagnosticsCapabilities:
 		return handleDiagnosticsCapabilities(in.Params)
 	case methods.MethodHealth:

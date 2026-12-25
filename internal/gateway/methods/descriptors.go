@@ -50,7 +50,7 @@ func MethodDescriptor(name string) protocol.MethodDescriptor {
 	if startupUnavailableMethods[name] {
 		d.Startup = protocol.MethodStartupUnavailableUntilSidecars
 	}
-	d.Observation = name == MethodDeviceScopesWaitUpgrade || name == MethodSessionsCompanionAsk
+	d.Observation = name == MethodDeviceScopesWaitUpgrade || name == MethodSessionsCompanionAsk || name == MethodSetupVerify
 	if controlPlaneWriteMethods[name] || name == MethodDeviceScopesRequestUpgrade || name == MethodDevicePairCode {
 		d.ControlPlaneWrite = true
 	}
@@ -158,6 +158,7 @@ var exactMethodScopes = map[string]string{
 	MethodSessionsSteerTarget:          protocol.MethodScopeOperatorWrite,
 	MethodSessionsSteerActive:          protocol.MethodScopeOperatorWrite,
 	MethodDiagnosticsCapabilities:      protocol.MethodScopeOperatorRead,
+	MethodDiagnosticsDoctor:            protocol.MethodScopeOperatorAdmin,
 	MethodHealth:                       protocol.MethodScopeOperatorRead,
 	// setup.* performs its own fail-closed local-WS setup-token admission. Read
 	// scope lets a pre-identity WebSocket reach that stronger bootstrap gate.

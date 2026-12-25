@@ -126,13 +126,10 @@ func WriteConfigFile(path string, doc state.ConfigDoc) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close config temp file: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("rename config temp file: %w", err)
+	if err := ReplaceSyncedFile(tmpPath, path); err != nil {
+		return fmt.Errorf("commit config file: %w", err)
 	}
 	cleanup = false
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("sync config directory: %w", err)
-	}
 	return nil
 }
 
@@ -185,15 +182,6 @@ func ConfigFileModTime(path string) time.Time {
 		return time.Time{}
 	}
 	return info.ModTime()
-}
-
-func syncDir(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
 }
 
 func parseConfigDurationMS(raw any) (int, bool) {

@@ -21,6 +21,7 @@ import (
 	nostr "fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip19"
 
+	"metiq/internal/agent"
 	"metiq/internal/config"
 	"metiq/internal/gateway/methods"
 	"metiq/internal/nostr/relaypool"
@@ -54,12 +55,13 @@ type onboardingCheck struct {
 }
 
 type onboardingVerification struct {
-	Revision          string            `json:"revision"`
-	Ready             bool              `json:"ready"`
-	Checks            []onboardingCheck `json:"checks"`
-	NIP65EventID      string            `json:"nip65_event_id,omitempty"`
-	CapabilityEventID string            `json:"capability_event_id,omitempty"`
-	VerifiedAt        int64             `json:"verified_at,omitempty"`
+	Revision          string                            `json:"revision"`
+	Ready             bool                              `json:"ready"`
+	Checks            []onboardingCheck                 `json:"checks"`
+	NIP65EventID      string                            `json:"nip65_event_id,omitempty"`
+	CapabilityEventID string                            `json:"capability_event_id,omitempty"`
+	VerifiedAt        int64                             `json:"verified_at,omitempty"`
+	ProviderCheck     *methods.SetupProviderCheckResult `json:"provider_check,omitempty"`
 }
 
 type onboardingState struct {
@@ -76,21 +78,24 @@ type onboardingState struct {
 }
 
 type onboardingServiceOptions struct {
-	BootstrapPath     string
-	ConfigPath        string
-	StatePath         string
-	Bootstrap         config.BootstrapConfig
-	Config            state.ConfigDoc
-	IdentityCommitted bool
-	TokenLogger       func(string)
-	ProbeRelay        func(context.Context, string) nostruntime.RelayHealthResult
-	ResolveSigner     func(context.Context, config.BootstrapConfig) (nostr.Keyer, error)
-	PublishNIP65      func(context.Context, *relaypool.Pool, nostr.Keyer, []string, []string, []string) (string, error)
-	PublishAdvert     func(context.Context, *relaypool.Pool, nostr.Keyer, []string, nostruntime.FIPSOverlayAdvert) (string, error)
+	BootstrapPath      string
+	ConfigPath         string
+	StatePath          string
+	Bootstrap          config.BootstrapConfig
+	Config             state.ConfigDoc
+	IdentityCommitted  bool
+	DesktopHandoff     bool // only set by first-run startup while holding the daemon state lock
+	TokenLogger        func(string)
+	BuildProviderProbe func(string, agent.ProviderOverride) (agent.ChatProvider, error)
+	ProbeRelay         func(context.Context, string) nostruntime.RelayHealthResult
+	ResolveSigner      func(context.Context, config.BootstrapConfig) (nostr.Keyer, error)
+	PublishNIP65       func(context.Context, *relaypool.Pool, nostr.Keyer, []string, []string, []string) (string, error)
+	PublishAdvert      func(context.Context, *relaypool.Pool, nostr.Keyer, []string, nostruntime.FIPSOverlayAdvert) (string, error)
 }
 
 type onboardingService struct {
 	mu        sync.Mutex
+	verifyMu  sync.Mutex
 	opts      onboardingServiceOptions
 	state     onboardingState
 	bootstrap config.BootstrapConfig
@@ -110,6 +115,9 @@ func openOnboardingService(opts onboardingServiceOptions) (*onboardingService, s
 	}
 	if opts.TokenLogger == nil {
 		opts.TokenLogger = func(token string) { log.Printf("METIQ FIRST-RUN SETUP TOKEN: %s", token) }
+	}
+	if opts.BuildProviderProbe == nil {
+		opts.BuildProviderProbe = agent.BuildSetupProbe
 	}
 	if opts.ProbeRelay == nil {
 		opts.ProbeRelay = nostruntime.ProbeRelayREQ
@@ -169,9 +177,10 @@ func openOnboardingService(opts onboardingServiceOptions) (*onboardingService, s
 		if svc.state.TokenHash == "" || svc.state.TokenSalt == "" {
 			return nil, "", fmt.Errorf("incomplete onboarding token verifier")
 		}
-		return svc, "", nil
-	}
-	if !created {
+		if !opts.DesktopHandoff {
+			return svc, "", nil
+		}
+	} else if !created {
 		return nil, "", fmt.Errorf("existing unsealed onboarding state has no token verifier")
 	}
 	tokenBytes := make([]byte, 32)
@@ -188,7 +197,9 @@ func openOnboardingService(opts onboardingServiceOptions) (*onboardingService, s
 	if err := svc.persistLocked(); err != nil {
 		return nil, "", err
 	}
-	opts.TokenLogger(token)
+	if !opts.DesktopHandoff {
+		opts.TokenLogger(token)
+	}
 	return svc, token, nil
 }
 
@@ -240,6 +251,9 @@ func (s *onboardingService) detectLocked() map[string]any {
 	}
 	if s.state.Prepared != nil {
 		out["revision"] = s.state.Prepared.Revision
+		if v := s.state.Verification; v != nil && v.Revision == s.state.Prepared.Revision && v.ProviderCheck != nil {
+			out["providerCheck"] = v.ProviderCheck
+		}
 	}
 	return out
 }
@@ -345,20 +359,66 @@ func (s *onboardingService) Prepare(req methods.SetupPrepareStartRequest) (map[s
 	return map[string]any{"ok": true, "revision": prepared.Revision, "resumed": resumed}, nil
 }
 
-func (s *onboardingService) Verify(ctx context.Context, token string) (map[string]any, error) {
+func (s *onboardingService) verify(ctx context.Context, token string, live bool) (map[string]any, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.authorizeLocked(token); err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
 	if s.state.Identity == nil || s.state.Prepared == nil {
+		s.mu.Unlock()
 		return nil, fmt.Errorf("setup.verify: identity and preparation are required")
 	}
-	if v := s.state.Verification; v != nil && v.Ready && v.Revision == s.state.Prepared.Revision {
-		return verificationPayload(v, true), nil
+	if !s.verifyMu.TryLock() {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("setup.verify: a verification is already pending")
+	}
+	defer s.verifyMu.Unlock()
+	prepared, identity := s.state.Prepared, s.state.Identity
+	bootstrap := s.pendingBootstrapLocked()
+	previous := s.state.Verification
+	resumed := previous != nil && previous.Ready && previous.Revision == prepared.Revision
+	s.mu.Unlock()
+
+	var verification onboardingVerification
+	if resumed {
+		verification = *previous
+	} else {
+		verification = s.verifyReadiness(ctx, prepared, identity.PublicKey, bootstrap)
+	}
+	if live && (verification.ProviderCheck == nil || verification.ProviderCheck.Status != "passed") {
+		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		verification.ProviderCheck = s.verifyProvider(checkCtx, prepared)
+		cancel()
 	}
 
-	prepared := s.state.Prepared
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if live && ctx.Err() != nil {
+		verification.ProviderCheck = &methods.SetupProviderCheckResult{Status: "failed", Code: "cancelled", Revision: prepared.Revision}
+		// A disconnected request is not an activation grant. Keep the prior
+		// durable verification (if any) rather than persisting a partial run.
+		return verificationPayload(&verification, resumed, true), nil
+	}
+	if s.state.Sealed || prepared != s.state.Prepared || identity != s.state.Identity {
+		return nil, fmt.Errorf("setup.verify: preparation changed during verification")
+	}
+	if !resumed || verification.ProviderCheck != previous.ProviderCheck {
+		old := s.state
+		if verification.Ready {
+			s.state.Phase = "verified"
+		}
+		s.state.Verification = &verification
+		s.state.UpdatedAt = time.Now().Unix()
+		if err := s.persistLocked(); err != nil {
+			s.state = old
+			return nil, err
+		}
+	}
+	return verificationPayload(&verification, resumed, live), nil
+}
+
+func (s *onboardingService) verifyReadiness(ctx context.Context, prepared *onboardingPrepared, publicKey string, bootstrap config.BootstrapConfig) onboardingVerification {
 	checks := make([]onboardingCheck, 0, 4)
 	allRelays := mergeOnboardingRelays(prepared.ReadRelays, prepared.WriteRelays)
 	relayDetails := make([]map[string]any, len(allRelays))
@@ -385,7 +445,6 @@ func (s *onboardingService) Verify(ctx context.Context, token string) (map[strin
 	}
 	checks = append(checks, onboardingCheck{Name: "relays_reachable", OK: relayOK, Details: map[string]any{"relays": relayDetails}})
 
-	bootstrap := s.pendingBootstrapLocked()
 	keyer, signerErr := s.opts.ResolveSigner(ctx, bootstrap)
 	signerOK := signerErr == nil
 	if signerOK {
@@ -393,7 +452,7 @@ func (s *onboardingService) Verify(ctx context.Context, token string) (map[strin
 		signerErr = keyer.SignEvent(ctx, &event)
 		signerOK = signerErr == nil && event.CheckID() && event.VerifySignature()
 	}
-	signerDetails := map[string]any{"public_key": s.state.Identity.PublicKey}
+	signerDetails := map[string]any{"public_key": publicKey}
 	if signerErr != nil {
 		signerDetails["error"] = signerErr.Error()
 	}
@@ -438,21 +497,15 @@ func (s *onboardingService) Verify(ctx context.Context, token string) (map[strin
 	checks = append(checks, onboardingCheck{Name: "provider_auth", OK: providerOK, Details: map[string]any{"providers": providerDetails}})
 
 	ready := relayOK && signerOK && publishOK && providerOK
-	verification := &onboardingVerification{Revision: prepared.Revision, Ready: ready, Checks: checks, NIP65EventID: nip65ID, CapabilityEventID: advertID}
+	verification := onboardingVerification{Revision: prepared.Revision, Ready: ready, Checks: checks, NIP65EventID: nip65ID, CapabilityEventID: advertID}
 	if ready {
 		verification.VerifiedAt = time.Now().Unix()
-		s.state.Phase = "verified"
 	}
-	s.state.Verification = verification
-	s.state.UpdatedAt = time.Now().Unix()
-	if err := s.persistLocked(); err != nil {
-		return nil, err
-	}
-	return verificationPayload(verification, false), nil
+	return verification
 }
 
-func verificationPayload(v *onboardingVerification, resumed bool) map[string]any {
-	return map[string]any{
+func verificationPayload(v *onboardingVerification, resumed, live bool) map[string]any {
+	out := map[string]any{
 		"ready":               v.Ready,
 		"revision":            v.Revision,
 		"checks":              v.Checks,
@@ -460,6 +513,11 @@ func verificationPayload(v *onboardingVerification, resumed bool) map[string]any
 		"capability_event_id": v.CapabilityEventID,
 		"resumed":             resumed,
 	}
+	if live {
+		out["providerCheck"] = v.ProviderCheck
+		out["ready"] = v.Ready && v.ProviderCheck.Status == "passed"
+	}
+	return out
 }
 
 func (s *onboardingService) Activate(token string) (map[string]any, error) {
@@ -468,6 +526,10 @@ func (s *onboardingService) Activate(token string) (map[string]any, error) {
 	if err := s.authorizeLocked(token); err != nil {
 		return nil, err
 	}
+	if !s.verifyMu.TryLock() {
+		return nil, fmt.Errorf("setup.activate: verification is still pending")
+	}
+	defer s.verifyMu.Unlock()
 	if s.state.Identity == nil || s.state.Prepared == nil || s.state.Verification == nil || !s.state.Verification.Ready || s.state.Verification.Revision != s.state.Prepared.Revision {
 		return nil, fmt.Errorf("setup.activate: current preparation has not passed verification")
 	}
@@ -614,15 +676,7 @@ func writeJSONAtomic0600(path string, value any) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err == nil {
-		err = dir.Sync()
-		_ = dir.Close()
-	}
-	return err
+	return config.ReplaceSyncedFile(tmpPath, path)
 }
 
 func onboardingRevision(prepared *onboardingPrepared) string {

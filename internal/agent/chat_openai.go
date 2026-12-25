@@ -97,6 +97,13 @@ func (p *OpenAIChatProviderChat) Chat(ctx context.Context, messages []LLMMessage
 		Messages: sdkMsgs,
 	}
 	applyRequiredChatMaxTokens(&params, p.requireLegacyMaxTokens, opts.MaxTokens)
+	if opts.setupProbe && !p.requireLegacyMaxTokens {
+		if officialOpenAIBase(baseURL) {
+			params.MaxCompletionTokens = openai.Int(int64(opts.MaxTokens))
+		} else {
+			params.MaxTokens = openai.Int(int64(opts.MaxTokens))
+		}
+	}
 	if err := applyOpenAIChatReasoning(baseURL, &params, opts); err != nil {
 		return nil, err
 	}
@@ -114,6 +121,9 @@ func (p *OpenAIChatProviderChat) Chat(ctx context.Context, messages []LLMMessage
 	// on OpenAI-compatible chat completions; vLLM prefix caching is layout-only
 	// and intentionally sends no unsupported request field.
 	var extraOpts []option.RequestOption
+	if opts.setupProbe {
+		extraOpts = append(extraOpts, option.WithMaxRetries(0))
+	}
 	extraOpts = append(extraOpts, openAIResponseFormatOptions(opts.ResponseFormat)...)
 	if profile := p.PromptCacheProfile(); profile.Enabled && profile.SendLlamaCachePrompt {
 		extraOpts = append(extraOpts, option.WithJSONSet("cache_prompt", true))

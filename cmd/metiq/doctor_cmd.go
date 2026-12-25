@@ -3,7 +3,9 @@ package main
 import (
 	"flag"
 	"fmt"
-	"os"
+
+	"metiq/internal/config"
+	"metiq/internal/diagnostics"
 )
 
 // ─── doctor ───────────────────────────────────────────────────────────────────
@@ -42,12 +44,10 @@ func runDoctor(args []string) error {
 
 	// Check: bootstrap file exists.
 	if bootstrapPath == "" {
-		if home, err2 := os.UserHomeDir(); err2 == nil {
-			bootstrapPath = home + "/.config/metiq/bootstrap.json"
-		}
+		bootstrapPath, _ = config.DefaultBootstrapPath()
 	}
 	if bootstrapPath != "" {
-		if _, err2 := os.Stat(bootstrapPath); err2 == nil {
+		if diagnostics.BootstrapFile(bootstrapPath).Status == diagnostics.Pass {
 			checks = append(checks, check{"bootstrap file", true, bootstrapPath})
 		} else {
 			checks = append(checks, check{"bootstrap file", false, "not found at " + bootstrapPath})
@@ -60,10 +60,10 @@ func runDoctor(args []string) error {
 			if index, ok := result["index"].(map[string]any); ok {
 				docs := floatFieldAny(index, "entry_count")
 				sessions := floatFieldAny(index, "session_count")
-				checks = append(checks, check{"memory index", true, fmt.Sprintf("%.0f docs / %.0f sessions", docs, sessions)})
+				checks = append(checks, check{"memory index", true, diagnostics.MemoryIndex(docs, &sessions).Message})
 			} else {
 				docs := floatFieldAny(result, "doc_count")
-				checks = append(checks, check{"memory index", true, fmt.Sprintf("%.0f docs", docs)})
+				checks = append(checks, check{"memory index", true, diagnostics.MemoryIndex(docs, nil).Message})
 			}
 		}
 	}
@@ -72,8 +72,8 @@ func runDoctor(args []string) error {
 	if cl != nil {
 		if result, err := cl.get("/status"); err == nil {
 			if relays, ok := result["relays"].([]any); ok {
-				checks = append(checks, check{"relay config", len(relays) > 0,
-					fmt.Sprintf("%d relay(s) configured", len(relays))})
+				c := diagnostics.RelayConfig(len(relays))
+				checks = append(checks, check{"relay config", c.Status == diagnostics.Pass, c.Message})
 			}
 		}
 	}

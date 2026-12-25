@@ -9,13 +9,40 @@ import (
 	"metiq/internal/store/state"
 )
 
-// SetupTokenRequest is shared by setup.detect, setup.verify, and setup.activate.
+// SetupTokenRequest is shared by setup.detect and setup.activate.
 type SetupTokenRequest struct {
 	SetupToken string `json:"setup_token"`
 }
 
 func DecodeSetupTokenParams(params json.RawMessage) (SetupTokenRequest, error) {
 	return decodeMethodParams[SetupTokenRequest](params)
+}
+
+// SetupVerifyRequest opts into an attended, billable live completion only
+// when the caller sends providerCheck: "live".
+type SetupVerifyRequest struct {
+	SetupToken    string `json:"setup_token"`
+	ProviderCheck string `json:"providerCheck,omitempty"`
+}
+
+type SetupProviderCheckResult struct {
+	Status   string `json:"status"`
+	Code     string `json:"code,omitempty"`
+	Revision string `json:"revision"`
+}
+
+func DecodeSetupVerifyParams(params json.RawMessage) (SetupVerifyRequest, error) {
+	wire, err := decodeMethodParams[struct {
+		SetupTokenRequest
+		ProviderCheck json.RawMessage `json:"providerCheck"`
+	}](params)
+	r := SetupVerifyRequest{SetupToken: wire.SetupToken}
+	if err == nil && wire.ProviderCheck != nil {
+		if json.Unmarshal(wire.ProviderCheck, &r.ProviderCheck) != nil || r.ProviderCheck != "live" {
+			return r, fmt.Errorf("providerCheck must be live when supplied")
+		}
+	}
+	return r, err
 }
 
 // SetupAuthStartRequest provisions one Metiq Nostr identity. Mode is one of
