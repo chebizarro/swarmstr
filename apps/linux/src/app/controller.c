@@ -1,4 +1,5 @@
 #include "desktop-outbox.h"
+#include "desktop-pending-edits.h"
 #include "desktop-storage-lifecycle.h"
 #include "desktop-snapshots.h"
 #include <sqlite3.h>
@@ -29,7 +30,8 @@ static const char * const surface_event_features[] = {
     METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_FEATURE_daemon_health, METIQ_DESKTOP_FEATURE_typed_settings_read,
     METIQ_DESKTOP_FEATURE_tool_activity, METIQ_DESKTOP_FEATURE_reasoning,
     METIQ_DESKTOP_FEATURE_plugin_approvals, METIQ_DESKTOP_FEATURE_operator_input,
-    METIQ_DESKTOP_FEATURE_mcp_app_read, NULL
+    METIQ_DESKTOP_FEATURE_mcp_app_read, METIQ_DESKTOP_FEATURE_task_read, METIQ_DESKTOP_FEATURE_plan_read,
+    METIQ_DESKTOP_FEATURE_board_read, METIQ_DESKTOP_FEATURE_task_suggestions, NULL
 };
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
@@ -357,7 +359,7 @@ typedef struct {
     OutboxJob *job;
     const char *method;
     json_t *params, *reply;
-    gboolean done, not_written;
+    gboolean done, not_written, edit;
     GMutex mutex;
     GCond ready;
 } OutboxRPC;
@@ -392,7 +394,7 @@ static void outbox_rpc_result(GObject *source, GAsyncResult *res, gpointer data)
     OutboxRPC *rpc = data;
     g_autoptr(GError) error = NULL;
     g_autoptr(json_t) envelope = metiq_client_call_finish(METIQ_CLIENT(source), res, &error);
-    json_t *reply = json_is_true(json_object_get(envelope, "ok")) ?
+    json_t *reply = rpc->edit ? envelope : json_is_true(json_object_get(envelope, "ok")) ?
         json_object_get(envelope, "payload") : NULL;
     outbox_rpc_settle(rpc, json_incref(reply), FALSE);
 }
@@ -402,7 +404,9 @@ static gboolean outbox_rpc_main(gpointer data)
     OutboxRPC *rpc = data;
     AppController *c = rpc->job->controller;
     if (!current(c, rpc->job->fence, FALSE) || !c->client || c->state != APP_READY ||
-        !app_controller_uses_outbox(c) || c->restart_barrier.paused) {
+        (rpc->edit ? !app_controller_offline_storage(c) ||
+            app_surface_gate(c, app_surface_feature(METIQ_DESKTOP_FEATURE_task_edit)) != SURFACE_OK :
+            !app_controller_uses_outbox(c)) || c->restart_barrier.paused) {
         outbox_rpc_settle(rpc, NULL, TRUE);
         return G_SOURCE_REMOVE;
     }
@@ -411,10 +415,9 @@ static gboolean outbox_rpc_main(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-static json_t *outbox_rpc(const char *method, json_t *params, gboolean *not_written, gpointer data)
+static json_t *storage_rpc(OutboxJob *job, const char *method, json_t *params, gboolean *not_written, gboolean edit)
 {
-    OutboxJob *job = data;
-    OutboxRPC rpc = {.job = job, .method = method, .params = params};
+    OutboxRPC rpc = {.job = job, .method = method, .params = params, .edit = edit};
     g_mutex_init(&rpc.mutex);
     g_cond_init(&rpc.ready);
     GSource *source = g_idle_source_new();
@@ -428,6 +431,95 @@ static json_t *outbox_rpc(const char *method, json_t *params, gboolean *not_writ
     g_mutex_clear(&rpc.mutex);
     *not_written = rpc.not_written;
     return rpc.reply;
+}
+
+static json_t *outbox_rpc(const char *method, json_t *params, gboolean *not_written, gpointer data)
+{
+    return storage_rpc(data, method, params, not_written, FALSE);
+}
+
+static json_t *task_edit_rpc(const char *method, const json_t *params, gpointer data)
+{
+    gboolean not_written = FALSE;
+    return storage_rpc(data, method, (json_t *)params, &not_written, TRUE);
+}
+
+typedef struct {
+    OutboxJob *binding;
+    json_t *task, *changes;
+    SurfaceReply reply;
+    gpointer user;
+    MetiqPendingEditState outcome;
+} TaskEditJob;
+
+static void task_edit_free(gpointer data)
+{
+    TaskEditJob *job = data;
+    outbox_job_free(job->binding);
+    json_decref(job->task);
+    json_decref(job->changes);
+    g_free(job);
+}
+
+static void task_edit_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointer data, GCancellable *cancel G_GNUC_UNUSED)
+{
+    TaskEditJob *job = data;
+    OutboxJob *owner = job->binding;
+    MetiqDesktopStore *store = NULL;
+    int rc = metiq_storage_open(owner->profile, owner->device, TRUE, NULL, &store);
+    MetiqCacheBinding binding = {app_string(owner->profile, "id"), app_string(owner->profile, "credential_ref"),
+        owner->device, "operator"};
+    g_autoptr(MetiqPendingEdit) saved = NULL;
+    gint64 now = g_get_real_time() / 1000;
+    if (!rc) rc = metiq_pending_edit_save(store, &binding, app_string(job->task, "task_id"),
+        json_object_get(job->task, "revision"), job->task, job->changes, NULL, now, &saved);
+    if (!rc) rc = metiq_pending_edit_submit(store, &binding, saved, now, task_edit_rpc, owner, &job->outcome, NULL);
+    metiq_desktop_store_close(&store);
+    g_task_return_int(task, rc);
+}
+
+static void task_edit_done(GObject *source G_GNUC_UNUSED, GAsyncResult *result, gpointer data)
+{
+    AppController *c = data;
+    TaskEditJob *job = g_task_get_task_data(G_TASK(result));
+    int rc = g_task_propagate_int(G_TASK(result), NULL);
+    SurfaceStatus status = !current(c, job->binding->fence, FALSE) ? SURFACE_STALE :
+        rc ? SURFACE_FAILED : job->outcome == METIQ_EDIT_APPLIED ? SURFACE_OK :
+        job->outcome == METIQ_EDIT_CONFLICT ? SURFACE_CONFLICT : SURFACE_REJECTED;
+    c->cache_running = FALSE;
+    job->reply(status, NULL, job->user);
+    c->pending--;
+    run_storage(c);
+    delete_when_drained(c);
+    finished(c);
+}
+
+void app_controller_save_task(AppController *c, json_t *task, json_t *changes, SurfaceReply reply, gpointer user)
+{
+    const MetiqDesktopFeatureRule *feature = app_surface_feature(METIQ_DESKTOP_FEATURE_task_edit);
+    SurfaceStatus gate = app_surface_gate(c, feature);
+    const char *id = app_string(task, "task_id");
+    json_t *revision = json_object_get(task, "revision");
+    if (gate != SURFACE_OK || !id || !json_is_integer(revision) || c->state != APP_READY) {
+        reply(gate == SURFACE_OK ? SURFACE_UNAVAILABLE : gate, NULL, user);
+        return;
+    }
+    if (!app_controller_offline_storage(c)) {
+        g_autoptr(json_t) params = json_pack("{s:s,s:O,s:O}", "task_id", id, "expected_revision", revision, "changes", changes);
+        app_surface_call(c, feature, METIQ_DESKTOP_METHOD_tasks_update, params, reply, user);
+        return;
+    }
+    const char *device = c->client ? metiq_client_paired_device_id(c->client) : NULL;
+    if (!device) { reply(SURFACE_UNAVAILABLE, NULL, user); return; }
+    OutboxJob *owner = g_new0(OutboxJob, 1);
+    *owner = (OutboxJob){.controller = c, .fence = c->fence, .profile = json_incref(c->profile),
+        .main = g_main_context_ref_thread_default(), .device = g_strdup(device)};
+    TaskEditJob *job = g_new0(TaskEditJob, 1);
+    *job = (TaskEditJob){owner, json_incref(task), json_incref(changes), reply, user, METIQ_EDIT_DRAFT};
+    c->pending++;
+    g_autoptr(GTask) pending = g_task_new(NULL, NULL, task_edit_done, c);
+    g_task_set_task_data(pending, job, task_edit_free);
+    queue_storage(c, pending, task_edit_worker);
 }
 
 static void outbox_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointer data, GCancellable *cancel G_GNUC_UNUSED)
@@ -1189,6 +1281,8 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
     else if (g_str_has_prefix(name, "channel.pairing.")) invalidate(c, SENDERS);
     else if (!strcmp(name, "device.pair.changed")) invalidate(c, DEVICES);
     else if (g_str_has_prefix(name, "node.pair.")) invalidate(c, NODES);
+    else if (!strcmp(name, METIQ_DESKTOP_EVENT_task) || !strcmp(name, METIQ_DESKTOP_EVENT_task_suggestion) ||
+             !strcmp(name, METIQ_DESKTOP_EVENT_board_changed)) change(c, APP_TASKS_CHANGED, name);
     else if (!strcmp(name, METIQ_DESKTOP_EVENT_config_updated)) change(c, APP_CONFIG_CHANGED, NULL);
     else if (!strcmp(name, METIQ_DESKTOP_EVENT_cron_tick) || !strcmp(name, METIQ_DESKTOP_EVENT_cron_result))
         change(c, APP_ROUTINES_CHANGED, NULL);

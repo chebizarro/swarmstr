@@ -1,7 +1,7 @@
 app_ui = import('gnome').compile_resources('metiq-ui', '../../data/metiq.gresource.xml',
   source_dir: '../../data')
 app_sources = files('controller.c', 'trust.c', 'desktop-snapshots.c')
-management_sources = files('surfaces/management.c', 'surfaces/management-data.c')
+management_sources = files('surfaces/management.c', 'surfaces/management-data.c', 'surfaces/tasks.c')
 capability_sources = files('surfaces/capabilities.c', 'surfaces/mcp-apps.c')
 settings_sources = files('surfaces/settings.c')
 service_sources = files('service-controller.c')
@@ -121,7 +121,7 @@ if get_option('relay_chat').enabled()
 endif
 
 if host_machine.system() == 'linux' and dbus_session.found() and find_program('gnome-keyring-daemon', required: false).found()
-  store_test = executable('metiq-desktop-store-test', '../../tests/desktop-store.c', 'desktop-outbox.c', 'desktop-storage-lifecycle.c', 'desktop-pending-edits.c', app_sources,
+  store_test = executable('metiq-desktop-store-test', '../../tests/desktop-store.c', store_sources, app_sources,
     dependencies: [client_dep, sqlcipher, secret])
   test('SQLCipher desktop store', find_program('sh'),
     args: files('../../tests/isolated-signer.sh') + [dbus_session.full_path(), store_test, 'vault'])

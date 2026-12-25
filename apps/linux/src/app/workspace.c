@@ -7,6 +7,7 @@
 #include "surfaces/connections.h"
 #include "surfaces/capabilities.h"
 #include "surfaces/management.h"
+#include "surfaces/tasks.h"
 #include "surfaces/settings.h"
 #include "surfaces/tenancy.h"
 #include "surfaces/inbox-extras.h"
@@ -1045,6 +1046,7 @@ static void navigate(WorkspaceWindow *w, const char *route, gboolean show_detail
             if (w->route) {
                 GtkWidget *old = gtk_stack_get_child_by_name(pages, w->route);
                 management_bind(g_object_get_data(G_OBJECT(old), "management"), NULL, APP_STATE);
+                tasks_page_bind(g_object_get_data(G_OBJECT(old), "tasks-page"), NULL, APP_STATE);
                 if (old == w->capabilities) capabilities_bind(old, NULL);
             }
             w->epoch++;
@@ -1065,6 +1067,7 @@ static void navigate(WorkspaceWindow *w, const char *route, gboolean show_detail
         section_summary(w);
         GtkWidget *page = gtk_stack_get_child_by_name(pages, w->route);
         management_bind(g_object_get_data(G_OBJECT(page), "management"), controller(w), APP_STATE);
+        tasks_page_bind(g_object_get_data(G_OBJECT(page), "tasks-page"), controller(w), APP_STATE);
         settings_bind(g_object_get_data(G_OBJECT(page), "settings-page"), controller(w), FALSE);
         if (show_detail)
             adw_navigation_split_view_set_show_content(ADW_NAVIGATION_SPLIT_VIEW(UI(w, "split")), TRUE);
@@ -1138,6 +1141,12 @@ static void make_sections(WorkspaceWindow *w)
             gtk_label_set_selectable(GTK_LABEL(summary), TRUE);
             gtk_box_append(GTK_BOX(box), summary);
             g_object_set_data(G_OBJECT(scroll), "summary", summary);
+            if (!strcmp(route, METIQ_DESKTOP_ROUTE_tasks)) {
+                gtk_widget_set_visible(summary, FALSE);
+                GtkWidget *tasks = tasks_page_new();
+                gtk_box_append(GTK_BOX(box), tasks);
+                g_object_set_data(G_OBJECT(scroll), "tasks-page", tasks);
+            }
             GtkWidget *management = management_page(route);
             if (management) {
                 gtk_box_append(GTK_BOX(box), management);
@@ -1672,9 +1681,10 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
     if (which == APP_MCP_APPS && w->route && !strcmp(w->route, METIQ_DESKTOP_ROUTE_capabilities))
         capabilities_bind(w->capabilities, c);
     if (which == APP_STATE || which == APP_INBOX_CHANGED) inbox_extras_bind(UI(w, "inbox_extras"), c, which);
-    if (w->route && (which == APP_STATE || which == APP_ROUTINES_CHANGED || which == APP_HEALTH_CHANGED)) {
+    if (w->route && (which == APP_STATE || which == APP_ROUTINES_CHANGED || which == APP_HEALTH_CHANGED || which == APP_TASKS_CHANGED)) {
         GtkWidget *page = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), w->route);
         management_bind(g_object_get_data(G_OBJECT(page), "management"), c, which);
+        tasks_page_bind(g_object_get_data(G_OBJECT(page), "tasks-page"), c, which);
     }
     if (which == APP_STATE || which == APP_CONFIG_CHANGED) {
         GtkWidget *settings = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), METIQ_DESKTOP_ROUTE_settings);
