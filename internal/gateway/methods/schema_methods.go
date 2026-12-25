@@ -153,6 +153,7 @@ const (
 	MethodConfigPatch                        = "config.patch"
 	MethodConfigDesktopSchema                = "config.desktopSchema"
 	MethodConfigDesktopGet                   = "config.desktopGet"
+	MethodConfigDesktopPatch                 = "config.desktopPatch"
 	MethodConfigSchema                       = "config.schema"
 	MethodConfigSchemaLookup                 = "config.schema.lookup"
 	MethodSecurityAudit                      = "security.audit"

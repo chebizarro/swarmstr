@@ -60,6 +60,7 @@ func MethodDescriptor(name string) protocol.MethodDescriptor {
 var exactMethodScopes = map[string]string{
 	MethodConfigDesktopSchema:          protocol.MethodScopeOperatorRead,
 	MethodConfigDesktopGet:             protocol.MethodScopeOperatorRead,
+	MethodConfigDesktopPatch:           protocol.MethodScopeOperatorAdmin,
 	MethodTranscriptsList:              protocol.MethodScopeOperatorRead,
 	MethodTranscriptsGet:               protocol.MethodScopeOperatorRead,
 	MethodTranscriptsExport:            protocol.MethodScopeOperatorRead,
@@ -552,6 +553,7 @@ var controlPlaneWriteMethods = map[string]bool{
 	MethodSetupActivate:           true,
 	MethodConfigApply:             true,
 	MethodConfigPatch:             true,
+	MethodConfigDesktopPatch:      true,
 	MethodUpdateRun:               true,
 	MethodPluginsInstall:          true,
 	MethodPluginsUninstall:        true,

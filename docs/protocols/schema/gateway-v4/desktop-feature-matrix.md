@@ -27,7 +27,7 @@ must all be present, and server authorization always wins.
 | overview | daemon-health | health, status | health, shutdown | operator: operator.read | online | unqualified | **blocked** |  |
 | settings | daemon-service |  |  | local | local | local | — |  |
 | overview | deep-links |  |  | local | local | local | — |  |
-| settings | deferred-restart | config.desktopPatch, gateway.restart.preflight, gateway.restart.request |  | operator: operator.admin, operator.read | online | planned | **blocked** |  |
+| settings | deferred-restart | config.desktopPatch, gateway.restart.preflight, gateway.restart.request |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
 | connections | device-management | device.pair.approve, device.pair.list, device.pair.reject, device.pair.remove, device.pair.rename, device.token.revoke, device.token.rotate | device.pair.changed | operator: operator.pairing | online | unqualified | **blocked** |  |
 | connections | device-pair-code | device.pair.code |  | operator: operator.admin | online | baseline | v0.1.0-alpha.11 |  |
 | chat | direct-messages | chat.send, sessions.send |  | operator: operator.write | online | unqualified | **blocked** |  |
@@ -83,7 +83,7 @@ must all be present, and server authorization always wins.
 | tasks | task-read | tasks.get, tasks.list | task | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | tasks | task-suggestions | taskSuggestions.accept, taskSuggestions.dismiss, taskSuggestions.list | task.suggestion | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |
 | chat | tool-activity | events.subscribe | tool.error, tool.progress, tool.result, tool.start | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
-| settings | typed-settings-edit | config.desktopGet, config.desktopPatch, config.desktopSchema | config.updated | operator: operator.read | pending-edit | planned | **blocked** |  |
+| settings | typed-settings-edit | config.desktopGet, config.desktopPatch, config.desktopSchema | config.updated | operator: operator.admin, operator.read | pending-edit | unqualified | **blocked** |  |
 | settings | typed-settings-read | config.desktopGet, config.desktopSchema | config.updated | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | overview | usage | usage.cost, usage.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | settings | user-badge | users.self |  | operator: operator.read | online | unqualified | **blocked** |  |

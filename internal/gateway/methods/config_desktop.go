@@ -1,6 +1,9 @@
 package methods
 
 import (
+	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 
 	"metiq/internal/config"
@@ -71,6 +74,55 @@ func ProjectDesktopConfigSchema(cfg state.ConfigDoc) DesktopConfigSchema {
 		out.Fields = append(out.Fields, field)
 	}
 	return out
+}
+
+// CheckDesktopConfigBase uses the same normalized revision as desktopGet.
+// The caller holds the runtime config commit lock when checking a write.
+func CheckDesktopConfigBase(current state.ConfigDoc, base string) error {
+	if !validDesktopConfigHash(base) {
+		return fmt.Errorf("baseHash must be a lowercase config hash")
+	}
+	if current.Hash() != base {
+		return &PreconditionConflictError{Resource: "config"}
+	}
+	return nil
+}
+
+func ApplyDesktopConfigChanges(cfg state.ConfigDoc, changes []ConfigDesktopChange) (state.ConfigDoc, error) {
+	next := cfg
+	for _, change := range changes {
+		index := slices.IndexFunc(desktopConfigFields, func(f desktopConfigField) bool { return f.Path == change.Path })
+		if index < 0 {
+			return cfg, fmt.Errorf("unknown desktop config path")
+		}
+		field := desktopConfigFields[index]
+		if !field.Editable || field.Sensitive || desktopConfigPathManaged(cfg, field.Path) {
+			return cfg, fmt.Errorf("desktop config field %s is not editable", field.Path)
+		}
+		var value any
+		if json.Unmarshal(change.Value, &value) != nil || !validDesktopConfigValue(field, value) {
+			return cfg, fmt.Errorf("invalid value for desktop config field %s", field.Path)
+		}
+		var err error
+		next, err = ApplyConfigSet(next, field.Path, value)
+		if err != nil {
+			return cfg, err
+		}
+	}
+	return next, nil
+}
+
+func validDesktopConfigValue(field desktopConfigField, value any) bool {
+	switch field.Type {
+	case "bool":
+		_, ok := value.(bool)
+		return ok
+	case "string", "enum":
+		s, ok := value.(string)
+		return ok && !strings.Contains(s, config.RedactedValue) && (field.Type != "enum" || slices.Contains(field.Enum, s))
+	default:
+		return false
+	}
 }
 
 func ProjectDesktopConfig(cfg state.ConfigDoc) DesktopConfigSnapshot {

@@ -2,10 +2,13 @@ package methods
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"metiq/internal/store/state"
+	"slices"
 	"strings"
+
+	"metiq/internal/store/state"
 )
 
 type ListGetRequest struct {
@@ -144,6 +147,91 @@ func (r ConfigPatchRequest) Normalize() (ConfigPatchRequest, error) {
 		return r, fmt.Errorf("patch is required")
 	}
 	return r, nil
+}
+
+const maxDesktopConfigChanges = 32
+
+type ConfigDesktopChange struct {
+	Path  string          `json:"path"`
+	Value json.RawMessage `json:"value"`
+}
+
+type ConfigDesktopPatchRequest struct {
+	BaseHash string                `json:"baseHash"`
+	Changes  []ConfigDesktopChange `json:"changes"`
+	Restart  string                `json:"restart"`
+}
+
+type ConfigDesktopPatchResult struct {
+	OK             bool   `json:"ok"`
+	Hash           string `json:"hash"`
+	RestartPending bool   `json:"restart_pending"`
+}
+
+// decodeExactConfigObject rejects unknown, duplicate and missing members as
+// well as encoding/json's case-insensitive struct-field aliases.
+func decodeExactConfigObject(raw json.RawMessage, keys ...string) (map[string]json.RawMessage, bool) {
+	if !json.Valid(raw) {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if first, err := dec.Token(); err != nil || first != json.Delim('{') {
+		return nil, false
+	}
+	out := make(map[string]json.RawMessage, len(keys))
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		name, ok := token.(string)
+		if !ok || !slices.Contains(keys, name) || out[name] != nil {
+			return nil, false
+		}
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return nil, false
+		}
+		out[name] = value
+	}
+	return out, len(out) == len(keys)
+}
+
+func validDesktopConfigHash(s string) bool {
+	if len(s) != 64 || strings.ToLower(s) != s {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func DecodeConfigDesktopPatchParams(params json.RawMessage) (ConfigDesktopPatchRequest, error) {
+	var req ConfigDesktopPatchRequest
+	obj, ok := decodeExactConfigObject(params, "baseHash", "changes", "restart")
+	if !ok {
+		return req, fmt.Errorf("desktop patch requires exactly baseHash, changes and restart")
+	}
+	if json.Unmarshal(obj["baseHash"], &req.BaseHash) != nil || !validDesktopConfigHash(req.BaseHash) {
+		return req, fmt.Errorf("baseHash must be a lowercase config hash")
+	}
+	if json.Unmarshal(obj["restart"], &req.Restart) != nil || (req.Restart != "defer" && req.Restart != "schedule") {
+		return req, fmt.Errorf("restart must be defer or schedule")
+	}
+	var changes []json.RawMessage
+	if json.Unmarshal(obj["changes"], &changes) != nil || len(changes) == 0 || len(changes) > maxDesktopConfigChanges {
+		return req, fmt.Errorf("changes must contain 1 to %d assignments", maxDesktopConfigChanges)
+	}
+	seen := make(map[string]bool, len(changes))
+	for _, raw := range changes {
+		change, ok := decodeExactConfigObject(raw, "path", "value")
+		var path string
+		if !ok || json.Unmarshal(change["path"], &path) != nil || path == "" || seen[path] {
+			return req, fmt.Errorf("each assignment requires a distinct path and a value")
+		}
+		seen[path] = true
+		req.Changes = append(req.Changes, ConfigDesktopChange{Path: path, Value: change["value"]})
+	}
+	return req, nil
 }
 
 type ConfigDesktopReadRequest struct{}

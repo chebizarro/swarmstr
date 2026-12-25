@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"metiq/internal/config"
 	"metiq/internal/gateway/methods"
+	gatewayws "metiq/internal/gateway/ws"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/policy"
 	securitypkg "metiq/internal/security"
@@ -47,14 +49,16 @@ func (e *configMutationDurabilityError) Unwrap() error {
 }
 
 type configMutationCommitRequest struct {
-	BaseHash           string
-	RestartDelayMS     int
-	ExpectedVersion    int
-	ExpectedVersionSet bool
-	ExpectedEvent      string
-	SkipIfUnchanged    bool
-	BuildNext          func(current state.ConfigDoc) (state.ConfigDoc, error)
-	PrepareNext        func(current, next state.ConfigDoc) (state.ConfigDoc, error)
+	BaseHash             string
+	RestartDelayMS       int
+	ExpectedVersion      int
+	ExpectedVersionSet   bool
+	ExpectedEvent        string
+	SkipIfUnchanged      bool
+	CheckBaseBeforeBuild bool
+	DeferRestart         bool
+	BuildNext            func(current state.ConfigDoc) (state.ConfigDoc, error)
+	PrepareNext          func(current, next state.ConfigDoc) (state.ConfigDoc, error)
 }
 
 type configMutationCommitResult struct {
@@ -79,7 +83,11 @@ func commitRuntimeConfigMutation(ctx context.Context, docsRepo *state.DocsReposi
 	if err != nil {
 		return configMutationCommitResult{}, err
 	}
-	result.RestartPending = scheduleRestartIfNeeded(result.Current, result.Next, req.RestartDelayMS)
+	if req.DeferRestart {
+		result.RestartPending = policy.ConfigChangedNeedsRestart(result.Current, result.Next)
+	} else {
+		result.RestartPending = scheduleRestartIfNeeded(result.Current, result.Next, req.RestartDelayMS)
+	}
 	return result, nil
 }
 
@@ -94,12 +102,19 @@ func commitRuntimeConfigMutationLocked(ctx context.Context, docsRepo *state.Docs
 		}
 	}
 
+	if req.CheckBaseBeforeBuild {
+		if err := methods.CheckDesktopConfigBase(current, req.BaseHash); err != nil {
+			return configMutationCommitResult{}, err
+		}
+	}
 	next, err := req.BuildNext(current)
 	if err != nil {
 		return configMutationCommitResult{}, err
 	}
-	if err := methods.CheckBaseHash(current, req.BaseHash); err != nil {
-		return configMutationCommitResult{}, err
+	if !req.CheckBaseBeforeBuild {
+		if err := methods.CheckBaseHash(current, req.BaseHash); err != nil {
+			return configMutationCommitResult{}, err
+		}
 	}
 	next = policy.NormalizeConfig(next)
 	if req.PrepareNext != nil {
@@ -179,18 +194,32 @@ func checkConfigMutationPreconditions(ctx context.Context, docsRepo *state.DocsR
 	return nil
 }
 
-func applyRuntimeConfigReloadIfChanged(configState *runtimeConfigStore, doc state.ConfigDoc, apply func(state.ConfigDoc)) bool {
-	if configState == nil || apply == nil {
-		return false
-	}
-	doc = policy.NormalizeConfig(doc)
+func publishConfigUpdated(emitter gatewayws.EventEmitter) {
+	emitter.Emit(gatewayws.EventConfigUpdated, gatewayws.ConfigUpdatedPayload{TS: time.Now().UnixMilli()})
+}
+
+func reloadRuntimeConfigFile(ctx context.Context, path string, docsRepo *state.DocsRepository, configState *runtimeConfigStore, validate func(state.ConfigDoc) (state.ConfigDoc, error)) error {
+	// Read after acquiring the same lock as the RPC commit. The watcher must
+	// never read the tentative file written before repository persistence.
 	runtimeConfigCommitMu.Lock()
 	defer runtimeConfigCommitMu.Unlock()
-	if configState.Get().Hash() == doc.Hash() {
-		return false
+	doc, err := config.LoadConfigFile(path)
+	if err != nil {
+		return err
 	}
-	apply(doc)
-	return true
+	doc, err = validate(doc)
+	if err != nil {
+		return err
+	}
+	if configState.Get().Hash() == doc.Hash() {
+		return nil
+	}
+	if _, err := docsRepo.PutConfig(ctx, doc); err != nil {
+		return err
+	}
+	// Share the Set hook (including config.updated) with RPC mutations.
+	configState.Set(doc)
+	return nil
 }
 
 func (h controlRPCHandler) handleConfigRPC(ctx context.Context, in nostruntime.ControlRPCInbound, method string, cfg state.ConfigDoc) (nostruntime.ControlRPCResult, bool, error) {
@@ -202,6 +231,28 @@ func (h controlRPCHandler) handleConfigRPC(ctx context.Context, in nostruntime.C
 	_ = dmBus
 	_ = controlBus
 	switch method {
+	case methods.MethodConfigDesktopPatch:
+		// Do not inherit the legacy synthetic-dispatch auth fallback. The
+		// WebSocket descriptor additionally requires operator.admin.
+		if !in.Internal && !in.Authenticated {
+			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("forbidden: authenticated control admin required")
+		}
+		req, err := methods.DecodeConfigDesktopPatchParams(in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		commit, err := commitRuntimeConfigMutation(ctx, docsRepo, configState, configMutationCommitRequest{
+			BaseHash: req.BaseHash, CheckBaseBeforeBuild: true, SkipIfUnchanged: true, DeferRestart: req.Restart == "defer",
+			BuildNext: func(current state.ConfigDoc) (state.ConfigDoc, error) {
+				return methods.ApplyDesktopConfigChanges(current, req.Changes)
+			},
+		})
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		return nostruntime.ControlRPCResult{Result: methods.ConfigDesktopPatchResult{
+			OK: true, Hash: commit.Next.Hash(), RestartPending: commit.RestartPending,
+		}}, true, nil
 	case methods.MethodConfigDesktopSchema, methods.MethodConfigDesktopGet:
 		if !in.Authenticated && !in.Internal {
 			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("forbidden: authenticated operator required")

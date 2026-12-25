@@ -41,14 +41,15 @@ type RelaySync interface {
 // SyncEngine watches a config file on disk and keeps it in sync with a Nostr
 // relay. It also supports pulling the relay version to bootstrap from cold start.
 type SyncEngine struct {
-	mu       sync.Mutex
-	path     string
-	relay    RelaySync
-	watcher  *fsnotify.Watcher
-	debounce time.Duration
-	log      *slog.Logger
-	cancel   context.CancelFunc
-	onChange func(state.ConfigDoc) error // called after each successful reload from disk
+	mu         sync.Mutex
+	path       string
+	relay      RelaySync
+	watcher    *fsnotify.Watcher
+	debounce   time.Duration
+	log        *slog.Logger
+	cancel     context.CancelFunc
+	onChange   func(state.ConfigDoc) error // called after each successful reload from disk
+	reloadFile func(context.Context, string) error
 }
 
 // NewSyncEngine creates a SyncEngine. Call Start to activate file watching.
@@ -91,6 +92,13 @@ func WithLogger(l *slog.Logger) SyncOption {
 // read.  This allows the runtime to apply changes without a daemon restart.
 func WithOnChange(fn func(state.ConfigDoc) error) SyncOption {
 	return func(se *SyncEngine) { se.onChange = fn }
+}
+
+// WithFileReload delegates the complete watch-triggered reload to fn instead
+// of reading or publishing in the watcher. A runtime that also writes this
+// file can serialize the read, durable publication and live apply together.
+func WithFileReload(fn func(context.Context, string) error) SyncOption {
+	return func(se *SyncEngine) { se.reloadFile = fn }
 }
 
 // BootstrapFromRelay pulls the config from the relay and writes it to disk.
@@ -203,6 +211,12 @@ func (se *SyncEngine) loop(ctx context.Context, watcher *fsnotify.Watcher) {
 			se.mu.Unlock()
 			pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
+			if se.reloadFile != nil {
+				if err := se.reloadFile(pushCtx, se.path); err != nil && !errors.Is(err, context.Canceled) {
+					se.log.Error("reload config from disk failed", "err", err)
+				}
+				return
+			}
 			se.mu.Lock()
 			doc, readErr := se.readFileLocked()
 			onChange := se.onChange

@@ -135,7 +135,7 @@ func IsSensitiveControlMethod(method string) bool {
 		return true
 	}
 	switch method {
-	case "config.put", "config.set", "config.apply", "config.patch", "list.put":
+	case "config.put", "config.set", "config.apply", "config.patch", "config.desktoppatch", "list.put":
 		return true
 	case "agents.create", "agents.update", "agents.delete", "agents.assign", "agents.unassign", "agents.files.set":
 		return true

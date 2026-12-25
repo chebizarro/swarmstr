@@ -330,16 +330,18 @@ func TestConfigMutationSkipsDuplicateRuntimeApplyWhenWatcherAlreadyApplied(t *te
 	}
 }
 
-func TestApplyRuntimeConfigReloadIfChangedSuppressesNoop(t *testing.T) {
+func TestReloadRuntimeConfigFileSuppressesNoop(t *testing.T) {
 	initial := baseConfigMutationDoc()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := config.WriteConfigFile(path, initial); err != nil {
+		t.Fatal(err)
+	}
+	repo := state.NewDocsRepository(newTestStore(), "author")
 	cfgState := newRuntimeConfigStore(initial)
 	var calls atomic.Int32
-	applied := applyRuntimeConfigReloadIfChanged(cfgState, initial, func(doc state.ConfigDoc) {
-		calls.Add(1)
-		cfgState.Set(doc)
-	})
-	if applied {
-		t.Fatal("identical reload should be suppressed")
+	cfgState.SetOnChange(func(state.ConfigDoc) { calls.Add(1) })
+	if err := reloadRuntimeConfigFile(context.Background(), path, repo, cfgState, normalizeAndValidateRuntimeConfigDoc); err != nil {
+		t.Fatal(err)
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("apply called %d times for identical reload", calls.Load())
@@ -347,12 +349,11 @@ func TestApplyRuntimeConfigReloadIfChangedSuppressesNoop(t *testing.T) {
 
 	next := initial
 	next.DM.Policy = "disabled"
-	applied = applyRuntimeConfigReloadIfChanged(cfgState, next, func(doc state.ConfigDoc) {
-		calls.Add(1)
-		cfgState.Set(doc)
-	})
-	if !applied {
-		t.Fatal("changed reload should apply")
+	if err := config.WriteConfigFile(path, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloadRuntimeConfigFile(context.Background(), path, repo, cfgState, normalizeAndValidateRuntimeConfigDoc); err != nil {
+		t.Fatal(err)
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("apply called %d times, want 1", calls.Load())
