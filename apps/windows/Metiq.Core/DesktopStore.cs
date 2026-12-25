@@ -365,6 +365,20 @@ internal sealed class DesktopStore : IDisposable
         return body;
     }
 
+    internal T PendingEditTransaction<T>(DesktopCacheBinding requested, Func<SqliteConnection, SqliteTransaction, T> action)
+    {
+        if (requested != binding) throw new InvalidOperationException("Cache binding mismatch.");
+        var db = connection ?? throw new ObjectDisposedException(nameof(DesktopStore));
+        var key = vault.ReadKey(binding.Slot) ?? throw new CryptographicException("Cache key unavailable.");
+        int length = key.Length;
+        CryptographicOperations.ZeroMemory(key);
+        if (length != 32) throw new CryptographicException("Invalid cache key.");
+        using var transaction = db.BeginTransaction();
+        var result = action(db, transaction);
+        transaction.Commit();
+        return result;
+    }
+
     private static void Prune(SqliteConnection db, SqliteTransaction transaction, long now)
     {
         using var command = db.CreateCommand();

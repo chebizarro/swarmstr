@@ -88,7 +88,7 @@ public sealed class DesktopStorageLifecycle
         }
     }
 
-    private DesktopOutbox Open(string device, bool authenticated = true)
+    private DesktopStore OpenStore(string device, bool authenticated = true)
     {
         if (!Enabled) throw new InvalidOperationException("Offline storage is disabled.");
         if (metadata.Device != device)
@@ -98,14 +98,38 @@ public sealed class DesktopStorageLifecycle
             Save(metadata with { Device = device });
         }
         var binding = Bind(device);
-        store ??= DesktopStore.Open(root, binding, authenticated ? binding : null, true, vault);
-        return new DesktopOutbox(store, binding);
+        return store ??= DesktopStore.Open(root, binding, authenticated ? binding : null, true, vault);
     }
+
+    private DesktopOutbox Open(string device, bool authenticated = true) =>
+        new(OpenStore(device, authenticated), Bind(device));
 
     internal Task<IReadOnlyList<OutboxItem>> EnqueueAsync(string device, string session, string text, bool authenticated = true) => Run(() =>
     {
         Open(device, authenticated).Enqueue(session, text, null, true);
         return Rows(Bind(device));
+    });
+
+    // Local operations reopen only a previously authenticated namespace.
+    internal Task<T> UsePendingEditsAsync<T>(string device, Func<DesktopPendingEdits, T> action) => Run(() =>
+        action(new DesktopPendingEdits(OpenStore(device, authenticated: false), Bind(device))));
+
+    internal Task<DesktopPendingEdits.Outcome> SubmitPendingEditAsync(IOperatorConnection owner,
+        DesktopPendingEdits.Edit reviewed, long now, CancellationToken cancel) =>
+        UsePendingRPCAsync(owner, (edits, rpc) => edits.Submit(reviewed, now, rpc), cancel);
+
+    internal Task<DesktopPendingEdits.Outcome> ReconcilePendingEditAsync(IOperatorConnection owner,
+        DesktopPendingEdits.Target target, long now, CancellationToken cancel) =>
+        UsePendingRPCAsync(owner, (edits, rpc) => edits.Reconcile(target, now, rpc), cancel);
+
+    private Task<DesktopPendingEdits.Outcome> UsePendingRPCAsync(IOperatorConnection owner,
+        Func<DesktopPendingEdits, DesktopPendingEdits.Rpc, DesktopPendingEdits.Outcome> action, CancellationToken cancel) => Run(() =>
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (owner.PairedDeviceId is not { } device || metadata.Device != device || owner.Completion.IsCompleted)
+            throw new InvalidOperationException("No current authenticated cache binding.");
+        return action(new DesktopPendingEdits(OpenStore(device, authenticated: false), Bind(device)),
+            (method, parameters) => owner.CallAsync(method, parameters, cancel).GetAwaiter().GetResult());
     });
 
     private IReadOnlyList<OutboxItem> Rows(DesktopCacheBinding binding) => store!.OutboxRows(binding).Select(row =>

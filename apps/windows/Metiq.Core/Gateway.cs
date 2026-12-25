@@ -14,6 +14,7 @@ public sealed class GatewayException(string code) : Exception(code)
 {
     public string Code { get; } = code;
     internal string? RemoteMessage { get; init; }
+    internal JsonElement? RemoteDetails { get; init; }
     public bool IsPermissionDenial { get; internal init; }
 }
 
@@ -401,6 +402,7 @@ public sealed class Gateway : IOperatorConnection
             error.String("code") is { Length: > 0 } code) throw new GatewayException(code)
             {
                 RemoteMessage = error.String("message"),
+                RemoteDetails = error.At("details"),
                 IsPermissionDenial = code is "NOT_LINKED" or "NOT_PAIRED" ||
                     error.At("details").String("code") is "METHOD_SCOPE_REQUIRED" or "METHOD_ROLE_DENIED" or "OPERATOR_ROLE_DENIED"
             };
