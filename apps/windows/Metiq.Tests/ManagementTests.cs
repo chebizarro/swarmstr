@@ -57,6 +57,24 @@ public sealed class ManagementTests
     }
 
     [Fact]
+    public void ReasoningDropsUncorrelatedAndTerminalDeltas()
+    {
+        var rows = new ReasoningCards();
+        JsonElement Delta(string run) => JsonSerializer.SerializeToElement(new { run_id = run, turn_id = "turn", text = "detail" });
+        JsonElement Chat(string state, int seq) => JsonSerializer.SerializeToElement(new
+        { sessionKey = "s", runId = "r", seq, state, phase = "starting_model" });
+        Assert.False(rows.Apply("s", Delta("r")));
+        rows.ObserveChat("s", Chat("status", 0));
+        Assert.False(rows.Apply("s", Delta("wrong")));
+        Assert.True(rows.Apply("s", Delta("r")));
+        Assert.Equal("detail", rows.For("s")?.Text);
+        using var terminal = JsonDocument.Parse("""{"sessionKey":"s","runId":"r","seq":1,"state":"final"}""");
+        Assert.True(rows.ObserveChat("s", terminal.RootElement));
+        Assert.False(rows.Apply("s", Delta("r")));
+        Assert.Null(rows.For("s"));
+    }
+
+    [Fact]
     public void ToolCardsDoNotCrossTurnsOrSessionsAndKeepFirstTerminal()
     {
         var cards = new ToolCards();

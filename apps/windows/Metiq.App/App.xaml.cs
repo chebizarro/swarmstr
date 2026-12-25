@@ -131,6 +131,9 @@ internal sealed class Shell
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
     private readonly ObservableCollection<TimelineRow> timelineRows = [];
     private readonly StackPanel toolCards = new() { Spacing = 4 };
+    private readonly Expander reasoningCard = new() { Header = "Model reasoning", Visibility = Visibility.Collapsed,
+        Content = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true } };
+    private string? reasoningRun;
     private readonly Dictionary<(string Turn, string Call), Expander> visibleTools = [];
     private long? toolPresentation;
     private readonly Button latest = new() { Content = "Jump to latest", Visibility = Visibility.Collapsed };
@@ -252,7 +255,7 @@ internal sealed class Shell
             latest.Visibility = Visibility.Visible;
             await workspace.LoadOlderAsync();
         };
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, sessions, older, transcript, latest, toolCards, outbox, composer, connections.View, storageSettings })
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, sessions, older, transcript, latest, reasoningCard, toolCards, outbox, composer, connections.View, storageSettings })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -481,7 +484,13 @@ internal sealed class Shell
             items.ValueKind == JsonValueKind.Array ? items.EnumerateArray()
                 .Select(TimelineEntry).OfType<TimelineRow>().ToArray() : [];
         UpdateTimeline(rowsForTimeline);
-        RenderTools(showChat && workspace.Destination.Resource is { } session ? context!.ToolActivityFor(session) : []);
+        var chatSession = showChat ? workspace.Destination.Resource : null;
+        var reasoning = chatSession is not null ? context!.ReasoningFor(chatSession) : null;
+        if (reasoning?.Run != reasoningRun || toolPresentation != workspace.PresentationRevision) reasoningCard.IsExpanded = false;
+        reasoningRun = reasoning?.Run;
+        reasoningCard.Visibility = reasoning is null ? Visibility.Collapsed : Visibility.Visible;
+        ((TextBlock)reasoningCard.Content).Text = reasoning?.Text ?? "";
+        RenderTools(chatSession is not null ? context!.ToolActivityFor(chatSession) : []);
         latest.Visibility = showChat && timelineRows.Count != 0 && !followLatest ? Visibility.Visible : Visibility.Collapsed;
         updating = false;
     }

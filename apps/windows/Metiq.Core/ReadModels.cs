@@ -81,6 +81,48 @@ internal sealed class ToolCards
     }
 }
 
+public sealed record ReasoningCard(string Run, string Turn, string Text);
+
+internal sealed class ReasoningCards
+{
+    private readonly Dictionary<string, string> active = [];
+    private readonly Dictionary<string, ReasoningCard> reasoning = [];
+    private readonly Queue<(string Session, string Run)> retired = new();
+    public ReasoningCard? For(string session) => reasoning.GetValueOrDefault(session);
+    public void Clear() { active.Clear(); reasoning.Clear(); retired.Clear(); }
+
+    public bool ObserveChat(string session, JsonElement payload)
+    {
+        if (!Gateway.Valid("Chat", payload) || payload.String("runId") is not { Length: > 0 } run ||
+            retired.Contains((session, run))) return false;
+        if (payload.String("state") is "final" or "aborted" or "error")
+        {
+            retired.Enqueue((session, run));
+            if (retired.Count > 128) retired.Dequeue();
+            if (active.GetValueOrDefault(session) != run) return false;
+            active.Remove(session);
+            return reasoning.Remove(session);
+        }
+        // Only the initial chat frame establishes the run. After a stream
+        // gap or reconnect, do not infer a missing target from reasoning.
+        if (payload.At("seq").TryGetInt64(out var sequence) && sequence == 0 &&
+            payload.String("state") == "status" && !active.ContainsKey(session)) active.Add(session, run);
+        return false;
+    }
+
+    public bool Apply(string session, JsonElement payload)
+    {
+        if (payload.String("run_id") is not { Length: > 0 } run || active.GetValueOrDefault(session) != run ||
+            payload.String("turn_id") is not { Length: > 0 } turn || payload.String("text") is not { Length: > 0 } delta)
+            return false;
+        var existing = For(session);
+        var prior = existing?.Run == run && existing.Turn == turn ? existing.Text : "";
+        if (delta.Length > 32768 - prior.Length) return false;
+        reasoning[session] = new(run, turn, prior + delta);
+        return true;
+    }
+}
+
 public sealed class HistoryCheckpoint(string session)
 {
     private string? cursor;

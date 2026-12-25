@@ -71,6 +71,9 @@ public sealed partial class DaemonContext
     private Task? run;
     private bool networkChanged;
     private readonly ToolCards tools = new();
+    private readonly ReasoningCards reasoning = new();
+    private static DesktopContract.FeatureRule ReasoningActivity => DesktopContract.Features[DesktopContract.Feature.Feature_reasoning];
+    public ReasoningCard? ReasoningFor(string session) => Status == "ready" ? reasoning.For(session) : null;
     private static DesktopContract.FeatureRule ToolActivity => DesktopContract.Features[DesktopContract.Feature.Feature_tool_activity];
     public IReadOnlyList<ToolCard> ToolActivityFor(string session) => Status == "ready" ? tools.For(session) : [];
     private string? lastDurableDevice;
@@ -310,7 +313,9 @@ public sealed partial class DaemonContext
                 var events = new[] { "chat", "sessions.changed", "exec.approval.requested", "exec.approval.resolved" }
                     .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Concat(Management.Events(connection)).Concat(SettingsContract.Events(connection)).Distinct().ToArray();
                 var showTools = Management.Availability(connection, DesktopContract.Method.Method_events_subscribe, ToolActivity) == ManagementAvailability.Available;
-                if (showTools) events = [..events, ..ToolActivity.Events];
+                if (showTools) events = events.Concat(ToolActivity.Events).Distinct().ToArray();
+                var showReasoning = Management.Availability(connection, DesktopContract.Method.Method_events_subscribe, ReasoningActivity) == ManagementAvailability.Available;
+                if (showReasoning) events = events.Concat(ReasoningActivity.Events).Distinct().ToArray();
                 if (events.Length > 0) await connection.SubscribeAsync(events, stop.Token);
                 if (connection.Allows("exec.approval.list") &&
                     events.Contains("exec.approval.requested") && events.Contains("exec.approval.resolved"))
@@ -344,6 +349,12 @@ public sealed partial class DaemonContext
                         if (showTools && ToolActivity.Events.Contains(item.Name) &&
                             item.Payload.String("session_id") is { } toolSession && histories.ContainsKey(toolSession))
                             changed |= tools.Apply(item.Name, item.Payload);
+                        if (showReasoning && item.Name == DesktopContract.Event.Event_chat &&
+                            item.Payload.String("sessionKey") is { } chatSession && histories.ContainsKey(chatSession))
+                            changed |= reasoning.ObserveChat(chatSession, item.Payload);
+                        if (showReasoning && item.Name == DesktopContract.Event.Event_thinking_delta &&
+                            item.Payload.String("session_key") is { } reasoningSession && histories.ContainsKey(reasoningSession))
+                            changed |= reasoning.Apply(reasoningSession, item.Payload);
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
                         if (item.Name == "config.updated") { ConfigRevision++; changed = true; }
                         if (item.Name is "cron.tick" or "cron.result") { CronRevision++; changed = true; }
@@ -383,6 +394,7 @@ public sealed partial class DaemonContext
                 ResetSnapshots(keepSaved: retry && !stop.IsCancellationRequested);
                 Approvals = default;
                 tools.Clear();
+                reasoning.Clear();
                 connectionRows.Clear();
                 connectionReadRevisions.Clear();
                 connectionErrors.Clear();
