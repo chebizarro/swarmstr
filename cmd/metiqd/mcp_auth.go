@@ -165,6 +165,11 @@ func (c *mcpAuthController) startOAuthFlow(serverName string, cfg mcppkg.ServerC
 	if strings.TrimSpace(oauthCfg.ClientID) == "" || strings.TrimSpace(oauthCfg.AuthorizeURL) == "" || strings.TrimSpace(oauthCfg.TokenURL) == "" {
 		return mcpOAuthFlowStart{}, fmt.Errorf("server %s oauth config requires client_id, authorize_url, and token_url", serverName)
 	}
+	_, protectedRef := secretspkg.StoredCredentialName(oauthCfg.ClientSecretRef)
+	resolvedSecret, err := c.resolveClientSecret(cfg, clientSecret)
+	if err != nil {
+		return mcpOAuthFlowStart{}, err
+	}
 	host := strings.TrimSpace(oauthCfg.CallbackHost)
 	if host == "" {
 		host = "127.0.0.1"
@@ -195,7 +200,6 @@ func (c *mcpAuthController) startOAuthFlow(serverName string, cfg mcppkg.ServerC
 		}
 		challenge = pkceChallenge(verifier)
 	}
-	resolvedSecret := c.resolveClientSecret(cfg, clientSecret)
 	oauthClient := &oauth2.Config{
 		ClientID:     oauthCfg.ClientID,
 		ClientSecret: resolvedSecret,
@@ -259,12 +263,18 @@ func (c *mcpAuthController) startOAuthFlow(serverName string, cfg mcppkg.ServerC
 		}()
 		tok, err := oauthClient.Exchange(exchangeCtx, code, exchangeOpts...)
 		if err != nil {
-			writeOAuthHTML(w, http.StatusBadGateway, "MCP auth failed", err.Error())
+			message := err.Error()
+			if protectedRef {
+				message = "OAuth token exchange failed"
+			}
+			writeOAuthHTML(w, http.StatusBadGateway, "MCP auth failed", message)
 			return
 		}
 		current, _ := c.currentCredential(cfg)
 		cred := credentialFromOAuthToken(tok, current, oauthCfg.Scopes)
-		if strings.TrimSpace(clientSecret) != "" {
+		if protectedRef {
+			cred.ClientSecret = ""
+		} else if strings.TrimSpace(clientSecret) != "" {
 			cred.ClientSecret = strings.TrimSpace(clientSecret)
 		} else if current.ClientSecret != "" {
 			cred.ClientSecret = current.ClientSecret
@@ -339,7 +349,9 @@ func (c *mcpAuthController) refreshCredential(ctx context.Context, serverName st
 		return current, err
 	}
 	updated := credentialFromOAuthToken(tok, current, oauthCfg.Scopes)
-	if strings.TrimSpace(current.ClientSecret) != "" {
+	if _, protectedRef := secretspkg.StoredCredentialName(oauthCfg.ClientSecretRef); protectedRef {
+		updated.ClientSecret = ""
+	} else if strings.TrimSpace(current.ClientSecret) != "" {
 		updated.ClientSecret = strings.TrimSpace(current.ClientSecret)
 	}
 	if err := c.secrets.PutMCPCredential(mcppkg.CredentialKey(cfg), updated); err != nil {
@@ -370,23 +382,29 @@ func (c *mcpAuthController) currentCredential(cfg mcppkg.ServerConfig) (secretsp
 	return c.secrets.GetMCPCredential(mcppkg.CredentialKey(cfg))
 }
 
-func (c *mcpAuthController) resolveClientSecret(cfg mcppkg.ServerConfig, override string) string {
-	override = strings.TrimSpace(override)
-	if override != "" {
-		return override
-	}
-	if cred, ok := c.currentCredential(cfg); ok && strings.TrimSpace(cred.ClientSecret) != "" {
-		return strings.TrimSpace(cred.ClientSecret)
-	}
-	if c.secrets == nil || cfg.OAuth == nil {
-		return ""
-	}
-	if ref := strings.TrimSpace(cfg.OAuth.ClientSecretRef); ref != "" {
-		if resolved, ok := c.secrets.Resolve(ref); ok {
-			return strings.TrimSpace(resolved)
+func (c *mcpAuthController) resolveClientSecret(cfg mcppkg.ServerConfig, override string) (string, error) {
+	if cfg.OAuth != nil {
+		if name, stored := secretspkg.StoredCredentialName(cfg.OAuth.ClientSecretRef); stored {
+			// An explicit protected reference wins over an old cached secret or
+			// request override, and never falls back if unavailable.
+			return c.secrets.ResolveStoredCredential(name)
 		}
 	}
-	return ""
+	override = strings.TrimSpace(override)
+	if override != "" {
+		return override, nil
+	}
+	if cred, ok := c.currentCredential(cfg); ok && strings.TrimSpace(cred.ClientSecret) != "" {
+		return strings.TrimSpace(cred.ClientSecret), nil
+	}
+	if c.secrets != nil && cfg.OAuth != nil {
+		if ref := strings.TrimSpace(cfg.OAuth.ClientSecretRef); ref != "" {
+			if resolved, ok := c.secrets.Resolve(ref); ok {
+				return strings.TrimSpace(resolved), nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func (c *mcpAuthController) serverConfig(serverName string) (mcppkg.ResolvedServerConfig, error) {
@@ -513,7 +531,11 @@ func (c *mcpAuthController) exchangeRefreshToken(ctx context.Context, cfg mcppkg
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", strings.TrimSpace(token.RefreshToken))
 	form.Set("client_id", strings.TrimSpace(cfg.OAuth.ClientID))
-	if clientSecret := c.resolveClientSecret(cfg, ""); clientSecret != "" {
+	clientSecret, err := c.resolveClientSecret(cfg, "")
+	if err != nil {
+		return nil, err
+	}
+	if clientSecret != "" {
 		form.Set("client_secret", clientSecret)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.OAuth.TokenURL, strings.NewReader(form.Encode()))
@@ -536,6 +558,9 @@ func (c *mcpAuthController) exchangeRefreshToken(ctx context.Context, cfg mcppkg
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if _, protectedRef := secretspkg.StoredCredentialName(cfg.OAuth.ClientSecretRef); protectedRef {
+			return nil, fmt.Errorf("oauth refresh failed: HTTP %d", resp.StatusCode)
+		}
 		return nil, fmt.Errorf("oauth refresh failed: %s", strings.TrimSpace(string(raw)))
 	}
 	var payload struct {

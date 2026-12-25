@@ -130,15 +130,7 @@ func buildConfiguredAgentRuntime(cfg state.ConfigDoc, agCfg state.AgentConfig, t
 			}
 			fbOverrides[fbModel] = resolveModelProviderOverride(cfg, agCfg, fbModel)
 		}
-		fbProvider, fbErr := agent.NewFallbackChainProvider(
-			model,
-			override.APIKey,
-			override.BaseURL,
-			override.PromptCache,
-			agCfg.FallbackModels,
-			fbOverrides,
-			override.SystemPrompt,
-		)
+		fbProvider, fbErr := buildConfiguredFallbackChain(model, override, agCfg.FallbackModels, fbOverrides)
 		if fbErr == nil {
 			effectiveProvider = fbProvider
 		} else {

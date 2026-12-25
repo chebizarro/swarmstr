@@ -20,6 +20,13 @@ func MethodPolicy(method string) Policy {
 		// This ledger performs owner-bound replay after current ACL checks.
 		// A transport replay cache would bypass those checks.
 		return None
+	case "config.desktopSetCredential":
+		// WebSocket-only and never retained in durable replay storage.
+		return None
+	case "config.desktopPatch":
+		// Deduplicate the relay event, never reuse a write result for a new
+		// event carrying the same request ID. Its base hash must be checked.
+		return EventOnly
 	case "secrets.resolve", "secrets.store.list", "secrets.store.set", "secrets.store.delete":
 		// Secret responses (including env-kind values) must never enter the
 		// durable control-response replay cache.
@@ -71,6 +78,8 @@ func MethodPolicy(method string) Policy {
 		"hooks.info",
 		"hooks.check",
 		"config.get",
+		"config.desktopSchema",
+		"config.desktopGet",
 		"config.schema",
 		"config.schema.lookup",
 		"relay.policy.get",

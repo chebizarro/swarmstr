@@ -132,6 +132,7 @@ public enum DesktopContract {
         case method_config_desktopGet = "config.desktopGet"
         case method_config_desktopPatch = "config.desktopPatch"
         case method_config_desktopSchema = "config.desktopSchema"
+        case method_config_desktopSetCredential = "config.desktopSetCredential"
         case method_cron_add = "cron.add"
         case method_cron_get = "cron.get"
         case method_cron_history = "cron.history"
@@ -334,9 +335,10 @@ public enum DesktopContract {
         .method_chat_steerNow: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_chat_submit: .init(registration: "planned", scope: nil, requestDef: "ChatSubmit", resultDef: "ChatSubmitReceipt", paramsRequired: true),
         .method_chat_submitStatus: .init(registration: "planned", scope: nil, requestDef: "ChatSubmitStatus", resultDef: "ChatSubmitReceipt", paramsRequired: true),
-        .method_config_desktopGet: .init(registration: "planned", scope: nil, requestDef: nil, resultDef: nil, paramsRequired: false),
-        .method_config_desktopPatch: .init(registration: "planned", scope: nil, requestDef: nil, resultDef: nil, paramsRequired: false),
-        .method_config_desktopSchema: .init(registration: "planned", scope: nil, requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_config_desktopGet: .init(registration: "core", scope: "operator.read", requestDef: "DesktopConfigReadParams", resultDef: "DesktopConfigGetResult", paramsRequired: false),
+        .method_config_desktopPatch: .init(registration: "core", scope: "operator.admin", requestDef: "DesktopConfigPatchParams", resultDef: "DesktopConfigPatchResult", paramsRequired: true),
+        .method_config_desktopSchema: .init(registration: "core", scope: "operator.read", requestDef: "DesktopConfigReadParams", resultDef: "DesktopConfigSchemaResult", paramsRequired: false),
+        .method_config_desktopSetCredential: .init(registration: "core", scope: "operator.admin", requestDef: "DesktopSetCredentialParams", resultDef: "DesktopConfigPatchResult", paramsRequired: true),
         .method_cron_add: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_cron_get: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_cron_history: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -510,6 +512,12 @@ public enum DesktopContract {
         "ChatSubmit": "{\"type\":\"object\",\"properties\":{\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"},\"text\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"agentId\":{\"type\":\"string\"}},\"required\":[\"sessionKey\",\"clientMessageId\",\"text\"],\"additionalProperties\":false}",
         "ChatSubmitReceipt": "{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"},\"state\":{\"const\":\"accepted\"},\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"runId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"clientMessageId\",\"state\",\"sessionKey\",\"runId\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"},\"state\":{\"const\":\"rejected\"},\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"reason\":{\"enum\":[\"session_not_found\",\"session_access_denied\",\"cache_policy_denied\",\"admission_unavailable\",\"agent_mismatch\",\"admission_failed\"]}},\"required\":[\"clientMessageId\",\"state\",\"sessionKey\",\"reason\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"},\"state\":{\"const\":\"unknown\"},\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"clientMessageId\",\"state\",\"sessionKey\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"},\"state\":{\"const\":\"notFound\"}},\"required\":[\"clientMessageId\",\"state\"],\"additionalProperties\":false}]}",
         "ChatSubmitStatus": "{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"}},\"required\":[\"clientMessageId\"],\"additionalProperties\":false}",
+        "DesktopConfigGetResult": "{\"type\":\"object\",\"required\":[\"baseHash\",\"values\"],\"additionalProperties\":false,\"properties\":{\"baseHash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"values\":{\"type\":\"object\",\"properties\":{\"providers.openai.api_key\":{\"type\":\"object\",\"required\":[\"present\"],\"additionalProperties\":false,\"properties\":{\"present\":{\"type\":\"boolean\"}}},\"agent.default_model\":{\"type\":\"string\"},\"dm.policy\":{\"type\":\"string\"},\"dm.reply_scheme\":{\"type\":\"string\"},\"storage.encrypt\":{\"type\":\"boolean\"}},\"additionalProperties\":false}}}",
+        "DesktopConfigPatchParams": "{\"type\":\"object\",\"required\":[\"baseHash\",\"changes\",\"restart\"],\"additionalProperties\":false,\"properties\":{\"baseHash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"restart\":{\"enum\":[\"defer\",\"schedule\"]},\"changes\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":32,\"items\":{\"type\":\"object\",\"required\":[\"path\",\"value\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\",\"minLength\":1},\"value\":{}},\"description\":\"Paths must be distinct editable leaf fields and values must match the advertised field type.\"}}}}",
+        "DesktopConfigPatchResult": "{\"type\":\"object\",\"required\":[\"ok\",\"hash\",\"restart_pending\"],\"additionalProperties\":false,\"properties\":{\"ok\":{\"const\":true},\"hash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"restart_pending\":{\"type\":\"boolean\"}}}",
+        "DesktopConfigReadParams": "{\"type\":\"object\",\"additionalProperties\":false}",
+        "DesktopConfigSchemaResult": "{\"type\":\"object\",\"required\":[\"schemaVersion\",\"fields\"],\"additionalProperties\":false,\"properties\":{\"schemaVersion\":{\"const\":1},\"fields\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"path\",\"label\",\"group\",\"type\",\"nullable\",\"sensitive\",\"restart\",\"editable\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"group\":{\"enum\":[\"Providers\",\"Models\",\"DM Policy\",\"Runtime\"]},\"type\":{\"enum\":[\"bool\",\"string\",\"integer\",\"number\",\"enum\",\"stringList\"]},\"default\":{},\"enum\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"nullable\":{\"type\":\"boolean\"},\"sensitive\":{\"type\":\"boolean\"},\"restart\":{\"type\":\"boolean\"},\"editable\":{\"type\":\"boolean\"}}}}}}",
+        "DesktopSetCredentialParams": "{\"type\":\"object\",\"description\":\"Associate an existing secret-kind store entry, never a credential value.\",\"required\":[\"baseHash\",\"kind\",\"target\",\"secretName\",\"restart\"],\"additionalProperties\":false,\"properties\":{\"baseHash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"kind\":{\"enum\":[\"provider\",\"channel\",\"mcp\"]},\"target\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z0-9_-]{1,128}$\"},\"secretName\":{\"type\":\"string\",\"pattern\":\"^[A-Z][A-Z0-9_]{0,127}$\"},\"restart\":{\"enum\":[\"defer\",\"schedule\"]}}}",
         "EventSubscriptions": "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"events\"]}",
         "EventsSubscribe": "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
         "EventsUnsubscribe": "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
@@ -573,7 +581,7 @@ public enum DesktopContract {
             methods: [], events: [], allScopes: [],
             platformExceptions: [:]),
         .feature_credentials: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
-            methods: [.method_secrets_store_delete, .method_secrets_store_list, .method_secrets_store_set, ], events: [], allScopes: ["operator.admin", ],
+            methods: [.method_config_desktopSetCredential, .method_secrets_store_delete, .method_secrets_store_list, .method_secrets_store_set, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
         .feature_daemon_health: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_health, .method_status, ], events: [.event_health, .event_shutdown, ], allScopes: ["operator.read", ],
@@ -584,7 +592,7 @@ public enum DesktopContract {
         .feature_deep_links: .init(route: .route_overview, grantPredicate: "local", offlineMode: "local", status: "local", minimumDaemonBuild: nil,
             methods: [], events: [], allScopes: [],
             platformExceptions: [:]),
-        .feature_deferred_restart: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "planned", minimumDaemonBuild: nil,
+        .feature_deferred_restart: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_config_desktopPatch, .method_gateway_restart_preflight, .method_gateway_restart_request, ], events: [], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
         .feature_device_management: .init(route: .route_connections, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
@@ -752,11 +760,11 @@ public enum DesktopContract {
         .feature_tool_activity: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "baseline", minimumDaemonBuild: "v0.1.0-alpha.11",
             methods: [.method_events_subscribe, ], events: [.event_tool_error, .event_tool_progress, .event_tool_result, .event_tool_start, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_typed_settings_edit: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "pending-edit", status: "planned", minimumDaemonBuild: nil,
-            methods: [.method_config_desktopGet, .method_config_desktopPatch, .method_config_desktopSchema, ], events: [.event_config_updated, ], allScopes: [],
+        .feature_typed_settings_edit: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "pending-edit", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_config_desktopGet, .method_config_desktopPatch, .method_config_desktopSchema, ], events: [.event_config_updated, ], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
-        .feature_typed_settings_read: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "snapshot", status: "planned", minimumDaemonBuild: nil,
-            methods: [.method_config_desktopGet, .method_config_desktopSchema, ], events: [.event_config_updated, ], allScopes: [],
+        .feature_typed_settings_read: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "snapshot", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_config_desktopGet, .method_config_desktopSchema, ], events: [.event_config_updated, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_usage: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_usage_cost, .method_usage_status, ], events: [], allScopes: ["operator.read", ],

@@ -726,6 +726,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 		secretsStore.SetBackend(backend)
 	}
+	providerCredentialStore.Store(secretsStore)
 	if _, warns := secretsStore.Reload(); len(warns) > 0 {
 		for _, warning := range warns {
 			log.Printf("secrets: %s", warning)
@@ -3358,15 +3359,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 					fbOverrides[fbModel] = resolveModelProviderOverride(configState.Get(), agCfg, fbModel)
 				}
-				fbProvider, fbErr := agent.NewFallbackChainProvider(
-					model,
-					override.APIKey,
-					override.BaseURL,
-					override.PromptCache,
-					agCfg.FallbackModels,
-					fbOverrides,
-					override.SystemPrompt,
-				)
+				fbProvider, fbErr := buildConfiguredFallbackChain(model, override, agCfg.FallbackModels, fbOverrides)
 				if fbErr == nil {
 					effectiveProvider = fbProvider
 					log.Printf("agent config: fallback chain enabled id=%s primary=%q fallbacks=%v", agentID, model, agCfg.FallbackModels)
@@ -7396,43 +7389,16 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		resolvedMCP := resolveMCPConfigWithDefaults(doc, fsOpts.WorkspaceDir())
 		applyMCPConfigAndReconcile(ctx, &mcpManager, tools, resolvedMCP, "live config apply")
 		filteredMCPLifecycle.Emit(runtimeEventEmitterFunc(emitControlWSEvent), resolvedMCP, "config.snapshot", time.Now().UnixMilli())
-		wsEmitter.Emit(gatewayws.EventConfigUpdated, gatewayws.ConfigUpdatedPayload{
-			TS: time.Now().UnixMilli(),
-		})
+		publishConfigUpdated(wsEmitter)
 	})
 
 	// Start config file watcher for hot-reload (disk → runtimeConfigStore → relay).
-	// The SyncEngine debounces rapid edits and calls our onChange callback on
-	// each successful read, allowing the runtime to apply changes live.
+	// The debounced watcher uses the same commit lock and live publisher as
+	// RPC writes. A notification for our own write becomes a no-op.
 	if configFilePath != "" && config.ConfigFileExists(configFilePath) {
 		syncEngine, syncErr := config.NewSyncEngine(configFilePath, docsRepo,
-			config.WithOnChange(func(doc state.ConfigDoc) error {
-				doc, err := validateRuntimeConfigDoc(doc)
-				if err != nil {
-					return fmt.Errorf("path=%s err=%w", configFilePath, err)
-				}
-				if !applyRuntimeConfigReloadIfChanged(configState, doc, func(doc state.ConfigDoc) {
-					log.Printf("config file changed: applying live reload path=%s", configFilePath)
-					bumpPromptConfigGeneration()
-					// Use the internal field directly to avoid triggering disk write-back
-					// (the file already has the new content).
-					configState.mu.Lock()
-					configState.cfg = doc
-					configState.mu.Unlock()
-					setRuntimeIdentityInfo(doc, pubkey)
-					applyRuntimeConfigSideEffects(doc)
-					_ = lightningCtl.reconcile(ctx, tools, doc, "live file-reload apply")
-					grpcProviderCtl.reconcile(ctx, tools, doc, "live file-reload apply")
-					resolvedMCP := resolveMCPConfigWithDefaults(doc, fsOpts.WorkspaceDir())
-					applyMCPConfigAndReconcile(ctx, &mcpManager, tools, resolvedMCP, "live file-reload apply")
-					filteredMCPLifecycle.Emit(runtimeEventEmitterFunc(emitControlWSEvent), resolvedMCP, "file-reload.snapshot", time.Now().UnixMilli())
-					wsEmitter.Emit(gatewayws.EventConfigUpdated, gatewayws.ConfigUpdatedPayload{
-						TS: time.Now().UnixMilli(),
-					})
-				}) {
-					log.Printf("config file changed: no live reload needed path=%s", configFilePath)
-				}
-				return nil
+			config.WithFileReload(func(reloadCtx context.Context, path string) error {
+				return reloadRuntimeConfigFile(reloadCtx, path, docsRepo, configState, validateRuntimeConfigDoc)
 			}),
 		)
 		if syncErr != nil {
@@ -7464,24 +7430,13 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					return
 				case <-sighupCh:
 					log.Printf("SIGHUP received: reloading config from %s", configFilePath)
-					raw, readErr := os.ReadFile(configFilePath)
-					if readErr != nil {
-						log.Printf("SIGHUP reload: read config failed path=%s err=%v", configFilePath, readErr)
-						continue
-					}
-					newDoc, parseErr := config.ParseConfigBytes(raw, configFilePath)
-					if parseErr != nil {
-						log.Printf("SIGHUP reload: parse config failed err=%v", parseErr)
-						continue
-					}
-					newDoc, validateErr := validateRuntimeConfigDoc(newDoc)
-					if validateErr != nil {
-						log.Printf("SIGHUP reload: invalid config err=%v", validateErr)
-						continue
-					}
 					commit, commitErr := commitRuntimeConfigMutation(ctx, docsRepo, configState, configMutationCommitRequest{
 						BuildNext: func(current state.ConfigDoc) (state.ConfigDoc, error) {
-							return newDoc, nil
+							newDoc, err := config.LoadConfigFile(configFilePath)
+							if err != nil {
+								return state.ConfigDoc{}, err
+							}
+							return validateRuntimeConfigDoc(newDoc)
 						},
 					})
 					if commitErr != nil {
@@ -8575,6 +8530,9 @@ func refreshKeyRings(providers map[string]state.ProviderEntry) {
 	}
 	rings := make(map[string]*agent.KeyRing, len(providers))
 	for providerID, pe := range providers {
+		if _, stored := secretspkg.StoredCredentialName(pe.APIKey); stored {
+			continue // resolve stored references only at the provider boundary
+		}
 		// Build the full key pool: APIKeys list + single APIKey if non-empty.
 		keys := make([]string, 0, len(pe.APIKeys)+1)
 		keys = append(keys, pe.APIKeys...)
@@ -8754,11 +8712,19 @@ func buildProviderForAgentModel(cfg state.ConfigDoc, agCfg state.AgentConfig, mo
 		}
 	}
 	override := resolveModelProviderOverride(cfg, agCfg, model)
+	override, err := resolveProviderCredential(override)
+	if err != nil {
+		return nil, err
+	}
 	return agent.BuildProviderWithOverride(strings.TrimSpace(model), override)
 }
 
 func buildRuntimeForAgentModel(cfg state.ConfigDoc, agCfg state.AgentConfig, model string, tools agent.ToolExecutor) (agent.Runtime, error) {
 	override := resolveModelProviderOverride(cfg, agCfg, model)
+	override, err := resolveProviderCredential(override)
+	if err != nil {
+		return nil, err
+	}
 	return agent.BuildRuntimeWithOverride(strings.TrimSpace(model), override, tools)
 }
 

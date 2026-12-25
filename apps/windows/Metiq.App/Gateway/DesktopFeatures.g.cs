@@ -145,6 +145,7 @@ internal static class DesktopContract
         internal const string Method_config_desktopGet = "config.desktopGet";
         internal const string Method_config_desktopPatch = "config.desktopPatch";
         internal const string Method_config_desktopSchema = "config.desktopSchema";
+        internal const string Method_config_desktopSetCredential = "config.desktopSetCredential";
         internal const string Method_cron_add = "cron.add";
         internal const string Method_cron_get = "cron.get";
         internal const string Method_cron_history = "cron.history";
@@ -340,9 +341,10 @@ internal static class DesktopContract
         [Method.Method_chat_steerNow] = new("core", "operator.write", null, null, false),
         [Method.Method_chat_submit] = new("planned", null, "ChatSubmit", "ChatSubmitReceipt", true),
         [Method.Method_chat_submitStatus] = new("planned", null, "ChatSubmitStatus", "ChatSubmitReceipt", true),
-        [Method.Method_config_desktopGet] = new("planned", null, null, null, false),
-        [Method.Method_config_desktopPatch] = new("planned", null, null, null, false),
-        [Method.Method_config_desktopSchema] = new("planned", null, null, null, false),
+        [Method.Method_config_desktopGet] = new("core", "operator.read", "DesktopConfigReadParams", "DesktopConfigGetResult", false),
+        [Method.Method_config_desktopPatch] = new("core", "operator.admin", "DesktopConfigPatchParams", "DesktopConfigPatchResult", true),
+        [Method.Method_config_desktopSchema] = new("core", "operator.read", "DesktopConfigReadParams", "DesktopConfigSchemaResult", false),
+        [Method.Method_config_desktopSetCredential] = new("core", "operator.admin", "DesktopSetCredentialParams", "DesktopConfigPatchResult", true),
         [Method.Method_cron_add] = new("core", "operator.admin", null, null, false),
         [Method.Method_cron_get] = new("core", "operator.read", null, null, false),
         [Method.Method_cron_history] = new("core", "operator.read", null, null, false),
@@ -520,6 +522,12 @@ internal static class DesktopContract
         ["ChatSubmit"] = "{\"type\":\"object\",\"properties\":{\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"},\"text\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"agentId\":{\"type\":\"string\"}},\"required\":[\"sessionKey\",\"clientMessageId\",\"text\"],\"additionalProperties\":false}",
         ["ChatSubmitReceipt"] = "{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"},\"state\":{\"const\":\"accepted\"},\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"runId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"clientMessageId\",\"state\",\"sessionKey\",\"runId\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"},\"state\":{\"const\":\"rejected\"},\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"reason\":{\"enum\":[\"session_not_found\",\"session_access_denied\",\"cache_policy_denied\",\"admission_unavailable\",\"agent_mismatch\",\"admission_failed\"]}},\"required\":[\"clientMessageId\",\"state\",\"sessionKey\",\"reason\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"},\"state\":{\"const\":\"unknown\"},\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"clientMessageId\",\"state\",\"sessionKey\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"},\"state\":{\"const\":\"notFound\"}},\"required\":[\"clientMessageId\",\"state\"],\"additionalProperties\":false}]}",
         ["ChatSubmitStatus"] = "{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"}},\"required\":[\"clientMessageId\"],\"additionalProperties\":false}",
+        ["DesktopConfigGetResult"] = "{\"type\":\"object\",\"required\":[\"baseHash\",\"values\"],\"additionalProperties\":false,\"properties\":{\"baseHash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"values\":{\"type\":\"object\",\"properties\":{\"providers.openai.api_key\":{\"type\":\"object\",\"required\":[\"present\"],\"additionalProperties\":false,\"properties\":{\"present\":{\"type\":\"boolean\"}}},\"agent.default_model\":{\"type\":\"string\"},\"dm.policy\":{\"type\":\"string\"},\"dm.reply_scheme\":{\"type\":\"string\"},\"storage.encrypt\":{\"type\":\"boolean\"}},\"additionalProperties\":false}}}",
+        ["DesktopConfigPatchParams"] = "{\"type\":\"object\",\"required\":[\"baseHash\",\"changes\",\"restart\"],\"additionalProperties\":false,\"properties\":{\"baseHash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"restart\":{\"enum\":[\"defer\",\"schedule\"]},\"changes\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":32,\"items\":{\"type\":\"object\",\"required\":[\"path\",\"value\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\",\"minLength\":1},\"value\":{}},\"description\":\"Paths must be distinct editable leaf fields and values must match the advertised field type.\"}}}}",
+        ["DesktopConfigPatchResult"] = "{\"type\":\"object\",\"required\":[\"ok\",\"hash\",\"restart_pending\"],\"additionalProperties\":false,\"properties\":{\"ok\":{\"const\":true},\"hash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"restart_pending\":{\"type\":\"boolean\"}}}",
+        ["DesktopConfigReadParams"] = "{\"type\":\"object\",\"additionalProperties\":false}",
+        ["DesktopConfigSchemaResult"] = "{\"type\":\"object\",\"required\":[\"schemaVersion\",\"fields\"],\"additionalProperties\":false,\"properties\":{\"schemaVersion\":{\"const\":1},\"fields\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"path\",\"label\",\"group\",\"type\",\"nullable\",\"sensitive\",\"restart\",\"editable\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"group\":{\"enum\":[\"Providers\",\"Models\",\"DM Policy\",\"Runtime\"]},\"type\":{\"enum\":[\"bool\",\"string\",\"integer\",\"number\",\"enum\",\"stringList\"]},\"default\":{},\"enum\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"nullable\":{\"type\":\"boolean\"},\"sensitive\":{\"type\":\"boolean\"},\"restart\":{\"type\":\"boolean\"},\"editable\":{\"type\":\"boolean\"}}}}}}",
+        ["DesktopSetCredentialParams"] = "{\"type\":\"object\",\"description\":\"Associate an existing secret-kind store entry, never a credential value.\",\"required\":[\"baseHash\",\"kind\",\"target\",\"secretName\",\"restart\"],\"additionalProperties\":false,\"properties\":{\"baseHash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"kind\":{\"enum\":[\"provider\",\"channel\",\"mcp\"]},\"target\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z0-9_-]{1,128}$\"},\"secretName\":{\"type\":\"string\",\"pattern\":\"^[A-Z][A-Z0-9_]{0,127}$\"},\"restart\":{\"enum\":[\"defer\",\"schedule\"]}}}",
         ["EventSubscriptions"] = "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"events\"]}",
         ["EventsSubscribe"] = "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
         ["EventsUnsubscribe"] = "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
@@ -585,7 +593,7 @@ internal static class DesktopContract
             List(), List(), List(),
             NoExceptions),
         [Feature.Feature_credentials] = new(Route.Route_settings, "operator", "online", "unqualified", null,
-            List(Method.Method_secrets_store_delete, Method.Method_secrets_store_list, Method.Method_secrets_store_set), List(), List("operator.admin"),
+            List(Method.Method_config_desktopSetCredential, Method.Method_secrets_store_delete, Method.Method_secrets_store_list, Method.Method_secrets_store_set), List(), List("operator.admin"),
             NoExceptions),
         [Feature.Feature_daemon_health] = new(Route.Route_overview, "operator", "online", "unqualified", null,
             List(Method.Method_health, Method.Method_status), List(Event.Event_health, Event.Event_shutdown), List("operator.read"),
@@ -596,7 +604,7 @@ internal static class DesktopContract
         [Feature.Feature_deep_links] = new(Route.Route_overview, "local", "local", "local", null,
             List(), List(), List(),
             NoExceptions),
-        [Feature.Feature_deferred_restart] = new(Route.Route_settings, "operator", "online", "planned", null,
+        [Feature.Feature_deferred_restart] = new(Route.Route_settings, "operator", "online", "unqualified", null,
             List(Method.Method_config_desktopPatch, Method.Method_gateway_restart_preflight, Method.Method_gateway_restart_request), List(), List("operator.admin", "operator.read"),
             NoExceptions),
         [Feature.Feature_device_management] = new(Route.Route_connections, "operator", "online", "unqualified", null,
@@ -764,11 +772,11 @@ internal static class DesktopContract
         [Feature.Feature_tool_activity] = new(Route.Route_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
             List(Method.Method_events_subscribe), List(Event.Event_tool_error, Event.Event_tool_progress, Event.Event_tool_result, Event.Event_tool_start), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_typed_settings_edit] = new(Route.Route_settings, "operator", "pending-edit", "planned", null,
-            List(Method.Method_config_desktopGet, Method.Method_config_desktopPatch, Method.Method_config_desktopSchema), List(Event.Event_config_updated), List(),
+        [Feature.Feature_typed_settings_edit] = new(Route.Route_settings, "operator", "pending-edit", "unqualified", null,
+            List(Method.Method_config_desktopGet, Method.Method_config_desktopPatch, Method.Method_config_desktopSchema), List(Event.Event_config_updated), List("operator.admin", "operator.read"),
             NoExceptions),
-        [Feature.Feature_typed_settings_read] = new(Route.Route_settings, "operator", "snapshot", "planned", null,
-            List(Method.Method_config_desktopGet, Method.Method_config_desktopSchema), List(Event.Event_config_updated), List(),
+        [Feature.Feature_typed_settings_read] = new(Route.Route_settings, "operator", "snapshot", "unqualified", null,
+            List(Method.Method_config_desktopGet, Method.Method_config_desktopSchema), List(Event.Event_config_updated), List("operator.read"),
             NoExceptions),
         [Feature.Feature_usage] = new(Route.Route_overview, "operator", "online", "unqualified", null,
             List(Method.Method_usage_cost, Method.Method_usage_status), List(), List("operator.read"),

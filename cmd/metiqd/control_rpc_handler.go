@@ -203,6 +203,18 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 	}
 	cfg := configState.Get()
 	decision := evaluateControlRPCAdmission(in, method, cfg)
+	// Desktop projection is an operator-read surface on the WebSocket. Its
+	// descriptor has already been admitted by the gateway; the legacy control
+	// admin ACL still applies to non-WebSocket reads and all desktop writes.
+	wsDesktopRead := false
+	if in.Authenticated && (method == methods.MethodConfigDesktopGet || method == methods.MethodConfigDesktopSchema) {
+		principal, _ := gatewayws.PrincipalFromContext(ctx)
+		_, connected := gatewayws.ConnectionIDFromContext(ctx)
+		wsDesktopRead = connected && principal.Authenticated && principal.Role == "operator"
+	}
+	if wsDesktopRead {
+		decision = policy.ControlDecision{Allowed: true, Authenticated: true}
+	}
 	if usageState != nil {
 		usageState.RecordControl()
 	}
