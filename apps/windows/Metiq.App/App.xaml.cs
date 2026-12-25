@@ -373,7 +373,8 @@ internal sealed class Shell
         sessions.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         transcript.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         updating = true;
-        composer.Visibility = showChat && workspace.Destination.Resource is not null ? Visibility.Visible : Visibility.Collapsed;
+        composer.Visibility = route == Route.Chat && workspace.Destination.Resource is not null &&
+            (showChat || workspace.CanSend) ? Visibility.Visible : Visibility.Collapsed;
         send.IsEnabled = !sending && workspace.CanSend && !string.IsNullOrWhiteSpace(draft.Text);
         storageSettings.Visibility = route == Route.Settings && context?.Storage is not null ? Visibility.Visible : Visibility.Collapsed;
         offline.IsOn = context?.Storage?.Enabled ?? false;

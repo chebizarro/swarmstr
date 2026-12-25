@@ -82,21 +82,22 @@ public sealed class DesktopStorageLifecycle
         }
     }
 
-    private DesktopOutbox Open(string device)
+    private DesktopOutbox Open(string device, bool authenticated = true)
     {
         if (!Enabled) throw new InvalidOperationException("Offline storage is disabled.");
         if (metadata.Device != device)
         {
+            if (!authenticated) throw new InvalidOperationException("No authenticated cache binding.");
             Purge();
             Save(metadata with { Device = device });
         }
         var binding = Bind(device);
-        store ??= DesktopStore.Open(root, binding, binding, true, vault);
+        store ??= DesktopStore.Open(root, binding, authenticated ? binding : null, true, vault);
         return new DesktopOutbox(store, binding);
     }
 
-    internal Task EnqueueAsync(string device, string session, string text) => Run(() =>
-        Open(device).Enqueue(session, text, null, true));
+    internal Task EnqueueAsync(string device, string session, string text, bool authenticated = true) => Run(() =>
+        Open(device, authenticated).Enqueue(session, text, null, true));
 
     internal Task DrainAsync(IOperatorConnection owner, bool reconcile, CancellationToken cancel) => Run(() =>
     {

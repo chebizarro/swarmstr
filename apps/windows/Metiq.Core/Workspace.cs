@@ -15,6 +15,7 @@ public sealed class WorkspaceState
     public Destination Destination { get; private set; }
     private JsonElement history;
     private long historyGeneration;
+    private bool cacheAllowed;
     public JsonElement History => Context?.Generation == historyGeneration ? history : default;
     public bool Hidden { get; private set; }
     private long epoch;
@@ -24,18 +25,19 @@ public sealed class WorkspaceState
         Context = context;
         Destination = destination;
         history = default;
+        cacheAllowed = false;
         epoch++;
     }
 
     public bool CanSend => !Hidden && Destination is { Section: Route.Chat, Resource: not null } &&
-        Context?.CanSend(History.String("cachePolicy") == "allowed") == true;
+        Context?.CanSend(cacheAllowed) == true;
 
     public async Task<bool> SendAsync(string text, CancellationToken cancel)
     {
         if (!CanSend || Context is not { } owner || Destination.Resource is not { } session ||
             string.IsNullOrWhiteSpace(text)) return false;
         var origin = (epoch, owner, Destination);
-        await owner.SendAsync(session, text.Trim(), History.String("cachePolicy") == "allowed", cancel);
+        await owner.SendAsync(session, text.Trim(), cacheAllowed, cancel);
         return origin == (epoch, Context, Destination) && !Hidden;
     }
 
@@ -51,6 +53,7 @@ public sealed class WorkspaceState
         if (!Hidden && fence == (WindowId, epoch, Destination, Context, Context?.Generation ?? -1, Context?.Connection))
         {
             this.history = history;
+            cacheAllowed = history.String("cachePolicy") == "allowed";
             historyGeneration = owner.Generation;
         }
     }
@@ -66,18 +69,30 @@ public sealed class DaemonContext
     private CancellationTokenSource? backoff;
     private Task? run;
     private bool networkChanged;
+    private string? lastDurableDevice;
     public NativeProfile Profile { get; }
     public DesktopStorageLifecycle? Storage { get; }
     private bool UseOutbox(IOperatorConnection connection) =>
         UsesOutbox(Storage?.Enabled == true, connection.Allows("chat.submit"), connection.Allows("chat.submitStatus"));
     internal static bool UsesOutbox(bool enabled, bool submit, bool status) => enabled && submit && status;
 
-    internal bool CanSend(bool cacheAllowed) => Status == "ready" && Connection is { } connection &&
-        (UseOutbox(connection) && cacheAllowed ? connection.PairedDeviceId is not null : connection.Allows("agent"));
+    internal bool CanSend(bool cacheAllowed)
+    {
+        if (stop.IsCancellationRequested) return false;
+        if (Status == "ready" && Connection is { } connection)
+            return UseOutbox(connection) && cacheAllowed ? connection.PairedDeviceId is not null : connection.Allows("agent");
+        return Storage?.Enabled == true && lastDurableDevice is not null && cacheAllowed &&
+            (Status == "offline — reconnecting" || Status == "connecting");
+    }
 
     internal async Task SendAsync(string session, string text, bool cacheAllowed, CancellationToken cancel)
     {
-        if (!CanSend(cacheAllowed) || Connection is not { } owner) throw new GatewayException("unsupported");
+        if (!CanSend(cacheAllowed)) throw new GatewayException("unsupported");
+        if (Status != "ready" || Connection is not { } owner)
+        {
+            await Storage!.EnqueueAsync(lastDurableDevice!, session, text, authenticated: false);
+            return;
+        }
         if (!UseOutbox(owner) || !cacheAllowed)
         {
             await owner.CallAsync("agent", new { session_id = session, message = text }, cancel);
@@ -217,6 +232,7 @@ public sealed class DaemonContext
                 foreach (var (method, _) in ConnectionActions.Reads)
                     if (ConnectionActions.CanRead(connection, method)) await RefreshConnectionAsync(connection, method);
                 failures = 0;
+                lastDurableDevice = UseOutbox(connection) ? connection.PairedDeviceId : null;
                 SetStatus("ready");
                 await DrainOutboxAsync(connection, reconcile: true);
                 while (await connection.Events.WaitToReadAsync(stop.Token))
@@ -245,7 +261,7 @@ public sealed class DaemonContext
                 var code = error is GatewayException g ? g.Code :
                     error is WebSocketException ? "transport" : "unsupported";
                 retry = Retry(code);
-                if (!retry) SetStatus(SafeStatus(code));
+                if (!retry) { lastDurableDevice = null; SetStatus(SafeStatus(code)); }
             }
             finally
             {
