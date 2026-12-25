@@ -22,6 +22,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y meson ninja-build libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev \
             libglib2.0-dev libsoup-3.0-dev libjansson-dev libsodium-dev libsecret-1-dev libsqlcipher-dev tcl \
+            libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-pipewire gstreamer1.0-tools \
             libportal-dev libwebkitgtk-6.0-dev dbus-x11 xvfb xauth gnome-keyring libqrencode-dev \
             cmake libsecp256k1-dev libwebsockets-dev libssl-dev libcurl4-openssl-dev libnsync-dev libjson-glib-dev
       - name: Check out pinned nostrc
@@ -39,8 +41,12 @@ jobs:
       - name: Build and test GTK app and private signer fixtures
         run: |
           export PKG_CONFIG_PATH="$RUNNER_TEMP/nostrc-stage/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-          meson setup "$PWD/apps/linux/build-native" "$PWD/apps/linux" -Ddesktop=enabled -Drelay_chat=enabled -Dweb_component=enabled
+          meson setup "$PWD/apps/linux/build-native" "$PWD/apps/linux" -Ddesktop=enabled -Drelay_chat=enabled -Dweb_component=enabled -Dtalk_audio=enabled
           meson compile -C "$PWD/apps/linux/build-native"
+          ldd "$PWD/apps/linux/build-native/src/app/metiq-desktop" | grep -F libgstapp-1.0
+          for element in pipewiresrc pipewiresink webrtcdsp webrtcechoprobe; do
+            gst-inspect-1.0 "$element" >/dev/null
+          done
           meson test -C "$PWD/apps/linux/build-native" --list | grep -F 'NIP-55L private session bus'
           meson test -C "$PWD/apps/linux/build-native" --list | grep -F 'SQLCipher desktop store'
           meson test -C "$PWD/apps/linux/build-native" --list | grep -F 'libsecret private session collection'
