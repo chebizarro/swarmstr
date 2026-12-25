@@ -73,6 +73,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	defer releaseSSE()
 	swift := os.Getenv("METIQ_CONFORMANCE_SWIFT")
 	macApp := os.Getenv("METIQ_MACOS_APP_SMOKE")
+	captureRequested := os.Getenv("METIQ_DESKTOP_CAPTURE") != ""
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (swift != "" || macApp != "") && r.Method == "GET" && r.URL.Path == "/fixture/release-model" {
 			releaseSSE()
@@ -83,12 +84,20 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		var req struct{ Stream bool }
+		var req struct {
+			Stream   bool
+			Messages []struct{ Role string }
+		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.Stream {
 			http.Error(w, "expected streaming fixture request", 400)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if captureRequested && !slices.ContainsFunc(req.Messages, func(m struct{ Role string }) bool { return m.Role == "tool" }) {
+			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"desktop-fixture-tool","type":"function","function":{"name":"my_identity","arguments":"{}"}},{"index":1,"id":"desktop-fixture-missing-tool","type":"function","function":{"name":"desktop_fixture_missing","arguments":"{}"}}]},"finish_reason":null}]}`+"\n\n")
+			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
 		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"contract \"},\"finish_reason\":null}]}\n\n")
 		w.(http.Flusher).Flush()
 		select {
@@ -129,6 +138,21 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}
 	cfg := liveHarnessConfigJSONWithApprovals(relay.URL(), "lmstudio/contract-test", filepath.Join(root, "workspace"), true, deviceID, nil, []string{"my_identity"})
 	cfg = strings.Replace(cfg, "http://localhost:1234/v1", provider.URL+"/v1", 1)
+	if captureRequested {
+		// The common fixture's nil approval list serializes as [[]]. Use an
+		// empty list for the tool-enabled fixture; only my_identity is enabled.
+		cfg = strings.Replace(cfg, `"approvals": {"tools": [[]]}`, `"approvals": {"tools": []}`, 1)
+	}
+	capture := newDesktopCapture(t, root, provider.URL, relay.URL())
+	if capture != nil {
+		skillDir := filepath.Join(root, "home", ".metiq", "skills", "desktop-fixture")
+		if err := os.MkdirAll(skillDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(desktopSkill), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +234,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		return
 	}
 	grants := []string{protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite, protocol.MethodScopeOperatorApprovals}
+	if capture != nil {
+		grants = append(grants, protocol.MethodScopeOperatorQuestions, protocol.MethodScopeOperatorPairing)
+	}
 	dial := func(creds metiqclient.Credentials, scopes []string, store func(context.Context, string) error, versions ...[2]int) *metiqclient.Client {
 		t.Helper()
 		minProtocol, maxProtocol := 4, 4
@@ -236,6 +263,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		out, err := c.Call(ctx, method, raw)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if capture != nil && c.Features().Protocol == 4 {
+			capture.record(method, raw, out, nil)
 		}
 		return out
 	}
@@ -282,6 +312,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}
 	}
 	names := []string{"chat", "exec.approval.requested", "exec.approval.resolved"}
+	if capture != nil {
+		names = append(names, "thinking.delta", "tool.start", "tool.progress", "tool.result", "tool.error")
+	}
 	subscribe := func(c *metiqclient.Client) *metiqclient.Subscription {
 		t.Helper()
 		sub, err := c.Subscribe(ctx, metiqclient.SubscriptionSpec{Events: names})
@@ -291,6 +324,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		return sub
 	}
 	events := subscribe(c)
+	if capture != nil {
+		call(issuer, "sessions.create", map[string]any{"key": "contract-live", "label": "Capture conversation"})
+	}
 	var accepted struct {
 		RunID string `json:"run_id"`
 	}
@@ -298,6 +334,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		t.Fatal("agent did not accept run")
 	}
 	var preview metiqclient.ChatPreview
+	capturedEvents := map[string]bool{}
 	for !preview.Terminal {
 		select {
 		case ev, ok := <-events.Events:
@@ -305,9 +342,19 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 				t.Fatalf("stream closed: %+v", events.State())
 			}
 			if ev.Name != "chat" {
+				if capture != nil {
+					switch ev.Name {
+					case "thinking.delta", "tool.start", "tool.progress", "tool.result", "tool.error":
+						capture.event(ev.Name, ev.Payload)
+						capturedEvents[ev.Name] = true
+					}
+				}
 				continue
 			}
 			validate("Chat", ev.Payload)
+			if capture != nil {
+				capture.event(ev.Name, ev.Payload)
+			}
 			chat, err := metiqclient.DecodeChatEvent(ev)
 			if err != nil {
 				t.Fatal(err)
@@ -315,6 +362,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			if chat.RunID == accepted.RunID {
 				preview.Apply(chat)
 				if chat.State == "delta" && preview.Text == "contract " {
+					if capture != nil {
+						call(c, "chat.history", map[string]any{"sessionKey": "contract-live"})
+					}
 					releaseSSE()
 				}
 			}
@@ -324,6 +374,22 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}
 	if preview.Last.State != "final" || preview.Text != "contract ok" {
 		t.Fatalf("unexpected chat preview %+v", preview)
+	}
+	if capture != nil {
+		for _, event := range []string{"tool.start", "tool.progress", "tool.result", "tool.error"} {
+			if !capturedEvents[event] {
+				t.Errorf("fixture turn did not emit %s", event)
+			}
+		}
+		var history struct {
+			OlderCursor string `json:"olderCursor"`
+		}
+		if err := json.Unmarshal(call(c, "chat.history", map[string]any{"sessionKey": "contract-live", "limit": 1}), &history); err != nil {
+			t.Fatal(err)
+		}
+		if history.OlderCursor != "" {
+			call(c, "chat.history", map[string]any{"sessionKey": "contract-live", "beforeCursor": history.OlderCursor, "limit": 1})
+		}
 	}
 	c.Close()
 	var requested struct{ ID string }
@@ -351,6 +417,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			t.Fatalf("missing resolve event: %s", ev.Name)
 		}
 		validate("ApprovalResolved", ev.Payload)
+		if capture != nil {
+			capture.event(ev.Name, ev.Payload)
+		}
 		var p struct{ ID, Decision string }
 		if err := json.Unmarshal(ev.Payload, &p); err != nil || p.ID != approval || p.Decision != "deny" {
 			t.Fatalf("wrong resolve event: %s", ev.Payload)
@@ -364,4 +433,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		t.Fatal("daemon no longer negotiates legacy CLI v3")
 	}
 	validate("SessionsListResult", call(legacy, "sessions.list", map[string]any{"limit": 10}))
+	if capture != nil {
+		runDesktopCapture(ctx, capture, issuer, c, func() *metiqclient.Client {
+			return dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+		}, provider.URL, filepath.Join(root, "workspace"), deviceID)
+	}
 }

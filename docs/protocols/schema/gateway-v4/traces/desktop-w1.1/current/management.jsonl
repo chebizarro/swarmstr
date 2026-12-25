@@ -1,0 +1,63 @@
+{"generation":1,"id":"rpc-001","method":"channels.start","op":"expect","params":{"account_id":"fixture","channel":"desktop-fixture-channel"},"side":"server"}
+{"generation":1,"id":"rpc-001","op":"reply","payload":{"account_id":"fixture","channel":"desktop-fixture-channel","started":true},"side":"server"}
+{"generation":1,"id":"rpc-002","method":"channels.status","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-002","op":"reply","payload":{"channel_accounts":[{"channel":"desktop-fixture-channel","account_id":"fixture","state":"running","running":true,"last_transition_at_ms":1798162490944}],"channels":[{"channel":"nostr","connected":false,"id":"nostr","kind":"nostr","logged_out":false,"read_relays":["ws://127.0.0.1:12346"],"runtime_control_relays":[],"runtime_dm_relays":[],"status":"disconnected","write_relays":["ws://127.0.0.1:12346"]}]},"side":"server"}
+{"generation":1,"id":"rpc-003","method":"channels.stop","op":"expect","params":{"account_id":"fixture","channel":"desktop-fixture-channel"},"side":"server"}
+{"generation":1,"id":"rpc-003","op":"reply","payload":{"account_id":"fixture","channel":"desktop-fixture-channel","stopped":true},"side":"server"}
+{"generation":1,"id":"rpc-004","method":"channels.join","op":"expect","params":{"group_address":"ws://127.0.0.1:12346'desktop-fixture","type":"nip29-group"},"side":"server"}
+{"generation":1,"id":"rpc-004","op":"reply","payload":{"channel_id":"ws://127.0.0.1:12346'desktop-fixture","ok":true,"type":"nip29-group"},"side":"server"}
+{"generation":1,"id":"rpc-005","method":"channels.list","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-005","op":"reply","payload":{"channels":[{"id":"ws://127.0.0.1:12346'desktop-fixture","type":"nip29-group"}],"count":1},"side":"server"}
+{"generation":1,"id":"rpc-006","method":"channels.leave","op":"expect","params":{"channel_id":"ws://127.0.0.1:12346'desktop-fixture"},"side":"server"}
+{"generation":1,"id":"rpc-006","op":"reply","payload":{"channel_id":"ws://127.0.0.1:12346'desktop-fixture","ok":true},"side":"server"}
+{"generation":1,"id":"rpc-007","method":"channels.logout","op":"expect","params":{"channel":"nostr"},"side":"server"}
+{"generation":1,"id":"rpc-007","op":"reply","payload":{"channel":"nostr","cleared":true,"loggedOut":true},"side":"server"}
+{"generation":1,"id":"rpc-008","method":"channels.status","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-008","op":"reply","payload":{"channel_accounts":[{"channel":"desktop-fixture-channel","account_id":"fixture","state":"stopped","running":false,"last_transition_at_ms":1798162490944}],"channels":[{"channel":"nostr","connected":false,"id":"nostr","kind":"nostr","logged_out":true,"read_relays":["ws://127.0.0.1:12346"],"runtime_control_relays":[],"runtime_dm_relays":[],"status":"logged_out","write_relays":["ws://127.0.0.1:12346"]}]},"side":"server"}
+{"generation":1,"id":"rpc-009","method":"node.pair.request","op":"expect","params":{"display_name":"Fixture node","node_id":"fixture-node.pair.approve","platform":"test"},"side":"server"}
+{"generation":1,"id":"rpc-009","op":"reply","payload":{"created":true,"request":{"display_name":"Fixture node","is_repair":false,"node_id":"fixture-node.pair.approve","platform":"test","request_id":"node-c2cd1af36328f8cc504397427cfcc50e","silent":false,"ts":1798162490945},"status":"pending"},"side":"server"}
+{"generation":1,"id":"rpc-010","method":"node.pair.list","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-010","op":"reply","payload":{"paired":[],"pending":[{"display_name":"Fixture node","is_repair":false,"node_id":"fixture-node.pair.approve","platform":"test","request_id":"node-c2cd1af36328f8cc504397427cfcc50e","silent":false,"ts":1798162490945}]},"side":"server"}
+{"generation":1,"id":"rpc-011","method":"node.pair.approve","op":"expect","params":{"request_id":"node-c2cd1af36328f8cc504397427cfcc50e"},"side":"server"}
+{"generation":1,"id":"rpc-011","op":"reply","payload":{"node":{"approved_at_ms":1798162490961,"created_at_ms":1798162490961,"display_name":"Fixture node","node_id":"fixture-node.pair.approve","platform":"test","token":"\u003credacted fixture value\u003e"},"request_id":"node-c2cd1af36328f8cc504397427cfcc50e"},"side":"server"}
+{"generation":1,"id":"rpc-012","method":"node.describe","op":"expect","params":{"node_id":"fixture-node.pair.approve"},"side":"server"}
+{"generation":1,"id":"rpc-012","op":"reply","payload":{"node":{"approved_at_ms":1798162490961,"created_at_ms":1798162490961,"display_name":"Fixture node","node_id":"fixture-node.pair.approve","platform":"test","token":"\u003credacted fixture value\u003e"},"status":"paired"},"side":"server"}
+{"generation":1,"id":"rpc-013","method":"node.pair.remove","op":"expect","params":{"node_id":"fixture-node.pair.approve"},"side":"server"}
+{"generation":1,"id":"rpc-013","op":"reply","payload":{"node_id":"fixture-node.pair.approve"},"side":"server"}
+{"generation":1,"id":"rpc-014","method":"node.pair.request","op":"expect","params":{"display_name":"Fixture node","node_id":"fixture-node.pair.reject","platform":"test"},"side":"server"}
+{"generation":1,"id":"rpc-014","op":"reply","payload":{"created":true,"request":{"display_name":"Fixture node","is_repair":false,"node_id":"fixture-node.pair.reject","platform":"test","request_id":"node-844b7e690a7cc1d23f9d89d2bfb7982b","silent":false,"ts":1798162490987},"status":"pending"},"side":"server"}
+{"generation":1,"id":"rpc-015","method":"node.pair.list","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-015","op":"reply","payload":{"paired":[],"pending":[{"display_name":"Fixture node","is_repair":false,"node_id":"fixture-node.pair.reject","platform":"test","request_id":"node-844b7e690a7cc1d23f9d89d2bfb7982b","silent":false,"ts":1798162490987}]},"side":"server"}
+{"generation":1,"id":"rpc-016","method":"node.pair.reject","op":"expect","params":{"request_id":"node-844b7e690a7cc1d23f9d89d2bfb7982b"},"side":"server"}
+{"generation":1,"id":"rpc-016","op":"reply","payload":{"node_id":"fixture-node.pair.reject","request_id":"node-844b7e690a7cc1d23f9d89d2bfb7982b"},"side":"server"}
+{"generation":1,"id":"rpc-017","method":"device.pair.list","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-017","op":"reply","payload":{"paired":[],"pending":[{"device_id":"fixture-approve","public_key":"fixture-public-key","request_id":"approve","role":"operator","scopes":["operator.read"],"ts":1798162491005},{"device_id":"fixture-reject","public_key":"fixture-public-key","request_id":"reject","role":"operator","scopes":["operator.read"],"ts":1798162491005}]},"side":"server"}
+{"generation":1,"id":"rpc-018","method":"device.pair.approve","op":"expect","params":{"request_id":"approve"},"side":"server"}
+{"generation":1,"id":"rpc-018","op":"reply","payload":{"device":{"approved_at_ms":1798162491013,"created_at_ms":1798162491013,"device_id":"fixture-approve","public_key":"fixture-public-key","role":"operator","scopes":["operator.read"],"tokens":[{"created_at_ms":1798162491013,"role":"operator","scopes":["operator.read"]}]},"request_id":"approve"},"side":"server"}
+{"generation":1,"id":"rpc-019","method":"device.pair.reject","op":"expect","params":{"request_id":"reject"},"side":"server"}
+{"generation":1,"id":"rpc-019","op":"reply","payload":{"device_id":"fixture-reject","request_id":"reject"},"side":"server"}
+{"generation":1,"id":"rpc-020","method":"device.pair.list","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-020","op":"reply","payload":{"paired":[{"approved_at_ms":1798162491013,"created_at_ms":1798162491013,"device_id":"fixture-approve","public_key":"fixture-public-key","role":"operator","scopes":["operator.read"],"tokens":[{"created_at_ms":1798162491013,"role":"operator","scopes":["operator.read"]}]}],"pending":[]},"side":"server"}
+{"generation":1,"id":"rpc-021","method":"plugins.install","op":"expect","params":{"enable_entry":false,"install":{"source":"path","sourcePath":"/fixture/management/fixture-plugin.js","version":"1.0.0"},"plugin_id":"desktop-fixture"},"side":"server"}
+{"generation":1,"id":"rpc-021","op":"reply","payload":{"enabled":false,"install":{"installPath":"/fixture/management/fixture-plugin.js","source":"path","sourcePath":"/fixture/management/fixture-plugin.js","version":"1.0.0"},"ok":true,"pluginId":"desktop-fixture","source":"path"},"side":"server"}
+{"generation":1,"id":"rpc-022","method":"plugins.inspect","op":"expect","params":{"pluginId":"desktop-fixture"},"side":"server"}
+{"generation":1,"id":"rpc-022","op":"reply","payload":{"components":{"commands":[],"hooks":[],"lspServers":[],"mapped":[],"mcpServers":[],"skills":[],"unavailable":{"capabilities":[],"lspServers":[],"mcpServers":[]}},"decisions":[],"declared":{"channels":[],"cliBackends":[],"cliCommands":[],"contracts":[],"dangerousConfigFlags":[],"hooks":[],"mcpServers":[],"providers":[],"skills":[],"tools":[]},"declaredSurfaceStatus":"partial","grants":{"hooks":{"allowConversationAccess":{"effective":false},"allowPromptInjection":{"effective":false}}},"ok":true,"plugin":{"enabled":false,"id":"desktop-fixture","installed":true,"name":"desktop-fixture","version":"1.0.0"},"runtimeRetention":null,"source":{"kind":"path"},"trust":{"disposition":"review-required","reasons":["No verified runtime trust snapshot."]}},"side":"server"}
+{"generation":1,"id":"rpc-023","method":"plugins.uninstall","op":"expect","params":{"plugin_id":"desktop-fixture"},"side":"server"}
+{"generation":1,"id":"rpc-023","op":"reply","payload":{"actions":{"entry":true,"install":true,"allowlist":false,"loadPath":false,"memorySlot":false},"deletedFiles":false,"ok":true,"pluginId":"desktop-fixture","warnings":[]},"side":"server"}
+{"generation":1,"id":"rpc-024","method":"cron.add","op":"expect","params":{"id":"fixture-manual","schedule":"0 0 * * *","method":"health","enabled":false},"side":"server"}
+{"generation":1,"id":"rpc-024","op":"reply","payload":{"job":{"generation":"1798162491051063000","id":"fixture-manual","schedule":"0 0 * * *","method":"health","enabled":false,"created_at":1798162491051,"updated_at":1798162491051},"ok":true},"side":"server"}
+{"generation":1,"id":"rpc-025","method":"cron.run","op":"expect","params":{"id":"fixture-manual"},"side":"server"}
+{"generation":1,"id":"rpc-025","op":"reply","payload":{"ok":true,"run":{"run_id":"cron-run-1798162491051304000","job_id":"fixture-manual","status":"ok","started_at":1798162491051,"finished_at":1798162491051}},"side":"server"}
+{"generation":1,"id":"rpc-026","method":"cron.runs","op":"expect","params":{"id":"fixture-manual"},"side":"server"}
+{"generation":1,"id":"rpc-026","op":"reply","payload":{"count":1,"runs":[{"run_id":"cron-run-1798162491051304000","job_id":"fixture-manual","status":"ok","started_at":1798162491051,"finished_at":1798162491051}]},"side":"server"}
+{"generation":1,"id":"rpc-027","method":"operator.input.list","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-027","op":"reply","payload":{"pending":[]},"side":"server"}
+{"generation":1,"id":"rpc-028","method":"health","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-028","op":"reply","payload":{"ok":true},"side":"server"}
+{"event":"operator.input.requested","generation":1,"op":"push","payload":{"id":"0f9c4f54-cd60-4564-baa6-0c0980e0c6e8","kind":"mcp-elicitation","mode":"form","schema":{"type":"object","properties":{"label":{"type":"string"}}},"message":"Proceed with fixture?","expiresAtMs":1798162510943},"side":"server"}
+{"generation":1,"id":"rpc-029","method":"operator.input.list","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-029","op":"reply","payload":{"pending":[{"id":"0f9c4f54-cd60-4564-baa6-0c0980e0c6e8","kind":"mcp-elicitation","mode":"form","schema":{"type":"object","properties":{"label":{"type":"string"}}},"message":"Proceed with fixture?","expiresAtMs":1798162510943}]},"side":"server"}
+{"generation":1,"id":"rpc-030","method":"operator.input.resolve","op":"expect","params":{"id":"0f9c4f54-cd60-4564-baa6-0c0980e0c6e8","action":"accept","content":{"label":"yes"}},"side":"server"}
+{"generation":1,"id":"rpc-030","op":"reply","payload":{"ok":true},"side":"server"}
+{"event":"operator.input.resolved","generation":1,"op":"push","payload":{"id":"0f9c4f54-cd60-4564-baa6-0c0980e0c6e8","action":"accept"},"side":"server"}
+{"event":"thinking.delta","generation":1,"op":"push","payload":{"ts_ms":1798162491087,"agent_id":"main","session_id":"fixture-session","turn_id":"turn-8824e014f1128d020e8e4d7da3be017a","text":"synthetic reasoning"},"side":"server"}

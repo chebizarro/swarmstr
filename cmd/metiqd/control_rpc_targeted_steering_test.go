@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -139,6 +140,7 @@ func TestTargetedSteeringAdmissionRetirementAndRecovery(t *testing.T) {
 // including DeviceAuth and the profile gate. The bound turn needs no provider
 // or relay: its drain is the same handoff used by the active turn runner.
 func TestGatewayTerminalSteeringRequiresSignedInProfile(t *testing.T) {
+	capture := desktopCaptureAt(t, os.Getenv("METIQ_DESKTOP_STEERING_CAPTURE"), strings.NewReplacer())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	signer := bootstrapFixtureSigner(72)
@@ -152,6 +154,9 @@ func TestGatewayTerminalSteeringRequiresSignedInProfile(t *testing.T) {
 		PubKey:  protocol.DeviceIDFromRawPublicKey(pub),
 		Methods: []string{methods.MethodUsersSelf, methods.MethodSessionsSteerTarget, methods.MethodSessionsSteerActive},
 	}}
+	if capture != nil {
+		cfg.Control.Admins[0].Methods = append(cfg.Control.Admins[0].Methods, methods.MethodChatSteerNow)
+	}
 	cfg.Extra = map[string]any{"gateway": map[string]any{"sessionControl": map[string]any{"steeringEnabled": true}}}
 	config := newRuntimeConfigStore(cfg)
 	docs := newParityDocs()
@@ -240,6 +245,9 @@ func TestGatewayTerminalSteeringRequiresSignedInProfile(t *testing.T) {
 	if err != nil || json.Unmarshal(raw, &target) != nil || target.Target.SessionID != "physical" || target.Target.RunID != "live-run" {
 		t.Fatalf("steering target: %s, %v", raw, err)
 	}
+	if capture != nil {
+		capture.record(methods.MethodSessionsSteerTarget, targetParams, raw, nil)
+	}
 	submit, err = json.Marshal(map[string]string{
 		"sessionKey": "logical", "sessionId": target.Target.SessionID, "runId": target.Target.RunID,
 		"idempotencyKey": "input", "message": "steer this turn",
@@ -254,6 +262,20 @@ func TestGatewayTerminalSteeringRequiresSignedInProfile(t *testing.T) {
 	raw, err = client.Call(ctx, methods.MethodSessionsSteerActive, submit)
 	if err != nil || json.Unmarshal(raw, &receipt) != nil || receipt.Status != "accepted" || !receipt.ReceiptPersisted {
 		t.Fatalf("steering receipt: %s, %v", raw, err)
+	}
+	if capture != nil {
+		capture.record(methods.MethodSessionsSteerActive, submit, raw, nil)
+		for _, params := range []json.RawMessage{
+			json.RawMessage(`{"sessionKey":"logical","sessionId":"physical","runId":"input","retryQueued":true}`),
+			json.RawMessage(`{"sessionKey":"logical","sessionId":"stale","runId":"input","retryQueued":true}`),
+		} {
+			out, err := client.Call(ctx, methods.MethodChatSteerNow, params)
+			var rejection *metiqclient.GatewayError
+			if err != nil && !errors.As(err, &rejection) {
+				t.Fatal(err)
+			}
+			capture.record(methods.MethodChatSteerNow, params, out, rejection)
+		}
 	}
 	if got := turn.SteeringDrain(ctx); len(got) != 1 || !strings.Contains(got[0].Content, "steer this turn") {
 		t.Fatalf("turn drain: %v", got)

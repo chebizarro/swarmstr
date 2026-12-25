@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 )
 
 func TestCronRetainedHistoryAndFailureAcknowledgement(t *testing.T) {
+	capture := desktopCaptureAt(t, os.Getenv("METIQ_DESKTOP_CRON_CAPTURE"), strings.NewReplacer())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ctx = gatewayws.ContextWithControlPrincipal(ctx, gatewayws.ControlPrincipal{Authenticated: true, Role: "operator", PubKey: "profile", Scopes: []string{protocol.MethodScopeOperatorAdmin}})
@@ -63,6 +66,9 @@ func TestCronRetainedHistoryAndFailureAcknowledgement(t *testing.T) {
 		out, err := h.handleCronHistory(ctx, nostruntime.ControlRPCInbound{Params: raw}, method)
 		if err != nil {
 			return nil, err
+		}
+		if capture != nil && method == methods.MethodCronHistory {
+			capture.record(method, raw, setupParams(t, out.Result), nil)
 		}
 		return out.Result.(map[string]any), nil
 	}
