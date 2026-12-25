@@ -222,6 +222,47 @@ internal sealed class DesktopStore : IDisposable
         return rows;
     }
 
+    internal bool EditQueuedOutbox(DesktopCacheBinding requested, string session, string id, string text, long now)
+    {
+        text = text.Trim();
+        if (text.Length == 0 || Encoding.UTF8.GetByteCount(text) > 16_384) return false;
+        using var cmd = OutboxActionCommand(requested, session, id, """
+            UPDATE outbox SET body=json_set(body,'$.text',$text),updated_ms=$now
+            WHERE session_lookup=$session AND message_id=$id AND state='queued'
+            """);
+        cmd.Parameters.AddWithValue("$text", text);
+        cmd.Parameters.AddWithValue("$now", now);
+        return cmd.ExecuteNonQuery() == 1;
+    }
+
+    internal bool DismissOutbox(DesktopCacheBinding requested, string session, string id)
+    {
+        using var cmd = OutboxActionCommand(requested, session, id, """
+            DELETE FROM outbox WHERE session_lookup=$session AND message_id=$id
+            AND state IN ('queued','ambiguous','failed')
+            """);
+        return cmd.ExecuteNonQuery() == 1;
+    }
+
+    internal string? CopyOutboxDraft(DesktopCacheBinding requested, string session, string id)
+    {
+        using var cmd = OutboxActionCommand(requested, session, id, """
+            SELECT json_extract(body,'$.text') FROM outbox WHERE session_lookup=$session AND message_id=$id
+            AND state IN ('ambiguous','failed')
+            """);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    private SqliteCommand OutboxActionCommand(DesktopCacheBinding requested, string session, string id, string sql)
+    {
+        if (requested != binding) throw new InvalidOperationException("Invalid outbox binding.");
+        var cmd = (connection ?? throw new ObjectDisposedException(nameof(DesktopStore))).CreateCommand();
+        cmd.CommandText = sql;
+        cmd.Parameters.AddWithValue("$session", session);
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd;
+    }
+
     internal IReadOnlyList<string> OutboxTrackedSessions(DesktopCacheBinding requested)
     {
         if (requested != binding) throw new InvalidOperationException("Invalid outbox binding.");

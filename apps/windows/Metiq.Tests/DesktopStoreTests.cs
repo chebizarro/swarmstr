@@ -29,6 +29,41 @@ public sealed class DesktopStoreTests : IDisposable
     public void Dispose() => Directory.Delete(root, recursive: true);
 
     [WindowsCacheFact]
+    public async Task OutboxActionsRespectDispatchBoundary()
+    {
+        var profile = NativeProfile.Create("ws://127.0.0.1:3210/ws", remote: false);
+        var lifecycle = new DesktopStorageLifecycle(root, profile, Vault);
+        await lifecycle.SetEnabledAsync(true);
+        var queued = Assert.Single(await lifecycle.EnqueueAsync("device", "s", "old"));
+        var (edit, editedRows) = await lifecycle.ActAsync("device", "s", queued.Id, OutboxRowAction.Edit, " edited ");
+        Assert.True(edit.Applied);
+        Assert.Equal("edited", Assert.Single(editedRows).Text);
+        Assert.False((await lifecycle.ActAsync("device", "wrong", queued.Id, OutboxRowAction.Dismiss, null)).Result.Applied);
+        Assert.False((await lifecycle.ActAsync("device", "s", queued.Id, OutboxRowAction.CopyToDraft, null)).Result.Applied);
+        await lifecycle.CloseAsync();
+        var current = new DesktopCacheBinding(Guid.Parse(profile.Id), Guid.Parse(profile.CredentialRef), "device", "operator");
+        using (var store = DesktopStore.Open(Path.Combine(root, "DesktopCache"), current, null, true, Vault))
+        {
+            var row = Assert.Single(store.OutboxRows(current));
+            Assert.Equal(queued.Id, row.Id);
+            Assert.True(store.AdvanceOutbox(current, row, DesktopOutbox.State.Sending, 1));
+            Assert.False(store.EditQueuedOutbox(current, "s", row.Id, "too late", 2));
+            Assert.False(store.DismissOutbox(current, "s", row.Id));
+            Assert.Null(store.CopyOutboxDraft(current, "s", row.Id));
+            Assert.True(store.AdvanceOutbox(current, row with { State = DesktopOutbox.State.Sending }, DesktopOutbox.State.Ambiguous, 3));
+        }
+        var (copy, copiedRows) = await lifecycle.ActAsync("device", "s", queued.Id, OutboxRowAction.CopyToDraft, null);
+        Assert.True(copy.Applied);
+        Assert.Equal("edited", copy.Draft);
+        Assert.True(Assert.Single(copiedRows).CanCopy);
+        Assert.False((await lifecycle.ActAsync("device", "s", queued.Id, OutboxRowAction.Edit, "too late")).Result.Applied);
+        var (dismiss, remaining) = await lifecycle.ActAsync("device", "s", queued.Id, OutboxRowAction.Dismiss, null);
+        Assert.True(dismiss.Applied);
+        Assert.Empty(remaining);
+        await lifecycle.CloseAsync();
+    }
+
+    [WindowsCacheFact]
     public async Task OutboxStorageEnablementAndPurge()
     {
         var local = NativeProfile.Create("ws://127.0.0.1:3210/ws", remote: false);
