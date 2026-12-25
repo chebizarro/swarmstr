@@ -53,6 +53,72 @@ func TestUserTaskRefusesForeignRegistration(t *testing.T) {
 	}
 }
 
+func TestUserTaskStartRequiresReadyWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after int
+		result        int64
+		readyErr      error
+		wantError     string
+	}{
+		{"disabled", 1, 1, 267011, nil, "disabled"},
+		{"no interactive session", 3, 3, 267011, context.DeadlineExceeded, "interactive session"},
+		{"queued without worker", 2, 2, 0, context.DeadlineExceeded, "not confirmed"},
+		{"running without worker", 3, 4, 0, windows.ERROR_FILE_NOT_FOUND, "not confirmed"},
+		{"worker without running task", 3, 3, 0, nil, "not confirmed"},
+		{"worker and running task", 3, 4, 0, nil, ""},
+		{"already ready", 4, 4, 0, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := userTask{home: t.TempDir()}
+			spec := Spec{Binary: `C:\Metiq Desktop\metiqd.exe`, Bootstrap: filepath.Join(b.home, "bootstrap.json"), Config: filepath.Join(b.home, "config.json"), Log: filepath.Join(b.home, "metiqd.log")}
+			valid := taskRecord{XML: "owned", Shape: true, Binary: spec.Binary, Directory: filepath.Dir(spec.Binary), Arguments: b.arguments(spec), State: tc.before}
+			inspections, starts, confirmations := 0, 0, 0
+			b.scheduler = func(_ context.Context, req taskRequest) (taskRecord, error) {
+				switch req.Op {
+				case "inspect":
+					inspections++
+					if inspections == 2 {
+						valid.State, valid.LastResult = tc.after, tc.result
+					}
+					return valid, nil
+				case "start":
+					starts++
+					if req.XML != valid.XML {
+						t.Fatal("launch not fenced by registration")
+					}
+				}
+				return taskRecord{}, nil
+			}
+			b.awaitWorker = func(_ context.Context, binary string, launch func() error) error {
+				confirmations++
+				if binary != spec.Binary {
+					t.Fatal("confirmed the wrong binary")
+				}
+				if err := launch(); err != nil {
+					return err
+				}
+				return tc.readyErr
+			}
+			err := b.Start(context.Background())
+			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
+				t.Fatalf("Start: %v (want %q)", err, tc.wantError)
+			}
+			wantStarts := 0
+			if tc.before == 3 {
+				wantStarts = 1
+			}
+			wantInspections, wantConfirmations := 2, 1
+			if tc.before == 1 {
+				wantInspections, wantConfirmations = 1, 0
+			}
+			if inspections != wantInspections || starts != wantStarts || confirmations != wantConfirmations {
+				t.Fatalf("inspections=%d starts=%d confirmations=%d", inspections, starts, confirmations)
+			}
+		})
+	}
+}
+
 func taskFixtureName(home string) string {
 	return "Metiqd-fixture-" + filepath.Base(filepath.Dir(home)) + "-" + filepath.Base(home)
 }

@@ -211,6 +211,7 @@ func (p *Plugin) Connect(ctx context.Context, channelID string, cfg map[string]a
 type bridgeEvent struct {
 	Media          *bridgeMedia `json:"media,omitempty"`
 	Type           string       `json:"type"`
+	State          string       `json:"state"`
 	EventID        string       `json:"event_id"`
 	MessageRef     string       `json:"message_ref"`
 	ChatJID        string       `json:"chat_jid"`
@@ -252,7 +253,10 @@ func (b *bot) dial(ctx context.Context) (*websocket.Conn, error) {
 	if b.account.Token != "" {
 		header.Set("Authorization", "Bearer "+b.account.Token)
 	}
-	conn, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: b.httpClient, HTTPHeader: header})
+	conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: b.httpClient, HTTPHeader: header})
+	if err != nil && resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		return nil, sdk.ErrChannelAuthentication
+	}
 	if err == nil {
 		conn.SetReadLimit(1 << 20)
 	}
@@ -261,6 +265,7 @@ func (b *bot) dial(ctx context.Context) (*websocket.Conn, error) {
 
 func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 	defer close(b.done)
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
 	backoff := time.Second
 	for {
 		start := time.Now()
@@ -272,6 +277,7 @@ func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 		if ctx.Err() != nil {
 			return
 		}
+		sdk.ReportChannelTransportFailure(ctx, err)
 		log.Printf("whatsappweb: event stream ended channel=%s: %v", b.channelID, err)
 		for {
 			timer := time.NewTimer(backoff)
@@ -284,6 +290,7 @@ func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 			backoff = min(backoff*2, 30*time.Second)
 			_, startErr := bridgePost(ctx, b.httpClient, b.account, "session/start", map[string]any{})
 			if startErr != nil {
+				sdk.ReportChannelTransportFailure(ctx, startErr)
 				continue
 			}
 			next, dialErr := b.dial(ctx)
@@ -291,7 +298,7 @@ func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 				conn = next
 				break
 			}
-
+			sdk.ReportChannelTransportFailure(ctx, dialErr)
 		}
 	}
 }
@@ -301,6 +308,19 @@ func (b *bot) readEvents(ctx context.Context, conn *websocket.Conn) error {
 		var event bridgeEvent
 		if err := wsjson.Read(ctx, conn, &event); err != nil {
 			return err
+		}
+		if event.Type == "session" || event.Type == "stream_ready" {
+			switch event.State {
+			case "authenticated":
+				sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
+			case "connecting":
+				sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
+			case "auth_required", "qr_pending", "logged_out":
+				sdk.ReportChannelHealth(ctx, sdk.ChannelAuthFailed)
+			case "reconnecting", "stopped", "failed":
+				sdk.ReportChannelHealth(ctx, sdk.ChannelDisconnected)
+			}
+			continue
 		}
 		b.handleEvent(event)
 	}
@@ -510,6 +530,12 @@ func bridgePost(ctx context.Context, client *http.Client, account bridgeAccount,
 		return nil, fmt.Errorf("Baileys bridge: %w", err)
 	}
 	defer resp.Body.Close()
+	classify := func(err error) error {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("%w: %w", err, sdk.ErrChannelAuthentication)
+		}
+		return err
+	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10+1))
 	if len(body) > 64<<10 {
 		return nil, fmt.Errorf("Baileys bridge response exceeds 65536 bytes")
@@ -524,7 +550,7 @@ func bridgePost(ctx context.Context, client *http.Client, account bridgeAccount,
 	}
 	if len(strings.TrimSpace(string(body))) > 0 {
 		if err := json.Unmarshal(body, &envelope); err != nil {
-			return nil, fmt.Errorf("Baileys bridge HTTP %d: invalid response: %w", resp.StatusCode, err)
+			return nil, classify(fmt.Errorf("Baileys bridge HTTP %d: invalid response: %w", resp.StatusCode, err))
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !envelope.OK {
@@ -532,7 +558,7 @@ func bridgePost(ctx context.Context, client *http.Client, account bridgeAccount,
 		if message == "" {
 			message = http.StatusText(resp.StatusCode)
 		}
-		return nil, fmt.Errorf("Baileys bridge HTTP %d %s: %s", resp.StatusCode, envelope.Error.Code, message)
+		return nil, classify(fmt.Errorf("Baileys bridge HTTP %d %s: %s", resp.StatusCode, envelope.Error.Code, message))
 	}
 	if envelope.Result == nil {
 		envelope.Result = map[string]any{}

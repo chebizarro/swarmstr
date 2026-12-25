@@ -63,9 +63,16 @@ func TestWorktreeDiffBoundedAndPathConfined(t *testing.T) {
 	if err := svc.saveLocked([]Record{{ID: "fixture", Path: dir}, {ID: "outside", Path: root}, {ID: "removed", Path: dir, RemovedAt: 1}, {ID: "redirect", Path: filepath.Join(dir, "redirect")}}); err != nil {
 		t.Fatal(err)
 	}
-	status, err := svc.Status(ctx, "fixture")
-	if err != nil || status.Branch != "fixture" || status.Upstream != "upstream" || len(status.Files) != 42 {
+	status, err := svc.Status(ctx, "fixture", "")
+	if err != nil || status.Branch != "fixture" || status.Upstream != "upstream" || len(status.Files) != maxReviewPageFiles || !status.Truncated || status.Cursor == "" {
 		t.Fatalf("status=%+v err=%v", status, err)
+	}
+	statusTail, err := svc.Status(ctx, "fixture", status.Cursor)
+	if err != nil || len(statusTail.Files) != 42-maxReviewPageFiles || statusTail.Truncated || statusTail.Cursor != "" || statusTail.Files[0].Path <= status.Files[len(status.Files)-1].Path {
+		t.Fatalf("last status page=%+v err=%v", statusTail, err)
+	}
+	if _, err := svc.Status(ctx, "fixture", "!"); err == nil {
+		t.Fatal("invalid status cursor accepted")
 	}
 	first, err := svc.Diff(ctx, "fixture", "", nil, "")
 	if err != nil || len(first.Files) != 32 || first.Cursor == "" || !first.Truncated {
@@ -104,6 +111,16 @@ func TestWorktreeDiffBoundedAndPathConfined(t *testing.T) {
 	literal, err := svc.Diff(ctx, "fixture", "", []string{":(glob)*"}, "")
 	if err != nil || len(literal.Files) != 0 {
 		t.Fatalf("pathspec was not literal: %+v %v", literal, err)
+	}
+	// Exceed the former whole-inventory limit; each request still retains
+	// only a page of the sorted status rows.
+	for i := 0; i < 2300; i++ {
+		write(fmt.Sprintf("untracked-%04d-%s", i, strings.Repeat("x", 230)), "")
+	}
+	large, err := svc.Status(ctx, "fixture", status.Cursor)
+	wire, wireErr := json.Marshal(large)
+	if err != nil || wireErr != nil || len(wire) > maxReviewReply || len(large.Files) != maxReviewPageFiles || !large.Truncated || large.Files[10].Path[:10] != "untracked-" {
+		t.Fatalf("large inventory page rows=%d wire=%d err=%v marshal=%v", len(large.Files), len(wire), err, wireErr)
 	}
 	link, err := svc.Diff(ctx, "fixture", "", []string{"redirect/outside.txt"}, "")
 	if err == nil && len(link.Files) != 0 {

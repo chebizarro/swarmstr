@@ -43,11 +43,16 @@ Use a dedicated connection; disconnect closes the talk session.
 
 ## Managed worktree review
 
-`worktrees.status {id}` and `worktrees.diff {id, base?, paths?, cursor?}`
+`worktrees.status {id, cursor?}` and `worktrees.diff {id, base?, paths?, cursor?}`
 require `operator.read` and use the same daemon-wide managed registry as
 `worktrees.list`. The `id` must name a live record. Neither operation accepts
 a directory. Status returns the branch, upstream (empty if none), ahead and
-behind counts, and porcelain v2 index/worktree states per file.
+behind counts, and up to 32 porcelain v2 index/worktree states per page (at
+most 256 KiB of JSON payload). `truncated: true` and an opaque `cursor` mean
+more status entries are available. Pass the cursor back with the same `id`;
+status and diff cursors are not interchangeable. Status pages order files by
+path and do not snapshot concurrent edits; refresh from the first page to
+start a new review. Older daemons may omit both pagination fields.
 
 Diff compares a commit (default `HEAD`) with the tracked working tree,
 including staged changes. Untracked files appear in status only. `paths`
@@ -325,7 +330,7 @@ conditional writes below, not automatic replay.
 | W3.1 | `config.desktopSchema` exposes verified typed fields; `config.desktopGet` returns an allowlisted projection with `baseHash` and presence only for sensitive values. |
 | W3.2 | `config.desktopPatch` requires `baseHash` and distinct typed field assignments; rejects managed, sensitive and unknown fields. Desktop sends `restart:"defer"`; the daemon reports restart pending without scheduling it. `config.updated` is a value-free invalidation. |
 | W3.4 | `tasks.update` requires `expected_revision` and editable state, checks dependencies and agent, and returns the updated task. `plans.get` returns the authorized plan and approval projection. |
-| W3.5 | `channels.status.changed` is a minimal invalidation gated like `channels.status`; re-read on push. On older daemons refresh on entry or by explicit action. |
+| W3.5 | `channels.status.changed` is a minimal invalidation gated like `channels.status`; re-read on push. A channel row may include `health`: `connecting`, `connected`, `disconnected`, or `auth_failed`. This is transport health, separate from whether the configured account owns a running handle. Webhook-only integrations do not infer disconnection from inactivity. On older daemons refresh on entry or by explicit action. |
 | W3.6 | With `control.enforce_user_roles` enabled, `hello-ok.auth` reports the intersection of the credential grant and role ceiling; a missing or malformed role denies. Admission rechecks requests and private events, and changes close affected sockets. Reauthenticate rather than reuse an old grant. |
 | W9.5 | `memory.list` pages stably under `memory.get` access checks; `memory.put` atomically supersedes with operator provenance; `canvas.deleted` is gated like `canvas.get`. |
 

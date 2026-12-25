@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"metiq/internal/nostr/secure"
 	"metiq/internal/plugins/sdk"
@@ -67,13 +68,15 @@ func registerTestChannelPlugin(t *testing.T, plugin sdk.ChannelPlugin) {
 
 type statusTestPlugin struct {
 	*lifecycleTestPlugin
-	fail bool
+	fail          bool
+	healthContext context.Context
 }
 
 func (p *statusTestPlugin) Connect(ctx context.Context, id string, cfg map[string]any, receive func(sdk.InboundChannelMessage)) (sdk.ChannelHandle, error) {
 	if p.fail {
 		return nil, errors.New("provider health failure")
 	}
+	p.healthContext = ctx
 	return p.lifecycleTestPlugin.Connect(ctx, id, cfg, receive)
 }
 
@@ -104,6 +107,63 @@ func TestChannelHealthInvalidatesAfterTransition(t *testing.T) {
 	if want := []AccountState{AccountFailed, AccountRunning, AccountStopped}; !slices.Equal(states, want) {
 		t.Fatalf("invalidations read states %v, want %v", states, want)
 	}
+}
+
+func TestChannelHealthInvalidatesAfterAsyncTransportTransition(t *testing.T) {
+	plugin := &statusTestPlugin{lifecycleTestPlugin: &lifecycleTestPlugin{id: strings.ToLower(t.Name())}}
+	registerTestChannelPlugin(t, plugin)
+	ConfigureChannelAccounts(state.NostrChannelsConfig{"work": {Kind: plugin.ID(), Enabled: true}})
+	t.Cleanup(func() { ConfigureChannelAccounts(nil) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	updates := make(chan AccountSnapshot, 8)
+	var runtime *AccountRuntime
+	runtime = NewAccountRuntime(AccountRuntimeOptions{Context: ctx, OnStatusChanged: func() {
+		updates <- runtime.List()[0]
+	}})
+	requireStatus := func(state AccountState, health sdk.ChannelHealth, running bool) {
+		t.Helper()
+		select {
+		case got := <-updates:
+			if got.State != state || got.Health != health || got.Running != running || got.LastError != "" || got != runtime.List()[0] {
+				t.Fatalf("status after invalidation: %+v", got)
+			}
+		case <-ctx.Done():
+			t.Fatal("missing health invalidation")
+		}
+	}
+	if _, err := runtime.Start(ctx, plugin.ID(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(AccountRunning, "", true)
+	old := plugin.healthContext
+	for _, health := range []sdk.ChannelHealth{sdk.ChannelDisconnected, sdk.ChannelAuthFailed, sdk.ChannelConnected} {
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			sdk.ReportChannelHealth(old, health)
+			sdk.ReportChannelHealth(old, health) // duplicate is not a transition
+		}()
+		requireStatus(AccountRunning, health, health == sdk.ChannelConnected)
+		<-finished
+		if len(updates) != 0 {
+			t.Fatal("duplicate invalidation")
+		}
+	}
+	if _, err := runtime.Stop(ctx, plugin.ID(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(AccountStopped, "", false)
+	if _, err := runtime.Start(ctx, plugin.ID(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(AccountRunning, "", true)
+	sdk.ReportChannelHealth(old, sdk.ChannelDisconnected)
+	if len(updates) != 0 || runtime.List()[0].Health != "" {
+		t.Fatal("retired generation changed the snapshot")
+	}
+	runtime.CloseAll()
 }
 
 func TestAccountRuntimeOwnsIdempotentHandleLifecycle(t *testing.T) {

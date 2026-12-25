@@ -192,6 +192,7 @@ func (b *twitchBot) Close() {
 // run maintains the IRC connection with reconnect logic.
 func (b *twitchBot) run() {
 	defer close(b.done)
+	sdk.ReportChannelHealth(b.ctx, sdk.ChannelConnecting)
 	reconnects := 0
 	backoff := reconnectDelay
 	for {
@@ -200,7 +201,9 @@ func (b *twitchBot) run() {
 			return
 		default:
 		}
-		if err := b.connect(); err != nil {
+		err := b.connect()
+		sdk.ReportChannelTransportFailure(b.ctx, err)
+		if err != nil {
 			log.Printf("twitch channel=%s connect error: %v", b.channelID, err)
 		}
 		reconnects++
@@ -260,6 +263,9 @@ func (b *twitchBot) connect() error {
 			}
 			continue
 		}
+		if line == ":tmi.twitch.tv NOTICE * :Login authentication failed" || line == ":tmi.twitch.tv NOTICE * :Improperly formatted auth" {
+			return sdk.ErrChannelAuthentication
+		}
 		// Join after welcome.
 		if fields := strings.Fields(line); !joined && len(fields) > 1 && fields[1] == "001" {
 			for _, ch := range b.joinChannels {
@@ -271,6 +277,7 @@ func (b *twitchBot) connect() error {
 			b.mu.Lock()
 			b.conn = conn
 			b.mu.Unlock()
+			sdk.ReportChannelHealth(b.ctx, sdk.ChannelConnected)
 			log.Printf("twitch channel=%s joined %v", b.channelID, b.joinChannels)
 			continue
 		}

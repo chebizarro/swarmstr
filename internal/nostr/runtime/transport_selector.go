@@ -163,6 +163,14 @@ func (ts *TransportSelector) Relays() []string {
 	return nil
 }
 
+// ReceiveHealth reports Nostr receive health independently of FIPS routing.
+func (ts *TransportSelector) ReceiveHealth() string {
+	if transport, ok := ts.relay.(interface{ ReceiveHealth() string }); ok {
+		return transport.ReceiveHealth()
+	}
+	return ""
+}
+
 // SetRelays delegates to the relay transport.
 func (ts *TransportSelector) SetRelays(relays []string) error {
 	if ts.relay != nil {

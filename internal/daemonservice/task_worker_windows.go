@@ -3,11 +3,13 @@ package daemonservice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
@@ -16,6 +18,57 @@ import (
 const stopWorker byte = 1
 
 func (b *userTask) pipeName() string { return `\\.\pipe\` + b.name + "-stop-v1" }
+
+func (b *userTask) readinessEventName() (*uint16, error) {
+	return windows.UTF16PtrFromString(`Global\` + b.name + "-worker-ready-v1")
+}
+
+// Register before asking Scheduler to run, so a fast worker cannot signal
+// before the controller is listening. The event is only a wakeup: ownership
+// and liveness are verified through the existing named pipe afterwards.
+func (b *userTask) awaitWorkerReady(ctx context.Context, binary string, launch func() error) error {
+	name, err := b.readinessEventName()
+	if err != nil {
+		return err
+	}
+	acl, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;" + b.sid + ")")
+	if err != nil {
+		return err
+	}
+	attrs := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: acl}
+	ready, err := windows.CreateEvent(&attrs, 1, 0, name)
+	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return err
+	}
+	defer windows.CloseHandle(ready)
+	if err := launch(); err != nil {
+		return err
+	}
+	check := func() error {
+		p, err := b.openWorker(binary)
+		if err != nil {
+			return err
+		}
+		defer p.close()
+		state, err := windows.WaitForSingleObject(p.process, 0)
+		if err != nil {
+			return err
+		}
+		if state != uint32(windows.WAIT_TIMEOUT) {
+			return errors.New("user task worker already exited")
+		}
+		return nil
+	}
+	if err := check(); !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) && !errors.Is(err, windows.ERROR_PIPE_BUSY) {
+		return err
+	}
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := waitForTaskHandle(wait, ready); err != nil {
+		return fmt.Errorf("waiting for user task readiness: %w", err)
+	}
+	return check()
+}
 
 // WatchUserTask installs the task's cancellation channel after the shared
 // state lock has been acquired. No manual or SCM process serves this pipe.
@@ -49,6 +102,12 @@ func (b *userTask) watchWorker(cancel context.CancelFunc) (func(), error) {
 			}
 		}
 	}()
+	if name, err := b.readinessEventName(); err == nil {
+		if ready, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, name); err == nil {
+			_ = windows.SetEvent(ready)
+			_ = windows.CloseHandle(ready)
+		}
+	}
 	return func() { _ = listener.Close() }, nil
 }
 
@@ -127,6 +186,10 @@ func (p *userTaskProcess) stop(ctx context.Context) error {
 	if err := windows.WriteFile(p.pipe, []byte{stopWorker}, &written, nil); err != nil || written != 1 {
 		return errors.New("could not request graceful user task shutdown")
 	}
+	return waitForTaskHandle(ctx, p.process)
+}
+
+func waitForTaskHandle(ctx context.Context, target windows.Handle) error {
 	event, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		return err
@@ -139,7 +202,7 @@ func (p *userTaskProcess) stop(ctx context.Context) error {
 		}
 		_ = windows.CloseHandle(event)
 	}()
-	result, err := windows.WaitForMultipleObjects([]windows.Handle{p.process, event}, false, windows.INFINITE)
+	result, err := windows.WaitForMultipleObjects([]windows.Handle{target, event}, false, windows.INFINITE)
 	if err != nil {
 		return err
 	}
@@ -149,5 +212,5 @@ func (p *userTaskProcess) stop(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return errors.New("user task exit could not be confirmed")
+	return errors.New("user task wait could not be confirmed")
 }

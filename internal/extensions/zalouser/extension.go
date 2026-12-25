@@ -221,7 +221,10 @@ func (b *zaloUserBot) dial(ctx context.Context) (*websocket.Conn, error) {
 	if b.account.Token != "" {
 		header.Set("Authorization", "Bearer "+b.account.Token)
 	}
-	conn, _, err := websocket.Dial(ctx, wsURL.String(), &websocket.DialOptions{HTTPClient: b.httpClient, HTTPHeader: header})
+	conn, resp, err := websocket.Dial(ctx, wsURL.String(), &websocket.DialOptions{HTTPClient: b.httpClient, HTTPHeader: header})
+	if err != nil && resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		return nil, sdk.ErrChannelAuthentication
+	}
 	if err == nil {
 		conn.SetReadLimit(1 << 20)
 	}
@@ -231,6 +234,7 @@ func (b *zaloUserBot) dial(ctx context.Context) (*websocket.Conn, error) {
 func (b *zaloUserBot) run(ctx context.Context, conn *websocket.Conn) {
 	backoff := time.Second
 	for {
+		sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 		start := time.Now()
 		err := b.readEvents(ctx, conn)
 		_ = conn.CloseNow()
@@ -240,6 +244,7 @@ func (b *zaloUserBot) run(ctx context.Context, conn *websocket.Conn) {
 		if ctx.Err() != nil {
 			return
 		}
+		sdk.ReportChannelTransportFailure(ctx, err)
 		log.Printf("zalouser: event stream ended channel=%s: %v", b.channelID, err)
 		for {
 			timer := time.NewTimer(backoff)
@@ -255,7 +260,7 @@ func (b *zaloUserBot) run(ctx context.Context, conn *websocket.Conn) {
 				conn = next
 				break
 			}
-
+			sdk.ReportChannelTransportFailure(ctx, dialErr)
 		}
 	}
 }

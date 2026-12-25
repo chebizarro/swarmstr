@@ -90,13 +90,14 @@ type NIP17FileMessage struct {
 
 // NIP17BusOptions mirrors DMBusOptions so the two buses are interchangeable.
 type NIP17BusOptions struct {
-	Relays      []string
-	SinceUnix   int64
-	OnMessage   func(context.Context, InboundDM) error
-	OnError     func(error)
-	SeenCap     int
-	WorkerCount int
-	QueueSize   int
+	Relays                 []string
+	SinceUnix              int64
+	OnMessage              func(context.Context, InboundDM) error
+	OnError                func(error)
+	OnReceiveHealthChanged func()
+	SeenCap                int
+	WorkerCount            int
+	QueueSize              int
 	// Keyer is the required signing/decryption interface.
 	Keyer nostr.Keyer
 	// Hub, when non-nil, shares the hub's pool instead of creating a new one.
@@ -119,6 +120,8 @@ type NIP17Bus struct {
 	onMessage func(context.Context, InboundDM) error
 	onError   func(error)
 	subHealth *SubHealthTracker
+
+	receiveHealth dmReceiveHealth
 
 	seenMu   sync.Mutex
 	seenSet  map[string]struct{}
@@ -183,6 +186,7 @@ func StartNIP17Bus(parent context.Context, opts NIP17BusOptions) (*NIP17Bus, err
 		relays:            initialRelays,
 		onMessage:         opts.OnMessage,
 		onError:           opts.OnError,
+		receiveHealth:     dmReceiveHealth{changed: opts.OnReceiveHealthChanged},
 		seenSet:           make(map[string]struct{}),
 		seenCap:           max(opts.SeenCap, 10_000),
 		messageQueue:      make(chan InboundDM, queueSize),
@@ -637,6 +641,7 @@ func (b *NIP17Bus) receiveLoop(since nostr.Timestamp) {
 			select {
 			case <-b.ctx.Done():
 				cycleCancel()
+				b.receiveHealth.update(cycleCtx, "", "")
 				return
 			case <-b.rebindCh:
 				cycleCancel()
@@ -652,6 +657,7 @@ func (b *NIP17Bus) receiveLoop(since nostr.Timestamp) {
 			}
 		}
 		cycleCancel()
+		b.receiveHealth.update(cycleCtx, "", "")
 		if b.subHealth != nil {
 			b.subHealth.RecordReconnect()
 		}
@@ -705,6 +711,9 @@ func (b *NIP17Bus) listenGiftWraps(ctx context.Context, relays []string, since n
 	return ch
 }
 
+// ReceiveHealth reflects the active subscriptions, not the configured relay list.
+func (b *NIP17Bus) ReceiveHealth() string { return b.receiveHealth.Read() }
+
 // perRelaySubscribe manages a single relay's kind:1059 subscription lifecycle.
 // On disconnect or CLOSED, it reconnects with a fresh Since computed from
 // normalizeNIP17Since (≈ now − 10h5m) so backdated gift wraps are never missed.
@@ -716,6 +725,7 @@ func (b *NIP17Bus) perRelaySubscribe(
 	wg *sync.WaitGroup,
 ) {
 	defer wg.Done()
+	b.receiveHealth.update(ctx, relayURL, "connecting")
 	backoff := nip17ReconnectBackoffMin
 	since := initialSince
 
@@ -730,12 +740,15 @@ func (b *NIP17Bus) perRelaySubscribe(
 			Since: since,
 		}
 
-		sub := b.pool.SubscribeRelay(ctx, relayURL, filter)
+		sub := b.pool.SubscribeRelayWithHealth(ctx, relayURL, filter, func(health relaypool.SubscriptionHealth) {
+			b.receiveHealth.update(ctx, relayURL, string(health))
+		})
 		eoseCh := sub.EndOfStoredEvents
 
 		for {
 			select {
 			case <-ctx.Done():
+				sub.Unsub()
 				return
 
 			case evt, more := <-sub.Events:
@@ -768,6 +781,7 @@ func (b *NIP17Bus) perRelaySubscribe(
 				select {
 				case out <- rumor:
 				case <-ctx.Done():
+					sub.Unsub()
 					return
 				}
 
@@ -783,6 +797,7 @@ func (b *NIP17Bus) perRelaySubscribe(
 		}
 
 	reconnect:
+		sub.Unsub()
 		// Always recompute since with the correct backfill window.
 		since = nostr.Timestamp(normalizeNIP17Since(time.Now().Unix()))
 		select {

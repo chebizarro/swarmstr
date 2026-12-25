@@ -346,9 +346,11 @@ func (b *emailBot) poll(ctx context.Context) {
 func (b *emailBot) checkMail(ctx context.Context) {
 	msgs, err := imapFetchUnseen(ctx, b.imapHost, b.imapUser, b.imapPass, b.mailbox)
 	if err != nil {
+		sdk.ReportChannelTransportFailure(ctx, err)
 		log.Printf("email channel %s: IMAP error: %v", b.channelID, err)
 		return
 	}
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 	b.deliver(msgs)
 }
 
@@ -405,6 +407,7 @@ func (b *emailBot) deliver(msgs []imapMessage) {
 // run prefers event-driven IMAP IDLE (RFC 2177). If the server does not
 // advertise IDLE, SEARCH polling runs only with explicit allow_polling opt-in.
 func (b *emailBot) run(ctx context.Context) {
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
 	backoff := 2 * time.Second
 	for {
 		if ctx.Err() != nil || b.isClosed() {
@@ -413,6 +416,7 @@ func (b *emailBot) run(ctx context.Context) {
 		unsupported, err := b.idleCycle(ctx)
 		if unsupported {
 			if !b.allowPolling {
+				sdk.ReportChannelHealth(ctx, sdk.ChannelDisconnected)
 				log.Printf("email channel %s: server does not advertise IMAP IDLE; polling fallback disabled (set allow_polling=true to opt in)", b.channelID)
 				return
 			}
@@ -423,6 +427,7 @@ func (b *emailBot) run(ctx context.Context) {
 		if ctx.Err() != nil || b.isClosed() {
 			return
 		}
+		sdk.ReportChannelTransportFailure(ctx, err)
 		if err != nil {
 			log.Printf("email channel %s: IMAP IDLE session ended (%v); reconnecting in %s", b.channelID, err, backoff)
 		}
@@ -462,6 +467,7 @@ func (b *emailBot) idleCycle(ctx context.Context) (unsupported bool, err error) 
 	if err := ic.selectMailbox(b.mailbox); err != nil {
 		return false, err
 	}
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 	log.Printf("email channel %s connected via IMAP IDLE push (host=%s user=%s mailbox=%s)", b.channelID, b.imapHost, b.imapUser, b.mailbox)
 
 	// Deliver any unseen messages already waiting before we start idling.
@@ -553,8 +559,14 @@ func imapDialLogin(ctx context.Context, dial func(context.Context, string) (net.
 		ic.close()
 		return nil, fmt.Errorf("IMAP greeting: %w", err)
 	}
-	if _, err := ic.cmd(fmt.Sprintf("LOGIN %q %q", user, pass)); err != nil {
+	if lines, err := ic.cmd(fmt.Sprintf("LOGIN %q %q", user, pass)); err != nil {
 		ic.close()
+		if len(lines) > 0 {
+			fields := strings.Fields(lines[len(lines)-1])
+			if len(fields) >= 2 && fields[0] != "*" && fields[1] == "NO" {
+				return nil, sdk.ErrChannelAuthentication
+			}
+		}
 		return nil, fmt.Errorf("IMAP LOGIN: %w", err)
 	}
 	return ic, nil

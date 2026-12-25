@@ -182,8 +182,23 @@ type RelayClosed struct {
 	Err         error
 }
 
-func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Filter, live bool, onRequest func(), receive func(*nostr.Event) bool, closed func(RelayClosed)) {
+type SubscriptionHealth string
+
+const (
+	SubscriptionConnected    SubscriptionHealth = "connected"
+	SubscriptionDisconnected SubscriptionHealth = "disconnected"
+	SubscriptionAuthFailed   SubscriptionHealth = "auth_failed"
+)
+
+func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Filter, live bool, onHealth func(SubscriptionHealth), onRequest func(), receive func(*nostr.Event) bool, closed func(RelayClosed)) {
 	meta := &nostr.Relay{URL: url}
+	var health SubscriptionHealth
+	setHealth := func(next SubscriptionHealth) {
+		if onHealth != nil && ctx.Err() == nil && health != next {
+			health = next
+			onHealth(next)
+		}
+	}
 	report := func(err error, handled bool) {
 		var detail *RelayClosedError
 		reason := err.Error()
@@ -191,6 +206,13 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 			reason = detail.Reason
 			if err != detail {
 				log.Printf("relay %s AUTH retry failed: %v", url, err)
+			}
+		}
+		if !handled {
+			if detail != nil && (detail.Prefix == "auth-required" || detail.Prefix == "restricted") {
+				setHealth(SubscriptionAuthFailed)
+			} else {
+				setHealth(SubscriptionDisconnected)
 			}
 		}
 		log.Printf("relay %s subscription: %s (handled=%t)", url, reason, handled)
@@ -212,6 +234,7 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 	deliver := func(evt *nostr.Event) bool {
 		if evt == nil {
 			requestEOSE = true
+			setHealth(SubscriptionConnected)
 			return receive(nil)
 		}
 		if onRequest != nil {
@@ -262,6 +285,7 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 				report(err, false)
 				return
 			}
+			setHealth(SubscriptionDisconnected)
 			log.Printf("relay %s: %v (reconnecting)", url, err)
 			continue
 		}
@@ -318,6 +342,7 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 			return
 		}
 		resume()
+		setHealth(SubscriptionDisconnected)
 		log.Printf("relay %s subscription: %v (reconnecting)", url, err)
 		r.release()
 		lease = nil
@@ -328,7 +353,7 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 // event. Unlike an events-only stream, it returns the terminal relay error.
 func (p *Pool) FetchRelay(ctx context.Context, url string, f nostr.Filter, receive func(nostr.Event) bool) error {
 	var failure error
-	p.runSubscription(ctx, nostr.NormalizeURL(url), f, false, nil, func(evt *nostr.Event) bool {
+	p.runSubscription(ctx, nostr.NormalizeURL(url), f, false, nil, nil, func(evt *nostr.Event) bool {
 		return evt != nil && receive(*evt)
 	}, func(rc RelayClosed) {
 		if !rc.HandledAuth {
@@ -344,7 +369,7 @@ func (p *Pool) FetchRelay(ctx context.Context, url string, f nostr.Filter, recei
 	return p.ctx.Err()
 }
 
-func (p *Pool) subscribeMany(ctx context.Context, urls []string, filter nostr.Filter, opts nostr.SubscriptionOptions, fetch, notify bool) (chan nostr.RelayEvent, chan RelayClosed, chan struct{}) {
+func (p *Pool) subscribeMany(ctx context.Context, urls []string, filter nostr.Filter, opts nostr.SubscriptionOptions, fetch, notify bool, onHealth func(string, SubscriptionHealth)) (chan nostr.RelayEvent, chan RelayClosed, chan struct{}) {
 	urls = unique(urls)
 	events := make(chan nostr.RelayEvent)
 	closed := make(chan RelayClosed)
@@ -380,7 +405,11 @@ func (p *Pool) subscribeMany(ctx context.Context, urls []string, filter nostr.Fi
 					}
 				}()
 				relay := &nostr.Relay{URL: url}
-				p.runSubscription(ctx, url, filter, !fetch, nil, func(evt *nostr.Event) bool {
+				var health func(SubscriptionHealth)
+				if onHealth != nil {
+					health = func(state SubscriptionHealth) { onHealth(url, state) }
+				}
+				p.runSubscription(ctx, url, filter, !fetch, health, nil, func(evt *nostr.Event) bool {
 					if evt == nil {
 						if !reached {
 							reached = true
@@ -429,14 +458,14 @@ func (p *Pool) subscribeMany(ctx context.Context, urls []string, filter nostr.Fi
 }
 
 func (p *Pool) FetchMany(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) chan nostr.RelayEvent {
-	e, _, _ := p.subscribeMany(ctx, urls, f, opts, true, false)
+	e, _, _ := p.subscribeMany(ctx, urls, f, opts, true, false, nil)
 	return e
 }
 
 // FetchManyNotifyClosed reports each relay's CLOSED and transport failures
 // as well as the merged backfill events. Both channels close after completion.
 func (p *Pool) FetchManyNotifyClosed(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) (chan nostr.RelayEvent, chan RelayClosed) {
-	e, c, _ := p.subscribeMany(ctx, urls, f, opts, true, true)
+	e, c, _ := p.subscribeMany(ctx, urls, f, opts, true, true, nil)
 	return e, c
 }
 
@@ -469,15 +498,21 @@ func (p *Pool) Backfill(ctx context.Context, urls []string, f nostr.Filter, rece
 }
 
 func (p *Pool) SubscribeMany(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) chan nostr.RelayEvent {
-	e, _, _ := p.subscribeMany(ctx, urls, f, opts, false, false)
+	e, _, _ := p.subscribeMany(ctx, urls, f, opts, false, false, nil)
 	return e
 }
 func (p *Pool) SubscribeManyNotifyEOSE(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) (chan nostr.RelayEvent, chan struct{}) {
-	e, _, end := p.subscribeMany(ctx, urls, f, opts, false, false)
+	e, _, end := p.subscribeMany(ctx, urls, f, opts, false, false, nil)
 	return e, end
 }
 func (p *Pool) SubscribeManyNotifyClosed(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) (chan nostr.RelayEvent, chan RelayClosed) {
-	e, c, _ := p.subscribeMany(ctx, urls, f, opts, false, true)
+	return p.SubscribeManyWithHealth(ctx, urls, f, opts, nil)
+}
+
+// SubscribeManyWithHealth adds per-relay health without changing CLOSED or
+// EVENT delivery for a live subscription.
+func (p *Pool) SubscribeManyWithHealth(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions, health func(string, SubscriptionHealth)) (chan nostr.RelayEvent, chan RelayClosed) {
+	e, c, _ := p.subscribeMany(ctx, urls, f, opts, false, true, health)
 	return e, c
 }
 
@@ -491,6 +526,13 @@ type Subscription struct {
 func (s *Subscription) Unsub() { s.cancel() }
 
 func (p *Pool) SubscribeRelay(ctx context.Context, url string, f nostr.Filter) *Subscription {
+	return p.SubscribeRelayWithHealth(ctx, url, f, nil)
+}
+
+// SubscribeRelayWithHealth observes actual stream health across the pool's
+// internal reconnects, including EOSE on subsequent connections. The standard
+// Events, EOSE and terminal CLOSED streams retain their existing semantics.
+func (p *Pool) SubscribeRelayWithHealth(ctx context.Context, url string, f nostr.Filter, onHealth func(SubscriptionHealth)) *Subscription {
 	ctx, cancel := context.WithCancel(ctx)
 	events := make(chan nostr.Event)
 	eose := make(chan struct{})
@@ -499,7 +541,7 @@ func (p *Pool) SubscribeRelay(ctx context.Context, url string, f nostr.Filter) *
 		defer close(events)
 		defer cancel()
 		reached := false
-		p.runSubscription(ctx, nostr.NormalizeURL(url), f, true, nil, func(evt *nostr.Event) bool {
+		p.runSubscription(ctx, nostr.NormalizeURL(url), f, true, onHealth, nil, func(evt *nostr.Event) bool {
 			if evt == nil {
 				if !reached {
 					reached = true
@@ -546,7 +588,7 @@ func (p *Pool) PublishRelay(ctx context.Context, url string, evt nostr.Event) Pu
 // so the consumer can discard an incomplete snapshot and commit at EOSE.
 // The consumer owns event deduplication across requests.
 func (p *Pool) WatchRelaySnapshot(ctx context.Context, url string, f nostr.Filter, onRequest func(), receive func(nostr.Event), onEOSE func(), report func(RelayClosed)) {
-	p.runSubscription(ctx, nostr.NormalizeURL(url), f, true, func() { onRequest() }, func(evt *nostr.Event) bool {
+	p.runSubscription(ctx, nostr.NormalizeURL(url), f, true, nil, func() { onRequest() }, func(evt *nostr.Event) bool {
 		if evt == nil {
 			onEOSE()
 		} else {

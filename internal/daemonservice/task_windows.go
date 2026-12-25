@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,7 @@ var errForeignTask = errors.New("refusing foreign Metiq user task registration")
 type userTask struct {
 	name, sid, home string
 	scheduler       func(context.Context, taskRequest) (taskRecord, error)
+	awaitWorker     func(context.Context, string, func() error) error
 }
 
 type taskRequest struct {
@@ -159,17 +161,51 @@ func (b *userTask) start(ctx context.Context, afterStop bool) error {
 	if t.XML == "" {
 		return errors.New("user task is not installed")
 	}
-	if t.State == 2 || t.State == 4 { // queued or running
-		if afterStop {
-			return errors.New("user task is still active in Task Scheduler; query status before retrying")
-		}
-		return nil
+	if t.State == 1 { // disabled
+		return errors.New("user task is disabled in Task Scheduler")
 	}
-	if err := checkState(b.home); err != nil {
+	active := t.State == 2 || t.State == 4 // queued or running
+	if active && afterStop {
+		return errors.New("user task is still active in Task Scheduler; query status before retrying")
+	}
+	if !active {
+		if err := checkState(b.home); err != nil {
+			return err
+		}
+	}
+	await := b.awaitWorker
+	if await == nil {
+		await = b.awaitWorkerReady
+	}
+	var launchErr error
+	readyErr := await(ctx, t.Binary, func() error {
+		if !active {
+			_, launchErr = b.request(ctx, taskRequest{Op: "start", XML: t.XML})
+		}
+		return launchErr
+	})
+	// Inspect once after the worker readiness signal (or failure). Run merely
+	// accepts a request; queued and running alone do not prove a usable worker.
+	confirmed, err := b.inspect(ctx)
+	if err != nil {
 		return err
 	}
-	_, err = b.request(ctx, taskRequest{Op: "start", XML: t.XML})
-	return err
+	if confirmed.XML != t.XML {
+		return errors.New("user task registration changed during start")
+	}
+	if launchErr == nil && readyErr == nil && confirmed.State == 4 {
+		return nil
+	}
+	if confirmed.State != 4 && confirmed.LastResult == 0x41303 {
+		return errors.New("user task did not launch: Task Scheduler reports the task has not run; an interactive session for the task user is required")
+	}
+	if launchErr != nil {
+		readyErr = launchErr
+	}
+	if readyErr == nil {
+		readyErr = errors.New("worker is not running in Task Scheduler")
+	}
+	return fmt.Errorf("user task launch was not confirmed (Task Scheduler state %d, last result %#x): %w", confirmed.State, uint32(confirmed.LastResult), readyErr)
 }
 
 func (b *userTask) Stop(ctx context.Context) error {

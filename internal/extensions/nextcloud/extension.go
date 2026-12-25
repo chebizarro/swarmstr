@@ -238,6 +238,7 @@ type ncChatMsg struct {
 }
 
 func (b *nextcloudBot) pollLoop(ctx context.Context, interval time.Duration) {
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
 	b.seenIDs = map[int64]struct{}{}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -265,9 +266,21 @@ func (b *nextcloudBot) pollOnce(ctx context.Context) {
 
 	resp, err := b.httpClient.Do(req)
 	if err != nil {
+		sdk.ReportChannelTransportFailure(ctx, err)
 		return
 	}
 	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		sdk.ReportChannelHealth(ctx, sdk.ChannelAuthFailed)
+		return
+	case resp.StatusCode == http.StatusNotModified:
+		sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
+		return
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
+		sdk.ReportChannelHealth(ctx, sdk.ChannelDisconnected)
+		return
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
 	var result struct {
@@ -276,8 +289,10 @@ func (b *nextcloudBot) pollOnce(ctx context.Context) {
 		} `json:"ocs"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
+		sdk.ReportChannelTransportFailure(ctx, err)
 		return
 	}
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 
 	b.seenMu.Lock()
 	defer b.seenMu.Unlock()

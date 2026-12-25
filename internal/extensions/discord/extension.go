@@ -661,6 +661,7 @@ func (b *discordBot) SendVoiceNote(ctx context.Context, audio []byte, format str
 }
 
 func (b *discordBot) runGateway(ctx context.Context) {
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
 	backoff := time.Second
 	for {
 		select {
@@ -673,7 +674,13 @@ func (b *discordBot) runGateway(ctx context.Context) {
 		// Resolve channel metadata (e.g. thread type) once so gateway MESSAGE_CREATE
 		// handling can fall back to isThreadChannel without a REST poller.
 		b.ensureChannelMetadata(ctx)
-		if err := b.gatewaySession(ctx); err != nil {
+		err := b.gatewaySession(ctx)
+		if websocket.IsCloseError(err, 4004) { // authentication failed
+			sdk.ReportChannelHealth(ctx, sdk.ChannelAuthFailed)
+		} else {
+			sdk.ReportChannelTransportFailure(ctx, err)
+		}
+		if err != nil {
 			log.Printf("discord gateway channel=%s disconnected: %v", b.channelID, err)
 		}
 		select {
@@ -833,6 +840,8 @@ func (b *discordBot) gatewaySession(ctx context.Context) error {
 		switch env.Op {
 		case 0:
 			switch env.T {
+			case "READY", "RESUMED":
+				sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 			case "MESSAGE_CREATE":
 				b.handleGatewayMessage(env.D)
 			case "INTERACTION_CREATE":

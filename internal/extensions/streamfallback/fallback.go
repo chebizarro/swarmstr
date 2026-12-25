@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+
+	"metiq/internal/plugins/sdk"
 )
 
 type noEndpoint struct{ error }
@@ -15,6 +17,9 @@ func (e noEndpoint) Unwrap() error { return e.error }
 // Handshake marks an upgrade failure only if the peer reports that the stream
 // endpoint is unsupported. Authentication and service health are separate.
 func Handshake(resp *http.Response, err error) error {
+	if err != nil && resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		return errors.Join(sdk.ErrChannelAuthentication, err)
+	}
 	if err != nil && resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented) {
 		return noEndpoint{err}
 	}

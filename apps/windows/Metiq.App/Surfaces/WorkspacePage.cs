@@ -148,19 +148,42 @@ internal sealed class WorkspacePage(StackPanel root, IOperatorConnection? connec
         int request = ++revision;
         review.Children.Clear();
         status.Text = "Loading review…";
+        var statusRows = new StackPanel { Spacing = 6 };
+        review.Children.Add(statusRows);
+        review.Children.Add(Label("Unified diff"));
+        await Task.WhenAll(StatusAsync(statusRows, id, null, request), DiffAsync(id, null, request));
+    }
+
+    private async Task StatusAsync(StackPanel statusRows, string id, string? cursor, int request)
+    {
         try
         {
-            var tree = await WorkspaceReview.ReadAsync(connection, ReviewRead.Status, new { id }, cancel);
+            var tree = await WorkspaceReview.ReadAsync(connection, ReviewRead.Status, cursor is null ? new { id } : (object)new { id, cursor }, cancel);
             if (!current() || request != revision) return;
-            review.Children.Add(Label($"{tree.Text("branch")} · Ahead {Field(tree, "ahead")} · Behind {Field(tree, "behind")}"));
+            var next = tree.Text("cursor");
+            if ((next is not null) != (Field(tree, "truncated").ValueKind == JsonValueKind.True) ||
+                next is not null && (next.Length == 0 || next == cursor)) throw new GatewayException("protocol");
             var files = Items(tree, "files").ToArray();
-            if (files.Length == 0) review.Children.Add(Label("No uncommitted changes."));
-            foreach (var file in files) review.Children.Add(Label($"{file.Text("index")}{file.Text("worktree")}  {file.Text("path")}"));
-            review.Children.Add(Label("Unified diff"));
-            await DiffAsync(id, null, request);
+            if (cursor is null)
+            {
+                statusRows.Children.Add(Label($"{tree.Text("branch")} · Ahead {Field(tree, "ahead")} · Behind {Field(tree, "behind")}"));
+                if (files.Length == 0 && next is null) statusRows.Children.Add(Label("No uncommitted changes."));
+            }
+            foreach (var file in files) statusRows.Children.Add(Label($"{file.Text("index")}{file.Text("worktree")}  {file.Text("path")}"));
+            if (next is not null) More(statusRows, "Load more status files", () => StatusAsync(statusRows, id, next, request));
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-        catch (GatewayException error) { if (current() && request == revision) status.Text = Management.ErrorText(error); }
+        catch (GatewayException error)
+        {
+            if (!current() || request != revision) return;
+            if (WorkspaceReview.Allows(connection, ReviewRead.Status))
+            {
+                var message = Label(Management.ErrorText(error));
+                statusRows.Children.Add(message);
+                More(statusRows, "Retry status page", () => { statusRows.Children.Remove(message); return StatusAsync(statusRows, id, cursor, request); });
+            }
+            else statusRows.Children.Add(Label(Management.ErrorText(error)));
+        }
     }
 
     private static RichTextBlock Highlight(string patch)
@@ -181,11 +204,11 @@ internal sealed class WorkspacePage(StackPanel root, IOperatorConnection? connec
         return block;
     }
 
-    private void More(string id, string? cursor, int request, string title)
+    private static void More(StackPanel parent, string title, Func<Task> load)
     {
         var more = new Button { Content = title };
-        more.Click += async (_, _) => { review.Children.Remove(more); await DiffAsync(id, cursor, request); };
-        review.Children.Add(more);
+        more.Click += async (_, _) => { parent.Children.Remove(more); await load(); };
+        parent.Children.Add(more);
     }
 
     private async Task DiffAsync(string id, string? cursor, int request)
@@ -205,14 +228,14 @@ internal sealed class WorkspacePage(StackPanel root, IOperatorConnection? connec
                 review.Children.Add(new Expander { Header = file.Text("path") + suffix, Content = Highlight(file.Text("patch") ?? "") });
             }
             status.Text = "";
-            if (!string.IsNullOrEmpty(next)) More(id, next, request, "Load more diff files");
+            if (!string.IsNullOrEmpty(next)) More(review, "Load more diff files", () => DiffAsync(id, next, request));
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         catch (GatewayException error)
         {
             if (!current() || request != revision) return;
             status.Text = Management.ErrorText(error);
-            if (WorkspaceReview.Allows(connection, ReviewRead.Diff)) More(id, cursor, request, "Retry diff page");
+            if (WorkspaceReview.Allows(connection, ReviewRead.Diff)) More(review, "Retry diff page", () => DiffAsync(id, cursor, request));
         }
     }
 }

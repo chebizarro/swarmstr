@@ -337,6 +337,7 @@ func (b *ircBot) Close() {
 }
 
 func (b *ircBot) run(ctx context.Context) {
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
 	stop := context.AfterFunc(ctx, b.closeConn)
 	defer stop()
 	defer b.closeConn()
@@ -398,12 +399,21 @@ func (b *ircBot) readLoop(ctx context.Context) (stop bool) {
 		}
 		if !scanner.Scan() {
 			if ctx.Err() == nil {
+				sdk.ReportChannelTransportFailure(ctx, scanner.Err())
 				log.Printf("irc: connection lost for channel %s: %v", b.channelID, scanner.Err())
 			}
 			return false
 		}
 		line := scanner.Text()
+		if fields := strings.Fields(line); len(fields) > 1 && fields[1] == "464" {
+			sdk.ReportChannelHealth(ctx, sdk.ChannelAuthFailed)
+			return false
+		}
+		wasJoined := joined
 		b.handleLine(line, &joined)
+		if joined && !wasJoined {
+			sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
+		}
 	}
 }
 
