@@ -2840,6 +2840,10 @@
           "then": {"properties": {"params": {"$ref": "#/$defs/DesktopConfigReadParams"}}}
         },
         {
+          "if": {"properties": {"method": {"const": "diagnostics.doctor"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/DiagnosticsDoctorParams"}}}
+        },
+        {
           "if": {"properties": {"method": {"const": "worktrees.status"}}},
           "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/WorktreesStatusParams"}}}
         },
