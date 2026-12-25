@@ -15,7 +15,7 @@ let
     inherit src;
     nativeBuildInputs = with pkgs; [ meson ninja pkg-config python3 tcl wrapGAppsHook4 dbus ] ++ [ go ];
     buildInputs = with pkgs; [
-      gtk4 libadwaita glib libsoup_3 jansson libsodium libsecret gdk-pixbuf
+      gtk4 libadwaita vte-gtk4 glib libsoup_3 jansson libsodium libsecret gdk-pixbuf
       pipewire qrencode openssl nostrcRelay
     ];
     preConfigure = ''
@@ -41,7 +41,7 @@ let
     deb = vmTools.diskImageFuns.ubuntu2404x86_64 {
       size = 8192;
       extraPackages = [
-        "cmake" "meson" "ninja-build" "binutils" "libgtk-4-dev" "libadwaita-1-dev"
+        "cmake" "meson" "ninja-build" "binutils" "libgtk-4-dev" "libadwaita-1-dev" "libvte-2.91-gtk4-dev"
         "libglib2.0-dev" "libsoup-3.0-dev" "libjansson-dev" "libsodium-dev"
         "libsecret-1-dev" "libsecp256k1-dev" "libwebsockets-dev" "libssl-dev"
         "libcurl4-openssl-dev" "libportal-dev" "libqrencode-dev" "tcl"
@@ -51,7 +51,7 @@ let
       size = 8192;
       extraPackages = [
         "cmake" "meson" "ninja-build" "rpm-build" "python3" "binutils"
-        "gtk4-devel" "libadwaita-devel" "glib2-devel" "libsoup3-devel" "jansson-devel"
+        "gtk4-devel" "libadwaita-devel" "vte291-gtk4-devel" "glib2-devel" "libsoup3-devel" "jansson-devel"
         "libsodium-devel" "libsecret-devel" "libsecp256k1-devel" "libwebsockets-devel"
         "openssl-devel" "libcurl-devel" "libportal-devel" "qrencode-devel" "tcl"
       ];

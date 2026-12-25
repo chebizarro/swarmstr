@@ -76,3 +76,27 @@ a manually triggered disabled fixture job and its retained run ID, ordered
 cron tick/result events, and acknowledgement of the health/shutdown
 subscription. It does not claim the one-shot boot health or shutdown event
 was received, or replace the native fixture and feature-matrix tests.
+
+### W9.9 daemon qualification
+
+`v0.1.0-alpha.11.w99` is a source-built candidate, not a published release.
+Use the standalone daemon harness with `METIQ_W99_LIVE=1`,
+`METIQ_W99_EXPECT_BUILD=v0.1.0-alpha.11.w99` and the matching
+`-ldflags '-X main.version=v0.1.0-alpha.11.w99'`. Set
+`METIQ_W99_LIVE_ROOT` to an absolute, disposable directory outside the OS
+temporary area to also verify managed worktree list, status and diff. The
+harness isolates the daemon state, relay and provider, and removes its
+fixture directory. The review reads use the paired non-admin operator.
+
+`terminal.list` adds optional `encodings` and `user` fields for admin clients.
+The terminal does not open unless `encodings` contains `base64`. A legacy
+string stream is not a fallback. Upload is one request per regular file;
+the desktop rejects files that cannot fit a single negotiated frame rather
+than splitting them into unrelated staged files.
+
+The live test verifies terminal connection overflow without dropping the
+chat run; terminal resize, input and upload are observed by the shell;
+reattach returns overlapped byte replay with an observable gap and close
+emits terminal.exit. The native renderer-seam tests check the actual gap
+marker, overlap trimming and byte preservation separately. The Windows
+exception and manual G9 checklists are recorded with the platform reviews.

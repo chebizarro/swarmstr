@@ -79,7 +79,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake meson ninja-build pkg-config dpkg-dev \
-            libgtk-4-dev libadwaita-1-dev libglib2.0-dev libsoup-3.0-dev libjansson-dev \
+            libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev libglib2.0-dev libsoup-3.0-dev libjansson-dev \
             libsodium-dev libsecret-1-dev libsqlcipher-dev tcl libportal-dev libsecp256k1-dev libwebsockets-dev \
             libssl-dev libcurl4-openssl-dev libjson-glib-dev libqrencode-dev
           echo "RELEASE_NOSTRC_SOURCE=$GITHUB_WORKSPACE/dist/nostrc" >> "$GITHUB_ENV"

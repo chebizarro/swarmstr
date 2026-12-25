@@ -575,6 +575,29 @@ static void connection_qr_and_confirmation(void)
     g_object_unref(page);
 }
 
+static void record_terminal_bytes(const guint8 *data, gsize size, gpointer sink)
+{
+    g_byte_array_append(sink, data, size);
+}
+
+static void terminal_replay_gap_is_marked(void)
+{
+    g_autoptr(GByteArray) sink = g_byte_array_new();
+    guint64 offset = 0;
+    gboolean gap = FALSE;
+    const guint8 first[] = {0xf0, 0x9f}, second[] = {0x92, 0xbb};
+    g_assert_true(terminal_replay_feed(&offset, 2, first, 2, record_terminal_bytes, sink, &gap));
+    g_assert_true(terminal_replay_feed(&offset, 4, second, 2, record_terminal_bytes, sink, &gap));
+    g_assert_false(gap);
+    g_assert_true(terminal_replay_feed(&offset, 12, (const guint8 *)"tail", 4, record_terminal_bytes, sink, &gap));
+    g_assert_true(gap);
+    g_assert_true(terminal_replay_feed(&offset, 13, (const guint8 *)"il+", 3, record_terminal_bytes, sink, &gap));
+    g_assert_true(terminal_replay_feed(&offset, 12, (const guint8 *)"tail", 4, record_terminal_bytes, sink, &gap));
+    const char expected[] = "💻\030\033[0m\r\n[Terminal output skipped]\r\ntail+";
+    g_assert_cmpmem(sink->data, sink->len, expected, sizeof(expected) - 1);
+    g_assert_cmpuint(offset, ==, 13);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -585,6 +608,7 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/QuitDrainsContexts", quit_drains_contexts);
     g_test_add_func("/workspace/ReconnectResumesAfterNetworkEvent", reconnect_resumes_after_network_event);
     g_test_add_func("/workspace/RoutesAndFocus", workspace_routes_and_focus);
+    g_test_add_func("/workspace/TerminalReplayGapIsMarked", terminal_replay_gap_is_marked);
     g_test_add_func("/workspace/FIPSStopsBeforeTransport", fips_stops_before_transport);
     g_test_add_func("/workspace/RemoteNeverReadsLocalBootstrap", remote_never_reads_local_bootstrap);
     g_test_add_func("/workspace/ProfileWSSRequiresValidTLS", profile_wss_requires_valid_tls);

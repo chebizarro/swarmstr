@@ -109,7 +109,24 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	t.Cleanup(provider.Close)
-	root := filepath.Join(t.TempDir(), "metiq-parity-agent=w2-gateway-families")
+	var root string
+	if parent := os.Getenv("METIQ_W99_LIVE_ROOT"); parent != "" && os.Getenv("METIQ_W99_LIVE") == "1" {
+		if !filepath.IsAbs(parent) {
+			t.Fatal("METIQ_W99_LIVE_ROOT must be absolute")
+		}
+		var err error
+		root, err = os.MkdirTemp(parent, "metiq-w99-fixture-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(root); err != nil {
+				t.Error(err)
+			}
+		})
+	} else {
+		root = filepath.Join(t.TempDir(), "metiq-parity-agent=w2-gateway-families")
+	}
 	for _, dir := range []string{"home/.metiq", "config", "state", "cache", "data", "tmp", "workspace"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
 			t.Fatal(err)
@@ -387,6 +404,16 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		return sub
 	}
 	events := subscribe(c)
+	var terminal desktopTerminalFixture
+	var flooded *metiqclient.Client
+	var floodedID string
+	if os.Getenv("METIQ_W99_LIVE") == "1" {
+		terminal = desktopTerminalFixture{t: t, ctx: ctx, dial: func() *metiqclient.Client {
+			return dial(metiqclient.Credentials{Token: "contract-fixture-shared"},
+				append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+		}}
+		flooded, floodedID = terminal.flood()
+	}
 	if capture != nil {
 		call(issuer, "sessions.create", map[string]any{"key": "contract-live", "label": "Capture conversation"})
 	}
@@ -538,6 +565,13 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}
 	}
 
+	if flooded != nil {
+		terminal.afterChat(flooded, floodedID)
+		terminal.replay()
+		if os.Getenv("METIQ_W99_LIVE_ROOT") != "" {
+			terminal.review(c, root)
+		}
+	}
 	if os.Getenv("METIQ_W76_LIVE") != "" {
 		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},
 			append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)

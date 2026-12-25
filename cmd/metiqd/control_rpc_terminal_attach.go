@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os/user"
 	"time"
 
 	adminpkg "metiq/internal/admin"
@@ -74,10 +75,15 @@ func (h controlRPCHandler) handleTerminalList(ctx context.Context, in nostruntim
 	// An empty list (not an error) when the surface is off/unwired keeps the
 	// reconnect flow simple: clients just fall back to opening fresh sessions.
 	sessions := []terminalpkg.SessionInfo{}
+	payload := map[string]any{"sessions": sessions}
 	if h.deps.terminalManager != nil {
-		sessions = h.deps.terminalManager.List()
+		payload["sessions"] = h.deps.terminalManager.List()
+		payload["encodings"] = []string{terminalpkg.EncodingBase64}
+		if account, err := user.Current(); err == nil {
+			payload["user"] = account.Username
+		}
 	}
-	return nostruntime.ControlRPCResult{Result: map[string]any{"sessions": sessions}}, true, nil
+	return nostruntime.ControlRPCResult{Result: payload}, true, nil
 }
 
 func (h controlRPCHandler) handleTerminalText(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, bool, error) {

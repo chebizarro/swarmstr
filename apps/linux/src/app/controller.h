@@ -75,6 +75,7 @@ gboolean app_controller_connection_action(AppController *, AppFence, const char 
 typedef enum { SURFACE_OK, SURFACE_UNAVAILABLE, SURFACE_DENIED, SURFACE_FAILED, SURFACE_STALE } SurfaceStatus;
 typedef void (*SurfaceReply)(SurfaceStatus, const json_t *, gpointer);
 const MetiqDesktopFeatureRule *app_surface_feature(const char *);
+SurfaceStatus app_surface_hello_gate(const json_t *, const MetiqDesktopFeatureRule *);
 SurfaceStatus app_surface_gate(AppController *, const MetiqDesktopFeatureRule *);
 void app_surface_call(AppController *, const MetiqDesktopFeatureRule *, const char *,
                       json_t *, SurfaceReply, gpointer);

@@ -2,7 +2,8 @@ app_ui = import('gnome').compile_resources('metiq-ui', '../../data/metiq.gresour
   source_dir: '../../data')
 app_sources = files('controller.c', 'trust.c')
 management_sources = files('surfaces/management.c', 'surfaces/management-data.c')
-workspace_sources = files('workspace.c', 'contexts.c', 'surfaces/connections.c') + management_sources
+vte = dependency('vte-2.91-gtk4')
+workspace_sources = files('workspace.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c') + management_sources
 qrencode = dependency('libqrencode')
 # Upstream sqlcipher.pc reports the SQLite baseline, not the cipher release.
 sqlcipher = dependency('sqlcipher', method: 'pkg-config', required: false, allow_fallback: false)
@@ -32,7 +33,7 @@ if not use_system_cipher
   sqlcipher = subproject('sqlcipher').get_variable('sqlcipher_dep')
 endif
 store_sources = files('desktop-store.c', 'desktop-outbox.c', 'desktop-storage-lifecycle.c')
-desktop_deps = [client_dep, gtk, adw, sqlcipher, secret, qrencode]
+desktop_deps = [client_dep, gtk, adw, sqlcipher, secret, qrencode, vte]
 web_component_sources = files('webview-host.c', 'webview-bridge.c')
 webkit = dependency('webkitgtk-6.0', required: get_option('web_component'))
 desktop_args = []
@@ -68,14 +69,14 @@ install_data('../../data/org.metiq.Desktop.desktop', install_dir: get_option('da
 install_data('../../data/org.metiq.Desktop.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 
 executable('metiq-gtk-smoke', 'main.c', workspace_sources, web_component_sources, app_sources, store_sources, app_ui,
-  dependencies: [client_dep, gtk, adw, qrencode, sqlcipher, secret], c_args: ['-DMETIQ_SMOKE'])
+  dependencies: [client_dep, gtk, adw, qrencode, sqlcipher, secret, vte], c_args: ['-DMETIQ_SMOKE'])
 
 controller_test = executable('metiq-controller-test', '../../tests/controller.c', app_sources, store_sources,
   include_directories: include_directories('.'), dependencies: [client_dep, sqlcipher, secret])
 test('GTK desktop controller', controller_test)
 
-workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', 'contexts.c', 'surfaces/connections.c', management_sources, web_component_sources, app_sources, store_sources, app_ui,
-  dependencies: [client_dep, soup, gtk, adw, qrencode, sqlcipher, secret])
+workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', management_sources, web_component_sources, app_sources, store_sources, app_ui,
+  dependencies: [client_dep, soup, gtk, adw, qrencode, sqlcipher, secret, vte])
 dbus_session = find_program('dbus-run-session', required: false)
 xvfb = find_program('xvfb-run', required: false)
 workspace_test_env = ['GTK_A11Y=test',
