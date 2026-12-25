@@ -136,6 +136,8 @@ static gboolean match(const json_t *defs, const json_t *s, const json_t *v, guin
                 !match(defs, get(s, "then"), v, depth + 1)) return FALSE;
         } else if (!strcmp(k, "not")) {
             if (match(defs, rule, v, depth + 1)) return FALSE;
+        } else if (!strcmp(k, "description")) {
+            /* A schema annotation does not constrain the payload. */
         } else if (strcmp(k, "then")) {
             return FALSE;
         }

@@ -38,6 +38,7 @@ import MetiqKit
         monitor = monitorNetwork ? NWPathMonitor() : nil
     }
 
+    weak var integration: OSIntegration?
     var selectedContext: DaemonContext? { profileID.flatMap { contexts[$0] } }
     var phase: DaemonContext.Phase { quitting ? .quitting : pairing ? .pairing : selectedContext?.phase ?? .disconnected }
     var notice: String? { pairingNotice ?? selectedContext?.notice }
@@ -74,6 +75,7 @@ import MetiqKit
     @discardableResult func activate(_ id: UUID) -> DaemonContext? {
         guard !quitting, !pairing, let profile = profiles.first(where: { $0.id == id }) else { return nil }
         let context = contexts[id] ?? DaemonContext(profile: profile, delay: delay, connect: connect, cache: lifecycle(profile))
+        context.integration = integration
         contexts[id] = context
         if profileID != id {
             profileID = id

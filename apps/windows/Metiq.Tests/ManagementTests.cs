@@ -179,6 +179,26 @@ public sealed class ManagementTests
         Assert.Contains("Configure the daemon", Management.Project(ManagementOperation.Doctor, reply.RootElement).Fields[0].Text);
     }
 
+    [Theory]
+    [InlineData(DesktopContract.Feature.Feature_approvals_read, DesktopContract.Method.Method_exec_approval_list)]
+    [InlineData(DesktopContract.Feature.Feature_sessions, DesktopContract.Method.Method_sessions_list)]
+    [InlineData(DesktopContract.Feature.Feature_history, DesktopContract.Method.Method_chat_history)]
+    public async Task NotificationRouteReadGate(string feature, string method)
+    {
+        var rule = DesktopContract.Features[feature];
+        var grant = new ManagementGrant(rule.MinimumDaemonBuild!, "operator", rule.AllScopes, rule.Methods);
+        var missing = new Fake(grant with { Methods = rule.Methods.Where(name => name != method).ToArray() }, rule.Events);
+        var unscoped = new Fake(grant with { Scopes = [] }, rule.Events);
+        var admitted = new Fake(grant, rule.Events);
+        Assert.Equal(ManagementAvailability.Unavailable, Management.Availability(missing, method, rule));
+        Assert.Equal(ManagementAvailability.Denied, Management.Availability(unscoped, method, rule));
+        Assert.Equal(ManagementAvailability.Available, Management.Availability(admitted, method, rule));
+        Assert.Empty(missing.Calls);
+        Assert.Empty(unscoped.Calls);
+        var denial = await Assert.ThrowsAsync<GatewayException>(() => admitted.CallAsync(method, new { }, CancellationToken.None));
+        Assert.True(denial.IsPermissionDenial);
+    }
+
     private sealed class Fake(ManagementGrant grant, IReadOnlyList<string> events) : IOperatorConnection
     {
         public ManagementGrant ManagementGrant => grant;

@@ -366,6 +366,21 @@ public sealed partial class DaemonContext
     }
 
     public long TasksRevision { get; private set; }
+    private readonly Dictionary<string, string> statusRuns = new(StringComparer.Ordinal);
+    public bool HasActiveRuns => statusRuns.Count > 0;
+    public event Action<string>? SessionCompleted;
+    public bool AllowsDesktopRead(string feature)
+    {
+        var rule = DesktopContract.Features[feature];
+        return Status == "ready" && rule.Methods.FirstOrDefault() is { } method &&
+            Management.Availability(Connection, method, rule) == ManagementAvailability.Available;
+    }
+
+    public IEnumerable<string> RecentSessionKeys() =>
+        AllowsDesktopRead(DesktopContract.Feature.Feature_sessions) &&
+        Sessions.At("sessions") is { ValueKind: JsonValueKind.Array } rows
+            ? rows.EnumerateArray().Select(row => row.String("key")).OfType<string>() : [];
+
     public long CronRevision { get; private set; }
     public long HealthRevision { get; private set; }
     public long InboxRevision { get; private set; }
@@ -481,6 +496,23 @@ public sealed partial class DaemonContext
                     var invalidated = new HashSet<string>();
                     while (connection.Events.TryRead(out var item))
                     {
+                        if (item.Name == "chat" && AllowsDesktopRead(DesktopContract.Feature.Feature_history) &&
+                            item.Payload.String("runId") is { Length: > 0 } runId &&
+                            item.Payload.String("sessionKey") is { Length: > 0 } runSession)
+                        {
+                            var runState = item.Payload.String("state");
+                            if (runState is "final" or "error" or "aborted")
+                            {
+                                if (statusRuns.TryGetValue(runId, out var bound) && bound == runSession)
+                                {
+                                    statusRuns.Remove(runId);
+                                    changed = true;
+                                    if (runState == "final") SessionCompleted?.Invoke(runSession);
+                                }
+                            }
+                            else if ((runState is "delta" or "status") && statusRuns.Count < 128)
+                                changed |= statusRuns.TryAdd(runId, runSession);
+                        }
                         if (item.Name == "chat" && item.Payload.String("state") is "final" or "error" or "aborted")
                         {
                             terminal = true;
@@ -552,6 +584,7 @@ public sealed partial class DaemonContext
                 Generation++;
                 ResetSnapshots(keepSaved: retry && !stop.IsCancellationRequested);
                 Approvals = default;
+                statusRuns.Clear();
                 tools.Clear();
                 reasoning.Clear();
                 connectionRows.Clear();

@@ -191,6 +191,19 @@ static void native_profiles(void)
     }
 }
 
+static void session_cache_policy_annotation(void)
+{
+    g_autoptr(json_t) payload = json_pack("{s:[{s:s,s:s}]}",
+        "sessions", "key", "contract-live", "cachePolicy", "unknown");
+    g_assert_true(valid("SessionsListResult", payload));
+    json_t *row = json_array_get(get(payload, "sessions"), 0);
+    json_object_set_new(row, "cachePolicy", json_string("not-a-policy"));
+    g_assert_false(valid("SessionsListResult", payload));
+    json_object_set_new(row, "cachePolicy", json_string("allowed"));
+    json_object_set_new(row, "key", json_string(" "));
+    g_assert_false(valid("SessionsListResult", payload));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -199,6 +212,7 @@ int main(int argc, char **argv)
     g_test_add_func("/v4/vectors/device-v3", signing);
     g_test_add_func("/v4/vectors/fips", fips);
     g_test_add_func("/v4/codec", codec);
+    g_test_add_func("/v4/session-cache-policy-annotation", session_cache_policy_annotation);
     g_test_add_func("/v4/profile-store/persistent", persistent_profiles);
     g_test_add_func("/v4/profile-store/shared-vectors", native_profiles);
     return g_test_run();

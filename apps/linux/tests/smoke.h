@@ -47,8 +47,8 @@ static gboolean smoke_quit(gpointer data)
 
 static gboolean smoke_send(gpointer data);
 
-/* Chat starts only once the daemon is ready and the setup alert is gone, so
- * the hidden-window check later cannot hit a still-open dialog. */
+/* Wait for both the live subscription and the setup alert to close before
+ * exercising the no-tray window path. */
 static void smoke_paired(WorkspaceWindow *w)
 {
     if (w->smoke_step != 1 || !g_object_get_data(G_OBJECT(w->window), "smoke-ready") ||
@@ -77,22 +77,26 @@ static void smoke_changed(WorkspaceWindow *w, AppChange which)
     if (which == APP_CHAT && state == APP_READY && w->smoke_step == 2 &&
         !strcmp(gtk_label_get_text(GTK_LABEL(UI(w, "preview"))), "contract ")) {
         w->smoke_step = 3;
-        /* The terminal push must still arrive with the window hidden. */
+        /* The isolated app has no tray. Close must keep the window
+         * recoverable and must not interrupt the streamed terminal push. */
+        g_assert_false(app_os_has_tray(w->desktop->os));
         gtk_window_close(w->window);
-        g_assert_false(gtk_widget_get_visible(GTK_WIDGET(w->window)));
+        g_assert_true(gtk_widget_get_visible(GTK_WIDGET(w->window)));
         receipt("provisional reply rendered");
     }
     if (which == APP_CHAT && w->smoke_step == 3 &&
         !g_strcmp0(app_controller_run_status(controller(w)), "Reply complete")) {
         const MetiqChatPreview *p = app_controller_preview(controller(w));
         if (p->text && !strcmp(p->text, "contract ok")) {
+            workspace_open(w->desktop);
+            g_assert_true(gtk_widget_get_visible(GTK_WIDGET(w->window)));
             receipt("terminal reply rendered");
             w->smoke_step = 4;
             g_idle_add(smoke_quit, w);
         }
     }
     if (which == APP_STATE && w->smoke_step > 0 && state >= APP_DENIED && state < APP_STOPPED) {
-        g_printerr("Unexpected desktop state %d: %s\n", state,
+        g_printerr("GTK smoke: unexpected desktop state %d: %s\n", state,
                    adw_banner_get_title(ADW_BANNER(UI(w, "banner"))));
         w->desktop->exit_status = 1;
         g_idle_add(smoke_quit, w);

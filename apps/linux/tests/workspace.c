@@ -314,8 +314,8 @@ static void window_close_keeps_subscriptions(void)
     peer_init(&p, "initial");
     AppController *c = activate_peer(w, &p);
     gtk_window_close(w->window);
-    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(w->window)));
-    p.key = "received-while-hidden";
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(w->window))); // no tray: stays on the taskbar
+    p.key = "received-without-active-window";
     push_sessions(&p);
     AWAIT(!g_strcmp0(first_session(c), p.key));
     workspace_open(&d);
@@ -907,9 +907,33 @@ static void onboarding_welcome(void)
     gtk_window_destroy(GTK_WINDOW(window));
 }
 
+static void window_restores_without_tray(void)
+{
+    Desktop d = {.launch_hidden = TRUE};
+    WorkspaceWindow *w = open_fixture(&d);
+    g_assert_false(app_os_has_tray(d.os));
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(w->window)));
+    clear_fixture(&d);
+}
+
+static void ApprovalNotificationCannotDecide(void)
+{
+    const char *profile, *section, *session;
+    g_autoptr(GVariant) valid = g_variant_ref_sink(g_variant_new("(sss)",
+        "00000000-0000-4000-8000-000000000001", "inbox", ""));
+    g_assert_true(app_os_route(valid, &profile, &section, &session));
+    g_autoptr(GVariant) decision = g_variant_ref_sink(g_variant_new("(sss)", profile, section, "allow"));
+    g_autoptr(GVariant) embedded = g_variant_ref_sink(g_variant_new("(ssss)", profile, section, session, "deny"));
+    g_assert_false(app_os_route(decision, &profile, &section, &session));
+    g_assert_false(app_os_route(embedded, &profile, &section, &session));
+    g_assert_false(app_os_can_open(NULL, METIQ_DESKTOP_FEATURE_approvals_read));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/workspace/ApprovalNotificationCannotDecide", ApprovalNotificationCannotDecide);
+    g_test_add_func("/workspace/WindowRestoresWithoutTray", window_restores_without_tray);
     g_test_add_func("/workspace/AgentSwitchDoesNotRetargetDraft", AgentSwitchDoesNotRetargetDraft);
     g_test_add_func("/workspace/FinishedSteeringKeepsDraft", finished_steering_keeps_draft);
     if (!gtk_init_check()) return 77;

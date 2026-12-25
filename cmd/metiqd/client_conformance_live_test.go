@@ -548,6 +548,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	var accepted struct {
 		RunID string `json:"run_id"`
 	}
+	if os.Getenv("METIQ_W83_LIVE") == "1" && capture == nil {
+		call(issuer, "sessions.create", map[string]any{"key": "contract-live", "label": "Desktop notification fixture"})
+	}
 	input := map[string]any{"session_id": "contract-live", "message": "Say contract ok"}
 	if attachmentLive {
 		var policy struct {
@@ -686,6 +689,20 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}
 	if !slices.ContainsFunc(pending, func(p struct{ ID string }) bool { return p.ID == approval }) {
 		t.Fatal("reconnect omitted offline approval")
+	}
+	if os.Getenv("METIQ_W83_LIVE") == "1" {
+		if expected := os.Getenv("METIQ_W83_EXPECT_BUILD"); expected == "" || c.Features().ServerVersion != expected {
+			t.Fatalf("W8.3 expected stamped daemon build %q, got %q", expected, c.Features().ServerVersion)
+		}
+		validate("SessionsListResult", call(c, "sessions.list", map[string]any{"limit": 5}))
+		call(c, "chat.history", map[string]any{"sessionKey": "contract-live"})
+		limited := dial(metiqclient.Credentials{DeviceToken: string(token)}, []string{protocol.MethodScopeOperatorRead}, nil)
+		_, err := limited.Call(ctx, "exec.approval.list", json.RawMessage(`{}`))
+		var denied *metiqclient.GatewayError
+		if !errors.As(err, &denied) || !strings.Contains(string(denied.Details), "METHOD_SCOPE_REQUIRED") {
+			t.Fatalf("W8.3 read-only approval list: wanted gateway scope denial, got %#v", err)
+		}
+		t.Log("W8.3 live: approval snapshot, recent sessions and session history usable; approval read denied without approval scope")
 	}
 	validate("ApprovalResolveResult", call(c, "exec.approval.resolve", map[string]any{"id": approval, "decision": "deny"}))
 	select {

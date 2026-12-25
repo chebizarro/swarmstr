@@ -3,6 +3,7 @@ import MetiqKit
 
 struct ProfileSettings: View {
     let store: AppStore
+    let integration: OSIntegration
     @State private var add = false
     @State private var serviceAction: ServiceController.Operation = .status
     private let service = ServiceController.local
@@ -45,7 +46,7 @@ struct ProfileSettings: View {
             }
             Section("Background") {
                 Text("Closing windows keeps the connection active. Quit Metiq from the menu bar to disconnect.")
-                Text("Capture is not enabled in this build.")
+                OSIntegrationSettings(integration: integration)
             }
         }.formStyle(.grouped)
             .sheet(isPresented: $add) { OnboardingSheet(app: store) }

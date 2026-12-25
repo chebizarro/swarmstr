@@ -9,7 +9,7 @@ service_test = executable('metiq-service-controller-test', '../../tests/service-
   include_directories: include_directories('.'), dependencies: [client_dep])
 test('Desktop local service controller', service_test)
 vte = dependency('vte-2.91-gtk4')
-workspace_support = service_sources + files('onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
+workspace_support = service_sources + files('os-integration.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
 workspace_sources = workspace_support + files('workspace.c')
 qrencode = dependency('libqrencode')
 # Upstream sqlcipher.pc reports the SQLite baseline, not the cipher release.
@@ -61,6 +61,11 @@ if get_option('relay_chat').enabled()
   identity_sources += files('signer-panel.c', 'signer-identity.c')
 endif
 if host_machine.system() == 'linux'
+  indicator = dependency('ayatana-appindicator-glib', version: '>=2.0.3', required: false)
+  if indicator.found()
+    desktop_args += ['-DMETIQ_HAVE_INDICATOR']
+    desktop_deps += [indicator]
+  endif
   portal = dependency('libportal', required: false)
   if portal.found()
     desktop_args += ['-DMETIQ_HAVE_PORTAL']
@@ -72,6 +77,9 @@ desktop_app = executable('metiq-desktop', 'main.c', workspace_sources, web_compo
   c_args: desktop_args, install: true)
 install_data('../../../../docs/clients/SQLCipher-LICENSE',
   install_dir: get_option('datadir') / 'doc' / 'metiq-desktop')
+configure_file(input: '../../data/org.metiq.Desktop.service.in', output: 'org.metiq.Desktop.service',
+  configuration: {'metiq_desktop': get_option('prefix') / get_option('bindir') / 'metiq-desktop'},
+  install_dir: get_option('datadir') / 'dbus-1/services')
 install_data('../../data/org.metiq.Desktop.desktop', install_dir: get_option('datadir') / 'applications')
 install_data('../../data/org.metiq.Desktop.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Net.NetworkInformation;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
+using Metiq.App.Gateway;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -21,6 +22,9 @@ public partial class DesktopApp : Application
     private DispatcherQueue queue = null!;
     private Mutex? instance;
     private bool quitting;
+    private OSIntegration? integration;
+    private Shell? statusShell;
+    internal bool HasTray => integration?.HasTray == true;
     private string root = null!;
     internal ProfileStore Profiles => profiles!;
     internal Pairing Pairing => new(Profiles, vault!);
@@ -36,6 +40,11 @@ public partial class DesktopApp : Application
         queue = DispatcherQueue.GetForCurrentThread();
         SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
 #if DEBUG
+        if (Environment.GetEnvironmentVariable("METIQ_W83_TRAY_TRACE") is { Length: > 0 } trayTrace)
+        {
+            TrayEngineCheck.Run(this, queue, trayTrace);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("METIQ_W96_RESULT") is { Length: > 0 } result &&
             Environment.GetEnvironmentVariable("METIQ_W96_TRACE_ROOT") is { Length: > 0 } traces)
         {
@@ -55,7 +64,13 @@ public partial class DesktopApp : Application
                 storage: Storage(profile)));
             WebEngineAvailable = WebComponentHost.EngineAvailable;
             NetworkChange.NetworkAddressChanged += NetworkChanged;
-            Open(Profiles.Selected);
+            var shell = NewShell(Profiles.Selected);
+            statusShell = shell;
+            integration = new OSIntegration(queue, WinRT.Interop.WindowNative.GetWindowHandle(shell.Window),
+                shell.Restore, OpenNotification, TrayMenu);
+            UpdateStatus(shell);
+            if (!args.Arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("--background") || !HasTray)
+                shell.Restore();
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
         {
@@ -70,12 +85,61 @@ public partial class DesktopApp : Application
 
     internal DesktopStorageLifecycle Storage(NativeProfile profile) => new(root, profile, vault!);
 
-    internal void Open(string? selected)
+    private Shell NewShell(string? selected)
     {
-        if (quitting) return;
         var shell = new Shell(this, selected);
         windows.Add(shell);
-        shell.Window.Activate();
+        return shell;
+    }
+
+    internal void Open(string? selected)
+    {
+        if (!quitting) NewShell(selected).Restore();
+    }
+
+    internal void UpdateStatus(Shell shell)
+    {
+        if (statusShell == shell)
+            integration?.Observe(shell.Context, shell.Foreground);
+    }
+
+    internal void SessionCompleted(Shell shell, DaemonContext context, string key)
+    {
+        if (statusShell == shell && !shell.Foreground &&
+            context.AllowsDesktopRead(DesktopContract.Feature.Feature_sessions) &&
+            DesktopNotificationRoute.Create(context.Profile.Id, key) is { } route) integration?.Notify(route);
+    }
+
+    private void OpenNotification(DesktopNotificationRoute route)
+    {
+        if (quitting || statusShell is not { } primary) return;
+        var shell = windows.FirstOrDefault(w => w.Context?.Profile.Id == route.Profile) ?? primary;
+        shell.OpenRoute(route);
+    }
+
+    private IReadOnlyList<(string Text, Action Action)> TrayMenu()
+    {
+        if (statusShell is not { } shell) return [];
+        List<(string, Action)> items = [("Open Metiq", shell.Restore)];
+        if (shell.Context is { } context)
+        {
+            if (context.AllowsDesktopRead(DesktopContract.Feature.Feature_history))
+            {
+                if (DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_quick_entry))
+                    items.Add(("Quick Entry", () => NewShell(context.Profile.Id).QuickEntry()));
+                var index = 0;
+                foreach (var key in context.RecentSessionKeys().Take(5))
+                    if (DesktopNotificationRoute.Create(context.Profile.Id, key) is { } route)
+                        items.Add(($"Recent Session {++index}", () => OpenNotification(route)));
+            }
+            if (context.AllowsDesktopRead(DesktopContract.Feature.Feature_approvals_read) &&
+                DesktopNotificationRoute.Create(context.Profile.Id) is { } inbox)
+                items.Add(("Inbox", () => OpenNotification(inbox)));
+        }
+        if (DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_daemon_service))
+            items.Add(("Local Service Status", () => _ = shell.ShowServiceStatus()));
+        items.Add(("Quit Metiq", () => _ = QuitAsync()));
+        return items;
     }
 
     private void NetworkChanged(object? sender, EventArgs args) =>
@@ -104,6 +168,7 @@ public partial class DesktopApp : Application
         }
         finally
         {
+            integration?.Dispose();
             foreach (var shell in windows) shell.Window.Close();
             instance?.ReleaseMutex();
             instance?.Dispose();
@@ -171,6 +236,9 @@ internal sealed class Shell
     private Task? pairing;
     private ContentDialog? pairDialog;
     private string? presentationError;
+    private DesktopNotificationRoute? pendingRoute;
+    internal DaemonContext? Context => workspace.Context;
+    internal bool Foreground { get; private set; }
     public Window Window { get; } = new() { Title = "Metiq" };
 
     public Shell(DesktopApp app, string? selected)
@@ -183,6 +251,22 @@ internal sealed class Shell
         Command("Disconnect", DisconnectAsync);
         Command("Refresh outbox", () => workspace.Context?.RefreshOutboxAsync() ?? Task.CompletedTask);
         Command("Quit", app.QuitAsync);
+        if (DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_app_autostart))
+        {
+            var login = new AppBarToggleButton { Label = "Open Metiq at Login", IsChecked = OSIntegration.LoginEnabled() };
+            AutomationProperties.SetHelpText(login, "Opens the desktop app only. Does not change the local daemon service.");
+            login.Click += (_, _) =>
+            {
+                try { OSIntegration.SetLogin(login.IsChecked == true); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException or InvalidOperationException)
+                {
+                    presentationError = "The app login setting could not be changed.";
+                    Render();
+                }
+                login.IsChecked = OSIntegration.LoginEnabled();
+            };
+            toolbar.SecondaryCommands.Add(login);
+        }
         void Command(string label, Func<Task> execute)
         {
             var button = new AppBarButton { Label = label };
@@ -368,7 +452,7 @@ internal sealed class Shell
         }
         navigation.SelectionChanged += (_, e) =>
         {
-            if (e.SelectedItem is NavigationViewItem { Tag: Route route })
+            if (!updating && e.SelectedItem is NavigationViewItem { Tag: Route route })
             {
                 workspace.Navigate(workspace.Context, new(route));
                 presentationError = null;
@@ -397,11 +481,13 @@ internal sealed class Shell
             workspace.Hide();
             ClearTenancy();
             ClearManagement();
-            if (Window.AppWindow.Presenter is OverlappedPresenter presenter) presenter.Minimize();
+            if (app.HasTray) Window.AppWindow.Hide();
+            else if (Window.AppWindow.Presenter is OverlappedPresenter presenter) presenter.Minimize();
         };
         Window.Activated += (_, e) =>
         {
-            if (e.WindowActivationState != WindowActivationState.Deactivated && workspace.Hidden)
+            Foreground = e.WindowActivationState != WindowActivationState.Deactivated;
+            if (Foreground && workspace.Hidden)
             {
                 workspace.Show();
                 Render();
@@ -411,6 +497,70 @@ internal sealed class Shell
         RefreshPicker(selected);
         if (picker.SelectedItem is NativeProfile profile) Select(profile);
         Render();
+    }
+
+    internal void Restore()
+    {
+        if (stopping) return;
+        Window.AppWindow.Show();
+        if (Window.AppWindow.Presenter is OverlappedPresenter presenter) presenter.Restore();
+        Window.Activate();
+        workspace.Show();
+        Render();
+    }
+
+    internal void QuickEntry()
+    {
+        // Always open in a new window so an existing draft is never discarded.
+        if (Context?.AllowsDesktopRead(DesktopContract.Feature.Feature_history) == true)
+        {
+            bool selectAgent = Tenancy.Availability(Context.Connection, Tenancy.Agents, "agents.list") == ManagementAvailability.Available;
+            Go(new(Route.Chat, selectAgent ? null : Guid.NewGuid().ToString("D")));
+        }
+        Restore();
+    }
+
+    internal void OpenRoute(DesktopNotificationRoute route)
+    {
+        if (stopping) return;
+        pendingRoute = Context?.Profile.Id == route.Profile ? route : null;
+        if (pendingRoute is null) Go(new(Route.Overview));
+        Restore();
+    }
+
+    private void Go(Destination destination)
+    {
+        workspace.Navigate(Context, destination);
+        updating = true;
+        navigation.SelectedItem = navigation.MenuItems.OfType<NavigationViewItem>()
+            .FirstOrDefault(item => item.Tag is Route route && route == destination.Section);
+        updating = false;
+        if (destination.Resource is not null) _ = OpenHistory();
+    }
+
+    private async Task OpenHistory()
+    {
+        try { await workspace.LoadHistoryAsync(lifetime.Token); }
+        catch (GatewayException) { }
+        catch (OperationCanceledException) when (stopping) { }
+    }
+
+    internal async Task ShowServiceStatus()
+    {
+        Restore();
+        var result = await ServiceController.Local.CallAsync(ServiceController.Operation.Status, lifetime.Token);
+        if (stopping) return;
+        try
+        {
+            await new ContentDialog { XamlRoot = navigation.XamlRoot, Title = "Local Service Status",
+                Content = result.Message, CloseButtonText = "Close" }.ShowAsync();
+        }
+        catch (InvalidOperationException) { }
+    }
+
+    private void RunCompleted(string key)
+    {
+        if (!stopping && Context is { } context) app.SessionCompleted(this, context, key);
     }
 
     private void RefreshPicker(string? selected)
@@ -424,7 +574,8 @@ internal sealed class Shell
 
     private void Select(NativeProfile profile)
     {
-        if (workspace.Context is { } old) old.Changed -= Render;
+        if (workspace.Context is { } old) { old.Changed -= Render; old.SessionCompleted -= RunCompleted; }
+        pendingRoute = null;
         workspace.Navigate(null, workspace.Destination with { Resource = null });
         presentationError = null;
         try
@@ -434,6 +585,7 @@ internal sealed class Shell
             var context = app.Desktop.Activate(profile);
             workspace.Navigate(context, workspace.Destination);
             context.Changed += Render;
+            context.SessionCompleted += RunCompleted;
         }
         catch (NotSupportedException)
         { presentationError = profile.Transport == "fips" ? NativeProfile.FipsUnavailable : "This transport is unavailable on Windows."; }
@@ -445,7 +597,7 @@ internal sealed class Shell
     private async Task DisconnectAsync()
     {
         if (workspace.Context is not { } context) return;
-        context.Changed -= Render;
+        context.Changed -= Render; context.SessionCompleted -= RunCompleted;
         workspace.Navigate(null, workspace.Destination with { Resource = null });
         Render();
         await app.Desktop.DisconnectAsync(context.Profile.Id);
@@ -506,8 +658,25 @@ internal sealed class Shell
 
     private void Render()
     {
-        if (stopping || workspace.Hidden) return;
+        if (stopping) return;
+        app.UpdateStatus(this);
+        if (workspace.Hidden) return;
         var context = workspace.Context;
+        if (pendingRoute is { } notificationRoute)
+        {
+            if (notificationRoute.Destination(context) is { } target)
+            {
+                pendingRoute = null;
+                Go(target);
+            }
+            else if (context?.Status == "ready" &&
+                (notificationRoute.Session is null || context.Sessions.ValueKind == JsonValueKind.Object ||
+                 !context.AllowsDesktopRead(DesktopContract.Feature.Feature_sessions)))
+            {
+                pendingRoute = null;
+                Go(new(Route.Overview));
+            }
+        }
         status.Text = presentationError ?? context?.Status ?? "No active daemon. Select a profile or pair a daemon.";
         var route = workspace.Destination.Section;
         heading.Text = route.ToString();
@@ -882,7 +1051,7 @@ internal sealed class Shell
         connections.Show(null, false);
         ClearTenancy();
         ClearManagement();
-        if (workspace.Context is { } owner) owner.Changed -= Render;
+        if (workspace.Context is { } owner) { owner.Changed -= Render; owner.SessionCompleted -= RunCompleted; }
         workspace.Hide();
         lifetime.Cancel();
     }
