@@ -35,8 +35,15 @@ D8 trust prompt as initial pairing. Local deletion drains the gateway client
 and removes its device key and token; revoke the old daemon registration
 separately.
 
-Add `-Drelay_chat=enabled` with the pinned nostrc install from `linux-native`
-and libqrencode to build the **Nostr Signer** dialog. It can connect to a
+Add `-Drelay_chat=enabled` with libqrencode and the static nostrc SDK from
+`linux-native` (pinned to `e56af6891c4337e0f78ed6327a5d5f6afefbe2de`).
+The signer adapter consumes `nostr` and `nip46` through pkg-config. The UI
+links `grotto-panels-0` from a checksummed, offline Meson wrap of the same
+commit. No shared nostrc library or Grotto daemon is required at runtime
+unless the operator explicitly selects a local signer.
+The license notices install under `share/doc/metiq-desktop`.
+
+The **Nostr Signer** dialog can connect to a
 running local NIP-55L signer, pair with a remote NIP-46 signer, or use a
 profile-scoped Secret Service Nostr key. Remote credentials live only for the
 app session. The Nostr key is distinct from the gateway key; selecting a
@@ -45,6 +52,29 @@ The C signer adapter implements the relay-chat callbacks. Run remote or D-Bus
 callbacks on a non-UI relay-chat owning context: an approval may block until
 its deadline. Disconnect locally, then revoke any remembered grants at the
 external signer if needed.
+
+**DD8 (swarmstr-5v4ua.27):** GTK/Adwaita controls still handle connection and
+confirmation; neither toolkit offers a Nostr identity view. The maintained
+Grotto Panels 0.1.2 (MIT, GTK 4.14/libadwaita 1.5) Identity view provides a
+native, accessible public-key display. Metiq projects only the selected
+signer's public npub into it. Backup, app approvals, activity and remote
+hosting belong to the signer, not Metiq. No new widget, web view, or
+management transport is needed. The Grotto smoke mounts all four templates
+at a 360px window width; it is not a manual screen-reader pass.
+
+The local wrap is reproducible without building or modifying nostrc:
+
+```sh
+pin=e56af6891c4337e0f78ed6327a5d5f6afefbe2de
+git -C /path/to/nostrc archive "$pin" LICENSE gnome/grotto-panels/LICENSE \
+    gnome/grotto-panels/src gnome/grotto-panels/include/grotto-panels-0 \
+    gnome/grotto-panels/data | gzip -n -9 > /tmp/grotto-panels-e56af689.tar.gz
+cmp /tmp/grotto-panels-e56af689.tar.gz apps/linux/subprojects/packagefiles/grotto-panels-e56af689.tar.gz
+```
+
+The wrap contains no Metiq or modified upstream implementation code; its
+separate build recipe selects the widget library (not Grotto's Control1
+adapter) and keeps the GResource constructor in the final link.
 
 ## Native Metiq gateway client
 

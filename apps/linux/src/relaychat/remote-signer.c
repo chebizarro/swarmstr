@@ -3,6 +3,7 @@
 #include <libsoup/soup.h>
 #include <nostr-keys.h>
 #include <nostr/nip44/nip44.h>
+#include <nostr/nip46/nip46_msg.h>
 #include <sodium.h>
 #include <string.h>
 
@@ -294,12 +295,12 @@ static void request_wait(Request *q)
         g_main_context_iteration(r->context, TRUE);
     if (!q->error && q->method) {
         q->id = g_uuid_string_random();
-        g_autoptr(json_t) params = json_array();
-        if (q->a) json_array_append_new(params, json_string(q->a));
-        if (q->b) json_array_append_new(params, json_string(q->b));
-        if (!strcmp(q->method, "connect")) json_array_append_new(params, json_string(METIQ_SIGNER_PERMISSIONS));
-        g_autoptr(json_t) rpc = json_pack("{s:s,s:s,s:O}", "id", q->id, "method", q->method, "params", params);
-        char *plain = json_dumps(rpc, JSON_COMPACT);
+        const char *params[3];
+        size_t count = 0;
+        if (q->a) params[count++] = q->a;
+        if (q->b) params[count++] = q->b;
+        if (!strcmp(q->method, "connect")) params[count++] = METIQ_SIGNER_PERMISSIONS;
+        char *plain = nostr_nip46_request_build(q->id, q->method, params, count);
         g_autofree char *cipher = NULL;
         guint8 pk[32];
         if (!plain || sodium_hex2bin(pk, sizeof pk, r->peer, 64, NULL, NULL, NULL) ||
