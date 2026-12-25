@@ -8,12 +8,13 @@ identity_sources = []
 desktop_links = []
 desktop_includes = []
 if get_option('relay_chat').enabled()
-  # Ship the relay transport without enabling it in the UI or requiring shared nostrc.
+  # The signer shares the adapter with provisional relay chat; no chat UI is enabled.
+  panels_dep = subproject('grotto-panels').get_variable('panels_dep')
   desktop_links += [relay_chat]
   desktop_includes += [include_directories('../relaychat')]
-  desktop_deps += chat_deps + [dependency('libqrencode')]
+  desktop_deps += chat_deps + [dependency('libqrencode'), panels_dep]
   desktop_args += ['-DMETIQ_HAVE_SIGNER']
-  identity_sources += files('signer-panel.c')
+  identity_sources += files('signer-panel.c', 'signer-identity.c')
 endif
 if host_machine.system() == 'linux'
   portal = dependency('libportal', required: false)
@@ -22,7 +23,7 @@ if host_machine.system() == 'linux'
     desktop_deps += [portal]
   endif
 endif
-executable('metiq-desktop', 'main.c', workspace_sources, app_sources, identity_sources, app_ui,
+desktop_app = executable('metiq-desktop', 'main.c', workspace_sources, app_sources, identity_sources, app_ui,
   dependencies: desktop_deps, link_whole: desktop_links, include_directories: desktop_includes,
   c_args: desktop_args, install: true)
 install_data('../../data/org.metiq.Desktop.desktop', install_dir: get_option('datadir') / 'applications')
@@ -48,4 +49,18 @@ elif dbus_session.found()
   test('GTK workspace', dbus_session, args: ['--', workspace_test], env: workspace_test_env)
 else
   test('GTK workspace', workspace_test, env: workspace_test_env)
+endif
+
+if get_option('relay_chat').enabled()
+  signer_panels_test = executable('metiq-signer-panels-test', '../../tests/signer-panels.c',
+    'signer-identity.c', include_directories: include_directories('.'), dependencies: panels_dep)
+  signer_panels_env = ['GTK_A11Y=test', 'G_DEBUG=fatal-warnings', 'GSETTINGS_BACKEND=memory']
+  if xvfb.found() and dbus_session.found()
+    test('Grotto static GType and GResource smoke', xvfb,
+      args: ['-a', dbus_session.full_path(), '--', signer_panels_test], env: signer_panels_env)
+  else
+    test('Grotto static GType and GResource smoke', signer_panels_test, env: signer_panels_env)
+  endif
+  test('metiq-desktop static signer link', find_program('sh'),
+    args: [files('../../tests/static-signer-link.sh'), desktop_app])
 endif

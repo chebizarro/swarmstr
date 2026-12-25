@@ -1,0 +1,7 @@
+# Unmodified widget sources from nostrc commit e56af6891c4337e0f78ed6327a5d5f6afefbe2de.
+[wrap-file]
+directory = nostrc-grotto-panels
+source_filename = grotto-panels-e56af689.tar.gz
+source_hash = 27fed61b995ce11208dafc81d203d347ca30b362a35bd63dd3ed9bc0e8efcc8b
+lead_directory_missing = true
+patch_directory = grotto-panels

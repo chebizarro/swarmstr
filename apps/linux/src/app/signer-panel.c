@@ -1,4 +1,5 @@
 #include "signer-panel.h"
+#include "signer-identity.h"
 #include "metiq-signer.h"
 #include <qrencode.h>
 #include <sodium.h>
@@ -8,10 +9,10 @@
 
 typedef struct {
     GtkWindow *window;
-    AdwDialog *dialog;
+    AdwDialog *dialog, *identity;
     AdwComboRow *backend;
     GtkEditable *input;
-    GtkWidget *qr, *browser, *controls, *connect, *disconnect, *rotate;
+    GtkWidget *qr, *browser, *controls, *connect, *disconnect, *rotate, *details;
     GtkLabel *status, *npub;
     GtkSpinner *spinner;
     char *slot;
@@ -64,6 +65,7 @@ static void redraw(Panel *p)
     else gtk_spinner_stop(p->spinner);
     g_autofree char *npub = p->signer ? metiq_signer_npub(p->signer) : NULL;
     gtk_label_set_text(p->npub, npub ? npub : "Not connected");
+    gtk_widget_set_visible(p->details, npub != NULL);
 }
 
 static void selected(GObject *obj G_GNUC_UNUSED, GParamSpec *spec G_GNUC_UNUSED, gpointer data)
@@ -84,6 +86,7 @@ static void clear_qr(Panel *p)
 static void dialog_closed(AdwDialog *dialog G_GNUC_UNUSED, gpointer data)
 {
     Panel *p = data;
+    if (p->identity) adw_dialog_force_close(p->identity);
     p->epoch++;
     if (p->cancel) g_cancellable_cancel(p->cancel);
     gtk_editable_set_text(p->input, "");
@@ -298,6 +301,30 @@ static void rotate_signer(GtkButton *button G_GNUC_UNUSED, gpointer data)
     adw_dialog_present(ADW_DIALOG(dialog), GTK_WIDGET(p->window));
 }
 
+static void identity_closed(AdwDialog *dialog G_GNUC_UNUSED, gpointer data)
+{
+    ((Panel *)data)->identity = NULL;
+}
+
+static void show_identity(GtkButton *button G_GNUC_UNUSED, gpointer data)
+{
+    Panel *p = data;
+    if (!p->signer || !p->dialog || p->identity) return;
+    g_autofree char *npub = metiq_signer_npub(p->signer);
+    GtkWidget *view = app_signer_identity_new(npub);
+    if (!view) {
+        gtk_label_set_text(p->status, "Could not display the connected signer’s public identity.");
+        return;
+    }
+    p->identity = adw_dialog_new();
+    adw_dialog_set_title(p->identity, "Signer Identity");
+    adw_dialog_set_content_width(p->identity, 460);
+    adw_dialog_set_content_height(p->identity, 640);
+    adw_dialog_set_child(p->identity, view);
+    g_signal_connect(p->identity, "closed", G_CALLBACK(identity_closed), p);
+    adw_dialog_present(p->identity, GTK_WIDGET(p->window));
+}
+
 static GtkLabel *label(GtkBox *box, const char *text, gboolean selectable)
 {
     GtkLabel *label = GTK_LABEL(gtk_label_new(text));
@@ -354,6 +381,10 @@ void app_signer_present(GtkWindow *window, const char *slot)
     p->input = GTK_EDITABLE(adw_password_entry_row_new());
     adw_preferences_group_add(group, GTK_WIDGET(p->input));
     p->npub = label(box, "", TRUE);
+    p->details = gtk_button_new_with_mnemonic("_Identity Details");
+    gtk_widget_set_halign(p->details, GTK_ALIGN_START);
+    gtk_box_append(box, p->details);
+    g_signal_connect(p->details, "clicked", G_CALLBACK(show_identity), p);
     label(box, "Requested access: read the public key, sign message seals (kind 13), and encrypt or decrypt messages (NIP-44). This does not grant access to the daemon.", FALSE);
     p->status = label(box, "Choose a signer you trust. Connecting to Secret Service creates a Nostr key if none exists for this profile.", FALSE);
     p->spinner = GTK_SPINNER(gtk_spinner_new());
