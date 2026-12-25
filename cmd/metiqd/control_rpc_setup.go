@@ -67,11 +67,11 @@ func (h controlRPCHandler) handleSetupRPC(ctx context.Context, in nostruntime.Co
 		result, err := h.deps.onboarding.Prepare(req)
 		return nostruntime.ControlRPCResult{Result: result}, err
 	case methods.MethodSetupVerify:
-		req, err := methods.DecodeSetupTokenParams(in.Params)
+		req, err := methods.DecodeSetupVerifyParams(in.Params)
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, fmt.Errorf("setup.verify: invalid params: %w", err)
 		}
-		result, err := h.deps.onboarding.Verify(ctx, req.SetupToken)
+		result, err := h.deps.onboarding.verify(ctx, req.SetupToken, req.ProviderCheck == "live")
 		return nostruntime.ControlRPCResult{Result: result}, err
 	case methods.MethodSetupActivate:
 		req, err := methods.DecodeSetupTokenParams(in.Params)

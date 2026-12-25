@@ -14,6 +14,34 @@
     }
   ],
   "$defs": {
+    "SetupVerifyParams": {
+      "type": "object",
+      "required": ["setup_token"],
+      "properties": {
+        "setup_token": {"type": "string", "minLength": 1},
+        "providerCheck": {"const": "live"}
+      }
+    },
+    "SetupProviderCheck": {
+      "type": "object",
+      "required": ["status", "revision"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"enum": ["passed", "failed", "unsupported"]},
+        "code": {"enum": ["auth", "quota", "network", "model", "unsupported", "cancelled"]},
+        "revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "SetupVerifyResult": {
+      "type": "object",
+      "required": ["ready", "revision", "checks"],
+      "properties": {
+        "ready": {"type": "boolean"},
+        "revision": {"type": "string"},
+        "checks": {"type": "array"},
+        "providerCheck": {"$ref": "#/$defs/SetupProviderCheck"}
+      }
+    },
     "OperatorInput": {
       "type": "object",
       "properties": {

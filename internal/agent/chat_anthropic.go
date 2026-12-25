@@ -203,6 +203,9 @@ func (p *AnthropicChatProvider) Chat(ctx context.Context, messages []LLMMessage,
 		return nil, err
 	}
 
+	if opts.setupProbe {
+		reqOpts = append(reqOpts, option.WithMaxRetries(0))
+	}
 	// Make the API call.
 	resp, err := p.client.Messages.New(ctx, params, reqOpts...)
 	if err != nil {
