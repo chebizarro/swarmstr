@@ -102,6 +102,9 @@ public sealed class DaemonContext
         await DrainOutboxAsync(owner, reconcile: false);
     }
 
+    public Task RefreshOutboxAsync() => Status == "ready" && Connection is { } owner
+        ? DrainOutboxAsync(owner, reconcile: true) : Task.CompletedTask;
+
     private async Task DrainOutboxAsync(IOperatorConnection owner, bool reconcile)
     {
         if (!UseOutbox(owner) || owner.PairedDeviceId is null || Connection != owner) return;

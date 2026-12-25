@@ -143,6 +143,7 @@ internal sealed class Shell
         Command("Pair…", () => pairing is { IsCompleted: false } ? pairing : pairing = PairAsync());
         Command("New window", () => { app.Open((picker.SelectedItem as NativeProfile)?.Id); return Task.CompletedTask; });
         Command("Disconnect", DisconnectAsync);
+        Command("Refresh outbox", () => workspace.Context?.RefreshOutboxAsync() ?? Task.CompletedTask);
         Command("Quit", app.QuitAsync);
         void Command(string label, Func<Task> execute)
         {
