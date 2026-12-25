@@ -10,6 +10,7 @@ actor FakeConnection: OperatorConnection {
     private let stream = AsyncThrowingStream<GatewayEvent, any Error>.makeStream()
     private var subscribedNames: Set<String> = []
     private(set) var subscribeCount = 0
+    private(set) var historyCalls = 0
     private(set) var closed = false
     private(set) var writes: [String] = []
     let historyMarker: String?
@@ -36,6 +37,7 @@ actor FakeConnection: OperatorConnection {
     }
     func chatHistory(session: String, previous: ChatHistorySnapshot?) async throws -> ChatHistory {
         guard !subscribedNames.isEmpty else { throw GatewayFailure.protocolViolation }
+        historyCalls += 1
         if holdHistory {
             holdHistory = false
             await withCheckedContinuation { continuation in
@@ -138,6 +140,34 @@ private actor RetryDial {
 }
 
 @Suite(.timeLimit(.minutes(1))) @MainActor struct AppStoreTests {
+    @Test func HistoryCoalescesWhileReadInFlight() async throws {
+        let client = try FakeConnection()
+        let (app, context, first) = try await makeStore(client)
+        let second = WorkspaceState()
+        second.bind(context)
+        let target = WorkspaceDestination(session: "s")
+        await client.blockHistory()
+        first.navigate(target)
+        #expect(await client.nextCall() == "history-blocked")
+        second.navigate(target)
+        await client.blockApprovals()
+        await client.push("sessions.changed", .object([:]))
+        await client.push("sessions.changed", .object([:]))
+        await client.push("exec.approval.requested", .object([:]))
+        await client.approvalsEntered()
+        #expect(await client.historyCalls == 1)
+        await client.blockHistory()
+        await client.releaseHistory()
+        #expect(await client.nextCall() == "history-blocked")
+        #expect(await client.historyCalls == 2)
+        await client.releaseHistory()
+        await client.releaseApprovals(with: [])
+        try await until { !first.readingHistory }
+        #expect(await client.historyCalls == 2)
+        #expect(first.history?.messages == second.history?.messages)
+        _ = await app.shutdown()
+    }
+
     private func makeProfile(_ port: Int = 8080) throws -> NativeProfile {
         try NativeProfile(id: UUID(), transport: .local, endpoint: "ws://127.0.0.1:\(port)/ws", credentialRef: UUID())
     }

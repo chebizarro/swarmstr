@@ -35,7 +35,7 @@ public sealed class LifecycleTests
         var (first, second) = (new FakeConnection(), new FakeConnection());
         var held = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         first.History = _ => held.Task;
-        second.History = _ => Task.FromResult(JsonSerializer.SerializeToElement(new { origin = "second" }));
+        second.History = _ => Task.FromResult(JsonSerializer.SerializeToElement(new { origin = "second", entries = Array.Empty<object>() }));
         var (a, b) = (Profile(), Profile());
         var desktop = new DesktopRegistry(p => new DaemonContext(p, (_, _) => Task.FromResult<IOperatorConnection>(p == a ? first : second)));
         try
@@ -47,7 +47,7 @@ public sealed class LifecycleTests
             var previous = window.LoadHistoryAsync(deadline.Token);
             window.Navigate(desktop.Activate(b), destination);
             await window.LoadHistoryAsync(deadline.Token);
-            held.SetResult(JsonSerializer.SerializeToElement(new { origin = "first" }));
+            held.SetResult(JsonSerializer.SerializeToElement(new { origin = "first", entries = Array.Empty<object>() }));
             await previous.WaitAsync(deadline.Token);
             Assert.Equal("second", window.History.String("origin"));
             Assert.Same(context, desktop.Activate(a));
@@ -161,6 +161,7 @@ public sealed class LifecycleTests
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
             if (method == "agent" || method == "chat.submit") LastSend = method;
+            if (method is "chat.history" or "sessions.list") Assert.True(Subscriptions > 0);
             if (method == "chat.history") return History!(cancel);
             if (method == "exec.approval.list")
             {

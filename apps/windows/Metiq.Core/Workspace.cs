@@ -13,10 +13,12 @@ public sealed class WorkspaceState
     public Guid WindowId { get; } = Guid.NewGuid();
     public DaemonContext? Context { get; private set; }
     public Destination Destination { get; private set; }
-    private JsonElement history;
-    private long historyGeneration;
-    private bool cacheAllowed;
-    public JsonElement History => Context?.Generation == historyGeneration ? history : default;
+    public JsonElement History => Destination.Resource is { } session ? Context?.HistoryFor(session) ?? default : default;
+    public bool HistorySaved => Destination.Resource is { } session && Context?.HistorySaved(session) == true;
+    public bool HasOlder => Destination.Resource is { } session && Context?.HasOlder(session) == true;
+    private bool CacheAllowed => History.String("cachePolicy") == "allowed";
+    public Task LoadOlderAsync() => Destination.Resource is { } session && Context is { } owner
+        ? owner.LoadOlderAsync(session) : Task.CompletedTask;
     public bool Hidden { get; private set; }
     private long epoch;
     public long PresentationRevision => epoch;
@@ -25,44 +27,32 @@ public sealed class WorkspaceState
     {
         Context = context;
         Destination = destination;
-        history = default;
-        cacheAllowed = false;
         epoch++;
     }
 
     public bool CanSend => !Hidden && Destination is { Section: Route.Chat, Resource: not null } &&
-        Context?.CanSend(cacheAllowed) == true;
+        Context?.CanSend(CacheAllowed) == true;
 
     public async Task<bool> SendAsync(string text, CancellationToken cancel)
     {
         if (!CanSend || Context is not { } owner || Destination.Resource is not { } session ||
             string.IsNullOrWhiteSpace(text)) return false;
         var origin = (epoch, owner, Destination);
-        await owner.SendAsync(session, text.Trim(), cacheAllowed, cancel);
+        await owner.SendAsync(session, text.Trim(), CacheAllowed, cancel);
         return origin == (epoch, Context, Destination) && !Hidden;
     }
 
     public void Hide() { Hidden = true; epoch++; }
     public void Show() { Hidden = false; epoch++; }
 
-    public async Task LoadHistoryAsync(CancellationToken cancel)
-    {
-        if (Destination is not { Section: Route.Chat, Resource: { } session } || Context is not { } owner ||
-            owner.Connection is not { } connection || !connection.Allows("chat.history")) return;
-        var fence = (WindowId, epoch, Destination, owner, owner.Generation, connection);
-        var history = await connection.CallAsync("chat.history", new { sessionKey = session }, cancel);
-        if (!Hidden && fence == (WindowId, epoch, Destination, Context, Context?.Generation ?? -1, Context?.Connection))
-        {
-            this.history = history;
-            cacheAllowed = history.String("cachePolicy") == "allowed";
-            historyGeneration = owner.Generation;
-        }
-    }
+    public Task LoadHistoryAsync(CancellationToken cancel) =>
+        Destination is { Section: Route.Chat, Resource: { } session } && Context is { } owner
+            ? owner.RefreshHistoryAsync(session).WaitAsync(cancel) : Task.CompletedTask;
 }
 
 // Application/workspace callers and continuations run on the UI dispatcher;
 // the gateway itself owns socket I/O and publishes data through a channel.
-public sealed class DaemonContext
+public sealed partial class DaemonContext
 {
     private readonly Func<NativeProfile, CancellationToken, Task<IOperatorConnection>> dial;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
@@ -266,10 +256,13 @@ public sealed class DaemonContext
     private async Task RunAsync()
     {
         int failures = 0;
+        await RestoreSnapshotsAsync();
         while (!stop.IsCancellationRequested)
         {
             IOperatorConnection? connection = null;
             bool retry = true;
+            using var snapshots = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            snapshotToken = snapshots.Token;
             try
             {
                 SetStatus("connecting");
@@ -281,18 +274,21 @@ public sealed class DaemonContext
                     { throw new GatewayException("connect-timeout"); }
                 }
                 stop.Token.ThrowIfCancellationRequested();
+                if (savedDevice is not null && connection.PairedDeviceId != savedDevice)
+                {
+                    ResetSnapshots(keepSaved: false);
+                    lastDurableDevice = null;
+                    outboxRows = Array.Empty<OutboxItem>();
+                    if (Storage is not null)
+                        try { await Storage.RevokeCacheAsync(); } catch (Exception e) when (CacheFailure(e)) { }
+                }
+                stop.Token.ThrowIfCancellationRequested();
                 Connection = connection;
                 Generation++;
                 SetStatus("loading");
-                var events = new[] { "chat", "exec.approval.requested", "exec.approval.resolved" }
+                var events = new[] { "chat", "sessions.changed", "exec.approval.requested", "exec.approval.resolved" }
                     .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Concat(Management.Events(connection)).Concat(SettingsContract.Events(connection)).Distinct().ToArray();
                 if (events.Length > 0) await connection.SubscribeAsync(events, stop.Token);
-                if (connection.Allows("sessions.list"))
-                {
-                    var sessions = await connection.CallAsync("sessions.list", new { }, stop.Token);
-                    if (!Gateway.Valid("SessionsListResult", sessions)) throw new GatewayException("protocol");
-                    Sessions = sessions;
-                }
                 if (connection.Allows("exec.approval.list") &&
                     events.Contains("exec.approval.requested") && events.Contains("exec.approval.resolved"))
                     await RefreshApprovals(connection);
@@ -303,14 +299,25 @@ public sealed class DaemonContext
                 if (lastDurableDevice != device) outboxRows = Array.Empty<OutboxItem>();
                 lastDurableDevice = device;
                 SetStatus("ready");
-                await DrainOutboxAsync(connection, reconcile: true);
+                _ = RefreshSessionsAsync(connection);
+                foreach (var session in histories.Keys.ToArray()) _ = RefreshHistoryAsync(session, invalidate: true);
                 while (await connection.Events.WaitToReadAsync(stop.Token))
                 {
                     bool dirty = false, terminal = false, changed = false;
                     var invalidated = new HashSet<string>();
                     while (connection.Events.TryRead(out var item))
                     {
-                        terminal |= item.Name == "chat" && item.Payload.String("state") is "final" or "error" or "aborted";
+                        if (item.Name == "chat" && item.Payload.String("state") is "final" or "error" or "aborted")
+                        {
+                            terminal = true;
+                            if (item.Payload.String("sessionKey") is { } key && histories.ContainsKey(key))
+                                _ = RefreshHistoryAsync(key, invalidate: true);
+                        }
+                        if (item.Name == "sessions.changed")
+                        {
+                            _ = RefreshSessionsAsync(connection);
+                            foreach (var session in histories.Keys.ToArray()) _ = RefreshHistoryAsync(session, invalidate: true);
+                        }
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
                         if (item.Name == "config.updated") { ConfigRevision++; changed = true; }
                         if (item.Name is "cron.tick" or "cron.result") { CronRevision++; changed = true; }
@@ -331,14 +338,23 @@ public sealed class DaemonContext
                 var code = error is GatewayException g ? g.Code :
                     error is WebSocketException ? "transport" : "unsupported";
                 retry = Retry(code);
-                if (!retry) { lastDurableDevice = null; outboxRows = Array.Empty<OutboxItem>(); SetStatus(SafeStatus(code)); }
+                if (!retry)
+                {
+                    ResetSnapshots(keepSaved: false);
+                    lastDurableDevice = null;
+                    outboxRows = Array.Empty<OutboxItem>();
+                    if (Storage is not null && (error is GatewayException { IsPermissionDenial: true } || code is "NOT_PAIRED" or "NOT_LINKED"))
+                        try { await Storage.RevokeCacheAsync(); } catch (Exception e) when (CacheFailure(e)) { }
+                    SetStatus(SafeStatus(code));
+                }
             }
             finally
             {
+                snapshots.Cancel();
                 Connection = null;
                 restartPaused = false;
                 Generation++;
-                Sessions = default;
+                ResetSnapshots(keepSaved: retry && !stop.IsCancellationRequested);
                 Approvals = default;
                 connectionRows.Clear();
                 connectionReadRevisions.Clear();

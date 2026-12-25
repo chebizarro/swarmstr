@@ -1,5 +1,6 @@
 #include "desktop-outbox.h"
 #include "desktop-storage-lifecycle.h"
+#include "desktop-snapshots.h"
 #include <sqlite3.h>
 #include "controller.h"
 #include "desktop-features.generated.h"
@@ -33,7 +34,7 @@ static const char * const issuer_scopes[] = {"operator.read", "operator.write", 
 
 typedef struct {
     json_t *value;
-    gboolean pending, dirty;
+    gboolean pending, dirty, refetch;
 } Read;
 struct AppController {
     MetiqVault *vault;
@@ -60,7 +61,10 @@ struct AppController {
     gpointer restart_data;
     gboolean storage_choice_pending, storage_choice;
     GPtrArray *outbox_rows;
-    json_t *profile, *hello, *messages;
+    json_t *profile, *hello, *messages, *saved_sessions;
+    DesktopHistory history;
+    GQueue cache_jobs;
+    gboolean cache_running, restoring_history, sessions_saved, history_saved;
     MetiqProfileStore *pairing_store; /* borrowed until the fenced pairing completes */
     Read reads[N_READS];
     char *session, *tool, *run_status, *accepted, *offline_device, *offline_session;
@@ -73,7 +77,7 @@ typedef struct {
     AppFence fence;
     Operation op;
     gboolean reopen;
-    json_t *bootstrap;
+    json_t *bootstrap, *request;
     AppReply callback;
     gpointer callback_data;
     Operation refresh;
@@ -84,6 +88,12 @@ static void start_outbox(AppController *, const char *, gboolean, gboolean);
 static void open_client(AppController *, const json_t *);
 static void subscribed(GObject *, GAsyncResult *, gpointer);
 static gboolean make_client(AppController *, gboolean);
+static void load_views(AppController *);
+static void restore_history(AppController *);
+static void save_projection(AppController *, Operation, json_t *);
+static void restore_then_open(AppController *);
+static void run_storage(AppController *);
+static void queue_storage(AppController *, GTask *, GTaskThreadFunc);
 static void delete_when_drained(AppController *);
 
 static void change(AppController *c, AppChange which, const char *detail)
@@ -119,6 +129,7 @@ static void done(Ticket *t)
     AppController *c = t->app;
     if (t->callback) t->callback(NULL, NULL, t->callback_data);
     json_decref(t->bootstrap);
+    json_decref(t->request);
     g_free(t);
     c->pending--;
     delete_when_drained(c);
@@ -134,7 +145,7 @@ static gboolean current(AppController *c, AppFence f, gboolean selection)
 
 static gboolean selected_op(Operation op)
 {
-    return op != ISSUE && op != CONNECTION_ACTION && !(op >= CHANNELS && op <= NODES);
+    return op != SESSIONS && op != ISSUE && op != CONNECTION_ACTION && !(op >= CHANNELS && op <= NODES);
 }
 
 static void clear_selection(AppController *c)
@@ -146,6 +157,8 @@ static void clear_selection(AppController *c)
     g_clear_pointer(&c->reads[HISTORY].value, json_decref);
     c->reads[HISTORY] = (Read){0};
     g_clear_pointer(&c->messages, json_decref);
+    desktop_history_clear(&c->history);
+    c->history_saved = c->restoring_history = FALSE;
     g_clear_pointer(&c->tool, g_free);
     g_clear_pointer(&c->run_status, g_free);
     g_clear_pointer(&c->accepted, g_free);
@@ -162,7 +175,8 @@ static void reset_wire(AppController *c, gboolean preserve_interrupted)
     c->fence.generation = 0;
     c->routine_running = FALSE;
     c->restart_barrier.paused = FALSE;
-    c->sessions_reconciled = FALSE;
+    c->sessions_reconciled = c->sessions_saved = FALSE;
+    g_clear_pointer(&c->saved_sessions, json_decref);
     g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
     if (!preserve_interrupted) {
         g_clear_pointer(&c->offline_device, g_free);
@@ -295,14 +309,14 @@ gboolean app_controller_durable_target(AppController *c)
 {
     return c && c->session && ((app_controller_uses_outbox(c) &&
         !g_strcmp0(app_string(c->reads[HISTORY].value, "cachePolicy"), "allowed")) ||
-        (c->state == APP_RECONNECTING && app_controller_offline_storage(c) &&
+        ((c->state == APP_RECONNECTING || c->state == APP_LOADING) && app_controller_offline_storage(c) &&
         c->offline_device && !g_strcmp0(c->session, c->offline_session)));
 }
 
 gboolean app_controller_can_queue(AppController *c)
 {
     return app_controller_durable_target(c) && !c->outbox_running &&
-        (c->state == APP_RECONNECTING || (c->client && metiq_client_paired_device_id(c->client) && c->sessions_reconciled));
+        (c->state == APP_RECONNECTING || c->state == APP_LOADING || (c->client && metiq_client_paired_device_id(c->client) && c->sessions_reconciled));
 }
 
 void app_controller_pair_storage_choice(AppController *c, gboolean enabled)
@@ -462,7 +476,7 @@ static void outbox_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoint
     AppController *c = data;
     OutboxJob *job = g_task_get_task_data(G_TASK(res));
     int rc = g_task_propagate_int(G_TASK(res), NULL);
-    c->outbox_running = FALSE;
+    c->cache_running = c->outbox_running = FALSE;
     app_restart_barrier_drained(&c->restart_barrier);
     if (current(c, job->fence, FALSE)) {
         g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
@@ -484,6 +498,7 @@ static void outbox_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoint
         start_outbox(c, NULL, reconcile, FALSE);
     }
     c->pending--;
+    run_storage(c);
     delete_when_drained(c);
     finished(c);
 }
@@ -494,13 +509,13 @@ static void run_outbox(AppController *c, OutboxJob *job)
     c->pending++;
     g_autoptr(GTask) task = g_task_new(NULL, NULL, outbox_done, c);
     g_task_set_task_data(task, job, outbox_job_free);
-    g_task_run_in_thread(task, outbox_worker);
+    queue_storage(c, task, outbox_worker);
     change(c, APP_CHAT, NULL);
 }
 
 static void start_outbox(AppController *c, const char *text, gboolean reconcile, gboolean purge)
 {
-    gboolean offline = text && c->state == APP_RECONNECTING && app_controller_can_queue(c);
+    gboolean offline = text && (c->state == APP_RECONNECTING || c->state == APP_LOADING) && app_controller_can_queue(c);
     if (c->quitting || (c->restart_barrier.paused && !text && !purge) || (!purge && !offline && (c->state != APP_READY || !c->sessions_reconciled ||
         !app_controller_uses_outbox(c) || !c->client))) return;
     if (c->outbox_running) {
@@ -560,7 +575,173 @@ void app_controller_set_offline_storage(AppController *c, gboolean enabled)
         return;
     }
     start_outbox(c, NULL, enabled, !enabled);
+    if (!enabled) {
+        g_clear_pointer(&c->saved_sessions, json_decref);
+        g_clear_pointer(&c->offline_session, g_free);
+        if (c->sessions_saved) g_clear_pointer(&c->reads[SESSIONS].value, json_decref);
+        if (c->history_saved) g_clear_pointer(&c->messages, json_decref);
+        c->sessions_saved = c->history_saved = FALSE;
+        change(c, APP_SESSIONS, NULL);
+        change(c, APP_HISTORY, NULL);
+    }
     change(c, APP_CHAT, NULL);
+}
+
+typedef enum { CACHE_COLD, CACHE_SELECTED, CACHE_SAVE, CACHE_PURGE } CacheAction;
+typedef struct {
+    AppFence fence;
+    CacheAction action;
+    json_t *profile, *projection;
+    char *device, *session;
+    GPtrArray *rows;
+    GCancellable *cancel;
+} CacheJob;
+
+static void cache_job_free(gpointer data)
+{
+    CacheJob *job = data;
+    json_decref(job->profile);
+    json_decref(job->projection);
+    g_free(job->device);
+    g_free(job->session);
+    g_clear_pointer(&job->rows, g_ptr_array_unref);
+    g_object_unref(job->cancel);
+    g_free(job);
+}
+
+static void cache_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointer data, GCancellable *cancel)
+{
+    CacheJob *job = data;
+    if (g_task_return_error_if_cancelled(task)) return;
+    if (job->action == CACHE_PURGE) {
+        g_task_return_int(task, metiq_storage_purge(job->profile, NULL));
+        return;
+    }
+    gboolean write = job->action == CACHE_SAVE;
+    if (!job->device) job->device = metiq_storage_saved_device(job->profile);
+    MetiqDesktopStore *store = NULL;
+    int rc = metiq_storage_open(job->profile, job->device, write, NULL, &store);
+    MetiqCacheBinding binding = {app_string(job->profile, "id"), app_string(job->profile, "credential_ref"),
+        job->device, "operator"};
+    if (!rc && !g_cancellable_is_cancelled(cancel)) {
+        const char *session = job->session ? job->session : "";
+        MetiqSnapshotKind kind = job->session ? METIQ_CACHE_HISTORY : METIQ_CACHE_SESSIONS;
+        g_autofree char *body = NULL;
+        if (write && job->session && json_is_null(job->projection)) {
+            rc = metiq_desktop_store_remove_history(store, &binding, job->session);
+        } else if (write) {
+            g_autoptr(json_t) record = json_pack("{s:s,s:O}", "source", session, "projection", job->projection);
+            body = json_dumps(record, JSON_COMPACT);
+            rc = metiq_desktop_store_snapshot(store, &binding, kind, session, FALSE, TRUE,
+                g_get_real_time() / 1000, body, NULL);
+        } else {
+            rc = metiq_desktop_store_snapshot(store, &binding, kind, session, FALSE, TRUE,
+                g_get_real_time() / 1000, NULL, &body);
+            g_autoptr(json_t) record = body ? json_loads(body, JSON_REJECT_DUPLICATES, NULL) : NULL;
+            if (!g_strcmp0(app_string(record, "source"), session))
+                job->projection = json_incref(json_object_get(record, "projection"));
+            if (!rc && job->action == CACHE_COLD) metiq_desktop_store_outbox_rows(store, &binding, &job->rows);
+        }
+    }
+    metiq_desktop_store_close(&store);
+    g_task_return_int(task, rc);
+}
+
+static void cache_done(GObject *source G_GNUC_UNUSED, GAsyncResult *result, gpointer data)
+{
+    AppController *c = data;
+    CacheJob *job = g_task_get_task_data(G_TASK(result));
+    int rc = g_task_propagate_int(G_TASK(result), NULL);
+    c->cache_running = FALSE;
+    if (job->action == CACHE_COLD && current(c, job->fence, FALSE)) {
+        if (!rc && metiq_storage_enabled(c->profile)) {
+            g_free(c->offline_device);
+            c->offline_device = g_strdup(job->device);
+            g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
+            c->outbox_rows = g_steal_pointer(&job->rows);
+            if (json_is_array(job->projection)) {
+                g_clear_pointer(&c->saved_sessions, json_decref);
+                g_clear_pointer(&c->reads[SESSIONS].value, json_decref);
+                c->saved_sessions = json_pack("{s:O}", "sessions", job->projection);
+                c->reads[SESSIONS].value = json_incref(c->saved_sessions);
+                c->sessions_saved = TRUE;
+                change(c, APP_SESSIONS, NULL);
+            }
+        }
+        if (current(c, job->fence, FALSE) && c->client) {
+            open_client(c, NULL);
+            restore_history(c);
+        }
+    } else if (job->action == CACHE_SELECTED && current(c, job->fence, TRUE)) {
+        c->restoring_history = FALSE;
+        if (!rc && metiq_storage_enabled(c->profile) && !g_strcmp0(c->offline_device, job->device) &&
+            json_is_array(job->projection)) {
+            g_clear_pointer(&c->messages, json_decref);
+            c->messages = json_incref(job->projection);
+            c->history_saved = TRUE;
+            g_free(c->offline_session);
+            c->offline_session = g_strdup(c->session);
+            change(c, APP_HISTORY, NULL);
+        }
+        load_views(c);
+    }
+    c->pending--;
+    run_storage(c);
+    delete_when_drained(c);
+    finished(c);
+}
+
+typedef struct { GTask *task; GTaskThreadFunc worker; } StorageWork;
+
+static void run_storage(AppController *c)
+{
+    if (c->cache_running || g_queue_is_empty(&c->cache_jobs)) return;
+    StorageWork *work = g_queue_pop_head(&c->cache_jobs);
+    c->cache_running = TRUE;
+    g_task_run_in_thread(work->task, work->worker);
+    g_object_unref(work->task);
+    g_free(work);
+}
+
+static void queue_storage(AppController *c, GTask *task, GTaskThreadFunc worker)
+{
+    StorageWork *work = g_new(StorageWork, 1);
+    *work = (StorageWork){g_object_ref(task), worker};
+    g_queue_push_tail(&c->cache_jobs, work);
+    run_storage(c);
+}
+
+static void cache_job(AppController *c, CacheAction action, const char *device, const char *session, json_t *projection)
+{
+    CacheJob *job = g_new0(CacheJob, 1);
+    *job = (CacheJob){.fence = c->fence, .action = action, .device = g_strdup(device), .session = g_strdup(session),
+        .profile = json_incref(c->profile), .projection = json_incref(projection),
+        .cancel = action == CACHE_PURGE ? g_cancellable_new() : g_object_ref(action == CACHE_SELECTED ? c->selection : c->connection)};
+    c->pending++;
+    g_autoptr(GTask) task = g_task_new(NULL, job->cancel, cache_done, c);
+    g_task_set_task_data(task, job, cache_job_free);
+    queue_storage(c, task, cache_worker);
+}
+
+static void restore_history(AppController *c)
+{
+    if (!c->fence.generation || c->restoring_history || !c->offline_device || !c->session ||
+        !desktop_saved_session(c->saved_sessions, c->session)) return;
+    c->restoring_history = TRUE;
+    cache_job(c, CACHE_SELECTED, c->offline_device, c->session, NULL);
+}
+
+static void restore_then_open(AppController *c)
+{
+    if (app_controller_offline_storage(c)) cache_job(c, CACHE_COLD, NULL, NULL, NULL);
+    else open_client(c, NULL);
+}
+
+static void save_projection(AppController *c, Operation op, json_t *projection)
+{
+    const char *device = c->client ? metiq_client_paired_device_id(c->client) : NULL;
+    if (device && app_controller_offline_storage(c))
+        cache_job(c, CACHE_SAVE, device, op == HISTORY ? c->session : NULL, projection);
 }
 
 static void error_state(AppController *c, const GError *e)
@@ -591,12 +772,8 @@ static void history_result(AppController *c, json_t *payload)
     json_t *entries = json_object_get(payload, "messages");
     if (!json_is_array(entries)) entries = json_object_get(payload, "entries");
     if (!json_is_array(entries)) return;
-    if (!c->messages || g_strcmp0(app_string(payload, "kind"), "delta")) {
-        g_clear_pointer(&c->messages, json_decref);
-        c->messages = json_array();
-    }
-    json_array_extend(c->messages, entries);
-    while (json_array_size(c->messages) > 200) json_array_remove(c->messages, 0);
+    g_clear_pointer(&c->messages, json_decref);
+    c->messages = desktop_history_display(&c->history);
     const json_t *in_flight = json_object_get(payload, "inFlightRun");
     if (in_flight || g_strcmp0(app_string(payload, "kind"), "delta"))
         c->daemon_busy = json_is_object(in_flight);
@@ -650,30 +827,60 @@ static void wire_reply(json_t *reply, const GError *error, gpointer data)
     } else if (op < N_READS) {
         Read *r = &c->reads[op];
         r->pending = FALSE;
-        if (r->dirty) {
-            read_model(c, op);
-        } else {
-            if (payload && op == HISTORY) {
-                history_result(c, payload);
-                g_clear_pointer(&c->offline_device, g_free);
-                g_clear_pointer(&c->offline_session, g_free);
-                if (c->client && app_controller_uses_outbox(c) &&
-                    !g_strcmp0(app_string(payload, "cachePolicy"), "allowed")) {
-                    c->offline_session = g_strdup(c->session);
-                    c->offline_device = g_strdup(metiq_client_paired_device_id(c->client));
+        if (op == HISTORY) {
+            const char *before = app_string(t->request, "beforeCursor");
+            gboolean accepted = before ? desktop_history_prepend(&c->history, c->session, payload, before) :
+                desktop_history_apply(&c->history, c->session, payload, t->request);
+            if (accepted) {
+                r->refetch = FALSE;
+                if (before) {
+                    g_clear_pointer(&c->messages, json_decref);
+                    c->messages = desktop_history_display(&c->history);
+                } else {
+                    c->history_saved = FALSE;
+                    history_result(c, payload);
+                    g_clear_pointer(&r->value, json_decref);
+                    r->value = json_incref(c->history.latest);
+                    g_clear_pointer(&c->offline_session, g_free);
+                    if (c->client && app_controller_uses_outbox(c) &&
+                        !g_strcmp0(app_string(r->value, "cachePolicy"), "allowed")) {
+                        c->offline_session = g_strdup(c->session);
+                        g_free(c->offline_device);
+                        c->offline_device = g_strdup(metiq_client_paired_device_id(c->client));
+                    }
+                    g_autoptr(json_t) projection = desktop_history_save(&c->history);
+                    save_projection(c, HISTORY, projection);
                 }
+            } else if (!r->refetch && (before || !g_strcmp0(app_string(payload, "kind"), "delta"))) {
+                desktop_history_clear(&c->history);
+                r->refetch = r->dirty = TRUE;
+            } else if (reply && !payload) {
+                desktop_history_clear(&c->history);
+                g_clear_pointer(&r->value, json_decref);
+                g_clear_pointer(&c->messages, json_decref);
+                g_clear_pointer(&c->offline_session, g_free);
+                c->history_saved = FALSE;
+                save_projection(c, HISTORY, json_null());
             }
-            g_clear_pointer(&r->value, json_decref);
-            if (op == APPROVALS || op == QUESTIONS)
-                r->value = payload ? prompt_rows(op == APPROVALS ? payload : json_object_get(payload, "questions")) : NULL;
-            else
-                r->value = json_incref(payload);
-            if (op == SESSIONS && payload) {
+            change(c, APP_HISTORY, accepted ? NULL : "Could not refresh this view");
+        } else if (!r->dirty) {
+            if (payload || (op != SESSIONS)) {
+                g_clear_pointer(&r->value, json_decref);
+                if (op == APPROVALS || op == QUESTIONS)
+                    r->value = payload ? prompt_rows(op == APPROVALS ? payload : json_object_get(payload, "questions")) : NULL;
+                else r->value = json_incref(payload);
+            }
+            if (op == SESSIONS && payload && json_is_array(json_object_get(payload, "sessions"))) {
                 c->sessions_reconciled = TRUE;
+                c->sessions_saved = FALSE;
+                g_clear_pointer(&c->saved_sessions, json_decref);
+                c->saved_sessions = desktop_sessions_save(payload);
+                save_projection(c, SESSIONS, json_object_get(c->saved_sessions, "sessions"));
                 start_outbox(c, NULL, TRUE, FALSE);
             }
             change(c, changes[op], payload ? NULL : "Could not refresh this view");
         }
+        if (r->dirty) read_model(c, op);
     } else if (op == ISSUE) {
         const char *code = app_string(payload, "code");
         if (code && *code) {
@@ -730,6 +937,7 @@ static void real_reply(GObject *source, GAsyncResult *result, gpointer data)
 static void call(AppController *c, Operation op, json_t *params)
 {
     Ticket *t = ticket(c, op);
+    t->request = json_incref(params);
     GCancellable *cancel = selected_op(op) ? c->selection : c->connection;
     if (c->fake_call)
         c->fake_call(c->fake, c->fence.generation, methods[op], params, cancel, wire_reply, t);
@@ -819,7 +1027,7 @@ static gboolean can_read_connection(AppController *c, Operation op)
 static void read_model(AppController *c, Operation op)
 {
     if (c->state != APP_READY || !app_controller_allows(c, methods[op]) ||
-        (op == HISTORY && !c->session) || (op >= CHANNELS && op <= NODES && !can_read_connection(c, op))) return;
+        (op == HISTORY && (!c->session || c->restoring_history)) || (op >= CHANNELS && op <= NODES && !can_read_connection(c, op))) return;
     Read *r = &c->reads[op];
     if (r->pending) { r->dirty = TRUE; return; }
     r->dirty = FALSE;
@@ -827,10 +1035,16 @@ static void read_model(AppController *c, Operation op)
     g_autoptr(json_t) params = json_object();
     if (op == HISTORY) {
         g_clear_pointer(&params, json_decref);
-        params = c->client ? metiq_history_params(c->client, c->session, r->value) :
+        params = c->client ? metiq_history_params(c->client, c->session, c->history.latest) :
                             json_pack("{s:s}", "sessionKey", c->session);
+        if (!c->client && json_is_true(json_object_get(json_object_get(c->hello, "features"), "chatHistoryDelta")) &&
+            app_string(c->history.latest, "deltaCursor")) {
+            json_object_set(params, "cursor", json_object_get(c->history.latest, "deltaCursor"));
+            if (json_object_get(c->history.latest, "stateRevision"))
+                json_object_set(params, "knownState", json_object_get(c->history.latest, "stateRevision"));
+        }
         json_object_set_new(params, "limit", json_integer(100));
-    }
+    } else if (op == SESSIONS) json_object_set_new(params, "limit", json_integer(100));
     call(c, op, params);
 }
 
@@ -894,7 +1108,7 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
         }
     } else if (g_str_has_prefix(name, "exec.approval.")) invalidate(c, APPROVALS);
     else if (g_str_has_prefix(name, "question.")) invalidate(c, QUESTIONS);
-    else if (!strcmp(name, "sessions.changed")) invalidate(c, SESSIONS);
+    else if (!strcmp(name, "sessions.changed")) { invalidate(c, SESSIONS); invalidate(c, HISTORY); }
     else if (!strcmp(name, "channels.status.changed") && app_controller_connection_feature(c, "channels-live-status"))
         invalidate(c, CHANNELS);
     else if (g_str_has_prefix(name, "channel.pairing.")) invalidate(c, SENDERS);
@@ -925,7 +1139,7 @@ static void drain(MetiqSubscription *sub, AppController *c)
 static void load_views(AppController *c)
 {
     for (guint i = 0; i < STATUS; i++)
-        if (!c->reads[i].pending && !c->reads[i].value) read_model(c, i);
+        if (!c->reads[i].pending && (!c->reads[i].value || (i == SESSIONS && c->sessions_saved))) read_model(c, i);
     for (Operation op = CHANNELS; op <= NODES; op++)
         if (!c->reads[op].pending && !c->reads[op].value) read_model(c, op);
 }
@@ -937,8 +1151,14 @@ static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
     g_autoptr(GError) error = NULL;
     g_autoptr(MetiqSubscription) sub = metiq_client_subscribe_finish(METIQ_CLIENT(source), res, &error);
     if (current(c, t->fence, FALSE) && source == G_OBJECT(c->client)) {
-        if (!sub) error_state(c, error);
-        else {
+        if (!sub) {
+            if (!g_error_matches(error, METIQ_ERROR, METIQ_ERROR_TRANSPORT) &&
+                !g_error_matches(error, METIQ_ERROR, METIQ_ERROR_OVERFLOW)) {
+                reset_wire(c, FALSE);
+                if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_AUTH)) cache_job(c, CACHE_PURGE, NULL, NULL, NULL);
+            }
+            error_state(c, error);
+        } else {
             c->subscription = g_steal_pointer(&sub);
             g_signal_connect(c->subscription, "available", G_CALLBACK(drain), c);
             state(c, APP_READY, NULL);
@@ -989,8 +1209,14 @@ static void opened(GObject *source, GAsyncResult *res, gpointer data)
     g_autoptr(GError) error = NULL;
     gboolean ok = metiq_client_open_finish(METIQ_CLIENT(source), res, &error);
     if (source == G_OBJECT(c->client) && current(c, t->fence, FALSE)) {
-        if (!ok) error_state(c, error);
-        else if (c->pairing && !c->issuing) {
+        if (!ok) {
+            if (!g_error_matches(error, METIQ_ERROR, METIQ_ERROR_TRANSPORT) &&
+                !g_error_matches(error, METIQ_ERROR, METIQ_ERROR_OVERFLOW)) {
+                reset_wire(c, FALSE);
+                if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_AUTH)) cache_job(c, CACHE_PURGE, NULL, NULL, NULL);
+            }
+            error_state(c, error);
+        } else if (c->pairing && !c->issuing) {
             c->pairing = FALSE;
             reset_wire(c, FALSE);
             // open_finish succeeds only after the redeemed token is stored.
@@ -1010,6 +1236,19 @@ static void opened(GObject *source, GAsyncResult *res, gpointer data)
                 retire_client(c, TRUE, NULL);
             }
         } else {
+            const char *device = metiq_client_paired_device_id(c->client);
+            if (c->offline_device && g_strcmp0(c->offline_device, device)) {
+                cache_job(c, CACHE_PURGE, NULL, NULL, NULL);
+                clear_selection(c);
+                g_clear_pointer(&c->offline_device, g_free);
+                g_clear_pointer(&c->offline_session, g_free);
+                g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
+                g_clear_pointer(&c->saved_sessions, json_decref);
+                g_clear_pointer(&c->reads[SESSIONS].value, json_decref);
+                c->sessions_saved = FALSE;
+                change(c, APP_SESSIONS, NULL);
+                change(c, APP_HISTORY, NULL);
+            }
             c->hello = json_incref((json_t *)metiq_client_hello(c->client));
             if (c->issuing) {
                 g_autoptr(json_t) requested = json_array();
@@ -1033,11 +1272,16 @@ static void open_client(AppController *c, const json_t *auth)
 static void closed(MetiqClient *client, guint64 generation, GError *error, AppController *c)
 {
     if (c->quitting || client != c->client || generation != c->fence.generation) return;
-    reset_wire(c, TRUE);
-    if (!c->pairing && g_error_matches(error, METIQ_ERROR, METIQ_ERROR_TRANSPORT)) {
-        open_client(c, NULL); /* Client owns the backoff source. */
+    gboolean retry = !c->pairing && (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_TRANSPORT) ||
+        g_error_matches(error, METIQ_ERROR, METIQ_ERROR_OVERFLOW));
+    reset_wire(c, retry);
+    if (retry) {
         state(c, APP_RECONNECTING, "Connection lost. Reconnecting…");
-    } else error_state(c, error);
+        restore_then_open(c); /* Client owns the backoff source. */
+    } else {
+        if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_AUTH)) cache_job(c, CACHE_PURGE, NULL, NULL, NULL);
+        error_state(c, error);
+    }
 }
 
 static gboolean make_client(AppController *c, gboolean create)
@@ -1151,7 +1395,8 @@ static void connect_profile(AppController *c, const json_t *profile, json_t *aut
     }
     if (!make_client(c, create && c->pairing)) return;
     state(c, c->pairing ? APP_PAIRING : APP_LOADING, NULL);
-    open_client(c, auth);
+    if (auth) open_client(c, auth);
+    else restore_then_open(c);
 }
 
 void app_controller_connect(AppController *c, const json_t *profile, json_t *auth, gboolean create)
@@ -1182,8 +1427,8 @@ void app_controller_select(AppController *c, const char *session)
     gboolean refresh_status = c->reads[STATUS].pending || c->reads[STATUS].value;
     clear_selection(c);
     for (guint i = 0; i < N_READS; i++) {
-        if (i >= CHANNELS) continue;
-        if (i != SESSIONS) g_clear_pointer(&c->reads[i].value, json_decref);
+        if (i >= CHANNELS || i == SESSIONS) continue;
+        g_clear_pointer(&c->reads[i].value, json_decref);
         c->reads[i].pending = c->reads[i].dirty = FALSE;
     }
     c->deciding[0] = c->deciding[1] = FALSE;
@@ -1192,7 +1437,9 @@ void app_controller_select(AppController *c, const char *session)
     change(c, APP_HISTORY, NULL);
     change(c, APP_APPROVALS, NULL);
     change(c, APP_QUESTIONS, NULL);
-    for (guint i = 0; i < STATUS; i++) read_model(c, i);
+    g_clear_pointer(&c->offline_session, g_free);
+    restore_history(c);
+    for (guint i = 0; i < STATUS; i++) if (i != SESSIONS) read_model(c, i);
     if (refresh_status) read_model(c, STATUS);
 }
 
@@ -1305,6 +1552,15 @@ gboolean app_controller_busy(AppController *c)
 }
 const MetiqChatPreview *app_controller_preview(AppController *c) { return &c->preview; }
 const json_t *app_controller_messages(AppController *c) { return c->messages; }
+gboolean app_controller_saved(AppController *c) { return c && (c->sessions_saved || c->history_saved); }
+gboolean app_controller_has_older(AppController *c) { return c && c->state == APP_READY && c->history.before; }
+void app_controller_load_older(AppController *c)
+{
+    if (!app_controller_has_older(c) || c->reads[HISTORY].pending || !app_controller_allows(c, methods[HISTORY])) return;
+    g_autoptr(json_t) params = json_pack("{s:s,s:s,s:i}", "sessionKey", c->session, "beforeCursor", c->history.before, "limit", 100);
+    c->reads[HISTORY].pending = TRUE;
+    call(c, HISTORY, params);
+}
 const json_t *app_controller_approvals(AppController *c) { return c->reads[APPROVALS].value; }
 const json_t *app_controller_questions(AppController *c) { return c->reads[QUESTIONS].value; }
 const json_t *app_controller_sessions(AppController *c) { return c->reads[SESSIONS].value; }

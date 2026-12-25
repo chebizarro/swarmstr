@@ -24,6 +24,7 @@ public interface IOperatorConnection : IAsyncDisposable
     ManagementGrant? ManagementGrant => null;
     bool Allows(string method);
     bool SupportsEvent(string name);
+    bool HistoryDelta => false;
     string? PairedDeviceId => null;
     bool AllowsConnectionFeature(string feature) => false;
     Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel);
