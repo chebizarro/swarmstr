@@ -12,6 +12,8 @@
              Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
     <PackageReference Include="JsonSchema.Net" Version="7.3.4" />
+    <PackageReference Include="QRCoder" Version="1.7.0" />
+
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.0" />
     <InternalsVisibleTo Include="Metiq.Tests" />
     <InternalsVisibleTo Include="Metiq.Conformance" />

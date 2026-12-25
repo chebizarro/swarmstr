@@ -14,6 +14,7 @@ public sealed class GatewayException(string code) : Exception(code)
 {
     public string Code { get; } = code;
     internal string? RemoteMessage { get; init; }
+    public bool IsPermissionDenial { get; internal init; }
 }
 
 public readonly record struct GatewayEvent(string Name, JsonElement Payload);
@@ -21,6 +22,7 @@ public interface IOperatorConnection : IAsyncDisposable
 {
     bool Allows(string method);
     bool SupportsEvent(string name);
+    bool AllowsConnectionFeature(string feature) => false;
     Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel);
     Task SubscribeAsync(string[] events, CancellationToken cancel);
     ChannelReader<GatewayEvent> Events { get; }
@@ -57,6 +59,7 @@ public sealed class Gateway : IOperatorConnection
     private static readonly ConcurrentDictionary<string, JsonSchema> Schemas = new();
 
     public string Role { get; }
+    private readonly string? serverVersion;
     public int Protocol { get; }
     public IReadOnlyList<string> Scopes { get; }
     public bool HistoryDelta { get; }
@@ -68,6 +71,7 @@ public sealed class Gateway : IOperatorConnection
     {
         this.socket = socket;
         this.handler = handler;
+        serverVersion = hello.At("server").String("version");
         Protocol = hello.GetProperty("protocol").GetInt32();
         var features = hello.GetProperty("features");
         methods = features.At("methods").Strings().ToHashSet(StringComparer.Ordinal);
@@ -164,6 +168,9 @@ public sealed class Gateway : IOperatorConnection
     }
 
     public bool SupportsEvent(string name) => advertisedEvents.Contains(name);
+    public bool AllowsConnectionFeature(string feature) =>
+        ConnectionActions.Allows(feature, serverVersion, Role, Allows, SupportsEvent, HasScope);
+
     private bool HasScope(string scope) => scopes.Contains(scope) || scopes.Contains("operator.admin") ||
         scope == "operator.read" && scopes.Contains("operator.write");
 
@@ -384,7 +391,12 @@ public sealed class Gateway : IOperatorConnection
         var payload = frame.At("payload");
         if (ok == JsonValueKind.True && error.ValueKind == JsonValueKind.Undefined) return payload;
         if (ok == JsonValueKind.False && payload.ValueKind == JsonValueKind.Undefined &&
-            error.String("code") is { Length: > 0 } code) throw new GatewayException(code) { RemoteMessage = error.String("message") };
+            error.String("code") is { Length: > 0 } code) throw new GatewayException(code)
+            {
+                RemoteMessage = error.String("message"),
+                IsPermissionDenial = code is "NOT_LINKED" or "NOT_PAIRED" ||
+                    error.At("details").String("code") is "METHOD_SCOPE_REQUIRED" or "METHOD_ROLE_DENIED" or "OPERATOR_ROLE_DENIED"
+            };
         throw new GatewayException("protocol");
     }
 

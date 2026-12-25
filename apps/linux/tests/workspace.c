@@ -556,6 +556,22 @@ static void profile_wss_unavailable_without_aggregate_limit(void)
     metiq_vault_unref(vault);
 }
 
+static void connection_qr_and_confirmation(void)
+{
+    g_autoptr(GdkTexture) qr = connections_qr("fixture-qr");
+    g_assert_nonnull(qr);
+    g_assert_cmpint(gdk_texture_get_width(qr), ==, gdk_texture_get_height(qr));
+    g_assert_null(connections_qr(""));
+    g_assert_true(app_connection_destructive("device.pair.remove"));
+    g_assert_true(app_connection_destructive("device.token.rotate"));
+    g_assert_true(app_connection_destructive("device.token.revoke"));
+    g_assert_true(app_connection_destructive("node.pair.remove"));
+    g_assert_false(app_connection_destructive("device.pair.rename"));
+    GtkWidget *page = g_object_ref_sink(connections_page_new());
+    g_assert_true(ADW_IS_PREFERENCES_PAGE(page));
+    g_object_unref(page);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -570,5 +586,6 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/RemoteNeverReadsLocalBootstrap", remote_never_reads_local_bootstrap);
     g_test_add_func("/workspace/ProfileWSSRequiresValidTLS", profile_wss_requires_valid_tls);
     g_test_add_func("/workspace/ProfileWSSUnavailableWithoutAggregateLimit", profile_wss_unavailable_without_aggregate_limit);
+    g_test_add_func("/workspace/ConnectionsQrAndConfirmation", connection_qr_and_confirmation);
     return g_test_run();
 }

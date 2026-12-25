@@ -105,6 +105,7 @@ internal sealed class Shell
     private readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
+    private readonly ConnectionsSurface connections;
     private bool stopping, updating;
     private Task? pairing;
     private ContentDialog? pairDialog;
@@ -114,6 +115,7 @@ internal sealed class Shell
     public Shell(DesktopApp app, string? selected)
     {
         this.app = app;
+        connections = new ConnectionsSurface(lifetime.Token);
         var toolbar = new CommandBar { DefaultLabelPosition = CommandBarDefaultLabelPosition.Right };
         Command("Pair…", () => pairing is { IsCompleted: false } ? pairing : pairing = PairAsync());
         Command("New window", () => { app.Open((picker.SelectedItem as NativeProfile)?.Id); return Task.CompletedTask; });
@@ -140,7 +142,7 @@ internal sealed class Shell
         AutomationProperties.SetName(transcript, "Session history");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var panel = new StackPanel { Padding = new Thickness(20), Spacing = 12 };
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, sessions, transcript })
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, sessions, transcript, connections.View })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -287,6 +289,7 @@ internal sealed class Shell
             Route.Diagnostics => context is null ? "No active connection." : $"Gateway: {context.Status}",
             _ => "This workspace page is not yet available."
         };
+        connections.Show(context, route == Route.Connections);
         var showChat = route == Route.Chat && context?.Connection is not null;
         sessions.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         transcript.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
@@ -314,6 +317,7 @@ internal sealed class Shell
     {
         stopping = true;
         pairDialog?.Hide();
+        connections.Show(null, false);
         if (workspace.Context is { } owner) owner.Changed -= Render;
         workspace.Hide();
         lifetime.Cancel();

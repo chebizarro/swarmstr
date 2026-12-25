@@ -469,6 +469,48 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		t.Fatal("daemon no longer negotiates legacy CLI v3")
 	}
 	validate("SessionsListResult", call(legacy, "sessions.list", map[string]any{"limit": 10}))
+	if os.Getenv("METIQ_CONNECTIONS_STATUS_LIVE") == "1" {
+		checkStatus := func(want bool) {
+			t.Helper()
+			var snapshot struct {
+				Channels []struct {
+					Channel   string `json:"channel"`
+					LoggedOut bool   `json:"logged_out"`
+				} `json:"channels"`
+			}
+			if err := json.Unmarshal(call(c, "channels.status", map[string]any{}), &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			for _, channel := range snapshot.Channels {
+				if channel.Channel == "nostr" && channel.LoggedOut == want {
+					return
+				}
+			}
+			t.Fatalf("Nostr logout projection did not become %t: %+v", want, snapshot)
+		}
+		const event = "channels.status.changed"
+		sub, err := c.Subscribe(ctx, metiqclient.SubscriptionSpec{Events: []string{event}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Close()
+		checkStatus(false)
+		call(issuer, "channels.logout", map[string]any{"channel": "nostr"})
+		select {
+		case push, ok := <-sub.Events:
+			if !ok || push.Name != event {
+				t.Fatalf("expected %s, got %s", event, push.Name)
+			}
+			if capture != nil {
+				capture.event(push.Name, push.Payload)
+			}
+			checkStatus(true)
+			t.Log("paired operator received channel invalidation after real Nostr logout and reread changed status")
+		case <-ctx.Done():
+			t.Fatal("no channel invalidation after real logout")
+		}
+	}
+
 	if capture != nil {
 		runDesktopCapture(ctx, capture, issuer, c, func() *metiqclient.Client {
 			return dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)

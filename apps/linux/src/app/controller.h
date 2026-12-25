@@ -7,7 +7,7 @@ typedef enum {
     APP_DENIED, APP_UNSUPPORTED, APP_LOCKED, APP_UNPAIRED, APP_FAILED, APP_STOPPED
 } AppState;
 typedef enum {
-    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED
+    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS
 } AppChange;
 typedef struct {
     guint64 owner, generation, selection;
@@ -53,3 +53,9 @@ const json_t *app_controller_approvals(AppController *);
 const json_t *app_controller_questions(AppController *);
 const json_t *app_controller_sessions(AppController *);
 const json_t *app_controller_status(AppController *);
+
+gboolean app_controller_connection_feature(AppController *, const char *feature);
+const json_t *app_controller_connection_snapshot(AppController *, const char *method);
+gboolean app_connection_destructive(const char *method);
+gboolean app_controller_connection_action(AppController *, AppFence, const char *feature,
+    const char *method, json_t *, gboolean confirmed, const char *refresh, AppReply, gpointer);
