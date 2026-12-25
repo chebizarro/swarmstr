@@ -1,3 +1,6 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "desktop-storage-lifecycle.h"
 #include "workspace.h"
 #include "onboarding.h"
