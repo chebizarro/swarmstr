@@ -389,12 +389,27 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
+		var model, thinking *string
+		if value, ok := req.Meta["model"].(string); ok {
+			model = &value
+		}
+		if value, ok := req.Meta["thinking_level"].(string); ok {
+			if value != "" && agent.NormalizeReasoningLevel(value) == "" {
+				return nostruntime.ControlRPCResult{}, true, fmt.Errorf("invalid request: unsupported thinking level")
+			}
+			thinking = &value
+		}
 		session, err := updateExistingSessionDoc(ctx, docsRepo, req.SessionID, "", func(session *state.SessionDoc) error {
 			session.Meta = mergeSessionMeta(session.Meta, req.Meta)
 			return nil
 		})
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if sessionStore != nil && (model != nil || thinking != nil) {
+			if err := sessionStore.SetChatOverrides(req.SessionID, model, thinking); err != nil {
+				return nostruntime.ControlRPCResult{}, true, err
+			}
 		}
 		return nostruntime.ControlRPCResult{Result: map[string]any{"ok": true, "session": session}}, true, nil
 	case methods.MethodSessionsReset:

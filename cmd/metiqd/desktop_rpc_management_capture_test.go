@@ -249,6 +249,12 @@ func captureDesktopReasoning(t *testing.T, ctx context.Context, capture *desktop
 	}
 }
 
+func TestDesktopOperatorInputLiveSocket(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	captureDesktopOperatorInput(t, ctx, desktopCaptureAt(t, filepath.Join(t.TempDir(), "input.jsonl"), strings.NewReplacer()))
+}
+
 func captureDesktopOperatorInput(t *testing.T, ctx context.Context, capture *desktopCapture) {
 	t.Helper()
 	signer := bootstrapFixtureSigner(73)
