@@ -330,6 +330,23 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			t.Fatalf("unexpected method rejection: %v", err)
 		}
 	}
+	// W7.2: account status and the membership list must both work with
+	// the paired operator credential, not just the fixture issuer token.
+	for _, method := range []string{"channels.status", "channels.list"} {
+		if !slices.Contains(c.Features().Methods, method) {
+			t.Fatalf("hello-ok omits %s", method)
+		}
+		payload, err := c.Call(ctx, method, json.RawMessage(`{}`))
+		if err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		var response struct {
+			Channels []json.RawMessage `json:"channels"`
+		}
+		if err := json.Unmarshal(payload, &response); err != nil || response.Channels == nil {
+			t.Fatalf("%s: missing channel list: %v", method, err)
+		}
+	}
 	names := []string{"chat", "exec.approval.requested", "exec.approval.resolved"}
 	if capture != nil {
 		names = append(names, "thinking.delta", "tool.start", "tool.progress", "tool.result", "tool.error")

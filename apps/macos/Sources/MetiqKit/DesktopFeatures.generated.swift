@@ -723,7 +723,7 @@ public enum DesktopContract {
         .feature_channels_live_status: .init(route: .route_connections, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_channels_status, .method_events_subscribe, ], events: [.event_channels_status_changed, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_channels_read: .init(route: .route_connections, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_channels_read: .init(route: .route_connections, grantPredicate: "operator", offlineMode: "online", status: "baseline", minimumDaemonBuild: "v0.1.0-alpha.11",
             methods: [.method_channels_list, .method_channels_status, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_command_palette: .init(route: .route_overview, grantPredicate: "local", offlineMode: "local", status: "local", minimumDaemonBuild: nil,

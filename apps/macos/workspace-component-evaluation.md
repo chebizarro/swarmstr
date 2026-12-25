@@ -9,3 +9,12 @@ The native controls provide semantic labels, keyboard focus, system appearance a
 ## Accessibility evidence
 
 VoiceOver and narrow-window keyboard/focus qualification (`swarmstr-4b9z`): **NOT RUN**. The automated tests exercise app state, not accessibility. For the manual pass, use an isolated test account and paired test daemons: verify sidebar announcement and selection, profile picker, session picker, composer, confirmation dialogs and return focus; repeat with a narrow window and two workspaces on different profiles. Confirm that unavailable/denied/disconnected labels are announced and that closing one window leaves the other usable. Attach the OS/build, observations and pass/fail to `swarmstr-4b9z`.
+
+## W7.2 Connections (swarmstr-5v4ua.39)
+
+SwiftUI Form, Section, labeled rows, buttons, text inputs, alerts and confirmation
+dialogs cover the page with system focus, theming and accessibility. Core Image's
+system QR generator produces a local raster shown in a native Image with an
+accessible label; the phone code offers a text alternative. No external component,
+custom reusable widget or embedded web view is needed. Node removal revokes node
+credentials; the gateway has no separate node-token rotation or revocation RPC.

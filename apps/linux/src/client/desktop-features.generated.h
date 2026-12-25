@@ -769,7 +769,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_channels_status_changed, NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_channels_read, METIQ_DESKTOP_ROUTE_connections, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_channels_read, METIQ_DESKTOP_ROUTE_connections, "operator", "online", "baseline", "v0.1.0-alpha.11",
       (const char *const[]){ METIQ_DESKTOP_METHOD_channels_list, METIQ_DESKTOP_METHOD_channels_status, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
