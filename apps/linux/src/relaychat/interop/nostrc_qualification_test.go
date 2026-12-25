@@ -29,7 +29,7 @@ func TestNostrcQualificationLoopback(t *testing.T) {
 	if fixture == "" {
 		t.Skip("set METIQ_NOSTRC_FIXTURE to the pinned metiq-nostrc-loopback executable")
 	}
-	for _, mode := range []string{"relay", "bunker", "invite"} {
+	for _, mode := range []string{"relay", "bunker", "invite", "bunker-closed"} {
 		t.Run(mode, func(t *testing.T) { qualifyNostrc(t, fixture, mode) })
 	}
 }
@@ -63,8 +63,8 @@ func qualifyNostrc(t *testing.T, fixture, mode string) {
 		}
 		n := attempts.Add(1)
 		if mode == "relay" && n == 2 {
-			if d := time.Since(<-backoff); d < 100*time.Millisecond {
-				finished <- fmt.Errorf("first reconnect did not back off: %s", d)
+			if err := verifyReconnectDelay(ctx, backoff, 100*time.Millisecond); err != nil {
+				finished <- err
 				cancel()
 			}
 			backoff <- time.Now()
@@ -77,8 +77,8 @@ func qualifyNostrc(t *testing.T, fixture, mode string) {
 				return fmt.Errorf("unexpected connection %d", n)
 			}
 			if n == 3 {
-				if d := time.Since(<-backoff); d < 200*time.Millisecond {
-					return fmt.Errorf("failed upgrade did not double backoff: %s", d)
+				if err := verifyReconnectDelay(ctx, backoff, 200*time.Millisecond); err != nil {
+					return err
 				}
 			}
 			conn, err := websocket.Accept(w, req, nil)
@@ -100,13 +100,13 @@ func qualifyNostrc(t *testing.T, fixture, mode string) {
 	defer server.Close()
 	url := "ws" + strings.TrimPrefix(server.URL, "http")
 	input := url
-	if mode == "bunker" {
+	if mode == "bunker" || mode == "bunker-closed" {
 		input = "bunker://" + peerPub.Hex() + "?relay=" + url + "&secret=fixture-secret"
 	}
 	cmd := exec.CommandContext(ctx, fixture, mode, input, pub.Hex())
 	cmd.Env = append(os.Environ(), "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1")
 	cmd.Stderr = os.Stderr
-	if mode != "bunker" {
+	if mode == "invite" || mode == "relay" {
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -161,6 +161,18 @@ func qualifyNostrc(t *testing.T, fixture, mode string) {
 			}
 			return
 		}
+	}
+}
+
+func verifyReconnectDelay(ctx context.Context, milestones <-chan time.Time, minimum time.Duration) error {
+	select {
+	case start := <-milestones:
+		if elapsed := time.Since(start); elapsed < minimum {
+			return fmt.Errorf("reconnect after %s, backoff must be at least %s", elapsed, minimum)
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -382,6 +394,14 @@ func qualifySigner(r relayScript, url, mode string, peer, user nostr.Keyer, invi
 		}
 		if err := r.write("OK", ev.ID.Hex(), true, "stored: fixture"); err != nil {
 			return err
+		}
+		if mode == "bunker-closed" && method == "get_public_key" {
+			// The relay accepted the publication, but terminates the reply
+			// subscription without delivering the signer response.
+			if err := r.write("CLOSED", sub, "restricted: signer subscription closed"); err != nil {
+				return err
+			}
+			return qualifyDisconnect(r, sub)
 		}
 		if err := r.write("EVENT", sub, reply); err != nil {
 			return err

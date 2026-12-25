@@ -152,6 +152,15 @@ static void relay_probe(const char *url, const char *author)
     fputs("PASS relay recovery\n", stderr);
 }
 
+static void signer_closed(NostrNip46Session *session, const char *result, const char *error, void *data)
+{
+    (void)session;
+    require(!result && error && strstr(error, "restricted: signer subscription closed"),
+            "pending signer RPC must surface the terminal CLOSED reason, not a timeout");
+    free((void *)error);
+    require(!go_channel_send(data, NULL), "terminal signer outcome");
+}
+
 static void signer_probe(const char *mode, const char *input, const char *expected)
 {
     NostrNip46Session *session = nostr_nip46_client_new();
@@ -178,6 +187,18 @@ static void signer_probe(const char *mode, const char *input, const char *expect
                 "client-initiated pairing");
         free(result);
     }
+    if (!strcmp(mode, "bunker-closed")) {
+        GoChannel *terminal = go_channel_create(1);
+        require(terminal != NULL, "terminal result channel");
+        // A deadline is a failure bound, never a successful CLOSED outcome.
+        nostr_nip46_client_set_timeout(session, 3000);
+        nostr_nip46_client_get_public_key_rpc_async(session, signer_closed, terminal);
+        receive(terminal);
+        nostr_nip46_session_free(session);
+        go_channel_unref(terminal);
+        fputs("PASS signer CLOSED\n", stderr);
+        return;
+    }
     char *pub = NULL, *signed_json = NULL;
     require(!nostr_nip46_client_get_public_key_rpc(session, &pub) && pub && !strcmp(pub, expected), "remote identity");
     const char *event_json = "{\"kind\":1,\"created_at\":1700000000,\"tags\":[],\"content\":\"loopback fixture\"}";
@@ -197,7 +218,8 @@ int main(int argc, char **argv)
 {
     if (argc != 4) return 2;
     if (!strcmp(argv[1], "relay")) relay_probe(argv[2], argv[3]);
-    else if (!strcmp(argv[1], "bunker") || !strcmp(argv[1], "invite")) signer_probe(argv[1], argv[2], argv[3]);
+    else if (!strcmp(argv[1], "bunker") || !strcmp(argv[1], "invite") || !strcmp(argv[1], "bunker-closed"))
+        signer_probe(argv[1], argv[2], argv[3]);
     else return 2;
     return 0;
 }
