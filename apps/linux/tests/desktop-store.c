@@ -187,7 +187,7 @@ static void OutboxStorageEnablementAndPurge(void)
     g_assert_true(metiq_storage_default("local", "managed"));
     g_assert_false(metiq_storage_default("local", NULL));
     g_assert_false(metiq_storage_default("wss", "managed"));
-    g_autoptr(json_t) profile = json_pack("{s:s,s:s,s:s}", "id", binding.profile,
+    json_auto_t *profile = json_pack("{s:s,s:s,s:s}", "id", binding.profile,
         "credential_ref", binding.credential, "transport", "local");
     g_assert_false(metiq_storage_enabled(profile));
     g_assert_true(metiq_storage_set_choice(profile, TRUE));
