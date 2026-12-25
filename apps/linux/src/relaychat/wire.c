@@ -110,16 +110,16 @@ static json_t *decrypt(const MetiqRelaySigner *signer, const NostrEvent *ev) {
 }
 
 json_t *chat_unwrap_run(const MetiqRelaySigner *signer, const NostrEvent *wrap, const char *self,
-                        const char *daemon, const char *session, char rumor_id[65]) {
+                        const char *daemon, const char *session, gint64 now, char rumor_id[65]) {
     /* Caller already authenticated the outer ID and signature. */
     g_autoptr(json_t) outer = decrypt(signer, wrap);
     g_autoptr(NostrEvent) seal = chat_parse_event(outer, TRUE);
-    if (!seal || seal->kind != 13 || nostr_tags_size(seal->tags) || !chat_current(seal->created_at) ||
+    if (!seal || seal->kind != 13 || nostr_tags_size(seal->tags) || !chat_current(seal->created_at, now) ||
         strcmp(seal->pubkey, daemon)) return NULL;
     g_autoptr(json_t) inner = decrypt(signer, seal);
     g_autoptr(NostrEvent) rumor = chat_parse_event(inner, FALSE);
     if (!rumor || rumor->kind != CHAT_RUN || strcmp(rumor->pubkey, seal->pubkey) ||
-        !chat_recipient(rumor, self) || !chat_current(rumor->created_at) ||
+        !chat_recipient(rumor, self) || !chat_current(rumor->created_at, now) ||
         strlen(rumor->content) > (26 << 10)) return NULL;
     g_autoptr(json_t) run = json_loads(rumor->content, JSON_REJECT_DUPLICATES, NULL);
     const char *mid, *sid, *rid, *state, *text;
