@@ -103,13 +103,14 @@ public sealed class CapabilitiesTests
     [Theory]
     [InlineData("mcp-app-read", "mcp.app.view")]
     [InlineData("mcp-app-interactive", "mcp.app.callTool")]
-    public void McpAppIsolationExceptionFailsClosed(string feature, string method)
+    public void McpAppQualifiedGrantEnablesControl(string feature, string method)
     {
         var rule = DesktopContract.Features[feature];
         Assert.NotNull(rule.MinimumDaemonBuild);
-        Assert.True(rule.PlatformExceptions.ContainsKey("windows"));
+        Assert.Equal("qualified", rule.Status);
+        Assert.False(rule.PlatformExceptions.ContainsKey("windows"));
         var fixture = new Fixture(new(rule.MinimumDaemonBuild, "operator", rule.AllScopes, rule.Methods));
-        Assert.Equal(ManagementAvailability.Unavailable, Capabilities.Availability(fixture, feature, method));
+        Assert.Equal(ManagementAvailability.Available, Capabilities.Availability(fixture, feature, method));
         Assert.Equal(0, fixture.Calls);
     }
 

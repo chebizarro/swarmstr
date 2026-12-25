@@ -20,11 +20,14 @@ internal sealed class WebComponentHost : IAsyncDisposable
     private bool scripted;
     private bool confirmingExternalLink;
     private bool disposed;
-    private CoreWebView2Profile? ownedProfile;
+    private uint browserProcessId;
     private CoreWebView2Environment? ownedEnvironment;
     private readonly TaskCompletionSource browserExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string? dataDirectory;
     internal FrameworkElement View => view;
+#if DEBUG
+    internal string? UserDataFolder => dataDirectory;
+#endif
 
     internal static Task<WebComponentHost?> MakeStaticAsync(string html) =>
         MakeAsync(html, null, [], null, null);
@@ -83,13 +86,15 @@ internal sealed class WebComponentHost : IAsyncDisposable
             options.IsInPrivateModeEnabled = true;
             await host.view.EnsureCoreWebView2Async(environment, options);
             var core = host.view.CoreWebView2;
-            if (!core.Profile.IsInPrivateModeEnabled || core.Profile.ProfileName != options.ProfileName)
+            host.browserProcessId = core.BrowserProcessId;
+            if (!core.Profile.IsInPrivateModeEnabled || core.Profile.ProfileName != options.ProfileName ||
+                !string.Equals(Path.GetFullPath(environment.UserDataFolder), Path.GetFullPath(data), StringComparison.OrdinalIgnoreCase))
             {
-                // Never delete a profile whose ownership was not established.
+                // Never delete a folder whose ownership was not established.
+                host.dataDirectory = null;
                 await host.DisposeAsync();
                 return null;
             }
-            host.ownedProfile = core.Profile;
             core.Settings.IsScriptEnabled = host.scripted;
             core.Settings.IsWebMessageEnabled = host.scripted;
             core.Settings.AreHostObjectsAllowed = false;
@@ -166,8 +171,10 @@ internal sealed class WebComponentHost : IAsyncDisposable
         }
     }
 
-    private void BrowserProcessExited(CoreWebView2Environment sender, CoreWebView2BrowserProcessExitedEventArgs args) =>
-        browserExited.TrySetResult();
+    private void BrowserProcessExited(CoreWebView2Environment sender, CoreWebView2BrowserProcessExitedEventArgs args)
+    {
+        if (args.BrowserProcessId == browserProcessId) browserExited.TrySetResult();
+    }
 
     private static string? NetworkOrigin(Uri uri) =>
         uri.IsAbsoluteUri && uri.UserInfo.Length == 0 && uri.HostNameType is UriHostNameType.Dns or UriHostNameType.IPv4 &&
@@ -220,14 +227,15 @@ internal sealed class WebComponentHost : IAsyncDisposable
     {
         if (disposed) return;
         disposed = true;
-        var initialized = view.CoreWebView2 is not null;
-        try { ownedProfile?.Delete(); }
-        finally { view.Close(); }
         try
         {
+            // This environment has one controller and a dedicated UDF. Let the
+            // WinUI control close its own controller; Profile.Delete also closes
+            // the underlying CoreWebView2 and is redundant when removing the UDF.
+            view.Close();
             // The browser still holds the directory after Close(). Wait for
             // the unique environment's exit rather than racing its file locks.
-            if (initialized) await browserExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (browserProcessId != 0) await browserExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
             if (dataDirectory is { } path && Directory.Exists(path)) Directory.Delete(path, recursive: true);
         }
         finally

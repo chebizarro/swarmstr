@@ -74,7 +74,9 @@ interactive call cannot run before a one-shot approval appears in and is resolve
 through `exec.approval.list`/`exec.approval.resolve` on the same connection.
 This is real daemon and fixture-server wire evidence, not an upstream Clock,
 a native UI-to-daemon test, or a remote transport result. GTK and macOS engine
-checks are separate. Windows retains an isolation exception (swarmstr-d24rl).
+checks are separate. On Windows, the interactive WebView2 fixture qualified
+MCP startup with TCP TURN denied, browser-process exit, and private folder
+cleanup (swarmstr-d24rl). See the Windows web component review for the scope.
 
 ### W7.1 daemon qualification
 

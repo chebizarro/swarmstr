@@ -1,4 +1,5 @@
 #if DEBUG
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -99,11 +100,34 @@ internal static class WebComponentEngineChecks
                     }
                     </script>
                     """;
-                await using var host = await RequireHost(fixture, lockRtc: true);
-                var core = Attach(host).CoreWebView2;
-                var checkedTitle = await core.ExecuteScriptAsync("document.title");
-                if (checkedTitle != "\"rtc:blocked\"" || tcp.Pending())
-                    throw new InvalidOperationException($"RTC startup was not blocked: {checkedTitle}");
+                var host = await RequireHost(fixture, lockRtc: true);
+                var view = Attach(host);
+                var core = view.CoreWebView2;
+                using var browser = Process.GetProcessById(checked((int)core.BrowserProcessId));
+                string folder = host.UserDataFolder ?? throw new InvalidOperationException("No owned UDF");
+                // Open a process handle before closing so process identity cannot
+                // be confused with a recycled PID.
+                _ = browser.Handle;
+                string? result = null;
+                try
+                {
+                    if (!Directory.Exists(folder)) throw new InvalidOperationException("UDF was not created");
+                    result = await core.ExecuteScriptAsync("document.title");
+                    if (result != "\"rtc:blocked\"" || tcp.Pending())
+                        throw new InvalidOperationException($"RTC startup was not blocked: {result}");
+                }
+                finally
+                {
+                    root.Children.Remove(view);
+                    try { await host.DisposeAsync(); }
+                    catch (TimeoutException ex)
+                    {
+                        throw new InvalidOperationException($"BrowserProcessExited missing: pid={browser.Id}, " +
+                            $"osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, documentTitle={result}", ex);
+                    }
+                }
+                if (!browser.HasExited || Directory.Exists(folder) || tcp.Pending())
+                    throw new InvalidOperationException($"Unexpected teardown: osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, tcpPending={tcp.Pending()}");
             });
             await Check("WebBridgeRejectsUnknownVerb", async () =>
             {
