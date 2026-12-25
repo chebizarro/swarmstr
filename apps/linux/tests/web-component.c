@@ -144,6 +144,12 @@ typedef struct {
     unsigned opens, reads;
 } ReadOnlyPeer;
 
+static void read_only_changed(AppController *controller, AppChange change, const char *detail, gpointer data)
+{
+    (void) detail;
+    if (change == APP_MCP_APPS) mcp_apps_bind(data, controller);
+}
+
 static void read_only_peer(gpointer data, guint64 generation, const char *method,
     json_t *args, GCancellable *cancel, AppReply reply, gpointer ticket)
 {
@@ -185,7 +191,8 @@ static void McpAppReadOnlyViewCannotCallTool(void)
     g_autofree char *html = NULL;
     g_assert_true(g_file_get_contents(path, &html, NULL, NULL));
     ReadOnlyPeer peer = {.html = html, .expires = g_get_real_time() / 1000 + 60000};
-    AppController *controller = app_controller_new_fake(read_only_peer, &peer, NULL, NULL);
+    g_autoptr(GtkWidget) page = g_object_ref_sink(mcp_apps_new());
+    AppController *controller = app_controller_new_fake(read_only_peer, &peer, read_only_changed, page);
     json_auto_t *hello = json_loads("{\"server\":{\"version\":\"v0.1.0-alpha.11.w98\"},"
         "\"auth\":{\"role\":\"operator\",\"scopes\":[\"operator.read\",\"operator.write\"]},\"features\":{"
         "\"methods\":[\"mcp.app.view\",\"mcp.app.listTools\",\"mcp.app.listResources\",\"mcp.app.listResourceTemplates\","
@@ -200,8 +207,6 @@ static void McpAppReadOnlyViewCannotCallTool(void)
     json_auto_t *event = json_pack("{s:s,s:{s:s,s:s,s:I}}", "event", "mcp.app.viewCreated", "payload",
         "sessionKey", "session", "viewId", "view", "expiresAtMs", peer.expires);
     app_controller_event(controller, 1, event);
-    g_autoptr(GtkWidget) page = g_object_ref_sink(mcp_apps_new());
-    mcp_apps_bind(page, controller);
     GtkWidget *rows = gtk_widget_get_next_sibling(gtk_widget_get_first_child(page));
     GtkWidget *button = gtk_widget_get_first_child(rows);
     g_assert_true(GTK_IS_BUTTON(button));
