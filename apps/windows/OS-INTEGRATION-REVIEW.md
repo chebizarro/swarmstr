@@ -15,3 +15,16 @@ the W8.1 service task adapter. The tray service command only asks for status.
 Interactive checks: verify Explorer restart, tray navigation, login
 registration and removal, and toast display and activation in a user session.
 The ARM64 build and xUnit suite alone do not exercise Explorer.
+
+## W8.4 Quick Entry, links and palette (DD8)
+
+Use WinUI's native ContentDialog, ListView, ComboBox, TextBox and keyboard
+accelerators. RegisterHotKey is scoped to the existing subclassed HWND;
+conflict leaves the menu and Ctrl+Shift+J available. Use MSIX manifest protocol
+registration, or the Windows App SDK protocol registration for an unpackaged
+build. The App SDK redirects warm protocol activations to the profile writer.
+No custom widget, pinned weak component, extraction or WebView is needed.
+
+Manual (NOT RUN in Session 0): real registration and conflict in the interactive
+desktop, plus cold and warm URL dispatch from an installed package and an
+unpackaged build.

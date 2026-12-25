@@ -35,7 +35,7 @@ public partial class DesktopApp : Application
 
     public DesktopApp() => InitializeComponent();
 
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         queue = DispatcherQueue.GetForCurrentThread();
         SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
@@ -52,6 +52,18 @@ public partial class DesktopApp : Application
             return;
         }
 #endif
+        var activation = Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().GetActivatedEventArgs();
+        var owner = Microsoft.Windows.AppLifecycle.AppInstance.FindOrRegisterForKey("Metiq.Desktop.ProfileWriter");
+        if (!owner.IsCurrent)
+        {
+            if (activation.Kind == Microsoft.Windows.AppLifecycle.ExtendedActivationKind.Protocol)
+                await owner.RedirectActivationToAsync(activation);
+            Exit();
+            return;
+        }
+        activationOwner = owner;
+        owner.Activated += Redirected;
+        var protocolInput = ProtocolInput(activation);
         instance = new Mutex(true, @"Local\Metiq.Desktop.ProfileWriter", out bool isOwner);
         if (!isOwner) { instance.Dispose(); Exit(); return; }
         try
@@ -64,12 +76,15 @@ public partial class DesktopApp : Application
                 storage: Storage(profile)));
             WebEngineAvailable = WebComponentHost.EngineAvailable;
             NetworkChange.NetworkAddressChanged += NetworkChanged;
-            var shell = NewShell(Profiles.Selected);
+            var shell = NewShell(protocolInput is null ? Profiles.Selected : null);
             statusShell = shell;
             integration = new OSIntegration(queue, WinRT.Interop.WindowNative.GetWindowHandle(shell.Window),
-                shell.Restore, OpenNotification, TrayMenu);
+                shell.Restore, OpenNotification, TrayMenu, quickEntry: GlobalQuickEntry);
+            integration.ConfigureHotkey(GlobalDigit);
+            if (DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_deep_links)) RegisterUnpackagedProtocol();
             UpdateStatus(shell);
-            if (!args.Arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("--background") || !HasTray)
+            if (protocolInput is not null) OpenLink(protocolInput, shell);
+            else if (!args.Arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("--background") || !HasTray)
                 shell.Restore();
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -126,7 +141,7 @@ public partial class DesktopApp : Application
             if (context.AllowsDesktopRead(DesktopContract.Feature.Feature_history))
             {
                 if (DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_quick_entry))
-                    items.Add(("Quick Entry", () => NewShell(context.Profile.Id).QuickEntry()));
+                    items.Add(("Quick Entry", () => _ = shell.QuickEntry()));
                 var index = 0;
                 foreach (var key in context.RecentSessionKeys().Take(5))
                     if (DesktopNotificationRoute.Create(context.Profile.Id, key) is { } route)
@@ -168,6 +183,7 @@ public partial class DesktopApp : Application
         }
         finally
         {
+            if (activationOwner is not null) activationOwner.Activated -= Redirected;
             integration?.Dispose();
             foreach (var shell in windows) shell.Window.Close();
             instance?.ReleaseMutex();
@@ -177,7 +193,7 @@ public partial class DesktopApp : Application
     }
 }
 
-internal sealed class Shell
+internal sealed partial class Shell
 {
     private readonly DesktopApp app;
     private readonly WorkspaceState workspace = new();
@@ -251,6 +267,7 @@ internal sealed class Shell
         Command("Disconnect", DisconnectAsync);
         Command("Refresh outbox", () => workspace.Context?.RefreshOutboxAsync() ?? Task.CompletedTask);
         Command("Quit", app.QuitAsync);
+        InstallEntryCommands(toolbar);
         if (DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_app_autostart))
         {
             var login = new AppBarToggleButton { Label = "Open Metiq at Login", IsChecked = OSIntegration.LoginEnabled() };
@@ -454,6 +471,7 @@ internal sealed class Shell
         {
             if (!updating && e.SelectedItem is NavigationViewItem { Tag: Route route })
             {
+                ClearLink();
                 workspace.Navigate(workspace.Context, new(route));
                 presentationError = null;
                 Render();
@@ -509,17 +527,6 @@ internal sealed class Shell
         Render();
     }
 
-    internal void QuickEntry()
-    {
-        // Always open in a new window so an existing draft is never discarded.
-        if (Context?.AllowsDesktopRead(DesktopContract.Feature.Feature_history) == true)
-        {
-            bool selectAgent = Tenancy.Availability(Context.Connection, Tenancy.Agents, "agents.list") == ManagementAvailability.Available;
-            Go(new(Route.Chat, selectAgent ? null : Guid.NewGuid().ToString("D")));
-        }
-        Restore();
-    }
-
     internal void OpenRoute(DesktopNotificationRoute route)
     {
         if (stopping) return;
@@ -572,8 +579,9 @@ internal sealed class Shell
         updating = false;
     }
 
-    private void Select(NativeProfile profile)
+    private void Select(NativeProfile profile, bool navigationOnly = false)
     {
+        ClearLink();
         if (workspace.Context is { } old) { old.Changed -= Render; old.SessionCompleted -= RunCompleted; }
         pendingRoute = null;
         workspace.Navigate(null, workspace.Destination with { Resource = null });
@@ -581,8 +589,8 @@ internal sealed class Shell
         try
         {
             _ = profile.GatewayUri();
-            app.Profiles.Select(profile.Id);
-            var context = app.Desktop.Activate(profile);
+            if (!navigationOnly) app.Profiles.Select(profile.Id);
+            var context = app.Desktop.Activate(profile, navigationOnly);
             workspace.Navigate(context, workspace.Destination);
             context.Changed += Render;
             context.SessionCompleted += RunCompleted;
@@ -1044,6 +1052,8 @@ internal sealed class Shell
     public void Stop()
     {
         stopping = true;
+        ClearLink();
+        entryDialog?.Hide();
         pairDialog?.Hide();
         outboxDialog?.Hide();
         inbox?.Dispose();

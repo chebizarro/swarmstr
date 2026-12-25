@@ -23,7 +23,11 @@ internal sealed class OSIntegration : IDisposable
     private readonly TrayProcedure procedure;
     private readonly nint hwnd;
     private readonly uint taskbarCreated;
-    private readonly bool trayEnabled;
+    private readonly bool trayEnabled, subclassInstalled;
+    private readonly Action? quickEntry;
+    private bool hotkeyRegistered;
+    private const int QuickEntryId = 0x4d54;
+    internal string HotkeyStatus { get; private set; } = QuickEntryHotkey.Off;
     private Action? readyProbe;
     private bool disposed;
     private NotificationIcon icon;
@@ -34,23 +38,35 @@ internal sealed class OSIntegration : IDisposable
     private const string RunValue = "MetiqDesktop";
 
     internal OSIntegration(DispatcherQueue queue, nint hwnd, Action restore, Action<DesktopNotificationRoute> navigate,
-        Func<IReadOnlyList<(string Text, Action Action)>> menu, bool enableNotifications = true)
+        Func<IReadOnlyList<(string Text, Action Action)>> menu, bool enableNotifications = true, Action? quickEntry = null)
     {
         this.queue = queue;
         this.hwnd = hwnd;
         this.restore = restore;
         this.navigate = navigate;
         this.menu = menu;
+        this.quickEntry = quickEntry;
         procedure = OnMessage;
         taskbarCreated = RegisterWindowMessage("TaskbarCreated");
         icon = new() { Size = (uint)Marshal.SizeOf<NotificationIcon>(), Window = hwnd, Id = 1, Flags = 0x87,
             Callback = Callback, Tip = "", Info = "", Title = "" };
         SetIcon("disconnected", 0);
-        trayEnabled = taskbarCreated != 0 && DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_status_item) &&
-            SetWindowSubclass(hwnd, procedure, 1, 0);
+        bool trayAllowed = taskbarCreated != 0 && DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_status_item);
+        subclassInstalled = (trayAllowed || quickEntry is not null) && SetWindowSubclass(hwnd, procedure, 1, 0);
+        trayEnabled = trayAllowed && subclassInstalled;
         if (trayEnabled) RegisterTray();
         if (enableNotifications && DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_notification_routing))
             RegisterNotifications();
+    }
+
+    internal string ConfigureHotkey(int digit)
+    {
+        if (hotkeyRegistered) UnregisterHotKey(hwnd, QuickEntryId);
+        hotkeyRegistered = false;
+        return HotkeyStatus = QuickEntryHotkey.Register(digit, key =>
+            hotkeyRegistered = subclassInstalled && quickEntry is not null &&
+                DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_quick_entry) &&
+                RegisterHotKey(hwnd, QuickEntryId, 0x4007, key)); // no repeat + Alt + Ctrl + Shift
     }
 
     private void RegisterTray()
@@ -71,13 +87,18 @@ internal sealed class OSIntegration : IDisposable
 
     private nint OnMessage(nint window, uint message, nuint wparam, nint lparam, nuint subclass, nuint reference)
     {
-        if (message == taskbarCreated)
+        if (message == 0x0312 && wparam == QuickEntryId && hotkeyRegistered)
+        {
+            queue.TryEnqueue(() => { if (!disposed && hotkeyRegistered) quickEntry?.Invoke(); });
+            return 0;
+        }
+        if (trayEnabled && message == taskbarCreated)
         {
             RegisterTray();
             if (!HasTray) queue.TryEnqueue(() => { if (!disposed) restore(); });
             else readyProbe?.Invoke();
         }
-        else if (message == Callback)
+        else if (trayEnabled && message == Callback)
         {
             switch ((uint)(long)lparam & 0xffff)
             {
@@ -219,12 +240,10 @@ internal sealed class OSIntegration : IDisposable
     {
         if (disposed) return;
         disposed = true;
-        if (trayEnabled)
-        {
-            if (HasTray) Shell_NotifyIcon(2, ref icon);
-            RemoveWindowSubclass(hwnd, procedure, 1);
-            HasTray = false;
-        }
+        if (hotkeyRegistered) UnregisterHotKey(hwnd, QuickEntryId);
+        if (HasTray) Shell_NotifyIcon(2, ref icon);
+        if (subclassInstalled) RemoveWindowSubclass(hwnd, procedure, 1);
+        HasTray = false;
         if (notifications is not null)
         {
             notifications.NotificationInvoked -= Invoked;
@@ -253,6 +272,10 @@ internal sealed class OSIntegration : IDisposable
     [StructLayout(LayoutKind.Sequential)] private struct Point { internal int X, Y; }
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate nint TrayProcedure(nint hwnd, uint msg, nuint w, nint l, nuint id, nuint data);
+    [DllImport("user32")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
+    [DllImport("user32")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnregisterHotKey(nint hwnd, int id);
     [DllImport("comctl32")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowSubclass(nint hwnd, TrayProcedure proc, nuint id, nuint data);
     [DllImport("comctl32")] [return: MarshalAs(UnmanagedType.Bool)]

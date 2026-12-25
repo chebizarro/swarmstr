@@ -6,6 +6,7 @@
     <ProjectReference Include="../Metiq.Conformance/Metiq.Conformance.csproj" />
     <Compile Include="../Metiq.App/Platform/ServiceController.cs" Link="Platform/ServiceController.cs" />
     <Compile Include="../Metiq.App/Platform/HelperTrust.cs" Link="Platform/HelperTrust.cs" />
+    <Content Include="../../../docs/protocols/desktop-link-vectors.tsv" Link="vectors/desktop-link-vectors.tsv" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../../docs/protocols/schema/gateway-v4/vectors/*.json" Link="vectors/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../../docs/protocols/schema/gateway-v4/traces/*.jsonl" Link="traces/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../../docs/protocols/schema/gateway-v4/traces/desktop-w1.1/current/*.jsonl" Link="w11/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
