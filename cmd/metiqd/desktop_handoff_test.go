@@ -62,6 +62,7 @@ func newDesktopFixture(t *testing.T, binary, gatewayAddr string) desktopFixture 
 	if err := writeJSONAtomic0600(f.boot, draft); err != nil {
 		t.Fatal(err)
 	}
+	ownDesktopTestFile(t, f.boot)
 	return f
 }
 

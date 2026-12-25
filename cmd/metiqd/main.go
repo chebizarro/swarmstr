@@ -557,6 +557,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		fatalf("resolve daemon home: %v", err)
 	}
 	if handoff != nil {
+		if err := useDesktopFileOwner(); err != nil {
+			fatalf("desktop setup file owner: %v", err)
+		}
 		if err := prepareDesktopPaths(daemonservice.StateDir(homeDir), bootstrapPath, configFilePath, defaultOnboardingStatePath(bootstrapPath)); err != nil {
 			fatalf("desktop setup paths: %v", err)
 		}

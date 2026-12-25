@@ -23,4 +23,6 @@ func desktopPipe(fd uintptr, write bool) (*os.File, error) {
 	return os.NewFile(fd, "desktop-handoff"), nil
 }
 
+func useDesktopFileOwner() error { return nil }
+
 func prepareDesktopPaths(_ ...string) error { return nil }
