@@ -41,20 +41,34 @@ public partial class DesktopApp
             _ = shell.QuickEntry();
     }
 
+    internal Func<Task>? ActiveTalkToggle { get; set; }
+
+    private void GlobalTalkToggle()
+    {
+        if (!quitting && ActiveTalkToggle is { } toggle) _ = toggle();
+    }
+
+    internal string GlobalTalkStatus => integration?.TalkStatus ?? TalkHotkey.Off;
+    internal int GlobalTalkDigit => ReadDigit("talk-ptt");
+    internal string SetGlobalTalkDigit(int digit)
+    {
+        if (digit is < 0 or > 9) return TalkHotkey.Off;
+        File.WriteAllText(Path.Combine(root, "talk-ptt"), digit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return integration?.ConfigureTalkHotkey(digit) ?? TalkHotkey.Unavailable;
+    }
+
     internal string GlobalHotkeyStatus => integration?.HotkeyStatus ?? QuickEntryHotkey.Off;
 
-    internal int GlobalDigit
+    internal int GlobalDigit => ReadDigit("quick-entry");
+    private int ReadDigit(string file)
     {
-        get
+        try
         {
-            try
-            {
-                using var stream = File.OpenRead(Path.Combine(root, "quick-entry"));
-                int digit = stream.ReadByte();
-                return stream.ReadByte() < 0 && digit is >= '1' and <= '9' ? digit - '0' : 0;
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
+            using var stream = File.OpenRead(Path.Combine(root, file));
+            int digit = stream.ReadByte();
+            return stream.ReadByte() < 0 && digit is >= '1' and <= '9' ? digit - '0' : 0;
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
     }
 
     internal string SetGlobalDigit(int digit)
@@ -91,6 +105,7 @@ internal sealed partial class Shell
         {
             Add("Quick Entry…", VirtualKey.J, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, QuickEntry);
             Add("Global Quick Entry Shortcut…", null, VirtualKeyModifiers.None, HotkeySettings);
+            Add("Global Talk Toggle…", null, VirtualKeyModifiers.None, TalkHotkeySettings);
         }
         if (DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_command_palette))
             Add("Command Palette…", VirtualKey.K, VirtualKeyModifiers.Control, ShowPalette);
@@ -129,6 +144,22 @@ internal sealed partial class Shell
             { message.Text = "Could not save the setting. Use Quick Entry from the menu or Ctrl+Shift+J."; }
         };
         await ShowEntryDialog(new ContentDialog { Title = "Quick Entry Shortcut", XamlRoot = navigation.XamlRoot,
+            Content = new StackPanel { Spacing = 8, Children = { field, message } }, CloseButtonText = "Close" });
+    }
+
+    private async Task TalkHotkeySettings()
+    {
+        var field = new ComboBox { Header = "Global Talk Toggle",
+            ItemsSource = new[] { "Off" }.Concat(Enumerable.Range(1, 9).Select(i => $"Ctrl+Alt+{i}")).ToArray(),
+            SelectedIndex = app.GlobalTalkDigit };
+        var message = new TextBlock { Text = app.GlobalTalkStatus, TextWrapping = TextWrapping.Wrap };
+        field.SelectionChanged += (_, _) =>
+        {
+            try { message.Text = app.SetGlobalTalkDigit(field.SelectedIndex); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            { message.Text = "Could not save the Talk toggle. Hold F8 in Talk instead."; }
+        };
+        await ShowEntryDialog(new ContentDialog { Title = "Talk Shortcut", XamlRoot = navigation.XamlRoot,
             Content = new StackPanel { Spacing = 8, Children = { field, message } }, CloseButtonText = "Close" });
     }
 

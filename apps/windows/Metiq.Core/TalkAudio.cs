@@ -29,6 +29,7 @@ public interface ITalkAudio
 public sealed class TalkRelay(IOperatorConnection peer, ITalkAudio device, string id)
 {
     private bool muted;
+    public bool OutputCancelled => muted;
     private static readonly DesktopContract.FeatureRule Rule = DesktopContract.Features[DesktopContract.Feature.Feature_talk_relay];
     public static readonly string[] Events = ["talk.session.audio", "talk.session.transcript", "talk.session.closed"];
     public static bool Available(IOperatorConnection? peer) =>
@@ -47,8 +48,12 @@ public sealed class TalkRelay(IOperatorConnection peer, ITalkAudio device, strin
         return true;
     }
 
+    public bool DetectSpeech(TalkVAD detector, byte[] pcm, TalkFormat format, double sensitivity) =>
+        !muted && detector.Speech(pcm, format, sensitivity);
+
     public async Task Interrupt(CancellationToken cancel)
     {
+        if (muted) return;
         muted = true;
         device.Flush();
         var reply = await peer.CallAsync(DesktopContract.Method.Method_talk_session_cancelOutput, new { session_id = id }, cancel);
@@ -79,4 +84,28 @@ public sealed class TalkRelay(IOperatorConnection peer, ITalkAudio device, strin
 public sealed partial class DaemonContext
 {
     public Task<IOperatorConnection> OpenTalkConnection(CancellationToken cancel) => dial(Profile, cancel);
+}
+
+public sealed class TalkVAD
+{
+    private int count, crossings, run, energy, previous;
+
+    public bool Speech(ReadOnlySpan<byte> pcm, TalkFormat format, double sensitivity)
+    {
+        int stride = checked((int)format.Channels * 2);
+        if (stride <= 0 || format.Rate < 100) return false;
+        for (int i = 0; i + stride <= pcm.Length; i += stride)
+        {
+            int sample = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(pcm[i..]);
+            energy += Math.Abs(sample);
+            if ((sample < 0) != (previous < 0)) crossings++;
+            previous = sample;
+            if (++count < format.Rate / 100) continue;
+            bool voiced = energy > count * (1800 - Math.Clamp(sensitivity, 0, 1) * 1500) && crossings is >= 1 and <= 65;
+            count = crossings = energy = 0;
+            run = voiced ? run + 1 : Math.Max(0, run - 1);
+            if (run >= 4) return true;
+        }
+        return false;
+    }
 }

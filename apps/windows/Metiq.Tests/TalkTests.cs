@@ -31,8 +31,10 @@ public sealed class TalkTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    [Fact]
-    public async Task TalkBargeInFlushesPlayback()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TalkBargeInFlushesPlayback(bool speech)
     {
         List<string> trace = [];
         var device = new FakeAudio(trace);
@@ -41,10 +43,37 @@ public sealed class TalkTests
         { sessionId = "voice", audioBase64 = "AAE=", format = "pcm16" }));
         Assert.True(relay.Handle(audio));
         Assert.Single(device.Queue);
+        var vad = new TalkVAD();
+        var pcm = new byte[1920];
+        var format = new TalkFormat(24000, 1);
+        if (speech)
+        {
+            Assert.False(relay.DetectSpeech(vad, pcm, format, 0.5));
+            for (int i = 0; i < 960; i++)
+                System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i * 2), (short)(i % 80 < 40 ? 4000 : -4000));
+            Assert.True(relay.DetectSpeech(vad, pcm, format, 0.5));
+        }
+        await relay.Interrupt(CancellationToken.None);
+        Assert.False(relay.DetectSpeech(vad, pcm, format, 0.5));
         await relay.Interrupt(CancellationToken.None);
         Assert.True(relay.Handle(audio));
         Assert.Empty(device.Queue);
         Assert.Equal(new[] { "play", "flush", "talk.session.cancelOutput" }, trace);
+    }
+
+    [Fact]
+    public async Task TalkToggleConflictFallsBackAndSecondPressEndsTurn()
+    {
+        Assert.Contains("F8", TalkHotkey.Register(0, _ => throw new InvalidOperationException()));
+        Assert.Contains("F8", TalkHotkey.Register(3, key => { Assert.Equal((uint)'3', key); return false; }));
+        Assert.Contains("again to end", TalkHotkey.Register(7, key => key == '7'));
+        List<string> trace = [];
+        var relay = new TalkRelay(new Peer(trace), new FakeAudio(trace), "voice");
+        var shortcut = new TalkHotkey();
+        Task SetTurn(bool pressed) => pressed ? relay.StartTurn(CancellationToken.None) : relay.EndTurn(CancellationToken.None);
+        await shortcut.Press(SetTurn);
+        await shortcut.Press(SetTurn);
+        Assert.Equal(new[] { "talk.session.startTurn", "talk.session.endTurn" }, trace);
     }
 
     [Fact]

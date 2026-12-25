@@ -24,8 +24,9 @@ internal sealed class OSIntegration : IDisposable
     private readonly nint hwnd;
     private readonly uint taskbarCreated;
     private readonly bool trayEnabled, subclassInstalled;
-    private readonly Action? quickEntry;
-    private bool hotkeyRegistered;
+    private readonly Action? quickEntry, talkToggle;
+    private bool hotkeyRegistered, talkRegistered;
+    private const int TalkId = 0x4d55;
     private const int QuickEntryId = 0x4d54;
     internal string HotkeyStatus { get; private set; } = QuickEntryHotkey.Off;
     private Action? readyProbe;
@@ -38,7 +39,7 @@ internal sealed class OSIntegration : IDisposable
     private const string RunValue = "MetiqDesktop";
 
     internal OSIntegration(DispatcherQueue queue, nint hwnd, Action restore, Action<DesktopNotificationRoute> navigate,
-        Func<IReadOnlyList<(string Text, Action Action)>> menu, bool enableNotifications = true, Action? quickEntry = null)
+        Func<IReadOnlyList<(string Text, Action Action)>> menu, bool enableNotifications = true, Action? quickEntry = null, Action? talkToggle = null)
     {
         this.queue = queue;
         this.hwnd = hwnd;
@@ -46,13 +47,14 @@ internal sealed class OSIntegration : IDisposable
         this.navigate = navigate;
         this.menu = menu;
         this.quickEntry = quickEntry;
+        this.talkToggle = talkToggle;
         procedure = OnMessage;
         taskbarCreated = RegisterWindowMessage("TaskbarCreated");
         icon = new() { Size = (uint)Marshal.SizeOf<NotificationIcon>(), Window = hwnd, Id = 1, Flags = 0x87,
             Callback = Callback, Tip = "", Info = "", Title = "" };
         SetIcon("disconnected", 0);
         bool trayAllowed = taskbarCreated != 0 && DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_status_item);
-        subclassInstalled = (trayAllowed || quickEntry is not null) && SetWindowSubclass(hwnd, procedure, 1, 0);
+        subclassInstalled = (trayAllowed || quickEntry is not null || talkToggle is not null) && SetWindowSubclass(hwnd, procedure, 1, 0);
         trayEnabled = trayAllowed && subclassInstalled;
         if (trayEnabled) RegisterTray();
         if (enableNotifications && DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_notification_routing))
@@ -67,6 +69,17 @@ internal sealed class OSIntegration : IDisposable
             hotkeyRegistered = subclassInstalled && quickEntry is not null &&
                 DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_quick_entry) &&
                 RegisterHotKey(hwnd, QuickEntryId, 0x4007, key)); // no repeat + Alt + Ctrl + Shift
+    }
+
+    internal string TalkStatus { get; private set; } = TalkHotkey.Off;
+
+    internal string ConfigureTalkHotkey(int digit)
+    {
+        if (talkRegistered) UnregisterHotKey(hwnd, TalkId);
+        talkRegistered = false;
+        return TalkStatus = TalkHotkey.Register(digit, key =>
+            talkRegistered = subclassInstalled && talkToggle is not null &&
+                RegisterHotKey(hwnd, TalkId, 0x4003, key)); // no repeat + Alt + Ctrl
     }
 
     private void RegisterTray()
@@ -87,6 +100,11 @@ internal sealed class OSIntegration : IDisposable
 
     private nint OnMessage(nint window, uint message, nuint wparam, nint lparam, nuint subclass, nuint reference)
     {
+        if (message == 0x0312 && wparam == TalkId && talkRegistered)
+        {
+            queue.TryEnqueue(() => { if (!disposed && talkRegistered) talkToggle?.Invoke(); });
+            return 0;
+        }
         if (message == 0x0312 && wparam == QuickEntryId && hotkeyRegistered)
         {
             queue.TryEnqueue(() => { if (!disposed && hotkeyRegistered) quickEntry?.Invoke(); });
@@ -241,6 +259,7 @@ internal sealed class OSIntegration : IDisposable
         if (disposed) return;
         disposed = true;
         if (hotkeyRegistered) UnregisterHotKey(hwnd, QuickEntryId);
+        if (talkRegistered) UnregisterHotKey(hwnd, TalkId);
         if (HasTray) Shell_NotifyIcon(2, ref icon);
         if (subclassInstalled) RemoveWindowSubclass(hwnd, procedure, 1);
         HasTray = false;

@@ -98,3 +98,21 @@ public static class QuickEntryHotkey
     public static string Register(int digit, Func<uint, bool> register) =>
         digit is < 1 or > 9 ? Off : register((uint)('0' + digit)) ? "Global shortcut is active." : Unavailable;
 }
+
+public sealed class TalkHotkey
+{
+    public const string Off = "Global Talk toggle is off. Hold F8 in Talk.";
+    public const string Unavailable = "Global Talk toggle is unavailable or in use. Hold F8 in Talk.";
+    public static string Register(int digit, Func<uint, bool> register) =>
+        digit is < 1 or > 9 ? Off : register((uint)('0' + digit))
+            ? "Global Talk toggle is active. Press once to start a turn and again to end it." : Unavailable;
+
+    public bool Held { get; private set; }
+    public Task Press(Func<bool, Task> setTurn)
+    {
+        Held = !Held;
+        return setTurn(Held);
+    }
+
+    public void Reset() => Held = false;
+}

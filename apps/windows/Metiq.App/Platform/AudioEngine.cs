@@ -28,6 +28,7 @@ internal sealed class AudioEngine : ITalkAudio, IDisposable
     private readonly HashSet<AudioFrame> playing = [];
 
     private TalkFormat? output;
+    internal bool HasPlayback { get { lock (playbackGate) return playing.Count != 0; } }
 
     internal async Task Open(TalkFormat input, TalkFormat? render)
     {

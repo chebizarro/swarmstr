@@ -54,7 +54,7 @@ internal sealed partial class Shell
 
     internal async Task OpenTalk()
     {
-        if (entryDialog is not null || Context is not { } context || !TalkRelay.Available(context.Connection)) return;
+        if (entryDialog is not null || app.ActiveTalkToggle is not null || Context is not { } context || !TalkRelay.Available(context.Connection)) return;
         var generation = context.Generation;
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap,
             Text = "Talk uses your microphone and sends audio to this daemon during turns. Metiq does not save recordings." };
@@ -71,7 +71,9 @@ internal sealed partial class Shell
         TalkRelay? relay = null;
         Task? driver = null;
         Task? send = null;
+        CancellationTokenSource? monitor = null;
         bool pressed = false, busy = false;
+        var toggle = new TalkHotkey();
 
         async Task SetPressed(bool value)
         {
@@ -83,6 +85,7 @@ internal sealed partial class Shell
             {
                 if (value)
                 {
+                    StopMonitor();
                     await relay.Interrupt(cancel);
                     await relay.StartTurn(cancel);
                     var buffers = device.StartCapture();
@@ -109,6 +112,40 @@ internal sealed partial class Shell
             catch (Exception) { if (!sessionLife.IsCancellationRequested) sessionLife.Cancel(); }
         }
 
+        void StopMonitor()
+        {
+            if (monitor is not { } listening) return;
+            monitor = null;
+            listening.Cancel();
+            device?.StopCapture();
+        }
+
+        async Task WatchSpeech(AudioEngine engine, TalkRelay sessionRelay, TalkFormat format,
+            double sensitivity, CancellationTokenSource run)
+        {
+            using var listening = CancellationTokenSource.CreateLinkedTokenSource(run.Token);
+            monitor = listening;
+            var vad = new TalkVAD();
+            try
+            {
+                var frames = engine.StartCapture();
+                await foreach (var frame in frames.ReadAllAsync(listening.Token))
+                {
+                    if (listening.IsCancellationRequested || !engine.HasPlayback) break;
+                    if (!sessionRelay.DetectSpeech(vad, frame, format, sensitivity)) continue;
+                    StopMonitor(); // this microphone stream is never passed to Send
+                    busy = true;
+                    try { await sessionRelay.Interrupt(run.Token); }
+                    finally { busy = false; }
+                    if (pressed && !run.IsCancellationRequested) await SetPressed(true);
+                    break;
+                }
+            }
+            catch (OperationCanceledException) when (listening.IsCancellationRequested) { }
+            catch (Exception) { if (!run.IsCancellationRequested) run.Cancel(); }
+            finally { if (monitor == listening) StopMonitor(); }
+        }
+
         async Task Run(bool transcription)
         {
             using var run = CancellationTokenSource.CreateLinkedTokenSource(dialogLife.Token);
@@ -119,12 +156,16 @@ internal sealed partial class Shell
             {
                 await using var peer = await context.OpenTalkConnection(run.Token);
                 if (!TalkRelay.Available(peer)) throw new GatewayException("unsupported");
-                await peer.CallAsync("talk.config", new { }, run.Token);
+                var config = await peer.CallAsync("talk.config", new { }, run.Token);
+                var setting = config.At("config").At("talk").At("barge_in_sensitivity");
+                double sensitivity = setting.ValueKind == System.Text.Json.JsonValueKind.Number &&
+                    setting.TryGetDouble(out double configured) ? configured : 0.5;
                 await peer.SubscribeAsync(TalkRelay.Events, run.Token);
                 var reply = await peer.CallAsync("talk.session.create",
                     new { mode = transcription ? "transcription" : "realtime" }, run.Token);
                 if (reply.String("sessionId") is not { Length: > 0 } id) throw new GatewayException("protocol");
-                await engine.Open(TalkFormat.Parse(reply.At("inputAudio"))!.Value, TalkFormat.Parse(reply.At("outputAudio"), true));
+                var format = TalkFormat.Parse(reply.At("inputAudio"))!.Value;
+                await engine.Open(format, TalkFormat.Parse(reply.At("outputAudio"), true));
                 run.Token.ThrowIfCancellationRequested();
                 device = engine;
                 relay = new TalkRelay(peer, engine, id);
@@ -133,6 +174,9 @@ internal sealed partial class Shell
                 await foreach (var item in peer.Events.ReadAllAsync(run.Token))
                 {
                     if (!relay.Handle(item)) break;
+                    if (item.Name == "talk.session.audio" && engine.HasPlayback && send is null &&
+                        !busy && !relay.OutputCancelled && monitor is null)
+                        _ = WatchSpeech(engine, relay, format, sensitivity, run);
                     if (item.Name == "talk.session.transcript" && item.Payload.String("sessionId") == id)
                         message.Text = item.Payload.String("text") ?? "";
                 }
@@ -141,6 +185,7 @@ internal sealed partial class Shell
             finally
             {
                 run.Cancel();
+                StopMonitor();
                 engine.StopCapture();
                 if (send is { } writer) await writer;
                 send = null;
@@ -148,6 +193,7 @@ internal sealed partial class Shell
                 relay = null;
                 session = null;
                 pressed = false;
+                toggle.Reset();
                 turn.IsEnabled = interrupt.IsEnabled = false;
                 turn.Content = "Start Turn";
                 start.IsEnabled = true;
@@ -156,23 +202,32 @@ internal sealed partial class Shell
         }
 
         start.Click += (_, _) => driver = Run(mode.SelectedIndex == 1);
-        turn.Click += async (_, _) => await SetPressed(!pressed);
+        turn.Click += async (_, _) =>
+        {
+            toggle.Reset();
+            await SetPressed(!pressed);
+        };
         interrupt.Click += async (_, _) =>
         {
             if (busy || relay is null || session is null) return;
-            try { await relay.Interrupt(session.Token); } catch (Exception) { session?.Cancel(); }
+            busy = true;
+            StopMonitor();
+            try { await relay.Interrupt(session.Token); }
+            catch (Exception) { session?.Cancel(); }
+            finally { busy = false; }
+            if (pressed && session is { IsCancellationRequested: false }) await SetPressed(true);
         };
         dialog.KeyDown += async (_, args) =>
         {
             if (args.Key != VirtualKey.F8) return;
             args.Handled = true;
-            if (!pressed) await SetPressed(true);
+            if (!pressed && !toggle.Held) await SetPressed(true);
         };
         dialog.KeyUp += async (_, args) =>
         {
             if (args.Key != VirtualKey.F8) return;
             args.Handled = true;
-            await SetPressed(false);
+            if (!toggle.Held) await SetPressed(false);
         };
         void Changed()
         {
@@ -180,13 +235,15 @@ internal sealed partial class Shell
         }
         async void WindowActivation(object sender, WindowActivatedEventArgs args)
         {
-            if (args.WindowActivationState == WindowActivationState.Deactivated) await SetPressed(false);
+            if (!toggle.Held && args.WindowActivationState == WindowActivationState.Deactivated) await SetPressed(false);
         }
+        app.ActiveTalkToggle = () => device is null ? Task.CompletedTask : toggle.Press(SetPressed);
         Window.Activated += WindowActivation;
         context.Changed += Changed;
         try { await ShowEntryDialog(dialog); }
         finally
         {
+            app.ActiveTalkToggle = null;
             context.Changed -= Changed;
             Window.Activated -= WindowActivation;
             dialogLife.Cancel();

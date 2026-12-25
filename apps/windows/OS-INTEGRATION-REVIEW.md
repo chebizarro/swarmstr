@@ -41,8 +41,11 @@ NOT RUN; barge-in feel — NOT RUN; device change mid-session — NOT RUN;
 denied microphone then Settings — NOT RUN. SSH is non-interactive and the VM
 has no qualifying audio devices.
 
-The W8.4 shortcut opens Quick Entry. It does not register Talk press/release;
-focused F8 is the push-to-talk fallback, not a qualified global PTT binding.
-The typed settings catalog does not currently expose the Talk provider/voice
-fields. Clients read `talk.config` without requesting secrets and do not expose
-unqualified config fields as editable.
+An independent opt-in Talk shortcut reuses the W8.4 registration. RegisterHotKey sends presses only, so this is labeled as a toggle: press again to end the turn.
+If registration is denied, unavailable, or in conflict, hold F8 in an open
+Talk session. Shortcuts never open a microphone session on their own.
+
+While playing assistant audio, the echo-processed input goes only to an
+on-device PCM activity detector. A voiced run cancels output once; it does not
+upload microphone frames or start a turn. Settings exposes the typed, bounded
+barge-in sensitivity, and the nonsecret Read Aloud provider and voice defaults.

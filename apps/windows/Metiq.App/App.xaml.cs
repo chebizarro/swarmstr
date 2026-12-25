@@ -79,8 +79,9 @@ public partial class DesktopApp : Application
             var shell = NewShell(protocolInput is null ? Profiles.Selected : null);
             statusShell = shell;
             integration = new OSIntegration(queue, WinRT.Interop.WindowNative.GetWindowHandle(shell.Window),
-                shell.Restore, OpenNotification, TrayMenu, quickEntry: GlobalQuickEntry);
+                shell.Restore, OpenNotification, TrayMenu, quickEntry: GlobalQuickEntry, talkToggle: GlobalTalkToggle);
             integration.ConfigureHotkey(GlobalDigit);
+            integration.ConfigureTalkHotkey(GlobalTalkDigit);
             if (DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_deep_links)) RegisterUnpackagedProtocol();
             UpdateStatus(shell);
             if (protocolInput is not null) OpenLink(protocolInput, shell);
