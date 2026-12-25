@@ -126,7 +126,7 @@ public sealed partial class DaemonContext
         int limit = Math.Min(daemonLimit, owner.MaxPayload - 1024);
         byte[] bytes = new byte[limit + 1];
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
-        int size = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwIfEndOfStream: false, cancellationToken: cancel);
+        int size = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, cancel);
         if (!Current()) return false;
         if (size == 0 || size > limit) throw new GatewayException("invalid-request");
         var mime = bytes.AsSpan(0, size).StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ? "image/png" :
