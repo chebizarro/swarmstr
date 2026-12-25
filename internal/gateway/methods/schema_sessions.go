@@ -36,6 +36,37 @@ type InputProvenance struct {
 	SourceTool       string `json:"source_tool,omitempty"`
 }
 
+// ChatCachePolicy is an offline storage decision, not a session ACL or a
+// guarantee that every field in a response is safe to store. A client must
+// treat missing or unrecognized decisions as online-only.
+type ChatCachePolicy string
+
+const (
+	ChatCacheAllowed ChatCachePolicy = "allowed"
+	ChatCacheDenied  ChatCachePolicy = "denied"
+	ChatCacheUnknown ChatCachePolicy = "unknown"
+)
+
+func ChatCachePolicyForSession(doc state.SessionDoc) ChatCachePolicy {
+	if doc.SessionID == "" {
+		return ChatCacheUnknown
+	}
+	if incognito, present := doc.Meta["incognito"]; present && incognito != false {
+		return ChatCacheDenied
+	}
+	if deleted, _ := doc.Meta["deleted"].(bool); deleted || doc.PeerPubKey != "" {
+		return ChatCacheDenied
+	}
+	return ChatCacheAllowed
+}
+
+// ChatHistoryMessage is the native history row. Legacy entries keep their
+// existing shape; the durable transcript correlation is projected here.
+type ChatHistoryMessage struct {
+	state.TranscriptEntryDoc
+	ClientMessageID string `json:"clientMessageId,omitempty"`
+}
+
 type AgentRequest struct {
 	SessionID         string                 `json:"session_id,omitempty"`
 	SessionKey        string                 `json:"sessionKey,omitempty"`

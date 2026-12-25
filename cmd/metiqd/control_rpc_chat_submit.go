@@ -114,7 +114,7 @@ func (h controlRPCHandler) handleChatSubmitRPC(ctx context.Context, in nostrunti
 			reason = "session_not_found"
 		case err != nil:
 			reason = "admission_unavailable"
-		case !chatSessionCacheable(current):
+		case methods.ChatCachePolicyForSession(current) != methods.ChatCacheAllowed:
 			reason = "cache_policy_denied"
 		default:
 			guard := func(launch func() error) error {
@@ -125,7 +125,7 @@ func (h controlRPCHandler) handleChatSubmitRPC(ctx context.Context, in nostrunti
 					if boolMeta(doc.Meta, "deleted") {
 						return state.ErrNotFound
 					}
-					if !chatSessionCacheable(doc) {
+					if methods.ChatCachePolicyForSession(doc) != methods.ChatCacheAllowed {
 						return errSubmitCacheDenied
 					}
 					return launch()
@@ -189,11 +189,6 @@ func (h controlRPCHandler) authorizeChatReceipt(ctx context.Context, key string,
 		return errSubmitSessionDenied
 	}
 	return nil
-}
-
-func chatSessionCacheable(doc state.SessionDoc) bool {
-	incognito, present := doc.Meta["incognito"]
-	return doc.SessionID != "" && doc.PeerPubKey == "" && !boolMeta(doc.Meta, "deleted") && (!present || incognito == false)
 }
 
 // Reconciliation changes only internal bookkeeping, never the session or run.

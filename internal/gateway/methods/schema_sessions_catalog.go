@@ -17,19 +17,20 @@ type SessionCatalogCapabilities struct {
 	Archive         bool `json:"archive"`
 }
 type SessionCatalogSession struct {
-	ThreadID      string `json:"threadId"`
-	Name          string `json:"name,omitempty"`
-	CWD           string `json:"cwd,omitempty"`
-	Status        string `json:"status"`
-	CreatedAt     int64  `json:"createdAt,omitempty"`
-	UpdatedAt     int64  `json:"updatedAt,omitempty"`
-	RecencyAt     int64  `json:"recencyAt,omitempty"`
-	Source        string `json:"source,omitempty"`
-	ModelProvider string `json:"modelProvider,omitempty"`
-	Archived      bool   `json:"archived"`
-	SessionKey    string `json:"sessionKey,omitempty"`
-	CanContinue   bool   `json:"canContinue"`
-	CanArchive    bool   `json:"canArchive"`
+	ThreadID      string          `json:"threadId"`
+	Name          string          `json:"name,omitempty"`
+	CWD           string          `json:"cwd,omitempty"`
+	Status        string          `json:"status"`
+	CreatedAt     int64           `json:"createdAt,omitempty"`
+	UpdatedAt     int64           `json:"updatedAt,omitempty"`
+	RecencyAt     int64           `json:"recencyAt,omitempty"`
+	Source        string          `json:"source,omitempty"`
+	ModelProvider string          `json:"modelProvider,omitempty"`
+	Archived      bool            `json:"archived"`
+	SessionKey    string          `json:"sessionKey,omitempty"`
+	CachePolicy   ChatCachePolicy `json:"cachePolicy"`
+	CanContinue   bool            `json:"canContinue"`
+	CanArchive    bool            `json:"canArchive"`
 }
 type SessionCatalogHost struct {
 	HostID     string                  `json:"hostId"`

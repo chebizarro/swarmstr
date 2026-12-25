@@ -952,6 +952,62 @@
         }
       ]
     },
+    "ChatCachePolicy": {
+      "description": "Offline transcript and durable-send decision. Only allowed permits caching eligible fields. Missing policy is online-only.",
+      "enum": [
+        "allowed",
+        "denied",
+        "unknown"
+      ]
+    },
+    "SessionsCatalogListResult": {
+      "type": "object",
+      "properties": {
+        "catalogs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "sessions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "sessionKey": {
+                            "type": "string"
+                          },
+                          "cachePolicy": {
+                            "$ref": "#/$defs/ChatCachePolicy"
+                          }
+                        },
+                        "required": [
+                          "sessionKey",
+                          "cachePolicy"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "sessions"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "hosts"
+            ]
+          }
+        }
+      },
+      "required": [
+        "catalogs"
+      ]
+    },
     "ChatHistory": {
       "type": "object",
       "properties": {
@@ -1981,9 +2037,20 @@
           "minLength": 1,
           "pattern": "\\S"
         },
+        "cachePolicy": {
+          "$ref": "#/$defs/ChatCachePolicy"
+        },
         "messages": {
           "type": "array",
-          "items": {}
+          "items": {
+            "type": "object",
+            "properties": {
+              "clientMessageId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              }
+            }
+          }
         },
         "entries": {
           "type": "array",
@@ -3007,6 +3074,9 @@
           "items": {
             "type": "object",
             "properties": {
+              "cachePolicy": {
+                "$ref": "#/$defs/ChatCachePolicy"
+              },
               "key": {
                 "type": "string",
                 "minLength": 1,
