@@ -71,6 +71,10 @@ Verify exact commits, tags, dates and the archive hash in Phase 0. Do not infer 
 
 ## 3. Decisions
 
+The [December 24 desktop plan](metiq-desktop-app-2026-12-24.md#amendments-to-earlier-documents)
+amends Dec-D3, Dec-D8, Dec-D9 and Dec-D10, and supersedes Dec-D7.
+Dec-D1, Dec-D2 and Dec-D5 remain in force, as does CLI setup compatibility.
+
 ### D1 — Client boundary *(was Open Question 1; amended 2026-12-18)*
 - **Desktop apps implement gateway v4 natively.**
   - Linux: C/GLib with libsoup3, json-glib or jansson, libsodium, and nostrc for the Nostr side.
@@ -113,7 +117,7 @@ Verify exact commits, tags, dates and the archive hash in Phase 0. Do not infer 
 - Pairing an operator or node, approving a Nostr signer operation, and granting daemon execution permission are three independent decisions.
 
 ### D3 — Remote gateway transport *(was Open Question 3)*
-- Use authenticated v4 WebSocket over the FIPS IPv6 interface for full remote gateway access.
+- **Dec-D3 amended (DD2):** use authenticated v4 over system-PKI `wss` or verified FIPS WS for full remote gateway access. The relay-chat contract is unchanged; these are separately paired transports with no silent fallback.
 - Use Nostr for authenticated, scoped discovery and for encrypted asynchronous chat.
 - Do not:
   - extend signed plaintext control,
@@ -153,6 +157,7 @@ Verify exact commits, tags, dates and the archive hash in Phase 0. Do not infer 
   - nostrc's Flatpak manifest (`gnome/groundhog/packaging/flatpak/org.nostr.Groundhog.yml`) remains the template for a later remote-only Flatpak profile.
 
 ### D8 — First-run local trust *(added; critique #2 / Q-C)*
+- **Dec-D8 amended (DD2):** save the profile row only after the returned device token is stored in the vault. Never offer remote profiles local trust, local-file import or managed onboarding, including forwarded endpoints used remotely.
 - **Problem.** Native apps need an authorized operator connection, but pairing approval itself needs an already-authorized operator.
 - **Decision:**
   - On a fresh local install, the app reads the existing shared gateway token (`gateway_ws_token` bootstrap config) from the daemon's `0600` state/config file. It can do this because it runs as the same UID.
@@ -180,7 +185,7 @@ Verify exact commits, tags, dates and the archive hash in Phase 0. Do not infer 
 - **Gateway device token:** stored in the native vault and read by the native client for `connect` only.
 - **Nostr signing (relay chat, 6.5):**
   - **Linux:** NIP-55L through nostrc's signer client (Grotto), NIP-46 through nostrc's client, or a vault-held local key used by nostrc in-process.
-  - **macOS:** NIP-46, or a Keychain-held local key, through the qualified Swift stack (6.5).
+  - **macOS:** NIP-46, or a Keychain-held local key, through the Swift library to be qualified in W5.7 and adopted in W5.8 (Dec-D9 amended by DD1). Keychain custody is unchanged.
   - **Remote keys:** with NIP-46, the remote bunker holds the user key and only the client connection secret is in the vault.
   - **Local raw nsec:** loaded only if the user explicitly selects a local key. It is held in memory only for signing and zeroed on close.
 - **Daemon/CLI vault backends (4.2):**
@@ -190,8 +195,9 @@ Verify exact commits, tags, dates and the archive hash in Phase 0. Do not infer 
   - This corrects the draft's "Security framework from Go", which would need cgo on darwin builds that `ci.yml:85` cross-compiles from Linux.
 
 ### D10 — App-first install, bundling, and version skew *(added; critique #8 / Q-B)*
+- **Dec-D10 amended (DD3, DD7):** plan an MSIX with matching signed CLI and daemon helpers. Limit desktop management to one local instance per OS user; Windows uses the planned current-user task backend (W2.4), without changing SCM behavior.
 - **Desktop packages ship a matching daemon and CLI.**
-  - **Bundled is not running.** A profile that uses only relay chat or a remote FIPS gateway never needs the local `metiqd` running, and never starts it implicitly (7.5).
+  - **Bundled is not running.** A profile that uses only relay chat or a remote gateway (WSS or FIPS) never needs the local `metiqd` running, and never starts it implicitly (7.5).
   - Linux `metiq-desktop` depends on `metiq` at the same version.
   - The macOS `.app` embeds signed `metiq` and `metiqd` in `Contents/Helpers`.
 - **App-first install on macOS.** On first run with no installed generation, the `.app` runs its embedded `metiq self-install`. That uses the same staging, activation and rollback code as 8.4 and installs into the per-user prefix.
@@ -213,6 +219,9 @@ Verify exact commits, tags, dates and the archive hash in Phase 0. Do not infer 
 - A separate full-screen TUI is not needed this round.
 
 ### D7 — Windows scope *(from the export)*
+
+**Dec-D7 superseded (DD1, DD7):** a native C#/WinUI 3 Windows app is now in
+scope. The original Windows decision below is historical.
 - Windows gets the CLI, the daemon, an optional SCM service and the PowerShell installer.
 - A native Windows GUI is out of scope.
 
@@ -1410,13 +1419,13 @@ GTK and Swift proceed independently. Each app ships once its 6.6 client passes t
   - Restore it if activation, start or health fails.
 - **Flags:**
   - Keep `--prefix`, the tag flag and the legacy systemd flags.
-  - Add symmetric `--no-service`, `--no-onboard` and `--desktop` options. Windows rejects `--desktop`.
+  - Add symmetric `--no-service`, `--no-onboard` and `--desktop` options. The Windows desktop distribution follows the newer MSIX plan; preserve the CLI install path.
   - Dry run performs no network access, writes, PATH mutation, service change or secret creation.
 - **Default install is per user.** Never elevate automatically.
 - **Desktop app install** is explicit, or an interactive choice on Linux and macOS. Unsupported dependency combinations still allow a CLI-only install.
 - **Configuration and onboarding:**
   - Preserve an existing `.env` and bootstrap. Create defaults only on a fresh install, with private permissions.
-  - Run the existing setup/onboarding (`metiq onboard`, `cmd/metiq/registry.go:72`) after verification, not an independent config writer.
+  - Run the existing setup/onboarding (`metiq onboard`, `cmd/metiq/registry.go:72`) after verification for CLI installs. Under DD3, the planned desktop wizard (W8.2) is a second client of the same `setup.*` RPCs via the private handoff (W2.1), not an independent config writer.
   - Unattended installs print the next command and leave unconfigured services stopped.
   - Fix the `$(dirname "$0")` unit path (`install.sh:194`) by delegating unit installation to `metiq daemon install --service`.
 - **Uninstall** removes only owned packages, launchers and the service. It preserves config, secrets, sessions and user-added files.
