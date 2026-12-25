@@ -129,7 +129,7 @@ static void composer_state(WorkspaceWindow *w)
     gboolean ready = c && app_controller_state(c) == APP_READY;
     gboolean session = w->session != NULL;
     gboolean busy = c && app_controller_busy(c);
-    gboolean durable = app_controller_uses_outbox(c);
+    gboolean durable = app_controller_durable_target(c);
     gboolean can_send = ready && session &&
         (durable ? app_controller_can_queue(c) : allows(w, METIQ_DESKTOP_FEATURE_legacy_composer));
     gboolean can_stop = ready && session && allows(w, METIQ_DESKTOP_FEATURE_stop);
@@ -1152,7 +1152,7 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
     } else if (!strcmp(name, "send")) {
         GtkEditable *entry = GTK_EDITABLE(UI(w, "message"));
         g_autofree char *text = g_strdup(gtk_editable_get_text(entry));
-        gboolean durable = app_controller_uses_outbox(controller(w));
+        gboolean durable = app_controller_durable_target(controller(w));
         app_controller_send(controller(w), g_strstrip(text));
         if (!durable) gtk_editable_set_text(entry, "");
     } else if (!strcmp(name, "stop")) app_controller_abort(controller(w));

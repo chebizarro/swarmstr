@@ -36,6 +36,7 @@ void app_controller_select(AppController *, const char *session);
 gboolean app_outbox_supported(gboolean enabled, gboolean submit, gboolean status);
 gboolean app_controller_offline_storage(AppController *);
 gboolean app_controller_uses_outbox(AppController *);
+gboolean app_controller_durable_target(AppController *);
 gboolean app_controller_can_queue(AppController *);
 void app_controller_pair_storage_choice(AppController *, gboolean);
 void app_controller_set_offline_storage(AppController *, gboolean);

@@ -272,11 +272,16 @@ gboolean app_controller_uses_outbox(AppController *c)
         app_controller_allows(c, "chat.submit"), app_controller_allows(c, "chat.submitStatus"));
 }
 
+gboolean app_controller_durable_target(AppController *c)
+{
+    return app_controller_uses_outbox(c) &&
+        !g_strcmp0(app_string(c->reads[HISTORY].value, "cachePolicy"), "allowed");
+}
+
 gboolean app_controller_can_queue(AppController *c)
 {
-    return app_controller_uses_outbox(c) && c->client && metiq_client_paired_device_id(c->client) &&
-        c->sessions_reconciled && !c->outbox_running &&
-        !g_strcmp0(app_string(c->reads[HISTORY].value, "cachePolicy"), "allowed");
+    return app_controller_durable_target(c) && c->client && metiq_client_paired_device_id(c->client) &&
+        c->sessions_reconciled && !c->outbox_running;
 }
 
 void app_controller_pair_storage_choice(AppController *c, gboolean enabled)
@@ -1096,7 +1101,7 @@ void app_controller_select(AppController *c, const char *session)
 
 void app_controller_send(AppController *c, const char *message)
 {
-    if (app_controller_uses_outbox(c)) {
+    if (app_controller_durable_target(c)) {
         if (message && *message && app_controller_can_queue(c))
             start_outbox(c, message, FALSE, FALSE);
         return;
