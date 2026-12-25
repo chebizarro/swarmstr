@@ -123,6 +123,8 @@ internal sealed class Shell
     private readonly TextBlock heading = new() { FontSize = 22 };
     private readonly ContentControl management = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private ManagementPage? managementPage;
+    private TasksPage? tasksPage;
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<DaemonContext, TaskVisualOrder> taskOrders = new();
     private InboxPage? inbox;
     private readonly ContentControl inboxHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private CapabilitiesPage? capabilitiesPage;
@@ -516,9 +518,9 @@ internal sealed class Shell
             Route.Chat => context?.Status == "ready" ? "Select a session to read its history." : "Session history requires an active connection.",
             Route.Connections => "Pair, switch, or disconnect daemon profiles.",
             Route.Diagnostics => context is null ? "No active connection." : $"Gateway: {context.Status}",
-            Route.Tasks or Route.Library when !app.WebEngineAvailable
+            Route.Library when !app.WebEngineAvailable
                 => "HTML content is unavailable on this system.",
-            Route.Routines or Route.Library or Route.Workspace or Route.Capabilities or Route.Settings => "",
+            Route.Routines or Route.Library or Route.Workspace or Route.Capabilities or Route.Settings or Route.Tasks => "",
             _ => "This workspace page is not yet available."
         };
         if (route == Route.Overview && context is { Status: "ready", Connection: { } inboxConnection })
@@ -577,6 +579,16 @@ internal sealed class Shell
                 _ = capabilitiesPage.Refresh();
             }
             else capabilitiesPage.Update();
+        }
+        else if (route == Route.Tasks && context is not null)
+        {
+            if (tasksPage?.Matches(context) != true)
+            {
+                ClearManagement();
+                tasksPage = new TasksPage(context, taskOrders.GetValue(context, _ => new()));
+                management.Content = tasksPage.Content;
+            }
+            tasksPage.Update();
         }
         else if (route is Route.Routines or Route.Library or Route.Overview or Route.Diagnostics or Route.Workspace)
         {
@@ -845,6 +857,8 @@ internal sealed class Shell
         capabilitiesPage = null;
         managementPage?.Dispose();
         managementPage = null;
+        tasksPage?.Dispose();
+        tasksPage = null;
         management.Content = null;
     }
 
