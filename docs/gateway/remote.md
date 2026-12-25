@@ -145,6 +145,31 @@ server {
 }
 ```
 
+## Native desktop gateway profiles (`wss` support planned in W5.4)
+
+The desktop plan's [DD2](../plans/metiq-desktop-app-2026-12-24.md#dd2-profile-and-transport-trust)
+admits system-PKI `wss` for full gateway v4 control alongside verified FIPS
+WS. The [v2 native profile schema](../protocols/schema/gateway-v4/native-profile.schema.json)
+landed in W1.3; that schema does not establish that the desktop can dial it.
+Configure the gateway WebSocket endpoint, not an admin HTTP endpoint or a
+relay URL. If terminating TLS at a proxy, preserve the WebSocket upgrade to
+the gateway listener and keep its plaintext backend private.
+
+The certificate must match the configured DNS name or IP and validate under
+system trust. The binding fixes scheme, host, port and path, not certificate
+bytes, so ordinary renewal requires no re-pairing. Use a simple path and
+port 1–65535 if explicit; no URL credentials, query, fragment or redirects.
+A trust failure stops the dial: no bypass, arbitrary plaintext LAN access
+or downgrade. Changing the binding requires fresh pairing.
+
+Pair using a code from an authorized operator. Store the device token in the
+OS vault before saving the profile and never put credentials in URLs. Remote
+connections, including forwarded endpoints used remotely, do not offer
+local token import, managed onboarding or implicit local service start.
+Verified FIPS uses a separately paired binding and requires verified host
+routing and the expected peer; it is not a fallback. Relay chat remains a
+separate asynchronous surface, never a gateway RPC or credential transport.
+
 ## Security for Remote Access
 
 When exposing the HTTP servers beyond localhost:

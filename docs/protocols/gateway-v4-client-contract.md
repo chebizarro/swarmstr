@@ -63,8 +63,8 @@ v3|deviceId|clientId|mode|role|scopes|signedAtMs|credential|nonce|platform|devic
   restart. The D8 local shared-token issuer must present a signed device on
   loopback and the code is bound to it. Loopback alone does not pair anything.
   Persist the returned `hello-ok.auth.deviceToken` in the vault before
-  considering pairing complete. Use the device token afterwards, over TLS
-  for remote profiles; never put credentials in URLs or logs. If delivery
+  saving the profile row or considering pairing complete. Use the device
+  token afterwards, over system-PKI WSS or verified FIPS for remote profiles; never put credentials in URLs or logs. If delivery
   or vault storage fails after commitment, an authorized operator can rotate
   the token or remove the pairing and issue a new code. Ordinary control
   ACLs still apply to a paired identity.
@@ -161,6 +161,89 @@ abort. The exec approval registry also generates its own approval ID even when
 a request supplied one; always use the returned ID. The daemon may accept
 formats outside this client contract.
 This also means schema checks are not an authorization oracle.
+
+## Desktop plan amendments (DD1, DD2, DD4)
+
+These are decisions from the [desktop plan](../plans/metiq-desktop-app-2026-12-24.md#3-decisions),
+not evidence that a daemon implements a planned operation. Use the
+[W1.1 handler traces](schema/gateway-v4/traces/desktop-w1.1/) for the
+captured baseline, and require both advertised capability and current grant
+before using a feature. Do not synthesize an RPC or an authorization grant
+when a method or field is absent.
+
+### Profile trust and connection ownership
+
+The landed [W1.3 profile schema](schema/gateway-v4/native-profile.schema.json)
+keeps `local`, `fips` and `relay-chat` in v1 and admits only `wss` in v2,
+without `peer_pubkey`. Store v2 in a sibling `Profiles-v2` / `profiles-v2`,
+merge by ID, reject conflicting duplicates and do not rewrite v1 on read.
+The schema validates structure, not reachability, peer trust or authorization.
+
+- `local` is literal-loopback WS only (`127.0.0.1` or `[::1]`); same-UID
+  bootstrap is explicitly consented for the exact endpoint and pair.
+- `wss` uses a matching DNS/IP certificate under system PKI, with immutable
+  scheme/host/port/path (not certificate bytes), explicit port 1–65535 if
+  supplied, and no redirect, URL credentials, query, fragment, trust
+  bypass or plaintext fallback. Remote profiles pair by authorized setup
+  code, never local-file import, including forwarded endpoints used remotely.
+- `fips` requires the configured canonical server `npub`, matching derived
+  address and verified host FIPS routing before accessing credentials. No
+  proxy, redirect or ordinary IPv6 fallback. A verified transport peer is
+  not a gateway principal. Unqualified platforms report unavailable, not
+  an implicit transport switch.
+- `relay-chat` authenticates its inner sender separately. It never carries
+  gateway RPCs, tokens or outbox entries.
+
+The planned DD1 workspace owns one operator connection and subscription per
+activated profile, not per window, plus a separate node connection when
+needed. Reject stale transport callbacks by profile, owner and socket
+generation, and stale presentation actions by window, selection epoch and
+resource. Subscribe and buffer before snapshot reads; use events to
+invalidate authoritative reads, not as durable cursors. See the
+[native state contract](../clients/native-app-state.md) for lifecycle rules.
+
+### Planned local-turn receipts and cache policy
+
+`chat.submit` (W4.2) takes `{sessionKey, clientMessageId, text, agentId?}`.
+The message ID is a lowercase UUID. It requires a paired operator with write
+access and current session ACL; reject unknown sessions and mismatched agent
+assertions. Use the existing session's agent, not DM dispatch; no attachments.
+The receipt includes `clientMessageId`, `sessionKey` and `state`: `accepted`
+requires `runId` and means admitted, not completed; `rejected` carries a
+stable reason; `unknown` means admission cannot be established.
+
+`chat.submitStatus {clientMessageId}` (W4.2) returns the same receipt or
+`{clientMessageId, state:"notFound"}`. It requires operator read, the paired
+owner and current session ACL. Authorize before exposing receipts. The W4.1
+store durably claims an ID before launch, binds it to the stable paired
+subject and method, assigns the run ID, and conflicts on a different
+normalized request digest. Duplicates never launch; crash reconciliation
+requires positive durable evidence. Claims survive as tombstones, giving
+at-most-one launch per retained claim, not exactly-once execution.
+
+`chat.history` and session rows carry a planned cache-policy decision (W4.3);
+only a positive decision allows transcript caching or durable text sends,
+and incognito is never eligible. History also projects the durable user
+entry's `clientMessageId`. Reconcile ambiguous sends by status and positive
+transcript identity. Neither `unknown` nor `notFound` authorizes replay.
+Legacy `chat.send` and `sessions.send` remain online-only and are never
+retried on ambiguity. Offline edits require review and use the planned
+conditional writes below, not automatic replay.
+
+### Other planned desktop wire changes
+
+| Row | Planned contract |
+|---|---|
+| W2.2, W2.3 | `setup.verify` live provider checks bind to the prepared revision; `diagnostics.doctor` returns sanitized admin checks. |
+| W3.1 | `config.desktopSchema` exposes verified typed fields; `config.desktopGet` returns an allowlisted projection with `baseHash` and presence only for sensitive values. |
+| W3.2 | `config.desktopPatch` requires `baseHash` and distinct typed field assignments; rejects managed, sensitive and unknown fields. Desktop sends `restart:"defer"`; the daemon reports restart pending without scheduling it. `config.updated` is a value-free invalidation. |
+| W3.4 | `tasks.update` requires `expected_revision` and editable state, checks dependencies and agent, and returns the updated task. `plans.get` returns the authorized plan and approval projection. |
+| W3.5 | `channels.status.changed` is a minimal invalidation gated like `channels.status`; re-read on push. On older daemons refresh on entry or by explicit action. |
+| W3.6 | With `control.enforce_user_roles` enabled, `hello-ok.auth` reports the intersection of the credential grant and role ceiling; a missing or malformed role denies. Admission rechecks requests and private events, and changes close affected sockets. Reauthenticate rather than reuse an old grant. |
+| W9.2 | Terminal open/attach with `encoding:"base64"` yields `dataBase64` and byte offsets with byte-exact replay; default string mode is unchanged. `detachOnDisconnect` leaves the session listed and attachable without a timer. |
+| W9.3 | `talk.catalog` lists registered providers; `talk.session.create` declares `inputAudio` and `outputAudio` descriptors. No descriptor means unavailable; relay `endTurn` commits provider input. |
+| W9.4 | `worktrees.status` and `worktrees.diff` read only from managed worktree records; replies are bounded and paged, with binary files reported rather than sent. |
+| W9.5 | `memory.list` pages stably under `memory.get` access checks; `memory.put` atomically supersedes with operator provenance; `canvas.deleted` is gated like `canvas.get`. |
 
 ## Native node invocation (gateway v4)
 

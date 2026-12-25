@@ -103,7 +103,11 @@ ANTHROPIC_API_KEY=sk-ant-...
 METIQ_ADMIN_TOKEN=change-me
 ```
 
-### Run as Windows Service (Task Scheduler)
+### External supervision (Task Scheduler or NSSM)
+
+These are manually administered options, not desktop-managed registrations.
+For the built-in elevated SCM service and its dedicated identity and state
+home, see [Local Metiq daemon service](../daemon-service.md).
 
 1. Open Task Scheduler
 2. Create Basic Task → "metiqd"
@@ -119,6 +123,22 @@ nssm install metiqd C:\Users\YourName\bin\metiqd.exe
 nssm set metiqd AppEnvironmentExtra NOSTR_PRIVATE_KEY=nsec1... ANTHROPIC_API_KEY=sk-ant-...
 nssm start metiqd
 ```
+
+## Planned native desktop app
+
+The [desktop plan](../plans/metiq-desktop-app-2026-12-24.md) calls for a per-user
+WinUI 3 MSIX with matching signed CLI and daemon helpers. Bundling does not
+start or register a daemon. The planned Windows user task (W2.4) runs as the
+current interactive user, without elevation, demand-start by default and with
+an optional logon trigger. It is not SCM and does not adopt manually created
+tasks. The app manages at most one local instance per OS user.
+
+For fresh local onboarding, the planned private handoff (W2.1) uses explicit
+inherited handles; setup credentials never go in arguments, environment or
+logs. Local trust uses an owner-restricted DACL and rejects redirected or
+reparse-point file locations. See the [setup boundary](../security/pre-identity-onboarding.md#planned-desktop-handoff-w21).
+Remote profiles will use separately paired, system-PKI `wss` (planned W5.4)
+without importing a local token or starting a local daemon.
 
 ## Data Paths on Windows
 

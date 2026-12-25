@@ -8,11 +8,20 @@ title: "Multiple Instances"
 
 # Multiple Instances
 
-You can run multiple `metiqd` instances on the same machine, each with a different Nostr identity (private key) and configuration. Each instance gets its own bootstrap config pointing to different credentials and listen ports.
+Multiple `metiqd` instances on the same machine require separate state homes,
+locks, identities, configuration, credentials and endpoints. A different
+bootstrap path and port alone do not isolate state: two processes using the
+same state home contend for its daemon lock.
 
 ## How It Works
 
-Each `metiqd` instance is configured by a separate bootstrap file. Use `--bootstrap` to specify the path:
+On Unix the ordinary state directory is derived from the OS user's home;
+there is no standalone state-directory flag. Use separate OS users or
+externally supervised instances with separate `--service-home` paths
+(supervised mode only). Windows SCM uses an explicit `--state-home`; see
+[daemon service registration](../daemon-service.md). Run the following
+examples in their respective isolated accounts; `--bootstrap` selects the
+bootstrap file, not the state home:
 
 ```bash
 # First instance (personal agent)
@@ -42,7 +51,19 @@ Each bootstrap file should specify different ports to avoid conflicts:
 }
 ```
 
-Each instance loads its own ConfigDoc from Nostr (identified by the instance's private key), so config is fully isolated.
+Use separate runtime configuration files as well; a distinct Nostr identity
+does not isolate local files or the daemon lock.
+
+## Desktop management boundary (planned DD3)
+
+The [desktop plan](../plans/metiq-desktop-app-2026-12-24.md#dd3-desktop-onboarding-and-supervisor-ownership)
+allows one desktop-managed local supervisor instance per OS user, not one
+per profile or window. The temporary setup child (planned W2.1) and its
+successor service share the managed state home and must not run together.
+Additional local instances must be provisioned and supervised externally.
+Pairing another instance, including via a planned `wss` profile (W5.4), does
+not adopt it for service management. Service actions target only the
+registered local instance.
 
 ## CLI Targeting
 

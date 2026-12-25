@@ -119,9 +119,24 @@ Heuristic: if you wrote a sleep, a timeout, or a retry loop waiting for data, it
 
 ---
 
+## Desktop component policy (DD8)
+
+Prefer platform toolkit controls, then maintained native libraries (including
+nostrc widgets on Linux), then compositions of native controls. If none fits,
+compare extraction, native reimplementation, a new component, a pinned weak
+native option and an isolated web view; record a per-platform component
+evaluation in the row’s Beads issue and the manifest exception. Reusable
+components belong upstream or in standalone packages, not app source. Web
+views are optional isolated content components, never shells or replacements
+for native pages; they receive no gateway credentials. Follow the
+[desktop component policy](docs/clients/desktop-component-policy.md) for the
+evaluation record and isolation requirements.
+
 ## 🔍 PR / Code Review Checklist
 
 Agents MUST verify:
+
+* ✅ Desktop exceptions (web views, weak widgets and new components) have a recorded DD8 evaluation; new components live outside app source, and embedded web content meets the isolation rules.
 
 * ✅ No polling loops for message delivery
 * ✅ No timeout-based completion logic
