@@ -10,6 +10,10 @@
 #include "surfaces/workspace.h"
 #include "webview-host.h"
 #include "desktop-features.generated.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #ifdef METIQ_HAVE_SIGNER
 #include "signer-panel.h"
 #endif
@@ -25,6 +29,8 @@ struct WorkspaceWindow {
     guint64 timeline_epoch;
     GtkSingleSelection *selection;
     gboolean follow_chat, steering;
+    char *steer_key, *steer_run, *steer_text;
+    guint64 steer_epoch;
     const char *route;
     char *session, *session_agent;
     guint64 epoch;
@@ -213,7 +219,10 @@ static void steering_result(SurfaceStatus status, const json_t *reply, gpointer 
     g_autoptr(GObject) window = g_weak_ref_get(&r->window);
     gboolean accept;
     const char *notice = steering_disposition(status, reply, r, &accept);
-    draft_done(r, draft_window(window), notice, accept);
+    WorkspaceWindow *w = draft_window(window);
+    if (w && accept && w->epoch == r->epoch && !g_strcmp0(w->steer_key, r->key))
+        g_clear_pointer(&w->steer_key, g_free);
+    draft_done(r, w, notice, accept);
 }
 
 static void steering_target(SurfaceStatus status, const json_t *reply, gpointer data)
@@ -257,7 +266,12 @@ static void steer_run(WorkspaceWindow *w)
     g_weak_ref_init(&r->window, w->window);
     r->fence = window_fence(w); r->epoch = w->epoch;
     r->session = g_strdup(w->session); r->run = g_strdup(run);
-    r->draft = g_strdup(draft); r->text = g_steal_pointer(&text); r->key = g_uuid_string_random();
+    if (!w->steer_key || w->steer_epoch != w->epoch || g_strcmp0(w->steer_run, run) || g_strcmp0(w->steer_text, text)) {
+        g_free(w->steer_key); g_free(w->steer_run); g_free(w->steer_text);
+        w->steer_key = g_uuid_string_random(); w->steer_run = g_strdup(run); w->steer_text = g_strdup(text);
+        w->steer_epoch = w->epoch;
+    }
+    r->draft = g_strdup(draft); r->text = g_steal_pointer(&text); r->key = g_strdup(w->steer_key);
     w->steering = TRUE;
     composer_state(w);
     g_autoptr(json_t) args = json_object();
@@ -282,20 +296,31 @@ static void attachment_sent(SurfaceStatus status, const json_t *reply, gpointer 
     draft_done(r, draft_window(window), accepted ? NULL : "Attachment not confirmed. The draft was kept.", accepted);
 }
 
-static void read_attachment(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+static void read_attachment(GTask *task, gpointer source, gpointer data, GCancellable *cancel G_GNUC_UNUSED)
 {
     DraftRequest *r = data;
     GFile *file = source;
-    g_autoptr(GError) error = NULL;
-    if (!g_file_is_native(file) || g_file_query_file_type(file, G_FILE_QUERY_INFO_NONE, cancel) != G_FILE_TYPE_REGULAR) {
+    g_autofree char *path = g_file_is_native(file) ? g_file_get_path(file) : NULL;
+    int fd = path ? open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
+    struct stat info;
+    if (fd < 0 || fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+        if (fd >= 0) close(fd);
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Not a local regular file"); return;
     }
-    g_autoptr(GFileInputStream) stream = g_file_read(file, cancel, &error);
     g_autofree guchar *bytes = g_malloc(r->limit + 1);
     gsize length = 0;
-    if (!stream || !g_input_stream_read_all(G_INPUT_STREAM(stream), bytes, r->limit + 1, &length, cancel, &error)) {
-        g_task_return_error(task, g_steal_pointer(&error)); return;
+    while (length <= r->limit) {
+        if (g_task_return_error_if_cancelled(task)) { close(fd); return; }
+        ssize_t got = read(fd, bytes + length, r->limit + 1 - length);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) {
+            close(fd);
+            g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "Could not read attachment"); return;
+        }
+        if (!got) break;
+        length += got;
     }
+    close(fd);
     const char *type = NULL;
     if (length >= 8 && !memcmp(bytes, "\211PNG\r\n\032\n", 8) && (r->formats & 1)) type = "image/png";
     if (length >= 3 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255 && (r->formats & 2)) type = "image/jpeg";
@@ -1970,6 +1995,7 @@ void workspace_free(WorkspaceWindow *w)
     g_clear_object(&w->timeline);
     g_free(w->session);
     g_free(w->session_agent);
+    g_free(w->steer_key); g_free(w->steer_run); g_free(w->steer_text);
     g_free(w);
 }
 

@@ -19,6 +19,7 @@ typedef struct {
 typedef struct {
     GWeakRef host;
     guint64 revision;
+    AppFence fence;
     Domain domain;
     json_t *row, *params;
 } Request;
@@ -37,6 +38,7 @@ static Request *request_new(Inbox *inbox, Domain domain, json_t *row)
     Request *r = g_new0(Request, 1);
     g_weak_ref_init(&r->host, inbox->host);
     r->revision = inbox->revision;
+    r->fence = inbox->fence;
     r->domain = domain;
     r->row = json_incref(row);
     return r;
@@ -55,7 +57,8 @@ static Inbox *current(Request *r, GtkWidget **hold)
 {
     *hold = g_weak_ref_get(&r->host);
     Inbox *inbox = *hold ? g_object_get_data(G_OBJECT(*hold), "inbox-extras") : NULL;
-    return inbox && inbox->controller && r->revision == inbox->revision ? inbox : NULL;
+    return inbox && inbox->controller && r->fence.owner == inbox->fence.owner &&
+        r->fence.generation == inbox->fence.generation ? inbox : NULL;
 }
 
 static void message(Inbox *inbox, Domain domain, const char *value)
@@ -145,8 +148,9 @@ static void answer(AdwAlertDialog *dialog, const char *response, gpointer data)
             const char *field = g_object_get_data(G_OBJECT(entry), "field");
             if (!field) continue;
             const char *value = gtk_editable_get_text(GTK_EDITABLE(entry));
-            if (*value) {
-                json_t *typed = typed_value(g_object_get_data(G_OBJECT(entry), "type"), value);
+            const char *type = g_object_get_data(G_OBJECT(entry), "type");
+            if (*value || (!strcmp(type, "string") && g_object_get_data(G_OBJECT(entry), "required"))) {
+                json_t *typed = typed_value(type, value);
                 if (!typed) { request_free(r); message(inbox, binding->domain, "Enter a valid answer"); return; }
                 json_object_set_new(content, field, typed);
             }
@@ -180,7 +184,9 @@ static void review(GtkButton *button G_GNUC_UNUSED, gpointer data)
             supported = TRUE;
             gtk_box_append(GTK_BOX(box), text(app_string(r->row, "url")));
         } else if (!g_strcmp0(mode, "form")) {
-            const json_t *fields = json_object_get(json_object_get(r->row, "schema"), "properties");
+            const json_t *schema = json_object_get(r->row, "schema");
+            const json_t *fields = json_object_get(schema, "properties");
+            const json_t *required = json_object_get(schema, "required");
             supported = json_object_size(fields) <= 32;
             const char *key; json_t *property;
             json_object_foreach(fields, key, property) {
@@ -195,6 +201,7 @@ static void review(GtkButton *button G_GNUC_UNUSED, gpointer data)
                 gtk_box_append(GTK_BOX(box), entry);
                 g_object_set_data_full(G_OBJECT(entry), "field", g_strdup(key), g_free);
                 g_object_set_data_full(G_OBJECT(entry), "type", g_strdup(type), g_free);
+                if (app_contains(required, key)) g_object_set_data(G_OBJECT(entry), "required", GINT_TO_POINTER(1));
             }
             if (supported) g_object_set_data(G_OBJECT(dialog), "form", box);
         }
@@ -214,7 +221,7 @@ static void listed(SurfaceStatus status, const json_t *reply, gpointer data)
     Request *r = data;
     g_autoptr(GtkWidget) hold = NULL;
     Inbox *inbox = current(r, &hold);
-    if (inbox) {
+    if (inbox && r->revision == inbox->revision) {
         const json_t *rows = json_object_get(reply, rules[r->domain].rows);
         message(inbox, r->domain, status == SURFACE_DENIED ? "Permission denied" : status == SURFACE_UNAVAILABLE ?
             "Unavailable on this daemon" : status == SURFACE_OK && json_is_array(rows) ? "No pending requests" : "Could not load requests");
