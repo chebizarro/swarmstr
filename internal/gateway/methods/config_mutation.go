@@ -77,6 +77,12 @@ func ApplyConfigSet(cfg state.ConfigDoc, key string, value any) (state.ConfigDoc
 			return cfg, fmt.Errorf("agent.verbose must be string")
 		}
 		cfg.Agent.Verbose = strings.TrimSpace(s)
+	case "control.enforce_user_roles":
+		b, ok := value.(bool)
+		if !ok {
+			return cfg, fmt.Errorf("control.enforce_user_roles must be bool")
+		}
+		cfg.Control.EnforceUserRoles = b
 	case "control.require_auth":
 		b, ok := value.(bool)
 		if !ok {

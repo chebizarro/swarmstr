@@ -1366,6 +1366,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			cfgPath = def
 		}
 	}
+	if cfgPath != "" {
+		if absolute, pathErr := filepath.Abs(cfgPath); pathErr == nil {
+			cfgPath = absolute
+		}
+	}
 	if cfgPath != "" && config.ConfigFileExists(cfgPath) {
 		startupFileDefinesControl = configFileDeclaresTopLevelKey(cfgPath, "control")
 		if fileDoc, fileErr := config.LoadConfigFile(cfgPath); fileErr == nil {
@@ -1380,7 +1385,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 	}
 
-	runtimeCfg, err := ensureRuntimeConfig(ctx, docsRepo, cfg.Relays, pubkey, startupFileConfig, startupFileDefinesControl)
+	runtimeCfg, err := ensureRuntimeConfig(ctx, docsRepo, cfg.Relays, pubkey, startupFileConfig, startupFileDefinesControl, cfgPath)
 	if err != nil {
 		fatalf("load runtime config: %v", err)
 	}
@@ -1388,6 +1393,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	runtimeCfg = config.ApplyManagedSettings(runtimeCfg, managedSettings)
 	codec.SetEncrypt(runtimeCfg.StorageEncryptEnabled())
 	configState = newRuntimeConfigStoreWithManaged(runtimeCfg, managedSettings)
+	configState.roleRecoveryPath = cfgPath
 	controlRuntimeConfig = configState
 	legacyDVMConfig = dvm.CompatibilityConfigFromExtra(runtimeCfg.Extra)
 	if legacyDVMConfig.Enabled {
@@ -7281,6 +7287,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			TrustedProxies:          trustedProxies,
 			AllowInsecureControlUI:  gatewayWSAllowInsecureControlUI,
 			ValidateDeviceToken:     gatewayDeviceTokenValidator(configState),
+			OperatorRolePolicy:      gatewayRolePolicy(configState, userProfileLedger),
 			RequirePairedNodes:      true,
 			RedeemBootstrapToken:    gatewayBootstrapRedeemer(configState, docsRepo),
 			OnDisconnect: func(disconnectCtx context.Context, info gatewayws.ConnectionInfo) {
@@ -7327,6 +7334,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			failureCode = "gateway_unavailable"
 			fatalf("start gateway ws runtime: %v", err)
 		}
+		configState.setOperatorPolicyChangeHook(wsRuntime.RecheckOperatorRoles)
 		log.Printf("gateway websocket listening on %s", wsRuntime.Addr())
 		sessionCoordinator.SetBroadcaster(wsRuntime.Broadcast)
 		pluginApprovalLedger.SetTransitionPublisher(publishPluginApprovalTransition(wsRuntime.Broadcast))
@@ -8356,10 +8364,13 @@ func initEnvelopeCodec(signer nostr.Keyer) (*secure.MutableSelfEnvelopeCodec, er
 	return secure.NewMutableSelfEnvelopeCodec(signer, true)
 }
 
-func ensureRuntimeConfig(ctx context.Context, repo *state.DocsRepository, relays []string, adminPubKey string, preferred *state.ConfigDoc, preferredDefinesControl bool) (state.ConfigDoc, error) {
+func ensureRuntimeConfig(ctx context.Context, repo *state.DocsRepository, relays []string, adminPubKey string, preferred *state.ConfigDoc, preferredDefinesControl bool, recoveryPath string) (state.ConfigDoc, error) {
 	if preferred != nil {
 		next, err := normalizeAndValidateRuntimeConfigDoc(*preferred)
 		if err != nil {
+			return state.ConfigDoc{}, err
+		}
+		if err := validateRoleConfig(next, recoveryPath); err != nil {
 			return state.ConfigDoc{}, err
 		}
 		current, currentErr := repo.GetConfig(ctx)
@@ -8388,7 +8399,11 @@ func ensureRuntimeConfig(ctx context.Context, repo *state.DocsRepository, relays
 
 	doc, err := repo.GetConfig(ctx)
 	if err == nil {
-		return normalizeAndValidateRuntimeConfigDoc(doc)
+		doc, err = normalizeAndValidateRuntimeConfigDoc(doc)
+		if err != nil {
+			return state.ConfigDoc{}, err
+		}
+		return doc, validateRoleConfig(doc, recoveryPath)
 	}
 	if !errors.Is(err, state.ErrNotFound) {
 		return state.ConfigDoc{}, err

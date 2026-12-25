@@ -303,6 +303,7 @@ func (a AgentPolicy) EffectiveDefaultAuthority() TaskAuthority {
 }
 
 type ControlPolicy struct {
+	EnforceUserRoles    bool           `json:"enforce_user_roles,omitempty"`
 	RequireAuth         bool           `json:"require_auth,omitempty"`
 	AllowUnauthMethods  []string       `json:"allow_unauth_methods,omitempty"`
 	Admins              []ControlAdmin `json:"admins,omitempty"`

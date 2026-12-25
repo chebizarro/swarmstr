@@ -79,6 +79,38 @@ Hash neither the text form nor a compressed SEC1 key. These vectors qualify
 address derivation only, not routing, DNS, listener reachability, or transport
 authorization.
 
+### Opt-in paired operator role ceilings
+
+`control.enforce_user_roles` defaults to `false`. A daemon that offers the
+switch includes it in `config.desktopSchema`; `config.desktopPatch` uses the
+same base hash and durable commit as other live settings. Configure role
+ceilings in the runtime config under `extra.gateway.roles`, for example:
+
+```json
+{"extra":{"gateway":{"roles":{"reader":{"scopes":["operator.read"]}}}}}
+```
+
+Before enabling, pair each operator device, create its profile with
+`users.self`, and assign a configured role with `users.setRole`. Each device
+subject has its own profile. When enabled, the operator WebSocket requires
+an approved device credential and a valid role mapping. The scopes in
+`hello-ok.auth` are the intersection of the credential's grant and the role
+ceiling, including the WebSocket implications `write` → `read` →
+`sessions.read`. Admin, approvals, pairing, and questions are separate
+scopes. The existing control ACL still applies. A change that invalidates a
+generation closes it; reconnect and consume the new hello grant. Do not
+replay an indeterminate write when a role or config edit closes its own
+connection.
+
+A writable local runtime config file is required for the daemon account to
+recover without a WebSocket grant. Setting `control.enforce_user_roles` to
+`false` in that file and reloading or restarting restores the legacy gateway
+admission policy. Use that local path if necessary to onboard new devices
+before assigning their roles and enabling enforcement again. This policy
+changes neither node admission nor the ACLs of non-WebSocket transports.
+It is not tenant isolation: mutually untrusted users need separate daemons
+and state homes for sessions, secrets, memory, tools, and execution.
+
 ## Generation and read models
 
 The [native app-state contract](../clients/native-app-state.md) specifies

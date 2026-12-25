@@ -87,5 +87,5 @@ must all be present, and server authorization always wins.
 | settings | typed-settings-read | config.desktopGet, config.desktopSchema | config.updated | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | overview | usage | usage.cost, usage.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | settings | user-badge | users.self |  | operator: operator.read | online | unqualified | **blocked** |  |
-| settings | user-roles | users.list, users.setRole |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
+| settings | user-roles | users.list, users.setRole |  | operator: operator.admin, operator.read | online | unqualified | **blocked** | Discover the optional role-ceiling switch control.enforce_user_roles via config.desktopSchema. Scope ceilings are not tenant isolation. |
 | connections | whatsapp-link | whatsappweb.auth_pair_code, whatsappweb.auth_qr, whatsappweb.auth_status, whatsappweb.logout |  | operator: operator.admin | online | unqualified | **blocked** | Rejection-only captures; requires a configured linked-device adapter. |

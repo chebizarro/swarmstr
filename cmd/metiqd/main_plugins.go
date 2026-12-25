@@ -265,13 +265,9 @@ func (s *daemonServices) applyPluginInstallRuntime(ctx context.Context, docsRepo
 	if includeLoadPath && source == "path" && sourcePath != "" {
 		next = appendPluginLoadPath(next, sourcePath)
 	}
-	if err := persistRuntimeConfigFile(next); err != nil {
+	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next, persistRuntimeConfigFile); err != nil {
 		return nil, err
 	}
-	if _, err := docsRepo.PutConfig(ctx, next); err != nil {
-		return nil, err
-	}
-	configState.Set(next)
 	record := lifecycleInstallRecord(installed)
 	result := map[string]any{
 		"ok":       true,
@@ -324,13 +320,9 @@ func applyPluginUninstallRuntime(ctx context.Context, docsRepo *state.DocsReposi
 	var actions methods.PluginUninstallActions
 	actions.Entry = true
 	actions.Install = true
-	if err := persistRuntimeConfigFile(next); err != nil {
+	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next, persistRuntimeConfigFile); err != nil {
 		return nil, err
 	}
-	if _, err := docsRepo.PutConfig(ctx, next); err != nil {
-		return nil, err
-	}
-	configState.Set(next)
 	warnings := []string{}
 	deletedFiles := false
 	if installRecord != nil {
@@ -436,13 +428,9 @@ func applyPluginUpdateRuntime(ctx context.Context, docsRepo *state.DocsRepositor
 			return nil, err
 		}
 		next = lc.ApplyToConfig(cfg)
-		if err := persistRuntimeConfigFile(next); err != nil {
+		if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next, persistRuntimeConfigFile); err != nil {
 			return nil, err
 		}
-		if _, err := docsRepo.PutConfig(ctx, next); err != nil {
-			return nil, err
-		}
-		configState.Set(next)
 	}
 	return map[string]any{"ok": true, "changed": changed, "outcomes": outcomes}, nil
 }

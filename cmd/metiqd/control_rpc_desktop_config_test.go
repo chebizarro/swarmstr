@@ -229,16 +229,19 @@ func TestDesktopConfigReadsProjectOnlyVerifiedFields(t *testing.T) {
 		}
 		switch out := res.Result.(type) {
 		case methods.DesktopConfigSnapshot:
-			if len(out.Values) != 5 || out.BaseHash != policy.NormalizeConfig(doc).Hash() || out.Values["storage.encrypt"] != true || !strings.Contains(string(raw), `"providers.openai.api_key":{"present":true}`) {
+			if len(out.Values) != 6 || out.Values["control.enforce_user_roles"] != false || out.BaseHash != policy.NormalizeConfig(doc).Hash() || out.Values["storage.encrypt"] != true || !strings.Contains(string(raw), `"providers.openai.api_key":{"present":true}`) {
 				t.Fatalf("wrong projection: %s", raw)
 			}
 		case methods.DesktopConfigSchema:
-			if out.SchemaVersion != 1 || len(out.Fields) != 5 {
+			if out.SchemaVersion != 1 || len(out.Fields) != 6 {
 				t.Fatalf("wrong schema: %s", raw)
 			}
 			for _, f := range out.Fields {
 				if (strings.HasPrefix(f.Path, "dm.") || f.Sensitive) && f.Editable {
 					t.Fatalf("managed or sensitive field editable: %s", f.Path)
+				}
+				if f.Path == "control.enforce_user_roles" && (f.Type != "bool" || f.Default != false || !f.Editable || f.Restart || f.Sensitive || f.Nullable) {
+					t.Fatalf("wrong live role enforcement descriptor: %+v", f)
 				}
 				if f.Editable && f.Default == nil {
 					t.Fatalf("missing default: %s", f.Path)

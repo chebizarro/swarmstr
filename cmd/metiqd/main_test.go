@@ -95,7 +95,7 @@ func TestEnsureRuntimeConfigDefaultsStorageEncryption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPublicKey: %v", err)
 	}
-	cfg, err := ensureRuntimeConfig(context.Background(), docs, []string{"wss://relay.example"}, hex.EncodeToString(adminPubKey[:]), nil, false)
+	cfg, err := ensureRuntimeConfig(context.Background(), docs, []string{"wss://relay.example"}, hex.EncodeToString(adminPubKey[:]), nil, false, "")
 	if err != nil {
 		t.Fatalf("ensureRuntimeConfig: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestEnsureRuntimeConfigPersistsPreferredConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalize preferred: %v", err)
 	}
-	cfg, err := ensureRuntimeConfig(context.Background(), docs, []string{"wss://relay.example"}, "admin", &preferred, true)
+	cfg, err := ensureRuntimeConfig(context.Background(), docs, []string{"wss://relay.example"}, "admin", &preferred, true, "")
 	if err != nil {
 		t.Fatalf("ensureRuntimeConfig: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestEnsureRuntimeConfigPreferredConfigOverridesExistingRepoConfig(t *testin
 	if err != nil {
 		t.Fatalf("normalize preferred: %v", err)
 	}
-	cfg, err := ensureRuntimeConfig(context.Background(), docs, []string{"wss://relay.example"}, "admin", &preferred, true)
+	cfg, err := ensureRuntimeConfig(context.Background(), docs, []string{"wss://relay.example"}, "admin", &preferred, true, "")
 	if err != nil {
 		t.Fatalf("ensureRuntimeConfig override: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestEnsureRuntimeConfigPreferredConfigWithoutControlKeepsSecureDefaultsOnFi
 		Relays:  state.RelayPolicy{Read: []string{"wss://relay.example"}, Write: []string{"wss://relay.example"}},
 		Storage: state.StorageConfig{Encrypt: state.BoolPtr(false)},
 	}
-	cfg, err := ensureRuntimeConfig(context.Background(), docs, []string{"wss://relay.example"}, "admin-pubkey", &preferred, false)
+	cfg, err := ensureRuntimeConfig(context.Background(), docs, []string{"wss://relay.example"}, "admin-pubkey", &preferred, false, "")
 	if err != nil {
 		t.Fatalf("ensureRuntimeConfig secure defaults: %v", err)
 	}

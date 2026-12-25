@@ -275,14 +275,10 @@ func (c *mcpOpsController) persistConfig(ctx context.Context, oldCfg, next state
 	if persist == nil {
 		persist = persistRuntimeConfigFile
 	}
-	if err := persist(next); err != nil {
-		return "", false, err
-	}
-	evt, err := c.docsRepo.PutConfig(ctx, next)
+	evt, err := commitPreparedRuntimeConfig(ctx, c.docsRepo, c.configState, oldCfg.Hash(), next, persist)
 	if err != nil {
 		return "", false, err
 	}
-	c.configState.Set(next)
 	schedule := c.scheduleRestart
 	if schedule == nil {
 		schedule = scheduleRestartIfNeeded

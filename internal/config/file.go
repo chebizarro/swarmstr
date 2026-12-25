@@ -318,6 +318,7 @@ func mapRawToConfigDoc(raw map[string]any) state.ConfigDoc {
 	// ── control (typed) ───────────────────────────────────────────────────────
 	if controlRaw, ok := raw["control"].(map[string]any); ok {
 		control := state.ControlPolicy{}
+		control.EnforceUserRoles, _ = controlRaw["enforce_user_roles"].(bool)
 		if v, ok := controlRaw["require_auth"].(bool); ok {
 			control.RequireAuth = v
 		}
@@ -941,6 +942,13 @@ func parseRawConfigMap(raw map[string]any) (state.ConfigDoc, error) {
 			}
 		}
 	}
+	if control, ok := raw["control"].(map[string]any); ok {
+		if enabled, present := control["enforce_user_roles"]; present {
+			if _, ok := enabled.(bool); !ok {
+				return state.ConfigDoc{}, fmt.Errorf("control.enforce_user_roles must be bool")
+			}
+		}
+	}
 	doc := mapRawToConfigDoc(raw)
 	if err := validateConcordChannelConfigs(doc.NostrChannels); err != nil {
 		return state.ConfigDoc{}, err
@@ -1025,7 +1033,7 @@ func detectUnknownConfigKeys(raw map[string]any) []string {
 		case "agent":
 			errs = append(errs, detectUnknownMapKeys("agent", value, []string{"default_model", "thinking", "verbose", "default_autonomy", "default_authority"})...)
 		case "control":
-			errs = append(errs, detectUnknownMapKeys("control", value, []string{"require_auth", "allow_unauth_methods", "admins", "legacy_token_fallback"})...)
+			errs = append(errs, detectUnknownMapKeys("control", value, []string{"require_auth", "allow_unauth_methods", "admins", "legacy_token_fallback", "enforce_user_roles"})...)
 		case "acp":
 			errs = append(errs, detectUnknownMapKeys("acp", value, []string{"transport", "peers"})...)
 		case "session":

@@ -20,6 +20,7 @@ func ConfigSchema(cfg ...state.ConfigDoc) map[string]any {
 			"agent.thinking",
 			"agent.verbose",
 			"control.require_auth",
+			"control.enforce_user_roles",
 			"control.allow_unauth_methods",
 			"control.legacy_token_fallback",
 			"plugins.enabled",

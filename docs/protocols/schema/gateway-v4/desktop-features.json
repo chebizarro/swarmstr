@@ -120,7 +120,7 @@
     {"id": "typed-settings-read", "route": "settings", "methods": ["config.desktopGet", "config.desktopSchema"], "events": ["config.updated"], "grantPredicate": "operator", "offlineMode": "snapshot", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "usage", "route": "overview", "methods": ["usage.cost", "usage.status"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "user-badge", "route": "settings", "methods": ["users.self"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
-    {"id": "user-roles", "route": "settings", "methods": ["users.list", "users.setRole"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
+    {"id": "user-roles", "route": "settings", "methods": ["users.list", "users.setRole"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}, "note": "Discover the optional role-ceiling switch control.enforce_user_roles via config.desktopSchema. Scope ceilings are not tenant isolation."},
     {"id": "whatsapp-link", "route": "connections", "methods": ["whatsappweb.auth_pair_code", "whatsappweb.auth_qr", "whatsappweb.auth_status", "whatsappweb.logout"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}, "note": "Rejection-only captures; requires a configured linked-device adapter."}
   ]
 }

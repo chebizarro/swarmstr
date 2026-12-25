@@ -130,6 +130,9 @@ func commitRuntimeConfigMutationLocked(ctx context.Context, docsRepo *state.Docs
 	if err := config.EnforceManagedSettings(current, next); err != nil {
 		return configMutationCommitResult{}, err
 	}
+	if err := validateRoleConfig(next, configState.roleRecoveryPath); err != nil {
+		return configMutationCommitResult{}, err
+	}
 	if req.SkipIfUnchanged && current.Hash() == next.Hash() {
 		return configMutationCommitResult{Current: current, Next: next}, nil
 	}
@@ -152,6 +155,29 @@ func commitRuntimeConfigMutationLocked(ctx context.Context, docsRepo *state.Docs
 		result.RuntimeApplied = true
 	}
 	return result, nil
+}
+
+// Some domain operations prepare a config snapshot while doing external work.
+// Serialize their final write with full config edits and reject stale snapshots
+// rather than letting them restore an earlier authorization policy.
+func commitPreparedRuntimeConfig(ctx context.Context, repo *state.DocsRepository, store *runtimeConfigStore, baseHash string, next state.ConfigDoc, persist func(state.ConfigDoc) error) (state.Event, error) {
+	runtimeConfigCommitMu.Lock()
+	defer runtimeConfigCommitMu.Unlock()
+	if err := methods.CheckBaseHash(store.Get(), baseHash); err != nil {
+		return state.Event{}, err
+	}
+	if err := validateRoleConfig(next, store.roleRecoveryPath); err != nil {
+		return state.Event{}, err
+	}
+	if err := persist(next); err != nil {
+		return state.Event{}, err
+	}
+	event, err := repo.PutConfig(ctx, next)
+	if err != nil {
+		return state.Event{}, err
+	}
+	store.Set(next)
+	return event, nil
 }
 
 func checkConfigMutationPreconditions(ctx context.Context, docsRepo *state.DocsRepository, req configMutationCommitRequest) error {
@@ -209,6 +235,9 @@ func reloadRuntimeConfigFile(ctx context.Context, path string, docsRepo *state.D
 	}
 	doc, err = validate(doc)
 	if err != nil {
+		return err
+	}
+	if err := validateRoleConfig(doc, configState.roleRecoveryPath); err != nil {
 		return err
 	}
 	if configState.Get().Hash() == doc.Hash() {
