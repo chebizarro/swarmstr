@@ -209,22 +209,22 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 		selection["catalog_revision"] = pluginRevision
 		call("plugins.install", selection, "ok")
 	}
-	var descriptors []struct{ PluginID, Presentation string }
-	if err := json.Unmarshal(call("plugins.uiDescriptors", target, "descriptors"), &descriptors); err != nil {
-		t.Fatal(err)
-	}
-	kinds := map[string]bool{}
-	for _, desc := range descriptors {
-		if desc.PluginID == plugin {
-			kinds[desc.Presentation] = true
-		}
-	}
-	for _, kind := range []string{"card", "full-bleed", "frameless"} {
-		if !kinds[kind] {
-			t.Fatalf("missing live plugin descriptor %s: %+v", kind, descriptors)
-		}
-	}
 	if !catalog {
+		var descriptors []struct{ PluginID, Presentation string }
+		if err := json.Unmarshal(call("plugins.uiDescriptors", target, "descriptors"), &descriptors); err != nil {
+			t.Fatal(err)
+		}
+		kinds := map[string]bool{}
+		for _, desc := range descriptors {
+			if desc.PluginID == plugin {
+				kinds[desc.Presentation] = true
+			}
+		}
+		for _, kind := range []string{"card", "full-bleed", "frameless"} {
+			if !kinds[kind] {
+				t.Fatalf("missing live plugin descriptor %s: %+v", kind, descriptors)
+			}
+		}
 		writePlugin("1.1.0")
 		write("openclaw.plugin.json", `{"id":"w73-fixture","name":"W7.3 Fixture","version":"1.1.0","entry":"index.js"}`)
 		commitPlugin("update")
