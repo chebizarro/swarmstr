@@ -88,6 +88,8 @@ gboolean metiq_client_close_finish(MetiqClient *, GAsyncResult *, GError **);
  * only after transient transport loss; the owner chooses whether to dial again.
  * Explicit open applies the remaining backoff; there is no implicit replay. */
 guint metiq_client_retry_delay_ms(MetiqClient *);
+/* Owning main context only. Wake a scheduled retry, not an active handshake. */
+void metiq_client_reset_backoff(MetiqClient *);
 guint64 metiq_client_generation(MetiqClient *);
 gboolean metiq_client_is_current(MetiqClient *, guint64 generation);
 const json_t *metiq_client_hello(MetiqClient *); /* borrowed; excludes device token */

@@ -49,7 +49,7 @@ static gboolean smoke_send(gpointer data);
 
 /* Chat starts only once the daemon is ready and the setup alert is gone, so
  * the hidden-window check later cannot hit a still-open dialog. */
-static void smoke_paired(Desktop *w)
+static void smoke_paired(WorkspaceWindow *w)
 {
     if (w->smoke_step != 1 || !g_object_get_data(G_OBJECT(w->window), "smoke-ready") ||
         !g_object_get_data(G_OBJECT(w->window), "smoke-dialog-closed")) return;
@@ -60,16 +60,16 @@ static void smoke_paired(Desktop *w)
 
 static gboolean smoke_send(gpointer data)
 {
-    Desktop *w = data;
+    WorkspaceWindow *w = data;
     select_session(w, "contract-live");
     gtk_editable_set_text(GTK_EDITABLE(UI(w, "message")), "Say contract ok");
-    g_action_group_activate_action(G_ACTION_GROUP(w->app), "send", NULL);
+    g_action_group_activate_action(G_ACTION_GROUP(w->desktop->app), "send", NULL);
     return G_SOURCE_REMOVE;
 }
 
-static void smoke_changed(Desktop *w, AppChange which)
+static void smoke_changed(WorkspaceWindow *w, AppChange which)
 {
-    AppState state = app_controller_state(w->controller);
+    AppState state = app_controller_state(controller(w));
     if (which == APP_STATE && state == APP_READY && w->smoke_step == 1) {
         g_object_set_data(G_OBJECT(w->window), "smoke-ready", GINT_TO_POINTER(1));
         smoke_paired(w);
@@ -83,8 +83,8 @@ static void smoke_changed(Desktop *w, AppChange which)
         receipt("provisional reply rendered");
     }
     if (which == APP_CHAT && w->smoke_step == 3 &&
-        !g_strcmp0(app_controller_run_status(w->controller), "Reply complete")) {
-        const MetiqChatPreview *p = app_controller_preview(w->controller);
+        !g_strcmp0(app_controller_run_status(controller(w)), "Reply complete")) {
+        const MetiqChatPreview *p = app_controller_preview(controller(w));
         if (p->text && !strcmp(p->text, "contract ok")) {
             receipt("terminal reply rendered");
             w->smoke_step = 4;
@@ -94,12 +94,12 @@ static void smoke_changed(Desktop *w, AppChange which)
     if (which == APP_STATE && w->smoke_step > 0 && state >= APP_DENIED && state < APP_STOPPED) {
         g_printerr("Unexpected desktop state %d: %s\n", state,
                    adw_banner_get_title(ADW_BANNER(UI(w, "banner"))));
-        w->exit_status = 1;
+        w->desktop->exit_status = 1;
         g_idle_add(smoke_quit, w);
     }
 }
 
-static void smoke_dialog_closed(AdwDialog *dialog, Desktop *w)
+static void smoke_dialog_closed(AdwDialog *dialog, WorkspaceWindow *w)
 {
     g_object_set_data(G_OBJECT(dialog), "smoke-closed", GINT_TO_POINTER(1));
     g_object_set_data(G_OBJECT(w->window), "smoke-dialog-closed", GINT_TO_POINTER(1));
@@ -114,13 +114,13 @@ static gboolean smoke_close_dialog(GtkWidget *widget, GdkFrameClock *clock, gpoi
     return g_object_get_data(G_OBJECT(widget), "smoke-closed") ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
 }
 
-static void smoke_start(Desktop *w)
+static void smoke_start(WorkspaceWindow *w)
 {
     const char *endpoint = g_getenv("METIQ_SMOKE_ENDPOINT"), *boot = g_getenv("METIQ_SMOKE_BOOTSTRAP");
     g_assert_nonnull(endpoint);
     g_assert_nonnull(boot);
     w->smoke_step = 1;
-    g_action_group_activate_action(G_ACTION_GROUP(w->app), "add", NULL);
+    g_action_group_activate_action(G_ACTION_GROUP(w->desktop->app), "add", NULL);
     AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(w->window));
     g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
     Setup *s = g_object_get_data(G_OBJECT(dialog), "setup");
