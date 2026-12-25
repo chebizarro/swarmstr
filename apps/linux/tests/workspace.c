@@ -739,12 +739,40 @@ static void settings_event_during_edit(void)
     app_controller_free(c);
 }
 
+static void wizard_manual(gpointer data, json_t *profile)
+{
+    g_assert_null(profile);
+    *(gboolean *)data = TRUE;
+}
+
+static void onboarding_welcome(void)
+{
+    g_autoptr(AdwApplication) app = adw_application_new("org.metiq.OnboardingFixture", G_APPLICATION_NON_UNIQUE);
+    g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+    GtkWidget *window = adw_application_window_new(GTK_APPLICATION(app));
+    g_autoptr(MetiqVault) vault = metiq_vault_new_secret_service();
+    Desktop desktop = {.app = app, .vault = vault};
+    gboolean manual = FALSE;
+    gtk_window_present(GTK_WINDOW(window));
+    metiq_onboarding_present(window, &desktop, wizard_manual, &manual);
+    AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
+    g_assert_nonnull(dialog);
+    g_assert_nonnull(settings_control(GTK_WIDGET(dialog), GTK_TYPE_BUTTON, "_Set Up This Computer"));
+    g_assert_nonnull(settings_control(GTK_WIDGET(dialog), GTK_TYPE_BUTTON, "_Later"));
+    GtkWidget *connect = settings_control(GTK_WIDGET(dialog), GTK_TYPE_BUTTON, "_Connect to a Daemon");
+    g_assert_nonnull(connect);
+    g_signal_emit_by_name(connect, "clicked");
+    g_assert_true(manual);
+    gtk_window_destroy(GTK_WINDOW(window));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/workspace/AgentSwitchDoesNotRetargetDraft", AgentSwitchDoesNotRetargetDraft);
     if (!gtk_init_check()) return 77;
     adw_init();
+    g_test_add_func("/workspace/NativeOnboardingWelcome", onboarding_welcome);
     g_test_add_func("/workspace/MultiDaemonLateReplyFence", multi_daemon_late_reply_fence);
     g_test_add_func("/workspace/WindowCloseKeepsSubscriptions", window_close_keeps_subscriptions);
     g_test_add_func("/workspace/QuitDrainsContexts", quit_drains_contexts);

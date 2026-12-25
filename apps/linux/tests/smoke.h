@@ -114,6 +114,39 @@ static gboolean smoke_close_dialog(GtkWidget *widget, GdkFrameClock *clock, gpoi
     return g_object_get_data(G_OBJECT(widget), "smoke-closed") ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
 }
 
+static GtkButton *smoke_connect_button(GtkWidget *root)
+{
+    if (GTK_IS_BUTTON(root) && !g_strcmp0(gtk_button_get_label(GTK_BUTTON(root)), "_Connect to a Daemon"))
+        return GTK_BUTTON(root);
+    for (GtkWidget *child = gtk_widget_get_first_child(root); child; child = gtk_widget_get_next_sibling(child)) {
+        GtkButton *button = smoke_connect_button(child);
+        if (button) return button;
+    }
+    return NULL;
+}
+
+static gboolean smoke_connect_existing(GtkWidget *wizard, GdkFrameClock *clock G_GNUC_UNUSED, gpointer data)
+{
+    WorkspaceWindow *w = data;
+    GtkButton *button = smoke_connect_button(wizard);
+    g_assert_nonnull(button);
+    g_signal_emit_by_name(button, "clicked");
+    AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(w->window));
+    g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
+    Setup *s = g_object_get_data(G_OBJECT(dialog), "setup");
+    const char *endpoint = g_getenv("METIQ_SMOKE_ENDPOINT"), *boot = g_getenv("METIQ_SMOKE_BOOTSTRAP");
+    g_assert_nonnull(endpoint);
+    g_assert_nonnull(boot);
+    gtk_editable_set_text(GTK_EDITABLE(s->endpoint), endpoint);
+    gtk_editable_set_text(GTK_EDITABLE(s->path), boot);
+    g_signal_emit_by_name(dialog, "response", "pair");
+    g_assert_nonnull(w->profile);
+    /* Dismiss from the frame clock: libadwaita 1.5 may defer sheet map. */
+    g_signal_connect(dialog, "closed", G_CALLBACK(smoke_dialog_closed), w);
+    gtk_widget_add_tick_callback(GTK_WIDGET(dialog), smoke_close_dialog, NULL, NULL);
+    return G_SOURCE_REMOVE;
+}
+
 static void smoke_start(WorkspaceWindow *w)
 {
     // A prepend must preserve the model item the viewport already anchors to.
@@ -131,22 +164,10 @@ static void smoke_start(WorkspaceWindow *w)
     update_timeline(w, NULL);
     g_assert_cmpuint(g_list_model_get_n_items(items), ==, 0);
 
-    const char *endpoint = g_getenv("METIQ_SMOKE_ENDPOINT"), *boot = g_getenv("METIQ_SMOKE_BOOTSTRAP");
-    g_assert_nonnull(endpoint);
-    g_assert_nonnull(boot);
     w->smoke_step = 1;
     g_action_group_activate_action(G_ACTION_GROUP(w->desktop->app), "add", NULL);
-    AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(w->window));
-    g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
-    Setup *s = g_object_get_data(G_OBJECT(dialog), "setup");
-    gtk_editable_set_text(GTK_EDITABLE(s->endpoint), endpoint);
-    gtk_editable_set_text(GTK_EDITABLE(s->path), boot);
-    g_signal_emit_by_name(dialog, "response", "pair");
-    g_assert_nonnull(w->profile);
-    /* libadwaita 1.5 (Ubuntu 24.04) opens a presented dialog's sheet from a
-     * frame tick after map; adw_dialog_close() before that is silently
-     * ignored, the alert stays up, and the later window close only dismisses
-     * it. Close from the frame clock until libadwaita reports ::closed. */
-    g_signal_connect(dialog, "closed", G_CALLBACK(smoke_dialog_closed), w);
-    gtk_widget_add_tick_callback(GTK_WIDGET(dialog), smoke_close_dialog, NULL, NULL);
+    AdwDialog *wizard = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(w->window));
+    g_assert_nonnull(wizard);
+    g_assert_false(ADW_IS_ALERT_DIALOG(wizard));
+    gtk_widget_add_tick_callback(GTK_WIDGET(wizard), smoke_connect_existing, w, NULL);
 }
