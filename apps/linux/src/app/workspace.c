@@ -11,6 +11,7 @@
 #include "surfaces/tenancy.h"
 #include "surfaces/inbox-extras.h"
 #include "surfaces/workspace.h"
+#include "surfaces/review.h"
 #include "webview-host.h"
 #include "desktop-features.generated.h"
 #include <errno.h>
@@ -27,7 +28,7 @@ struct WorkspaceWindow {
     json_t *profile;        /* context binding, borrowed */
     GtkBuilder *ui;
     GtkWindow *window;
-    GtkWidget *connections, *terminal, *capabilities, *tenancy, *agent_picker, *agent_expander;
+    GtkWidget *connections, *terminal, *workspace_tabs, *worktrees, *changes, *capabilities, *tenancy, *agent_picker, *agent_expander;
     GtkStringList *sessions, *timeline;
     guint64 timeline_epoch;
     GtkSingleSelection *selection;
@@ -144,6 +145,12 @@ static void composer_state(WorkspaceWindow *w)
     AppController *c = controller(w);
     gboolean ready = c && app_controller_state(c) == APP_READY;
     gboolean session = w->session != NULL;
+    if (w->changes) {
+        gboolean available = ready && session && app_surface_gate(c, app_surface_feature(METIQ_DESKTOP_FEATURE_session_touched_files)) == SURFACE_OK;
+        review_page_bind(w->changes, available ? c : NULL, w->epoch, available ? w->session : NULL, NULL);
+        gtk_widget_set_visible(w->changes, available);
+    }
+    if (w->worktrees) review_page_bind(w->worktrees, ready ? c : NULL, w->epoch, NULL, app_string(w->profile, "endpoint"));
     gboolean busy = c && app_controller_busy(c);
     gboolean durable = app_controller_durable_target(c);
     gboolean explicit_agent = app_surface_gate(c, app_surface_feature(METIQ_DESKTOP_FEATURE_agents_read)) == SURFACE_OK;
@@ -995,7 +1002,7 @@ static void section_summary(WorkspaceWindow *w)
     }
     GtkLabel *summary = g_object_get_data(G_OBJECT(page), "summary");
     AppController *c = controller(w);
-    if (page == w->terminal) {
+    if (page == w->workspace_tabs) {
         terminal_workspace_bind(w->terminal, w->profile, w->desktop->vault, c);
         return;
     }
@@ -1100,7 +1107,12 @@ static void make_sections(WorkspaceWindow *w)
             gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(catalog), w->agent_picker);
             gtk_expander_set_child(GTK_EXPANDER(w->agent_expander), catalog);
             adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(UI(w, "chat_page")), w->agent_expander);
-            gtk_stack_add_named(pages, UI(w, "chat_page"), route);
+            GtkWidget *chat_tabs = gtk_notebook_new();
+            w->changes = review_page_new(TRUE);
+            gtk_notebook_append_page(GTK_NOTEBOOK(chat_tabs), UI(w, "chat_page"), gtk_label_new("Conversation"));
+            gtk_notebook_append_page(GTK_NOTEBOOK(chat_tabs), w->changes, gtk_label_new("Changes"));
+            gtk_widget_set_visible(w->changes, FALSE);
+            gtk_stack_add_named(pages, chat_tabs, route);
         } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_capabilities)) {
             w->capabilities = capabilities_page_new();
             gtk_stack_add_named(pages, w->capabilities, route);
@@ -1109,7 +1121,11 @@ static void make_sections(WorkspaceWindow *w)
             gtk_stack_add_named(pages, w->connections, route);
         } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_workspace)) {
             w->terminal = terminal_workspace_new();
-            gtk_stack_add_named(pages, w->terminal, route);
+            w->workspace_tabs = gtk_notebook_new();
+            w->worktrees = review_page_new(FALSE);
+            gtk_notebook_append_page(GTK_NOTEBOOK(w->workspace_tabs), w->worktrees, gtk_label_new("Worktrees"));
+            gtk_notebook_append_page(GTK_NOTEBOOK(w->workspace_tabs), w->terminal, gtk_label_new("Terminal"));
+            gtk_stack_add_named(pages, w->workspace_tabs, route);
         } else {
             GtkWidget *scroll = gtk_scrolled_window_new();
             gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);

@@ -756,6 +756,117 @@ static void settings_event_during_edit(void)
     app_controller_free(c);
 }
 
+typedef struct { guint calls; gboolean deny; } ReviewPeer;
+
+static void review_changed(AppController *c G_GNUC_UNUSED, AppChange change G_GNUC_UNUSED,
+                           const char *notice G_GNUC_UNUSED, gpointer data G_GNUC_UNUSED) {}
+
+static void review_call(gpointer data, guint64 generation G_GNUC_UNUSED, const char *method,
+                        json_t *params G_GNUC_UNUSED, GCancellable *cancel G_GNUC_UNUSED, AppReply reply, gpointer request_data)
+{
+    ReviewPeer *peer = data;
+    peer->calls++;
+    const char *wire = NULL;
+    if (peer->deny) wire = "{\"ok\":false,\"error\":{\"code\":\"INVALID_REQUEST\",\"details\":{\"code\":\"METHOD_SCOPE_REQUIRED\"}}}";
+    else if (!strcmp(method, "worktrees.list")) wire = "{\"ok\":true,\"payload\":{\"worktrees\":[{\"id\":\"sample\",\"branch\":\"topic\",\"baseRef\":\"main\"}]}}";
+    else if (!strcmp(method, "worktrees.status")) wire = "{\"ok\":true,\"payload\":{\"branch\":\"topic\",\"files\":[]}}";
+    else if (!strcmp(method, "worktrees.diff")) wire = "{\"ok\":true,\"payload\":{\"files\":[{\"path\":\"demo.txt\",\"patch\":\"-old\\n+new\\n\"}],\"cursor\":\"more\"}}";
+    else g_error("Unexpected method from review pane: %s", method);
+    g_autoptr(json_t) envelope = json_loads(wire, 0, NULL);
+    g_assert_nonnull(envelope);
+    reply(envelope, NULL, request_data);
+}
+
+static GtkWidget *review_widget(GtkWidget *root, const char *name)
+{
+    if (!strcmp(gtk_widget_get_name(root), name)) return root;
+    for (GtkWidget *child = gtk_widget_get_first_child(root); child; child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *found = review_widget(child, name);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+static void surface_status(SurfaceStatus status, const json_t *out G_GNUC_UNUSED, gpointer data)
+{
+    *(SurfaceStatus *)data = status;
+}
+
+static json_t *review_hello(const MetiqDesktopFeatureRule *rule, gboolean advertise, gboolean grant)
+{
+    json_t *hello = json_loads("{\"server\":{\"version\":\"v0.1.0-alpha.11.w99.10\"},\"auth\":{\"role\":\"operator\",\"scopes\":[]},"
+        "\"features\":{\"methods\":[],\"methodDescriptors\":[]}}", 0, NULL);
+    json_t *features = json_object_get(hello, "features");
+    for (guint i = advertise ? 0 : 1; rule->methods[i]; i++) {
+        const char *scope = NULL;
+        for (guint j = 0; j < G_N_ELEMENTS(metiq_desktop_methods); j++)
+            if (!strcmp(metiq_desktop_methods[j].name, rule->methods[i])) { scope = metiq_desktop_methods[j].scope; break; }
+        g_assert_nonnull(scope);
+        json_array_append_new(json_object_get(features, "methods"), json_string(rule->methods[i]));
+        json_array_append_new(json_object_get(features, "methodDescriptors"), json_pack("{s:s,s:s}", "name", rule->methods[i], "scope", scope));
+    }
+    if (grant) for (guint i = 0; rule->all_scopes[i]; i++)
+        json_array_append_new(json_object_get(json_object_get(hello, "auth"), "scopes"), json_string(rule->all_scopes[i]));
+    return hello;
+}
+
+static void review_gates(void)
+{
+    const char *features[] = {METIQ_DESKTOP_FEATURE_worktree_list, METIQ_DESKTOP_FEATURE_worktree_review,
+        METIQ_DESKTOP_FEATURE_worktree_manage, METIQ_DESKTOP_FEATURE_session_touched_files};
+    for (guint i = 0; i < G_N_ELEMENTS(features); i++) {
+        const MetiqDesktopFeatureRule *rule = app_surface_feature(features[i]);
+        for (guint variant = 0; variant < 3; variant++) {
+            ReviewPeer peer = {.deny = TRUE};
+            AppController *c = app_controller_new_fake(review_call, &peer, review_changed, NULL);
+            g_autoptr(json_t) hello = review_hello(rule, variant != 0, variant != 1);
+            app_controller_fake_ready(c, 1, hello);
+            g_autoptr(json_t) args = json_object();
+            SurfaceStatus status = SURFACE_OK;
+            app_surface_call(c, rule, rule->methods[0], args, surface_status, &status);
+            g_assert_cmpint(status, ==, variant == 0 ? SURFACE_UNAVAILABLE : SURFACE_DENIED);
+            g_assert_cmpuint(peer.calls, ==, variant == 2 ? 1 : 0);
+            app_controller_quit(c);
+            app_controller_free(c);
+        }
+    }
+}
+
+static void ReviewPaneHasNoWriteAction(void)
+{
+    g_autoptr(GtkWidget) page = g_object_ref_sink(review_page_new(FALSE));
+    ReviewPeer peer = {0};
+    AppController *c = app_controller_new_fake(review_call, &peer, review_changed, NULL);
+    g_autoptr(json_t) hello = review_hello(app_surface_feature(METIQ_DESKTOP_FEATURE_worktree_review), TRUE, TRUE);
+    json_t *features = json_object_get(hello, "features");
+    json_array_append_new(json_object_get(features, "methods"), json_string("worktrees.list"));
+    json_array_append_new(json_object_get(features, "methodDescriptors"), json_pack("{s:s,s:s}", "name", "worktrees.list", "scope", "operator.read"));
+    g_assert_cmpint(app_surface_hello_gate(hello, app_surface_feature(METIQ_DESKTOP_FEATURE_worktree_review)), ==, SURFACE_OK);
+    g_assert_cmpint(app_surface_hello_gate(hello, app_surface_feature(METIQ_DESKTOP_FEATURE_worktree_list)), ==, SURFACE_OK);
+    app_controller_fake_ready(c, 1, hello);
+    review_page_bind(page, c, 1, NULL, "localhost");
+    g_signal_emit_by_name(settings_control(page, GTK_TYPE_BUTTON, "Refresh"), "clicked");
+    GtkWidget *open = review_widget(page, "open-worktree-review");
+    g_assert_nonnull(open);
+    g_signal_emit_by_name(open, "clicked");
+    GtkWidget *pane = review_widget(page, "worktree-review-read-only");
+    g_assert_nonnull(pane);
+    GtkWidget *file = settings_control(pane, GTK_TYPE_EXPANDER, NULL);
+    g_assert_nonnull(file);
+    gtk_expander_set_expanded(GTK_EXPANDER(file), TRUE);
+    GtkWidget *view = gtk_expander_get_child(GTK_EXPANDER(file));
+    g_assert_true(GTK_IS_TEXT_VIEW(view));
+    g_assert_false(gtk_text_view_get_editable(GTK_TEXT_VIEW(view)));
+    g_assert_null(settings_control(pane, GTK_TYPE_EDITABLE, NULL));
+    GtkWidget *more = settings_control(pane, GTK_TYPE_BUTTON, "Load More Diff Files");
+    g_assert_nonnull(more);
+    g_assert_true(settings_control(pane, GTK_TYPE_BUTTON, NULL) == more);
+    g_assert_cmpuint(peer.calls, ==, 3);
+    review_page_bind(page, NULL, 2, NULL, NULL);
+    app_controller_quit(c);
+    app_controller_free(c);
+}
+
 static void wizard_manual(gpointer data, json_t *profile)
 {
     g_assert_null(profile);
@@ -798,6 +909,8 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/RoutesAndFocus", workspace_routes_and_focus);
     g_test_add_func("/settings/ConfigEventDuringEditWidgets", settings_event_during_edit);
     g_test_add_func("/workspace/TerminalReplayGapIsMarked", terminal_replay_gap_is_marked);
+    g_test_add_func("/workspace/ReviewPaneHasNoWriteAction", ReviewPaneHasNoWriteAction);
+    g_test_add_func("/workspace/ReviewGates", review_gates);
     g_test_add_func("/workspace/FIPSStopsBeforeTransport", fips_stops_before_transport);
     g_test_add_func("/workspace/RemoteNeverReadsLocalBootstrap", remote_never_reads_local_bootstrap);
     g_test_add_func("/workspace/ProfileWSSRequiresValidTLS", profile_wss_requires_valid_tls);
