@@ -202,6 +202,17 @@ func (h controlRPCHandler) handleConfigRPC(ctx context.Context, in nostruntime.C
 	_ = dmBus
 	_ = controlBus
 	switch method {
+	case methods.MethodConfigDesktopSchema, methods.MethodConfigDesktopGet:
+		if !in.Authenticated && !in.Internal {
+			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("forbidden: authenticated operator required")
+		}
+		if _, err := methods.DecodeConfigDesktopReadParams(in.Params); err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if method == methods.MethodConfigDesktopSchema {
+			return nostruntime.ControlRPCResult{Result: methods.ProjectDesktopConfigSchema(cfg)}, true, nil
+		}
+		return nostruntime.ControlRPCResult{Result: methods.ProjectDesktopConfig(cfg)}, true, nil
 	case methods.MethodConfigGet:
 		redacted := config.Redact(cfg)
 		// Include base_hash so OpenClaw clients can use optimistic-lock semantics on mutations.

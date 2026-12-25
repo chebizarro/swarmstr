@@ -107,6 +107,11 @@ func TestDesktopRepresentativeBindings(t *testing.T) {
 	if got := methods["chat.history"]; got.Scope != protocol.MethodScopeOperatorRead || got.RequestDef != "ChatHistory" || got.ResultDef != "HistoryResult" || !got.ParamsRequired {
 		t.Fatalf("history binding: %+v", got)
 	}
+	for name, result := range map[string]string{"config.desktopGet": "DesktopConfigGetResult", "config.desktopSchema": "DesktopConfigSchemaResult"} {
+		if got := methods[name]; got.Scope != protocol.MethodScopeOperatorRead || got.RequestDef != "DesktopConfigReadParams" || got.ResultDef != result || got.ParamsRequired {
+			t.Fatalf("desktop config read binding: %+v", got)
+		}
+	}
 	for _, name := range tables.PlannedMethods {
 		if got := methods[name]; got.Registration != "planned" || got.Scope != "" {
 			t.Fatalf("planned binding: %+v", got)

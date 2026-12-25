@@ -71,6 +71,8 @@ func MethodPolicy(method string) Policy {
 		"hooks.info",
 		"hooks.check",
 		"config.get",
+		"config.desktopSchema",
+		"config.desktopGet",
 		"config.schema",
 		"config.schema.lookup",
 		"relay.policy.get",

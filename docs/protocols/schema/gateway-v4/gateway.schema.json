@@ -2450,6 +2450,62 @@
         "scopes"
       ]
     },
+    "DesktopConfigReadParams": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "DesktopConfigSchemaResult": {
+      "type": "object",
+      "required": ["schemaVersion", "fields"],
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "label", "group", "type", "nullable", "sensitive", "restart", "editable"],
+            "additionalProperties": false,
+            "properties": {
+              "path": {"type": "string"},
+              "label": {"type": "string"},
+              "group": {"enum": ["Providers", "Models", "DM Policy", "Runtime"]},
+              "type": {"enum": ["bool", "string", "integer", "number", "enum", "stringList"]},
+              "default": {},
+              "enum": {"type": "array", "items": {"type": "string"}},
+              "nullable": {"type": "boolean"},
+              "sensitive": {"type": "boolean"},
+              "restart": {"type": "boolean"},
+              "editable": {"type": "boolean"}
+            }
+          }
+        }
+      }
+    },
+    "DesktopConfigGetResult": {
+      "type": "object",
+      "required": ["baseHash", "values"],
+      "additionalProperties": false,
+      "properties": {
+        "baseHash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "values": {
+          "type": "object",
+          "properties": {
+            "providers.openai.api_key": {
+              "type": "object",
+              "required": ["present"],
+              "additionalProperties": false,
+              "properties": {"present": {"type": "boolean"}}
+            },
+            "agent.default_model": {"type": "string"},
+            "dm.policy": {"type": "string"},
+            "dm.reply_scheme": {"type": "string"},
+            "storage.encrypt": {"type": "boolean"}
+          },
+          "additionalProperties": false
+        }
+      }
+    },
     "Request": {
       "type": "object",
       "properties": {
@@ -2475,6 +2531,14 @@
       ],
       "additionalProperties": false,
       "allOf": [
+        {
+          "if": {"properties": {"method": {"const": "config.desktopSchema"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/DesktopConfigReadParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "config.desktopGet"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/DesktopConfigReadParams"}}}
+        },
         {
           "if": {
             "properties": {

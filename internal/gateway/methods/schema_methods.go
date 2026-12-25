@@ -151,6 +151,8 @@ const (
 	MethodConfigSet                          = "config.set"
 	MethodConfigApply                        = "config.apply"
 	MethodConfigPatch                        = "config.patch"
+	MethodConfigDesktopSchema                = "config.desktopSchema"
+	MethodConfigDesktopGet                   = "config.desktopGet"
 	MethodConfigSchema                       = "config.schema"
 	MethodConfigSchemaLookup                 = "config.schema.lookup"
 	MethodSecurityAudit                      = "security.audit"

@@ -30,6 +30,8 @@
     "channels.send",
     "chat.submit",
     "chat.submitStatus",
+    "config.desktopGet",
+    "config.desktopSchema",
     "config.put",
     "device.pair.code",
     "diagnostics.doctor",

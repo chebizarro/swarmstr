@@ -146,6 +146,12 @@ func (r ConfigPatchRequest) Normalize() (ConfigPatchRequest, error) {
 	return r, nil
 }
 
+type ConfigDesktopReadRequest struct{}
+
+func DecodeConfigDesktopReadParams(params json.RawMessage) (ConfigDesktopReadRequest, error) {
+	return ConfigDesktopReadRequest{}, decodeEmptyObjectParams("desktop config read", params)
+}
+
 func DecodeConfigPutParams(params json.RawMessage) (ConfigPutRequest, error) {
 	if isJSONArray(params) {
 		var arr []json.RawMessage

@@ -1,0 +1,83 @@
+package methods
+
+import (
+	"strings"
+
+	"metiq/internal/config"
+	"metiq/internal/policy"
+	"metiq/internal/store/state"
+)
+
+type DesktopConfigField struct {
+	Path      string   `json:"path"`
+	Label     string   `json:"label"`
+	Group     string   `json:"group"`
+	Type      string   `json:"type"`
+	Default   any      `json:"default,omitempty"`
+	Enum      []string `json:"enum,omitempty"`
+	Nullable  bool     `json:"nullable"`
+	Sensitive bool     `json:"sensitive"`
+	Restart   bool     `json:"restart"`
+	Editable  bool     `json:"editable"`
+}
+
+type DesktopConfigSchema struct {
+	SchemaVersion int                  `json:"schemaVersion"`
+	Fields        []DesktopConfigField `json:"fields"`
+}
+
+type DesktopConfigSnapshot struct {
+	Values   map[string]any `json:"values"`
+	BaseHash string         `json:"baseHash"`
+}
+
+type desktopConfigField struct {
+	DesktopConfigField
+	read func(state.ConfigDoc) any
+}
+
+// Only leaf paths with verified config semantics belong here. In particular,
+// never copy maps from the config into the wire projection.
+var desktopConfigFields = []desktopConfigField{
+	{DesktopConfigField{Path: "providers.openai.api_key", Label: "OpenAI credentials", Group: "Providers", Type: "string", Sensitive: true, Restart: true}, func(c state.ConfigDoc) any {
+		p := c.Providers["openai"]
+		return struct {
+			Present bool `json:"present"`
+		}{strings.TrimSpace(p.APIKey) != ""}
+	}},
+	{DesktopConfigField{Path: "agent.default_model", Label: "Default model", Group: "Models", Type: "string", Default: "", Restart: true, Editable: true}, func(c state.ConfigDoc) any { return c.Agent.DefaultModel }},
+	{DesktopConfigField{Path: "dm.policy", Label: "Direct message policy", Group: "DM Policy", Type: "enum", Default: policy.DMPolicyPairing, Enum: []string{policy.DMPolicyPairing, policy.DMPolicyAllowlist, policy.DMPolicyOpen, policy.DMPolicyDisabled}, Editable: true}, func(c state.ConfigDoc) any { return c.DM.Policy }},
+	{DesktopConfigField{Path: "dm.reply_scheme", Label: "Reply scheme", Group: "DM Policy", Type: "enum", Default: "auto", Enum: []string{"auto", "nip17", "nip04"}, Editable: true}, func(c state.ConfigDoc) any { return c.DM.ReplyScheme }},
+	{DesktopConfigField{Path: "storage.encrypt", Label: "Encrypt state", Group: "Runtime", Type: "bool", Default: true, Editable: true}, func(c state.ConfigDoc) any { return c.StorageEncryptEnabled() }},
+}
+
+func desktopConfigPathManaged(cfg state.ConfigDoc, path string) bool {
+	managed, _ := config.ManagedSettingsFromConfig(cfg)
+	for _, locked := range managed.LockedPaths {
+		locked = strings.TrimSpace(locked)
+		if path == locked || strings.HasPrefix(path, locked+".") {
+			return true
+		}
+	}
+	return false
+}
+
+func ProjectDesktopConfigSchema(cfg state.ConfigDoc) DesktopConfigSchema {
+	out := DesktopConfigSchema{SchemaVersion: 1, Fields: make([]DesktopConfigField, 0, len(desktopConfigFields))}
+	for _, spec := range desktopConfigFields {
+		field := spec.DesktopConfigField
+		field.Enum = append([]string(nil), field.Enum...)
+		field.Editable = field.Editable && !desktopConfigPathManaged(cfg, field.Path)
+		out.Fields = append(out.Fields, field)
+	}
+	return out
+}
+
+func ProjectDesktopConfig(cfg state.ConfigDoc) DesktopConfigSnapshot {
+	cfg = policy.NormalizeConfig(cfg)
+	values := make(map[string]any, len(desktopConfigFields))
+	for _, spec := range desktopConfigFields {
+		values[spec.Path] = spec.read(cfg)
+	}
+	return DesktopConfigSnapshot{Values: values, BaseHash: cfg.Hash()}
+}
