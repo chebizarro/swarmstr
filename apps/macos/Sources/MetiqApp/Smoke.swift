@@ -17,7 +17,7 @@ func runSmoke(_ args: [String]) async throws {
     let profile = try NativeProfile(id: UUID(), transport: .local, endpoint: args[0], credentialRef: UUID())
     try await profiles.pair(profile, bootstrapPath: args[1], setupCode: "")
     guard try await profiles.store.load(profile.id) == profile else { throw GatewayFailure.pairingIncomplete }
-    let connection = try await profiles.connect(profile, after: nil)
+    let connection = try await profiles.connect(profile)
     do {
         let stream = try await connection.subscribe(["chat"])
         let session = "contract-app"

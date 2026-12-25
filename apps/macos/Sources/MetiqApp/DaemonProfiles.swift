@@ -25,10 +25,8 @@ struct DaemonProfiles: Sendable {
         }
     }
 
-    func connect(_ profile: NativeProfile, after failure: GatewayFailure?) async throws -> GatewayConnection {
-        let options = try options(profile, vault: vault(profile))
-        if let failure { return try await GatewayConnection.reconnect(options, after: failure) }
-        return try await GatewayConnection.dial(options)
+    func connect(_ profile: NativeProfile) async throws -> GatewayConnection {
+        try await GatewayConnection.dial(options(profile, vault: vault(profile)))
     }
 
     // Only called after explicit confirmation of the exact profile and source.
