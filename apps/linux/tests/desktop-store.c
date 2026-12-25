@@ -1,5 +1,6 @@
 #include "../src/app/desktop-store.c"
 #include "../src/app/desktop-outbox.h"
+#include "../src/app/desktop-storage-lifecycle.h"
 
 static const MetiqCacheBinding binding = {
     "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002",
@@ -180,6 +181,27 @@ static void OutboxTransitionTable(void)
                 !!(allowed[from] & (1u << to)));
 }
 
+static void OutboxStorageEnablementAndPurge(void)
+{
+    g_assert_cmpstr(g_getenv("METIQ_PRIVATE_SIGNER_TEST"), ==, "1");
+    g_assert_true(metiq_storage_default("local", "managed"));
+    g_assert_false(metiq_storage_default("local", NULL));
+    g_assert_false(metiq_storage_default("wss", "managed"));
+    g_autoptr(json_t) profile = json_pack("{s:s,s:s,s:s}", "id", binding.profile,
+        "credential_ref", binding.credential, "transport", "local");
+    g_assert_false(metiq_storage_enabled(profile));
+    g_assert_true(metiq_storage_set_choice(profile, TRUE));
+    g_assert_true(metiq_storage_enabled(profile));
+    MetiqDesktopStore *store = NULL;
+    g_assert_cmpint(metiq_storage_open(profile, binding.device, collection, &store), ==, SQLITE_OK);
+    g_autofree char *directory = g_strdup(store->directory);
+    metiq_desktop_store_close(&store);
+    g_assert_true(metiq_storage_set_choice(profile, FALSE));
+    g_assert_false(metiq_storage_enabled(profile));
+    g_assert_cmpint(metiq_storage_purge(profile, collection), ==, SQLITE_OK);
+    g_assert_false(g_file_test(directory, G_FILE_TEST_EXISTS));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -190,5 +212,6 @@ int main(int argc, char **argv)
     g_test_add_func("/desktop-store/OutboxAmbiguousNeverReplays", OutboxAmbiguousNeverReplays);
     g_test_add_func("/desktop-store/OutboxProfileSwitchDoesNotRetarget", OutboxProfileSwitchDoesNotRetarget);
     g_test_add_func("/desktop-store/OutboxTransitionTable", OutboxTransitionTable);
+    g_test_add_func("/desktop-store/OutboxStorageEnablementAndPurge", OutboxStorageEnablementAndPurge);
     return g_test_run();
 }

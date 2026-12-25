@@ -31,7 +31,7 @@ endif
 if not use_system_cipher
   sqlcipher = subproject('sqlcipher').get_variable('sqlcipher_dep')
 endif
-store_sources = files('desktop-store.c', 'desktop-outbox.c')
+store_sources = files('desktop-store.c', 'desktop-outbox.c', 'desktop-storage-lifecycle.c')
 desktop_deps = [client_dep, gtk, adw, sqlcipher, secret, qrencode]
 web_component_sources = files('webview-host.c', 'webview-bridge.c')
 webkit = dependency('webkitgtk-6.0', required: get_option('web_component'))
@@ -67,15 +67,15 @@ install_data('../../../../docs/clients/SQLCipher-LICENSE',
 install_data('../../data/org.metiq.Desktop.desktop', install_dir: get_option('datadir') / 'applications')
 install_data('../../data/org.metiq.Desktop.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 
-executable('metiq-gtk-smoke', 'main.c', workspace_sources, web_component_sources, app_sources, app_ui,
-  dependencies: [client_dep, gtk, adw, qrencode], c_args: ['-DMETIQ_SMOKE'])
+executable('metiq-gtk-smoke', 'main.c', workspace_sources, web_component_sources, app_sources, store_sources, app_ui,
+  dependencies: [client_dep, gtk, adw, qrencode, sqlcipher, secret], c_args: ['-DMETIQ_SMOKE'])
 
-controller_test = executable('metiq-controller-test', '../../tests/controller.c', app_sources,
-  include_directories: include_directories('.'), dependencies: client_dep)
+controller_test = executable('metiq-controller-test', '../../tests/controller.c', app_sources, store_sources,
+  include_directories: include_directories('.'), dependencies: [client_dep, sqlcipher, secret])
 test('GTK desktop controller', controller_test)
 
-workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', 'contexts.c', 'surfaces/connections.c', management_sources, web_component_sources, app_sources, app_ui,
-  dependencies: [client_dep, soup, gtk, adw, qrencode])
+workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', 'contexts.c', 'surfaces/connections.c', management_sources, web_component_sources, app_sources, store_sources, app_ui,
+  dependencies: [client_dep, soup, gtk, adw, qrencode, sqlcipher, secret])
 dbus_session = find_program('dbus-run-session', required: false)
 xvfb = find_program('xvfb-run', required: false)
 workspace_test_env = ['GTK_A11Y=test',
@@ -113,7 +113,7 @@ if get_option('relay_chat').enabled()
 endif
 
 if host_machine.system() == 'linux' and dbus_session.found() and find_program('gnome-keyring-daemon', required: false).found()
-  store_test = executable('metiq-desktop-store-test', '../../tests/desktop-store.c', 'desktop-outbox.c',
+  store_test = executable('metiq-desktop-store-test', '../../tests/desktop-store.c', 'desktop-outbox.c', 'desktop-storage-lifecycle.c',
     dependencies: [client_dep, sqlcipher, secret])
   test('SQLCipher desktop store', find_program('sh'),
     args: files('../../tests/isolated-signer.sh') + [dbus_session.full_path(), store_test, 'vault'])

@@ -1,3 +1,6 @@
+#include "desktop-outbox.h"
+#include "desktop-storage-lifecycle.h"
+#include <sqlite3.h>
 #include "controller.h"
 #include "desktop-features.generated.h"
 
@@ -49,6 +52,8 @@ struct AppController {
     gboolean deleting;
     gboolean quitting, pairing, issuing, submitting, aborting, draining;
     gboolean deciding[2], routine_running;
+    gboolean outbox_running, outbox_dirty, outbox_reconcile, sessions_reconciled;
+    gboolean storage_choice_pending, storage_choice;
     json_t *profile, *hello, *messages;
     MetiqProfileStore *pairing_store; /* borrowed until the fenced pairing completes */
     Read reads[N_READS];
@@ -69,6 +74,7 @@ typedef struct {
 } Ticket;
 
 static void read_model(AppController *, Operation);
+static void start_outbox(AppController *, const char *, gboolean, gboolean);
 static void open_client(AppController *, const json_t *);
 static void subscribed(GObject *, GAsyncResult *, gpointer);
 static gboolean make_client(AppController *, gboolean);
@@ -149,6 +155,7 @@ static void reset_wire(AppController *c, gboolean preserve_interrupted)
     c->fence.owner++;
     c->fence.generation = 0;
     c->routine_running = FALSE;
+    c->sessions_reconciled = FALSE;
     clear_selection(c);
     if (preserve_interrupted && interrupted) c->run_status = g_strdup("Reply interrupted; checking history");
     if (c->connection) g_cancellable_cancel(c->connection);
@@ -249,6 +256,218 @@ gboolean app_controller_allows(AppController *c, const char *method)
     return FALSE;
 }
 
+gboolean app_outbox_supported(gboolean enabled, gboolean submit, gboolean status)
+{
+    return enabled && submit && status;
+}
+
+gboolean app_controller_offline_storage(AppController *c)
+{
+    return c && metiq_storage_enabled(c->profile);
+}
+
+gboolean app_controller_uses_outbox(AppController *c)
+{
+    return c && app_outbox_supported(app_controller_offline_storage(c),
+        app_controller_allows(c, "chat.submit"), app_controller_allows(c, "chat.submitStatus"));
+}
+
+gboolean app_controller_can_queue(AppController *c)
+{
+    return app_controller_uses_outbox(c) && c->client && metiq_client_paired_device_id(c->client) &&
+        c->sessions_reconciled && !c->outbox_running &&
+        !g_strcmp0(app_string(c->reads[HISTORY].value, "cachePolicy"), "allowed");
+}
+
+void app_controller_pair_storage_choice(AppController *c, gboolean enabled)
+{
+    if (!c) return;
+    c->storage_choice_pending = TRUE;
+    c->storage_choice = enabled;
+}
+
+typedef struct {
+    AppController *controller;
+    AppFence fence;
+    json_t *profile;
+    GMainContext *main;
+    char *device, *session, *text;
+    gboolean reconcile, purge, committed;
+} OutboxJob;
+
+typedef struct {
+    OutboxJob *job;
+    const char *method;
+    json_t *params, *reply;
+    gboolean done, not_written;
+    GMutex mutex;
+    GCond ready;
+} OutboxRPC;
+
+static void outbox_job_free(gpointer data)
+{
+    OutboxJob *job = data;
+    g_main_context_unref(job->main);
+    json_decref(job->profile);
+    g_free(job->device);
+    g_free(job->session);
+    g_free(job->text);
+    g_free(job);
+}
+
+static void outbox_rpc_settle(OutboxRPC *rpc, json_t *reply, gboolean not_written)
+{
+    g_mutex_lock(&rpc->mutex);
+    rpc->reply = reply;
+    rpc->not_written = not_written;
+    rpc->done = TRUE;
+    g_cond_signal(&rpc->ready);
+    g_mutex_unlock(&rpc->mutex);
+}
+
+static void outbox_rpc_result(GObject *source, GAsyncResult *res, gpointer data)
+{
+    OutboxRPC *rpc = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(json_t) envelope = metiq_client_call_finish(METIQ_CLIENT(source), res, &error);
+    json_t *reply = json_is_true(json_object_get(envelope, "ok")) ?
+        json_object_get(envelope, "payload") : NULL;
+    outbox_rpc_settle(rpc, json_incref(reply), FALSE);
+}
+
+static gboolean outbox_rpc_main(gpointer data)
+{
+    OutboxRPC *rpc = data;
+    AppController *c = rpc->job->controller;
+    if (!current(c, rpc->job->fence, FALSE) || !c->client || c->state != APP_READY ||
+        !app_controller_uses_outbox(c)) {
+        outbox_rpc_settle(rpc, NULL, TRUE);
+        return G_SOURCE_REMOVE;
+    }
+    metiq_client_call_async(c->client, rpc->job->fence.generation, rpc->method, rpc->params,
+        c->connection, outbox_rpc_result, rpc);
+    return G_SOURCE_REMOVE;
+}
+
+static json_t *outbox_rpc(const char *method, json_t *params, gboolean *not_written, gpointer data)
+{
+    OutboxJob *job = data;
+    OutboxRPC rpc = {.job = job, .method = method, .params = params};
+    g_mutex_init(&rpc.mutex);
+    g_cond_init(&rpc.ready);
+    GSource *source = g_idle_source_new();
+    g_source_set_callback(source, outbox_rpc_main, &rpc, NULL);
+    g_source_attach(source, job->main);
+    g_source_unref(source);
+    g_mutex_lock(&rpc.mutex);
+    while (!rpc.done) g_cond_wait(&rpc.ready, &rpc.mutex);
+    g_mutex_unlock(&rpc.mutex);
+    g_cond_clear(&rpc.ready);
+    g_mutex_clear(&rpc.mutex);
+    *not_written = rpc.not_written;
+    return rpc.reply;
+}
+
+static void outbox_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointer data, GCancellable *cancel G_GNUC_UNUSED)
+{
+    OutboxJob *job = data;
+    if (job->purge) {
+        g_task_return_int(task, metiq_storage_purge(job->profile, NULL));
+        return;
+    }
+    MetiqDesktopStore *store = NULL;
+    int rc = metiq_storage_open(job->profile, job->device, NULL, &store);
+    MetiqCacheBinding binding = {app_string(job->profile, "id"), app_string(job->profile, "credential_ref"),
+        job->device, "operator"};
+    if (!rc && job->text) {
+        g_autofree char *id = NULL;
+        g_autoptr(json_t) body = json_pack("{s:s,s:s}", "sessionKey", job->session, "text", job->text);
+        g_autofree char *payload = body ? json_dumps(body, JSON_COMPACT) : NULL;
+        rc = metiq_desktop_store_enqueue_text(store, &binding, job->session, FALSE, TRUE,
+            g_get_real_time() / 1000, payload, &id);
+        job->committed = rc == SQLITE_OK;
+        metiq_desktop_store_close(&store);
+        g_task_return_int(task, rc);
+        return;
+    }
+    g_autoptr(GPtrArray) rows = NULL;
+    if (!rc) rc = metiq_desktop_store_outbox_rows(store, &binding, &rows);
+    if (!rc) {
+        g_autoptr(GHashTable) idle = g_hash_table_new(g_str_hash, g_str_equal);
+        g_autoptr(GHashTable) checked = g_hash_table_new(g_str_hash, g_str_equal);
+        for (guint i = 0; i < rows->len; i++) {
+            MetiqOutboxRow *row = rows->pdata[i];
+            if (strcmp(row->state, "queued") || !g_hash_table_add(checked, row->session)) continue;
+            gboolean not_written = FALSE;
+            g_autoptr(json_t) params = json_pack("{s:s}", "sessionKey", row->session);
+            g_autoptr(json_t) history = outbox_rpc("chat.history", params, &not_written, job);
+            if (!g_strcmp0(app_string(history, "cachePolicy"), "allowed") &&
+                !json_is_object(json_object_get(history, "inFlightRun"))) g_hash_table_add(idle, row->session);
+        }
+        rc = metiq_outbox_drain(store, &binding, idle, job->reconcile, outbox_rpc, job);
+    }
+    metiq_desktop_store_close(&store);
+    g_task_return_int(task, rc);
+}
+
+static void outbox_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer data)
+{
+    AppController *c = data;
+    OutboxJob *job = g_task_get_task_data(G_TASK(res));
+    int rc = g_task_propagate_int(G_TASK(res), NULL);
+    c->outbox_running = FALSE;
+    if (job->committed && current(c, job->fence, TRUE)) change(c, APP_OUTBOX_COMMITTED, job->text);
+    if (rc && !c->quitting) change(c, APP_NOTICE, job->committed ?
+        "Message saved, but delivery was not confirmed" : job->purge ?
+        "Could not finish clearing offline storage" : "Could not update offline storage");
+    if (!c->quitting) change(c, APP_CHAT, NULL);
+    if (c->outbox_dirty || job->committed) {
+        gboolean reconcile = c->outbox_reconcile;
+        c->outbox_dirty = c->outbox_reconcile = FALSE;
+        start_outbox(c, NULL, reconcile, FALSE);
+    }
+    c->pending--;
+    delete_when_drained(c);
+    finished(c);
+}
+
+static void start_outbox(AppController *c, const char *text, gboolean reconcile, gboolean purge)
+{
+    if (c->quitting || (!purge && (c->state != APP_READY || !c->sessions_reconciled ||
+        !app_controller_uses_outbox(c) || !c->client))) return;
+    if (c->outbox_running) {
+        if (!text) { c->outbox_dirty = TRUE; c->outbox_reconcile |= reconcile; }
+        return;
+    }
+    const char *device = c->client ? metiq_client_paired_device_id(c->client) : NULL;
+    if (!purge && !device) return;
+    OutboxJob *job = g_new0(OutboxJob, 1);
+    *job = (OutboxJob){.controller = c, .fence = c->fence, .profile = json_incref(c->profile),
+        .main = g_main_context_ref_thread_default(), .device = g_strdup(device),
+        .session = g_strdup(c->session), .text = g_strdup(text), .reconcile = reconcile, .purge = purge};
+    c->outbox_running = TRUE;
+    c->pending++;
+    g_autoptr(GTask) task = g_task_new(NULL, NULL, outbox_done, c);
+    g_task_set_task_data(task, job, outbox_job_free);
+    g_task_run_in_thread(task, outbox_worker);
+    change(c, APP_CHAT, NULL);
+}
+
+void app_controller_set_offline_storage(AppController *c, gboolean enabled)
+{
+    if (!c || c->quitting) return;
+    if (c->outbox_running) {
+        change(c, APP_NOTICE, "Wait for the outbox operation to finish");
+        return;
+    }
+    if (!metiq_storage_set_choice(c->profile, enabled)) {
+        change(c, APP_NOTICE, "Could not save the offline storage setting");
+        return;
+    }
+    start_outbox(c, NULL, enabled, !enabled);
+    change(c, APP_CHAT, NULL);
+}
+
 static void error_state(AppController *c, const GError *e)
 {
     if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_UNPAIRED))
@@ -345,6 +564,10 @@ static void wire_reply(json_t *reply, const GError *error, gpointer data)
                 r->value = payload ? prompt_rows(op == APPROVALS ? payload : json_object_get(payload, "questions")) : NULL;
             else
                 r->value = json_incref(payload);
+            if (op == SESSIONS && payload) {
+                c->sessions_reconciled = TRUE;
+                start_outbox(c, NULL, TRUE, FALSE);
+            }
             change(c, changes[op], payload ? NULL : "Could not refresh this view");
         }
     } else if (op == ISSUE) {
@@ -523,6 +746,11 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
     const char *name = app_string(event, "event");
     const json_t *p = json_object_get(event, "payload");
     if (!name) return;
+    if (!strcmp(name, "chat")) {
+        const char *terminal = app_string(p, "state");
+        if (!g_strcmp0(terminal, "final") || !g_strcmp0(terminal, "aborted") || !g_strcmp0(terminal, "error"))
+            start_outbox(c, NULL, FALSE, FALSE);
+    }
     if (!strcmp(name, "chat") && c->session && !g_strcmp0(c->session, app_string(p, "sessionKey"))) {
         const char *run = app_string(p, "runId");
         if (!run || (c->accepted && g_strcmp0(c->accepted, run)) ||
@@ -666,6 +894,12 @@ static void opened(GObject *source, GAsyncResult *res, gpointer data)
                 retire_client(c, FALSE, NULL);
                 state(c, APP_FAILED, "Device token stored, but the profile could not be saved. Check profile storage and revoke the unused device on the daemon before pairing again.");
             } else {
+                if (c->storage_choice_pending) {
+                    if (!metiq_storage_set_choice(c->profile, c->storage_choice))
+                        change(c, APP_NOTICE, "Could not save the offline storage setting");
+                    else if (!c->storage_choice) start_outbox(c, NULL, FALSE, TRUE);
+                    c->storage_choice_pending = FALSE;
+                }
                 if (c->pairing_store) change(c, APP_PAIRED, NULL);
                 c->pairing_store = NULL;
                 retire_client(c, TRUE, NULL);
@@ -854,6 +1088,11 @@ void app_controller_select(AppController *c, const char *session)
 
 void app_controller_send(AppController *c, const char *message)
 {
+    if (app_controller_uses_outbox(c)) {
+        if (message && *message && app_controller_can_queue(c))
+            start_outbox(c, message, FALSE, FALSE);
+        return;
+    }
     if (c->quitting || c->state != APP_READY || !c->session || !message || !*message ||
         app_controller_busy(c) || !app_controller_allows(c, "agent")) return;
     c->submitting = TRUE;

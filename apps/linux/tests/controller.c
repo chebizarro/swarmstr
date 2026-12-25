@@ -306,9 +306,17 @@ static void connections_event_refresh(void)
     shutdown_and_free(c, &f);
 }
 
+static void OutboxOlderDaemonUsesLegacyComposer(void)
+{
+    g_assert_false(app_outbox_supported(TRUE, FALSE, TRUE));
+    g_assert_false(app_outbox_supported(FALSE, TRUE, TRUE));
+    g_assert_true(app_outbox_supported(TRUE, TRUE, TRUE));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/controller/OutboxOlderDaemonUsesLegacyComposer", OutboxOlderDaemonUsesLegacyComposer);
     g_test_add_func("/app/selection-fence", selection_fence);
     g_test_add_func("/app/approval-restart", approval_restart);
     g_test_add_func("/app/questions-restart", questions_restart);
