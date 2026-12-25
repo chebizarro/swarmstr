@@ -1,0 +1,8 @@
+{"generation":1,"id":"rpc-001","method":"sessions.steerTarget","op":"expect","params":{"sessionKey":"logical"},"side":"server"}
+{"generation":1,"id":"rpc-001","op":"reply","payload":{"target":{"runId":"live-run","sessionId":"physical"}},"side":"server"}
+{"generation":1,"id":"rpc-002","method":"sessions.steerActive","op":"expect","params":{"idempotencyKey":"input","message":"steer this turn","runId":"live-run","sessionId":"physical","sessionKey":"logical"},"side":"server"}
+{"generation":1,"id":"rpc-002","op":"reply","payload":{"inputId":"input","receiptPersisted":true,"runId":"live-run","status":"accepted"},"side":"server"}
+{"generation":1,"id":"rpc-003","method":"chat.steerNow","op":"expect","params":{"sessionKey":"logical","sessionId":"physical","runId":"input","retryQueued":true},"side":"server"}
+{"generation":1,"id":"rpc-003","op":"reply","payload":{"status":"accepted"},"side":"server"}
+{"generation":1,"id":"rpc-004","method":"chat.steerNow","op":"expect","params":{"sessionKey":"logical","sessionId":"stale","runId":"input","retryQueued":true},"side":"server"}
+{"error":"INVALID_REQUEST","generation":1,"id":"rpc-004","op":"reply","side":"server"}

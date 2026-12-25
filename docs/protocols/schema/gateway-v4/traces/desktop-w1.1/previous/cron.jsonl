@@ -1,0 +1,4 @@
+{"generation":1,"id":"rpc-001","method":"cron.history","op":"expect","params":{"id":"job","limit":1,"runId":"cron-run-1798161697727433000"},"side":"server"}
+{"generation":1,"id":"rpc-001","op":"reply","payload":{"messages":[{"content":"exact input","role":"user","timestamp":1798161697000}],"nextCursor":"WyI4YTE4NDU4YTA1Yjc0ZmU2N2M1OWVkYjkxNGI1NzFmNTUzYWEzOWEzY2E0Y2Y0MTRjMjFlNmIwNjdmNzdjOGRiIiwxXQ"},"side":"server"}
+{"generation":1,"id":"rpc-002","method":"cron.history","op":"expect","params":{"cursor":"WyI4YTE4NDU4YTA1Yjc0ZmU2N2M1OWVkYjkxNGI1NzFmNTUzYWEzOWEzY2E0Y2Y0MTRjMjFlNmIwNjdmNzdjOGRiIiwxXQ","id":"job","limit":1,"runId":"cron-run-1798161697727433000"},"side":"server"}
+{"generation":1,"id":"rpc-002","op":"reply","payload":{"messages":[{"content":"exact output","role":"assistant","timestamp":1798161697000}]},"side":"server"}

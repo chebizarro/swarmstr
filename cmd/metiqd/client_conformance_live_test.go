@@ -129,6 +129,16 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}
 	cfg := liveHarnessConfigJSONWithApprovals(relay.URL(), "lmstudio/contract-test", filepath.Join(root, "workspace"), true, deviceID, nil, []string{"my_identity"})
 	cfg = strings.Replace(cfg, "http://localhost:1234/v1", provider.URL+"/v1", 1)
+	capture := newDesktopCapture(t, root, provider.URL, relay.URL())
+	if capture != nil {
+		skillDir := filepath.Join(root, "home", ".metiq", "skills", "desktop-fixture")
+		if err := os.MkdirAll(skillDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(desktopSkill), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +220,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		return
 	}
 	grants := []string{protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite, protocol.MethodScopeOperatorApprovals}
+	if capture != nil {
+		grants = append(grants, protocol.MethodScopeOperatorQuestions, protocol.MethodScopeOperatorPairing)
+	}
 	dial := func(creds metiqclient.Credentials, scopes []string, store func(context.Context, string) error, versions ...[2]int) *metiqclient.Client {
 		t.Helper()
 		minProtocol, maxProtocol := 4, 4
@@ -236,6 +249,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		out, err := c.Call(ctx, method, raw)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if capture != nil && c.Features().Protocol == 4 {
+			capture.record(method, raw, out, nil)
 		}
 		return out
 	}
@@ -291,6 +307,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		return sub
 	}
 	events := subscribe(c)
+	if capture != nil {
+		call(issuer, "sessions.create", map[string]any{"key": "contract-live", "label": "Capture conversation"})
+	}
 	var accepted struct {
 		RunID string `json:"run_id"`
 	}
@@ -308,6 +327,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 				continue
 			}
 			validate("Chat", ev.Payload)
+			if capture != nil {
+				capture.event(ev.Name, ev.Payload)
+			}
 			chat, err := metiqclient.DecodeChatEvent(ev)
 			if err != nil {
 				t.Fatal(err)
@@ -315,6 +337,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			if chat.RunID == accepted.RunID {
 				preview.Apply(chat)
 				if chat.State == "delta" && preview.Text == "contract " {
+					if capture != nil {
+						call(c, "chat.history", map[string]any{"sessionKey": "contract-live"})
+					}
 					releaseSSE()
 				}
 			}
@@ -324,6 +349,17 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}
 	if preview.Last.State != "final" || preview.Text != "contract ok" {
 		t.Fatalf("unexpected chat preview %+v", preview)
+	}
+	if capture != nil {
+		var history struct {
+			OlderCursor string `json:"olderCursor"`
+		}
+		if err := json.Unmarshal(call(c, "chat.history", map[string]any{"sessionKey": "contract-live", "limit": 1}), &history); err != nil {
+			t.Fatal(err)
+		}
+		if history.OlderCursor != "" {
+			call(c, "chat.history", map[string]any{"sessionKey": "contract-live", "beforeCursor": history.OlderCursor, "limit": 1})
+		}
 	}
 	c.Close()
 	var requested struct{ ID string }
@@ -351,6 +387,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			t.Fatalf("missing resolve event: %s", ev.Name)
 		}
 		validate("ApprovalResolved", ev.Payload)
+		if capture != nil {
+			capture.event(ev.Name, ev.Payload)
+		}
 		var p struct{ ID, Decision string }
 		if err := json.Unmarshal(ev.Payload, &p); err != nil || p.ID != approval || p.Decision != "deny" {
 			t.Fatalf("wrong resolve event: %s", ev.Payload)
@@ -364,4 +403,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		t.Fatal("daemon no longer negotiates legacy CLI v3")
 	}
 	validate("SessionsListResult", call(legacy, "sessions.list", map[string]any{"limit": 10}))
+	if capture != nil {
+		runDesktopCapture(ctx, capture, issuer, c, func() *metiqclient.Client {
+			return dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+		}, provider.URL, filepath.Join(root, "workspace"), deviceID)
+	}
 }
