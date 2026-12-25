@@ -254,6 +254,7 @@ public sealed class DesktopStorageLifecycle
                 var reply = owner.CallAsync(method, parameters, cancel).GetAwaiter().GetResult();
                 return new(reply.ValueKind == JsonValueKind.Object ? JsonNode.Parse(reply.GetRawText()) as JsonObject : null);
             }
+            catch (GatewayException e) when (e.IsRpcRejection) { return new(null, RpcErrorCode: e.Code); }
             catch (Exception e) when (e is GatewayException or IOException or OperationCanceledException) { return new(null); }
         });
         return Rows(binding);

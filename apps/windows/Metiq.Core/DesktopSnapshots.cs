@@ -125,7 +125,7 @@ public sealed partial class DaemonContext
 
     private Task RefreshSessionsAsync(IOperatorConnection owner) => sessionRead.RefreshAsync(async () =>
     {
-        if (owner != Connection || !owner.Allows("sessions.list")) return;
+        if (Status != "ready" || owner != Connection || !owner.Allows("sessions.list")) return;
         try
         {
             var reply = await owner.CallAsync("sessions.list", new { limit = 100 }, snapshotToken);
@@ -138,6 +138,7 @@ public sealed partial class DaemonContext
             if (Storage?.Enabled == true && owner.PairedDeviceId is { } device) { savedDevice = device; savedSessions = safe; }
             Sessions = reply;
             sessionsSaved = false;
+            sessionsReconciled = true;
             await DrainOutboxAsync(owner, reconcile: true);
         }
         catch (Exception e) when (e is GatewayException or OperationCanceledException) { }
@@ -243,6 +244,7 @@ public sealed partial class DaemonContext
 
     private void ResetSnapshots(bool keepSaved)
     {
+        sessionsReconciled = false;
         if (!keepSaved) { savedDevice = null; savedSessions = default; histories.Clear(); }
         else foreach (var session in histories.Keys.ToArray()) histories[session] = new() { Saved = histories[session].Saved };
         sessionRead = new();

@@ -24,6 +24,19 @@ static const char *field(json_t *value, const char *key)
     return json_string_value(json_object_get(value, key));
 }
 
+static json_t *receipt_payload(json_t *response)
+{
+    return json_is_true(json_object_get(response, "ok")) ? json_object_get(response, "payload") : NULL;
+}
+
+static const char *submit_failure(json_t *response)
+{
+    if (!json_is_false(json_object_get(response, "ok"))) return NULL;
+    const char *code = field(json_object_get(response, "error"), "code");
+    return (!g_strcmp0(code, "INVALID_REQUEST") || !g_strcmp0(code, "NOT_LINKED") ||
+        !g_strcmp0(code, "NOT_PAIRED")) ? code : NULL;
+}
+
 static const char *receipt_state(MetiqOutboxRow *row, json_t *receipt, const char **failure)
 {
     if (g_strcmp0(field(receipt, "clientMessageId"), row->id) ||
@@ -58,7 +71,8 @@ int metiq_outbox_drain(MetiqDesktopStore *s, const MetiqCacheBinding *authentica
         if (g_str_equal(current.state, "ambiguous") && reconcile) {
             json_auto_t *params = json_pack("{s:s}", "clientMessageId", current.id);
             if (!params) return SQLITE_NOMEM;
-            json_auto_t *receipt = call("chat.submitStatus", params, &not_written, user_data);
+            json_auto_t *response = call("chat.submitStatus", params, &not_written, user_data);
+            json_t *receipt = receipt_payload(response);
             const char *failure = NULL, *next = receipt_state(&current, receipt, &failure);
             if (next) {
                 rc = advance(s, authenticated, &current, next, receipt, failure, &changed);
@@ -75,8 +89,11 @@ int metiq_outbox_drain(MetiqDesktopStore *s, const MetiqCacheBinding *authentica
         if (rc) return rc;
         if (!changed) continue;
         current.state = "sending";
-        json_auto_t *receipt = call("chat.submit", params, &not_written, user_data);
-        const char *failure = NULL, *next = receipt_state(&current, receipt, &failure);
+        not_written = FALSE;
+        json_auto_t *response = call("chat.submit", params, &not_written, user_data);
+        json_t *receipt = receipt_payload(response);
+        const char *failure = submit_failure(response);
+        const char *next = failure ? "failed" : receipt_state(&current, receipt, &failure);
         rc = advance(s, authenticated, &current, next ? next : not_written ? "queued" : "ambiguous",
             next ? receipt : NULL, failure, &changed);
         if (rc) return rc;

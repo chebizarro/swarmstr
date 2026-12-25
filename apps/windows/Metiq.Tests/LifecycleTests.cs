@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Threading.Channels;
 using Xunit;
@@ -9,6 +10,77 @@ public sealed class LifecycleTests
     private static NativeProfile Profile() => NativeProfile.Create("ws://127.0.0.1:1338/", false);
     private static TaskCompletionSource Barrier() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static CancellationTokenSource Deadline() => new(TimeSpan.FromSeconds(10));
+
+    [Fact]
+    public async Task SnapshotsWaitForSubscriptionAcknowledgement()
+    {
+        using var deadline = Deadline();
+        var fake = new FakeConnection { Subscribed = Barrier(), SubscriptionAck = Barrier(),
+            History = _ => Task.FromResult(JsonSerializer.SerializeToElement(new { kind = "full", sessionKey = "bound", messages = Array.Empty<object>() })) };
+        var context = new DaemonContext(Profile(), (_, _) => Task.FromResult<IOperatorConnection>(fake));
+        try
+        {
+            context.Start();
+            await fake.Subscribed.Task.WaitAsync(deadline.Token);
+            await context.RefreshSessionsAsync(deadline.Token);
+            await context.RefreshHistoryAsync("bound");
+            Assert.Equal(0, fake.SnapshotReads);
+            fake.SubscriptionAck.SetResult();
+            await Task.WhenAll(fake.SessionsRead.Task, fake.HistoryRead.Task).WaitAsync(deadline.Token);
+        }
+        finally { await context.StopAsync().WaitAsync(deadline.Token); }
+    }
+
+    [Fact]
+    public async Task NoAdvertisedEventsNeverStartsLiveSnapshots()
+    {
+        using var deadline = Deadline();
+        var fake = new FakeConnection { NoEvents = true };
+        var context = new DaemonContext(Profile(), (_, _) => Task.FromResult<IOperatorConnection>(fake));
+        try
+        {
+            context.Start();
+            await fake.Closed.Task.WaitAsync(deadline.Token);
+            Assert.Equal("unsupported", context.Status);
+            Assert.Equal(0, fake.Subscriptions);
+            Assert.Equal(0, fake.SnapshotReads);
+        }
+        finally { await context.StopAsync().WaitAsync(deadline.Token); }
+    }
+
+    [WindowsCacheFact]
+    [SupportedOSPlatform("windows")]
+    public async Task OutboxWaitsForInitialSessions()
+    {
+        using var deadline = Deadline();
+        var profile = Profile();
+        string root = Path.Combine(Path.GetTempPath(), "metiq-sessions-gate-" + Guid.NewGuid());
+        var storage = new DesktopStorageLifecycle(root, profile, new DpapiVault(root));
+        var sessions = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new FakeConnection { PairedDeviceId = "bound-device", SessionsReply = sessions.Task,
+            History = _ => Task.FromResult(JsonSerializer.SerializeToElement(new
+            { kind = "full", sessionKey = "bound", cachePolicy = "allowed", messages = Array.Empty<object>() })) };
+        var context = new DaemonContext(profile, (_, _) => Task.FromResult<IOperatorConnection>(fake), storage: storage);
+        try
+        {
+            await storage.SetEnabledAsync(true);
+            await storage.EnqueueAsync(fake.PairedDeviceId, "bound", "wait for reconciliation");
+            context.Start();
+            await fake.SessionsRead.Task.WaitAsync(deadline.Token);
+            await context.RefreshOutboxAsync().WaitAsync(deadline.Token);
+            Assert.False(fake.HistoryRead.Task.IsCompleted);
+            Assert.False(fake.Submitted.Task.IsCompleted);
+            sessions.SetResult(JsonSerializer.SerializeToElement(new
+            { sessions = new[] { new { key = "bound", cachePolicy = "allowed" } } }));
+            await fake.Submitted.Task.WaitAsync(deadline.Token);
+            Assert.Equal("chat.submit", fake.LastSend);
+        }
+        finally
+        {
+            await context.StopAsync().WaitAsync(deadline.Token);
+            Directory.Delete(root, recursive: true);
+        }
+    }
 
     [Fact]
     public async Task OutboxLegacyComposerActuallyCallsAgent()
@@ -192,8 +264,12 @@ public sealed class LifecycleTests
         private readonly Channel<GatewayEvent> events = Channel.CreateUnbounded<GatewayEvent>();
         private readonly TaskCompletionSource<string> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Closing = Barrier(), Closed = Barrier(), SecondApprovalRead = Barrier();
-        public TaskCompletionSource? Release, Subscribed;
-        public int Subscriptions, EntryWrites;
+        public TaskCompletionSource? Release, Subscribed, SubscriptionAck;
+        public readonly TaskCompletionSource SessionsRead = Barrier(), HistoryRead = Barrier(), Submitted = Barrier();
+        public string? PairedDeviceId { get; init; }
+        public Task<JsonElement>? SessionsReply;
+        public int Subscriptions, EntryWrites, SnapshotReads;
+        public bool NoEvents;
         private int approvals;
         public Func<CancellationToken, Task<JsonElement>>? History;
         public ChannelReader<GatewayEvent> Events => events.Reader;
@@ -202,22 +278,29 @@ public sealed class LifecycleTests
         public string? LastSend, SessionAgent;
         public JsonElement LastSendParams;
         public bool Allows(string method) => !Legacy || method != "chat.submit";
-        public bool SupportsEvent(string name) => true;
+        public bool SupportsEvent(string name) => !NoEvents;
         public Task SubscribeAsync(string[] names, CancellationToken cancel)
         {
             Subscriptions++;
             Subscribed?.SetResult();
-            return Task.CompletedTask;
+            return SubscriptionAck?.Task.WaitAsync(cancel) ?? Task.CompletedTask;
         }
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
-            if (method is "chat.history" or "sessions.list") Assert.True(Subscriptions > 0);
+            if (method is "chat.history" or "sessions.list")
+            {
+                Assert.True(Subscriptions > 0 && SubscriptionAck?.Task.IsCompletedSuccessfully != false);
+                SnapshotReads++;
+                (method == "sessions.list" ? SessionsRead : HistoryRead).TrySetResult();
+            }
             if (method is "sessions.create" or "agent" or "chat.submit" or "tasks.update" or "config.patch" or "exec.approval.resolve") EntryWrites++;
             if (method == "agent" || method == "chat.submit")
             {
                 LastSend = method;
                 LastSendParams = JsonSerializer.SerializeToElement(parameters);
             }
+            if (method == "chat.submit") Submitted.TrySetResult();
+            if (method == "sessions.list" && SessionsReply is not null) return SessionsReply.WaitAsync(cancel);
             if (method == "chat.history") return History!(cancel);
             if (method == "exec.approval.list")
             {

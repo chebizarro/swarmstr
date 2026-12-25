@@ -5,11 +5,22 @@ namespace Metiq;
 
 internal static class SettingsRestartBarrier
 {
-    internal static async Task PauseAndWaitAsync(Action pause, IEnumerable<Task> draining)
+    internal static async Task<bool> RunAsync(Action pause, Func<Task<bool>> preflightAndConfirm,
+        Func<IEnumerable<Task>> draining, Func<Task> request, Func<Task> resume, CancellationToken cancel)
     {
         pause();
-        try { await Task.WhenAll(draining); }
-        catch { /* All admitted work has settled, including failed operations. */ }
+        bool dispatching = false;
+        try
+        {
+            if (!await preflightAndConfirm()) return false;
+            try { await Task.WhenAll(draining()); }
+            catch { /* All admitted work has settled, including failed operations. */ }
+            cancel.ThrowIfCancellationRequested();
+            dispatching = true;
+            await request();
+            return true;
+        }
+        finally { if (!dispatching) await resume(); }
     }
 }
 

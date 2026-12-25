@@ -24,8 +24,8 @@ public sealed class DesktopStoreTests : IDisposable
     private string CacheRoot => Path.Combine(root, "cache");
     private IDesktopCacheVault Vault => new DpapiVault(root).DesktopCacheKeys();
 
-    private DesktopStore Open(bool authenticated = true, int? maxPages = null) =>
-        DesktopStore.Open(CacheRoot, binding, authenticated ? binding : null, true, Vault, maxPages);
+    private DesktopStore Open(bool authenticated = true, int? maxPages = null, long retentionBytes = 100L * 1024 * 1024) =>
+        DesktopStore.Open(CacheRoot, binding, authenticated ? binding : null, true, Vault, maxPages, retentionBytes);
 
     public void Dispose() => Directory.Delete(root, recursive: true);
 
@@ -335,6 +335,35 @@ public sealed class DesktopStoreTests : IDisposable
     }
 
     [WindowsCacheFact]
+    public void OutboxClassifiesRejection()
+    {
+        using var store = Open();
+        var outbox = new DesktopOutbox(store, binding);
+        foreach (var code in new string?[] { "INVALID_REQUEST", "NOT_LINKED", "UNAVAILABLE", null })
+        {
+            var session = code ?? "transport";
+            var id = outbox.Enqueue(session, "hello", null, true);
+            outbox.Drain(binding, new HashSet<string> { session }, false, (method, _) =>
+            {
+                Assert.Equal("chat.submit", method);
+                return new(null, RpcErrorCode: code);
+            });
+            bool failed = code is "INVALID_REQUEST" or "NOT_LINKED";
+            Assert.Equal(failed ? DesktopOutbox.State.Failed : DesktopOutbox.State.Ambiguous,
+                Assert.Single(store.OutboxRows(binding), row => row.Session == session).State);
+            var reason = store.PendingEditTransaction(binding, (db, txn) =>
+            {
+                using var cmd = db.CreateCommand();
+                cmd.Transaction = txn;
+                cmd.CommandText = "SELECT failure_code FROM outbox WHERE message_id=$id AND receipt IS NULL";
+                cmd.Parameters.AddWithValue("$id", id.ToString());
+                return cmd.ExecuteScalar();
+            });
+            Assert.Equal(failed ? (object?)code : DBNull.Value, reason);
+        }
+    }
+
+    [WindowsCacheFact]
     public void OutboxTransitionTable()
     {
         // This test also runs on the native SQLCipher test lane.
@@ -343,6 +372,32 @@ public sealed class DesktopStoreTests : IDisposable
         foreach (var from in Enum.GetValues<DesktopOutbox.State>())
         foreach (var to in Enum.GetValues<DesktopOutbox.State>())
             Assert.Equal((allowed[(int)from] & (1 << (int)to)) != 0, DesktopOutbox.Permits(from, to));
+    }
+
+    [WindowsCacheFact]
+    public void CacheRetentionCountsDiskFiles()
+    {
+        const long cap = 176 * 1024;
+        using var store = Open(retentionBytes: cap);
+        int Execute(string sql) => store.PendingEditTransaction(binding, (db, txn) =>
+        {
+            using var cmd = db.CreateCommand();
+            cmd.Transaction = txn;
+            cmd.CommandText = sql;
+            return Convert.ToInt32(cmd.ExecuteScalar());
+        });
+        Execute("INSERT INTO local_pref VALUES ('draft','keep'); INSERT INTO pending_edit VALUES ('id','task','target','{}','draft',1,1,NULL)");
+        store.EnqueueText(binding, "old", """{"sessionKey":"old","text":"keep"}""", false, true, 1);
+        string body = JsonSerializer.Serialize(new { source = "session", projection = new[] { new string('x', 64 * 1024) } });
+        store.Snapshot(binding, DesktopSnapshotKind.History, "old", false, true, 1, body);
+        store.Snapshot(binding, DesktopSnapshotKind.History, "new", false, true, 2, body);
+        long[] sizes = new[] { "cache.db", "cache.db-wal", "cache.db-shm" }
+            .Select(name => new FileInfo(Path.Combine(CacheRoot, binding.Slot, name)).Length).ToArray();
+        Assert.True(sizes.Sum() <= cap);
+        Assert.Equal(0L, sizes[1]);
+        Assert.Null(store.Snapshot(binding, DesktopSnapshotKind.History, "old", false, true, 3));
+        Assert.Equal(body, store.Snapshot(binding, DesktopSnapshotKind.History, "new", false, true, 4));
+        Assert.Equal(3, Execute("SELECT (SELECT count(*) FROM local_pref)+(SELECT count(*) FROM pending_edit)+(SELECT count(*) FROM outbox)"));
     }
 
     [WindowsCacheFact]

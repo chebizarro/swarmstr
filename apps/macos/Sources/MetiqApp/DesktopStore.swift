@@ -36,18 +36,21 @@ actor DesktopStore {
     private let vault: any DesktopCacheVault
     private let directory: URL
     private var queue: DatabaseQueue?
+    private let retentionBytes: Int64
 
     private init(_ namespace: DesktopCacheNamespace, _ vault: any DesktopCacheVault,
-                 _ directory: URL, _ queue: DatabaseQueue) {
+                 _ directory: URL, _ queue: DatabaseQueue, _ retentionBytes: Int64) {
         self.namespace = namespace
         self.vault = vault
         self.directory = directory
         self.queue = queue
+        self.retentionBytes = retentionBytes
     }
 
     /// A nil authenticated binding is an offline reopen, never permission to initialize.
     static func open(root: URL, namespace: DesktopCacheNamespace, authenticated: DesktopCacheNamespace?,
-                     enabled: Bool, vault: any DesktopCacheVault, maxPages: Int? = nil) async throws -> DesktopStore {
+                     enabled: Bool, vault: any DesktopCacheVault, maxPages: Int? = nil,
+                     retentionBytes: Int64 = 100 * 1024 * 1024) async throws -> DesktopStore {
         guard enabled, namespace.valid, authenticated == nil || authenticated == namespace else { throw Failure.policy }
         try await DatabaseQueue().read { try checkCipher($0) }
         let fm = FileManager.default
@@ -87,7 +90,7 @@ actor DesktopStore {
             else if version != 1 { throw Failure.schema }
             if let maxPages, maxPages > 0 { try db.execute(sql: "PRAGMA max_page_count=\(maxPages)") }
         }
-        return DesktopStore(namespace, vault, directory, queue)
+        return DesktopStore(namespace, vault, directory, queue, retentionBytes)
     }
 
     private static func checkCipher(_ db: Database) throws {
@@ -221,13 +224,17 @@ actor DesktopStore {
         guard binding == namespace, !incognito, now >= 0, kind != .history || (cacheAllowed && !lookup.isEmpty) else { throw Failure.policy }
         guard let queue else { throw Failure.closed }
         let key = kind == .history ? lookup : ""
-        try await queue.write { db in
-            try db.execute(sql: """
+        try await queue.writeWithoutTransaction { [directory, retentionBytes] db in
+            try db.inTransaction {
+                try db.execute(sql: """
                 INSERT INTO snapshot VALUES (?,?,?,?,?,?)
                 ON CONFLICT(kind,lookup) DO UPDATE SET body=excluded.body,
                     fetched_ms=excluded.fetched_ms,last_read_ms=excluded.last_read_ms
                 """, arguments: [kind.rawValue, key, UUID().uuidString, displayJSON, now, now])
-            try Self.prune(db, now: now)
+                try Self.prune(db, now: now)
+                return .commit
+            }
+            try Self.pruneDisk(db, directory: directory, limit: retentionBytes)
         }
     }
 
@@ -236,10 +243,14 @@ actor DesktopStore {
         guard binding == namespace, !incognito, now >= 0, kind != .history || (cacheAllowed && !lookup.isEmpty) else { throw Failure.policy }
         guard let queue else { throw Failure.closed }
         let key = kind == .history ? lookup : ""
-        return try await queue.write { db in
-            try Self.prune(db, now: now)
-            try db.execute(sql: "UPDATE snapshot SET last_read_ms=? WHERE kind=? AND lookup=?",
-                           arguments: [now, kind.rawValue, key])
+        return try await queue.writeWithoutTransaction { [directory, retentionBytes] db in
+            try db.inTransaction {
+                try Self.prune(db, now: now)
+                try db.execute(sql: "UPDATE snapshot SET last_read_ms=? WHERE kind=? AND lookup=?",
+                               arguments: [now, kind.rawValue, key])
+                return .commit
+            }
+            try Self.pruneDisk(db, directory: directory, limit: retentionBytes)
             return try String.fetchOne(db, sql: "SELECT body FROM snapshot WHERE kind=? AND lookup=?",
                                        arguments: [kind.rawValue, key])
         }
@@ -261,13 +272,32 @@ actor DesktopStore {
         }
     }
 
+    private static func pruneDisk(_ db: Database, directory: URL, limit: Int64) throws {
+        func overBudget() throws -> Bool {
+            var bytes: Int64 = 0
+            for name in ["cache.db", "cache.db-wal", "cache.db-shm"] {
+                do {
+                    let attributes = try FileManager.default.attributesOfItem(atPath: directory.appending(path: name).path)
+                    bytes += (attributes[.size] as? NSNumber)?.int64Value ?? 0
+                } catch let error as NSError where name != "cache.db" && error.domain == NSCocoaErrorDomain &&
+                    error.code == NSFileReadNoSuchFileError { continue }
+            }
+            return bytes > limit
+        }
+        guard try overBudget() else { return }
+        try db.checkpoint(.truncate)
+        while try overBudget() {
+            try db.execute(sql: "VACUUM")
+            try db.checkpoint(.truncate)
+            guard try overBudget() else { return }
+            try db.execute(sql: "DELETE FROM snapshot WHERE row_id=(SELECT row_id FROM snapshot ORDER BY last_read_ms, row_id LIMIT 1)")
+            if db.changesCount == 0 { return }
+        }
+    }
+
     private static func prune(_ db: Database, now: Int64) throws {
         try db.execute(sql: """
-            DELETE FROM snapshot WHERE last_read_ms <= ? OR row_id IN (
-                SELECT row_id FROM (
-                    SELECT row_id, sum(length(CAST(body AS BLOB))) OVER (
-                        ORDER BY last_read_ms DESC, row_id) AS bytes FROM snapshot)
-                WHERE bytes > 104857600);
+            DELETE FROM snapshot WHERE last_read_ms <= ?;
             DELETE FROM outbox WHERE state='acknowledged' AND body IS NULL AND updated_ms <= ?;
             """, arguments: [now - 30 * 86_400_000, now - 7 * 86_400_000])
     }

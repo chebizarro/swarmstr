@@ -8,6 +8,8 @@ import Testing
 actor FakeConnection: OperatorConnection {
     nonisolated let generation = UUID()
     nonisolated let grant: GatewayGrant
+    nonisolated let pairedDeviceID: String?
+    private let sessionGate: AsyncStream<Void>?
     private let stream = AsyncThrowingStream<GatewayEvent, any Error>.makeStream()
     private var subscribedNames: Set<String> = []
     private(set) var subscribeCount = 0
@@ -27,12 +29,16 @@ actor FakeConnection: OperatorConnection {
     private var questions: [JSONValue] = []
     private let calls = AsyncStream<String>.makeStream()
 
-    init(approvals: [JSONValue] = [], version: String = "0.1.0-alpha.11", scopes: String = "operator.admin", historyMarker: String? = nil, sessionRows: [JSONValue] = [], toolEvents: Bool = false) throws {
+    init(approvals: [JSONValue] = [], version: String = "0.1.0-alpha.11", scopes: String = "operator.admin", historyMarker: String? = nil, sessionRows: [JSONValue] = [], toolEvents: Bool = false,
+         pairedDeviceID: String? = nil, sessionGate: AsyncStream<Void>? = nil) throws {
+        self.pairedDeviceID = pairedDeviceID
+        self.sessionGate = sessionGate
+        let outboxMethods = pairedDeviceID == nil ? "" : #", "chat.submit", "chat.submitStatus""#
         let toolNames = toolEvents ? #", "tool.start", "tool.progress", "tool.result", "tool.error""# : ""
         self.sessionRows = sessionRows
         pending = approvals
         self.historyMarker = historyMarker
-        grant = try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: Data(#"{"type":"hello-ok","protocol":4,"server":{"connId":"fake","version":"\#(version)"},"auth":{"role":"operator","scopes":["\#(scopes)"]},"features":{"methods":["agent","sessions.list","events.subscribe","chat.history","exec.approval.list","exec.approval.resolve","question.get","question.list","question.resolve","chat.abort","tasks.list","tasks.get"],"events":["sessions.changed","task","chat","exec.approval.requested","exec.approval.resolved","question.requested","question.resolved"\#(toolNames)],"methodDescriptors":[{"name":"agent","scope":"operator.write"},{"name":"question.get","scope":"operator.questions"},{"name":"question.list","scope":"operator.questions"},{"name":"question.resolve","scope":"operator.questions"}]}}"#.utf8)))
+        grant = try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: Data(#"{"type":"hello-ok","protocol":4,"server":{"connId":"fake","version":"\#(version)"},"auth":{"role":"operator","scopes":["\#(scopes)"]},"features":{"methods":["agent","sessions.list","events.subscribe","chat.history","exec.approval.list","exec.approval.resolve","question.get","question.list","question.resolve","chat.abort","tasks.list","tasks.get"\#(outboxMethods)],"events":["sessions.changed","task","chat","exec.approval.requested","exec.approval.resolved","question.requested","question.resolved"\#(toolNames)],"methodDescriptors":[{"name":"agent","scope":"operator.write"},{"name":"question.get","scope":"operator.questions"},{"name":"question.list","scope":"operator.questions"},{"name":"question.resolve","scope":"operator.questions"}]}}"#.utf8)))
     }
 
     func subscribe(_ names: [String], buffer: Int) async throws -> AsyncThrowingStream<GatewayEvent, any Error> {
@@ -74,7 +80,20 @@ actor FakeConnection: OperatorConnection {
             questions = []
             calls.continuation.yield("answer")
             return .object(["status": .string("answered")])
-        case "sessions.list": return .object(["sessions": .array(sessionRows)])
+        case "sessions.list":
+            if let sessionGate {
+                calls.continuation.yield("sessions-blocked")
+                for await _ in sessionGate { break }
+            }
+            return .object(["sessions": .array(sessionRows)])
+        case "chat.history" where pairedDeviceID != nil:
+            historyCalls += 1
+            return .object(["cachePolicy": .string("allowed"), "messages": .array([])])
+        case "chat.submit" where pairedDeviceID != nil:
+            writes.append(method)
+            calls.continuation.yield(method)
+            return .object(["clientMessageId": params?["clientMessageId"] ?? .null,
+                            "sessionKey": params?["sessionKey"] ?? .null, "state": .string("accepted"), "runId": .string("run")])
         case "agent":
             writes.append(method)
             lastAgentRequest = params

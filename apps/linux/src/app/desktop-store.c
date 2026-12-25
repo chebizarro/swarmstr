@@ -10,6 +10,7 @@
 struct MetiqDesktopStore {
     sqlite3 *db;
     char *directory, *path, *slot, *collection;
+    guint64 retention_bytes;
 };
 
 static const SecretSchema key_schema = {
@@ -240,12 +241,48 @@ int metiq_desktop_store_purge_binding(const char *root, const MetiqCacheBinding 
     return rc;
 }
 
+void metiq_desktop_store_set_retention_bytes(MetiqDesktopStore *s, guint64 bytes)
+{
+    s->retention_bytes = bytes;
+}
+
+static int over_budget(MetiqDesktopStore *s, gboolean *over)
+{
+    guint64 total = 0;
+    const char *suffixes[] = {"", "-wal", "-shm"};
+    for (guint i = 0; i < G_N_ELEMENTS(suffixes); i++) {
+        g_autofree char *path = g_strconcat(s->path, suffixes[i], NULL);
+        GStatBuf st;
+        if (!g_stat(path, &st)) total += st.st_size;
+        else if (i == 0 || errno != ENOENT) return SQLITE_IOERR_FSTAT;
+    }
+    *over = total > (s->retention_bytes ? s->retention_bytes : 100u * 1024 * 1024);
+    return SQLITE_OK;
+}
+
+/* Only run outside the snapshot transaction, on the serial store owner. */
+static int prune_disk(MetiqDesktopStore *s)
+{
+    gboolean over;
+    int rc = over_budget(s, &over);
+    if (rc || !over) return rc;
+    rc = sqlite3_wal_checkpoint_v2(s->db, "main", SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
+    if (rc || (rc = over_budget(s, &over)) || !over) return rc;
+    do {
+        /* Reclaim free pages, including old v1 databases without auto_vacuum. */
+        rc = sqlite3_exec(s->db, "VACUUM", NULL, NULL, NULL);
+        if (!rc) rc = sqlite3_wal_checkpoint_v2(s->db, "main", SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
+        if (rc || (rc = over_budget(s, &over)) || !over) return rc;
+        rc = sqlite3_exec(s->db, "DELETE FROM snapshot WHERE row_id=(SELECT row_id FROM snapshot "
+            "ORDER BY last_read_ms, row_id LIMIT 1)", NULL, NULL, NULL);
+        if (rc || !sqlite3_changes(s->db)) return rc;
+    } while (TRUE);
+}
+
 static int prune(sqlite3 *db, gint64 now)
 {
     char *sql = sqlite3_mprintf(
-        "DELETE FROM snapshot WHERE last_read_ms <= %lld OR row_id IN ("
-        "SELECT row_id FROM (SELECT row_id, sum(length(CAST(body AS BLOB))) OVER "
-        "(ORDER BY last_read_ms DESC,row_id) AS bytes FROM snapshot) WHERE bytes > 104857600);"
+        "DELETE FROM snapshot WHERE last_read_ms <= %lld;"
         "DELETE FROM outbox WHERE state='acknowledged' AND body IS NULL AND updated_ms <= %lld;",
         (long long)(now - 2592000000LL), (long long)(now - 604800000LL));
     if (!sql) return SQLITE_NOMEM;
@@ -282,29 +319,32 @@ int metiq_desktop_store_snapshot(MetiqDesktopStore *s, const MetiqCacheBinding *
     const char *sql = display_json ?
         "INSERT INTO snapshot VALUES (?1,?2,?4,?5,?3,?3) ON CONFLICT(kind,lookup) DO UPDATE SET "
         "body=excluded.body,fetched_ms=excluded.fetched_ms,last_read_ms=excluded.last_read_ms" :
-        "UPDATE snapshot SET last_read_ms=?3 WHERE kind=?1 AND lookup=?2 RETURNING body";
+        "UPDATE snapshot SET last_read_ms=?3 WHERE kind=?1 AND lookup=?2";
     if (!rc) rc = sqlite3_prepare_v2(s->db, sql, -1, &stmt, NULL);
     if (!rc) rc = sqlite3_bind_text(stmt, 1, kinds[kind], -1, SQLITE_STATIC);
     if (!rc) rc = sqlite3_bind_text(stmt, 2, kind == METIQ_CACHE_HISTORY ? lookup : "", -1, SQLITE_STATIC);
     if (!rc) rc = sqlite3_bind_int64(stmt, 3, now);
     g_autofree char *id = display_json ? g_uuid_string_random() : NULL;
-    g_autofree char *body = NULL;
     if (!rc && display_json) rc = sqlite3_bind_text(stmt, 4, id, -1, SQLITE_STATIC);
     if (!rc && display_json) rc = sqlite3_bind_text(stmt, 5, display_json, -1, SQLITE_STATIC);
     if (!rc) {
         rc = sqlite3_step(stmt);
-        if (rc == SQLITE_ROW && !display_json) {
-            body = g_strdup((const char *)sqlite3_column_text(stmt, 0));
-            rc = sqlite3_step(stmt);
-        }
         if (rc == SQLITE_DONE) rc = SQLITE_OK;
     }
     sqlite3_finalize(stmt);
     if (!rc && display_json) rc = prune(s->db, now);
     if (!rc) rc = sqlite3_exec(s->db, "COMMIT", NULL, NULL, NULL);
     if (rc) sqlite3_exec(s->db, "ROLLBACK", NULL, NULL, NULL);
-    else if (result) *result = g_steal_pointer(&body);
-    return rc;
+    else rc = prune_disk(s);
+    if (rc || display_json) return rc;
+    stmt = NULL;
+    rc = sqlite3_prepare_v2(s->db, "SELECT body FROM snapshot WHERE kind=?1 AND lookup=?2", -1, &stmt, NULL);
+    if (!rc) rc = sqlite3_bind_text(stmt, 1, kinds[kind], -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_text(stmt, 2, kind == METIQ_CACHE_HISTORY ? lookup : "", -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) *result = g_strdup((const char *)sqlite3_column_text(stmt, 0));
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE || rc == SQLITE_ROW ? SQLITE_OK : rc;
 }
 
 

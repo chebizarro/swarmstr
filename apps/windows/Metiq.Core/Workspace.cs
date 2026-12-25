@@ -290,32 +290,46 @@ public sealed partial class DaemonContext
     public bool ConfigRestartPending { get; set; }
     public long ConfigRevision { get; private set; }
 
-    public async Task RestartAfterPreflightAsync(IOperatorConnection owner, CancellationToken cancel)
+    public Task<bool> RestartAsync(IOperatorConnection owner, Func<int, int, Task<bool>> confirm, CancellationToken cancel)
     {
-        if (Connection != owner || Status != "ready" || restartPaused) throw new GatewayException("closed");
-        try
+        bool Current() => Connection == owner && Status == "ready";
+        if (!Current() || restartPaused) throw new GatewayException("closed");
+        async Task Resume()
         {
-            await SettingsRestartBarrier.PauseAndWaitAsync(() => restartPaused = true, draining);
-            if (Connection != owner || Status != "ready" || cancel.IsCancellationRequested)
-            {
-                if (Connection == owner) restartPaused = false;
-                throw new GatewayException("closed");
-            }
-            var reply = await SettingsContract.CallAsync(owner, SettingsOperation.Restart, new { }, cancel);
-            if (reply.At("scheduled").ValueKind != JsonValueKind.True) throw new GatewayException("indeterminate");
-            ConfigRestartPending = false;
-        }
-        catch (GatewayException error) when (Connection == owner && (error.IsPermissionDenial || error.Code is "denied" or "unsupported" or "INVALID_REQUEST" or "UNAVAILABLE"))
-        {
+            if (!Current()) return;
             restartPaused = false;
             await RefreshOutboxAsync();
-            throw;
         }
+        return SettingsRestartBarrier.RunAsync(() => restartPaused = true, async () =>
+        {
+            var reply = await SettingsContract.CallAsync(owner, SettingsOperation.Preflight, new { }, cancel);
+            var running = reply.At("inFlightRuns");
+            var active = reply.At("activeSessions");
+            if (reply.At("ok").ValueKind != JsonValueKind.True ||
+                running.ValueKind != JsonValueKind.Number || !running.TryGetInt32(out int runs) ||
+                active.ValueKind != JsonValueKind.Number || !active.TryGetInt32(out int sessions)) throw new GatewayException("protocol");
+            return Current() && !cancel.IsCancellationRequested && await confirm(runs, sessions);
+        }, () => draining, async () =>
+        {
+            if (!Current()) throw new GatewayException("closed");
+            try
+            {
+                var reply = await SettingsContract.CallAsync(owner, SettingsOperation.Restart, new { }, cancel);
+                if (reply.At("scheduled").ValueKind != JsonValueKind.True) throw new GatewayException("indeterminate");
+                if (Current()) ConfigRestartPending = false;
+            }
+            catch (GatewayException error) when (error.IsPermissionDenial || error.Code is "denied" or "unsupported" or "INVALID_REQUEST" or "UNAVAILABLE")
+            {
+                await Resume();
+                throw;
+            }
+        }, Resume, cancel);
     }
 
     private async Task DrainOutboxAsync(IOperatorConnection owner, bool reconcile, bool explicitSend = false)
     {
-        if ((NavigationOnly && !explicitSend) || restartPaused || !UseOutbox(owner) || owner.PairedDeviceId is null || Connection != owner) return;
+        if ((NavigationOnly && !explicitSend) || restartPaused || !sessionsReconciled || !UseOutbox(owner) ||
+            owner.PairedDeviceId is null || Connection != owner) return;
         var work = Storage!.DrainAsync(owner, reconcile, stop.Token, () => !restartPaused && Connection == owner);
         draining.Add(work);
         try
@@ -338,6 +352,7 @@ public sealed partial class DaemonContext
     public long Generation { get; private set; }
     public IOperatorConnection? Connection { get; private set; }
     internal bool NavigationOnly { get; set; }
+    private bool sessionsReconciled;
     private IOperatorConnection? entrySessionReadOwner;
     public bool EntrySessionReadFinished => Connection is { } current && current == entrySessionReadOwner;
     public JsonElement Sessions { get; private set; }
@@ -489,7 +504,10 @@ public sealed partial class DaemonContext
                 if (showReasoning) events = events.Concat(ReasoningActivity.Events).Distinct().ToArray();
                 var inboxEvents = DesktopInbox.Events(connection).ToHashSet(StringComparer.Ordinal);
                 events = events.Concat(inboxEvents).Distinct().ToArray();
-                if (events.Length > 0) await connection.SubscribeAsync(events, stop.Token);
+                // Like GTK and macOS, do not treat an empty event grant as a
+                // live read-only connection: these projections need invalidations.
+                if (events.Length == 0) throw new GatewayException("unsupported");
+                await connection.SubscribeAsync(events, stop.Token);
                 if (connection.Allows("exec.approval.list") &&
                     events.Contains("exec.approval.requested") && events.Contains("exec.approval.resolved"))
                     await RefreshApprovals(connection);

@@ -7,7 +7,7 @@ internal sealed class DesktopOutbox(DesktopStore store, DesktopCacheBinding bind
 {
     internal enum State { Queued, Sending, Acknowledged, Failed, Ambiguous }
     internal sealed record Row(string Id, string Session, string Body, State State);
-    internal sealed record Reply(JsonObject? Receipt, bool FrameNotWritten = false);
+    internal sealed record Reply(JsonObject? Receipt, bool FrameNotWritten = false, string? RpcErrorCode = null);
     internal delegate Reply Call(string method, JsonObject parameters);
 
     internal static bool Permits(State from, State to) => (from, to) switch
@@ -55,7 +55,9 @@ internal sealed class DesktopOutbox(DesktopStore store, DesktopCacheBinding bind
             // Until a definitive result is committed, recovery treats sending
             // as ambiguous, including when the transport throws.
             var reply = call("chat.submit", parameters);
-            if (Settle(row, reply.Receipt) is null)
+            if (reply.RpcErrorCode is "INVALID_REQUEST" or "NOT_LINKED" or "NOT_PAIRED")
+                store.AdvanceOutbox(binding, row, State.Failed, Now, failure: reply.RpcErrorCode);
+            else if (Settle(row, reply.Receipt) is null)
                 store.AdvanceOutbox(binding, row, reply.FrameNotWritten ? State.Queued : State.Ambiguous, Now);
         }
     }

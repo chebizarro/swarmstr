@@ -343,16 +343,9 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
     }
     private async Task RestartAsync()
     {
-        var preflight = await Call(SettingsOperation.Preflight);
-        if (!preflight.GetProperty("ok").GetBoolean()) throw new GatewayException("protocol");
-        var runs = preflight.GetProperty("inFlightRuns").GetInt32();
-        var sessions = preflight.GetProperty("activeSessions").GetInt32();
-        if (await Confirm("Restart daemon?", $"In-flight runs: {runs}. Active sessions: {sessions}. The outbox will pause before restart.", "Restart"))
-        {
-            await owner!.RestartAfterPreflightAsync(connection!, lifetime.Token);
-            if (Current) status.Text = "Restart requested.";
-        }
-        else if (Current) status.Text = "";
+        var scheduled = await owner!.RestartAsync(connection!, (runs, sessions) => Confirm("Restart daemon?",
+            $"In-flight runs: {runs}. Active sessions: {sessions}. The outbox is paused.", "Restart"), lifetime.Token);
+        if (Current) status.Text = scheduled ? "Restart requested." : "";
     }
     public void Dispose()
     {

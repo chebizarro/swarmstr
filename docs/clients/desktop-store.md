@@ -57,9 +57,12 @@ The body of a snapshot is `{source, projection, checkpoint?}`. The sessions,
 history and tasks projections are arrays capped at 100, 500 per session and
 500 entries, respectively. Non-history kinds have one row per namespace.
 Reads refresh recency; reads and writes evict snapshots unused for 30 days
-or beyond the 100 MiB snapshot-body budget, least recently read first. The
-budget is for retained payload, not filesystem usage (SQLite can reuse free
-pages, and WAL is separate). Acknowledged rows with cleared payload are
+or when the per-binding database, WAL and SHM files together exceed 100 MiB,
+least recently read first. The serial store owner checkpoints and truncates
+WAL before eviction, compacts the database to reclaim free pages, and checks
+actual file lengths again. Only snapshots are evicted for space: if drafts,
+outbox, pending edits and database overhead alone exceed the budget, they
+are retained. Acknowledged rows with cleared payload are
 removed seven days after their update. Outbox inserts are limited to 100
 unresolved rows with at most 16 KiB of UTF-8 text each; they are not evicted to
 make room. A failed commit must not clear the composer.
@@ -80,6 +83,9 @@ first live read. Opening an eligible session displays its saved transcript
 while the live view catches up. Both are marked **Saved / Offline**. The
 operator subscription is established before live reads; a push received
 while a query is running marks it dirty and schedules one follow-up.
+A gateway with no relevant advertised events is unsupported for live
+projections; the client does not bypass subscription with one-off session or
+history reads, and it does not drain the outbox.
 
 Only positively cacheable sessions are written to the session projection.
 Saved transcript rows carry display text and role only, not live previews,

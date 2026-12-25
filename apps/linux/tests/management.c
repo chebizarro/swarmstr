@@ -211,10 +211,19 @@ static void deferred_restart_pauses_outbox(void)
 {
     AppRestartBarrier gate = {0};
     guint calls = 0;
-    g_assert_true(app_restart_barrier_begin(&gate, TRUE, restart_ready, &calls));
-    g_assert_true(gate.paused);
+    g_assert_true(app_restart_barrier_pause(&gate));
+    g_assert_true(gate.paused); /* Preflight runs while paused, before confirmation. */
+    app_restart_barrier_drained(&gate);
     g_assert_cmpuint(calls, ==, 0);
-    g_assert_false(app_restart_barrier_begin(&gate, TRUE, restart_ready, &calls));
+    g_assert_false(app_restart_barrier_pause(&gate));
+    g_assert_true(app_restart_barrier_cancel(&gate));
+    g_assert_false(gate.paused);
+    g_assert_false(app_restart_barrier_confirm(&gate, FALSE, restart_ready, &calls));
+    g_assert_true(app_restart_barrier_pause(&gate));
+    g_assert_true(app_restart_barrier_confirm(&gate, TRUE, restart_ready, &calls));
+    g_assert_cmpuint(calls, ==, 0);
+    g_assert_false(app_restart_barrier_cancel(&gate));
+    g_assert_false(app_restart_barrier_confirm(&gate, TRUE, restart_ready, &calls));
     app_restart_barrier_drained(&gate);
     g_assert_cmpuint(calls, ==, 1);
     app_restart_barrier_drained(&gate);
