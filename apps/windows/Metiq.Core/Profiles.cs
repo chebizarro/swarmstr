@@ -179,7 +179,7 @@ public interface IDeviceVault
 }
 
 [SupportedOSPlatform("windows")]
-public sealed class DpapiVault : IDeviceVault
+public sealed partial class DpapiVault : IDeviceVault
 {
     private readonly string root;
     public DpapiVault(string appState)

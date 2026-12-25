@@ -1,0 +1,321 @@
+using System.Globalization;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Data.Sqlite;
+
+namespace Metiq;
+
+internal sealed record DesktopCacheBinding(Guid Profile, Guid Credential, string Device, string Role)
+{
+    internal string Slot
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(Device) || Role is not ("operator" or "node"))
+                throw new ArgumentException("Invalid cache binding.");
+            string tuple = string.Concat(new[] { Profile.ToString(), Credential.ToString(), Device, Role }
+                .Select(value => Encoding.UTF8.GetByteCount(value).ToString(CultureInfo.InvariantCulture) + ":" + value));
+            return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(tuple)));
+        }
+    }
+}
+
+internal interface IDesktopCacheVault
+{
+    byte[]? ReadKey(string slot);
+    void CreateKey(string slot, byte[] key);
+    void DeleteKey(string slot);
+}
+
+public sealed partial class DpapiVault
+{
+    internal IDesktopCacheVault DesktopCacheKeys() => new CacheKeys(root);
+
+    private sealed class CacheKeys(string root) : IDesktopCacheVault
+    {
+        private string PathFor(string slot)
+        {
+            if (slot.Length != 64 || !slot.All(char.IsAsciiHexDigit)) throw new ArgumentException("Invalid cache slot.");
+            return Path.Combine(root, "desktop-cache-" + slot + ".dpapi");
+        }
+
+        public byte[]? ReadKey(string slot)
+        {
+            string path = PathFor(slot);
+            try
+            {
+                LocalFiles.RefuseReparsePoint(path);
+                if (new FileInfo(path).Length > 4096) throw new CryptographicException();
+                return ProtectedData.Unprotect(File.ReadAllBytes(path), Encoding.ASCII.GetBytes(slot),
+                    DataProtectionScope.CurrentUser);
+            }
+            catch (FileNotFoundException) { return null; }
+        }
+
+        public void CreateKey(string slot, byte[] key) =>
+            LocalFiles.Write(PathFor(slot), ProtectedData.Protect(key, Encoding.ASCII.GetBytes(slot),
+                DataProtectionScope.CurrentUser), false);
+
+        public void DeleteKey(string slot) => File.Delete(PathFor(slot));
+    }
+}
+
+internal enum DesktopSnapshotKind { Sessions, History, Tasks, Config, ConfigSchema, Agents }
+internal enum DesktopCachePurge { Removal, Replacement, Revocation, IdentityMismatch }
+
+// Synchronous worker API: the non-UI namespace owner serializes calls and retains
+// ownership across ordinary disconnects. No raw connection is exposed to UI code.
+internal sealed class DesktopStore : IDisposable
+{
+    private readonly DesktopCacheBinding binding;
+    private readonly IDesktopCacheVault vault;
+    private readonly string directory;
+    private SqliteConnection? connection;
+    private static readonly Lazy<bool> Provider = new(() =>
+    {
+        SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_sqlcipher());
+        SQLitePCL.raw.FreezeProvider();
+        return true;
+    });
+
+    private DesktopStore(DesktopCacheBinding binding, IDesktopCacheVault vault, string directory, SqliteConnection db)
+    {
+        this.binding = binding;
+        this.vault = vault;
+        this.directory = directory;
+        connection = db;
+    }
+
+    internal static DesktopStore Open(string root, DesktopCacheBinding binding, DesktopCacheBinding? authenticated,
+        bool enabled, IDesktopCacheVault vault, int? maxPages = null)
+    {
+        if (!enabled || (authenticated is not null && authenticated != binding))
+            throw new InvalidOperationException("Cache policy does not authorize this binding.");
+
+        _ = Provider.Value;
+        using (var probe = new SqliteConnection("Data Source=:memory:;Pooling=False"))
+        {
+            probe.Open();
+            CheckCipher(probe);
+        }
+        string slot = binding.Slot;
+        string directory = Path.Combine(root, slot);
+        string path = Path.Combine(directory, "cache.db");
+        bool exists = File.Exists(path);
+        byte[]? key = vault.ReadKey(slot);
+        SqliteConnection? db = null;
+        try
+        {
+            if (exists != (key is not null) || (key is null && authenticated is null))
+                throw new InvalidOperationException("Missing cache key or authenticated initialization.");
+            if (key is null)
+            {
+                LocalFiles.EnsureDirectory(root);
+                Directory.CreateDirectory(directory);
+                LocalFiles.RefuseReparsePoint(directory);
+                key = RandomNumberGenerator.GetBytes(32);
+                vault.CreateKey(slot, key);
+            }
+            else
+            {
+                LocalFiles.RefuseReparsePoint(directory);
+                LocalFiles.RefuseReparsePoint(path);
+            }
+            if (key.Length != 32) throw new CryptographicException("Invalid cache key.");
+
+            db = new SqliteConnection(new SqliteConnectionStringBuilder {
+                DataSource = path, Mode = exists ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadWriteCreate,
+                Pooling = false
+            }.ToString());
+            db.Open();
+            Exec(db, null, $"PRAGMA key = \"x'{Convert.ToHexString(key)}'\"");
+            _ = Scalar(db, "SELECT count(*) FROM sqlite_master");
+            Exec(db, null, "PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL");
+            if (Scalar(db, "PRAGMA journal_mode=WAL") as string != "wal")
+                throw new InvalidOperationException("Could not enable encrypted WAL.");
+            long version = (long)Scalar(db, "PRAGMA user_version")!;
+            if (version == 0 && !exists)
+            {
+                using var transaction = db.BeginTransaction();
+                Exec(db, transaction, Schema);
+                transaction.Commit();
+            }
+            else if (version != 1) throw new InvalidOperationException("Unsupported cache schema.");
+            if (maxPages is int cap && cap > 0)
+                _ = Scalar(db, FormattableString.Invariant($"PRAGMA max_page_count={cap}"));
+            return new DesktopStore(binding, vault, directory, db);
+        }
+        catch { db?.Dispose(); throw; }
+        finally { if (key is not null) CryptographicOperations.ZeroMemory(key); }
+    }
+
+    private static void CheckCipher(SqliteConnection db)
+    {
+        if (!AtLeast(Scalar(db, "PRAGMA cipher_version"), new Version(4, 14, 0)) ||
+            !AtLeast(Scalar(db, "SELECT sqlite_version()"), new Version(3, 51, 3)))
+            throw new InvalidOperationException("SQLCipher 4.14.0 and SQLite 3.51.3 or later required.");
+    }
+
+    private static bool AtLeast(object? value, Version floor) => value is string text &&
+        Version.TryParse(text.Split(' ', 2)[0], out Version? version) && version >= floor;
+
+    private static object? Scalar(SqliteConnection db, string sql)
+    {
+        using var command = db.CreateCommand();
+        command.CommandText = sql;
+        return command.ExecuteScalar();
+    }
+
+    private static void Exec(SqliteConnection db, SqliteTransaction? transaction, string sql)
+    {
+        using var command = db.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    // Commit local storage only; delivery and reconciliation are not store responsibilities.
+    internal Guid EnqueueText(DesktopCacheBinding requested, string lookup, string bodyJson,
+        bool incognito, bool cacheAllowed, long now)
+    {
+        if (requested != binding || incognito || !cacheAllowed || string.IsNullOrEmpty(lookup) || now < 0)
+            throw new InvalidOperationException("Cache policy does not authorize this text row.");
+        var db = connection ?? throw new ObjectDisposedException(nameof(DesktopStore));
+        byte[]? key = vault.ReadKey(binding.Slot);
+        if (key is null) throw new CryptographicException("Cache key unavailable.");
+        int length = key.Length;
+        CryptographicOperations.ZeroMemory(key);
+        if (length != 32) throw new CryptographicException("Invalid cache key.");
+
+        var id = Guid.NewGuid();
+        using var transaction = db.BeginTransaction();
+        using var command = db.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO outbox(message_id,session_lookup,body,created_ms,updated_ms)
+            VALUES ($id,$lookup,$body,$now,$now)
+            """;
+        command.Parameters.AddWithValue("$id", id.ToString());
+        command.Parameters.AddWithValue("$lookup", lookup);
+        command.Parameters.AddWithValue("$body", bodyJson);
+        command.Parameters.AddWithValue("$now", now);
+        command.ExecuteNonQuery();
+        transaction.Commit();
+        return id;
+    }
+
+    internal string? Snapshot(DesktopCacheBinding requested, DesktopSnapshotKind kind, string lookup,
+        bool incognito, bool cacheAllowed, long now, string? displayJson = null)
+    {
+        if (requested != binding || incognito || (kind == DesktopSnapshotKind.History && (!cacheAllowed || string.IsNullOrEmpty(lookup))))
+            throw new InvalidOperationException("Cache policy does not authorize this snapshot.");
+        string name = kind switch
+        {
+            DesktopSnapshotKind.Sessions => "sessions", DesktopSnapshotKind.History => "history",
+            DesktopSnapshotKind.Tasks => "tasks", DesktopSnapshotKind.Config => "config",
+            DesktopSnapshotKind.ConfigSchema => "configSchema", DesktopSnapshotKind.Agents => "agents",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+        if (now < 0) throw new ArgumentOutOfRangeException(nameof(now));
+        var db = connection ?? throw new ObjectDisposedException(nameof(DesktopStore));
+        using var transaction = db.BeginTransaction();
+        if (displayJson is null) Prune(db, transaction, now);
+        using var command = db.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = displayJson is null ?
+            "UPDATE snapshot SET last_read_ms=$now WHERE kind=$kind AND lookup=$lookup RETURNING body" :
+            """
+            INSERT INTO snapshot VALUES ($kind,$lookup,$id,$body,$now,$now)
+            ON CONFLICT(kind,lookup) DO UPDATE SET body=excluded.body,
+                fetched_ms=excluded.fetched_ms,last_read_ms=excluded.last_read_ms
+            """;
+        command.Parameters.AddWithValue("$kind", name);
+        command.Parameters.AddWithValue("$lookup", kind == DesktopSnapshotKind.History ? lookup : "");
+        command.Parameters.AddWithValue("$now", now);
+        string? body = null;
+        if (displayJson is null) body = command.ExecuteScalar() as string;
+        else
+        {
+            command.Parameters.AddWithValue("$id", Guid.NewGuid().ToString());
+            command.Parameters.AddWithValue("$body", displayJson);
+            command.ExecuteNonQuery();
+            Prune(db, transaction, now);
+        }
+        transaction.Commit();
+        return body;
+    }
+
+    private static void Prune(SqliteConnection db, SqliteTransaction transaction, long now)
+    {
+        using var command = db.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            DELETE FROM snapshot WHERE last_read_ms <= $age OR row_id IN (
+                SELECT row_id FROM (
+                    SELECT row_id, sum(length(CAST(body AS BLOB))) OVER (
+                        ORDER BY last_read_ms DESC,row_id) AS bytes FROM snapshot)
+                WHERE bytes > 104857600);
+            DELETE FROM outbox WHERE state='acknowledged' AND body IS NULL AND updated_ms <= $receipt;
+            """;
+        command.Parameters.AddWithValue("$age", now - 2592000000L);
+        command.Parameters.AddWithValue("$receipt", now - 604800000L);
+        command.ExecuteNonQuery();
+    }
+
+    internal void Purge(DesktopCachePurge reason)
+    {
+        Dispose();
+        PurgeDirectory(directory, binding, vault);
+    }
+
+    internal static void Purge(string root, DesktopCacheBinding binding, IDesktopCacheVault vault,
+        DesktopCachePurge reason) => PurgeDirectory(Path.Combine(root, binding.Slot), binding, vault);
+
+    private static void PurgeDirectory(string directory, DesktopCacheBinding binding, IDesktopCacheVault vault)
+    {
+        if (Directory.Exists(directory))
+        {
+            LocalFiles.RefuseReparsePoint(directory);
+            Directory.Delete(directory, recursive: true);
+        }
+        vault.DeleteKey(binding.Slot);
+    }
+
+    public void Dispose()
+    {
+        connection?.Dispose();
+        connection = null;
+    }
+
+    private const string Schema = """
+        CREATE TABLE snapshot (
+            kind TEXT NOT NULL CHECK(kind IN ('sessions','history','tasks','config','configSchema','agents')),
+            lookup TEXT NOT NULL, row_id TEXT NOT NULL PRIMARY KEY, body TEXT NOT NULL CHECK(json_valid(body)),
+            fetched_ms INTEGER NOT NULL, last_read_ms INTEGER NOT NULL, UNIQUE(kind,lookup),
+            CHECK(COALESCE(json_type(body,'$.source') IS NOT NULL AND json_type(body,'$.projection') IS NOT NULL
+              AND CASE kind
+                WHEN 'history' THEN json_type(body,'$.projection')='array' AND json_array_length(body,'$.projection')<=500
+                WHEN 'sessions' THEN json_type(body,'$.projection')='array' AND json_array_length(body,'$.projection')<=100
+                WHEN 'tasks' THEN json_type(body,'$.projection')='array' AND json_array_length(body,'$.projection')<=500
+                ELSE 1 END,0)));
+        CREATE TABLE outbox (
+            ordinal INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE, session_lookup TEXT NOT NULL,
+            body TEXT CHECK(body IS NULL OR json_valid(body)),
+            state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','sending','acknowledged','failed','ambiguous')),
+            created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL, receipt TEXT, failure_code TEXT,
+            CHECK(body IS NULL AND state='acknowledged' OR COALESCE(
+                json_type(body,'$.text')='text' AND length(CAST(json_extract(body,'$.text') AS BLOB))
+                BETWEEN 1 AND 16384,0)));
+        CREATE TRIGGER unresolved_outbox_limit BEFORE INSERT ON outbox
+            WHEN NEW.state!='acknowledged' AND (SELECT count(*) FROM outbox WHERE state!='acknowledged')>=100
+            BEGIN SELECT raise(ABORT, 'outbox capacity reached'); END;
+        CREATE TABLE pending_edit (
+            row_id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('config','task')),
+            target_lookup TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)),
+            state TEXT NOT NULL DEFAULT 'draft' CHECK(state IN ('draft','submitting','applied','conflict','failed')),
+            created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL, failure_code TEXT, UNIQUE(kind,target_lookup));
+        CREATE TABLE local_pref (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL);
+        PRAGMA user_version=1;
+        """;
+}

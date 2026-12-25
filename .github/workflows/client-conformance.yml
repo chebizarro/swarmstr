@@ -57,8 +57,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: windows-11-arm, rid: win-arm64, platform: ARM64 }
-          - { runner: windows-2025, rid: win-x64, platform: x64 }
+          - { runner: windows-11-arm, rid: win-arm64, platform: ARM64, arch: arm64, msys: CLANGARM64, mingw: clang-aarch64 }
+          - { runner: windows-2025, rid: win-x64, platform: x64, arch: x64, msys: CLANG64, mingw: clang-x86_64 }
     env:
       DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
     steps:
@@ -69,7 +69,25 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: dotnet test apps/windows/Metiq.sln -c Release --disable-build-servers -m:1 -p:Platform=${{ matrix.platform }}
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msys }}
+          update: true
+          install: >-
+            curl make
+            mingw-w64-${{ matrix.mingw }}-clang
+            mingw-w64-${{ matrix.mingw }}-openssl
+      - name: Build pinned SQLCipher runtime
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          target=$(mktemp -d)
+          trap 'rm -rf -- "$target"' EXIT
+          CC=clang bash apps/windows/prepare-sqlcipher.sh "$target/sqlite3.c"
+          powershell.exe -NoProfile -File "$(cygpath -w apps/windows/build-sqlcipher.ps1)" \
+            -Amalgamation "$(cygpath -w "$target/sqlite3.c")" \
+            -MsysPrefix "$(cygpath -w "$MINGW_PREFIX")" -Architecture '${{ matrix.arch }}'
+      - run: dotnet test apps/windows/Metiq.sln -c Release --disable-build-servers -m:1 -p:Platform=${{ matrix.platform }} -p:MetiqSqlCipherArch=${{ matrix.arch }}
       - run: dotnet build apps/windows/Metiq.App -c Release -r ${{ matrix.rid }} --disable-build-servers -m:1
       - name: Standalone C# live v4 gate
         shell: pwsh

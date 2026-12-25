@@ -1,0 +1,30 @@
+#pragma once
+
+#include <gio/gio.h>
+
+typedef struct MetiqDesktopStore MetiqDesktopStore;
+typedef struct {
+    const char *profile, *credential, *device, *role;
+} MetiqCacheBinding;
+
+typedef enum {
+    METIQ_CACHE_SESSIONS, METIQ_CACHE_HISTORY, METIQ_CACHE_TASKS,
+    METIQ_CACHE_CONFIG, METIQ_CACHE_CONFIG_SCHEMA, METIQ_CACHE_AGENTS
+} MetiqSnapshotKind;
+
+/* A dedicated non-UI owner serializes all calls for a namespace.
+ * NULL authenticated means offline reopen, not permission to initialize.
+ * NULL collection selects the default Secret Service collection. */
+int metiq_desktop_store_open(MetiqDesktopStore **out, const char *root,
+    const MetiqCacheBinding *binding, const MetiqCacheBinding *authenticated,
+    gboolean enabled, const char *collection);
+void metiq_desktop_store_close(MetiqDesktopStore **store);
+int metiq_desktop_store_purge(MetiqDesktopStore **store);
+int metiq_desktop_store_purge_binding(const char *root, const MetiqCacheBinding *binding,
+    const char *collection);
+int metiq_desktop_store_snapshot(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
+    MetiqSnapshotKind kind, const char *lookup, gboolean incognito, gboolean allowed,
+    gint64 now, const char *display_json, char **result);
+int metiq_desktop_store_enqueue_text(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
+    const char *lookup, gboolean incognito, gboolean allowed, gint64 now,
+    const char *body_json, char **message_id);

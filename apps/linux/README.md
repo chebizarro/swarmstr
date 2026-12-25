@@ -95,3 +95,10 @@ The C gate runs vectors and codec checks, shared traces against scripted sockets
 - Subscribe before fetching state. Connect to `available` and drain with `pop`; also drain immediately after subscribe finishes. Loss or overflow invalidates the generation and queued pushes. The caller decides when to dial again; the library applies exponential backoff after transient losses and never replays sent work.
 - Carry generation IDs through deferred work. Check `is_current` before applying callbacks to a model. Canceling a waiter does not cancel server work. Call `close_async` to await local transport and vault/dial drain before exiting.
 - `MetiqChatPreview` handles sequence gaps, replacement and first terminal for one run. `metiq_history_params` selects the previous same-session cursor when advertised. The desktop controller in `src/app/` owns the selection epoch and invalidation/reconciliation logic. Relay chat and signer selection are separate integrations.
+
+### Encrypted desktop cache
+
+Desktop builds require SQLCipher 4.14.0 / SQLite 3.51.3 or newer. Install
+`libsqlcipher-dev`, `libssl-dev` and Tcl; Meson uses the pinned SQLCipher
+fallback when the distribution's package is missing or too old. Cache keys
+are held by Secret Service. See [the desktop store notes](../../docs/clients/desktop-store.md).

@@ -1,0 +1,331 @@
+#include "desktop-store.h"
+#include <sqlite3.h>
+#define SECRET_API_SUBJECT_TO_CHANGE
+#include <libsecret/secret.h>
+#include <sodium.h>
+#include <glib/gstdio.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+struct MetiqDesktopStore {
+    sqlite3 *db;
+    char *directory, *path, *slot, *collection;
+};
+
+static const SecretSchema key_schema = {
+    .name = "org.metiq.Desktop.CacheKey",
+    .attributes = {{"namespace", SECRET_SCHEMA_ATTRIBUTE_STRING}, {NULL, 0}},
+};
+
+static const char *const kinds[] = {"sessions", "history", "tasks", "config", "configSchema", "agents"};
+
+static const char schema[] =
+    "CREATE TABLE snapshot ( "
+    "kind TEXT NOT NULL CHECK(kind IN ('sessions','history','tasks','config','configSchema','agents')), "
+    "lookup TEXT NOT NULL, row_id TEXT NOT NULL PRIMARY KEY, body TEXT NOT NULL CHECK(json_valid(body)), "
+    "fetched_ms INTEGER NOT NULL, last_read_ms INTEGER NOT NULL, UNIQUE(kind,lookup), "
+    "CHECK(COALESCE(json_type(body,'$.source') IS NOT NULL AND json_type(body,'$.projection') IS NOT NULL "
+    "AND CASE kind "
+    "WHEN 'history' THEN json_type(body,'$.projection')='array' AND json_array_length(body,'$.projection')<=500 "
+    "WHEN 'sessions' THEN json_type(body,'$.projection')='array' AND json_array_length(body,'$.projection')<=100 "
+    "WHEN 'tasks' THEN json_type(body,'$.projection')='array' AND json_array_length(body,'$.projection')<=500 "
+    "ELSE 1 END,0))); "
+    "CREATE TABLE outbox ( "
+    "ordinal INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE, session_lookup TEXT NOT NULL, "
+    "body TEXT CHECK(body IS NULL OR json_valid(body)), "
+    "state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','sending','acknowledged','failed','ambiguous')), "
+    "created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL, receipt TEXT, failure_code TEXT, "
+    "CHECK(body IS NULL AND state='acknowledged' OR COALESCE( "
+    "json_type(body,'$.text')='text' AND length(CAST(json_extract(body,'$.text') AS BLOB)) "
+    "BETWEEN 1 AND 16384,0))); "
+    "CREATE TRIGGER unresolved_outbox_limit BEFORE INSERT ON outbox "
+    "WHEN NEW.state!='acknowledged' AND (SELECT count(*) FROM outbox WHERE state!='acknowledged')>=100 "
+    "BEGIN SELECT raise(ABORT, 'outbox capacity reached'); END; "
+    "CREATE TABLE pending_edit ( "
+    "row_id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('config','task')), "
+    "target_lookup TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)), "
+    "state TEXT NOT NULL DEFAULT 'draft' CHECK(state IN ('draft','submitting','applied','conflict','failed')), "
+    "created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL, failure_code TEXT, UNIQUE(kind,target_lookup)); "
+    "CREATE TABLE local_pref (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL); "
+    "PRAGMA user_version=1; ";
+
+static char *slot_for(const MetiqCacheBinding *b)
+{
+    if (!b || !b->profile || !b->credential || !b->device || !*b->device ||
+        !g_uuid_string_is_valid(b->profile) || !g_uuid_string_is_valid(b->credential) ||
+        (g_strcmp0(b->role, "operator") && g_strcmp0(b->role, "node")))
+        return NULL;
+    g_autofree char *profile = g_ascii_strdown(b->profile, -1);
+    g_autofree char *credential = g_ascii_strdown(b->credential, -1);
+    g_autofree char *tuple = g_strdup_printf("36:%s36:%s%" G_GSIZE_FORMAT ":%s%" G_GSIZE_FORMAT ":%s",
+        profile, credential, strlen(b->device), b->device, strlen(b->role), b->role);
+    return g_compute_checksum_for_string(G_CHECKSUM_SHA256, tuple, -1);
+}
+
+static int scalar(sqlite3 *db, const char *sql, char **result)
+{
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+    if (rc == SQLITE_OK) {
+        rc = sqlite3_step(stmt);
+        if (rc == SQLITE_ROW) {
+            *result = g_strdup((const char *)sqlite3_column_text(stmt, 0));
+            rc = SQLITE_OK;
+        } else if (rc == SQLITE_DONE) rc = SQLITE_OK;
+    }
+    sqlite3_finalize(stmt);
+    return rc;
+}
+
+static gboolean version_at_least(const char *value, int x, int y, int z)
+{
+    int major, minor, patch;
+    return value && sscanf(value, "%d.%d.%d", &major, &minor, &patch) == 3 &&
+        (major > x || (major == x && (minor > y || (minor == y && patch >= z))));
+}
+
+static int check_cipher(sqlite3 *db)
+{
+    g_autofree char *cipher = NULL, *sqlite = NULL;
+    if (scalar(db, "PRAGMA cipher_version", &cipher) ||
+        scalar(db, "SELECT sqlite_version()", &sqlite) ||
+        !version_at_least(cipher, 4, 14, 0) || !version_at_least(sqlite, 3, 51, 3))
+        return SQLITE_AUTH;
+    return SQLITE_OK;
+}
+
+static SecretItem *find_key(const char *collection, const char *slot, GError **error)
+{
+    g_autoptr(SecretService) service = secret_service_get_sync(SECRET_SERVICE_OPEN_SESSION, NULL, error);
+    if (!service) return NULL;
+    g_autoptr(SecretCollection) col = collection ?
+        secret_collection_new_for_dbus_path_sync(service, collection, 0, NULL, error) :
+        secret_collection_for_alias_sync(service, SECRET_COLLECTION_DEFAULT, 0, NULL, error);
+    if (!col || secret_collection_get_locked(col)) {
+        if (!*error) g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED, "Cache vault locked");
+        return NULL;
+    }
+    g_autoptr(GHashTable) attrs = secret_attributes_build(&key_schema, "namespace", slot, NULL);
+    GList *items = secret_collection_search_sync(col, &key_schema, attrs, SECRET_SEARCH_ALL, NULL, error);
+    SecretItem *item = NULL;
+    if (items) {
+        if (items->next || secret_item_get_locked(items->data))
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED, "Cache key locked or ambiguous");
+        else item = g_object_ref(items->data);
+        g_list_free_full(items, g_object_unref);
+    }
+    return item;
+}
+
+int metiq_desktop_store_open(MetiqDesktopStore **out, const char *root,
+    const MetiqCacheBinding *binding, const MetiqCacheBinding *authenticated,
+    gboolean enabled, const char *collection)
+{
+    *out = NULL;
+    g_autofree char *slot = slot_for(binding), *auth = slot_for(authenticated);
+    if (!enabled || !slot || (authenticated && g_strcmp0(slot, auth))) return SQLITE_AUTH;
+    if (sodium_init() < 0) return SQLITE_AUTH;
+
+    sqlite3 *probe = NULL;
+    int rc = sqlite3_open(":memory:", &probe);
+    if (!rc) rc = check_cipher(probe);
+    sqlite3_close(probe);
+    if (rc) return rc;
+
+    MetiqDesktopStore *s = g_new0(MetiqDesktopStore, 1);
+    s->slot = g_steal_pointer(&slot);
+    s->collection = g_strdup(collection);
+    s->directory = g_build_filename(root, s->slot, NULL);
+    s->path = g_build_filename(s->directory, "cache.db", NULL);
+    if (g_file_test(s->directory, G_FILE_TEST_IS_SYMLINK) ||
+        g_file_test(s->path, G_FILE_TEST_IS_SYMLINK)) {
+        metiq_desktop_store_close(&s);
+        return SQLITE_AUTH;
+    }
+    gboolean exists = g_file_test(s->path, G_FILE_TEST_EXISTS);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(SecretItem) item = find_key(collection, s->slot, &error);
+    g_autoptr(SecretValue) secret = NULL;
+    g_autofree char *wal = NULL, *version = NULL;
+    unsigned char key[32];
+    char hex[65], pragma[86];
+    rc = SQLITE_AUTH;
+    if (error || exists != (item != NULL) || (!exists && !auth)) goto done;
+    if (item) {
+        if (!secret_item_load_secret_sync(item, NULL, &error)) goto done;
+        secret = secret_item_get_secret(item);
+        gsize length = 0;
+        const char *bytes = secret ? secret_value_get(secret, &length) : NULL;
+        if (!bytes || length != sizeof key) goto done;
+        memcpy(key, bytes, sizeof key);
+    } else {
+        rc = SQLITE_CANTOPEN;
+        if (g_mkdir_with_parents(root, 0700) || g_mkdir(s->directory, 0700)) goto done;
+        randombytes_buf(key, sizeof key);
+        secret = secret_value_new((const char *)key, sizeof key, "application/octet-stream");
+        rc = SQLITE_AUTH;
+        if (!secret_password_store_binary_sync(&key_schema,
+            collection ? collection : SECRET_COLLECTION_DEFAULT, "Metiq encrypted desktop cache",
+            secret, NULL, &error, "namespace", s->slot, NULL)) goto done;
+    }
+    rc = sqlite3_open_v2(s->path, &s->db, SQLITE_OPEN_READWRITE |
+        (exists ? 0 : SQLITE_OPEN_CREATE) | SQLITE_OPEN_NOFOLLOW, NULL);
+    if (rc) goto done;
+    sodium_bin2hex(hex, sizeof hex, key, sizeof key);
+    g_snprintf(pragma, sizeof pragma, "PRAGMA key=\"x'%s'\"", hex);
+    if ((rc = sqlite3_exec(s->db, pragma, NULL, NULL, NULL)) ||
+        (rc = sqlite3_exec(s->db, "SELECT count(*) FROM sqlite_master;"
+            "PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;", NULL, NULL, NULL)) ||
+        (rc = scalar(s->db, "PRAGMA journal_mode=WAL", &wal)) ||
+        (rc = scalar(s->db, "PRAGMA user_version", &version))) goto done;
+    if (g_strcmp0(wal, "wal")) rc = SQLITE_CANTOPEN;
+    else if (!exists && !g_strcmp0(version, "0"))
+        rc = sqlite3_exec(s->db, "BEGIN;" , NULL, NULL, NULL) ? SQLITE_ERROR :
+            sqlite3_exec(s->db, schema, NULL, NULL, NULL);
+    else if (g_strcmp0(version, "1")) rc = SQLITE_SCHEMA;
+    if (!rc && !exists) rc = sqlite3_exec(s->db, "COMMIT", NULL, NULL, NULL);
+done:
+    sodium_memzero(key, sizeof key);
+    sodium_memzero(hex, sizeof hex);
+    sodium_memzero(pragma, sizeof pragma);
+    if (rc) metiq_desktop_store_close(&s);
+    *out = s;
+    return rc;
+}
+
+void metiq_desktop_store_close(MetiqDesktopStore **store)
+{
+    MetiqDesktopStore *s = g_steal_pointer(store);
+    if (!s) return;
+    sqlite3_close(s->db);
+    g_free(s->directory);
+    g_free(s->path);
+    g_free(s->slot);
+    g_free(s->collection);
+    g_free(s);
+}
+
+int metiq_desktop_store_purge(MetiqDesktopStore **store)
+{
+    MetiqDesktopStore *s = *store;
+    if (!s) return SQLITE_OK;
+    sqlite3_close(s->db);
+    s->db = NULL;
+    if (g_file_test(s->directory, G_FILE_TEST_IS_SYMLINK)) return SQLITE_AUTH;
+    const char *suffixes[] = {"", "-wal", "-shm", "-journal"};
+    for (guint i = 0; i < G_N_ELEMENTS(suffixes); i++) {
+        g_autofree char *file = g_strconcat(s->path, suffixes[i], NULL);
+        if (g_unlink(file) && errno != ENOENT) return SQLITE_IOERR_DELETE;
+    }
+    if (g_rmdir(s->directory) && errno != ENOENT) return SQLITE_IOERR_DELETE;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(SecretItem) item = find_key(s->collection, s->slot, &error);
+    if (error || (item && !secret_item_delete_sync(item, NULL, &error))) return SQLITE_AUTH;
+    metiq_desktop_store_close(store);
+    return SQLITE_OK;
+}
+
+int metiq_desktop_store_purge_binding(const char *root, const MetiqCacheBinding *binding,
+    const char *collection)
+{
+    g_autofree char *slot = slot_for(binding);
+    if (!slot) return SQLITE_AUTH;
+    MetiqDesktopStore *s = g_new0(MetiqDesktopStore, 1);
+    s->slot = g_steal_pointer(&slot);
+    s->collection = g_strdup(collection);
+    s->directory = g_build_filename(root, s->slot, NULL);
+    s->path = g_build_filename(s->directory, "cache.db", NULL);
+    int rc = metiq_desktop_store_purge(&s);
+    metiq_desktop_store_close(&s);
+    return rc;
+}
+
+static int prune(sqlite3 *db, gint64 now)
+{
+    char *sql = sqlite3_mprintf(
+        "DELETE FROM snapshot WHERE last_read_ms <= %lld OR row_id IN ("
+        "SELECT row_id FROM (SELECT row_id, sum(length(CAST(body AS BLOB))) OVER "
+        "(ORDER BY last_read_ms DESC,row_id) AS bytes FROM snapshot) WHERE bytes > 104857600);"
+        "DELETE FROM outbox WHERE state='acknowledged' AND body IS NULL AND updated_ms <= %lld;",
+        (long long)(now - 2592000000LL), (long long)(now - 604800000LL));
+    if (!sql) return SQLITE_NOMEM;
+    int rc = sqlite3_exec(db, sql, NULL, NULL, NULL);
+    sqlite3_free(sql);
+    return rc;
+}
+
+int metiq_desktop_store_snapshot(MetiqDesktopStore *s, const MetiqCacheBinding *binding,
+    MetiqSnapshotKind kind, const char *lookup, gboolean incognito, gboolean allowed,
+    gint64 now, const char *display_json, char **result)
+{
+    if (result) *result = NULL;
+    g_autofree char *slot = slot_for(binding);
+    if (!s || !s->db || g_strcmp0(slot, s->slot) || (guint)kind >= G_N_ELEMENTS(kinds) ||
+        incognito || (kind == METIQ_CACHE_HISTORY && (!allowed || !lookup || !*lookup)) ||
+        (!display_json && !result) || now < 0) return SQLITE_AUTH;
+    int rc = sqlite3_exec(s->db, "BEGIN IMMEDIATE", NULL, NULL, NULL);
+    if (rc) return rc;
+    if (!display_json) rc = prune(s->db, now);
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = display_json ?
+        "INSERT INTO snapshot VALUES (?1,?2,?4,?5,?3,?3) ON CONFLICT(kind,lookup) DO UPDATE SET "
+        "body=excluded.body,fetched_ms=excluded.fetched_ms,last_read_ms=excluded.last_read_ms" :
+        "UPDATE snapshot SET last_read_ms=?3 WHERE kind=?1 AND lookup=?2 RETURNING body";
+    if (!rc) rc = sqlite3_prepare_v2(s->db, sql, -1, &stmt, NULL);
+    if (!rc) rc = sqlite3_bind_text(stmt, 1, kinds[kind], -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_text(stmt, 2, kind == METIQ_CACHE_HISTORY ? lookup : "", -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_int64(stmt, 3, now);
+    g_autofree char *id = display_json ? g_uuid_string_random() : NULL;
+    g_autofree char *body = NULL;
+    if (!rc && display_json) rc = sqlite3_bind_text(stmt, 4, id, -1, SQLITE_STATIC);
+    if (!rc && display_json) rc = sqlite3_bind_text(stmt, 5, display_json, -1, SQLITE_STATIC);
+    if (!rc) {
+        rc = sqlite3_step(stmt);
+        if (rc == SQLITE_ROW && !display_json) {
+            body = g_strdup((const char *)sqlite3_column_text(stmt, 0));
+            rc = sqlite3_step(stmt);
+        }
+        if (rc == SQLITE_DONE) rc = SQLITE_OK;
+    }
+    sqlite3_finalize(stmt);
+    if (!rc && display_json) rc = prune(s->db, now);
+    if (!rc) rc = sqlite3_exec(s->db, "COMMIT", NULL, NULL, NULL);
+    if (rc) sqlite3_exec(s->db, "ROLLBACK", NULL, NULL, NULL);
+    else if (result) *result = g_steal_pointer(&body);
+    return rc;
+}
+
+
+int metiq_desktop_store_enqueue_text(MetiqDesktopStore *s, const MetiqCacheBinding *binding,
+    const char *lookup, gboolean incognito, gboolean allowed, gint64 now,
+    const char *body_json, char **message_id)
+{
+    *message_id = NULL;
+    g_autofree char *slot = slot_for(binding);
+    if (!s || !s->db || g_strcmp0(slot, s->slot) || !lookup || !*lookup ||
+        incognito || !allowed || !body_json || now < 0) return SQLITE_AUTH;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(SecretItem) key = find_key(s->collection, s->slot, &error);
+    if (!key || !secret_item_load_secret_sync(key, NULL, &error)) return SQLITE_AUTH;
+    g_autoptr(SecretValue) value = secret_item_get_secret(key);
+    gsize length = 0;
+    if (!value || !secret_value_get(value, &length) || length != 32) return SQLITE_AUTH;
+
+    g_autofree char *id = g_uuid_string_random();
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(s->db,
+        "INSERT INTO outbox(message_id,session_lookup,body,created_ms,updated_ms) VALUES (?1,?2,?3,?4,?4)",
+        -1, &stmt, NULL);
+    if (!rc) rc = sqlite3_bind_text(stmt, 1, id, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_text(stmt, 2, lookup, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_text(stmt, 3, body_json, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_int64(stmt, 4, now);
+    if (!rc) {
+        rc = sqlite3_step(stmt);
+        if (rc == SQLITE_DONE) rc = SQLITE_OK;
+    }
+    sqlite3_finalize(stmt);
+    if (!rc) *message_id = g_steal_pointer(&id);
+    return rc;
+}

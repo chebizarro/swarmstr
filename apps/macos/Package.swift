@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
@@ -6,6 +6,8 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [.library(name: "MetiqKit", targets: ["MetiqKit"]), .library(name: "MetiqNode", targets: ["MetiqNode"])],
     dependencies: [
+        .package(url: "https://github.com/sqlcipher/GRDB.swift", exact: "7.12.1"),
+        .package(url: "https://github.com/sqlcipher/SQLCipher.swift", exact: "4.14.0"),
         .package(url: "https://github.com/21-DOT-DEV/swift-secp256k1", exact: "0.21.1"),
         .package(url: "https://github.com/krzyzanowskim/CryptoSwift", exact: "1.8.4"),
     ],
@@ -16,7 +18,10 @@ let package = Package(
         ]),
         .testTarget(name: "MetiqIdentityTests", dependencies: ["MetiqIdentity"]),
         .target(name: "MetiqKit", dependencies: ["MetiqIdentity"], exclude: ["RelayChat/README.md"]),
-        .executableTarget(name: "MetiqApp", dependencies: ["MetiqKit", "MetiqIdentity"]),
+        .executableTarget(name: "MetiqApp", dependencies: [
+            "MetiqKit", "MetiqIdentity", .product(name: "GRDB", package: "GRDB.swift"),
+            .product(name: "SQLCipher", package: "SQLCipher.swift"),
+        ]),
         .testTarget(name: "MetiqAppTests", dependencies: ["MetiqApp", "MetiqKit"]),
         .target(name: "MetiqNode", dependencies: ["MetiqKit"]),
         .testTarget(name: "MetiqNodeTests", dependencies: ["MetiqNode", "MetiqKit"]),
