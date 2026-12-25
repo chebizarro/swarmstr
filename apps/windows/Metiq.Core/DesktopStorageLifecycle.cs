@@ -105,14 +105,17 @@ public sealed class DesktopStorageLifecycle
         var outbox = Open(device);
         var binding = Bind(device);
         var idle = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var session in store!.OutboxRows(binding).Where(row => row.State == DesktopOutbox.State.Queued)
-                     .Select(row => row.Session).Distinct(StringComparer.Ordinal))
+        foreach (var session in store!.OutboxTrackedSessions(binding))
         {
             try
             {
                 var history = owner.CallAsync("chat.history", new { sessionKey = session }, cancel).GetAwaiter().GetResult();
-                if (history.String("cachePolicy") == "allowed" && history.At("inFlightRun").ValueKind != JsonValueKind.Object)
-                    idle.Add(session);
+                if (history.String("cachePolicy") != "allowed" || history.String("sessionKey") != session) continue;
+                if (history.At("inFlightRun").ValueKind != JsonValueKind.Object) idle.Add(session);
+                if (history.At("messages") is { ValueKind: JsonValueKind.Array } messages)
+                    store.ReconcileOutboxTranscript(binding, session, messages.EnumerateArray()
+                        .Where(row => row.String("role") == "user").Select(row => row.String("clientMessageId"))
+                        .OfType<string>(), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             }
             catch (GatewayException) { /* No authoritative idle snapshot for this session. */ }
         }
