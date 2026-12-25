@@ -19,6 +19,7 @@ public sealed class WorkspaceState
     public JsonElement History => Context?.Generation == historyGeneration ? history : default;
     public bool Hidden { get; private set; }
     private long epoch;
+    public long PresentationRevision => epoch;
 
     public void Navigate(DaemonContext? context, Destination destination)
     {
@@ -90,7 +91,9 @@ public sealed class DaemonContext
         if (!CanSend(cacheAllowed)) throw new GatewayException("unsupported");
         if (Status != "ready" || Connection is not { } owner)
         {
-            await Storage!.EnqueueAsync(lastDurableDevice!, session, text, authenticated: false);
+            var offlineGeneration = Generation;
+            var rows = await Storage!.EnqueueAsync(lastDurableDevice!, session, text, authenticated: false);
+            if (offlineGeneration == Generation) { outboxRows = rows; Changed?.Invoke(); }
             return;
         }
         if (!UseOutbox(owner) || !cacheAllowed)
@@ -98,9 +101,31 @@ public sealed class DaemonContext
             await owner.CallAsync("agent", new { session_id = session, message = text }, cancel);
             return;
         }
-        await Storage!.EnqueueAsync(owner.PairedDeviceId!, session, text);
+        var queued = await Storage!.EnqueueAsync(owner.PairedDeviceId!, session, text);
+        if (Connection == owner) { outboxRows = queued; Changed?.Invoke(); }
         await DrainOutboxAsync(owner, reconcile: false);
     }
+
+    private IReadOnlyList<OutboxItem> outboxRows = Array.Empty<OutboxItem>();
+    public IReadOnlyList<OutboxItem> OutboxRows => Storage?.Enabled == true ? outboxRows : Array.Empty<OutboxItem>();
+
+    public async Task<OutboxActionResult> OutboxActionAsync(string session, string id, OutboxRowAction action, string? text)
+    {
+        var owner = Connection;
+        var generation = Generation;
+        var device = Status == "ready" ? owner?.PairedDeviceId : RetryableOfflineDevice();
+        if (stop.IsCancellationRequested || Storage?.Enabled != true || device is null) return new(false);
+        var (result, rows) = await Storage.ActAsync(device, session, id, action, text);
+        if (generation != Generation || owner != Connection) return new(false);
+        outboxRows = rows;
+        Changed?.Invoke();
+        if (result.Applied && action != OutboxRowAction.CopyToDraft && owner is not null)
+            await DrainOutboxAsync(owner, reconcile: false);
+        return result;
+    }
+
+    private string? RetryableOfflineDevice() =>
+        Status is "offline — reconnecting" or "connecting" ? lastDurableDevice : null;
 
     public Task RefreshOutboxAsync() => Status == "ready" && Connection is { } owner
         ? DrainOutboxAsync(owner, reconcile: true) : Task.CompletedTask;
@@ -108,7 +133,15 @@ public sealed class DaemonContext
     private async Task DrainOutboxAsync(IOperatorConnection owner, bool reconcile)
     {
         if (!UseOutbox(owner) || owner.PairedDeviceId is null || Connection != owner) return;
-        try { await Storage!.DrainAsync(owner, reconcile, stop.Token); }
+        try
+        {
+            var rows = await Storage!.DrainAsync(owner, reconcile, stop.Token);
+            if (Connection == owner)
+            {
+                outboxRows = rows;
+                Changed?.Invoke();
+            }
+        }
         catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException or
             Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException)
         {
@@ -235,7 +268,9 @@ public sealed class DaemonContext
                 foreach (var (method, _) in ConnectionActions.Reads)
                     if (ConnectionActions.CanRead(connection, method)) await RefreshConnectionAsync(connection, method);
                 failures = 0;
-                lastDurableDevice = UseOutbox(connection) ? connection.PairedDeviceId : null;
+                var device = UseOutbox(connection) ? connection.PairedDeviceId : null;
+                if (lastDurableDevice != device) outboxRows = Array.Empty<OutboxItem>();
+                lastDurableDevice = device;
                 SetStatus("ready");
                 await DrainOutboxAsync(connection, reconcile: true);
                 while (await connection.Events.WaitToReadAsync(stop.Token))
@@ -264,7 +299,7 @@ public sealed class DaemonContext
                 var code = error is GatewayException g ? g.Code :
                     error is WebSocketException ? "transport" : "unsupported";
                 retry = Retry(code);
-                if (!retry) { lastDurableDevice = null; SetStatus(SafeStatus(code)); }
+                if (!retry) { lastDurableDevice = null; outboxRows = Array.Empty<OutboxItem>(); SetStatus(SafeStatus(code)); }
             }
             finally
             {

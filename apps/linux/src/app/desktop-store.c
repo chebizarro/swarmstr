@@ -429,3 +429,48 @@ int metiq_desktop_store_outbox_transcript(MetiqDesktopStore *s, const MetiqCache
     sqlite3_finalize(stmt);
     return rc == SQLITE_DONE ? prune(s->db, now) : rc;
 }
+
+int metiq_desktop_store_outbox_action(MetiqDesktopStore *s, const MetiqCacheBinding *binding,
+    const char *session, const char *id, MetiqOutboxAction action, const char *text,
+    gint64 now, gboolean *applied, char **draft)
+{
+    *applied = FALSE;
+    *draft = NULL;
+    g_autofree char *slot = slot_for(binding);
+    if (!s || !s->db || g_strcmp0(slot, s->slot)) return SQLITE_AUTH;
+    g_autofree char *trimmed = text ? g_strdup(text) : NULL;
+    const char *sql;
+    switch (action) {
+    case METIQ_OUTBOX_EDIT:
+        if (!trimmed || !*g_strstrip(trimmed) || strlen(trimmed) > 16384 ||
+            !g_utf8_validate(trimmed, -1, NULL)) return SQLITE_CONSTRAINT;
+        sql = "UPDATE outbox SET body=json_set(body,'$.text',?3),updated_ms=?4 "
+              "WHERE session_lookup=?1 AND message_id=?2 AND state='queued'";
+        break;
+    case METIQ_OUTBOX_DISMISS:
+        sql = "DELETE FROM outbox WHERE session_lookup=?1 AND message_id=?2 "
+              "AND state IN ('queued','ambiguous','failed')";
+        break;
+    case METIQ_OUTBOX_COPY:
+        sql = "SELECT json_extract(body,'$.text') FROM outbox WHERE session_lookup=?1 "
+              "AND message_id=?2 AND state IN ('ambiguous','failed')";
+        break;
+    default: return SQLITE_MISUSE;
+    }
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(s->db, sql, -1, &stmt, NULL);
+    if (!rc) rc = sqlite3_bind_text(stmt, 1, session, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_text(stmt, 2, id, -1, SQLITE_STATIC);
+    if (!rc && action == METIQ_OUTBOX_EDIT) rc = sqlite3_bind_text(stmt, 3, trimmed, -1, SQLITE_STATIC);
+    if (!rc && action == METIQ_OUTBOX_EDIT) rc = sqlite3_bind_int64(stmt, 4, now);
+    if (!rc) rc = sqlite3_step(stmt);
+    if (action == METIQ_OUTBOX_COPY && rc == SQLITE_ROW) {
+        *draft = g_strdup((const char *)sqlite3_column_text(stmt, 0));
+        *applied = *draft != NULL;
+        rc = SQLITE_DONE;
+    } else if (action != METIQ_OUTBOX_COPY && rc == SQLITE_DONE) {
+        *applied = sqlite3_changes(s->db) == 1;
+    }
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE ? SQLITE_OK : rc;
+}

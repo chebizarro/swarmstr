@@ -4,9 +4,15 @@ using System.Text.Json.Nodes;
 
 namespace Metiq;
 
+public enum OutboxRowAction { Edit, Dismiss, CopyToDraft }
+public sealed record OutboxItem(string Id, string Session, string Text, string Status,
+    bool CanEdit, bool CanDismiss, bool CanCopy);
+public sealed record OutboxActionResult(bool Applied, string? Draft = null);
+
 /// <summary>Per-binding metadata and serialized, non-UI SQLCipher ownership.</summary>
 public sealed class DesktopStorageLifecycle
 {
+    public const string DuplicateWarning = "The original may already have been sent. Sending this draft creates a new message and may duplicate it.";
     public const string Notice = "Saves eligible chat data and queued messages on this device in an encrypted store. Offline data may not reflect access revoked while disconnected.";
     private sealed record Metadata(bool? Choice, string? Service, string? Device);
     private readonly string root, metadataFile;
@@ -96,13 +102,45 @@ public sealed class DesktopStorageLifecycle
         return new DesktopOutbox(store, binding);
     }
 
-    internal Task EnqueueAsync(string device, string session, string text, bool authenticated = true) => Run(() =>
-        Open(device, authenticated).Enqueue(session, text, null, true));
+    internal Task<IReadOnlyList<OutboxItem>> EnqueueAsync(string device, string session, string text, bool authenticated = true) => Run(() =>
+    {
+        Open(device, authenticated).Enqueue(session, text, null, true);
+        return Rows(Bind(device));
+    });
 
-    internal Task DrainAsync(IOperatorConnection owner, bool reconcile, CancellationToken cancel) => Run(() =>
+    private IReadOnlyList<OutboxItem> Rows(DesktopCacheBinding binding) => store!.OutboxRows(binding).Select(row =>
+    {
+        var queued = row.State == DesktopOutbox.State.Queued;
+        var unresolved = row.State is DesktopOutbox.State.Ambiguous or DesktopOutbox.State.Failed;
+        return new OutboxItem(row.Id, row.Session,
+            JsonNode.Parse(row.Body)?["text"]?.GetValue<string>() ?? "",
+            row.State == DesktopOutbox.State.Ambiguous ? "Delivery unconfirmed" : row.State.ToString(),
+            queued, queued || unresolved, unresolved);
+    }).ToArray();
+
+    internal Task<(OutboxActionResult Result, IReadOnlyList<OutboxItem> Rows)> ActAsync(
+        string device, string session, string id, OutboxRowAction action, string? text) => Run(() =>
+    {
+        if (!Enabled || metadata.Device != device)
+            return (new OutboxActionResult(false), (IReadOnlyList<OutboxItem>)Array.Empty<OutboxItem>());
+        _ = Open(device, authenticated: false);
+        var binding = Bind(device);
+        var result = action switch
+        {
+            OutboxRowAction.Edit => new OutboxActionResult(store!.EditQueuedOutbox(binding, session, id, text ?? "",
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())),
+            OutboxRowAction.Dismiss => new OutboxActionResult(store!.DismissOutbox(binding, session, id)),
+            OutboxRowAction.CopyToDraft => store!.CopyOutboxDraft(binding, session, id) is { } draft
+                ? new OutboxActionResult(true, draft) : new OutboxActionResult(false),
+            _ => new OutboxActionResult(false)
+        };
+        return (result, Rows(binding));
+    });
+
+    internal Task<IReadOnlyList<OutboxItem>> DrainAsync(IOperatorConnection owner, bool reconcile, CancellationToken cancel) => Run(() =>
     {
         cancel.ThrowIfCancellationRequested();
-        if (!Enabled || owner.PairedDeviceId is not { } device) return false;
+        if (!Enabled || owner.PairedDeviceId is not { } device) return (IReadOnlyList<OutboxItem>)Array.Empty<OutboxItem>();
         var outbox = Open(device);
         var binding = Bind(device);
         var idle = new HashSet<string>(StringComparer.Ordinal);
@@ -130,7 +168,7 @@ public sealed class DesktopStorageLifecycle
             }
             catch (Exception e) when (e is GatewayException or IOException or OperationCanceledException) { return new(null); }
         });
-        return true;
+        return Rows(binding);
     });
 
     internal Task CloseAsync() => Run(() => { store?.Dispose(); store = null; return true; });

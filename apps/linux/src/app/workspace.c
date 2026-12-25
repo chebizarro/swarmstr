@@ -155,11 +155,115 @@ static void detail_title(WorkspaceWindow *w)
     adw_window_title_set_subtitle(title, subtitle ? subtitle : or_empty(endpoint));
 }
 
+typedef struct {
+    WorkspaceWindow *window;
+    AppController *owner;
+    AppFence fence;
+    guint64 epoch;
+    char *id, *text;
+    MetiqOutboxAction action;
+    GtkEditable *editor;
+} OutboxActionView;
+
+static void outbox_action_free(gpointer data)
+{
+    OutboxActionView *view = data;
+    g_free(view->id);
+    g_free(view->text);
+    g_free(view);
+}
+
+static void outbox_response(AdwAlertDialog *dialog G_GNUC_UNUSED, const char *response, gpointer data)
+{
+    OutboxActionView *view = data;
+    WorkspaceWindow *w = view->window;
+    if (strcmp(response, "apply") || w->desktop->quitting || view->owner != controller(w) ||
+        view->epoch != w->epoch || !same_connection(w, view->fence) ||
+        window_fence(w).selection != view->fence.selection) return;
+    if (view->action == METIQ_OUTBOX_COPY) {
+        GtkEditable *entry = GTK_EDITABLE(UI(w, "message"));
+        g_object_set_data_full(G_OBJECT(entry), "outbox-copy-original",
+            g_strdup(gtk_editable_get_text(entry)), g_free);
+    }
+    app_controller_outbox_action(view->owner, view->id, view->action,
+        view->editor ? gtk_editable_get_text(view->editor) : NULL);
+}
+
+static void outbox_action_clicked(GtkButton *button, gpointer unused G_GNUC_UNUSED)
+{
+    OutboxActionView *source = g_object_get_data(G_OBJECT(button), "outbox-action");
+    WorkspaceWindow *w = source->window;
+    OutboxActionView *view = g_new(OutboxActionView, 1);
+    *view = *source;
+    view->id = g_strdup(source->id);
+    view->text = g_strdup(source->text);
+    const char *title = view->action == METIQ_OUTBOX_EDIT ? "Edit Queued Message" :
+        view->action == METIQ_OUTBOX_DISMISS ? "Dismiss Outbox Message?" : "Copy to Draft?";
+    const char *body = view->action == METIQ_OUTBOX_DISMISS ?
+        "This removes the local outbox entry. It cannot undo a message that already reached the daemon." :
+        view->action == METIQ_OUTBOX_COPY ? METIQ_OUTBOX_DUPLICATE_WARNING : NULL;
+    AdwAlertDialog *dialog = ADW_ALERT_DIALOG(adw_alert_dialog_new(title, body));
+    const char *apply = view->action == METIQ_OUTBOX_EDIT ? "_Save Edit" :
+        view->action == METIQ_OUTBOX_DISMISS ? "_Dismiss" : "_Copy to Draft";
+    adw_alert_dialog_add_responses(dialog, "cancel", "_Cancel", "apply", apply, NULL);
+    adw_alert_dialog_set_response_appearance(dialog, "apply", view->action == METIQ_OUTBOX_DISMISS ?
+        ADW_RESPONSE_DESTRUCTIVE : ADW_RESPONSE_SUGGESTED);
+    if (view->action == METIQ_OUTBOX_EDIT) {
+        GtkWidget *entry = gtk_entry_new();
+        view->editor = GTK_EDITABLE(entry);
+        accessible(entry, "Queued message");
+        gtk_editable_set_text(view->editor, or_empty(view->text));
+        adw_alert_dialog_set_extra_child(dialog, entry);
+    }
+    g_object_set_data_full(G_OBJECT(dialog), "outbox-action", view, outbox_action_free);
+    g_signal_connect(dialog, "response", G_CALLBACK(outbox_response), view);
+    adw_dialog_present(ADW_DIALOG(dialog), GTK_WIDGET(w->window));
+}
+
+static void outbox_button(GtkBox *actions, WorkspaceWindow *w, const MetiqOutboxRow *row,
+    const char *text, const char *title, MetiqOutboxAction action)
+{
+    GtkWidget *button = gtk_button_new_with_mnemonic(title);
+    OutboxActionView *view = g_new0(OutboxActionView, 1);
+    *view = (OutboxActionView){.window = w, .owner = controller(w), .fence = window_fence(w),
+        .epoch = w->epoch, .id = g_strdup(row->id), .text = g_strdup(text), .action = action};
+    g_object_set_data_full(G_OBJECT(button), "outbox-action", view, outbox_action_free);
+    g_signal_connect(button, "clicked", G_CALLBACK(outbox_action_clicked), NULL);
+    gtk_widget_set_sensitive(button, !app_controller_outbox_busy(controller(w)));
+    gtk_box_append(actions, button);
+}
+
+static void render_outbox(WorkspaceWindow *w)
+{
+    GtkWidget *box = UI(w, "outbox");
+    clear_box(box);
+    const GPtrArray *rows = app_controller_outbox_rows(controller(w));
+    for (guint i = 0; w->session && rows && i < rows->len; i++) {
+        const MetiqOutboxRow *row = rows->pdata[i];
+        if (g_strcmp0(row->session, w->session)) continue;
+        json_auto_t *body = json_loads(row->body, JSON_REJECT_DUPLICATES, NULL);
+        const char *text = app_string(body, "text");
+        gboolean queued = !strcmp(row->state, "queued");
+        gboolean settled = !strcmp(row->state, "failed") || !strcmp(row->state, "ambiguous");
+        GtkWidget *item = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        gtk_box_append(GTK_BOX(item), label(queued ? "Queued" :
+            !strcmp(row->state, "failed") ? "Failed" : settled ? "Delivery Unconfirmed" : "Sending"));
+        if (text) gtk_box_append(GTK_BOX(item), label(text));
+        GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        if (queued) outbox_button(GTK_BOX(actions), w, row, text, "_Edit", METIQ_OUTBOX_EDIT);
+        if (settled) outbox_button(GTK_BOX(actions), w, row, text, "_Copy to Draft", METIQ_OUTBOX_COPY);
+        if (queued || settled) outbox_button(GTK_BOX(actions), w, row, text, "_Dismiss", METIQ_OUTBOX_DISMISS);
+        gtk_box_append(GTK_BOX(item), actions);
+        gtk_box_append(GTK_BOX(box), item);
+    }
+}
+
 static void render_chat(WorkspaceWindow *w, gboolean rebuild, const char *error)
 {
     AppController *c = controller(w);
     const char *session = w->session;
     detail_title(w);
+    render_outbox(w);
     AppState s = c ? app_controller_state(c) : APP_DISCONNECTED;
     gtk_stack_set_visible_child_name(GTK_STACK(UI(w, "body")), session || s == APP_READY ? "chat" : "empty");
 
@@ -1041,6 +1145,14 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
             connections_page_update(w->connections, c, NULL);
     } else if (which == APP_CONNECTIONS && w->connections) connections_page_update(w->connections, c, detail);
     else if (which == APP_CHAT || which == APP_HISTORY) render_chat(w, which == APP_HISTORY, detail);
+    else if (which == APP_OUTBOX_COPY) {
+        GtkEditable *entry = GTK_EDITABLE(UI(w, "message"));
+        g_autofree char *original = g_object_steal_data(G_OBJECT(entry), "outbox-copy-original");
+        if (original && !g_strcmp0(original, gtk_editable_get_text(entry))) {
+            gtk_editable_set_text(entry, or_empty(detail));
+            gtk_widget_grab_focus(UI(w, "message"));
+        }
+    }
     else if (which == APP_OUTBOX_COMMITTED) {
         GtkEditable *entry = GTK_EDITABLE(UI(w, "message"));
         g_autofree char *draft = g_strdup(gtk_editable_get_text(entry));

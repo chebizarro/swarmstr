@@ -1,5 +1,6 @@
 #pragma once
 #include "trust.h"
+#include "desktop-store.h"
 #include "desktop-features.generated.h"
 
 typedef struct AppController AppController;
@@ -8,7 +9,7 @@ typedef enum {
     APP_DENIED, APP_UNSUPPORTED, APP_LOCKED, APP_UNPAIRED, APP_FAILED, APP_STOPPED
 } AppState;
 typedef enum {
-    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS, APP_ROUTINES_CHANGED, APP_HEALTH_CHANGED, APP_OUTBOX_COMMITTED
+    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS, APP_ROUTINES_CHANGED, APP_HEALTH_CHANGED, APP_OUTBOX_COMMITTED, APP_OUTBOX_COPY
 } AppChange;
 typedef struct {
     guint64 owner, generation, selection;
@@ -39,6 +40,9 @@ gboolean app_controller_uses_outbox(AppController *);
 gboolean app_controller_durable_target(AppController *);
 gboolean app_controller_can_queue(AppController *);
 void app_controller_pair_storage_choice(AppController *, gboolean);
+const GPtrArray *app_controller_outbox_rows(AppController *);
+gboolean app_controller_outbox_busy(AppController *);
+void app_controller_outbox_action(AppController *, const char *id, MetiqOutboxAction, const char *text);
 void app_controller_refresh_outbox(AppController *);
 void app_controller_set_offline_storage(AppController *, gboolean);
 void app_controller_send(AppController *, const char *message);

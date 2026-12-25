@@ -209,6 +209,61 @@ static void OutboxStorageEnablementAndPurge(void)
     g_assert_false(g_file_test(directory, G_FILE_TEST_EXISTS));
 }
 
+static void OutboxActionsRespectDispatchBoundary(void)
+{
+    g_autofree char *root = root_new();
+    g_autofree char *id = NULL, *draft = NULL;
+    g_autoptr(GPtrArray) rows = NULL;
+    MetiqDesktopStore *store = NULL;
+    gboolean changed;
+    g_assert_cmpint(metiq_desktop_store_open(&store, root, &binding, &binding, TRUE, collection), ==, SQLITE_OK);
+    g_assert_cmpint(metiq_desktop_store_enqueue_text(store, &binding, "s", FALSE, TRUE, 1,
+        "{\"sessionKey\":\"s\",\"text\":\"old\"}", &id), ==, SQLITE_OK);
+    g_assert_cmpint(metiq_desktop_store_outbox_rows(store, &binding, &rows), ==, SQLITE_OK);
+    MetiqOutboxRow *stale = rows->pdata[0];
+    g_assert_cmpint(metiq_desktop_store_outbox_action(store, &binding, "other", id, METIQ_OUTBOX_DISMISS,
+        NULL, 2, &changed, &draft), ==, SQLITE_OK);
+    g_assert_false(changed);
+    g_assert_cmpint(metiq_desktop_store_outbox_action(store, &binding, "s", id, METIQ_OUTBOX_EDIT,
+        " edited ", 2, &changed, &draft), ==, SQLITE_OK);
+    g_assert_true(changed);
+    g_assert_cmpint(metiq_desktop_store_outbox_update(store, &binding, stale, "sending", NULL, NULL, 3, &changed), ==, SQLITE_OK);
+    g_assert_false(changed);
+    g_clear_pointer(&rows, g_ptr_array_unref);
+    g_assert_cmpint(metiq_desktop_store_outbox_rows(store, &binding, &rows), ==, SQLITE_OK);
+    MetiqOutboxRow *row = rows->pdata[0];
+    g_assert_cmpstr(row->id, ==, id);
+    g_assert_nonnull(strstr(row->body, "edited"));
+    g_assert_cmpint(metiq_desktop_store_outbox_update(store, &binding, row, "sending", NULL, NULL, 3, &changed), ==, SQLITE_OK);
+    g_assert_true(changed);
+    for (int action = METIQ_OUTBOX_EDIT; action <= METIQ_OUTBOX_COPY; action++) {
+        g_assert_cmpint(metiq_desktop_store_outbox_action(store, &binding, "s", id, action,
+            "too late", 4, &changed, &draft), ==, SQLITE_OK);
+        g_assert_false(changed);
+    }
+    MetiqOutboxRow sending = *row;
+    sending.state = "sending";
+    g_assert_cmpint(metiq_desktop_store_outbox_update(store, &binding, &sending, "ambiguous", NULL, NULL, 5, &changed), ==, SQLITE_OK);
+    g_assert_true(changed);
+    g_assert_cmpint(metiq_desktop_store_outbox_action(store, &binding, "s", id, METIQ_OUTBOX_COPY,
+        NULL, 6, &changed, &draft), ==, SQLITE_OK);
+    g_assert_true(changed);
+    g_assert_cmpstr(draft, ==, "edited");
+    g_clear_pointer(&draft, g_free);
+    g_clear_pointer(&rows, g_ptr_array_unref);
+    g_assert_cmpint(metiq_desktop_store_outbox_rows(store, &binding, &rows), ==, SQLITE_OK);
+    g_assert_cmpuint(rows->len, ==, 1);
+    g_assert_cmpstr(((MetiqOutboxRow *)rows->pdata[0])->state, ==, "ambiguous");
+    g_assert_cmpint(metiq_desktop_store_outbox_action(store, &binding, "s", id, METIQ_OUTBOX_DISMISS,
+        NULL, 7, &changed, &draft), ==, SQLITE_OK);
+    g_assert_true(changed);
+    g_clear_pointer(&rows, g_ptr_array_unref);
+    g_assert_cmpint(metiq_desktop_store_outbox_rows(store, &binding, &rows), ==, SQLITE_OK);
+    g_assert_cmpuint(rows->len, ==, 0);
+    g_assert_cmpint(metiq_desktop_store_purge(&store), ==, SQLITE_OK);
+    g_assert_cmpint(g_rmdir(root), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -220,5 +275,6 @@ int main(int argc, char **argv)
     g_test_add_func("/desktop-store/OutboxProfileSwitchDoesNotRetarget", OutboxProfileSwitchDoesNotRetarget);
     g_test_add_func("/desktop-store/OutboxTransitionTable", OutboxTransitionTable);
     g_test_add_func("/desktop-store/OutboxStorageEnablementAndPurge", OutboxStorageEnablementAndPurge);
+    g_test_add_func("/desktop-store/OutboxActionsRespectDispatchBoundary", OutboxActionsRespectDispatchBoundary);
     return g_test_run();
 }

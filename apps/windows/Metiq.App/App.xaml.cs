@@ -122,6 +122,8 @@ internal sealed class Shell
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
     private readonly ConnectionsSurface connections;
+    private readonly StackPanel outbox = new() { Spacing = 8 };
+    private ContentDialog? outboxDialog;
     private readonly TextBox draft = new() { Header = "Message", AcceptsReturn = true };
     private readonly Button send = new() { Content = "Send" };
     private readonly StackPanel composer = new() { Spacing = 8, Visibility = Visibility.Collapsed };
@@ -200,7 +202,7 @@ internal sealed class Shell
             finally { sending = false; Render(); }
         };
         var panel = new StackPanel { Padding = new Thickness(20), Spacing = 12 };
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, management, sessions, transcript, composer, connections.View, storageSettings })
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, management, sessions, transcript, outbox, composer, connections.View, storageSettings })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -374,6 +376,7 @@ internal sealed class Shell
         sessions.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         transcript.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         updating = true;
+        RenderOutbox(context, route);
         composer.Visibility = route == Route.Chat && workspace.Destination.Resource is not null &&
             (showChat || workspace.CanSend) ? Visibility.Visible : Visibility.Collapsed;
         send.IsEnabled = !sending && workspace.CanSend && !string.IsNullOrWhiteSpace(draft.Text);
@@ -386,6 +389,84 @@ internal sealed class Shell
         transcript.ItemsSource = showChat && (history.TryObjectProperty("messages", out var items) || history.TryObjectProperty("entries", out items)) &&
             items.ValueKind == JsonValueKind.Array ? items.EnumerateArray().Select(row => row.Text("text")).OfType<string>().ToArray() : Array.Empty<string>();
         updating = false;
+    }
+
+    private void RenderOutbox(DaemonContext? context, Route route)
+    {
+        outbox.Children.Clear();
+        if (route != Route.Chat || context is null || workspace.Destination.Resource is not { } session) return;
+        foreach (var row in context.OutboxRows.Where(row => row.Session == session))
+        {
+            var item = new StackPanel { Spacing = 4 };
+            item.Children.Add(new TextBlock { Text = row.Status });
+            item.Children.Add(new TextBlock { Text = row.Text, TextWrapping = TextWrapping.Wrap });
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            void Add(string title, OutboxRowAction action)
+            {
+                var button = new Button { Content = title };
+                button.Click += async (_, _) => await ActOnOutboxAsync(context, row, action);
+                actions.Children.Add(button);
+            }
+            if (row.CanEdit) Add("Edit", OutboxRowAction.Edit);
+            if (row.CanCopy) Add("Copy to draft", OutboxRowAction.CopyToDraft);
+            if (row.CanDismiss) Add("Dismiss", OutboxRowAction.Dismiss);
+            item.Children.Add(actions);
+            outbox.Children.Add(item);
+        }
+    }
+
+    private async Task ActOnOutboxAsync(DaemonContext owner, OutboxItem row, OutboxRowAction action)
+    {
+        if (stopping || outboxDialog is not null || workspace.Context != owner || workspace.Destination.Resource != row.Session) return;
+        var epoch = workspace.PresentationRevision;
+        var generation = owner.Generation;
+        bool Current() => !stopping && epoch == workspace.PresentationRevision && owner == workspace.Context &&
+            generation == owner.Generation;
+        var originalDraft = draft.Text;
+        var editor = new TextBox { Header = "Queued message", Text = row.Text, AcceptsReturn = true };
+        var dialog = new ContentDialog
+        {
+            Title = action switch
+            {
+                OutboxRowAction.Edit => "Edit queued message",
+                OutboxRowAction.Dismiss => "Dismiss outbox message?",
+                _ => "Copy to draft?"
+            },
+            Content = action == OutboxRowAction.Edit ? editor : new TextBlock
+            {
+                Text = action == OutboxRowAction.Dismiss ?
+                    "This removes the local outbox entry. It cannot undo a message that already reached the daemon." :
+                    DesktopStorageLifecycle.DuplicateWarning,
+                TextWrapping = TextWrapping.Wrap
+            },
+            PrimaryButtonText = action switch
+            {
+                OutboxRowAction.Edit => "Save edit",
+                OutboxRowAction.Dismiss => "Dismiss",
+                _ => "Copy to draft"
+            },
+            CloseButtonText = "Cancel",
+            XamlRoot = navigation.XamlRoot
+        };
+        outboxDialog = dialog;
+        try
+        {
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary || !Current()) return;
+            var result = await owner.OutboxActionAsync(row.Session, row.Id, action, editor.Text);
+            if (!Current()) return;
+            if (!result.Applied) presentationError = "This action no longer applies to the message.";
+            else if (result.Draft is { } copy && draft.Text == originalDraft)
+            {
+                draft.Text = copy;
+                draft.Focus(FocusState.Programmatic);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or
+            OperationCanceledException or Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException)
+        {
+            if (Current()) presentationError = "Could not update the outbox message.";
+        }
+        finally { outboxDialog = null; Render(); }
     }
 
     private void ClearManagement()
@@ -409,6 +490,7 @@ internal sealed class Shell
     {
         stopping = true;
         pairDialog?.Hide();
+        outboxDialog?.Hide();
         connections.Show(null, false);
         ClearManagement();
         if (workspace.Context is { } owner) owner.Changed -= Render;
