@@ -29,6 +29,14 @@ public partial class DesktopApp : Application
     {
         queue = DispatcherQueue.GetForCurrentThread();
         SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
+#if DEBUG
+        if (Environment.GetEnvironmentVariable("METIQ_W96_RESULT") is { Length: > 0 } result &&
+            Environment.GetEnvironmentVariable("METIQ_W96_TRACE_ROOT") is { Length: > 0 } traces)
+        {
+            _ = WebComponentEngineChecks.RunAsync(result, traces);
+            return;
+        }
+#endif
         instance = new Mutex(true, @"Local\Metiq.Desktop.ProfileWriter", out bool isOwner);
         if (!isOwner) { instance.Dispose(); Exit(); return; }
         try

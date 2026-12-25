@@ -33,7 +33,7 @@ if not use_system_cipher
 endif
 store_sources = files('desktop-store.c')
 desktop_deps = [client_dep, gtk, adw, sqlcipher, secret, qrencode]
-web_component_sources = files('webview-host.c')
+web_component_sources = files('webview-host.c', 'webview-bridge.c')
 webkit = dependency('webkitgtk-6.0', required: get_option('web_component'))
 desktop_args = []
 if webkit.found()
@@ -91,10 +91,11 @@ endif
 
 web_component_test = executable('metiq-web-component-test', '../../tests/web-component.c', web_component_sources,
   include_directories: include_directories('.'), dependencies: desktop_deps, c_args: desktop_args)
+web_component_env = ['METIQ_WEB_BRIDGE_TRACES=' + meson.project_source_root() / contract / 'traces/desktop-w9.1']
 if webkit.found() and xvfb.found() and dbus_session.found()
-  test('Web component static host', xvfb, args: ['-a', dbus_session.full_path(), '--', web_component_test])
+  test('Web component host', xvfb, args: ['-a', dbus_session.full_path(), '--', web_component_test], env: web_component_env)
 else
-  test('Web component static host', web_component_test)
+  test('Web component host', web_component_test, env: web_component_env)
 endif
 
 if get_option('relay_chat').enabled()

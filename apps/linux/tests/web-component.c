@@ -2,11 +2,12 @@
 
 #ifdef METIQ_HAVE_WEBKIT
 #include <webkit/webkit.h>
+#include <libsoup/soup.h>
 
-static void load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer data)
+static void static_title(WebKitWebView *view, GParamSpec *property, gpointer data)
 {
-    (void) view;
-    if (event == WEBKIT_LOAD_FINISHED) g_main_loop_quit(data);
+    (void) property;
+    if (webkit_web_view_get_title(view)) g_main_loop_quit(data);
 }
 
 static gboolean count_request(GSocketService *service, GSocketConnection *connection,
@@ -44,8 +45,8 @@ static void static_component(void)
     g_assert_true(session != webkit_web_view_get_network_session(WEBKIT_WEB_VIEW(gtk_widget_get_first_child(separate))));
     g_assert_false(webkit_settings_get_enable_javascript(webkit_web_view_get_settings(view)));
     g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
-    g_signal_connect(view, "load-changed", G_CALLBACK(load_changed), loop);
-    g_main_loop_run(loop);
+    g_signal_connect(view, "notify::title", G_CALLBACK(static_title), loop);
+    if (!webkit_web_view_get_title(view)) g_main_loop_run(loop);
     g_assert_cmpstr(webkit_web_view_get_uri(view), ==, "about:blank");
     g_assert_cmpstr(webkit_web_view_get_title(view), ==, "Static preview");
     g_assert_cmpuint(requests, ==, 0);
@@ -56,12 +57,156 @@ static void static_component(void)
 #endif
 }
 
+#ifdef METIQ_HAVE_WEBKIT
+typedef struct {
+    GMainLoop *loop;
+    GtkWidget *widget;
+    unsigned dispatches;
+} ScriptFixture;
+
+static void title_changed(WebKitWebView *view, GParamSpec *property, gpointer data)
+{
+    (void) property;
+    const char *title = webkit_web_view_get_title(view);
+    if (title && g_str_has_prefix(title, "WebComponent:")) g_main_loop_quit(data);
+}
+
+static gboolean fixture_failed(WebKitWebView *view, WebKitLoadEvent event, const char *uri, GError *error, gpointer data)
+{
+    (void) view; (void) event; (void) uri;
+    g_test_message("Web component fixture failed: %s", error->message);
+    g_main_loop_quit(data);
+    return FALSE;
+}
+
+static void scripted_ready(GtkWidget *widget, void *data)
+{
+    ScriptFixture *fixture = data;
+    if (!widget) { g_main_loop_quit(fixture->loop); return; }
+    fixture->widget = g_object_ref_sink(widget);
+    GtkWidget *view = gtk_widget_get_first_child(widget);
+    g_signal_connect(view, "notify::title", G_CALLBACK(title_changed), fixture->loop);
+    g_signal_connect(view, "load-failed", G_CALLBACK(fixture_failed), fixture->loop);
+}
+
+static int authorize_mcp(const char *feature, void *data)
+{
+    (void) data;
+    return !g_strcmp0(feature, "mcp-app-read");
+}
+
+static json_t *scripted_dispatch(MetiqWebVerb verb, const json_t *id, const json_t *params, void *data)
+{
+    (void) params;
+    ScriptFixture *fixture = data;
+    fixture->dispatches++;
+    g_assert_cmpint(verb, ==, METIQ_WEB_MCP_INITIALIZE);
+    return json_pack("{s:s,s:O,s:{s:s}}", "jsonrpc", "2.0", "id", id, "result", "protocolVersion", "2026-01-26");
+}
+
+static void http_fixture(SoupServer *server, SoupServerMessage *message, const char *path, GHashTable *query, gpointer data)
+{
+    (void) server; (void) path; (void) query;
+    (*(unsigned *)data)++;
+    soup_message_headers_append(soup_server_message_get_response_headers(message), "Access-Control-Allow-Origin", "*");
+    soup_server_message_set_status(message, 200, NULL);
+    soup_server_message_set_response(message, "text/plain", SOUP_MEMORY_STATIC, "ok", 2);
+}
+
+static char *fixture_origin(SoupServer *server)
+{
+    g_assert_true(soup_server_listen_local(server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, NULL));
+    GSList *uris = soup_server_get_uris(server);
+    char *origin = g_uri_to_string(uris->data);
+    g_slist_free_full(uris, (GDestroyNotify) g_uri_unref);
+    return origin;
+}
+
+static void scripted_component(void)
+{
+    unsigned allowed_requests = 0, blocked_requests = 0;
+    g_autoptr(SoupServer) allowed = soup_server_new(NULL, NULL);
+    g_autoptr(SoupServer) blocked = soup_server_new(NULL, NULL);
+    soup_server_add_handler(allowed, NULL, http_fixture, &allowed_requests, NULL);
+    soup_server_add_handler(blocked, NULL, http_fixture, &blocked_requests, NULL);
+    g_autofree char *allowed_origin = fixture_origin(allowed);
+    g_autofree char *blocked_origin = fixture_origin(blocked);
+    g_autofree char *path = g_build_filename(g_getenv("METIQ_WEB_BRIDGE_TRACES"), "mcp-bridge.jsonl", NULL);
+    g_autofree char *contents = NULL;
+    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    g_auto(GStrv) rows = g_strsplit(contents, "\n", 2);
+    json_auto_t *initial = json_loads(rows[0], JSON_REJECT_DUPLICATES, NULL);
+    g_autofree char *trace = json_dumps(json_object_get(initial, "message"), JSON_COMPACT);
+    g_assert_nonnull(trace);
+    g_autofree char *html = g_strdup_printf("<script>"
+        "const allowed='%sfixture', blocked='%sfixture';"
+        "const xhr=url=>new Promise(done=>{const x=new XMLHttpRequest();x.open('GET',url);x.onload=()=>done(x.status===200);x.onerror=()=>done(false);x.send()});"
+        "const fetchOK=url=>fetch(url).then(r=>r.ok,()=>false);"
+        "const socket=url=>new Promise(done=>{try{const w=new WebSocket(url.replace('http:', 'ws:'));w.onerror=()=>done(false);w.onopen=()=>{w.close();done(true)}}catch{done(false)}});"
+        "const image=url=>new Promise(done=>{const i=new Image();i.onerror=()=>done(false);i.onload=()=>done(true);i.src=url});"
+        "const reply=new Promise(done=>addEventListener('message',e=>{if(e.data.result?.protocolVersion==='2026-01-26')done(true)}));"
+        "const frame=document.createElement('iframe');frame.src=blocked;document.documentElement.append(frame);"
+        "postMessage({jsonrpc:'2.0',id:99,method:'gateway/call'},'*');postMessage(%s,'*');"
+        "let cookies;try{cookies=document.cookie}catch{cookies=''}"
+        "Promise.all([reply,fetchOK(blocked),xhr(blocked),socket(blocked),image(blocked),fetchOK(allowed),xhr(allowed)])"
+        ".then(values=>{location.assign('https://off-origin.invalid/');document.title='WebComponent:'+"
+        "[...values,!cookies,typeof RTCPeerConnection==='undefined'].join(',')});</script>", allowed_origin, blocked_origin, trace);
+    const char *origins[] = { allowed_origin, NULL };
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    ScriptFixture fixture = { .loop = loop };
+    metiq_web_component_new_scripted(html, NULL, origins, authorize_mcp, scripted_dispatch, &fixture, NULL, scripted_ready, &fixture);
+    g_main_loop_run(loop);
+    g_assert_nonnull(fixture.widget);
+    WebKitWebView *view = WEBKIT_WEB_VIEW(gtk_widget_get_first_child(fixture.widget));
+    g_assert_true(webkit_network_session_is_ephemeral(webkit_web_view_get_network_session(view)));
+    g_assert_true(g_str_has_prefix(webkit_web_view_get_uri(view), "metiq-component://"));
+    g_assert_cmpstr(webkit_web_view_get_title(view), ==, "WebComponent:true,false,false,false,false,true,true,true,true");
+    g_assert_cmpuint(allowed_requests, ==, 2);
+    g_assert_cmpuint(blocked_requests, ==, 0);
+    g_assert_cmpuint(fixture.dispatches, ==, 1);
+    g_signal_handlers_disconnect_by_data(view, loop);
+    g_object_unref(fixture.widget);
+}
+#endif
+
+static void verify_trace(const char *name, int board, const MetiqWebVerb *verbs, size_t total)
+{
+    g_autofree char *path = g_build_filename(g_getenv("METIQ_WEB_BRIDGE_TRACES"), name, NULL);
+    g_autofree char *contents = NULL;
+    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    g_auto(GStrv) rows = g_strsplit(contents, "\n", -1);
+    size_t seen = 0;
+    for (char **row = rows; *row && **row; row++) {
+        json_auto_t *entry = json_loads(*row, JSON_REJECT_DUPLICATES, NULL);
+        g_assert_nonnull(entry);
+        if (g_strcmp0(json_string_value(json_object_get(entry, "direction")), "view-to-host")) continue;
+        json_t *message = json_object_get(entry, "message");
+        MetiqWebVerb verb;
+        g_assert_cmpstr(metiq_web_bridge_decode(message, board, &verb), ==, board ? "board-frame" : "mcp-app-read");
+        g_assert_cmpuint(seen, <, total);
+        g_assert_cmpint(verb, ==, verbs[seen++]);
+        json_object_set_new(message, "method", json_string("gateway/call"));
+        g_assert_null(metiq_web_bridge_decode(message, board, &verb));
+    }
+    g_assert_cmpuint(seen, ==, total);
+}
+
+static void bridge_trace_policy(void)
+{
+    const MetiqWebVerb board[] = { METIQ_WEB_BOARD_AUTHORIZE, METIQ_WEB_BOARD_READ, METIQ_WEB_BOARD_ACTION, METIQ_WEB_BOARD_EVENT };
+    const MetiqWebVerb mcp[] = { METIQ_WEB_MCP_INITIALIZE, METIQ_WEB_MCP_INITIALIZED };
+    verify_trace("board-bridge.jsonl", 1, board, G_N_ELEMENTS(board));
+    verify_trace("mcp-bridge.jsonl", 0, mcp, G_N_ELEMENTS(mcp));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
 #ifdef METIQ_HAVE_WEBKIT
     gtk_init();
+    g_test_add_func("/web-component/scripted-engine", scripted_component);
 #endif
     g_test_add_func("/web-component/static-or-unavailable", static_component);
+    g_test_add_func("/web-component/BridgeRejectsUnknownVerbTracePolicy", bridge_trace_policy);
     return g_test_run();
 }
