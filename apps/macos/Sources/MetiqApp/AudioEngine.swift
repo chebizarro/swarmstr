@@ -23,6 +23,7 @@ struct TalkPCM: Equatable {
 }
 
 @MainActor protocol TalkAudioDevice: AnyObject {
+    var hasPlayback: Bool { get }
     func configure(input: TalkPCM, output: TalkPCM?) throws
     func capture() throws -> AsyncThrowingStream<Data, any Error>
     func stopCapture()
@@ -40,6 +41,7 @@ struct TalkPCM: Equatable {
     private var receipt: AsyncThrowingStream<Data, any Error>.Continuation?
     private var pendingFrames: AVAudioFrameCount = 0
     private var generation = UUID()
+    var hasPlayback: Bool { pendingFrames > 0 }
 
     func configure(input: TalkPCM, output: TalkPCM?) throws {
         self.input = input
@@ -135,5 +137,32 @@ struct TalkPCM: Equatable {
         stopCapture()
         flush()
         engine.stop()
+    }
+}
+
+/// PCM-only local detector. Four 10 ms voiced windows with a one-window leaky
+/// hangover; neither the monitor stream nor its samples leave the process.
+struct TalkVAD {
+    private var n = 0, crossings = 0, run = 0, energy = 0, previous = 0
+
+    mutating func speech(_ pcm: Data, format: TalkPCM, sensitivity: Double) -> Bool {
+        pcm.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            let step = format.channels * 2
+            guard bytes.count >= step else { return false }
+            for i in stride(from: 0, through: bytes.count - step, by: step) {
+                let sample = Int(Int16(bitPattern: UInt16(bytes[i]) | (UInt16(bytes[i + 1]) << 8)))
+                energy += abs(sample)
+                if (sample < 0) != (previous < 0) { crossings += 1 }
+                previous = sample
+                n += 1
+                if n < format.rate / 100 { continue }
+                let voiced = Double(energy) > Double(n) * (1800 - min(1, max(0, sensitivity)) * 1500) &&
+                    (1...65).contains(crossings)
+                n = 0; crossings = 0; energy = 0
+                run = voiced ? run + 1 : max(0, run - 1)
+                if run >= 4 { return true }
+            }
+            return false
+        }
     }
 }

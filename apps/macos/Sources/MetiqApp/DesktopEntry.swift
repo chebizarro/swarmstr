@@ -67,11 +67,31 @@ struct DesktopLink: Equatable {
 @MainActor final class DesktopHotkey {
     private var handler: EventHandlerRef?
     private var registration: EventHotKeyRef?
-    private let action: () -> Void
+    private let action: (Bool) -> Void
+    private let talk: Bool
+    private var held = false
+    private var active = false
+    private var id: UInt32 { talk ? 2 : 1 }
     static let keys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
                        kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
 
-    init(action: @escaping () -> Void) { self.action = action }
+    init(action: @escaping () -> Void) {
+        self.action = { if $0 { action() } }
+        self.talk = false
+    }
+
+    init(talkAction: @escaping (Bool) -> Void) {
+        self.action = talkAction
+        self.talk = true
+    }
+
+    func dispatch(pressed: Bool) {
+        guard active else { return }
+        if !talk { if pressed { action(true) }; return }
+        guard held != pressed else { return }
+        held = pressed
+        action(pressed)
+    }
 
     static func registrationMessage(success: Bool) -> String {
         success ? "Global shortcut is active." :
@@ -81,24 +101,35 @@ struct DesktopLink: Equatable {
     func configure(_ digit: Int, register: ((Int) -> Bool)? = nil) -> String? {
         stop()
         guard (1...9).contains(digit) else { return nil }
-        return Self.registrationMessage(success: register?(digit) ?? registerNative(digit))
+        active = register?(digit) ?? registerNative(digit)
+        if talk {
+            return active ? "Hold the shortcut to speak in an open Talk session." :
+                "The global Talk shortcut is unavailable or in use. Hold F8 in Talk instead."
+        }
+        return Self.registrationMessage(success: active)
     }
 
     private func registerNative(_ digit: Int) -> Bool {
-        var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))]
+        if talk { events.append(EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))) }
+        let count = UInt32(events.count)
         let target = GetApplicationEventTarget()
         let installed = InstallEventHandler(target, { _, event, data in
             guard let event, let data else { return OSStatus(eventNotHandledErr) }
             var id = EventHotKeyID()
             guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                                     nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
-                  id.signature == 0x4d544951, id.id == 1 else { return OSStatus(eventNotHandledErr) }
-            MainActor.assumeIsolated { Unmanaged<DesktopHotkey>.fromOpaque(data).takeUnretainedValue().action() }
-            return noErr
-        }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &handler)
+                  id.signature == 0x4d544951 else { return OSStatus(eventNotHandledErr) }
+            return MainActor.assumeIsolated {
+                let shortcut = Unmanaged<DesktopHotkey>.fromOpaque(data).takeUnretainedValue()
+                guard shortcut.id == id.id else { return OSStatus(eventNotHandledErr) }
+                shortcut.dispatch(pressed: GetEventKind(event) == UInt32(kEventHotKeyPressed))
+                return noErr
+            }
+        }, count, &events, Unmanaged.passUnretained(self).toOpaque(), &handler)
         if installed == noErr,
-           RegisterEventHotKey(UInt32(Self.keys[digit - 1]), UInt32(cmdKey | optionKey | shiftKey),
-                               EventHotKeyID(signature: 0x4d544951, id: 1), target, 0, &registration) == noErr {
+           RegisterEventHotKey(UInt32(Self.keys[digit - 1]), UInt32(talk ? cmdKey | optionKey : cmdKey | optionKey | shiftKey),
+                               EventHotKeyID(signature: 0x4d544951, id: id), target, 0, &registration) == noErr {
             return true
         }
         stop()
@@ -106,6 +137,8 @@ struct DesktopLink: Equatable {
     }
 
     func stop() {
+        if held { dispatch(pressed: false) }
+        active = false
         if let registration { UnregisterEventHotKey(registration); self.registration = nil }
         if let handler { RemoveEventHandler(handler); self.handler = nil }
     }

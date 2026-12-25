@@ -42,12 +42,17 @@ private actor Wire: OperatorConnection {
 }
 
 @MainActor private final class Device: TalkAudioDevice {
-    let input = AsyncThrowingStream<Data, any Error>.makeStream()
+    var input = AsyncThrowingStream<Data, any Error>.makeStream()
+    var hasPlayback: Bool { !playback.isEmpty }
     var playback: [Data] = []
     let receipt: AsyncStream<String>.Continuation
     init(_ receipt: AsyncStream<String>.Continuation) { self.receipt = receipt }
     func configure(input: TalkPCM, output: TalkPCM?) throws { receipt.yield("ready") }
-    func capture() throws -> AsyncThrowingStream<Data, any Error> { receipt.yield("capture"); return input.stream }
+    func capture() throws -> AsyncThrowingStream<Data, any Error> {
+        input = AsyncThrowingStream<Data, any Error>.makeStream()
+        receipt.yield("capture")
+        return input.stream
+    }
     func stopCapture() { input.continuation.finish() }
     func play(_ data: Data) throws { playback.append(data); receipt.yield("play") }
     func flush() { playback.removeAll(); receipt.yield("flush") }
@@ -66,14 +71,30 @@ private actor Wire: OperatorConnection {
     return (talk, wire, device, steps)
 }
 
-@Test(.timeLimit(.minutes(1))) @MainActor func TalkBargeInFlushesPlayback() async throws {
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func TalkBargeInFlushesPlayback(speech: Bool) async throws {
     let (talk, wire, device, trace) = try await fixture()
     defer { talk.stop() }
     var steps = trace
     await wire.play(Data([0, 1]))
     #expect(await steps.next(isolation: #isolation) == "play")
+    #expect(await steps.next(isolation: #isolation) == "capture")
     #expect(device.playback.count == 1)
-    talk.interrupt()
+    if speech {
+        device.input.continuation.yield(Data(repeating: 0, count: 1920))
+        #expect(device.hasPlayback)
+        var pcm = Data()
+        for i in 0..<960 {
+            let amplitude: Int16 = i % 80 < 40 ? 4000 : -4000
+            let sample = UInt16(bitPattern: amplitude)
+            pcm.append(UInt8(truncatingIfNeeded: sample))
+            pcm.append(UInt8(sample >> 8))
+        }
+        device.input.continuation.yield(pcm)
+        device.input.continuation.yield(pcm)
+    } else {
+        talk.interrupt()
+    }
     #expect(await steps.next(isolation: #isolation) == "flush")
     #expect(await steps.next(isolation: #isolation) == "talk.session.cancelOutput")
     #expect(device.playback.isEmpty)
@@ -83,7 +104,10 @@ private actor Wire: OperatorConnection {
     let (talk, _, device, trace) = try await fixture()
     defer { talk.stop() }
     var steps = trace
-    talk.setPressed(true)
+    let key = DesktopHotkey(talkAction: talk.setGlobalPressed)
+    defer { key.stop() }
+    #expect(key.configure(3, register: { $0 == 3 })?.contains("Hold") == true)
+    key.dispatch(pressed: true)
     for event in ["flush", "talk.session.cancelOutput", "talk.session.startTurn", "capture"] {
         #expect(await steps.next(isolation: #isolation) == event)
     }
@@ -94,6 +118,19 @@ private actor Wire: OperatorConnection {
         #expect(await steps.next(isolation: #isolation) == "talk.session.appendAudio")
         #expect(await steps.next(isolation: #isolation) == chunk.base64EncodedString())
     }
-    talk.setPressed(false)
+    key.dispatch(pressed: false)
     #expect(await steps.next(isolation: #isolation) == "talk.session.endTurn")
+}
+
+@Test @MainActor func TalkGlobalShortcutConflictExplainsF8() {
+    var edges: [Bool] = []
+    let shortcut = DesktopHotkey(talkAction: { edges.append($0) })
+    #expect(shortcut.configure(4, register: { _ in false })?.contains("F8") == true)
+    shortcut.dispatch(pressed: true)
+    #expect(edges.isEmpty)
+    #expect(shortcut.configure(5, register: { $0 == 5 })?.contains("Hold") == true)
+    shortcut.dispatch(pressed: true)
+    shortcut.dispatch(pressed: true)
+    shortcut.stop()
+    #expect(edges == [true, false])
 }

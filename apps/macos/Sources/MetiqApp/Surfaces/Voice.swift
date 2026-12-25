@@ -12,12 +12,15 @@ import SwiftUI
     private var peer: (any OperatorConnection)?
     private var driver: Task<Void, Never>?
     private var writer: Task<Void, any Error>?
+    private var monitor: Task<Void, Never>?
+    private var cancellingOutput = false
     private var epoch = UUID()
     private var audio: (any TalkAudioDevice)?
     private var session: String?
     private var suppressOutput = false
     private var changingTurn = false
     private var wantsTurn = false
+    private var globalPressed = false
     private var speech: AVAudioPlayer?
     private(set) var recording = false
     private(set) var ready = false
@@ -61,7 +64,14 @@ import SwiftUI
                 throw CancellationError()
             }
             guard run == epoch else { throw CancellationError() }
-            _ = try await call(.method_talk_config, fresh, [:])
+            let config = try await call(.method_talk_config, fresh, [:])
+            let setting = config["config"]?["talk"]?["barge_in_sensitivity"]
+            let sensitivity: Double
+            switch setting {
+            case .number(let n): sensitivity = NSDecimalNumber(decimal: n).doubleValue
+            case .integer(let n): sensitivity = Double(n)
+            default: sensitivity = 0.5
+            }
             let events = try await fresh.subscribe(["talk.session.audio", "talk.session.transcript", "talk.session.closed"], buffer: 32)
             let response = try await call(.method_talk_session_create, fresh, ["mode": .string(transcription ? "transcription" : "realtime")])
             guard run == epoch else { throw CancellationError() }
@@ -69,7 +79,8 @@ import SwiftUI
             let output = response["outputAudio"]?["encoding"]?.string == "none" ? nil : try TalkPCM(response["outputAudio"])
             let device = makeAudio()
             audio = device
-            try device.configure(input: TalkPCM(response["inputAudio"]), output: output)
+            let input = try TalkPCM(response["inputAudio"])
+            try device.configure(input: input, output: output)
             session = id
             peer = fresh
             ready = true
@@ -86,6 +97,7 @@ import SwiftUI
                           let encoded = payload["audioBase64"]?.string,
                           let bytes = Data(base64Encoded: encoded) else { throw GatewayFailure.protocolViolation }
                     try device.play(bytes)
+                    try monitorSpeech(device, input: input, sensitivity: sensitivity, epoch: run)
                 case "talk.session.transcript":
                     transcript = String((payload["text"]?.string ?? "").prefix(8192))
                 case "talk.session.closed":
@@ -108,9 +120,45 @@ import SwiftUI
         return result
     }
 
+    private func monitorSpeech(_ device: any TalkAudioDevice, input: TalkPCM, sensitivity: Double, epoch run: UUID) throws {
+        guard monitor == nil, !changingTurn, !recording else { return }
+        let stream = try device.capture()
+        monitor = Task {
+            var vad = TalkVAD()
+            do {
+                for try await pcm in stream {
+                    guard run == epoch, !Task.isCancelled else { return }
+                    guard device.hasPlayback else { stopMonitor(); return }
+                    if vad.speech(pcm, format: input, sensitivity: sensitivity) {
+                        interrupt()
+                        return
+                    }
+                }
+            } catch {
+                if run == epoch && !Task.isCancelled { stopMonitor() }
+            }
+        }
+    }
+
+    private func stopMonitor() {
+        guard let monitor else { return }
+        monitor.cancel()
+        self.monitor = nil
+        audio?.stopCapture()
+    }
+
+    func setGlobalPressed(_ pressed: Bool) {
+        globalPressed = ready && pressed
+        setPressed(globalPressed)
+    }
+
+    func setFocusedPressed(_ pressed: Bool) {
+        if !globalPressed { setPressed(pressed) }
+    }
+
     func setPressed(_ pressed: Bool) {
         wantsTurn = pressed
-        guard ready, !changingTurn, pressed != recording else { return }
+        guard ready, !changingTurn, !cancellingOutput, pressed != recording else { return }
         let run = epoch
         changingTurn = true
         Task {
@@ -124,7 +172,7 @@ import SwiftUI
             let ref = ["session_id": JSONValue.string(id)]
             do {
                 if pressed {
-                    try await cancelOutput(on: peer, id: id)
+                    if !suppressOutput { try await cancelOutput(on: peer, id: id) }
                     guard run == epoch else { return }
                     _ = try await call(.method_talk_session_startTurn, peer, ref)
                     guard run == epoch else { return }
@@ -162,16 +210,24 @@ import SwiftUI
 
     private func cancelOutput(on peer: any OperatorConnection, id: String) async throws {
         suppressOutput = true
+        stopMonitor()
         audio?.flush()
         let response = try await call(.method_talk_session_cancelOutput, peer, ["session_id": .string(id)])
         guard response["cancelled"]?.bool == true else { throw GatewayFailure.protocolViolation }
     }
 
     func interrupt() {
-        guard let peer, let session, !changingTurn else { return }
+        guard let peer, let session, !changingTurn, !cancellingOutput, !suppressOutput else { return }
+        cancellingOutput = true
         let run = epoch
         Task {
             guard run == epoch else { return }
+            defer {
+                if run == epoch {
+                    cancellingOutput = false
+                    if wantsTurn != recording { setPressed(wantsTurn) }
+                }
+            }
             do { try await cancelOutput(on: peer, id: session) }
             catch { if run == epoch { stop(message: "Talk ended. Start Talk to try again.") } }
         }
@@ -203,6 +259,7 @@ import SwiftUI
 
     private func finish(_ message: String) {
         epoch = UUID()
+        stopMonitor()
         writer?.cancel()
         writer = nil
         audio?.close()
@@ -215,7 +272,9 @@ import SwiftUI
         ready = false
         recording = false
         changingTurn = false
+        cancellingOutput = false
         wantsTurn = false
+        globalPressed = false
         suppressOutput = false
         transcript = ""
         self.message = message
@@ -246,7 +305,7 @@ struct TalkControls: View {
                 if !talk.message.isEmpty { Text(talk.message).font(.caption) }
                 if !talk.transcript.isEmpty { Text(verbatim: talk.transcript) }
             }
-            .background(TalkKeyMonitor(enabled: talk.ready, action: talk.setPressed).frame(width: 0, height: 0))
+            .background(TalkKeyMonitor(enabled: talk.ready, action: talk.setFocusedPressed).frame(width: 0, height: 0))
             .confirmationDialog("Use the microphone for Talk?", isPresented: $explaining) {
                 Button("Start Voice Conversation") { talk.start() }
                 Button("Start Transcription") { talk.start(transcription: true) }
