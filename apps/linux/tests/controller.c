@@ -307,6 +307,22 @@ static void connections_event_refresh(void)
     shutdown_and_free(c, &f);
 }
 
+static void OutboxWaitsForInitialSessions(void)
+{
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    ready(c, 1);
+    Request *old = take(&f, "sessions.list");
+    app_controller_refresh_outbox(c);
+    g_assert_false(app_controller_sessions_current(c));
+    ready(c, 2);
+    reply(old, json_pack("{s:[]}", "sessions"));
+    g_assert_false(app_controller_sessions_current(c));
+    reply(take(&f, "sessions.list"), json_pack("{s:[]}", "sessions"));
+    g_assert_true(app_controller_sessions_current(c));
+    shutdown_and_free(c, &f);
+}
+
 static void OutboxOlderDaemonUsesLegacyComposer(void)
 {
     g_assert_false(app_outbox_supported(TRUE, FALSE, TRUE));
@@ -388,6 +404,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/controller/HistoryOlderPagePreservesCheckpoint", HistoryOlderPagePreservesCheckpoint);
+    g_test_add_func("/controller/OutboxWaitsForInitialSessions", OutboxWaitsForInitialSessions);
     g_test_add_func("/controller/OutboxOlderDaemonUsesLegacyComposer", OutboxOlderDaemonUsesLegacyComposer);
     g_test_add_func("/app/selection-fence", selection_fence);
     g_test_add_func("/app/approval-restart", approval_restart);

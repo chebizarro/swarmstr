@@ -97,6 +97,33 @@ private struct CacheFixture {
     _ = await probe.stop(quitting: true).value
 }
 
+@Test @MainActor func OutboxWaitsForInitialSessions() async throws {
+    let f = CacheFixture()
+    let suite = "metiq-gated-outbox-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite); f.cleanup() }
+    let profile = try NativeProfile(id: f.binding.profile, transport: .local, endpoint: "ws://127.0.0.1:3210/ws",
+                                    credentialRef: f.binding.credential)
+    DesktopStorageLifecycle.setChoice(true, for: profile, defaults: defaults)
+    let cache = DesktopStorageLifecycle(profile: profile, root: f.root, defaults: defaults, vault: f.vault)
+    try await cache.authenticate(device: f.binding.device, role: .operator)
+    _ = try await cache.outbox?.enqueue(session: "s", text: "wait", agent: nil, cacheAllowed: true)
+    let gate = AsyncStream<Void>.makeStream()
+    let client = try FakeConnection(sessionRows: [.object(["key": .string("s"), "cachePolicy": .string("allowed")])],
+                                    pairedDeviceID: f.binding.device, sessionGate: gate.stream)
+    let context = DaemonContext(profile: profile, delay: { _ in throw CancellationError() }, connect: { _ in client }, cache: cache)
+    context.start()
+    #expect(await client.nextCall() == "sessions-blocked")
+    #expect(!context.sessionsReconciled)
+    await context.outboxChanged(explicitSend: true)
+    #expect(context.outboxRows.map(\.state) == [.queued])
+    #expect(await client.historyCalls == 0)
+    gate.continuation.finish()
+    #expect(await client.nextCall() == "chat.submit")
+    #expect(context.sessionsReconciled)
+    _ = await context.stop(quitting: true).value
+}
+
 @Test @MainActor func OutboxOlderDaemonUsesLegacyComposer() {
     #expect(!DaemonContext.usesOutbox(storageEnabled: true, methods: ["agent", "chat.submitStatus"]))
     #expect(!DaemonContext.usesOutbox(storageEnabled: false, methods: ["agent", "chat.submit", "chat.submitStatus"]))
@@ -121,6 +148,28 @@ private struct CacheFixture {
     }
     let outstanding = try await store.outboxRows()
     #expect(outstanding.isEmpty)
+    try await store.close()
+}
+
+@Test(arguments: ["INVALID_REQUEST", "NOT_LINKED", "UNAVAILABLE", "deadline"])
+func OutboxClassifiesRejection(code: String) async throws {
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let store = try await f.open()
+    let outbox = DesktopOutbox(binding: f.binding, store: store)
+    _ = try await outbox.enqueue(session: "s", text: "hello", agent: nil, cacheAllowed: true)
+    try await outbox.drain(for: f.binding, idleSessions: ["s"], reconcile: false) { method, _ in
+        #expect(method == .method_chat_submit)
+        if code == "deadline" { throw GatewayFailure.deadline }
+        throw try JSONDecoder().decode(GatewayRejection.self, from: Data(#"{"code":"\#(code)","message":"fixture"}"#.utf8))
+    }
+    let failed = code == "INVALID_REQUEST" || code == "NOT_LINKED"
+    let rows = try await store.outboxRows()
+    #expect(rows.map(\.state) == [failed ? .failed : .ambiguous])
+    let reason = try await store.pendingEditTransaction(for: f.binding) { db in
+        try String.fetchOne(db, sql: "SELECT failure_code FROM outbox WHERE receipt IS NULL")
+    }
+    #expect(reason == (failed ? code : nil))
     try await store.close()
 }
 

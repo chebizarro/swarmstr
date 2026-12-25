@@ -113,7 +113,16 @@ actor DesktopOutbox {
             if let agent = data["agentId"] { params["agentId"] = .string(agent) }
             guard try await store.advanceOutbox(row, to: .sending, now: Self.now) else { continue }
             let sending = Row(id: row.id, session: row.session, body: row.body, state: .sending)
-            switch try? await call(.method_chat_submit, params) {
+            let reply: Reply?
+            do {
+                reply = try await call(.method_chat_submit, params)
+            } catch let rejection as GatewayRejection where ["INVALID_REQUEST", "NOT_LINKED", "NOT_PAIRED"].contains(rejection.code) {
+                _ = try await store.advanceOutbox(sending, to: .failed, failureCode: rejection.code, now: Self.now)
+                continue
+            } catch {
+                reply = nil
+            }
+            switch reply {
             case .frameNotWritten:
                 _ = try await store.advanceOutbox(sending, to: .queued, now: Self.now)
             case .result(let receipt):

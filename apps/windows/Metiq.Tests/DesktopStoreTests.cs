@@ -335,6 +335,35 @@ public sealed class DesktopStoreTests : IDisposable
     }
 
     [WindowsCacheFact]
+    public void OutboxClassifiesRejection()
+    {
+        using var store = Open();
+        var outbox = new DesktopOutbox(store, binding);
+        foreach (var code in new string?[] { "INVALID_REQUEST", "NOT_LINKED", "UNAVAILABLE", null })
+        {
+            var session = code ?? "transport";
+            var id = outbox.Enqueue(session, "hello", null, true);
+            outbox.Drain(binding, new HashSet<string> { session }, false, (method, _) =>
+            {
+                Assert.Equal("chat.submit", method);
+                return new(null, RpcErrorCode: code);
+            });
+            bool failed = code is "INVALID_REQUEST" or "NOT_LINKED";
+            Assert.Equal(failed ? DesktopOutbox.State.Failed : DesktopOutbox.State.Ambiguous,
+                Assert.Single(store.OutboxRows(binding), row => row.Session == session).State);
+            var reason = store.PendingEditTransaction(binding, (db, txn) =>
+            {
+                using var cmd = db.CreateCommand();
+                cmd.Transaction = txn;
+                cmd.CommandText = "SELECT failure_code FROM outbox WHERE message_id=$id AND receipt IS NULL";
+                cmd.Parameters.AddWithValue("$id", id.ToString());
+                return cmd.ExecuteScalar();
+            });
+            Assert.Equal(failed ? (object?)code : DBNull.Value, reason);
+        }
+    }
+
+    [WindowsCacheFact]
     public void OutboxTransitionTable()
     {
         // This test also runs on the native SQLCipher test lane.

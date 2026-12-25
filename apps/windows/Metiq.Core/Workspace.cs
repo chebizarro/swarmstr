@@ -315,7 +315,7 @@ public sealed partial class DaemonContext
 
     private async Task DrainOutboxAsync(IOperatorConnection owner, bool reconcile, bool explicitSend = false)
     {
-        if ((NavigationOnly && !explicitSend) || restartPaused || !UseOutbox(owner) || owner.PairedDeviceId is null || Connection != owner) return;
+        if ((NavigationOnly && !explicitSend) || restartPaused || !sessionsReconciled || !UseOutbox(owner) || owner.PairedDeviceId is null || Connection != owner) return;
         var work = Storage!.DrainAsync(owner, reconcile, stop.Token, () => !restartPaused && Connection == owner);
         draining.Add(work);
         try
@@ -338,6 +338,7 @@ public sealed partial class DaemonContext
     public long Generation { get; private set; }
     public IOperatorConnection? Connection { get; private set; }
     internal bool NavigationOnly { get; set; }
+    private bool sessionsReconciled;
     private IOperatorConnection? entrySessionReadOwner;
     public bool EntrySessionReadFinished => Connection is { } current && current == entrySessionReadOwner;
     public JsonElement Sessions { get; private set; }

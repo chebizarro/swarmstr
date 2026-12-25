@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Threading.Channels;
 using Xunit;
@@ -45,6 +46,40 @@ public sealed class LifecycleTests
             Assert.Equal(0, fake.SnapshotReads);
         }
         finally { await context.StopAsync().WaitAsync(deadline.Token); }
+    }
+
+    [WindowsCacheFact]
+    [SupportedOSPlatform("windows")]
+    public async Task OutboxWaitsForInitialSessions()
+    {
+        using var deadline = Deadline();
+        var profile = Profile();
+        string root = Path.Combine(Path.GetTempPath(), "metiq-sessions-gate-" + Guid.NewGuid());
+        var storage = new DesktopStorageLifecycle(root, profile, new DpapiVault(root));
+        var sessions = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new FakeConnection { PairedDeviceId = "bound-device", SessionsReply = sessions.Task,
+            History = _ => Task.FromResult(JsonSerializer.SerializeToElement(new
+            { kind = "full", sessionKey = "bound", cachePolicy = "allowed", messages = Array.Empty<object>() })) };
+        var context = new DaemonContext(profile, (_, _) => Task.FromResult<IOperatorConnection>(fake), storage: storage);
+        try
+        {
+            await storage.SetEnabledAsync(true);
+            await storage.EnqueueAsync(fake.PairedDeviceId, "bound", "wait for reconciliation");
+            context.Start();
+            await fake.SessionsRead.Task.WaitAsync(deadline.Token);
+            await context.RefreshOutboxAsync().WaitAsync(deadline.Token);
+            Assert.False(fake.HistoryRead.Task.IsCompleted);
+            Assert.False(fake.Submitted.Task.IsCompleted);
+            sessions.SetResult(JsonSerializer.SerializeToElement(new
+            { sessions = new[] { new { key = "bound", cachePolicy = "allowed" } } }));
+            await fake.Submitted.Task.WaitAsync(deadline.Token);
+            Assert.Equal("chat.submit", fake.LastSend);
+        }
+        finally
+        {
+            await context.StopAsync().WaitAsync(deadline.Token);
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]
@@ -230,7 +265,9 @@ public sealed class LifecycleTests
         private readonly TaskCompletionSource<string> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Closing = Barrier(), Closed = Barrier(), SecondApprovalRead = Barrier();
         public TaskCompletionSource? Release, Subscribed, SubscriptionAck;
-        public readonly TaskCompletionSource SessionsRead = Barrier(), HistoryRead = Barrier();
+        public readonly TaskCompletionSource SessionsRead = Barrier(), HistoryRead = Barrier(), Submitted = Barrier();
+        public string? PairedDeviceId { get; init; }
+        public Task<JsonElement>? SessionsReply;
         public int Subscriptions, EntryWrites, SnapshotReads;
         public bool NoEvents;
         private int approvals;
@@ -262,6 +299,8 @@ public sealed class LifecycleTests
                 LastSend = method;
                 LastSendParams = JsonSerializer.SerializeToElement(parameters);
             }
+            if (method == "chat.submit") Submitted.TrySetResult();
+            if (method == "sessions.list" && SessionsReply is not null) return SessionsReply.WaitAsync(cancel);
             if (method == "chat.history") return History!(cancel);
             if (method == "exec.approval.list")
             {

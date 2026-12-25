@@ -147,6 +147,7 @@ typedef struct {
     const char *id;
     const char *method;
     unsigned calls;
+    const char *error_code;
 } OutboxFixture;
 
 static json_t *outbox_call(const char *method, json_t *params, gboolean *not_written,
@@ -163,15 +164,17 @@ static json_t *outbox_call(const char *method, json_t *params, gboolean *not_wri
     MetiqOutboxRow *row = rows->pdata[0];
     if (g_str_equal(method, "chat.submitStatus")) {
         g_assert_cmpstr(row->state, ==, "ambiguous");
-        return json_pack("{s:s,s:s}", "state", "notFound", "clientMessageId", f->id);
+        return json_pack("{s:b,s:{s:s,s:s}}", "ok", TRUE, "payload", "state", "notFound", "clientMessageId", f->id);
     }
     g_assert_cmpstr(row->state, ==, "sending");
     g_assert_cmpstr(json_string_value(json_object_get(params, "text")), ==, "hello");
-    return json_pack("{s:s,s:s,s:s,s:s}", "state", "accepted", "clientMessageId", f->id,
+    if (!g_strcmp0(f->error_code, "transport")) return NULL;
+    if (f->error_code) return json_pack("{s:b,s:{s:s}}", "ok", FALSE, "error", "code", f->error_code);
+    return json_pack("{s:b,s:{s:s,s:s,s:s,s:s}}", "ok", TRUE, "payload", "state", "accepted", "clientMessageId", f->id,
         "sessionKey", "s", "runId", "run");
 }
 
-static void test_outbox(gboolean recover, gboolean switch_profile)
+static void test_outbox(gboolean recover, gboolean switch_profile, const char *error_code)
 {
     g_autofree char *root = root_new();
     g_autofree char *id = NULL;
@@ -191,7 +194,7 @@ static void test_outbox(gboolean recover, gboolean switch_profile)
         metiq_desktop_store_close(&store);
         g_assert_cmpint(metiq_desktop_store_open(&store, root, &binding, NULL, TRUE, collection), ==, SQLITE_OK);
     }
-    OutboxFixture f = {store, id, recover ? "chat.submitStatus" : "chat.submit", 0};
+    OutboxFixture f = {store, id, recover ? "chat.submitStatus" : "chat.submit", 0, error_code};
     g_autoptr(GHashTable) idle = g_hash_table_new(g_str_hash, g_str_equal);
     g_hash_table_add(idle, "s");
     MetiqCacheBinding current = binding;
@@ -203,15 +206,30 @@ static void test_outbox(gboolean recover, gboolean switch_profile)
     g_assert_cmpuint(f.calls, ==, recover ? 2 : switch_profile ? 0 : 1);
     g_clear_pointer(&rows, g_ptr_array_unref);
     g_assert_cmpint(metiq_desktop_store_outbox_rows(store, &binding, &rows), ==, SQLITE_OK);
-    g_assert_cmpuint(rows->len, ==, (recover || switch_profile) ? 1 : 0);
-    if (rows->len) g_assert_cmpstr(((MetiqOutboxRow *)rows->pdata[0])->state, ==, recover ? "ambiguous" : "queued");
+    gboolean failed = !g_strcmp0(error_code, "INVALID_REQUEST") || !g_strcmp0(error_code, "NOT_LINKED");
+    g_assert_cmpuint(rows->len, ==, (recover || switch_profile || error_code) ? 1 : 0);
+    if (rows->len) g_assert_cmpstr(((MetiqOutboxRow *)rows->pdata[0])->state, ==,
+        failed ? "failed" : switch_profile ? "queued" : "ambiguous");
+    if (error_code) {
+        sqlite3_stmt *stmt = NULL;
+        g_assert_cmpint(sqlite3_prepare_v2(store->db, "SELECT failure_code, receipt FROM outbox", -1, &stmt, NULL), ==, SQLITE_OK);
+        g_assert_cmpint(sqlite3_step(stmt), ==, SQLITE_ROW);
+        g_assert_cmpstr((const char *)sqlite3_column_text(stmt, 0), ==, failed ? error_code : NULL);
+        g_assert_cmpint(sqlite3_column_type(stmt, 1), ==, SQLITE_NULL);
+        sqlite3_finalize(stmt);
+    }
     g_assert_cmpint(metiq_desktop_store_purge(&store), ==, SQLITE_OK);
     g_assert_cmpint(g_rmdir(root), ==, 0);
 }
 
-static void OutboxCommitBeforeSend(void) { test_outbox(FALSE, FALSE); }
-static void OutboxAmbiguousNeverReplays(void) { test_outbox(TRUE, FALSE); }
-static void OutboxProfileSwitchDoesNotRetarget(void) { test_outbox(FALSE, TRUE); }
+static void OutboxCommitBeforeSend(void) { test_outbox(FALSE, FALSE, NULL); }
+static void OutboxAmbiguousNeverReplays(void) { test_outbox(TRUE, FALSE, NULL); }
+static void OutboxProfileSwitchDoesNotRetarget(void) { test_outbox(FALSE, TRUE, NULL); }
+static void OutboxClassifiesRejection(void)
+{
+    const char *codes[] = {"INVALID_REQUEST", "NOT_LINKED", "UNAVAILABLE", "transport"};
+    for (guint i = 0; i < G_N_ELEMENTS(codes); i++) test_outbox(FALSE, FALSE, codes[i]);
+}
 
 static void OutboxTransitionTable(void)
 {
@@ -587,6 +605,7 @@ int main(int argc, char **argv)
     g_test_add_func("/desktop-store/CacheLockedAndDiskFullPreserveDraft", CacheLockedAndDiskFullPreserveDraft);
     g_test_add_func("/desktop-store/CacheRejectsIncognitoAndOtherPrincipal", CacheRejectsIncognitoAndOtherPrincipal);
     g_test_add_func("/desktop-store/CacheDatabaseAndWALCanaries", CacheDatabaseAndWALCanaries);
+    g_test_add_func("/desktop-store/OutboxClassifiesRejection", OutboxClassifiesRejection);
     g_test_add_func("/desktop-store/OutboxCommitBeforeSend", OutboxCommitBeforeSend);
     g_test_add_func("/desktop-store/OutboxAmbiguousNeverReplays", OutboxAmbiguousNeverReplays);
     g_test_add_func("/desktop-store/OutboxProfileSwitchDoesNotRetarget", OutboxProfileSwitchDoesNotRetarget);

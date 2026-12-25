@@ -164,7 +164,9 @@ func (h controlRPCHandler) handleChatSubmitRPC(ctx context.Context, in nostrunti
 		return result, err
 	}
 	if err := h.authorizeChatReceipt(ctx, r.SessionKey, p, true); err != nil {
-		return result, err
+		// Do not disclose the receipt, or return a definitive rejection code:
+		// the turn may already have been admitted before access changed.
+		return result, errors.New("chat receipt unavailable")
 	}
 	return receiptResult(r), nil
 }

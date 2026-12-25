@@ -396,7 +396,8 @@ static void outbox_rpc_result(GObject *source, GAsyncResult *res, gpointer data)
     OutboxRPC *rpc = data;
     g_autoptr(GError) error = NULL;
     g_autoptr(json_t) envelope = metiq_client_call_finish(METIQ_CLIENT(source), res, &error);
-    json_t *reply = rpc->edit ? envelope : json_is_true(json_object_get(envelope, "ok")) ?
+    json_t *reply = error ? NULL : (rpc->edit || g_str_has_prefix(rpc->method, "chat.submit")) ? envelope :
+        json_is_true(json_object_get(envelope, "ok")) ?
         json_object_get(envelope, "payload") : NULL;
     outbox_rpc_settle(rpc, json_incref(reply), FALSE);
 }

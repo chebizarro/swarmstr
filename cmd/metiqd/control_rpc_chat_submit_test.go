@@ -292,6 +292,22 @@ func TestChatSubmitReceiptOwner(t *testing.T) {
 	}
 }
 
+func TestChatSubmitRevokedAfterLaunchDoesNotReturnDefinitiveFailure(t *testing.T) {
+	f := newSubmitFixture(t)
+	f.h.deps.chatSubmitBarrier = func(stage chatSubmitStage) error {
+		if stage == submitBeforeReply {
+			f.runID() // Observe the runtime start before revoking access.
+			_, err := f.h.deps.docsRepo.PutSessionSharing(f.ctx, "session", state.SessionSharingDoc{SessionID: "session", OwnerSubject: "bob", Visibility: "draft"})
+			return err
+		}
+		return nil
+	}
+	_, err := f.submit(submitReq("session", "hello", ""))
+	if mapped := mapGatewayWSError(err); mapped == nil || mapped.Code != protocol.ErrorCodeUnavailable || f.launches.Load() != 1 {
+		t.Fatalf("expected an admitted turn and an indeterminate RPC reply, got %v (launches %d)", err, f.launches.Load())
+	}
+}
+
 func TestChatSubmitRevokedBeforeLaunchSettlesRejection(t *testing.T) {
 	f := newSubmitFixture(t)
 	f.h.deps.chatSubmitBarrier = func(stage chatSubmitStage) error {
