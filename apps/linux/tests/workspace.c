@@ -558,7 +558,10 @@ static void profile_wss_unavailable_without_aggregate_limit(void)
 
 static void connection_qr_and_confirmation(void)
 {
-    g_autoptr(GdkTexture) qr = connections_qr("fixture-qr");
+    g_autoptr(json_t) reply = json_pack("{s:{s:s,s:s}}", "result", "qr", "fixture-qr", "pairing_code", "FIXTURE1");
+    g_assert_cmpstr(connections_link_value(reply, "pairing_code"), ==, "FIXTURE1");
+    g_assert_null(connections_link_value(json_object_get(reply, "result"), "qr"));
+    g_autoptr(GdkTexture) qr = connections_qr(connections_link_value(reply, "qr"));
     g_assert_nonnull(qr);
     g_assert_cmpint(gdk_texture_get_width(qr), ==, gdk_texture_get_height(qr));
     g_assert_null(connections_qr(""));

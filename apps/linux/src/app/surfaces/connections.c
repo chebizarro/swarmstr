@@ -55,6 +55,14 @@ GdkTexture *connections_qr(const char *value)
     return gdk_memory_texture_new(width, width, GDK_MEMORY_R8G8B8A8, bytes, width * 4);
 }
 
+const char *connections_link_value(const json_t *payload, const char *field)
+{
+    if (!g_strcmp0(field, "qr") || !g_strcmp0(field, "pairing_code"))
+        payload = json_object_get(payload, "result");
+    const char *value = app_string(payload, field);
+    return value && *value ? value : NULL;
+}
+
 static void result(json_t *reply, const GError *error, gpointer data)
 {
     Action *a = data;
@@ -78,8 +86,7 @@ static void result(json_t *reply, const GError *error, gpointer data)
                 connections_page_update(widget, p->controller, NULL);
                 if (a->secret) {
                     gboolean qr = !strcmp(a->secret, "qr");
-                    if (qr || !strcmp(a->secret, "pairing_code")) payload = json_object_get(payload, "result");
-                    const char *value = app_string(payload, a->secret);
+                    const char *value = connections_link_value(payload, a->secret);
                     if (qr && value) {
                         g_autoptr(GdkTexture) texture = connections_qr(value);
                         gtk_picture_set_paintable(p->qr, GDK_PAINTABLE(texture));
@@ -128,11 +135,14 @@ static void clicked(GtkButton *button, gpointer data)
     g_autoptr(GtkWidget) widget = g_weak_ref_get(&template->page);
     if (!widget || model(widget)->busy) return;
     Action *a = g_new(Action, 1);
-    *a = *template;
+    *a = (Action){.controller = template->controller, .fence = template->fence,
+        .feature = template->feature, .method = template->method, .refresh = template->refresh,
+        .title = template->title, .secret = template->secret};
+
     g_weak_ref_init(&a->page, widget);
     a->params = json_deep_copy(template->params);
-    GtkEditable *inputs[] = {a->first, a->second};
-    const char *keys[] = {a->first_key, a->second_key};
+    GtkEditable *inputs[] = {template->first, template->second};
+    const char *keys[] = {template->first_key, template->second_key};
     for (guint i = 0; i < 2; i++) {
         if (!inputs[i]) continue;
         g_autofree char *text = g_strdup(gtk_editable_get_text(inputs[i]));

@@ -31,7 +31,7 @@ if not use_system_cipher
   sqlcipher = subproject('sqlcipher').get_variable('sqlcipher_dep')
 endif
 store_sources = files('desktop-store.c')
-desktop_deps = [client_dep, gtk, adw, sqlcipher, secret]
+desktop_deps = [client_dep, gtk, adw, sqlcipher, secret, qrencode]
 desktop_args = []
 identity_sources = []
 desktop_links = []

@@ -28,8 +28,8 @@ WinUI headings, text boxes, buttons, an Image and a ContentDialog use native
 focus, high-contrast styling and automation. The destructive dialog defaults
 to Cancel. WinUI has no general QR encoder; use the MIT-licensed
 [QRCoder 1.7.0](https://github.com/Shane32/QRCoder/releases/tag/v1.7.0)
-(October 2025), whose PngByteQRCode renderer emits bytes without System.Drawing
-or a native DLL. The native Image supplies the automation name; a pairing code
+(October 2025), whose PngByteQRCode renderer emits PNG bytes without invoking its transitive
+System.Drawing dependency or a native QR DLL. The native Image supplies the automation name; a pairing code
 is the accessible text alternative. ZXing.Net would also encode but brings
 scanning features this page does not need; hand rendering, extraction and an
 isolated web view add code or an engine without improving the result. Node
