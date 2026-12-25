@@ -97,9 +97,13 @@ void app_surface_call(AppController *, const MetiqDesktopFeatureRule *, const ch
                       json_t *, SurfaceReply, gpointer);
 void app_surface_call_cancellable(AppController *, const MetiqDesktopFeatureRule *, const char *,
                                   json_t *, GCancellable *, SurfaceReply, gpointer);
-typedef struct { gboolean paused; GSourceFunc ready; gpointer data; } AppRestartBarrier;
-gboolean app_restart_barrier_begin(AppRestartBarrier *, gboolean draining, GSourceFunc ready, gpointer);
+typedef struct { gboolean paused, confirmed; GSourceFunc ready; gpointer data; } AppRestartBarrier;
+gboolean app_restart_barrier_pause(AppRestartBarrier *);
+gboolean app_restart_barrier_cancel(AppRestartBarrier *);
+gboolean app_restart_barrier_confirm(AppRestartBarrier *, gboolean draining, GSourceFunc ready, gpointer);
 void app_restart_barrier_drained(AppRestartBarrier *);
 gboolean app_controller_restart_pending(AppController *);
 void app_controller_mark_restart_pending(AppController *);
+gboolean app_controller_pause_for_restart(AppController *, AppFence);
+void app_controller_cancel_restart(AppController *, AppFence);
 void app_controller_restart_after_preflight(AppController *, AppFence, SurfaceReply, gpointer);

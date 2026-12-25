@@ -44,11 +44,35 @@ public sealed class SettingsTests
     {
         var inFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var paused = false;
-        var barrier = SettingsRestartBarrier.PauseAndWaitAsync(() => paused = true, [inFlight.Task]);
+        var steps = new List<string>();
+        Task Resume() { paused = false; steps.Add("resume"); return Task.CompletedTask; }
+        Task<bool> Run(Func<Task<bool>> confirm) => SettingsRestartBarrier.RunAsync(() => paused = true, () =>
+        {
+            Assert.True(paused);
+            steps.Add("preflight");
+            return confirm();
+        }, () => [inFlight.Task], () =>
+        {
+            Assert.True(paused);
+            Assert.True(inFlight.Task.IsCompletedSuccessfully);
+            steps.Add("restart");
+            return Task.CompletedTask;
+        }, Resume, default);
+        Assert.False(await Run(() => Task.FromResult(false)));
+        Assert.False(paused);
+        Assert.Equal(["preflight", "resume"], steps);
+        steps.Clear();
+        await Assert.ThrowsAsync<GatewayException>(() => Run(() => Task.FromException<bool>(new GatewayException("denied"))));
+        Assert.False(paused);
+        Assert.Equal(["preflight", "resume"], steps);
+        steps.Clear();
+        var barrier = Run(() => { steps.Add("confirm"); return Task.FromResult(true); });
         Assert.True(paused);
         Assert.False(barrier.IsCompleted);
+        Assert.Equal(["preflight", "confirm"], steps);
         inFlight.SetResult();
-        await barrier;
+        Assert.True(await barrier);
+        Assert.Equal(["preflight", "confirm", "restart"], steps);
     }
 
     [Theory]

@@ -46,7 +46,7 @@ typedef struct {
     AppController *controller;
     AppFence fence;
     guint64 epoch;
-    gboolean busy, invalidated, stale, loaded, credentials_loaded, online;
+    gboolean busy, invalidated, stale, loaded, credentials_loaded, online, restart_preparing;
     const char *notice;   /* static, sanitized completion text */
     SettingsDraft model;
     json_t *schema, *choices, *stored, *other_names;
@@ -728,11 +728,11 @@ static void clear_response(AdwAlertDialog *d, const char *response, gpointer unu
     call(s, SECRET, METIQ_DESKTOP_METHOD_secrets_store_delete,
          json_pack("{s:s}", "name", (char *)g_object_get_data(G_OBJECT(d), "name")), secret_written);
 }
-static void confirm(Settings *s, const char *title, const char *body, const char *action, const char *text,
+static gboolean confirm(Settings *s, const char *title, const char *body, const char *action, const char *text,
                     const char *name, GCallback response)
 {
     GtkRoot *root = gtk_widget_get_root(s->page);
-    if (!GTK_IS_WINDOW(root)) return;
+    if (!GTK_IS_WINDOW(root)) return FALSE;
     AdwAlertDialog *d = ADW_ALERT_DIALOG(adw_alert_dialog_new(title, body));
     adw_alert_dialog_add_responses(d, "cancel", "Cancel", action, text, NULL);
     adw_alert_dialog_set_close_response(d, "cancel");
@@ -742,6 +742,7 @@ static void confirm(Settings *s, const char *title, const char *body, const char
     g_object_set_data_full(G_OBJECT(d), "settings-pending", pending(s), pending_free);
     g_signal_connect(d, "response", response, NULL);
     adw_dialog_present(ADW_DIALOG(d), s->page);
+    return TRUE;
 }
 static void clear_secret(GtkButton *w G_GNUC_UNUSED, Settings *s)
 {
@@ -781,31 +782,44 @@ static void restarted(SurfaceStatus st, const json_t *p G_GNUC_UNUSED, gpointer 
     status(s, st == SURFACE_OK ? "Restart requested" : failure(st));
     settle(s);
 }
+static void cancel_restart(Settings *s)
+{
+    if (!s->restart_preparing) return;
+    s->restart_preparing = FALSE;
+    app_controller_cancel_restart(s->controller, s->fence);
+}
+
 static void restart_response(AdwAlertDialog *d, const char *response, gpointer unused G_GNUC_UNUSED)
 {
     Settings *s;
     g_autoptr(GtkWidget) page = take_page(g_object_steal_data(G_OBJECT(d), "settings-pending"), &s);
-    if (!s || s->busy || !same(response, "restart")) return;
-    s->busy = TRUE;
-    buttons(s);
+    if (!s || !s->restart_preparing) return;
+    if (!same(response, "restart")) {
+        cancel_restart(s);
+        settle(s);
+        return;
+    }
+    s->restart_preparing = FALSE;
     app_controller_restart_after_preflight(s->controller, s->fence, restarted, pending(s));
 }
 static void preflight(SurfaceStatus st, const json_t *p, gpointer data)
 {
     Settings *s;
     g_autoptr(GtkWidget) page = take_page(data, &s);
-    if (!s) return;
+    if (!s || !s->restart_preparing) return;
     const json_t *runs = json_object_get(p, "inFlightRuns"), *sessions = json_object_get(p, "activeSessions");
     if (st == SURFACE_OK && flag(p, "ok") && json_is_integer(runs) && json_is_integer(sessions)) {
-        g_autofree char *text = g_strdup_printf("In-flight runs: %lld. Active sessions: %lld. The outbox will pause before restart.",
+        g_autofree char *text = g_strdup_printf("In-flight runs: %lld. Active sessions: %lld. The outbox is paused.",
             (long long)json_integer_value(runs), (long long)json_integer_value(sessions));
-        confirm(s, "Restart Daemon?", text, "restart", "Restart", NULL, G_CALLBACK(restart_response));
-    } else status(s, failure(st));
+        if (confirm(s, "Restart Daemon?", text, "restart", "Restart", NULL, G_CALLBACK(restart_response))) return;
+    } else status(s, failure(st == SURFACE_OK ? SURFACE_FAILED : st));
+    cancel_restart(s);
     settle(s);
 }
 static void restart(GtkButton *w G_GNUC_UNUSED, Settings *s)
 {
-    if (s->busy) return;
+    if (s->busy || !app_controller_pause_for_restart(s->controller, s->fence)) return;
+    s->restart_preparing = TRUE;
     s->busy = TRUE;
     buttons(s);
     call(s, RESTART, METIQ_DESKTOP_METHOD_gateway_restart_preflight, NULL, preflight);
@@ -814,6 +828,7 @@ static void restart(GtkButton *w G_GNUC_UNUSED, Settings *s)
 static void destroy(gpointer data)
 {
     Settings *s = data;
+    cancel_restart(s);
     settings_draft_clear(&s->model);
     json_decref(s->schema);
     json_decref(s->choices);
@@ -863,6 +878,7 @@ void settings_bind(GtkWidget *page, AppController *c, gboolean invalidated)
     AppFence fence = c ? app_controller_fence(c) : (AppFence){0};
     gboolean online = c && app_controller_state(c) == APP_READY;
     if (s->controller != c || s->online != online || s->fence.owner != fence.owner || s->fence.generation != fence.generation) {
+        cancel_restart(s);
         s->controller = c; s->online = online; s->fence = fence; s->epoch++;
         s->busy = s->stale = s->loaded = s->invalidated = s->credentials_loaded = FALSE;
         s->notice = NULL;

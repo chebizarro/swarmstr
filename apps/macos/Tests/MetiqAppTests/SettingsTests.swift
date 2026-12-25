@@ -28,12 +28,13 @@ struct SettingsTests {
         #expect(draft.changes["dm.policy"] == .string("disabled"))
     }
 
-    @MainActor @Test func DeferredRestartPausesOutbox() async {
+    @MainActor @Test func DeferredRestartPausesOutbox() async throws {
         let (release, finish) = AsyncStream<Void>.makeStream()
         let (pauseNotice, paused) = AsyncStream<Void>.makeStream()
         let (active, started) = AsyncStream<Void>.makeStream()
         var draining = true
         var requestSent = false
+        var isPaused = false
         let drain = Task { @MainActor in
             started.yield(())
             for await _ in release { break }
@@ -42,8 +43,14 @@ struct SettingsTests {
         var start = active.makeAsyncIterator()
         _ = await start.next()
         let restart = Task { @MainActor in
-            await SettingsRestartBarrier.pauseAndWait(pause: { paused.yield(()) }, drain: drain)
+            try await SettingsRestartBarrier.preflight(pause: { isPaused = true }, resume: { isPaused = false }) {
+                #expect(isPaused)
+                #expect(draining)
+                paused.yield(())
+            }
+            await drain.value
             #expect(!draining)
+            #expect(isPaused)
             requestSent = true
         }
         var pause = pauseNotice.makeAsyncIterator()
@@ -51,7 +58,14 @@ struct SettingsTests {
         #expect(!requestSent)
         finish.yield(())
         finish.finish()
-        await restart.value
+        try await restart.value
         #expect(requestSent)
+        await #expect(throws: GatewayFailure.unsupported) {
+            try await SettingsRestartBarrier.preflight(pause: { isPaused = true }, resume: { isPaused = false }) {
+                #expect(isPaused)
+                throw GatewayFailure.unsupported
+            } as Void
+        }
+        #expect(!isPaused)
     }
 }

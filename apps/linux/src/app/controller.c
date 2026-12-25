@@ -191,7 +191,7 @@ static void reset_wire(AppController *c, gboolean preserve_interrupted)
     c->fence.owner++;
     c->fence.generation = 0;
     c->routine_running = FALSE;
-    c->restart_barrier.paused = FALSE;
+    c->restart_barrier.paused = c->restart_barrier.confirmed = FALSE;
     c->sessions_reconciled = c->sessions_saved = FALSE;
     g_clear_pointer(&c->saved_sessions, json_decref);
     g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
@@ -1974,7 +1974,7 @@ static void restart_result(SurfaceStatus status, const json_t *payload, gpointer
         if (status == SURFACE_OK && json_is_true(json_object_get(payload, "scheduled")))
             c->restart_pending = FALSE;
         else if (status == SURFACE_DENIED || status == SURFACE_UNAVAILABLE || status == SURFACE_REJECTED) {
-            c->restart_barrier.paused = FALSE;
+            c->restart_barrier.paused = c->restart_barrier.confirmed = FALSE;
             app_controller_refresh_outbox(c);
         } else if (status == SURFACE_OK) status = SURFACE_FAILED;
     }
@@ -1988,10 +1988,24 @@ void app_restart_barrier_drained(AppRestartBarrier *barrier)
     if (ready) ready(barrier->data);
 }
 
-gboolean app_restart_barrier_begin(AppRestartBarrier *barrier, gboolean draining, GSourceFunc ready, gpointer data)
+gboolean app_restart_barrier_pause(AppRestartBarrier *barrier)
 {
     if (barrier->paused || barrier->ready) return FALSE;
     barrier->paused = TRUE;
+    return TRUE;
+}
+
+gboolean app_restart_barrier_cancel(AppRestartBarrier *barrier)
+{
+    if (!barrier->paused || barrier->confirmed) return FALSE;
+    barrier->paused = FALSE;
+    return TRUE;
+}
+
+gboolean app_restart_barrier_confirm(AppRestartBarrier *barrier, gboolean draining, GSourceFunc ready, gpointer data)
+{
+    if (!barrier->paused || barrier->confirmed) return FALSE;
+    barrier->confirmed = TRUE;
     barrier->ready = ready;
     barrier->data = data;
     if (!draining) app_restart_barrier_drained(barrier);
@@ -2013,16 +2027,27 @@ static gboolean issue_restart(gpointer data)
 
 gboolean app_controller_restart_pending(AppController *c) { return c && c->restart_pending; }
 void app_controller_mark_restart_pending(AppController *c) { c->restart_pending = TRUE; }
+gboolean app_controller_pause_for_restart(AppController *c, AppFence fence)
+{
+    return c && current(c, fence, FALSE) && app_restart_barrier_pause(&c->restart_barrier);
+}
+
+void app_controller_cancel_restart(AppController *c, AppFence fence)
+{
+    if (c && current(c, fence, FALSE) && app_restart_barrier_cancel(&c->restart_barrier))
+        app_controller_refresh_outbox(c);
+}
+
 void app_controller_restart_after_preflight(AppController *c, AppFence fence, SurfaceReply reply, gpointer data)
 {
-    if (!c || !current(c, fence, FALSE) || c->restart_barrier.paused || c->restart_reply) {
+    if (!c || !current(c, fence, FALSE) || !c->restart_barrier.paused || c->restart_barrier.confirmed) {
         reply(SURFACE_STALE, NULL, data);
         return;
     }
     c->restart_fence = fence;
     c->restart_reply = reply;
     c->restart_data = data;
-    app_restart_barrier_begin(&c->restart_barrier, c->outbox_running, issue_restart, c);
+    app_restart_barrier_confirm(&c->restart_barrier, c->outbox_running, issue_restart, c);
 }
 
 void app_surface_call(AppController *c, const MetiqDesktopFeatureRule *rule, const char *method,

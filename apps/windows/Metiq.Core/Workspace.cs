@@ -290,32 +290,46 @@ public sealed partial class DaemonContext
     public bool ConfigRestartPending { get; set; }
     public long ConfigRevision { get; private set; }
 
-    public async Task RestartAfterPreflightAsync(IOperatorConnection owner, CancellationToken cancel)
+    public Task<bool> RestartAsync(IOperatorConnection owner, Func<int, int, Task<bool>> confirm, CancellationToken cancel)
     {
-        if (Connection != owner || Status != "ready" || restartPaused) throw new GatewayException("closed");
-        try
+        bool Current() => Connection == owner && Status == "ready";
+        if (!Current() || restartPaused) throw new GatewayException("closed");
+        async Task Resume()
         {
-            await SettingsRestartBarrier.PauseAndWaitAsync(() => restartPaused = true, draining);
-            if (Connection != owner || Status != "ready" || cancel.IsCancellationRequested)
-            {
-                if (Connection == owner) restartPaused = false;
-                throw new GatewayException("closed");
-            }
-            var reply = await SettingsContract.CallAsync(owner, SettingsOperation.Restart, new { }, cancel);
-            if (reply.At("scheduled").ValueKind != JsonValueKind.True) throw new GatewayException("indeterminate");
-            ConfigRestartPending = false;
-        }
-        catch (GatewayException error) when (Connection == owner && (error.IsPermissionDenial || error.Code is "denied" or "unsupported" or "INVALID_REQUEST" or "UNAVAILABLE"))
-        {
+            if (!Current()) return;
             restartPaused = false;
             await RefreshOutboxAsync();
-            throw;
         }
+        return SettingsRestartBarrier.RunAsync(() => restartPaused = true, async () =>
+        {
+            var reply = await SettingsContract.CallAsync(owner, SettingsOperation.Preflight, new { }, cancel);
+            var running = reply.At("inFlightRuns");
+            var active = reply.At("activeSessions");
+            if (reply.At("ok").ValueKind != JsonValueKind.True ||
+                running.ValueKind != JsonValueKind.Number || !running.TryGetInt32(out int runs) ||
+                active.ValueKind != JsonValueKind.Number || !active.TryGetInt32(out int sessions)) throw new GatewayException("protocol");
+            return Current() && !cancel.IsCancellationRequested && await confirm(runs, sessions);
+        }, () => draining, async () =>
+        {
+            if (!Current()) throw new GatewayException("closed");
+            try
+            {
+                var reply = await SettingsContract.CallAsync(owner, SettingsOperation.Restart, new { }, cancel);
+                if (reply.At("scheduled").ValueKind != JsonValueKind.True) throw new GatewayException("indeterminate");
+                if (Current()) ConfigRestartPending = false;
+            }
+            catch (GatewayException error) when (error.IsPermissionDenial || error.Code is "denied" or "unsupported" or "INVALID_REQUEST" or "UNAVAILABLE")
+            {
+                await Resume();
+                throw;
+            }
+        }, Resume, cancel);
     }
 
     private async Task DrainOutboxAsync(IOperatorConnection owner, bool reconcile, bool explicitSend = false)
     {
-        if ((NavigationOnly && !explicitSend) || restartPaused || !sessionsReconciled || !UseOutbox(owner) || owner.PairedDeviceId is null || Connection != owner) return;
+        if ((NavigationOnly && !explicitSend) || restartPaused || !sessionsReconciled || !UseOutbox(owner) ||
+            owner.PairedDeviceId is null || Connection != owner) return;
         var work = Storage!.DrainAsync(owner, reconcile, stop.Token, () => !restartPaused && Connection == owner);
         draining.Add(work);
         try

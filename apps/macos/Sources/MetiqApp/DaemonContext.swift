@@ -62,7 +62,8 @@ extension GatewayConnection: OperatorConnection {}
     private(set) var configRevision = 0
     private(set) var inboxRevision = 0
     var configRestartPending = false
-    private var restartPaused = false
+    private var restartPause: UUID?
+    private var restartPaused: Bool { restartPause != nil }
     @ObservationIgnored private var outboxWork: Task<Void, Never>?
     var taskVisualOrder = TaskVisualOrder()
     private(set) var taskRevision = 0
@@ -149,11 +150,30 @@ extension GatewayConnection: OperatorConnection {}
 
     private func mayDrainOutbox(_ origin: Fence) -> Bool { !restartPaused && fence == origin }
 
-    func restartAfterPreflight(fence origin: Fence) async throws {
+    func restartPreflight(fence origin: Fence, id: UUID) async throws -> String {
         guard fence == origin, !restartPaused else { throw GatewayFailure.closed }
-        await SettingsRestartBarrier.pauseAndWait(pause: { restartPaused = true }, drain: outboxWork)
-        guard fence == origin, !Task.isCancelled else {
-            if fence == origin { restartPaused = false; refreshOutbox() }
+        return try await SettingsRestartBarrier.preflight(pause: { restartPause = id },
+                                                           resume: { cancelRestart(fence: origin, id: id) }) {
+            let reply = try await surfaceCall(SettingsRPC.preflight, params: [:], fence: origin)
+            try Task.checkCancellation()
+            guard fence == origin, restartPause == id else { throw GatewayFailure.closed }
+            guard reply["ok"]?.bool == true, let runs = reply["inFlightRuns"]?.integer,
+                  let sessions = reply["activeSessions"]?.integer else { throw GatewayFailure.protocolViolation }
+            return "In-flight runs: \(runs). Active sessions: \(sessions). The outbox is paused."
+        }
+    }
+
+    func cancelRestart(fence origin: Fence, id: UUID) {
+        guard fence == origin, restartPause == id else { return }
+        restartPause = nil
+        refreshOutbox(reconcile: true)
+    }
+
+    func restartAfterPreflight(fence origin: Fence, id: UUID) async throws {
+        guard fence == origin, restartPause == id else { throw GatewayFailure.closed }
+        await outboxWork?.value
+        guard fence == origin, restartPause == id, !Task.isCancelled else {
+            cancelRestart(fence: origin, id: id)
             throw GatewayFailure.closed
         }
         do {
@@ -164,8 +184,7 @@ extension GatewayConnection: OperatorConnection {}
             // A lost reply may mean the daemon is about to restart. Keep delivery paused.
             if error is GatewayRejection || (error as? GatewayFailure) == .permissionDenied ||
                 (error as? GatewayFailure) == .unsupported {
-                restartPaused = false
-                refreshOutbox(reconcile: true)
+                cancelRestart(fence: origin, id: id)
             }
             throw error
         }
@@ -317,7 +336,7 @@ extension GatewayConnection: OperatorConnection {}
 
     private func invalidate(interrupted: Bool) {
         sessionsReconciled = false
-        restartPaused = false
+        restartPause = nil
         grant = nil
         mcpApps = []
         outboxWork?.cancel()

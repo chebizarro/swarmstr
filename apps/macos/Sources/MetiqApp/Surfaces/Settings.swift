@@ -14,9 +14,11 @@ enum SettingsRPC {
 }
 
 @MainActor enum SettingsRestartBarrier {
-    static func pauseAndWait(pause: () -> Void, drain: Task<Void, Never>?) async {
+    static func preflight<T>(pause: () -> Void, resume: () -> Void,
+                             check: @MainActor () async throws -> T) async throws -> T {
         pause()
-        await drain?.value
+        do { return try await check() }
+        catch { resume(); throw error }
     }
 }
 
@@ -96,6 +98,8 @@ struct SettingsSurface: View {
     @State private var credentialsLoaded = false
     @State private var clearing = false
     @State private var restartSummary: String?
+    @State private var restartID: UUID?
+    @State private var showingRestart = false
 
     var body: some View {
         Form {
@@ -141,9 +145,22 @@ struct SettingsSurface: View {
         .confirmationDialog("Clear Stored Credential?", isPresented: $clearing) {
             Button("Clear Credential", role: .destructive) { run { try await credential(SettingsRPC.delete, ["name": .string(secretName)]) } }
         } message: { Text("Any provider using this name may stop working.") }
-        .confirmationDialog("Restart Daemon?", isPresented: Binding(get: { restartSummary != nil }, set: { if !$0 { restartSummary = nil } })) {
-            Button("Restart Daemon") { if let fence { run { try await context.restartAfterPreflight(fence: fence) } } }
+        .confirmationDialog("Restart Daemon?", isPresented: $showingRestart) {
+            Button("Restart Daemon", role: .destructive) {
+                guard let fence, let id = restartID else { return }
+                restartID = nil   // The context now owns the pause until a definitive outcome.
+                restartSummary = nil
+                Task { @MainActor in
+                    busy = true
+                    defer { busy = false }
+                    do { try await context.restartAfterPreflight(fence: fence, id: id) }
+                    catch { message = failure(error) }
+                }
+            }
+            Button("Cancel", role: .cancel) { cancelRestart() }
         } message: { Text(restartSummary ?? "") }
+        .onChange(of: showingRestart) { _, showing in if !showing { cancelRestart() } }
+        .onDisappear { cancelRestart() }
     }
 
     private var groups: [String] {
@@ -346,10 +363,24 @@ struct SettingsSurface: View {
         message = "Settings saved."
     }
     private func preflight() async throws {
-        let reply = try await call(SettingsRPC.preflight)
-        guard reply["ok"]?.bool == true, let runs = reply["inFlightRuns"]?.integer,
-              let sessions = reply["activeSessions"]?.integer else { throw GatewayFailure.protocolViolation }
-        restartSummary = "In-flight runs: \(runs). Active sessions: \(sessions). The outbox will pause before restart."
+        guard let fence, restartID == nil else { return }
+        let id = UUID()
+        restartID = id
+        do {
+            let summary = try await context.restartPreflight(fence: fence, id: id)
+            guard restartID == id else { return }
+            restartSummary = summary
+            showingRestart = true
+        } catch {
+            cancelRestart()
+            throw error
+        }
+    }
+    private func cancelRestart() {
+        if let fence, let id = restartID { context.cancelRestart(fence: fence, id: id) }
+        restartID = nil
+        restartSummary = nil
+        showingRestart = false
     }
     private func failure(_ error: Error) -> String {
         // Never include server-provided text from a secret write.
