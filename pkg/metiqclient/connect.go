@@ -6,6 +6,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,6 +81,32 @@ func Dial(ctx context.Context, opts Options) (*Client, error) {
 		return nil, fmt.Errorf("connect: invalid protocol range")
 	}
 	return dialGateway(ctx, opts, nil)
+}
+
+// DialLocal restricts private bootstrap credentials to a literal loopback
+// endpoint, excluding proxies and redirects before the v4 handshake.
+func DialLocal(ctx context.Context, opts Options) (*Client, error) {
+	if !LocalEndpoint(opts.Endpoint) {
+		return nil, fmt.Errorf("invalid local gateway endpoint")
+	}
+	transport := &http.Transport{DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+	opts.MinProtocol, opts.MaxProtocol = 4, 4
+	return dialGateway(ctx, opts, &websocket.DialOptions{HTTPClient: &http.Client{
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}})
+}
+
+// LocalEndpoint accepts only an explicit TCP port on a literal loopback IP.
+func LocalEndpoint(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "ws" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return false
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	port, portErr := strconv.ParseUint(u.Port(), 10, 16)
+	return err == nil && ip.Zone() == "" && ip.IsLoopback() && portErr == nil && port > 0
 }
 
 func dialGateway(ctx context.Context, opts Options, dialOpts *websocket.DialOptions) (*Client, error) {

@@ -78,6 +78,7 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	addLazy(cliCommand{Name: "lists", Aliases: []string{"list"}, Summary: "runtime list docs", Group: "Config"}, runLists)
 	addLazy(cliCommand{Name: "setup", Summary: "interactive first-run setup", Group: "Config"}, runInteractiveSetup)
 	addLazy(cliCommand{Name: "onboard", Summary: "guided first-run onboarding (identity, relays, provider, service)", Group: "Config"}, runInteractiveSetup)
+	addLazy(cliCommand{Name: "desktop-onboard", Hidden: true}, runDesktopOnboard)
 	addLazy(cliCommand{Name: "configure", Summary: "guided configuration flow", Group: "Config"}, runInteractiveSetup)
 
 	addLazy(cliCommand{Name: "secrets", Summary: "secret management", Group: "Secrets"}, runSecrets)
