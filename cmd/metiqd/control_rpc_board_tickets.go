@@ -174,18 +174,9 @@ func (h controlRPCHandler) handleBoardDataRead(ctx context.Context, in nostrunti
 	if err := assertBoardCapabilityParamsSize(req.Params, "data binding"); err != nil {
 		return nostruntime.ControlRPCResult{}, true, err
 	}
-	store, err := h.boardStore()
+	view, err := h.authorizeBoardCapability(req.Ticket, req.BindingID)
 	if err != nil {
 		return nostruntime.ControlRPCResult{}, true, err
-	}
-	view, err := store.ResolveViewTicket(req.Ticket)
-	if err != nil {
-		return nostruntime.ControlRPCResult{}, true, err
-	}
-	// Grant gate first: the binding must be declared by the widget AND granted
-	// by the operator, whether it resolves to a core method or a plugin.
-	if !view.HasGrantedTool(req.BindingID) {
-		return nostruntime.ControlRPCResult{}, true, fmt.Errorf("board widget tool is not granted: %s", req.BindingID)
 	}
 	params := req.Params
 	if params == nil {
@@ -219,6 +210,23 @@ func (h controlRPCHandler) handleBoardDataRead(ctx context.Context, in nostrunti
 	return nostruntime.ControlRPCResult{}, true, fmt.Errorf("board widget data binding is not allowed: %s", req.BindingID)
 }
 
+// authorizeBoardCapability checks the current instance-bound widget grant
+// before dispatch. The renderer is not part of the authorization decision.
+func (h controlRPCHandler) authorizeBoardCapability(ticket, capability string) (boardpkg.AuthorizedView, error) {
+	store, err := h.boardStore()
+	if err != nil {
+		return boardpkg.AuthorizedView{}, err
+	}
+	view, err := store.ResolveViewTicket(ticket)
+	if err != nil {
+		return boardpkg.AuthorizedView{}, err
+	}
+	if !view.HasGrantedTool(capability) {
+		return boardpkg.AuthorizedView{}, fmt.Errorf("board widget tool is not granted: %s", capability)
+	}
+	return view, nil
+}
+
 func (h controlRPCHandler) handleBoardAction(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, bool, error) {
 	req, err := methods.DecodeBoardActionParams(in.Params)
 	if err != nil {
@@ -228,27 +236,20 @@ func (h controlRPCHandler) handleBoardAction(ctx context.Context, in nostruntime
 	if err != nil {
 		return nostruntime.ControlRPCResult{}, true, err
 	}
-	store, err := h.boardStore()
-	if err != nil {
-		return nostruntime.ControlRPCResult{}, true, err
+	capability := req.Action
+	if req.JobID != "" {
+		capability = "cron.trigger:" + req.JobID
 	}
-	view, err := store.ResolveViewTicket(req.Ticket)
+	view, err := h.authorizeBoardCapability(req.Ticket, capability)
 	if err != nil {
 		return nostruntime.ControlRPCResult{}, true, err
 	}
 	if req.JobID != "" {
-		capability := "cron.trigger:" + req.JobID
-		if !view.HasGrantedTool(capability) {
-			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("board widget tool is not granted: %s", capability)
-		}
 		result, err := h.dispatchBoardHostMethod(ctx, methods.MethodCronRun, map[string]any{"id": req.JobID})
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: result}, true, nil
-	}
-	if !view.HasGrantedTool(req.Action) {
-		return nostruntime.ControlRPCResult{}, true, fmt.Errorf("board widget tool is not granted: %s", req.Action)
 	}
 	if err := assertBoardCapabilityParamsSize(req.Params, "action"); err != nil {
 		return nostruntime.ControlRPCResult{}, true, err
