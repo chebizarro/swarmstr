@@ -12,6 +12,7 @@ import MetiqKit
     private let vault: any DesktopCacheVault
     private var store: DesktopStore?
     private(set) var outbox: DesktopOutbox?
+    private(set) var pendingEdits: DesktopPendingEdits?
 
     init(profile: NativeProfile, root: URL, defaults: UserDefaults, vault: any DesktopCacheVault) {
         self.profile = profile
@@ -60,10 +61,12 @@ import MetiqKit
         if Task.isCancelled { try await opened.close(); throw CancellationError() }
         store = opened
         outbox = DesktopOutbox(binding: binding, store: opened)
+        pendingEdits = DesktopPendingEdits(binding: binding, store: opened)
     }
 
     func close() async throws {
         outbox = nil
+        pendingEdits = nil
         try await store?.close()
         store = nil
     }
@@ -75,6 +78,7 @@ import MetiqKit
 
     func purge() async throws {
         outbox = nil
+        pendingEdits = nil
         if let store {
             try await store.purge(.removal)
             self.store = nil

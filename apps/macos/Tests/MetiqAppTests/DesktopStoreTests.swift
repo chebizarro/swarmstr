@@ -173,6 +173,112 @@ private struct CacheFixture {
     }
 }
 
+private let configBase = JSONValue.string(String(repeating: "a", count: 64))
+private let editSchema: JSONValue = .object(["schemaVersion": .integer(1), "fields": .array([
+    .object(["path": .string("storage.encrypt"), "type": .string("bool"), "editable": .bool(true), "sensitive": .bool(false)]),
+    .object(["path": .string("agent.default_model"), "type": .string("string"), "editable": .bool(true), "sensitive": .bool(false)]),
+    .object(["path": .string("providers.openai.api_key"), "type": .string("string"), "editable": .bool(false), "sensitive": .bool(true)]),
+])])
+
+@Test func PendingEditMergesPerTarget() async throws {
+    let fixture = CacheFixture()
+    defer { fixture.cleanup() }
+    let db = try await fixture.open()
+    let edits = DesktopPendingEdits(binding: fixture.binding, store: db)
+    let row = try await edits.save(target: .config, base: configBase, originals: ["storage.encrypt": .bool(true)],
+                                   changes: ["storage.encrypt": .bool(false)], schema: editSchema, now: 1)
+    let merged = try await edits.save(target: .config, base: configBase,
+        originals: ["storage.encrypt": .bool(false), "agent.default_model": .string("old")],
+        changes: ["storage.encrypt": .bool(true), "agent.default_model": .string("new")], schema: editSchema, now: 2)
+    let task = try await edits.save(target: .task("one"), base: .integer(7), originals: ["title": .string("old")],
+                                   changes: ["title": .string("new")], now: 3)
+    _ = try await edits.save(target: .task("two"), base: .integer(2), originals: [:], changes: ["title": .string("two")], now: 4)
+    #expect(row.id == merged.id)
+    #expect(merged.body["originals"]?["storage.encrypt"] == .bool(true))
+    #expect(try await edits.list().count == 3)
+    await #expect(throws: DesktopPendingEdits.Failure.invalidEdit) {
+        _ = try await edits.save(target: .config, base: configBase, originals: [:],
+            changes: ["providers.openai.api_key": .string("canary")], schema: editSchema, now: 5)
+    }
+    let result = try await edits.submit(.config, reviewed: merged, now: 6) { method, params in
+        if method == "config.desktopSchema" { return editSchema }
+        #expect(method == "config.desktopPatch")
+        #expect(params["baseHash"] == configBase)
+        #expect(params["restart"] == .string("defer"))
+        #expect(params["originals"] == nil)
+        #expect(params["changes"]?.array?.count == 2)
+        let rows = try await edits.list()
+        #expect(rows.first?.state == .submitting)
+        return .object(["ok": .bool(true), "hash": configBase, "restart_pending": .bool(true)])
+    }
+    #expect(result.state == .applied && result.restartPending)
+    let rejected = try JSONDecoder().decode(GatewayRejection.self, from: Data(#"{"code":"INVALID_REQUEST","message":"conflict","details":{"resource":"task:one","expected_version":7,"current_version":8}}"#.utf8))
+    let conflict = try await edits.submit(.task("one"), reviewed: task, now: 7) { method, params in
+        #expect(method == "tasks.update")
+        #expect(params["expected_revision"] == .integer(7))
+        #expect(params["task_id"] == .string("one"))
+        throw rejected
+    }
+    #expect(conflict.state == .conflict)
+    try await edits.discard(merged.id)
+    let stale = try await edits.save(target: .config, base: configBase, originals: ["storage.encrypt": .bool(true)],
+                                     changes: ["storage.encrypt": .bool(false)], schema: editSchema, now: 8)
+    let staleConfig = try JSONDecoder().decode(GatewayRejection.self, from: Data(#"{"code":"INVALID_REQUEST","message":"conflict","details":{"resource":"config"}}"#.utf8))
+    let configConflict = try await edits.submit(.config, reviewed: stale, now: 9) { method, _ in
+        if method == "config.desktopSchema" { return editSchema }
+        #expect(method == "config.desktopPatch")
+        throw staleConfig
+    }
+    #expect(configConflict.state == .conflict)
+    try await db.close()
+}
+
+@Test func PendingEditIndeterminateReconcilesByValue() async throws {
+    for matches in [true, false] {
+        let fixture = CacheFixture()
+        defer { fixture.cleanup() }
+        let db = try await fixture.open()
+        let edits = DesktopPendingEdits(binding: fixture.binding, store: db)
+        let edit = try await edits.save(target: .config, base: configBase, originals: ["storage.encrypt": .bool(true)],
+                                        changes: ["storage.encrypt": .bool(false)], schema: editSchema, now: 1)
+        let submitted = try await edits.submit(.config, reviewed: edit, now: 2) { method, _ in
+            if method == "config.desktopSchema" { return editSchema }
+            #expect(method == "config.desktopPatch")
+            throw GatewayFailure.indeterminate
+        }
+        #expect(submitted.state == .submitting)
+        try await db.close()
+        let reopened = try await fixture.open(authenticated: false)
+        let recovered = DesktopPendingEdits(binding: fixture.binding, store: reopened)
+        let result = try await recovered.reconcile(.config, now: 3) { method, _ in
+            #expect(method == "config.desktopGet")
+            return .object(["values": .object(["storage.encrypt": .bool(!matches)])])
+        }
+        #expect(result.state == (matches ? .applied : .conflict))
+        #expect(try await recovered.list().first?.state == result.state)
+        try await reopened.close()
+    }
+}
+
+@Test func PendingEditSchemaChangedDoesNotWrite() async throws {
+    let fixture = CacheFixture()
+    defer { fixture.cleanup() }
+    let db = try await fixture.open()
+    let edits = DesktopPendingEdits(binding: fixture.binding, store: db)
+    let edit = try await edits.save(target: .config, base: configBase, originals: ["agent.default_model": .string("old")],
+                                    changes: ["agent.default_model": .string("canary")], schema: editSchema, now: 1)
+    let result = try await edits.submit(.config, reviewed: edit, now: 2) { method, _ in
+        #expect(method == "config.desktopSchema")
+        return .object(["schemaVersion": .integer(1), "fields": .array([])])
+    }
+    #expect(result.state == .failed)
+    let row = try #require(await edits.list().first)
+    #expect(row.failureCode == "schema_changed")
+    #expect(row.body["invalid_fields"] == .array([.string("agent.default_model")]))
+    #expect(row.body["changes"] == .array([]))
+    try await db.close()
+}
+
 @Test func CacheLockedAndDiskFullPreserveDraft() async throws {
     let fixture = CacheFixture()
     defer { fixture.cleanup() }
