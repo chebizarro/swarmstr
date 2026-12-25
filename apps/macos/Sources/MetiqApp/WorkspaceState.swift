@@ -149,9 +149,9 @@ struct WorkspaceDestination: Hashable {
 
     func allows(_ feature: DesktopContract.Feature) -> Bool { context?.availability(feature) == .available }
 
-    var usesOutbox: Bool { context?.durableComposer == true }
+    var usesOutbox: Bool { context?.durableComposer == true && eligibleOffline }
     var canQueue: Bool {
-        usesOutbox && context?.outbox != nil && eligibleOffline
+        usesOutbox && context?.outbox != nil
     }
 
     func enqueue(_ draft: String, presentation: Presentation) async -> Bool {
