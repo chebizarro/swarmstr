@@ -114,7 +114,6 @@ internal static class TraceRunner
                         if (connection is not null) { stale = connection; await stale.DisposeAsync(); }
                         connection = null;
                         dial++;
-                        
                         {
                             var socket = new ClientWebSocket();
                             try

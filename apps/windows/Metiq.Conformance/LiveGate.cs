@@ -13,7 +13,9 @@ internal static class LiveGate
         var root = Path.Combine(Path.GetTempPath(), "metiq-windows-live-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var releaseStream = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var rawSeed = RandomNumberGenerator.GetBytes(32);
+        // Shared with the Go live fixture. This seed is synthetic, never an app identity.
+        var rawSeed = new byte[32];
+        rawSeed[0] = 42;
         var identity = new DeviceIdentity(rawSeed);
         CryptographicOperations.ZeroMemory(rawSeed);
         string shared = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
@@ -30,8 +32,7 @@ internal static class LiveGate
                     await ctx.Response.Body.FlushAsync(cancel);
                     await releaseStream.Task.WaitAsync(cancel);
                     await Microsoft.AspNetCore.Http.HttpResponseWritingExtensions.WriteAsync(ctx.Response,
-                        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n" +
-                        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", cancel);
+                        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", cancel);
                     return;
                 }
                 if (!ctx.WebSockets.IsWebSocketRequest) { ctx.Response.StatusCode = 404; return; }
@@ -88,26 +89,32 @@ internal static class LiveGate
             start.Environment["METIQ_AGENT_PROVIDER"] = "http";
             start.Environment["METIQ_AGENT_HTTP_URL"] = provider + "/unexpected-provider";
             using var process = new Process { StartInfo = start, EnableRaisingEvents = true };
-            var ready = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            string? address = null;
+            var address = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             const string prefix = "gateway websocket listening on ";
             void Line(object sender, DataReceivedEventArgs args)
             {
                 if (args.Data is not { } line) return;
                 if (line.IndexOf(prefix, StringComparison.Ordinal) is >= 0 and var index)
-                    address = line[(index + prefix.Length)..].Trim();
-                if (line.Contains("metiqd running pubkey=", StringComparison.Ordinal) && address is not null)
-                    ready.TrySetResult(address);
+                    address.TrySetResult(line[(index + prefix.Length)..].Trim());
+                if (line.Contains("metiqd running pubkey=", StringComparison.Ordinal))
+                    ready.TrySetResult();
             }
             process.OutputDataReceived += Line;
             process.ErrorDataReceived += Line;
-            process.Exited += (_, _) => ready.TrySetException(new InvalidOperationException("Daemon exited before readiness."));
+            process.Exited += (_, _) =>
+            {
+                var error = new InvalidOperationException("Daemon exited before readiness.");
+                address.TrySetException(error);
+                ready.TrySetException(error);
+            };
             Check.That(process.Start(), "daemon did not start");
             try
             {
                 process.BeginOutputReadLine();
                 process.BeginErrorReadLine();
-                var endpoint = "ws://" + await ready.Task.WaitAsync(cancel) + "/ws";
+                await Task.WhenAll(address.Task, ready.Task).WaitAsync(cancel);
+                var endpoint = "ws://" + await address.Task + "/ws";
                 var binding = NativeProfile.Create(endpoint, false);
                 Console.WriteLine("Live stage: issue setup code");
                 // Synthetic issuer also owns the device bound into the setup code.
