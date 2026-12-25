@@ -261,6 +261,11 @@ static void render_outbox(WorkspaceWindow *w)
     }
 }
 
+static void older_clicked(GtkButton *button G_GNUC_UNUSED, gpointer data)
+{
+    app_controller_load_older(controller(data));
+}
+
 static void render_chat(WorkspaceWindow *w, gboolean rebuild, const char *error)
 {
     AppController *c = controller(w);
@@ -268,12 +273,19 @@ static void render_chat(WorkspaceWindow *w, gboolean rebuild, const char *error)
     detail_title(w);
     render_outbox(w);
     AppState s = c ? app_controller_state(c) : APP_DISCONNECTED;
-    gtk_stack_set_visible_child_name(GTK_STACK(UI(w, "body")), session || s == APP_READY ? "chat" : "empty");
+    gtk_stack_set_visible_child_name(GTK_STACK(UI(w, "body")), session || s == APP_READY || app_controller_saved(c) ? "chat" : "empty");
 
     if (rebuild) {
         GtkWidget *history = UI(w, "history");
         clear_box(history);
-        if (!session && s == APP_READY)
+        if (app_controller_saved(c)) gtk_box_append(GTK_BOX(history), label("Saved / Offline"));
+        if (app_controller_has_older(c)) {
+            GtkWidget *older = gtk_button_new_with_mnemonic("_Load Older Messages");
+            gtk_widget_set_halign(older, GTK_ALIGN_START);
+            g_signal_connect(older, "clicked", G_CALLBACK(older_clicked), w);
+            gtk_box_append(GTK_BOX(history), older);
+        }
+        if (!session && (s == APP_READY || app_controller_saved(c)))
             gtk_box_append(GTK_BOX(history), label("Select a session or start a new chat"));
         if (error) gtk_box_append(GTK_BOX(history), label(error));
         size_t i;
@@ -678,7 +690,7 @@ static void render_sessions(WorkspaceWindow *w)
 {
     guint selected = GTK_INVALID_LIST_POSITION;
     gtk_string_list_splice(w->sessions, 0, g_list_model_get_n_items(G_LIST_MODEL(w->sessions)), NULL);
-    const json_t *rows = allows(w, METIQ_DESKTOP_FEATURE_sessions) ?
+    const json_t *rows = (allows(w, METIQ_DESKTOP_FEATURE_sessions) || app_controller_saved(controller(w))) ?
         json_object_get(app_controller_sessions(controller(w)), "sessions") : NULL;
     const char *session = w->session;
     size_t i;
@@ -1197,7 +1209,7 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
         if (!g_strcmp0(g_strstrip(draft), detail)) gtk_editable_set_text(entry, "");
         toast(w, "Message queued");
     }
-    else if (which == APP_SESSIONS) render_sessions(w);
+    else if (which == APP_SESSIONS) { render_sessions(w); render_chat(w, TRUE, NULL); }
     else if (which == APP_APPROVALS) approval_rows(w, detail);
     else if (which == APP_QUESTIONS) question_rows(w, detail);
     else if (which == APP_NOTICE) toast(w, detail);

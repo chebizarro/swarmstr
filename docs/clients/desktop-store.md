@@ -73,6 +73,30 @@ owns delivery, expected-state transitions and clearing reconciled payload;
 W6.4 owns pending-edit merge and sensitive-path screening. No cache API
 writes command credentials, attachments or draft preferences.
 
+## Saved sessions and history (W6.2)
+
+The chat views load the previous binding's saved session list before the
+first live read. Opening an eligible session displays its saved transcript
+while the live view catches up. Both are marked **Saved / Offline**. The
+operator subscription is established before live reads; a push received
+while a query is running marks it dirty and schedules one follow-up.
+
+Only positively cacheable sessions are written to the session projection.
+Saved transcript rows carry display text and role only, not live previews,
+run state, tool data, attachments or transcript metadata. History that is no
+longer cacheable has its saved projection removed.
+An unavailable or unreadable projection is not a successful empty read. The
+outbox can queue cold-start offline text only after reopening the same
+binding's encrypted store and finding a positively cacheable saved session
+and transcript. Dispatch still needs live grants and reconciliation.
+
+The live history model owns its newest `deltaCursor` and `stateRevision`.
+It uses them together only with the same session and advertised delta
+support. A saved display projection is not a live checkpoint: the first
+live history read is full. Backward pagination sends only `beforeCursor`
+and keeps those pages separate from the newest checkpoint and saved tail.
+A stale page boundary restarts from a latest full read.
+
 ## Binding lifecycle and the composer (W6.3)
 
 The native lifecycle modules are `desktop-storage-lifecycle.c`,

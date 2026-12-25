@@ -69,6 +69,7 @@ static void ready(AppController *c, guint64 gen)
     g_autoptr(json_t) hello = json_pack("{s:{s:s,s:[s]},s:{s:O,s:O}}",
         "auth", "role", "operator", "scopes", "operator.write", "features", "methods", methods,
         "methodDescriptors", descriptors);
+    json_object_set_new(json_object_get(hello, "features"), "chatHistoryDelta", json_true());
     app_controller_fake_ready(c, gen, hello);
 }
 
@@ -323,9 +324,43 @@ static void OutboxOlderDaemonUsesLegacyComposer(void)
     shutdown_and_free(c, &f);
 }
 
+static void HistoryOlderPagePreservesCheckpoint(void)
+{
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    ready(c, 1);
+    app_controller_select(c, "s");
+    json_t *latest = history("s", "latest");
+    json_object_set_new(latest, "olderCursor", json_string("older"));
+    json_object_set_new(latest, "stateRevision", json_pack("{s:s}", "inFlightRun", "newest"));
+    reply(take(&f, "chat.history"), latest);
+    app_controller_load_older(c);
+    Request *page = take(&f, "chat.history");
+    g_assert_cmpstr(app_string(page->params, "beforeCursor"), ==, "older");
+    g_assert_null(json_object_get(page->params, "cursor"));
+    guint other_requests = g_queue_get_length(&f.requests);
+    event(c, 1, "sessions.changed", json_object());
+    event(c, 1, "sessions.changed", json_object());
+    g_assert_cmpuint(g_queue_get_length(&f.requests), ==, other_requests);
+    json_t *older = history("s", "older message");
+    json_object_set_new(older, "deltaCursor", json_string("not-the-latest-cursor"));
+    reply(page, older);
+    Request *delta = take(&f, "chat.history");
+    g_assert_cmpstr(app_string(delta->params, "cursor"), ==, "cursor");
+    g_assert_cmpstr(app_string(json_object_get(delta->params, "knownState"), "inFlightRun"), ==, "newest");
+    json_t *update = history("s", "new message");
+    json_object_set_new(update, "kind", json_string("delta"));
+    reply(delta, update);
+    g_assert_cmpuint(json_array_size(app_controller_messages(c)), ==, 3);
+    g_assert_cmpstr(app_string(json_array_get(app_controller_messages(c), 0), "text"), ==, "older message");
+    g_assert_cmpuint(g_queue_get_length(&f.requests), ==, other_requests);
+    shutdown_and_free(c, &f);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/controller/HistoryOlderPagePreservesCheckpoint", HistoryOlderPagePreservesCheckpoint);
     g_test_add_func("/controller/OutboxOlderDaemonUsesLegacyComposer", OutboxOlderDaemonUsesLegacyComposer);
     g_test_add_func("/app/selection-fence", selection_fence);
     g_test_add_func("/app/approval-restart", approval_restart);

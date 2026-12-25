@@ -2,6 +2,7 @@
 #include "../src/app/desktop-pending-edits.h"
 #include "../src/app/desktop-outbox.h"
 #include "../src/app/desktop-storage-lifecycle.h"
+#include "../src/app/controller.h"
 
 static const MetiqCacheBinding binding = {
     "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002",
@@ -418,9 +419,84 @@ static void PendingEditSchemaChangedDoesNotWrite(void)
     g_assert_cmpint(g_rmdir(root), ==, 0);
 }
 
+typedef struct { GMainLoop *loop; gboolean sessions, history; } SavedFixture;
+
+static gboolean saved_deadline(gpointer data G_GNUC_UNUSED)
+{
+    g_error("Saved projection did not settle");
+    return G_SOURCE_REMOVE;
+}
+
+static void saved_observe(AppController *c, AppChange what, const char *detail G_GNUC_UNUSED, gpointer data)
+{
+    SavedFixture *fixture = data;
+    if (what == APP_SESSIONS && app_controller_saved(c)) {
+        g_assert_cmpint(app_controller_state(c), ==, APP_LOADING);
+        g_assert_null(app_controller_hello(c));
+        g_assert_cmpstr(app_string(json_array_get(json_object_get(app_controller_sessions(c), "sessions"), 0), "key"), ==, "s");
+        fixture->sessions = TRUE;
+        app_controller_select(c, "s");
+    }
+    if (what == APP_HISTORY && app_controller_messages(c)) {
+        g_assert_true(fixture->sessions);
+        g_assert_true(app_controller_saved(c));
+        g_assert_null(app_controller_hello(c));
+        g_assert_cmpstr(app_string(json_array_get(app_controller_messages(c), 0), "text"), ==, "saved");
+        g_assert_true(app_controller_can_queue(c));
+        fixture->history = TRUE;
+        app_controller_quit(c);
+    }
+    if (what == APP_STATE && app_controller_state(c) == APP_STOPPED) g_main_loop_quit(fixture->loop);
+}
+
+static void SavedProjectionOpensBeforeReads(void)
+{
+    g_assert_cmpstr(g_getenv("METIQ_PRIVATE_SIGNER_TEST"), ==, "1");
+    g_autoptr(GError) error = NULL;
+    g_autoptr(SecretService) service = secret_service_get_sync(SECRET_SERVICE_OPEN_SESSION, NULL, &error);
+    g_assert_no_error(error);
+    g_autoptr(SecretCollection) col = secret_collection_new_for_dbus_path_sync(service, collection, 0, NULL, &error);
+    g_assert_no_error(error);
+    g_assert_true(secret_service_set_alias_sync(service, SECRET_COLLECTION_DEFAULT, col, NULL, &error));
+    g_assert_no_error(error);
+    /* A local listener with no upgrade response deliberately withholds auth. */
+    g_autoptr(GSocketListener) listener = g_socket_listener_new();
+    g_autoptr(GInetAddress) localhost = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+    g_autoptr(GSocketAddress) bind_address = g_inet_socket_address_new(localhost, 0);
+    g_autoptr(GSocketAddress) listening = NULL;
+    g_assert_true(g_socket_listener_add_address(listener, bind_address, G_SOCKET_TYPE_STREAM,
+        G_SOCKET_PROTOCOL_TCP, NULL, &listening, &error));
+    g_assert_no_error(error);
+    g_autofree char *endpoint = g_strdup_printf("ws://127.0.0.1:%u/ws", g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(listening)));
+    g_autoptr(json_t) profile = app_local_profile(endpoint);
+    MetiqCacheBinding selected = {app_string(profile, "id"), app_string(profile, "credential_ref"), binding.device, "operator"};
+    MetiqDesktopStore *store = NULL;
+    g_assert_true(metiq_storage_set_choice(profile, TRUE));
+    g_assert_cmpint(metiq_storage_open(profile, selected.device, TRUE, NULL, &store), ==, SQLITE_OK);
+    gint64 now = g_get_real_time() / 1000;
+    g_assert_cmpint(metiq_desktop_store_snapshot(store, &selected, METIQ_CACHE_SESSIONS, "", FALSE, TRUE, now,
+        "{\"source\":\"\",\"projection\":[{\"key\":\"s\",\"cachePolicy\":\"allowed\"}]}", NULL), ==, SQLITE_OK);
+    g_assert_cmpint(metiq_desktop_store_snapshot(store, &selected, METIQ_CACHE_HISTORY, "s", FALSE, TRUE, now,
+        "{\"source\":\"s\",\"projection\":[{\"role\":\"user\",\"text\":\"saved\"}]}", NULL), ==, SQLITE_OK);
+    metiq_desktop_store_close(&store);
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    SavedFixture fixture = {.loop = loop};
+    MetiqVault *vault = metiq_vault_new_secret_collection(collection);
+    AppController *controller = app_controller_new(vault, saved_observe, &fixture);
+    app_controller_connect(controller, profile, NULL, FALSE);
+    guint deadline = g_timeout_add_seconds(5, saved_deadline, NULL);
+    g_main_loop_run(loop);
+    g_source_remove(deadline);
+    g_assert_true(fixture.history);
+    app_controller_free(controller);
+    metiq_vault_unref(vault);
+    g_assert_cmpint(metiq_storage_purge(profile, NULL), ==, SQLITE_OK);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/desktop-store/SavedProjectionOpensBeforeReads", SavedProjectionOpensBeforeReads);
     g_test_add_func("/desktop-store/CacheLockedAndDiskFullPreserveDraft", CacheLockedAndDiskFullPreserveDraft);
     g_test_add_func("/desktop-store/CacheRejectsIncognitoAndOtherPrincipal", CacheRejectsIncognitoAndOtherPrincipal);
     g_test_add_func("/desktop-store/CacheDatabaseAndWALCanaries", CacheDatabaseAndWALCanaries);

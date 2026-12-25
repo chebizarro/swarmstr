@@ -57,6 +57,14 @@ gboolean metiq_storage_set_choice(const json_t *profile, gboolean enabled)
     return save(file, path);
 }
 
+char *metiq_storage_saved_device(const json_t *profile)
+{
+    if (!metiq_storage_enabled(profile)) return NULL;
+    g_autofree char *path = prefs(profile);
+    g_autoptr(GKeyFile) file = load(path);
+    return g_key_file_get_string(file, "Storage", "Device", NULL);
+}
+
 static char *cache_root(void)
 {
     return g_build_filename(g_get_user_data_dir(), "metiq-desktop", "offline-cache", NULL);

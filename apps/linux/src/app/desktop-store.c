@@ -254,6 +254,18 @@ static int prune(sqlite3 *db, gint64 now)
     return rc;
 }
 
+int metiq_desktop_store_remove_history(MetiqDesktopStore *s, const MetiqCacheBinding *binding, const char *session)
+{
+    g_autofree char *slot = slot_for(binding);
+    if (!s || !s->db || g_strcmp0(slot, s->slot) || !session || !*session) return SQLITE_AUTH;
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(s->db, "DELETE FROM snapshot WHERE kind='history' AND lookup=?1", -1, &stmt, NULL);
+    if (!rc) rc = sqlite3_bind_text(stmt, 1, session, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE ? SQLITE_OK : rc;
+}
+
 int metiq_desktop_store_snapshot(MetiqDesktopStore *s, const MetiqCacheBinding *binding,
     MetiqSnapshotKind kind, const char *lookup, gboolean incognito, gboolean allowed,
     gint64 now, const char *display_json, char **result)

@@ -22,6 +22,7 @@ void metiq_desktop_store_close(MetiqDesktopStore **store);
 int metiq_desktop_store_purge(MetiqDesktopStore **store);
 int metiq_desktop_store_purge_binding(const char *root, const MetiqCacheBinding *binding,
     const char *collection);
+int metiq_desktop_store_remove_history(MetiqDesktopStore *, const MetiqCacheBinding *, const char *session);
 int metiq_desktop_store_snapshot(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
     MetiqSnapshotKind kind, const char *lookup, gboolean incognito, gboolean allowed,
     gint64 now, const char *display_json, char **result);

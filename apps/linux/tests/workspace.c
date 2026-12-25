@@ -83,6 +83,7 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
         p->session_reads++;
         respond(p, id, json_pack("{s:[{s:s}]}", "sessions", "key", p->key));
     } else if (!strcmp(method, "chat.history")) {
+        g_assert_cmpuint(p->subscriptions, >, 0);
         g_assert_null(p->history_id);
         g_assert_cmpstr(app_string(json_object_get(req, "params"), "sessionKey"), ==, "shared");
         p->history_id = g_strdup(id);
