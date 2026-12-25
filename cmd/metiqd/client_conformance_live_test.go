@@ -215,7 +215,11 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		if !filepath.IsAbs(macApp) {
 			t.Fatal("macOS app executable path must be absolute")
 		}
-		app := exec.CommandContext(ctx, macApp, "--isolated-smoke", "ws://"+addr+"/ws", bootPath, provider.URL+"/fixture/release-model")
+		args := []string{"--isolated-smoke", "ws://" + addr + "/ws", bootPath, provider.URL + "/fixture/release-model"}
+		if os.Getenv("METIQ_MACOS_OUTBOX_SMOKE") != "" {
+			args = append(args, "outbox")
+		}
+		app := exec.CommandContext(ctx, macApp, args...)
 		app.Dir, app.Env = root, cmd.Env
 		out, err := app.CombinedOutput()
 		if err != nil {
