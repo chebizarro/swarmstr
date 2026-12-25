@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using Metiq.App.Gateway;
 using Xunit;
 
 namespace Metiq.Tests;
