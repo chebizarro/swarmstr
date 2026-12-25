@@ -164,6 +164,7 @@ struct QuickEntryDraft: View {
                 ForEach(agents, id: \.self) { Text($0).tag(Optional($0)) }
             }.onChange(of: agent) { draft = "" }
             TextEditor(text: $draft).accessibilityLabel("Unsent Draft").disabled(agent == nil || context.fence == nil)
+            TalkControls(talk: context.talk, available: context.availability(.feature_talk_relay) == .available)
             Text("Local draft only. Closing this window discards it.").foregroundStyle(.secondary)
             Button("Close", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
         }.padding().frame(minWidth: 420, minHeight: 300)

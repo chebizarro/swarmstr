@@ -1,0 +1,98 @@
+import Foundation
+import Testing
+@testable import MetiqKit
+@testable import MetiqApp
+
+private actor Wire: OperatorConnection {
+    nonisolated let generation = UUID()
+    nonisolated let grant: GatewayGrant
+    private let stream = AsyncThrowingStream<GatewayEvent, any Error>.makeStream()
+    private let receipt: AsyncStream<String>.Continuation
+
+    init(_ receipt: AsyncStream<String>.Continuation) throws {
+        self.receipt = receipt
+        let rule = DesktopContract.features[.feature_talk_relay]!
+        let hello: [String: Any] = [
+            "type": "hello-ok", "protocol": 4, "server": ["connId": "voice", "version": rule.minimumDaemonBuild!],
+            "auth": ["role": "operator", "scopes": ["operator.admin", "operator.read", "operator.write"]],
+            "features": ["methods": rule.methods.map(\.rawValue), "events": rule.events.map(\.rawValue),
+                         "methodDescriptors": rule.methods.map { ["name": $0.rawValue, "scope": DesktopContract.methods[$0]!.scope!] }]
+        ]
+        grant = try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: JSONSerialization.data(withJSONObject: hello)))
+    }
+
+    func subscribe(_ names: [String], buffer: Int) async throws -> AsyncThrowingStream<GatewayEvent, any Error> { stream.stream }
+    func chatHistory(session: String, previous: ChatHistorySnapshot?) async throws -> ChatHistory { throw GatewayFailure.unsupported }
+    func call(_ method: String, params: JSONValue?) async throws -> JSONValue? {
+        if method == "talk.session.create" {
+            let pcm: JSONValue = .object(["encoding": .string("pcm16"), "sampleRateHz": .integer(24000), "channels": .integer(1)])
+            return .object(["sessionId": .string("talk"), "inputAudio": pcm, "outputAudio": pcm])
+        }
+        receipt.yield(method)
+        if method == "talk.session.appendAudio" { receipt.yield(params?["audioBase64"]?.string ?? "") }
+        return .object(["cancelled": .bool(true)])
+    }
+    func close() async { stream.continuation.finish(); receipt.finish() }
+    func play(_ data: Data) {
+        stream.continuation.yield(GatewayEvent(generation: generation, push: GatewayPush(
+            name: "talk.session.audio", payload: .object(["sessionId": .string("talk"),
+                "format": .string("pcm16"), "audioBase64": .string(data.base64EncodedString())]), sequence: nil, stateVersion: nil)))
+    }
+}
+
+@MainActor private final class Device: TalkAudioDevice {
+    let input = AsyncThrowingStream<Data, any Error>.makeStream()
+    var playback: [Data] = []
+    let receipt: AsyncStream<String>.Continuation
+    init(_ receipt: AsyncStream<String>.Continuation) { self.receipt = receipt }
+    func configure(input: TalkPCM, output: TalkPCM?) throws { receipt.yield("ready") }
+    func capture() throws -> AsyncThrowingStream<Data, any Error> { receipt.yield("capture"); return input.stream }
+    func stopCapture() { input.continuation.finish() }
+    func play(_ data: Data) throws { playback.append(data); receipt.yield("play") }
+    func flush() { playback.removeAll(); receipt.yield("flush") }
+    func close() { stopCapture(); flush() }
+}
+
+@MainActor private func fixture() async throws -> (TalkMode, Wire, Device, AsyncStream<String>.Iterator) {
+    let receipt = AsyncStream<String>.makeStream()
+    let wire = try Wire(receipt.continuation)
+    let device = Device(receipt.continuation)
+    let profile = try NativeProfile(id: UUID(), transport: .local, endpoint: "ws://127.0.0.1:1/ws", credentialRef: UUID())
+    let talk = TalkMode(profile: profile, dial: { _ in wire }, audio: { device }, permit: { true })
+    var steps = receipt.stream.makeAsyncIterator()
+    talk.start()
+    #expect(await steps.next() == "ready")
+    return (talk, wire, device, steps)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func TalkBargeInFlushesPlayback() async throws {
+    let (talk, wire, device, trace) = try await fixture()
+    defer { talk.stop() }
+    var steps = trace
+    await wire.play(Data([0, 1]))
+    #expect(await steps.next() == "play")
+    #expect(device.playback.count == 1)
+    talk.interrupt()
+    #expect(await steps.next() == "flush")
+    #expect(await steps.next() == "talk.session.cancelOutput")
+    #expect(device.playback.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func TalkAudioNeverPersisted() async throws {
+    let (talk, _, device, trace) = try await fixture()
+    defer { talk.stop() }
+    var steps = trace
+    talk.setPressed(true)
+    for event in ["flush", "talk.session.cancelOutput", "talk.session.startTurn", "capture"] {
+        #expect(await steps.next() == event)
+    }
+    let first = Data(repeating: 0x49, count: 32768)
+    let second = Data([0x55, 0xab])
+    device.input.continuation.yield(first + second)
+    for chunk in [first, second] {
+        #expect(await steps.next() == "talk.session.appendAudio")
+        #expect(await steps.next() == chunk.base64EncodedString())
+    }
+    talk.setPressed(false)
+    #expect(await steps.next() == "talk.session.endTurn")
+}
