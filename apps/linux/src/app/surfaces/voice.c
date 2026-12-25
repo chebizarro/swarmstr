@@ -24,12 +24,20 @@ typedef struct {
     TalkAudio *device;
     char *id;
     guint audio_watch;
+    GSource *playback_deadline;
     TalkChunks chunks;
     gboolean pending, recording, pressed, suppress;
 } Voice;
 
+static void cancel_deadline(Voice *v)
+{
+    if (v->playback_deadline) g_source_destroy(v->playback_deadline);
+    g_clear_pointer(&v->playback_deadline, g_source_unref);
+}
+
 static void stop(Voice *v, const char *message)
 {
+    cancel_deadline(v);
     v->monitoring = v->global_held = FALSE;
     v->playing_until = 0;
     v->vad = (TalkVAD){0};
@@ -141,6 +149,7 @@ static void interrupt(Voice *v);
 static void monitor_stop(Voice *v)
 {
     if (!v->monitoring) return;
+    cancel_deadline(v);
     v->monitoring = FALSE;
     talk_audio_record(v->device, FALSE);
     g_clear_handle_id(&v->audio_watch, g_source_remove);
@@ -159,6 +168,7 @@ static gboolean audio_ready(gint fd G_GNUC_UNUSED, GIOCondition condition G_GNUC
         gsize size = 0;
         const guint8 *pcm = audio ? g_bytes_get_data(audio, &size) : NULL;
         if (pcm && talk_detect_barge_in(&v->vad, pcm, size, v->input.rate, v->input.channels, v->sensitivity, v->suppress)) {
+            if (v->pending) return G_SOURCE_CONTINUE;
             interrupt(v);
             return G_SOURCE_REMOVE;
         }
@@ -168,6 +178,12 @@ static gboolean audio_ready(gint fd G_GNUC_UNUSED, GIOCondition condition G_GNUC
     capture_next(v);
     return G_SOURCE_REMOVE;
 }
+static gboolean playback_ended(gpointer data)
+{
+    monitor_stop(data);
+    return G_SOURCE_REMOVE;
+}
+
 static void monitor_start(Voice *v, gsize bytes)
 {
     if (!v->output.rate || !v->output.channels) return;
@@ -178,7 +194,11 @@ static void monitor_start(Voice *v, gsize bytes)
         v->vad = (TalkVAD){0};
         talk_audio_record(v->device, TRUE);
         v->audio_watch = g_unix_fd_add(talk_audio_fd(v->device), G_IO_IN, audio_ready, v);
+        v->playback_deadline = g_timeout_source_new(0);
+        g_source_set_callback(v->playback_deadline, playback_ended, v, NULL);
+        g_source_attach(v->playback_deadline, NULL);
     }
+    g_source_set_ready_time(v->playback_deadline, v->playing_until);
 }
 static void appended(GObject *source, GAsyncResult *res, gpointer data)
 {
@@ -375,7 +395,7 @@ static void unmapped(GtkWidget *window G_GNUC_UNUSED, Voice *v)
     disconnect(v, NULL);
 }
 
-void talk_global_ptt(GApplication *app, gboolean pressed)
+void talk_global_ptt(gboolean pressed, gpointer app)
 {
     Voice *v = g_object_get_data(G_OBJECT(app), "active-talk");
     if (!v || !v->device || pressed == v->global_held) return;

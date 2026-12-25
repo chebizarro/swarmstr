@@ -1922,8 +1922,6 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
         if (app_os_local(METIQ_DESKTOP_FEATURE_quick_entry)) quick_entry(w);
     } else if (!strcmp(name, "palette")) {
         if (app_os_local(METIQ_DESKTOP_FEATURE_command_palette)) palette_open(w);
-    } else if (!strcmp(name, "os-talk-ptt")) {
-        talk_global_ptt(G_APPLICATION(desktop->app), g_variant_get_boolean(target));
     } else if (!strcmp(name, "hotkey-status")) {
         if (gtk_widget_get_visible(GTK_WIDGET(w->window))) toast(w, g_variant_get_string(target, NULL));
     } else if (!strcmp(name, "os-service-status")) {
@@ -2077,7 +2075,7 @@ void workspace_open(Desktop *desktop)
         desktop->os = app_os_new(app, restore_without_tray, desktop);
     if (!(g_application_get_flags(app) & G_APPLICATION_NON_UNIQUE) && app_os_local(METIQ_DESKTOP_FEATURE_quick_entry))
         desktop->shortcut = global_shortcut_new(app, NULL);
-    if (desktop->shortcut) desktop->talk_shortcut = global_talk_shortcut_new(app, NULL);
+    if (desktop->shortcut) desktop->talk_shortcut = global_talk_shortcut_new(app, NULL, talk_global_ptt, app);
 #endif
     w->desktop = desktop;
     w->ui = gtk_builder_new_from_resource("/org/metiq/Desktop/window.ui");
@@ -2191,7 +2189,7 @@ void workspace_install_actions(Desktop *desktop)
 {
     AdwApplication *app = desktop->app;
     const GActionEntry actions[] = {
-        ACTION("palette", NULL), ACTION("hotkey-status", "s"), ACTION("os-talk-ptt", "b"),
+        ACTION("palette", NULL), ACTION("hotkey-status", "s"),
         ACTION("os-open", NULL), ACTION("os-quick-entry", NULL), ACTION("os-service-status", NULL),
         ACTION("notification-route", "(sss)"), ACTION("add", NULL), ACTION("pair", NULL), ACTION("profile", "s"), ACTION("reconnect", NULL),
         ACTION("disconnect", NULL), ACTION("new", NULL), ACTION("send", NULL), ACTION("steer", NULL), ACTION("attach", NULL), ACTION("chat-controls", NULL), ACTION("stop", NULL), ACTION("close", NULL),

@@ -15,6 +15,8 @@ struct GlobalShortcut {
     guint response, activated, deactivated, closed, watch, generation, refs;
     int digit;
     gboolean binding, active, talk, held;
+    void (*talk_pressed)(gboolean, gpointer);
+    gpointer talk_context;
     const char *status;
 };
 typedef struct { GlobalShortcut *state; guint generation; } Call;
@@ -55,8 +57,7 @@ static void reset(GlobalShortcut *s)
     unsubscribe(s, &s->response);
     unsubscribe(s, &s->activated);
     unsubscribe(s, &s->deactivated);
-    if (s->held && s->app)
-        g_action_group_activate_action(G_ACTION_GROUP(s->app), "os-talk-ptt", g_variant_new_boolean(FALSE));
+    if (s->held && s->talk_pressed) s->talk_pressed(FALSE, s->talk_context);
     s->held = FALSE;
     unsubscribe(s, &s->closed);
     close_object(s, &s->request, REQUEST);
@@ -103,7 +104,7 @@ static void signal_activated(GDBusConnection *bus G_GNUC_UNUSED, const char *sen
         gboolean pressed = !strcmp(signal, "Activated");
         if (pressed == s->held) return;
         s->held = pressed;
-        g_action_group_activate_action(G_ACTION_GROUP(s->app), "os-talk-ptt", g_variant_new_boolean(pressed));
+        if (s->talk_pressed) s->talk_pressed(pressed, s->talk_context);
     } else g_action_group_activate_action(G_ACTION_GROUP(s->app), "os-quick-entry", NULL);
 }
 
@@ -226,9 +227,13 @@ GlobalShortcut *global_shortcut_new(GApplication *app, const char *path)
     return create_shortcut(app, path, FALSE);
 }
 
-GlobalShortcut *global_talk_shortcut_new(GApplication *app, const char *path)
+GlobalShortcut *global_talk_shortcut_new(GApplication *app, const char *path,
+                                         void (*pressed)(gboolean, gpointer), gpointer data)
 {
-    return create_shortcut(app, path, TRUE);
+    GlobalShortcut *s = create_shortcut(app, path, TRUE);
+    s->talk_pressed = pressed;
+    s->talk_context = data;
+    return s;
 }
 
 void global_shortcut_free(GlobalShortcut *s)

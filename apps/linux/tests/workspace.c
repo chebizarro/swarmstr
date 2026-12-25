@@ -1085,10 +1085,10 @@ typedef struct {
 } ShortcutPortal;
 
 typedef struct { guint presses, releases; } TalkEdges;
-static void talk_edge(GSimpleAction *action G_GNUC_UNUSED, GVariant *value, gpointer data)
+static void talk_edge(gboolean pressed, gpointer data)
 {
     TalkEdges *edges = data;
-    if (g_variant_get_boolean(value)) edges->presses++;
+    if (pressed) edges->presses++;
     else edges->releases++;
 }
 
@@ -1181,10 +1181,9 @@ static void hotkey_fallback(void)
 
     portal.talk = portal.allow = TRUE;
     g_autofree char *talk_prefs = g_build_filename(scratch, "talk-ptt", NULL);
-    shortcut = global_talk_shortcut_new(G_APPLICATION(desktop.app), talk_prefs);
     TalkEdges edges = {0};
-    GAction *action = g_action_map_lookup_action(G_ACTION_MAP(desktop.app), "os-talk-ptt");
-    g_signal_connect(action, "activate", G_CALLBACK(talk_edge), &edges);
+    g_assert_false(g_action_group_has_action(G_ACTION_GROUP(desktop.app), "os-talk-ptt"));
+    shortcut = global_talk_shortcut_new(G_APPLICATION(desktop.app), talk_prefs, talk_edge, &edges);
     global_shortcut_configure(shortcut, 4);
     AWAIT(strstr(global_shortcut_status(shortcut), "Hold the assigned shortcut"));
     g_assert_cmpuint(portal.created, ==, 2);
@@ -1204,7 +1203,6 @@ static void hotkey_fallback(void)
     AWAIT(strstr(global_shortcut_status(shortcut), "F8"));
     g_assert_cmpuint(portal.bound, ==, 3);
     global_shortcut_free(shortcut);
-    g_signal_handlers_disconnect_by_data(action, &edges);
     g_free(portal.session);
     g_assert_cmpint(g_unlink(talk_prefs), ==, 0);
     clear_fixture(&desktop);
