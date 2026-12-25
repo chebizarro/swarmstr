@@ -7,10 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 
 	"metiq/internal/agent"
+	"metiq/internal/workspace"
 )
 
 // ─── git_status ───────────────────────────────────────────────────────────────
@@ -36,7 +36,7 @@ func GitStatusTool(ctx context.Context, args map[string]any) (string, error) {
 	branch, _ := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD")
 
 	// Porcelain v2 for machine-readable output.
-	out, err := runGit(ctx, dir, "status", "--porcelain=v2", "--branch", "-uall")
+	out, err := runGit(ctx, dir, workspace.GitStatusArgs()...)
 	if err != nil {
 		return "", fmt.Errorf("git_status: %w", err)
 	}
@@ -399,11 +399,7 @@ func runGit(ctx context.Context, dir string, gitArgs ...string) (string, error) 
 	ctx, cancel := context.WithTimeout(ctx, gitOpsTimeout(ctx))
 	defer cancel()
 
-	args := append([]string{}, gitArgs...)
-	cmd := exec.CommandContext(ctx, "git", args...)
-	if dir != "" {
-		cmd.Dir = dir
-	}
+	cmd := workspace.GitCommand(ctx, dir, gitArgs...)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }

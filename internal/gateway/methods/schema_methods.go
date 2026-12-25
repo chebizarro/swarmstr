@@ -447,6 +447,8 @@ const (
 	MethodAttachRevoke             = "attach.revoke"
 	MethodFSListDir                = "fs.listDir"
 	MethodWorktreesList            = "worktrees.list"
+	MethodWorktreesStatus          = "worktrees.status"
+	MethodWorktreesDiff            = "worktrees.diff"
 	MethodWorktreesBranches        = "worktrees.branches"
 	MethodWorktreesCreate          = "worktrees.create"
 	MethodWorktreesRemove          = "worktrees.remove"

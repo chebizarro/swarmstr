@@ -107,4 +107,4 @@ must all be present, and server authorization always wins.
 | connections | whatsapp-link | whatsappweb.auth_pair_code, whatsappweb.auth_qr, whatsappweb.auth_status, whatsappweb.logout |  | operator: operator.admin | online | unqualified | **blocked** | Rejection-only captures; requires a configured linked-device adapter. |
 | workspace | worktree-list | worktrees.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | workspace | worktree-manage | worktrees.branches, worktrees.create, worktrees.remove, worktrees.restore, worktrees.gc |  | operator: operator.admin, operator.write | online | unqualified | **blocked** |  |
-| workspace | worktree-review | worktrees.status, worktrees.diff |  | operator | online | planned | **blocked** |  |
+| workspace | worktree-review | worktrees.status, worktrees.diff |  | operator: operator.read | online | unqualified | **blocked** |  |

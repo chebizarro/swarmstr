@@ -11,6 +11,40 @@ import (
 
 type WorktreesListRequest struct{}
 
+type WorktreesStatusRequest struct {
+	ID string `json:"id"`
+}
+
+type WorktreesDiffRequest struct {
+	ID     string   `json:"id"`
+	Base   string   `json:"base,omitempty"`
+	Paths  []string `json:"paths,omitempty"`
+	Cursor string   `json:"cursor,omitempty"`
+}
+
+func DecodeWorktreesStatusParams(params json.RawMessage) (WorktreesStatusRequest, error) {
+	r, err := decodeMethodParams[WorktreesStatusRequest](params)
+	if err == nil {
+		err = validateWorktreeReviewID(r.ID)
+	}
+	return r, err
+}
+
+func DecodeWorktreesDiffParams(params json.RawMessage) (WorktreesDiffRequest, error) {
+	r, err := decodeMethodParams[WorktreesDiffRequest](params)
+	if err == nil {
+		err = validateWorktreeReviewID(r.ID)
+	}
+	return r, err
+}
+
+func validateWorktreeReviewID(id string) error {
+	if strings.TrimSpace(id) == "" || len(id) > 128 {
+		return fmt.Errorf("invalid managed worktree id")
+	}
+	return nil
+}
+
 type WorktreesBranchesRequest struct {
 	RepoRoot                string `json:"repoRoot"`
 	IncludeRepositoryStatus bool   `json:"includeRepositoryStatus,omitempty"`

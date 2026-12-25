@@ -7,9 +7,7 @@
     "chat.submitStatus",
     "diagnostics.doctor",
     "memory.list",
-    "memory.put",
-    "worktrees.diff",
-    "worktrees.status"
+    "memory.put"
   ],
   "plannedEvents": ["canvas.deleted"],
   "resultDefs": {
@@ -31,7 +29,9 @@
     "exec.approval.resolve": "ApprovalResolveResult",
     "operator.input.list": "OperatorInputListResult",
     "operator.input.resolve": "OperatorInputResolveResult",
-    "sessions.list": "SessionsListResult"
+    "sessions.list": "SessionsListResult",
+    "worktrees.diff": "WorktreesDiffResult",
+    "worktrees.status": "WorktreesStatusResult"
   },
   "routes": [
     "overview",
@@ -64,7 +64,7 @@
     {"id":"wake-word","route":"chat","methods":["wake"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
     {"id":"worktree-list","route":"workspace","methods":["worktrees.list"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
     {"id":"worktree-manage","route":"workspace","methods":["worktrees.branches","worktrees.create","worktrees.remove","worktrees.restore","worktrees.gc"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
-    {"id":"worktree-review","route":"workspace","methods":["worktrees.status","worktrees.diff"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"planned","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"worktree-review","route":"workspace","methods":["worktrees.status","worktrees.diff"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
     {"id": "agents-edit", "route": "settings", "methods": ["agents.assign", "agents.create", "agents.delete", "agents.files.set", "agents.unassign", "agents.update"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "agent-files-read", "route": "settings", "methods": ["agents.files.get", "agents.files.list"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "agents-read", "route": "settings", "methods": ["agents.list"], "events": [], "grantPredicate": "operator", "offlineMode": "snapshot", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},

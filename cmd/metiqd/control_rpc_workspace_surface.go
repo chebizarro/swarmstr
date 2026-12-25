@@ -59,6 +59,28 @@ func (h controlRPCHandler) handleWorkspaceSurfaceRPC(ctx context.Context, in nos
 		return h.handleFSListDir(ctx, in, cfg)
 	case methods.MethodWorktreesList:
 		return h.handleWorktreesList(ctx, in)
+	case methods.MethodWorktreesStatus:
+		req, err := methods.DecodeWorktreesStatusParams(in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		svc, err := h.worktreeService()
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		out, err := svc.Status(ctx, req.ID)
+		return nostruntime.ControlRPCResult{Result: out}, true, err
+	case methods.MethodWorktreesDiff:
+		req, err := methods.DecodeWorktreesDiffParams(in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		svc, err := h.worktreeService()
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		out, err := svc.Diff(ctx, req.ID, req.Base, req.Paths, req.Cursor)
+		return nostruntime.ControlRPCResult{Result: out}, true, err
 	case methods.MethodWorktreesBranches:
 		return h.handleWorktreesBranches(ctx, in)
 	case methods.MethodWorktreesCreate:

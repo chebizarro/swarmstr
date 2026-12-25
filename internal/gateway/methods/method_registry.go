@@ -544,6 +544,8 @@ var adminDispatchRegistry = []struct {
 		MethodAttachRevoke,
 		MethodFSListDir,
 		MethodWorktreesList,
+		MethodWorktreesStatus,
+		MethodWorktreesDiff,
 		MethodWorktreesBranches,
 		MethodWorktreesCreate,
 		MethodWorktreesRemove,

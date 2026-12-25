@@ -119,7 +119,9 @@
     "terminal.text",
     "tools.profile.get",
     "tools.profile.set",
-    "voicewake.routing.set"
+    "voicewake.routing.set",
+    "worktrees.diff",
+    "worktrees.status"
   ],
   "accepted_deviations": [
     {
