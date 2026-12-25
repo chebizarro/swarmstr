@@ -181,6 +181,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		"admin_listen_addr": "127.0.0.1:0", "gateway_ws_listen_addr": "127.0.0.1:0",
 		"gateway_ws_token": "contract-fixture-shared", "secret_backend": map[string]string{"type": "none"},
 	}
+	if os.Getenv("METIQ_W75_LIVE") == "1" {
+		bootConfig["private_key"] = seedDesktopTaskPlan(ctx, t, relay.URL())
+	}
 	settingsLive := os.Getenv("METIQ_W71_LIVE") == "1"
 	if settingsLive {
 		bootConfig["secret_backend"] = desktopSettingsVault(t)
@@ -804,6 +807,12 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},
 			append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
 		verifyDesktopCapabilities(ctx, t, admin, root)
+	}
+	if os.Getenv("METIQ_W75_LIVE") == "1" {
+		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},
+			append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+		reader := dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, []string{protocol.MethodScopeOperatorRead}, nil)
+		verifyDesktopTasks(ctx, t, admin, reader, filepath.Join(root, "workspace"))
 	}
 	if os.Getenv("METIQ_W76_LIVE") != "" {
 		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},

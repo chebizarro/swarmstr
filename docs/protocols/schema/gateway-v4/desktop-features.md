@@ -240,3 +240,26 @@ skill. Skill dependency installation is a separate operation. Plugin
 uninstall may delete a local source even when the response reports
 `deletedFiles: false` (swarmstr-4z07b); the desktop confirmation and
 receipt deliberately do not promise source preservation.
+
+### W7.5 task and board qualification
+
+`v0.1.0-alpha.11.w75` is a source-built qualification candidate. The live
+fixture exercises task create/list/get/revision-checked edit/resume/cancel,
+a read-only edit denial, a plan seeded through relay backfill, suggestions
+accept/dismiss, and session board reads with plugin, HTML and canvas-doc
+fixtures. It subscribes before reads and observes invalidations. The client
+must never render board frame URLs or use view tickets for W7.5 cards.
+MCP app hosting is deferred; the W7.5 UI only displays its placeholder.
+
+```sh
+METIQ_W75_LIVE=1 METIQ_W75_EXPECT_BUILD=v0.1.0-alpha.11.w75 \
+  GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w75' \
+  bash scripts/client-conformance.sh go
+```
+
+The task lifecycle topic carries subagent notifications, not a reconnect
+inventory or an operator control target contract. The daemon's
+generation-checked steer/cancel entry point is owned by the parent agent
+session and is exposed only to the agent tool. Task delivery retry/dismiss
+and session steering are not interchangeable with it. No subagent control
+feature was promoted.

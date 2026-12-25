@@ -19,7 +19,7 @@ must all be present, and server authorization always wins.
 | chat | attachments | agent, diagnostics.capabilities |  | operator: operator.read, operator.write | online | qualified | v0.1.0-alpha.11.w65.3 | Live managed turn receives a normalized inline PNG. Use daemon byte/type limits and the negotiated frame limit. No URLs, PDF, or audio; images are never queued. |
 | tasks | board-edit | board.update | board.changed | operator: operator.write | online | unqualified | **blocked** |  |
 | tasks | board-frame | board.action, board.data.read, board.event, board.prompt.authorize |  | operator: operator.read, operator.write | online | unqualified | **blocked** |  |
-| tasks | board-read | board.get | board.changed | operator: operator.read | online | unqualified | **blocked** |  |
+| tasks | board-read | board.get | board.changed | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75 |  |
 | library | canvas-delete-refresh | canvas.get | canvas.deleted | operator: operator.read | online | planned | **blocked** |  |
 | library | canvas-read | canvas.get, canvas.list | canvas.update | operator: operator.read | online | unqualified | **blocked** |  |
 | diagnostics | capability-report | diagnostics.capabilities, events.list |  | operator: operator.read | online | unqualified | **blocked** |  |
@@ -61,7 +61,7 @@ must all be present, and server authorization always wins.
 | connections | node-read | node.describe, node.list | node.presence | operator: operator.read | online | unqualified | **blocked** |  |
 | overview | notification-routing |  |  | local | local | local | — |  |
 | overview | operator-input | events.subscribe, operator.input.list, operator.input.resolve | operator.input.requested, operator.input.resolved | operator: operator.approvals, operator.read | online | qualified | v0.1.0-alpha.11.w65.3 | Standalone daemon verifies list and invalid-ID rejection; paired live gateway socket fixture resolves a connection-owned form. |
-| tasks | plan-read | plans.get | task | operator: operator.read | online | unqualified | **blocked** |  |
+| tasks | plan-read | plans.get | task | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75 |  |
 | overview | plugin-approvals | events.subscribe, plugin.approval.list, plugin.approval.resolve | plugin.approval.requested, plugin.approval.resolved | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w65.3 | Source-built daemon verifies subscribe, list, admin decision, non-admin denial and resolved invalidation. |
 | capabilities | plugins-edit | plugins.install, plugins.refresh, plugins.setEnabled, plugins.uninstall, plugins.update |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: fixture Git install and update, enable, refresh and uninstall. Local-source removal may delete files despite deletedFiles:false (swarmstr-4z07b). |
 | capabilities | plugins-read | plugins.inspect, plugins.list, plugins.search, plugins.uiDescriptors |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: installed fixture list, search, inspect and three native descriptor presentations. |
@@ -92,12 +92,12 @@ must all be present, and server authorization always wins.
 | chat | talk-relay | talk.catalog, talk.config, talk.session.create, talk.session.appendAudio, talk.session.startTurn, talk.session.endTurn, talk.session.cancelOutput, talk.session.close |  | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |
 | chat | talk-speak | talk.speak |  | operator: operator.write | online | unqualified | **blocked** |  |
 | chat | targeted-steering | events.subscribe, sessions.steerActive, sessions.steerTarget, users.self | chat | operator: operator.read, operator.write | online | qualified | v0.1.0-alpha.11.w65.3 | Paired live operator captured an active target and received stale_run after its terminal event; the desktop only admits steering to that observed run. |
-| tasks | task-actions | tasks.cancel, tasks.create, tasks.resume | task | operator: operator.write | online | unqualified | **blocked** |  |
+| tasks | task-actions | tasks.cancel, tasks.create, tasks.resume | task | operator: operator.write | online | qualified | v0.1.0-alpha.11.w75 |  |
 | tasks | task-diagnostics | tasks.doctor, tasks.trace |  | operator: operator.read | online | unqualified | **blocked** |  |
-| tasks | task-edit | tasks.get, tasks.update | task | operator: operator.read, operator.write | pending-edit | unqualified | **blocked** |  |
+| tasks | task-edit | tasks.get, tasks.update | task | operator: operator.read, operator.write | pending-edit | qualified | v0.1.0-alpha.11.w75 |  |
 | tasks | task-order |  |  | local | local | local | — |  |
-| tasks | task-read | tasks.get, tasks.list | task | operator: operator.read | snapshot | unqualified | **blocked** |  |
-| tasks | task-suggestions | taskSuggestions.accept, taskSuggestions.dismiss, taskSuggestions.list | task.suggestion | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |
+| tasks | task-read | tasks.get, tasks.list | task | operator: operator.read | snapshot | qualified | v0.1.0-alpha.11.w75 |  |
+| tasks | task-suggestions | taskSuggestions.accept, taskSuggestions.dismiss, taskSuggestions.list | task.suggestion | operator: operator.admin, operator.read, operator.write | online | qualified | v0.1.0-alpha.11.w75 |  |
 | workspace | terminal-native | terminal.open, terminal.attach, terminal.list, terminal.input, terminal.resize, terminal.close, terminal.upload | terminal.data, terminal.exit | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w99 | windows: No qualified native control for unpackaged WinUI 3 ARM64/x64; no web fallback (swarmstr-5v4ua.61).; W9.9 source-built daemon: base64 list/open/input/resize/upload/close/attach and exit, separate chat connection during terminal overflow. Clients also require the advertised base64 encoding. |
 | chat | tool-activity | events.subscribe | tool.error, tool.progress, tool.result, tool.start | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | settings | typed-settings-edit | config.desktopGet, config.desktopPatch, config.desktopSchema | config.updated | operator: operator.admin, operator.read | pending-edit | qualified | v0.1.0-alpha.11.w71 |  |
