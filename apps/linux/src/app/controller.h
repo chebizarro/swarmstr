@@ -85,6 +85,8 @@ SurfaceStatus app_surface_hello_gate(const json_t *, const MetiqDesktopFeatureRu
 SurfaceStatus app_surface_gate(AppController *, const MetiqDesktopFeatureRule *);
 void app_surface_call(AppController *, const MetiqDesktopFeatureRule *, const char *,
                       json_t *, SurfaceReply, gpointer);
+void app_surface_call_cancellable(AppController *, const MetiqDesktopFeatureRule *, const char *,
+                                  json_t *, GCancellable *, SurfaceReply, gpointer);
 typedef struct { gboolean paused; GSourceFunc ready; gpointer data; } AppRestartBarrier;
 gboolean app_restart_barrier_begin(AppRestartBarrier *, gboolean draining, GSourceFunc ready, gpointer);
 void app_restart_barrier_drained(AppRestartBarrier *);

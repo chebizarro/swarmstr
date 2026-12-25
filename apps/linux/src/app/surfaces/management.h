@@ -10,6 +10,7 @@ typedef enum {
 
 const MetiqDesktopFeatureRule *management_feature(ManagementOperation);
 const char *management_method(ManagementOperation);
+GBytes *management_artifact_bytes(const json_t *payload, const char *id);
 json_t *management_project(ManagementOperation, const json_t *, const char *id);
 GtkWidget *management_page(const char *route);
 void management_bind(GtkWidget *, AppController *, AppChange);

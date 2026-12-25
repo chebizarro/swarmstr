@@ -1752,6 +1752,12 @@ void app_controller_restart_after_preflight(AppController *c, AppFence fence, Su
 void app_surface_call(AppController *c, const MetiqDesktopFeatureRule *rule, const char *method,
                       json_t *params, SurfaceReply reply, gpointer data)
 {
+    app_surface_call_cancellable(c, rule, method, params, NULL, reply, data);
+}
+
+void app_surface_call_cancellable(AppController *c, const MetiqDesktopFeatureRule *rule, const char *method,
+                                  json_t *params, GCancellable *cancel, SurfaceReply reply, gpointer data)
+{
     SurfaceStatus status = app_surface_gate(c, rule);
     if (status != SURFACE_OK || c->state != APP_READY ||
         !g_strv_contains((const gchar *const *)rule->methods, method)) {
@@ -1763,9 +1769,10 @@ void app_surface_call(AppController *c, const MetiqDesktopFeatureRule *rule, con
     if (run) c->routine_running = TRUE;
     SurfaceTicket *request = g_new(SurfaceTicket, 1);
     *request = (SurfaceTicket){ticket(c, 0), reply, data, run};
+    if (!cancel) cancel = c->connection;
     if (c->fake_call)
-        c->fake_call(c->fake, c->fence.generation, method, params, c->connection, surface_reply, request);
+        c->fake_call(c->fake, c->fence.generation, method, params, cancel, surface_reply, request);
     else
-        metiq_client_call_async(c->client, c->fence.generation, method, params, c->connection,
+        metiq_client_call_async(c->client, c->fence.generation, method, params, cancel,
                                 surface_real_reply, request);
 }
