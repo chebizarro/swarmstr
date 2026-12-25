@@ -149,7 +149,7 @@ static void composer_state(WorkspaceWindow *w)
     gtk_widget_set_visible(UI(w, "attach"), ready && allows(w, METIQ_DESKTOP_FEATURE_attachments));
     set_action(w, "attach", can_attach && !w->steering && *g_strstrip(trimmed));
     gtk_widget_set_visible(UI(w, "steer"), can_steer);
-    gtk_widget_set_sensitive(UI(w, "message"), can_send || can_steer);
+    gtk_widget_set_sensitive(UI(w, "message"), can_send || can_steer || can_attach);
     gboolean controls = ready && session && allows(w, METIQ_DESKTOP_FEATURE_session_controls);
     gtk_widget_set_visible(UI(w, "chat_controls"), controls);
     set_action(w, "chat-controls", controls && !w->steering);
@@ -196,18 +196,24 @@ static const MetiqDesktopFeatureRule *steering_feature(void)
     return app_surface_feature(METIQ_DESKTOP_FEATURE_targeted_steering);
 }
 
+static const char *steering_disposition(SurfaceStatus status, const json_t *reply, const DraftRequest *r, gboolean *accept)
+{
+    gboolean matched = status == SURFACE_OK && !g_strcmp0(app_string(reply, "runId"), r->run) &&
+                        !g_strcmp0(app_string(reply, "inputId"), r->key);
+    const char *reason = app_string(reply, "reason"), *state = app_string(reply, "status");
+    *accept = matched && !g_strcmp0(state, "accepted") && json_is_true(json_object_get(reply, "receiptPersisted"));
+    if (matched && !g_strcmp0(state, "rejected") &&
+        (!g_strcmp0(reason, "stale_run") || !g_strcmp0(reason, "target_ended"))) return "Run already finished";
+    return *accept ? "Steering queued for this run" : "Steering was not confirmed. The draft was kept.";
+}
+
 static void steering_result(SurfaceStatus status, const json_t *reply, gpointer data)
 {
     DraftRequest *r = data;
     g_autoptr(GObject) window = g_weak_ref_get(&r->window);
-    gboolean matched = status == SURFACE_OK && !g_strcmp0(app_string(reply, "runId"), r->run) &&
-                        !g_strcmp0(app_string(reply, "inputId"), r->key);
-    const char *reason = app_string(reply, "reason"), *state = app_string(reply, "status");
-    gboolean finished = matched && !g_strcmp0(state, "rejected") &&
-        (!g_strcmp0(reason, "stale_run") || !g_strcmp0(reason, "target_ended"));
-    gboolean accepted = matched && !g_strcmp0(state, "accepted") && json_is_true(json_object_get(reply, "receiptPersisted"));
-    draft_done(r, draft_window(window), finished ? "Run already finished" : accepted ?
-        "Steering queued for this run" : "Steering was not confirmed. The draft was kept.", accepted);
+    gboolean accept;
+    const char *notice = steering_disposition(status, reply, r, &accept);
+    draft_done(r, draft_window(window), notice, accept);
 }
 
 static void steering_target(SurfaceStatus status, const json_t *reply, gpointer data)
