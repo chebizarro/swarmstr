@@ -1,0 +1,218 @@
+{
+  "description": "Endpoint cases replace the v2_wss endpoint. Profile changes overlay the named base (null removes a field). Storage directories are relative to the app state root; v1 and v2 expand using each platform layout.",
+  "profiles": {
+    "v1_local": {
+      "schema_version": 1,
+      "id": "00000000-0000-0000-0000-000000000001",
+      "transport": "local",
+      "endpoint": "ws://127.0.0.1:9713/",
+      "credential_ref": "00000000-0000-0000-0000-000000000011"
+    },
+    "v1_fips": {
+      "schema_version": 1,
+      "id": "00000000-0000-0000-0000-000000000001",
+      "transport": "fips",
+      "endpoint": "ws://[fd00::1]:99999/",
+      "credential_ref": "00000000-0000-0000-0000-000000000011",
+      "peer_pubkey": "npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+    },
+    "v1_relay_chat": {
+      "schema_version": 1,
+      "id": "00000000-0000-0000-0000-000000000001",
+      "transport": "relay-chat",
+      "endpoint": "wss://relay.example",
+      "credential_ref": "00000000-0000-0000-0000-000000000011",
+      "peer_pubkey": "npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+    },
+    "v2_wss": {
+      "schema_version": 2,
+      "id": "00000000-0000-0000-0000-000000000002",
+      "transport": "wss",
+      "endpoint": "wss://gateway.example",
+      "credential_ref": "00000000-0000-0000-0000-000000000012"
+    },
+    "v2_conflicting_id": {
+      "schema_version": 2,
+      "id": "00000000-0000-0000-0000-000000000001",
+      "transport": "wss",
+      "endpoint": "wss://gateway.example",
+      "credential_ref": "00000000-0000-0000-0000-000000000012"
+    }
+  },
+  "endpoints": {
+    "accept": [
+      "wss://gateway.example",
+      "wss://a-1.example.:1/gateway",
+      "wss://192.0.2.1:65535/a_b/~gateway",
+      "wss://[2001:db8::1]:443/",
+      "wss://[2001:db8:0:1:2:3:4:5]",
+      "wss://[::ffff:192.0.2.1]",
+      "wss://[1:2:3:4:5:6:192.0.2.1]"
+    ],
+    "reject": [
+      "ws://gateway.example",
+      "https://gateway.example",
+      "wss:///path",
+      "wss://-gateway.example",
+      "wss://gateway-.example",
+      "wss://gateway..example",
+      "wss://256.0.2.1",
+      "wss://127.1",
+      "wss://2001:db8::1",
+      "wss://[2001::db8::1]",
+      "wss://[1:2:3:4:5:6:7::8]",
+      "wss://[::12345]",
+      "wss://[::ffff:256.0.2.1]",
+      "wss://[fe80::1%25en0]",
+      "wss://gateway.example:",
+      "wss://gateway.example:0",
+      "wss://gateway.example:65536",
+      "wss://[::1]:65536/",
+      "wss://user:password@gateway.example",
+      "wss://gateway.example/path?x=1",
+      "wss://gateway.example/path#fragment",
+      "wss://gateway.example/a%2Fb",
+      "wss://gateway.example/a b",
+      "wss://gateway.example/path\n"
+    ]
+  },
+  "reject_profiles": [
+    {
+      "name": "wss requires v2",
+      "base": "v2_wss",
+      "changes": {
+        "schema_version": 1
+      }
+    },
+    {
+      "name": "local stays v1",
+      "base": "v1_local",
+      "changes": {
+        "schema_version": 2
+      }
+    },
+    {
+      "name": "fips stays v1",
+      "base": "v1_fips",
+      "changes": {
+        "schema_version": 2
+      }
+    },
+    {
+      "name": "relay chat stays v1",
+      "base": "v1_relay_chat",
+      "changes": {
+        "schema_version": 2
+      }
+    },
+    {
+      "name": "unknown version",
+      "base": "v2_wss",
+      "changes": {
+        "schema_version": 3
+      }
+    },
+    {
+      "name": "peer key forbidden",
+      "base": "v2_wss",
+      "changes": {
+        "peer_pubkey": "npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+      }
+    },
+    {
+      "name": "unknown key forbidden",
+      "base": "v2_wss",
+      "changes": {
+        "label": "Gateway"
+      }
+    },
+    {
+      "name": "credential reference required",
+      "base": "v2_wss",
+      "changes": {
+        "credential_ref": null
+      }
+    }
+  ],
+  "storage_layouts": [
+    {
+      "platform": "macos",
+      "v1": "Profiles",
+      "v2": "Profiles-v2"
+    },
+    {
+      "platform": "linux",
+      "v1": "profiles",
+      "v2": "profiles-v2"
+    }
+  ],
+  "storage_cases": [
+    {
+      "name": "merge siblings",
+      "files": [
+        {
+          "directory": "v1",
+          "profile": "v1_local"
+        },
+        {
+          "directory": "v2",
+          "profile": "v2_wss"
+        }
+      ],
+      "legacy": [
+        "v1_local"
+      ],
+      "merged": [
+        "v1_local",
+        "v2_wss"
+      ]
+    },
+    {
+      "name": "v2 in legacy directory",
+      "files": [
+        {
+          "directory": "v1",
+          "profile": "v2_wss"
+        }
+      ],
+      "error": "wrong_directory"
+    },
+    {
+      "name": "v1 in v2 directory",
+      "files": [
+        {
+          "directory": "v2",
+          "profile": "v1_local"
+        }
+      ],
+      "error": "wrong_directory"
+    },
+    {
+      "name": "nested v2 directory",
+      "files": [
+        {
+          "directory": "v1/v2",
+          "profile": "v2_wss"
+        }
+      ],
+      "error": "wrong_directory"
+    },
+    {
+      "name": "conflicting ID across siblings",
+      "files": [
+        {
+          "directory": "v1",
+          "profile": "v1_local"
+        },
+        {
+          "directory": "v2",
+          "profile": "v2_conflicting_id"
+        }
+      ],
+      "legacy": [
+        "v1_local"
+      ],
+      "error": "duplicate_id"
+    }
+  ]
+}
