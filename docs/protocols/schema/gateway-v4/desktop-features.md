@@ -285,3 +285,23 @@ METIQ_W75_LIVE=1 METIQ_W75_SUBAGENTS_LIVE=1 \
   GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w75.1' \
   bash scripts/client-conformance.sh go
 ```
+
+### W8.3 OS integration qualification
+
+Status item, notification routing, app login, and the existing Quick Entry and
+local service entry points are client-owned `local` manifest features. The
+OS menu and notification navigation also use the existing baseline
+`approvals-read`, `sessions` and `history` entries. No new RPC, event,
+build floor or approval decision capability is introduced.
+
+```sh
+METIQ_W83_LIVE=1 METIQ_W83_EXPECT_BUILD=v0.1.0-alpha.11.w83 \
+  GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w83' \
+  bash scripts/client-conformance.sh go
+```
+
+The standalone daemon harness checks the approval subscription and current
+snapshot, lists recent sessions and opens a fixture session's history. It
+verifies that the daemon denies an approval read on a read-only connection.
+This is gateway qualification, not interactive OS notification or tray
+evidence. Native fixtures cover navigation payloads and read gates.
