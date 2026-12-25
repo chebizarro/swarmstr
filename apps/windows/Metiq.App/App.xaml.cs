@@ -102,6 +102,8 @@ internal sealed class Shell
     private readonly ComboBox picker = new() { Header = "Daemon profile", DisplayMemberPath = nameof(NativeProfile.Endpoint), MaxWidth = 340 };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock heading = new() { FontSize = 22 };
+    private readonly ContentControl management = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private ManagementPage? managementPage;
     private readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
@@ -142,7 +144,7 @@ internal sealed class Shell
         AutomationProperties.SetName(transcript, "Session history");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var panel = new StackPanel { Padding = new Thickness(20), Spacing = 12 };
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, sessions, transcript, connections.View })
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, management, sessions, transcript, connections.View })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -179,6 +181,7 @@ internal sealed class Shell
             if (stopping) return;
             args.Cancel = true;
             workspace.Hide();
+            ClearManagement();
             if (Window.AppWindow.Presenter is OverlappedPresenter presenter) presenter.Minimize();
         };
         Window.Activated += (_, e) =>
@@ -287,9 +290,22 @@ internal sealed class Shell
             Route.Chat => context?.Status == "ready" ? "Select a session to read its history." : "Session history requires an active connection.",
             Route.Connections => "Pair, switch, or disconnect daemon profiles.",
             Route.Diagnostics => context is null ? "No active connection." : $"Gateway: {context.Status}",
+            Route.Routines or Route.Library => "",
             _ => "This workspace page is not yet available."
         };
         connections.Show(context, route == Route.Connections);
+        if (route is Route.Routines or Route.Library or Route.Overview or Route.Diagnostics)
+        {
+            if (managementPage?.Matches(context, route) != true)
+            {
+                ClearManagement();
+                managementPage = new ManagementPage(context, route);
+                management.Content = managementPage.Content;
+                managementPage.Start();
+            }
+            else managementPage.Update();
+        }
+        else ClearManagement();
         var showChat = route == Route.Chat && context?.Connection is not null;
         sessions.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         transcript.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
@@ -301,6 +317,13 @@ internal sealed class Shell
         transcript.ItemsSource = showChat && (history.TryObjectProperty("messages", out var items) || history.TryObjectProperty("entries", out items)) &&
             items.ValueKind == JsonValueKind.Array ? items.EnumerateArray().Select(row => row.Text("text")).OfType<string>().ToArray() : Array.Empty<string>();
         updating = false;
+    }
+
+    private void ClearManagement()
+    {
+        managementPage?.Dispose();
+        managementPage = null;
+        management.Content = null;
     }
 
     public async Task DrainPairingAsync()
@@ -318,6 +341,7 @@ internal sealed class Shell
         stopping = true;
         pairDialog?.Hide();
         connections.Show(null, false);
+        ClearManagement();
         if (workspace.Context is { } owner) owner.Changed -= Render;
         workspace.Hide();
         lifetime.Cancel();

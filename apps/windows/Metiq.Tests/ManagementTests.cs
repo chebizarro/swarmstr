@@ -1,0 +1,80 @@
+using System.Text.Json;
+using System.Threading.Channels;
+using Xunit;
+
+namespace Metiq.Tests;
+
+public sealed class ManagementTests
+{
+    [Theory]
+    [InlineData(ManagementOperation.Jobs, "cron.list")]
+    [InlineData(ManagementOperation.Run, "cron.run")]
+    [InlineData(ManagementOperation.Artifacts, "artifacts.list")]
+    [InlineData(ManagementOperation.Health, "health")]
+    [InlineData(ManagementOperation.Usage, "usage.status")]
+    [InlineData(ManagementOperation.Doctor, "diagnostics.doctor")]
+    public async Task FeatureMatrix(ManagementOperation operation, string method)
+    {
+        var rule = Management.Rule(operation) with { MinimumDaemonBuild = "v0.1.0-alpha.11" };
+        var grant = new ManagementGrant(rule.MinimumDaemonBuild, "operator", rule.AllScopes, rule.Methods);
+        var missingMethod = new Fake(grant with { Methods = rule.Methods.Where(name => name != method).ToArray() }, rule.Events);
+        var missingScope = new Fake(grant with { Scopes = [] }, rule.Events);
+        var serverDenied = new Fake(grant, rule.Events);
+        async Task<string> Failure(Fake connection) => (await Assert.ThrowsAsync<GatewayException>(
+            () => Management.ReadAsync(connection, operation, "fixture-job", rule, CancellationToken.None))).Code;
+        Assert.Equal("unsupported", await Failure(missingMethod));
+        Assert.Equal("denied", await Failure(missingScope));
+        Assert.Empty(missingMethod.Calls);
+        Assert.Empty(missingScope.Calls);
+        Assert.Equal("FORBIDDEN", await Failure(serverDenied));
+        Assert.Equal([method], serverDenied.Calls);
+    }
+
+    [Theory]
+    [InlineData(ManagementOperation.Jobs, "wire", "cron.list", "", null, "0 0 * * * (disabled)")]
+    [InlineData(ManagementOperation.History, "management", "cron.runs", "fixture-manual", null, "ok")]
+    [InlineData(ManagementOperation.Artifacts, "handlers", "artifacts.list", "fixture.txt", null, "fixture.txt")]
+    [InlineData(ManagementOperation.Artifact, "handlers", "artifacts.get", "fixture.txt", "art_c51d9cab89aec430d3274a51bbb930e1", "fixture.txt")]
+    [InlineData(ManagementOperation.Health, "wire", "health", "", null, "Healthy")]
+    [InlineData(ManagementOperation.Status, "wire", "status", "", null, "0 s")]
+    [InlineData(ManagementOperation.Usage, "wire", "usage.status", "", null, "30")]
+    public void W11Projection(ManagementOperation operation, string file, string method, string marker, string? id, string expected)
+    {
+        var lines = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "w11", $"{file}.jsonl"));
+        for (int i = 0; i + 1 < lines.Length; i++)
+        {
+            using var request = JsonDocument.Parse(lines[i]);
+            if (request.RootElement.String("method") != method || !lines[i + 1].Contains(marker)) continue;
+            using var reply = JsonDocument.Parse(lines[i + 1]);
+            if (reply.RootElement.String("id") != request.RootElement.String("id") ||
+                !reply.RootElement.TryGetProperty("payload", out var payload)) continue;
+            Assert.Equal(expected, Management.Project(operation, payload, id).Fields[0].Text);
+            return;
+        }
+        Assert.Fail($"Missing W1.1 reply: {method}");
+    }
+
+    [Fact]
+    public void DoctorProjection()
+    {
+        using var reply = JsonDocument.Parse("""{"checks":[{"id":"relays","status":"warn","message":"No relays configured."}]}""");
+        Assert.Contains("Configure the daemon", Management.Project(ManagementOperation.Doctor, reply.RootElement).Fields[0].Text);
+    }
+
+    private sealed class Fake(ManagementGrant grant, IReadOnlyList<string> events) : IOperatorConnection
+    {
+        public ManagementGrant ManagementGrant => grant;
+        public List<string> Calls { get; } = [];
+        public bool Allows(string method) => grant.Methods.Contains(method);
+        public bool SupportsEvent(string name) => events.Contains(name);
+        public ChannelReader<GatewayEvent> Events => throw new NotSupportedException();
+        public Task<string> Completion => throw new NotSupportedException();
+        public Task SubscribeAsync(string[] names, CancellationToken cancel) => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
+        {
+            Calls.Add(method);
+            return Task.FromException<JsonElement>(new GatewayException("FORBIDDEN"));
+        }
+    }
+}

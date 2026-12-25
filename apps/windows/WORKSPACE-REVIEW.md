@@ -35,3 +35,12 @@ scanning features this page does not need; hand rendering, extraction and an
 isolated web view add code or an engine without improving the result. Node
 removal is the only node credential revocation RPC; device tokens support
 rotate and revoke separately. No interactive Narrator or scan test was run.
+
+## W7.6 management surfaces — swarmstr-5v4ua.43
+
+DD8 step 1: WinUI text blocks, buttons, stacked sections and a ContentDialog
+cover the four pages without another renderer. The confirmation names the
+selected job, explains side effects, and defaults to Cancel. Artifact details
+are native; the bounded text preview displays plain text, never active content.
+Errors are named and announced through a polite live region. The Windows VM
+uses a non-interactive SSH session; Narrator and keyboard focus are not qualified.

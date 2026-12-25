@@ -1,0 +1,241 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Metiq.App;
+
+internal sealed class ManagementPage : IDisposable
+{
+    private sealed class Panel
+    {
+        internal readonly StackPanel Root = new() { Spacing = 6 };
+        internal readonly StackPanel Rows = new() { Spacing = 4 };
+        internal readonly TextBlock Status = Text("");
+        internal readonly Button Refresh = new() { Content = "Refresh" };
+        internal bool Pending, Dirty;
+    }
+
+    private readonly DaemonContext? context;
+    private readonly IOperatorConnection? connection;
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly Dictionary<ManagementOperation, Panel> panels = [];
+    private readonly Button run = new() { Content = "Run now…", IsEnabled = false };
+    private ContentDialog? confirmation;
+    private string? selected;
+    private long cronRevision, healthRevision;
+    private bool disposed;
+    internal StackPanel Content { get; } = new() { Spacing = 12 };
+    internal Route Route { get; }
+    internal long Generation { get; }
+    internal bool Matches(DaemonContext? owner, Route route) =>
+        ReferenceEquals(context, owner) && Generation == (owner?.Generation ?? 0) &&
+        ReferenceEquals(connection, Ready(owner)) && Route == route;
+
+    private static IOperatorConnection? Ready(DaemonContext? owner) =>
+        owner?.Status == "ready" ? owner.Connection : null;
+
+    internal ManagementPage(DaemonContext? context, Route route)
+    {
+        this.context = context;
+        Route = route;
+        Generation = context?.Generation ?? 0;
+        connection = Ready(context);
+        cronRevision = context?.CronRevision ?? 0;
+        healthRevision = context?.HealthRevision ?? 0;
+        switch (route)
+        {
+            case Route.Routines:
+                Add(ManagementOperation.Jobs, "Scheduled jobs");
+                Add(ManagementOperation.History, "Run history", false);
+                run.Click += async (_, _) => await ConfirmRunAsync();
+                Content.Children.Add(run);
+                Add(ManagementOperation.Run, "Manual run", false);
+                break;
+            case Route.Library:
+                Add(ManagementOperation.Artifacts, "Artifacts");
+                Add(ManagementOperation.Artifact, "Artifact details", false);
+                Add(ManagementOperation.Preview, "Text preview", false);
+                break;
+            case Route.Overview:
+                Add(ManagementOperation.Health, "Daemon health");
+                Add(ManagementOperation.Status, "Daemon status");
+                Add(ManagementOperation.Usage, "Usage");
+                break;
+            case Route.Diagnostics:
+                Add(ManagementOperation.Doctor, "Daemon checks");
+                break;
+        }
+    }
+
+    private static TextBlock Text(string value) =>
+        new() { Text = value, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+
+    private void Add(ManagementOperation operation, string title, bool visible = true)
+    {
+        var panel = new Panel();
+        panels.Add(operation, panel);
+        var heading = Text(title);
+        heading.FontSize = 17;
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
+        AutomationProperties.SetLiveSetting(panel.Status, AutomationLiveSetting.Polite);
+        panel.Root.Children.Add(heading);
+        if (operation != ManagementOperation.Run)
+        {
+            AutomationProperties.SetName(panel.Refresh, $"Refresh {title}");
+            panel.Refresh.Click += async (_, _) => await LoadAsync(operation);
+            panel.Root.Children.Add(panel.Refresh);
+        }
+        panel.Root.Children.Add(panel.Status);
+        panel.Root.Children.Add(panel.Rows);
+        panel.Root.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        Content.Children.Add(panel.Root);
+    }
+
+    internal void Start()
+    {
+        foreach (var (operation, panel) in panels)
+            if (panel.Root.Visibility == Visibility.Visible) _ = LoadAsync(operation);
+    }
+
+    internal void Update()
+    {
+        if (!Matches(context, Route) || context is null) return;
+        if (Route == Route.Routines && cronRevision != context.CronRevision)
+        {
+            cronRevision = context.CronRevision;
+            _ = LoadAsync(ManagementOperation.Jobs);
+            if (selected is not null) _ = LoadAsync(ManagementOperation.History);
+        }
+        if (Route == Route.Overview && healthRevision != context.HealthRevision)
+        {
+            healthRevision = context.HealthRevision;
+            _ = LoadAsync(ManagementOperation.Health);
+            _ = LoadAsync(ManagementOperation.Status);
+        }
+    }
+
+    private void UpdateRun() => run.IsEnabled = !disposed && selected is not null &&
+        panels.TryGetValue(ManagementOperation.Run, out var panel) && !panel.Pending &&
+        Management.Availability(connection, ManagementOperation.Run) == ManagementAvailability.Available;
+
+    private async Task ConfirmRunAsync()
+    {
+        if (selected is not { } id || !run.IsEnabled || confirmation is not null || Content.XamlRoot is null) return;
+        confirmation = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot, Title = $"Run {id} now?",
+            Content = Text("This starts the job immediately and may change data or contact external services."),
+            PrimaryButtonText = "Run now", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
+        };
+        ContentDialogResult decision;
+        try { decision = await confirmation.ShowAsync(); }
+        finally { confirmation = null; }
+        if (!disposed && Matches(context, Route) && selected == id && decision == ContentDialogResult.Primary)
+        {
+            panels[ManagementOperation.Run].Root.Visibility = Visibility.Visible;
+            await LoadAsync(ManagementOperation.Run);
+        }
+    }
+
+    private async Task SelectAsync(string id)
+    {
+        selected = id;
+        var op = Route == Route.Routines ? ManagementOperation.History : ManagementOperation.Artifact;
+        panels[op].Rows.Children.Clear();
+        panels[op].Root.Visibility = Visibility.Visible;
+        if (Route == Route.Library)
+        {
+            panels[ManagementOperation.Preview].Rows.Children.Clear();
+            panels[ManagementOperation.Preview].Root.Visibility = Visibility.Collapsed;
+        }
+        UpdateRun();
+        await LoadAsync(op);
+    }
+
+    private async Task LoadAsync(ManagementOperation operation)
+    {
+        var panel = panels[operation];
+        if (disposed || !Matches(context, Route) || panel.Root.Visibility != Visibility.Visible) return;
+        if (panel.Pending) { if (operation != ManagementOperation.Run) panel.Dirty = true; return; }
+        var id = operation is ManagementOperation.History or ManagementOperation.Run or
+            ManagementOperation.Artifact or ManagementOperation.Preview ? selected : null;
+        var grant = Management.Availability(connection, operation);
+        panel.Refresh.IsEnabled = grant == ManagementAvailability.Available;
+        if (grant != ManagementAvailability.Available || connection is null)
+        {
+            panel.Rows.Children.Clear();
+            panel.Status.Text = grant == ManagementAvailability.Denied ? "Permission denied." :
+                connection is null ? "Connect to a daemon to continue." : "Unavailable on this daemon build.";
+            return;
+        }
+        panel.Pending = true;
+        panel.Refresh.IsEnabled = false;
+        panel.Status.Text = "Loading…";
+        UpdateRun();
+        try
+        {
+            var result = operation == ManagementOperation.Run
+                ? await context!.RunRoutineAsync(id!, lifetime.Token)
+                : await Management.ReadAsync(connection, operation, id, lifetime.Token);
+            if (disposed || !Matches(context, Route) || (id is not null && id != selected)) return;
+            RenderRows(operation, panel, result);
+            if (operation == ManagementOperation.Artifact)
+            {
+                panels[ManagementOperation.Preview].Root.Visibility = result.Previewable ? Visibility.Visible : Visibility.Collapsed;
+                if (result.Previewable) await LoadAsync(ManagementOperation.Preview);
+            }
+        }
+        catch (OperationCanceledException) when (disposed) { }
+        catch (GatewayException error)
+        {
+            if (disposed || !Matches(context, Route) || (id is not null && id != selected)) return;
+            panel.Rows.Children.Clear();
+            panel.Status.Text = operation == ManagementOperation.Run && Management.ErrorText(error) != "The daemon denied access."
+                ? "Run not confirmed. Check history before trying again." : Management.ErrorText(error);
+        }
+        finally
+        {
+            panel.Pending = false;
+            if (!disposed && Matches(context, Route))
+            {
+                panel.Refresh.IsEnabled = true;
+                UpdateRun();
+                if (panel.Dirty) { panel.Dirty = false; _ = LoadAsync(operation); }
+                if (operation == ManagementOperation.Run) _ = LoadAsync(ManagementOperation.History);
+            }
+        }
+    }
+
+    private void RenderRows(ManagementOperation operation, Panel panel, ManagementResult result)
+    {
+        panel.Rows.Children.Clear();
+        panel.Status.Text = result.Fields.Count == 0 ? "No results." : "";
+        foreach (var row in result.Fields)
+        {
+            panel.Rows.Children.Add(Text($"{row.Id}: {row.Text}"));
+            if (operation is ManagementOperation.Jobs or ManagementOperation.Artifacts)
+            {
+                var verb = operation == ManagementOperation.Jobs ? "History" : "Open";
+                var button = new Button { Content = verb };
+                AutomationProperties.SetName(button, $"{verb}: {row.Id}");
+                button.Click += async (_, _) => await SelectAsync(row.Id);
+                panel.Rows.Children.Add(button);
+            }
+        }
+        if (operation == ManagementOperation.Jobs && selected is not null && !result.Fields.Any(row => row.Id == selected))
+        {
+            selected = null;
+            panels[ManagementOperation.History].Root.Visibility = Visibility.Collapsed;
+            panels[ManagementOperation.Run].Root.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        confirmation?.Hide();
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}
