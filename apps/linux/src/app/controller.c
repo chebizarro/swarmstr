@@ -390,21 +390,29 @@ static void outbox_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointer d
         g_task_return_int(task, rc);
         return;
     }
-    g_autoptr(GPtrArray) rows = NULL;
-    if (!rc) rc = metiq_desktop_store_outbox_rows(store, &binding, &rows);
+    g_autoptr(GPtrArray) sessions = NULL;
+    if (!rc) rc = metiq_desktop_store_outbox_sessions(store, &binding, &sessions);
     if (!rc) {
         g_autoptr(GHashTable) idle = g_hash_table_new(g_str_hash, g_str_equal);
-        g_autoptr(GHashTable) checked = g_hash_table_new(g_str_hash, g_str_equal);
-        for (guint i = 0; i < rows->len; i++) {
-            MetiqOutboxRow *row = rows->pdata[i];
-            if (strcmp(row->state, "queued") || !g_hash_table_add(checked, row->session)) continue;
+        for (guint i = 0; i < sessions->len && !rc; i++) {
+            const char *session = sessions->pdata[i];
             gboolean not_written = FALSE;
-            g_autoptr(json_t) params = json_pack("{s:s}", "sessionKey", row->session);
+            g_autoptr(json_t) params = json_pack("{s:s}", "sessionKey", session);
             g_autoptr(json_t) history = outbox_rpc("chat.history", params, &not_written, job);
-            if (!g_strcmp0(app_string(history, "cachePolicy"), "allowed") &&
-                !json_is_object(json_object_get(history, "inFlightRun"))) g_hash_table_add(idle, row->session);
+            if (g_strcmp0(app_string(history, "cachePolicy"), "allowed") ||
+                g_strcmp0(app_string(history, "sessionKey"), session)) continue;
+            if (!json_is_object(json_object_get(history, "inFlightRun"))) g_hash_table_add(idle, (gpointer)session);
+            size_t j;
+            json_t *message;
+            json_array_foreach(json_object_get(history, "messages"), j, message) {
+                const char *id = app_string(message, "clientMessageId");
+                if (!g_strcmp0(app_string(message, "role"), "user") && id && g_uuid_string_is_valid(id)) {
+                    rc = metiq_desktop_store_outbox_transcript(store, &binding, session, id, g_get_real_time() / 1000);
+                    if (rc) break;
+                }
+            }
         }
-        rc = metiq_outbox_drain(store, &binding, idle, job->reconcile, outbox_rpc, job);
+        if (!rc) rc = metiq_outbox_drain(store, &binding, idle, job->reconcile, outbox_rpc, job);
     }
     metiq_desktop_store_close(&store);
     g_task_return_int(task, rc);

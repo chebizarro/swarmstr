@@ -119,8 +119,8 @@ if host_machine.system() == 'linux' and dbus_session.found() and find_program('g
     args: files('../../tests/isolated-signer.sh') + [dbus_session.full_path(), store_test, 'vault'])
 endif
 
-management_test = executable('metiq-management-test', '../../tests/management.c', management_sources, app_sources,
-  dependencies: [client_dep, gtk, adw])
+management_test = executable('metiq-management-test', '../../tests/management.c', management_sources, app_sources, store_sources,
+  dependencies: [client_dep, gtk, adw, sqlcipher, secret])
 test('GTK management surfaces', management_test, env: [
   'METIQ_W11_TRACES=' + meson.project_source_root() / contract / 'traces/desktop-w1.1/current',
 ])

@@ -391,3 +391,41 @@ int metiq_desktop_store_outbox_update(MetiqDesktopStore *s, const MetiqCacheBind
     *changed = sqlite3_changes(s->db) == 1;
     return SQLITE_OK;
 }
+
+
+int metiq_desktop_store_outbox_sessions(MetiqDesktopStore *s, const MetiqCacheBinding *binding,
+    GPtrArray **sessions)
+{
+    *sessions = NULL;
+    g_autofree char *slot = slot_for(binding);
+    if (!s || !s->db || g_strcmp0(slot, s->slot)) return SQLITE_AUTH;
+    g_autoptr(GPtrArray) result = g_ptr_array_new_with_free_func(g_free);
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(s->db,
+        "SELECT DISTINCT session_lookup FROM outbox WHERE body IS NOT NULL AND state!='failed' ORDER BY session_lookup",
+        -1, &stmt, NULL);
+    if (!rc) while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
+        g_ptr_array_add(result, g_strdup((const char *)sqlite3_column_text(stmt, 0)));
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) return rc;
+    *sessions = g_steal_pointer(&result);
+    return SQLITE_OK;
+}
+
+int metiq_desktop_store_outbox_transcript(MetiqDesktopStore *s, const MetiqCacheBinding *binding,
+    const char *session, const char *id, gint64 now)
+{
+    g_autofree char *slot = slot_for(binding);
+    if (!s || !s->db || g_strcmp0(slot, s->slot)) return SQLITE_AUTH;
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(s->db,
+        "UPDATE outbox SET state='acknowledged',body=NULL,updated_ms=?1 "
+        "WHERE session_lookup=?2 AND message_id=?3 AND body IS NOT NULL "
+        "AND state IN ('sending','ambiguous','acknowledged')", -1, &stmt, NULL);
+    if (!rc) rc = sqlite3_bind_int64(stmt, 1, now);
+    if (!rc) rc = sqlite3_bind_text(stmt, 2, session, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_text(stmt, 3, id, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE ? prune(s->db, now) : rc;
+}

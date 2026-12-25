@@ -29,6 +29,10 @@ typedef struct {
     char *id, *session, *body, *state;
 } MetiqOutboxRow;
 
+int metiq_desktop_store_outbox_sessions(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
+    GPtrArray **sessions);
+int metiq_desktop_store_outbox_transcript(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
+    const char *session, const char *id, gint64 now);
 int metiq_desktop_store_outbox_rows(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
     GPtrArray **rows);
 int metiq_desktop_store_outbox_update(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
