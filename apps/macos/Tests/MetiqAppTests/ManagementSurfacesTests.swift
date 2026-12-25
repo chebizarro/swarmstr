@@ -37,7 +37,7 @@ struct ManagementSurfacesTests {
         SurfaceRPC(.feature_session_touched_files, .method_sessions_files_list),
         SurfaceRPC(.feature_session_touched_files, .method_sessions_files_get),
         TaskRPC.list, TaskRPC.detail, TaskRPC.create, TaskRPC.cancel, TaskRPC.resume, TaskRPC.update,
-        TaskRPC.plan, TaskRPC.board, TaskRPC.suggestions, TaskRPC.accept, TaskRPC.dismiss,
+        TaskRPC.plan, TaskRPC.board, TaskRPC.boardData, TaskRPC.boardAction, TaskRPC.boardGrant, TaskRPC.suggestions, TaskRPC.accept, TaskRPC.dismiss,
         SubagentRPC.list, SubagentRPC.steer, SubagentRPC.stop])
     func featureMatrix(_ rpc: SurfaceRPC) async throws {
         let feature = try #require(DesktopContract.features[rpc.feature])
@@ -71,6 +71,26 @@ struct ManagementSurfacesTests {
             try await rpc.call(grant: admitted, minimum: minimum) { _, _ in dispatched += 1; throw denial }
         }
         #expect(dispatched == 1)
+    }
+
+    @MainActor @Test func NativeDescriptorUsesGrantedBoardActionAndDisplaysBinding() async throws {
+        let pending: JSONValue = .object([
+            "grantState": .string("pending"), "viewTicket": .string("stale"),
+            "nativeDescriptor": .object(["actionVerbs": .array([.string("dash.advance")])])
+        ])
+        #expect(NativeBoardRPC.actionParams(widget: pending, action: "dash.advance") == nil)
+        var widget = try #require(pending.object)
+        widget["grantState"] = .string("granted")
+        widget["viewTicket"] = .string("ticket")
+        #expect(NativeBoardRPC.actionParams(widget: .object(widget), action: "dash.other") == nil)
+        let params = try #require(NativeBoardRPC.actionParams(widget: .object(widget), action: "dash.advance"))
+        let hello = try JSONDecoder().decode(Hello.self, from: Data(#"{"type":"hello-ok","protocol":4,"server":{"connId":"board","version":"v0.1.0-alpha.11.w75n1"},"auth":{"role":"operator","scopes":["operator.write"]},"features":{"methods":["board.action"],"methodDescriptors":[{"name":"board.action","scope":"operator.write"}]}}"#.utf8))
+        _ = try await TaskRPC.boardAction.call(params: params, grant: try GatewayGrant(hello: hello), minimum: DesktopContract.features[TaskRPC.boardAction.feature]?.minimumDaemonBuild) { method, request in
+            #expect(method == "board.action")
+            #expect(request == .object(["ticket": .string("ticket"), "action": .string("dash.advance")]))
+            return .object(["result": .null])
+        }
+        #expect(try NativeBoardRPC.bindingText(.object(["result": .integer(42)])) == "42")
     }
 
     @Test func ReviewPaneHasNoWriteAction() {

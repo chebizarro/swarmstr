@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -186,6 +190,11 @@ func (f *fakeManifestSource) PluginManifest(id string) (sdk.Manifest, error) {
 	return mf, nil
 }
 
+func (f *fakeManifestSource) PluginPackageDigest(id string) (string, bool) {
+	manifest, ok := f.manifests[id]
+	return manifest.Version, ok
+}
+
 // recordingDispatcher captures InvokeSurface calls and returns a canned value.
 type recordingDispatcher struct {
 	calls  []dispatchCall
@@ -208,6 +217,13 @@ func (d *recordingDispatcher) InvokeSurface(_ context.Context, pluginID, verb st
 	return d.result, nil
 }
 
+func (d *recordingDispatcher) InvokePinnedSurface(ctx context.Context, pluginID, digest, verb string, args, meta map[string]any) (any, error) {
+	if digest != "1.0.0" {
+		return nil, fmt.Errorf("unexpected approved package: %s", digest)
+	}
+	return d.InvokeSurface(ctx, pluginID, verb, args, meta)
+}
+
 // newBoardPluginSurfaceHandler builds a board ticket handler wired with a
 // plugin-surface registry (one plugin "dash" declaring a data binding and an
 // action verb) and a recording dispatcher.
@@ -215,14 +231,20 @@ func newBoardPluginSurfaceHandler(t *testing.T) (controlRPCHandler, *recordingDi
 	t.Helper()
 	src := &fakeManifestSource{manifests: map[string]sdk.Manifest{
 		"dash": {ID: "dash", Version: "1.0.0", Surfaces: &pluginmanifest.SurfaceContributions{
+			BoardWidgets: []pluginmanifest.BoardWidgetSurface{
+				{ID: "dash.dashboard", Title: "Dashboard", DataBindings: []string{"dash.stats"}, ActionVerbs: []string{"dash.refresh"}},
+				{ID: "dash.readonly", DataBindings: []string{"dash.stats"}},
+			},
 			DataBindings: []pluginmanifest.DataBindingSurface{{ID: "dash.stats"}},
 			ActionVerbs:  []pluginmanifest.ActionVerbSurface{{ID: "dash.refresh"}},
 		}},
 	}}
 	registry := pluginsurface.New(src)
 	dispatch := &recordingDispatcher{result: map[string]any{"value": 42}}
+	store := boardpkg.NewStore()
+	store.SetNativeDescriptorResolver(boardNativeDescriptorResolver(registry))
 	h := newControlRPCHandler(controlRPCDeps{
-		boardStore:        boardpkg.NewStore(),
+		boardStore:        store,
 		boardNotices:      boardpkg.NewNoticeDeduper(),
 		steeringMailboxes: autoreply.NewSteeringMailboxRegistry(10, autoreply.QueueDropSummarize),
 		configState:       newRuntimeConfigStore(state.ConfigDoc{}),
@@ -334,4 +356,82 @@ func TestBoardPluginUnknownIDFailsClosed(t *testing.T) {
 	if len(dispatch.calls) != 0 {
 		t.Fatalf("dispatch must not run for unknown ids: %#v", dispatch.calls)
 	}
+}
+
+func TestBoardNativeDescriptorLifecycle(t *testing.T) {
+	h, dispatch := newBoardPluginSurfaceHandler(t)
+	call := func(method string, params any) (any, error) {
+		raw, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := workspaceSurfaceCall(t, h, method, string(raw))
+		return result.Result, err
+	}
+	board := func(method string, params any) boardpkg.Snapshot {
+		t.Helper()
+		result, err := call(method, params)
+		if err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		return result.(boardpkg.Snapshot)
+	}
+	get := func() boardpkg.Snapshot {
+		return board(methods.MethodBoardGet, map[string]string{"sessionKey": "sess"})
+	}
+	put := func(name, descriptor string) boardpkg.Snapshot {
+		return board(methods.MethodBoardWidgetPut, map[string]any{"sessionKey": "sess", "name": name,
+			"content":  map[string]string{"kind": "native-descriptor", "descriptorId": descriptor},
+			"declared": map[string]any{"tools": []string{"prompt", "dash.refresh"}, "netOrigins": []string{"https://invalid.example"}},
+		})
+	}
+	decide := func(w boardpkg.Widget, decision string) {
+		board(methods.MethodBoardWidgetGrant, methods.BoardWidgetGrantRequest{SessionKey: "sess", Name: w.Name,
+			Revision: w.Revision, InstanceID: w.InstanceID, Decision: decision})
+	}
+	denyAction := func(ticket string) {
+		t.Helper()
+		if _, err := call(methods.MethodBoardAction, methods.BoardActionRequest{Ticket: ticket, Action: "dash.refresh"}); err == nil {
+			t.Fatal("ungranted action accepted")
+		}
+	}
+	first := put("summary", "dash.readonly").Widgets[0]
+	second := put("dashboard", "dash.dashboard").Widgets[1]
+	if first.GrantState != boardpkg.GrantPending || first.Declared == nil || len(first.Declared.NetOrigins) != 0 ||
+		!slices.Equal(first.Declared.Tools, []string{"dash.stats"}) || get().Widgets[1].ViewTicket != "" {
+		t.Fatalf("unexpected declarations or pending ticket: %+v", first)
+	}
+	denyAction(get().Widgets[1].ViewTicket)
+	decide(first, boardpkg.GrantGranted)
+	denyAction(get().Widgets[0].ViewTicket)
+	if len(dispatch.calls) != 0 {
+		t.Fatal("denied action dispatched")
+	}
+	decide(second, boardpkg.GrantGranted)
+	granted := get().Widgets[1]
+	if granted.ViewTicket == "" || granted.FrameURL != "" || granted.ViewGeneration != granted.InstanceID {
+		t.Fatalf("expected native-only ticket: %+v", granted)
+	}
+	recorder := httptest.NewRecorder()
+	boardpkg.NewFrameHandler(h.deps.boardStore).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet,
+		boardpkg.BuildFrameURL("sess", "dashboard", granted.ViewTicket), nil))
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("native ticket served as HTML: %d", recorder.Code)
+	}
+	if _, err := call(methods.MethodBoardDataRead, methods.BoardDataReadRequest{Ticket: granted.ViewTicket, BindingID: "dash.stats"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call(methods.MethodBoardAction, methods.BoardActionRequest{Ticket: granted.ViewTicket, Action: "dash.refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(dispatch.calls) != 2 || dispatch.calls[0].verb != "dash.stats" || dispatch.calls[1].verb != "dash.refresh" ||
+		dispatch.calls[1].meta["widget"] != "dashboard" || dispatch.calls[1].meta["sessionKey"] != "sess" {
+		t.Fatalf("unexpected dispatch: %+v", dispatch.calls)
+	}
+	decide(granted, boardpkg.GrantRejected)
+	revoked := get().Widgets[1]
+	if revoked.GrantState != boardpkg.GrantRejected || revoked.ViewTicket != "" || revoked.Revision <= granted.Revision {
+		t.Fatalf("unexpected revoked widget: %+v", revoked)
+	}
+	denyAction(granted.ViewTicket)
 }

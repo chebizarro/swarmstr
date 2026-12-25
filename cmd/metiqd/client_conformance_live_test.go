@@ -264,6 +264,10 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	if pairingLive {
 		cfg = connectionsPairingFixture(t, ctx, cfg)
 	}
+	nativeBoardLive := os.Getenv("METIQ_W73_NATIVE_LIVE") == "1"
+	if nativeBoardLive {
+		cfg = seedDesktopNativeDescriptor(t, root, cfg)
+	}
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -392,6 +396,10 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		return out
 	}
 	issuer := dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+	if nativeBoardLive {
+		verifyDesktopNativeDescriptor(ctx, t, issuer)
+		return
+	}
 	if os.Getenv("METIQ_W73_LIVE") != "" && os.Getenv("METIQ_W73_CATALOG_LIVE") != "" {
 		// Keep the catalog profile within the production write rate limit. The
 		// ordinary profile below still exercises the other live gateway families.

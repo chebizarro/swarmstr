@@ -7,7 +7,8 @@ internal static class TasksContract
 {
     internal const string Read = "task-read", Actions = "task-actions", Edit = "task-edit", Plans = "plan-read",
         Boards = "board-read", Suggestions = "task-suggestions", Subagents = "subagent-read",
-        SubagentControls = "subagent-controls";
+        SubagentControls = "subagent-controls", BoardData = "board-native-data",
+        BoardAction = "board-native-action", BoardGrant = "board-native-grant";
     internal static bool Allows(IOperatorConnection? owner, string feature, string method) =>
         Capabilities.Availability(owner, DesktopContract.Features[feature], method) == ManagementAvailability.Available;
     internal static bool LocalOrder => DesktopContract.Features["task-order"].GrantPredicate == "local";
@@ -50,6 +51,24 @@ internal static class TasksContract
         context.PendingEditsChanged();
         return "pending";
     }
+}
+
+internal static class NativeBoardContract
+{
+    internal static object? ActionParameters(JsonElement widget, string action)
+    {
+        if (widget.String("grantState") != "granted" || widget.String("viewTicket") is not { Length: > 0 } ticket ||
+            widget.At("nativeDescriptor").At("actionVerbs") is not { ValueKind: JsonValueKind.Array } actions ||
+            !actions.EnumerateArray().Any(value => value.ValueKind == JsonValueKind.String && value.GetString() == action))
+            return null;
+        return new { ticket, action };
+    }
+
+    internal static string? BindingText(JsonElement reply) => reply.At("result") switch {
+        { ValueKind: JsonValueKind.Undefined } => null,
+        { ValueKind: JsonValueKind.String } text => text.GetString(),
+        var value => value.GetRawText()
+    };
 }
 
 internal sealed class TaskVisualOrder

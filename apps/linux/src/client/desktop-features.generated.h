@@ -36,6 +36,7 @@
 #define METIQ_DESKTOP_METHOD_board_get "board.get"
 #define METIQ_DESKTOP_METHOD_board_prompt_authorize "board.prompt.authorize"
 #define METIQ_DESKTOP_METHOD_board_update "board.update"
+#define METIQ_DESKTOP_METHOD_board_widget_grant "board.widget.grant"
 #define METIQ_DESKTOP_METHOD_canvas_get "canvas.get"
 #define METIQ_DESKTOP_METHOD_canvas_list "canvas.list"
 #define METIQ_DESKTOP_METHOD_channels_join "channels.join"
@@ -270,6 +271,9 @@
 #define METIQ_DESKTOP_FEATURE_attachments "attachments"
 #define METIQ_DESKTOP_FEATURE_board_edit "board-edit"
 #define METIQ_DESKTOP_FEATURE_board_frame "board-frame"
+#define METIQ_DESKTOP_FEATURE_board_native_action "board-native-action"
+#define METIQ_DESKTOP_FEATURE_board_native_data "board-native-data"
+#define METIQ_DESKTOP_FEATURE_board_native_grant "board-native-grant"
 #define METIQ_DESKTOP_FEATURE_board_read "board-read"
 #define METIQ_DESKTOP_FEATURE_canvas_delete_refresh "canvas-delete-refresh"
 #define METIQ_DESKTOP_FEATURE_canvas_read "canvas-read"
@@ -421,6 +425,7 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_board_get, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_board_prompt_authorize, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_board_update, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_board_widget_grant, "core", "operator.approvals", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_canvas_get, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_canvas_list, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_channels_join, "core", "operator.admin", NULL, NULL, false },
@@ -767,6 +772,21 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_METHOD_board_action, METIQ_DESKTOP_METHOD_board_data_read, METIQ_DESKTOP_METHOD_board_event, METIQ_DESKTOP_METHOD_board_prompt_authorize, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", "operator.write", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_board_native_action, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75n1",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_board_action, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.write", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_board_native_data, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75n1",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_board_data_read, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_board_native_grant, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75n1",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_board_widget_grant, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.approvals", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_board_read, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75",
       (const char *const[]){ METIQ_DESKTOP_METHOD_board_get, NULL },

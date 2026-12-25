@@ -134,12 +134,14 @@ func BuildFrameURL(sessionKey, name, ticket string) string {
 // AuthorizedView is the widget identity and byte-frozen document resolved
 // from a valid, fresh view ticket.
 type AuthorizedView struct {
-	SessionKey string
-	Name       string
-	HTML       string
-	Revision   int
-	GrantState string
-	Declared   *Declared
+	SessionKey     string
+	Name           string
+	ContentKind    string
+	NativeIdentity PluginGrantIdentity
+	HTML           string
+	Revision       int
+	GrantState     string
+	Declared       *Declared
 }
 
 // HasGrantedTool reports whether the capability was both declared by the
@@ -158,9 +160,9 @@ func (v AuthorizedView) HasGrantedTool(tool string) bool {
 }
 
 // GetSnapshotWithTickets returns the board snapshot with a fresh view ticket
-// minted for every renderable html widget: grantState none or granted, with
-// a pinned document matching the widget revision. Pending and rejected
-// widgets never receive tickets.
+// minted for renderable HTML widgets and granted native descriptor widgets.
+// Only HTML widgets receive a frame URL; pending and rejected widgets never
+// receive tickets.
 func (s *Store) GetSnapshotWithTickets(sessionKey string) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -173,21 +175,26 @@ func (s *Store) GetSnapshotWithTickets(sessionKey string) Snapshot {
 	expiresAtMs := s.now().Add(ViewTicketTTL).UnixMilli()
 	for i := range snapshot.Widgets {
 		w := &snapshot.Widgets[i]
-		if w.ContentKind != ContentKindHTML {
-			continue
+		var generation string
+		switch w.ContentKind {
+		case ContentKindNative:
+			if w.GrantState == GrantGranted {
+				generation = w.InstanceID
+			}
+		case ContentKindHTML:
+			if doc := b.documents[w.Name]; doc != nil && doc.Revision == w.Revision &&
+				(w.GrantState == GrantNone || w.GrantState == GrantGranted) {
+				generation = doc.ViewGeneration
+			}
 		}
-		if w.GrantState != GrantNone && w.GrantState != GrantGranted {
-			continue
-		}
-		doc := b.documents[w.Name]
-		if doc == nil || doc.Revision != w.Revision {
+		if generation == "" {
 			continue
 		}
 		ticket, err := mintViewTicket(s.ticketSecret, ticketClaims{
 			SessionKey:     sessionKey,
 			Name:           w.Name,
 			Revision:       w.Revision,
-			ViewGeneration: doc.ViewGeneration,
+			ViewGeneration: generation,
 			ExpiresAtMs:    expiresAtMs,
 			Nonce:          newTicketNonce(),
 		})
@@ -196,8 +203,10 @@ func (s *Store) GetSnapshotWithTickets(sessionKey string) Snapshot {
 		}
 		w.ViewTicket = ticket
 		w.ViewTicketTTLMs = int(ViewTicketTTL / time.Millisecond)
-		w.ViewGeneration = doc.ViewGeneration
-		w.FrameURL = BuildFrameURL(sessionKey, w.Name, ticket)
+		w.ViewGeneration = generation
+		if w.ContentKind == ContentKindHTML {
+			w.FrameURL = BuildFrameURL(sessionKey, w.Name, ticket)
+		}
 	}
 	return snapshot
 }
@@ -217,6 +226,16 @@ func (s *Store) ResolveViewTicket(ticket string) (AuthorizedView, error) {
 		return AuthorizedView{}, errInvalid("board widget view ticket is stale")
 	}
 	s.revokeStalePluginGrantsLocked(b)
+	for _, w := range b.snapshot.Widgets {
+		if w.Name == claims.Name && w.ContentKind == ContentKindNative {
+			if w.GrantState != GrantGranted || w.Revision != claims.Revision || w.InstanceID != claims.ViewGeneration {
+				return AuthorizedView{}, errInvalid("board widget view ticket is stale")
+			}
+			return AuthorizedView{SessionKey: claims.SessionKey, Name: w.Name, ContentKind: w.ContentKind,
+				Revision: w.Revision, GrantState: w.GrantState, Declared: cloneDeclared(w.Declared),
+				NativeIdentity: PluginGrantIdentity{PluginID: w.NativeDescriptor.PluginID, PackageDigest: w.NativeDescriptor.PackageDigest}}, nil
+		}
+	}
 	doc := b.documents[claims.Name]
 	if doc == nil ||
 		(doc.GrantState != GrantNone && doc.GrantState != GrantGranted) ||
@@ -225,11 +244,12 @@ func (s *Store) ResolveViewTicket(ticket string) (AuthorizedView, error) {
 		return AuthorizedView{}, errInvalid("board widget view ticket is stale")
 	}
 	return AuthorizedView{
-		SessionKey: claims.SessionKey,
-		Name:       claims.Name,
-		HTML:       doc.HTML,
-		Revision:   doc.Revision,
-		GrantState: doc.GrantState,
-		Declared:   cloneDeclared(doc.Declared),
+		SessionKey:  claims.SessionKey,
+		Name:        claims.Name,
+		ContentKind: ContentKindHTML,
+		HTML:        doc.HTML,
+		Revision:    doc.Revision,
+		GrantState:  doc.GrantState,
+		Declared:    cloneDeclared(doc.Declared),
 	}, nil
 }

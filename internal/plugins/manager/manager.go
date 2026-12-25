@@ -413,8 +413,25 @@ func (m *GojaPluginManager) PluginIDs() []string {
 // already verified an operator grant (board.widget.grant) authorizing the id
 // before calling this; the registry only resolves id → pluginID.
 func (m *GojaPluginManager) InvokeSurface(ctx context.Context, pluginID, verb string, args, meta map[string]any) (any, error) {
+	return m.invokeSurface(ctx, pluginID, "", verb, args, meta)
+}
+
+// InvokePinnedSurface selects the approved package and retains its runtime
+// atomically, so replacement between authorization and invocation is denied.
+func (m *GojaPluginManager) InvokePinnedSurface(ctx context.Context, pluginID, digest, verb string, args, meta map[string]any) (any, error) {
+	if digest == "" {
+		return nil, fmt.Errorf("plugin package identity required")
+	}
+	return m.invokeSurface(ctx, pluginID, digest, verb, args, meta)
+}
+
+func (m *GojaPluginManager) invokeSurface(ctx context.Context, pluginID, digest, verb string, args, meta map[string]any) (any, error) {
 	m.mu.Lock()
 	p, ok := m.plugins[pluginID]
+	if digest != "" && m.packageDigests[pluginID] != digest {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("approved plugin package changed")
+	}
 	release := m.retainCallLocked(ctx, m.generations[pluginID])
 	m.mu.Unlock()
 	defer release()
@@ -437,13 +454,20 @@ func (m *GojaPluginManager) InvokeSurface(ctx context.Context, pluginID, verb st
 
 // PluginManifest returns the manifest for a specific plugin, or error if not found.
 func (m *GojaPluginManager) PluginManifest(pluginID string) (sdk.Manifest, error) {
+	manifest, _, err := m.PluginSurfaceManifest(pluginID)
+	return manifest, err
+}
+
+// PluginSurfaceManifest reads a manifest and its package identity from the
+// same loaded generation.
+func (m *GojaPluginManager) PluginSurfaceManifest(pluginID string) (sdk.Manifest, string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	p, ok := m.plugins[pluginID]
 	if !ok {
-		return sdk.Manifest{}, fmt.Errorf("plugin %q not loaded", pluginID)
+		return sdk.Manifest{}, "", fmt.Errorf("plugin %q not loaded", pluginID)
 	}
-	return p.Manifest(), nil
+	return p.Manifest(), m.packageDigests[pluginID], nil
 }
 
 // PluginPackageDigest returns the full-package source identity captured before

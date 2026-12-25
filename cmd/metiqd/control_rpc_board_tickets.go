@@ -193,7 +193,7 @@ func (h controlRPCHandler) handleBoardDataRead(ctx context.Context, in nostrunti
 	// granted binding id to its owning plugin (fail-closed on unknown/colliding
 	// ids); dispatch runs read-only inside the plugin's own sandboxed VM.
 	if binding, ok := h.pluginSurfaceBinding(req.BindingID); ok {
-		result, err := h.deps.surfaceDispatch.InvokeSurface(ctx, binding.PluginID, binding.ID, params, map[string]any{
+		result, err := h.invokeBoardSurface(ctx, view, binding.PluginID, binding.ID, params, map[string]any{
 			"sessionKey":   view.SessionKey,
 			"widget":       view.Name,
 			"surface_kind": "data_binding",
@@ -263,13 +263,17 @@ func (h controlRPCHandler) handleBoardAction(ctx context.Context, in nostruntime
 		if params == nil {
 			params = map[string]any{}
 		}
-		result, err := h.deps.surfaceDispatch.InvokeSurface(ctx, verb.PluginID, verb.ID, params, map[string]any{
+		result, err := h.invokeBoardSurface(ctx, view, verb.PluginID, verb.ID, params, map[string]any{
 			"sessionKey":   view.SessionKey,
 			"widget":       view.Name,
 			"surface_kind": "action_verb",
 		})
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if view.ContentKind == boardpkg.ContentKindNative {
+			store := h.deps.boardStore
+			emitBoardChanged(store.GetSnapshot(view.SessionKey), view.Name)
 		}
 		return nostruntime.ControlRPCResult{Result: map[string]any{
 			"pluginId": verb.PluginID,
@@ -280,10 +284,33 @@ func (h controlRPCHandler) handleBoardAction(ctx context.Context, in nostruntime
 	return nostruntime.ControlRPCResult{}, true, fmt.Errorf("board widget action verb is not allowed: %s", req.Action)
 }
 
+func boardNativeDescriptorResolver(registry *pluginsurface.Registry) func(string) (*boardpkg.NativeDescriptor, bool) {
+	return func(id string) (*boardpkg.NativeDescriptor, bool) {
+		w, ok := registry.LookupNativeWidget(id)
+		if !ok {
+			return nil, false
+		}
+		return &boardpkg.NativeDescriptor{ID: w.ID, PluginID: w.PluginID, Title: w.Title,
+			Description: w.Description, DataBindings: w.DataBindings, ActionVerbs: w.ActionVerbs,
+			PackageDigest: w.PackageDigest}, true
+	}
+}
+
 // pluginSurfaceDispatcher invokes a resolved plugin surface verb inside the
 // owning plugin's sandboxed runtime. *pluginmanager.GojaPluginManager
 // satisfies it in production; tests inject a fake.
+func (h controlRPCHandler) invokeBoardSurface(ctx context.Context, view boardpkg.AuthorizedView, pluginID, verb string, args, meta map[string]any) (any, error) {
+	if view.ContentKind == boardpkg.ContentKindNative {
+		if pluginID != view.NativeIdentity.PluginID {
+			return nil, fmt.Errorf("approved native descriptor owner changed")
+		}
+		return h.deps.surfaceDispatch.InvokePinnedSurface(ctx, pluginID, view.NativeIdentity.PackageDigest, verb, args, meta)
+	}
+	return h.deps.surfaceDispatch.InvokeSurface(ctx, pluginID, verb, args, meta)
+}
+
 type pluginSurfaceDispatcher interface {
+	InvokePinnedSurface(ctx context.Context, pluginID, digest, verb string, args, meta map[string]any) (any, error)
 	InvokeSurface(ctx context.Context, pluginID, verb string, args, meta map[string]any) (any, error)
 }
 

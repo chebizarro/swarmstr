@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <glib/gstdio.h>
 #include "../src/app/workspace.c"
+#include "surfaces/tasks.h"
 
 typedef struct Peer {
     SoupServer *server;
@@ -832,6 +833,92 @@ static void oauth_peer(gpointer data, guint64 gen G_GNUC_UNUSED, const char *met
     reply(envelope, NULL, ticket);
 }
 
+typedef struct { GtkWidget *page; guint gets, reads, actions; gboolean granted; } NativeBoardPeer;
+
+static void board_peer_changed(AppController *c, AppChange change, const char *detail G_GNUC_UNUSED, gpointer data)
+{
+    NativeBoardPeer *peer = data;
+    if (change == APP_TASKS_CHANGED) tasks_page_bind(peer->page, c, change);
+}
+
+static void native_board_peer(gpointer data, guint64 generation G_GNUC_UNUSED, const char *method, json_t *args,
+    GCancellable *cancel G_GNUC_UNUSED, AppReply reply, gpointer ticket)
+{
+    NativeBoardPeer *peer = data;
+    json_t *payload = NULL;
+    if (!strcmp(method, "board.get")) {
+        peer->gets++;
+        g_assert_cmpstr(app_string(args, "sessionKey"), ==, "session");
+        json_t *widget = json_pack("{s:s,s:s,s:s,s:{s:[s],s:[s]}}",
+            "name", "stats", "contentKind", "native-descriptor", "grantState", peer->granted ? "granted" : "pending",
+            "nativeDescriptor", "dataBindings", "dash.stats", "actionVerbs", "dash.advance");
+        if (peer->granted) json_object_set_new(widget, "viewTicket", json_string("board-ticket"));
+        payload = json_pack("{s:s,s:[o]}", "sessionKey", "session", "widgets", widget);
+    } else if (!strcmp(method, "board.data.read")) {
+        g_assert_true(peer->granted);
+        g_assert_cmpstr(app_string(args, "ticket"), ==, "board-ticket");
+        g_assert_cmpstr(app_string(args, "bindingId"), ==, "dash.stats");
+        peer->reads++;
+        payload = json_pack("{s:s}", "result", peer->actions ? "changed binding" : "initial binding");
+    } else if (!strcmp(method, "board.action")) {
+        g_assert_true(peer->granted);
+        g_assert_cmpstr(app_string(args, "ticket"), ==, "board-ticket");
+        g_assert_cmpstr(app_string(args, "action"), ==, "dash.advance");
+        peer->actions++;
+        payload = json_object();
+    } else g_error("Unexpected native board fixture method: %s", method);
+    json_auto_t *response = json_pack("{s:b,s:o}", "ok", TRUE, "payload", payload);
+    reply(response, NULL, ticket);
+}
+
+static gboolean has_label(GtkWidget *root, const char *label)
+{
+    if (GTK_IS_LABEL(root) && !g_strcmp0(gtk_label_get_text(GTK_LABEL(root)), label)) return TRUE;
+    for (GtkWidget *child = gtk_widget_get_first_child(root); child; child = gtk_widget_get_next_sibling(child))
+        if (has_label(child, label)) return TRUE;
+    return FALSE;
+}
+
+static void native_board_reads_and_dispatches_on_grant(void)
+{
+    g_autoptr(GtkWidget) page = g_object_ref_sink(tasks_page_new());
+    NativeBoardPeer peer = {.page = page};
+    AppController *controller = app_controller_new_fake(native_board_peer, &peer, board_peer_changed, &peer);
+    json_auto_t *hello = json_pack("{s:{s:s},s:{s:s,s:[s]},s:{s:[s,s,s],s:[s],s:[]}}",
+        "server", "version", "v0.1.0-alpha.11.w75n1", "auth", "role", "operator", "scopes", "operator.write",
+        "features", "methods", "board.get", "board.data.read", "board.action", "events", "board.changed", "methodDescriptors");
+    json_t *descriptors = json_object_get(json_object_get(hello, "features"), "methodDescriptors");
+    json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", "board.get", "scope", "operator.read"));
+    json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", "board.data.read", "scope", "operator.read"));
+    json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", "board.action", "scope", "operator.write"));
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(settings_control(page, GTK_TYPE_DROP_DOWN, NULL)), 3);
+    app_controller_fake_ready(controller, 1, hello);
+    tasks_page_bind(page, controller, APP_STATE);
+    gtk_editable_set_text(GTK_EDITABLE(settings_control(page, GTK_TYPE_ENTRY, NULL)), "session");
+    g_signal_emit_by_name(settings_control(page, GTK_TYPE_BUTTON, "Open"), "clicked");
+    GtkWidget *button = settings_control(page, GTK_TYPE_BUTTON, "dash.advance");
+    g_assert_nonnull(button);
+    g_assert_false(gtk_widget_is_sensitive(button));
+    g_signal_emit_by_name(button, "clicked");
+    g_assert_cmpuint(peer.actions, ==, 0);
+    g_assert_cmpuint(peer.reads, ==, 0);
+
+    peer.granted = TRUE;
+    json_auto_t *event = json_pack("{s:s,s:{s:s,s:i}}", "event", "board.changed", "payload", "sessionKey", "session", "revision", 2);
+    app_controller_event(controller, 1, event);
+    g_assert_cmpuint(peer.gets, ==, 2);
+    g_assert_true(has_label(page, "initial binding"));
+    button = settings_control(page, GTK_TYPE_BUTTON, "dash.advance");
+    g_assert_nonnull(button);
+    g_assert_true(gtk_widget_is_sensitive(button));
+    g_signal_emit_by_name(button, "clicked");
+    g_assert_cmpuint(peer.actions, ==, 1);
+    g_assert_true(has_label(page, "changed binding"));
+    tasks_page_bind(page, NULL, APP_STATE);
+    app_controller_quit(controller);
+    app_controller_free(controller);
+}
+
 static void catalog_peer(gpointer data, guint64 generation G_GNUC_UNUSED, const char *method, json_t *args,
     GCancellable *cancel G_GNUC_UNUSED, AppReply reply, gpointer ticket)
 {
@@ -1378,6 +1465,7 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/FinishedSteeringKeepsDraft", finished_steering_keeps_draft);
     if (!gtk_init_check()) return 77;
     adw_init();
+    g_test_add_func("/workspace/NativeBoardReadsAndDispatchesOnGrant", native_board_reads_and_dispatches_on_grant);
     g_test_add_func("/workspace/NativeOnboardingWelcome", onboarding_welcome);
     g_test_add_func("/workspace/MultiDaemonLateReplyFence", multi_daemon_late_reply_fence);
     g_test_add_func("/workspace/WindowCloseKeepsSubscriptions", window_close_keeps_subscriptions);

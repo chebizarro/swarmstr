@@ -89,7 +89,7 @@ func (h frameHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, err := h.store.ResolveViewTicket(ticket)
-	if err != nil || view.SessionKey != sessionKey || view.Name != name {
+	if err != nil || view.ContentKind != ContentKindHTML || view.SessionKey != sessionKey || view.Name != name {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}

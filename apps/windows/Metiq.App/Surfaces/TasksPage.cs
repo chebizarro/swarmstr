@@ -244,6 +244,12 @@ internal sealed class TasksPage : IDisposable
                 foreach (var widget in Items(snapshot, "widgets"))
                 {
                     var kind = widget.Text("contentKind") ?? "unknown";
+                    if (kind == "native-descriptor" && widget.At("nativeDescriptor").ValueKind == JsonValueKind.Object)
+                    {
+                        result.Children.Add(await NativeBoardCard(widget, board, epoch, lastRevision));
+                        if (!StillSelected()) return;
+                        continue;
+                    }
                     var subtitle = kind switch {
                         "plugin" => widget.Text("pluginKind") ?? "Plugin widget",
                         "html" or "mcp-app" or "canvas-doc" => $"This {kind} widget requires a later desktop version.",
@@ -356,6 +362,79 @@ internal sealed class TasksPage : IDisposable
             throw new GatewayException("protocol");
         if (Current) Invalidate();
     });
+
+    private async Task<StackPanel> NativeBoardCard(JsonElement widget, string session, int epoch, long revision)
+    {
+        const string read = "board.data.read", act = "board.action", grant = "board.widget.grant";
+        var descriptor = widget.At("nativeDescriptor");
+        var card = new StackPanel { Spacing = 6, Padding = new Thickness(12) };
+        card.Children.Add(Label(widget.Text("title") ?? widget.Text("name") ?? "Plugin widget"));
+        if (descriptor.Text("description") is { Length: > 0 } description) card.Children.Add(Label(description));
+        var state = widget.Text("grantState");
+        var ticket = state == "granted" ? widget.Text("viewTicket") : null;
+        bool CurrentCard() => Current && epoch == selectionEpoch && revision == context.TasksRevision;
+        var bindings = Items(descriptor, "dataBindings").Where(i => i.ValueKind == JsonValueKind.String).ToArray();
+        var actions = Items(descriptor, "actionVerbs").Where(i => i.ValueKind == JsonValueKind.String).ToArray();
+        if (ticket is null && (bindings.Length != 0 || actions.Length != 0))
+            card.Children.Add(Label(state == "rejected" ? "Access was denied or revoked." : "This widget requires approval."));
+        if (ticket is not null && bindings.Length != 0)
+        {
+            if (!Allows(TasksContract.BoardData, read))
+                card.Children.Add(Label("Bound data is unavailable with the current permissions or daemon."));
+            else foreach (var id in bindings)
+            {
+                if (!CurrentCard()) return card;
+                string bindingId = id.GetString()!;
+                try
+                {
+                    var value = NativeBoardContract.BindingText(await Call(TasksContract.BoardData, read, new { ticket, bindingId }));
+                    if (!CurrentCard()) return card;
+                    card.Children.Add(Label($"{bindingId}: {value ?? "No binding result"}"));
+                }
+                catch (GatewayException ex)
+                {
+                    if (!CurrentCard()) return card;
+                    card.Children.Add(Label($"{bindingId}: " + (ex.IsPermissionDenial ? "Access denied." : "Could not read binding.")));
+                }
+            }
+        }
+        bool canAct = Allows(TasksContract.BoardAction, act);
+        if (actions.Length != 0 && !canAct)
+            card.Children.Add(Label("Actions are unavailable with the current permissions or daemon."));
+        foreach (var id in actions)
+        {
+            string action = id.GetString()!;
+            var parameters = NativeBoardContract.ActionParameters(widget, action);
+            var button = Button(action, () => {
+                if (parameters is not null && CurrentCard() && Allows(TasksContract.BoardAction, act))
+                    Mutate(TasksContract.BoardAction, act, parameters);
+            });
+            button.IsEnabled = parameters is not null && canAct;
+            card.Children.Add(button);
+        }
+        if ((state is "pending" or "granted") && widget.Text("name") is { Length: > 0 } name &&
+            widget.Text("instanceId") is { Length: > 0 } instance && widget.At("revision") is { ValueKind: JsonValueKind.Number } number && number.TryGetInt32(out var widgetRevision))
+        {
+            bool revoke = state == "granted";
+            string caption = revoke ? "Revoke access" : "Review access";
+            var button = Button(caption, async () => {
+                if (!CurrentCard() || busy || !Allows(TasksContract.BoardGrant, grant)) return;
+                var prompt = new ContentDialog {
+                    Title = revoke ? "Revoke widget access?" : "Allow widget access?",
+                    Content = Label(string.Join("\n", Items(widget, "declaredSummary")
+                        .Where(i => i.ValueKind == JsonValueKind.String).Select(i => i.GetString()))),
+                    PrimaryButtonText = revoke ? "Revoke access" : "Grant access", CloseButtonText = "Cancel"
+                };
+                if (await Confirm(prompt) && CurrentCard())
+                    Mutate(TasksContract.BoardGrant, grant, new { sessionKey = session, name, instance_id = instance,
+                        revision = widgetRevision, decision = revoke ? "rejected" : "granted" });
+            });
+            button.IsEnabled = Allows(TasksContract.BoardGrant, grant);
+            card.Children.Add(button);
+            if (!button.IsEnabled) card.Children.Add(Label("Only an operator with approval permission can change access."));
+        }
+        return card;
+    }
 
     private async Task<bool> Confirm(ContentDialog prompt)
     {

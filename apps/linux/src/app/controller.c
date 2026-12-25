@@ -1904,7 +1904,7 @@ SurfaceStatus app_surface_hello_gate(const json_t *hello, const MetiqDesktopFeat
     const json_t *scopes = json_object_get(auth, "scopes");
     for (guint i = 0; rule->all_scopes[i]; i++) {
         const char *scope = rule->all_scopes[i];
-        if (!app_contains(scopes, scope) &&
+        if (!app_contains(scopes, scope) && !app_contains(scopes, "operator.admin") &&
             (strcmp(scope, "operator.read") || !app_contains(scopes, "operator.write"))) return SURFACE_DENIED;
     }
     for (guint i = 0; rule->methods[i]; i++)

@@ -19,6 +19,9 @@ must all be present, and server authorization always wins.
 | chat | attachments | agent, diagnostics.capabilities |  | operator: operator.read, operator.write | online | qualified | v0.1.0-alpha.11.w65.3 | Live managed turn receives a normalized inline PNG. Use daemon byte/type limits and the negotiated frame limit. No URLs, PDF, or audio; images are never queued. |
 | tasks | board-edit | board.update | board.changed | operator: operator.write | online | unqualified | **blocked** |  |
 | tasks | board-frame | board.action, board.data.read, board.event, board.prompt.authorize |  | operator: operator.read, operator.write | online | unqualified | **blocked** |  |
+| tasks | board-native-action | board.action |  | operator: operator.write | online | qualified | v0.1.0-alpha.11.w75n1 |  |
+| tasks | board-native-data | board.data.read |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75n1 |  |
+| tasks | board-native-grant | board.widget.grant |  | operator: operator.approvals | online | qualified | v0.1.0-alpha.11.w75n1 |  |
 | tasks | board-read | board.get | board.changed | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75 |  |
 | library | canvas-delete-refresh | canvas.get | canvas.deleted | operator: operator.read | online | planned | **blocked** |  |
 | library | canvas-read | canvas.get, canvas.list | canvas.update | operator: operator.read | online | unqualified | **blocked** |  |

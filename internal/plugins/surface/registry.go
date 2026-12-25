@@ -42,6 +42,12 @@ type PackageDigestSource interface {
 	PluginPackageDigest(pluginID string) (string, bool)
 }
 
+// packageManifestSource returns a coherent manifest and digest even when a
+// plugin is being replaced concurrently.
+type packageManifestSource interface {
+	PluginSurfaceManifest(pluginID string) (sdk.Manifest, string, error)
+}
+
 // GrantIdentity pins one contributed capability to the package that owns it.
 type GrantIdentity struct {
 	PluginID      string
@@ -175,15 +181,21 @@ func (r *Registry) aggregate(scope string) bool {
 			if _, dup := seen[id]; dup {
 				continue
 			}
-			mf, err := src.PluginManifest(id)
+			var mf sdk.Manifest
+			var digest string
+			var err error
+			if source, ok := src.(packageManifestSource); ok {
+				mf, digest, err = source.PluginSurfaceManifest(id)
+			} else {
+				mf, err = src.PluginManifest(id)
+				if source, ok := src.(PackageDigestSource); ok {
+					digest, _ = source.PluginPackageDigest(id)
+				}
+			}
 			if err != nil {
 				continue
 			}
 			seen[id] = struct{}{}
-			digest := ""
-			if source, ok := src.(PackageDigestSource); ok {
-				digest, _ = source.PluginPackageDigest(id)
-			}
 			loaded = append(loaded, pluginManifest{id: id, packageDigest: strings.TrimSpace(digest), mf: mf})
 		}
 	}
@@ -317,6 +329,37 @@ func (r *Registry) ResolveGrantIdentity(id string) (GrantIdentity, bool) {
 		return GrantIdentity{PluginID: value.PluginID, PackageDigest: value.PackageDigest}, true
 	}
 	return GrantIdentity{}, false
+}
+
+// LookupNativeWidget verifies the descriptor and its referenced capabilities
+// against one installed-package registry snapshot.
+func (r *Registry) LookupNativeWidget(id string) (Widget, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if _, collided := r.collisions[id]; collided {
+		return Widget{}, false
+	}
+	for _, w := range r.widgets {
+		if w.ID != id || w.PackageDigest == "" {
+			continue
+		}
+		for _, id := range w.DataBindings {
+			b := r.bindings[id]
+			if b.PluginID != w.PluginID || b.PackageDigest != w.PackageDigest {
+				return Widget{}, false
+			}
+		}
+		for _, id := range w.ActionVerbs {
+			v := r.verbs[id]
+			if v.PluginID != w.PluginID || v.PackageDigest != w.PackageDigest || id == "cron.trigger" {
+				return Widget{}, false
+			}
+		}
+		w.DataBindings = append([]string(nil), w.DataBindings...)
+		w.ActionVerbs = append([]string(nil), w.ActionVerbs...)
+		return w, true
+	}
+	return Widget{}, false
 }
 
 // Widgets returns a copy of the aggregated board-widget descriptors.

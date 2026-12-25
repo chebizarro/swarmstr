@@ -38,6 +38,9 @@ internal static class DesktopContract
         internal const string Feature_attachments = "attachments";
         internal const string Feature_board_edit = "board-edit";
         internal const string Feature_board_frame = "board-frame";
+        internal const string Feature_board_native_action = "board-native-action";
+        internal const string Feature_board_native_data = "board-native-data";
+        internal const string Feature_board_native_grant = "board-native-grant";
         internal const string Feature_board_read = "board-read";
         internal const string Feature_canvas_delete_refresh = "canvas-delete-refresh";
         internal const string Feature_canvas_read = "canvas-read";
@@ -157,6 +160,7 @@ internal static class DesktopContract
         internal const string Method_board_get = "board.get";
         internal const string Method_board_prompt_authorize = "board.prompt.authorize";
         internal const string Method_board_update = "board.update";
+        internal const string Method_board_widget_grant = "board.widget.grant";
         internal const string Method_canvas_get = "canvas.get";
         internal const string Method_canvas_list = "canvas.list";
         internal const string Method_channels_join = "channels.join";
@@ -416,6 +420,7 @@ internal static class DesktopContract
         [Method.Method_board_get] = new("core", "operator.read", null, null, false),
         [Method.Method_board_prompt_authorize] = new("core", "operator.read", null, null, false),
         [Method.Method_board_update] = new("core", "operator.write", null, null, false),
+        [Method.Method_board_widget_grant] = new("core", "operator.approvals", null, null, false),
         [Method.Method_canvas_get] = new("core", "operator.read", null, null, false),
         [Method.Method_canvas_list] = new("core", "operator.read", null, null, false),
         [Method.Method_channels_join] = new("core", "operator.admin", null, null, false),
@@ -743,6 +748,15 @@ internal static class DesktopContract
             NoExceptions),
         [Feature.Feature_board_frame] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_board_action, Method.Method_board_data_read, Method.Method_board_event, Method.Method_board_prompt_authorize), List(), List("operator.read", "operator.write"),
+            NoExceptions),
+        [Feature.Feature_board_native_action] = new(Route.Route_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75n1",
+            List(Method.Method_board_action), List(), List("operator.write"),
+            NoExceptions),
+        [Feature.Feature_board_native_data] = new(Route.Route_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75n1",
+            List(Method.Method_board_data_read), List(), List("operator.read"),
+            NoExceptions),
+        [Feature.Feature_board_native_grant] = new(Route.Route_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75n1",
+            List(Method.Method_board_widget_grant), List(), List("operator.approvals"),
             NoExceptions),
         [Feature.Feature_board_read] = new(Route.Route_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75",
             List(Method.Method_board_get), List(Event.Event_board_changed), List("operator.read"),

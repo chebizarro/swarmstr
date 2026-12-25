@@ -73,7 +73,7 @@ public sealed class ManagementTests
     public async Task WorkspaceFeatureMatrix(string feature, string method)
     {
         var rule = DesktopContract.Features[feature];
-        var grant = new ManagementGrant(rule.MinimumDaemonBuild!, "operator", rule.AllScopes, rule.Methods);
+        var grant = new ManagementGrant(rule.MinimumDaemonBuild ?? "v0.1.0-alpha.11", "operator", rule.AllScopes, rule.Methods);
         var missing = new Fake(grant with { Methods = rule.Methods.Where(name => name != method).ToArray() }, rule.Events);
         var unscoped = new Fake(grant with { Scopes = [] }, rule.Events);
         Assert.Equal(ManagementAvailability.Unavailable, Management.Availability(missing, method, rule));
@@ -87,6 +87,27 @@ public sealed class ManagementTests
         Assert.Equal([method], admitted.Calls);
     }
 
+    [Fact]
+    public async Task NativeDescriptorUsesGrantedBoardActionAndDisplaysBinding()
+    {
+        JsonElement Widget(string state) => JsonSerializer.SerializeToElement(new { grantState = state,
+            viewTicket = "board-ticket", nativeDescriptor = new { actionVerbs = new[] { "dash.advance" } } });
+        Assert.Null(NativeBoardContract.ActionParameters(Widget("pending"), "dash.advance"));
+        Assert.Null(NativeBoardContract.ActionParameters(Widget("granted"), "dash.other"));
+        var parameters = NativeBoardContract.ActionParameters(Widget("granted"), "dash.advance");
+        Assert.NotNull(parameters);
+        var owner = new Fake(new ManagementGrant("v0.1.0-alpha.11.w75n1", "operator", ["operator.write"], ["board.action"]), [])
+            { Reply = (_, payload) => {
+                var json = JsonSerializer.SerializeToElement(payload);
+                Assert.Equal("board-ticket", json.String("ticket"));
+                Assert.Equal("dash.advance", json.String("action"));
+                return JsonSerializer.SerializeToElement(new { result = 42 });
+            } };
+        var response = await TasksContract.Call(owner, TasksContract.BoardAction, "board.action", parameters, CancellationToken.None);
+        Assert.Equal(["board.action"], owner.Calls);
+        Assert.Equal("42", NativeBoardContract.BindingText(response));
+    }
+
     [Theory]
     [InlineData("task-read", "tasks.list")]
     [InlineData("task-read", "tasks.get")]
@@ -96,6 +117,9 @@ public sealed class ManagementTests
     [InlineData("task-edit", "tasks.update")]
     [InlineData("plan-read", "plans.get")]
     [InlineData("board-read", "board.get")]
+    [InlineData("board-native-data", "board.data.read")]
+    [InlineData("board-native-action", "board.action")]
+    [InlineData("board-native-grant", "board.widget.grant")]
     [InlineData("task-suggestions", "taskSuggestions.list")]
     [InlineData("task-suggestions", "taskSuggestions.accept")]
     [InlineData("task-suggestions", "taskSuggestions.dismiss")]
@@ -105,7 +129,7 @@ public sealed class ManagementTests
     public async Task TaskFeatureMatrix(string feature, string method)
     {
         var rule = DesktopContract.Features[feature];
-        var grant = new ManagementGrant(rule.MinimumDaemonBuild!, "operator", rule.AllScopes, rule.Methods);
+        var grant = new ManagementGrant(rule.MinimumDaemonBuild ?? "v0.1.0-alpha.11", "operator", rule.AllScopes, rule.Methods);
         var missing = new Fake(grant with { Methods = rule.Methods.Where(name => name != method).ToArray() }, rule.Events);
         var unscoped = new Fake(grant with { Scopes = [] }, rule.Events);
         var admitted = new Fake(grant, rule.Events);
@@ -217,7 +241,7 @@ public sealed class ManagementTests
     public async Task NotificationRouteReadGate(string feature, string method)
     {
         var rule = DesktopContract.Features[feature];
-        var grant = new ManagementGrant(rule.MinimumDaemonBuild!, "operator", rule.AllScopes, rule.Methods);
+        var grant = new ManagementGrant(rule.MinimumDaemonBuild ?? "v0.1.0-alpha.11", "operator", rule.AllScopes, rule.Methods);
         var missing = new Fake(grant with { Methods = rule.Methods.Where(name => name != method).ToArray() }, rule.Events);
         var unscoped = new Fake(grant with { Scopes = [] }, rule.Events);
         var admitted = new Fake(grant, rule.Events);
@@ -256,6 +280,7 @@ public sealed class ManagementTests
         public ManagementGrant ManagementGrant => grant;
         public List<string> Calls { get; } = [];
         public JsonElement? Approvals { get; set; }
+        public Func<string, object?, JsonElement>? Reply { get; init; }
         public bool Allows(string method) => grant.Methods.Contains(method);
         public bool SupportsEvent(string name) => events.Contains(name);
         public ChannelReader<GatewayEvent> Events => throw new NotSupportedException();
@@ -265,6 +290,7 @@ public sealed class ManagementTests
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
             Calls.Add(method);
+            if (Reply is not null) return Task.FromResult(Reply(method, parameters));
             if (method == "exec.approval.list" && Approvals is { } rows) return Task.FromResult(rows);
             return Task.FromException<JsonElement>(new GatewayException("INVALID_REQUEST") { IsPermissionDenial = true });
         }
