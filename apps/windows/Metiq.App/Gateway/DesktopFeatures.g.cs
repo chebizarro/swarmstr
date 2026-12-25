@@ -961,7 +961,7 @@ internal static class DesktopContract
         [Feature.Feature_talk_relay] = new(Route.Route_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w911",
             List(Method.Method_events_subscribe, Method.Method_talk_catalog, Method.Method_talk_config, Method.Method_talk_session_create, Method.Method_talk_session_appendAudio, Method.Method_talk_session_startTurn, Method.Method_talk_session_endTurn, Method.Method_talk_session_cancelOutput, Method.Method_talk_session_close), List(Event.Event_talk_session_audio, Event.Event_talk_session_closed, Event.Event_talk_session_transcript), List("operator.admin", "operator.read", "operator.write"),
             NoExceptions),
-        [Feature.Feature_talk_speak] = new(Route.Route_chat, "operator", "online", "unqualified", null,
+        [Feature.Feature_talk_speak] = new(Route.Route_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w911",
             List(Method.Method_talk_speak), List(), List("operator.write"),
             NoExceptions),
         [Feature.Feature_targeted_steering] = new(Route.Route_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",

@@ -1131,7 +1131,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_talk_session_audio, METIQ_DESKTOP_EVENT_talk_session_closed, METIQ_DESKTOP_EVENT_talk_session_transcript, NULL },
       (const char *const[]){ "operator.admin", "operator.read", "operator.write", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_talk_speak, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_talk_speak, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w911",
       (const char *const[]){ METIQ_DESKTOP_METHOD_talk_speak, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.write", NULL },

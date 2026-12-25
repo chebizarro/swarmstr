@@ -13,7 +13,7 @@ import (
 
 // OpenAIProvider implements Provider using the OpenAI TTS API
 // (POST https://api.openai.com/v1/audio/speech).
-// It reads OPENAI_API_KEY from the environment at call time.
+// It reads OPENAI_API_KEY and optional OPENAI_TTS_BASE_URL from the environment.
 type OpenAIProvider struct {
 	// baseURL overrides the default API endpoint (used in tests).
 	baseURL string
@@ -56,8 +56,12 @@ func (p *OpenAIProvider) Convert(ctx context.Context, text, voice string) ([]byt
 	}
 
 	endpoint := "https://api.openai.com/v1/audio/speech"
-	if p.baseURL != "" {
-		endpoint = p.baseURL + "/v1/audio/speech"
+	base := p.baseURL
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(os.Getenv("OPENAI_TTS_BASE_URL")), "/")
+	}
+	if base != "" {
+		endpoint = base + "/v1/audio/speech"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {

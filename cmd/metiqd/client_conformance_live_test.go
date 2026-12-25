@@ -275,7 +275,8 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		cmd.Env = append(cmd.Env, "METIQ_W71_VAULT_TOKEN=w71-fixture-vault")
 	}
 	if os.Getenv("METIQ_W911_LIVE") == "1" {
-		cmd.Env = append(cmd.Env, "OPENAI_API_KEY=local-loopback-test", "OPENAI_REALTIME_URL="+desktopTalkProvider(t))
+		realtime, speech := desktopTalkProvider(t)
+		cmd.Env = append(cmd.Env, "OPENAI_API_KEY=local-loopback-test", "OPENAI_REALTIME_URL="+realtime, "OPENAI_TTS_BASE_URL="+speech)
 	}
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {

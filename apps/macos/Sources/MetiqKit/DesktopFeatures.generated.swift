@@ -949,7 +949,7 @@ public enum DesktopContract {
         .feature_talk_relay: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w911",
             methods: [.method_events_subscribe, .method_talk_catalog, .method_talk_config, .method_talk_session_create, .method_talk_session_appendAudio, .method_talk_session_startTurn, .method_talk_session_endTurn, .method_talk_session_cancelOutput, .method_talk_session_close, ], events: [.event_talk_session_audio, .event_talk_session_closed, .event_talk_session_transcript, ], allScopes: ["operator.admin", "operator.read", "operator.write", ],
             platformExceptions: [:]),
-        .feature_talk_speak: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_talk_speak: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w911",
             methods: [.method_talk_speak, ], events: [], allScopes: ["operator.write", ],
             platformExceptions: [:]),
         .feature_targeted_steering: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w65.3",

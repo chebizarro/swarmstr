@@ -12,9 +12,18 @@ import (
 	"metiq/pkg/metiqclient"
 )
 
-func desktopTalkProvider(t *testing.T) string {
+func desktopTalkProvider(t *testing.T) (string, string) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/audio/speech" {
+			if r.Header.Get("Authorization") != "Bearer local-loopback-test" || r.Method != http.MethodPost {
+				http.Error(w, "invalid speech request", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/mpeg")
+			_, _ = w.Write([]byte("fixture-bytes"))
+			return
+		}
 		upgrader := websocket.Upgrader{}
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
@@ -34,7 +43,7 @@ func desktopTalkProvider(t *testing.T) string {
 		}
 	}))
 	t.Cleanup(server.Close)
-	return "ws" + strings.TrimPrefix(server.URL, "http")
+	return "ws" + strings.TrimPrefix(server.URL, "http"), server.URL
 }
 
 func verifyDesktopTalk(t *testing.T, ctx context.Context, peer, operator *metiqclient.Client) {
@@ -94,5 +103,13 @@ func verifyDesktopTalk(t *testing.T, ctx context.Context, peer, operator *metiqc
 	call(peer, "talk.session.endTurn", ref, nil)
 	call(peer, "talk.session.cancelOutput", ref, nil)
 	call(peer, "talk.session.close", ref, nil)
-	t.Log("W9.11: dedicated gateway relay socket and loopback PCM verified")
+	var speech struct{ AudioBase64, AudioPath, MimeType string }
+	call(peer, "talk.speak", map[string]any{"text": "Fixture", "provider": "openai", "inlineOnly": true}, &speech)
+	if speech.AudioBase64 != "Zml4dHVyZS1ieXRlcw==" || speech.AudioPath != "" || speech.MimeType != "audio/mpeg" {
+		t.Fatalf("unexpected inline speech result: %+v", speech)
+	}
+	if want := "v0.1.0-alpha.11.w911"; peer.Features().ServerVersion != want {
+		t.Fatalf("W9.11 hello build %q, want %q", peer.Features().ServerVersion, want)
+	}
+	t.Log("W9.11: dedicated gateway relay socket, loopback PCM and inline speech verified")
 }
