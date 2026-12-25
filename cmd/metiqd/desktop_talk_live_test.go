@@ -20,6 +20,11 @@ func desktopTalkProvider(t *testing.T) (string, string) {
 				http.Error(w, "invalid speech request", http.StatusUnauthorized)
 				return
 			}
+			var req struct{ Voice string }
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Voice != "nova" {
+				http.Error(w, "typed voice did not reach speech provider", http.StatusBadRequest)
+				return
+			}
 			w.Header().Set("Content-Type", "audio/mpeg")
 			_, _ = w.Write([]byte("fixture-bytes"))
 			return
@@ -62,7 +67,24 @@ func verifyDesktopTalk(t *testing.T, ctx context.Context, peer, operator *metiqc
 	if err != nil {
 		t.Fatal(err)
 	}
-	call(peer, "talk.config", map[string]string{}, nil)
+	var settings struct{ BaseHash string }
+	call(operator, "config.desktopGet", map[string]string{}, &settings)
+	var patched struct{ OK, RestartPending bool }
+	call(operator, "config.desktopPatch", map[string]any{
+		"baseHash": settings.BaseHash, "restart": "defer", "changes": []map[string]any{
+			{"path": "talk.tts_provider", "value": "openai"},
+			{"path": "talk.voice_model", "value": "nova"},
+			{"path": "talk.barge_in_sensitivity", "value": 0.75},
+		},
+	}, &patched)
+	if !patched.OK || patched.RestartPending {
+		t.Fatalf("Talk defaults did not hot apply: %+v", patched)
+	}
+	var config struct{ Config struct{ Talk map[string]any } }
+	call(peer, "talk.config", map[string]string{}, &config)
+	if got := config.Config.Talk["barge_in_sensitivity"]; got != 0.75 {
+		t.Fatalf("Talk did not see typed sensitivity: %v", got)
+	}
 	call(peer, "talk.catalog", map[string]string{}, nil)
 	var created struct {
 		SessionID               string
@@ -104,7 +126,7 @@ func verifyDesktopTalk(t *testing.T, ctx context.Context, peer, operator *metiqc
 	call(peer, "talk.session.cancelOutput", ref, nil)
 	call(peer, "talk.session.close", ref, nil)
 	var speech struct{ AudioBase64, AudioPath, MimeType string }
-	call(peer, "talk.speak", map[string]any{"text": "Fixture", "provider": "openai", "inlineOnly": true}, &speech)
+	call(peer, "talk.speak", map[string]any{"text": "Fixture", "inlineOnly": true}, &speech)
 	if speech.AudioBase64 != "Zml4dHVyZS1ieXRlcw==" || speech.AudioPath != "" || speech.MimeType != "audio/mpeg" {
 		t.Fatalf("unexpected inline speech result: %+v", speech)
 	}
