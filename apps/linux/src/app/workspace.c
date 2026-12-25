@@ -1,5 +1,6 @@
 #include "desktop-storage-lifecycle.h"
 #include "workspace.h"
+#include "onboarding.h"
 #include "surfaces/connections.h"
 #include "surfaces/capabilities.h"
 #include "surfaces/management.h"
@@ -1105,7 +1106,22 @@ static void present_setup_full(WorkspaceWindow *w, json_t *existing, gboolean ro
 }
 
 static void present_setup(WorkspaceWindow *w, json_t *existing) { present_setup_full(w, existing, FALSE); }
-static void add_profile(WorkspaceWindow *w) { present_setup(w, NULL); }
+static void onboarding_choose(gpointer data, json_t *profile)
+{
+    WorkspaceWindow *w = data;
+    if (!profile) { present_setup(w, NULL); return; }
+    if (!listed_profile(w, profile)) {
+        g_ptr_array_add(w->desktop->rows, json_incref(profile));
+        profile_menu(w);
+    }
+    connect_profile(w, profile, NULL, FALSE);
+}
+
+static void add_profile(WorkspaceWindow *w)
+{
+    if (w->desktop->store && w->desktop->vault)
+        metiq_onboarding_present(GTK_WIDGET(w->window), w->desktop, onboarding_choose, w);
+}
 
 typedef struct { WorkspaceWindow *window; json_t *profile; AppFence fence; guint64 epoch; } DeviceDialog;
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "metiq-client.h"
+#include "vault-private.h"
 
 gboolean metiq_valid_wss_endpoint(const gchar *endpoint);
 
@@ -19,9 +20,3 @@ gboolean go_space(gunichar c);
 gchar *device_preimage(const json_t *connect);
 gboolean sign_device(json_t *connect, const unsigned char seed[32]);
 gboolean decode_npub(const char *npub, unsigned char key[32]);
-gchar *vault_load(MetiqVault *, const gchar *, const gchar *, GCancellable *, GError **);
-gboolean vault_store(MetiqVault *, const gchar *, const gchar *, const gchar *,
-                     GCancellable *, GError **);
-void wipe_free(gpointer);
-gboolean vault_seed(MetiqVault *, const gchar *, gboolean, unsigned char[32],
-                    GCancellable *, GError **);

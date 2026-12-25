@@ -31,7 +31,8 @@ import OSLog
             store = AppStore(profiles: DaemonProfiles(store: profiles) { profile in
                 KeychainDeviceVault(service: "org.metiq.desktop.operator.\(profile.credentialRef.uuidString)", profile: profile.id)
             }, defaults: .standard, monitorNetwork: true,
-               cacheRoot: url.deletingLastPathComponent().appending(path: "DesktopCache"))
+               cacheRoot: url.deletingLastPathComponent().appending(path: "DesktopCache"),
+               onboardingMetadata: url.deletingLastPathComponent())
         } catch { store = nil }
         super.init()
     }

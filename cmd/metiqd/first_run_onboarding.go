@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -65,6 +66,33 @@ func loadRuntimeConfigDraft(path string) (state.ConfigDoc, error) {
 		return state.ConfigDoc{}, nil
 	}
 	return cfg, err
+}
+
+// Called only under the daemon state lock. A resume cannot adopt a
+// differently configured instance or reopen its setup listener.
+func committedDesktopIdentity(path string, bootstrap config.BootstrapConfig, expected, revision string) bool {
+	stateFile, err := os.Open(defaultOnboardingStatePath(path))
+	if err != nil {
+		return false
+	}
+	defer stateFile.Close()
+	var state onboardingState
+	if json.NewDecoder(io.LimitReader(stateFile, 1<<20)).Decode(&state) != nil ||
+		state.Version != onboardingStateVersion || !loopbackListenAddr(bootstrap.GatewayWSListenAddr) {
+		return false
+	}
+	if bootstrapIdentityPublicKey(bootstrap) != expected {
+		return false
+	}
+	if state.Sealed {
+		return state.Phase == "sealed"
+	}
+	// Bootstrap commit may survive a crash before the state seal. Admit
+	// only that exact verified activation; normal startup persists the seal.
+	return revision != "" && state.Phase == "verified" && state.Identity != nil && state.Identity.PublicKey == expected &&
+		state.Prepared != nil && state.Prepared.Revision == revision && state.Verification != nil &&
+		state.Verification.Revision == revision && state.Verification.Ready && state.Verification.ProviderCheck != nil &&
+		state.Verification.ProviderCheck.Revision == revision && state.Verification.ProviderCheck.Status == "passed"
 }
 
 func loopbackListenAddr(addr string) bool {

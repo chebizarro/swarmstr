@@ -15,6 +15,7 @@
     <PackageReference Include="QRCoder" Version="1.7.0" />
 
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.0" />
+    <InternalsVisibleTo Include="Metiq.App" />
     <InternalsVisibleTo Include="Metiq.Tests" />
     <InternalsVisibleTo Include="Metiq.Conformance" />
   </ItemGroup>

@@ -64,6 +64,23 @@ static gboolean trusted(const char *path, uid_t owner, gboolean directory)
         (st.st_mode & S_IXUSR) && access(path, X_OK) == 0;
 }
 
+GSubprocess *metiq_service_onboarding_launch(const char *metadata)
+{
+    if (!trusted("/usr/bin/metiq", 0, FALSE) || !trusted("/usr/bin/metiqd", 0, FALSE)) return NULL;
+    char pw_buffer[16384];
+    struct passwd pw, *user;
+    if (getpwuid_r(getuid(), &pw, pw_buffer, sizeof pw_buffer, &user) != 0 || !user ||
+        !g_path_is_absolute(user->pw_dir)) return NULL;
+    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDIN_PIPE |
+        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
+    gchar *empty[] = {NULL};
+    g_subprocess_launcher_set_environ(launcher, empty);
+    g_subprocess_launcher_setenv(launcher, "HOME", user->pw_dir, TRUE);
+    g_subprocess_launcher_setenv(launcher, "PATH", "/usr/bin:/bin", TRUE);
+    g_subprocess_launcher_set_cwd(launcher, "/usr/bin");
+    return g_subprocess_launcher_spawn(launcher, NULL, "/usr/bin/metiq", "desktop-onboard", metadata, NULL);
+}
+
 typedef struct {
     GMainLoop *loop;
     GBytes *output;
@@ -88,7 +105,7 @@ static void cancel_io(GCancellable *source G_GNUC_UNUSED, gpointer data)
     g_cancellable_cancel(data);
 }
 
-static MetiqServiceResult invoke(MetiqServiceController *self, MetiqServiceOperation op, GCancellable *cancel)
+static MetiqServiceResult invoke(MetiqServiceController *self, MetiqServiceOperation op, gboolean autostart, GCancellable *cancel)
 {
     g_autofree char *dir = g_path_get_dirname(self->helper);
     g_autofree char *daemon = g_build_filename(dir, "metiqd", NULL);
@@ -110,7 +127,8 @@ static MetiqServiceResult invoke(MetiqServiceController *self, MetiqServiceOpera
         return (MetiqServiceResult){METIQ_SERVICE_UNTRUSTED, NULL};
     g_subprocess_launcher_setenv(launcher, "HOME", user->pw_dir, TRUE);
     const char *args[] = {self->helper, "daemon", "--service", "--json", verbs[op],
-                         op == METIQ_SERVICE_INSTALL ? "--bin" : NULL, daemon, NULL};
+                         op == METIQ_SERVICE_INSTALL ? "--bin" : NULL, daemon,
+                         op == METIQ_SERVICE_INSTALL && autostart ? "--autostart" : NULL, NULL};
     if (g_cancellable_is_cancelled(cancel)) return (MetiqServiceResult){METIQ_SERVICE_CANCELLED, NULL};
     g_autoptr(GSubprocess) child = g_subprocess_launcher_spawnv(launcher, args, NULL);
     if (!child) return (MetiqServiceResult){METIQ_SERVICE_UNKNOWN, NULL};
@@ -158,15 +176,16 @@ static MetiqServiceResult invoke(MetiqServiceController *self, MetiqServiceOpera
 static void call_worker(GTask *task, gpointer object, gpointer data, GCancellable *cancel)
 {
     MetiqServiceController *self = object;
-    MetiqServiceOperation op = GPOINTER_TO_INT(data);
+    guint flags = GPOINTER_TO_UINT(data);
+    MetiqServiceOperation op = flags & 0xffu;
     MetiqServiceResult *out = g_new(MetiqServiceResult, 1);
     if (self->needs_status && op != METIQ_SERVICE_STATUS) {
         *out = (MetiqServiceResult){METIQ_SERVICE_UNKNOWN, NULL};
     } else {
-        *out = invoke(self, op, cancel);
+        *out = invoke(self, op, (flags & 0x100u) != 0, cancel);
         if (op != METIQ_SERVICE_STATUS && out->outcome == METIQ_SERVICE_UNKNOWN) {
             /* Even a CLI error may be emitted after a mutation and before its status receipt. */
-            MetiqServiceResult status = invoke(self, METIQ_SERVICE_STATUS, NULL);
+            MetiqServiceResult status = invoke(self, METIQ_SERVICE_STATUS, FALSE, NULL);
             if (status.state) *out = (MetiqServiceResult){METIQ_SERVICE_RECONCILED, status.state};
         }
         if (out->state) self->needs_status = FALSE;
@@ -176,7 +195,7 @@ static void call_worker(GTask *task, gpointer object, gpointer data, GCancellabl
     g_task_return_pointer(task, out, g_free);
 }
 
-void metiq_service_call(MetiqServiceController *self, MetiqServiceOperation op, GCancellable *cancel,
+static void call(MetiqServiceController *self, MetiqServiceOperation op, gboolean autostart, GCancellable *cancel,
                         GAsyncReadyCallback callback, gpointer data)
 {
     g_return_if_fail(op >= METIQ_SERVICE_STATUS && op < METIQ_SERVICE_N_OPERATIONS);
@@ -188,8 +207,20 @@ void metiq_service_call(MetiqServiceController *self, MetiqServiceOperation op, 
         g_task_return_pointer(task, out, g_free);
         return;
     }
-    g_task_set_task_data(task, GINT_TO_POINTER(op), NULL);
+    g_task_set_task_data(task, GUINT_TO_POINTER(op | (autostart ? 0x100u : 0)), NULL);
     g_task_run_in_thread(task, call_worker);
+}
+
+void metiq_service_call(MetiqServiceController *self, MetiqServiceOperation op, GCancellable *cancel,
+                        GAsyncReadyCallback callback, gpointer data)
+{
+    call(self, op, FALSE, cancel, callback, data);
+}
+
+void metiq_service_install(MetiqServiceController *self, gboolean autostart, GCancellable *cancel,
+                           GAsyncReadyCallback callback, gpointer data)
+{
+    call(self, METIQ_SERVICE_INSTALL, autostart, cancel, callback, data);
 }
 
 MetiqServiceResult metiq_service_finish(MetiqServiceController *self, GAsyncResult *result)

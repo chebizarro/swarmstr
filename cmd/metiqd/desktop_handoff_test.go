@@ -76,10 +76,10 @@ type desktopChild struct {
 	logPath string
 }
 
-func (f desktopFixture) start(handoff bool) *desktopChild {
+func (f desktopFixture) start(handoff bool, extra ...string) *desktopChild {
 	t := f.t
 	t.Helper()
-	args := []string{"--bootstrap", f.boot, "--config", f.config}
+	args := append([]string{"--bootstrap", f.boot, "--config", f.config}, extra...)
 	cmd := exec.CommandContext(f.ctx, f.binary, args...)
 	cmd.Dir = f.home
 	vars := map[string]string{"HOME": f.home, "USERPROFILE": f.home, "XDG_CONFIG_HOME": f.home, "XDG_STATE_HOME": f.home,

@@ -37,6 +37,30 @@ and `gateway_unavailable`. If activation was committed, a startup failure
 does not roll it back. Frame-pipe EOF after the gateway frame is normal;
 only the lifetime pipe controls the daemon's continued ownership.
 
+## Desktop resume after sealing
+
+`setup.detect` is authoritative only before sealing. The verified desktop
+CLI helper writes an atomic activation marker under the app's local metadata
+before sending `setup.activate`. It contains the state directory, the public
+identity, the live-verified revision, and a random binding ID. It contains no
+token. A sealed bootstrap with no matching marker is offered for ordinary
+pairing only; it is not adopted for supervision.
+
+When the original foreground child is gone, the helper can start another
+owned foreground child with the private pipe and `--desktop-resume=PUBKEY`.
+The daemon requires the same sealed identity under the state lock. This mode
+never opens the setup listener or rotates a verifier; it emits only a normal
+gateway or failure frame. The helper does not send the bootstrap bearer to a
+listener that cannot prove it is the handoff child. It uses the existing
+loopback, signed-device `device.pair.code` permission and redeems the code with
+that same device key. No new RPC is exposed.
+
+The app vault persists the returned device credential; the wizard confirms it
+by authenticating, closes the private lease, and waits for process exit before
+supervisor operations. Status reconciliation and a second device-token
+authentication after start complete the service phase. Supervisor errors do
+not undo the setup transaction.
+
 ## Attended provider verification
 
 Before requesting a live check, tell the user it sends a small synthetic

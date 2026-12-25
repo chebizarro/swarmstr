@@ -27,7 +27,11 @@ typedef struct {
 MetiqServiceController *metiq_service_controller_local(void);
 void metiq_service_call(MetiqServiceController *, MetiqServiceOperation,
                         GCancellable *, GAsyncReadyCallback, gpointer);
+void metiq_service_install(MetiqServiceController *, gboolean autostart,
+                           GCancellable *, GAsyncReadyCallback, gpointer);
 MetiqServiceResult metiq_service_finish(MetiqServiceController *, GAsyncResult *);
+/* Launches only the packaged helper pair; stdin is the wizard's lease. */
+GSubprocess *metiq_service_onboarding_launch(const char *metadata);
 
 /* Internal fixture constructor; never populated from profile/user input. */
 MetiqServiceController *metiq_service_controller_new(const char *helper, uid_t owner);

@@ -484,11 +484,13 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	fs.StringVar(&pidFile, "pid-file", "", "write PID to this file on startup; removed on clean shutdown")
 	var supervised, userTaskWorker bool
 	fs.BoolVar(&userTaskWorker, "user-task-worker", false, "enable Windows user task cancellation in supervised mode")
-	var serviceHome, serviceLog, handoffArg string
+	var serviceHome, serviceLog, handoffArg, desktopResume, desktopRevision string
 	fs.BoolVar(&supervised, "supervised", false, "require completed onboarding before starting")
 	fs.StringVar(&serviceHome, "service-home", "", "supervisor-selected home directory")
 	fs.StringVar(&serviceLog, "service-log", "", "supervisor-selected log file")
 	fs.StringVar(&handoffArg, "desktop-handoff", "", "inherited desktop lifetime and frame pipe ends")
+	fs.StringVar(&desktopResume, "desktop-resume", "", "expected identity for a sealed desktop handoff")
+	fs.StringVar(&desktopRevision, "desktop-resume-revision", "", "expected live-verified activation revision for crash recovery")
 	_ = fs.Parse(args)
 	var handoff *desktopHandoff
 	failureCode := "startup_failed"
@@ -530,6 +532,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	fatalf := func(format string, args ...any) {
 		log.Printf(format, args...)
 		exit(1)
+	}
+	if (desktopResume != "" && (handoff == nil || len(desktopResume) != 64)) || (desktopResume == "" && desktopRevision != "") {
+		fatalf("desktop resume requires a private handoff and an expected identity")
 	}
 	if handoff != nil && (supervised || serviceHome != "" || serviceLog != "" ||
 		!filepath.IsAbs(bootstrapPath) || !filepath.IsAbs(configFilePath) ||
@@ -616,7 +621,14 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	bootstrapPath = resolvedBootstrapPath
 	configFilePath = resolvedConfigPath
 	cfg, err := config.LoadBootstrap(bootstrapPath)
-	if err == nil && handoff != nil {
+	if desktopResume != "" {
+		// Resume does not serve setup RPCs or rotate a verifier. The normal
+		// gateway is started only for the expected, already sealed identity.
+		if err != nil || !committedDesktopIdentity(bootstrapPath, cfg, desktopResume, desktopRevision) {
+			failureCode = "already_configured"
+			fatalf("desktop resume refused: sealed identity did not match")
+		}
+	} else if err == nil && handoff != nil {
 		failureCode = "already_configured"
 		fatalf("desktop setup refuses an existing configured instance")
 	}

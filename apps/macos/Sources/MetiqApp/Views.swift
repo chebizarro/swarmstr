@@ -50,7 +50,7 @@ struct MainWindow: View {
             if workspace.context == nil { workspace.bind(store.selectedContext) }
         }
         .onDisappear { workspace.close() }
-        .sheet(isPresented: $setup) { PairingForm(store: store) }
+        .sheet(isPresented: $setup) { OnboardingSheet(app: store) }
         .alert("Open Session", isPresented: Binding(get: { openSession != nil }, set: { if !$0 { openSession = nil } }),
                presenting: openSession) { origin in
             TextField("Session key", text: $sessionKey)

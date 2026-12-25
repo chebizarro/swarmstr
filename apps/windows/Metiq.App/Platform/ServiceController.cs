@@ -31,7 +31,7 @@ internal sealed class ServiceController(string helper, Func<string, IDisposable?
     private int busy;
     private bool needsStatus;
 
-    internal async Task<Result> CallAsync(Operation op, CancellationToken cancellation = default)
+    internal async Task<Result> CallAsync(Operation op, CancellationToken cancellation = default, bool autostart = false)
     {
         if (!Enum.IsDefined(op)) throw new ArgumentOutOfRangeException(nameof(op));
         if (Interlocked.CompareExchange(ref busy, 1, 0) != 0) return new(Outcome.Busy);
@@ -40,7 +40,7 @@ internal sealed class ServiceController(string helper, Func<string, IDisposable?
             if (cancellation.IsCancellationRequested) return new(Outcome.Cancelled);
             if (op != Operation.Status && needsStatus) return new(Outcome.Unknown);
             // ACL and Authenticode verification may block; never do it on the UI dispatcher.
-            var result = await Task.Run(() => InvokeAsync(op, cancellation)).ConfigureAwait(false);
+            var result = await Task.Run(() => InvokeAsync(op, cancellation, autostart)).ConfigureAwait(false);
             bool ambiguous = result.Outcome == Outcome.Unknown || (result.State is not null && cancellation.IsCancellationRequested);
             bool confirmStart = result.State is not null && op is (Operation.Start or Operation.Restart);
             if (op != Operation.Status && (ambiguous || confirmStart))
@@ -58,7 +58,7 @@ internal sealed class ServiceController(string helper, Func<string, IDisposable?
         finally { Volatile.Write(ref busy, 0); }
     }
 
-    private static ProcessStartInfo StartInfo(string helper, Operation op)
+    private static ProcessStartInfo StartInfo(string helper, Operation op, bool autostart)
     {
         var dir = Path.GetDirectoryName(helper)!;
         var info = new ProcessStartInfo(helper)
@@ -74,18 +74,19 @@ internal sealed class ServiceController(string helper, Func<string, IDisposable?
         {
             info.ArgumentList.Add("--bin");
             info.ArgumentList.Add(Path.Combine(dir, "metiqd.exe"));
+            if (autostart) info.ArgumentList.Add("--autostart");
         }
         return info;
     }
 
-    private async Task<Result> InvokeAsync(Operation op, CancellationToken cancellation)
+    private async Task<Result> InvokeAsync(Operation op, CancellationToken cancellation, bool autostart = false)
     {
         using var cli = verify(helper);
         if (cli is null) return new(Outcome.Untrusted);
         using var daemon = op == Operation.Install ? verify(Path.Combine(Path.GetDirectoryName(helper)!, "metiqd.exe")) : null;
         if (op == Operation.Install && daemon is null) return new(Outcome.Untrusted);
         if (cancellation.IsCancellationRequested) return new(Outcome.Cancelled);
-        var start = StartInfo(helper, op);
+        var start = StartInfo(helper, op, autostart);
         fixtureLauncher?.Invoke(start);
         using var child = new Process { StartInfo = start };
         try
