@@ -105,7 +105,7 @@ struct MainWindow: View {
                 if let fence = context.fence { SettingsSurface(context: context, fence: fence).id(fence) }
                 else { Text("Connect to a daemon to edit settings.") }
             case .route_tasks:
-                Form { SectionFeatures(route: workspace.destination.section, context: context) }.formStyle(.grouped)
+                TasksSurface(context: context).id(context.fence)
             }
         } else {
             ContentUnavailableView {

@@ -59,6 +59,9 @@ extension GatewayConnection: OperatorConnection {}
     var configRestartPending = false
     private var restartPaused = false
     @ObservationIgnored private var outboxWork: Task<Void, Never>?
+    private(set) var taskRevision = 0
+    private(set) var boardRevision = 0
+    private(set) var suggestionRevision = 0
     private(set) var cronRevision = 0
     private(set) var healthRevision = 0
     private(set) var readErrors: [Read: String] = [:]
@@ -223,7 +226,8 @@ extension GatewayConnection: OperatorConnection {}
                         .feature_tool_activity, .feature_reasoning, .feature_approvals_read, .feature_questions_read,
                         .feature_plugin_approvals, .feature_operator_input, .feature_mcp_app_read,
                         .feature_channels_live_status, .feature_sender_pairing, .feature_device_management, .feature_node_management,
-                        .feature_routine_read, .feature_daemon_health, .feature_typed_settings_read
+                        .feature_routine_read, .feature_daemon_health, .feature_typed_settings_read,
+                        .feature_task_read, .feature_task_suggestions, .feature_board_read, .feature_plan_read
                     ]
                     let names = Set(features.filter { FeatureAvailability($0, grant: connection.grant) == .available }
                         .flatMap { DesktopContract.features[$0]?.events ?? [] }.map(\.rawValue))
@@ -464,6 +468,9 @@ extension GatewayConnection: OperatorConnection {}
         if let read = ConnectionsContract.invalidatedRead(name) { refresh(read); return }
         switch name {
         case .event_config_updated: configRevision += 1
+        case .event_task: taskRevision += 1
+        case .event_board_changed: boardRevision += 1
+        case .event_task_suggestion: suggestionRevision += 1
         case .event_cron_tick, .event_cron_result: cronRevision += 1
         case .event_health, .event_shutdown: healthRevision += 1
         case .event_sessions_changed:
