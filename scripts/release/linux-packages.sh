@@ -56,6 +56,8 @@ if [[ ${5:-} != --cli-only ]]; then
   done
   install -Dm644 "$nostrc/LICENSE" "$desktop/usr/share/doc/metiq-desktop/nostrc-LICENSE"
   install -Dm644 "$nostrc/third_party/nsync/LICENSE" "$desktop/usr/share/doc/metiq-desktop/nsync-LICENSE"
+  install -Dm644 "$work/installed/usr/share/doc/metiq-desktop/SQLCipher-LICENSE" \
+    "$desktop/usr/share/doc/metiq-desktop/SQLCipher-LICENSE"
   # Grotto panels are linked statically for the signer; Meson installs their notice.
   install -Dm644 "$work/installed/usr/share/doc/metiq-desktop/grotto-panels-LICENSE" \
     "$desktop/usr/share/doc/metiq-desktop/grotto-panels-LICENSE"

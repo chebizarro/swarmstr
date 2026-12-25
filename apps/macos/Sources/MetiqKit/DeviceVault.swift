@@ -85,6 +85,19 @@ public actor KeychainDeviceVault: DeviceVault, ManagedDeviceVault {
         else { try delete("nip46-session") }
     }
 
+    package func desktopCacheKey(_ namespace: String) throws -> Data? {
+        try read("desktop-cache/" + namespace)
+    }
+
+    package func createDesktopCacheKey(_ namespace: String, key: Data) throws {
+        let status = add(key, item: "desktop-cache/" + namespace)
+        guard status == errSecSuccess else { throw DeviceVaultError.keychain(status) }
+    }
+
+    package func deleteDesktopCacheKey(_ namespace: String) throws {
+        try delete("desktop-cache/" + namespace)
+    }
+
     private func delete(_ item: String) throws {
         let status = SecItemDelete(query(item) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw DeviceVaultError.keychain(status) }

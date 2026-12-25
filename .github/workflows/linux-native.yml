@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y meson ninja-build libgtk-4-dev libadwaita-1-dev \
-            libglib2.0-dev libsoup-3.0-dev libjansson-dev libsodium-dev libsecret-1-dev \
+            libglib2.0-dev libsoup-3.0-dev libjansson-dev libsodium-dev libsecret-1-dev libsqlcipher-dev tcl \
             libportal-dev dbus-x11 xvfb xauth gnome-keyring libqrencode-dev \
             cmake libsecp256k1-dev libwebsockets-dev libssl-dev libcurl4-openssl-dev libnsync-dev libjson-glib-dev
       - name: Check out pinned nostrc
@@ -42,6 +42,7 @@ jobs:
           meson setup "$PWD/apps/linux/build-native" "$PWD/apps/linux" -Ddesktop=enabled -Drelay_chat=enabled
           meson compile -C "$PWD/apps/linux/build-native"
           meson test -C "$PWD/apps/linux/build-native" --list | grep -F 'NIP-55L private session bus'
+          meson test -C "$PWD/apps/linux/build-native" --list | grep -F 'SQLCipher desktop store'
           meson test -C "$PWD/apps/linux/build-native" --list | grep -F 'libsecret private session collection'
           meson test -C "$PWD/apps/linux/build-native" --print-errorlogs
       - name: Smoke-test D8 and streaming with an isolated daemon

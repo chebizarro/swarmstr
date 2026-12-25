@@ -2,7 +2,35 @@ app_ui = import('gnome').compile_resources('metiq-ui', '../../data/metiq.gresour
   source_dir: '../../data')
 app_sources = files('controller.c', 'trust.c')
 workspace_sources = files('workspace.c', 'contexts.c')
-desktop_deps = [client_dep, gtk, adw]
+# Upstream sqlcipher.pc reports the SQLite baseline, not the cipher release.
+sqlcipher = dependency('sqlcipher', method: 'pkg-config', required: false, allow_fallback: false)
+use_system_cipher = false
+if sqlcipher.found() and meson.can_run_host_binaries()
+  probe = meson.get_compiler('c').run('''
+    #include <sqlite3.h>
+    #include <stdio.h>
+    int main(void) {
+      sqlite3 *db = NULL;
+      sqlite3_stmt *stmt = NULL;
+      int major = 0, minor = 0, patch = 0;
+      int ok = sqlite3_libversion_number() >= 3051003 &&
+        sqlite3_open(":memory:", &db) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "PRAGMA cipher_version", -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW &&
+        sscanf((const char *)sqlite3_column_text(stmt, 0), "%d.%d.%d", &major, &minor, &patch) == 3 &&
+        (major > 4 || (major == 4 && (minor > 14 || (minor == 14 && patch >= 0))));
+      sqlite3_finalize(stmt);
+      sqlite3_close(db);
+      return !ok;
+    }
+    ''', name: 'SQLCipher >=4.14.0 with SQLite >=3.51.3', dependencies: sqlcipher)
+  use_system_cipher = probe.compiled() and probe.returncode() == 0
+endif
+if not use_system_cipher
+  sqlcipher = subproject('sqlcipher').get_variable('sqlcipher_dep')
+endif
+store_sources = files('desktop-store.c')
+desktop_deps = [client_dep, gtk, adw, sqlcipher, secret]
 desktop_args = []
 identity_sources = []
 desktop_links = []
@@ -23,9 +51,11 @@ if host_machine.system() == 'linux'
     desktop_deps += [portal]
   endif
 endif
-desktop_app = executable('metiq-desktop', 'main.c', workspace_sources, app_sources, identity_sources, app_ui,
+desktop_app = executable('metiq-desktop', 'main.c', workspace_sources, app_sources, store_sources, identity_sources, app_ui,
   dependencies: desktop_deps, link_whole: desktop_links, include_directories: desktop_includes,
   c_args: desktop_args, install: true)
+install_data('../../../../docs/clients/SQLCipher-LICENSE',
+  install_dir: get_option('datadir') / 'doc' / 'metiq-desktop')
 install_data('../../data/org.metiq.Desktop.desktop', install_dir: get_option('datadir') / 'applications')
 install_data('../../data/org.metiq.Desktop.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 
@@ -63,4 +93,11 @@ if get_option('relay_chat').enabled()
   endif
   test('metiq-desktop static signer link', find_program('sh'),
     args: [files('../../tests/static-signer-link.sh'), desktop_app])
+endif
+
+if host_machine.system() == 'linux' and dbus_session.found() and find_program('gnome-keyring-daemon', required: false).found()
+  store_test = executable('metiq-desktop-store-test', '../../tests/desktop-store.c',
+    dependencies: [client_dep, sqlcipher, secret])
+  test('SQLCipher desktop store', find_program('sh'),
+    args: files('../../tests/isolated-signer.sh') + [dbus_session.full_path(), store_test, 'vault'])
 endif

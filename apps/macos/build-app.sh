@@ -27,8 +27,12 @@ bin="$(swift build "${args[@]}" --show-bin-path)"
 mkdir -p -- "$(dirname -- "$output")"
 # Refuse to overwrite an existing bundle or write through a bundle symlink.
 mkdir -- "$output"
-mkdir -p -- "$output/Contents/MacOS" "$output/Contents/Resources"
+mkdir -p -- "$output/Contents/MacOS" "$output/Contents/Resources" "$output/Contents/Frameworks"
 cp -- "$bin/MetiqApp" "$output/Contents/MacOS/MetiqApp"
+ditto "$bin/SQLCipher.framework" "$output/Contents/Frameworks/SQLCipher.framework"
+install_name_tool -change '@rpath/SQLCipher.framework/Versions/A/SQLCipher' \
+  '@executable_path/../Frameworks/SQLCipher.framework/Versions/A/SQLCipher' "$output/Contents/MacOS/MetiqApp"
+codesign --force --sign - "$output/Contents/MacOS/MetiqApp"
 cp -- "$package/Info.plist" "$output/Contents/Info.plist"
 cp -- "$package/ThirdPartyNotices.txt" "$output/Contents/Resources/ThirdPartyNotices.txt"
 plutil -lint "$output/Contents/Info.plist"

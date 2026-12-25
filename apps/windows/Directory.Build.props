@@ -2,6 +2,10 @@
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
+    <MetiqSqlCipherArch Condition="'$(RuntimeIdentifier)' == 'win-arm64'">arm64</MetiqSqlCipherArch>
+    <MetiqSqlCipherArch Condition="'$(RuntimeIdentifier)' == 'win-x64'">x64</MetiqSqlCipherArch>
+    <MetiqSqlCipherArch Condition="'$(MetiqSqlCipherArch)' == ''">$([System.String]::Copy('$(PROCESSOR_ARCHITECTURE)').ToLowerInvariant())</MetiqSqlCipherArch>
+    <MetiqSqlCipherArch Condition="'$(MetiqSqlCipherArch)' == 'amd64'">x64</MetiqSqlCipherArch>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 </Project>

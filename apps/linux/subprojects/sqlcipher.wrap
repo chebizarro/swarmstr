@@ -1,0 +1,6 @@
+[wrap-file]
+directory = sqlcipher-4.14.0
+source_url = https://codeload.github.com/sqlcipher/sqlcipher/tar.gz/refs/tags/v4.14.0
+source_filename = sqlcipher-4.14.0.tar.gz
+source_hash = 67fb27e967a4a6968c0905691c89c908e7250dddc581b887c19ef981c737e473
+patch_directory = sqlcipher

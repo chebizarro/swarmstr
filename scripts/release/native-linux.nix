@@ -1,17 +1,26 @@
 { pkgs, src, nostrc, nostrcRelay, go, vendor }:
 let
   inherit (pkgs) lib vmTools;
+  sqlcipherSource = pkgs.fetchurl {
+    url = "https://codeload.github.com/sqlcipher/sqlcipher/tar.gz/refs/tags/v4.14.0";
+    hash = "sha256-Z/sn6WekppaMCQVpHInJCOclDd3FgbiHwZ75gcc35HM=";
+  };
+  seedSqlcipher = root: ''
+    mkdir -p ${root}/apps/linux/subprojects/packagecache
+    ln -s ${sqlcipherSource} ${root}/apps/linux/subprojects/packagecache/sqlcipher-4.14.0.tar.gz
+  '';
   desktop = pkgs.stdenv.mkDerivation {
     pname = "metiq-desktop";
     version = "0.1.0";
     inherit src;
-    nativeBuildInputs = with pkgs; [ meson ninja pkg-config python3 wrapGAppsHook4 dbus ] ++ [ go ];
+    nativeBuildInputs = with pkgs; [ meson ninja pkg-config python3 tcl wrapGAppsHook4 dbus ] ++ [ go ];
     buildInputs = with pkgs; [
       gtk4 libadwaita glib libsoup_3 jansson libsodium libsecret gdk-pixbuf
-      pipewire qrencode nostrcRelay
+      pipewire qrencode openssl nostrcRelay
     ];
     preConfigure = ''
       ln -s ${vendor} vendor
+      ${seedSqlcipher "."}
       cd apps/linux
     '';
     env = {
@@ -35,7 +44,7 @@ let
         "cmake" "meson" "ninja-build" "binutils" "libgtk-4-dev" "libadwaita-1-dev"
         "libglib2.0-dev" "libsoup-3.0-dev" "libjansson-dev" "libsodium-dev"
         "libsecret-1-dev" "libsecp256k1-dev" "libwebsockets-dev" "libssl-dev"
-        "libcurl4-openssl-dev" "libportal-dev" "libqrencode-dev"
+        "libcurl4-openssl-dev" "libportal-dev" "libqrencode-dev" "tcl"
       ];
     };
     rpm = vmTools.diskImageFuns.fedora43x86_64 {
@@ -44,7 +53,7 @@ let
         "cmake" "meson" "ninja-build" "rpm-build" "python3" "binutils"
         "gtk4-devel" "libadwaita-devel" "glib2-devel" "libsoup3-devel" "jansson-devel"
         "libsodium-devel" "libsecret-devel" "libsecp256k1-devel" "libwebsockets-devel"
-        "openssl-devel" "libcurl-devel" "libportal-devel" "qrencode-devel"
+        "openssl-devel" "libcurl-devel" "libportal-devel" "qrencode-devel" "tcl"
       ];
     };
   };
@@ -62,7 +71,8 @@ let
     dontConfigure = true;
     buildPhase = ''
       cp -R ${src} source
-      chmod u+w source
+      chmod u+w source source/apps/linux/subprojects
+      ${seedSqlcipher "source"}
       ln -s ${vendor} source/vendor
       mkdir -p release/stage/bin release/assets home
       cp ${bins}/bin/* release/stage/bin/

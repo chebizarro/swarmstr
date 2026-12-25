@@ -24,3 +24,6 @@ scripts/docker/.env
 /swarmstrd
 /swarmstrd_new
 prompt-exports/
+
+# Locally built Windows SQLCipher runtime
+/apps/windows/native/

@@ -40,3 +40,25 @@ The live runner uses a real built daemon with synthetic credentials, an isolated
 - The core links the [generated feature tables](Metiq.App/Gateway/DesktopFeatures.g.cs); regenerate only with `go run ./internal/gateway/protocol/contract/cmd/desktop-features`. No Nostr library is needed for the gateway. W5.7 and W5.9 own library selection, signer and relay chat; the shell does not implement node capture.
 
 See [the DD8 evaluation and interactive checks](WORKSPACE-REVIEW.md).
+
+### Encrypted desktop cache
+
+The app uses `Microsoft.Data.Sqlite.Core` with the SQLitePCLRaw SQLCipher
+provider, not the default SQLite bundle. Build the SQLCipher 4.14.0
+(SQLite 3.51.3) amalgamation on a POSIX build host:
+
+```sh
+bash apps/windows/prepare-sqlcipher.sh /path/to/sqlite3.c
+```
+
+On Windows, use the architecture-matched MSYS2 CLANGARM64 or CLANG64 clang
+and OpenSSL packages. For ARM64:
+
+```powershell
+.\apps\windows\build-sqlcipher.ps1 -Amalgamation C:\path\to\sqlite3.c -MsysPrefix C:\msys64\clangarm64 -Architecture arm64
+dotnet test apps/windows/Metiq.Tests -p:MetiqSqlCipherArch=arm64
+```
+
+For x64 use the CLANG64 prefix and `x64`. The DLL is bundled in the managed
+build/publish output and keys live in the current-user DPAPI vault. See
+[the desktop store notes](../../docs/clients/desktop-store.md).
