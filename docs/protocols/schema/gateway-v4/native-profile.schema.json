@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Metiq native daemon profile v1 (local storage, not wire)",
+  "title": "Metiq native daemon profile v1 or v2 (local storage, not wire)",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -12,7 +12,10 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 1
+      "enum": [
+        1,
+        2
+      ]
     },
     "id": {
       "type": "string",
@@ -22,7 +25,8 @@
       "enum": [
         "local",
         "fips",
-        "relay-chat"
+        "relay-chat",
+        "wss"
       ]
     },
     "endpoint": {
@@ -41,6 +45,9 @@
   "oneOf": [
     {
       "properties": {
+        "schema_version": {
+          "const": 1
+        },
         "transport": {
           "const": "local"
         },
@@ -56,6 +63,9 @@
     },
     {
       "properties": {
+        "schema_version": {
+          "const": 1
+        },
         "transport": {
           "const": "fips"
         },
@@ -69,6 +79,9 @@
     },
     {
       "properties": {
+        "schema_version": {
+          "const": 1
+        },
         "transport": {
           "const": "relay-chat"
         },
@@ -79,6 +92,55 @@
       "required": [
         "peer_pubkey"
       ]
+    },
+    {
+      "properties": {
+        "schema_version": {
+          "const": 2
+        },
+        "transport": {
+          "const": "wss"
+        },
+        "endpoint": {
+          "description": "The configured endpoint is a literal trust binding. Clients must enforce system PKI with hostname/IP verification and reject redirects; schema validation does not establish TLS trust.",
+          "allOf": [
+            {
+              "pattern": "^wss://(([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.?|\\[(([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|::(([0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{1,4})?|[0-9A-Fa-f]{1,4}::(([0-9A-Fa-f]{1,4}:){0,5}[0-9A-Fa-f]{1,4})?|([0-9A-Fa-f]{1,4}:){1}[0-9A-Fa-f]{1,4}::(([0-9A-Fa-f]{1,4}:){0,4}[0-9A-Fa-f]{1,4})?|([0-9A-Fa-f]{1,4}:){2}[0-9A-Fa-f]{1,4}::(([0-9A-Fa-f]{1,4}:){0,3}[0-9A-Fa-f]{1,4})?|([0-9A-Fa-f]{1,4}:){3}[0-9A-Fa-f]{1,4}::(([0-9A-Fa-f]{1,4}:){0,2}[0-9A-Fa-f]{1,4})?|([0-9A-Fa-f]{1,4}:){4}[0-9A-Fa-f]{1,4}::(([0-9A-Fa-f]{1,4}:){0,1}[0-9A-Fa-f]{1,4})?|([0-9A-Fa-f]{1,4}:){5}[0-9A-Fa-f]{1,4}::([0-9A-Fa-f]{1,4})?|([0-9A-Fa-f]{1,4}:){6}[0-9A-Fa-f]{1,4}::|([0-9A-Fa-f]{1,4}:){6}[0-9]+(\\.[0-9]+){3}|::([0-9A-Fa-f]{1,4}:){0,5}[0-9]+(\\.[0-9]+){3}|[0-9A-Fa-f]{1,4}::([0-9A-Fa-f]{1,4}:){0,4}[0-9]+(\\.[0-9]+){3}|([0-9A-Fa-f]{1,4}:){1}[0-9A-Fa-f]{1,4}::([0-9A-Fa-f]{1,4}:){0,3}[0-9]+(\\.[0-9]+){3}|([0-9A-Fa-f]{1,4}:){2}[0-9A-Fa-f]{1,4}::([0-9A-Fa-f]{1,4}:){0,2}[0-9]+(\\.[0-9]+){3}|([0-9A-Fa-f]{1,4}:){3}[0-9A-Fa-f]{1,4}::([0-9A-Fa-f]{1,4}:){0,1}[0-9]+(\\.[0-9]+){3}|([0-9A-Fa-f]{1,4}:){4}[0-9A-Fa-f]{1,4}::[0-9]+(\\.[0-9]+){3})\\])(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$",
+              "description": "DNS labels or a bracketed IPv6 literal, with an optional port and simple path."
+            },
+            {
+              "pattern": "^wss://(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9.-]+)(:0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/|$)",
+              "description": "An explicit port must be in the range 1–65535."
+            },
+            {
+              "not": {
+                "pattern": "[\\r\\n]"
+              },
+              "description": "Do not allow a trailing line break to match the end anchor."
+            },
+            {
+              "if": {
+                "pattern": "^wss://([0-9.]+(:|/|$)|\\[[^\\]]*\\.)"
+              },
+              "then": {
+                "pattern": "^wss://(\\[[0-9A-Fa-f:]+:)?((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\]?(:[0-9]+)?(/|$)"
+              },
+              "description": "A numeric host or dotted IPv6 tail must be a dotted-decimal IPv4 address."
+            },
+            {
+              "not": {
+                "pattern": "^wss://[A-Za-z0-9.-]{253}([A-Za-z0-9-]|\\.[A-Za-z0-9])"
+              },
+              "description": "DNS names may have at most 253 characters before the optional root dot."
+            }
+          ]
+        }
+      },
+      "not": {
+        "required": [
+          "peer_pubkey"
+        ]
+      }
     }
   ]
 }
