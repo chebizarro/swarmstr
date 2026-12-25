@@ -178,11 +178,17 @@ internal sealed partial class Shell
         {
             if (Context != context || context.Generation != generation || context.Status != "ready") dialog.Hide();
         }
+        async void WindowActivation(object sender, WindowActivatedEventArgs args)
+        {
+            if (args.WindowActivationState == WindowActivationState.Deactivated) await SetPressed(false);
+        }
+        Window.Activated += WindowActivation;
         context.Changed += Changed;
         try { await ShowEntryDialog(dialog); }
         finally
         {
             context.Changed -= Changed;
+            Window.Activated -= WindowActivation;
             dialogLife.Cancel();
             if (driver is not null) await driver;
         }

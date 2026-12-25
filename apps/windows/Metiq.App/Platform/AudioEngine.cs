@@ -24,6 +24,9 @@ internal sealed class AudioEngine : ITalkAudio, IDisposable
     private AudioDeviceOutputNode? speaker;
     private Channel<byte[]>? turn;
     private readonly object captureGate = new();
+    private readonly object playbackGate = new();
+    private readonly HashSet<AudioFrame> playing = [];
+
     private TalkFormat? output;
 
     internal async Task Open(TalkFormat input, TalkFormat? render)
@@ -52,6 +55,7 @@ internal sealed class AudioEngine : ITalkAudio, IDisposable
             speaker = sink.DeviceOutputNode;
             playback = active.CreateFrameInputNode(AudioEncodingProperties.CreatePcm(format.Rate, format.Channels, 16));
             playback.AddOutgoingConnection(speaker);
+            playback.AudioFrameCompleted += Played;
         }
         active.QuantumStarted += OnQuantum;
         active.UnrecoverableErrorOccurred += (_, _) => StopCapture(new GatewayException("audio-device-changed"));
@@ -60,22 +64,20 @@ internal sealed class AudioEngine : ITalkAudio, IDisposable
 
     internal ChannelReader<byte[]> StartCapture()
     {
-        lock (captureGate)
-        {
-            turn = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(16) { SingleReader = true });
-            microphone!.Start();
-            return turn.Reader;
-        }
+        var buffers = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(16) { SingleReader = true });
+        lock (captureGate) turn = buffers;
+        microphone!.Start();
+        return buffers.Reader;
     }
 
     internal void StopCapture(Exception? failure = null)
     {
         lock (captureGate)
         {
-            microphone?.Stop();
             turn?.Writer.TryComplete(failure);
             turn = null;
         }
+        microphone?.Stop();
     }
 
     private unsafe void OnQuantum(AudioGraph sender, object args)
@@ -103,6 +105,7 @@ internal sealed class AudioEngine : ITalkAudio, IDisposable
             pcm.Length % (format.Channels * 2) != 0 || node.QueuedSampleCount + (ulong)pcm.Length / (format.Channels * 2) > format.Rate * 2)
             throw new GatewayException("audio-playback");
         var frame = new AudioFrame((uint)pcm.Length);
+        lock (playbackGate) playing.Add(frame);
         try
         {
             using (var buffer = frame.LockBuffer(AudioBufferAccessMode.Write))
@@ -115,13 +118,40 @@ internal sealed class AudioEngine : ITalkAudio, IDisposable
             }
             node.AddFrame(frame);
         }
-        finally { frame.Dispose(); }
+        catch
+        {
+            Release(frame);
+            throw;
+        }
+    }
+
+    private void Played(AudioFrameInputNode sender, AudioFrameCompletedEventArgs args) => Release(args.Frame);
+
+    private void Release(AudioFrame frame)
+    {
+        lock (playbackGate)
+        {
+            if (!playing.Remove(frame)) return;
+        }
+        frame.Dispose();
+    }
+
+    private void ReleaseQueued()
+    {
+        AudioFrame[] frames;
+        lock (playbackGate)
+        {
+            frames = playing.ToArray();
+            playing.Clear();
+        }
+        foreach (var frame in frames) frame.Dispose();
     }
 
     public void Flush()
     {
         playback?.DiscardQueuedFrames();
         graph?.ResetAllNodes();
+        ReleaseQueued();
     }
 
     public void Dispose()
@@ -132,7 +162,12 @@ internal sealed class AudioEngine : ITalkAudio, IDisposable
             active.Stop();
         }
         StopCapture();
-        playback?.Dispose();
+        if (playback is { } outputNode)
+        {
+            outputNode.AudioFrameCompleted -= Played;
+            outputNode.Dispose();
+        }
+        ReleaseQueued();
         speaker?.Dispose();
         capture?.Dispose();
         microphone?.Dispose();
