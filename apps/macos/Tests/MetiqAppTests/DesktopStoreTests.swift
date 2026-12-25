@@ -30,6 +30,39 @@ private struct CacheFixture {
     func cleanup() { try? FileManager.default.removeItem(at: root) }
 }
 
+@Test @MainActor func OutboxStorageEnablementAndPurge() async throws {
+    let suite = "metiq-outbox-test-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let local = try NativeProfile(id: f.binding.profile, transport: .local, endpoint: "ws://127.0.0.1:3210/ws",
+                                  credentialRef: f.binding.credential)
+    let remote = try NativeProfile(id: UUID(), transport: .wss, endpoint: "wss://example.test/ws", credentialRef: UUID())
+    #expect(!DesktopStorageLifecycle.enabled(for: local, defaults: defaults))
+    DesktopStorageLifecycle.recordManagedServiceAssociation("managed-demo", for: remote, defaults: defaults)
+    #expect(!DesktopStorageLifecycle.enabled(for: remote, defaults: defaults))
+    DesktopStorageLifecycle.setChoice(true, for: remote, defaults: defaults)
+    #expect(DesktopStorageLifecycle.enabled(for: remote, defaults: defaults))
+    DesktopStorageLifecycle.recordManagedServiceAssociation("managed-demo", for: local, defaults: defaults)
+    #expect(DesktopStorageLifecycle.enabled(for: local, defaults: defaults))
+    let cache = DesktopStorageLifecycle(profile: local, root: f.root, defaults: defaults, vault: f.vault)
+    try await cache.authenticate(device: f.binding.device, role: .operator)
+    #expect(cache.outbox != nil)
+    try await cache.disable()
+    #expect(!DesktopStorageLifecycle.enabled(for: local, defaults: defaults))
+    #expect(cache.outbox == nil)
+    #expect(!FileManager.default.fileExists(atPath: f.root.appending(path: f.binding.slot).path))
+    let key = try await f.vault.desktopCacheKey(f.binding.slot)
+    #expect(key == nil)
+}
+
+@Test @MainActor func OutboxOlderDaemonUsesLegacyComposer() {
+    #expect(!DaemonContext.usesOutbox(storageEnabled: true, methods: ["agent", "chat.submitStatus"]))
+    #expect(!DaemonContext.usesOutbox(storageEnabled: false, methods: ["agent", "chat.submit", "chat.submitStatus"]))
+    #expect(DaemonContext.usesOutbox(storageEnabled: true, methods: ["agent", "chat.submit", "chat.submitStatus"]))
+}
+
 @Test func OutboxCommitBeforeSend() async throws {
     let f = CacheFixture()
     defer { f.cleanup() }

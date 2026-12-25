@@ -36,6 +36,7 @@ public struct GatewayEvent: Sendable {
 public actor GatewayConnection {
     public nonisolated let generation = UUID()
     public nonisolated let grant: GatewayGrant
+    package nonisolated let pairedDeviceID: String?
     private let wire: WebSocket
     private var reader: Task<Void, Never>?
     private var writer: Task<Void, Never>?
@@ -65,9 +66,10 @@ public actor GatewayConnection {
         let device: SignedDevice?
     }
 
-    private init(wire: WebSocket, grant: GatewayGrant) {
+    private init(wire: WebSocket, grant: GatewayGrant, pairedDeviceID: String?) {
         self.wire = wire
         self.grant = grant
+        self.pairedDeviceID = pairedDeviceID
     }
 
     deinit { wire.close() }
@@ -115,7 +117,9 @@ public actor GatewayConnection {
                 }
             } onCancel: { wire.close() }
             try Task.checkCancellation()
-            let connection = GatewayConnection(wire: wire, grant: grant)
+            let paired = auth.deviceToken.flatMap { wireTrim($0).isEmpty ? nil : key }
+            let connection = GatewayConnection(wire: wire, grant: grant,
+                                               pairedDeviceID: paired.map { gatewayDeviceID($0.publicKey.rawRepresentation) })
             await connection.startReader()
             return connection
         } catch {

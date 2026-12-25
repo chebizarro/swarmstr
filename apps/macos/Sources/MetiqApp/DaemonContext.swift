@@ -5,11 +5,13 @@ import MetiqKit
 protocol OperatorConnection: AnyObject, Sendable {
     var generation: UUID { get }
     var grant: GatewayGrant { get }
+    var pairedDeviceID: String? { get }
     func subscribe(_ names: [String], buffer: Int) async throws -> AsyncThrowingStream<GatewayEvent, any Error>
     func chatHistory(session: String, previous: ChatHistorySnapshot?) async throws -> ChatHistory
     func call(_ method: String, params: JSONValue?) async throws -> JSONValue?
     func close() async
 }
+extension OperatorConnection { var pairedDeviceID: String? { nil } }
 extension GatewayConnection: OperatorConnection {}
 
 @MainActor @Observable final class DaemonContext {
@@ -32,6 +34,7 @@ extension GatewayConnection: OperatorConnection {}
     enum Read: Hashable { case sessions, approvals, questions, channels, memberships, senders, devices, nodes }
 
     let profile: NativeProfile
+    let cache: DesktopStorageLifecycle?
     private let connect: Dial
     private let delay: Delay
     private(set) var node = NodeCoordinator()
@@ -57,11 +60,73 @@ extension GatewayConnection: OperatorConnection {}
     @ObservationIgnored private var pendingWrites: Set<String> = []
     @ObservationIgnored private var windows: [UUID: WeakWindow] = [:]
     private var quitting = false
+    private(set) var outboxRows: [DesktopOutbox.Row] = []
+    private(set) var durableComposer = false
+    @ObservationIgnored private var sessionsReconciled = false
+    @ObservationIgnored private var outboxRunning = false
+    @ObservationIgnored private var outboxDirty = false
+    @ObservationIgnored private var outboxReconcile = false
+
+    static func usesOutbox(storageEnabled: Bool, methods: [String]) -> Bool {
+        storageEnabled && methods.contains("chat.submit") && methods.contains("chat.submitStatus")
+    }
+
+    var outbox: DesktopOutbox? { cache?.outbox }
+
+    func outboxChanged() async {
+        guard let outbox, let rows = try? await outbox.rows(), self.outbox === outbox else { return }
+        outboxRows = rows
+        refreshOutbox()
+    }
+
+    func refreshOutbox(reconcile: Bool = false) {
+        guard durableComposer, sessionsReconciled, let outbox, let owner, let fence, let device = owner.pairedDeviceID else { return }
+        outboxDirty = true
+        outboxReconcile = outboxReconcile || reconcile
+        if outboxRunning { return }
+        outboxRunning = true
+        let binding = DesktopCacheNamespace(profile: profile.id, credential: profile.credentialRef,
+                                             device: device, role: owner.grant.role.rawValue)
+        launch { [self] in
+            defer { outboxRunning = false }
+            while outboxDirty, self.fence == fence, !Task.isCancelled {
+                outboxDirty = false
+                let reconcile = outboxReconcile
+                outboxReconcile = false
+                do {
+                    let rows = try await outbox.rows()
+                    guard self.fence == fence else { return }
+                    outboxRows = rows
+                    var idle: Set<String> = []
+                    for session in Set(rows.filter { $0.state == .queued }.map(\.session)).sorted() {
+                        guard self.fence == fence else { return }
+                        guard let history = try? await owner.call("chat.history", params: .object(["sessionKey": .string(session)])),
+                              history["cachePolicy"]?.string == "allowed",
+                              history["inFlightRun"]?.object == nil else { continue }
+                        idle.insert(session)
+                    }
+                    guard self.fence == fence else { return }
+                    try await outbox.drain(for: binding, idleSessions: idle, reconcile: reconcile) { method, params in
+                        if Task.isCancelled { return .frameNotWritten }
+                        return .result(try await owner.call(method.rawValue, params: .object(params)))
+                    }
+                    let updated = try await outbox.rows()
+                    guard self.fence == fence else { return }
+                    outboxRows = updated
+                } catch {
+                    guard self.fence == fence else { return }
+                    notice = "The outbox could not be updated. Existing messages were not replayed."
+                }
+            }
+        }
+    }
 
     private struct WeakWindow { weak var value: WorkspaceState? }
 
-    init(profile: NativeProfile, delay: @escaping Delay, connect: @escaping Dial) {
+    init(profile: NativeProfile, delay: @escaping Delay, connect: @escaping Dial,
+         cache: DesktopStorageLifecycle? = nil) {
         self.profile = profile
+        self.cache = cache
         self.delay = delay
         self.connect = connect
     }
@@ -125,10 +190,16 @@ extension GatewayConnection: OperatorConnection {}
                     let stream = try await connection.subscribe(names.sorted(), buffer: 32)
                     try Task.checkCancellation()
                     guard drain == nil else { await connection.close(); return }
+                    if let cache, let device = connection.pairedDeviceID {
+                        do { try await cache.authenticate(device: device, role: connection.grant.role) }
+                        catch is CancellationError { throw CancellationError() }
+                        catch { notice = "Offline storage is unavailable. Existing data was not reset." }
+                    }
+                    try Task.checkCancellation()
                     owner = connection
                     grant = connection.grant
+                    durableComposer = Self.usesOutbox(storageEnabled: cache?.enabled == true, methods: connection.grant.methods)
                     phase = .connected
-                    notice = nil
                     backoff = .milliseconds(250)
                     observedNetwork = networkRevision
                     for read in [Read.sessions, .approvals, .questions, .channels, .memberships, .senders, .devices, .nodes] { refresh(read) }
@@ -180,6 +251,7 @@ extension GatewayConnection: OperatorConnection {}
     }
 
     private func invalidate(interrupted: Bool) {
+        sessionsReconciled = false
         grant = nil
         for task in work.values { task.cancel() }
         reading = []; dirty = []; readRevision = [:]; pendingWrites = []
@@ -216,6 +288,7 @@ extension GatewayConnection: OperatorConnection {}
             await running?.value
             for job in Array(work.values) { await job.value }
             owner = nil
+            if quitting { try? await cache?.close() }
             node = NodeCoordinator()
             return failures
         }
@@ -273,7 +346,7 @@ extension GatewayConnection: OperatorConnection {}
                 guard let key = row["key"]?.string, !key.isEmpty, seen.insert(key).inserted else { return nil }
                 return Session(id: key, title: row["label"]?.string ?? row["displayName"]?.string ?? key)
             }
-            return { $0.sessions = result }
+            return { $0.sessions = result; $0.sessionsReconciled = true; $0.refreshOutbox(reconcile: true) }
         case .approvals:
             let payload = try await connection.call(DesktopContract.Method.method_exec_approval_list.rawValue, params: .object([:]))
             guard let rows = payload?.array else { throw GatewayFailure.protocolViolation }
@@ -302,6 +375,8 @@ extension GatewayConnection: OperatorConnection {}
         case .event_exec_approval_requested, .event_exec_approval_resolved: refresh(.approvals)
         case .event_question_requested, .event_question_resolved: refresh(.questions)
         case .event_chat, .event_tool_start, .event_tool_result:
+            if event.push.name == "chat", let chat = try? ChatEvent(event.push),
+               [.final, .error, .aborted].contains(chat.state) { refreshOutbox() }
             windows.values.forEach { $0.value?.receive(event) }
         default: break
         }

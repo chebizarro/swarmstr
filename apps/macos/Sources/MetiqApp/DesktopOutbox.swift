@@ -19,6 +19,9 @@ actor DesktopOutbox {
 
     struct Row: Sendable {
         let id, session: String
+        var text: String? {
+            (try? JSONDecoder().decode([String: String].self, from: Data(body.utf8)))?["text"]
+        }
         let body: String
         let state: State
     }
@@ -50,6 +53,8 @@ actor DesktopOutbox {
     }
 
     static let duplicateWarning = "The original may already have been sent. Sending this draft creates a new message and may duplicate it."
+
+    func rows() async throws -> [Row] { try await store.outboxRows() }
 
     func editQueued(id: String, text: String) async throws -> Bool {
         try await store.editQueuedOutbox(id: id, text: wireTrim(text), now: Self.now)

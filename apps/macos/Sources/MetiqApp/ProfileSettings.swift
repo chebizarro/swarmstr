@@ -18,6 +18,13 @@ struct ProfileSettings: View {
                     .foregroundStyle(.secondary)
             }
             if let profile = store.profiles.first(where: { $0.id == store.profileID }) {
+                Section("Offline Storage") {
+                    Toggle("Allow Offline Storage", isOn: Binding(
+                        get: { store.offlineChoices[profile.id] ?? false },
+                        set: { store.setOfflineStorage($0, profile: profile) }))
+                        .disabled(store.pairing || store.quitting)
+                    Text(DesktopStorageLifecycle.notice).foregroundStyle(.secondary)
+                }
                 IdentitySettings(app: store, profile: profile).id(profile.id)
             }
             Section("Background") {
@@ -37,6 +44,7 @@ struct PairingForm: View {
         self.store = store; self.existing = existing
         _endpoint = State(initialValue: existing?.endpoint ?? Self.localEndpoint)
         _transport = State(initialValue: existing?.transport ?? .local)
+        _offlineStorage = State(initialValue: existing.flatMap { store.offlineChoices[$0.id] } ?? false)
     }
     @Environment(\.dismiss) private var dismiss
     private static let localEndpoint = "ws://127.0.0.1:8080/ws"
@@ -45,6 +53,7 @@ struct PairingForm: View {
     @State private var path = ""
     @State private var code = ""
     @State private var confirmation = false
+    @State private var offlineStorage: Bool
     var body: some View {
         Form {
             Section("Daemon Connection") {
@@ -74,6 +83,8 @@ struct PairingForm: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            Toggle("Allow Offline Storage", isOn: $offlineStorage)
+            Text(DesktopStorageLifecycle.notice).foregroundStyle(.secondary)
             if let notice = store.pairingNotice { Text(notice) }
             if transport == .local, let id = store.pendingDevice {
                 Text("Ask an authorized operator to run the following command if this device is pending:")
@@ -90,7 +101,7 @@ struct PairingForm: View {
         }.formStyle(.grouped).frame(width: 540)
             .confirmationDialog("Trust This Daemon?", isPresented: $confirmation, titleVisibility: .visible) {
                 Button("Trust and Pair") {
-                    store.pair(endpoint: wireTrim(endpoint), transport: transport, path: path, code: wireTrim(code), rePair: existing)
+                    store.pair(endpoint: wireTrim(endpoint), transport: transport, path: path, code: wireTrim(code), rePair: existing, offlineStorage: offlineStorage)
                     code = ""
                 }
                 Button("Cancel", role: .cancel) {}

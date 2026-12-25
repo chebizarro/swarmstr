@@ -2,6 +2,8 @@ import CryptoKit
 import Foundation
 import MetiqKit
 
+private enum SmokeOutboxFailure: Error { case cachePolicy, preSubmitState, statusDidNotSettle }
+
 private actor SmokeCacheVault: DesktopCacheVault {
     private var keys: [String: Data] = [:]
     func desktopCacheKey(_ namespace: String) -> Data? { keys[namespace] }
@@ -12,7 +14,7 @@ private actor SmokeCacheVault: DesktopCacheVault {
 private func smokeOutbox(_ connection: GatewayConnection, profile: NativeProfile,
                          session: String, device: String) async throws -> String {
     let history = try await connection.call("chat.history", params: .object(["sessionKey": .string(session)]))
-    guard history?["cachePolicy"]?.string == "allowed" else { throw GatewayFailure.protocolViolation }
+    guard history?["cachePolicy"]?.string == "allowed" else { throw SmokeOutboxFailure.cachePolicy }
     let root = FileManager.default.temporaryDirectory.appending(path: "metiq-outbox-smoke-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let binding = DesktopCacheNamespace(profile: profile.id, credential: profile.credentialRef,
@@ -30,7 +32,7 @@ private func smokeOutbox(_ connection: GatewayConnection, profile: NativeProfile
         guard reply?["state"]?.string == "accepted" else { throw GatewayFailure.protocolViolation }
         return .result(nil)
     }
-    guard try await store.outboxRows().first?.state == .ambiguous else { throw GatewayFailure.protocolViolation }
+    guard try await store.outboxRows().first?.state == .ambiguous else { throw SmokeOutboxFailure.preSubmitState }
     try await outbox.drain(for: binding, idleSessions: [], reconcile: true) { method, params in
         guard method == .method_chat_submitStatus else { throw GatewayFailure.protocolViolation }
         return .result(try await connection.call(method.rawValue, params: .object(params)))
@@ -38,7 +40,7 @@ private func smokeOutbox(_ connection: GatewayConnection, profile: NativeProfile
     guard try await store.outboxRows().isEmpty,
           let run = try await connection.call("chat.submitStatus", params: .object([
             "clientMessageId": .string(id.uuidString.lowercased()),
-          ]))?["runId"]?.string else { throw GatewayFailure.protocolViolation }
+                   ]))?["runId"]?.string else { throw SmokeOutboxFailure.statusDidNotSettle }
     try await store.close()
     print("Metiq outbox smoke: committed before submit, recovered discarded reply via live receipt ledger")
     return run
