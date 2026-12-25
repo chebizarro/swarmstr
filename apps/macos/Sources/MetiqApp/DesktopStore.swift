@@ -170,6 +170,31 @@ actor DesktopStore {
         }
     }
 
+    func outboxTrackedSessions() async throws -> [String] {
+        guard let queue else { throw Failure.closed }
+        return try await queue.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT DISTINCT session_lookup FROM outbox WHERE body IS NOT NULL AND state!='failed'
+                ORDER BY session_lookup
+                """)
+        }
+    }
+
+    func reconcileOutboxTranscript(session: String, ids: [String], now: Int64) async throws {
+        guard let queue else { throw Failure.closed }
+        try await queue.write { db in
+            for id in ids {
+                guard let uuid = UUID(uuidString: id), uuid.uuidString.lowercased() == id else { continue }
+                try db.execute(sql: """
+                    UPDATE outbox SET body=NULL,state='acknowledged',updated_ms=?
+                    WHERE session_lookup=? AND message_id=? AND body IS NOT NULL
+                        AND state IN ('ambiguous','sending','acknowledged')
+                    """, arguments: [now, session, uuid.uuidString])
+            }
+            try Self.prune(db, now: now)
+        }
+    }
+
     func editQueuedOutbox(id: String, text: String, now: Int64) async throws -> Bool {
         guard !text.isEmpty, text.utf8.count <= 16_384 else { throw Failure.policy }
         guard let queue else { throw Failure.closed }

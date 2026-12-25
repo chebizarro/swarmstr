@@ -211,14 +211,11 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		runGTKSmoke(t, ctx, smoke, "ws://"+addr+"/ws", bootPath, cmd.Env, releaseSSE)
 		return
 	}
-	if macApp != "" {
+	if macApp != "" && os.Getenv("METIQ_MACOS_OUTBOX_SMOKE") == "" {
 		if !filepath.IsAbs(macApp) {
 			t.Fatal("macOS app executable path must be absolute")
 		}
 		args := []string{"--isolated-smoke", "ws://" + addr + "/ws", bootPath, provider.URL + "/fixture/release-model"}
-		if os.Getenv("METIQ_MACOS_OUTBOX_SMOKE") != "" {
-			args = append(args, "outbox")
-		}
 		app := exec.CommandContext(ctx, macApp, args...)
 		app.Dir, app.Env = root, cmd.Env
 		out, err := app.CombinedOutput()
@@ -299,6 +296,25 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	var pair struct{ Code string }
 	if err := json.Unmarshal(validate("PairCodeResult", call(issuer, "device.pair.code", map[string]any{"scopes": grants})), &pair); err != nil || pair.Code == "" {
 		t.Fatal("pairing code missing")
+	}
+	if macApp != "" && os.Getenv("METIQ_MACOS_OUTBOX_SMOKE") != "" {
+		if !filepath.IsAbs(macApp) {
+			t.Fatal("macOS app executable path must be absolute")
+		}
+		call(issuer, "sessions.create", map[string]string{"key": "contract-app"})
+		codePath := filepath.Join(root, "outbox-pair.code")
+		if err := os.WriteFile(codePath, []byte(pair.Code), 0600); err != nil {
+			t.Fatal(err)
+		}
+		app := exec.CommandContext(ctx, macApp, "--isolated-smoke", "ws://"+addr+"/ws", bootPath,
+			provider.URL+"/fixture/release-model", "outbox", codePath)
+		app.Dir, app.Env = root, cmd.Env
+		out, err := app.CombinedOutput()
+		if err != nil {
+			t.Fatalf("macOS outbox smoke: %v\n%s", err, out)
+		}
+		t.Logf("%s", out)
+		return
 	}
 	vault := filepath.Join(root, "device-fixture.token")
 	c := dial(metiqclient.Credentials{BootstrapToken: pair.Code}, grants, func(_ context.Context, token string) error { return os.WriteFile(vault, []byte(token), 0600) })

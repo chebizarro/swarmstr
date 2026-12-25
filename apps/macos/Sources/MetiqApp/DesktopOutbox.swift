@@ -56,6 +56,16 @@ actor DesktopOutbox {
 
     func rows() async throws -> [Row] { try await store.outboxRows() }
 
+    func trackedSessions() async throws -> [String] { try await store.outboxTrackedSessions() }
+
+    func reconcileTranscript(session: String, history: JSONValue) async throws {
+        guard history["sessionKey"]?.string == session, history["cachePolicy"]?.string == "allowed" else { return }
+        let ids = (history["messages"]?.array ?? []).compactMap {
+            $0["role"]?.string == "user" ? $0["clientMessageId"]?.string : nil
+        }
+        try await store.reconcileOutboxTranscript(session: session, ids: ids, now: Self.now)
+    }
+
     func editQueued(id: String, text: String) async throws -> Bool {
         try await store.editQueuedOutbox(id: id, text: wireTrim(text), now: Self.now)
     }

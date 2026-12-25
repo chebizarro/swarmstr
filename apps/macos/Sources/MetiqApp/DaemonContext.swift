@@ -98,12 +98,13 @@ extension GatewayConnection: OperatorConnection {}
                     guard self.fence == fence else { return }
                     outboxRows = rows
                     var idle: Set<String> = []
-                    for session in Set(rows.filter { $0.state == .queued }.map(\.session)).sorted() {
+                    for session in try await outbox.trackedSessions() {
                         guard self.fence == fence else { return }
                         guard let history = try? await owner.call("chat.history", params: .object(["sessionKey": .string(session)])),
-                              history["cachePolicy"]?.string == "allowed",
-                              history["inFlightRun"]?.object == nil else { continue }
-                        idle.insert(session)
+                              history["cachePolicy"]?.string == "allowed" else { continue }
+                        guard self.fence == fence else { return }
+                        try await outbox.reconcileTranscript(session: session, history: history)
+                        if history["inFlightRun"]?.object == nil { idle.insert(session) }
                     }
                     guard self.fence == fence else { return }
                     try await outbox.drain(for: binding, idleSessions: idle, reconcile: reconcile) { method, params in

@@ -49,7 +49,7 @@ private func smokeOutbox(_ connection: GatewayConnection, profile: NativeProfile
 /// Invoked by the isolated Go conformance harness. Never constructs DesktopApp
 /// or uses the production profile directory, defaults, or Keychain.
 func runSmoke(_ args: [String]) async throws {
-    let testOutbox = args.count == 4 && args[3] == "outbox"
+    let testOutbox = args.count == 5 && args[3] == "outbox"
     guard args.count == 3 || testOutbox, let release = URL(string: args[2]), release.scheme == "http",
           release.host == "127.0.0.1", release.user == nil, release.password == nil else {
         throw GatewayFailure.invalidRequest
@@ -60,7 +60,8 @@ func runSmoke(_ args: [String]) async throws {
     let vault = MemoryDeviceVault(key: try Curve25519.Signing.PrivateKey(rawRepresentation: seed))
     let profiles = DaemonProfiles(store: NativeProfileStore()) { _ in vault }
     let profile = try NativeProfile(id: UUID(), transport: .local, endpoint: args[0], credentialRef: UUID())
-    do { try await profiles.pair(profile, bootstrapPath: args[1], setupCode: "") }
+    let setupCode = testOutbox ? try String(contentsOfFile: args[4], encoding: .utf8) : ""
+    do { try await profiles.pair(profile, bootstrapPath: args[1], setupCode: setupCode) }
     catch { print("Metiq fixture pairing failed"); throw error }
     guard try await profiles.store.load(profile.id) == profile else { throw GatewayFailure.pairingIncomplete }
     let connection: GatewayConnection
@@ -73,14 +74,7 @@ func runSmoke(_ args: [String]) async throws {
         let session = "contract-app"
         let run: String
         if testOutbox {
-            guard let shared = readBootstrapToken(args[1]) else { throw GatewayFailure.invalidRequest }
             let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
-            let issuer = GatewayOptions(endpoint: try profiles.options(profile, vault: vault).endpoint,
-                client: ClientMetadata(id: "metiq-macos", version: "0.1.0", mode: "ui", deviceFamily: "Mac"),
-                scopes: ["operator.admin"], vault: MemoryDeviceVault(key: key)) { GatewayCredentials(token: shared) }
-            try await GatewayConnection.withConnection(issuer) { admin in
-                _ = try await admin.call("sessions.create", params: .object(["key": .string(session)]))
-            }
             run = try await smokeOutbox(connection, profile: profile, session: session,
                                         device: gatewayDeviceID(key.publicKey.rawRepresentation))
         } else {
