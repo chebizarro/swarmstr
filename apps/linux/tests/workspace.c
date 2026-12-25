@@ -352,6 +352,53 @@ static void remote_never_reads_local_bootstrap(void)
     g_assert_cmpint(unlink(path), ==, 0);
 }
 
+static void ignore_change(AppController *c, AppChange which, const gchar *detail, gpointer data);
+
+static gchar *unexpected_fips_vault_read(gpointer data G_GNUC_UNUSED, const gchar *slot G_GNUC_UNUSED,
+                                        const gchar *key G_GNUC_UNUSED, GCancellable *cancel G_GNUC_UNUSED,
+                                        GError **error G_GNUC_UNUSED)
+{
+    g_assert_not_reached();
+}
+
+static gboolean unexpected_fips_vault_write(gpointer data G_GNUC_UNUSED, const gchar *slot G_GNUC_UNUSED,
+                                            const gchar *key G_GNUC_UNUSED, const gchar *value G_GNUC_UNUSED,
+                                            GCancellable *cancel G_GNUC_UNUSED, GError **error G_GNUC_UNUSED)
+{
+    g_assert_not_reached();
+}
+
+static void fips_stops_before_transport(void)
+{
+    const char *peer = "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d";
+    g_autoptr(json_t) row = app_local_profile("ws://127.0.0.1:1/ws");
+    json_object_set_new(row, "transport", json_string("fips"));
+    json_object_set_new(row, "peer_pubkey", json_string(peer));
+    MetiqVault *vault = metiq_vault_new(unexpected_fips_vault_read, unexpected_fips_vault_write, NULL, NULL);
+    AppController *c = app_controller_new(vault, ignore_change, NULL);
+    const char *endpoints[] = {"ws://[fd13:2f39:a98c:31ba:addb:a652:5f5d:43f2]:1339/ws",
+        "ws://[fd01:35da:2f8a:cf7b:9e30:9093:9432:e476]:1339/ws", "ws://[::1]:1339/ws"};
+    for (guint i = 0; i < G_N_ELEMENTS(endpoints); i++) {
+        json_object_set_new(row, "endpoint", json_string(endpoints[i]));
+        g_autoptr(GError) error = NULL;
+        g_assert_null(app_pairing_auth(row, "/unused/bootstrap.json", "fixture-code", &error));
+        g_assert_error(error, METIQ_ERROR, (i == 0 ? METIQ_ERROR_UNSUPPORTED : METIQ_ERROR_TRUST));
+        app_controller_connect(c, row, NULL, FALSE);
+        g_assert_cmpint(app_controller_state(c), ==, i == 0 ? APP_UNSUPPORTED : APP_FAILED);
+        g_assert_cmpstr(app_controller_state_detail(c), ==, error->message);
+    }
+    json_object_set_new(row, "endpoint", json_string(endpoints[0]));
+    g_autofree char *bad_pin = g_strdup(peer);
+    bad_pin[strlen(bad_pin) - 1] = 'q';
+    json_object_set_new(row, "peer_pubkey", json_string(bad_pin));
+    app_controller_connect(c, row, NULL, FALSE);
+    g_assert_cmpint(app_controller_state(c), ==, APP_FAILED);
+    app_controller_quit(c);
+    AWAIT(app_controller_state(c) == APP_STOPPED);
+    app_controller_free(c);
+    metiq_vault_unref(vault);
+}
+
 static void redirect_fixture(SoupServer *server G_GNUC_UNUSED, SoupServerMessage *message,
                              const char *path G_GNUC_UNUSED, GHashTable *query G_GNUC_UNUSED,
                              gpointer data)
@@ -519,6 +566,7 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/QuitDrainsContexts", quit_drains_contexts);
     g_test_add_func("/workspace/ReconnectResumesAfterNetworkEvent", reconnect_resumes_after_network_event);
     g_test_add_func("/workspace/RoutesAndFocus", workspace_routes_and_focus);
+    g_test_add_func("/workspace/FIPSStopsBeforeTransport", fips_stops_before_transport);
     g_test_add_func("/workspace/RemoteNeverReadsLocalBootstrap", remote_never_reads_local_bootstrap);
     g_test_add_func("/workspace/ProfileWSSRequiresValidTLS", profile_wss_requires_valid_tls);
     g_test_add_func("/workspace/ProfileWSSUnavailableWithoutAggregateLimit", profile_wss_unavailable_without_aggregate_limit);

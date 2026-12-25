@@ -114,6 +114,30 @@ private struct FixturePeer {
     }
 }
 
+@Test func fipsStopsBeforeTransport() async throws {
+    let service = DaemonProfiles(store: NativeProfileStore(), bootstrapReader: { _ in
+        Issue.record("FIPS must not read local bootstrap credentials")
+        return nil
+    }) { _ in
+        Issue.record("FIPS must stop before opening a vault or selecting a WebSocket transport")
+        return MemoryDeviceVault()
+    }
+    let peer = "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d"
+    let cases: [(String, String, FIPSProfileError)] = [
+        ("fd13:2f39:a98c:31ba:addb:a652:5f5d:43f2", peer, .unavailable),
+        ("fd01:35da:2f8a:cf7b:9e30:9093:9432:e476", peer, .invalidBinding),
+        ("fd13:2f39:a98c:31ba:addb:a652:5f5d:43f2", String(peer.dropLast()) + "q", .invalidBinding)
+    ]
+    for (address, pin, expected) in cases {
+        let profile = try NativeProfile(id: UUID(), transport: .fips, endpoint: "ws://[\(address)]:1339/ws",
+                                        peerPublicKey: pin, credentialRef: UUID())
+        await #expect(throws: expected) { try await service.connect(profile) }
+        await #expect(throws: expected) {
+            try await service.pair(profile, bootstrapPath: "/unused/bootstrap.json", setupCode: "fixture-code")
+        }
+    }
+}
+
 @Test(.timeLimit(.minutes(1))) func RemoteNeverReadsLocalBootstrap() async throws {
     let peer = try FixturePeer(tls: true)
     defer { peer.close() }

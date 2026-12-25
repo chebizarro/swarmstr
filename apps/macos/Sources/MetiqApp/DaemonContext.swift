@@ -358,6 +358,7 @@ extension GatewayConnection: OperatorConnection {}
 }
 
 func errorPhase(_ error: any Error) -> DaemonContext.Phase {
+    if error is FIPSProfileError { return .unsupported }
     if error is DeviceVaultError { return .locked }
     if let rejection = error as? GatewayRejection {
         return rejection.details?["reason"]?.string == "protocol_mismatch" ? .unsupported : .denied
@@ -370,6 +371,12 @@ func errorPhase(_ error: any Error) -> DaemonContext.Phase {
 }
 
 func errorText(_ error: any Error) -> String {
+    if let fips = error as? FIPSProfileError {
+        switch fips {
+        case .invalidBinding: return "Invalid FIPS profile or peer address mismatch."
+        case .unavailable: return FIPSProfileError.unavailableMessage
+        }
+    }
     if let recovery = error as? PairingRecovery {
         switch recovery {
         case .remoteCodeRequired: return "Enter a setup code from an authorized operator."

@@ -40,6 +40,24 @@ AppTransport app_transport(const json_t *profile)
     return APP_TRANSPORT_UNSUPPORTED;
 }
 
+gboolean app_reject_unqualified_fips(const json_t *profile, GError **error)
+{
+    if (g_strcmp0(app_string(profile, "transport"), "fips")) return FALSE;
+
+    const char *endpoint = app_string(profile, "endpoint");
+    g_autoptr(GUri) uri = endpoint ? g_uri_parse(endpoint, G_URI_FLAGS_NONE, NULL) : NULL;
+    g_autoptr(GInetAddress) expected = metiq_fips_address(app_string(profile, "peer_pubkey"), NULL);
+    const char *host = uri ? g_uri_get_host(uri) : NULL;
+    g_autoptr(GInetAddress) actual = host ? g_inet_address_new_from_string(host) : NULL;
+    if (!metiq_profile_validate(profile, NULL) || !expected || !actual ||
+        !g_inet_address_equal(expected, actual) || g_uri_get_port(uri) == 0 || g_uri_get_port(uri) > 65535) {
+        g_set_error_literal(error, METIQ_ERROR, METIQ_ERROR_TRUST, "Invalid FIPS profile or peer address mismatch");
+    } else {
+        g_set_error_literal(error, METIQ_ERROR, METIQ_ERROR_UNSUPPORTED, APP_FIPS_UNAVAILABLE);
+    }
+    return TRUE;
+}
+
 json_t *app_gateway_profile(AppTransport transport, const char *endpoint)
 {
     g_autofree char *id = g_uuid_string_random(), *ref = g_uuid_string_random();
@@ -54,6 +72,7 @@ json_t *app_gateway_profile(AppTransport transport, const char *endpoint)
 
 json_t *app_pairing_auth(const json_t *profile, const char *path, const char *code, GError **error)
 {
+    if (app_reject_unqualified_fips(profile, error)) return NULL;
     switch (app_transport(profile)) {
     case APP_TRANSPORT_LOCAL:
         if (!code || !*code) return app_local_bootstrap(path, error);

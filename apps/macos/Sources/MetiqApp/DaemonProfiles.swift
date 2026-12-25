@@ -1,4 +1,5 @@
 import Darwin
+import Darwin
 import Foundation
 import MetiqKit
 
@@ -8,6 +9,12 @@ struct PairingNeedsOperator: Error {
 
 enum PairingRecovery: Error {
     case remoteCodeRequired, tokenNotConfirmed, profileNotSaved
+}
+
+enum FIPSProfileError: Error, Equatable {
+    case invalidBinding, unavailable
+
+    static let unavailableMessage = "FIPS is unavailable: no verified host FIPS transport. Pair a separate WSS profile for remote access."
 }
 
 struct DaemonProfiles: Sendable {
@@ -24,14 +31,28 @@ struct DaemonProfiles: Sendable {
     }
     private let metadata = ClientMetadata(id: "metiq-macos", version: "0.1.0", mode: "ui", deviceFamily: "Mac")
 
-    func options(_ profile: NativeProfile, vault: any DeviceVault) throws -> GatewayOptions {
-        switch profile.transport {
-        case .local, .wss: break
-        case .fips, .relayChat: throw GatewayFailure.unsupported
-        }
+    private func gatewayEndpoint(_ profile: NativeProfile) throws -> URL {
         guard let endpoint = URL(string: profile.endpoint), endpoint.port.map({ (1...65535).contains($0) }) ?? true else {
             throw GatewayFailure.invalidEndpoint
         }
+        switch profile.transport {
+        case .local, .wss: return endpoint
+        case .relayChat: throw GatewayFailure.unsupported
+        case .fips:
+            var address = in6_addr()
+            let host = endpoint.host(percentEncoded: false)?.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            guard let host, inet_pton(AF_INET6, host, &address) == 1,
+                  let peer = profile.peerPublicKey, let expected = try? FIPSPeerAddress.ipv6Bytes(npub: peer),
+                  withUnsafeBytes(of: &address, { Data($0) }) == expected else {
+                throw FIPSProfileError.invalidBinding
+            }
+            throw FIPSProfileError.unavailable
+        }
+    }
+
+    func options(_ profile: NativeProfile, vault makeVault: @autoclosure () -> any DeviceVault) throws -> GatewayOptions {
+        let endpoint = try gatewayEndpoint(profile)
+        let vault = makeVault()
         return GatewayOptions(endpoint: endpoint, client: metadata, scopes: Self.scopes, vault: vault) {
             guard let token = try await vault.loadDeviceToken() else { throw GatewayFailure.pairingIncomplete }
             return GatewayCredentials(deviceToken: token)
@@ -45,8 +66,8 @@ struct DaemonProfiles: Sendable {
     // Only called after explicit confirmation of the exact profile and source.
     func pair(_ profile: NativeProfile, bootstrapPath: String, setupCode: String) async throws {
         if profile.transport == .wss && wireTrim(setupCode).isEmpty { throw PairingRecovery.remoteCodeRequired }
-        let vault = vault(profile)
-        let options = try options(profile, vault: vault)
+        let options = try options(profile, vault: vault(profile))
+        guard let vault = options.vault else { throw GatewayFailure.pairingIncomplete }
         let key = try await vault.createKey()
         let deviceID = gatewayDeviceID(key.rawRepresentation)
         let code: String

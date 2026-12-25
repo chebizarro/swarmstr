@@ -59,13 +59,16 @@ struct PairingForm: View {
                         code = ""
                     }
                 }
+                if existing == nil || transport == .fips {
+                    Text(FIPSProfileError.unavailableMessage).foregroundStyle(.secondary)
+                }
                 TextField("WebSocket URL", text: $endpoint).disabled(existing != nil)
                 if transport == .local {
                     TextField("Daemon bootstrap file (absolute path)", text: $path)
                     SecureField("Setup code (optional)", text: $code)
                     Text("Use only the bootstrap file for this daemon, or get a single-use setup code from an authorized operator. A loopback address alone does not prove trust.")
                         .foregroundStyle(.secondary)
-                } else {
+                } else if transport == .wss {
                     SecureField("Setup code", text: $code)
                     Text("Use a wss:// URL and a single-use setup code from an authorized operator. The certificate must be trusted by macOS.")
                         .foregroundStyle(.secondary)
@@ -82,7 +85,7 @@ struct PairingForm: View {
                 Spacer()
                 Button(store.phase == .pairing ? "Close" : "Done") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Review Trust…") { confirmation = true }
-                    .disabled(store.phase == .pairing || store.quitting || (transport == .wss && wireTrim(code).isEmpty))
+                    .disabled(store.phase == .pairing || store.quitting || transport == .fips || (transport == .wss && wireTrim(code).isEmpty))
             }
         }.formStyle(.grouped).frame(width: 540)
             .confirmationDialog("Trust This Daemon?", isPresented: $confirmation, titleVisibility: .visible) {
