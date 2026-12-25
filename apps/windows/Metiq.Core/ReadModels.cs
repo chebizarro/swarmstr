@@ -89,6 +89,8 @@ internal sealed class ReasoningCards
     private readonly Dictionary<string, ReasoningCard> reasoning = [];
     private readonly Queue<(string Session, string Run)> retired = new();
     public ReasoningCard? For(string session) => reasoning.GetValueOrDefault(session);
+    public string? ActiveFor(string session, string? savedRun) => active.GetValueOrDefault(session) ??
+        (savedRun is not null && !retired.Contains((session, savedRun)) ? savedRun : null);
     public void Clear() { active.Clear(); reasoning.Clear(); retired.Clear(); }
 
     public bool ObserveChat(string session, JsonElement payload)
@@ -100,7 +102,8 @@ internal sealed class ReasoningCards
             Retire(session, run);
             if (active.GetValueOrDefault(session) != run) return false;
             active.Remove(session);
-            return reasoning.Remove(session);
+            reasoning.Remove(session);
+            return true;
         }
         // Only the initial chat frame establishes the run. After a stream
         // gap or reconnect, do not infer a missing target from reasoning.
@@ -109,7 +112,8 @@ internal sealed class ReasoningCards
         {
             if (active.TryGetValue(session, out var previous)) Retire(session, previous);
             active[session] = run;
-            return reasoning.Remove(session);
+            reasoning.Remove(session);
+            return true;
         }
         return false;
     }

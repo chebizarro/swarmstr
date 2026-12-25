@@ -16,7 +16,7 @@ must all be present, and server authorization always wins.
 | overview | approvals-decide | exec.approval.resolve |  | operator: operator.approvals | online | baseline | v0.1.0-alpha.11 |  |
 | overview | approvals-read | events.subscribe, exec.approval.list | exec.approval.requested, exec.approval.resolved | operator: operator.approvals, operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | library | artifact-library | artifacts.download, artifacts.get, artifacts.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: workspace fixture list, metadata open, and byte download. |
-| chat | attachments | agent |  | operator: operator.write | online | unqualified | **blocked** | Managed agent admission normalizes bounded inline PNG/JPEG images only; remote URLs and other media are rejected. Native picker and live qualification pending. |
+| chat | attachments | agent, diagnostics.capabilities |  | operator: operator.read, operator.write | online | qualified | v0.1.0-alpha.11.w65.3 | Live managed turn receives a normalized inline PNG. Use daemon byte/type limits and the negotiated frame limit. No URLs, PDF, or audio; images are never queued. |
 | tasks | board-edit | board.update | board.changed | operator: operator.write | online | unqualified | **blocked** |  |
 | tasks | board-frame | board.action, board.data.read, board.event, board.prompt.authorize |  | operator: operator.read, operator.write | online | unqualified | **blocked** |  |
 | tasks | board-read | board.get | board.changed | operator: operator.read | online | unqualified | **blocked** |  |
@@ -60,9 +60,9 @@ must all be present, and server authorization always wins.
 | connections | node-management | node.pair.approve, node.pair.list, node.pair.reject, node.pair.remove, node.rename | node.pair.requested, node.pair.resolved | operator: operator.pairing | online | qualified | v0.1.0-alpha.11 | W7.2: TestLiveGatewayClientConformance with METIQ_CONNECTIONS_PAIRING_LIVE=1 verifies live decisions on seeded pending nodes, rename, removal and rejected reconnect. Removal revokes the node credential; no standalone node token RPC. |
 | connections | node-read | node.describe, node.list | node.presence | operator: operator.read | online | unqualified | **blocked** |  |
 | overview | notification-routing |  |  | local | local | local | — |  |
-| overview | operator-input | events.subscribe, operator.input.list, operator.input.resolve | operator.input.requested, operator.input.resolved | operator: operator.approvals, operator.read | online | unqualified | **blocked** |  |
+| overview | operator-input | events.subscribe, operator.input.list, operator.input.resolve | operator.input.requested, operator.input.resolved | operator: operator.approvals, operator.read | online | qualified | v0.1.0-alpha.11.w65.3 | Standalone daemon verifies list and invalid-ID rejection; paired live gateway socket fixture resolves a connection-owned form. |
 | tasks | plan-read | plans.get | task | operator: operator.read | online | unqualified | **blocked** |  |
-| overview | plugin-approvals | events.subscribe, plugin.approval.list, plugin.approval.resolve | plugin.approval.requested, plugin.approval.resolved | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
+| overview | plugin-approvals | events.subscribe, plugin.approval.list, plugin.approval.resolve | plugin.approval.requested, plugin.approval.resolved | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w65.3 | Source-built daemon verifies subscribe, list, admin decision, non-admin denial and resolved invalidation. |
 | capabilities | plugins-edit | plugins.install, plugins.refresh, plugins.setEnabled, plugins.uninstall, plugins.update |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: fixture Git install and update, enable, refresh and uninstall. Local-source removal may delete files despite deletedFiles:false (swarmstr-4z07b). |
 | capabilities | plugins-read | plugins.inspect, plugins.list, plugins.search, plugins.uiDescriptors |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: installed fixture list, search, inspect and three native descriptor presentations. |
 | connections | profiles |  |  | local | local | local | — |  |
@@ -78,7 +78,7 @@ must all be present, and server authorization always wins.
 | routines | routine-run | cron.run | cron.result, cron.tick | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: explicit run of a disabled fixture job, cron.tick and cron.result, and retained run ID. |
 | chat | saved-history | chat.history, sessions.list | sessions.changed | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | connections | sender-pairing | channels.pairing.approve, channels.pairing.dismiss, channels.pairing.list | channel.pairing.requested, channel.pairing.resolved | operator: operator.pairing | online | unqualified | **blocked** | W7.2: current-tree live sender approval and dismissal not verified. |
-| chat | session-controls | agents.list, models.list, sessions.create, sessions.patch |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
+| chat | session-controls | models.list, sessions.patch |  | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w65.3 | Source-built daemon verifies catalog, admin model/thinking override confirmation and non-admin patch denial. Agent picker and session creation retain their separate capability gates. |
 | workspace | session-files | sessions.files.list, sessions.files.get, sessions.files.preview, sessions.files.preview.release |  | operator: operator.read | online | unqualified | **blocked** |  |
 | workspace | session-files-reveal | sessions.files.reveal |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | chat | sessions | sessions.list | sessions.changed | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
@@ -90,7 +90,7 @@ must all be present, and server authorization always wins.
 | tasks | subagent-recovery | tasks.dismiss, tasks.retry | task | operator: operator.write | online | unqualified | **blocked** |  |
 | chat | talk-relay | talk.catalog, talk.config, talk.session.create, talk.session.appendAudio, talk.session.startTurn, talk.session.endTurn, talk.session.cancelOutput, talk.session.close |  | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |
 | chat | talk-speak | talk.speak |  | operator: operator.write | online | unqualified | **blocked** |  |
-| chat | targeted-steering | chat.steerNow, sessions.steerActive, sessions.steerTarget |  | operator: operator.write | online | unqualified | **blocked** |  |
+| chat | targeted-steering | events.subscribe, sessions.steerActive, sessions.steerTarget, users.self | chat | operator: operator.read, operator.write | online | qualified | v0.1.0-alpha.11.w65.3 | Paired live operator captured an active target and received stale_run after its terminal event; the desktop only admits steering to that observed run. |
 | tasks | task-actions | tasks.cancel, tasks.create, tasks.resume | task | operator: operator.write | online | unqualified | **blocked** |  |
 | tasks | task-diagnostics | tasks.doctor, tasks.trace |  | operator: operator.read | online | unqualified | **blocked** |  |
 | tasks | task-edit | tasks.get, tasks.update | task | operator: operator.read, operator.write | pending-edit | unqualified | **blocked** |  |

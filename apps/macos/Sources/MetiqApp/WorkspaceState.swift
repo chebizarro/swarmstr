@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import UniformTypeIdentifiers
 import Observation
 import MetiqKit
 
@@ -232,6 +234,106 @@ struct WorkspaceDestination: Hashable {
             window.refreshHistory()
         }
         return sending
+    }
+
+    func sendAttachment(_ draft: String, fence: Fence) async -> Bool {
+        let text = wireTrim(draft)
+        guard let context, let session, matches(fence), !sending, !text.isEmpty, canAddressConversation,
+              activeSteeringRun == nil, allows(.feature_attachments) else { return false }
+        sending = true
+        defer { if matches(fence) { sending = false } }
+        let feature = DesktopContract.Feature.feature_attachments
+        do {
+            let capabilities = try await context.surfaceCall(SurfaceRPC(feature, .method_diagnostics_capabilities),
+                                                             params: [:], fence: fence.connection)
+            guard matches(fence), let policy = capabilities["agentAttachments"],
+                  policy["inlineOnly"]?.bool == true, let bytes = policy["maxBytes"]?.integer, bytes > 0,
+                  let cap = context.grant?.maxPayload, cap > 1024 else { throw GatewayFailure.unsupported }
+            let mimes = Set(policy["mimeTypes"]?.array?.compactMap(\.string) ?? [])
+            let allowed = [("image/png", UTType.png), ("image/jpeg", UTType.jpeg)].filter { mimes.contains($0.0) }
+            guard !allowed.isEmpty else { throw GatewayFailure.unsupported }
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = allowed.map(\.1)
+            panel.prompt = "Attach and Send"
+            panel.canChooseDirectories = false
+            guard await panel.begin() == .OK, let file = panel.url, matches(fence) else { return false }
+            let limit = min(Int(clamping: bytes), cap - 1024)
+            let data = try await Task.detached {
+                let handle = try FileHandle(forReadingFrom: file)
+                defer { try? handle.close() }
+                guard let data = try handle.read(upToCount: limit + 1), !data.isEmpty, data.count <= limit else {
+                    throw GatewayFailure.invalidRequest
+                }
+                return data
+            }.value
+            guard matches(fence) else { return false }
+            let mime = data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) ? "image/png" :
+                data.starts(with: [255, 216, 255]) ? "image/jpeg" : ""
+            guard mimes.contains(mime) else { throw GatewayFailure.invalidRequest }
+            var params: [String: JSONValue] = ["session_id": .string(session), "message": .string(text), "deliver": .bool(false),
+                "attachments": .array([.object(["type": .string("image"), "mime_type": .string(mime), "base64": .string(data.base64EncodedString())])])]
+            if let conversationAgent { params["agent_id"] = .string(conversationAgent) }
+            guard try JSONEncoder().encode(JSONValue.object(params)).count < cap - 512 else { throw GatewayFailure.invalidRequest }
+            let reply = try await context.surfaceCall(SurfaceRPC(feature, .method_agent), params: params, fence: fence.connection)
+            guard matches(fence), reply["status"]?.string == "accepted", reply["run_id"]?.string != nil else { return false }
+            refreshHistory()
+            return true
+        } catch {
+            if matches(fence) { notice = "Attachment not confirmed. Use a PNG or JPEG within the daemon’s limits. The draft was kept." }
+            return false
+        }
+    }
+
+    var activeSteeringRun: String? {
+        let active = previews.values.filter { !$0.terminal && !$0.interrupted && $0.generation == context?.fence?.generation }
+        if active.count == 1 { return active[0].last?.runID }
+        if !active.isEmpty { return nil }
+        guard let run = history?.projections["inFlightRun"]?["runId"]?.string, previews[run]?.terminal != true else { return nil }
+        return run
+    }
+
+    static func steeringReceipt(_ reply: JSONValue, run: String, input: String) throws -> Bool {
+        guard reply["runId"]?.string == run, reply["inputId"]?.string == input else { throw GatewayFailure.protocolViolation }
+        if reply["status"]?.string == "rejected", ["stale_run", "target_ended"].contains(reply["reason"]?.string ?? "") { return false }
+        guard reply["status"]?.string == "accepted", reply["receiptPersisted"]?.bool == true else { throw GatewayFailure.protocolViolation }
+        return true
+    }
+
+    private var steeringRetry: (session: String, run: String, text: String, key: String)?
+
+    func steer(_ draft: String, run: String, fence: Fence) async -> Bool {
+        let text = wireTrim(draft)
+        guard let context, let session, matches(fence), !sending, allows(.feature_targeted_steering),
+              !text.isEmpty, text.utf8.count <= 16_384 else { return false }
+        sending = true
+        defer { if matches(fence) { sending = false } }
+        let feature = DesktopContract.Feature.feature_targeted_steering
+        do {
+            _ = try await context.surfaceCall(SurfaceRPC(feature, .method_users_self), params: [:], fence: fence.connection)
+            guard matches(fence) else { return false }
+            let current = try await context.surfaceCall(SurfaceRPC(feature, .method_sessions_steerTarget),
+                params: ["sessionKey": .string(session)], fence: fence.connection)
+            guard matches(fence) else { return false }
+            guard current["target"]?["runId"]?.string == run,
+                  let physical = current["target"]?["sessionId"]?.string, !physical.isEmpty else {
+                notice = "Run already finished"; return false
+            }
+            if steeringRetry?.session != session || steeringRetry?.run != run || steeringRetry?.text != text {
+                steeringRetry = (session, run, text, UUID().uuidString)
+            }
+            guard let key = steeringRetry?.key else { return false }
+            let reply = try await context.surfaceCall(SurfaceRPC(feature, .method_sessions_steerActive),
+                params: ["sessionKey": .string(session), "sessionId": .string(physical), "runId": .string(run),
+                         "message": .string(text), "idempotencyKey": .string(key)], fence: fence.connection)
+            guard matches(fence) else { return false }
+            let accepted = try Self.steeringReceipt(reply, run: run, input: key)
+            steeringRetry = nil
+            notice = accepted ? "Steering queued for this run" : "Run already finished"
+            return accepted
+        } catch {
+            if matches(fence) { notice = errorText(error) }
+            return false
+        }
     }
 
     func abort(fence: Fence?) {

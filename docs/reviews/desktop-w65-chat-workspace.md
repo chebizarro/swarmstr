@@ -1,18 +1,18 @@
 # W6.5 native chat workspace evidence
 
-Bead: `swarmstr-5v4ua.36`. **Partial; not a G6 pass.**
+Bead: `swarmstr-5v4ua.36`. **Native implementation and automated evidence; not an interactive G6 pass.**
 
 ## DD8 component evaluation
 
 | Platform | Toolkit selection | Boundary |
 | --- | --- | --- |
 | Linux | GTK 4 `GtkListView`, `GtkStringList`, `GtkNoSelection`, `GtkExpander`, `GtkFileDialog`, and wrapping selectable `GtkLabel`; libadwaita `AdwClamp` bounds the chat surface. | The native list owns its scroll viewport. Auxiliary stream/outbox/inbox controls are composed separately. Plain text only; no remote media loads and no web view. |
-| macOS | SwiftUI `ScrollView`, `LazyVStack`, `ScrollPosition`, `DisclosureGroup`, and AppKit `NSSavePanel`. | Uses daemon entry IDs when sent and retains the first terminal tool event per turn/call key. No new renderer, web component, or transcript cache. |
-| Windows | WinUI 3 `ListView` with `ItemsStackPanel` and an observable data source, `Expander` for live cards, and the Win32 common Save As dialog. | Maintains list item identities across prepend. [WinAppSDK 1.8's save picker creates an empty destination](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/release-notes/windows-app-sdk-2-0); the [Win32 no-test-create flag](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-openfilenamew) keeps file creation at the app's fenced commit step. No WebView2 dependency. |
+| macOS | SwiftUI `ScrollView`, `LazyVStack`, `ScrollPosition`, `DisclosureGroup`, and AppKit `NSOpenPanel` / `NSSavePanel`. | Uses daemon entry IDs when sent and retains the first terminal tool event per turn/call key. No new renderer, web component, or transcript cache. |
+| Windows | WinUI 3 `ListView` with `ItemsStackPanel` and an observable data source, `Expander` for live cards, the HWND-initialized `FileOpenPicker`, and the Win32 common Save As dialog. | Maintains list item identities across prepend. [WinAppSDK 1.8's save picker creates an empty destination](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/release-notes/windows-app-sdk-2-0); the [Win32 no-test-create flag](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-openfilenamew) keeps file creation at the app's fenced commit step. No WebView2 dependency. |
 
 At nostrc `e56af6891c4337e0f78ed6327a5d5f6afefbe2de`, `nostr-gtk/include/nostr-gtk-1.0/gn-markdown-pango.h` exposes `gn_markdown_pango_from_text`, a suitable I/O-free, host-text API. It is not blocked on needing a Nostr event. The static link is unresolved: `nostr-gtk/CMakeLists.txt` defines `nostr_gtk_portable` unconditionally as `SHARED` and `nostr-gtk-1.0.pc` has a public dependency on `nostr-gtk-portable-1.0`. Simply flipping `BUILD_NOSTR_GTK` would not satisfy Dec-D5. No package flags, dynamic dependency, upstream pin, or manifest qualification were changed. At the pin, `nostr-gtk/CMakeLists.txt:225` explicitly passes `SHARED`, `:287` leaves only the full widget target to the default, and `:290` publicly links the portable target. Lines 520 and 539 propagate the portable dependency through the installed `.pc` files. Thus the release script’s `-DBUILD_SHARED_LIBS=OFF` cannot select a static variant of the portable renderer.
 
-Minimal upstream change: make `nostr_gtk_portable` honor `BUILD_SHARED_LIBS` (or add a selectable static target with the same exported API); in the static branch, propagate its archive dependencies instead of relying on symbols from a DSO/executable. Keep the shared/GIR path intact. Install the portable archive and update the pkg-config/CMake link interface as needed so `pkg-config --static --libs nostr-gtk-1.0` resolves all dependencies. Verify a standalone static consumer of `gn_markdown_pango_from_text` and the installed app’s dynamic dependency table, then bump the pin and ship attribution. Until then the GTK app keeps native text.
+Minimal upstream change: make `nostr_gtk_portable` honor `BUILD_SHARED_LIBS` (or add a selectable static target with the same exported API); in the static branch, propagate its archive dependencies instead of relying on symbols from a DSO/executable. Keep the shared/GIR path intact. Install the portable archive and update the pkg-config/CMake link interface as needed so `pkg-config --static --libs nostr-gtk-1.0` resolves all dependencies. Verify a standalone static consumer of `gn_markdown_pango_from_text` and the installed app’s dynamic dependency table, then bump the pin and ship attribution. Until then the GTK app keeps native text. The upstream follow-up is `swarmstr-u39hb`.
 
 ## DD6 coverage
 
@@ -21,12 +21,12 @@ Minimal upstream change: make `nostr_gtk_portable` honor `BUILD_SHARED_LIBS` (or
 | Virtualized timeline, anchor, follow latest | GTK uses a directly scrolled `GtkListView`; macOS uses stable IDs and stops auto-follow when the reader scrolls away; WinUI updates the list incrementally. Interactive scroll fidelity is unqualified. The GTK model smoke asserts pointer identity across prepend; this is not an interactive viewport measurement. |
 | Tool cards and persisted activity | GTK, SwiftUI and WinUI render expandable live `tool.start/progress/result/error` cards behind `tool-activity`. Per-turn call identities prevent collisions and terminal events are not overwritten by late progress. History displays persisted tool call receipts from the matching tool rows; it does not infer or reconstruct historical output. |
 | Gated reasoning | All three clients show collapsed, ephemeral reasoning tied to an observed live run and provider turn. Uncorrelated deltas are ignored; oversized streams are marked truncated rather than joined across dropped content. A paired-client run against a source-built daemon established the `v0.1.0-alpha.11.w65` minimum. |
-| Targeted steering | Client controls not implemented. W1.1 shows that `sessions.steerActive` admits against the observed run; `chat.steerNow` consumes the pending input ID, not the run ID returned by `sessions.steerTarget`. Do not fall back to `sessions.steer`. The existing daemon handler test is not client race evidence. |
-| Agent/model controls | Rebased on the W7.4 picker; preserved the bound-agent behavior. No W6.5 model or thinking controls. |
-| Online attachments | Managed `agent` admission now accepts only bounded inline PNG/JPEG and sends normalized raster data to the provider. The original wire objects are discarded before launch. This does not add an audio/PDF sandbox or native pickers; the `attachments` feature remains unqualified. |
+| Targeted steering | All three clients use `sessions.steerTarget` to resolve the selected active run and send its exact target to `sessions.steerActive`. A finished target shows “Run already finished” without clearing the draft. This admits text at a daemon-controlled safe point. `chat.steerNow` operates on an already queued input ID, not the observed run ID; the clients do not use it to submit text or fall back to untargeted `sessions.steer`. Native reducer fixtures and the source-built daemon race are separate evidence from interactive UI testing. |
+| Agent/model controls | All three clients retain the W7.4 agent picker and add gated session overrides. The native model picker uses `models.list`; model and thinking overrides use admin-scoped `sessions.patch` and take effect on subsequent managed turns. An inherited model and unchanged settings are distinct choices. |
+| Online attachments | `GtkFileDialog`, `NSOpenPanel` and WinUI `FileOpenPicker` select one inline image per send with the text draft. Pickers are online only and use daemon-advertised byte and MIME limits; image sanitation and pixel limits remain enforced during managed admission. Local paths are never sent or queued offline. PDF, audio and remote URLs remain unavailable. |
 | Artifact downloads | Native save dialogs on GTK, SwiftUI and WinUI reuse the qualified artifact-library gate. Decode checks identity, base64 and byte count before writing; selection/connection changes invalidate outstanding saves. Cancellation before the commit step does not replace an existing file. Interactive cancellation is unverified. |
-| Approvals, plugin approvals, questions and operator input | Existing inbox behavior retained. No new plugin-approval/operator-input UI; no assertion of inbox parity. |
-| Feature gates and live qualification | Existing history/tool/artifact gates retained. Qualified `reasoning` on a source-built gateway and regenerated the tables. Attachment admission has focused Go tests but the `attachments` entry remains unqualified. No assertion of missing-method, missing-scope and server-denial coverage for incomplete controls. |
+| Approvals, plugin approvals, questions and operator input | GTK, SwiftUI and WinUI provide native execution and plugin approvals, question answers, and operator input. Decisions recheck the daemon row and use only the corresponding daemon resolver. Notifications do not decide requests. Operator input supports skill warnings, MCP link consent without automatic navigation, and supported scalar form fields. |
+| Feature gates and live qualification | Existing history, tool, reasoning and artifact qualifications are retained. `targeted-steering`, `session-controls`, `attachments`, `plugin-approvals` and `operator-input` require the paired source-built `v0.1.0-alpha.11.w65.3` gateway contract. The generated tables and clients use those gates; wire qualification does not imply interactive desktop validation. |
 
 ## Manual checks
 
@@ -76,3 +76,25 @@ Both exited 0. The paired operator first received a chat frame for the admitted 
 - Linux: `docker run --rm --init -v "$PWD":/src:ro -v /tmp/swarmstr-beads/linux-lane.sh:/lane.sh:ro metiq-linux-build:debian13 bash /lane.sh` exited 0. All 15 Meson suites passed, including relay-chat, signer and desktop-store lanes, then source-built daemon/GTK smoke printed `SMOKE-OK` and `LANE-OK`. The supplied lane does not build nostr-gtk.
 - macOS: `swift test --build-system native` from `apps/macos` exited 0 (66 Swift Testing cases and 10 XCTest cases).
 - Windows ARM64 VM: the same pinned SQLCipher DLL build, `dotnet test` and ARM64 `dotnet build` commands listed in Part 1 exited 0 on `5631ea90`; 91 tests passed and the app built without warnings. An intermediate run at `76b881e8` exited 1 for `LifecycleTests.QuitDrainsContexts` (`TaskCanceledException`); the app build passed in that run. No timeout or test assertion was changed. Each VM build used an isolated checkout, ran `dotnet build-server shutdown`, and removed its checkout. The Win32 dialog was compiled but not interactively launched from SSH Session 0.
+
+## Part 3 verification
+
+Rebased on `feature/desktop-app` at `d80b8ec2`, which includes the Part 2 merge `f1aeadb9`.
+
+```sh
+go build -ldflags='-X=main.version=v0.1.0-alpha.11.w65.3' -o "$absolute_daemon" ./cmd/metiqd
+METIQ_CONFORMANCE_DAEMON="$absolute_daemon" METIQ_W65_STEERING=1 \
+  METIQ_W65_ATTACHMENTS=1 METIQ_W65_CONTROLS=1 METIQ_W65_INBOX=1 \
+  go test -count=1 -v -timeout=100s \
+  -run '^(TestLiveGatewayClientConformance|TestDesktopOperatorInputLiveSocket|TestManagedAgentImages)$' ./cmd/metiqd
+go test -count=1 ./internal/gateway/protocol/contract ./internal/store/state
+```
+
+All three commands exited 0. The macOS-hosted live harness retained the exact target while the fixture provider held the run open; after the daemon emitted terminal chat, the same target returned `stale_run` without a persisted input receipt. The three native fixture suites separately check that the finished-run reply is not a successful send. The live provider asserted the overridden model and normalized inline PNG; a subsequent `sessions.get` projected both saved overrides. The session journal test covers write failure and replay. The standalone harness exercised execution and plugin approvals, questions, and operator input listing; the separate in-process paired-WebSocket test exercised an operator input request and its resolution through the daemon's prompt owner. These are live protocol and fixture checks, not interactive dialog checks.
+
+`go run ./internal/gateway/protocol/contract/cmd/desktop-features` regenerated all three clients and the capability table. Re-running the generator produced no diff.
+
+- Linux: `docker run --rm --init -v "$PWD":/src:ro -v /tmp/swarmstr-beads/linux-lane.sh:/lane.sh:ro metiq-linux-build:debian13 bash /lane.sh` exited 0. All 15 Meson suites passed, followed by the live source-built GTK smoke (`SMOKE-OK`, `LANE-OK`).
+- macOS: `swift test --build-system native` exited 0 with 67 Swift Testing tests and 10 XCTest cases.
+- Windows ARM64 VM: the pinned SQLCipher build, `dotnet test` and ARM64 app build commands in Part 1 each exited 0. All 97 tests passed; the app built with zero warnings and zero errors. The VM checkout was removed after shutting down the build servers. SSH remained non-interactive.
+- Native gate fixtures cover missing methods, missing scopes and server denial for the five newly qualified entries. No interactive click-through is claimed for the manual matrix above. The separate `QuitDrainsContexts` timeout (`swarmstr-9rq3x`) was not changed.

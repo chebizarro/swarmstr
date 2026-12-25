@@ -17,6 +17,23 @@ typedef struct {
     guint submissions;
 } Peer;
 
+static void finished_steering_keeps_draft(void)
+{
+    DraftRequest request = { .run = "run-1", .key = "input-1" };
+    g_autoptr(json_t) rejection = json_loads("{\"status\":\"rejected\",\"reason\":\"stale_run\","
+        "\"runId\":\"run-1\",\"inputId\":\"input-1\",\"receiptPersisted\":false}", 0, NULL);
+    gboolean accept = TRUE;
+    g_assert_cmpstr(steering_disposition(SURFACE_OK, rejection, &request, &accept), ==, "Run already finished");
+    g_assert_false(accept);
+    json_object_set_new(rejection, "reason", json_string("target_ended"));
+    g_assert_cmpstr(steering_disposition(SURFACE_OK, rejection, &request, &accept), ==, "Run already finished");
+    g_assert_false(accept);
+    json_object_set_new(rejection, "runId", json_string("different-run"));
+    g_assert_cmpstr(steering_disposition(SURFACE_OK, rejection, &request, &accept), ==,
+                    "Steering was not confirmed. The draft was kept.");
+    g_assert_false(accept);
+}
+
 static void send_json(Peer *p, json_t *value)
 {
     g_autofree char *wire = json_dumps(value, JSON_COMPACT);
@@ -770,6 +787,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/workspace/AgentSwitchDoesNotRetargetDraft", AgentSwitchDoesNotRetargetDraft);
+    g_test_add_func("/workspace/FinishedSteeringKeepsDraft", finished_steering_keeps_draft);
     if (!gtk_init_check()) return 77;
     adw_init();
     g_test_add_func("/workspace/NativeOnboardingWelcome", onboarding_welcome);

@@ -15,6 +15,15 @@ import (
 	"metiq/internal/gateway/methods"
 )
 
+func fixtureManagedPNG(t *testing.T) string {
+	t.Helper()
+	var imageBytes bytes.Buffer
+	if err := png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(imageBytes.Bytes())
+}
+
 func TestManagedAgentImages(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 2, 1))
 	img.SetNRGBA(1, 0, color.NRGBA{R: 255, A: 255})

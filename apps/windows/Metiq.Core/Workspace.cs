@@ -39,6 +39,36 @@ public sealed class WorkspaceState
         epoch++;
     }
 
+    public bool CanAttach => CanSend && SteeringRun is null && Context?.CanAttach == true;
+
+    public async Task<bool> SendAttachmentAsync(string text, Func<IReadOnlyList<string>, Task<string?>> open, CancellationToken cancel)
+    {
+        if (!CanAttach || Context is not { } context || Destination.Resource is not { } session) return false;
+        var origin = (epoch, Context, Destination);
+        return await context.SendAttachmentAsync(session, ConversationAgent, text.Trim(), open,
+            () => origin == (epoch, Context, Destination) && !Hidden, cancel);
+    }
+
+    public bool CanEditChatControls => !Hidden && Destination is { Section: Route.Chat, Resource: not null } && Context?.CanEditChatControls == true;
+
+    public async Task<bool> EditChatControlsAsync(Func<string, string[], Task<(string? Model, string? Thinking)?>> choose, CancellationToken cancel)
+    {
+        if (!CanEditChatControls || Context is not { } context || Destination.Resource is not { } session) return false;
+        var origin = (epoch, Context, Destination);
+        return await context.EditChatControlsAsync(session, choose, () => origin == (epoch, Context, Destination) && !Hidden, cancel);
+    }
+
+    public string? SteeringRun => !Hidden && Destination is { Section: Route.Chat, Resource: { } session }
+        ? Context?.SteeringRun(session, History.At("inFlightRun").String("runId")) : null;
+
+    public async Task<bool?> SteerAsync(string text, string run, CancellationToken cancel)
+    {
+        if (Destination is not { Section: Route.Chat, Resource: { } session } || Context is not { } context || Hidden) return null;
+        var origin = (epoch, context, Destination);
+        var result = await context.SteerAsync(session, run, text.Trim(), () => origin == (epoch, Context, Destination) && !Hidden, cancel);
+        return origin == (epoch, Context, Destination) && !Hidden ? result : null;
+    }
+
     public bool CanSend => !Hidden && Destination is { Section: Route.Chat, Resource: not null } &&
         Context?.CanSend(CacheAllowed) == true &&
         (Tenancy.Availability(Context.Connection, Tenancy.Agents, "agents.list") != ManagementAvailability.Available || ConversationAgent is not null);
@@ -72,6 +102,112 @@ public sealed partial class DaemonContext
     private bool networkChanged;
     private readonly ToolCards tools = new();
     private readonly ReasoningCards reasoning = new();
+    private static DesktopContract.FeatureRule Attachments => DesktopContract.Features[DesktopContract.Feature.Feature_attachments];
+    internal bool CanAttach => Status == "ready" &&
+        Management.Availability(Connection, DesktopContract.Method.Method_agent, Attachments) == ManagementAvailability.Available;
+
+    internal async Task<bool> SendAttachmentAsync(string session, string? agent, string message,
+        Func<IReadOnlyList<string>, Task<string?>> open, Func<bool> presentation, CancellationToken cancel)
+    {
+        if (!CanAttach || message.Length == 0 || Connection is not { MaxPayload: > 1024 } owner) return false;
+        var generation = Generation;
+        bool Current() => !cancel.IsCancellationRequested && generation == Generation && Connection == owner && presentation();
+        var caps = (await owner.CallAsync(DesktopContract.Method.Method_diagnostics_capabilities, new { }, cancel)).At("agentAttachments");
+        if (!Current()) return false;
+        var max = caps.At("maxBytes");
+        if (caps.At("inlineOnly").ValueKind != JsonValueKind.True || max.ValueKind != JsonValueKind.Number ||
+            !max.TryGetInt32(out int daemonLimit) || daemonLimit <= 0) throw new GatewayException("unsupported");
+        var types = caps.At("mimeTypes").Strings();
+        var extensions = new List<string>();
+        if (types.Contains("image/png")) extensions.Add(".png");
+        if (types.Contains("image/jpeg")) extensions.AddRange([".jpeg", ".jpg"]);
+        if (extensions.Count == 0) throw new GatewayException("unsupported");
+        if (await open(extensions) is not { } path || !Current()) return false;
+        int limit = Math.Min(daemonLimit, owner.MaxPayload - 1024);
+        byte[] bytes = new byte[limit + 1];
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+        int size = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, cancel);
+        if (!Current()) return false;
+        if (size == 0 || size > limit) throw new GatewayException("invalid-request");
+        var mime = bytes.AsSpan(0, size).StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ? "image/png" :
+            bytes.AsSpan(0, size).StartsWith(new byte[] { 255, 216, 255 }) ? "image/jpeg" : "";
+        if (!types.Contains(mime) || mime.Length == 0) throw new GatewayException("invalid-request");
+        var request = new Dictionary<string, object> { ["session_id"] = session, ["message"] = message, ["deliver"] = false,
+            ["attachments"] = new[] { new { type = "image", mime_type = mime, base64 = Convert.ToBase64String(bytes, 0, size) } } };
+        if (agent is not null) request["agent_id"] = agent;
+        if (JsonSerializer.SerializeToUtf8Bytes(request).Length >= owner.MaxPayload - 512) throw new GatewayException("invalid-request");
+        var reply = await owner.CallAsync(DesktopContract.Method.Method_agent, request, cancel);
+        return Current() && reply.String("status") == "accepted" && reply.String("run_id") is { Length: > 0 };
+    }
+
+    private static DesktopContract.FeatureRule SessionControls => DesktopContract.Features[DesktopContract.Feature.Feature_session_controls];
+    internal bool CanEditChatControls => Status == "ready" &&
+        Management.Availability(Connection, DesktopContract.Method.Method_sessions_patch, SessionControls) == ManagementAvailability.Available;
+
+    internal async Task<bool> EditChatControlsAsync(string session, Func<string, string[], Task<(string? Model, string? Thinking)?>> choose,
+        Func<bool> presentation, CancellationToken cancel)
+    {
+        if (!CanEditChatControls || Connection is not { } owner) return false;
+        var generation = Generation;
+        bool Current() => generation == Generation && owner == Connection && presentation() && !cancel.IsCancellationRequested;
+        var catalog = (await owner.CallAsync(DesktopContract.Method.Method_models_list, new { }, cancel)).At("models");
+        if (!Current()) return false;
+        if (catalog.ValueKind != JsonValueKind.Array) throw new GatewayException("protocol");
+        var models = catalog.EnumerateArray().Select(row => row.String("id")).OfType<string>()
+            .Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToArray();
+        if (await choose(session, models) is not { } selected || !Current()) return false;
+        var patch = new Dictionary<string, string>();
+        if (selected.Model is { } model && (model == "" || models.Contains(model))) patch["model"] = model;
+        if (selected.Thinking is { } thinking) patch["thinking_level"] = thinking;
+        if (patch.Count == 0) return false;
+        var result = await owner.CallAsync(DesktopContract.Method.Method_sessions_patch, new { key = session, meta = patch }, cancel);
+        if (!Current()) return false;
+        if (result.At("ok").ValueKind != JsonValueKind.True || result.At("session").String("session_id") != session)
+            throw new GatewayException("protocol");
+        await RefreshHistoryAsync(session, invalidate: true);
+        return Current();
+    }
+
+    private static DesktopContract.FeatureRule Steering => DesktopContract.Features[DesktopContract.Feature.Feature_targeted_steering];
+    private static bool CanSteer(IOperatorConnection? connection) =>
+        Management.Availability(connection, DesktopContract.Method.Method_sessions_steerActive, Steering) == ManagementAvailability.Available;
+
+    internal string? SteeringRun(string session, string? savedRun) => Status == "ready" && CanSteer(Connection)
+        ? reasoning.ActiveFor(session, savedRun) : null;
+
+    internal static bool SteeringReceipt(JsonElement reply, string run, string input)
+    {
+        if (reply.String("runId") != run || reply.String("inputId") != input) throw new GatewayException("protocol");
+        if (reply.String("status") == "rejected" && reply.String("reason") is "stale_run" or "target_ended") return false;
+        if (reply.String("status") != "accepted" || reply.At("receiptPersisted").ValueKind != JsonValueKind.True)
+            throw new GatewayException("protocol");
+        return true;
+    }
+
+    private (string Session, string Run, string Text, string Key)? steeringRetry;
+
+    internal async Task<bool?> SteerAsync(string session, string run, string text, Func<bool> presentation, CancellationToken cancel)
+    {
+        if (Status != "ready" || Connection is not { } owner || !CanSteer(owner) ||
+            text.Length == 0 || System.Text.Encoding.UTF8.GetByteCount(text) > 16384) return null;
+        var generation = Generation;
+        bool Current() => !cancel.IsCancellationRequested && Connection == owner && generation == Generation && presentation();
+        if (!Current()) return null;
+        await owner.CallAsync(DesktopContract.Method.Method_users_self, new { }, cancel);
+        if (!Current()) return null;
+        var target = (await owner.CallAsync(DesktopContract.Method.Method_sessions_steerTarget, new { sessionKey = session }, cancel)).At("target");
+        if (!Current()) return null;
+        if (target.String("runId") != run || target.String("sessionId") is not { Length: > 0 } physical) return false;
+        if (steeringRetry is not { } retry || (retry.Session, retry.Run, retry.Text) != (session, run, text))
+            steeringRetry = retry = (session, run, text, Guid.NewGuid().ToString("N"));
+        var reply = await owner.CallAsync(DesktopContract.Method.Method_sessions_steerActive,
+            new { sessionKey = session, sessionId = physical, runId = run, message = text, idempotencyKey = retry.Key }, cancel);
+        if (!Current()) return null;
+        var accepted = SteeringReceipt(reply, run, retry.Key);
+        if (steeringRetry?.Key == retry.Key) steeringRetry = null;
+        return accepted;
+    }
+
     private static DesktopContract.FeatureRule ReasoningActivity => DesktopContract.Features[DesktopContract.Feature.Feature_reasoning];
     public ReasoningCard? ReasoningFor(string session) => Status == "ready" ? reasoning.For(session) : null;
     private static DesktopContract.FeatureRule ToolActivity => DesktopContract.Features[DesktopContract.Feature.Feature_tool_activity];
@@ -229,6 +365,7 @@ public sealed partial class DaemonContext
 
     public long CronRevision { get; private set; }
     public long HealthRevision { get; private set; }
+    public long InboxRevision { get; private set; }
     private readonly HashSet<(long, string)> pendingRoutines = [];
 
     public async Task<ManagementResult> RunRoutineAsync(string id, CancellationToken cancel)
@@ -316,6 +453,8 @@ public sealed partial class DaemonContext
                 if (showTools) events = events.Concat(ToolActivity.Events).Distinct().ToArray();
                 var showReasoning = Management.Availability(connection, DesktopContract.Method.Method_events_subscribe, ReasoningActivity) == ManagementAvailability.Available;
                 if (showReasoning) events = events.Concat(ReasoningActivity.Events).Distinct().ToArray();
+                var inboxEvents = DesktopInbox.Events(connection).ToHashSet(StringComparer.Ordinal);
+                events = events.Concat(inboxEvents).Distinct().ToArray();
                 if (events.Length > 0) await connection.SubscribeAsync(events, stop.Token);
                 if (connection.Allows("exec.approval.list") &&
                     events.Contains("exec.approval.requested") && events.Contains("exec.approval.resolved"))
@@ -349,12 +488,13 @@ public sealed partial class DaemonContext
                         if (showTools && ToolActivity.Events.Contains(item.Name) &&
                             item.Payload.String("session_id") is { } toolSession && histories.ContainsKey(toolSession))
                             changed |= tools.Apply(item.Name, item.Payload);
-                        if (showReasoning && item.Name == DesktopContract.Event.Event_chat &&
+                        if ((showReasoning || CanSteer(connection)) && item.Name == DesktopContract.Event.Event_chat &&
                             item.Payload.String("sessionKey") is { } chatSession && histories.ContainsKey(chatSession))
                             changed |= reasoning.ObserveChat(chatSession, item.Payload);
                         if (showReasoning && item.Name == DesktopContract.Event.Event_thinking_delta &&
                             item.Payload.String("session_key") is { } reasoningSession && histories.ContainsKey(reasoningSession))
                             changed |= reasoning.Apply(reasoningSession, item.Payload);
+                        if (inboxEvents.Contains(item.Name)) { InboxRevision++; changed = true; }
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
                         if (item.Name == "config.updated") { ConfigRevision++; changed = true; }
                         if (item.Name is "cron.tick" or "cron.result") { CronRevision++; changed = true; }

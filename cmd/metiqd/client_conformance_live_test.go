@@ -77,6 +77,10 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	captureRequested := os.Getenv("METIQ_DESKTOP_CAPTURE") != ""
 	pairingLive := os.Getenv("METIQ_CONNECTIONS_PAIRING_LIVE") == "1"
 	reasoningLive := os.Getenv("METIQ_W65_REASONING") == "1"
+	attachmentLive := os.Getenv("METIQ_W65_ATTACHMENTS") == "1"
+	controlsLive := os.Getenv("METIQ_W65_CONTROLS") == "1"
+	inboxLive := os.Getenv("METIQ_W65_INBOX") == "1"
+	steeringLive := os.Getenv("METIQ_W65_STEERING") == "1"
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (swift != "" || macApp != "") && r.Method == "GET" && r.URL.Path == "/fixture/release-model" {
 			releaseSSE()
@@ -87,16 +91,31 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+		type message struct {
+			Role    string
+			Content json.RawMessage
+		}
 		var req struct {
 			Stream   bool
-			Messages []struct{ Role string }
+			Model    string
+			Messages []message
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.Stream {
 			http.Error(w, "expected streaming fixture request", 400)
 			return
 		}
+		if controlsLive && req.Model != "desktop-override" {
+			http.Error(w, "session model override missing", http.StatusBadRequest)
+			return
+		}
+		if attachmentLive && !slices.ContainsFunc(req.Messages, func(m message) bool {
+			return m.Role == "user" && strings.Contains(string(m.Content), "data:image/png;base64,")
+		}) {
+			http.Error(w, "normalized inline image missing", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		if captureRequested && !slices.ContainsFunc(req.Messages, func(m struct{ Role string }) bool { return m.Role == "tool" }) {
+		if captureRequested && !slices.ContainsFunc(req.Messages, func(m message) bool { return m.Role == "tool" }) {
 			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"desktop-fixture-tool","type":"function","function":{"name":"my_identity","arguments":"{}"}},{"index":1,"id":"desktop-fixture-missing-tool","type":"function","function":{"name":"desktop_fixture_missing","arguments":"{}"}}]},"finish_reason":null}]}`+"\n\n")
 			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
 			return
@@ -166,6 +185,23 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}
 	cfg := liveHarnessConfigJSONWithApprovals(relay.URL(), "lmstudio/contract-test", filepath.Join(root, "workspace"), true, deviceID, nil, []string{"my_identity"})
 	cfg = strings.Replace(cfg, "http://localhost:1234/v1", provider.URL+"/v1", 1)
+	if steeringLive {
+		var config map[string]any
+		if err := json.Unmarshal([]byte(cfg), &config); err != nil {
+			t.Fatal(err)
+		}
+		extra, _ := config["extra"].(map[string]any)
+		if extra == nil {
+			extra = map[string]any{}
+			config["extra"] = extra
+		}
+		extra["gateway"] = map[string]any{"sessionControl": map[string]any{"steeringEnabled": true}}
+		data, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg = string(data)
+	}
 	if captureRequested {
 		// The common fixture's nil approval list serializes as [[]]. Use an
 		// empty list for the tool-enabled fixture; only my_identity is enabled.
@@ -285,7 +321,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		return
 	}
 	grants := []string{protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite, protocol.MethodScopeOperatorApprovals}
-	if capture != nil {
+	if capture != nil || inboxLive {
 		grants = append(grants, protocol.MethodScopeOperatorQuestions)
 	}
 	if capture != nil || pairingLive {
@@ -446,13 +482,58 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}}
 		flooded, floodedID = terminal.flood()
 	}
-	if capture != nil || reasoningLive {
+	if capture != nil || reasoningLive || steeringLive || attachmentLive || controlsLive {
 		call(issuer, "sessions.create", map[string]any{"key": "contract-live", "label": "Capture conversation"})
+	}
+	if controlsLive {
+		var catalog struct{ Models []struct{ ID string } }
+		if err := json.Unmarshal(call(issuer, "models.list", map[string]any{}), &catalog); err != nil || len(catalog.Models) == 0 {
+			t.Fatalf("model catalog unavailable: %v", err)
+		}
+		patch := map[string]any{"key": "contract-live", "meta": map[string]any{"model": "lmstudio/desktop-override", "thinking_level": "low"}}
+		if _, err := c.Call(ctx, "sessions.patch", setupParams(t, patch)); err == nil {
+			t.Fatal("non-admin patched session overrides")
+		}
+		var receipt struct {
+			OK      bool
+			Session struct{ Meta map[string]any }
+		}
+		if err := json.Unmarshal(call(issuer, "sessions.patch", patch), &receipt); err != nil || !receipt.OK ||
+			receipt.Session.Meta["model"] != "lmstudio/desktop-override" || receipt.Session.Meta["thinking_level"] != "low" {
+			t.Fatalf("session override not confirmed: %+v (%v)", receipt, err)
+		}
+		receipt.Session.Meta = nil
+		if err := json.Unmarshal(call(issuer, "sessions.get", map[string]any{"key": "contract-live"}), &receipt); err != nil ||
+			receipt.Session.Meta["model"] != "lmstudio/desktop-override" || receipt.Session.Meta["thinking_level"] != "low" {
+			t.Fatalf("session read did not project current overrides: %+v (%v)", receipt, err)
+		}
+	}
+	var observedTarget struct {
+		Target struct{ SessionID, RunID string }
+	}
+	if steeringLive {
+		call(c, "users.self", map[string]any{})
 	}
 	var accepted struct {
 		RunID string `json:"run_id"`
 	}
-	if err := json.Unmarshal(call(c, "agent", map[string]any{"session_id": "contract-live", "message": "Say contract ok"}), &accepted); err != nil || accepted.RunID == "" {
+	input := map[string]any{"session_id": "contract-live", "message": "Say contract ok"}
+	if attachmentLive {
+		var policy struct {
+			AgentAttachments struct {
+				MaxBytes, MaxCount int
+				MimeTypes          []string
+				InlineOnly         bool
+			}
+		}
+		if err := json.Unmarshal(call(c, "diagnostics.capabilities", map[string]any{}), &policy); err != nil ||
+			policy.AgentAttachments.MaxBytes != managedImageBytes || !policy.AgentAttachments.InlineOnly ||
+			!slices.Equal(policy.AgentAttachments.MimeTypes, []string{"image/png", "image/jpeg"}) {
+			t.Fatalf("missing attachment policy: %+v (%v)", policy, err)
+		}
+		input["attachments"] = []map[string]string{{"type": "image", "mime_type": "image/png", "base64": fixtureManagedPNG(t)}}
+	}
+	if err := json.Unmarshal(call(c, "agent", input), &accepted); err != nil || accepted.RunID == "" {
 		t.Fatal("agent did not accept run")
 	}
 	var preview metiqclient.ChatPreview
@@ -496,11 +577,29 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 					if capture != nil {
 						call(c, "chat.history", map[string]any{"sessionKey": "contract-live"})
 					}
+					if steeringLive && observedTarget.Target.RunID == "" {
+						raw := call(c, "sessions.steerTarget", map[string]any{"sessionKey": "contract-live"})
+						if err := json.Unmarshal(raw, &observedTarget); err != nil || observedTarget.Target.RunID != accepted.RunID || observedTarget.Target.SessionID == "" {
+							t.Fatalf("active steering target did not identify the observed run: %s (%v)", raw, err)
+						}
+					}
 					releaseSSE()
 				}
 			}
 		case <-ctx.Done():
 			t.Fatal("no chat terminal")
+		}
+	}
+	if steeringLive {
+		var receipt struct {
+			Status, Reason, RunID, InputID string
+			ReceiptPersisted               bool
+		}
+		raw := call(c, "sessions.steerActive", map[string]any{"sessionKey": "contract-live", "sessionId": observedTarget.Target.SessionID,
+			"runId": observedTarget.Target.RunID, "idempotencyKey": "late-desktop-steer", "message": "Do not start a successor"})
+		if err := json.Unmarshal(raw, &receipt); err != nil || receipt.Status != "rejected" || receipt.Reason != "stale_run" ||
+			receipt.RunID != accepted.RunID || receipt.InputID != "late-desktop-steer" || receipt.ReceiptPersisted {
+			t.Fatalf("steering race did not reject the finished target: %s (%v)", raw, err)
 		}
 	}
 	if reasoningLive && !reasoningSeen {
@@ -560,6 +659,53 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("no approval resolution")
+	}
+	if inboxLive {
+		topic := []string{"plugin.approval.requested", "plugin.approval.resolved", "question.requested", "question.resolved", "operator.input.requested", "operator.input.resolved"}
+		inbox, err := issuer.Subscribe(ctx, metiqclient.SubscriptionSpec{Events: topic})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer inbox.Close()
+		awaitInbox := func(event, id string) {
+			select {
+			case push := <-inbox.Events:
+				var row struct{ ID string }
+				if push.Name != event || json.Unmarshal(push.Payload, &row) != nil || row.ID != id {
+					t.Fatalf("wanted %s %s, got %s %s", event, id, push.Name, push.Payload)
+				}
+			case <-ctx.Done():
+				t.Fatalf("missing %s: %v", event, ctx.Err())
+			}
+		}
+		var plugin struct{ ID string }
+		if err := json.Unmarshal(call(issuer, "plugin.approval.request", map[string]any{"pluginId": "fixture", "action": "fixture.action", "reason": "Synthetic decision"}), &plugin); err != nil || plugin.ID == "" {
+			t.Fatalf("could not create plugin approval: %v", err)
+		}
+		awaitInbox("plugin.approval.requested", plugin.ID)
+		if listed := call(issuer, "plugin.approval.list", map[string]any{}); !strings.Contains(string(listed), plugin.ID) {
+			t.Fatal("missing pending plugin approval")
+		}
+		if _, err := c.Call(ctx, "plugin.approval.resolve", setupParams(t, map[string]any{"id": plugin.ID, "decision": "deny"})); err == nil {
+			t.Fatal("non-admin resolved plugin approval")
+		}
+		call(issuer, "plugin.approval.resolve", map[string]any{"id": plugin.ID, "decision": "deny"})
+		awaitInbox("plugin.approval.resolved", plugin.ID)
+		var question struct{ ID string }
+		prompt := map[string]any{"questions": []any{map[string]any{"questionId": "fixture", "header": "Fixture", "question": "Continue?", "options": []any{map[string]any{"label": "Yes"}, map[string]any{"label": "No"}}}}}
+		if err := json.Unmarshal(call(issuer, "question.request", prompt), &question); err != nil || question.ID == "" {
+			t.Fatalf("could not create question: %v", err)
+		}
+		awaitInbox("question.requested", question.ID)
+		if listed := call(c, "question.list", map[string]any{}); !strings.Contains(string(listed), question.ID) {
+			t.Fatal("missing pending question")
+		}
+		call(c, "question.resolve", map[string]any{"id": question.ID, "answers": map[string]any{"answers": map[string]any{"fixture": []string{"Yes"}}}})
+		awaitInbox("question.resolved", question.ID)
+		validate("OperatorInputListResult", call(c, "operator.input.list", map[string]any{}))
+		if _, err := c.Call(ctx, "operator.input.resolve", json.RawMessage(`{"id":"not-current","action":"accept"}`)); err == nil {
+			t.Fatal("operator input accepted an unknown ID")
+		}
 	}
 	validate("SessionsListResult", call(c, "sessions.list", map[string]any{"limit": 10}))
 	legacy := dial(metiqclient.Credentials{DeviceToken: string(token)}, grants, nil, [2]int{1, 3})

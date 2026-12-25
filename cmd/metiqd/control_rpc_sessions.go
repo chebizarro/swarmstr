@@ -389,12 +389,45 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
-		session, err := updateExistingSessionDoc(ctx, docsRepo, req.SessionID, "", func(session *state.SessionDoc) error {
-			session.Meta = mergeSessionMeta(session.Meta, req.Meta)
-			return nil
-		})
+		var model, thinking *string
+		if value, ok := req.Meta["model"].(string); ok {
+			model = &value
+		}
+		if value, ok := req.Meta["thinking_level"].(string); ok {
+			if value != "" && agent.NormalizeReasoningLevel(value) == "" {
+				return nostruntime.ControlRPCResult{}, true, fmt.Errorf("invalid request: unsupported thinking level")
+			}
+			thinking = &value
+		}
+		var session state.SessionDoc
+		if sessionStore != nil && (model != nil || thinking != nil) {
+			// The session journal is authoritative for runtime settings. Never write
+			// a second copy into the catalog, even for a mixed metadata patch.
+			if model != nil {
+				delete(req.Meta, "model")
+			}
+			if thinking != nil {
+				delete(req.Meta, "thinking_level")
+			}
+			if len(req.Meta) == 0 {
+				session, err = docsRepo.GetSession(ctx, req.SessionID)
+			}
+		}
+		if session.SessionID == "" && err == nil {
+			session, err = updateExistingSessionDoc(ctx, docsRepo, req.SessionID, "", func(session *state.SessionDoc) error {
+				session.Meta = mergeSessionMeta(session.Meta, req.Meta)
+				return nil
+			})
+		}
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if sessionStore != nil && (model != nil || thinking != nil) {
+			entry, setErr := sessionStore.SetChatOverrides(req.SessionID, model, thinking)
+			if setErr != nil {
+				return nostruntime.ControlRPCResult{}, true, setErr
+			}
+			session = projectChatOverrides(session, entry)
 		}
 		return nostruntime.ControlRPCResult{Result: map[string]any{"ok": true, "session": session}}, true, nil
 	case methods.MethodSessionsReset:

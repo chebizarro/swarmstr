@@ -54,6 +54,7 @@ extension GatewayConnection: OperatorConnection {}
     private(set) var connectionReads: [Read: JSONValue] = [:]
     private(set) var reading: Set<Read> = []
     private(set) var configRevision = 0
+    private(set) var inboxRevision = 0
     var configRestartPending = false
     private var restartPaused = false
     @ObservationIgnored private var outboxWork: Task<Void, Never>?
@@ -219,6 +220,7 @@ extension GatewayConnection: OperatorConnection {}
                     let features: [DesktopContract.Feature] = [
                         .feature_sessions, .feature_history, .feature_legacy_composer,
                         .feature_tool_activity, .feature_reasoning, .feature_approvals_read, .feature_questions_read,
+                        .feature_plugin_approvals, .feature_operator_input,
                         .feature_channels_live_status, .feature_sender_pairing, .feature_device_management, .feature_node_management,
                         .feature_routine_read, .feature_daemon_health, .feature_typed_settings_read
                     ]
@@ -453,6 +455,8 @@ extension GatewayConnection: OperatorConnection {}
         }
     }
 
+    func invalidateInbox() { inboxRevision += 1 }
+
     private func receive(_ event: GatewayEvent) {
         let name = DesktopContract.Event(rawValue: event.push.name)
         if let read = ConnectionsContract.invalidatedRead(name) { refresh(read); return }
@@ -465,7 +469,9 @@ extension GatewayConnection: OperatorConnection {}
             for session in Set(windows.values.compactMap { $0.value?.session }) { refreshHistory(session, invalidate: true) }
         case .event_exec_approval_requested, .event_exec_approval_resolved: refresh(.approvals)
         case .event_question_requested, .event_question_resolved: refresh(.questions)
-        case .event_chat, .event_tool_start, .event_tool_result:
+        case .event_plugin_approval_requested, .event_plugin_approval_resolved,
+             .event_operator_input_requested, .event_operator_input_resolved: invalidateInbox()
+        case .event_chat, .event_tool_start, .event_tool_progress, .event_tool_result, .event_tool_error, .event_thinking_delta:
             if event.push.name == "chat", let chat = try? ChatEvent(event.push),
                [.final, .error, .aborted].contains(chat.state) {
                 refreshOutbox()

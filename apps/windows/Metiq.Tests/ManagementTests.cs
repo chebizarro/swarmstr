@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using Metiq.App.Gateway;
 using Xunit;
 
 namespace Metiq.Tests;
@@ -33,6 +34,29 @@ public sealed class ManagementTests
     }
 
     [Theory]
+    [InlineData("targeted-steering", "sessions.steerActive")]
+    [InlineData("session-controls", "sessions.patch")]
+    [InlineData("attachments", "agent")]
+    [InlineData("plugin-approvals", "plugin.approval.resolve")]
+    [InlineData("operator-input", "operator.input.resolve")]
+    public async Task WorkspaceFeatureMatrix(string feature, string method)
+    {
+        var rule = DesktopContract.Features[feature];
+        var grant = new ManagementGrant(rule.MinimumDaemonBuild!, "operator", rule.AllScopes, rule.Methods);
+        var missing = new Fake(grant with { Methods = rule.Methods.Where(name => name != method).ToArray() }, rule.Events);
+        var unscoped = new Fake(grant with { Scopes = [] }, rule.Events);
+        Assert.Equal(ManagementAvailability.Unavailable, Management.Availability(missing, method, rule));
+        Assert.Equal(ManagementAvailability.Denied, Management.Availability(unscoped, method, rule));
+        Assert.Empty(missing.Calls);
+        Assert.Empty(unscoped.Calls);
+        var admitted = new Fake(grant, rule.Events);
+        Assert.Equal(ManagementAvailability.Available, Management.Availability(admitted, method, rule));
+        var denial = await Assert.ThrowsAsync<GatewayException>(() => admitted.CallAsync(method, new { }, CancellationToken.None));
+        Assert.Equal("The daemon denied access.", Management.ErrorText(denial));
+        Assert.Equal([method], admitted.Calls);
+    }
+
+    [Theory]
     [InlineData(ManagementOperation.Jobs, "wire", "cron.list", "", null, "0 0 * * * (disabled)")]
     [InlineData(ManagementOperation.History, "management", "cron.runs", "fixture-manual", null, "ok")]
     [InlineData(ManagementOperation.Artifacts, "handlers", "artifacts.list", "fixture.txt", null, "fixture.txt")]
@@ -54,6 +78,14 @@ public sealed class ManagementTests
             return;
         }
         Assert.Fail($"Missing W1.1 reply: {method}");
+    }
+
+    [Fact]
+    public void FinishedSteeringReceiptDoesNotAcceptTheDraft()
+    {
+        using var reply = JsonDocument.Parse("""{"inputId":"send","runId":"old","status":"rejected","reason":"stale_run","receiptPersisted":false}""");
+        Assert.False(DaemonContext.SteeringReceipt(reply.RootElement, "old", "send"));
+        Assert.Throws<GatewayException>(() => DaemonContext.SteeringReceipt(reply.RootElement, "successor", "send"));
     }
 
     [Fact]
