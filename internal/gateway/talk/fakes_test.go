@@ -51,6 +51,9 @@ type fakeVoiceProvider struct {
 	bridge      *fakeBridge
 }
 
+func (f *fakeVoiceProvider) RelayAudioFormats() (realtimevoice.AudioFormat, realtimevoice.AudioFormat) {
+	return realtimevoice.AudioFormat{Encoding: "pcm16", SampleRate: 16000, Channels: 1}, realtimevoice.AudioFormat{Encoding: "pcm16", SampleRate: 24000, Channels: 1}
+}
 func (f *fakeVoiceProvider) ID() string       { return f.id }
 func (f *fakeVoiceProvider) Name() string     { return f.id }
 func (f *fakeVoiceProvider) Configured() bool { return f.configured }
@@ -87,6 +90,7 @@ type fakeBridge struct {
 	audio       [][]byte
 	text        []string
 	interrupted int
+	committed   int
 	closed      bool
 	done        chan struct{}
 	cfg         realtimevoice.BridgeConfig
@@ -94,6 +98,7 @@ type fakeBridge struct {
 
 func (b *fakeBridge) SendAudio(d []byte) error { b.audio = append(b.audio, d); return nil }
 func (b *fakeBridge) SendText(t string) error  { b.text = append(b.text, t); return nil }
+func (b *fakeBridge) CommitInput() error       { b.committed++; return nil }
 func (b *fakeBridge) Interrupt() error         { b.interrupted++; return nil }
 func (b *fakeBridge) Close() error {
 	if !b.closed {
@@ -112,6 +117,9 @@ type fakeSTTProvider struct {
 	session    *fakeSTTSession
 }
 
+func (f *fakeSTTProvider) RelayAudioFormat() realtimestt.SessionConfig {
+	return realtimestt.SessionConfig{Encoding: "pcm16", SampleRate: 16000, Channels: 1}
+}
 func (f *fakeSTTProvider) ID() string       { return f.id }
 func (f *fakeSTTProvider) Name() string     { return f.id }
 func (f *fakeSTTProvider) Configured() bool { return f.configured }
@@ -121,12 +129,14 @@ func (f *fakeSTTProvider) CreateSession(ctx context.Context, cfg realtimestt.Ses
 }
 
 type fakeSTTSession struct {
-	audio  [][]byte
-	closed bool
-	done   chan struct{}
+	audio     [][]byte
+	committed int
+	closed    bool
+	done      chan struct{}
 }
 
 func (s *fakeSTTSession) SendAudio(d []byte) error { s.audio = append(s.audio, d); return nil }
+func (s *fakeSTTSession) CommitInput() error       { s.committed++; return nil }
 func (s *fakeSTTSession) Close() error {
 	if !s.closed {
 		s.closed = true

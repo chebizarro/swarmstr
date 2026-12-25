@@ -64,6 +64,8 @@ type session struct {
 	opMu           sync.Mutex
 	bridge         realtimevoice.Bridge
 	sttSess        realtimestt.Session
+	inputAudio     AudioDescriptor
+	outputAudio    AudioDescriptor
 }
 
 // SessionManager owns talk sessions keyed by the owning WS connection. Gateway
@@ -141,20 +143,9 @@ func (m *SessionManager) Create(ctx context.Context, in CreateInput) (map[string
 	if in.Transport == TransportManagedRoom {
 		sess.provider = in.Provider
 	} else {
-		switch in.Mode {
-		case ModeRealtime:
-			provider, err := m.resolveVoice(in.Provider)
-			if err != nil {
-				return nil, err
-			}
-			sess.provider = provider.ID()
-		case ModeTranscription, ModeSTTTTS:
-			provider, err := m.resolveSTT(in.Provider)
-			if err != nil {
-				return nil, err
-			}
-			sess.provider = provider.ID()
-		}
+		// A disconnect must not close the session between registration and binding.
+		sess.opMu.Lock()
+		defer sess.opMu.Unlock()
 	}
 
 	m.mu.Lock()
@@ -166,6 +157,10 @@ func (m *SessionManager) Create(ctx context.Context, in CreateInput) (map[string
 	if existing, ok := m.sessions[id]; ok && existing.connID != in.ConnID {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("talk session %q is owned by another connection", id)
+	}
+	if _, exists := m.sessions[id]; exists {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("talk session %q already exists", id)
 	}
 	sess.id = id
 	m.sessions[id] = sess
@@ -195,6 +190,9 @@ func (m *SessionManager) Create(ctx context.Context, in CreateInput) (map[string
 		"provider":  sess.provider,
 		"state":     string(sess.state),
 	}
+	if sess.transport == TransportGatewayRelay {
+		out["inputAudio"], out["outputAudio"] = sess.inputAudio, sess.outputAudio
+	}
 	if sess.room != nil {
 		out["roomId"] = sess.room.RoomID
 		out["roomUrl"] = sess.room.RoomURL
@@ -209,7 +207,14 @@ func (m *SessionManager) bind(ctx context.Context, sess *session, in CreateInput
 		if err != nil {
 			return err
 		}
+		i, o, ok := voiceFormats(provider)
+		if !ok {
+			return fmt.Errorf("%w: voice provider %q has no relay audio format", ErrUnavailable, provider.ID())
+		}
+		sess.provider, sess.inputAudio, sess.outputAudio = provider.ID(), i, o
 		bridge, err := provider.CreateBridge(ctx, realtimevoice.BridgeConfig{
+			InputFormat:  realtimevoice.AudioFormat{Encoding: i.Encoding, SampleRate: i.SampleRateHz, Channels: i.Channels},
+			OutputFormat: realtimevoice.AudioFormat{Encoding: o.Encoding, SampleRate: o.SampleRateHz, Channels: o.Channels},
 			Voice:        in.Voice,
 			Language:     in.Language,
 			SystemPrompt: in.SystemPrompt,
@@ -235,7 +240,13 @@ func (m *SessionManager) bind(ctx context.Context, sess *session, in CreateInput
 		if err != nil {
 			return err
 		}
+		i, ok := sttFormat(provider)
+		if !ok {
+			return fmt.Errorf("%w: transcription provider %q has no relay audio format", ErrUnavailable, provider.ID())
+		}
+		sess.provider, sess.inputAudio, sess.outputAudio = provider.ID(), i, AudioDescriptor{Encoding: "none"}
 		s, err := provider.CreateSession(ctx, realtimestt.SessionConfig{
+			Encoding: i.Encoding, SampleRate: i.SampleRateHz, Channels: i.Channels,
 			Language: in.Language,
 			OnTranscript: func(text string, isFinal bool) {
 				m.emit(sess.connID, EventTalkSessionTranscript, map[string]any{
@@ -262,11 +273,12 @@ func (m *SessionManager) resolveVoice(id string) (realtimevoice.Provider, error)
 		}
 		return p, nil
 	}
-	p, err := m.voice.Default()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	for _, p := range m.voice.List() {
+		if _, _, ok := voiceFormats(p); ok && p.Configured() {
+			return p, nil
+		}
 	}
-	return p, nil
+	return nil, fmt.Errorf("%w: no configured realtime voice provider with a relay audio format", ErrUnavailable)
 }
 
 func (m *SessionManager) resolveSTT(id string) (realtimestt.Provider, error) {
@@ -280,11 +292,12 @@ func (m *SessionManager) resolveSTT(id string) (realtimestt.Provider, error) {
 		}
 		return p, nil
 	}
-	p, err := m.stt.Default()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	for _, p := range m.stt.List() {
+		if _, ok := sttFormat(p); ok && p.Configured() {
+			return p, nil
+		}
 	}
-	return p, nil
+	return nil, fmt.Errorf("%w: no configured transcription provider with a relay audio format", ErrUnavailable)
 }
 
 // Join returns a participant token for a managed-room session.
@@ -348,15 +361,27 @@ func (m *SessionManager) EndTurn(connID, sessionID string) (map[string]any, erro
 	sess.state = stateProcessing
 	turn := sess.turnSeq
 	m.mu.Unlock()
+	var endErr error
 	if sess.transport == TransportManagedRoom {
-		if err := m.publishManagedRoomTurn(sess, ManagedRoomCommandTurnEnd, turn, nil); err != nil {
-			m.mu.Lock()
-			if sess.turnSeq == turn && sess.state == stateProcessing {
-				sess.state = stateListening
-			}
-			m.mu.Unlock()
-			return nil, err
+		endErr = m.publishManagedRoomTurn(sess, ManagedRoomCommandTurnEnd, turn, nil)
+	} else {
+		var transport any = sess.bridge
+		if sess.sttSess != nil {
+			transport = sess.sttSess
 		}
+		if provider, ok := transport.(interface{ CommitInput() error }); ok {
+			endErr = provider.CommitInput()
+		} else {
+			endErr = fmt.Errorf("%w: provider has no explicit audio commit", ErrUnsupported)
+		}
+	}
+	if endErr != nil {
+		m.mu.Lock()
+		if sess.turnSeq == turn && sess.state == stateProcessing {
+			sess.state = stateListening
+		}
+		m.mu.Unlock()
+		return nil, endErr
 	}
 	m.emitState(sess)
 	return map[string]any{"sessionId": sessionID, "turn": turn, "state": string(stateProcessing)}, nil

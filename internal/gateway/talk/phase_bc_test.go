@@ -8,10 +8,76 @@ import (
 	"testing"
 
 	"metiq/internal/autoreply"
+	"metiq/internal/realtimevoice"
 )
 
 func newSteering() *autoreply.SteeringMailboxRegistry {
 	return autoreply.NewSteeringMailboxRegistry(10, autoreply.QueueDropSummarize)
+}
+
+func TestTalkCatalogListsRegisteredProviders(t *testing.T) {
+	voice := voiceRegistryWith(&fakeVoiceProvider{id: "voice", configured: true})
+	if err := voice.Register(realtimevoice.NewPluginProvider("no-format", nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	stt := sttRegistryWith(&fakeSTTProvider{id: "stt", configured: false})
+	m := NewSessionManager(voice, stt, nil, nil)
+	r, s := m.RelayProviders()
+	cat := BuildCatalog(CatalogInput{Realtime: r, Transcription: s})
+	for _, want := range []struct {
+		section, id string
+		ready       bool
+	}{{"realtime", "voice", true}, {"transcription", "stt", false}} {
+		section := cat[want.section].(map[string]any)
+		rows := section["providers"].([]ProviderInfo)
+		if len(rows) != 1 || rows[0].ID != want.id || section["ready"] != want.ready {
+			t.Fatalf("%s: %+v", want.section, section)
+		}
+	}
+	if _, err := m.Create(context.Background(), CreateInput{ConnID: "conn", Mode: ModeRealtime, Transport: TransportGatewayRelay, Provider: "no-format"}); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("undeclared provider: %v", err)
+	}
+}
+
+func TestTalkSessionDeclaresAudioFormat(t *testing.T) {
+	voice := &fakeVoiceProvider{id: "voice", configured: true}
+	stt := &fakeSTTProvider{id: "stt", configured: true}
+	m := NewSessionManager(voiceRegistryWith(voice), sttRegistryWith(stt), nil, nil)
+	defer m.CloseConnection("conn")
+	for _, want := range []struct {
+		mode   string
+		output AudioDescriptor
+	}{
+		{ModeRealtime, AudioDescriptor{Encoding: "pcm16", SampleRateHz: 24000, Channels: 1}},
+		{ModeTranscription, AudioDescriptor{Encoding: "none"}},
+	} {
+		out, err := m.Create(context.Background(), CreateInput{ConnID: "conn", Mode: want.mode, Transport: TransportGatewayRelay})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out["inputAudio"] != (AudioDescriptor{Encoding: "pcm16", SampleRateHz: 16000, Channels: 1}) || out["outputAudio"] != want.output {
+			t.Fatalf("formats=%+v", out)
+		}
+		id := out["sessionId"].(string)
+		if _, err := m.StartTurn("conn", id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.AppendAudio("conn", id, "AAA="); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.EndTurn("conn", id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.EndTurn("conn", id); err == nil {
+			t.Fatal("duplicate endTurn accepted")
+		}
+	}
+	if voice.bridge.committed != 1 || stt.session.committed != 1 {
+		t.Fatal("provider input was not committed exactly once per turn")
+	}
+	if voice.bridge.cfg.InputFormat.SampleRate != 16000 || voice.bridge.cfg.OutputFormat.SampleRate != 24000 {
+		t.Fatalf("bridge config=%+v", voice.bridge.cfg)
+	}
 }
 
 func TestSessionRealtimeLifecycle(t *testing.T) {

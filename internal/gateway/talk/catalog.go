@@ -1,5 +1,74 @@
 package talk
 
+import (
+	"metiq/internal/realtimestt"
+	"metiq/internal/realtimevoice"
+)
+
+// AudioDescriptor describes raw audio at the gateway boundary. Transcription
+// has no playback stream and advertises encoding "none" for output.
+type AudioDescriptor struct {
+	Encoding     string `json:"encoding"`
+	SampleRateHz int    `json:"sampleRateHz"`
+	Channels     int    `json:"channels"`
+}
+
+func validAudio(a AudioDescriptor) bool {
+	return a.Encoding != "" && a.Encoding != "none" && a.SampleRateHz > 0 && a.Channels > 0
+}
+
+func voiceFormats(p realtimevoice.Provider) (in, out AudioDescriptor, ok bool) {
+	if p, ok := p.(interface {
+		RelayAudioFormats() (realtimevoice.AudioFormat, realtimevoice.AudioFormat)
+	}); ok {
+		i, o := p.RelayAudioFormats()
+		in = AudioDescriptor{i.Encoding, i.SampleRate, i.Channels}
+		out = AudioDescriptor{o.Encoding, o.SampleRate, o.Channels}
+	}
+	return in, out, validAudio(in) && validAudio(out)
+}
+
+func sttFormat(p realtimestt.Provider) (in AudioDescriptor, ok bool) {
+	if p, ok := p.(interface {
+		RelayAudioFormat() realtimestt.SessionConfig
+	}); ok {
+		i := p.RelayAudioFormat()
+		in = AudioDescriptor{i.Encoding, i.SampleRate, i.Channels}
+	}
+	return in, validAudio(in)
+}
+
+// RelayProviders lists only providers with a declared native relay format.
+func (m *SessionManager) RelayProviders() (realtime, transcription []ProviderInfo) {
+	if m == nil {
+		return nil, nil
+	}
+	if m.voice != nil {
+		for _, p := range m.voice.List() {
+			if _, _, ok := voiceFormats(p); ok {
+				realtime = append(realtime, ProviderInfo{p.ID(), p.Name(), p.Configured()})
+			}
+		}
+	}
+	if m.stt != nil {
+		for _, p := range m.stt.List() {
+			if _, ok := sttFormat(p); ok {
+				transcription = append(transcription, ProviderInfo{p.ID(), p.Name(), p.Configured()})
+			}
+		}
+	}
+	return realtime, transcription
+}
+
+func providerReady(providers []ProviderInfo) bool {
+	for _, p := range providers {
+		if p.Configured {
+			return true
+		}
+	}
+	return false
+}
+
 // Talk session modes advertised by talk.catalog. Both gateway-relay and an
 // optionally configured managed-room transport use these pipelines.
 var catalogModes = []string{"realtime", "transcription", "stt-tts"}
@@ -72,11 +141,11 @@ func BuildCatalog(in CatalogInput) map[string]any {
 			"active":    in.ActiveSpeech,
 		},
 		"transcription": map[string]any{
-			"ready":     len(in.Transcription) > 0,
+			"ready":     providerReady(in.Transcription),
 			"providers": providerList(in.Transcription),
 		},
 		"realtime": map[string]any{
-			"ready":     len(in.Realtime) > 0,
+			"ready":     providerReady(in.Realtime),
 			"providers": providerList(in.Realtime),
 		},
 	}

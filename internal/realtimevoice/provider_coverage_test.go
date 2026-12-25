@@ -94,9 +94,9 @@ func TestRealtimeVoiceProviderFallbacksAndHelpers(t *testing.T) {
 }
 
 func TestRealtimeVoiceWebSocketProviderOpenAI(t *testing.T) {
-	messages := make(chan map[string]any, 4)
+	messages := make(chan map[string]any, 7)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer key" || r.Header.Get("OpenAI-Beta") != "realtime=v1" {
+		if r.Header.Get("Authorization") != "Bearer key" || r.Header.Get("OpenAI-Beta") != "" {
 			t.Fatalf("unexpected headers: %v", r.Header)
 		}
 		if r.URL.Query().Get("model") != "test-model" {
@@ -107,9 +107,9 @@ func TestRealtimeVoiceWebSocketProviderOpenAI(t *testing.T) {
 			t.Fatalf("upgrade: %v", err)
 		}
 		defer conn.Close()
-		_ = conn.WriteJSON(map[string]any{"type": "response.audio.delta", "delta": base64.StdEncoding.EncodeToString([]byte("pcm"))})
+		_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "delta": base64.StdEncoding.EncodeToString([]byte("pcm"))})
 		_ = conn.WriteJSON(map[string]any{"transcript": "hello", "role": "assistant"})
-		for i := 0; i < 4; i++ {
+		for i := 0; i < 7; i++ {
 			var msg map[string]any
 			if err := conn.ReadJSON(&msg); err != nil {
 				return
@@ -130,6 +130,9 @@ func TestRealtimeVoiceWebSocketProviderOpenAI(t *testing.T) {
 	}
 	if err := bridge.SendAudio([]byte("audio")); err != nil {
 		t.Fatalf("SendAudio: %v", err)
+	}
+	if err := bridge.(interface{ CommitInput() error }).CommitInput(); err != nil {
+		t.Fatal(err)
 	}
 	if err := bridge.SendText("hi"); err != nil {
 		t.Fatalf("SendText: %v", err)
@@ -153,8 +156,16 @@ func TestRealtimeVoiceWebSocketProviderOpenAI(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for transcript")
 	}
-	if m := <-messages; m["type"] != "input_audio_buffer.append" {
-		t.Fatalf("first message = %+v", m)
+	deadline := time.After(time.Second)
+	for _, want := range []string{"session.update", "input_audio_buffer.append", "input_audio_buffer.commit", "response.create", "conversation.item.create", "response.create", "response.cancel"} {
+		select {
+		case m := <-messages:
+			if m["type"] != want {
+				t.Fatalf("want %s, got %+v", want, m)
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for %s", want)
+		}
 	}
 	_ = bridge.Close()
 	<-bridge.Done()

@@ -84,12 +84,12 @@ func (h controlRPCHandler) handleTalkRPC(ctx context.Context, in nostruntime.Con
 		if h.deps.ops != nil {
 			_, active = h.deps.ops.TTSStatus()
 		}
-		// Transcription/realtime registries are unwired: honest empty inventory.
+		realtime, transcription := h.deps.talkSessions.RelayProviders()
 		cat := talkpkg.BuildCatalog(talkpkg.CatalogInput{
 			SpeechProviders: speech,
 			ActiveSpeech:    active,
-			Transcription:   nil,
-			Realtime:        nil,
+			Transcription:   transcription,
+			Realtime:        realtime,
 			BrowserRealtime: false,
 		})
 		return nostruntime.ControlRPCResult{Result: cat}, true, nil

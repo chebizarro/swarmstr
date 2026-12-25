@@ -24,6 +24,23 @@ reports `attached: false, owner: "detached"`; an admin may attach or close it.
 An attached PTY retains the previous takeover and ownership rules. There is
 no detach timeout. Shutdown and shell exit still terminate the session.
 
+## Talk relay
+
+`talk.catalog` lists the registered gateway-relay providers that declare a
+usable audio format. `configured` reports daemon setup, not a live provider
+health check. `talk.session.create` with `transport: "gateway-relay"` returns
+`inputAudio` and `outputAudio`, each with `encoding`, `sampleRateHz`, and
+`channels`. `pcm16` is signed little-endian PCM. Transcription-only transport
+returns `outputAudio: {encoding: "none", sampleRateHz: 0, channels: 0}`.
+Providers with no declared format are not offered; do not assume a default
+format. Managed-room results are unchanged.
+
+Start an explicit turn before streaming microphone input. `talk.session.endTurn`
+requests commit on the provider bridge; success means the bridge sent the
+request, not that transcription or playback has completed. Treat a provider
+transport failure as an interrupted turn rather than silently replaying audio.
+Use a dedicated connection; disconnect closes the talk session.
+
 ## Handshake, trust, and framing
 
 A connection starts with `event(connect.challenge)` containing `nonce` and
