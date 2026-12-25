@@ -31,7 +31,7 @@ if [[ ${5:-} != --cli-only ]]; then
   cmake --install "$work/nostrc-build"
   export PKG_CONFIG_PATH="$work/nostrc-stage/lib/pkgconfig"
   meson setup "$work/gtk" "$root/apps/linux" --prefix=/usr --buildtype=release \
-    --default-library=static -Ddesktop=enabled -Drelay_chat=enabled -Dtalk_audio=enabled
+    --default-library=static -Ddesktop=enabled -Drelay_chat=enabled -Dtalk_audio=enabled -Dwake_word=enabled
   meson compile -C "$work/gtk"
   mkdir -- "$work/home"
   HOME="$work/home" XDG_CONFIG_HOME="$work/home/config" XDG_DATA_HOME="$work/home/data" \
@@ -61,6 +61,12 @@ if [[ ${5:-} != --cli-only ]]; then
   # Grotto panels are linked statically for the signer; Meson installs their notice.
   install -Dm644 "$work/installed/usr/share/doc/metiq-desktop/grotto-panels-LICENSE" \
     "$desktop/usr/share/doc/metiq-desktop/grotto-panels-LICENSE"
+
+  mkdir -p "$desktop/usr/libexec"
+  cp -a "$work/installed/usr/libexec/metiq-wake" "$desktop/usr/libexec/"
+  for notice in LICENSE MODEL-LICENSE; do
+    install -Dm644 "$desktop/usr/libexec/metiq-wake/$notice" "$desktop/usr/share/doc/metiq-desktop/wake-$notice"
+  done
 
 fi
 cli="$work/metiq"

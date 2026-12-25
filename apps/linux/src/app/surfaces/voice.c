@@ -393,6 +393,7 @@ static void unmapped(GtkWidget *window G_GNUC_UNUSED, Voice *v)
     if (g_object_get_data(G_OBJECT(v->app), "active-talk") == v)
         g_object_set_data(G_OBJECT(v->app), "active-talk", NULL);
     disconnect(v, NULL);
+    g_action_group_activate_action(G_ACTION_GROUP(v->app), "wake-talk-state", NULL);
 }
 
 void talk_global_ptt(gboolean pressed, gpointer app)
@@ -431,6 +432,7 @@ void talk_present(GApplication *app, GtkWindow *parent, const json_t *profile, M
     v->app = app;
     if (g_object_get_data(G_OBJECT(app), "active-talk")) { free_voice(v); return; }
     g_object_set_data(G_OBJECT(app), "active-talk", v);
+    g_action_group_activate_action(G_ACTION_GROUP(app), "wake-talk-state", NULL);
     v->window = GTK_WINDOW(gtk_window_new());
     gtk_window_set_title(v->window, "Talk");
     gtk_window_set_transient_for(v->window, parent);

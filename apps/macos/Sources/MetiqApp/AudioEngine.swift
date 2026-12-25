@@ -6,6 +6,8 @@ struct TalkPCM: Equatable {
     let rate: Int
     let channels: Int
 
+    init(rate: Int, channels: Int) { self.rate = rate; self.channels = channels }
+
     init(_ descriptor: JSONValue?) throws {
         guard descriptor?["encoding"]?.string == "pcm16",
               let rate = descriptor?["sampleRateHz"]?.integer, (8000...96000).contains(rate),

@@ -9,5 +9,6 @@ gboolean app_os_route(GVariant *, const char **profile, const char **section, co
 AppOSIntegration *app_os_new(GApplication *, AppOSRestore, gpointer);
 void app_os_free(AppOSIntegration *);
 gboolean app_os_has_tray(AppOSIntegration *);
+void app_os_wake_listening(AppOSIntegration *, gboolean);
 void app_os_update(AppOSIntegration *, AppController *, const char *profile, AppChange,
                    gboolean foreground, gboolean read_failed);

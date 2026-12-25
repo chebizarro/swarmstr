@@ -14,7 +14,8 @@
     <array><dict><key>CFBundleURLName</key><string>org.metiq.desktop.open</string>
     <key>CFBundleURLSchemes</key><array><string>metiq</string></array></dict></array>
     <key>LSUIElement</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>Metiq uses the microphone only when you start Talk and sends audio to the selected daemon during your turn.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Metiq uses the microphone for Talk and, if enabled, for on-device wake word detection. Talk sends audio to the selected daemon during your turn.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Metiq uses on-device speech recognition to detect Hey Metiq. It does not share wake word audio or transcripts.</string>
     <key>NSAppTransportSecurity</key>
     <dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>

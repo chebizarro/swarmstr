@@ -90,11 +90,21 @@ struct MainWindow: View {
             ToolbarItem { Button("Command Palette", systemImage: "magnifyingglass") { palette = true }.keyboardShortcut("k") }
             ToolbarItem { Button("Quick Entry", systemImage: "square.and.pencil") { quickDraft = workspace.context }
                 .keyboardShortcut("j", modifiers: [.command, .shift]).disabled(workspace.context?.fence == nil) }
+            if integration?.wake.listening == true {
+                ToolbarItem { Label("Listening for Hey Metiq", systemImage: "mic.fill") }
+            }
             ToolbarItem { SettingsLink { Label("App Settings", systemImage: "gearshape") } }
         }
         .onChange(of: store.profileID, initial: true) {
             // An existing window never follows another window's profile selection.
             if workspace.context == nil { workspace.bind(store.selectedContext) }
+        }
+        .onChange(of: integration?.wakeRevision, initial: true) {
+            if let id = integration?.takeWakeTarget(), let context = store.contexts[id] {
+                workspace.bind(context)
+                if workspace.destination.section != .route_chat { workspace.navigate(.init(.route_chat)) }
+                linkNotice = nil
+            }
         }
         .onChange(of: integration?.revision, initial: true) {
             if integration?.takeQuickEntry() == true {
@@ -221,6 +231,9 @@ struct MainWindow: View {
             Divider()
             if let session = workspace.session {
                 Conversation(store: workspace, session: session).id(workspace.epoch)
+            } else if context.talk.open || !context.talk.message.isEmpty {
+                TalkControls(talk: context.talk, available: context.availability(.feature_talk_relay) == .available)
+                    .padding()
             } else if context.phase != .connected {
                 ContentUnavailableView(context.phase.rawValue, systemImage: "personalhotspot.slash")
             } else if workspace.allows(.feature_history) {

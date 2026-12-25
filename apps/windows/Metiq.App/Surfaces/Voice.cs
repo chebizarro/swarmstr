@@ -243,16 +243,18 @@ internal sealed partial class Shell
             if (!toggle.Held && args.WindowActivationState == WindowActivationState.Deactivated) await SetPressed(false);
         }
         app.ActiveTalkToggle = () => device is null ? Task.CompletedTask : toggle.Press(pressed, SetPressed);
+        app.RefreshWakeTarget();
         Window.Activated += WindowActivation;
         context.Changed += Changed;
         try { await ShowEntryDialog(dialog); }
         finally
         {
-            app.ActiveTalkToggle = null;
             context.Changed -= Changed;
             Window.Activated -= WindowActivation;
             dialogLife.Cancel();
             if (driver is not null) await driver;
+            app.ActiveTalkToggle = null;
+            app.RefreshWakeTarget();
         }
     }
 }

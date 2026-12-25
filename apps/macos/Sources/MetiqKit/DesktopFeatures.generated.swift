@@ -994,7 +994,7 @@ public enum DesktopContract {
         .feature_user_roles: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w74",
             methods: [.method_users_list, .method_users_setRole, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
-        .feature_wake_word: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_wake_word: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w911",
             methods: [.method_wake, ], events: [], allScopes: ["operator.write", ],
             platformExceptions: [:]),
         .feature_web_component_engine: .init(route: .route_diagnostics, grantPredicate: "local", offlineMode: "local", status: "local", minimumDaemonBuild: nil,

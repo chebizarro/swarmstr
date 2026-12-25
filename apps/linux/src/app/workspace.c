@@ -13,6 +13,7 @@
 #include "surfaces/inbox-extras.h"
 #include "surfaces/workspace.h"
 #include "surfaces/voice.h"
+#include "surfaces/wake-word.h"
 #include "surfaces/review.h"
 #include "webview-host.h"
 #include "desktop-features.generated.h"
@@ -30,6 +31,8 @@ struct WorkspaceWindow {
     json_t *profile;        /* context binding, borrowed */
     GtkBuilder *ui;
     GtkWindow *window;
+    WakeCapture *wake;
+    gboolean wake_enabled;
     GtkWidget *connections, *terminal, *workspace_tabs, *worktrees, *changes, *capabilities, *tenancy, *agent_picker, *agent_expander, *approval_inbox;
     GtkStringList *sessions, *timeline;
     guint64 timeline_epoch;
@@ -143,6 +146,63 @@ static gboolean allows(WorkspaceWindow *w, const char *feature)
         if (!strcmp(metiq_desktop_features[i].id, feature))
             return feature_available(controller(w), &metiq_desktop_features[i]);
     return FALSE;
+}
+
+static void wake_refresh(WorkspaceWindow *w)
+{
+    GApplication *app = G_APPLICATION(w->desktop->app);
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(w->window));
+    gboolean visible = gtk_widget_get_mapped(GTK_WIDGET(w->window)) && GDK_IS_TOPLEVEL(surface) &&
+        !(gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED);
+    gboolean ready = !w->desktop->quitting && (visible || app_os_has_tray(w->desktop->os)) && !g_object_get_data(G_OBJECT(app), "active-talk") &&
+        allows(w, METIQ_DESKTOP_FEATURE_wake_word) && allows(w, METIQ_DESKTOP_FEATURE_talk_relay);
+    AppFence fence = ready ? window_fence(w) : (AppFence){0};
+    wake_capture_target(w->wake, ready ? controller(w) : NULL, fence.owner, fence.generation);
+}
+
+static void wake_visibility(GtkWidget *widget G_GNUC_UNUSED, WorkspaceWindow *w) { wake_refresh(w); }
+
+static void wake_toplevel_state(GdkToplevel *surface G_GNUC_UNUSED, GParamSpec *ps G_GNUC_UNUSED, GtkWindow *window)
+{
+    WorkspaceWindow *w = g_object_get_data(G_OBJECT(window), "metiq-workspace");
+    if (w) wake_refresh(w);
+}
+
+static void wake_realized(GtkWidget *widget, WorkspaceWindow *w)
+{
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
+    if (GDK_IS_TOPLEVEL(surface))
+        g_signal_connect_object(surface, "notify::state", G_CALLBACK(wake_toplevel_state), w->window, 0);
+}
+
+static void wake_state(gboolean listening, gpointer data)
+{
+    WorkspaceWindow *w = data;
+    gtk_widget_set_visible(UI(w, "wake_indicator"), listening);
+    app_os_wake_listening(w->desktop->os, listening);
+    app_os_update(w->desktop->os, controller(w), app_string(w->profile, "id"), APP_STATE,
+                  gtk_window_is_active(w->window), FALSE);
+}
+
+static void wake_reply(SurfaceStatus status, const json_t *reply, gpointer data)
+{
+    GtkWindow *window = data;
+    WorkspaceWindow *w = g_object_get_data(G_OBJECT(window), "metiq-workspace");
+    if (w && status != SURFACE_STALE && (status != SURFACE_OK || !json_is_true(json_object_get(reply, "woken"))))
+        toast(w, "The daemon did not confirm wake.");
+    g_object_unref(window);
+}
+
+static void wake_activate(gpointer data)
+{
+    WorkspaceWindow *w = data;
+    if (!allows(w, METIQ_DESKTOP_FEATURE_wake_word) || !allows(w, METIQ_DESKTOP_FEATURE_talk_relay) ||
+        !w->profile || !w->desktop->vault || w->desktop->quitting) return;
+    g_autoptr(json_t) params = json_pack("{s:s,s:s}", "source", "voice", "text", "Desktop wake word");
+    app_surface_call(controller(w), app_surface_feature(METIQ_DESKTOP_FEATURE_wake_word), "wake",
+                     params, wake_reply, g_object_ref(w->window));
+    gtk_window_present(w->window);
+    talk_present(G_APPLICATION(w->desktop->app), w->window, w->profile, w->desktop->vault);
 }
 
 static void open_talk(GtkButton *button G_GNUC_UNUSED, WorkspaceWindow *w)
@@ -1684,6 +1744,23 @@ static void offline_setting(AdwSwitchRow *row, GParamSpec *pspec G_GNUC_UNUSED, 
 
 #include "workspace-entry.inc"
 
+static void wake_setting(AdwSwitchRow *row, GParamSpec *pspec G_GNUC_UNUSED, WorkspaceWindow *w)
+{
+    gboolean enabled = adw_switch_row_get_active(row);
+    if (enabled == w->wake_enabled) return;
+    if (!(g_application_get_flags(G_APPLICATION(w->desktop->app)) & G_APPLICATION_NON_UNIQUE)) {
+        g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "metiq", NULL);
+        g_autofree char *path = g_build_filename(dir, "desktop-wake-word", NULL);
+        if (g_mkdir_with_parents(dir, 0700) ||
+            !g_file_set_contents_full(path, enabled ? "1" : "0", 1, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL)) {
+            toast(w, "Could not save the wake word preference.");
+            if (enabled) { adw_switch_row_set_active(row, FALSE); return; }
+        }
+    }
+    w->wake_enabled = enabled;
+    wake_capture_enable(w->wake, enabled);
+}
+
 static void settings(WorkspaceWindow *w)
 {
     AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG(adw_preferences_dialog_new());
@@ -1735,6 +1812,19 @@ static void settings(WorkspaceWindow *w)
         adw_preferences_group_add(entry, GTK_WIDGET(row));
         adw_preferences_page_add(page, entry);
     }
+    AdwPreferencesGroup *wake = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    adw_preferences_group_set_title(wake, "Wake Word");
+    AdwSwitchRow *wake_row = ADW_SWITCH_ROW(adw_switch_row_new());
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(wake_row), "_Listen for Hey Metiq");
+    adw_preferences_row_set_use_underline(ADW_PREFERENCES_ROW(wake_row), TRUE);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(wake_row), wake_capture_available() ?
+        "Uses the microphone on this device. Opens Talk for the selected daemon and pauses when locked." :
+        "The local detector or microphone capture is unavailable.");
+    adw_switch_row_set_active(wake_row, w->wake_enabled);
+    gtk_widget_set_sensitive(GTK_WIDGET(wake_row), w->wake_enabled || wake_capture_available());
+    g_signal_connect(wake_row, "notify::active", G_CALLBACK(wake_setting), w);
+    adw_preferences_group_add(wake, GTK_WIDGET(wake_row));
+    adw_preferences_page_add(page, wake);
     if (w->desktop->talk_shortcut) {
         AdwPreferencesGroup *talk = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
         adw_preferences_group_set_title(talk, "Talk");
@@ -1767,6 +1857,7 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
     if (which == APP_STATE || which == APP_SESSIONS || which == APP_HISTORY || which == APP_CHAT || which == APP_APPROVALS)
         app_os_update(w->desktop->os, c, app_string(w->profile, "id"), which,
                       gtk_window_is_active(w->window), detail != NULL && which == APP_APPROVALS);
+    if (which == APP_STATE) wake_refresh(w);
     if (which == APP_STATE) pending_edit_close(GTK_WIDGET(w->window));
     if (which == APP_STATE || which == APP_PENDING_EDITS) {
         adw_banner_set_revealed(ADW_BANNER(UI(w, "pending_edits_banner")),
@@ -1876,6 +1967,7 @@ static void quit(WorkspaceWindow *w)
 {
     if (w->desktop->quitting) return;
     w->desktop->quitting = TRUE;
+    wake_refresh(w);
 #ifdef METIQ_HAVE_SIGNER
     app_signer_on_idle(w->window, signer_idle, w);
     app_signer_reset(w->window);
@@ -1911,6 +2003,7 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
     WorkspaceWindow *w = desktop->workspace;
     if (desktop->quitting) return;
     const char *name = g_action_get_name(G_ACTION(action));
+    if (!strcmp(name, "wake-talk-state")) { if (w) wake_refresh(w); return; }
     if (!w && !strcmp(name, "notification-route")) { workspace_open(desktop); w = desktop->workspace; }
     if (!w) return;
     if (g_object_get_data(G_OBJECT(w->window), "deleting-device") && strcmp(name, "quit") && strcmp(name, "close")) {
@@ -2084,6 +2177,18 @@ void workspace_open(Desktop *desktop)
     g_object_set_data(G_OBJECT(w->window), "metiq-workspace", w);
     gtk_window_set_application(w->window, GTK_APPLICATION(app));
     g_signal_connect(w->window, "close-request", G_CALLBACK(close_window), w);
+    g_signal_connect(w->window, "realize", G_CALLBACK(wake_realized), w);
+    g_signal_connect(w->window, "map", G_CALLBACK(wake_visibility), w);
+    g_signal_connect(w->window, "unmap", G_CALLBACK(wake_visibility), w);
+    w->wake = wake_capture_new(wake_state, wake_activate, w);
+#ifndef METIQ_SMOKE
+    if (!(g_application_get_flags(app) & G_APPLICATION_NON_UNIQUE)) {
+        g_autofree char *path = g_build_filename(g_get_user_config_dir(), "metiq", "desktop-wake-word", NULL);
+        g_autofree char *value = NULL;
+        w->wake_enabled = g_file_get_contents(path, &value, NULL, NULL) && !g_strcmp0(value, "1");
+        if (w->wake_enabled) wake_capture_enable(w->wake, TRUE);
+    }
+#endif
     w->desktop->rows = g_ptr_array_new_with_free_func((GDestroyNotify)json_decref);
     w->sessions = gtk_string_list_new(NULL);
     w->selection = gtk_single_selection_new(G_LIST_MODEL(g_object_ref(w->sessions)));
@@ -2171,6 +2276,8 @@ void workspace_free(WorkspaceWindow *w)
 {
     if (!w) return;
     terminal_workspace_stop(w->terminal);
+    g_signal_handlers_disconnect_by_func(w->window, G_CALLBACK(wake_visibility), w);
+    g_clear_pointer(&w->wake, wake_capture_free);
     g_object_set_data(G_OBJECT(w->window), "metiq-workspace", NULL);
     gtk_window_destroy(w->window);
     g_clear_object(&w->ui);
@@ -2189,7 +2296,7 @@ void workspace_install_actions(Desktop *desktop)
 {
     AdwApplication *app = desktop->app;
     const GActionEntry actions[] = {
-        ACTION("palette", NULL), ACTION("hotkey-status", "s"),
+        ACTION("wake-talk-state", NULL), ACTION("palette", NULL), ACTION("hotkey-status", "s"),
         ACTION("os-open", NULL), ACTION("os-quick-entry", NULL), ACTION("os-service-status", NULL),
         ACTION("notification-route", "(sss)"), ACTION("add", NULL), ACTION("pair", NULL), ACTION("profile", "s"), ACTION("reconnect", NULL),
         ACTION("disconnect", NULL), ACTION("new", NULL), ACTION("send", NULL), ACTION("steer", NULL), ACTION("attach", NULL), ACTION("chat-controls", NULL), ACTION("stop", NULL), ACTION("close", NULL),

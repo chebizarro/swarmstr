@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [.library(name: "MetiqKit", targets: ["MetiqKit"]), .library(name: "MetiqNode", targets: ["MetiqNode"])],
     dependencies: [
+        .package(path: "Packages/WakeSpotter"),
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.21.0"),
         .package(url: "https://github.com/sqlcipher/GRDB.swift", exact: "7.12.1"),
         .package(url: "https://github.com/sqlcipher/SQLCipher.swift", exact: "4.14.0"),
@@ -20,7 +21,7 @@ let package = Package(
         .testTarget(name: "MetiqIdentityTests", dependencies: ["MetiqIdentity"]),
         .target(name: "MetiqKit", dependencies: ["MetiqIdentity"], exclude: ["RelayChat/README.md"]),
         .executableTarget(name: "MetiqApp", dependencies: [
-            "MetiqKit", "MetiqIdentity", .product(name: "SwiftTerm", package: "SwiftTerm"),
+            "MetiqKit", "MetiqIdentity", .product(name: "WakeSpotter", package: "WakeSpotter"), .product(name: "SwiftTerm", package: "SwiftTerm"),
             .product(name: "GRDB", package: "GRDB.swift"),
             .product(name: "SQLCipher", package: "SQLCipher.swift"),
         ]),

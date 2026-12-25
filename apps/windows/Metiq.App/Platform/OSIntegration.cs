@@ -26,6 +26,11 @@ internal sealed class OSIntegration : IDisposable
     private readonly bool trayEnabled, subclassInstalled;
     private readonly Action? quickEntry, talkToggle;
     private bool hotkeyRegistered, talkRegistered;
+    private readonly bool sessionRegistered;
+    private readonly Action<bool>? sessionLock;
+    private bool listening, lastActive;
+    private string lastStatus = "disconnected";
+    private int lastPending;
     private const int TalkId = 0x4d55;
     private const int QuickEntryId = 0x4d54;
     internal string HotkeyStatus { get; private set; } = QuickEntryHotkey.Off;
@@ -39,7 +44,7 @@ internal sealed class OSIntegration : IDisposable
     private const string RunValue = "MetiqDesktop";
 
     internal OSIntegration(DispatcherQueue queue, nint hwnd, Action restore, Action<DesktopNotificationRoute> navigate,
-        Func<IReadOnlyList<(string Text, Action Action)>> menu, bool enableNotifications = true, Action? quickEntry = null, Action? talkToggle = null)
+        Func<IReadOnlyList<(string Text, Action Action)>> menu, bool enableNotifications = true, Action? quickEntry = null, Action? talkToggle = null, Action<bool>? sessionLock = null)
     {
         this.queue = queue;
         this.hwnd = hwnd;
@@ -48,13 +53,16 @@ internal sealed class OSIntegration : IDisposable
         this.menu = menu;
         this.quickEntry = quickEntry;
         this.talkToggle = talkToggle;
+        this.sessionLock = sessionLock;
         procedure = OnMessage;
         taskbarCreated = RegisterWindowMessage("TaskbarCreated");
         icon = new() { Size = (uint)Marshal.SizeOf<NotificationIcon>(), Window = hwnd, Id = 1, Flags = 0x87,
             Callback = Callback, Tip = "", Info = "", Title = "" };
         SetIcon("disconnected", 0);
         bool trayAllowed = taskbarCreated != 0 && DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_status_item);
-        subclassInstalled = (trayAllowed || quickEntry is not null || talkToggle is not null) && SetWindowSubclass(hwnd, procedure, 1, 0);
+        subclassInstalled = (trayAllowed || quickEntry is not null || talkToggle is not null || sessionLock is not null) && SetWindowSubclass(hwnd, procedure, 1, 0);
+        sessionRegistered = subclassInstalled && sessionLock is not null && WTSRegisterSessionNotification(hwnd, 0);
+        if (sessionRegistered) sessionLock?.Invoke(!ActiveUnlockedSession());
         trayEnabled = trayAllowed && subclassInstalled;
         if (trayEnabled) RegisterTray();
         if (enableNotifications && DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_notification_routing))
@@ -100,6 +108,18 @@ internal sealed class OSIntegration : IDisposable
 
     private nint OnMessage(nint window, uint message, nuint wparam, nint lparam, nuint subclass, nuint reference)
     {
+        if (!disposed && sessionRegistered && message == 0x02B1) // WM_WTSSESSION_CHANGE
+        {
+            switch (wparam)
+            {
+                case 2: case 4: case 6: case 7: // console/remote disconnect, logoff, lock
+                    sessionLock?.Invoke(true);
+                    break;
+                case 1: case 3: case 5: case 8: // connect, logon, unlock
+                    sessionLock?.Invoke(!ActiveUnlockedSession());
+                    break;
+            }
+        }
         if (message == 0x0312 && wparam == TalkId && talkRegistered)
         {
             queue.TryEnqueue(() => { if (!disposed && talkRegistered) talkToggle?.Invoke(); });
@@ -154,8 +174,15 @@ internal sealed class OSIntegration : IDisposable
         else if (HasTray) Shell_NotifyIcon(3, ref icon); // NIM_SETFOCUS
     }
 
+    internal void SetListening(bool value)
+    {
+        listening = value;
+        SetIcon(lastStatus, lastPending, lastActive);
+    }
+
     private void SetIcon(string status, int pending, bool active = false)
     {
+        (lastStatus, lastPending, lastActive) = (status, pending, active);
         var (symbol, label) = status switch
         {
             "connecting" or "loading" or "offline — reconnecting" => (32518, "Connecting"),
@@ -166,7 +193,8 @@ internal sealed class OSIntegration : IDisposable
             "stopped" => (32514, "Disconnected"),
             _ => (32515, "Attention")
         };
-        string tip = $"Metiq: {label} · {pending} pending";
+        string tip = listening ? "Metiq: Listening for Hey Metiq" : $"Metiq: {label} · {pending} pending";
+        if (listening) symbol = 32516;
         if (tip == icon.Tip) return;
         icon.Tip = tip;
         icon.Icon = LoadIcon(0, symbol);
@@ -261,6 +289,7 @@ internal sealed class OSIntegration : IDisposable
         if (hotkeyRegistered) UnregisterHotKey(hwnd, QuickEntryId);
         if (talkRegistered) UnregisterHotKey(hwnd, TalkId);
         if (HasTray) Shell_NotifyIcon(2, ref icon);
+        if (sessionRegistered) WTSUnRegisterSessionNotification(hwnd);
         if (subclassInstalled) RemoveWindowSubclass(hwnd, procedure, 1);
         HasTray = false;
         if (notifications is not null)
@@ -295,6 +324,29 @@ internal sealed class OSIntegration : IDisposable
     private static extern bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
     [DllImport("user32")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UnregisterHotKey(nint hwnd, int id);
+    private static bool ActiveUnlockedSession()
+    {
+        const int WTSSessionInfoEx = 25;
+        if (!WTSQuerySessionInformation(0, -1, WTSSessionInfoEx, out nint buffer, out uint size)) return false;
+        try
+        {
+            // WTSINFOEXW: 4-byte level, padding for 8-byte aligned data union,
+            // then DWORD SessionId, WTS_CONNECTSTATE_CLASS, LONG SessionFlags.
+            return size >= 20 && Marshal.ReadInt32(buffer, 0) == 1 &&
+                   Marshal.ReadInt32(buffer, 12) == 0 && Marshal.ReadInt32(buffer, 16) == 1;
+        }
+        finally { WTSFreeMemory(buffer); }
+    }
+
+    [DllImport("wtsapi32.dll")]
+    private static extern bool WTSRegisterSessionNotification(nint window, uint flags);
+    [DllImport("wtsapi32.dll")]
+    private static extern bool WTSUnRegisterSessionNotification(nint window);
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool WTSQuerySessionInformation(nint server, int session, int kind, out nint buffer, out uint size);
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(nint buffer);
+
     [DllImport("comctl32")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowSubclass(nint hwnd, TrayProcedure proc, nuint id, nuint data);
     [DllImport("comctl32")] [return: MarshalAs(UnmanagedType.Bool)]
