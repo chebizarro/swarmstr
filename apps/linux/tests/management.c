@@ -1,0 +1,122 @@
+#include "../src/app/surfaces/management.h"
+
+typedef struct {
+    guint sent, received;
+    SurfaceStatus status;
+} Fixture;
+
+static void changed(AppController *app G_GNUC_UNUSED, AppChange change G_GNUC_UNUSED,
+                    const char *notice G_GNUC_UNUSED, gpointer data G_GNUC_UNUSED) {}
+
+static void deny(gpointer data, guint64 generation G_GNUC_UNUSED, const char *method G_GNUC_UNUSED,
+                 json_t *params G_GNUC_UNUSED, GCancellable *cancel G_GNUC_UNUSED, AppReply reply, gpointer request)
+{
+    Fixture *fixture = data;
+    fixture->sent++;
+    g_autoptr(json_t) denied = json_pack("{s:b,s:{s:s}}", "ok", 0, "error", "code", "FORBIDDEN");
+    reply(denied, NULL, request);
+}
+
+static void completed(SurfaceStatus status, const json_t *payload, gpointer data)
+{
+    Fixture *fixture = data;
+    fixture->received++;
+    fixture->status = status;
+    g_assert_null(payload);
+}
+
+static json_t *hello(MetiqDesktopFeatureRule rule, const char *missing, gboolean scoped)
+{
+    g_autoptr(json_t) names = json_array(), descriptors = json_array(), events = json_array(), scopes = json_array();
+    for (guint i = 0; rule.methods[i]; i++)
+        if (g_strcmp0(missing, rule.methods[i])) {
+            json_array_append_new(names, json_string(rule.methods[i]));
+            for (guint j = 0; j < G_N_ELEMENTS(metiq_desktop_methods); j++)
+                if (!strcmp(metiq_desktop_methods[j].name, rule.methods[i]))
+                    json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", rule.methods[i],
+                         "scope", metiq_desktop_methods[j].scope));
+        }
+    for (guint i = 0; rule.events[i]; i++) json_array_append_new(events, json_string(rule.events[i]));
+    for (guint i = 0; scoped && rule.all_scopes[i]; i++) json_array_append_new(scopes, json_string(rule.all_scopes[i]));
+    return json_pack("{s:{s:s,s:O},s:{s:O,s:O,s:O}}", "auth", "role", "operator", "scopes", scopes,
+                     "features", "methods", names, "methodDescriptors", descriptors, "events", events);
+}
+
+static void matrix(gconstpointer data)
+{
+    ManagementOperation op = GPOINTER_TO_UINT(data);
+    MetiqDesktopFeatureRule rule = *management_feature(op);
+    rule.minimum_daemon_build = METIQ_DESKTOP_PRIOR_BASELINE;
+    const char *method = management_method(op);
+    Fixture fixture = {0};
+    AppController *app = app_controller_new_fake(deny, &fixture, changed, NULL);
+    g_autoptr(json_t) missing = hello(rule, method, TRUE), unscoped = hello(rule, NULL, FALSE),
+        scoped = hello(rule, NULL, TRUE), params = json_object();
+    app_controller_fake_ready(app, 1, missing);
+    app_surface_call(app, &rule, method, params, completed, &fixture);
+    g_assert_cmpint(fixture.status, ==, SURFACE_UNAVAILABLE);
+    app_controller_fake_ready(app, 2, unscoped);
+    app_surface_call(app, &rule, method, params, completed, &fixture);
+    g_assert_cmpint(fixture.status, ==, SURFACE_DENIED);
+    g_assert_cmpuint(fixture.sent, ==, 0);
+    app_controller_fake_ready(app, 3, scoped);
+    app_surface_call(app, &rule, method, params, completed, &fixture);
+    g_assert_cmpint(fixture.status, ==, SURFACE_DENIED);
+    g_assert_cmpuint(fixture.sent, ==, 1);
+    g_assert_cmpuint(fixture.received, ==, 3);
+    app_controller_quit(app);
+    app_controller_free(app);
+}
+
+static json_t *trace(const char *file, const char *method, const char *marker)
+{
+    g_autofree char *path = g_build_filename(g_getenv("METIQ_W11_TRACES"), file, NULL);
+    g_autofree char *script = NULL;
+    g_assert_true(g_file_get_contents(path, &script, NULL, NULL));
+    g_auto(GStrv) lines = g_strsplit(script, "\n", -1);
+    for (guint i = 0; lines[i] && lines[i + 1]; i++) {
+        g_autoptr(json_t) request = json_loads(lines[i], 0, NULL);
+        if (g_strcmp0(app_string(request, "method"), method) || (marker && !strstr(lines[i + 1], marker))) continue;
+        g_autoptr(json_t) reply = json_loads(lines[i + 1], 0, NULL);
+        json_t *result = json_object_get(reply, "payload");
+        if (result && !g_strcmp0(app_string(request, "id"), app_string(reply, "id"))) return json_incref(result);
+    }
+    g_error("Fixture missing: %s", method);
+}
+
+static void projections(void)
+{
+    const struct {
+        ManagementOperation op;
+        const char *file, *marker, *id, *expected;
+    } cases[] = {
+        {MANAGEMENT_JOBS, "wire.jsonl", NULL, NULL, "0 0 * * * (disabled)"},
+        {MANAGEMENT_HISTORY, "management.jsonl", "fixture-manual", NULL, "ok"},
+        {MANAGEMENT_ARTIFACTS, "handlers.jsonl", "fixture.txt", NULL, "fixture.txt"},
+        {MANAGEMENT_ARTIFACT, "handlers.jsonl", "fixture.txt", "art_c51d9cab89aec430d3274a51bbb930e1", "fixture.txt"},
+        {MANAGEMENT_HEALTH, "wire.jsonl", NULL, NULL, "Healthy"},
+        {MANAGEMENT_STATUS, "wire.jsonl", NULL, NULL, "0 s"},
+        {MANAGEMENT_USAGE, "wire.jsonl", NULL, NULL, "30"},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_autoptr(json_t) reply = trace(cases[i].file, management_method(cases[i].op), cases[i].marker);
+        g_autoptr(json_t) rows = management_project(cases[i].op, reply, cases[i].id);
+        g_assert_cmpstr(app_string(json_array_get(rows, 0), "text"), ==, cases[i].expected);
+    }
+    g_autoptr(json_t) reply = json_loads("{\"checks\":[{\"id\":\"relays\",\"status\":\"warn\",\"message\":\"No relays configured.\"}]}", 0, NULL);
+    g_autoptr(json_t) rows = management_project(MANAGEMENT_DOCTOR, reply, NULL);
+    g_assert_nonnull(strstr(app_string(json_array_get(rows, 0), "text"), "Configure the daemon"));
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+    g_test_add_data_func("/management/routines", GUINT_TO_POINTER(MANAGEMENT_JOBS), matrix);
+    g_test_add_data_func("/management/routine-run", GUINT_TO_POINTER(MANAGEMENT_RUN), matrix);
+    g_test_add_data_func("/management/library", GUINT_TO_POINTER(MANAGEMENT_ARTIFACTS), matrix);
+    g_test_add_data_func("/management/overview-health", GUINT_TO_POINTER(MANAGEMENT_HEALTH), matrix);
+    g_test_add_data_func("/management/overview-usage", GUINT_TO_POINTER(MANAGEMENT_USAGE), matrix);
+    g_test_add_data_func("/management/diagnostics", GUINT_TO_POINTER(MANAGEMENT_DOCTOR), matrix);
+    g_test_add_func("/management/projections", projections);
+    return g_test_run();
+}

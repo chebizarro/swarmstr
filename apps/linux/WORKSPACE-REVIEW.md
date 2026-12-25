@@ -60,3 +60,13 @@ a GTK picture displays the raster with an accessible name, and a phone pairing
 code is available as a text alternative. No custom widget or web view is
 needed. Device tokens have rotate and revoke actions; node removal is the
 only node credential revocation RPC.
+
+## W7.6 management surfaces — swarmstr-5v4ua.43
+
+DD8 step 1: GTK labels, boxes and buttons provide the job list, history,
+artifact details, health, usage and doctor checks. The libadwaita alert names
+the job and defaults to Cancel; the action cannot be undone. Artifact text
+previews are bounded, selectable, plain GTK labels, never active content.
+Errors and check statuses are readable as text. No additional toolkit,
+extracted component, or web renderer is used. The automated cases do not
+qualify hands-on keyboard or assistive-technology behavior.

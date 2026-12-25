@@ -1,7 +1,8 @@
 app_ui = import('gnome').compile_resources('metiq-ui', '../../data/metiq.gresource.xml',
   source_dir: '../../data')
 app_sources = files('controller.c', 'trust.c')
-workspace_sources = files('workspace.c', 'contexts.c', 'surfaces/connections.c')
+management_sources = files('surfaces/management.c', 'surfaces/management-data.c')
+workspace_sources = files('workspace.c', 'contexts.c', 'surfaces/connections.c') + management_sources
 qrencode = dependency('libqrencode')
 # Upstream sqlcipher.pc reports the SQLite baseline, not the cipher release.
 sqlcipher = dependency('sqlcipher', method: 'pkg-config', required: false, allow_fallback: false)
@@ -67,7 +68,7 @@ controller_test = executable('metiq-controller-test', '../../tests/controller.c'
   include_directories: include_directories('.'), dependencies: client_dep)
 test('GTK desktop controller', controller_test)
 
-workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', 'contexts.c', 'surfaces/connections.c', app_sources, app_ui,
+workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', 'contexts.c', 'surfaces/connections.c', management_sources, app_sources, app_ui,
   dependencies: [client_dep, soup, gtk, adw, qrencode])
 dbus_session = find_program('dbus-run-session', required: false)
 xvfb = find_program('xvfb-run', required: false)
@@ -102,3 +103,9 @@ if host_machine.system() == 'linux' and dbus_session.found() and find_program('g
   test('SQLCipher desktop store', find_program('sh'),
     args: files('../../tests/isolated-signer.sh') + [dbus_session.full_path(), store_test, 'vault'])
 endif
+
+management_test = executable('metiq-management-test', '../../tests/management.c', management_sources, app_sources,
+  dependencies: [client_dep, gtk, adw])
+test('GTK management surfaces', management_test, env: [
+  'METIQ_W11_TRACES=' + meson.project_source_root() / contract / 'traces/desktop-w1.1/current',
+])

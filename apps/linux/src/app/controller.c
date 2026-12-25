@@ -21,6 +21,9 @@ static const char * const events[] = {
     "channels.status.changed", "channel.pairing.requested", "channel.pairing.resolved",
     "device.pair.changed", "node.pair.requested", "node.pair.resolved", NULL
 };
+static const char * const surface_event_features[] = {
+    METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_FEATURE_daemon_health, NULL
+};
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
                                              "operator.questions", "operator.admin", NULL};
@@ -45,7 +48,7 @@ struct AppController {
     GTask *device_delete;
     gboolean deleting;
     gboolean quitting, pairing, issuing, submitting, aborting, draining;
-    gboolean deciding[2];
+    gboolean deciding[2], routine_running;
     json_t *profile, *hello, *messages;
     MetiqProfileStore *pairing_store; /* borrowed until the fenced pairing completes */
     Read reads[N_READS];
@@ -145,6 +148,7 @@ static void reset_wire(AppController *c, gboolean preserve_interrupted)
     gboolean interrupted = app_controller_busy(c);
     c->fence.owner++;
     c->fence.generation = 0;
+    c->routine_running = FALSE;
     clear_selection(c);
     if (preserve_interrupted && interrupted) c->run_status = g_strdup("Reply interrupted; checking history");
     if (c->connection) g_cancellable_cancel(c->connection);
@@ -564,6 +568,10 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
     else if (g_str_has_prefix(name, "channel.pairing.")) invalidate(c, SENDERS);
     else if (!strcmp(name, "device.pair.changed")) invalidate(c, DEVICES);
     else if (g_str_has_prefix(name, "node.pair.")) invalidate(c, NODES);
+    else if (!strcmp(name, METIQ_DESKTOP_EVENT_cron_tick) || !strcmp(name, METIQ_DESKTOP_EVENT_cron_result))
+        change(c, APP_ROUTINES_CHANGED, NULL);
+    else if (!strcmp(name, METIQ_DESKTOP_EVENT_health) || !strcmp(name, METIQ_DESKTOP_EVENT_shutdown))
+        change(c, APP_HEALTH_CHANGED, NULL);
 }
 
 static void drain(MetiqSubscription *sub, AppController *c)
@@ -611,7 +619,7 @@ static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
 static void start_subscription(AppController *c)
 {
     const json_t *available = json_object_get(json_object_get(c->hello, "features"), "events");
-    const char *names[G_N_ELEMENTS(events)] = {0};
+    const char *names[G_N_ELEMENTS(events) + 4] = {0};
     guint n = 0;
     for (guint i = 0; events[i]; i++)
         if (app_contains(available, events[i])) {
@@ -622,6 +630,12 @@ static void start_subscription(AppController *c)
                 g_str_has_prefix(name, "node.pair.") ? "node-management" : NULL;
             if (!feature || app_controller_connection_feature(c, feature)) names[n++] = name;
         }
+    for (guint i = 0; surface_event_features[i]; i++) {
+        const MetiqDesktopFeatureRule *rule = app_surface_feature(surface_event_features[i]);
+        if (app_surface_gate(c, rule) == SURFACE_OK)
+            for (guint j = 0; rule->events[j]; j++)
+                names[n++] = rule->events[j];
+    }
     const json_t *advertised = json_object_get(json_object_get(c->hello, "features"), "methods");
     if (!app_contains(advertised, "events.subscribe") || !app_contains(available, "chat")) {
         state(c, APP_UNSUPPORTED, "Update the daemon to enable desktop chat");
@@ -941,3 +955,95 @@ const json_t *app_controller_approvals(AppController *c) { return c->reads[APPRO
 const json_t *app_controller_questions(AppController *c) { return c->reads[QUESTIONS].value; }
 const json_t *app_controller_sessions(AppController *c) { return c->reads[SESSIONS].value; }
 const json_t *app_controller_status(AppController *c) { return c->reads[STATUS].value; }
+
+const MetiqDesktopFeatureRule *app_surface_feature(const char *feature)
+{
+    for (guint i = 0; i < G_N_ELEMENTS(metiq_desktop_features); i++)
+        if (!strcmp(metiq_desktop_features[i].id, feature)) return &metiq_desktop_features[i];
+    return NULL;
+}
+
+SurfaceStatus app_surface_gate(AppController *c, const MetiqDesktopFeatureRule *rule)
+{
+    if (!c || !rule || !rule->minimum_daemon_build || rule->linux_exception ||
+        (c->state != APP_READY && c->state != APP_LOADING && c->state != APP_RECONNECTING) ||
+        strcmp(rule->grant_predicate, "operator"))
+        return SURFACE_UNAVAILABLE;
+    const json_t *hello = c->hello;
+    if (strcmp(rule->minimum_daemon_build, METIQ_DESKTOP_PRIOR_BASELINE) &&
+        g_strcmp0(rule->minimum_daemon_build, app_string(json_object_get(hello, "server"), "version")))
+        return SURFACE_UNAVAILABLE;
+    const json_t *features = json_object_get(hello, "features");
+    for (guint i = 0; rule->methods[i]; i++)
+        if (!app_contains(json_object_get(features, "methods"), rule->methods[i])) return SURFACE_UNAVAILABLE;
+    for (guint i = 0; rule->events[i]; i++)
+        if (!app_contains(json_object_get(features, "events"), rule->events[i])) return SURFACE_UNAVAILABLE;
+    const json_t *auth = json_object_get(hello, "auth");
+    if (g_strcmp0(app_string(auth, "role"), "operator")) return SURFACE_DENIED;
+    const json_t *scopes = json_object_get(auth, "scopes");
+    for (guint i = 0; rule->all_scopes[i]; i++) {
+        const char *scope = rule->all_scopes[i];
+        if (!app_contains(scopes, scope) &&
+            (strcmp(scope, "operator.read") || !app_contains(scopes, "operator.write"))) return SURFACE_DENIED;
+    }
+    for (guint i = 0; rule->methods[i]; i++)
+        if (!app_controller_allows(c, rule->methods[i])) return SURFACE_DENIED;
+    return SURFACE_OK;
+}
+
+typedef struct {
+    Ticket *ticket;
+    SurfaceReply reply;
+    gpointer data;
+    gboolean run;
+} SurfaceTicket;
+
+static void surface_reply(json_t *envelope, const GError *error, gpointer data)
+{
+    g_autofree SurfaceTicket *request = data;
+    Ticket *t = request->ticket;
+    AppController *c = t->app;
+    SurfaceStatus status = SURFACE_STALE;
+    const json_t *payload = NULL;
+    if (current(c, t->fence, FALSE)) {
+        if (request->run) c->routine_running = FALSE;
+        const char *code = app_string(json_object_get(envelope, "error"), "code");
+        if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_SCOPE) ||
+            g_error_matches(error, METIQ_ERROR, METIQ_ERROR_AUTH) ||
+            !g_strcmp0(code, "FORBIDDEN") || !g_strcmp0(code, "UNAUTHORIZED") ||
+            !g_strcmp0(code, "MISSING_SCOPE")) status = SURFACE_DENIED;
+        else if (!error && json_is_true(json_object_get(envelope, "ok")) &&
+                 (payload = json_object_get(envelope, "payload"))) status = SURFACE_OK;
+        else status = SURFACE_FAILED;
+    }
+    request->reply(status, payload, request->data);
+    done(t);
+}
+
+static void surface_real_reply(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(json_t) reply = metiq_client_call_finish(METIQ_CLIENT(source), result, &error);
+    surface_reply(reply, error, data);
+}
+
+void app_surface_call(AppController *c, const MetiqDesktopFeatureRule *rule, const char *method,
+                      json_t *params, SurfaceReply reply, gpointer data)
+{
+    SurfaceStatus status = app_surface_gate(c, rule);
+    if (status != SURFACE_OK || c->state != APP_READY ||
+        !g_strv_contains((const gchar *const *)rule->methods, method)) {
+        reply(status == SURFACE_OK ? SURFACE_UNAVAILABLE : status, NULL, data);
+        return;
+    }
+    gboolean run = !strcmp(method, METIQ_DESKTOP_METHOD_cron_run);
+    if (run && c->routine_running) { reply(SURFACE_FAILED, NULL, data); return; }
+    if (run) c->routine_running = TRUE;
+    SurfaceTicket *request = g_new(SurfaceTicket, 1);
+    *request = (SurfaceTicket){ticket(c, 0), reply, data, run};
+    if (c->fake_call)
+        c->fake_call(c->fake, c->fence.generation, method, params, c->connection, surface_reply, request);
+    else
+        metiq_client_call_async(c->client, c->fence.generation, method, params, c->connection,
+                                surface_real_reply, request);
+}

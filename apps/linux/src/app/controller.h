@@ -1,5 +1,6 @@
 #pragma once
 #include "trust.h"
+#include "desktop-features.generated.h"
 
 typedef struct AppController AppController;
 typedef enum {
@@ -7,7 +8,7 @@ typedef enum {
     APP_DENIED, APP_UNSUPPORTED, APP_LOCKED, APP_UNPAIRED, APP_FAILED, APP_STOPPED
 } AppState;
 typedef enum {
-    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS
+    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS, APP_ROUTINES_CHANGED, APP_HEALTH_CHANGED
 } AppChange;
 typedef struct {
     guint64 owner, generation, selection;
@@ -59,3 +60,9 @@ const json_t *app_controller_connection_snapshot(AppController *, const char *me
 gboolean app_connection_destructive(const char *method);
 gboolean app_controller_connection_action(AppController *, AppFence, const char *feature,
     const char *method, json_t *, gboolean confirmed, const char *refresh, AppReply, gpointer);
+typedef enum { SURFACE_OK, SURFACE_UNAVAILABLE, SURFACE_DENIED, SURFACE_FAILED, SURFACE_STALE } SurfaceStatus;
+typedef void (*SurfaceReply)(SurfaceStatus, const json_t *, gpointer);
+const MetiqDesktopFeatureRule *app_surface_feature(const char *);
+SurfaceStatus app_surface_gate(AppController *, const MetiqDesktopFeatureRule *);
+void app_surface_call(AppController *, const MetiqDesktopFeatureRule *, const char *,
+                      json_t *, SurfaceReply, gpointer);
