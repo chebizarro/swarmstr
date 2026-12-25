@@ -112,7 +112,7 @@ struct DesktopLink: Equatable {
     private func registerNative(_ digit: Int) -> Bool {
         var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))]
         if talk { events.append(EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))) }
-        let count = UInt32(events.count)
+        let count = events.count
         let target = GetApplicationEventTarget()
         let installed = InstallEventHandler(target, { _, event, data in
             guard let event, let data else { return OSStatus(eventNotHandledErr) }
