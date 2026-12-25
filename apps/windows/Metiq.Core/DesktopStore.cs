@@ -71,6 +71,7 @@ internal sealed class DesktopStore : IDisposable
     private readonly DesktopCacheBinding binding;
     private readonly IDesktopCacheVault vault;
     private readonly string directory;
+    private readonly long retentionBytes;
     private SqliteConnection? connection;
     private static readonly Lazy<bool> Provider = new(() =>
     {
@@ -79,16 +80,17 @@ internal sealed class DesktopStore : IDisposable
         return true;
     });
 
-    private DesktopStore(DesktopCacheBinding binding, IDesktopCacheVault vault, string directory, SqliteConnection db)
+    private DesktopStore(DesktopCacheBinding binding, IDesktopCacheVault vault, string directory, SqliteConnection db, long retentionBytes)
     {
         this.binding = binding;
         this.vault = vault;
         this.directory = directory;
         connection = db;
+        this.retentionBytes = retentionBytes;
     }
 
     internal static DesktopStore Open(string root, DesktopCacheBinding binding, DesktopCacheBinding? authenticated,
-        bool enabled, IDesktopCacheVault vault, int? maxPages = null)
+        bool enabled, IDesktopCacheVault vault, int? maxPages = null, long retentionBytes = 100L * 1024 * 1024)
     {
         if (!enabled || (authenticated is not null && authenticated != binding))
             throw new InvalidOperationException("Cache policy does not authorize this binding.");
@@ -144,7 +146,7 @@ internal sealed class DesktopStore : IDisposable
             else if (version != 1) throw new InvalidOperationException("Unsupported cache schema.");
             if (maxPages is int cap && cap > 0)
                 _ = Scalar(db, FormattableString.Invariant($"PRAGMA max_page_count={cap}"));
-            return new DesktopStore(binding, vault, directory, db);
+            return new DesktopStore(binding, vault, directory, db, retentionBytes);
         }
         catch { db?.Dispose(); throw; }
         finally { if (key is not null) CryptographicOperations.ZeroMemory(key); }
@@ -343,7 +345,7 @@ internal sealed class DesktopStore : IDisposable
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = displayJson is null ?
-            "UPDATE snapshot SET last_read_ms=$now WHERE kind=$kind AND lookup=$lookup RETURNING body" :
+            "UPDATE snapshot SET last_read_ms=$now WHERE kind=$kind AND lookup=$lookup" :
             """
             INSERT INTO snapshot VALUES ($kind,$lookup,$id,$body,$now,$now)
             ON CONFLICT(kind,lookup) DO UPDATE SET body=excluded.body,
@@ -352,17 +354,19 @@ internal sealed class DesktopStore : IDisposable
         command.Parameters.AddWithValue("$kind", name);
         command.Parameters.AddWithValue("$lookup", kind == DesktopSnapshotKind.History ? lookup : "");
         command.Parameters.AddWithValue("$now", now);
-        string? body = null;
-        if (displayJson is null) body = command.ExecuteScalar() as string;
-        else
+        if (displayJson is not null)
         {
             command.Parameters.AddWithValue("$id", Guid.NewGuid().ToString());
             command.Parameters.AddWithValue("$body", displayJson);
-            command.ExecuteNonQuery();
-            Prune(db, transaction, now);
         }
+        command.ExecuteNonQuery();
+        if (displayJson is not null) Prune(db, transaction, now);
         transaction.Commit();
-        return body;
+        PruneDisk(db);
+        if (displayJson is not null) return null;
+        command.Transaction = null;
+        command.CommandText = "SELECT body FROM snapshot WHERE kind=$kind AND lookup=$lookup";
+        return command.ExecuteScalar() as string;
     }
 
     internal T PendingEditTransaction<T>(DesktopCacheBinding requested, Func<SqliteConnection, SqliteTransaction, T> action)
@@ -389,16 +393,44 @@ internal sealed class DesktopStore : IDisposable
         command.ExecuteNonQuery();
     }
 
+    private void PruneDisk(SqliteConnection db)
+    {
+        bool OverBudget()
+        {
+            long bytes = 0;
+            foreach (string name in new[] { "cache.db", "cache.db-wal", "cache.db-shm" })
+            {
+                try { bytes += new FileInfo(Path.Combine(directory, name)).Length; }
+                catch (FileNotFoundException) when (name != "cache.db") { }
+            }
+            return bytes > retentionBytes;
+        }
+        if (!OverBudget()) return;
+        using var command = db.CreateCommand();
+        void Checkpoint()
+        {
+            command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+            if (Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) != 0)
+                throw new IOException("Could not checkpoint desktop cache.");
+        }
+        Checkpoint();
+        while (OverBudget())
+        {
+            command.CommandText = "VACUUM";
+            command.ExecuteNonQuery();
+            Checkpoint();
+            if (!OverBudget()) return;
+            command.CommandText = "DELETE FROM snapshot WHERE row_id=(SELECT row_id FROM snapshot ORDER BY last_read_ms, row_id LIMIT 1)";
+            if (command.ExecuteNonQuery() == 0) return;
+        }
+    }
+
     private static void Prune(SqliteConnection db, SqliteTransaction transaction, long now)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            DELETE FROM snapshot WHERE last_read_ms <= $age OR row_id IN (
-                SELECT row_id FROM (
-                    SELECT row_id, sum(length(CAST(body AS BLOB))) OVER (
-                        ORDER BY last_read_ms DESC,row_id) AS bytes FROM snapshot)
-                WHERE bytes > 104857600);
+            DELETE FROM snapshot WHERE last_read_ms <= $age;
             DELETE FROM outbox WHERE state='acknowledged' AND body IS NULL AND updated_ms <= $receipt;
             """;
         command.Parameters.AddWithValue("$age", now - 2592000000L);

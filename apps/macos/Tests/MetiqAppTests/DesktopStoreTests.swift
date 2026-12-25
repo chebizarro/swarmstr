@@ -22,10 +22,10 @@ private struct CacheFixture {
     let binding = DesktopCacheNamespace(profile: UUID(), credential: UUID(), device: "authenticated-device", role: "operator")
     let vault = CacheVaultFixture()
 
-    func open(authenticated: Bool = true, maxPages: Int? = nil) async throws -> DesktopStore {
+    func open(authenticated: Bool = true, maxPages: Int? = nil, retentionBytes: Int64 = 100 * 1024 * 1024) async throws -> DesktopStore {
         try await DesktopStore.open(root: root, namespace: binding,
                                     authenticated: authenticated ? binding : nil, enabled: true,
-                                    vault: vault, maxPages: maxPages)
+                                    vault: vault, maxPages: maxPages, retentionBytes: retentionBytes)
     }
 
     func cleanup() { try? FileManager.default.removeItem(at: root) }
@@ -357,6 +357,38 @@ private let editSchema: JSONValue = .object(["schemaVersion": .integer(1), "fiel
     #expect(row.failureCode == "schema_changed")
     #expect(row.body["invalid_fields"] == .array([.string("agent.default_model")]))
     #expect(row.body["changes"] == .array([]))
+    try await db.close()
+}
+
+@Test func CacheRetentionCountsDiskFiles() async throws {
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let cap: Int64 = 176 * 1024
+    let db = try await f.open(retentionBytes: cap)
+    try await db.pendingEditTransaction(for: f.binding) { db in
+        try db.execute(sql: "INSERT INTO local_pref VALUES ('draft','keep'); INSERT INTO pending_edit VALUES ('id','task','target','{}','draft',1,1,NULL)")
+    }
+    _ = try await db.enqueueText(for: f.binding, sessionLookup: "old", bodyJSON: #"{"sessionKey":"old","text":"keep"}"#,
+                                 incognito: false, cacheAllowed: true, now: 1)
+    let text = String(repeating: "x", count: 64 * 1024)
+    let body = #"{"source":"session","projection":["\#(text)"]}"#
+    for (time, key) in ["old", "new"].enumerated() {
+        try await db.saveSnapshot(for: f.binding, kind: .history, lookup: key, displayJSON: body,
+                                 incognito: false, cacheAllowed: true, now: Int64(time + 1))
+    }
+    let directory = f.root.appending(path: f.binding.slot)
+    let sizes = try ["cache.db", "cache.db-wal", "cache.db-shm"].map {
+        try #require(FileManager.default.attributesOfItem(atPath: directory.appending(path: $0).path)[.size] as? NSNumber).int64Value
+    }
+    #expect(sizes.reduce(0, +) <= cap)
+    #expect(sizes[1] == 0)
+    for (key, expected) in [("old", nil), ("new", body)] {
+        #expect(try await db.snapshot(for: f.binding, kind: .history, lookup: key, incognito: false, cacheAllowed: true, now: 3) == expected)
+    }
+    let preserved = try await db.pendingEditTransaction(for: f.binding) { db in
+        try Int.fetchOne(db, sql: "SELECT (SELECT count(*) FROM local_pref)+(SELECT count(*) FROM pending_edit)+(SELECT count(*) FROM outbox)")
+    }
+    #expect(preserved == 3)
     try await db.close()
 }
 

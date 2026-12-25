@@ -19,6 +19,46 @@ static char *root_new(void)
     return root;
 }
 
+static void CacheRetentionCountsDiskFiles(void)
+{
+    g_autofree char *root = root_new();
+    MetiqDesktopStore *s = NULL;
+    guint64 cap = 176 * 1024;
+    g_assert_cmpint(metiq_desktop_store_open(&s, root, &binding, &binding, TRUE, collection), ==, SQLITE_OK);
+    metiq_desktop_store_set_retention_bytes(s, cap);
+    g_assert_cmpint(sqlite3_exec(s->db,
+        "INSERT INTO local_pref VALUES ('draft','keep');"
+        "INSERT INTO pending_edit VALUES ('id','task','target','{}','draft',1,1,NULL);", NULL, NULL, NULL), ==, SQLITE_OK);
+    g_autofree char *id = NULL;
+    g_assert_cmpint(metiq_desktop_store_enqueue_text(s, &binding, "old", FALSE, TRUE, 1,
+        "{\"sessionKey\":\"old\",\"text\":\"keep\"}", &id), ==, SQLITE_OK);
+    g_autofree char *text = g_strnfill(64 * 1024, 'x');
+    g_autofree char *body = g_strdup_printf("{\"source\":\"session\",\"projection\":[\"%s\"]}", text);
+    g_assert_cmpint(metiq_desktop_store_snapshot(s, &binding, METIQ_CACHE_HISTORY, "old", FALSE, TRUE, 1, body, NULL), ==, SQLITE_OK);
+    g_assert_cmpint(metiq_desktop_store_snapshot(s, &binding, METIQ_CACHE_HISTORY, "new", FALSE, TRUE, 2, body, NULL), ==, SQLITE_OK);
+    g_autofree char *wal = g_strconcat(s->path, "-wal", NULL);
+    g_autofree char *shm = g_strconcat(s->path, "-shm", NULL);
+    GStatBuf db_stat, wal_stat, shm_stat;
+    g_assert_cmpint(g_stat(s->path, &db_stat), ==, 0);
+    g_assert_cmpint(g_stat(wal, &wal_stat), ==, 0);
+    g_assert_cmpint(g_stat(shm, &shm_stat), ==, 0);
+    g_assert_cmpuint(db_stat.st_size + wal_stat.st_size + shm_stat.st_size, <=, cap);
+    g_assert_cmpuint(wal_stat.st_size, ==, 0);
+    g_autofree char *read = NULL;
+    g_assert_cmpint(metiq_desktop_store_snapshot(s, &binding, METIQ_CACHE_HISTORY, "old", FALSE, TRUE, 3, NULL, &read), ==, SQLITE_OK);
+    g_assert_null(read);
+    g_assert_cmpint(metiq_desktop_store_snapshot(s, &binding, METIQ_CACHE_HISTORY, "new", FALSE, TRUE, 4, NULL, &read), ==, SQLITE_OK);
+    g_assert_cmpstr(read, ==, body);
+    sqlite3_stmt *stmt = NULL;
+    g_assert_cmpint(sqlite3_prepare_v2(s->db, "SELECT (SELECT count(*) FROM local_pref),"
+        "(SELECT count(*) FROM pending_edit),(SELECT count(*) FROM outbox)", -1, &stmt, NULL), ==, SQLITE_OK);
+    g_assert_cmpint(sqlite3_step(stmt), ==, SQLITE_ROW);
+    for (int i = 0; i < 3; i++) g_assert_cmpint(sqlite3_column_int(stmt, i), ==, 1);
+    sqlite3_finalize(stmt);
+    g_assert_cmpint(metiq_desktop_store_purge(&s), ==, SQLITE_OK);
+    g_assert_cmpint(g_rmdir(root), ==, 0);
+}
+
 static void CacheLockedAndDiskFullPreserveDraft(void)
 {
     g_autofree char *root = root_new();
@@ -543,6 +583,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/desktop-store/SavedProjectionOpensBeforeReads", SavedProjectionOpensBeforeReads);
+    g_test_add_func("/desktop-store/CacheRetentionCountsDiskFiles", CacheRetentionCountsDiskFiles);
     g_test_add_func("/desktop-store/CacheLockedAndDiskFullPreserveDraft", CacheLockedAndDiskFullPreserveDraft);
     g_test_add_func("/desktop-store/CacheRejectsIncognitoAndOtherPrincipal", CacheRejectsIncognitoAndOtherPrincipal);
     g_test_add_func("/desktop-store/CacheDatabaseAndWALCanaries", CacheDatabaseAndWALCanaries);
