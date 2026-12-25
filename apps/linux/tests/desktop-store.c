@@ -4,6 +4,9 @@
 #include "../src/app/desktop-storage-lifecycle.h"
 #include "../src/app/controller.h"
 
+#include <signal.h>
+#include <stdio.h>
+
 static const MetiqCacheBinding binding = {
     "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002",
     "authenticated-device", "operator"
@@ -229,6 +232,70 @@ static void OutboxClassifiesRejection(void)
 {
     const char *codes[] = {"INVALID_REQUEST", "NOT_LINKED", "UNAVAILABLE", "transport"};
     for (guint i = 0; i < G_N_ELEMENTS(codes); i++) test_outbox(FALSE, FALSE, codes[i]);
+}
+
+static json_t *hold_outbox_send(const char *method, json_t *params, gboolean *not_written, gpointer data)
+{
+    OutboxFixture *f = data;
+    // Assert the real send boundary and disk state before notifying the parent.
+    json_decref(outbox_call(method, params, not_written, f));
+    g_assert_cmpint(printf("%s\n", f->id), >, 0);
+    g_assert_cmpint(fflush(stdout), ==, 0);
+    (void)getchar(); // The supervisor holds stdin open and kills us before any reply.
+    g_error("outbox sender was not killed at the transport boundary");
+}
+
+static int outbox_process(const char *root, const char *recover_id)
+{
+    g_assert_cmpstr(g_getenv("METIQ_PRIVATE_SIGNER_TEST"), ==, "1");
+    MetiqDesktopStore *store = NULL;
+    g_assert_cmpint(metiq_desktop_store_open(&store, root, &binding, recover_id ? NULL : &binding,
+        TRUE, collection), ==, SQLITE_OK);
+    g_autoptr(GHashTable) idle = g_hash_table_new(g_str_hash, g_str_equal);
+    g_hash_table_add(idle, "s");
+    g_autofree char *id = NULL;
+    if (!recover_id) {
+        g_assert_cmpint(metiq_desktop_store_enqueue_text(store, &binding, "s", FALSE, TRUE, 1,
+            "{\"sessionKey\":\"s\",\"text\":\"hello\"}", &id), ==, SQLITE_OK);
+        OutboxFixture sending = {store, id, "chat.submit", 0};
+        metiq_outbox_drain(store, &binding, idle, FALSE, hold_outbox_send, &sending);
+        g_error("outbox did not reach the transport boundary");
+    }
+    OutboxFixture recovering = {store, recover_id, "chat.submitStatus", 0};
+    for (int i = 0; i < 2; i++)
+        g_assert_cmpint(metiq_outbox_drain(store, &binding, idle, TRUE, outbox_call, &recovering), ==, SQLITE_OK);
+    g_assert_cmpuint(recovering.calls, ==, 2);
+    g_autoptr(GPtrArray) rows = NULL;
+    g_assert_cmpint(metiq_desktop_store_outbox_rows(store, &binding, &rows), ==, SQLITE_OK);
+    g_assert_cmpuint(rows->len, ==, 1);
+    g_assert_cmpstr(((MetiqOutboxRow *)rows->pdata[0])->state, ==, "ambiguous");
+    g_assert_cmpint(metiq_desktop_store_purge(&store), ==, SQLITE_OK);
+    return 0;
+}
+
+static void OutboxAmbiguousNeverReplaysAfterProcessDeath(void)
+{
+    g_autofree char *root = root_new();
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GSubprocess) sender = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE,
+        &error, "/proc/self/exe", "--outbox-test-child", root, NULL);
+    g_assert_no_error(error);
+    g_autoptr(GDataInputStream) signal_stream = g_data_input_stream_new(g_subprocess_get_stdout_pipe(sender));
+    g_autofree char *id = g_data_input_stream_read_line(signal_stream, NULL, NULL, &error);
+    g_subprocess_force_exit(sender);
+    g_assert_no_error(error);
+    g_assert_true(g_subprocess_wait(sender, NULL, &error));
+    g_assert_no_error(error);
+    g_assert_true(g_subprocess_get_if_signaled(sender));
+    g_assert_cmpint(g_subprocess_get_term_sig(sender), ==, SIGKILL);
+    g_assert_true(id && g_uuid_string_is_valid(id));
+
+    g_autoptr(GSubprocess) receiver = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE,
+        &error, "/proc/self/exe", "--outbox-test-child", root, id, NULL);
+    g_assert_no_error(error);
+    g_assert_true(g_subprocess_wait_check(receiver, NULL, &error));
+    g_assert_no_error(error);
+    g_assert_cmpint(g_rmdir(root), ==, 0);
 }
 
 static void OutboxTransitionTable(void)
@@ -599,6 +666,8 @@ static void SavedProjectionOpensBeforeReads(void)
 
 int main(int argc, char **argv)
 {
+    if ((argc == 3 || argc == 4) && g_str_equal(argv[1], "--outbox-test-child"))
+        return outbox_process(argv[2], argc == 4 ? argv[3] : NULL);
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/desktop-store/SavedProjectionOpensBeforeReads", SavedProjectionOpensBeforeReads);
     g_test_add_func("/desktop-store/CacheRetentionCountsDiskFiles", CacheRetentionCountsDiskFiles);
@@ -608,6 +677,7 @@ int main(int argc, char **argv)
     g_test_add_func("/desktop-store/OutboxClassifiesRejection", OutboxClassifiesRejection);
     g_test_add_func("/desktop-store/OutboxCommitBeforeSend", OutboxCommitBeforeSend);
     g_test_add_func("/desktop-store/OutboxAmbiguousNeverReplays", OutboxAmbiguousNeverReplays);
+    g_test_add_func("/desktop-store/OutboxAmbiguousNeverReplaysAfterProcessDeath", OutboxAmbiguousNeverReplaysAfterProcessDeath);
     g_test_add_func("/desktop-store/OutboxProfileSwitchDoesNotRetarget", OutboxProfileSwitchDoesNotRetarget);
     g_test_add_func("/desktop-store/OutboxTransitionTable", OutboxTransitionTable);
     g_test_add_func("/desktop-store/OutboxStorageEnablementAndPurge", OutboxStorageEnablementAndPurge);

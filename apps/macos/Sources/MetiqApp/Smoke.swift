@@ -105,7 +105,56 @@ private func smokePendingEdits(_ connection: GatewayConnection, profile: NativeP
 
 /// Invoked by the isolated Go conformance harness. Never constructs DesktopApp
 /// or uses the production profile directory, defaults, or Keychain.
+#if DEBUG
+private func smokeOutboxProcess(_ directory: String, phase: String) async throws {
+    let root = URL(fileURLWithPath: directory, isDirectory: true)
+    let keyFile = root.appending(path: "fixture-vault-key")
+    let binding = DesktopCacheNamespace(profile: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!,
+                                        credential: UUID(uuidString: "00000000-0000-4000-8000-000000000002")!,
+                                        device: "fixture-device", role: "operator")
+    let vault = SmokeCacheVault()
+    let sending = phase == "send"
+    if !sending {
+        try await vault.createDesktopCacheKey(binding.slot, key: Data(contentsOf: keyFile))
+    }
+    let store = try await DesktopStore.open(root: root, namespace: binding, authenticated: sending ? binding : nil,
+                                            enabled: true, vault: vault)
+    let outbox = DesktopOutbox(binding: binding, store: store)
+    if sending {
+        let id = try await outbox.enqueue(session: "s", text: "hello", agent: nil, cacheAllowed: true)
+        try await outbox.drain(for: binding, idleSessions: ["s"], reconcile: false) { method, params in
+            guard method == .method_chat_submit, params["clientMessageId"]?.string == id.uuidString.lowercased(),
+                  try await store.outboxRows().map(\.state) == [.sending],
+                  let key = await vault.desktopCacheKey(binding.slot) else { throw SmokeOutboxFailure.preSubmitState }
+            try key.write(to: keyFile, options: .atomic)
+            FileHandle.standardOutput.write(Data((id.uuidString.lowercased() + "\n").utf8))
+            // The supervisor keeps stdin open and kills this process before a reply.
+            _ = FileHandle.standardInput.readDataToEndOfFile()
+            throw SmokeOutboxFailure.preSubmitState
+        }
+        throw SmokeOutboxFailure.preSubmitState
+    }
+    guard UUID(uuidString: phase) != nil else { throw SmokeOutboxFailure.preSubmitState }
+    for _ in 0..<2 {
+        try await outbox.drain(for: binding, idleSessions: ["s"], reconcile: true) { method, params in
+            guard method == .method_chat_submitStatus, params["clientMessageId"]?.string == phase,
+                  try await store.outboxRows().map(\.state) == [.ambiguous] else { throw SmokeOutboxFailure.preSubmitState }
+            FileHandle.standardOutput.write(Data("status\n".utf8))
+            return .result(.object(["state": .string("notFound"), "clientMessageId": .string(phase)]))
+        }
+    }
+    guard try await store.outboxRows().map(\.state) == [.ambiguous] else { throw SmokeOutboxFailure.statusDidNotSettle }
+    try await store.close()
+}
+#endif
+
 func runSmoke(_ args: [String]) async throws {
+    #if DEBUG
+    if args.count == 3, args[0] == "outbox-process-child" {
+        try await smokeOutboxProcess(args[1], phase: args[2])
+        return
+    }
+    #endif
     let testOutbox = args.count == 5 && args[3] == "outbox"
     guard args.count == 3 || testOutbox, let release = URL(string: args[2]), release.scheme == "http",
           release.host == "127.0.0.1", release.user == nil, release.password == nil else {

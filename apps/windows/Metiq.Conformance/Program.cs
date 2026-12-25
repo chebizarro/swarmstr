@@ -17,6 +17,10 @@ try
             await LiveGate.RunAsync(daemon, deadline.Token);
             Console.WriteLine("PASS real daemon v4: pairing, grant, subscribe, streaming, reconnect and history.");
             break;
+        case ["outbox-child", var root, var profile, var credential, var recover]:
+            if (!OperatingSystem.IsWindows()) return 2;
+            OutboxProcess.Run(root, Guid.Parse(profile), Guid.Parse(credential), recover);
+            break;
         default:
             Console.Error.WriteLine("Usage: Metiq.Conformance trace <file-or-directory> | live <metiqd.exe>");
             return 2;

@@ -21,6 +21,9 @@ var (
 	errSubmitSessionDenied = errors.New("forbidden: session access denied")
 )
 
+// Nil in ordinary daemon builds. Only the process-test build can install a hook.
+var daemonChatSubmitTestBarrier func(chatSubmitStage) error
+
 type chatSubmitStage string
 
 const (
