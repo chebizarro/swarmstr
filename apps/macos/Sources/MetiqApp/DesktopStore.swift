@@ -245,6 +245,14 @@ actor DesktopStore {
         }
     }
 
+    func pendingEditTransaction<T: Sendable>(for binding: DesktopCacheNamespace,
+        _ body: @escaping @Sendable (Database) throws -> T) async throws -> T {
+        guard binding == namespace else { throw Failure.policy }
+        guard try await vault.desktopCacheKey(namespace.slot)?.count == 32 else { throw Failure.locked }
+        guard let queue else { throw Failure.closed }
+        return try await queue.write(body)
+    }
+
     private static func prune(_ db: Database, now: Int64) throws {
         try db.execute(sql: """
             DELETE FROM snapshot WHERE last_read_ms <= ? OR row_id IN (

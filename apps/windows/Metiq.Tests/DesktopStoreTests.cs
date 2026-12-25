@@ -28,6 +28,119 @@ public sealed class DesktopStoreTests : IDisposable
 
     public void Dispose() => Directory.Delete(root, recursive: true);
 
+    private static System.Text.Json.JsonElement Json(string raw) =>
+        System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(raw);
+    private static readonly System.Text.Json.JsonElement EditBase = Json("\"" + new string('a', 64) + "\"");
+    private static readonly System.Text.Json.JsonElement EditSchema = Json("""
+        {"schemaVersion":1,"fields":[
+            {"path":"storage.encrypt","type":"bool","editable":true,"sensitive":false},
+            {"path":"agent.default_model","type":"string","editable":true,"sensitive":false},
+            {"path":"providers.openai.api_key","type":"string","editable":false,"sensitive":true}]}
+        """);
+
+    [WindowsCacheFact]
+    public void PendingEditMergesPerTarget()
+    {
+        using var store = Open();
+        var edits = new DesktopPendingEdits(store, binding);
+        var config = DesktopPendingEdits.Target.Config;
+        var first = edits.Save(config, EditBase, Json("""{"storage.encrypt":true}"""), Json("""{"storage.encrypt":false}"""), 1, EditSchema);
+        var merged = edits.Save(config, EditBase, Json("""{"storage.encrypt":false,"agent.default_model":"old"}"""),
+            Json("""{"storage.encrypt":true,"agent.default_model":"new"}"""), 2, EditSchema);
+        var task = edits.Save(new("task-a"), Json("7"), Json("""{"title":"old"}"""), Json("""{"title":"new"}"""), 3);
+        edits.Save(new("task-b"), Json("3"), Json("{}"), Json("""{"title":"other"}"""), 4);
+        Assert.Equal(3, edits.List().Count);
+        Assert.Equal(first.Id, merged.Id);
+        Assert.True(merged.Body.GetProperty("originals").GetProperty("storage.encrypt").GetBoolean());
+        Assert.Throws<ArgumentException>(() => edits.Save(config, EditBase, Json("{}"),
+            Json("""{"providers.openai.api_key":"canary"}"""), 5, EditSchema));
+        Assert.Throws<InvalidOperationException>(() => edits.Submit(first, 6, (_, _) => throw new Exception("stale draft dispatched")));
+        int writes = 0;
+        var applied = edits.Submit(merged, 7, (method, parameters) =>
+        {
+            if (method == "config.desktopSchema") return EditSchema;
+            writes++;
+            Assert.Equal("config.desktopPatch", method);
+            var body = System.Text.Json.JsonSerializer.SerializeToElement(parameters);
+            Assert.Equal(EditBase.GetString(), body.GetProperty("baseHash").GetString());
+            Assert.Equal("defer", body.GetProperty("restart").GetString());
+            Assert.False(body.TryGetProperty("originals", out _));
+            Assert.Equal(2, body.GetProperty("changes").GetArrayLength());
+            Assert.Equal("submitting", edits.List()[0].State);
+            return Json("""{"ok":true,"hash":"new","restart_pending":true}""");
+        });
+        Assert.Equal(1, writes);
+        Assert.Equal(new DesktopPendingEdits.Outcome("applied", true), applied);
+        var conflict = edits.Submit(task, 8, (method, parameters) =>
+        {
+            Assert.Equal("tasks.update", method);
+            var body = System.Text.Json.JsonSerializer.SerializeToElement(parameters);
+            Assert.Equal(7, body.GetProperty("expected_revision").GetInt32());
+            Assert.Equal("task-a", body.GetProperty("task_id").GetString());
+            throw new GatewayException("INVALID_REQUEST") { RemoteDetails = Json("""{"resource":"task:task-a","current_version":8}""") };
+        });
+        Assert.Equal("conflict", conflict.State);
+        edits.Discard(merged.Id);
+        var stale = edits.Save(config, EditBase, Json("""{"storage.encrypt":true}"""), Json("""{"storage.encrypt":false}"""), 9, EditSchema);
+        var configConflict = edits.Submit(stale, 10, (method, _) =>
+        {
+            if (method == "config.desktopSchema") return EditSchema;
+            Assert.Equal("config.desktopPatch", method);
+            throw new GatewayException("INVALID_REQUEST") { RemoteDetails = Json("""{"resource":"config"}""") };
+        });
+        Assert.Equal("conflict", configConflict.State);
+    }
+
+    [WindowsCacheFact]
+    public void PendingEditIndeterminateReconcilesByValue()
+    {
+        foreach (bool matches in new[] { true, false })
+        {
+            var target = new DesktopPendingEdits.Target(matches ? "task-a" : "task-b");
+            using (var store = Open())
+            {
+                var edits = new DesktopPendingEdits(store, binding);
+                var edit = edits.Save(target, Json("1"), Json("{}"), Json("""{"title":"new","dependencies":[]}"""), 1);
+                Assert.Equal("submitting", edits.Submit(edit, 2, (method, _) =>
+                {
+                    Assert.Equal("tasks.update", method);
+                    throw new GatewayException("indeterminate");
+                }).State);
+            }
+            using var reopened = Open(authenticated: false);
+            var recovered = new DesktopPendingEdits(reopened, binding);
+            Assert.Throws<GatewayException>(() => recovered.Reconcile(target, 3, (_, _) => throw new GatewayException("closed")));
+            var result = recovered.Reconcile(target, 4, (method, _) =>
+            {
+                Assert.Equal("tasks.get", method);
+                return System.Text.Json.JsonSerializer.SerializeToElement(new
+                {
+                    task = new { task_id = target.TaskId, title = matches ? "new" : "old", revision = 2 }
+                });
+            });
+            Assert.Equal(matches ? "applied" : "conflict", result.State);
+        }
+    }
+
+    [WindowsCacheFact]
+    public void PendingEditSchemaChangedDoesNotWrite()
+    {
+        using var store = Open();
+        var edits = new DesktopPendingEdits(store, binding);
+        var row = edits.Save(DesktopPendingEdits.Target.Config, EditBase, Json("""{"agent.default_model":"old"}"""),
+            Json("""{"agent.default_model":"canary"}"""), 1, EditSchema);
+        var result = edits.Submit(row, 2, (method, _) =>
+        {
+            Assert.Equal("config.desktopSchema", method);
+            return Json("""{"schemaVersion":1,"fields":[{"path":"agent.default_model","type":"string","sensitive":true,"editable":true}]}""");
+        });
+        Assert.Equal("failed", result.State);
+        var saved = Assert.Single(edits.List());
+        Assert.Equal("schema_changed", saved.FailureCode);
+        Assert.Equal("agent.default_model", saved.Body.GetProperty("invalid_fields")[0].GetString());
+        Assert.Empty(saved.Body.GetProperty("changes").EnumerateArray());
+    }
+
     [WindowsCacheFact]
     public async Task OutboxActionsRespectDispatchBoundary()
     {

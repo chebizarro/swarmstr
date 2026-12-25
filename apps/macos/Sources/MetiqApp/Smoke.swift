@@ -46,6 +46,63 @@ private func smokeOutbox(_ connection: GatewayConnection, profile: NativeProfile
     return run
 }
 
+private func smokePendingEdits(_ connection: GatewayConnection, profile: NativeProfile,
+                               profiles: DaemonProfiles, device: String) async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "metiq-pending-smoke-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binding = DesktopCacheNamespace(profile: profile.id, credential: profile.credentialRef,
+                                        device: device, role: connection.grant.role.rawValue)
+    let store = try await DesktopStore.open(root: root, namespace: binding, authenticated: binding,
+                                           enabled: true, vault: SmokeCacheVault())
+    let edits = DesktopPendingEdits(binding: binding, store: store)
+    do {
+        let created = try await connection.call("tasks.create", params: .object(["task": .object([
+            "title": .string("Pending edit fixture"), "instructions": .string("Do not dispatch"),
+        ])]))
+        guard let task = created?["task"], let id = task["task_id"]?.string,
+              let base = task["revision"], let title = task["title"] else { throw GatewayFailure.protocolViolation }
+        let target = DesktopPendingEdits.Target.task(id)
+        let originals = ["title": title]
+        let row = try await edits.save(target: target, base: base, originals: originals,
+                                       changes: ["title": .string("Edited fixture")], now: 1)
+        let result = try await edits.submit(target, reviewed: row, now: 2) { method, params in
+            let reply = try await connection.call(method, params: params)
+            if method == "tasks.update" {
+                // Simulate loss of the successful reply at the persistence boundary.
+                guard reply?["task"]?["title"]?.string == "Edited fixture" else { return reply }
+                await connection.close()
+                throw GatewayFailure.indeterminate
+            }
+            return reply
+        }
+        guard result.state == .submitting else { throw GatewayFailure.protocolViolation }
+        let fresh = try await profiles.connect(profile)
+        do {
+            let settled = try await edits.reconcile(target, now: 3) { method, params in
+                guard method == "tasks.get" else { throw GatewayFailure.protocolViolation }
+                return try await fresh.call(method, params: params)
+            }
+            guard settled.state == .applied else { throw GatewayFailure.protocolViolation }
+            try await edits.discard(row.id)
+            let stale = try await edits.save(target: target, base: base, originals: originals,
+                                             changes: ["title": .string("Stale fixture")], now: 4)
+            let conflict = try await edits.submit(target, reviewed: stale, now: 5) { method, params in
+                try await fresh.call(method, params: params)
+            }
+            guard conflict.state == .conflict else { throw GatewayFailure.protocolViolation }
+            await fresh.close()
+        } catch {
+            await fresh.close()
+            throw error
+        }
+        try await store.close()
+    } catch {
+        try? await store.close()
+        throw error
+    }
+    print("Metiq pending edits smoke: live conditional task update, lost-result read reconciliation, stale-revision conflict")
+}
+
 /// Invoked by the isolated Go conformance harness. Never constructs DesktopApp
 /// or uses the production profile directory, defaults, or Keychain.
 func runSmoke(_ args: [String]) async throws {
@@ -102,6 +159,11 @@ func runSmoke(_ args: [String]) async throws {
             if preview.terminal { break }
         }
         guard released, preview.last?.state == .final, preview.text == "contract ok" else { throw GatewayFailure.protocolViolation }
+        if testOutbox {
+            let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
+            try await smokePendingEdits(connection, profile: profile, profiles: profiles,
+                                        device: gatewayDeviceID(key.publicKey.rawRepresentation))
+        }
         await connection.close()
         print("Metiq app smoke: paired, reconnected with device token, streamed provisional and final chat")
     } catch {

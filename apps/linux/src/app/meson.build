@@ -32,7 +32,7 @@ endif
 if not use_system_cipher
   sqlcipher = subproject('sqlcipher').get_variable('sqlcipher_dep')
 endif
-store_sources = files('desktop-store.c', 'desktop-outbox.c', 'desktop-storage-lifecycle.c')
+store_sources = files('desktop-store.c', 'desktop-outbox.c', 'desktop-storage-lifecycle.c', 'desktop-pending-edits.c')
 desktop_deps = [client_dep, gtk, adw, sqlcipher, secret, qrencode, vte]
 web_component_sources = files('webview-host.c', 'webview-bridge.c')
 webkit = dependency('webkitgtk-6.0', required: get_option('web_component'))
@@ -114,7 +114,7 @@ if get_option('relay_chat').enabled()
 endif
 
 if host_machine.system() == 'linux' and dbus_session.found() and find_program('gnome-keyring-daemon', required: false).found()
-  store_test = executable('metiq-desktop-store-test', '../../tests/desktop-store.c', 'desktop-outbox.c', 'desktop-storage-lifecycle.c',
+  store_test = executable('metiq-desktop-store-test', '../../tests/desktop-store.c', 'desktop-outbox.c', 'desktop-storage-lifecycle.c', 'desktop-pending-edits.c',
     dependencies: [client_dep, sqlcipher, secret])
   test('SQLCipher desktop store', find_program('sh'),
     args: files('../../tests/isolated-signer.sh') + [dbus_session.full_path(), store_test, 'vault'])
