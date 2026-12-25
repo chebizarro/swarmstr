@@ -151,6 +151,12 @@ internal sealed class Shell
     private ContentDialog? outboxDialog;
     private readonly TextBox draft = new() { Header = "Message", AcceptsReturn = true };
     private readonly Button send = new() { Content = "Send" };
+    private readonly Pivot chatTabs = new() { Visibility = Visibility.Collapsed };
+    private readonly PivotItem conversationTab = new() { Header = "Conversation" };
+    private readonly PivotItem changesTab = new() { Header = "Changes" };
+    private readonly StackPanel changesPanel = new() { Spacing = 8 };
+    private (IOperatorConnection Owner, string Session, long Presentation)? changesBinding;
+    private bool changesLoaded;
     private readonly Button chatControls = new() { Content = "Model and thinking…", Visibility = Visibility.Collapsed };
     private readonly Button attach = new() { Content = "Attach and send…", Visibility = Visibility.Collapsed };
     private readonly Button steer = new() { Content = "Steer run", Visibility = Visibility.Collapsed };
@@ -343,7 +349,14 @@ internal sealed class Shell
             latest.Visibility = Visibility.Visible;
             await workspace.LoadOlderAsync();
         };
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, inboxHost, sessions, older, transcript, latest, reasoningCard, toolCards, outbox, composer, connections.View, storageSettings })
+        var conversation = new StackPanel { Spacing = 12 };
+        foreach (var control in new UIElement[] { older, transcript, latest, reasoningCard, toolCards, outbox, composer })
+            conversation.Children.Add(control);
+        conversationTab.Content = conversation;
+        changesTab.Content = changesPanel;
+        chatTabs.Items.Add(conversationTab);
+        chatTabs.SelectionChanged += (_, _) => LoadSessionChanges();
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, inboxHost, sessions, chatTabs, connections.View, storageSettings })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -577,6 +590,8 @@ internal sealed class Shell
         }
         else ClearManagement();
         var showChat = route == Route.Chat && context is not null && (context.Connection is not null || context.SessionsSaved);
+        chatTabs.Visibility = route == Route.Chat ? Visibility.Visible : Visibility.Collapsed;
+        BindSessionChanges(route == Route.Chat && context?.Status == "ready" ? context.Connection : null);
         if (route == Route.Chat && (context?.SessionsSaved == true || workspace.HistorySaved)) detail.Text = "Saved / Offline";
         older.Visibility = showChat && workspace.HasOlder ? Visibility.Visible : Visibility.Collapsed;
         sessions.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
@@ -612,6 +627,30 @@ internal sealed class Shell
         RenderTools(chatSession is not null ? context!.ToolActivityFor(chatSession) : []);
         latest.Visibility = showChat && timelineRows.Count != 0 && !followLatest ? Visibility.Visible : Visibility.Collapsed;
         updating = false;
+    }
+
+    private void BindSessionChanges(IOperatorConnection? owner)
+    {
+        var session = workspace.Destination.Resource;
+        (IOperatorConnection Owner, string Session, long Presentation)? selection =
+            owner is not null && session is not null && WorkspaceReview.Allows(owner, ReviewRead.SessionFiles)
+                ? (owner, session, workspace.PresentationRevision) : null;
+        if (changesBinding == selection) return;
+        changesBinding = selection;
+        changesLoaded = false;
+        chatTabs.SelectedItem = conversationTab;
+        changesPanel.Children.Clear();
+        if (selection is not null && !chatTabs.Items.Contains(changesTab)) chatTabs.Items.Add(changesTab);
+        if (selection is null) chatTabs.Items.Remove(changesTab);
+    }
+
+    private void LoadSessionChanges()
+    {
+        if (!ReferenceEquals(chatTabs.SelectedItem, changesTab) || changesLoaded || changesBinding is not { } binding) return;
+        changesLoaded = true;
+        new SessionChanges(changesPanel, binding.Owner, binding.Session, lifetime.Token,
+            () => !stopping && changesBinding == binding && ReferenceEquals(workspace.Context?.Connection, binding.Owner)
+                && workspace.PresentationRevision == binding.Presentation).Start();
     }
 
     private void RenderTools(IReadOnlyList<ToolCard> rows)

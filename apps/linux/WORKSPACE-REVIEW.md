@@ -93,3 +93,17 @@ G9 manual checks (GTK4/Wayland interactive desktop):
 
 Headless GTK tests cover the offset-to-renderer seam and shell routing;
 they do not replace an interactive terminal or accessibility pass.
+
+## W9.10 — managed worktrees and session Changes
+
+`swarmstr-5v4ua.62`, DD8: use GTK 4 toolkit controls and libadwaita confirmation
+alerts. `GtkTextView` and native text tags distinguish hunk headers, additions
+and deletions by weight, underline or italic (not color alone). The view is
+non-editable and selectable; `GtkExpander` groups each file, and a button
+requests the next daemon page explicitly. GtkSourceView 5 would add a dependency
+and editing facilities that this read-only unified patch does not need. No new
+component, platform exception, or web view. The Changes tab renders only the
+RPC's touched files, not the workspace browser or a Git diff.
+
+Interactive GTK keyboard, screen reader, contrast, narrow-window layout,
+confirmation cancellation, and remote daemon workflows: **NOT RUN**.

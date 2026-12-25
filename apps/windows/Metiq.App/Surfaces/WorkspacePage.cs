@@ -1,35 +1,108 @@
 using System.Text.Json;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Media;
 
 namespace Metiq.App;
 
 internal sealed class WorkspacePage(StackPanel root, IOperatorConnection? connection,
-                                    CancellationToken cancel, Func<bool> current)
+                                    CancellationToken cancel, Func<bool> current, string? endpoint)
 {
     private readonly TextBlock status = Label("");
+    private readonly TextBlock receipt = Label("");
     private readonly StackPanel rows = new() { Spacing = 4 };
     private readonly StackPanel review = new() { Spacing = 4 };
+    private readonly TextBox restore = new() { Header = "Removed worktree ID" };
     private int revision;
+    private bool busy;
 
     internal void Start()
     {
         root.Children.Add(Label("Terminal is unavailable on Windows. No native control has qualified."));
-        var refresh = new Button { Content = "Refresh managed worktrees" };
-        refresh.Click += async (_, _) => await LoadAsync();
-        root.Children.Add(refresh);
+        if (WorkspaceReview.CanManage(connection)) AddAdmin();
+        if (WorkspaceReview.Allows(connection, ReviewRead.List))
+        {
+            var refresh = new Button { Content = "Refresh managed worktrees" };
+            refresh.Click += async (_, _) => await LoadAsync();
+            root.Children.Add(refresh);
+        }
         root.Children.Add(status);
         root.Children.Add(rows);
         root.Children.Add(review);
         _ = LoadAsync();
     }
 
-    private static TextBlock Label(string text) => new() { Text = text,
-        TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap, IsTextSelectionEnabled = true };
+    private void AddAdmin()
+    {
+        var repo = new TextBox { Header = "Repository path on daemon" };
+        var name = new TextBox { Header = "Name (optional)" };
+        var baseRef = new TextBox { Header = "Base ref (optional)" };
+        var create = new Button { Content = "Create…", IsEnabled = false };
+        repo.TextChanged += (_, _) => create.IsEnabled = !string.IsNullOrWhiteSpace(repo.Text);
+        create.Click += async (_, _) =>
+        {
+            var args = new { repoRoot = repo.Text.Trim(), name = name.Text.Trim(), baseRef = baseRef.Text.Trim() };
+            if (args.repoRoot.Length > 0) await MutateAsync(WorktreeAction.Create, args, "Create worktree?",
+                $"Repository: {args.repoRoot}\nName: {(args.name.Length == 0 ? "Automatic" : args.name)}\nBase: {(args.baseRef.Length == 0 ? "HEAD" : args.baseRef)}", "Create");
+        };
+        var restoreButton = new Button { Content = "Restore…", IsEnabled = false };
+        restore.TextChanged += (_, _) => restoreButton.IsEnabled = !string.IsNullOrWhiteSpace(restore.Text);
+        restoreButton.Click += async (_, _) =>
+        {
+            var id = restore.Text.Trim();
+            if (id.Length > 0) await MutateAsync(WorktreeAction.Restore, new { id }, "Restore worktree?", id, "Restore");
+        };
+        var gc = new Button { Content = "Garbage collect…" };
+        gc.Click += async (_, _) => await MutateAsync(WorktreeAction.GarbageCollect, new { }, "Garbage collect worktrees?",
+            "Removed entries will no longer be available for restore.", "Garbage collect");
+        foreach (var control in new UIElement[] { Label("Worktree administration"), repo, name, baseRef, create, restore, restoreButton, gc, receipt })
+            root.Children.Add(control);
+    }
 
-    private static JsonElement Field(JsonElement item, string name) =>
+    private async Task MutateAsync(WorktreeAction action, object args, string title, string description, string confirm, string? removedId = null)
+    {
+        if (busy || !current() || !WorkspaceReview.CanManage(connection) || root.XamlRoot is not { } xamlRoot) return;
+        busy = true;
+        try
+        {
+            var dialog = new ContentDialog { XamlRoot = xamlRoot, Title = title,
+                Content = Label($"{endpoint}\n{description}"), PrimaryButtonText = confirm, CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary || !current()) return;
+            receipt.Text = "Waiting for the daemon…";
+            var result = await WorkspaceReview.ManageAsync(connection, action, args, true, cancel);
+            if (!current()) return;
+            switch (action)
+            {
+                case WorktreeAction.Remove:
+                    if (Field(result, "removed").ValueKind != JsonValueKind.True || removedId is null) throw new GatewayException("protocol");
+                    restore.Text = removedId;
+                    receipt.Text = $"Removed {removedId}. " + (result.Text("snapshotError") is { } error ? $"Snapshot failed: {error}" :
+                        result.Text("snapshotRef") is { } snapshot ? $"Snapshot: {snapshot}" : "No snapshot returned.");
+                    break;
+                case WorktreeAction.GarbageCollect:
+                    var removed = Items(result, "removed").ToArray();
+                    receipt.Text = $"Garbage collection removed {removed.Length} entries.";
+                    if (removed.Any(item => item.ValueKind == JsonValueKind.String && item.GetString() == restore.Text)) restore.Text = "";
+                    break;
+                default:
+                    var id = result.Text("id") ?? throw new GatewayException("protocol");
+                    receipt.Text = action == WorktreeAction.Create ? $"Created {id}." : $"Restored {id}.";
+                    break;
+            }
+            await LoadAsync();
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        catch (GatewayException error) { if (current()) receipt.Text = error.IsPermissionDenial || error.Code == "denied" ? Management.ErrorText(error) : "Operation not confirmed. Refresh the worktree list before trying again."; }
+        finally { busy = false; }
+    }
+
+    internal static TextBlock Label(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+
+    internal static JsonElement Field(JsonElement item, string name) =>
         item.TryObjectProperty(name, out var value) ? value : default;
 
-    private static IEnumerable<JsonElement> Items(JsonElement payload, string field) =>
+    internal static IEnumerable<JsonElement> Items(JsonElement payload, string field) =>
         payload.TryObjectProperty(field, out var array) && array.ValueKind == JsonValueKind.Array
             ? array.EnumerateArray() : throw new GatewayException("protocol");
 
@@ -41,14 +114,28 @@ internal sealed class WorkspacePage(StackPanel root, IOperatorConnection? connec
         status.Text = "Loading worktrees…";
         try
         {
-            var payload = await WorkspaceReview.ListAsync(connection, cancel);
+            var payload = await WorkspaceReview.ReadAsync(connection, ReviewRead.List, new { }, cancel);
             if (!current() || request != revision) return;
             foreach (var tree in Items(payload, "worktrees"))
             {
                 if (tree.Text("id") is not { Length: > 0 } id) continue;
-                var button = new Button { Content = $"{tree.Text("name") ?? id} · {tree.Text("branch")} · {tree.Text("baseRef")}" };
-                button.Click += async (_, _) => await SelectAsync(id);
-                rows.Children.Add(button);
+                string title = $"{tree.Text("name") ?? id} · {tree.Text("branch")} · Base: {tree.Text("baseRef")}";
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                if (WorkspaceReview.Allows(connection, ReviewRead.Status))
+                {
+                    var button = new Button { Content = title };
+                    button.Click += async (_, _) => await SelectAsync(id);
+                    row.Children.Add(button);
+                }
+                else row.Children.Add(Label(title));
+                if (WorkspaceReview.CanManage(connection))
+                {
+                    var remove = new Button { Content = "Remove…" };
+                    remove.Click += async (_, _) => await MutateAsync(WorktreeAction.Remove, new { id }, "Remove worktree?",
+                        $"{title}\n{id}\nUncommitted changes may prevent removal.", "Remove", id);
+                    row.Children.Add(remove);
+                }
+                rows.Children.Add(row);
             }
             status.Text = rows.Children.Count == 0 ? "No managed worktrees." : "";
         }
@@ -63,40 +150,69 @@ internal sealed class WorkspacePage(StackPanel root, IOperatorConnection? connec
         status.Text = "Loading review…";
         try
         {
-            var tree = await WorkspaceReview.StatusAsync(connection, id, cancel);
+            var tree = await WorkspaceReview.ReadAsync(connection, ReviewRead.Status, new { id }, cancel);
             if (!current() || request != revision) return;
-            review.Children.Add(Label($"{tree.Text("branch")} · ahead {Field(tree, "ahead")} · behind {Field(tree, "behind")}"));
-            foreach (var file in Items(tree, "files"))
-                review.Children.Add(Label($"{file.Text("index")}{file.Text("worktree")}  {file.Text("path")}"));
+            review.Children.Add(Label($"{tree.Text("branch")} · Ahead {Field(tree, "ahead")} · Behind {Field(tree, "behind")}"));
+            var files = Items(tree, "files").ToArray();
+            if (files.Length == 0) review.Children.Add(Label("No uncommitted changes."));
+            foreach (var file in files) review.Children.Add(Label($"{file.Text("index")}{file.Text("worktree")}  {file.Text("path")}"));
+            review.Children.Add(Label("Unified diff"));
             await DiffAsync(id, null, request);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         catch (GatewayException error) { if (current() && request == revision) status.Text = Management.ErrorText(error); }
     }
 
+    private static RichTextBlock Highlight(string patch)
+    {
+        var block = new RichTextBlock { FontFamily = new FontFamily("Consolas"), IsTextSelectionEnabled = true };
+        var paragraph = new Paragraph();
+        block.Blocks.Add(paragraph);
+        foreach (var line in patch.Split('\n'))
+        {
+            if (paragraph.Inlines.Count != 0) paragraph.Inlines.Add(new LineBreak());
+            var run = new Run { Text = line };
+            if (line.StartsWith("@@", StringComparison.Ordinal) || line.StartsWith("+++ ", StringComparison.Ordinal) || line.StartsWith("--- ", StringComparison.Ordinal))
+                run.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
+            else if (line.StartsWith('+')) run.TextDecorations = Windows.UI.Text.TextDecorations.Underline;
+            else if (line.StartsWith('-')) run.FontStyle = Windows.UI.Text.FontStyle.Italic;
+            paragraph.Inlines.Add(run);
+        }
+        return block;
+    }
+
+    private void More(string id, string? cursor, int request, string title)
+    {
+        var more = new Button { Content = title };
+        more.Click += async (_, _) => { review.Children.Remove(more); await DiffAsync(id, cursor, request); };
+        review.Children.Add(more);
+    }
+
     private async Task DiffAsync(string id, string? cursor, int request)
     {
         try
         {
-            var diff = await WorkspaceReview.DiffAsync(connection, id, cursor, cancel);
+            var diff = await WorkspaceReview.ReadAsync(connection, ReviewRead.Diff, cursor is null ? new { id } : (object)new { id, cursor }, cancel);
             if (!current() || request != revision) return;
-            foreach (var file in Items(diff, "files"))
+            var next = diff.Text("cursor");
+            if (next is not null && next == cursor) throw new GatewayException("protocol");
+            var files = Items(diff, "files").ToArray();
+            if (cursor is null && files.Length == 0) review.Children.Add(Label("No diff files."));
+            foreach (var file in files)
             {
-                var patch = Label(file.Text("patch") ?? "");
-                patch.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas");
-                string suffix = Field(file, "binary").ValueKind == JsonValueKind.True ? " (binary)" :
-                    Field(file, "truncated").ValueKind == JsonValueKind.True ? " (truncated)" : "";
-                review.Children.Add(new Expander { Header = file.Text("path") + suffix, Content = patch });
+                string suffix = Field(file, "binary").ValueKind == JsonValueKind.True ? " (Binary; patch omitted)" :
+                    Field(file, "truncated").ValueKind == JsonValueKind.True ? " (Truncated)" : "";
+                review.Children.Add(new Expander { Header = file.Text("path") + suffix, Content = Highlight(file.Text("patch") ?? "") });
             }
             status.Text = "";
-            if (diff.Text("cursor") is { Length: > 0 } next && next != cursor)
-            {
-                var more = new Button { Content = "Load more diff files" };
-                more.Click += async (_, _) => { review.Children.Remove(more); await DiffAsync(id, next, request); };
-                review.Children.Add(more);
-            }
+            if (!string.IsNullOrEmpty(next)) More(id, next, request, "Load more diff files");
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-        catch (GatewayException error) { if (current() && request == revision) status.Text = Management.ErrorText(error); }
+        catch (GatewayException error)
+        {
+            if (!current() || request != revision) return;
+            status.Text = Management.ErrorText(error);
+            if (WorkspaceReview.Allows(connection, ReviewRead.Diff)) More(id, cursor, request, "Retry diff page");
+        }
     }
 }

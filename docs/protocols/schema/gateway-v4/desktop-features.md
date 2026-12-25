@@ -159,6 +159,32 @@ emits terminal.exit. The native renderer-seam tests check the actual gap
 marker, overlap trimming and byte preservation separately. The Windows
 exception and manual G9 checklists are recorded with the platform reviews.
 
+### W9.10 daemon qualification
+
+`v0.1.0-alpha.11.w99.10` is a source-built candidate, not a published release.
+The candidate sorts after W9.9 in SemVer; an identifier `w910` would sort
+before `w99` and would incorrectly disable previously qualified review.
+Use an absolute fixture parent outside system temporary directories: the
+harness creates and removes a disposable Git repository and managed worktree
+there. For example, run from the assigned checkout:
+
+```sh
+METIQ_W910_LIVE_ROOT="$PWD" METIQ_W910_EXPECT_BUILD=v0.1.0-alpha.11.w99.10 \
+  GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w99.10' \
+  bash scripts/client-conformance.sh go
+```
+
+The live harness checks non-admin list/status/paged unified patches, all four
+admin scope denials, remove/snapshot/restore across a reconnect, garbage
+collection, session-file listing (distinct from the workspace browser), and
+read-only file content. The desktop's Changes tab never uses the browser
+entries. The `session-touched-files` qualification does not qualify full
+workspace browsing, preview tickets, or admin reveal. The admin feature
+covers exactly the four lifecycle methods; it does not require branch
+catalog access. The active list omits removed entries, so desktop removal
+receipts expose the ID for a later restore. Confirmation dialogs, native
+highlighting and no-write behavior are separate client evidence.
+
 ### W7.3 daemon qualification
 
 `v0.1.0-alpha.11.w73` is a source-built qualification candidate, not a

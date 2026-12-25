@@ -11,10 +11,20 @@ struct ManagementSurfacesTests {
         SurfaceRPC(.feature_session_controls, .method_sessions_patch),
         SurfaceRPC(.feature_attachments, .method_agent),
         SurfaceRPC(.feature_plugin_approvals, .method_plugin_approval_resolve),
-        SurfaceRPC(.feature_operator_input, .method_operator_input_resolve)])
+        SurfaceRPC(.feature_operator_input, .method_operator_input_resolve),
+        SurfaceRPC(.feature_worktree_list, .method_worktrees_list), WorktreeReview.status, WorktreeReview.diff,
+        SurfaceRPC(.feature_worktree_manage, .method_worktrees_create),
+        SurfaceRPC(.feature_worktree_manage, .method_worktrees_remove),
+        SurfaceRPC(.feature_worktree_manage, .method_worktrees_restore),
+        SurfaceRPC(.feature_worktree_manage, .method_worktrees_gc),
+        SurfaceRPC(.feature_session_touched_files, .method_sessions_files_list),
+        SurfaceRPC(.feature_session_touched_files, .method_sessions_files_get)])
     func featureMatrix(_ rpc: SurfaceRPC) async throws {
         let feature = try #require(DesktopContract.features[rpc.feature])
-        let baseline = "v0.1.0-alpha.11"
+        let reviewFeatures: [DesktopContract.Feature] = [.feature_worktree_list, .feature_worktree_review, .feature_worktree_manage, .feature_session_touched_files]
+        let review = reviewFeatures.contains(rpc.feature)
+        let baseline = review ? "v0.1.0-alpha.11.w99.10" : "v0.1.0-alpha.11"
+        let minimum = review ? feature.minimumDaemonBuild : baseline
         let descriptors = feature.methods.map { method in
             ["name": method.rawValue, "scope": DesktopContract.methods[method]?.scope ?? ""]
         }
@@ -28,21 +38,28 @@ struct ManagementSurfacesTests {
         }
         let methods = feature.methods.map(\.rawValue)
         var dispatched = 0
-        let missing = try grant(methods: methods.filter { $0 != rpc.method.rawValue }, scopes: ["operator.admin"])
+        let missing = try grant(methods: methods.filter { $0 != rpc.method.rawValue }, scopes: ["operator.admin", "operator.read"])
         await #expect(throws: GatewayFailure.unsupported) {
-            try await rpc.call(grant: missing, minimum: baseline) { _, _ in dispatched += 1; return .null }
+            try await rpc.call(grant: missing, minimum: minimum) { _, _ in dispatched += 1; return .null }
         }
         let noScope = try grant(methods: methods, scopes: [])
         await #expect(throws: GatewayFailure.permissionDenied) {
-            try await rpc.call(grant: noScope, minimum: baseline) { _, _ in dispatched += 1; return .null }
+            try await rpc.call(grant: noScope, minimum: minimum) { _, _ in dispatched += 1; return .null }
         }
         #expect(dispatched == 0)
-        let admitted = try grant(methods: methods, scopes: ["operator.admin"])
+        let admitted = try grant(methods: methods, scopes: ["operator.admin", "operator.read"])
         let denial = try JSONDecoder().decode(GatewayRejection.self, from: Data(#"{"code":"INVALID_REQUEST","message":"denied","details":{"code":"METHOD_ROLE_DENIED"}}"#.utf8))
         await #expect(throws: GatewayFailure.permissionDenied) {
-            try await rpc.call(grant: admitted, minimum: baseline) { _, _ in dispatched += 1; throw denial }
+            try await rpc.call(grant: admitted, minimum: minimum) { _, _ in dispatched += 1; throw denial }
         }
         #expect(dispatched == 1)
+    }
+
+    @Test func ReviewPaneHasNoWriteAction() {
+        #expect(WorktreeReview.reads.map(\.method) == [.method_worktrees_status, .method_worktrees_diff])
+        #expect(Set(WorktreeReview.reads.map(\.method)).isDisjoint(with: DesktopContract.features[.feature_worktree_manage]!.methods))
+        let patch = "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-before\n+after\n"
+        #expect(String(WorktreeReview.highlight(patch).characters) == patch)
     }
 
     @Test func w11Projections() throws {

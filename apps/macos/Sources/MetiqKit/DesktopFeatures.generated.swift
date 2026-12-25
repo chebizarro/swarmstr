@@ -89,6 +89,7 @@ public enum DesktopContract {
         case feature_session_controls = "session-controls"
         case feature_session_files = "session-files"
         case feature_session_files_reveal = "session-files-reveal"
+        case feature_session_touched_files = "session-touched-files"
         case feature_sessions = "sessions"
         case feature_skills_edit = "skills-edit"
         case feature_skills_read = "skills-read"
@@ -313,7 +314,6 @@ public enum DesktopContract {
         case method_whatsappweb_auth_qr = "whatsappweb.auth_qr"
         case method_whatsappweb_auth_status = "whatsappweb.auth_status"
         case method_whatsappweb_logout = "whatsappweb.logout"
-        case method_worktrees_branches = "worktrees.branches"
         case method_worktrees_create = "worktrees.create"
         case method_worktrees_diff = "worktrees.diff"
         case method_worktrees_gc = "worktrees.gc"
@@ -574,7 +574,6 @@ public enum DesktopContract {
         .method_whatsappweb_auth_qr: .init(registration: "extension", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_whatsappweb_auth_status: .init(registration: "extension", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_whatsappweb_logout: .init(registration: "extension", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
-        .method_worktrees_branches: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_worktrees_create: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_worktrees_diff: .init(registration: "core", scope: "operator.read", requestDef: "WorktreesDiffParams", resultDef: "WorktreesDiffResult", paramsRequired: true),
         .method_worktrees_gc: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -896,6 +895,9 @@ public enum DesktopContract {
         .feature_session_files_reveal: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_sessions_files_reveal, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
+        .feature_session_touched_files: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w99.10",
+            methods: [.method_sessions_files_list, .method_sessions_files_get, ], events: [], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
         .feature_sessions: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "baseline", minimumDaemonBuild: "v0.1.0-alpha.11",
             methods: [.method_sessions_list, ], events: [.event_sessions_changed, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
@@ -977,8 +979,8 @@ public enum DesktopContract {
         .feature_worktree_list: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w99",
             methods: [.method_worktrees_list, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_worktree_manage: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
-            methods: [.method_worktrees_branches, .method_worktrees_create, .method_worktrees_remove, .method_worktrees_restore, .method_worktrees_gc, ], events: [], allScopes: ["operator.admin", "operator.write", ],
+        .feature_worktree_manage: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w99.10",
+            methods: [.method_worktrees_create, .method_worktrees_remove, .method_worktrees_restore, .method_worktrees_gc, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
         .feature_worktree_review: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w99",
             methods: [.method_worktrees_status, .method_worktrees_diff, ], events: [], allScopes: ["operator.read", ],

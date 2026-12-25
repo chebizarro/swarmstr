@@ -95,7 +95,11 @@ struct MainWindow: View {
                 }.formStyle(.grouped)
             case .route_routines: Routines(context: context).id(context.fence)
             case .route_library: ArtifactLibrary(context: context).id(context.fence)
-            case .route_workspace: WorkspacePage(context: context, terminal: context.terminal).id(context.profile.id)
+            case .route_workspace:
+                TabView {
+                    ManagedWorktrees(context: context).id(context.fence).tabItem { Text("Worktrees") }
+                    WorkspacePage(context: context, terminal: context.terminal).tabItem { Text("Terminal") }
+                }.id(context.profile.id)
             case .route_capabilities: CapabilitiesSurface(context: context).id(context.fence)
             case .route_settings:
                 if let fence = context.fence { SettingsSurface(context: context, fence: fence).id(fence) }
@@ -259,8 +263,18 @@ struct Conversation: View {
     private var lastSequences: [Int64] { store.previews.keys.sorted().compactMap { store.previews[$0]?.last?.sequence } }
 
     var body: some View {
+        if let context = store.context, let fence = store.fence, store.allows(.feature_session_touched_files) {
+            TabView {
+                conversation.tabItem { Text("Conversation") }
+                SessionChanges(store: store, context: context, fence: fence, session: session)
+                    .id(fence).tabItem { Text("Changes") }
+            }
+        } else { conversation }
+    }
+
+    private var conversation: some View {
         let fence = store.fence
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if store.historySaved { Text("Saved / Offline").foregroundStyle(.secondary) }

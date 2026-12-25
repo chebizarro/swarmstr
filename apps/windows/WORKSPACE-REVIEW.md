@@ -68,3 +68,16 @@ session Changes are W9.10. No browser engine is needed.
 Decision: no terminal control ships. The manifest records the exception.
 G9 manual terminal wide characters, resize, full-screen program, keyboard
 and screen reader: **N/A — platform exception**.
+
+## W9.10 — managed worktrees and session Changes
+
+`swarmstr-5v4ua.62`, DD8: WinUI `ContentDialog` for confirmation, `Expander`
+for file disclosure, and selectable monospaced `RichTextBlock` runs for diffs.
+Bold headers, underlined additions and italic deletions retain the literal
+patch markers and don't require a color distinction. Use a native `Pivot`
+for the session Changes tab and a read-only `TextBlock` for file content.
+No additional component, web view, or worktree-review platform exception.
+The unrelated W9.9 Windows terminal exception remains in effect.
+
+Interactive Windows keyboard, Narrator, high contrast, visible paging,
+confirmation cancellation, and remote daemon workflows: **NOT RUN**.
