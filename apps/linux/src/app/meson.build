@@ -4,7 +4,7 @@ app_sources = files('controller.c', 'trust.c', 'desktop-snapshots.c')
 management_sources = files('surfaces/management.c', 'surfaces/management-data.c')
 settings_sources = files('surfaces/settings.c')
 vte = dependency('vte-2.91-gtk4')
-workspace_sources = files('workspace.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/capabilities.c') + management_sources + settings_sources
+workspace_sources = files('workspace.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/capabilities.c', 'surfaces/tenancy.c') + management_sources + settings_sources
 qrencode = dependency('libqrencode')
 # Upstream sqlcipher.pc reports the SQLite baseline, not the cipher release.
 sqlcipher = dependency('sqlcipher', method: 'pkg-config', required: false, allow_fallback: false)
@@ -76,7 +76,7 @@ controller_test = executable('metiq-controller-test', '../../tests/controller.c'
   include_directories: include_directories('.'), dependencies: [client_dep, sqlcipher, secret])
 test('GTK desktop controller', controller_test)
 
-workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/capabilities.c', management_sources, settings_sources, web_component_sources, app_sources, store_sources, app_ui,
+workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/capabilities.c', 'surfaces/tenancy.c', management_sources, settings_sources, web_component_sources, app_sources, store_sources, app_ui,
   dependencies: [client_dep, soup, gtk, adw, qrencode, sqlcipher, secret, vte])
 dbus_session = find_program('dbus-run-session', required: false)
 xvfb = find_program('xvfb-run', required: false)

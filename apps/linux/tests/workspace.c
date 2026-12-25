@@ -13,6 +13,8 @@ typedef struct {
     char *history_id;
     guint subscriptions, session_reads, closes, connects, redemptions;
     const char *key;
+    gboolean tenancy;
+    guint submissions;
 } Peer;
 
 static void send_json(Peer *p, json_t *value)
@@ -66,11 +68,19 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
             json_array_append_new(names, json_string(methods[i]));
             json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", methods[i], "scope", "operator.read"));
         }
+        if (p->tenancy) {
+            json_array_append_new(names, json_string("agents.list"));
+            json_array_append_new(names, json_string("agent"));
+            json_array_append_new(names, json_string("sessions.create"));
+            json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", "agents.list", "scope", "operator.read"));
+            json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", "agent", "scope", "operator.write"));
+            json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", "sessions.create", "scope", "operator.admin"));
+        }
         json_t *hello = json_pack("{s:s,s:i,s:{s:s,s:s},s:{s:[s,s,s],s:O,s:O},s:{s:s,s:[s,s]},"
             "s:{s:n,s:n,s:{s:i,s:i},s:i},s:{s:i,s:i,s:i}}",
-            "type", "hello-ok", "protocol", 4, "server", "connId", "fixture", "version", "fixture",
+            "type", "hello-ok", "protocol", 4, "server", "connId", "fixture", "version", p->tenancy ? "v0.1.0-alpha.11.w74" : "fixture",
             "features", "events", "chat", "sessions.changed", "task", "methods", names, "methodDescriptors", descriptors,
-            "auth", "role", "operator", "scopes", "operator.read", "operator.admin",
+            "auth", "role", "operator", "scopes", "operator.write", "operator.admin",
             "snapshot", "presence", "health", "stateVersion", "presence", 0, "health", 0, "uptimeMs", 0,
             "policy", "maxPayload", 1 << 20, "maxBufferedBytes", 1 << 20, "tickIntervalMs", 30000);
         if (redeeming) json_object_set_new(json_object_get(hello, "auth"), "deviceToken", json_string("fixture-device-token"));
@@ -81,12 +91,21 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
     } else if (!strcmp(method, "sessions.list")) {
         g_assert_cmpuint(p->subscriptions, >, 0);
         p->session_reads++;
-        respond(p, id, json_pack("{s:[{s:s}]}", "sessions", "key", p->key));
+        respond(p, id, json_pack("{s:[{s:s,s:s}]}", "sessions", "key", p->key, "agentId", "alpha"));
     } else if (!strcmp(method, "chat.history")) {
         g_assert_cmpuint(p->subscriptions, >, 0);
         g_assert_null(p->history_id);
         g_assert_cmpstr(app_string(json_object_get(req, "params"), "sessionKey"), ==, "shared");
         p->history_id = g_strdup(id);
+    } else if (!strcmp(method, "agents.list") && p->tenancy) {
+        respond(p, id, json_pack("{s:[{s:s,s:s}]}", "agents", "agent_id", "beta", "name", "Beta"));
+    } else if (!strcmp(method, "agent") && p->tenancy) {
+        const json_t *params = json_object_get(req, "params");
+        g_assert_cmpstr(app_string(params, "agent_id"), ==, "alpha");
+        g_assert_cmpstr(app_string(params, "session_id"), ==, "shared");
+        g_assert_cmpstr(app_string(params, "message"), ==, "bound draft");
+        p->submissions++;
+        respond(p, id, json_pack("{s:s}", "run_id", "fixture-run"));
     } else g_error("Unexpected request: %s", method);
 }
 
@@ -203,11 +222,13 @@ static void multi_daemon_late_reply_fence(void)
     peer_init(&a, "alpha");
     peer_init(&b, "beta");
     AppController *ac = activate_peer(w, &a);
-    select_session(w, "shared");
+    select_session(w, "shared", NULL);
     AWAIT(a.history_id);
+    gtk_editable_set_text(GTK_EDITABLE(UI(w, "message")), "alpha draft");
     AppController *bc = activate_peer(w, &b);
+    g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(UI(w, "message"))), ==, "");
     g_assert_true(ac != bc);
-    select_session(w, "shared");
+    select_session(w, "shared", NULL);
     AWAIT(b.history_id);
     history_reply(&b, "Only beta");
     AWAIT(app_controller_messages(bc));
@@ -229,6 +250,43 @@ static void multi_daemon_late_reply_fence(void)
     AWAIT(a.closes == 1 && b.closes == 1);
     peer_clear(&a);
     peer_clear(&b);
+}
+
+static GtkWidget *find_button(GtkWidget *tree, const char *label)
+{
+    if (GTK_IS_BUTTON(tree) && !g_strcmp0(gtk_button_get_label(GTK_BUTTON(tree)), label)) return tree;
+    for (GtkWidget *child = gtk_widget_get_first_child(tree); child; child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *match = find_button(child, label);
+        if (match) return match;
+    }
+    return NULL;
+}
+
+static void AgentSwitchDoesNotRetargetDraft(void)
+{
+    Desktop d = {0};
+    WorkspaceWindow *w = open_fixture(&d);
+    Peer p = {.tenancy = TRUE};
+    peer_init(&p, "shared");
+    AppController *c = activate_peer(w, &p);
+    select_session(w, "shared", NULL);
+    AWAIT(p.history_id);
+    history_reply(&p, "Fixture history");
+    AWAIT(app_controller_messages(c));
+    gtk_editable_set_text(GTK_EDITABLE(UI(w, "message")), "bound draft");
+    AWAIT(find_button(w->agent_picker, "Beta (beta)"));
+    g_signal_emit_by_name(find_button(w->agent_picker, "Beta (beta)"), "clicked");
+    g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(UI(w, "message"))), ==, "bound draft");
+    g_assert_cmpstr(w->session_agent, ==, "alpha");
+    g_assert_true(allows(w, METIQ_DESKTOP_FEATURE_legacy_composer));
+    g_assert_false(app_controller_busy(c));
+    g_assert_true(g_action_group_get_action_enabled(G_ACTION_GROUP(d.app), "send"));
+    g_action_group_activate_action(G_ACTION_GROUP(d.app), "send", NULL);
+    AWAIT(p.submissions == 1);
+    g_assert_null(find_button(w->tenancy, "Switch User"));
+    g_assert_false(g_action_group_has_action(G_ACTION_GROUP(d.app), "switch-user"));
+    clear_fixture(&d);
+    peer_clear(&p);
 }
 
 static void window_close_keeps_subscriptions(void)
@@ -260,7 +318,7 @@ static void quit_drains_contexts(void)
     peer_init(&b, "beta");
     activate_peer(w, &a);
     activate_peer(w, &b);
-    select_session(w, "shared");
+    select_session(w, "shared", NULL);
     AWAIT(b.history_id);
     quit(w);
     g_assert_false(daemon_contexts_stopped(d.contexts));
@@ -684,6 +742,7 @@ static void settings_event_during_edit(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/workspace/AgentSwitchDoesNotRetargetDraft", AgentSwitchDoesNotRetargetDraft);
     if (!gtk_init_check()) return 77;
     adw_init();
     g_test_add_func("/workspace/MultiDaemonLateReplyFence", multi_daemon_late_reply_fence);
