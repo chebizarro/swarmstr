@@ -2,7 +2,48 @@
 
 **Decision (2026-12-24, `swarmstr-5v4ua.28`): no shortlisted library qualifies on either platform. Choose the DD1 nostrc binding fallback on macOS and Windows, subject to its own release qualification.** This is a sourcing decision, not evidence that the fallback is already built or shippable. It supersedes the Swift ranking in the [earlier investigation](native-client-core-go-vs-nostrc-2026-12-18.md). Linux stays on nostrc. Nostr is for remote signing and experimental relay chat only; the gateway does not acquire a Nostr dependency.
 
-**Acceptance: incomplete; do not close W5.7 or G5 on this record.** This run covered release probes, not signed Metiq distributions. The required [gateway-v4 vector directory](../protocols/schema/gateway-v4/vectors/) at integration base `5894df1fa2c3acc3e809428d687c812c4edca577` contains only `device_auth_v3.json`, `fips_derivation.json`, and `native_profile.json`. No shared NIP-59 seal/wrap or NIP-17 rumor/message vectors are available there. Byte compatibility with daemon and nostrc is therefore **BLOCKED for all six candidates**. Intra-library round trips are not parity. Neither live NIP-46 direction was run for any candidate. Signing, notarization/MSIX, and full shipping artifact sizes are **NOT_RUN** for all candidates. Those conditions are separate from this fallback recommendation.
+**Acceptance: incomplete; do not close W5.7 or G5.** The fallback evidence below supersedes the vector-availability and live-test gaps only where explicitly indicated. Original shortlist results are retained as historical evidence: at integration base `5894df1fa2c3acc3e809428d687c812c4edca577` the shared private-message file did not exist, neither live NIP-46 direction was tested, and no candidate was shipped, signed or notarized. Intra-library round trips were not parity.
+
+## Audit follow-up: selected fallback (2026-12-25)
+
+Pinned nostrc `e56af6891c4337e0f78ed6327a5d5f6afefbe2de` was archived without local edits. The [fallback runner](../../tests/qualification/native-nostr/README.md#selected-nostrc-fallback-native-c-diagnostics) builds a C consumer in Release, not either app or a versioned app binding. It never opens a gateway, configured relay, Keychain or Windows vault. No shared NIP-46 vector file exists in `gateway-v4/vectors` at `0f86dea2`; live signer results below are not vector results. `private_message.json` is now present and was consumed unchanged.
+
+| W5.7 acceptance clause | Evidence | Status |
+|---|---|---|
+| DD1 decision on the shortlisted libraries and fallback ABI | The shortlist records below support the rejection and fallback choice. No app has migrated to that ABI. | **Decision recorded**; **BLOCKED** for verification in shipping configuration. |
+| NIP-44 specification vectors | macOS arm64 pinned suite exit 0: conversation keys 35/35, message keys 32/32, padding 24/24, encrypt/decrypt 10/10, long 3/3, invalid lengths 4/4, invalid keys 8/8, invalid decrypt 12/12. All rows in each family passed for the checksum below. Deterministic output there uses upstream test-only assembly; the extended-length profile was not tested. | **PASS** for the pinned suite on macOS native C; **BLOCKED** on Windows ARM64 at link. |
+| Shared NIP-59 / NIP-17 bytes | Exact NIP-44 plaintext bytes, canonical IDs, signature negatives and nostrc NIP-59 unwrap on the shared corpus, plus direct NIP-17 receive. Results below. No public fixed-nonce wrapper API; this does not prove outbound byte reproduction. | macOS **FAIL** (8/9, strict NIP-17 wrong recipient accepted); Windows **BLOCKED**. |
+| Publish and subscription recovery, NIP-42, guardrails | macOS real loopback: NIP-11 metadata, scoped `REQ`, `CLOSED` reason, negative publish `OK` flag/reason, signed challenge-bound `AUTH` and accepted `OK`, fresh `REQ` after CLOSED, same-ID republish and positive `OK` message. Verified `EVENT` with duplicate-ID suppression, EOSE then realtime EVENT. A socket drop and a rejected upgrade exercised native 100 ms/200 ms backoff, automatic REQ refire with fresh EVENT/EOSE, explicit CLOSE and socket retirement. No sleeps; watchdog only fails. Recovery after AUTH is driven by the C caller, not an automatic retry guarantee of every nostrc API. | macOS **PASS** for the tested C path; Windows **BLOCKED**. Not an app lifecycle result. |
+| NIP-46 `bunker://` and `nostrconnect://`; signer CLOSED | macOS native sessions paired with the repository Go NIP-46 signer over real loopback WebSockets, fetched the identity and verified an actual remote signature in both directions. A separate test accepted a `get_public_key` publication with `OK true`, then sent `CLOSED` with a terminal reason for the reply subscription. The relay logged the reason, but the pending RPC timed out instead of receiving it. The invite fixture waits for both REQ and the URI pipe; the pin has no public signal for waiter registration. | macOS **PASS** for both local pairing flows, **FAIL** for signer-level CLOSED; external signer **NOT_RUN**; Windows **BLOCKED**. |
+| Windows native link / shipping ABI | Windows 11 ARM64 VM, original CLANGARM64 link policy: configure exit 0, build exit 1 (`libnostr.dll`: unresolved `inet_pton` and `inet_ntop`, missing `ws2_32`). The build did not reach the additional `nip42` → curl omission already isolated by [W5.9](windows-nostrc-abi-w5-9.md). No flags injected to hide either omission. | **BLOCKED** on `swarmstr-baael` for Windows probe runtime and versioned P/Invoke facade. x64 **NOT_RUN**. |
+| Per-architecture size and signing | Measured arm64 native C executables below. Neither platform has a nostrc-linked Metiq app to measure; do not substitute probe, incumbent app or SDK archive bytes. | **BLOCKED** on app bindings; signed-bundle, notarized, MSIX-signed measurements and x64 packaging **NOT_RUN**, pending W8.5 release evidence. |
+| Maintenance, licence and security | Upstream pin and ABI boundary are recorded. No release-owner fork plan or compatibility/notice approval; no signed app key-custody, strict Swift 6 binding, .NET trimming or production log-redaction result. The pin's `nip46_session.c` logs a prefix of RPC results, so fixture-only logs are not a production secrecy pass. | **OPEN**; release-owner fork plan and release audit pending W8.5. No published-audit coverage claimed for this exact native build. |
+
+### Shared private-message vectors (pinned nostrc)
+
+| Vector | macOS arm64 | Windows ARM64 |
+|---|---|---|
+| `chat_input/valid` | PASS | BLOCKED |
+| `chat_run/valid` | PASS | BLOCKED |
+| `nip17/valid` | PASS | BLOCKED |
+| `chat_input/seal_signature` | PASS | BLOCKED |
+| `chat_run/wrap_signature` | PASS | BLOCKED |
+| `chat_run/seal_tags` | PASS (fixture checks strict tag policy) | BLOCKED |
+| `chat_run/rumor_author` | PASS (fixture checks author binding) | BLOCKED |
+| `nip17/rumor_author` | PASS (nostrc rejects under the strict profile; Go generic unwrap normalizes) | BLOCKED |
+| `nip17/rumor_recipient` | **FAIL** (`nostr_nip17_decrypt_dm` accepts) | BLOCKED |
+
+`metiq-nostrc-vectors` exits 1 on this mismatch. At the pin, `nostr_nip17_decrypt_dm_ex()` binds the unwrap and seal signatures and the rumor author, but returns content without requiring the rumor's recipient tag to bind to the receiving identity. The vector's outer wrap addresses the correct receiver, so checking the wrap recipient alone cannot satisfy the shared strict-envelope condition. The probe reports the native result instead of adding an application-side rejection and claiming native parity. This needs an upstream or explicitly owned binding-policy decision before qualification. It is a mismatch to this strict single-recipient corpus, not a claim that generic NIP-17 sender-copy behavior is invalid.
+
+### Local build sizes (not shipping distributions)
+
+- Apple Silicon, macOS 27.0.1: CMake Release produced Mach-O arm64 `metiq-nostrc-vectors` (**116,888 bytes**) and `metiq-nostrc-loopback` (**400,952 bytes**). These sizes exclude dynamic libraries (`otool -L` includes nostr-json, libwebsockets, OpenSSL and libsecp256k1). This developer-toolchain build is not evidence for the supported macOS deployment floor.
+- `swift build --package-path apps/macos -c release --product MetiqApp` with isolated scratch exited 0 and produced the incumbent arm64 executable (**19,633,784 bytes**, ad hoc signature, no Team Identifier). It does not link nostrc; this is not a bundle, a library size delta or a signed shipping size.
+- Windows ARM64: link failed before nostrc probe binaries were available. At base `0f86dea2`, the separate incumbent app built without nostrc; its unpackaged `Metiq.App.exe` apphost was **137,216 bytes**. This excludes managed assemblies, native dependencies and the Windows App Runtime. No nostrc-linked app binary, complete deployment size or signed package was measurable.
+
+**Remaining blockers:** upstream Windows links and facade; strict recipient policy and outbound deterministic coverage; app bindings and both shipping sizes; propagating signer CLOSED to pending RPCs and independent signer interoperability; W8.5 owner fork, signed packaging and related release evidence. External signer compatibility requires an authorized peer; the Go loopback fixture does not establish it.
+
+## Original shortlist investigation
 
 ## Executed builds and NIP-44 v2
 
