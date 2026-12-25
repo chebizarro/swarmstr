@@ -161,6 +161,9 @@ func (b *userTask) start(ctx context.Context, afterStop bool) error {
 	if t.XML == "" {
 		return errors.New("user task is not installed")
 	}
+	if t.State == 1 { // disabled
+		return errors.New("user task is disabled in Task Scheduler")
+	}
 	active := t.State == 2 || t.State == 4 // queued or running
 	if active && afterStop {
 		return errors.New("user task is still active in Task Scheduler; query status before retrying")
@@ -196,7 +199,13 @@ func (b *userTask) start(ctx context.Context, afterStop bool) error {
 	if confirmed.State != 4 && confirmed.LastResult == 0x41303 {
 		return errors.New("user task did not launch: Task Scheduler reports the task has not run; an interactive session for the task user is required")
 	}
-	return fmt.Errorf("user task launch was not confirmed (Task Scheduler state %d, last result %#x): %w", confirmed.State, uint32(confirmed.LastResult), errors.Join(launchErr, readyErr, errors.New("no confirmed running worker")))
+	if launchErr != nil {
+		readyErr = launchErr
+	}
+	if readyErr == nil {
+		readyErr = errors.New("worker is not running in Task Scheduler")
+	}
+	return fmt.Errorf("user task launch was not confirmed (Task Scheduler state %d, last result %#x): %w", confirmed.State, uint32(confirmed.LastResult), readyErr)
 }
 
 func (b *userTask) Stop(ctx context.Context) error {

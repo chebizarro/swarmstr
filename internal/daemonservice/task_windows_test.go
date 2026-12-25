@@ -61,6 +61,7 @@ func TestUserTaskStartRequiresReadyWorker(t *testing.T) {
 		readyErr      error
 		wantError     string
 	}{
+		{"disabled", 1, 1, 267011, nil, "disabled"},
 		{"no interactive session", 3, 3, 267011, context.DeadlineExceeded, "interactive session"},
 		{"queued without worker", 2, 2, 0, context.DeadlineExceeded, "not confirmed"},
 		{"running without worker", 3, 4, 0, windows.ERROR_FILE_NOT_FOUND, "not confirmed"},
@@ -107,7 +108,11 @@ func TestUserTaskStartRequiresReadyWorker(t *testing.T) {
 			if tc.before == 3 {
 				wantStarts = 1
 			}
-			if inspections != 2 || starts != wantStarts || confirmations != 1 {
+			wantInspections, wantConfirmations := 2, 1
+			if tc.before == 1 {
+				wantInspections, wantConfirmations = 1, 0
+			}
+			if inspections != wantInspections || starts != wantStarts || confirmations != wantConfirmations {
 				t.Fatalf("inspections=%d starts=%d confirmations=%d", inspections, starts, confirmations)
 			}
 		})
