@@ -236,6 +236,21 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
 #ifdef METIQ_HAVE_WEBKIT
+    /* WebKit aborts if its sandbox launcher cannot create the user namespace.
+     * Exercise the UID map and proc mount up front; plain unshare is not enough. */
+    char *probe[] = { "bwrap", "--unshare-user", "--unshare-pid", "--unshare-net",
+                      "--ro-bind", "/", "/", "--proc", "/proc", "--", "/usr/bin/true", NULL };
+    g_autoptr(GError) error = NULL;
+    g_autofree char *diagnostic = NULL;
+    int status;
+    if (!g_spawn_sync(NULL, probe, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
+                      NULL, &diagnostic, &status, &error) ||
+        !g_spawn_check_wait_status(status, &error)) {
+        g_printerr("Web component host requires a working WebKit bubblewrap sandbox. "
+                   "Check the test runner's user namespace, AppArmor and seccomp settings: %s%s%s\n",
+                   error->message, diagnostic && *diagnostic ? ": " : "", diagnostic ? diagnostic : "");
+        return 1;
+    }
     gtk_init();
     g_test_add_func("/web-component/scripted-engine", scripted_component);
     g_test_add_func("/web-component/mcp-async-dispatch", async_component);
