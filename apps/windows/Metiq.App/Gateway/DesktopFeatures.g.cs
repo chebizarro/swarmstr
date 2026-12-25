@@ -954,7 +954,7 @@ internal static class DesktopContract
             NoExceptions),
         [Feature.Feature_terminal_native] = new(Route.Route_workspace, "operator", "online", "unqualified", null,
             List(Method.Method_terminal_open, Method.Method_terminal_attach, Method.Method_terminal_list, Method.Method_terminal_input, Method.Method_terminal_resize, Method.Method_terminal_close, Method.Method_terminal_upload), List(Event.Event_terminal_data, Event.Event_terminal_exit), List("operator.admin"),
-            NoExceptions),
+            Freeze(new Dictionary<string, string> { ["windows"] = "No qualified native control for unpackaged WinUI 3 ARM64/x64; no web fallback (swarmstr-5v4ua.61).",  })),
         [Feature.Feature_tool_activity] = new(Route.Route_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
             List(Method.Method_events_subscribe), List(Event.Event_tool_error, Event.Event_tool_progress, Event.Event_tool_result, Event.Event_tool_start), List("operator.read"),
             NoExceptions),

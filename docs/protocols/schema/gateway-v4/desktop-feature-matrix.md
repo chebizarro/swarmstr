@@ -96,7 +96,7 @@ must all be present, and server authorization always wins.
 | tasks | task-order |  |  | local | local | local | — |  |
 | tasks | task-read | tasks.get, tasks.list | task | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | tasks | task-suggestions | taskSuggestions.accept, taskSuggestions.dismiss, taskSuggestions.list | task.suggestion | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |
-| workspace | terminal-native | terminal.open, terminal.attach, terminal.list, terminal.input, terminal.resize, terminal.close, terminal.upload | terminal.data, terminal.exit | operator: operator.admin | online | unqualified | **blocked** | Requires the DD9 base64 stream and a qualified native terminal component. |
+| workspace | terminal-native | terminal.open, terminal.attach, terminal.list, terminal.input, terminal.resize, terminal.close, terminal.upload | terminal.data, terminal.exit | operator: operator.admin | online | unqualified | **blocked** | windows: No qualified native control for unpackaged WinUI 3 ARM64/x64; no web fallback (swarmstr-5v4ua.61).; Requires the DD9 base64 stream and a qualified native terminal component. |
 | chat | tool-activity | events.subscribe | tool.error, tool.progress, tool.result, tool.start | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | settings | typed-settings-edit | config.desktopGet, config.desktopPatch, config.desktopSchema | config.updated | operator: operator.admin, operator.read | pending-edit | unqualified | **blocked** |  |
 | settings | typed-settings-read | config.desktopGet, config.desktopSchema | config.updated | operator: operator.read | snapshot | unqualified | **blocked** |  |

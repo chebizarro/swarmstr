@@ -942,7 +942,7 @@ public enum DesktopContract {
             platformExceptions: [:]),
         .feature_terminal_native: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_terminal_open, .method_terminal_attach, .method_terminal_list, .method_terminal_input, .method_terminal_resize, .method_terminal_close, .method_terminal_upload, ], events: [.event_terminal_data, .event_terminal_exit, ], allScopes: ["operator.admin", ],
-            platformExceptions: [:]),
+            platformExceptions: ["windows": "No qualified native control for unpackaged WinUI 3 ARM64/x64; no web fallback (swarmstr-5v4ua.61).", ]),
         .feature_tool_activity: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "baseline", minimumDaemonBuild: "v0.1.0-alpha.11",
             methods: [.method_events_subscribe, ], events: [.event_tool_error, .event_tool_progress, .event_tool_result, .event_tool_start, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),

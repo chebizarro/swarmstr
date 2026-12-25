@@ -1134,7 +1134,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_METHOD_terminal_open, METIQ_DESKTOP_METHOD_terminal_attach, METIQ_DESKTOP_METHOD_terminal_list, METIQ_DESKTOP_METHOD_terminal_input, METIQ_DESKTOP_METHOD_terminal_resize, METIQ_DESKTOP_METHOD_terminal_close, METIQ_DESKTOP_METHOD_terminal_upload, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_terminal_data, METIQ_DESKTOP_EVENT_terminal_exit, NULL },
       (const char *const[]){ "operator.admin", NULL },
-      NULL, NULL, NULL },
+      NULL, NULL, "No qualified native control for unpackaged WinUI 3 ARM64/x64; no web fallback (swarmstr-5v4ua.61)." },
     { METIQ_DESKTOP_FEATURE_tool_activity, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
       (const char *const[]){ METIQ_DESKTOP_METHOD_events_subscribe, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_tool_error, METIQ_DESKTOP_EVENT_tool_progress, METIQ_DESKTOP_EVENT_tool_result, METIQ_DESKTOP_EVENT_tool_start, NULL },

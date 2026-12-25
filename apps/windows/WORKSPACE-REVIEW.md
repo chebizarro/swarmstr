@@ -44,3 +44,27 @@ selected job, explains side effects, and defaults to Cancel. Artifact details
 are native; the bounded text preview displays plain text, never active content.
 Errors are named and announced through a polite live region. The Windows VM
 uses a non-interactive SSH session; Narrator and keyboard focus are not qualified.
+
+## W9.9 (swarmstr-5v4ua.61)
+
+The ten-section shell now has a native Workspace page with read-only managed
+worktree listing, status and paged unified patches. Full management and
+session Changes are W9.10. No browser engine is needed.
+
+- [Windows Terminal v1.25.3551.0](https://github.com/microsoft/terminal/releases/tag/v1.25.3551.0)
+  (MIT, 2026-12-22) has native keyboard, IME, theming and accessibility in
+  its own host. It is not a published WinUI 3 embeddable control with
+  supported unpackaged ARM64/x64 deployment. Extraction would require
+  packaging the renderer, XAML/runtime and connection dependencies, plus
+  repeating keyboard and UI Automation qualification.
+- [Microsoft.Terminal.WinUI3](https://github.com/NikulovE/Microsoft.Terminal.WinUI3)
+  is a third-party fork with beta WinUI 3 support and no GitHub release on
+  the fork. Unpackaged ARM64, remote byte transport and screen-reader
+  operation are not qualified. Do not pin it without those checks.
+- WinUI 3 text controls can display patches but do not implement a VT
+  emulator. Reimplementation or a new emulator would duplicate parser,
+  renderer, IME and accessibility work. DD8 forbids a web fallback.
+
+Decision: no terminal control ships. The manifest records the exception.
+G9 manual terminal wide characters, resize, full-screen program, keyboard
+and screen reader: **N/A — platform exception**.
