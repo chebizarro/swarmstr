@@ -18,7 +18,7 @@ static const struct { const char *feature, *method; } rules[] = {
 
 typedef struct {
     GtkWidget *root, *tabs, *lookup, *entry, *notice, *list, *detail, *new_task;
-    AppController *c;
+    AppController *c, *bound;
     AppFence fence;
     guint binding, selection;
     gboolean reading, dirty, writing;
@@ -472,12 +472,12 @@ void tasks_page_bind(GtkWidget *root, AppController *c, AppChange what)
     if (!root) return;
     Page *p = g_object_get_data(G_OBJECT(root), "tasks");
     AppFence fence = c ? app_controller_fence(c) : (AppFence){0};
-    gboolean different_owner = c && p->fence.owner && p->fence.owner != fence.owner;
+    gboolean different_owner = c && p->bound && (p->bound != c || p->fence.owner != fence.owner);
     if (what == APP_STATE) {
         if (p->c == c && p->fence.generation == fence.generation && c && app_controller_state(c) == APP_READY && gtk_widget_get_sensitive(root))
             { load(p); return; }
         p->binding++; p->c = c;
-        if (c) p->fence = fence;
+        if (c) { p->fence = fence; p->bound = c; }
         p->reading = p->dirty = p->writing = FALSE;
         if (different_owner) {
             g_ptr_array_set_size(p->order, 0);
