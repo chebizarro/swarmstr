@@ -167,7 +167,6 @@ internal static class DesktopContract
         internal const string Method_chat_abort = "chat.abort";
         internal const string Method_chat_history = "chat.history";
         internal const string Method_chat_send = "chat.send";
-        internal const string Method_chat_steerNow = "chat.steerNow";
         internal const string Method_chat_submit = "chat.submit";
         internal const string Method_chat_submitStatus = "chat.submitStatus";
         internal const string Method_config_desktopGet = "config.desktopGet";
@@ -422,7 +421,6 @@ internal static class DesktopContract
         [Method.Method_chat_abort] = new("core", "operator.write", "ChatAbort", "ChatAbortResult", true),
         [Method.Method_chat_history] = new("core", "operator.read", "ChatHistory", "HistoryResult", true),
         [Method.Method_chat_send] = new("core", "operator.write", "ChatSend", "ChatSendResult", true),
-        [Method.Method_chat_steerNow] = new("core", "operator.write", null, null, false),
         [Method.Method_chat_submit] = new("planned", null, "ChatSubmit", "ChatSubmitReceipt", true),
         [Method.Method_chat_submitStatus] = new("planned", null, "ChatSubmitStatus", "ChatSubmitReceipt", true),
         [Method.Method_config_desktopGet] = new("core", "operator.read", "DesktopConfigReadParams", "DesktopConfigGetResult", false),
@@ -715,8 +713,8 @@ internal static class DesktopContract
         [Feature.Feature_artifact_library] = new(Route.Route_library, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
             List(Method.Method_artifacts_download, Method.Method_artifacts_get, Method.Method_artifacts_list), List(), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_attachments] = new(Route.Route_chat, "operator", "online", "unqualified", null,
-            List(Method.Method_agent), List(), List("operator.write"),
+        [Feature.Feature_attachments] = new(Route.Route_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
+            List(Method.Method_agent, Method.Method_diagnostics_capabilities), List(), List("operator.read", "operator.write"),
             NoExceptions),
         [Feature.Feature_board_edit] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_board_update), List(Event.Event_board_changed), List("operator.write"),
@@ -847,13 +845,13 @@ internal static class DesktopContract
         [Feature.Feature_notification_routing] = new(Route.Route_overview, "local", "local", "local", null,
             List(), List(), List(),
             NoExceptions),
-        [Feature.Feature_operator_input] = new(Route.Route_overview, "operator", "online", "unqualified", null,
+        [Feature.Feature_operator_input] = new(Route.Route_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
             List(Method.Method_events_subscribe, Method.Method_operator_input_list, Method.Method_operator_input_resolve), List(Event.Event_operator_input_requested, Event.Event_operator_input_resolved), List("operator.approvals", "operator.read"),
             NoExceptions),
         [Feature.Feature_plan_read] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_plans_get), List(Event.Event_task), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_plugin_approvals] = new(Route.Route_overview, "operator", "online", "unqualified", null,
+        [Feature.Feature_plugin_approvals] = new(Route.Route_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
             List(Method.Method_events_subscribe, Method.Method_plugin_approval_list, Method.Method_plugin_approval_resolve), List(Event.Event_plugin_approval_requested, Event.Event_plugin_approval_resolved), List("operator.admin", "operator.read"),
             NoExceptions),
         [Feature.Feature_plugins_edit] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
@@ -901,8 +899,8 @@ internal static class DesktopContract
         [Feature.Feature_sender_pairing] = new(Route.Route_connections, "operator", "online", "unqualified", null,
             List(Method.Method_channels_pairing_approve, Method.Method_channels_pairing_dismiss, Method.Method_channels_pairing_list), List(Event.Event_channel_pairing_requested, Event.Event_channel_pairing_resolved), List("operator.pairing"),
             NoExceptions),
-        [Feature.Feature_session_controls] = new(Route.Route_chat, "operator", "online", "unqualified", null,
-            List(Method.Method_agents_list, Method.Method_models_list, Method.Method_sessions_create, Method.Method_sessions_patch), List(), List("operator.admin", "operator.read"),
+        [Feature.Feature_session_controls] = new(Route.Route_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
+            List(Method.Method_models_list, Method.Method_sessions_patch), List(), List("operator.admin", "operator.read"),
             NoExceptions),
         [Feature.Feature_session_files] = new(Route.Route_workspace, "operator", "online", "unqualified", null,
             List(Method.Method_sessions_files_list, Method.Method_sessions_files_get, Method.Method_sessions_files_preview, Method.Method_sessions_files_preview_release), List(), List("operator.read"),
@@ -937,8 +935,8 @@ internal static class DesktopContract
         [Feature.Feature_talk_speak] = new(Route.Route_chat, "operator", "online", "unqualified", null,
             List(Method.Method_talk_speak), List(), List("operator.write"),
             NoExceptions),
-        [Feature.Feature_targeted_steering] = new(Route.Route_chat, "operator", "online", "unqualified", null,
-            List(Method.Method_chat_steerNow, Method.Method_sessions_steerActive, Method.Method_sessions_steerTarget), List(), List("operator.write"),
+        [Feature.Feature_targeted_steering] = new(Route.Route_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
+            List(Method.Method_events_subscribe, Method.Method_sessions_steerActive, Method.Method_sessions_steerTarget, Method.Method_users_self), List(Event.Event_chat), List("operator.read", "operator.write"),
             NoExceptions),
         [Feature.Feature_task_actions] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_tasks_cancel, Method.Method_tasks_create, Method.Method_tasks_resume), List(Event.Event_task), List("operator.write"),

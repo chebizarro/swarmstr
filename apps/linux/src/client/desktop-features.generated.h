@@ -51,7 +51,6 @@
 #define METIQ_DESKTOP_METHOD_chat_abort "chat.abort"
 #define METIQ_DESKTOP_METHOD_chat_history "chat.history"
 #define METIQ_DESKTOP_METHOD_chat_send "chat.send"
-#define METIQ_DESKTOP_METHOD_chat_steerNow "chat.steerNow"
 #define METIQ_DESKTOP_METHOD_chat_submit "chat.submit"
 #define METIQ_DESKTOP_METHOD_chat_submitStatus "chat.submitStatus"
 #define METIQ_DESKTOP_METHOD_config_desktopGet "config.desktopGet"
@@ -427,7 +426,6 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_chat_abort, "core", "operator.write", "ChatAbort", "ChatAbortResult", true },
     { METIQ_DESKTOP_METHOD_chat_history, "core", "operator.read", "ChatHistory", "HistoryResult", true },
     { METIQ_DESKTOP_METHOD_chat_send, "core", "operator.write", "ChatSend", "ChatSendResult", true },
-    { METIQ_DESKTOP_METHOD_chat_steerNow, "core", "operator.write", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_chat_submit, "planned", NULL, "ChatSubmit", "ChatSubmitReceipt", true },
     { METIQ_DESKTOP_METHOD_chat_submitStatus, "planned", NULL, "ChatSubmitStatus", "ChatSubmitReceipt", true },
     { METIQ_DESKTOP_METHOD_config_desktopGet, "core", "operator.read", "DesktopConfigReadParams", "DesktopConfigGetResult", false },
@@ -733,10 +731,10 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_attachments, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,
-      (const char *const[]){ METIQ_DESKTOP_METHOD_agent, NULL },
+    { METIQ_DESKTOP_FEATURE_attachments, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_agent, METIQ_DESKTOP_METHOD_diagnostics_capabilities, NULL },
       (const char *const[]){ NULL },
-      (const char *const[]){ "operator.write", NULL },
+      (const char *const[]){ "operator.read", "operator.write", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_board_edit, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_board_update, NULL },
@@ -953,7 +951,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_operator_input, METIQ_DESKTOP_ROUTE_overview, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_operator_input, METIQ_DESKTOP_ROUTE_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
       (const char *const[]){ METIQ_DESKTOP_METHOD_events_subscribe, METIQ_DESKTOP_METHOD_operator_input_list, METIQ_DESKTOP_METHOD_operator_input_resolve, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_operator_input_requested, METIQ_DESKTOP_EVENT_operator_input_resolved, NULL },
       (const char *const[]){ "operator.approvals", "operator.read", NULL },
@@ -963,7 +961,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_task, NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_plugin_approvals, METIQ_DESKTOP_ROUTE_overview, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_plugin_approvals, METIQ_DESKTOP_ROUTE_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
       (const char *const[]){ METIQ_DESKTOP_METHOD_events_subscribe, METIQ_DESKTOP_METHOD_plugin_approval_list, METIQ_DESKTOP_METHOD_plugin_approval_resolve, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_plugin_approval_requested, METIQ_DESKTOP_EVENT_plugin_approval_resolved, NULL },
       (const char *const[]){ "operator.admin", "operator.read", NULL },
@@ -1043,8 +1041,8 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_channel_pairing_requested, METIQ_DESKTOP_EVENT_channel_pairing_resolved, NULL },
       (const char *const[]){ "operator.pairing", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_session_controls, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,
-      (const char *const[]){ METIQ_DESKTOP_METHOD_agents_list, METIQ_DESKTOP_METHOD_models_list, METIQ_DESKTOP_METHOD_sessions_create, METIQ_DESKTOP_METHOD_sessions_patch, NULL },
+    { METIQ_DESKTOP_FEATURE_session_controls, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_models_list, METIQ_DESKTOP_METHOD_sessions_patch, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", "operator.read", NULL },
       NULL, NULL, NULL },
@@ -1103,10 +1101,10 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.write", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_targeted_steering, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,
-      (const char *const[]){ METIQ_DESKTOP_METHOD_chat_steerNow, METIQ_DESKTOP_METHOD_sessions_steerActive, METIQ_DESKTOP_METHOD_sessions_steerTarget, NULL },
-      (const char *const[]){ NULL },
-      (const char *const[]){ "operator.write", NULL },
+    { METIQ_DESKTOP_FEATURE_targeted_steering, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_events_subscribe, METIQ_DESKTOP_METHOD_sessions_steerActive, METIQ_DESKTOP_METHOD_sessions_steerTarget, METIQ_DESKTOP_METHOD_users_self, NULL },
+      (const char *const[]){ METIQ_DESKTOP_EVENT_chat, NULL },
+      (const char *const[]){ "operator.read", "operator.write", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_task_actions, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_tasks_cancel, METIQ_DESKTOP_METHOD_tasks_create, METIQ_DESKTOP_METHOD_tasks_resume, NULL },

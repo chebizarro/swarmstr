@@ -154,7 +154,6 @@ public enum DesktopContract {
         case method_chat_abort = "chat.abort"
         case method_chat_history = "chat.history"
         case method_chat_send = "chat.send"
-        case method_chat_steerNow = "chat.steerNow"
         case method_chat_submit = "chat.submit"
         case method_chat_submitStatus = "chat.submitStatus"
         case method_config_desktopGet = "config.desktopGet"
@@ -416,7 +415,6 @@ public enum DesktopContract {
         .method_chat_abort: .init(registration: "core", scope: "operator.write", requestDef: "ChatAbort", resultDef: "ChatAbortResult", paramsRequired: true),
         .method_chat_history: .init(registration: "core", scope: "operator.read", requestDef: "ChatHistory", resultDef: "HistoryResult", paramsRequired: true),
         .method_chat_send: .init(registration: "core", scope: "operator.write", requestDef: "ChatSend", resultDef: "ChatSendResult", paramsRequired: true),
-        .method_chat_steerNow: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_chat_submit: .init(registration: "planned", scope: nil, requestDef: "ChatSubmit", resultDef: "ChatSubmitReceipt", paramsRequired: true),
         .method_chat_submitStatus: .init(registration: "planned", scope: nil, requestDef: "ChatSubmitStatus", resultDef: "ChatSubmitReceipt", paramsRequired: true),
         .method_config_desktopGet: .init(registration: "core", scope: "operator.read", requestDef: "DesktopConfigReadParams", resultDef: "DesktopConfigGetResult", paramsRequired: false),
@@ -703,8 +701,8 @@ public enum DesktopContract {
         .feature_artifact_library: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w76",
             methods: [.method_artifacts_download, .method_artifacts_get, .method_artifacts_list, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_attachments: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
-            methods: [.method_agent, ], events: [], allScopes: ["operator.write", ],
+        .feature_attachments: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w65.3",
+            methods: [.method_agent, .method_diagnostics_capabilities, ], events: [], allScopes: ["operator.read", "operator.write", ],
             platformExceptions: [:]),
         .feature_board_edit: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_board_update, ], events: [.event_board_changed, ], allScopes: ["operator.write", ],
@@ -835,13 +833,13 @@ public enum DesktopContract {
         .feature_notification_routing: .init(route: .route_overview, grantPredicate: "local", offlineMode: "local", status: "local", minimumDaemonBuild: nil,
             methods: [], events: [], allScopes: [],
             platformExceptions: [:]),
-        .feature_operator_input: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_operator_input: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w65.3",
             methods: [.method_events_subscribe, .method_operator_input_list, .method_operator_input_resolve, ], events: [.event_operator_input_requested, .event_operator_input_resolved, ], allScopes: ["operator.approvals", "operator.read", ],
             platformExceptions: [:]),
         .feature_plan_read: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_plans_get, ], events: [.event_task, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_plugin_approvals: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_plugin_approvals: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w65.3",
             methods: [.method_events_subscribe, .method_plugin_approval_list, .method_plugin_approval_resolve, ], events: [.event_plugin_approval_requested, .event_plugin_approval_resolved, ], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
         .feature_plugins_edit: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73",
@@ -889,8 +887,8 @@ public enum DesktopContract {
         .feature_sender_pairing: .init(route: .route_connections, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_channels_pairing_approve, .method_channels_pairing_dismiss, .method_channels_pairing_list, ], events: [.event_channel_pairing_requested, .event_channel_pairing_resolved, ], allScopes: ["operator.pairing", ],
             platformExceptions: [:]),
-        .feature_session_controls: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
-            methods: [.method_agents_list, .method_models_list, .method_sessions_create, .method_sessions_patch, ], events: [], allScopes: ["operator.admin", "operator.read", ],
+        .feature_session_controls: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w65.3",
+            methods: [.method_models_list, .method_sessions_patch, ], events: [], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
         .feature_session_files: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_sessions_files_list, .method_sessions_files_get, .method_sessions_files_preview, .method_sessions_files_preview_release, ], events: [], allScopes: ["operator.read", ],
@@ -925,8 +923,8 @@ public enum DesktopContract {
         .feature_talk_speak: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_talk_speak, ], events: [], allScopes: ["operator.write", ],
             platformExceptions: [:]),
-        .feature_targeted_steering: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
-            methods: [.method_chat_steerNow, .method_sessions_steerActive, .method_sessions_steerTarget, ], events: [], allScopes: ["operator.write", ],
+        .feature_targeted_steering: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w65.3",
+            methods: [.method_events_subscribe, .method_sessions_steerActive, .method_sessions_steerTarget, .method_users_self, ], events: [.event_chat, ], allScopes: ["operator.read", "operator.write", ],
             platformExceptions: [:]),
         .feature_task_actions: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_tasks_cancel, .method_tasks_create, .method_tasks_resume, ], events: [.event_task, ], allScopes: ["operator.write", ],
