@@ -601,6 +601,59 @@ private actor RetryDial {
         _ = await app.shutdown()
     }
 
+    @Test func TerminalFloodDoesNotDropChat() async throws {
+        let peer = try FixturePeer(tls: false, terminalFlood: true)
+        defer { peer.close() }
+        let profile = try peer.profile(.local)
+        let vault = MemoryDeviceVault()
+        _ = await vault.createKey()
+        await vault.storeDeviceToken("fixture-device-token")
+        let profiles = DaemonProfiles(store: NativeProfileStore(), bootstrapReader: { _ in
+            Issue.record("Terminal fixture must not use the bootstrap file")
+            return nil
+        }) { _ in vault }
+        let retry = AsyncStream<Void>.makeStream()
+        let context = DaemonContext(profile: profile, delay: { _ in
+            // Hold reconnect until teardown; this test checks the original sockets.
+            for await _ in retry.stream {}
+            throw CancellationError()
+        }, connect: { try await profiles.connect($0) })
+        context.start()
+        do {
+            try await until { context.phase == .connected }
+            let original = try #require(context.fence)
+            let terminal = context.terminal
+            terminal.start()
+            try await until { terminal.ready }
+            let open = Task { await terminal.open(agent: "") }
+            context.refreshHistory("shared")
+            try await until {
+                context.historyQuery("shared")?.display?.messages.first?["text"]?.string == "Chat during terminal stream"
+            }
+            #expect(terminal.opening)
+            #expect(context.fence == original)
+
+            // The second history RPC releases the rest of the flood. The peer
+            // only answers after the native client closes the terminal socket.
+            context.refreshHistory("after-overflow")
+            try await until {
+                context.historyQuery("after-overflow")?.display?.messages.first?["text"]?.string == "Chat after terminal overflow"
+                    && !terminal.ready
+            }
+            #expect(await open.value == nil)
+            #expect(context.fence == original)
+        } catch {
+            Issue.record("""
+                Terminal flood stalled: \(error); operator=\(context.phase) \(context.notice ?? ""), \
+                terminal=\(context.terminal.message), history=\(context.historyQuery("shared")?.error ?? ""), \
+                post-flood=\(context.historyQuery("after-overflow")?.error ?? "")
+                """)
+            _ = await context.stop().value
+            return
+        }
+        #expect(await context.stop().value.isEmpty)
+    }
+
     private static func watch(_ check: @MainActor @Sendable () -> Bool) async {
         while !Task.isCancelled {
             let change = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))

@@ -5,7 +5,7 @@ import Testing
 @testable import MetiqApp
 @testable import MetiqKit
 
-private struct FixturePeer {
+struct FixturePeer {
     static let directory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
@@ -15,7 +15,7 @@ private struct FixturePeer {
     let port: Int
     let scratch: URL
 
-    init(tls: Bool, downgradePort: Int? = nil) throws {
+    init(tls: Bool, downgradePort: Int? = nil, terminalFlood: Bool = false) throws {
         let scratch = (ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.temporaryDirectory).appendingPathComponent("metiq-wss-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
@@ -34,7 +34,8 @@ private struct FixturePeer {
         let process = Process()
         let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = [Self.directory.appendingPathComponent("peer.py").path, tls ? "tls" : "plain",
+        let mode = terminalFlood ? "terminal-flood" : tls ? "tls" : "plain"
+        process.arguments = [Self.directory.appendingPathComponent("peer.py").path, mode,
                              scratch.path, String(downgradePort ?? 0)]
         process.standardOutput = pipe
         try process.run()
