@@ -118,6 +118,7 @@ internal sealed class Shell
     private readonly TextBlock heading = new() { FontSize = 22 };
     private readonly ContentControl management = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private ManagementPage? managementPage;
+    private CapabilitiesPage? capabilitiesPage;
     private readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
@@ -352,15 +353,25 @@ internal sealed class Shell
             Route.Chat => context?.Status == "ready" ? "Select a session to read its history." : "Session history requires an active connection.",
             Route.Connections => "Pair, switch, or disconnect daemon profiles.",
             Route.Diagnostics => context is null ? "No active connection." : $"Gateway: {context.Status}",
-            Route.Tasks or Route.Library or Route.Capabilities when !app.WebEngineAvailable
+            Route.Tasks or Route.Library when !app.WebEngineAvailable
                 => "HTML content is unavailable on this system.",
-            Route.Routines or Route.Library or Route.Workspace => "",
+            Route.Routines or Route.Library or Route.Workspace or Route.Capabilities => "",
             _ => "This workspace page is not yet available."
         };
         if (route == Route.Diagnostics)
             detail.Text += app.WebEngineAvailable ? "\nHTML engine: Installed" : "\nHTML engine: Unavailable";
         connections.Show(context, route == Route.Connections);
-        if (route is Route.Routines or Route.Library or Route.Overview or Route.Diagnostics or Route.Workspace)
+        if (route == Route.Capabilities)
+        {
+            if (capabilitiesPage?.Matches(context) != true)
+            {
+                ClearManagement();
+                capabilitiesPage = new CapabilitiesPage(context, Window);
+                management.Content = capabilitiesPage.Content;
+                _ = capabilitiesPage.Refresh();
+            }
+        }
+        else if (route is Route.Routines or Route.Library or Route.Overview or Route.Diagnostics or Route.Workspace)
         {
             if (managementPage?.Matches(context, route) != true)
             {
@@ -471,6 +482,8 @@ internal sealed class Shell
 
     private void ClearManagement()
     {
+        capabilitiesPage?.Dispose();
+        capabilitiesPage = null;
         managementPage?.Dispose();
         managementPage = null;
         management.Content = null;
