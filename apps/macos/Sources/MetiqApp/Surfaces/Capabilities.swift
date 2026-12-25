@@ -19,6 +19,20 @@ enum CapabilityData {
         }
     }
 
+    static func authorizationURL(_ value: String, expected: String) -> URL? {
+        func endpoint(_ raw: String) -> URLComponents? {
+            guard raw.utf8.allSatisfy({ $0 > 32 && $0 < 127 && $0 != 92 }),
+                  let url = URLComponents(string: raw), url.scheme?.lowercased() == "https",
+                  url.user == nil, url.password == nil, let host = url.host, !host.isEmpty,
+                  url.percentEncodedHost == host, url.fragment == nil else { return nil }
+            return url
+        }
+        guard let url = endpoint(value), let descriptor = endpoint(expected),
+              url.host?.lowercased() == descriptor.host?.lowercased(),
+              (url.port ?? 443) == (descriptor.port ?? 443) else { return nil }
+        return url.url
+    }
+
     @MainActor static func upload(slug: String, url: URL, send: (SurfaceRPC, [String: JSONValue]) async throws -> JSONValue) async throws -> JSONValue {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -63,6 +77,8 @@ struct CapabilitiesSurface: View {
     @State private var feedback = ""
     @State private var pluginID = ""
     @State private var pluginPath = ""
+    @State private var pluginGit = false
+    @Environment(\.openURL) private var openURL
     @State private var slug = ""
     @State private var choosingArchive = false
     @State private var uploadFence: DaemonContext.Fence?
@@ -124,12 +140,18 @@ struct CapabilitiesSurface: View {
                 }
             }
             TextField("Plugin ID", text: $pluginID).disabled(!allows(.feature_plugins_edit, .method_plugins_install))
-            TextField("Plugin path on daemon", text: $pluginPath).disabled(!allows(.feature_plugins_edit, .method_plugins_install))
-            button("Install Local Plugin", .feature_plugins_edit, .method_plugins_install, [
+            Picker("Source", selection: $pluginGit) {
+                Text("Path on Daemon").tag(false)
+                Text("Git Repository").tag(true)
+            }.disabled(!allows(.feature_plugins_edit, .method_plugins_install))
+            TextField(pluginGit ? "Repository URL" : "Plugin path on daemon", text: $pluginPath)
+                .disabled(!allows(.feature_plugins_edit, .method_plugins_install))
+            button("Install Plugin…", .feature_plugins_edit, .method_plugins_install, [
                 "plugin_id": .string(wireTrim(pluginID)), "install": .object([
-                    "source": .string("path"), "sourcePath": .string(wireTrim(pluginPath))
+                    "source": .string(pluginGit ? "git" : "path"), (pluginGit ? "url" : "sourcePath"): .string(wireTrim(pluginPath))
                 ])
-            ], ready: !wireTrim(pluginID).isEmpty && !wireTrim(pluginPath).isEmpty)
+            ], ready: !wireTrim(pluginID).isEmpty && !wireTrim(pluginPath).isEmpty,
+               warning: "Install only plugins from a source you trust. This can replace an existing install.")
             button("Reload Plugins", .feature_plugins_edit, .method_plugins_refresh)
         }
         Section("Plugin Descriptors") {
@@ -183,7 +205,7 @@ struct CapabilitiesSurface: View {
         }
     }
 
-    private var mcp: some View {
+    @ViewBuilder private var mcp: some View {
         Section("MCP Servers") {
             SurfaceRead(context, .init(.feature_mcp_read, .method_mcp_list), revision: revision,
                         decode: { try CapabilityData.list($0, "servers") }) { rows in
@@ -197,7 +219,13 @@ struct CapabilitiesSurface: View {
                         button("Remove…", .feature_mcp_edit, .method_mcp_remove, target,
                                warning: "This removes the server configuration from the daemon.")
                         if row["oauth_configured"]?.bool == true {
-                            Text("Browser authorization requires a daemon with cancellable authorization flows.")
+                            if context.profile.transport == .local,
+                               let expected = row["oauth"]?["authorize_url"]?.string {
+                                Button("Authorize in Browser") { authorize(name, expected: expected) }
+                                    .disabled(!allows(.feature_mcp_oauth, .method_mcp_auth_start))
+                            } else {
+                                Text("Browser authorization is available only for a local daemon.")
+                            }
                         }
                     }
                 }
@@ -210,6 +238,55 @@ struct CapabilitiesSurface: View {
                 ])
             ], ready: !wireTrim(mcpName).isEmpty && !wireTrim(mcpEndpoint).isEmpty,
                warning: "This saves the endpoint on the daemon and can replace an existing server with the same name.")
+        }
+        Section("MCP Authorization") {
+            SurfaceRead(context, .init(.feature_mcp_oauth, .method_mcp_authStatus), revision: revision,
+                        decode: { try CapabilityData.list($0, "servers") }) { rows in
+                if rows.isEmpty { Text("No configured OAuth servers") }
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    if let name = row["serverName"]?.string {
+                        LabeledContent(name, value: row["flowState"]?.string ?? row["state"]?.string ?? "Unknown")
+                        if row["flowState"]?.string == "pending", let flow = row["flowId"]?.string {
+                            button("Cancel Authorization", .feature_mcp_oauth, .method_mcp_auth_cancel,
+                                   ["server": .string(name), "flowId": .string(flow)])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func authorize(_ server: String, expected: String) {
+        let feature = DesktopContract.Feature.feature_mcp_oauth
+        let method = DesktopContract.Method.method_mcp_auth_start
+        guard context.profile.transport == .local, allows(feature, method),
+              CapabilityData.authorizationURL(expected, expected: expected) != nil,
+              let fence = context.fence else { return }
+        running = true
+        feedback = ""
+        context.launch {
+            defer { running = false; revision += 1 }
+            do {
+                let result = try await context.surfaceCall(.init(feature, method), params: ["server": .string(server)], fence: fence)
+                guard result["ok"]?.bool == true, result["server"]?.string == server,
+                      let flow = result["flowId"]?.string, !flow.isEmpty else { throw GatewayFailure.protocolViolation }
+                guard let raw = result["authorize_url"]?.string,
+                      let url = CapabilityData.authorizationURL(raw, expected: expected) else {
+                    _ = try? await context.surfaceCall(.init(feature, .method_mcp_auth_cancel),
+                        params: ["server": .string(server), "flowId": .string(flow)], fence: fence)
+                    feedback = "The authorization URL failed validation. No browser was opened."
+                    return
+                }
+                guard context.fence == fence, !Task.isCancelled else { return }
+                openURL(url) { accepted in
+                    guard context.fence == fence else { return }
+                    feedback = accepted ? "Continue in the browser, then refresh authorization status." :
+                        "The browser did not open. Cancel authorization or check its status."
+                }
+            } catch {
+                if (error as? GatewayFailure) == .permissionDenied { denied.insert(method) }
+                feedback = errorText(error)
+            }
         }
     }
 
@@ -241,6 +318,8 @@ struct CapabilitiesSurface: View {
                 switch action.rpc.method {
                 case .method_plugins_uninstall:
                     feedback = "Removed from the daemon. It reported deletedFiles: \(reply["deletedFiles"]?.bool?.description ?? "unknown"). This is not proof that the source was preserved."
+                case .method_mcp_auth_cancel:
+                    feedback = "Daemon authorization state: \(reply["flowState"]?.string ?? "unknown")."
                 case .method_plugins_update:
                     feedback = (reply["outcomes"]?.array ?? []).compactMap { $0["message"]?.string }.joined(separator: "\n")
                     if feedback.isEmpty { feedback = "The daemon did not return an update outcome." }

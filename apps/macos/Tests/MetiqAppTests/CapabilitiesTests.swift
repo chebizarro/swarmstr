@@ -43,3 +43,13 @@ import Testing
     }
     #expect(CapabilityData.presentation(.object(["presentation": .string("html")])) == nil)
 }
+
+@Test func capabilityOAuthURLChecksOriginAndUserInfo() {
+    let expected = "https://provider.example/authorize"
+    #expect(CapabilityData.authorizationURL("https://provider.example:443/authorize?a=b", expected: expected) != nil)
+    for raw in ["http://provider.example/", "https://provider.example.evil.test/", "https://a@provider.example/",
+                "https://@provider.example/", "https://provider.example:444/", "javascript:alert(1)", "file:///tmp/a",
+                "https://provider.example\\@evil.test/"] {
+        #expect(CapabilityData.authorizationURL(raw, expected: expected) == nil)
+    }
+}
