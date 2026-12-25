@@ -276,6 +276,36 @@ static void private_bootstrap(void)
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+static void connections_event_refresh(void)
+{
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    g_autoptr(json_t) hello = json_loads(
+        "{\"auth\":{\"role\":\"operator\",\"scopes\":[\"operator.read\"]},"
+        "\"features\":{\"methods\":[\"channels.status\",\"events.subscribe\"],"
+        "\"events\":[\"channels.status.changed\"],\"methodDescriptors\":["
+        "{\"name\":\"channels.status\",\"scope\":\"operator.read\"},"
+        "{\"name\":\"events.subscribe\",\"scope\":\"operator.read\"}]}}", 0, NULL);
+    g_assert_nonnull(hello);
+    app_controller_fake_ready(c, 1, hello);
+    g_assert_true(app_controller_connection_feature(c, "channels-live-status"));
+    g_assert_false(app_controller_connection_feature(c, "channels-read")); /* no channels.list */
+    Request *prior = take(&f, "channels.status");
+    event(c, 1, "channels.status.changed", json_object());
+    g_assert_true(g_queue_is_empty(&f.requests));
+    reply(prior, json_pack("{s:i}", "revision", 1));
+    g_assert_null(app_controller_connection_snapshot(c, "channels.status"));
+    reply(take(&f, "channels.status"), json_pack("{s:i}", "revision", 2));
+    g_assert_cmpint(json_integer_value(json_object_get(app_controller_connection_snapshot(c, "channels.status"), "revision")), ==, 2);
+    event(c, 9, "channels.status.changed", json_object());
+    g_assert_true(g_queue_is_empty(&f.requests));
+    json_object_set_new(json_object_get(hello, "auth"), "scopes", json_pack("[s]", "operator.pairing"));
+    app_controller_fake_ready(c, 2, hello);
+    g_assert_false(app_controller_connection_feature(c, "channels-live-status"));
+    g_assert_true(g_queue_is_empty(&f.requests));
+    shutdown_and_free(c, &f);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -285,5 +315,6 @@ int main(int argc, char **argv)
     g_test_add_func("/app/decision-selection-fence", switch_during_decision);
     g_test_add_func("/app/streaming-and-quit", streaming_and_quit);
     g_test_add_func("/app/private-bootstrap", private_bootstrap);
+    g_test_add_func("/app/ConnectionsEventRefresh", connections_event_refresh);
     return g_test_run();
 }

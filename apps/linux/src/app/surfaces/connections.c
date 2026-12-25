@@ -13,6 +13,7 @@ typedef struct {
 } Page;
 typedef struct {
     GWeakRef page;
+    AppController *controller;
     AppFence fence;
     const char *feature, *method, *refresh, *title, *secret;
     json_t *params;
@@ -60,7 +61,7 @@ static void result(json_t *reply, const GError *error, gpointer data)
     g_autoptr(GtkWidget) widget = g_weak_ref_get(&a->page);
     if (widget) {
         Page *p = model(widget);
-        if (same(a->fence, p->fence)) {
+        if (a->controller == p->controller && same(a->fence, p->fence)) {
             p->busy = FALSE;
             const json_t *remote = json_object_get(reply, "error");
             if (!reply || !json_is_true(json_object_get(reply, "ok"))) {
@@ -100,9 +101,9 @@ static void result(json_t *reply, const GError *error, gpointer data)
 static void submit(Action *a, gboolean confirmed)
 {
     g_autoptr(GtkWidget) widget = g_weak_ref_get(&a->page);
-    if (!widget || !gtk_widget_get_root(widget)) { free_action(a); return; }
+    if (!widget || !gtk_widget_get_mapped(widget)) { free_action(a); return; }
     Page *p = model(widget);
-    if (p->busy || !same(a->fence, p->fence)) { free_action(a); return; }
+    if (p->busy || a->controller != p->controller || !same(a->fence, p->fence)) { free_action(a); return; }
     p->busy = TRUE;
     gtk_picture_set_paintable(p->qr, NULL);
     gtk_widget_set_visible(GTK_WIDGET(p->qr), FALSE);
@@ -181,6 +182,7 @@ static Action *action(GtkWidget *page, AdwPreferencesGroup *group, const char *t
     adw_action_row_add_suffix(r, button);
     Action *a = g_new0(Action, 1);
     g_weak_ref_init(&a->page, page);
+    a->controller = p->controller;
     a->fence = p->fence; a->feature = feature; a->method = method; a->refresh = refresh; a->title = title;
     a->secret = secret; a->params = params;
     g_signal_connect_data(button, "clicked", G_CALLBACK(clicked), a, closure_free, 0);

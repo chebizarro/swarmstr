@@ -23,7 +23,7 @@ must all be present, and server authorization always wins.
 | library | canvas-read | canvas.get, canvas.list | canvas.update | operator: operator.read | online | unqualified | **blocked** |  |
 | diagnostics | capability-report | diagnostics.capabilities, events.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | channels-control | channels.join, channels.leave, channels.logout, channels.start, channels.stop |  | operator: operator.admin | online | unqualified | **blocked** | W7.2: current-tree live daemon lifecycle not verified. |
-| connections | channels-live-status | channels.status, events.subscribe | channels.status.changed | operator: operator.read | online | unqualified | **blocked** | W7.2: current-tree live subscription and transition not verified. |
+| connections | channels-live-status | channels.status, events.subscribe | channels.status.changed | operator: operator.read | online | qualified | v0.1.0-alpha.11 | W7.2: TestLiveGatewayClientConformance with METIQ_CONNECTIONS_STATUS_LIVE=1 verifies logout, event delivery and paired reread. Version is the v4 compatibility floor; alpha.11 lacks the required event and remains ineligible. |
 | connections | channels-read | channels.list, channels.status |  | operator: operator.read | online | baseline | v0.1.0-alpha.11 | TestLiveGatewayClientConformance checks both reads with a paired operator. Prior build: W1.1 previous/wire.jsonl. |
 | overview | command-palette |  |  | local | local | local | — |  |
 | settings | credentials | config.desktopSetCredential, secrets.store.delete, secrets.store.list, secrets.store.set |  | operator: operator.admin | online | unqualified | **blocked** |  |

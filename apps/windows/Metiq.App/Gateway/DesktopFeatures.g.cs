@@ -732,7 +732,7 @@ internal static class DesktopContract
         [Feature.Feature_channels_control] = new(Route.Route_connections, "operator", "online", "unqualified", null,
             List(Method.Method_channels_join, Method.Method_channels_leave, Method.Method_channels_logout, Method.Method_channels_start, Method.Method_channels_stop), List(), List("operator.admin"),
             NoExceptions),
-        [Feature.Feature_channels_live_status] = new(Route.Route_connections, "operator", "online", "unqualified", null,
+        [Feature.Feature_channels_live_status] = new(Route.Route_connections, "operator", "online", "qualified", "v0.1.0-alpha.11",
             List(Method.Method_channels_status, Method.Method_events_subscribe), List(Event.Event_channels_status_changed), List("operator.read"),
             NoExceptions),
         [Feature.Feature_channels_read] = new(Route.Route_connections, "operator", "online", "baseline", "v0.1.0-alpha.11",

@@ -33,7 +33,7 @@ import Testing
 
 @Test func unqualifiedConnectionsControlsStayUnavailable() async throws {
     let fixture = try FakeConnection()
-    for feature: DesktopContract.Feature in [.feature_channels_live_status, .feature_whatsapp_link,
+    for feature: DesktopContract.Feature in [.feature_whatsapp_link,
                                             .feature_device_management, .feature_node_management] {
         #expect(FeatureAvailability(feature, grant: fixture.grant) == .unsupported)
     }
