@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Net.NetworkInformation;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
@@ -6,6 +7,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Markup;
+using Microsoft.UI.Xaml.Media;
 
 namespace Metiq.App;
 
@@ -126,6 +129,13 @@ internal sealed class Shell
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
     private readonly Button older = new() { Content = "Load older messages", Visibility = Visibility.Collapsed };
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
+    private readonly ObservableCollection<TimelineRow> timelineRows = [];
+    private readonly Button latest = new() { Content = "Jump to latest", Visibility = Visibility.Collapsed };
+    private ScrollViewer? transcriptScroll;
+    private long? timelinePresentation;
+    private bool followLatest = true;
+
+    private sealed record TimelineRow(string? EntryID, string Text);
     private readonly ConnectionsSurface connections;
     private readonly StackPanel outbox = new() { Spacing = 8 };
     private ContentDialog? outboxDialog;
@@ -171,6 +181,28 @@ internal sealed class Shell
         AutomationProperties.SetName(picker, "Daemon profile");
         AutomationProperties.SetName(sessions, "Session");
         AutomationProperties.SetName(transcript, "Session history");
+        transcript.ItemsPanel = (ItemsPanelTemplate)XamlReader.Load("""
+            <ItemsPanelTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <ItemsStackPanel ItemsUpdatingScrollMode="KeepItemsInView"/>
+            </ItemsPanelTemplate>
+            """);
+        transcript.ItemTemplate = (DataTemplate)XamlReader.Load("""
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <TextBlock Text="{Binding Text}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+            </DataTemplate>
+            """);
+        transcript.ItemsSource = timelineRows;
+        transcript.Loaded += (_, _) =>
+        {
+            transcriptScroll = FindScrollViewer(transcript);
+            if (transcriptScroll is not null) transcriptScroll.ViewChanged += TimelineScrolled;
+        };
+        transcript.Unloaded += (_, _) =>
+        {
+            if (transcriptScroll is not null) transcriptScroll.ViewChanged -= TimelineScrolled;
+            transcriptScroll = null;
+        };
+        latest.Click += (_, _) => { followLatest = true; JumpToLatest(); };
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         composer.Children.Add(draft);
         composer.Children.Add(send);
@@ -211,8 +243,13 @@ internal sealed class Shell
             finally { sending = false; Render(); }
         };
         var panel = new StackPanel { Padding = new Thickness(20), Spacing = 12 };
-        older.Click += async (_, _) => await workspace.LoadOlderAsync();
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, sessions, older, transcript, outbox, composer, connections.View, storageSettings })
+        older.Click += async (_, _) =>
+        {
+            followLatest = false;
+            latest.Visibility = Visibility.Visible;
+            await workspace.LoadOlderAsync();
+        };
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, sessions, older, transcript, latest, outbox, composer, connections.View, storageSettings })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -437,9 +474,64 @@ internal sealed class Shell
             ? rows.EnumerateArray().Select(row => row.Text("key")).OfType<string>().Distinct().ToArray() : Array.Empty<string>();
         sessions.SelectedItem = workspace.Destination.Resource;
         var history = workspace.History;
-        transcript.ItemsSource = showChat && (history.TryObjectProperty("messages", out var items) || history.TryObjectProperty("entries", out items)) &&
-            items.ValueKind == JsonValueKind.Array ? items.EnumerateArray().Select(row => row.Text("text")).OfType<string>().ToArray() : Array.Empty<string>();
+        var rowsForTimeline = showChat && (history.TryObjectProperty("messages", out var items) || history.TryObjectProperty("entries", out items)) &&
+            items.ValueKind == JsonValueKind.Array ? items.EnumerateArray()
+                .Select(TimelineEntry).OfType<TimelineRow>().ToArray() : [];
+        UpdateTimeline(rowsForTimeline);
+        latest.Visibility = showChat && timelineRows.Count != 0 && !followLatest ? Visibility.Visible : Visibility.Collapsed;
         updating = false;
+    }
+
+    private static TimelineRow? TimelineEntry(JsonElement row)
+    {
+        if (row.Text("text") is not { Length: > 0 } text) return null;
+        var title = row.Text("role") switch { "assistant" => "Assistant", "user" => "You", "tool" => "Tool result", _ => "Message" };
+        return new(row.Text("entry_id"), $"{title}\n{text}");
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject element)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
+        {
+            var child = VisualTreeHelper.GetChild(element, i);
+            if (child is ScrollViewer viewer) return viewer;
+            if (FindScrollViewer(child) is { } nested) return nested;
+        }
+        return null;
+    }
+
+    private void TimelineScrolled(object? sender, ScrollViewerViewChangedEventArgs args)
+    {
+        if (transcriptScroll is not { } scroll || transcript.Visibility != Visibility.Visible) return;
+        followLatest = scroll.ScrollableHeight - scroll.VerticalOffset <= 24;
+        latest.Visibility = followLatest ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void JumpToLatest()
+    {
+        if (timelineRows.Count != 0) transcript.ScrollIntoView(timelineRows[^1]);
+        latest.Visibility = Visibility.Collapsed;
+    }
+
+    private void UpdateTimeline(TimelineRow[] rows)
+    {
+        if (timelinePresentation != workspace.PresentationRevision)
+        {
+            timelinePresentation = workspace.PresentationRevision;
+            timelineRows.Clear();
+            followLatest = true;
+        }
+        var old = timelineRows.Count;
+        var overlap = Math.Min(old, rows.Length);
+        var prefix = 0;
+        var suffix = 0;
+        while (suffix < overlap && timelineRows[old - suffix - 1] == rows[rows.Length - suffix - 1]) suffix++;
+        while (prefix < overlap - suffix && timelineRows[prefix] == rows[prefix]) prefix++;
+        if (old == prefix + suffix && rows.Length == old) return;
+        var shouldFollow = followLatest;
+        for (var i = old - suffix - 1; i >= prefix; i--) timelineRows.RemoveAt(i);
+        for (var i = prefix; i < rows.Length - suffix; i++) timelineRows.Insert(i, rows[i]);
+        if (shouldFollow) JumpToLatest();
     }
 
     private void RenderOutbox(DaemonContext? context, Route route)
