@@ -260,23 +260,32 @@ func (e *subagentExecution) validateResult(text string) error {
 	return nil
 }
 
-func (r *SubagentRegistry) ownedRecordLocked(owner, runID string, generation int) (*SubagentRecord, error) {
+// Agent tools have a runtime session key; gateway callers also bind the
+// current persisted conversation incarnation.
+type subagentOwner struct{ key, incarnation string }
+
+func (o subagentOwner) matches(rec *SubagentRecord) bool {
+	return o.key != "" && rec != nil && rec.ParentSessionID == o.key &&
+		(o.incarnation == "" || o.incarnation == rec.ParentConversationID)
+}
+
+func (r *SubagentRegistry) ownedRecordLocked(owner subagentOwner, runID string, generation int) (*SubagentRecord, error) {
 	rec := r.records[runID]
-	if owner == "" || rec == nil || rec.ParentSessionID != owner {
+	if !owner.matches(rec) {
 		return nil, errors.New("subagent run not found for caller")
 	}
 	if generation <= 0 || rec.Generation != generation {
-		return nil, errors.New("stale or missing subagent generation")
+		return nil, &methods.PreconditionConflictError{Resource: "subagent:" + runID, ExpectedVersion: generation, CurrentVersion: rec.Generation}
 	}
 	return rec, nil
 }
 
-func (r *SubagentRegistry) listOwned(owner string) []SubagentRecord {
+func (r *SubagentRegistry) listOwned(owner subagentOwner) []SubagentRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rows := []SubagentRecord{}
 	for _, rec := range r.records {
-		if owner != "" && rec.ParentSessionID == owner {
+		if owner.matches(rec) {
 			rows = append(rows, *rec)
 		}
 	}
@@ -284,9 +293,8 @@ func (r *SubagentRegistry) listOwned(owner string) []SubagentRecord {
 	return rows
 }
 
-func (r *SubagentRegistry) operate(ctx context.Context, action, runID string, generation int, text string) (any, error) {
-	owner := agent.SessionIDFromContext(ctx)
-	if owner == "" {
+func (r *SubagentRegistry) operate(ctx context.Context, owner subagentOwner, action, runID string, generation int, text string) (any, error) {
+	if owner.key == "" {
 		return nil, errors.New("subagent controls require a parent session")
 	}
 	if action == "list" {
@@ -339,7 +347,7 @@ func (c agentRunController) resumeSubagent(ctx context.Context, runID string, ge
 	}
 	r := c.subagents
 	r.mu.Lock()
-	rec, err := r.ownedRecordLocked(agent.SessionIDFromContext(ctx), runID, generation)
+	rec, err := r.ownedRecordLocked(subagentOwner{key: agent.SessionIDFromContext(ctx)}, runID, generation)
 	if err != nil {
 		r.mu.Unlock()
 		return nil, err
@@ -377,7 +385,7 @@ func registerSubagentControls(tools *agent.ToolRegistry, config *runtimeConfigSt
 				ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
 				defer cancel()
 			}
-			out, err = c.subagents.operate(ctx, action, runID, gen, text)
+			out, err = c.subagents.operate(ctx, subagentOwner{key: agent.SessionIDFromContext(ctx)}, action, runID, gen, text)
 		}
 		if err != nil {
 			return "", err

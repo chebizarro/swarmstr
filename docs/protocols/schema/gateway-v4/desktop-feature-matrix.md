@@ -88,6 +88,8 @@ must all be present, and server authorization always wins.
 | capabilities | skills-upload | skills.upload.begin, skills.upload.chunk, skills.upload.commit |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: chunk acknowledgements and archive scan receipt. Commit stages the archive; it does not install it. |
 | overview | status-item |  |  | local | local | local | — |  |
 | chat | stop | chat.abort | chat | operator: operator.write | online | baseline | v0.1.0-alpha.11 |  |
+| tasks | subagent-controls | subagents.steer, subagents.stop | task | operator: operator.write | online | qualified | v0.1.0-alpha.11.w75.1 |  |
+| tasks | subagent-read | subagents.list | task | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75.1 |  |
 | tasks | subagent-recovery | tasks.dismiss, tasks.retry | task | operator: operator.write | online | unqualified | **blocked** |  |
 | chat | talk-relay | talk.catalog, talk.config, talk.session.create, talk.session.appendAudio, talk.session.startTurn, talk.session.endTurn, talk.session.cancelOutput, talk.session.close |  | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |
 | chat | talk-speak | talk.speak |  | operator: operator.write | online | unqualified | **blocked** |  |

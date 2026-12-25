@@ -312,18 +312,19 @@ const (
 
 // SubagentRecord tracks a spawned sub-session.
 type SubagentRecord struct {
-	RunID           string `json:"run_id"`
-	SessionID       string `json:"session_id"`
-	ParentSessionID string `json:"parent_session_id,omitempty"`
-	Depth           int    `json:"depth"`
-	Status          string `json:"status"` // "running" | "done" | "error"
-	Message         string `json:"message"`
-	Generation      int    `json:"generation"`
-	PreviousRunID   string `json:"previous_run_id,omitempty"`
-	Result          string `json:"result,omitempty"`
-	Error           string `json:"error,omitempty"`
-	StartedAt       int64  `json:"started_at"`
-	UpdatedAt       int64  `json:"updated_at"`
+	RunID                string `json:"run_id"`
+	SessionID            string `json:"session_id"`
+	ParentSessionID      string `json:"parent_session_id,omitempty"`
+	ParentConversationID string `json:"-"`
+	Depth                int    `json:"depth"`
+	Status               string `json:"status"` // "running" | "done" | "error"
+	Message              string `json:"message"`
+	Generation           int    `json:"generation"`
+	PreviousRunID        string `json:"previous_run_id,omitempty"`
+	Result               string `json:"result,omitempty"`
+	Error                string `json:"error,omitempty"`
+	StartedAt            int64  `json:"started_at"`
+	UpdatedAt            int64  `json:"updated_at"`
 }
 
 // SubagentRegistry tracks spawned child sessions and their ancestry/depth.
@@ -372,7 +373,7 @@ func newSubagentRegistryWithDurable(durable *subagentstore.Registry) *SubagentRe
 				status = "done"
 			}
 		}
-		r.records[stored.RunID] = &SubagentRecord{RunID: stored.RunID, SessionID: stored.ChildSessionKey, ParentSessionID: stored.RequesterSessionKey, Depth: stored.Depth, Status: status, Message: stored.Task, Generation: stored.Generation, PreviousRunID: stored.PreviousRunID, Result: result, Error: errText, StartedAt: stored.StartedAt, UpdatedAt: stored.UpdatedAt}
+		r.records[stored.RunID] = &SubagentRecord{RunID: stored.RunID, SessionID: stored.ChildSessionKey, ParentSessionID: stored.RequesterSessionKey, ParentConversationID: stored.ParentConversationID, Depth: stored.Depth, Status: status, Message: stored.Task, Generation: stored.Generation, PreviousRunID: stored.PreviousRunID, Result: result, Error: errText, StartedAt: stored.StartedAt, UpdatedAt: stored.UpdatedAt}
 	}
 	return r
 }
@@ -495,7 +496,8 @@ func (r *SubagentRegistry) admit(stored subagentstore.SubagentRunRecord, maxLive
 	stored.Generation = 1
 	if stored.PreviousRunID != "" {
 		previous := r.records[stored.PreviousRunID]
-		if previous == nil || previous.Status == "running" || previous.ParentSessionID != parentSessionID {
+		if previous == nil || previous.Status == "running" || previous.ParentSessionID != parentSessionID ||
+			(previous.ParentConversationID != "" && previous.ParentConversationID != stored.ParentConversationID) {
 			r.mu.Unlock()
 			return nil, fmt.Errorf("subagent continuation unavailable")
 		}
@@ -530,16 +532,17 @@ func (r *SubagentRegistry) admit(stored subagentstore.SubagentRunRecord, maxLive
 	}
 	now := time.Now().UnixMilli()
 	rec := &SubagentRecord{
-		RunID:           runID,
-		SessionID:       sessionID,
-		ParentSessionID: parentSessionID,
-		Depth:           depth,
-		Status:          "running",
-		Message:         stored.Task,
-		Generation:      stored.Generation,
-		PreviousRunID:   stored.PreviousRunID,
-		StartedAt:       now,
-		UpdatedAt:       now,
+		RunID:                runID,
+		SessionID:            sessionID,
+		ParentSessionID:      parentSessionID,
+		ParentConversationID: stored.ParentConversationID,
+		Depth:                depth,
+		Status:               "running",
+		Message:              stored.Task,
+		Generation:           stored.Generation,
+		PreviousRunID:        stored.PreviousRunID,
+		StartedAt:            now,
+		UpdatedAt:            now,
 	}
 	if r.durable != nil {
 		stored.ControllerSessionKey = parentSessionID

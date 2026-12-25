@@ -20,6 +20,15 @@ type steeringTestRuntime struct{ runtimeFunc }
 
 func (steeringTestRuntime) SupportsSteering() bool { return true }
 
+func TestSuspendWrapperPreservesSubagentSteeringCapability(t *testing.T) {
+	if !(&suspendAdmissionRuntime{base: steeringTestRuntime{}}).SupportsSteering() {
+		t.Fatal("steering-capable runtime lost its capability")
+	}
+	if (&suspendAdmissionRuntime{}).SupportsSteering() {
+		t.Fatal("runtime without steering gained a capability")
+	}
+}
+
 func TestSteeringChecksOwnerAndGeneration(t *testing.T) {
 	c, _, _, _ := newTestAgentRunController(t)
 	db, err := openDurableSubagentRegistry(filepath.Join(t.TempDir(), "metiq-parity-agent=w2-subagents.sqlite"))
@@ -58,26 +67,26 @@ func TestSteeringChecksOwnerAndGeneration(t *testing.T) {
 	}
 	liveCtx := <-workerCtx
 	for _, action := range []string{"steer", "send_input", "cancel", "wait"} {
-		if _, err := db.operate(outsider, action, run, 1, "foreign"); err == nil {
+		if _, err := db.operate(outsider, subagentOwner{key: "outsider"}, action, run, 1, "foreign"); err == nil {
 			t.Fatalf("foreign %s accepted", action)
 		}
-		if _, err := db.operate(owner, action, run, 2, "stale"); err == nil {
+		if _, err := db.operate(owner, subagentOwner{key: "owner"}, action, run, 2, "stale"); err == nil {
 			t.Fatalf("stale %s accepted", action)
 		}
 	}
-	if owned := db.listOwned("outsider"); len(owned) != 0 {
+	if owned := db.listOwned(subagentOwner{key: "outsider"}); len(owned) != 0 {
 		t.Fatalf("foreign records: %+v", owned)
 	}
-	if _, err := db.operate(owner, "steer", run, 1, "steer now"); err != nil {
+	if _, err := db.operate(owner, subagentOwner{key: "owner"}, "steer", run, 1, "steer now"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.operate(owner, "send_input", run, 1, "follow-up input"); err != nil {
+	if _, err := db.operate(owner, subagentOwner{key: "owner"}, "send_input", run, 1, "follow-up input"); err != nil {
 		t.Fatal(err)
 	}
 	if got := initial.SteeringDrain(liveCtx); len(got) != 2 {
 		t.Fatalf("drained input: %+v", got)
 	}
-	if _, err := db.operate(owner, "cancel", run, 1, ""); err != nil {
+	if _, err := db.operate(owner, subagentOwner{key: "owner"}, "cancel", run, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	if rec, err := db.Wait(ctx, run); err != nil || rec.Status != "error" {

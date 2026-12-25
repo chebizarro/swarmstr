@@ -414,6 +414,9 @@ var adminDispatchRegistry = []struct {
 		MethodTasksSummary,
 		MethodTasksAuditExport,
 		MethodTasksTrace,
+		MethodSubagentsList,
+		MethodSubagentsSteer,
+		MethodSubagentsStop,
 	}},
 	{AdminDispatchSystem, []string{
 		MethodSupportedMethods,

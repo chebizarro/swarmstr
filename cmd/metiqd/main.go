@@ -7329,6 +7329,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				}
 			},
 			EventAuthorizer: func(principal gatewayws.ControlPrincipal, event string, payload any) bool {
+				if event == gatewayws.EventTaskLifecycle {
+					if task, ok := payload.(gatewayws.TaskLifecyclePayload); ok && task.Kind == "subagent" {
+						return allowSubagentLifecycle(principal, sessionCoordinator, docsRepo, sessionStore, task)
+					}
+				}
 				if event == gatewayws.EventChannelsStatusChanged {
 					in := gatewayControlRPCInbound(principal, gatewayprotocol.RequestFrame{Method: methods.MethodChannelsStatus})
 					return evaluateControlRPCAdmission(in, methods.MethodChannelsStatus, configState.Get()).Allowed

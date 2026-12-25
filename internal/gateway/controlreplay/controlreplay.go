@@ -35,6 +35,9 @@ func MethodPolicy(method string) Policy {
 		// Secret responses (including env-kind values) must never enter the
 		// durable control-response replay cache.
 		return None
+	case "subagents.list", "subagents.steer", "subagents.stop":
+		// Fresh authorization and run generation on the operator WebSocket.
+		return None
 	case "tasks.update", "plans.get":
 		// A repeated edit must compare the current revision; plan reads must
 		// refresh the current approval projection, not a cached response.
