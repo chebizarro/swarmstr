@@ -190,9 +190,8 @@ internal sealed class ManagementPage : IDisposable
         {
             var data = await Management.DownloadArtifactAsync(owner, artifact, operation.Token);
             if (!Current()) return;
-            var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = "Artifact" };
-            picker.FileTypeChoices.Add("Artifact", new[] { ".bin" });
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(window));
+            // The WinAppSDK picker returns a path without creating a file.
+            var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(window.AppWindow.Id) { SuggestedFileName = "Artifact" };
             var destination = await picker.PickSaveFileAsync();
             if (destination is null || !Current()) return;
             var path = destination.Path;

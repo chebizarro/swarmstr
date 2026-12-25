@@ -81,7 +81,7 @@ internal sealed class ToolCards
     }
 }
 
-public sealed record ReasoningCard(string Run, string Turn, string Text);
+public sealed record ReasoningCard(string Run, string Turn, string Text, bool Truncated = false);
 
 internal sealed class ReasoningCards
 {
@@ -97,8 +97,7 @@ internal sealed class ReasoningCards
             retired.Contains((session, run))) return false;
         if (payload.String("state") is "final" or "aborted" or "error")
         {
-            retired.Enqueue((session, run));
-            if (retired.Count > 128) retired.Dequeue();
+            Retire(session, run);
             if (active.GetValueOrDefault(session) != run) return false;
             active.Remove(session);
             return reasoning.Remove(session);
@@ -106,8 +105,19 @@ internal sealed class ReasoningCards
         // Only the initial chat frame establishes the run. After a stream
         // gap or reconnect, do not infer a missing target from reasoning.
         if (payload.At("seq").TryGetInt64(out var sequence) && sequence == 0 &&
-            payload.String("state") == "status" && !active.ContainsKey(session)) active.Add(session, run);
+            payload.String("state") == "status" && active.GetValueOrDefault(session) != run)
+        {
+            if (active.TryGetValue(session, out var previous)) Retire(session, previous);
+            active[session] = run;
+            return reasoning.Remove(session);
+        }
         return false;
+    }
+
+    private void Retire(string session, string run)
+    {
+        retired.Enqueue((session, run));
+        if (retired.Count > 128) retired.Dequeue();
     }
 
     public bool Apply(string session, JsonElement payload)
@@ -116,9 +126,11 @@ internal sealed class ReasoningCards
             payload.String("turn_id") is not { Length: > 0 } turn || payload.String("text") is not { Length: > 0 } delta)
             return false;
         var existing = For(session);
-        var prior = existing?.Run == run && existing.Turn == turn ? existing.Text : "";
-        if (delta.Length > 32768 - prior.Length) return false;
-        reasoning[session] = new(run, turn, prior + delta);
+        if (existing?.Run != run || existing.Turn != turn) existing = null;
+        if (existing?.Truncated == true) return false;
+        var prior = existing?.Text ?? "";
+        var overBudget = delta.Length > 32768 - prior.Length;
+        reasoning[session] = overBudget ? new(run, turn, prior + "\n[Reasoning truncated]", true) : new(run, turn, prior + delta);
         return true;
     }
 }
