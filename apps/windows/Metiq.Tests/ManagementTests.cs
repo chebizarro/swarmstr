@@ -57,6 +57,25 @@ public sealed class ManagementTests
     }
 
     [Fact]
+    public void ToolCardsDoNotCrossTurnsOrSessionsAndKeepFirstTerminal()
+    {
+        var cards = new ToolCards();
+        JsonElement Payload(string turn, string session) => JsonSerializer.SerializeToElement(new
+        {
+            turn_id = turn, session_id = session, tool_call_id = "call", tool_name = "Example", result = "done", error = "late"
+        });
+        Assert.True(cards.Apply("tool.start", Payload("one", "first")));
+        Assert.True(cards.Apply("tool.result", Payload("one", "first")));
+        Assert.False(cards.Apply("tool.error", Payload("one", "first")));
+        Assert.True(cards.Apply("tool.error", Payload("two", "first")));
+        Assert.True(cards.Apply("tool.progress", Payload("one", "second")));
+        Assert.Equal(new[] { "Finished", "Failed" }, cards.For("first").Select(card => card.Status));
+        Assert.Equal("Preparing", Assert.Single(cards.For("second")).Status);
+        cards.Clear();
+        Assert.Empty(cards.For("first"));
+    }
+
+    [Fact]
     public void ArtifactDownloadRequiresMatchingIdentityAndSize()
     {
         using var valid = JsonDocument.Parse("""{"artifact":{"id":"selected","sizeBytes":1},"encoding":"base64","data":"/w=="}""");

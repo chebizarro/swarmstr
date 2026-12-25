@@ -43,6 +43,44 @@ public sealed class ChatPreview
         JsonElement Message, JsonElement Usage);
 }
 
+public sealed record ToolCard(string Session, string Turn, string Call, string Name, string Status, string? Detail, bool Terminal);
+
+internal sealed class ToolCards
+{
+    private readonly List<ToolCard> rows = [];
+    public IReadOnlyList<ToolCard> For(string session) => rows.Where(t => t.Session == session).ToArray();
+    public void Clear() => rows.Clear();
+
+    public bool Apply(string name, JsonElement payload)
+    {
+        if (payload.String("session_id") is not { Length: > 0 } session ||
+            payload.String("turn_id") is not { Length: > 0 } turn ||
+            payload.String("tool_call_id") is not { Length: > 0 } call ||
+            payload.String("tool_name") is not { Length: > 0 } tool) return false;
+        var index = rows.FindIndex(item => (item.Session, item.Turn, item.Call) == (session, turn, call));
+        var existing = index < 0 ? null : rows[index];
+        if (existing?.Terminal == true) return false;
+        var update = name switch
+        {
+            "tool.start" => ("Running", existing?.Detail, false),
+            "tool.progress" => (existing?.Status ?? "Preparing", payload.At("data").String("message") ?? existing?.Detail, false),
+            "tool.result" => ("Finished", payload.String("result"), true),
+            "tool.error" => ("Failed", payload.String("error"), true),
+            _ => ((string?)null, (string?)null, false)
+        };
+        if (update.Item1 is not { } status) return false;
+        var detail = update.Item2 is { Length: <= 65536 } text ? text : null;
+        var card = new ToolCard(session, turn, call, tool, status, detail, update.Item3);
+        if (index < 0)
+        {
+            if (rows.Count == 128) rows.RemoveAt(0);
+            rows.Add(card);
+        }
+        else rows[index] = card;
+        return true;
+    }
+}
+
 public sealed class HistoryCheckpoint(string session)
 {
     private string? cursor;

@@ -70,6 +70,9 @@ public sealed partial class DaemonContext
     private CancellationTokenSource? backoff;
     private Task? run;
     private bool networkChanged;
+    private readonly ToolCards tools = new();
+    private static DesktopContract.FeatureRule ToolActivity => DesktopContract.Features[DesktopContract.Feature.Feature_tool_activity];
+    public IReadOnlyList<ToolCard> ToolActivityFor(string session) => Status == "ready" ? tools.For(session) : [];
     private string? lastDurableDevice;
     public NativeProfile Profile { get; }
     public DesktopStorageLifecycle? Storage { get; }
@@ -306,6 +309,8 @@ public sealed partial class DaemonContext
                 SetStatus("loading");
                 var events = new[] { "chat", "sessions.changed", "exec.approval.requested", "exec.approval.resolved" }
                     .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Concat(Management.Events(connection)).Concat(SettingsContract.Events(connection)).Distinct().ToArray();
+                var showTools = Management.Availability(connection, DesktopContract.Method.Method_events_subscribe, ToolActivity) == ManagementAvailability.Available;
+                if (showTools) events = [..events, ..ToolActivity.Events];
                 if (events.Length > 0) await connection.SubscribeAsync(events, stop.Token);
                 if (connection.Allows("exec.approval.list") &&
                     events.Contains("exec.approval.requested") && events.Contains("exec.approval.resolved"))
@@ -336,6 +341,9 @@ public sealed partial class DaemonContext
                             _ = RefreshSessionsAsync(connection);
                             foreach (var session in histories.Keys.ToArray()) _ = RefreshHistoryAsync(session, invalidate: true);
                         }
+                        if (showTools && ToolActivity.Events.Contains(item.Name) &&
+                            item.Payload.String("session_id") is { } toolSession && histories.ContainsKey(toolSession))
+                            changed |= tools.Apply(item.Name, item.Payload);
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
                         if (item.Name == "config.updated") { ConfigRevision++; changed = true; }
                         if (item.Name is "cron.tick" or "cron.result") { CronRevision++; changed = true; }
@@ -374,6 +382,7 @@ public sealed partial class DaemonContext
                 Generation++;
                 ResetSnapshots(keepSaved: retry && !stop.IsCancellationRequested);
                 Approvals = default;
+                tools.Clear();
                 connectionRows.Clear();
                 connectionReadRevisions.Clear();
                 connectionErrors.Clear();
