@@ -414,6 +414,11 @@ static void render_chat(WorkspaceWindow *w, gboolean rebuild, const char *error)
     const char *run = app_controller_run_status(c);
     gtk_label_set_text(GTK_LABEL(UI(w, "activity")), or_empty(run));
     render_tool_cards(w, app_controller_tools(c));
+    const char *reasoning = app_controller_reasoning(c);
+    GtkWidget *reasoning_card = UI(w, "chat_reasoning");
+    if (!reasoning) gtk_expander_set_expanded(GTK_EXPANDER(reasoning_card), FALSE);
+    gtk_widget_set_visible(reasoning_card, reasoning != NULL);
+    gtk_label_set_text(GTK_LABEL(UI(w, "chat_reasoning_text")), or_empty(reasoning));
     composer_state(w);
 }
 

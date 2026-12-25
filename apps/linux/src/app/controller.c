@@ -27,7 +27,7 @@ static const char * const events[] = {
 };
 static const char * const surface_event_features[] = {
     METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_FEATURE_daemon_health, METIQ_DESKTOP_FEATURE_typed_settings_read,
-    METIQ_DESKTOP_FEATURE_tool_activity, NULL
+    METIQ_DESKTOP_FEATURE_tool_activity, METIQ_DESKTOP_FEATURE_reasoning, NULL
 };
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
@@ -70,6 +70,7 @@ struct AppController {
     Read reads[N_READS];
     char *session, *run_status, *accepted, *offline_device, *offline_session;
     json_t *tools;
+    char *reasoning, *reasoning_run, *reasoning_turn;
     gboolean daemon_busy;
     GQueue terminal_runs;
     MetiqChatPreview preview;
@@ -150,6 +151,13 @@ static gboolean selected_op(Operation op)
     return op != SESSIONS && op != ISSUE && op != CONNECTION_ACTION && !(op >= CHANNELS && op <= NODES);
 }
 
+static void clear_reasoning(AppController *c)
+{
+    g_clear_pointer(&c->reasoning, g_free);
+    g_clear_pointer(&c->reasoning_run, g_free);
+    g_clear_pointer(&c->reasoning_turn, g_free);
+}
+
 static void clear_selection(AppController *c)
 {
     c->fence.selection++;
@@ -162,6 +170,7 @@ static void clear_selection(AppController *c)
     desktop_history_clear(&c->history);
     c->history_saved = c->restoring_history = FALSE;
     g_clear_pointer(&c->tools, json_decref);
+    clear_reasoning(c);
     g_clear_pointer(&c->run_status, g_free);
     g_clear_pointer(&c->accepted, g_free);
     g_queue_clear_full(&c->terminal_runs, g_free);
@@ -1081,6 +1090,7 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
         if (c->preview.terminal) metiq_chat_preview_clear(&c->preview);
         if (metiq_chat_preview_apply(&c->preview, generation, p)) {
             const char *s = c->preview.state;
+            if (c->preview.terminal || g_strcmp0(c->reasoning_run, c->preview.run)) clear_reasoning(c);
             if (c->preview.terminal) {
                 g_queue_push_tail(&c->terminal_runs, g_strdup(run));
                 if (c->terminal_runs.length > 64) g_free(g_queue_pop_head(&c->terminal_runs));
@@ -1101,6 +1111,21 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
                 "Reply in progress…");
             change(c, APP_CHAT, NULL);
         }
+    } else if (!strcmp(name, METIQ_DESKTOP_EVENT_thinking_delta) && c->session &&
+               !g_strcmp0(c->session, app_string(p, "session_key")) && c->preview.run && !c->preview.terminal &&
+               !g_strcmp0(c->preview.run, app_string(p, "run_id")) &&
+               app_surface_gate(c, app_surface_feature(METIQ_DESKTOP_FEATURE_reasoning)) == SURFACE_OK) {
+        const char *turn = app_string(p, "turn_id"), *delta = app_string(p, "text");
+        if (!turn || !*turn || !delta || !*delta) return;
+        if (g_strcmp0(c->reasoning_turn, turn)) clear_reasoning(c);
+        const char *prior = c->reasoning ? c->reasoning : "";
+        if (strlen(delta) > 32768 - strlen(prior)) return;
+        char *updated = g_strconcat(prior, delta, NULL);
+        g_free(c->reasoning);
+        c->reasoning = updated;
+        if (!c->reasoning_turn) c->reasoning_turn = g_strdup(turn);
+        if (!c->reasoning_run) c->reasoning_run = g_strdup(c->preview.run);
+        change(c, APP_CHAT, NULL);
     } else if (g_str_has_prefix(name, "tool.") && c->session &&
                !g_strcmp0(c->session, app_string(p, "session_id")) &&
                app_surface_gate(c, app_surface_feature(METIQ_DESKTOP_FEATURE_tool_activity)) == SURFACE_OK) {
@@ -1201,7 +1226,7 @@ static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
 static void start_subscription(AppController *c)
 {
     const json_t *available = json_object_get(json_object_get(c->hello, "features"), "events");
-    const char *names[G_N_ELEMENTS(events) + 9] = {0};
+    const char *names[G_N_ELEMENTS(events) + 10] = {0};
     guint n = 0;
     for (guint i = 0; events[i]; i++)
         if (app_contains(available, events[i])) {
@@ -1216,7 +1241,7 @@ static void start_subscription(AppController *c)
         const MetiqDesktopFeatureRule *rule = app_surface_feature(surface_event_features[i]);
         if (app_surface_gate(c, rule) == SURFACE_OK)
             for (guint j = 0; rule->events[j]; j++)
-                names[n++] = rule->events[j];
+                if (!g_strv_contains(names, rule->events[j])) names[n++] = rule->events[j];
     }
     const json_t *advertised = json_object_get(json_object_get(c->hello, "features"), "methods");
     if (!app_contains(advertised, "events.subscribe") || !app_contains(available, "chat")) {
@@ -1483,6 +1508,7 @@ void app_controller_send(AppController *c, const char *message, const char *agen
     if (c->quitting || c->state != APP_READY || !c->session || !message || !*message ||
         app_controller_busy(c) || !app_controller_allows(c, "agent")) return;
     c->submitting = TRUE;
+    clear_reasoning(c);
     metiq_chat_preview_clear(&c->preview);
     g_free(c->run_status);
     c->run_status = g_strdup("Sending…");
@@ -1579,6 +1605,7 @@ void app_controller_network_changed(AppController *c)
 }
 const char *app_controller_session(AppController *c) { return c->session; }
 const json_t *app_controller_tools(AppController *c) { return c ? c->tools : NULL; }
+const char *app_controller_reasoning(AppController *c) { return c ? c->reasoning : NULL; }
 const char *app_controller_run_status(AppController *c) { return c->run_status; }
 gboolean app_controller_busy(AppController *c)
 {

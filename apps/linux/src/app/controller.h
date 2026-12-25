@@ -60,6 +60,7 @@ AppFence app_controller_fence(AppController *);
 AppState app_controller_state(AppController *);
 const char *app_controller_session(AppController *);
 const json_t *app_controller_tools(AppController *);
+const char *app_controller_reasoning(AppController *);
 const char *app_controller_run_status(AppController *);
 gboolean app_controller_busy(AppController *);
 gboolean app_controller_allows(AppController *, const char *method);
