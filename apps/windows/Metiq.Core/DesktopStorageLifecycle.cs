@@ -104,6 +104,41 @@ public sealed class DesktopStorageLifecycle
     private DesktopOutbox Open(string device, bool authenticated = true) =>
         new(OpenStore(device, authenticated), Bind(device));
 
+    internal Task<(string? Device, JsonElement Sessions, IReadOnlyList<OutboxItem> Rows)> ReadSavedAsync() => Run<(string?, JsonElement, IReadOnlyList<OutboxItem>)>(() =>
+    {
+        if (!Enabled || metadata.Device is not { } device)
+            return (null, default, (IReadOnlyList<OutboxItem>)Array.Empty<OutboxItem>());
+        _ = OpenStore(device, authenticated: false);
+        return (device, Snapshot(device, DesktopSnapshotKind.Sessions, ""), Rows(Bind(device)));
+    });
+
+    internal Task<JsonElement> ReadSavedHistoryAsync(string device, string session) => Run(() =>
+    {
+        _ = OpenStore(device, authenticated: false);
+        return Snapshot(device, DesktopSnapshotKind.History, session);
+    });
+
+    private JsonElement Snapshot(string device, DesktopSnapshotKind kind, string lookup)
+    {
+        var body = store!.Snapshot(Bind(device), kind, lookup, false, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        return body is null ? default : JsonSerializer.Deserialize<JsonElement>(body);
+    }
+
+    internal Task SaveProjectionAsync(string device, DesktopSnapshotKind kind, string lookup, JsonElement projection,
+        CancellationToken cancel) => Run(() =>
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (!Enabled) return false;
+        if (kind == DesktopSnapshotKind.History && projection.ValueKind == JsonValueKind.Undefined)
+            OpenStore(device).RemoveHistory(Bind(device), lookup);
+        else
+            OpenStore(device).Snapshot(Bind(device), kind, lookup, false, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                JsonSerializer.Serialize(new { source = lookup, projection }));
+        return true;
+    });
+
+    internal Task RevokeCacheAsync() => Run(() => { Purge(); return true; });
+
     internal Task<IReadOnlyList<OutboxItem>> EnqueueAsync(string device, string session, string text, bool authenticated = true) => Run(() =>
     {
         Open(device, authenticated).Enqueue(session, text, null, true);

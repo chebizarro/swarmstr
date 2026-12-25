@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -139,6 +140,41 @@ public sealed class DesktopStoreTests : IDisposable
         Assert.Equal("schema_changed", saved.FailureCode);
         Assert.Equal("agent.default_model", saved.Body.GetProperty("invalid_fields")[0].GetString());
         Assert.Empty(saved.Body.GetProperty("changes").EnumerateArray());
+    }
+
+    [WindowsCacheFact]
+    public async Task SavedProjectionOpensBeforeDial()
+    {
+        var profile = NativeProfile.Create("ws://127.0.0.1:3210/ws", remote: false);
+        var seed = new DesktopStorageLifecycle(root, profile, Vault);
+        await seed.SetEnabledAsync(true);
+        await seed.SaveProjectionAsync("device", DesktopSnapshotKind.Sessions, "", JsonSerializer.SerializeToElement(
+            new[] { new { key = "s", cachePolicy = "allowed" } }), default);
+        await seed.SaveProjectionAsync("device", DesktopSnapshotKind.History, "s", JsonSerializer.SerializeToElement(
+            new[] { new { text = "saved", role = "user" } }), default);
+        await seed.CloseAsync();
+        var reader = new DesktopStorageLifecycle(root, profile, Vault);
+        var dialed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var socket = new TaskCompletionSource<IOperatorConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var owner = new DaemonContext(profile, (_, cancel) =>
+        {
+            dialed.SetResult();
+            return socket.Task.WaitAsync(cancel);
+        }, storage: reader);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            owner.Start();
+            await dialed.Task.WaitAsync(deadline.Token);
+            Assert.True(owner.SessionsSaved);
+            var window = new WorkspaceState();
+            window.Navigate(owner, new(Route.Chat, "s"));
+            await window.LoadHistoryAsync(deadline.Token);
+            Assert.True(window.HistorySaved);
+            Assert.True(window.CanSend);
+            Assert.Equal("saved", HistoryProjection.Messages(window.History).Single().String("text"));
+        }
+        finally { await owner.StopAsync().WaitAsync(deadline.Token); }
     }
 
     [WindowsCacheFact]

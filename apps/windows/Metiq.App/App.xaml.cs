@@ -122,6 +122,7 @@ internal sealed class Shell
     private SettingsPage? settingsPage;
     private readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
+    private readonly Button older = new() { Content = "Load older messages", Visibility = Visibility.Collapsed };
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
     private readonly ConnectionsSurface connections;
     private readonly StackPanel outbox = new() { Spacing = 8 };
@@ -204,7 +205,8 @@ internal sealed class Shell
             finally { sending = false; Render(); }
         };
         var panel = new StackPanel { Padding = new Thickness(20), Spacing = 12 };
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, management, sessions, transcript, outbox, composer, connections.View, storageSettings })
+        older.Click += async (_, _) => await workspace.LoadOlderAsync();
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, management, sessions, older, transcript, outbox, composer, connections.View, storageSettings })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -395,7 +397,9 @@ internal sealed class Shell
             else managementPage.Update();
         }
         else ClearManagement();
-        var showChat = route == Route.Chat && context?.Connection is not null;
+        var showChat = route == Route.Chat && context is not null && (context.Connection is not null || context.SessionsSaved);
+        if (route == Route.Chat && (context?.SessionsSaved == true || workspace.HistorySaved)) detail.Text = "Saved / Offline";
+        older.Visibility = showChat && workspace.HasOlder ? Visibility.Visible : Visibility.Collapsed;
         sessions.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         transcript.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         updating = true;

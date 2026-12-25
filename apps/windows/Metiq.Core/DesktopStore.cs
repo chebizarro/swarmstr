@@ -379,6 +379,16 @@ internal sealed class DesktopStore : IDisposable
         return result;
     }
 
+    internal void RemoveHistory(DesktopCacheBinding requested, string session)
+    {
+        if (requested != binding || string.IsNullOrEmpty(session)) throw new InvalidOperationException("Invalid history binding.");
+        var db = connection ?? throw new ObjectDisposedException(nameof(DesktopStore));
+        using var command = db.CreateCommand();
+        command.CommandText = "DELETE FROM snapshot WHERE kind='history' AND lookup=$session";
+        command.Parameters.AddWithValue("$session", session);
+        command.ExecuteNonQuery();
+    }
+
     private static void Prune(SqliteConnection db, SqliteTransaction transaction, long now)
     {
         using var command = db.CreateCommand();
