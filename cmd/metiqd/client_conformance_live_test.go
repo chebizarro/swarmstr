@@ -134,7 +134,11 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 	var root string
-	if parent := os.Getenv("METIQ_W99_LIVE_ROOT"); parent != "" && os.Getenv("METIQ_W99_LIVE") == "1" {
+	parent := os.Getenv("METIQ_W910_LIVE_ROOT")
+	if parent == "" && os.Getenv("METIQ_W99_LIVE") == "1" {
+		parent = os.Getenv("METIQ_W99_LIVE_ROOT")
+	}
+	if parent != "" {
 		if !filepath.IsAbs(parent) {
 			t.Fatal("METIQ_W99_LIVE_ROOT must be absolute")
 		}
@@ -482,7 +486,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}}
 		flooded, floodedID = terminal.flood()
 	}
-	if capture != nil || reasoningLive || steeringLive || attachmentLive || controlsLive {
+	if capture != nil || reasoningLive || steeringLive || attachmentLive || controlsLive || os.Getenv("METIQ_W910_LIVE_ROOT") != "" {
 		call(issuer, "sessions.create", map[string]any{"key": "contract-live", "label": "Capture conversation"})
 	}
 	if controlsLive {
@@ -761,6 +765,12 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		if os.Getenv("METIQ_W99_LIVE_ROOT") != "" {
 			terminal.review(c, root)
 		}
+	}
+	if os.Getenv("METIQ_W910_LIVE_ROOT") != "" {
+		verifyDesktopReview(t, ctx, c, func() *metiqclient.Client {
+			return dial(metiqclient.Credentials{Token: "contract-fixture-shared"},
+				append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+		}, root)
 	}
 	if os.Getenv("METIQ_W73_LIVE") != "" {
 		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},

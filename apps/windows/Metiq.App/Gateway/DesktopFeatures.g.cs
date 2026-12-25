@@ -100,6 +100,7 @@ internal static class DesktopContract
         internal const string Feature_session_controls = "session-controls";
         internal const string Feature_session_files = "session-files";
         internal const string Feature_session_files_reveal = "session-files-reveal";
+        internal const string Feature_session_touched_files = "session-touched-files";
         internal const string Feature_sessions = "sessions";
         internal const string Feature_skills_edit = "skills-edit";
         internal const string Feature_skills_read = "skills-read";
@@ -326,7 +327,6 @@ internal static class DesktopContract
         internal const string Method_whatsappweb_auth_qr = "whatsappweb.auth_qr";
         internal const string Method_whatsappweb_auth_status = "whatsappweb.auth_status";
         internal const string Method_whatsappweb_logout = "whatsappweb.logout";
-        internal const string Method_worktrees_branches = "worktrees.branches";
         internal const string Method_worktrees_create = "worktrees.create";
         internal const string Method_worktrees_diff = "worktrees.diff";
         internal const string Method_worktrees_gc = "worktrees.gc";
@@ -580,7 +580,6 @@ internal static class DesktopContract
         [Method.Method_whatsappweb_auth_qr] = new("extension", "operator.admin", null, null, false),
         [Method.Method_whatsappweb_auth_status] = new("extension", "operator.admin", null, null, false),
         [Method.Method_whatsappweb_logout] = new("extension", "operator.admin", null, null, false),
-        [Method.Method_worktrees_branches] = new("core", "operator.write", null, null, false),
         [Method.Method_worktrees_create] = new("core", "operator.admin", null, null, false),
         [Method.Method_worktrees_diff] = new("core", "operator.read", "WorktreesDiffParams", "WorktreesDiffResult", true),
         [Method.Method_worktrees_gc] = new("core", "operator.admin", null, null, false),
@@ -908,6 +907,9 @@ internal static class DesktopContract
         [Feature.Feature_session_files_reveal] = new(Route.Route_workspace, "operator", "online", "unqualified", null,
             List(Method.Method_sessions_files_reveal), List(), List("operator.admin"),
             NoExceptions),
+        [Feature.Feature_session_touched_files] = new(Route.Route_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w99.10",
+            List(Method.Method_sessions_files_list, Method.Method_sessions_files_get), List(), List("operator.read"),
+            NoExceptions),
         [Feature.Feature_sessions] = new(Route.Route_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
             List(Method.Method_sessions_list), List(Event.Event_sessions_changed), List("operator.read"),
             NoExceptions),
@@ -989,8 +991,8 @@ internal static class DesktopContract
         [Feature.Feature_worktree_list] = new(Route.Route_workspace, "operator", "online", "qualified", "v0.1.0-alpha.11.w99",
             List(Method.Method_worktrees_list), List(), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_worktree_manage] = new(Route.Route_workspace, "operator", "online", "unqualified", null,
-            List(Method.Method_worktrees_branches, Method.Method_worktrees_create, Method.Method_worktrees_remove, Method.Method_worktrees_restore, Method.Method_worktrees_gc), List(), List("operator.admin", "operator.write"),
+        [Feature.Feature_worktree_manage] = new(Route.Route_workspace, "operator", "online", "qualified", "v0.1.0-alpha.11.w99.10",
+            List(Method.Method_worktrees_create, Method.Method_worktrees_remove, Method.Method_worktrees_restore, Method.Method_worktrees_gc), List(), List("operator.admin"),
             NoExceptions),
         [Feature.Feature_worktree_review] = new(Route.Route_workspace, "operator", "online", "qualified", "v0.1.0-alpha.11.w99",
             List(Method.Method_worktrees_status, Method.Method_worktrees_diff), List(), List("operator.read"),

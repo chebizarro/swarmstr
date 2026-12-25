@@ -81,6 +81,7 @@ must all be present, and server authorization always wins.
 | chat | session-controls | models.list, sessions.patch |  | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w65.3 | Source-built daemon verifies catalog, admin model/thinking override confirmation and non-admin patch denial. Agent picker and session creation retain their separate capability gates. |
 | workspace | session-files | sessions.files.list, sessions.files.get, sessions.files.preview, sessions.files.preview.release |  | operator: operator.read | online | unqualified | **blocked** |  |
 | workspace | session-files-reveal | sessions.files.reveal |  | operator: operator.admin | online | unqualified | **blocked** |  |
+| chat | session-touched-files | sessions.files.list, sessions.files.get |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w99.10 |  |
 | chat | sessions | sessions.list | sessions.changed | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | capabilities | skills-edit | skills.install, skills.update |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: dependency download from a loopback fixture and skill enablement update. |
 | capabilities | skills-read | skills.detail, skills.search, skills.securityVerdicts, skills.skillCard, skills.status |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: installed skill status, search, detail, card and security verdicts. |
@@ -108,5 +109,5 @@ must all be present, and server authorization always wins.
 | diagnostics | web-component-engine |  |  | local | local | local | — | linux: swarmstr-5v4ua.58: optional WebKitGTK 6.0 build; no web content when omitted.; macos: swarmstr-5v4ua.58: requires system WKWebView; scripted content uses per-view Lockdown Mode.; windows: swarmstr-5v4ua.58: requires WebView2 Evergreen; see Windows review for WebRTC egress limits.;  |
 | connections | whatsapp-link | whatsappweb.auth_pair_code, whatsappweb.auth_qr, whatsappweb.auth_status, whatsappweb.logout |  | operator: operator.admin | online | unqualified | **blocked** | W7.2: rejection-only captures; live QR and phone-code linking require a configured bridge and a phone. |
 | workspace | worktree-list | worktrees.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w99 |  |
-| workspace | worktree-manage | worktrees.branches, worktrees.create, worktrees.remove, worktrees.restore, worktrees.gc |  | operator: operator.admin, operator.write | online | unqualified | **blocked** |  |
+| workspace | worktree-manage | worktrees.create, worktrees.remove, worktrees.restore, worktrees.gc |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w99.10 |  |
 | workspace | worktree-review | worktrees.status, worktrees.diff |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w99 |  |

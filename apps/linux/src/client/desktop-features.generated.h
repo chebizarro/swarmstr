@@ -210,7 +210,6 @@
 #define METIQ_DESKTOP_METHOD_whatsappweb_auth_qr "whatsappweb.auth_qr"
 #define METIQ_DESKTOP_METHOD_whatsappweb_auth_status "whatsappweb.auth_status"
 #define METIQ_DESKTOP_METHOD_whatsappweb_logout "whatsappweb.logout"
-#define METIQ_DESKTOP_METHOD_worktrees_branches "worktrees.branches"
 #define METIQ_DESKTOP_METHOD_worktrees_create "worktrees.create"
 #define METIQ_DESKTOP_METHOD_worktrees_diff "worktrees.diff"
 #define METIQ_DESKTOP_METHOD_worktrees_gc "worktrees.gc"
@@ -327,6 +326,7 @@
 #define METIQ_DESKTOP_FEATURE_session_controls "session-controls"
 #define METIQ_DESKTOP_FEATURE_session_files "session-files"
 #define METIQ_DESKTOP_FEATURE_session_files_reveal "session-files-reveal"
+#define METIQ_DESKTOP_FEATURE_session_touched_files "session-touched-files"
 #define METIQ_DESKTOP_FEATURE_sessions "sessions"
 #define METIQ_DESKTOP_FEATURE_skills_edit "skills-edit"
 #define METIQ_DESKTOP_FEATURE_skills_read "skills-read"
@@ -585,7 +585,6 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_whatsappweb_auth_qr, "extension", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_whatsappweb_auth_status, "extension", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_whatsappweb_logout, "extension", "operator.admin", NULL, NULL, false },
-    { METIQ_DESKTOP_METHOD_worktrees_branches, "core", "operator.write", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_worktrees_create, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_worktrees_diff, "core", "operator.read", "WorktreesDiffParams", "WorktreesDiffResult", true },
     { METIQ_DESKTOP_METHOD_worktrees_gc, "core", "operator.admin", NULL, NULL, false },
@@ -1056,6 +1055,11 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", NULL },
       NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_session_touched_files, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w99.10",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_sessions_files_list, METIQ_DESKTOP_METHOD_sessions_files_get, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_sessions, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
       (const char *const[]){ METIQ_DESKTOP_METHOD_sessions_list, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_sessions_changed, NULL },
@@ -1191,10 +1195,10 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_worktree_manage, METIQ_DESKTOP_ROUTE_workspace, "operator", "online", "unqualified", NULL,
-      (const char *const[]){ METIQ_DESKTOP_METHOD_worktrees_branches, METIQ_DESKTOP_METHOD_worktrees_create, METIQ_DESKTOP_METHOD_worktrees_remove, METIQ_DESKTOP_METHOD_worktrees_restore, METIQ_DESKTOP_METHOD_worktrees_gc, NULL },
+    { METIQ_DESKTOP_FEATURE_worktree_manage, METIQ_DESKTOP_ROUTE_workspace, "operator", "online", "qualified", "v0.1.0-alpha.11.w99.10",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_worktrees_create, METIQ_DESKTOP_METHOD_worktrees_remove, METIQ_DESKTOP_METHOD_worktrees_restore, METIQ_DESKTOP_METHOD_worktrees_gc, NULL },
       (const char *const[]){ NULL },
-      (const char *const[]){ "operator.admin", "operator.write", NULL },
+      (const char *const[]){ "operator.admin", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_worktree_review, METIQ_DESKTOP_ROUTE_workspace, "operator", "online", "qualified", "v0.1.0-alpha.11.w99",
       (const char *const[]){ METIQ_DESKTOP_METHOD_worktrees_status, METIQ_DESKTOP_METHOD_worktrees_diff, NULL },
