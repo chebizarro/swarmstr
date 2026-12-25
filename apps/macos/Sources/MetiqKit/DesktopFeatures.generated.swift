@@ -27,6 +27,9 @@ public enum DesktopContract {
         case feature_attachments = "attachments"
         case feature_board_edit = "board-edit"
         case feature_board_frame = "board-frame"
+        case feature_board_native_action = "board-native-action"
+        case feature_board_native_data = "board-native-data"
+        case feature_board_native_grant = "board-native-grant"
         case feature_board_read = "board-read"
         case feature_canvas_delete_refresh = "canvas-delete-refresh"
         case feature_canvas_read = "canvas-read"
@@ -144,6 +147,7 @@ public enum DesktopContract {
         case method_board_get = "board.get"
         case method_board_prompt_authorize = "board.prompt.authorize"
         case method_board_update = "board.update"
+        case method_board_widget_grant = "board.widget.grant"
         case method_canvas_get = "canvas.get"
         case method_canvas_list = "canvas.list"
         case method_channels_join = "channels.join"
@@ -410,6 +414,7 @@ public enum DesktopContract {
         .method_board_get: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_board_prompt_authorize: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_board_update: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_board_widget_grant: .init(registration: "core", scope: "operator.approvals", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_canvas_get: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_canvas_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_channels_join: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -731,6 +736,15 @@ public enum DesktopContract {
             platformExceptions: [:]),
         .feature_board_frame: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_board_action, .method_board_data_read, .method_board_event, .method_board_prompt_authorize, ], events: [], allScopes: ["operator.read", "operator.write", ],
+            platformExceptions: [:]),
+        .feature_board_native_action: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75n1",
+            methods: [.method_board_action, ], events: [], allScopes: ["operator.write", ],
+            platformExceptions: [:]),
+        .feature_board_native_data: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75n1",
+            methods: [.method_board_data_read, ], events: [], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
+        .feature_board_native_grant: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75n1",
+            methods: [.method_board_widget_grant, ], events: [], allScopes: ["operator.approvals", ],
             platformExceptions: [:]),
         .feature_board_read: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75",
             methods: [.method_board_get, ], events: [.event_board_changed, ], allScopes: ["operator.read", ],

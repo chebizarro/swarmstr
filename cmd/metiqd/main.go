@@ -1716,6 +1716,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// Reserve the core board-binding ids so no plugin contribution can alias a
 	// host-dispatched core binding (security: swarmstr-qmxu.3).
 	controlPluginSurface.SetReservedIDs(boardCoreDataBindingIDs())
+	controlBoardStore.SetNativeDescriptorResolver(boardNativeDescriptorResolver(controlPluginSurface))
 	controlBoardStore.SetPluginGrantResolver(func(capabilityID string) (boardpkg.PluginGrantIdentity, bool) {
 		identity, ok := controlPluginSurface.ResolveGrantIdentity(capabilityID)
 		return boardpkg.PluginGrantIdentity{PluginID: identity.PluginID, PackageDigest: identity.PackageDigest}, ok

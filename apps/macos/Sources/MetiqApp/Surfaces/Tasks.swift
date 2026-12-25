@@ -26,6 +26,9 @@ enum TaskRPC {
     static let update = SurfaceRPC(.feature_task_edit, .method_tasks_update)
     static let plan = SurfaceRPC(.feature_plan_read, .method_plans_get)
     static let board = SurfaceRPC(.feature_board_read, .method_board_get)
+    static let boardData = SurfaceRPC(.feature_board_native_data, .method_board_data_read)
+    static let boardAction = SurfaceRPC(.feature_board_native_action, .method_board_action)
+    static let boardGrant = SurfaceRPC(.feature_board_native_grant, .method_board_widget_grant)
     static let suggestions = SurfaceRPC(.feature_task_suggestions, .method_taskSuggestions_list)
     static let accept = SurfaceRPC(.feature_task_suggestions, .method_taskSuggestions_accept)
     static let dismiss = SurfaceRPC(.feature_task_suggestions, .method_taskSuggestions_dismiss)
@@ -234,9 +237,15 @@ struct TasksSurface: View {
                     }) { cards in
                         if cards.isEmpty { Text("No widgets") }
                         ForEach(cards, id: \.id) { card in
-                            GroupBox(card.title) { Text(card.subtitle).frame(maxWidth: .infinity, alignment: .leading) }
+                            GroupBox(card.title) {
+                                if let widget = card.native {
+                                    NativeBoardCard(context: context, session: boardSession, widget: widget)
+                                } else {
+                                    Text(card.subtitle).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
                         }
-                    }.id(boardSession)
+                    }.id(BoardSelection(session: boardSession, revision: context.boardRevision))
                 }
             } else { Text("Boards are unavailable on this connection.") }
         }
@@ -299,19 +308,115 @@ struct TasksSurface: View {
     }
 }
 
+private struct BoardSelection: Hashable {
+    let session: String
+    let revision: Int
+}
+
 private struct BoardCard: Sendable {
     let id: String
     let title: String
     let subtitle: String
+    let native: JSONValue?
 
     init?(_ widget: JSONValue) {
         guard let id = widget["name"]?.string, let kind = widget["contentKind"]?.string else { return nil }
         self.id = id
+        native = kind == "native-descriptor" && widget["nativeDescriptor"]?.object != nil ? widget : nil
         title = widget["title"]?.string ?? id
         switch kind {
         case "plugin": subtitle = widget["pluginKind"]?.string ?? "Plugin widget"
         case "html", "mcp-app", "canvas-doc": subtitle = "This \(kind) widget requires a later desktop version."
         default: subtitle = "Unsupported widget."
+        }
+    }
+}
+
+enum NativeBoardRPC {
+    static func actionParams(widget: JSONValue, action: String) -> [String: JSONValue]? {
+        guard widget["grantState"]?.string == "granted",
+              let ticket = widget["viewTicket"]?.string, !ticket.isEmpty,
+              widget["nativeDescriptor"]?["actionVerbs"]?.array?.contains(.string(action)) == true else { return nil }
+        return ["ticket": .string(ticket), "action": .string(action)]
+    }
+
+    static func bindingText(_ reply: JSONValue) throws -> String {
+        guard let value = reply["result"] else { throw GatewayFailure.protocolViolation }
+        if let string = value.string { return string }
+        return String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+    }
+}
+
+private struct NativeBoardCard: View {
+    let context: DaemonContext
+    let session: String
+    let widget: JSONValue
+    @State private var confirm = false
+    @State private var busy = false
+    @State private var status: String?
+
+    private var state: String { widget["grantState"]?.string ?? "" }
+    private var ticket: String? { state == "granted" ? widget["viewTicket"]?.string : nil }
+    private var revoke: Bool { state == "granted" }
+
+    var body: some View {
+        let descriptor = widget["nativeDescriptor"]
+        let actions = descriptor?["actionVerbs"]?.array?.compactMap(\.string) ?? []
+        let bindings = descriptor?["dataBindings"]?.array?.compactMap(\.string) ?? []
+        let actionAllowed = context.availability(TaskRPC.boardAction.feature) == .available
+        let grantAllowed = context.availability(TaskRPC.boardGrant.feature) == .available
+        let summary = (widget["declaredSummary"]?.array?.compactMap(\.string) ?? []).joined(separator: "\n")
+        let revision = context.boardRevision
+        VStack(alignment: .leading, spacing: 8) {
+            if let description = descriptor?["description"]?.string { Text(description) }
+            if let ticket {
+                ForEach(bindings, id: \.self) { binding in
+                    SurfaceRead(context, TaskRPC.boardData, params: ["ticket": .string(ticket), "bindingId": .string(binding)],
+                                decode: NativeBoardRPC.bindingText) { value in
+                        LabeledContent(binding) { Text(value).textSelection(.enabled) }
+                    }.id(ticket + binding)
+                }
+            } else if !bindings.isEmpty || !actions.isEmpty {
+                Text(state == "rejected" ? "Access was denied or revoked." : "This widget requires approval.")
+            }
+            if !actions.isEmpty && !actionAllowed { Text("Actions are unavailable with the current permissions or daemon.") }
+            ForEach(actions, id: \.self) { action in
+                let params = NativeBoardRPC.actionParams(widget: widget, action: action)
+                Button(action) {
+                    guard let params else { return }
+                    submit(TaskRPC.boardAction, params: params, revision: revision)
+                }.disabled(params == nil || !actionAllowed || busy)
+            }
+            if state == "pending" || revoke {
+                Button(revoke ? "Revoke Access" : "Review Access") { confirm = true }
+                    .disabled(!grantAllowed || busy)
+                if !grantAllowed { Text("Only an operator with approval permission can change access.") }
+            }
+            if let status { Text(status) }
+        }
+        .confirmationDialog(revoke ? "Revoke widget access?" : "Allow widget access?", isPresented: $confirm, titleVisibility: .visible) {
+            Button(revoke ? "Revoke Access" : "Grant Access", role: revoke ? .destructive : nil) {
+                guard let name = widget["name"], let instance = widget["instanceId"],
+                      let widgetRevision = widget["revision"] else { return }
+                submit(TaskRPC.boardGrant, params: ["sessionKey": .string(session), "name": name,
+                       "instance_id": instance, "revision": widgetRevision, "decision": .string(revoke ? "rejected" : "granted")],
+                       revision: revision)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text(summary) }
+    }
+
+    private func submit(_ rpc: SurfaceRPC, params: [String: JSONValue], revision: Int) {
+        guard !busy, context.boardRevision == revision, let fence = context.fence else { return }
+        busy = true
+        status = nil
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await context.surfaceCall(rpc, params: params, fence: fence)
+            } catch {
+                if context.fence == fence && context.boardRevision == revision { status = errorText(error) }
+            }
         }
     }
 }

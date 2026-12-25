@@ -89,6 +89,7 @@ type Store struct {
 	mu                  sync.Mutex
 	boards              map[string]*storedBoard
 	pluginGrantResolver PluginGrantResolver
+	nativeResolver      func(string) (*NativeDescriptor, bool)
 	// ticketSecret signs view tickets; per-process so tickets never survive
 	// a restart. now is injectable for ticket expiry tests.
 	ticketSecret []byte
@@ -102,6 +103,13 @@ func NewStore() *Store {
 		ticketSecret: newTicketSecret(),
 		now:          time.Now,
 	}
+}
+
+// SetNativeDescriptorResolver wires the installed plugin registry.
+func (s *Store) SetNativeDescriptorResolver(resolve func(string) (*NativeDescriptor, bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nativeResolver = resolve
 }
 
 // SetPluginGrantResolver wires the authoritative plugin contribution registry.
@@ -210,7 +218,8 @@ type PutContent struct {
 	McpApp      *McpAppDescriptor
 	Interactive bool
 	// CanvasDoc pins the referenced canvas document for canvas-doc content.
-	CanvasDoc *CanvasDocDescriptor
+	CanvasDoc    *CanvasDocDescriptor
+	DescriptorID string
 }
 
 // PutPlacement optionally targets a tab, size preset, and anchor widget.
@@ -263,6 +272,8 @@ func (s *Store) PutWidget(params PutParams) (Snapshot, error) {
 		if params.Content.CanvasDoc == nil || !canvasDocIDPattern.MatchString(params.Content.CanvasDoc.DocID) {
 			return Snapshot{}, errInvalid("board canvas-doc widget requires a valid docId")
 		}
+	case ContentKindNative:
+	// Capabilities are resolved below, not accepted from callers.
 	case ContentKindPlugin:
 		if params.Declared != nil {
 			return Snapshot{}, errInvalid("trusted plugin widgets do not accept sandbox capability declarations")
@@ -283,6 +294,19 @@ func (s *Store) PutWidget(params PutParams) (Snapshot, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var native *NativeDescriptor
+	if params.Content.Kind == ContentKindNative {
+		if s.nativeResolver != nil {
+			if resolved, ok := s.nativeResolver(params.Content.DescriptorID); ok {
+				native = resolved
+			}
+		}
+		if native == nil || native.PackageDigest == "" {
+			return Snapshot{}, errInvalid("installed native descriptor unavailable: %s", params.Content.DescriptorID)
+		}
+		tools := append(append([]string(nil), native.DataBindings...), native.ActionVerbs...)
+		params.Declared = &Declared{Tools: tools}
+	}
 	current := s.boards[params.SessionKey]
 	prior := emptySnapshot(params.SessionKey)
 	if current != nil {
@@ -374,16 +398,19 @@ func (s *Store) PutWidget(params PutParams) (Snapshot, error) {
 
 	instanceID := newInstanceID()
 	widget := Widget{
-		Name:        params.Name,
-		TabID:       tabID,
-		ContentKind: params.Content.Kind,
-		SizeW:       size.W,
-		SizeH:       size.H,
-		GrantState:  grantState,
-		Revision:    widgetRevision,
+		Name:             params.Name,
+		TabID:            tabID,
+		ContentKind:      params.Content.Kind,
+		NativeDescriptor: native.clone(),
+		SizeW:            size.W,
+		SizeH:            size.H,
+		GrantState:       grantState,
+		Revision:         widgetRevision,
 	}
 	if params.Title != "" {
 		widget.Title = params.Title
+	} else if native != nil {
+		widget.Title = native.Title
 	} else if existing != nil {
 		widget.Title = existing.Title
 	}
@@ -581,21 +608,47 @@ func (s *Store) capturePluginGrantIdentitiesLocked(widget Widget) (map[string]Pl
 	return identities, nil
 }
 
+// RevokeStalePluginGrants invalidates boards after a contribution refresh.
+// Return only the new revisions for board.changed delivery outside the lock.
+func (s *Store) RevokeStalePluginGrants() []Snapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var changed []Snapshot
+	for _, b := range s.boards {
+		if s.revokeStalePluginGrantsLocked(b) {
+			changed = append(changed, Snapshot{SessionKey: b.snapshot.SessionKey, Revision: b.snapshot.Revision})
+		}
+	}
+	return changed
+}
+
+func (s *Store) nativeDescriptorCurrent(d *NativeDescriptor) bool {
+	if d == nil || s.nativeResolver == nil {
+		return false
+	}
+	current, ok := s.nativeResolver(d.ID)
+	return ok && current != nil && current.PluginID == d.PluginID && current.PackageDigest == d.PackageDigest
+}
+
 // revokeStalePluginGrantsLocked invalidates approvals whose contributed
 // capability now resolves to a different package (or no package). The widget
 // revision and generation both change, immediately staling any minted ticket.
 func (s *Store) revokeStalePluginGrantsLocked(board *storedBoard) bool {
-	if board == nil || s.pluginGrantResolver == nil {
+	if board == nil {
 		return false
 	}
 	changed := false
 	for i := range board.snapshot.Widgets {
 		widget := &board.snapshot.Widgets[i]
-		if widget.GrantState != GrantGranted || len(widget.PluginGrantIdentities) == 0 {
+		if widget.GrantState != GrantGranted {
 			continue
 		}
-		stale := false
+		stale := widget.NativeDescriptor != nil && !s.nativeDescriptorCurrent(widget.NativeDescriptor)
 		for capability, approved := range widget.PluginGrantIdentities {
+			if s.pluginGrantResolver == nil {
+				stale = true
+				break
+			}
 			current, ok := s.pluginGrantResolver(capability)
 			if !ok || strings.TrimSpace(current.PluginID) != approved.PluginID || strings.TrimSpace(current.PackageDigest) == "" || strings.TrimSpace(current.PackageDigest) != approved.PackageDigest {
 				stale = true
@@ -607,6 +660,9 @@ func (s *Store) revokeStalePluginGrantsLocked(board *storedBoard) bool {
 		}
 		changed = true
 		widget.GrantState = GrantPending
+		if widget.NativeDescriptor != nil {
+			widget.GrantState = GrantRejected
+		}
 		widget.Revision++
 		widget.InstanceID = newInstanceID()
 		if doc := board.documents[widget.Name]; doc != nil {
@@ -669,10 +725,18 @@ func (s *Store) Grant(sessionKey, name, decision string, revision int, instanceI
 	if widget.InstanceID != "" && widget.InstanceID != instanceID {
 		return Snapshot{}, errConflict("board widget instance changed: %s", name)
 	}
-	if widget.GrantState != GrantPending {
+	if widget.GrantState != GrantPending && !(widget.NativeDescriptor != nil && widget.GrantState == GrantGranted && decision == GrantRejected) {
 		return Snapshot{}, errInvalid("board widget grant is not pending: %s", name)
 	}
-	if decision == GrantGranted {
+	if widget.NativeDescriptor != nil {
+		if decision == GrantGranted && !s.nativeDescriptorCurrent(widget.NativeDescriptor) {
+			return Snapshot{}, errInvalid("native descriptor changed; replace the widget before granting it")
+		}
+		if decision == GrantRejected {
+			widget.Revision++
+			widget.InstanceID = newInstanceID()
+		}
+	} else if decision == GrantGranted {
 		identities, err := s.capturePluginGrantIdentitiesLocked(*widget)
 		if err != nil {
 			return Snapshot{}, err

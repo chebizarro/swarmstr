@@ -2,7 +2,7 @@
 #include "settings.h"
 
 typedef enum { TASKS, PLANS, SUBAGENTS, BOARDS, SUGGESTIONS } Tab;
-typedef enum { LIST, DETAIL, PLAN, BOARD, SUGGEST, SUBAGENT_LIST, CREATE, EDIT, CANCEL, RESUME, ACCEPT, DISMISS, STEER, STOP } Op;
+typedef enum { LIST, DETAIL, PLAN, BOARD, SUGGEST, SUBAGENT_LIST, CREATE, EDIT, CANCEL, RESUME, ACCEPT, DISMISS, STEER, STOP, BOARD_ACTION, BOARD_GRANT, BOARD_DATA } Op;
 static const struct { const char *feature, *method; } rules[] = {
     [LIST] = {METIQ_DESKTOP_FEATURE_task_read, METIQ_DESKTOP_METHOD_tasks_list},
     [DETAIL] = {METIQ_DESKTOP_FEATURE_task_read, METIQ_DESKTOP_METHOD_tasks_get},
@@ -17,22 +17,25 @@ static const struct { const char *feature, *method; } rules[] = {
     [DISMISS] = {METIQ_DESKTOP_FEATURE_task_suggestions, METIQ_DESKTOP_METHOD_taskSuggestions_dismiss},
     [SUBAGENT_LIST] = {METIQ_DESKTOP_FEATURE_subagent_read, METIQ_DESKTOP_METHOD_subagents_list},
     [STEER] = {METIQ_DESKTOP_FEATURE_subagent_controls, METIQ_DESKTOP_METHOD_subagents_steer},
-    [STOP] = {METIQ_DESKTOP_FEATURE_subagent_controls, METIQ_DESKTOP_METHOD_subagents_stop}
+    [STOP] = {METIQ_DESKTOP_FEATURE_subagent_controls, METIQ_DESKTOP_METHOD_subagents_stop},
+    [BOARD_ACTION] = {METIQ_DESKTOP_FEATURE_board_native_action, METIQ_DESKTOP_METHOD_board_action},
+    [BOARD_GRANT] = {METIQ_DESKTOP_FEATURE_board_native_grant, METIQ_DESKTOP_METHOD_board_widget_grant},
+    [BOARD_DATA] = {METIQ_DESKTOP_FEATURE_board_native_data, METIQ_DESKTOP_METHOD_board_data_read}
 };
 
 typedef struct {
     GtkWidget *root, *tabs, *lookup, *entry, *notice, *list, *detail, *new_task;
     AppController *c, *bound;
     AppFence fence;
-    guint binding, selection;
+    guint binding, selection, board_epoch;
     gboolean reading, dirty, writing;
     char *id, *plan, *board, *subagent_parent;
     GPtrArray *order;
     json_t *inventory, *agents;
 } Page;
 
-typedef struct { GWeakRef root; guint binding, selection; Op op; } Request;
-typedef struct { Page *page; Op op; char *id; json_t *task; } Action;
+typedef struct { GWeakRef root; guint binding, selection, board_epoch; Op op; } Request;
+typedef struct { Page *page; Op op; char *id; json_t *task; guint board_epoch; } Action;
 typedef struct { Request *request; gchar *id; json_t *task; GtkWidget *title, *instructions, *urgent; } Editor;
 
 static void load(Page *);
@@ -100,7 +103,7 @@ static gboolean allowed(Page *p, Op op)
 static Request *request(Page *p, Op op)
 {
     Request *r = g_new0(Request, 1);
-    r->op = op; r->binding = p->binding; r->selection = p->selection;
+    r->op = op; r->binding = p->binding; r->selection = p->selection; r->board_epoch = p->board_epoch;
     g_weak_ref_init(&r->root, p->root);
     return r;
 }
@@ -122,6 +125,11 @@ static void confirm_response(AdwAlertDialog *dialog, const char *response, gpoin
     Op op = e->request->op;
     if (!p || e->request->binding != p->binding || e->request->selection != p->selection ||
         p->writing || !allowed(p, op) || g_strcmp0(response, "confirm")) return;
+    if (op == BOARD_GRANT) {
+        if (e->request->board_epoch == p->board_epoch && !p->reading && active(p) == BOARDS)
+            send(p, op, e->task);
+        return;
+    }
     if (op == STEER || op == STOP) {
         const char *parent = app_string(e->task, "parent_session_id");
         json_t *generation = json_object_get(e->task, "generation");
@@ -225,6 +233,27 @@ static void clicked(GtkButton *button, gpointer data)
         g_free(p->id); p->id = g_strdup(a->id); p->selection++;
         clear(p->detail); load(p);
         break;
+    case BOARD_ACTION:
+        if (a->task && a->board_epoch == p->board_epoch && !p->reading && active(p) == BOARDS)
+            send(p, BOARD_ACTION, a->task);
+        break;
+    case BOARD_GRANT: {
+        if (a->board_epoch != p->board_epoch || p->reading || active(p) != BOARDS) break;
+        gboolean revoke = !g_strcmp0(app_string(a->task, "decision"), "rejected");
+        AdwAlertDialog *dialog = ADW_ALERT_DIALOG(adw_alert_dialog_new(
+            revoke ? "Revoke Widget Access?" : "Allow Widget Access?", a->id));
+        adw_alert_dialog_add_responses(dialog, "close", "Cancel", "confirm",
+            revoke ? "Revoke Access" : "Grant Access", NULL);
+        adw_alert_dialog_set_close_response(dialog, "close");
+        adw_alert_dialog_set_default_response(dialog, "close");
+        Editor *e = g_new0(Editor, 1);
+        e->request = request(p, BOARD_GRANT);
+        e->task = json_incref(a->task);
+        g_object_set_data_full(G_OBJECT(dialog), "editor", e, editor_free);
+        g_signal_connect(dialog, "response", G_CALLBACK(confirm_response), e);
+        adw_dialog_present(ADW_DIALOG(dialog), p->root);
+        break;
+    }
     case CREATE: case EDIT: case CANCEL: case STEER: case STOP: show_editor(p, a->op, a->task, a->id); break;
     case PLAN: case BOARD: case SUBAGENT_LIST: {
         char **selector = a->op == PLAN ? &p->plan : a->op == SUBAGENT_LIST ? &p->subagent_parent : &p->board;
@@ -245,7 +274,7 @@ static GtkWidget *action(Page *p, GtkWidget *box, const char *caption, Op op, co
 {
     GtkWidget *button = gtk_button_new_with_label(caption);
     Action *a = g_new0(Action, 1);
-    *a = (Action){p, op, g_strdup(id), json_incref(task)};
+    *a = (Action){p, op, g_strdup(id), json_incref(task), p->board_epoch};
     g_object_set_data_full(G_OBJECT(button), "action", a, action_free);
     g_signal_connect(button, "clicked", G_CALLBACK(clicked), a);
     gtk_widget_set_halign(button, GTK_ALIGN_START);
@@ -345,6 +374,76 @@ static void save_agents(SurfaceStatus status, const json_t *payload, gpointer da
     request_free(r);
 }
 
+static void board_binding_done(SurfaceStatus status, const json_t *payload, gpointer data)
+{
+    GWeakRef *label = data;
+    g_autoptr(GtkWidget) target = g_weak_ref_get(label);
+    g_weak_ref_clear(label);
+    g_free(label);
+    if (!target) return;
+    json_t *value = json_object_get(payload, "result");
+    g_autofree char *dump = value && !json_is_string(value) ? json_dumps(value, JSON_ENCODE_ANY | JSON_COMPACT) : NULL;
+    gtk_label_set_text(GTK_LABEL(target), status == SURFACE_OK ?
+        (json_string_value(value) ?: dump ?: "No binding result") :
+        status == SURFACE_DENIED ? "Access denied" : "Could not read binding");
+}
+
+static void render_native_card(Page *p, GtkWidget *box, json_t *row)
+{
+    json_t *descriptor = json_object_get(row, "nativeDescriptor");
+    const char *state = app_string(row, "grantState");
+    gboolean granted = !g_strcmp0(state, "granted");
+    gboolean pending = !g_strcmp0(state, "pending");
+    const char *ticket = granted ? app_string(row, "viewTicket") : NULL;
+    const char *description = app_string(descriptor, "description");
+    if (description && *description) add_text(box, description);
+    json_t *bindings = json_object_get(descriptor, "dataBindings");
+    json_t *actions = json_object_get(descriptor, "actionVerbs");
+    if (!ticket && (json_array_size(bindings) || json_array_size(actions)))
+        add_text(box, !g_strcmp0(state, "rejected") ? "Access was denied or revoked" : "This widget requires approval");
+
+    size_t i; json_t *item;
+    if (ticket && json_array_size(bindings)) {
+        if (!allowed(p, BOARD_DATA)) add_text(box, "Bound data is unavailable with the current permissions or daemon");
+        else json_array_foreach(bindings, i, item) {
+            const char *id = json_string_value(item);
+            if (!id || !*id) continue;
+            add_text(box, id);
+            GtkWidget *label = text("Loading…");
+            gtk_box_append(GTK_BOX(box), label);
+            GWeakRef *target = g_new0(GWeakRef, 1);
+            g_weak_ref_init(target, label);
+            g_autoptr(json_t) args = json_pack("{s:s,s:s}", "ticket", ticket, "bindingId", id);
+            app_surface_call(p->c, app_surface_feature(rules[BOARD_DATA].feature), rules[BOARD_DATA].method,
+                             args, board_binding_done, target);
+        }
+    }
+    gboolean can_act = allowed(p, BOARD_ACTION);
+    if (!can_act && json_array_size(actions))
+        add_text(box, "Actions are unavailable with the current permissions or daemon");
+    json_array_foreach(actions, i, item) {
+        const char *id = json_string_value(item);
+        if (!id || !*id) continue;
+        g_autoptr(json_t) args = ticket ? json_pack("{s:s,s:s}", "ticket", ticket, "action", id) : NULL;
+        gtk_widget_set_sensitive(action(p, box, id, BOARD_ACTION, NULL, args), ticket && can_act);
+    }
+    const char *name = app_string(row, "name"), *instance = app_string(row, "instanceId");
+    json_t *revision = json_object_get(row, "revision");
+    if ((pending || granted) && name && instance && json_is_integer(revision)) {
+        g_autoptr(GString) summary = g_string_new(NULL);
+        json_array_foreach(json_object_get(row, "declaredSummary"), i, item) {
+            const char *line = json_string_value(item);
+            if (line) g_string_append_printf(summary, "%s%s", summary->len ? "\n" : "", line);
+        }
+        g_autoptr(json_t) args = json_pack("{s:s,s:s,s:O,s:s,s:s}", "sessionKey", p->board, "name", name,
+            "revision", revision, "instance_id", instance, "decision", granted ? "rejected" : "granted");
+        gboolean can_grant = allowed(p, BOARD_GRANT);
+        gtk_widget_set_sensitive(action(p, box, granted ? "Revoke Access" : "Review Access",
+            BOARD_GRANT, summary->str, args), can_grant);
+        if (!can_grant) add_text(box, "Only an operator with approval permission can change access");
+    }
+}
+
 static void render(Page *p, Op op, const json_t *payload)
 {
     json_t *row; size_t i;
@@ -415,7 +514,11 @@ static void render(Page *p, Op op, const json_t *payload)
                 "This widget requires a later desktop version." : "Unsupported widget.";
             AdwPreferencesGroup *card = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
             adw_preferences_group_set_title(card, title ?: "Widget");
-            adw_preferences_group_add(card, text(subtitle));
+            if (!g_strcmp0(kind, "native-descriptor")) {
+                GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+                adw_preferences_group_add(card, box);
+                render_native_card(p, box, row);
+            } else adw_preferences_group_add(card, text(subtitle));
             gtk_box_append(GTK_BOX(p->list), GTK_WIDGET(card));
         }
         break;
@@ -481,7 +584,7 @@ static void done(SurfaceStatus status, const json_t *payload, gpointer data)
                     "The task changed. Refresh and review before editing again.") :
                 status == SURFACE_UNAVAILABLE ? "Unavailable on this connection" :
                 "Could not confirm the operation. Refresh before trying again.");
-            if (!writing && status == SURFACE_OK) render(p, r->op, payload);
+            if (!writing && status == SURFACE_OK && (r->op != BOARD || r->board_epoch == p->board_epoch)) render(p, r->op, payload);
             else if (!writing) { clear(p->list); clear(p->detail); }
         }
         if (p->dirty && !p->reading && !p->writing) load(p);
@@ -544,7 +647,7 @@ static void load(Page *p)
             return;
         }
         op = SUBAGENT_LIST; args = json_pack("{s:s}", "parent_session_id", p->subagent_parent); break;
-    case BOARDS: if (!p->board || !*p->board) return; op = BOARD; args = json_pack("{s:s}", "sessionKey", p->board); break;
+    case BOARDS: if (!p->board || !*p->board) return; p->board_epoch++; clear(p->list); op = BOARD; args = json_pack("{s:s}", "sessionKey", p->board); break;
     case SUGGESTIONS: op = SUGGEST; args = json_object(); break;
     default: return;
     }
@@ -631,6 +734,7 @@ void tasks_page_bind(GtkWidget *root, AppController *c, AppChange what)
         gtk_widget_set_sensitive(root, c && (app_controller_state(c) == APP_READY || app_controller_offline_editor(c)));
         tab_changed(NULL, NULL, p);
     } else if ((what == APP_TASKS_CHANGED || what == APP_PENDING_EDITS) && p->c == c) {
+        if (active(p) == BOARDS) { p->board_epoch++; clear(p->list); }
         gtk_widget_set_sensitive(root, !p->writing && (app_controller_state(c) == APP_READY || app_controller_offline_editor(c)));
         load(p);
     }

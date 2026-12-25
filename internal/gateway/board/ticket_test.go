@@ -268,3 +268,36 @@ func TestViewTicketConcurrentLifecycle(t *testing.T) {
 		t.Fatalf("final resolve: %v", err)
 	}
 }
+
+func TestNativeDescriptorPackageReplacementRevokesGrant(t *testing.T) {
+	store := NewStore()
+	descriptor := NativeDescriptor{ID: "dash.card", PluginID: "dash", PackageDigest: "original", ActionVerbs: []string{"dash.refresh"}}
+	store.SetNativeDescriptorResolver(func(id string) (*NativeDescriptor, bool) { return &descriptor, id == descriptor.ID })
+	snapshot, err := store.PutWidget(PutParams{SessionKey: "sess", Name: "dashboard",
+		Content: PutContent{Kind: ContentKindNative, DescriptorID: descriptor.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := snapshot.Widgets[0]
+	if _, err := store.Grant("sess", w.Name, GrantGranted, w.Revision, w.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	granted := store.GetSnapshotWithTickets("sess").Widgets[0]
+	if granted.ViewTicket == "" {
+		t.Fatal("missing ticket")
+	}
+	descriptor.PackageDigest = "replacement"
+	if changed := store.RevokeStalePluginGrants(); len(changed) != 1 || changed[0].SessionKey != "sess" {
+		t.Fatalf("expected invalidation for the affected board: %+v", changed)
+	}
+	if _, err := store.ResolveViewTicket(granted.ViewTicket); err == nil {
+		t.Fatal("ticket survived package replacement")
+	}
+	stale := store.GetSnapshotWithTickets("sess").Widgets[0]
+	if stale.GrantState != GrantRejected || stale.ViewTicket != "" || stale.Revision <= granted.Revision {
+		t.Fatalf("expected invalidated approval: %+v", stale)
+	}
+	if _, err := store.Grant("sess", stale.Name, GrantGranted, stale.Revision, stale.InstanceID); err == nil {
+		t.Fatal("replacement inherited approval without a fresh put")
+	}
+}

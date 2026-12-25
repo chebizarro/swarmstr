@@ -838,7 +838,7 @@
       "method": "board.get",
       "status": "implemented",
       "metiq_method": "board.get",
-      "notes": "Per-sessionKey tabs/widgets store in internal/gateway/board; mints 2-minute HMAC view tickets (viewTicket/viewTicketTtlMs/viewGeneration/frameUrl) for renderable html widgets, served by the sandboxed frame host at /__metiq__/board/ on the gateway WS HTTP server.",
+      "notes": "Mints instance/revision-bound tickets for renderable HTML and granted native-descriptor widgets; only HTML receives a frame URL.",
       "triage": "implement",
       "triage_group": "workspace-interactive-surfaces-a7",
       "workstream": "WS-A/A7"
@@ -856,7 +856,7 @@
       "method": "board.widget.put",
       "status": "implemented",
       "metiq_method": "board.widget.put",
-      "notes": "html, plugin, and mcp-app content sources (mcp-app pins the descriptor from an active MCP-App view; interactivity grant-gated via mcp.app.interact); canvas-doc rejected until the canvas-document surface lands. HTML grants frozen to approved bytes.",
+      "notes": "Also accepts canvas-doc and native-descriptor. Native descriptors resolve from the installed plugin on the daemon; supplied declarations are ignored and package replacement invalidates approval.",
       "triage": "implement",
       "triage_group": "workspace-interactive-surfaces-a7",
       "workstream": "WS-A/A7"
@@ -865,7 +865,7 @@
       "method": "board.widget.grant",
       "status": "implemented",
       "metiq_method": "board.widget.grant",
-      "notes": "Revision- and instance-checked grant flow over pending capability declarations.",
+      "notes": "Revision- and instance-checked approval; a granted native descriptor can also be revoked with decision rejected.",
       "triage": "implement",
       "triage_group": "workspace-interactive-surfaces-a7",
       "workstream": "WS-A/A7"
@@ -2902,7 +2902,7 @@
       "method": "board.data.read",
       "status": "implemented",
       "metiq_method": "board.data.read",
-      "notes": "Ticket-authorized granted data bindings over the core allowlist (sessions.list, usage.status, usage.cost, cron.list, cron.status, agents.list, health); plugin dashboard bindings deferred with the plugin dashboard registry.",
+      "notes": "Ticket-authorized core and plugin data bindings. Native descriptor declarations come from the installed package.",
       "triage": "implement",
       "triage_group": "workspace-interactive-surfaces-a7",
       "workstream": "WS-A/A7"
@@ -2911,7 +2911,7 @@
       "method": "board.action",
       "status": "implemented",
       "metiq_method": "board.action",
-      "notes": "Ticket-authorized cron.trigger:\u003cjobId\u003e actions dispatching cron.run; plugin dashboard action verbs deferred with the plugin dashboard registry.",
+      "notes": "Ticket-authorized cron triggers and plugin action verbs. Native descriptor actions use the same instance-bound grant check.",
       "triage": "implement",
       "triage_group": "workspace-interactive-surfaces-a7",
       "workstream": "WS-A/A7"

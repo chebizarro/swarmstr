@@ -355,15 +355,16 @@ func (h controlRPCHandler) handlePluginSurfaceRPC(ctx context.Context, in nostru
 			// Load is documented idempotent: it recompiles the enabled plugin
 			// set from current config, replacing the prior set. This picks up
 			// setEnabled/install/uninstall changes without a daemon restart.
-			if err := h.deps.pluginMgr.Load(ctx, cfg); err != nil {
+			err := h.deps.pluginMgr.Load(ctx, cfg)
+			// Load can publish a partial registry and still report a plugin error.
+			if h.deps.pluginSurface != nil {
+				h.deps.pluginSurface.Refresh()
+				h.invalidatePluginBoardGrants()
+			}
+			if err != nil {
 				return nostruntime.ControlRPCResult{}, true, fmt.Errorf("plugin refresh failed: %w", err)
 			}
 			reloaded = true
-			// Refresh contribution ownership/digests in the same transaction so
-			// board grants observe a same-id package update immediately.
-			if h.deps.pluginSurface != nil {
-				h.deps.pluginSurface.Refresh()
-			}
 		}
 		all := h.buildPluginList(cfg)
 		plugins := make([]map[string]any, 0, len(all))
@@ -478,14 +479,18 @@ func (h controlRPCHandler) handlePluginSurfaceRPC(ctx context.Context, in nostru
 			}
 		} else {
 			// All-plugins scope: reload plugin code then re-aggregate.
+			var err error
 			if h.deps.pluginMgr != nil {
-				if err := h.deps.pluginMgr.Load(ctx, cfg); err != nil {
-					return nostruntime.ControlRPCResult{}, true, fmt.Errorf("plugin surface refresh failed: %w", err)
-				}
-				reloaded = true
+				err = h.deps.pluginMgr.Load(ctx, cfg)
+				reloaded = err == nil
 			}
 			h.deps.pluginSurface.Refresh()
+			if err != nil {
+				h.invalidatePluginBoardGrants()
+				return nostruntime.ControlRPCResult{}, true, fmt.Errorf("plugin surface refresh failed: %w", err)
+			}
 		}
+		h.invalidatePluginBoardGrants()
 		widgets, bindings, verbs, sessions := h.deps.pluginSurface.Counts()
 		emitControlWSEvent(gatewayws.EventPluginSurfaceChanged, map[string]any{
 			"scope":          scope,
@@ -594,5 +599,13 @@ func (h controlRPCHandler) handlePluginSurfaceRPC(ctx context.Context, in nostru
 
 	default:
 		return nostruntime.ControlRPCResult{}, false, nil
+	}
+}
+
+func (h controlRPCHandler) invalidatePluginBoardGrants() {
+	if h.deps.boardStore != nil {
+		for _, changed := range h.deps.boardStore.RevokeStalePluginGrants() {
+			emitBoardChanged(changed, "")
+		}
 	}
 }

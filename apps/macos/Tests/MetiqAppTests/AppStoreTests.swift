@@ -30,15 +30,18 @@ actor FakeConnection: OperatorConnection {
     private let calls = AsyncStream<String>.makeStream()
 
     init(approvals: [JSONValue] = [], version: String = "0.1.0-alpha.11", scopes: String = "operator.admin", historyMarker: String? = nil, sessionRows: [JSONValue] = [], toolEvents: Bool = false,
-         pairedDeviceID: String? = nil, sessionGate: AsyncStream<Void>? = nil) throws {
+         pairedDeviceID: String? = nil, sessionGate: AsyncStream<Void>? = nil, nativeBoard: Bool = false) throws {
         self.pairedDeviceID = pairedDeviceID
         self.sessionGate = sessionGate
         let outboxMethods = pairedDeviceID == nil ? "" : #", "chat.submit", "chat.submitStatus""#
+        let boardMethods = nativeBoard ? #", "board.get""# : ""
+        let boardEvents = nativeBoard ? #", "board.changed""# : ""
+        let boardDescriptor = nativeBoard ? #", {"name":"board.get","scope":"operator.read"}"# : ""
         let toolNames = toolEvents ? #", "tool.start", "tool.progress", "tool.result", "tool.error""# : ""
         self.sessionRows = sessionRows
         pending = approvals
         self.historyMarker = historyMarker
-        grant = try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: Data(#"{"type":"hello-ok","protocol":4,"server":{"connId":"fake","version":"\#(version)"},"auth":{"role":"operator","scopes":["\#(scopes)"]},"features":{"methods":["agent","sessions.list","events.subscribe","chat.history","exec.approval.list","exec.approval.resolve","question.get","question.list","question.resolve","chat.abort","tasks.list","tasks.get"\#(outboxMethods)],"events":["sessions.changed","task","chat","exec.approval.requested","exec.approval.resolved","question.requested","question.resolved"\#(toolNames)],"methodDescriptors":[{"name":"agent","scope":"operator.write"},{"name":"question.get","scope":"operator.questions"},{"name":"question.list","scope":"operator.questions"},{"name":"question.resolve","scope":"operator.questions"}]}}"#.utf8)))
+        grant = try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: Data(#"{"type":"hello-ok","protocol":4,"server":{"connId":"fake","version":"\#(version)"},"auth":{"role":"operator","scopes":["\#(scopes)"]},"features":{"methods":["agent","sessions.list","events.subscribe","chat.history","exec.approval.list","exec.approval.resolve","question.get","question.list","question.resolve","chat.abort","tasks.list","tasks.get"\#(outboxMethods)\#(boardMethods)],"events":["sessions.changed","task","chat","exec.approval.requested","exec.approval.resolved","question.requested","question.resolved"\#(toolNames)\#(boardEvents)],"methodDescriptors":[{"name":"agent","scope":"operator.write"},{"name":"question.get","scope":"operator.questions"},{"name":"question.list","scope":"operator.questions"},{"name":"question.resolve","scope":"operator.questions"}\#(boardDescriptor)]}}"#.utf8)))
     }
 
     func subscribe(_ names: [String], buffer: Int) async throws -> AsyncThrowingStream<GatewayEvent, any Error> {
@@ -219,6 +222,15 @@ private actor RetryDial {
         window.bind(context)
         try await until { context.phase == .connected }
         return (app, context, window)
+    }
+
+    @Test func NativeBoardEventInvalidatesBoardRead() async throws {
+        let client = try FakeConnection(version: "v0.1.0-alpha.11.w75n1", nativeBoard: true)
+        let (app, context, _) = try await makeStore(client)
+        let revision = context.boardRevision
+        await client.push("board.changed", .object(["sessionKey": .string("session")]))
+        try await until { context.boardRevision > revision }
+        _ = await app.shutdown()
     }
 
     @Test func OutboxLegacyComposerActuallyCallsAgent() async throws {

@@ -3,12 +3,13 @@ package methods
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
 // Board method schemas. Params mirror the OpenClaw board.* wire contract;
 // board state is backed by internal/gateway/board. Widget content sources are
-// "html", "plugin", "mcp-app", and "canvas-doc" (the latter references an
+// "html", "plugin", "native-descriptor", "mcp-app", and "canvas-doc" (the latter references an
 // agent-written canvas document by id, swarmstr-5p0v item 1). The ticket-authorized view
 // methods (board.prompt.authorize, board.data.read, board.action, the ticket
 // variant of board.event) authenticate via short-lived view tickets minted by
@@ -46,8 +47,9 @@ type BoardWidgetContentParam struct {
 	PluginKind string         `json:"pluginKind,omitempty"`
 	Props      map[string]any `json:"props,omitempty"`
 	// Deferred source selectors, decoded so their rejection is explicit.
-	ViewID string `json:"viewId,omitempty"`
-	DocID  string `json:"docId,omitempty"`
+	ViewID       string `json:"viewId,omitempty"`
+	DocID        string `json:"docId,omitempty"`
+	DescriptorID string `json:"descriptorId,omitempty"`
 }
 
 type BoardWidgetPlacementParam struct {
@@ -254,6 +256,8 @@ func (r BoardUpdateRequest) Normalize() (BoardUpdateRequest, error) {
 }
 
 var boardPresentations = map[string]bool{"card": true, "full-bleed": true, "frameless": true}
+var nativeBoardDescriptorID = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*\.[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+
 var boardHeightModes = map[string]bool{"auto": true, "fixed": true}
 
 func (r BoardWidgetPutRequest) Normalize() (BoardWidgetPutRequest, error) {
@@ -274,7 +278,17 @@ func (r BoardWidgetPutRequest) Normalize() (BoardWidgetPutRequest, error) {
 	if r.HeightMode != "" && !boardHeightModes[r.HeightMode] {
 		return r, fmt.Errorf("invalid board.widget.put params: unknown heightMode %q", r.HeightMode)
 	}
+	if r.Content.Kind != "native-descriptor" && r.Content.DescriptorID != "" {
+		return r, fmt.Errorf("invalid board.widget.put params: descriptorId requires native-descriptor content")
+	}
 	switch r.Content.Kind {
+	case "native-descriptor":
+		id := r.Content.DescriptorID
+		if len(id) > maxBoardBindingIDLength || !nativeBoardDescriptorID.MatchString(id) ||
+			r.Content.HTML != "" || r.Content.PluginKind != "" || r.Content.Props != nil ||
+			r.Content.DocID != "" || r.Content.ViewID != "" {
+			return r, fmt.Errorf("invalid board.widget.put params: native-descriptor content requires only descriptorId")
+		}
 	case "html":
 		if r.Content.HTML == "" {
 			return r, fmt.Errorf("invalid board.widget.put params: html content is required")

@@ -21,6 +21,7 @@ import (
 const (
 	ContentKindHTML      = "html"
 	ContentKindPlugin    = "plugin"
+	ContentKindNative    = "native-descriptor"
 	ContentKindMcpApp    = "mcp-app"
 	ContentKindCanvasDoc = "canvas-doc"
 )
@@ -107,12 +108,35 @@ type PluginGrantIdentity struct {
 	PackageDigest string
 }
 
+// NativeDescriptor is the installed plugin's board contribution, pinned at put.
+// Neither its capability lists nor its package identity come from the client.
+type NativeDescriptor struct {
+	ID            string   `json:"id"`
+	PluginID      string   `json:"pluginId"`
+	Title         string   `json:"title,omitempty"`
+	Description   string   `json:"description,omitempty"`
+	DataBindings  []string `json:"dataBindings,omitempty"`
+	ActionVerbs   []string `json:"actionVerbs,omitempty"`
+	PackageDigest string   `json:"-"`
+}
+
+func (d *NativeDescriptor) clone() *NativeDescriptor {
+	if d == nil {
+		return nil
+	}
+	out := *d
+	out.DataBindings = append([]string(nil), d.DataBindings...)
+	out.ActionVerbs = append([]string(nil), d.ActionVerbs...)
+	return &out
+}
+
 // Widget is one board widget row in the snapshot.
 type Widget struct {
 	Name                  string                         `json:"name"`
 	TabID                 string                         `json:"tabId"`
 	Title                 string                         `json:"title,omitempty"`
 	ContentKind           string                         `json:"contentKind"`
+	NativeDescriptor      *NativeDescriptor              `json:"nativeDescriptor,omitempty"`
 	PluginKind            string                         `json:"pluginKind,omitempty"`
 	Props                 map[string]any                 `json:"props,omitempty"`
 	Presentation          string                         `json:"presentation,omitempty"`
@@ -190,6 +214,7 @@ func cloneWidget(w Widget) Widget {
 		out.DeclaredSummary = append([]string(nil), w.DeclaredSummary...)
 	}
 	out.Declared = cloneDeclared(w.Declared)
+	out.NativeDescriptor = w.NativeDescriptor.clone()
 	if w.PluginGrantIdentities != nil {
 		out.PluginGrantIdentities = make(map[string]PluginGrantIdentity, len(w.PluginGrantIdentities))
 		for capability, identity := range w.PluginGrantIdentities {

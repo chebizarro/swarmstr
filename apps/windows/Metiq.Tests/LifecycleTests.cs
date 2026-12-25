@@ -154,6 +154,27 @@ public sealed class LifecycleTests
     }
 
     [Fact]
+    public async Task NativeBoardEventInvalidatesBoardRead()
+    {
+        using var deadline = Deadline();
+        var fake = new FakeConnection {
+            ManagementGrant = new("v0.1.0-alpha.11.w75n1", "operator", ["operator.read"], ["board.get"])
+        };
+        var desktop = new DesktopRegistry(p => new DaemonContext(p, (_, _) => Task.FromResult<IOperatorConnection>(fake)));
+        try
+        {
+            var context = desktop.Activate(Profile());
+            var revision = context.TasksRevision;
+            var changed = Barrier();
+            context.Changed += () => { if (context.TasksRevision > revision) changed.TrySetResult(); };
+            fake.Push("board.changed");
+            await changed.Task.WaitAsync(deadline.Token);
+            Assert.Contains("board.changed", fake.SubscribedEvents);
+        }
+        finally { await desktop.QuitAsync().WaitAsync(deadline.Token); }
+    }
+
+    [Fact]
     public async Task WindowCloseKeepsSubscriptions()
     {
         using var deadline = Deadline();
@@ -269,6 +290,8 @@ public sealed class LifecycleTests
         public string? PairedDeviceId { get; init; }
         public Task<JsonElement>? SessionsReply;
         public int Subscriptions, EntryWrites, SnapshotReads;
+        public ManagementGrant? ManagementGrant { get; init; }
+        public string[] SubscribedEvents = [];
         public bool NoEvents;
         private int approvals;
         public Func<CancellationToken, Task<JsonElement>>? History;
@@ -282,6 +305,7 @@ public sealed class LifecycleTests
         public Task SubscribeAsync(string[] names, CancellationToken cancel)
         {
             Subscriptions++;
+            SubscribedEvents = names;
             Subscribed?.SetResult();
             return SubscriptionAck?.Task.WaitAsync(cancel) ?? Task.CompletedTask;
         }
