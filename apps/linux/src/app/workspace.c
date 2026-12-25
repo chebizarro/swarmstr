@@ -19,7 +19,8 @@ struct WorkspaceWindow {
     GtkBuilder *ui;
     GtkWindow *window;
     GtkWidget *connections, *terminal, *capabilities, *tenancy, *agent_picker, *agent_expander;
-    GtkStringList *sessions;
+    GtkStringList *sessions, *timeline;
+    guint64 timeline_epoch;
     GtkSingleSelection *selection;
     gboolean follow_chat;
     const char *route;
@@ -265,7 +266,68 @@ static void render_outbox(WorkspaceWindow *w)
 
 static void older_clicked(GtkButton *button G_GNUC_UNUSED, gpointer data)
 {
-    app_controller_load_older(controller(data));
+    WorkspaceWindow *w = data;
+    w->follow_chat = FALSE;
+    app_controller_load_older(controller(w));
+}
+
+static void timeline_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkListItem *item,
+                           gpointer unused G_GNUC_UNUSED)
+{
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    GtkWidget *heading = label(NULL), *body = label(NULL);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_label_set_selectable(GTK_LABEL(body), TRUE);
+    gtk_box_append(GTK_BOX(box), heading);
+    gtk_box_append(GTK_BOX(box), body);
+    gtk_list_item_set_child(item, box);
+    gtk_list_item_set_activatable(item, FALSE);
+}
+
+static void timeline_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkListItem *item,
+                          gpointer unused G_GNUC_UNUSED)
+{
+    GtkWidget *heading = gtk_widget_get_first_child(gtk_list_item_get_child(item));
+    const char *row = gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item)));
+    const char *separator = strchr(row, '\n');
+    g_autofree char *title = g_strndup(row, separator - row);
+    gtk_label_set_text(GTK_LABEL(heading), title);
+    gtk_label_set_text(GTK_LABEL(gtk_widget_get_next_sibling(heading)), separator + 1);
+}
+
+static void update_timeline(WorkspaceWindow *w, const json_t *messages)
+{
+    g_autoptr(GPtrArray) rows = g_ptr_array_new_with_free_func(g_free);
+    size_t i;
+    json_t *row;
+    json_array_foreach(messages, i, row) {
+        const char *role = app_string(row, "role"), *text = app_string(row, "text");
+        const char *title = g_strcmp0(role, "assistant") == 0 ? "Assistant" :
+                            g_strcmp0(role, "user") == 0 ? "You" :
+                            g_strcmp0(role, "tool") == 0 ? "Tool Result" : NULL;
+        if (title && text && *text) g_ptr_array_add(rows, g_strconcat(title, "\n", text, NULL));
+    }
+    guint old = g_list_model_get_n_items(G_LIST_MODEL(w->timeline)), count = rows->len;
+    guint prefix = 0, suffix = 0;
+    if (w->timeline_epoch == w->epoch) {
+        // Keep existing list items alive across append and prepend. GTK can
+        // then anchor the viewport to the same item, rather than an offset.
+        while (suffix < MIN(old, count) &&
+               !strcmp(gtk_string_list_get_string(w->timeline, old - suffix - 1),
+                       g_ptr_array_index(rows, count - suffix - 1))) suffix++;
+        while (prefix < MIN(old, count) - suffix &&
+               !strcmp(gtk_string_list_get_string(w->timeline, prefix), g_ptr_array_index(rows, prefix))) prefix++;
+    } else {
+        w->timeline_epoch = w->epoch;
+        w->follow_chat = TRUE;
+    }
+    if (old != prefix + suffix || count != prefix + suffix) {
+        // Splice expects a NULL-terminated range, including when there are
+        // only removals. The array owns all the strings after the call.
+        g_ptr_array_insert(rows, count - suffix, NULL);
+        gtk_string_list_splice(w->timeline, prefix, old - prefix - suffix,
+                               (const char *const *)rows->pdata + prefix);
+    }
 }
 
 static void render_chat(WorkspaceWindow *w, gboolean rebuild, const char *error)
@@ -290,21 +352,7 @@ static void render_chat(WorkspaceWindow *w, gboolean rebuild, const char *error)
         if (!session && (s == APP_READY || app_controller_saved(c)))
             gtk_box_append(GTK_BOX(history), label("Select a session or start a new chat"));
         if (error) gtk_box_append(GTK_BOX(history), label(error));
-        size_t i;
-        json_t *row;
-        json_array_foreach(app_controller_messages(c), i, row) {
-            const char *role = app_string(row, "role");
-            const char *text = app_string(row, "text");
-            if (!role) continue;
-            const char *title = !strcmp(role, "assistant") ? "Assistant" : !strcmp(role, "user") ? "You" :
-                                !strcmp(role, "tool") ? "Tool Result" : NULL;
-            if (!title || !text || !*text) continue;
-            GtkWidget *heading = label(title), *body = label(text);
-            gtk_widget_add_css_class(heading, "heading");
-            gtk_label_set_selectable(GTK_LABEL(body), TRUE);
-            gtk_box_append(GTK_BOX(history), heading);
-            gtk_box_append(GTK_BOX(history), body);
-        }
+        update_timeline(w, c ? app_controller_messages(c) : NULL);
     }
     const MetiqChatPreview *p = app_controller_preview(c);
     gtk_label_set_text(GTK_LABEL(UI(w, "preview")), or_empty(p->text));
@@ -1458,6 +1506,15 @@ void workspace_open(Desktop *desktop)
     g_signal_connect(UI(w, "message"), "changed", G_CALLBACK(message_changed), w);
     GtkAdjustment *scroll = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(UI(w, "chat_scroll")));
     w->follow_chat = TRUE;
+    w->timeline = gtk_string_list_new(NULL);
+    GtkListView *timeline = GTK_LIST_VIEW(UI(w, "chat_timeline"));
+    g_autoptr(GtkNoSelection) timeline_selection = gtk_no_selection_new(G_LIST_MODEL(g_object_ref(w->timeline)));
+    g_autoptr(GtkListItemFactory) timeline_factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(timeline_factory, "setup", G_CALLBACK(timeline_setup), NULL);
+    g_signal_connect(timeline_factory, "bind", G_CALLBACK(timeline_bind), NULL);
+    gtk_list_view_set_factory(timeline, timeline_factory);
+    gtk_list_view_set_model(timeline, GTK_SELECTION_MODEL(timeline_selection));
+    accessible(GTK_WIDGET(timeline), "Session History");
     g_signal_connect(scroll, "value-changed", G_CALLBACK(scroll_position), w);
     g_signal_connect(scroll, "changed", G_CALLBACK(scroll_extent), w);
     accessible(UI(w, "message"), "Message");
@@ -1522,6 +1579,7 @@ void workspace_free(WorkspaceWindow *w)
     g_clear_object(&w->ui);
     g_clear_object(&w->selection);
     g_clear_object(&w->sessions);
+    g_clear_object(&w->timeline);
     g_free(w->session);
     g_free(w->session_agent);
     g_free(w);
