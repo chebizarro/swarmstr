@@ -36,10 +36,11 @@ internal sealed class WebComponentHost : IAsyncDisposable
         Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
         MakeAsync(html, null, grantedOrigins, authorize, dispatch);
 
-    // MCP app views never accept contributed network grants.
+    // MCP app views never accept contributed network grants. The document
+    // Connection-Allowlist is separate from the shared peer-connection lock.
     internal static Task<WebComponentHost?> MakeMcpViewAsync(string html,
         Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
-        MakeAsync(html, null, [], authorize, dispatch);
+        MakeAsync(html, null, [], authorize, dispatch, mcpDenyAll: true);
 
     internal static Task<WebComponentHost?> MakeBoardAsync(Uri frame, IReadOnlyCollection<Uri> grantedOrigins,
         Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
@@ -49,7 +50,7 @@ internal sealed class WebComponentHost : IAsyncDisposable
             ? MakeAsync(null, frame, grantedOrigins, authorize, dispatch) : Task.FromResult<WebComponentHost?>(null);
 
     private static async Task<WebComponentHost?> MakeAsync(string? html, Uri? board, IReadOnlyCollection<Uri> grants,
-        Func<string, bool>? authorize, Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch)
+        Func<string, bool>? authorize, Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch, bool mcpDenyAll = false)
     {
         if (!EngineAvailable) return null;
         var host = new WebComponentHost { scripted = authorize is not null };
@@ -60,8 +61,7 @@ internal sealed class WebComponentHost : IAsyncDisposable
         var csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; " +
             (host.scripted ? "script-src 'unsafe-inline'; connect-src " + (origins.Count == 0 ? "'none'" : string.Join(' ', origins)) : "");
         if (host.scripted) csp += "; webrtc 'block'; frame-src 'none'; worker-src 'none'";
-        bool denyNetwork = host.scripted && origins.Count == 0;
-        var isolatedHeaders = denyNetwork ? "\r\nConnection-Allowlist: ()\r\nX-DNS-Prefetch-Control: off" : "";
+        var isolatedHeaders = mcpDenyAll ? "\r\nConnection-Allowlist: ()\r\nX-DNS-Prefetch-Control: off" : "";
         var profileRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Metiq", "Desktop", "WebComponentProfiles");
 #if DEBUG
@@ -76,7 +76,7 @@ internal sealed class WebComponentHost : IAsyncDisposable
             {
                 AllowSingleSignOnUsingOSPrimaryAccount = false,
                 AdditionalBrowserArguments = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" +
-                    (denyNetwork ? " --enable-features=ConnectionAllowlists,OverrideConnectionAllowlistOriginTrial" : "")
+                    (mcpDenyAll ? " --enable-features=ConnectionAllowlists,OverrideConnectionAllowlistOriginTrial" : "")
             });
             host.ownedEnvironment = environment;
             host.dataDirectory = data;
