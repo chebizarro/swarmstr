@@ -61,7 +61,7 @@ static void smoke_paired(WorkspaceWindow *w)
 static gboolean smoke_send(gpointer data)
 {
     WorkspaceWindow *w = data;
-    select_session(w, "contract-live");
+    select_session(w, "contract-live", NULL);
     gtk_editable_set_text(GTK_EDITABLE(UI(w, "message")), "Say contract ok");
     g_action_group_activate_action(G_ACTION_GROUP(w->desktop->app), "send", NULL);
     return G_SOURCE_REMOVE;
