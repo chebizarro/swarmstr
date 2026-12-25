@@ -268,9 +268,21 @@ func (c *channelRuntimeState) Status(dmBus nostruntime.DMTransport, controlBus *
 	if controlBus != nil {
 		controlRelays = controlBus.Relays()
 	}
+	connected := len(dmRelays) > 0
+	health := ""
+	if transport, ok := dmBus.(interface{ ReceiveHealth() string }); ok {
+		health = transport.ReceiveHealth()
+		if health != "" {
+			connected = health == "connected"
+		}
+	}
+	if loggedOut {
+		health = ""
+	}
 	return map[string]any{
 		"channel":             "nostr",
-		"connected":           !loggedOut && len(dmRelays) > 0,
+		"connected":           !loggedOut && connected,
+		"health":              health,
 		"logged_out":          loggedOut,
 		"read_relays":         append([]string{}, cfg.Relays.Read...),
 		"write_relays":        append([]string{}, cfg.Relays.Write...),

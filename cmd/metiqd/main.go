@@ -5822,6 +5822,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	}
 
 	nip17bus, nip17err := nostruntime.StartNIP17Bus(ctx, nostruntime.NIP17BusOptions{
+		OnReceiveHealthChanged: func() {
+			if !channelState.IsLoggedOut() {
+				emitChannelStatusChanged()
+			}
+		},
 		Keyer:     controlKeyer,
 		Hub:       controlHub,
 		Relays:    cfg.Relays,

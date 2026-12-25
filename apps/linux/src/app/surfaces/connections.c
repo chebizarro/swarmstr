@@ -275,7 +275,13 @@ void connections_page_update(GtkWidget *widget, AppController *c, const char *er
         json_array_foreach(json_object_get(snapshot, arrays[k]), i, item) {
             const char *channel = app_string(item, "channel"), *id = app_string(item, "account_id");
             if (!channel) continue;
-            row(g, channel, app_string(item, "state") ?: app_string(item, "status"));
+            const char *health = app_string(item, "health");
+            const char *summary = g_strcmp0(health, "auth_failed") == 0 ? "Authentication required" :
+                g_strcmp0(health, "connecting") == 0 ? "Connecting" :
+                g_strcmp0(health, "disconnected") == 0 ? "Disconnected" :
+                g_strcmp0(health, "connected") == 0 ? "Connected" :
+                app_string(item, "state") ?: app_string(item, "status");
+            row(g, channel, summary);
             if (id) {
                 row(g, "Account", id);
                 action(widget, g, "Start", control, "channels.start",

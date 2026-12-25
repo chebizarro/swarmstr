@@ -866,6 +866,7 @@ func (b *telegramBot) SendInThreadWithReceipt(ctx context.Context, threadID, tex
 }
 
 func (b *telegramBot) poll(ctx context.Context) {
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
 	backoff := 2 * time.Second
 	for {
 		select {
@@ -876,6 +877,7 @@ func (b *telegramBot) poll(ctx context.Context) {
 		case <-time.After(backoff):
 		}
 		if err := b.fetchUpdates(ctx); err != nil {
+			sdk.ReportChannelTransportFailure(ctx, err)
 			log.Printf("telegram: polling error channel=%s: %v", b.channelID, err)
 			if backoff < 60*time.Second {
 				backoff *= 2
@@ -885,6 +887,7 @@ func (b *telegramBot) poll(ctx context.Context) {
 			}
 			continue
 		}
+		sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 		backoff = 2 * time.Second
 	}
 }
@@ -905,6 +908,9 @@ func (b *telegramBot) fetchUpdates(ctx context.Context) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return sdk.ErrChannelAuthentication
+	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err

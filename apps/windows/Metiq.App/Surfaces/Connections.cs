@@ -205,7 +205,15 @@ internal sealed class ConnectionsSurface
         {
             if (row.Text("channel") is not { } channel) continue;
             var id = row.Text("account_id");
-            Text(string.Join(" · ", new[] { channel, id, row.Text("state") ?? row.Text("status") }.OfType<string>()));
+            var summary = row.Text("health") switch
+            {
+                "auth_failed" => "Authentication required",
+                "connecting" => "Connecting",
+                "disconnected" => "Disconnected",
+                "connected" => "Connected",
+                _ => row.Text("state") ?? row.Text("status")
+            };
+            Text(string.Join(" · ", new[] { channel, id, summary }.OfType<string>()));
             if (id is not null)
             {
                 Action("Start", control, "channels.start", () => new { channel, account_id = id }, status);

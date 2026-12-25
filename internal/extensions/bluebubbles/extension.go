@@ -348,7 +348,10 @@ func (b *bbBot) pollLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			if err := b.poll(ctx); err != nil {
+				sdk.ReportChannelTransportFailure(ctx, err)
 				log.Printf("bluebubbles: poll error channel=%s: %v", b.channelID, err)
+			} else {
+				sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 			}
 		}
 	}
@@ -389,6 +392,9 @@ func (b *bbBot) fetchMessages(ctx context.Context, limit int, after int64) ([]bb
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, sdk.ErrChannelAuthentication
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}

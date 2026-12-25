@@ -173,6 +173,7 @@ func (b *qqBot) SendTyping(ctx context.Context, durationMS int) error {
 }
 
 func (b *qqBot) run(ctx context.Context) {
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
 	backoff := time.Second
 	for {
 		select {
@@ -182,7 +183,9 @@ func (b *qqBot) run(ctx context.Context) {
 			return
 		default:
 		}
-		if err := b.connectGateway(ctx); err != nil {
+		err := b.connectGateway(ctx)
+		sdk.ReportChannelTransportFailure(ctx, err)
+		if err != nil {
 			log.Printf("qqbot: gateway error channel=%s: %v", b.channelID, err)
 		}
 		select {
@@ -237,7 +240,7 @@ func (b *qqBot) connectGateway(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := b.handleGatewayPayload(conn, raw, token, &helloSeen, start); err != nil {
+		if err := b.handleGatewayPayload(sessionCtx, conn, raw, token, &helloSeen, start); err != nil {
 			return err
 		}
 	}
@@ -250,7 +253,7 @@ type gatewayPayload struct {
 	D  json.RawMessage `json:"d,omitempty"`
 }
 
-func (b *qqBot) handleGatewayPayload(conn *websocket.Conn, raw []byte, token string, helloSeen *bool, startHeartbeat func(time.Duration)) error {
+func (b *qqBot) handleGatewayPayload(ctx context.Context, conn *websocket.Conn, raw []byte, token string, helloSeen *bool, startHeartbeat func(time.Duration)) error {
 	var payload gatewayPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return err
@@ -285,6 +288,7 @@ func (b *qqBot) handleGatewayPayload(conn *websocket.Conn, raw []byte, token str
 			b.mu.Lock()
 			b.sessionID = ready.SessionID
 			b.mu.Unlock()
+			sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 			return nil
 		}
 		if msg, ok := normalizeQQGatewayMessage(b.channelID, payload.T, payload.D); ok {
@@ -363,6 +367,9 @@ func (b *qqBot) token(ctx context.Context) (string, error) {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", sdk.ErrChannelAuthentication
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("qqbot token: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}

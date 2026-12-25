@@ -4,6 +4,8 @@ import (
 	"context"
 	"log"
 	"time"
+
+	"metiq/internal/plugins/sdk"
 )
 
 // receiveStreamPollAfter is the number of consecutive failed redials after
@@ -25,12 +27,14 @@ func SuperviseReceiveStream[C any](
 	serve func(context.Context, C) error,
 	poll func(context.Context),
 ) {
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
 	backoff := channelReconnectInitialBackoff
 	connected := false
 	failures := 0
 	for {
 		conn, err := dial(ctx)
 		if err == nil {
+			sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 			log.Printf("%s: receive stream connected", label)
 			connected, failures = true, 0
 			start := time.Now()
@@ -44,6 +48,7 @@ func SuperviseReceiveStream[C any](
 		if ctx.Err() != nil {
 			return
 		}
+		sdk.ReportChannelTransportFailure(ctx, err)
 		if poll != nil && (!connected || failures >= receiveStreamPollAfter) {
 			log.Printf("%s: receive stream unavailable (%v); using explicitly enabled polling fallback", label, err)
 			poll(ctx)

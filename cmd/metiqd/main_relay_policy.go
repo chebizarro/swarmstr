@@ -235,7 +235,7 @@ func resolveNostrChannelStatus(connected bool, loggedOut bool, fallback string) 
 func buildNostrChannelStatusRow(status map[string]any, fallbackStatus string) map[string]any {
 	connected, _ := status["connected"].(bool)
 	loggedOut, _ := status["logged_out"].(bool)
-	return map[string]any{
+	row := map[string]any{
 		"id":                     "nostr",
 		"kind":                   "nostr",
 		"channel":                "nostr",
@@ -247,6 +247,10 @@ func buildNostrChannelStatusRow(status map[string]any, fallbackStatus string) ma
 		"runtime_dm_relays":      status["runtime_dm_relays"],
 		"runtime_control_relays": status["runtime_ctrl_relays"],
 	}
+	if health, _ := status["health"].(string); health != "" {
+		row["health"] = health
+	}
+	return row
 }
 
 func subHealthToInfo(s nostruntime.SubHealthSnapshot) methods.SubHealthInfo {

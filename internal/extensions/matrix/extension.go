@@ -315,6 +315,7 @@ func (b *matrixBot) resolveRoomAlias(ctx context.Context, alias string) (string,
 // ─── /sync loop ───────────────────────────────────────────────────────────────
 
 func (b *matrixBot) syncLoop(ctx context.Context) {
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
 	backoff := 250 * time.Millisecond
 	for {
 		select {
@@ -328,6 +329,7 @@ func (b *matrixBot) syncLoop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			sdk.ReportChannelTransportFailure(ctx, err)
 			log.Printf("matrix: sync error channel=%s: %v", b.channelID, err)
 			select {
 			case <-time.After(backoff):
@@ -344,6 +346,7 @@ func (b *matrixBot) syncLoop(ctx context.Context) {
 			}
 			continue
 		}
+		sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 		backoff = 250 * time.Millisecond
 	}
 }
@@ -366,6 +369,9 @@ func (b *matrixBot) doSync(ctx context.Context) error {
 	raw, status, err := b.doRequest(syncCtx, http.MethodGet, syncURL, nil)
 	if err != nil {
 		return err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return sdk.ErrChannelAuthentication
 	}
 	if status != 200 {
 		return fmt.Errorf("sync: status %d", status)

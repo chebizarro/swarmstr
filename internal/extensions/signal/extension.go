@@ -455,6 +455,7 @@ func (b *signalBot) poll(ctx context.Context) {
 		case <-time.After(backoff):
 		}
 		if err := b.receive(ctx); err != nil {
+			sdk.ReportChannelTransportFailure(ctx, err)
 			log.Printf("signal: receive error channel=%s: %v", b.channelID, err)
 			if backoff < 60*time.Second {
 				backoff *= 2
@@ -464,6 +465,7 @@ func (b *signalBot) poll(ctx context.Context) {
 			}
 			continue
 		}
+		sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 		backoff = b.pollInterval
 		if backoff <= 0 {
 			backoff = 3 * time.Second
@@ -511,6 +513,9 @@ func (b *signalBot) receive(ctx context.Context) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return sdk.ErrChannelAuthentication
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}

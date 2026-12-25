@@ -75,6 +75,52 @@ type ChannelCredentialWriter interface {
 }
 
 // WithChannelCredentialWriter attaches the host credential writer to ctx.
+// ChannelHealth describes observed transport health, separately from the
+// lifecycle of the handle that owns the connection. Do not put provider errors
+// or credentials in health reports.
+type ChannelHealth string
+
+const (
+	ChannelConnecting   ChannelHealth = "connecting"
+	ChannelConnected    ChannelHealth = "connected"
+	ChannelDisconnected ChannelHealth = "disconnected"
+	ChannelAuthFailed   ChannelHealth = "auth_failed"
+)
+
+type channelHealthKey struct{}
+
+// ErrChannelAuthentication marks a protocol-level credential rejection.
+var ErrChannelAuthentication = errors.New("channel authentication rejected")
+
+// ReportChannelTransportFailure reports a broken connection or a known
+// authentication rejection without exposing the transport error itself.
+func ReportChannelTransportFailure(ctx context.Context, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	health := ChannelDisconnected
+	if errors.Is(err, ErrChannelAuthentication) {
+		health = ChannelAuthFailed
+	}
+	ReportChannelHealth(ctx, health)
+}
+
+// WithChannelHealthReporter installs the owning account generation's sink.
+func WithChannelHealthReporter(ctx context.Context, report func(ChannelHealth)) context.Context {
+	return context.WithValue(ctx, channelHealthKey{}, report)
+}
+
+// ReportChannelHealth records a transition from an existing transport callback
+// or receive loop. Providers must not start polling to obtain health.
+func ReportChannelHealth(ctx context.Context, health ChannelHealth) {
+	switch health {
+	case ChannelConnecting, ChannelConnected, ChannelDisconnected, ChannelAuthFailed:
+		if report, ok := ctx.Value(channelHealthKey{}).(func(ChannelHealth)); ok && report != nil {
+			report(health)
+		}
+	}
+}
+
 func WithChannelCredentialWriter(ctx context.Context, writer ChannelCredentialWriter) context.Context {
 	if ctx == nil || writer == nil {
 		return ctx

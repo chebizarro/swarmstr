@@ -211,6 +211,7 @@ func (p *Plugin) Connect(ctx context.Context, channelID string, cfg map[string]a
 type bridgeEvent struct {
 	Media          *bridgeMedia `json:"media,omitempty"`
 	Type           string       `json:"type"`
+	State          string       `json:"state"`
 	EventID        string       `json:"event_id"`
 	MessageRef     string       `json:"message_ref"`
 	ChatJID        string       `json:"chat_jid"`
@@ -261,6 +262,7 @@ func (b *bot) dial(ctx context.Context) (*websocket.Conn, error) {
 
 func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 	defer close(b.done)
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
 	backoff := time.Second
 	for {
 		start := time.Now()
@@ -272,6 +274,7 @@ func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 		if ctx.Err() != nil {
 			return
 		}
+		sdk.ReportChannelTransportFailure(ctx, err)
 		log.Printf("whatsappweb: event stream ended channel=%s: %v", b.channelID, err)
 		for {
 			timer := time.NewTimer(backoff)
@@ -284,6 +287,7 @@ func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 			backoff = min(backoff*2, 30*time.Second)
 			_, startErr := bridgePost(ctx, b.httpClient, b.account, "session/start", map[string]any{})
 			if startErr != nil {
+				sdk.ReportChannelTransportFailure(ctx, startErr)
 				continue
 			}
 			next, dialErr := b.dial(ctx)
@@ -301,6 +305,19 @@ func (b *bot) readEvents(ctx context.Context, conn *websocket.Conn) error {
 		var event bridgeEvent
 		if err := wsjson.Read(ctx, conn, &event); err != nil {
 			return err
+		}
+		if event.Type == "session" || event.Type == "stream_ready" {
+			switch event.State {
+			case "authenticated":
+				sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
+			case "connecting":
+				sdk.ReportChannelHealth(ctx, sdk.ChannelConnecting)
+			case "auth_required", "qr_pending", "logged_out":
+				sdk.ReportChannelHealth(ctx, sdk.ChannelAuthFailed)
+			case "reconnecting", "stopped", "failed":
+				sdk.ReportChannelHealth(ctx, sdk.ChannelDisconnected)
+			}
+			continue
 		}
 		b.handleEvent(event)
 	}

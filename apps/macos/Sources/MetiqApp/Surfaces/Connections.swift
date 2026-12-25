@@ -180,8 +180,14 @@ struct ConnectionsSurface: View {
     @ViewBuilder private func channel(_ row: JSONValue) -> some View {
         if let provider = row["channel"]?.string ?? row["provider"]?.string {
             let account = row["account_id"]?.string
-            LabeledContent(account.map { "\(provider) · \($0)" } ?? provider,
-                           value: row["state"]?.string ?? row["status"]?.string ?? "Configured")
+            let status = switch row["health"]?.string {
+                case "auth_failed": "Authentication required"
+                case "connecting": "Connecting"
+                case "disconnected": "Disconnected"
+                case "connected": "Connected"
+                default: row["state"]?.string ?? row["status"]?.string ?? "Configured"
+            }
+            LabeledContent(account.map { "\(provider) · \($0)" } ?? provider, value: status)
             if let account {
                 let target: [String: JSONValue] = ["channel": .string(provider), "account_id": .string(account)]
                 action(.init(title: "Start", feature: .feature_channels_control, method: .method_channels_start,

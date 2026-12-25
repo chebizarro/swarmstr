@@ -424,7 +424,12 @@ func (b *mmBot) fetchPosts(ctx context.Context) {
 
 	path := fmt.Sprintf("/channels/%s/posts?since=%d&per_page=60", b.mmChannelID, since)
 	raw, status, err := b.doRequest(ctx, http.MethodGet, path, nil)
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		sdk.ReportChannelHealth(ctx, sdk.ChannelAuthFailed)
+		return
+	}
 	if err != nil || status != 200 {
+		sdk.ReportChannelTransportFailure(ctx, err)
 		return
 	}
 
@@ -433,8 +438,10 @@ func (b *mmBot) fetchPosts(ctx context.Context) {
 		Posts map[string]mmPost `json:"posts"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
+		sdk.ReportChannelTransportFailure(ctx, err)
 		return
 	}
+	sdk.ReportChannelHealth(ctx, sdk.ChannelConnected)
 
 	// Process in chronological order (order is newest-first, so reverse).
 	for i, j := 0, len(result.Order)-1; i < j; i, j = i+1, j-1 {

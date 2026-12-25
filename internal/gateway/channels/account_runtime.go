@@ -27,12 +27,13 @@ const (
 
 // AccountSnapshot is the public, credential-free state of one account.
 type AccountSnapshot struct {
-	Channel            string       `json:"channel"`
-	AccountID          string       `json:"account_id"`
-	State              AccountState `json:"state"`
-	Running            bool         `json:"running"`
-	LastTransitionAtMS int64        `json:"last_transition_at_ms"`
-	LastError          string       `json:"last_error,omitempty"`
+	Channel            string            `json:"channel"`
+	AccountID          string            `json:"account_id"`
+	State              AccountState      `json:"state"`
+	Running            bool              `json:"running"`
+	LastTransitionAtMS int64             `json:"last_transition_at_ms"`
+	LastError          string            `json:"last_error,omitempty"`
+	Health             sdk.ChannelHealth `json:"health,omitempty"`
 }
 
 // AccountConnection exposes an already-running account without transferring
@@ -50,6 +51,14 @@ type accountRuntimeEntry struct {
 	cancel           context.CancelFunc
 	generation       uint64
 	activeGeneration atomic.Uint64
+
+	// Transport callbacks can fire synchronously inside Connect or Close.
+	// They never acquire the lifecycle lock or wait for provider shutdown.
+	statusMu         sync.Mutex
+	published        AccountSnapshot
+	healthGeneration uint64
+	health           sdk.ChannelHealth
+	healthActive     bool
 }
 
 // AccountLifecyclePlugin is an optional extension hook for providers whose
@@ -97,9 +106,54 @@ func NewAccountRuntime(opts AccountRuntimeOptions) *AccountRuntime {
 			continue
 		}
 		key := accountRuntimeKey(account.Provider, account.ID)
-		r.entries[key] = &accountRuntimeEntry{snapshot: AccountSnapshot{Channel: account.Provider, AccountID: account.ID, State: AccountStopped, LastTransitionAtMS: time.Now().UnixMilli()}}
+		r.entries[key] = newAccountRuntimeEntry(account.Provider, account.ID)
 	}
 	return r
+}
+
+func newAccountRuntimeEntry(provider, id string) *accountRuntimeEntry {
+	snapshot := AccountSnapshot{Channel: provider, AccountID: id, State: AccountStopped, LastTransitionAtMS: time.Now().UnixMilli()}
+	return &accountRuntimeEntry{snapshot: snapshot, published: snapshot}
+}
+
+func (e *accountRuntimeEntry) publicStatus() AccountSnapshot {
+	e.statusMu.Lock()
+	defer e.statusMu.Unlock()
+	return e.published
+}
+
+func (e *accountRuntimeEntry) projectStatus(next AccountSnapshot) bool {
+	next.Health = ""
+	if e.healthActive {
+		next.Health = e.health
+		if next.Health != "" && next.Health != sdk.ChannelConnected {
+			next.Running = false
+		}
+	}
+	before := e.published
+	changed := before.State != next.State || before.Running != next.Running || before.LastError != next.LastError || before.Health != next.Health
+	next.LastTransitionAtMS = before.LastTransitionAtMS
+	if changed {
+		next.LastTransitionAtMS = time.Now().UnixMilli()
+	}
+	e.published = next
+	return changed
+}
+
+func (r *AccountRuntime) reportHealth(e *accountRuntimeEntry, generation uint64, health sdk.ChannelHealth) {
+	e.statusMu.Lock()
+	if e.healthGeneration != generation || e.health == health {
+		e.statusMu.Unlock()
+		return
+	}
+	e.health = health
+	base := e.published
+	base.Running = base.State == AccountRunning
+	changed := e.healthActive && e.projectStatus(base)
+	e.statusMu.Unlock()
+	if changed && r.onStatusChanged != nil {
+		r.onStatusChanged()
+	}
 }
 
 func accountRuntimeKey(provider, accountID string) string {
@@ -115,7 +169,7 @@ func (r *AccountRuntime) entry(provider, accountID string) (*accountRuntimeEntry
 	r.mu.Lock()
 	entry := r.entries[key]
 	if entry == nil {
-		entry = &accountRuntimeEntry{snapshot: AccountSnapshot{Channel: account.Provider, AccountID: account.ID, State: AccountStopped, LastTransitionAtMS: time.Now().UnixMilli()}}
+		entry = newAccountRuntimeEntry(account.Provider, account.ID)
 		r.entries[key] = entry
 	}
 	r.mu.Unlock()
@@ -130,9 +184,9 @@ func (r *AccountRuntime) Start(ctx context.Context, provider, accountID string) 
 		return AccountSnapshot{}, err
 	}
 	entry.mu.Lock()
-	defer r.finishStatusMutation(entry, entry.snapshot)
+	defer r.finishStatusMutation(entry)
 	if entry.connection.Handle != nil {
-		return entry.snapshot, nil
+		return entry.publicStatus(), nil
 	}
 	select {
 	case <-r.ctx.Done():
@@ -159,7 +213,15 @@ func (r *AccountRuntime) Start(ctx context.Context, provider, accountID string) 
 	}
 	entry.generation++
 	generation := entry.generation
-	accountCtx, cancel := context.WithCancel(r.ctx)
+	lifetime, cancel := context.WithCancel(r.ctx)
+	entry.statusMu.Lock()
+	entry.healthGeneration, entry.health, entry.healthActive = generation, "", false
+	entry.statusMu.Unlock()
+	accountCtx := sdk.WithChannelHealthReporter(lifetime, func(health sdk.ChannelHealth) {
+		if lifetime.Err() == nil {
+			r.reportHealth(entry, generation, health)
+		}
+	})
 	accountCtx = sdk.WithChannelCredentialWriter(accountCtx, accountCredentialWriter{
 		store:     r.secrets,
 		updatedBy: "channel:" + account.Provider + "/" + account.ID,
@@ -231,7 +293,7 @@ func (r *AccountRuntime) Stop(ctx context.Context, provider, accountID string) (
 		return AccountSnapshot{}, err
 	}
 	entry.mu.Lock()
-	defer r.finishStatusMutation(entry, entry.snapshot)
+	defer r.finishStatusMutation(entry)
 	if entry.connection.Handle == nil {
 		entry.snapshot.State = AccountStopped
 		entry.snapshot.Running = false
@@ -257,6 +319,9 @@ func (r *AccountRuntime) Stop(ctx context.Context, provider, accountID string) (
 	}
 	entry.generation++
 	entry.activeGeneration.Store(0)
+	entry.statusMu.Lock()
+	entry.healthGeneration, entry.health, entry.healthActive = 0, "", false
+	entry.statusMu.Unlock()
 	if entry.cancel != nil {
 		entry.cancel()
 	}
@@ -276,10 +341,13 @@ func (r *AccountRuntime) Stop(ctx context.Context, provider, accountID string) (
 
 // Report observable lifecycle and health changes after releasing the account
 // lock, so a consumer can immediately re-read the authoritative status.
-func (r *AccountRuntime) finishStatusMutation(entry *accountRuntimeEntry, before AccountSnapshot) {
-	after := entry.snapshot
+func (r *AccountRuntime) finishStatusMutation(entry *accountRuntimeEntry) {
+	entry.statusMu.Lock()
+	entry.healthActive = entry.connection.Handle != nil
+	changed := entry.projectStatus(entry.snapshot)
+	entry.statusMu.Unlock()
 	entry.mu.Unlock()
-	if r.onStatusChanged != nil && (before.State != after.State || before.LastError != after.LastError) {
+	if changed && r.onStatusChanged != nil {
 		r.onStatusChanged()
 	}
 }
@@ -309,9 +377,7 @@ func (r *AccountRuntime) List() []AccountSnapshot {
 	r.mu.RUnlock()
 	out := make([]AccountSnapshot, 0, len(entries))
 	for _, entry := range entries {
-		entry.mu.Lock()
-		out = append(out, entry.snapshot)
-		entry.mu.Unlock()
+		out = append(out, entry.publicStatus())
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Channel == out[j].Channel {
