@@ -22,6 +22,8 @@ typedef void (*AppReply)(json_t *envelope, const GError *error, gpointer);
 typedef void (*AppCall)(gpointer, guint64, const char *, json_t *, GCancellable *,
                          AppReply, gpointer);
 
+void app_controller_navigation_only(AppController *, gboolean);
+gboolean app_controller_sessions_current(AppController *);
 AppController *app_controller_new(MetiqVault *, AppChanged, gpointer);
 AppController *app_controller_new_fake(AppCall, gpointer, AppChanged, gpointer);
 void app_controller_free(AppController *);

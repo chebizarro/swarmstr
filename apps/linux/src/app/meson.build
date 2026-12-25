@@ -9,7 +9,7 @@ service_test = executable('metiq-service-controller-test', '../../tests/service-
   include_directories: include_directories('.'), dependencies: [client_dep])
 test('Desktop local service controller', service_test)
 vte = dependency('vte-2.91-gtk4')
-workspace_support = service_sources + files('os-integration.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
+workspace_support = service_sources + files('os-integration.c', 'desktop-entry.c', 'global-shortcut.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
 workspace_sources = workspace_support + files('workspace.c')
 qrencode = dependency('libqrencode')
 # Upstream sqlcipher.pc reports the SQLite baseline, not the cipher release.
@@ -95,6 +95,7 @@ workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', w
 dbus_session = find_program('dbus-run-session', required: false)
 xvfb = find_program('xvfb-run', required: false)
 workspace_test_env = ['GTK_A11Y=test',
+  'METIQ_DESKTOP_LINK_VECTORS=' + meson.project_source_root() / '../../docs/protocols/desktop-link-vectors.tsv',
   'METIQ_WSS_FIXTURES=' + meson.project_source_root() / contract / 'fixtures/wss']
 if xvfb.found() and dbus_session.found()
   # The Linux native CI lane runs Meson tests without an outer X server.

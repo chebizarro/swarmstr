@@ -20,3 +20,19 @@ by reporting selectively and keeping decisions in the application window.
 Interactive checks: verify with a compatible tray host and on stock GNOME, and
 verify notification cold activation and Background portal consent/revocation on
 an installed desktop. These are not implied by the Meson/Xvfb suite.
+
+## W8.4 Quick Entry, links and palette (DD8)
+
+Use GTK search entry, list box, dropdown and text view in native transient
+windows, with application accelerators and existing GMenu actions. GTK does
+not provide a desktop-global accelerator: use the
+[GlobalShortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html)
+through GDBus, not compositor-specific key grabs. The backend may change the
+suggested trigger; absence, denial, an unbound shortcut or session closure
+leaves the menu and Ctrl+Shift+J available. Neither a custom widget, an
+extraction from another app, a weak dependency nor a web view is needed.
+The desktop file uses %u to preserve the launch argument for strict parsing.
+
+Manual (NOT RUN): exercise real registration/denial/conflict on a session with
+a GlobalShortcuts backend; dispatch a metiq link from the installed desktop
+file into cold and running instances.

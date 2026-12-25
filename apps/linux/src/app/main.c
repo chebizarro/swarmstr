@@ -16,7 +16,16 @@ static int command_line(GApplication *app, GApplicationCommandLine *cmd, Desktop
 {
     GVariantDict *options = g_application_command_line_get_options_dict(cmd);
     w->launch_hidden = g_variant_dict_contains(options, "background");
-    g_application_activate(app);
+    int argc;
+    g_auto(GStrv) argv = g_application_command_line_get_arguments(cmd, &argc);
+    const char *link = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--background")) continue;
+        if (link) return 2;
+        link = argv[i];
+    }
+    if (link) workspace_open_link(w, link);
+    else g_application_activate(app);
     w->launch_hidden = FALSE;
     return 0;
 }
@@ -37,6 +46,7 @@ int main(int argc, char **argv)
 #endif
     g_signal_connect(app, "activate", G_CALLBACK(activate), &w);
     int status = g_application_run(G_APPLICATION(app), argc, argv);
+    global_shortcut_free(w.shortcut);
     app_os_free(w.os);
     workspace_free(w.workspace);
     daemon_contexts_free(w.contexts);
