@@ -1,0 +1,41 @@
+# W5.9 — Windows nostrc fallback qualification
+
+`swarmstr-5v4ua.30`: **BLOCKED at the Windows production ABI**, not at ARM64 code generation. The diagnostic build does not qualify the W5.7 fallback for use by WinUI. No adapter, UI, credential store, feature manifest change or protocol replacement was introduced.
+
+## Windows ARM64 evidence
+
+Tested an unmodified `git archive` of nostrc `e56af6891c4337e0f78ed6327a5d5f6afefbe2de` on Windows 11 build `10.0.26300.10251` using MSYS2 CLANGARM64 (`aarch64-w64-windows-gnu`, Clang 23.1.5), CMake 4.5.0 and Ninja. The existing toolchain supplied OpenSSL 4.1.0, libsecp256k1 0.8.1, libwebsockets 4.5.8-unknown, curl 8.23.0, Jansson 2.15.1 and a CMake-discoverable nsync import library. These are diagnostic dependencies, not a reviewed release lock.
+
+With `C:\msys64\clangarm64\bin` on PATH, the headless configure/build was:
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ `
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON `
+  -DWITH_NOSTRDB=OFF -DLIBNOSTR_WITH_NOSTRDB=OFF -DENABLE_NIP57=OFF `
+  -DBUILD_TESTING=OFF -DBUILD_TESTING_FRAMEWORK=OFF -DLIBNOSTR_BUILD_TESTS=OFF `
+  -DSIGNET_ENABLE=OFF -DBUILD_RELAYD=OFF -DBUILD_FIPS=OFF -DBUILD_APPS=OFF `
+  -DBUILD_LIBHANAMI=OFF -DBUILD_NOSTR_GOBJECT=OFF -DBUILD_LIBMARMOT=OFF `
+  -DBUILD_MARMOT_GOBJECT=OFF -DBUILD_NOSTR_GTK=OFF -DBUILD_LIBBLOSSOM=OFF `
+  -DBUILD_LIBPORTHOME=OFF -DBUILD_LIBVAULT=OFF -DBUILD_LIBVAULT_MARMOT=OFF `
+  -DENABLE_BUD02=OFF -DNOSTR_WITH_GLIB=OFF -DENABLE_NIP42=ON
+cmake --build build --parallel 2 --target nostr nip11 nip42 nostr_nip44_core nostr_nip46_core nip59 nip17
+```
+
+| Probe | Exit | Observation |
+| --- | --- | --- |
+| Only `WITH_NOSTRDB=OFF` | configure 0, build 1 | `libnostr/src/store/nostrdb/ndb_backend.c` still compiled and could not find `nostrdb.h`; the source archive does not contain submodules. |
+| Also `LIBNOSTR_WITH_NOSTRDB=OFF`, with NIP-57 still enabled | configure 1 | `nips/nip57/CMakeLists.txt` requires nostrdb for BOLT11. |
+| Headless command above | configure 0, build 1 | `libnostr.dll` has unresolved imported `inet_pton` and `inet_ntop` from `connection_admit_address`; its link line is missing Winsock (`ws2_32`). |
+| Configure with diagnostic `-DCMAKE_C_STANDARD_LIBRARIES=-lws2_32` | configure 0, build 1 | `libnostr.dll` links, but `libnip42.dll` has unresolved `curl_url`, `curl_url_set`, `curl_url_get`, `curl_url_cleanup` and `curl_free` from `relay_url_matches`. `nips/nip42/CMakeLists.txt` links `nostr`, not `CURL::libcurl`. |
+| Configure with diagnostic `"-DCMAKE_C_STANDARD_LIBRARIES=-lws2_32 -lcurl"` | configure 0, build 0 | All listed targets build. `llvm-readobj --file-headers` exits 0 and reports `IMAGE_FILE_MACHINE_ARM64 (0xAA64)` for `libnostr.dll`, `libnip42.dll` and all four NIP-46 archive members. |
+| `cmake --build build --parallel 2 --target test_nip46_client_connect`, then `build/nips/nip46/test_nip46_client_connect.exe` with build `libnostr`, `libgo`, `libjson` directories added to PATH | build 0, run 0 | Native C consumer linked, loaded and parsed both URI forms. It did not talk to a relay or signer; this is not pairing, reconnect or AUTH evidence. |
+
+## Blocking boundary and handoff
+
+Fix the link dependencies on the owning targets upstream (`nostr` → Winsock on Windows, `nip42` → libcurl). The global linker injection above only isolates those omissions; do not ship it as a substitute for target dependencies. No x64 build was attempted: the VM has no populated x64 MSYS2 compiler/dependency prefix, and ARM64 produced no qualified facade to test in emulation. The upstream Grotto x64 installer workflow is not a WinUI binding test.
+
+The minimum binding closure is `nostr` (event validation, relay/subscription lifecycle and AUTH), `libgo`, `nostr_json`, NIP-11 discovery, NIP-42, NIP-44, NIP-46 (including its NIP-04 link dependency), NIP-59 and NIP-17; no nostrdb, GTK/GObject, Signet service, FIPS or gateway. The pin packages NIP-44/46/59/17 as static archives, not P/Invoke DLL exports. It has native NIP-46 session APIs for the client- and signer-initiated directions, but the C consumer is not the [W5.7 versioned Windows facade](native-nostr-library-qualification.md#dd8-choice-and-handoff). In particular its session getters return allocations freed by C callers, not a managed ABI with allocator-paired release. Supply the facade upstream or in a separately versioned package: fixed-width signatures, explicit calling convention, allocator-paired release, opaque session handles, normalized EVENT/EOSE/OK/CLOSED/AUTH, and cancellation/drain semantics preventing callbacks after handle release. Qualify pinned ARM64 and x64 artifacts with a trimming-safe P/Invoke consumer, restricted DLL loading and signed MSIX packaging before adoption.
+
+- **Signer settings and custody — BLOCKED.** Both real-signer directions, including CLOSED recovery, are **NOT RUN**. No signer UI was created (no DD8 component to evaluate); gateway DPAPI is untouched and is not evidence of separate signer custody.
+- **Shared fixtures and live relay — NOT RUN.** No Windows adapter to run the existing Linux/macOS Go loopback exchange against. The shared NIP-59 seal/wrap and NIP-17 rumor/message vectors are still absent from `gateway-v4/vectors`; no cross-platform byte-parity result is claimed. Qualify both directions with a loopback signer and positive/negative AUTH-required publish and REQ recovery, EOSE, ID dedupe, exponential reconnect and explicit CLOSE using frame barriers, not sleeps. Verify key, URI-secret and plaintext log redaction separately.
+- **Release gate and gateway boundary — unchanged.** `relay-chat` remains `unqualified` and `separate-transport` with no gateway methods/events in the desktop manifest. Windows gains no relay-chat entry point or path for gateway RPC, bearer tokens or outbox data. No Windows runtime isolation pass or G5 completion is claimed.
