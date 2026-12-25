@@ -16,6 +16,7 @@
 #define METIQ_DESKTOP_ROUTE_connections "connections"
 #define METIQ_DESKTOP_ROUTE_settings "settings"
 #define METIQ_DESKTOP_ROUTE_diagnostics "diagnostics"
+#define METIQ_DESKTOP_ROUTE_workspace "workspace"
 #define METIQ_DESKTOP_METHOD_agent "agent"
 #define METIQ_DESKTOP_METHOD_agents_assign "agents.assign"
 #define METIQ_DESKTOP_METHOD_agents_create "agents.create"
@@ -29,8 +30,14 @@
 #define METIQ_DESKTOP_METHOD_artifacts_download "artifacts.download"
 #define METIQ_DESKTOP_METHOD_artifacts_get "artifacts.get"
 #define METIQ_DESKTOP_METHOD_artifacts_list "artifacts.list"
+#define METIQ_DESKTOP_METHOD_board_action "board.action"
+#define METIQ_DESKTOP_METHOD_board_data_read "board.data.read"
+#define METIQ_DESKTOP_METHOD_board_event "board.event"
 #define METIQ_DESKTOP_METHOD_board_get "board.get"
+#define METIQ_DESKTOP_METHOD_board_prompt_authorize "board.prompt.authorize"
 #define METIQ_DESKTOP_METHOD_board_update "board.update"
+#define METIQ_DESKTOP_METHOD_canvas_get "canvas.get"
+#define METIQ_DESKTOP_METHOD_canvas_list "canvas.list"
 #define METIQ_DESKTOP_METHOD_channels_join "channels.join"
 #define METIQ_DESKTOP_METHOD_channels_leave "channels.leave"
 #define METIQ_DESKTOP_METHOD_channels_list "channels.list"
@@ -82,6 +89,13 @@
 #define METIQ_DESKTOP_METHOD_gateway_restart_preflight "gateway.restart.preflight"
 #define METIQ_DESKTOP_METHOD_gateway_restart_request "gateway.restart.request"
 #define METIQ_DESKTOP_METHOD_health "health"
+#define METIQ_DESKTOP_METHOD_mcp_app_callTool "mcp.app.callTool"
+#define METIQ_DESKTOP_METHOD_mcp_app_listResourceTemplates "mcp.app.listResourceTemplates"
+#define METIQ_DESKTOP_METHOD_mcp_app_listResources "mcp.app.listResources"
+#define METIQ_DESKTOP_METHOD_mcp_app_listTools "mcp.app.listTools"
+#define METIQ_DESKTOP_METHOD_mcp_app_readResource "mcp.app.readResource"
+#define METIQ_DESKTOP_METHOD_mcp_app_updateModelContext "mcp.app.updateModelContext"
+#define METIQ_DESKTOP_METHOD_mcp_app_view "mcp.app.view"
 #define METIQ_DESKTOP_METHOD_mcp_auth_clear "mcp.auth.clear"
 #define METIQ_DESKTOP_METHOD_mcp_auth_refresh "mcp.auth.refresh"
 #define METIQ_DESKTOP_METHOD_mcp_auth_start "mcp.auth.start"
@@ -92,6 +106,14 @@
 #define METIQ_DESKTOP_METHOD_mcp_reconnect "mcp.reconnect"
 #define METIQ_DESKTOP_METHOD_mcp_remove "mcp.remove"
 #define METIQ_DESKTOP_METHOD_mcp_test "mcp.test"
+#define METIQ_DESKTOP_METHOD_memory_forget "memory.forget"
+#define METIQ_DESKTOP_METHOD_memory_get "memory.get"
+#define METIQ_DESKTOP_METHOD_memory_intents_arm "memory.intents.arm"
+#define METIQ_DESKTOP_METHOD_memory_intents_cancel "memory.intents.cancel"
+#define METIQ_DESKTOP_METHOD_memory_list "memory.list"
+#define METIQ_DESKTOP_METHOD_memory_put "memory.put"
+#define METIQ_DESKTOP_METHOD_memory_search "memory.search"
+#define METIQ_DESKTOP_METHOD_memory_status "memory.status"
 #define METIQ_DESKTOP_METHOD_models_authLogout "models.authLogout"
 #define METIQ_DESKTOP_METHOD_models_authStatus "models.authStatus"
 #define METIQ_DESKTOP_METHOD_models_list "models.list"
@@ -124,6 +146,11 @@
 #define METIQ_DESKTOP_METHOD_secrets_store_list "secrets.store.list"
 #define METIQ_DESKTOP_METHOD_secrets_store_set "secrets.store.set"
 #define METIQ_DESKTOP_METHOD_sessions_create "sessions.create"
+#define METIQ_DESKTOP_METHOD_sessions_files_get "sessions.files.get"
+#define METIQ_DESKTOP_METHOD_sessions_files_list "sessions.files.list"
+#define METIQ_DESKTOP_METHOD_sessions_files_preview "sessions.files.preview"
+#define METIQ_DESKTOP_METHOD_sessions_files_preview_release "sessions.files.preview.release"
+#define METIQ_DESKTOP_METHOD_sessions_files_reveal "sessions.files.reveal"
 #define METIQ_DESKTOP_METHOD_sessions_list "sessions.list"
 #define METIQ_DESKTOP_METHOD_sessions_patch "sessions.patch"
 #define METIQ_DESKTOP_METHOD_sessions_send "sessions.send"
@@ -145,6 +172,15 @@
 #define METIQ_DESKTOP_METHOD_skills_upload_chunk "skills.upload.chunk"
 #define METIQ_DESKTOP_METHOD_skills_upload_commit "skills.upload.commit"
 #define METIQ_DESKTOP_METHOD_status "status"
+#define METIQ_DESKTOP_METHOD_talk_catalog "talk.catalog"
+#define METIQ_DESKTOP_METHOD_talk_config "talk.config"
+#define METIQ_DESKTOP_METHOD_talk_session_appendAudio "talk.session.appendAudio"
+#define METIQ_DESKTOP_METHOD_talk_session_cancelOutput "talk.session.cancelOutput"
+#define METIQ_DESKTOP_METHOD_talk_session_close "talk.session.close"
+#define METIQ_DESKTOP_METHOD_talk_session_create "talk.session.create"
+#define METIQ_DESKTOP_METHOD_talk_session_endTurn "talk.session.endTurn"
+#define METIQ_DESKTOP_METHOD_talk_session_startTurn "talk.session.startTurn"
+#define METIQ_DESKTOP_METHOD_talk_speak "talk.speak"
 #define METIQ_DESKTOP_METHOD_taskSuggestions_accept "taskSuggestions.accept"
 #define METIQ_DESKTOP_METHOD_taskSuggestions_dismiss "taskSuggestions.dismiss"
 #define METIQ_DESKTOP_METHOD_taskSuggestions_list "taskSuggestions.list"
@@ -158,16 +194,34 @@
 #define METIQ_DESKTOP_METHOD_tasks_retry "tasks.retry"
 #define METIQ_DESKTOP_METHOD_tasks_trace "tasks.trace"
 #define METIQ_DESKTOP_METHOD_tasks_update "tasks.update"
+#define METIQ_DESKTOP_METHOD_terminal_attach "terminal.attach"
+#define METIQ_DESKTOP_METHOD_terminal_close "terminal.close"
+#define METIQ_DESKTOP_METHOD_terminal_input "terminal.input"
+#define METIQ_DESKTOP_METHOD_terminal_list "terminal.list"
+#define METIQ_DESKTOP_METHOD_terminal_open "terminal.open"
+#define METIQ_DESKTOP_METHOD_terminal_resize "terminal.resize"
+#define METIQ_DESKTOP_METHOD_terminal_upload "terminal.upload"
 #define METIQ_DESKTOP_METHOD_usage_cost "usage.cost"
 #define METIQ_DESKTOP_METHOD_usage_status "usage.status"
 #define METIQ_DESKTOP_METHOD_users_list "users.list"
 #define METIQ_DESKTOP_METHOD_users_self "users.self"
 #define METIQ_DESKTOP_METHOD_users_setRole "users.setRole"
+#define METIQ_DESKTOP_METHOD_wake "wake"
 #define METIQ_DESKTOP_METHOD_whatsappweb_auth_pair_code "whatsappweb.auth_pair_code"
 #define METIQ_DESKTOP_METHOD_whatsappweb_auth_qr "whatsappweb.auth_qr"
 #define METIQ_DESKTOP_METHOD_whatsappweb_auth_status "whatsappweb.auth_status"
 #define METIQ_DESKTOP_METHOD_whatsappweb_logout "whatsappweb.logout"
+#define METIQ_DESKTOP_METHOD_worktrees_branches "worktrees.branches"
+#define METIQ_DESKTOP_METHOD_worktrees_create "worktrees.create"
+#define METIQ_DESKTOP_METHOD_worktrees_diff "worktrees.diff"
+#define METIQ_DESKTOP_METHOD_worktrees_gc "worktrees.gc"
+#define METIQ_DESKTOP_METHOD_worktrees_list "worktrees.list"
+#define METIQ_DESKTOP_METHOD_worktrees_remove "worktrees.remove"
+#define METIQ_DESKTOP_METHOD_worktrees_restore "worktrees.restore"
+#define METIQ_DESKTOP_METHOD_worktrees_status "worktrees.status"
 #define METIQ_DESKTOP_EVENT_board_changed "board.changed"
+#define METIQ_DESKTOP_EVENT_canvas_deleted "canvas.deleted"
+#define METIQ_DESKTOP_EVENT_canvas_update "canvas.update"
 #define METIQ_DESKTOP_EVENT_channel_pairing_requested "channel.pairing.requested"
 #define METIQ_DESKTOP_EVENT_channel_pairing_resolved "channel.pairing.resolved"
 #define METIQ_DESKTOP_EVENT_channels_status_changed "channels.status.changed"
@@ -179,6 +233,7 @@
 #define METIQ_DESKTOP_EVENT_exec_approval_requested "exec.approval.requested"
 #define METIQ_DESKTOP_EVENT_exec_approval_resolved "exec.approval.resolved"
 #define METIQ_DESKTOP_EVENT_health "health"
+#define METIQ_DESKTOP_EVENT_mcp_app_viewCreated "mcp.app.viewCreated"
 #define METIQ_DESKTOP_EVENT_mcp_lifecycle "mcp.lifecycle"
 #define METIQ_DESKTOP_EVENT_node_pair_requested "node.pair.requested"
 #define METIQ_DESKTOP_EVENT_node_pair_resolved "node.pair.resolved"
@@ -193,6 +248,8 @@
 #define METIQ_DESKTOP_EVENT_shutdown "shutdown"
 #define METIQ_DESKTOP_EVENT_task "task"
 #define METIQ_DESKTOP_EVENT_task_suggestion "task.suggestion"
+#define METIQ_DESKTOP_EVENT_terminal_data "terminal.data"
+#define METIQ_DESKTOP_EVENT_terminal_exit "terminal.exit"
 #define METIQ_DESKTOP_EVENT_thinking_delta "thinking.delta"
 #define METIQ_DESKTOP_EVENT_tool_error "tool.error"
 #define METIQ_DESKTOP_EVENT_tool_progress "tool.progress"
@@ -207,7 +264,10 @@
 #define METIQ_DESKTOP_FEATURE_artifact_library "artifact-library"
 #define METIQ_DESKTOP_FEATURE_attachments "attachments"
 #define METIQ_DESKTOP_FEATURE_board_edit "board-edit"
+#define METIQ_DESKTOP_FEATURE_board_frame "board-frame"
 #define METIQ_DESKTOP_FEATURE_board_read "board-read"
+#define METIQ_DESKTOP_FEATURE_canvas_delete_refresh "canvas-delete-refresh"
+#define METIQ_DESKTOP_FEATURE_canvas_read "canvas-read"
 #define METIQ_DESKTOP_FEATURE_capability_report "capability-report"
 #define METIQ_DESKTOP_FEATURE_channels_control "channels-control"
 #define METIQ_DESKTOP_FEATURE_channels_live_status "channels-live-status"
@@ -231,9 +291,16 @@
 #define METIQ_DESKTOP_FEATURE_gateway_wss "gateway-wss"
 #define METIQ_DESKTOP_FEATURE_history "history"
 #define METIQ_DESKTOP_FEATURE_legacy_composer "legacy-composer"
+#define METIQ_DESKTOP_FEATURE_mcp_app_interactive "mcp-app-interactive"
+#define METIQ_DESKTOP_FEATURE_mcp_app_read "mcp-app-read"
 #define METIQ_DESKTOP_FEATURE_mcp_edit "mcp-edit"
 #define METIQ_DESKTOP_FEATURE_mcp_oauth "mcp-oauth"
 #define METIQ_DESKTOP_FEATURE_mcp_read "mcp-read"
+#define METIQ_DESKTOP_FEATURE_memory_browse "memory-browse"
+#define METIQ_DESKTOP_FEATURE_memory_forget "memory-forget"
+#define METIQ_DESKTOP_FEATURE_memory_search "memory-search"
+#define METIQ_DESKTOP_FEATURE_memory_standing_intents "memory-standing-intents"
+#define METIQ_DESKTOP_FEATURE_memory_write "memory-write"
 #define METIQ_DESKTOP_FEATURE_model_actions "model-actions"
 #define METIQ_DESKTOP_FEATURE_model_catalog "model-catalog"
 #define METIQ_DESKTOP_FEATURE_node_management "node-management"
@@ -258,6 +325,8 @@
 #define METIQ_DESKTOP_FEATURE_saved_history "saved-history"
 #define METIQ_DESKTOP_FEATURE_sender_pairing "sender-pairing"
 #define METIQ_DESKTOP_FEATURE_session_controls "session-controls"
+#define METIQ_DESKTOP_FEATURE_session_files "session-files"
+#define METIQ_DESKTOP_FEATURE_session_files_reveal "session-files-reveal"
 #define METIQ_DESKTOP_FEATURE_sessions "sessions"
 #define METIQ_DESKTOP_FEATURE_skills_edit "skills-edit"
 #define METIQ_DESKTOP_FEATURE_skills_read "skills-read"
@@ -265,6 +334,8 @@
 #define METIQ_DESKTOP_FEATURE_status_item "status-item"
 #define METIQ_DESKTOP_FEATURE_stop "stop"
 #define METIQ_DESKTOP_FEATURE_subagent_recovery "subagent-recovery"
+#define METIQ_DESKTOP_FEATURE_talk_relay "talk-relay"
+#define METIQ_DESKTOP_FEATURE_talk_speak "talk-speak"
 #define METIQ_DESKTOP_FEATURE_targeted_steering "targeted-steering"
 #define METIQ_DESKTOP_FEATURE_task_actions "task-actions"
 #define METIQ_DESKTOP_FEATURE_task_diagnostics "task-diagnostics"
@@ -272,13 +343,18 @@
 #define METIQ_DESKTOP_FEATURE_task_order "task-order"
 #define METIQ_DESKTOP_FEATURE_task_read "task-read"
 #define METIQ_DESKTOP_FEATURE_task_suggestions "task-suggestions"
+#define METIQ_DESKTOP_FEATURE_terminal_native "terminal-native"
 #define METIQ_DESKTOP_FEATURE_tool_activity "tool-activity"
 #define METIQ_DESKTOP_FEATURE_typed_settings_edit "typed-settings-edit"
 #define METIQ_DESKTOP_FEATURE_typed_settings_read "typed-settings-read"
 #define METIQ_DESKTOP_FEATURE_usage "usage"
 #define METIQ_DESKTOP_FEATURE_user_badge "user-badge"
 #define METIQ_DESKTOP_FEATURE_user_roles "user-roles"
+#define METIQ_DESKTOP_FEATURE_wake_word "wake-word"
 #define METIQ_DESKTOP_FEATURE_whatsapp_link "whatsapp-link"
+#define METIQ_DESKTOP_FEATURE_worktree_list "worktree-list"
+#define METIQ_DESKTOP_FEATURE_worktree_manage "worktree-manage"
+#define METIQ_DESKTOP_FEATURE_worktree_review "worktree-review"
 
 typedef struct {
     const char *name, *registration, *scope, *request_def, *result_def;
@@ -310,6 +386,7 @@ static const char *const metiq_desktop_routes[] = {
     METIQ_DESKTOP_ROUTE_connections,
     METIQ_DESKTOP_ROUTE_settings,
     METIQ_DESKTOP_ROUTE_diagnostics,
+    METIQ_DESKTOP_ROUTE_workspace,
     NULL
 };
 
@@ -327,8 +404,14 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_artifacts_download, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_artifacts_get, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_artifacts_list, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_board_action, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_board_data_read, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_board_event, "core", "operator.write", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_board_get, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_board_prompt_authorize, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_board_update, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_canvas_get, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_canvas_list, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_channels_join, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_channels_leave, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_channels_list, "core", "operator.read", NULL, NULL, false },
@@ -380,6 +463,13 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_gateway_restart_preflight, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_gateway_restart_request, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_health, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_mcp_app_callTool, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_mcp_app_listResourceTemplates, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_mcp_app_listResources, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_mcp_app_listTools, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_mcp_app_readResource, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_mcp_app_updateModelContext, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_mcp_app_view, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_auth_clear, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_auth_refresh, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_auth_start, "core", "operator.admin", NULL, NULL, false },
@@ -390,6 +480,14 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_mcp_reconnect, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_remove, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_test, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_forget, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_get, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_intents_arm, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_intents_cancel, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_list, "planned", NULL, NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_put, "planned", NULL, NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_search, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_status, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_models_authLogout, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_models_authStatus, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_models_list, "core", "operator.read", NULL, NULL, false },
@@ -422,6 +520,11 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_secrets_store_list, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_secrets_store_set, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_sessions_create, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_sessions_files_get, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_sessions_files_list, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_sessions_files_preview, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_sessions_files_preview_release, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_sessions_files_reveal, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_sessions_list, "core", "operator.read", "SessionsList", "SessionsListResult", false },
     { METIQ_DESKTOP_METHOD_sessions_patch, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_sessions_send, "core", "operator.write", NULL, NULL, false },
@@ -443,6 +546,15 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_skills_upload_chunk, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_skills_upload_commit, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_status, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_talk_catalog, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_talk_config, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_talk_session_appendAudio, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_talk_session_cancelOutput, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_talk_session_close, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_talk_session_create, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_talk_session_endTurn, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_talk_session_startTurn, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_talk_speak, "core", "operator.write", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_taskSuggestions_accept, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_taskSuggestions_dismiss, "core", "operator.write", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_taskSuggestions_list, "core", "operator.read", NULL, NULL, false },
@@ -456,19 +568,37 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_tasks_retry, "core", "operator.write", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_tasks_trace, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_tasks_update, "core", "operator.write", "TasksUpdateParams", "TasksUpdateResult", true },
+    { METIQ_DESKTOP_METHOD_terminal_attach, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_terminal_close, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_terminal_input, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_terminal_list, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_terminal_open, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_terminal_resize, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_terminal_upload, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_usage_cost, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_usage_status, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_users_list, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_users_self, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_users_setRole, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_wake, "core", "operator.write", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_whatsappweb_auth_pair_code, "extension", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_whatsappweb_auth_qr, "extension", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_whatsappweb_auth_status, "extension", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_whatsappweb_logout, "extension", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_worktrees_branches, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_worktrees_create, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_worktrees_diff, "core", "operator.read", "WorktreesDiffParams", "WorktreesDiffResult", true },
+    { METIQ_DESKTOP_METHOD_worktrees_gc, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_worktrees_list, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_worktrees_remove, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_worktrees_restore, "core", "operator.admin", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_worktrees_status, "core", "operator.read", "WorktreesStatusParams", "WorktreesStatusResult", true },
 };
 
 static const MetiqDesktopEventRule metiq_desktop_events[] = {
     { METIQ_DESKTOP_EVENT_board_changed, "core", NULL },
+    { METIQ_DESKTOP_EVENT_canvas_deleted, "planned", NULL },
+    { METIQ_DESKTOP_EVENT_canvas_update, "core", NULL },
     { METIQ_DESKTOP_EVENT_channel_pairing_requested, "core", NULL },
     { METIQ_DESKTOP_EVENT_channel_pairing_resolved, "core", NULL },
     { METIQ_DESKTOP_EVENT_channels_status_changed, "core", "ChannelsStatusChanged" },
@@ -480,6 +610,7 @@ static const MetiqDesktopEventRule metiq_desktop_events[] = {
     { METIQ_DESKTOP_EVENT_exec_approval_requested, "core", "ApprovalRequested" },
     { METIQ_DESKTOP_EVENT_exec_approval_resolved, "core", "ApprovalResolved" },
     { METIQ_DESKTOP_EVENT_health, "core", NULL },
+    { METIQ_DESKTOP_EVENT_mcp_app_viewCreated, "core", NULL },
     { METIQ_DESKTOP_EVENT_mcp_lifecycle, "core", NULL },
     { METIQ_DESKTOP_EVENT_node_pair_requested, "core", NULL },
     { METIQ_DESKTOP_EVENT_node_pair_resolved, "core", NULL },
@@ -494,6 +625,8 @@ static const MetiqDesktopEventRule metiq_desktop_events[] = {
     { METIQ_DESKTOP_EVENT_shutdown, "core", NULL },
     { METIQ_DESKTOP_EVENT_task, "core", NULL },
     { METIQ_DESKTOP_EVENT_task_suggestion, "core", NULL },
+    { METIQ_DESKTOP_EVENT_terminal_data, "core", NULL },
+    { METIQ_DESKTOP_EVENT_terminal_exit, "core", NULL },
     { METIQ_DESKTOP_EVENT_thinking_delta, "core", NULL },
     { METIQ_DESKTOP_EVENT_tool_error, "core", NULL },
     { METIQ_DESKTOP_EVENT_tool_progress, "core", NULL },
@@ -549,6 +682,10 @@ static const MetiqDesktopSchemaDef metiq_desktop_schema_defs[] = {
     { "SessionsListResult", "{\"type\":\"object\",\"properties\":{\"sessions\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"cachePolicy\":{\"$ref\":\"#/$defs/ChatCachePolicy\"},\"key\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"key\"]}}},\"required\":[\"sessions\"]}" },
     { "TasksUpdateParams", "{\"type\":\"object\",\"required\":[\"task_id\",\"expected_revision\",\"changes\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"expected_revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"changes\":{\"type\":\"object\",\"minProperties\":1,\"additionalProperties\":false,\"properties\":{\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512,\"pattern\":\"\\\\S\"},\"instructions\":{\"type\":\"string\",\"maxLength\":16384,\"pattern\":\"\\\\S\"},\"priority\":{\"enum\":[\"high\",\"medium\",\"low\"]},\"assigned_agent\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"pattern\":\"\\\\S\"},\"dependencies\":{\"type\":\"array\",\"maxItems\":64,\"uniqueItems\":true,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"}}}}},\"additionalProperties\":false}" },
     { "TasksUpdateResult", "{\"type\":\"object\",\"required\":[\"task\"],\"properties\":{\"task\":{\"type\":\"object\",\"required\":[\"task_id\",\"title\",\"status\",\"revision\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991}}}},\"additionalProperties\":false}" },
+    { "WorktreesDiffParams", "{\"type\":\"object\",\"required\":[\"id\"],\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"base\":{\"type\":\"string\",\"maxLength\":256},\"paths\":{\"type\":\"array\",\"maxItems\":64,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4096}},\"cursor\":{\"type\":\"string\",\"maxLength\":8192}}}" },
+    { "WorktreesDiffResult", "{\"type\":\"object\",\"required\":[\"base\",\"files\",\"truncated\"],\"additionalProperties\":false,\"properties\":{\"base\":{\"type\":\"string\"},\"cursor\":{\"type\":\"string\",\"maxLength\":8192},\"truncated\":{\"type\":\"boolean\"},\"files\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"object\",\"required\":[\"path\",\"binary\",\"truncated\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"binary\":{\"type\":\"boolean\"},\"patch\":{\"type\":\"string\",\"maxLength\":32768},\"truncated\":{\"type\":\"boolean\"}}}}}}" },
+    { "WorktreesStatusParams", "{\"type\":\"object\",\"required\":[\"id\"],\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128}}}" },
+    { "WorktreesStatusResult", "{\"type\":\"object\",\"required\":[\"branch\",\"upstream\",\"ahead\",\"behind\",\"files\"],\"additionalProperties\":false,\"properties\":{\"branch\":{\"type\":\"string\"},\"upstream\":{\"type\":\"string\"},\"ahead\":{\"type\":\"integer\",\"minimum\":0},\"behind\":{\"type\":\"integer\",\"minimum\":0},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"path\",\"index\",\"worktree\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"index\":{\"type\":\"string\",\"maxLength\":1},\"worktree\":{\"type\":\"string\",\"maxLength\":1},\"unmerged\":{\"type\":\"boolean\"}}}}}}" },
 };
 
 static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
@@ -597,9 +734,24 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_board_changed, NULL },
       (const char *const[]){ "operator.write", NULL },
       NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_board_frame, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_board_action, METIQ_DESKTOP_METHOD_board_data_read, METIQ_DESKTOP_METHOD_board_event, METIQ_DESKTOP_METHOD_board_prompt_authorize, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.read", "operator.write", NULL },
+      NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_board_read, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_board_get, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_board_changed, NULL },
+      (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_canvas_delete_refresh, METIQ_DESKTOP_ROUTE_library, "operator", "online", "planned", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_canvas_get, NULL },
+      (const char *const[]){ METIQ_DESKTOP_EVENT_canvas_deleted, NULL },
+      (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_canvas_read, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_canvas_get, METIQ_DESKTOP_METHOD_canvas_list, NULL },
+      (const char *const[]){ METIQ_DESKTOP_EVENT_canvas_update, NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_capability_report, METIQ_DESKTOP_ROUTE_diagnostics, "operator", "online", "unqualified", NULL,
@@ -717,6 +869,16 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_chat, NULL },
       (const char *const[]){ "operator.read", "operator.write", NULL },
       NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_mcp_app_interactive, METIQ_DESKTOP_ROUTE_capabilities, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_mcp_app_callTool, METIQ_DESKTOP_METHOD_mcp_app_updateModelContext, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.write", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_mcp_app_read, METIQ_DESKTOP_ROUTE_capabilities, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_mcp_app_view, METIQ_DESKTOP_METHOD_mcp_app_listTools, METIQ_DESKTOP_METHOD_mcp_app_listResources, METIQ_DESKTOP_METHOD_mcp_app_listResourceTemplates, METIQ_DESKTOP_METHOD_mcp_app_readResource, NULL },
+      (const char *const[]){ METIQ_DESKTOP_EVENT_mcp_app_viewCreated, NULL },
+      (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_mcp_edit, METIQ_DESKTOP_ROUTE_capabilities, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_mcp_put, METIQ_DESKTOP_METHOD_mcp_reconnect, METIQ_DESKTOP_METHOD_mcp_remove, METIQ_DESKTOP_METHOD_mcp_test, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_mcp_lifecycle, NULL },
@@ -731,6 +893,31 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_METHOD_mcp_authStatus, METIQ_DESKTOP_METHOD_mcp_get, METIQ_DESKTOP_METHOD_mcp_list, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_browse, METIQ_DESKTOP_ROUTE_library, "operator", "online", "planned", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_memory_list, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_forget, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_memory_forget, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.admin", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_search, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_memory_get, METIQ_DESKTOP_METHOD_memory_search, METIQ_DESKTOP_METHOD_memory_status, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_standing_intents, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_memory_intents_arm, METIQ_DESKTOP_METHOD_memory_intents_cancel, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.write", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_write, METIQ_DESKTOP_ROUTE_library, "operator", "online", "planned", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_memory_put, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_model_actions, METIQ_DESKTOP_ROUTE_settings, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_models_authLogout, METIQ_DESKTOP_METHOD_models_probe, NULL },
@@ -852,6 +1039,16 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", "operator.read", NULL },
       NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_session_files, METIQ_DESKTOP_ROUTE_workspace, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_sessions_files_list, METIQ_DESKTOP_METHOD_sessions_files_get, METIQ_DESKTOP_METHOD_sessions_files_preview, METIQ_DESKTOP_METHOD_sessions_files_preview_release, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_session_files_reveal, METIQ_DESKTOP_ROUTE_workspace, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_sessions_files_reveal, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.admin", NULL },
+      NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_sessions, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
       (const char *const[]){ METIQ_DESKTOP_METHOD_sessions_list, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_sessions_changed, NULL },
@@ -885,6 +1082,16 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
     { METIQ_DESKTOP_FEATURE_subagent_recovery, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_tasks_dismiss, METIQ_DESKTOP_METHOD_tasks_retry, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_task, NULL },
+      (const char *const[]){ "operator.write", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_talk_relay, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_talk_catalog, METIQ_DESKTOP_METHOD_talk_config, METIQ_DESKTOP_METHOD_talk_session_create, METIQ_DESKTOP_METHOD_talk_session_appendAudio, METIQ_DESKTOP_METHOD_talk_session_startTurn, METIQ_DESKTOP_METHOD_talk_session_endTurn, METIQ_DESKTOP_METHOD_talk_session_cancelOutput, METIQ_DESKTOP_METHOD_talk_session_close, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.admin", "operator.read", "operator.write", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_talk_speak, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_talk_speak, NULL },
+      (const char *const[]){ NULL },
       (const char *const[]){ "operator.write", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_targeted_steering, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,
@@ -922,6 +1129,11 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_task_suggestion, NULL },
       (const char *const[]){ "operator.admin", "operator.read", "operator.write", NULL },
       NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_terminal_native, METIQ_DESKTOP_ROUTE_workspace, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_terminal_open, METIQ_DESKTOP_METHOD_terminal_attach, METIQ_DESKTOP_METHOD_terminal_list, METIQ_DESKTOP_METHOD_terminal_input, METIQ_DESKTOP_METHOD_terminal_resize, METIQ_DESKTOP_METHOD_terminal_close, METIQ_DESKTOP_METHOD_terminal_upload, NULL },
+      (const char *const[]){ METIQ_DESKTOP_EVENT_terminal_data, METIQ_DESKTOP_EVENT_terminal_exit, NULL },
+      (const char *const[]){ "operator.admin", NULL },
+      NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_tool_activity, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
       (const char *const[]){ METIQ_DESKTOP_METHOD_events_subscribe, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_tool_error, METIQ_DESKTOP_EVENT_tool_progress, METIQ_DESKTOP_EVENT_tool_result, METIQ_DESKTOP_EVENT_tool_start, NULL },
@@ -952,10 +1164,30 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", "operator.read", NULL },
       NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_wake_word, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_wake, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.write", NULL },
+      NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_whatsapp_link, METIQ_DESKTOP_ROUTE_connections, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_whatsappweb_auth_pair_code, METIQ_DESKTOP_METHOD_whatsappweb_auth_qr, METIQ_DESKTOP_METHOD_whatsappweb_auth_status, METIQ_DESKTOP_METHOD_whatsappweb_logout, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_worktree_list, METIQ_DESKTOP_ROUTE_workspace, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_worktrees_list, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_worktree_manage, METIQ_DESKTOP_ROUTE_workspace, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_worktrees_branches, METIQ_DESKTOP_METHOD_worktrees_create, METIQ_DESKTOP_METHOD_worktrees_remove, METIQ_DESKTOP_METHOD_worktrees_restore, METIQ_DESKTOP_METHOD_worktrees_gc, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.admin", "operator.write", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_worktree_review, METIQ_DESKTOP_ROUTE_workspace, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_worktrees_status, METIQ_DESKTOP_METHOD_worktrees_diff, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
 };
 

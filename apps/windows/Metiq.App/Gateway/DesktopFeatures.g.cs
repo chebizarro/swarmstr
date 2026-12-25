@@ -22,6 +22,7 @@ internal static class DesktopContract
         internal const string Route_connections = "connections";
         internal const string Route_settings = "settings";
         internal const string Route_diagnostics = "diagnostics";
+        internal const string Route_workspace = "workspace";
     }
 
     internal static class Feature
@@ -35,7 +36,10 @@ internal static class DesktopContract
         internal const string Feature_artifact_library = "artifact-library";
         internal const string Feature_attachments = "attachments";
         internal const string Feature_board_edit = "board-edit";
+        internal const string Feature_board_frame = "board-frame";
         internal const string Feature_board_read = "board-read";
+        internal const string Feature_canvas_delete_refresh = "canvas-delete-refresh";
+        internal const string Feature_canvas_read = "canvas-read";
         internal const string Feature_capability_report = "capability-report";
         internal const string Feature_channels_control = "channels-control";
         internal const string Feature_channels_live_status = "channels-live-status";
@@ -59,9 +63,16 @@ internal static class DesktopContract
         internal const string Feature_gateway_wss = "gateway-wss";
         internal const string Feature_history = "history";
         internal const string Feature_legacy_composer = "legacy-composer";
+        internal const string Feature_mcp_app_interactive = "mcp-app-interactive";
+        internal const string Feature_mcp_app_read = "mcp-app-read";
         internal const string Feature_mcp_edit = "mcp-edit";
         internal const string Feature_mcp_oauth = "mcp-oauth";
         internal const string Feature_mcp_read = "mcp-read";
+        internal const string Feature_memory_browse = "memory-browse";
+        internal const string Feature_memory_forget = "memory-forget";
+        internal const string Feature_memory_search = "memory-search";
+        internal const string Feature_memory_standing_intents = "memory-standing-intents";
+        internal const string Feature_memory_write = "memory-write";
         internal const string Feature_model_actions = "model-actions";
         internal const string Feature_model_catalog = "model-catalog";
         internal const string Feature_node_management = "node-management";
@@ -86,6 +97,8 @@ internal static class DesktopContract
         internal const string Feature_saved_history = "saved-history";
         internal const string Feature_sender_pairing = "sender-pairing";
         internal const string Feature_session_controls = "session-controls";
+        internal const string Feature_session_files = "session-files";
+        internal const string Feature_session_files_reveal = "session-files-reveal";
         internal const string Feature_sessions = "sessions";
         internal const string Feature_skills_edit = "skills-edit";
         internal const string Feature_skills_read = "skills-read";
@@ -93,6 +106,8 @@ internal static class DesktopContract
         internal const string Feature_status_item = "status-item";
         internal const string Feature_stop = "stop";
         internal const string Feature_subagent_recovery = "subagent-recovery";
+        internal const string Feature_talk_relay = "talk-relay";
+        internal const string Feature_talk_speak = "talk-speak";
         internal const string Feature_targeted_steering = "targeted-steering";
         internal const string Feature_task_actions = "task-actions";
         internal const string Feature_task_diagnostics = "task-diagnostics";
@@ -100,13 +115,18 @@ internal static class DesktopContract
         internal const string Feature_task_order = "task-order";
         internal const string Feature_task_read = "task-read";
         internal const string Feature_task_suggestions = "task-suggestions";
+        internal const string Feature_terminal_native = "terminal-native";
         internal const string Feature_tool_activity = "tool-activity";
         internal const string Feature_typed_settings_edit = "typed-settings-edit";
         internal const string Feature_typed_settings_read = "typed-settings-read";
         internal const string Feature_usage = "usage";
         internal const string Feature_user_badge = "user-badge";
         internal const string Feature_user_roles = "user-roles";
+        internal const string Feature_wake_word = "wake-word";
         internal const string Feature_whatsapp_link = "whatsapp-link";
+        internal const string Feature_worktree_list = "worktree-list";
+        internal const string Feature_worktree_manage = "worktree-manage";
+        internal const string Feature_worktree_review = "worktree-review";
     }
 
     internal static class Method
@@ -124,8 +144,14 @@ internal static class DesktopContract
         internal const string Method_artifacts_download = "artifacts.download";
         internal const string Method_artifacts_get = "artifacts.get";
         internal const string Method_artifacts_list = "artifacts.list";
+        internal const string Method_board_action = "board.action";
+        internal const string Method_board_data_read = "board.data.read";
+        internal const string Method_board_event = "board.event";
         internal const string Method_board_get = "board.get";
+        internal const string Method_board_prompt_authorize = "board.prompt.authorize";
         internal const string Method_board_update = "board.update";
+        internal const string Method_canvas_get = "canvas.get";
+        internal const string Method_canvas_list = "canvas.list";
         internal const string Method_channels_join = "channels.join";
         internal const string Method_channels_leave = "channels.leave";
         internal const string Method_channels_list = "channels.list";
@@ -177,6 +203,13 @@ internal static class DesktopContract
         internal const string Method_gateway_restart_preflight = "gateway.restart.preflight";
         internal const string Method_gateway_restart_request = "gateway.restart.request";
         internal const string Method_health = "health";
+        internal const string Method_mcp_app_callTool = "mcp.app.callTool";
+        internal const string Method_mcp_app_listResourceTemplates = "mcp.app.listResourceTemplates";
+        internal const string Method_mcp_app_listResources = "mcp.app.listResources";
+        internal const string Method_mcp_app_listTools = "mcp.app.listTools";
+        internal const string Method_mcp_app_readResource = "mcp.app.readResource";
+        internal const string Method_mcp_app_updateModelContext = "mcp.app.updateModelContext";
+        internal const string Method_mcp_app_view = "mcp.app.view";
         internal const string Method_mcp_auth_clear = "mcp.auth.clear";
         internal const string Method_mcp_auth_refresh = "mcp.auth.refresh";
         internal const string Method_mcp_auth_start = "mcp.auth.start";
@@ -187,6 +220,14 @@ internal static class DesktopContract
         internal const string Method_mcp_reconnect = "mcp.reconnect";
         internal const string Method_mcp_remove = "mcp.remove";
         internal const string Method_mcp_test = "mcp.test";
+        internal const string Method_memory_forget = "memory.forget";
+        internal const string Method_memory_get = "memory.get";
+        internal const string Method_memory_intents_arm = "memory.intents.arm";
+        internal const string Method_memory_intents_cancel = "memory.intents.cancel";
+        internal const string Method_memory_list = "memory.list";
+        internal const string Method_memory_put = "memory.put";
+        internal const string Method_memory_search = "memory.search";
+        internal const string Method_memory_status = "memory.status";
         internal const string Method_models_authLogout = "models.authLogout";
         internal const string Method_models_authStatus = "models.authStatus";
         internal const string Method_models_list = "models.list";
@@ -219,6 +260,11 @@ internal static class DesktopContract
         internal const string Method_secrets_store_list = "secrets.store.list";
         internal const string Method_secrets_store_set = "secrets.store.set";
         internal const string Method_sessions_create = "sessions.create";
+        internal const string Method_sessions_files_get = "sessions.files.get";
+        internal const string Method_sessions_files_list = "sessions.files.list";
+        internal const string Method_sessions_files_preview = "sessions.files.preview";
+        internal const string Method_sessions_files_preview_release = "sessions.files.preview.release";
+        internal const string Method_sessions_files_reveal = "sessions.files.reveal";
         internal const string Method_sessions_list = "sessions.list";
         internal const string Method_sessions_patch = "sessions.patch";
         internal const string Method_sessions_send = "sessions.send";
@@ -240,6 +286,15 @@ internal static class DesktopContract
         internal const string Method_skills_upload_chunk = "skills.upload.chunk";
         internal const string Method_skills_upload_commit = "skills.upload.commit";
         internal const string Method_status = "status";
+        internal const string Method_talk_catalog = "talk.catalog";
+        internal const string Method_talk_config = "talk.config";
+        internal const string Method_talk_session_appendAudio = "talk.session.appendAudio";
+        internal const string Method_talk_session_cancelOutput = "talk.session.cancelOutput";
+        internal const string Method_talk_session_close = "talk.session.close";
+        internal const string Method_talk_session_create = "talk.session.create";
+        internal const string Method_talk_session_endTurn = "talk.session.endTurn";
+        internal const string Method_talk_session_startTurn = "talk.session.startTurn";
+        internal const string Method_talk_speak = "talk.speak";
         internal const string Method_taskSuggestions_accept = "taskSuggestions.accept";
         internal const string Method_taskSuggestions_dismiss = "taskSuggestions.dismiss";
         internal const string Method_taskSuggestions_list = "taskSuggestions.list";
@@ -253,20 +308,38 @@ internal static class DesktopContract
         internal const string Method_tasks_retry = "tasks.retry";
         internal const string Method_tasks_trace = "tasks.trace";
         internal const string Method_tasks_update = "tasks.update";
+        internal const string Method_terminal_attach = "terminal.attach";
+        internal const string Method_terminal_close = "terminal.close";
+        internal const string Method_terminal_input = "terminal.input";
+        internal const string Method_terminal_list = "terminal.list";
+        internal const string Method_terminal_open = "terminal.open";
+        internal const string Method_terminal_resize = "terminal.resize";
+        internal const string Method_terminal_upload = "terminal.upload";
         internal const string Method_usage_cost = "usage.cost";
         internal const string Method_usage_status = "usage.status";
         internal const string Method_users_list = "users.list";
         internal const string Method_users_self = "users.self";
         internal const string Method_users_setRole = "users.setRole";
+        internal const string Method_wake = "wake";
         internal const string Method_whatsappweb_auth_pair_code = "whatsappweb.auth_pair_code";
         internal const string Method_whatsappweb_auth_qr = "whatsappweb.auth_qr";
         internal const string Method_whatsappweb_auth_status = "whatsappweb.auth_status";
         internal const string Method_whatsappweb_logout = "whatsappweb.logout";
+        internal const string Method_worktrees_branches = "worktrees.branches";
+        internal const string Method_worktrees_create = "worktrees.create";
+        internal const string Method_worktrees_diff = "worktrees.diff";
+        internal const string Method_worktrees_gc = "worktrees.gc";
+        internal const string Method_worktrees_list = "worktrees.list";
+        internal const string Method_worktrees_remove = "worktrees.remove";
+        internal const string Method_worktrees_restore = "worktrees.restore";
+        internal const string Method_worktrees_status = "worktrees.status";
     }
 
     internal static class Event
     {
         internal const string Event_board_changed = "board.changed";
+        internal const string Event_canvas_deleted = "canvas.deleted";
+        internal const string Event_canvas_update = "canvas.update";
         internal const string Event_channel_pairing_requested = "channel.pairing.requested";
         internal const string Event_channel_pairing_resolved = "channel.pairing.resolved";
         internal const string Event_channels_status_changed = "channels.status.changed";
@@ -278,6 +351,7 @@ internal static class DesktopContract
         internal const string Event_exec_approval_requested = "exec.approval.requested";
         internal const string Event_exec_approval_resolved = "exec.approval.resolved";
         internal const string Event_health = "health";
+        internal const string Event_mcp_app_viewCreated = "mcp.app.viewCreated";
         internal const string Event_mcp_lifecycle = "mcp.lifecycle";
         internal const string Event_node_pair_requested = "node.pair.requested";
         internal const string Event_node_pair_resolved = "node.pair.resolved";
@@ -292,6 +366,8 @@ internal static class DesktopContract
         internal const string Event_shutdown = "shutdown";
         internal const string Event_task = "task";
         internal const string Event_task_suggestion = "task.suggestion";
+        internal const string Event_terminal_data = "terminal.data";
+        internal const string Event_terminal_exit = "terminal.exit";
         internal const string Event_thinking_delta = "thinking.delta";
         internal const string Event_tool_error = "tool.error";
         internal const string Event_tool_progress = "tool.progress";
@@ -306,7 +382,7 @@ internal static class DesktopContract
         IReadOnlyDictionary<string, string> PlatformExceptions);
 
     internal static readonly IReadOnlyList<string> Routes = List(
-        Route.Route_overview, Route.Route_chat, Route.Route_tasks, Route.Route_routines, Route.Route_library, Route.Route_capabilities, Route.Route_connections, Route.Route_settings, Route.Route_diagnostics);
+        Route.Route_overview, Route.Route_chat, Route.Route_tasks, Route.Route_routines, Route.Route_library, Route.Route_capabilities, Route.Route_connections, Route.Route_settings, Route.Route_diagnostics, Route.Route_workspace);
 
     internal static readonly IReadOnlyDictionary<string, MethodRule> Methods = Freeze(new Dictionary<string, MethodRule>
     {
@@ -323,8 +399,14 @@ internal static class DesktopContract
         [Method.Method_artifacts_download] = new("core", "operator.read", null, null, false),
         [Method.Method_artifacts_get] = new("core", "operator.read", null, null, false),
         [Method.Method_artifacts_list] = new("core", "operator.read", null, null, false),
+        [Method.Method_board_action] = new("core", "operator.write", null, null, false),
+        [Method.Method_board_data_read] = new("core", "operator.read", null, null, false),
+        [Method.Method_board_event] = new("core", "operator.write", null, null, false),
         [Method.Method_board_get] = new("core", "operator.read", null, null, false),
+        [Method.Method_board_prompt_authorize] = new("core", "operator.read", null, null, false),
         [Method.Method_board_update] = new("core", "operator.write", null, null, false),
+        [Method.Method_canvas_get] = new("core", "operator.read", null, null, false),
+        [Method.Method_canvas_list] = new("core", "operator.read", null, null, false),
         [Method.Method_channels_join] = new("core", "operator.admin", null, null, false),
         [Method.Method_channels_leave] = new("core", "operator.admin", null, null, false),
         [Method.Method_channels_list] = new("core", "operator.read", null, null, false),
@@ -376,6 +458,13 @@ internal static class DesktopContract
         [Method.Method_gateway_restart_preflight] = new("core", "operator.read", null, null, false),
         [Method.Method_gateway_restart_request] = new("core", "operator.admin", null, null, false),
         [Method.Method_health] = new("core", "operator.read", null, null, false),
+        [Method.Method_mcp_app_callTool] = new("core", "operator.write", null, null, false),
+        [Method.Method_mcp_app_listResourceTemplates] = new("core", "operator.read", null, null, false),
+        [Method.Method_mcp_app_listResources] = new("core", "operator.read", null, null, false),
+        [Method.Method_mcp_app_listTools] = new("core", "operator.read", null, null, false),
+        [Method.Method_mcp_app_readResource] = new("core", "operator.read", null, null, false),
+        [Method.Method_mcp_app_updateModelContext] = new("core", "operator.write", null, null, false),
+        [Method.Method_mcp_app_view] = new("core", "operator.read", null, null, false),
         [Method.Method_mcp_auth_clear] = new("core", "operator.admin", null, null, false),
         [Method.Method_mcp_auth_refresh] = new("core", "operator.admin", null, null, false),
         [Method.Method_mcp_auth_start] = new("core", "operator.admin", null, null, false),
@@ -386,6 +475,14 @@ internal static class DesktopContract
         [Method.Method_mcp_reconnect] = new("core", "operator.admin", null, null, false),
         [Method.Method_mcp_remove] = new("core", "operator.admin", null, null, false),
         [Method.Method_mcp_test] = new("core", "operator.read", null, null, false),
+        [Method.Method_memory_forget] = new("core", "operator.admin", null, null, false),
+        [Method.Method_memory_get] = new("core", "operator.read", null, null, false),
+        [Method.Method_memory_intents_arm] = new("core", "operator.write", null, null, false),
+        [Method.Method_memory_intents_cancel] = new("core", "operator.write", null, null, false),
+        [Method.Method_memory_list] = new("planned", null, null, null, false),
+        [Method.Method_memory_put] = new("planned", null, null, null, false),
+        [Method.Method_memory_search] = new("core", "operator.read", null, null, false),
+        [Method.Method_memory_status] = new("core", "operator.read", null, null, false),
         [Method.Method_models_authLogout] = new("core", "operator.admin", null, null, false),
         [Method.Method_models_authStatus] = new("core", "operator.read", null, null, false),
         [Method.Method_models_list] = new("core", "operator.read", null, null, false),
@@ -418,6 +515,11 @@ internal static class DesktopContract
         [Method.Method_secrets_store_list] = new("core", "operator.admin", null, null, false),
         [Method.Method_secrets_store_set] = new("core", "operator.admin", null, null, false),
         [Method.Method_sessions_create] = new("core", "operator.admin", null, null, false),
+        [Method.Method_sessions_files_get] = new("core", "operator.read", null, null, false),
+        [Method.Method_sessions_files_list] = new("core", "operator.read", null, null, false),
+        [Method.Method_sessions_files_preview] = new("core", "operator.read", null, null, false),
+        [Method.Method_sessions_files_preview_release] = new("core", "operator.read", null, null, false),
+        [Method.Method_sessions_files_reveal] = new("core", "operator.admin", null, null, false),
         [Method.Method_sessions_list] = new("core", "operator.read", "SessionsList", "SessionsListResult", false),
         [Method.Method_sessions_patch] = new("core", "operator.admin", null, null, false),
         [Method.Method_sessions_send] = new("core", "operator.write", null, null, false),
@@ -439,6 +541,15 @@ internal static class DesktopContract
         [Method.Method_skills_upload_chunk] = new("core", "operator.admin", null, null, false),
         [Method.Method_skills_upload_commit] = new("core", "operator.admin", null, null, false),
         [Method.Method_status] = new("core", "operator.read", null, null, false),
+        [Method.Method_talk_catalog] = new("core", "operator.read", null, null, false),
+        [Method.Method_talk_config] = new("core", "operator.admin", null, null, false),
+        [Method.Method_talk_session_appendAudio] = new("core", "operator.write", null, null, false),
+        [Method.Method_talk_session_cancelOutput] = new("core", "operator.write", null, null, false),
+        [Method.Method_talk_session_close] = new("core", "operator.write", null, null, false),
+        [Method.Method_talk_session_create] = new("core", "operator.write", null, null, false),
+        [Method.Method_talk_session_endTurn] = new("core", "operator.write", null, null, false),
+        [Method.Method_talk_session_startTurn] = new("core", "operator.write", null, null, false),
+        [Method.Method_talk_speak] = new("core", "operator.write", null, null, false),
         [Method.Method_taskSuggestions_accept] = new("core", "operator.admin", null, null, false),
         [Method.Method_taskSuggestions_dismiss] = new("core", "operator.write", null, null, false),
         [Method.Method_taskSuggestions_list] = new("core", "operator.read", null, null, false),
@@ -452,20 +563,38 @@ internal static class DesktopContract
         [Method.Method_tasks_retry] = new("core", "operator.write", null, null, false),
         [Method.Method_tasks_trace] = new("core", "operator.read", null, null, false),
         [Method.Method_tasks_update] = new("core", "operator.write", "TasksUpdateParams", "TasksUpdateResult", true),
+        [Method.Method_terminal_attach] = new("core", "operator.admin", null, null, false),
+        [Method.Method_terminal_close] = new("core", "operator.admin", null, null, false),
+        [Method.Method_terminal_input] = new("core", "operator.admin", null, null, false),
+        [Method.Method_terminal_list] = new("core", "operator.admin", null, null, false),
+        [Method.Method_terminal_open] = new("core", "operator.admin", null, null, false),
+        [Method.Method_terminal_resize] = new("core", "operator.admin", null, null, false),
+        [Method.Method_terminal_upload] = new("core", "operator.admin", null, null, false),
         [Method.Method_usage_cost] = new("core", "operator.read", null, null, false),
         [Method.Method_usage_status] = new("core", "operator.read", null, null, false),
         [Method.Method_users_list] = new("core", "operator.read", null, null, false),
         [Method.Method_users_self] = new("core", "operator.read", null, null, false),
         [Method.Method_users_setRole] = new("core", "operator.admin", null, null, false),
+        [Method.Method_wake] = new("core", "operator.write", null, null, false),
         [Method.Method_whatsappweb_auth_pair_code] = new("extension", "operator.admin", null, null, false),
         [Method.Method_whatsappweb_auth_qr] = new("extension", "operator.admin", null, null, false),
         [Method.Method_whatsappweb_auth_status] = new("extension", "operator.admin", null, null, false),
         [Method.Method_whatsappweb_logout] = new("extension", "operator.admin", null, null, false),
+        [Method.Method_worktrees_branches] = new("core", "operator.write", null, null, false),
+        [Method.Method_worktrees_create] = new("core", "operator.admin", null, null, false),
+        [Method.Method_worktrees_diff] = new("core", "operator.read", "WorktreesDiffParams", "WorktreesDiffResult", true),
+        [Method.Method_worktrees_gc] = new("core", "operator.admin", null, null, false),
+        [Method.Method_worktrees_list] = new("core", "operator.read", null, null, false),
+        [Method.Method_worktrees_remove] = new("core", "operator.admin", null, null, false),
+        [Method.Method_worktrees_restore] = new("core", "operator.admin", null, null, false),
+        [Method.Method_worktrees_status] = new("core", "operator.read", "WorktreesStatusParams", "WorktreesStatusResult", true),
     });
 
     internal static readonly IReadOnlyDictionary<string, EventRule> Events = Freeze(new Dictionary<string, EventRule>
     {
         [Event.Event_board_changed] = new("core", null),
+        [Event.Event_canvas_deleted] = new("planned", null),
+        [Event.Event_canvas_update] = new("core", null),
         [Event.Event_channel_pairing_requested] = new("core", null),
         [Event.Event_channel_pairing_resolved] = new("core", null),
         [Event.Event_channels_status_changed] = new("core", "ChannelsStatusChanged"),
@@ -477,6 +606,7 @@ internal static class DesktopContract
         [Event.Event_exec_approval_requested] = new("core", "ApprovalRequested"),
         [Event.Event_exec_approval_resolved] = new("core", "ApprovalResolved"),
         [Event.Event_health] = new("core", null),
+        [Event.Event_mcp_app_viewCreated] = new("core", null),
         [Event.Event_mcp_lifecycle] = new("core", null),
         [Event.Event_node_pair_requested] = new("core", null),
         [Event.Event_node_pair_resolved] = new("core", null),
@@ -491,6 +621,8 @@ internal static class DesktopContract
         [Event.Event_shutdown] = new("core", null),
         [Event.Event_task] = new("core", null),
         [Event.Event_task_suggestion] = new("core", null),
+        [Event.Event_terminal_data] = new("core", null),
+        [Event.Event_terminal_exit] = new("core", null),
         [Event.Event_thinking_delta] = new("core", null),
         [Event.Event_tool_error] = new("core", null),
         [Event.Event_tool_progress] = new("core", null),
@@ -547,6 +679,10 @@ internal static class DesktopContract
         ["SessionsListResult"] = "{\"type\":\"object\",\"properties\":{\"sessions\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"cachePolicy\":{\"$ref\":\"#/$defs/ChatCachePolicy\"},\"key\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"key\"]}}},\"required\":[\"sessions\"]}",
         ["TasksUpdateParams"] = "{\"type\":\"object\",\"required\":[\"task_id\",\"expected_revision\",\"changes\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"expected_revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"changes\":{\"type\":\"object\",\"minProperties\":1,\"additionalProperties\":false,\"properties\":{\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512,\"pattern\":\"\\\\S\"},\"instructions\":{\"type\":\"string\",\"maxLength\":16384,\"pattern\":\"\\\\S\"},\"priority\":{\"enum\":[\"high\",\"medium\",\"low\"]},\"assigned_agent\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"pattern\":\"\\\\S\"},\"dependencies\":{\"type\":\"array\",\"maxItems\":64,\"uniqueItems\":true,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"}}}}},\"additionalProperties\":false}",
         ["TasksUpdateResult"] = "{\"type\":\"object\",\"required\":[\"task\"],\"properties\":{\"task\":{\"type\":\"object\",\"required\":[\"task_id\",\"title\",\"status\",\"revision\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991}}}},\"additionalProperties\":false}",
+        ["WorktreesDiffParams"] = "{\"type\":\"object\",\"required\":[\"id\"],\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"base\":{\"type\":\"string\",\"maxLength\":256},\"paths\":{\"type\":\"array\",\"maxItems\":64,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4096}},\"cursor\":{\"type\":\"string\",\"maxLength\":8192}}}",
+        ["WorktreesDiffResult"] = "{\"type\":\"object\",\"required\":[\"base\",\"files\",\"truncated\"],\"additionalProperties\":false,\"properties\":{\"base\":{\"type\":\"string\"},\"cursor\":{\"type\":\"string\",\"maxLength\":8192},\"truncated\":{\"type\":\"boolean\"},\"files\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"object\",\"required\":[\"path\",\"binary\",\"truncated\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"binary\":{\"type\":\"boolean\"},\"patch\":{\"type\":\"string\",\"maxLength\":32768},\"truncated\":{\"type\":\"boolean\"}}}}}}",
+        ["WorktreesStatusParams"] = "{\"type\":\"object\",\"required\":[\"id\"],\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128}}}",
+        ["WorktreesStatusResult"] = "{\"type\":\"object\",\"required\":[\"branch\",\"upstream\",\"ahead\",\"behind\",\"files\"],\"additionalProperties\":false,\"properties\":{\"branch\":{\"type\":\"string\"},\"upstream\":{\"type\":\"string\"},\"ahead\":{\"type\":\"integer\",\"minimum\":0},\"behind\":{\"type\":\"integer\",\"minimum\":0},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"path\",\"index\",\"worktree\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"index\":{\"type\":\"string\",\"maxLength\":1},\"worktree\":{\"type\":\"string\",\"maxLength\":1},\"unmerged\":{\"type\":\"boolean\"}}}}}}",
     });
 
     internal static readonly IReadOnlyDictionary<string, FeatureRule> Features = Freeze(new Dictionary<string, FeatureRule>
@@ -578,8 +714,17 @@ internal static class DesktopContract
         [Feature.Feature_board_edit] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_board_update), List(Event.Event_board_changed), List("operator.write"),
             NoExceptions),
+        [Feature.Feature_board_frame] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
+            List(Method.Method_board_action, Method.Method_board_data_read, Method.Method_board_event, Method.Method_board_prompt_authorize), List(), List("operator.read", "operator.write"),
+            NoExceptions),
         [Feature.Feature_board_read] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_board_get), List(Event.Event_board_changed), List("operator.read"),
+            NoExceptions),
+        [Feature.Feature_canvas_delete_refresh] = new(Route.Route_library, "operator", "online", "planned", null,
+            List(Method.Method_canvas_get), List(Event.Event_canvas_deleted), List("operator.read"),
+            NoExceptions),
+        [Feature.Feature_canvas_read] = new(Route.Route_library, "operator", "online", "unqualified", null,
+            List(Method.Method_canvas_get, Method.Method_canvas_list), List(Event.Event_canvas_update), List("operator.read"),
             NoExceptions),
         [Feature.Feature_capability_report] = new(Route.Route_diagnostics, "operator", "online", "unqualified", null,
             List(Method.Method_diagnostics_capabilities, Method.Method_events_list), List(), List("operator.read"),
@@ -650,6 +795,12 @@ internal static class DesktopContract
         [Feature.Feature_legacy_composer] = new(Route.Route_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
             List(Method.Method_agent, Method.Method_events_subscribe), List(Event.Event_chat), List("operator.read", "operator.write"),
             NoExceptions),
+        [Feature.Feature_mcp_app_interactive] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
+            List(Method.Method_mcp_app_callTool, Method.Method_mcp_app_updateModelContext), List(), List("operator.write"),
+            NoExceptions),
+        [Feature.Feature_mcp_app_read] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
+            List(Method.Method_mcp_app_view, Method.Method_mcp_app_listTools, Method.Method_mcp_app_listResources, Method.Method_mcp_app_listResourceTemplates, Method.Method_mcp_app_readResource), List(Event.Event_mcp_app_viewCreated), List("operator.read"),
+            NoExceptions),
         [Feature.Feature_mcp_edit] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
             List(Method.Method_mcp_put, Method.Method_mcp_reconnect, Method.Method_mcp_remove, Method.Method_mcp_test), List(Event.Event_mcp_lifecycle), List("operator.admin", "operator.read"),
             NoExceptions),
@@ -658,6 +809,21 @@ internal static class DesktopContract
             NoExceptions),
         [Feature.Feature_mcp_read] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
             List(Method.Method_mcp_authStatus, Method.Method_mcp_get, Method.Method_mcp_list), List(), List("operator.read"),
+            NoExceptions),
+        [Feature.Feature_memory_browse] = new(Route.Route_library, "operator", "online", "planned", null,
+            List(Method.Method_memory_list), List(), List(),
+            NoExceptions),
+        [Feature.Feature_memory_forget] = new(Route.Route_library, "operator", "online", "unqualified", null,
+            List(Method.Method_memory_forget), List(), List("operator.admin"),
+            NoExceptions),
+        [Feature.Feature_memory_search] = new(Route.Route_library, "operator", "online", "unqualified", null,
+            List(Method.Method_memory_get, Method.Method_memory_search, Method.Method_memory_status), List(), List("operator.read"),
+            NoExceptions),
+        [Feature.Feature_memory_standing_intents] = new(Route.Route_library, "operator", "online", "unqualified", null,
+            List(Method.Method_memory_intents_arm, Method.Method_memory_intents_cancel), List(), List("operator.write"),
+            NoExceptions),
+        [Feature.Feature_memory_write] = new(Route.Route_library, "operator", "online", "planned", null,
+            List(Method.Method_memory_put), List(), List(),
             NoExceptions),
         [Feature.Feature_model_actions] = new(Route.Route_settings, "operator", "online", "unqualified", null,
             List(Method.Method_models_authLogout, Method.Method_models_probe), List(), List("operator.admin", "operator.read"),
@@ -731,6 +897,12 @@ internal static class DesktopContract
         [Feature.Feature_session_controls] = new(Route.Route_chat, "operator", "online", "unqualified", null,
             List(Method.Method_agents_list, Method.Method_models_list, Method.Method_sessions_create, Method.Method_sessions_patch), List(), List("operator.admin", "operator.read"),
             NoExceptions),
+        [Feature.Feature_session_files] = new(Route.Route_workspace, "operator", "online", "unqualified", null,
+            List(Method.Method_sessions_files_list, Method.Method_sessions_files_get, Method.Method_sessions_files_preview, Method.Method_sessions_files_preview_release), List(), List("operator.read"),
+            NoExceptions),
+        [Feature.Feature_session_files_reveal] = new(Route.Route_workspace, "operator", "online", "unqualified", null,
+            List(Method.Method_sessions_files_reveal), List(), List("operator.admin"),
+            NoExceptions),
         [Feature.Feature_sessions] = new(Route.Route_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
             List(Method.Method_sessions_list), List(Event.Event_sessions_changed), List("operator.read"),
             NoExceptions),
@@ -751,6 +923,12 @@ internal static class DesktopContract
             NoExceptions),
         [Feature.Feature_subagent_recovery] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_tasks_dismiss, Method.Method_tasks_retry), List(Event.Event_task), List("operator.write"),
+            NoExceptions),
+        [Feature.Feature_talk_relay] = new(Route.Route_chat, "operator", "online", "unqualified", null,
+            List(Method.Method_talk_catalog, Method.Method_talk_config, Method.Method_talk_session_create, Method.Method_talk_session_appendAudio, Method.Method_talk_session_startTurn, Method.Method_talk_session_endTurn, Method.Method_talk_session_cancelOutput, Method.Method_talk_session_close), List(), List("operator.admin", "operator.read", "operator.write"),
+            NoExceptions),
+        [Feature.Feature_talk_speak] = new(Route.Route_chat, "operator", "online", "unqualified", null,
+            List(Method.Method_talk_speak), List(), List("operator.write"),
             NoExceptions),
         [Feature.Feature_targeted_steering] = new(Route.Route_chat, "operator", "online", "unqualified", null,
             List(Method.Method_chat_steerNow, Method.Method_sessions_steerActive, Method.Method_sessions_steerTarget), List(), List("operator.write"),
@@ -773,6 +951,9 @@ internal static class DesktopContract
         [Feature.Feature_task_suggestions] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_taskSuggestions_accept, Method.Method_taskSuggestions_dismiss, Method.Method_taskSuggestions_list), List(Event.Event_task_suggestion), List("operator.admin", "operator.read", "operator.write"),
             NoExceptions),
+        [Feature.Feature_terminal_native] = new(Route.Route_workspace, "operator", "online", "unqualified", null,
+            List(Method.Method_terminal_open, Method.Method_terminal_attach, Method.Method_terminal_list, Method.Method_terminal_input, Method.Method_terminal_resize, Method.Method_terminal_close, Method.Method_terminal_upload), List(Event.Event_terminal_data, Event.Event_terminal_exit), List("operator.admin"),
+            NoExceptions),
         [Feature.Feature_tool_activity] = new(Route.Route_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
             List(Method.Method_events_subscribe), List(Event.Event_tool_error, Event.Event_tool_progress, Event.Event_tool_result, Event.Event_tool_start), List("operator.read"),
             NoExceptions),
@@ -791,8 +972,20 @@ internal static class DesktopContract
         [Feature.Feature_user_roles] = new(Route.Route_settings, "operator", "online", "unqualified", null,
             List(Method.Method_users_list, Method.Method_users_setRole), List(), List("operator.admin", "operator.read"),
             NoExceptions),
+        [Feature.Feature_wake_word] = new(Route.Route_chat, "operator", "online", "unqualified", null,
+            List(Method.Method_wake), List(), List("operator.write"),
+            NoExceptions),
         [Feature.Feature_whatsapp_link] = new(Route.Route_connections, "operator", "online", "unqualified", null,
             List(Method.Method_whatsappweb_auth_pair_code, Method.Method_whatsappweb_auth_qr, Method.Method_whatsappweb_auth_status, Method.Method_whatsappweb_logout), List(), List("operator.admin"),
+            NoExceptions),
+        [Feature.Feature_worktree_list] = new(Route.Route_workspace, "operator", "online", "unqualified", null,
+            List(Method.Method_worktrees_list), List(), List("operator.read"),
+            NoExceptions),
+        [Feature.Feature_worktree_manage] = new(Route.Route_workspace, "operator", "online", "unqualified", null,
+            List(Method.Method_worktrees_branches, Method.Method_worktrees_create, Method.Method_worktrees_remove, Method.Method_worktrees_restore, Method.Method_worktrees_gc), List(), List("operator.admin", "operator.write"),
+            NoExceptions),
+        [Feature.Feature_worktree_review] = new(Route.Route_workspace, "operator", "online", "unqualified", null,
+            List(Method.Method_worktrees_status, Method.Method_worktrees_diff), List(), List("operator.read"),
             NoExceptions),
     });
 

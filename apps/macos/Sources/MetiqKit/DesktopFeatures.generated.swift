@@ -13,6 +13,7 @@ public enum DesktopContract {
         case route_connections = "connections"
         case route_settings = "settings"
         case route_diagnostics = "diagnostics"
+        case route_workspace = "workspace"
     }
     public enum Feature: String, CaseIterable, Sendable {
         case feature_agent_files_read = "agent-files-read"
@@ -24,7 +25,10 @@ public enum DesktopContract {
         case feature_artifact_library = "artifact-library"
         case feature_attachments = "attachments"
         case feature_board_edit = "board-edit"
+        case feature_board_frame = "board-frame"
         case feature_board_read = "board-read"
+        case feature_canvas_delete_refresh = "canvas-delete-refresh"
+        case feature_canvas_read = "canvas-read"
         case feature_capability_report = "capability-report"
         case feature_channels_control = "channels-control"
         case feature_channels_live_status = "channels-live-status"
@@ -48,9 +52,16 @@ public enum DesktopContract {
         case feature_gateway_wss = "gateway-wss"
         case feature_history = "history"
         case feature_legacy_composer = "legacy-composer"
+        case feature_mcp_app_interactive = "mcp-app-interactive"
+        case feature_mcp_app_read = "mcp-app-read"
         case feature_mcp_edit = "mcp-edit"
         case feature_mcp_oauth = "mcp-oauth"
         case feature_mcp_read = "mcp-read"
+        case feature_memory_browse = "memory-browse"
+        case feature_memory_forget = "memory-forget"
+        case feature_memory_search = "memory-search"
+        case feature_memory_standing_intents = "memory-standing-intents"
+        case feature_memory_write = "memory-write"
         case feature_model_actions = "model-actions"
         case feature_model_catalog = "model-catalog"
         case feature_node_management = "node-management"
@@ -75,6 +86,8 @@ public enum DesktopContract {
         case feature_saved_history = "saved-history"
         case feature_sender_pairing = "sender-pairing"
         case feature_session_controls = "session-controls"
+        case feature_session_files = "session-files"
+        case feature_session_files_reveal = "session-files-reveal"
         case feature_sessions = "sessions"
         case feature_skills_edit = "skills-edit"
         case feature_skills_read = "skills-read"
@@ -82,6 +95,8 @@ public enum DesktopContract {
         case feature_status_item = "status-item"
         case feature_stop = "stop"
         case feature_subagent_recovery = "subagent-recovery"
+        case feature_talk_relay = "talk-relay"
+        case feature_talk_speak = "talk-speak"
         case feature_targeted_steering = "targeted-steering"
         case feature_task_actions = "task-actions"
         case feature_task_diagnostics = "task-diagnostics"
@@ -89,13 +104,18 @@ public enum DesktopContract {
         case feature_task_order = "task-order"
         case feature_task_read = "task-read"
         case feature_task_suggestions = "task-suggestions"
+        case feature_terminal_native = "terminal-native"
         case feature_tool_activity = "tool-activity"
         case feature_typed_settings_edit = "typed-settings-edit"
         case feature_typed_settings_read = "typed-settings-read"
         case feature_usage = "usage"
         case feature_user_badge = "user-badge"
         case feature_user_roles = "user-roles"
+        case feature_wake_word = "wake-word"
         case feature_whatsapp_link = "whatsapp-link"
+        case feature_worktree_list = "worktree-list"
+        case feature_worktree_manage = "worktree-manage"
+        case feature_worktree_review = "worktree-review"
     }
     public enum Method: String, Sendable {
         case method_agent = "agent"
@@ -111,8 +131,14 @@ public enum DesktopContract {
         case method_artifacts_download = "artifacts.download"
         case method_artifacts_get = "artifacts.get"
         case method_artifacts_list = "artifacts.list"
+        case method_board_action = "board.action"
+        case method_board_data_read = "board.data.read"
+        case method_board_event = "board.event"
         case method_board_get = "board.get"
+        case method_board_prompt_authorize = "board.prompt.authorize"
         case method_board_update = "board.update"
+        case method_canvas_get = "canvas.get"
+        case method_canvas_list = "canvas.list"
         case method_channels_join = "channels.join"
         case method_channels_leave = "channels.leave"
         case method_channels_list = "channels.list"
@@ -164,6 +190,13 @@ public enum DesktopContract {
         case method_gateway_restart_preflight = "gateway.restart.preflight"
         case method_gateway_restart_request = "gateway.restart.request"
         case method_health = "health"
+        case method_mcp_app_callTool = "mcp.app.callTool"
+        case method_mcp_app_listResourceTemplates = "mcp.app.listResourceTemplates"
+        case method_mcp_app_listResources = "mcp.app.listResources"
+        case method_mcp_app_listTools = "mcp.app.listTools"
+        case method_mcp_app_readResource = "mcp.app.readResource"
+        case method_mcp_app_updateModelContext = "mcp.app.updateModelContext"
+        case method_mcp_app_view = "mcp.app.view"
         case method_mcp_auth_clear = "mcp.auth.clear"
         case method_mcp_auth_refresh = "mcp.auth.refresh"
         case method_mcp_auth_start = "mcp.auth.start"
@@ -174,6 +207,14 @@ public enum DesktopContract {
         case method_mcp_reconnect = "mcp.reconnect"
         case method_mcp_remove = "mcp.remove"
         case method_mcp_test = "mcp.test"
+        case method_memory_forget = "memory.forget"
+        case method_memory_get = "memory.get"
+        case method_memory_intents_arm = "memory.intents.arm"
+        case method_memory_intents_cancel = "memory.intents.cancel"
+        case method_memory_list = "memory.list"
+        case method_memory_put = "memory.put"
+        case method_memory_search = "memory.search"
+        case method_memory_status = "memory.status"
         case method_models_authLogout = "models.authLogout"
         case method_models_authStatus = "models.authStatus"
         case method_models_list = "models.list"
@@ -206,6 +247,11 @@ public enum DesktopContract {
         case method_secrets_store_list = "secrets.store.list"
         case method_secrets_store_set = "secrets.store.set"
         case method_sessions_create = "sessions.create"
+        case method_sessions_files_get = "sessions.files.get"
+        case method_sessions_files_list = "sessions.files.list"
+        case method_sessions_files_preview = "sessions.files.preview"
+        case method_sessions_files_preview_release = "sessions.files.preview.release"
+        case method_sessions_files_reveal = "sessions.files.reveal"
         case method_sessions_list = "sessions.list"
         case method_sessions_patch = "sessions.patch"
         case method_sessions_send = "sessions.send"
@@ -227,6 +273,15 @@ public enum DesktopContract {
         case method_skills_upload_chunk = "skills.upload.chunk"
         case method_skills_upload_commit = "skills.upload.commit"
         case method_status = "status"
+        case method_talk_catalog = "talk.catalog"
+        case method_talk_config = "talk.config"
+        case method_talk_session_appendAudio = "talk.session.appendAudio"
+        case method_talk_session_cancelOutput = "talk.session.cancelOutput"
+        case method_talk_session_close = "talk.session.close"
+        case method_talk_session_create = "talk.session.create"
+        case method_talk_session_endTurn = "talk.session.endTurn"
+        case method_talk_session_startTurn = "talk.session.startTurn"
+        case method_talk_speak = "talk.speak"
         case method_taskSuggestions_accept = "taskSuggestions.accept"
         case method_taskSuggestions_dismiss = "taskSuggestions.dismiss"
         case method_taskSuggestions_list = "taskSuggestions.list"
@@ -240,18 +295,36 @@ public enum DesktopContract {
         case method_tasks_retry = "tasks.retry"
         case method_tasks_trace = "tasks.trace"
         case method_tasks_update = "tasks.update"
+        case method_terminal_attach = "terminal.attach"
+        case method_terminal_close = "terminal.close"
+        case method_terminal_input = "terminal.input"
+        case method_terminal_list = "terminal.list"
+        case method_terminal_open = "terminal.open"
+        case method_terminal_resize = "terminal.resize"
+        case method_terminal_upload = "terminal.upload"
         case method_usage_cost = "usage.cost"
         case method_usage_status = "usage.status"
         case method_users_list = "users.list"
         case method_users_self = "users.self"
         case method_users_setRole = "users.setRole"
+        case method_wake = "wake"
         case method_whatsappweb_auth_pair_code = "whatsappweb.auth_pair_code"
         case method_whatsappweb_auth_qr = "whatsappweb.auth_qr"
         case method_whatsappweb_auth_status = "whatsappweb.auth_status"
         case method_whatsappweb_logout = "whatsappweb.logout"
+        case method_worktrees_branches = "worktrees.branches"
+        case method_worktrees_create = "worktrees.create"
+        case method_worktrees_diff = "worktrees.diff"
+        case method_worktrees_gc = "worktrees.gc"
+        case method_worktrees_list = "worktrees.list"
+        case method_worktrees_remove = "worktrees.remove"
+        case method_worktrees_restore = "worktrees.restore"
+        case method_worktrees_status = "worktrees.status"
     }
     public enum Event: String, Sendable {
         case event_board_changed = "board.changed"
+        case event_canvas_deleted = "canvas.deleted"
+        case event_canvas_update = "canvas.update"
         case event_channel_pairing_requested = "channel.pairing.requested"
         case event_channel_pairing_resolved = "channel.pairing.resolved"
         case event_channels_status_changed = "channels.status.changed"
@@ -263,6 +336,7 @@ public enum DesktopContract {
         case event_exec_approval_requested = "exec.approval.requested"
         case event_exec_approval_resolved = "exec.approval.resolved"
         case event_health = "health"
+        case event_mcp_app_viewCreated = "mcp.app.viewCreated"
         case event_mcp_lifecycle = "mcp.lifecycle"
         case event_node_pair_requested = "node.pair.requested"
         case event_node_pair_resolved = "node.pair.resolved"
@@ -277,6 +351,8 @@ public enum DesktopContract {
         case event_shutdown = "shutdown"
         case event_task = "task"
         case event_task_suggestion = "task.suggestion"
+        case event_terminal_data = "terminal.data"
+        case event_terminal_exit = "terminal.exit"
         case event_thinking_delta = "thinking.delta"
         case event_tool_error = "tool.error"
         case event_tool_progress = "tool.progress"
@@ -317,8 +393,14 @@ public enum DesktopContract {
         .method_artifacts_download: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_artifacts_get: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_artifacts_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_board_action: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_board_data_read: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_board_event: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_board_get: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_board_prompt_authorize: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_board_update: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_canvas_get: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_canvas_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_channels_join: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_channels_leave: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_channels_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -370,6 +452,13 @@ public enum DesktopContract {
         .method_gateway_restart_preflight: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_gateway_restart_request: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_health: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_mcp_app_callTool: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_mcp_app_listResourceTemplates: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_mcp_app_listResources: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_mcp_app_listTools: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_mcp_app_readResource: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_mcp_app_updateModelContext: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_mcp_app_view: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_auth_clear: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_auth_refresh: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_auth_start: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -380,6 +469,14 @@ public enum DesktopContract {
         .method_mcp_reconnect: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_remove: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_test: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_memory_forget: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_memory_get: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_memory_intents_arm: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_memory_intents_cancel: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_memory_list: .init(registration: "planned", scope: nil, requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_memory_put: .init(registration: "planned", scope: nil, requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_memory_search: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_memory_status: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_models_authLogout: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_models_authStatus: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_models_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -412,6 +509,11 @@ public enum DesktopContract {
         .method_secrets_store_list: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_secrets_store_set: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_sessions_create: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_sessions_files_get: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_sessions_files_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_sessions_files_preview: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_sessions_files_preview_release: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_sessions_files_reveal: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_sessions_list: .init(registration: "core", scope: "operator.read", requestDef: "SessionsList", resultDef: "SessionsListResult", paramsRequired: false),
         .method_sessions_patch: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_sessions_send: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -433,6 +535,15 @@ public enum DesktopContract {
         .method_skills_upload_chunk: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_skills_upload_commit: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_status: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_talk_catalog: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_talk_config: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_talk_session_appendAudio: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_talk_session_cancelOutput: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_talk_session_close: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_talk_session_create: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_talk_session_endTurn: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_talk_session_startTurn: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_talk_speak: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_taskSuggestions_accept: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_taskSuggestions_dismiss: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_taskSuggestions_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -446,18 +557,36 @@ public enum DesktopContract {
         .method_tasks_retry: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_tasks_trace: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_tasks_update: .init(registration: "core", scope: "operator.write", requestDef: "TasksUpdateParams", resultDef: "TasksUpdateResult", paramsRequired: true),
+        .method_terminal_attach: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_terminal_close: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_terminal_input: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_terminal_list: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_terminal_open: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_terminal_resize: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_terminal_upload: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_usage_cost: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_usage_status: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_users_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_users_self: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_users_setRole: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_wake: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_whatsappweb_auth_pair_code: .init(registration: "extension", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_whatsappweb_auth_qr: .init(registration: "extension", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_whatsappweb_auth_status: .init(registration: "extension", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_whatsappweb_logout: .init(registration: "extension", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_worktrees_branches: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_worktrees_create: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_worktrees_diff: .init(registration: "core", scope: "operator.read", requestDef: "WorktreesDiffParams", resultDef: "WorktreesDiffResult", paramsRequired: true),
+        .method_worktrees_gc: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_worktrees_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_worktrees_remove: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_worktrees_restore: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_worktrees_status: .init(registration: "core", scope: "operator.read", requestDef: "WorktreesStatusParams", resultDef: "WorktreesStatusResult", paramsRequired: true),
     ]
     public static let events: [Event: EventRule] = [
         .event_board_changed: .init(registration: "core", payloadDef: nil),
+        .event_canvas_deleted: .init(registration: "planned", payloadDef: nil),
+        .event_canvas_update: .init(registration: "core", payloadDef: nil),
         .event_channel_pairing_requested: .init(registration: "core", payloadDef: nil),
         .event_channel_pairing_resolved: .init(registration: "core", payloadDef: nil),
         .event_channels_status_changed: .init(registration: "core", payloadDef: "ChannelsStatusChanged"),
@@ -469,6 +598,7 @@ public enum DesktopContract {
         .event_exec_approval_requested: .init(registration: "core", payloadDef: "ApprovalRequested"),
         .event_exec_approval_resolved: .init(registration: "core", payloadDef: "ApprovalResolved"),
         .event_health: .init(registration: "core", payloadDef: nil),
+        .event_mcp_app_viewCreated: .init(registration: "core", payloadDef: nil),
         .event_mcp_lifecycle: .init(registration: "core", payloadDef: nil),
         .event_node_pair_requested: .init(registration: "core", payloadDef: nil),
         .event_node_pair_resolved: .init(registration: "core", payloadDef: nil),
@@ -483,6 +613,8 @@ public enum DesktopContract {
         .event_shutdown: .init(registration: "core", payloadDef: nil),
         .event_task: .init(registration: "core", payloadDef: nil),
         .event_task_suggestion: .init(registration: "core", payloadDef: nil),
+        .event_terminal_data: .init(registration: "core", payloadDef: nil),
+        .event_terminal_exit: .init(registration: "core", payloadDef: nil),
         .event_thinking_delta: .init(registration: "core", payloadDef: nil),
         .event_tool_error: .init(registration: "core", payloadDef: nil),
         .event_tool_progress: .init(registration: "core", payloadDef: nil),
@@ -537,6 +669,10 @@ public enum DesktopContract {
         "SessionsListResult": "{\"type\":\"object\",\"properties\":{\"sessions\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"cachePolicy\":{\"$ref\":\"#/$defs/ChatCachePolicy\"},\"key\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"key\"]}}},\"required\":[\"sessions\"]}",
         "TasksUpdateParams": "{\"type\":\"object\",\"required\":[\"task_id\",\"expected_revision\",\"changes\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"expected_revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"changes\":{\"type\":\"object\",\"minProperties\":1,\"additionalProperties\":false,\"properties\":{\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512,\"pattern\":\"\\\\S\"},\"instructions\":{\"type\":\"string\",\"maxLength\":16384,\"pattern\":\"\\\\S\"},\"priority\":{\"enum\":[\"high\",\"medium\",\"low\"]},\"assigned_agent\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"pattern\":\"\\\\S\"},\"dependencies\":{\"type\":\"array\",\"maxItems\":64,\"uniqueItems\":true,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"}}}}},\"additionalProperties\":false}",
         "TasksUpdateResult": "{\"type\":\"object\",\"required\":[\"task\"],\"properties\":{\"task\":{\"type\":\"object\",\"required\":[\"task_id\",\"title\",\"status\",\"revision\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991}}}},\"additionalProperties\":false}",
+        "WorktreesDiffParams": "{\"type\":\"object\",\"required\":[\"id\"],\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"base\":{\"type\":\"string\",\"maxLength\":256},\"paths\":{\"type\":\"array\",\"maxItems\":64,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4096}},\"cursor\":{\"type\":\"string\",\"maxLength\":8192}}}",
+        "WorktreesDiffResult": "{\"type\":\"object\",\"required\":[\"base\",\"files\",\"truncated\"],\"additionalProperties\":false,\"properties\":{\"base\":{\"type\":\"string\"},\"cursor\":{\"type\":\"string\",\"maxLength\":8192},\"truncated\":{\"type\":\"boolean\"},\"files\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"object\",\"required\":[\"path\",\"binary\",\"truncated\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"binary\":{\"type\":\"boolean\"},\"patch\":{\"type\":\"string\",\"maxLength\":32768},\"truncated\":{\"type\":\"boolean\"}}}}}}",
+        "WorktreesStatusParams": "{\"type\":\"object\",\"required\":[\"id\"],\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128}}}",
+        "WorktreesStatusResult": "{\"type\":\"object\",\"required\":[\"branch\",\"upstream\",\"ahead\",\"behind\",\"files\"],\"additionalProperties\":false,\"properties\":{\"branch\":{\"type\":\"string\"},\"upstream\":{\"type\":\"string\"},\"ahead\":{\"type\":\"integer\",\"minimum\":0},\"behind\":{\"type\":\"integer\",\"minimum\":0},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"path\",\"index\",\"worktree\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"index\":{\"type\":\"string\",\"maxLength\":1},\"worktree\":{\"type\":\"string\",\"maxLength\":1},\"unmerged\":{\"type\":\"boolean\"}}}}}}",
     ]
     public static let features: [Feature: FeatureRule] = [
         .feature_agent_files_read: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
@@ -566,8 +702,17 @@ public enum DesktopContract {
         .feature_board_edit: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_board_update, ], events: [.event_board_changed, ], allScopes: ["operator.write", ],
             platformExceptions: [:]),
+        .feature_board_frame: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_board_action, .method_board_data_read, .method_board_event, .method_board_prompt_authorize, ], events: [], allScopes: ["operator.read", "operator.write", ],
+            platformExceptions: [:]),
         .feature_board_read: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_board_get, ], events: [.event_board_changed, ], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
+        .feature_canvas_delete_refresh: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "planned", minimumDaemonBuild: nil,
+            methods: [.method_canvas_get, ], events: [.event_canvas_deleted, ], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
+        .feature_canvas_read: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_canvas_get, .method_canvas_list, ], events: [.event_canvas_update, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_capability_report: .init(route: .route_diagnostics, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_diagnostics_capabilities, .method_events_list, ], events: [], allScopes: ["operator.read", ],
@@ -638,6 +783,12 @@ public enum DesktopContract {
         .feature_legacy_composer: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "baseline", minimumDaemonBuild: "v0.1.0-alpha.11",
             methods: [.method_agent, .method_events_subscribe, ], events: [.event_chat, ], allScopes: ["operator.read", "operator.write", ],
             platformExceptions: [:]),
+        .feature_mcp_app_interactive: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_mcp_app_callTool, .method_mcp_app_updateModelContext, ], events: [], allScopes: ["operator.write", ],
+            platformExceptions: [:]),
+        .feature_mcp_app_read: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_mcp_app_view, .method_mcp_app_listTools, .method_mcp_app_listResources, .method_mcp_app_listResourceTemplates, .method_mcp_app_readResource, ], events: [.event_mcp_app_viewCreated, ], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
         .feature_mcp_edit: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_mcp_put, .method_mcp_reconnect, .method_mcp_remove, .method_mcp_test, ], events: [.event_mcp_lifecycle, ], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
@@ -646,6 +797,21 @@ public enum DesktopContract {
             platformExceptions: [:]),
         .feature_mcp_read: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_mcp_authStatus, .method_mcp_get, .method_mcp_list, ], events: [], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
+        .feature_memory_browse: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "planned", minimumDaemonBuild: nil,
+            methods: [.method_memory_list, ], events: [], allScopes: [],
+            platformExceptions: [:]),
+        .feature_memory_forget: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_memory_forget, ], events: [], allScopes: ["operator.admin", ],
+            platformExceptions: [:]),
+        .feature_memory_search: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_memory_get, .method_memory_search, .method_memory_status, ], events: [], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
+        .feature_memory_standing_intents: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_memory_intents_arm, .method_memory_intents_cancel, ], events: [], allScopes: ["operator.write", ],
+            platformExceptions: [:]),
+        .feature_memory_write: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "planned", minimumDaemonBuild: nil,
+            methods: [.method_memory_put, ], events: [], allScopes: [],
             platformExceptions: [:]),
         .feature_model_actions: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_models_authLogout, .method_models_probe, ], events: [], allScopes: ["operator.admin", "operator.read", ],
@@ -719,6 +885,12 @@ public enum DesktopContract {
         .feature_session_controls: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_agents_list, .method_models_list, .method_sessions_create, .method_sessions_patch, ], events: [], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
+        .feature_session_files: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_sessions_files_list, .method_sessions_files_get, .method_sessions_files_preview, .method_sessions_files_preview_release, ], events: [], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
+        .feature_session_files_reveal: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_sessions_files_reveal, ], events: [], allScopes: ["operator.admin", ],
+            platformExceptions: [:]),
         .feature_sessions: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "baseline", minimumDaemonBuild: "v0.1.0-alpha.11",
             methods: [.method_sessions_list, ], events: [.event_sessions_changed, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
@@ -739,6 +911,12 @@ public enum DesktopContract {
             platformExceptions: [:]),
         .feature_subagent_recovery: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_tasks_dismiss, .method_tasks_retry, ], events: [.event_task, ], allScopes: ["operator.write", ],
+            platformExceptions: [:]),
+        .feature_talk_relay: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_talk_catalog, .method_talk_config, .method_talk_session_create, .method_talk_session_appendAudio, .method_talk_session_startTurn, .method_talk_session_endTurn, .method_talk_session_cancelOutput, .method_talk_session_close, ], events: [], allScopes: ["operator.admin", "operator.read", "operator.write", ],
+            platformExceptions: [:]),
+        .feature_talk_speak: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_talk_speak, ], events: [], allScopes: ["operator.write", ],
             platformExceptions: [:]),
         .feature_targeted_steering: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_chat_steerNow, .method_sessions_steerActive, .method_sessions_steerTarget, ], events: [], allScopes: ["operator.write", ],
@@ -761,6 +939,9 @@ public enum DesktopContract {
         .feature_task_suggestions: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_taskSuggestions_accept, .method_taskSuggestions_dismiss, .method_taskSuggestions_list, ], events: [.event_task_suggestion, ], allScopes: ["operator.admin", "operator.read", "operator.write", ],
             platformExceptions: [:]),
+        .feature_terminal_native: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_terminal_open, .method_terminal_attach, .method_terminal_list, .method_terminal_input, .method_terminal_resize, .method_terminal_close, .method_terminal_upload, ], events: [.event_terminal_data, .event_terminal_exit, ], allScopes: ["operator.admin", ],
+            platformExceptions: [:]),
         .feature_tool_activity: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "baseline", minimumDaemonBuild: "v0.1.0-alpha.11",
             methods: [.method_events_subscribe, ], events: [.event_tool_error, .event_tool_progress, .event_tool_result, .event_tool_start, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
@@ -779,8 +960,20 @@ public enum DesktopContract {
         .feature_user_roles: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_users_list, .method_users_setRole, ], events: [], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
+        .feature_wake_word: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_wake, ], events: [], allScopes: ["operator.write", ],
+            platformExceptions: [:]),
         .feature_whatsapp_link: .init(route: .route_connections, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_whatsappweb_auth_pair_code, .method_whatsappweb_auth_qr, .method_whatsappweb_auth_status, .method_whatsappweb_logout, ], events: [], allScopes: ["operator.admin", ],
+            platformExceptions: [:]),
+        .feature_worktree_list: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_worktrees_list, ], events: [], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
+        .feature_worktree_manage: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_worktrees_branches, .method_worktrees_create, .method_worktrees_remove, .method_worktrees_restore, .method_worktrees_gc, ], events: [], allScopes: ["operator.admin", "operator.write", ],
+            platformExceptions: [:]),
+        .feature_worktree_review: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_worktrees_status, .method_worktrees_diff, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
     ]
 }
