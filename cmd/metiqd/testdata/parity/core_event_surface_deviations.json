@@ -6,6 +6,7 @@
     "channel.message",
     "channel.pairing.requested",
     "channel.pairing.resolved",
+    "channels.status.changed",
     "chat.chunk",
     "chat.message",
     "config.updated",
@@ -56,5 +57,5 @@
     "task",
     "task.suggestion"
   ],
-  "notes": "Meeting transcripts add no events: imports occur at startup and archive access is request/response only."
+  "notes": "Meeting transcripts add no events: imports occur at startup and archive access is request/response only. channels.status.changed is Metiq's permission-scoped channel status invalidation."
 }

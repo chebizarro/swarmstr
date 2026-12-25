@@ -426,6 +426,9 @@ func (r *Runtime) broadcastImmediate(event string, payload any) {
 				r.opts.EventAuthorizer == nil) {
 				continue
 			}
+			if name == EventChannelsStatusChanged && (!r.isMethodAllowed(methods.MethodChannelsStatus) || r.admitMethod(c, c.principal, methods.MethodChannelsStatus) != nil) {
+				continue
+			}
 			if isSessionMessageEvent(name) && !c.acceptsSessionMessagePayload(emitPayload) {
 				continue
 			}

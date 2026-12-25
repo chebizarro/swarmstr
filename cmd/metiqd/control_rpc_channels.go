@@ -18,6 +18,10 @@ import (
 	"metiq/internal/store/state"
 )
 
+func emitChannelStatusChanged() {
+	emitControlWSEvent(gatewayws.EventChannelsStatusChanged, struct{}{})
+}
+
 func (h controlRPCHandler) handleChannelRPC(ctx context.Context, in nostruntime.ControlRPCInbound, method string, cfg state.ConfigDoc) (nostruntime.ControlRPCResult, bool, error) {
 	dmBus := h.deps.dmBus
 	controlBus := h.deps.controlBus

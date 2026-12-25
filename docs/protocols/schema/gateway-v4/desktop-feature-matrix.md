@@ -20,7 +20,7 @@ must all be present, and server authorization always wins.
 | tasks | board-read | board.get | board.changed | operator: operator.read | online | unqualified | **blocked** |  |
 | diagnostics | capability-report | diagnostics.capabilities, events.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | channels-control | channels.join, channels.leave, channels.logout, channels.start, channels.stop |  | operator: operator.admin | online | unqualified | **blocked** |  |
-| connections | channels-live-status | channels.status | channels.status.changed | operator: operator.read | online | planned | **blocked** |  |
+| connections | channels-live-status | channels.status, events.subscribe | channels.status.changed | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | channels-read | channels.list, channels.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | overview | command-palette |  |  | local | local | local | — |  |
 | settings | credentials | secrets.store.delete, secrets.store.list, secrets.store.set |  | operator: operator.admin | online | unqualified | **blocked** |  |

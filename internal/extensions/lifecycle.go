@@ -22,9 +22,10 @@ func NewConfiguredAccountRuntime(
 	onMessage func(sdk.InboundChannelMessage),
 	onStart func(channels.AccountSnapshot, channels.AccountConnection),
 	onStop func(channels.AccountSnapshot),
+	onStatusChanged func(),
 ) *channels.AccountRuntime {
 	RegisterConfigured(cfg)
 	return channels.NewAccountRuntime(channels.AccountRuntimeOptions{
-		Context: ctx, OnMessage: onMessage, OnStart: onStart, OnStop: onStop, Secrets: store,
+		Context: ctx, OnMessage: onMessage, OnStart: onStart, OnStop: onStop, OnStatusChanged: onStatusChanged, Secrets: store,
 	})
 }
