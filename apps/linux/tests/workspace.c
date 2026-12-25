@@ -766,6 +766,10 @@ static void oauth_cancel_authorization(void)
         "{\"name\":\"mcp.auth.cancel\",\"scope\":\"operator.admin\"},{\"name\":\"mcp.auth.refresh\",\"scope\":\"operator.admin\"},"
         "{\"name\":\"mcp.auth.clear\",\"scope\":\"operator.admin\"},{\"name\":\"mcp.authStatus\",\"scope\":\"operator.admin\"}]}}", 0, NULL);
     app_controller_fake_ready(c, 1, hello);
+    GtkWindow *window = GTK_WINDOW(gtk_window_new());
+    gtk_window_set_child(window, page);
+    gtk_window_present(window);
+    g_assert_true(gtk_widget_get_mapped(page));
     capabilities_bind(page, c);
     GtkWidget *button = settings_control(page, GTK_TYPE_BUTTON, "Cancel Authorization");
     g_assert_nonnull(button);
@@ -774,6 +778,7 @@ static void oauth_cancel_authorization(void)
     g_assert_cmpuint(writes, ==, 1);
     g_assert_null(settings_control(page, GTK_TYPE_BUTTON, "Cancel Authorization"));
     capabilities_bind(page, NULL);
+    gtk_window_destroy(window);
     app_controller_quit(c);
     app_controller_free(c);
 }
