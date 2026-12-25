@@ -40,6 +40,10 @@ public static class Capabilities
         catch (GatewayException error) when (error.IsPermissionDenial) { throw new GatewayException("denied"); }
     }
 
+    internal static (string Server, string FlowId)? CancelAuthorizationTarget(JsonElement row) =>
+        row.String("flowState") == "pending" && row.String("serverName") is { Length: > 0 } server &&
+        row.String("flowId") is { Length: > 0 } flowId ? (server, flowId) : null;
+
     public static Uri? AuthorizationUrl(string? value, string? descriptor)
     {
         static Uri? Origin(string? raw)

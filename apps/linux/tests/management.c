@@ -81,6 +81,29 @@ static void matrix(gconstpointer data)
     matrix_run(*management_feature(op), management_method(op));
 }
 
+/* Keep the phase-7 feature selection in sync with the Swift and C# matrices.
+ * Enumerate each rule's methods from the generated contract. */
+static void g7_feature_matrix(void)
+{
+    const char *ids[] = {
+        "typed-settings-read", "typed-settings-edit", "credentials", "deferred-restart",
+        "channels-read", "channels-live-status", "device-management", "node-management",
+        "plugins-read", "plugins-edit", "skills-read", "skills-edit", "skills-upload", "mcp-read", "mcp-edit", "mcp-oauth",
+        "agents-read", "user-badge", "user-roles", "agent-session-picker",
+        "task-read", "task-actions", "task-edit", "plan-read", "board-read", "task-suggestions", "subagent-read", "subagent-controls",
+        "routine-read", "routine-run", "artifact-library", "daemon-health", "usage", "doctor",
+        "approvals-read", "approvals-decide",
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(ids); i++) {
+        const MetiqDesktopFeatureRule *rule = app_surface_feature(ids[i]);
+        g_test_message("G7 feature %s", ids[i]);
+        g_assert_nonnull(rule);
+        g_assert_nonnull(rule->minimum_daemon_build);
+        g_assert_nonnull(rule->methods[0]);
+        for (guint j = 0; rule->methods[j]; j++) matrix_run(*rule, rule->methods[j]);
+    }
+}
+
 static void notification_route_matrix(void)
 {
     matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_approvals_read), METIQ_DESKTOP_METHOD_exec_approval_list);
@@ -254,6 +277,7 @@ static void projections(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/management/G7FeatureMatrix", g7_feature_matrix);
     g_test_add_func("/management/NotificationRouteReadGate", notification_route_matrix);
     g_test_add_data_func("/management/routines", GUINT_TO_POINTER(MANAGEMENT_JOBS), matrix);
     g_test_add_data_func("/management/routine-run", GUINT_TO_POINTER(MANAGEMENT_RUN), matrix);

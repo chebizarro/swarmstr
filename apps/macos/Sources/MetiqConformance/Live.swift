@@ -17,6 +17,14 @@ func runLive(endpoint: URL, releaseModel: URL) async throws {
         GatewayCredentials(token: "contract-fixture-shared")
     }
     try await GatewayConnection.withConnection(issuerOptions) { issuer in
+        // Headless reads against the disposable Go loopback daemon, not SwiftUI rendering.
+        for method in ["config.desktopSchema", "config.desktopGet", "channels.list", "channels.status",
+                       "plugins.list", "skills.status", "mcp.list", "users.self", "users.list", "agents.list",
+                       "tasks.list", "cron.list", "artifacts.list", "health", "status", "usage.status", "diagnostics.doctor"] {
+            let reply = try await issuer.call(method)
+            try check(reply != nil && reply != .null, "G7 fixture read returned no projection: \(method)")
+            print("G7 fixture read: \(method)")
+        }
         let pairing = try await issuer.call("device.pair.code", params: scopes)
         guard let code = pairing?["code"]?.string, !code.isEmpty,
               pairing?["expiresAtMs"]?.integer != nil,

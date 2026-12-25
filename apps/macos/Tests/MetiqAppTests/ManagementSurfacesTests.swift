@@ -4,6 +4,23 @@ import Testing
 @testable import MetiqKit
 
 struct ManagementSurfacesTests {
+    // Phase-7 bindings; expand the method cases from the generated contract.
+    @MainActor @Test(arguments: [
+        DesktopContract.Feature.feature_typed_settings_read, .feature_typed_settings_edit, .feature_credentials, .feature_deferred_restart,
+        .feature_channels_read, .feature_channels_live_status, .feature_device_management, .feature_node_management,
+        .feature_plugins_read, .feature_plugins_edit, .feature_skills_read, .feature_skills_edit, .feature_skills_upload,
+        .feature_mcp_read, .feature_mcp_edit, .feature_mcp_oauth,
+        .feature_agents_read, .feature_user_badge, .feature_user_roles, .feature_agent_session_picker,
+        .feature_task_read, .feature_task_actions, .feature_task_edit, .feature_plan_read, .feature_board_read,
+        .feature_task_suggestions, .feature_subagent_read, .feature_subagent_controls,
+        .feature_routine_read, .feature_routine_run, .feature_artifact_library, .feature_daemon_health, .feature_usage,
+        .feature_doctor, .feature_approvals_read, .feature_approvals_decide,
+    ])
+    func g7FeatureMatrix(_ id: DesktopContract.Feature) async throws {
+        let rule = try #require(DesktopContract.features[id])
+        try #require(!rule.methods.isEmpty && rule.minimumDaemonBuild != nil)
+        for method in rule.methods { try await featureMatrix(SurfaceRPC(id, method)) }
+    }
     @MainActor @Test(arguments: [RoutineData.list, LibraryData.list, OverviewData.health, OverviewData.usage,
         DoctorData.report, RoutineData.run, SettingsRPC.schema, SettingsRPC.patch, SettingsRPC.set, SettingsRPC.restart,
         TenancyRPC.selfProfile, TenancyRPC.users, TenancyRPC.role, TenancyRPC.agents, TenancyRPC.create,
@@ -39,7 +56,7 @@ struct ManagementSurfacesTests {
         }
         let methods = feature.methods.map(\.rawValue)
         var dispatched = 0
-        let missing = try grant(methods: methods.filter { $0 != rpc.method.rawValue }, scopes: ["operator.admin", "operator.read"])
+        let missing = try grant(methods: methods.filter { $0 != rpc.method.rawValue }, scopes: feature.allScopes)
         await #expect(throws: GatewayFailure.unsupported) {
             try await rpc.call(grant: missing, minimum: minimum) { _, _ in dispatched += 1; return .null }
         }
@@ -48,7 +65,7 @@ struct ManagementSurfacesTests {
             try await rpc.call(grant: noScope, minimum: minimum) { _, _ in dispatched += 1; return .null }
         }
         #expect(dispatched == 0)
-        let admitted = try grant(methods: methods, scopes: ["operator.admin", "operator.read"])
+        let admitted = try grant(methods: methods, scopes: feature.allScopes)
         let denial = try JSONDecoder().decode(GatewayRejection.self, from: Data(#"{"code":"INVALID_REQUEST","message":"denied","details":{"code":"METHOD_ROLE_DENIED"}}"#.utf8))
         await #expect(throws: GatewayFailure.permissionDenied) {
             try await rpc.call(grant: admitted, minimum: minimum) { _, _ in dispatched += 1; throw denial }

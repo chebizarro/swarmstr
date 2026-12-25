@@ -1793,11 +1793,15 @@ func (r *execApprovalsRegistry) Resolve(req methods.ExecApprovalResolveRequest) 
 	if rec.Status != "pending" {
 		return execApprovalPendingRecord{}, fmt.Errorf("approval %q is already resolved", req.ID)
 	}
+	now := time.Now().UnixMilli()
+	if rec.ExpiresAt > 0 && now >= rec.ExpiresAt {
+		return execApprovalPendingRecord{}, fmt.Errorf("approval %q has expired", req.ID)
+	}
 	rec.Decision = req.Decision
 	rec.Reason = req.Reason
 	rec.GrantScope = "reviewer"
 	rec.Status = "resolved"
-	rec.ResolvedAt = time.Now().UnixMilli()
+	rec.ResolvedAt = now
 	next := cloneExecApprovalRecords(r.pending)
 	next[req.ID] = rec
 	if err := r.persistApprovalsLocked(next); err != nil {

@@ -734,6 +734,50 @@ static GtkWidget *settings_control(GtkWidget *root, GType type, const char *butt
     return NULL;
 }
 
+static void oauth_peer(gpointer data, guint64 gen G_GNUC_UNUSED, const char *method,
+                       json_t *params, GCancellable *cancel G_GNUC_UNUSED, AppReply reply, gpointer ticket)
+{
+    guint *writes = data;
+    json_t *out;
+    if (!strcmp(method, "mcp.authStatus"))
+        out = json_pack("{s:[{s:s,s:s,s:s}]}", "servers", "serverName", "fixture", "flowId", "flow",
+                        "flowState", *writes ? "cancelled" : "pending");
+    else {
+        g_assert_cmpstr(method, ==, "mcp.auth.cancel");
+        g_assert_cmpstr(app_string(params, "server"), ==, "fixture");
+        g_assert_cmpstr(app_string(params, "flowId"), ==, "flow");
+        (*writes)++;
+        out = json_pack("{s:b,s:s}", "ok", TRUE, "flowState", "cancelled");
+    }
+    g_autoptr(json_t) envelope = json_pack("{s:b,s:o}", "ok", TRUE, "payload", out);
+    reply(envelope, NULL, ticket);
+}
+
+static void oauth_cancel_authorization(void)
+{
+    guint writes = 0;
+    g_autoptr(GtkWidget) page = g_object_ref_sink(capabilities_page_new());
+    SettingsPeer p = {0};
+    AppController *c = app_controller_new_fake(oauth_peer, &writes, settings_changed, &p);
+    g_autoptr(json_t) hello = json_loads("{\"server\":{\"version\":\"v0.1.0-alpha.11.w73\"},"
+        "\"auth\":{\"role\":\"operator\",\"scopes\":[\"operator.admin\",\"operator.read\"]},\"features\":{"
+        "\"methods\":[\"mcp.auth.start\",\"mcp.auth.cancel\",\"mcp.auth.refresh\",\"mcp.auth.clear\",\"mcp.authStatus\"],"
+        "\"methodDescriptors\":[{\"name\":\"mcp.auth.start\",\"scope\":\"operator.admin\"},"
+        "{\"name\":\"mcp.auth.cancel\",\"scope\":\"operator.admin\"},{\"name\":\"mcp.auth.refresh\",\"scope\":\"operator.admin\"},"
+        "{\"name\":\"mcp.auth.clear\",\"scope\":\"operator.admin\"},{\"name\":\"mcp.authStatus\",\"scope\":\"operator.admin\"}]}}", 0, NULL);
+    app_controller_fake_ready(c, 1, hello);
+    capabilities_bind(page, c);
+    GtkWidget *button = settings_control(page, GTK_TYPE_BUTTON, "Cancel Authorization");
+    g_assert_nonnull(button);
+    g_assert_true(gtk_widget_is_sensitive(button));
+    g_signal_emit_by_name(button, "clicked");
+    g_assert_cmpuint(writes, ==, 1);
+    g_assert_null(settings_control(page, GTK_TYPE_BUTTON, "Cancel Authorization"));
+    capabilities_bind(page, NULL);
+    app_controller_quit(c);
+    app_controller_free(c);
+}
+
 static void settings_event_during_edit(void)
 {
     g_autoptr(GtkWidget) page = g_object_ref_sink(settings_page_new());
@@ -917,6 +961,41 @@ static void window_restores_without_tray(void)
     clear_fixture(&d);
 }
 
+static void approval_peer(gpointer data, guint64 gen G_GNUC_UNUSED, const char *method,
+                          json_t *params G_GNUC_UNUSED, GCancellable *cancel G_GNUC_UNUSED, AppReply reply, gpointer ticket)
+{
+    g_assert_cmpstr(method, ==, "exec.approval.list");
+    json_t *rows = *(gboolean *)data ? json_pack("[{s:s,s:s,s:I,s:s,s:[s]}]", "id", "fixture", "status", "pending",
+        "expiresAtMs", (json_int_t)(g_get_real_time()/1000 + 60000), "commandText", "fixture command",
+        "allowedDecisions", "deny") : json_array();
+    g_autoptr(json_t) envelope = json_pack("{s:b,s:o}", "ok", TRUE, "payload", rows);
+    reply(envelope, NULL, ticket);
+}
+
+static void stale_approval_cannot_decide(void)
+{
+    gboolean pending = TRUE;
+    SettingsPeer p = {0};
+    AppController *c = app_controller_new_fake(approval_peer, &pending, settings_changed, &p);
+    g_autoptr(json_t) hello = json_loads("{\"server\":{\"version\":\"v0.1.0-alpha.11\"},"
+        "\"auth\":{\"role\":\"operator\",\"scopes\":[\"operator.approvals\"]},\"features\":{"
+        "\"methods\":[\"exec.approval.list\",\"exec.approval.resolve\"],\"methodDescriptors\":["
+        "{\"name\":\"exec.approval.list\",\"scope\":\"operator.approvals\"},"
+        "{\"name\":\"exec.approval.resolve\",\"scope\":\"operator.approvals\"}]}}", 0, NULL);
+    app_controller_fake_ready(c, 1, hello);
+    AppFence fence = app_controller_fence(c);
+    g_assert_cmpuint(json_array_size(app_controller_approvals(c)), ==, 1);
+    pending = FALSE;
+    g_autoptr(json_t) event = json_pack("{s:s,s:{s:s}}", "event", "exec.approval.resolved", "payload", "id", "fixture");
+    app_controller_event(c, 1, event);
+    g_assert_true(json_is_array(app_controller_approvals(c)));
+    g_assert_cmpuint(json_array_size(app_controller_approvals(c)), ==, 0);
+    /* Any stale write would fail the call assertion in approval_peer. */
+    app_controller_approve(c, fence, "fixture", "deny");
+    app_controller_quit(c);
+    app_controller_free(c);
+}
+
 static void ApprovalNotificationCannotDecide(void)
 {
     const char *profile, *section, *session;
@@ -1090,6 +1169,8 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/PaletteDoesNotWrite", palette_does_not_write);
     g_test_add_func("/workspace/HotkeyFallback", hotkey_fallback);
     g_test_add_func("/workspace/ApprovalNotificationCannotDecide", ApprovalNotificationCannotDecide);
+    g_test_add_func("/workspace/StaleApprovalCannotDecide", stale_approval_cannot_decide);
+    g_test_add_func("/capabilities/OAuthCancelAuthorization", oauth_cancel_authorization);
     g_test_add_func("/workspace/WindowRestoresWithoutTray", window_restores_without_tray);
     g_test_add_func("/workspace/AgentSwitchDoesNotRetargetDraft", AgentSwitchDoesNotRetargetDraft);
     g_test_add_func("/workspace/FinishedSteeringKeepsDraft", finished_steering_keeps_draft);

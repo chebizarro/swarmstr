@@ -109,6 +109,18 @@ internal static class LiveGate
                 string code;
                 await using (var issuer = await Dial("token", shared, [.. scopes, "operator.admin"]))
                 {
+                    // Headless reads against the disposable loopback fixture, not WinUI rendering.
+                    foreach (var method in new[] {
+                        "config.desktopSchema", "config.desktopGet", "channels.list", "channels.status",
+                        "plugins.list", "skills.status", "mcp.list", "users.self", "users.list", "agents.list",
+                        "tasks.list", "cron.list", "artifacts.list", "health", "status", "usage.status", "diagnostics.doctor",
+                    })
+                    {
+                        var projection = await issuer.CallAsync(method, new { }, cancel);
+                        Check.That(projection.ValueKind is JsonValueKind.Object or JsonValueKind.Array,
+                            $"G7 fixture read returned no projection: {method}");
+                        Console.WriteLine($"G7 fixture read: {method}");
+                    }
                     var result = await issuer.CallAsync("device.pair.code", new { scopes }, cancel);
                     code = result.String("code") ?? throw new InvalidDataException("no setup code");
                     // Without a durable session, the legacy agent call streams but has no history to reconcile.

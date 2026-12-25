@@ -388,6 +388,21 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		return out
 	}
 	issuer := dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+	if capture == nil {
+		// Synthetic loopback provider/relay and isolated, disposable daemon state.
+		// Use the fixture operator with admin scope for the doctor projection.
+		for _, method := range []string{
+			"config.desktopSchema", "config.desktopGet", "channels.list", "channels.status",
+			"plugins.list", "skills.status", "mcp.list", "users.self", "users.list", "agents.list",
+			"tasks.list", "cron.list", "artifacts.list", "health", "status", "usage.status", "diagnostics.doctor",
+		} {
+			out := call(issuer, method, map[string]any{})
+			if !json.Valid(out) || string(out) == "null" {
+				t.Fatalf("G7 fixture read %s returned no projection", method)
+			}
+			t.Logf("G7 fixture read: %s", method)
+		}
+	}
 	validate := func(name string, out json.RawMessage) json.RawMessage {
 		t.Helper()
 		schema, err := contractfixture.Schema(name)
@@ -720,6 +735,21 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("no approval resolution")
+	}
+	if capture == nil {
+		// The issuer is a different connection from the paired reviewer that
+		// just denied this request. Its stale copy cannot overwrite the decision.
+		_, err := issuer.Call(ctx, "exec.approval.resolve", setupParams(t, map[string]any{"id": approval, "decision": "allow-once"}))
+		var rejected *metiqclient.GatewayError
+		if !errors.As(err, &rejected) || !strings.Contains(rejected.Message, "already resolved") {
+			t.Fatalf("G7 expected stale approval rejection, got %v", err)
+		}
+		pending = nil
+		if err := json.Unmarshal(call(c, "exec.approval.list", map[string]any{}), &pending); err != nil ||
+			slices.ContainsFunc(pending, func(p struct{ ID string }) bool { return p.ID == approval }) {
+			t.Fatalf("G7 resolved approval still pending: %v", err)
+		}
+		t.Log("G7 live: approval resolved by another connection is no longer pending and cannot be decided again")
 	}
 	if inboxLive {
 		topic := []string{"plugin.approval.requested", "plugin.approval.resolved", "question.requested", "question.resolved", "operator.input.requested", "operator.input.resolved"}
