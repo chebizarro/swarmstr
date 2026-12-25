@@ -1,6 +1,13 @@
 # Investigation: Native client core — Go c-archive vs native libraries (nostrc / Swift)
 
 ## Summary
+
+**Desktop plan amendment (2026-12-24):** The rejection of a Tauri application
+shell stands under [DD8](../clients/desktop-component-policy.md); isolated web
+content components are not a shell or a substitute for native pages. The Swift
+library ranking below is historical, not a selection: the planned W5.7
+qualification record in the [desktop plan](../plans/metiq-desktop-app-2026-12-24.md#7-execution-index)
+supersedes it as the basis for choosing a library.
 **No: the desktop apps do not need to link Go.**
 - **What the apps speak.** The operator gateway client is a bounded WS + JSON + Ed25519 protocol:
   - 3 envelopes and a 3-message handshake;

@@ -19,6 +19,36 @@ metiq daemon uninstall
 - **macOS:** Uses the logged-in GUI user and `~/Library/LaunchAgents/com.metiq.metiqd.plist`. Start explicitly loads the job if needed and requests a launch. Stop unloads the job but retains its plist so it can be started again. Registration sets `RunAtLoad` only with `--autostart` (start at login) and never sets `KeepAlive`.
 - **Windows:** Manual mode remains an option without elevation. SCM registration requires an elevated terminal, `--service-identity "NT SERVICE\Metiqd"`, and explicit absolute `--state-home` and `--bootstrap` paths. Provision a local, dedicated service home and a separately onboarded service bootstrap; grant the virtual account read/execute on the binary, read on its bootstrap, and write access to the service state/log locations. Protect those locations and the binary from modification by untrusted users. No ACLs or secrets are copied from the interactive account. Default config/log/state are under `<state-home>\.metiq`. To change SCM registration options, uninstall and reinstall; data is retained. `--autostart` does not change the SCM start type. SCM changes require elevation; status depends on SCM query permissions.
 
+## Desktop-managed service boundary (planned)
+
+The [desktop plan (DD3)](plans/metiq-desktop-app-2026-12-24.md#dd3-desktop-onboarding-and-supervisor-ownership)
+allows one desktop-managed local instance per OS user. Use the verified CLI
+by absolute path and target the registered local instance, never an arbitrary
+loopback endpoint or the currently selected remote profile. Additional
+instances are externally provisioned with separate state homes, keys,
+endpoints and locks; see [Multiple Instances](gateway/multiple-gateways.md).
+Linux retains the systemd user unit and macOS retains the launchd agent.
+Daemon start at login is separate from desktop app autostart.
+
+**Windows user task (W2.4, planned):** `metiq daemon … --user-task --json`
+will manage a fixed-name Task Scheduler registration for the current
+interactive user without elevation. It is demand-start unless a logon
+trigger is explicitly requested. Verify the principal, action and absolute
+paths before acting; refuse foreign registrations and never fall back to a
+Startup-folder shortcut. Confirm stop by process exit after graceful
+cancellation, not by task state. Existing elevated SCM behavior is unchanged
+and remains externally administered.
+
+For fresh local setup, the planned wizard (W8.2) uses the
+[private handoff](security/pre-identity-onboarding.md#planned-desktop-handoff-w21)
+(W2.1). After activation, pair explicitly on the normal gateway endpoint and
+store the device token before saving the profile. Close the handoff pipe,
+confirm the child exited and released the state lock, then register and start
+the supervisor and authenticate again. Service registration failure does not
+undo committed setup; resume service setup or use an existing daemon. A
+missing or ambiguous service result means status is unknown: query before
+retrying. Quit does not stop the supervised daemon.
+
 ## Structured results
 
 Invoke the separately verified installed CLI by absolute path. With `--json`, stdout contains one JSON object, for example:

@@ -10,12 +10,44 @@ A call is admitted only when all of the following are true:
 
 1. The daemon has opened an unsealed first-run onboarding state because its bootstrap configuration has no `private_key` or `signer_url`.
 2. The request arrived on the gateway WebSocket from a loopback peer. The gateway records this fact in trusted request context from the socket remote address; request parameters and forwarding headers cannot assert it.
-3. The request includes the one-time setup token generated with cryptographic randomness when the onboarding state is first created. The daemon prints the token once to its log/stdout. Only a salted SHA-256 verifier is persisted, and comparison is constant-time.
+3. The request includes the one-time setup token generated with cryptographic randomness when the onboarding state is first created. In the current CLI flow, the daemon prints the token once to its log/stdout. Only a salted SHA-256 verifier is persisted, and comparison is constant-time.
 4. The durable onboarding state is still unsealed.
 
 The methods are never admitted through the Nostr control RPC bus, admin HTTP dispatch, FIPS control transport, internal redispatch, or a non-loopback WebSocket. A missing transport marker, malformed state, unreadable state, invalid token, or conflicting retry fails closed. Normal gateway/operator authentication does not substitute for the setup token.
 
 The token authorizes this single onboarding transaction and may be reused to resume its steps after a process restart. It is not an operator credential and is permanently invalid after activation. Losing it requires local filesystem recovery (remove the incomplete onboarding state and restart); there is no remote reset method.
+
+## Planned desktop handoff (W2.1)
+
+The [desktop plan (DD3)](../plans/metiq-desktop-app-2026-12-24.md#dd3-desktop-onboarding-and-supervisor-ownership)
+adds an opt-in handoff for a fresh, verified same-user foreground daemon. The
+planned wizard (W8.2) is a second client of the same five `setup.*` methods,
+not a config writer. It leaves existing configured instances alone and does
+not offer this path for remote profiles, including forwarded endpoints.
+The setup listener remains loopback-only and uses an OS-assigned port.
+
+A private parent/child pipe with bounded, versioned frames (explicit
+inherited handles on Windows) delivers:
+
+1. The bound setup endpoint and setup token.
+2. After the activation response and successful normal gateway startup, the
+   bound normal gateway endpoint. On startup failure, send a failure instead
+   and exit.
+
+Keep the setup token out of argv, environment, stdout, logs, persisted app
+state and crash reports. CLI token output stays unchanged outside handoff
+mode. Pipe closure requests graceful shutdown of the temporary child,
+including when its parent crashes. To resume, a newly and explicitly launched
+same-user setup child may rotate only an unsealed verifier under the daemon
+state lock, preserving the committed phase; never rotate a running or sealed
+instance. The wizard resumes from `setup.detect`, not inferred local state.
+No public token retrieval or reset RPC is added.
+
+The setup token is never valid for ordinary gateway pairing. After frame 2,
+use the explicit local pairing path and store the returned device token
+before saving the profile. Close the pipe and confirm child exit and state
+lock release before starting the supervised service against the same state
+home. Authenticate again to confirm readiness; do not use a fixed delay.
 
 ## Durable state and idempotency
 
