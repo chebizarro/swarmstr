@@ -39,6 +39,7 @@ gboolean app_controller_uses_outbox(AppController *);
 gboolean app_controller_durable_target(AppController *);
 gboolean app_controller_can_queue(AppController *);
 void app_controller_pair_storage_choice(AppController *, gboolean);
+void app_controller_refresh_outbox(AppController *);
 void app_controller_set_offline_storage(AppController *, gboolean);
 void app_controller_send(AppController *, const char *message);
 void app_controller_abort(AppController *);

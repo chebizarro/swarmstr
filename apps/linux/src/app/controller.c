@@ -475,6 +475,11 @@ static void start_outbox(AppController *c, const char *text, gboolean reconcile,
     change(c, APP_CHAT, NULL);
 }
 
+void app_controller_refresh_outbox(AppController *c)
+{
+    if (c) start_outbox(c, NULL, TRUE, FALSE);
+}
+
 void app_controller_set_offline_storage(AppController *c, gboolean enabled)
 {
     if (!c || c->quitting) return;

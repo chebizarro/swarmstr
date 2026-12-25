@@ -141,6 +141,7 @@ static void composer_state(WorkspaceWindow *w)
     gtk_widget_set_visible(UI(w, "stop"), can_stop && busy && !g_strcmp0(w->route, METIQ_DESKTOP_ROUTE_chat));
     set_action(w, "stop", can_stop && busy);
     set_action(w, "new", ready && allows(w, METIQ_DESKTOP_FEATURE_legacy_composer));
+    set_action(w, "refresh-outbox", ready && app_controller_uses_outbox(c));
 }
 
 static void detail_title(WorkspaceWindow *w)
@@ -621,6 +622,7 @@ static void profile_menu(WorkspaceWindow *w)
     g_menu_append(commands, "Add Daemon…", "app.add");
     g_menu_append(commands, "Pair Selected Daemon…", "app.pair");
     g_menu_append(commands, "Reconnect", "app.reconnect");
+    g_menu_append(commands, "Refresh Outbox", "app.refresh-outbox");
     g_menu_append(commands, "Disconnect", "app.disconnect");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(commands));
     gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(UI(w, "profiles")), G_MENU_MODEL(menu));
@@ -1156,6 +1158,7 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
         app_controller_send(controller(w), g_strstrip(text));
         if (!durable) gtk_editable_set_text(entry, "");
     } else if (!strcmp(name, "stop")) app_controller_abort(controller(w));
+    else if (!strcmp(name, "refresh-outbox")) app_controller_refresh_outbox(controller(w));
     else if (!strcmp(name, "diagnostics")) navigate(w, METIQ_DESKTOP_ROUTE_diagnostics, TRUE);
     else if (!strcmp(name, "preferences")) settings(w);
     else if (!strcmp(name, "about")) {
@@ -1319,7 +1322,7 @@ void workspace_install_actions(Desktop *desktop)
         ACTION("add", NULL), ACTION("pair", NULL), ACTION("profile", "s"), ACTION("reconnect", NULL),
         ACTION("disconnect", NULL), ACTION("new", NULL), ACTION("send", NULL), ACTION("stop", NULL), ACTION("close", NULL),
         ACTION("quit", NULL), ACTION("about", NULL), ACTION("diagnostics", NULL), ACTION("preferences", NULL),
-        ACTION("device-key", NULL),
+        ACTION("device-key", NULL), ACTION("refresh-outbox", NULL),
 #ifdef METIQ_HAVE_SIGNER
         ACTION("nostr-signer", NULL),
 #endif
