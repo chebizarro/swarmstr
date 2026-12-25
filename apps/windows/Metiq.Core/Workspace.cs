@@ -4,7 +4,7 @@ using Metiq.App.Gateway;
 
 namespace Metiq;
 
-public enum Route { Overview, Chat, Tasks, Routines, Library, Capabilities, Connections, Settings, Diagnostics }
+public enum Route { Overview, Chat, Tasks, Routines, Library, Capabilities, Connections, Settings, Diagnostics, Workspace }
 public readonly record struct Destination(Route Section, string? Resource = null);
 
 public sealed class WorkspaceState

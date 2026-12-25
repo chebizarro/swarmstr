@@ -91,7 +91,7 @@ struct MainWindow: View {
                     }
                     SectionFeatures(route: .route_connections, context: context)
                 }.formStyle(.grouped)
-            case .route_tasks, .route_routines, .route_library, .route_capabilities, .route_settings:
+            case .route_tasks, .route_routines, .route_library, .route_capabilities, .route_settings, .route_workspace:
                 Form { SectionFeatures(route: workspace.destination.section, context: context) }.formStyle(.grouped)
             }
         } else {
@@ -193,6 +193,7 @@ private extension DesktopContract.Route {
         case .route_connections: "personalhotspot"
         case .route_settings: "gearshape"
         case .route_diagnostics: "stethoscope"
+        case .route_workspace: "square.split.2x2"
         }
     }
 }

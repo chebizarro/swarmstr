@@ -395,7 +395,7 @@ private actor RetryDial {
     }
 
     @Test func generatedRoutesAndBuildGates() throws {
-        #expect(DesktopContract.Route.allCases.count == 9)
+        #expect(DesktopContract.Route.allCases.count == 10)
         let current = try FakeConnection()
         #expect(FeatureAvailability(.feature_history, grant: current.grant) == .available)
         #expect(FeatureAvailability(.feature_task_edit, grant: current.grant) == .unsupported)

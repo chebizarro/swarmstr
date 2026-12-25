@@ -395,7 +395,7 @@ static const char *section_title(const char *route)
         {METIQ_DESKTOP_ROUTE_tasks, "Tasks"}, {METIQ_DESKTOP_ROUTE_routines, "Routines"},
         {METIQ_DESKTOP_ROUTE_library, "Library"}, {METIQ_DESKTOP_ROUTE_capabilities, "Capabilities"},
         {METIQ_DESKTOP_ROUTE_connections, "Connections"}, {METIQ_DESKTOP_ROUTE_settings, "Settings"},
-        {METIQ_DESKTOP_ROUTE_diagnostics, "Diagnostics"}
+        {METIQ_DESKTOP_ROUTE_diagnostics, "Diagnostics"}, {METIQ_DESKTOP_ROUTE_workspace, "Workspace"}
     };
     for (guint i = 0; i < G_N_ELEMENTS(labels); i++)
         if (!strcmp(labels[i].id, route)) return labels[i].title;
