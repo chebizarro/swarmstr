@@ -70,6 +70,13 @@ func TestDesktopBaselineHasSuccessfulRPCs(t *testing.T) {
 			for _, path := range files {
 				readCaptureSuccess(t, path, success)
 			}
+			if revision == "current" {
+				for _, method := range desktopCurrentSuccesses {
+					if !success[method] {
+						t.Errorf("no successful current capture for %s", method)
+					}
+				}
+			}
 			for _, feature := range tables.Features {
 				if feature.Status != "baseline" {
 					continue

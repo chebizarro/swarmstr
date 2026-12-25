@@ -6,12 +6,14 @@ import (
 	"testing"
 )
 
+var desktopCurrentSuccesses = []string{"mcp.auth.start", "mcp.auth.refresh", "sessions.messages.subscribe"}
+
 // Captures use the server-step grammar, but aren't scripted conformance
 // scenarios: calls span multiple authenticated clients and fixture services.
 func TestDesktopRPCCaptures(t *testing.T) {
 	for _, version := range []string{"current", "previous"} {
 		t.Run(version, func(t *testing.T) {
-			for _, fixture := range []struct {
+			fixtures := []struct {
 				file    string
 				anchors []string
 				pushes  []string
@@ -21,7 +23,14 @@ func TestDesktopRPCCaptures(t *testing.T) {
 				{"steering.jsonl", []string{"sessions.steerTarget", "sessions.steerActive", "chat.steerNow"}, nil},
 				{"cron.jsonl", []string{"cron.history"}, nil},
 				{"management.jsonl", []string{"channels.start", "channels.stop", "channels.logout", "channels.join", "channels.leave", "node.pair.request", "node.pair.approve", "node.pair.reject", "node.describe", "node.pair.remove", "device.pair.approve", "device.pair.reject", "cron.run", "plugins.install", "plugins.inspect", "plugins.uninstall", "operator.input.resolve"}, []string{"operator.input.requested", "operator.input.resolved", "thinking.delta"}},
-			} {
+			}
+			if version == "current" {
+				fixtures = append(fixtures, struct {
+					file            string
+					anchors, pushes []string
+				}{"oauth-subscription.jsonl", desktopCurrentSuccesses, []string{"chat"}})
+			}
+			for _, fixture := range fixtures {
 				t.Run(fixture.file, func(t *testing.T) {
 					path := filepath.Join("../../../../docs/protocols/schema/gateway-v4/traces/desktop-w1.1", version, fixture.file)
 					raw, err := os.ReadFile(path)
