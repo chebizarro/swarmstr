@@ -796,6 +796,16 @@ void metiq_client_report_cancelled_capture_async(MetiqClient *self, guint64 gene
     metiq_client_call_async(self, generation, "node.invoke.result", params, cancel, cb, data);
 }
 
+void metiq_client_reset_backoff(MetiqClient *self)
+{
+    self->retry_at = self->retry_ms = 0;
+    if (self->dial) {
+        gint64 now = g_get_monotonic_time();
+        g_source_set_ready_time(self->dial, now);
+        g_source_set_ready_time(self->watchdog, now + 15 * G_TIME_SPAN_SECOND);
+    }
+}
+
 guint metiq_client_retry_delay_ms(MetiqClient *self)
 {
     return (guint)MAX(0, (self->retry_at - g_get_monotonic_time() + 999) / 1000);

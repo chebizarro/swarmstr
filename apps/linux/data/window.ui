@@ -26,7 +26,7 @@
                 <property name="max-sidebar-width">290</property>
                 <property name="sidebar">
                   <object class="AdwNavigationPage">
-                    <property name="title">Sessions</property>
+                    <property name="title">Metiq</property>
                     <property name="child">
                       <object class="AdwToolbarView">
                         <child type="top">
@@ -50,9 +50,29 @@
                           <object class="GtkScrolledWindow">
                             <property name="hscrollbar-policy">never</property>
                             <property name="child">
-                              <object class="GtkListView" id="sessions">
-                                <property name="single-click-activate">true</property>
-                                <style><class name="navigation-sidebar"/></style>
+                              <object class="GtkBox">
+                                <property name="orientation">vertical</property>
+                                <child>
+                                  <object class="GtkListBox" id="sections">
+                                    <property name="selection-mode">browse</property>
+                                    <style><class name="navigation-sidebar"/></style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel" id="sessions_heading">
+                                    <property name="label">Sessions</property>
+                                    <property name="xalign">0</property>
+                                    <property name="margin-start">12</property>
+                                    <property name="margin-top">12</property>
+                                    <style><class name="heading"/></style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkListView" id="sessions">
+                                    <property name="single-click-activate">true</property>
+                                    <style><class name="navigation-sidebar"/></style>
+                                  </object>
+                                </child>
                               </object>
                             </property>
                           </object>
@@ -68,6 +88,9 @@
                       <object class="AdwToolbarView">
                         <child type="top">
                           <object class="AdwHeaderBar">
+                            <property name="title-widget">
+                              <object class="AdwWindowTitle" id="detail_title"/>
+                            </property>
                             <child type="end">
                               <object class="GtkButton" id="stop">
                                 <property name="icon-name">media-playback-stop-symbolic</property>
@@ -78,6 +101,30 @@
                           </object>
                         </child>
                         <property name="content">
+                          <object class="GtkStack" id="workspace_pages">
+                            <property name="hhomogeneous">false</property>
+                            <property name="vhomogeneous">false</property>
+                          </object>
+                        </property>
+                      </object>
+                    </property>
+                  </object>
+                </property>
+              </object>
+            </child>
+          </object>
+        </property>
+      </object>
+    </property>
+    <child>
+      <object class="AdwBreakpoint">
+        <condition>max-width: 600sp</condition>
+        <setter object="split" property="collapsed">true</setter>
+      </object>
+    </child>
+  </object>
+  <object class="AdwToolbarView" id="chat_page">
+    <property name="content">
                           <object class="GtkStack" id="body">
                             <child>
                               <object class="GtkStackPage">
@@ -162,21 +209,5 @@
                             </child>
                           </object>
                         </child>
-                      </object>
-                    </property>
-                  </object>
-                </property>
-              </object>
-            </child>
-          </object>
-        </property>
-      </object>
-    </property>
-    <child>
-      <object class="AdwBreakpoint">
-        <condition>max-width: 600sp</condition>
-        <setter object="split" property="collapsed">true</setter>
-      </object>
-    </child>
   </object>
 </interface>

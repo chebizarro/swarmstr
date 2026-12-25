@@ -1,12 +1,15 @@
 #include "controller.h"
+#include "desktop-features.generated.h"
 
 typedef enum { SESSIONS, HISTORY, APPROVALS, QUESTIONS, STATUS, N_READS, SEND = N_READS, ABORT,
                DECIDE, ANSWER, ISSUE } Operation;
 
 static const char * const methods[] = {
-    "sessions.list", "chat.history", "exec.approval.list", "question.list",
-    "diagnostics.capabilities", "agent", "chat.abort", "exec.approval.resolve",
-    "question.resolve", "device.pair.code"
+    METIQ_DESKTOP_METHOD_sessions_list, METIQ_DESKTOP_METHOD_chat_history,
+    METIQ_DESKTOP_METHOD_exec_approval_list, METIQ_DESKTOP_METHOD_question_list,
+    METIQ_DESKTOP_METHOD_diagnostics_capabilities, METIQ_DESKTOP_METHOD_agent,
+    METIQ_DESKTOP_METHOD_chat_abort, METIQ_DESKTOP_METHOD_exec_approval_resolve,
+    METIQ_DESKTOP_METHOD_question_resolve, METIQ_DESKTOP_METHOD_device_pair_code
 };
 static const AppChange changes[] = {APP_SESSIONS, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS};
 static const char * const events[] = {
@@ -32,6 +35,7 @@ struct AppController {
     gpointer fake;
     AppFence fence;
     AppState state;
+    char *state_detail;
     guint pending;
     GTask *device_delete;
     gboolean deleting;
@@ -67,7 +71,9 @@ static void change(AppController *c, AppChange which, const char *detail)
 static void state(AppController *c, AppState value, const char *detail)
 {
     c->state = value;
-    change(c, APP_STATE, detail);
+    g_free(c->state_detail);
+    c->state_detail = g_strdup(detail);
+    change(c, APP_STATE, c->state_detail);
 }
 
 static void finished(AppController *c)
@@ -207,6 +213,7 @@ void app_controller_free(AppController *c)
     g_clear_pointer(&c->profile, json_decref);
     g_clear_pointer(&c->vault, metiq_vault_unref);
     g_free(c->session);
+    g_free(c->state_detail);
     g_free(c);
 }
 
@@ -552,9 +559,9 @@ static void closed(MetiqClient *client, guint64 generation, GError *error, AppCo
 {
     if (c->quitting || client != c->client || generation != c->fence.generation) return;
     reset_wire(c, TRUE);
-    if (!c->pairing && metiq_client_retry_delay_ms(client)) {
-        state(c, APP_RECONNECTING, "Connection lost. Reconnecting…");
+    if (!c->pairing && g_error_matches(error, METIQ_ERROR, METIQ_ERROR_TRANSPORT)) {
         open_client(c, NULL); /* Client owns the backoff source. */
+        state(c, APP_RECONNECTING, "Connection lost. Reconnecting…");
     } else error_state(c, error);
 }
 
@@ -745,6 +752,22 @@ void app_controller_answer(AppController *c, AppFence fence, const char *id, jso
 
 AppFence app_controller_fence(AppController *c) { return c->fence; }
 AppState app_controller_state(AppController *c) { return c->state; }
+const char *app_controller_state_detail(AppController *c) { return c->state_detail; }
+const json_t *app_controller_hello(AppController *c) { return c->hello; }
+
+void app_controller_disconnect(AppController *c)
+{
+    if (c->quitting || c->device_delete) return;
+    reset_wire(c, FALSE);
+    drop_client(c);
+    state(c, APP_DISCONNECTED, "Disconnected from the daemon");
+}
+
+void app_controller_network_changed(AppController *c)
+{
+    if (!c->quitting && c->client && !c->pairing)
+        metiq_client_reset_backoff(c->client);
+}
 const char *app_controller_session(AppController *c) { return c->session; }
 const char *app_controller_tool(AppController *c) { return c->tool; }
 const char *app_controller_run_status(AppController *c) { return c->run_status; }
