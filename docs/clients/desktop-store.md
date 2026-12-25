@@ -73,6 +73,44 @@ owns delivery, expected-state transitions and clearing reconciled payload;
 W6.4 owns pending-edit merge and sensitive-path screening. No cache API
 writes command credentials, attachments or draft preferences.
 
+## Binding lifecycle and the composer (W6.3)
+
+The native lifecycle modules are `desktop-storage-lifecycle.c`,
+`DesktopStorageLifecycle.swift`, and `DesktopStorageLifecycle.cs`. Their
+settings are app-local and keyed by profile ID **and** credential reference;
+no setting or grant is written into the gateway trust record. Manual pairing
+starts unselected. Managed onboarding may record an association for the
+exact local binding (`ManagedService` in GTK metadata and the corresponding
+native lifecycle metadata elsewhere); only that association supplies the
+managed-local default. An explicit choice overrides the default. Changing
+transport or seeing a loopback address is not evidence of management.
+
+The connection owner passes the device ID used on the authenticated
+operator socket, not a UI selection or a freshly read key that might differ
+from the one that signed the connection. The lifecycle opens the namespace
+for that binding, preserves it across ordinary disconnects, and purges it
+on disable. A different authenticated device never adopts an old outbox.
+Use the same owner for saved projections; a transient disconnect is not
+permission to initialize a new database. The gateway can decline storage
+per session regardless of the profile preference.
+
+The context rechecks current session policy and the absence of an active
+run against `chat.history` before draining an eligible session. A terminal
+event prompts another reconciliation. Only `chat.submit` may dispatch an
+outbox row; the existing `agent` path is online-only when storage is off,
+the receipt methods are missing, or no positive policy is available for the
+session. An unresolved send is not converted into a legacy send. An
+ambiguous row may settle from `chat.submitStatus` or by matching a user
+transcript entry's `clientMessageId`; text is never used as correlation.
+
+The macOS standalone-daemon smoke is selected by setting
+`METIQ_MACOS_OUTBOX_SMOKE=1` together with `METIQ_MACOS_APP_SMOKE` (absolute
+path to the built `MetiqApp`) and `METIQ_CONFORMANCE_DAEMON` (absolute path
+to the built `metiqd`), then running
+`go test -count=1 -v -run '^TestLiveGatewayClientConformance$' ./cmd/metiqd`.
+The harness provisions a disposable paired identity and session and uses an
+in-memory cache vault; it does not open the login Keychain.
+
 Tests use isolated vaults, a real SQLite page cap for `SQLITE_FULL`, and
 scan raw database and live WAL bytes after known data has been committed.
 These tests do not qualify live gateway policy or native GUI workflows.
