@@ -97,7 +97,8 @@ type SkillsBinsRequest struct{}
 
 type SkillsInstallRequest struct {
 	AgentID   string `json:"agent_id,omitempty"`
-	Name      string `json:"name"`
+	Name      string `json:"name,omitempty"`
+	SkillKey  string `json:"skill_key,omitempty"`
 	InstallID string `json:"install_id"`
 	TimeoutMS int    `json:"timeout_ms,omitempty"`
 }
@@ -111,6 +112,8 @@ type SkillsUpdateRequest struct {
 }
 
 type PluginsInstallRequest struct {
+	// CatalogID selects a configured daemon install record instead of a caller-supplied source.
+	CatalogID       string         `json:"catalog_id,omitempty"`
 	PluginID        string         `json:"plugin_id"`
 	Install         map[string]any `json:"install"`
 	EnableEntry     *bool          `json:"enable_entry,omitempty"`
@@ -285,9 +288,10 @@ func (r SkillsBinsRequest) Normalize() (SkillsBinsRequest, error) {
 func (r SkillsInstallRequest) Normalize() (SkillsInstallRequest, error) {
 	r.AgentID = normalizeAgentID(r.AgentID)
 	r.Name = strings.TrimSpace(r.Name)
+	r.SkillKey = strings.ToLower(strings.TrimSpace(r.SkillKey))
 	r.InstallID = strings.TrimSpace(r.InstallID)
-	if r.Name == "" {
-		return r, fmt.Errorf("name is required")
+	if (r.Name == "") == (r.SkillKey == "") {
+		return r, fmt.Errorf("exactly one of name or skill_key is required")
 	}
 	if r.InstallID == "" {
 		return r, fmt.Errorf("install_id is required")
@@ -327,15 +331,25 @@ func (r SkillsUpdateRequest) Normalize() (SkillsUpdateRequest, error) {
 }
 
 func (r PluginsInstallRequest) Normalize() (PluginsInstallRequest, error) {
+	r.CatalogID = strings.ToLower(strings.TrimSpace(r.CatalogID))
 	r.PluginID = strings.ToLower(strings.TrimSpace(r.PluginID))
-	if r.PluginID == "" {
-		return r, fmt.Errorf("plugin_id is required")
-	}
-	if !isSafePluginID(r.PluginID) {
-		return r, fmt.Errorf("invalid plugin_id")
-	}
-	if r.Install == nil || len(r.Install) == 0 {
-		return r, fmt.Errorf("install is required")
+	if r.CatalogID != "" {
+		if !isSafePluginID(r.CatalogID) {
+			return r, fmt.Errorf("invalid catalog_id")
+		}
+		if r.PluginID != "" || r.Install != nil {
+			return r, fmt.Errorf("catalog_id cannot be combined with plugin_id or install")
+		}
+	} else {
+		if r.PluginID == "" {
+			return r, fmt.Errorf("plugin_id is required")
+		}
+		if !isSafePluginID(r.PluginID) {
+			return r, fmt.Errorf("invalid plugin_id")
+		}
+		if len(r.Install) == 0 {
+			return r, fmt.Errorf("install is required")
+		}
 	}
 	if r.EnableEntry == nil {
 		v := true

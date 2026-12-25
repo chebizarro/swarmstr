@@ -280,6 +280,10 @@ func (h controlRPCHandler) handlePluginSurfaceRPC(ctx context.Context, in nostru
 			}
 			rec := item.rec
 			rec["score"] = item.score
+			id := stringField(rec, "id")
+			if configuredCatalogInstall(cfg, id) != nil {
+				rec["catalogId"] = id
+			}
 			results = append(results, rec)
 		}
 		return nostruntime.ControlRPCResult{Result: map[string]any{

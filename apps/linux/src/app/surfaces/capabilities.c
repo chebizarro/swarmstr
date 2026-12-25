@@ -3,7 +3,9 @@
 typedef struct {
     GtkWidget *root, *controls, *mcp_apps;
     GtkLabel *feedback;
-    GtkBox *rows[5];
+    GtkBox *rows[5], *catalog_results[2];
+    GtkEditable *catalog_query[2];
+    guint catalog_generation[2];
     GtkEditable *plugin_id, *path, *slug, *server, *endpoint;
     GtkDropDown *source;
     AppController *controller;
@@ -538,6 +540,82 @@ static void choose_archive(GtkButton *button, gpointer data)
     gtk_file_dialog_open(dialog, GTK_WINDOW(root), p->files, file_selected, r);
 }
 
+static void catalog_reply(SurfaceStatus status, const json_t *reply, gpointer data)
+{
+    Request *r = data;
+    g_autoptr(GtkWidget) widget = NULL;
+    Page *p = live(r, &widget);
+    guint tab = r->panel;
+    if (!p || p->catalog_generation[tab] != r->read_generation) { release(r); return; }
+    GtkBox *box = p->catalog_results[tab];
+    gtk_box_remove(box, gtk_widget_get_first_child(GTK_WIDGET(box)));
+    if (status != SURFACE_OK) { failure(p, r, status); release(r); return; }
+    const json_t *results = json_object_get(reply, "results");
+    if (!json_is_array(results)) text(box, "Invalid catalog reply");
+    else if (!json_array_size(results)) text(box, "No catalog matches");
+    size_t i;
+    json_t *row;
+    json_array_foreach(results, i, row) {
+        const char *id = app_string(row, tab ? "skillKey" : "id");
+        if (!id || !*id) continue;
+        const char *label = app_string(row, tab ? "displayName" : "name");
+        gtk_widget_add_css_class(text(box, label && *label ? label : id), "heading");
+        const char *description = app_string(row, "description");
+        if (description && *description) text(box, description);
+        if (tab == 0) {
+            const char *catalog_id = app_string(row, "catalogId");
+            if (catalog_id && !strcmp(id, catalog_id))
+                action(p, box, "Install Plugin…", "plugin-catalog-install", "plugins.install",
+                    json_pack("{s:s}", "catalog_id", catalog_id), "Install this plugin from the daemon's configured catalog source?");
+        } else {
+            size_t j;
+            json_t *option;
+            json_array_foreach(json_object_get(row, "install"), j, option) {
+                const char *install_id = app_string(option, "id"), *name = app_string(option, "label");
+                if (!install_id || !*install_id) continue;
+                g_autofree char *warning = g_strdup_printf("Run the daemon's dependency installer for %s?", name && *name ? name : install_id);
+                action(p, box, "Install Dependency…", "skill-catalog-install", "skills.install",
+                    json_pack("{s:s,s:s}", "skill_key", id, "install_id", install_id), warning);
+            }
+        }
+    }
+    release(r);
+}
+
+static void search_catalog(GtkButton *button, gpointer data)
+{
+    Page *p = data;
+    guint tab = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "catalog-tab"));
+    const char *feature = tab ? "skills-read" : "plugins-read";
+    const char *method = tab ? "skills.search" : "plugins.search";
+    if (p->busy || !allows(p, feature, method)) return;
+    g_autofree char *query = g_strdup(gtk_editable_get_text(p->catalog_query[tab]));
+    GtkBox *box = p->catalog_results[tab];
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(GTK_WIDGET(box)))) gtk_box_remove(box, child);
+    text(box, "Searching…");
+    Request *r = request(p, feature, method);
+    r->panel = tab;
+    r->read_generation = ++p->catalog_generation[tab];
+    json_auto_t *params = json_pack("{s:s,s:i}", "query", g_strstrip(query), "limit", 20);
+    app_surface_call(p->controller, app_surface_feature(feature), method, params, catalog_reply, r);
+}
+
+static void add_catalog(Page *p, guint tab)
+{
+    GtkBox *box = GTK_BOX(p->controls);
+    gboolean enabled = allows(p, tab ? "skills-read" : "plugins-read", tab ? "skills.search" : "plugins.search");
+    p->catalog_query[tab] = entry(box, tab ? "Search skills" : "Search plugins", enabled);
+    GtkWidget *search = gtk_button_new_with_label(tab ? "Search Skills" : "Search Plugins");
+    gtk_widget_set_sensitive(search, enabled);
+    gtk_widget_set_halign(search, GTK_ALIGN_START);
+    g_object_set_data(G_OBJECT(search), "catalog-tab", GUINT_TO_POINTER(tab));
+    g_signal_connect(search, "clicked", G_CALLBACK(search_catalog), p);
+    gtk_box_append(box, search);
+    p->catalog_results[tab] = GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL, 4));
+    gtk_box_append(box, GTK_WIDGET(p->catalog_results[tab]));
+}
+
 static void refresh_roster(GtkButton *button G_GNUC_UNUSED, gpointer data)
 {
     Page *p = data;
@@ -577,6 +655,7 @@ void capabilities_bind(GtkWidget *widget, AppController *controller)
         p->rows[i] = GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL, 4));
         gtk_box_append(GTK_BOX(p->controls), GTK_WIDGET(p->rows[i]));
         if (i == 0) {
+            add_catalog(p, 0);
             gboolean install = allows(p, "plugins-edit", "plugins.install");
             p->plugin_id = entry(GTK_BOX(p->controls), "Plugin ID", install);
             const char *sources[] = {"Path on Daemon", "Git Repository", NULL};
@@ -589,6 +668,7 @@ void capabilities_bind(GtkWidget *widget, AppController *controller)
                 "Install only plugins from a source you trust. This can replace an existing install.");
             action(p, GTK_BOX(p->controls), "Reload Plugins", "plugins-edit", "plugins.refresh", json_object(), NULL);
         } else if (i == 2) {
+            add_catalog(p, 1);
             gboolean upload = allows(p, "skills-upload", "skills.upload.begin");
             p->slug = entry(GTK_BOX(p->controls), "Archive slug", upload);
             GtkWidget *button = gtk_button_new_with_label("Upload Skill Archive…");

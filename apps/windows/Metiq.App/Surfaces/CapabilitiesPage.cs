@@ -126,6 +126,45 @@ internal sealed class CapabilitiesPage : IDisposable
 
     internal void Update() => mcpApps.Update();
     public Task Refresh() => Run(Populate);
+    private void AddCatalog(Panel panel, bool skills)
+    {
+        string method = skills ? "skills.search" : "plugins.search";
+        string read = skills ? "skills-read" : "plugins-read";
+        var query = new TextBox { Header = skills ? "Search skills" : "Search plugins" };
+        Input(panel, query, read, method);
+        var search = new Button { Content = skills ? "Search Skills" : "Search Plugins", IsEnabled = Allowed(read, method) };
+        var results = new StackPanel { Spacing = 4 };
+        panel.Children.Add(search);
+        panel.Children.Add(results);
+        search.Click += async (_, _) => await Run(async () =>
+        {
+            if (!Allowed(read, method)) return;
+            results.Children.Clear();
+            results.Children.Add(Text("Searching…"));
+            JsonElement response;
+            try { response = await Send(read, method, new { query = query.Text.Trim(), limit = 20 }); }
+            finally { results.Children.Clear(); }
+            if (!Matches(context)) return;
+            var rows = Rows(response, "results");
+            if (!rows.Any()) results.Children.Add(Text("No catalog matches"));
+            foreach (var row in rows)
+            {
+                if (row.Text(skills ? "skillKey" : "id") is not { Length: > 0 } id) continue;
+                results.Children.Add(Text(row.Text(skills ? "displayName" : "name") ?? id));
+                if (row.Text("description") is { Length: > 0 } description) results.Children.Add(Text(description));
+                if (!skills && row.Text("catalogId") == id)
+                    Action(results, "Install Plugin…", "plugin-catalog-install", "plugins.install",
+                        () => new { catalog_id = id }, $"Install {id} from the daemon's configured catalog source?");
+                if (skills && Property(row, "install").ValueKind == JsonValueKind.Array)
+                    foreach (var option in Rows(row, "install"))
+                        if (option.Text("id") is { Length: > 0 } optionId)
+                            Action(results, "Install Dependency…", "skill-catalog-install", "skills.install",
+                                () => new { skill_key = id, install_id = optionId },
+                                $"Run the daemon's dependency installer {option.Text("label") ?? optionId} for {id}?");
+            }
+        }, method, search);
+    }
+
     private async Task Populate()
     {
         var fresh = new StackPanel { Spacing = 12 };
@@ -147,6 +186,7 @@ internal sealed class CapabilitiesPage : IDisposable
             Action(plugins, "Remove…", "plugins-edit", "plugins.uninstall", () => new { plugin_id = id },
                 "The daemon can delete local plugin sources even if it reports otherwise. Back up the source before removal.");
         }
+        AddCatalog(plugins, skills: false);
         Input(plugins, pluginId, "plugins-edit", "plugins.install");
         Input(plugins, pluginSource, "plugins-edit", "plugins.install");
         Input(plugins, pluginPath, "plugins-edit", "plugins.install");
@@ -189,6 +229,7 @@ internal sealed class CapabilitiesPage : IDisposable
                         Action(skills, option.Text("label") ?? "Install Dependency…", "skills-edit", "skills.install",
                             () => new { name, install_id = install }, "The daemon will run the selected dependency installer.");
         }
+        AddCatalog(skills, skills: true);
         Input(skills, slug, "skills-upload", "skills.upload.begin");
         Button upload = new() { Content = "Upload Skill Archive…", IsEnabled = Allowed("skills-upload", "skills.upload.begin") };
         upload.Click += async (_, _) => await Run(Upload, "skills.upload.begin", upload);

@@ -24,7 +24,12 @@ import (
 func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqclient.Client, root string) {
 	t.Helper()
 	workspace := filepath.Join(root, "workspace")
-	if got := client.Features().ServerVersion; got != "v0.1.0-alpha.11.w73" {
+	catalog := os.Getenv("METIQ_W73_CATALOG_LIVE") != ""
+	version := "v0.1.0-alpha.11.w73"
+	if catalog {
+		version = "v0.1.0-alpha.11.w73c1"
+	}
+	if got := client.Features().ServerVersion; got != version {
 		t.Fatalf("W7.3 candidate build: %s", got)
 	}
 	call := func(method string, params any, key string) json.RawMessage {
@@ -46,42 +51,65 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	empty := map[string]any{}
 	const skill = "desktop-fixture"
 	call("skills.status", empty, "skills")
-	call("skills.search", map[string]string{"query": skill}, "results")
+	skillResults := call("skills.search", map[string]string{"query": skill}, "results")
 	call("skills.detail", map[string]string{"slug": skill}, "skillKey")
 	call("skills.skillCard", map[string]string{"skill_key": skill}, "content")
 	call("skills.securityVerdicts", empty, "items")
-	call("skills.install", map[string]string{"name": skill, "install_id": "fixture-download"}, "ok")
+	if catalog {
+		var rows []struct {
+			SkillKey string
+			Install  []struct{ ID string }
+		}
+		if err := json.Unmarshal(skillResults, &rows); err != nil || len(rows) != 1 || rows[0].SkillKey != skill || len(rows[0].Install) != 1 || rows[0].Install[0].ID != "fixture-download" {
+			t.Fatalf("unexpected skill catalog results: %s (%v)", skillResults, err)
+		}
+		call("skills.install", map[string]string{"skill_key": rows[0].SkillKey, "install_id": rows[0].Install[0].ID}, "ok")
+	} else {
+		call("skills.install", map[string]string{"name": skill, "install_id": "fixture-download"}, "ok")
+	}
 	installed, err := os.ReadFile(filepath.Join(root, "home", ".metiq", "bin", "w73-fixture-bin"))
 	if err != nil || string(installed) != "W7.3 download fixture" {
 		t.Fatalf("skill dependency receipt had no matching file: %v", err)
 	}
 	call("skills.update", map[string]any{"skill_key": skill, "enabled": false}, "ok")
-	var archive bytes.Buffer
-	zw := zip.NewWriter(&archive)
-	entry, err := zw.Create("SKILL.md")
-	if err != nil {
-		t.Fatal(err)
+	if catalog {
+		var denied struct {
+			OK      bool
+			Message string
+		}
+		reply, err := client.Call(ctx, "skills.install", setupParams(t, map[string]string{"skill_key": skill, "install_id": "fixture-download"}))
+		if err != nil || json.Unmarshal(reply, &denied) != nil || denied.OK || denied.Message != "Skill install option not found" {
+			t.Fatalf("disabled skill allowed catalog install: %s (%v)", reply, err)
+		}
 	}
-	if _, err := entry.Write([]byte(desktopSkill)); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	begin := call("skills.upload.begin", map[string]any{"kind": "skill-archive", "slug": "w73-upload", "sizeBytes": archive.Len()}, "uploadId")
-	var uploadID string
-	if err := json.Unmarshal(begin, &uploadID); err != nil || uploadID == "" {
-		t.Fatal("missing upload receipt")
-	}
-	chunk := call("skills.upload.chunk", map[string]any{"uploadId": uploadID, "offset": 0, "dataBase64": base64.StdEncoding.EncodeToString(archive.Bytes())}, "receivedBytes")
-	var received int
-	if err := json.Unmarshal(chunk, &received); err != nil || received != archive.Len() {
-		t.Fatal("incorrect upload acknowledgement")
-	}
-	commit := call("skills.upload.commit", map[string]string{"uploadId": uploadID}, "verdicts")
-	var verdicts struct{ Valid bool }
-	if err := json.Unmarshal(commit, &verdicts); err != nil || !verdicts.Valid {
-		t.Fatal("invalid archive security verdicts")
+	if !catalog {
+		var archive bytes.Buffer
+		zw := zip.NewWriter(&archive)
+		entry, err := zw.Create("SKILL.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write([]byte(desktopSkill)); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		begin := call("skills.upload.begin", map[string]any{"kind": "skill-archive", "slug": "w73-upload", "sizeBytes": archive.Len()}, "uploadId")
+		var uploadID string
+		if err := json.Unmarshal(begin, &uploadID); err != nil || uploadID == "" {
+			t.Fatal("missing upload receipt")
+		}
+		chunk := call("skills.upload.chunk", map[string]any{"uploadId": uploadID, "offset": 0, "dataBase64": base64.StdEncoding.EncodeToString(archive.Bytes())}, "receivedBytes")
+		var received int
+		if err := json.Unmarshal(chunk, &received); err != nil || received != archive.Len() {
+			t.Fatal("incorrect upload acknowledgement")
+		}
+		commit := call("skills.upload.commit", map[string]string{"uploadId": uploadID}, "verdicts")
+		var verdicts struct{ Valid bool }
+		if err := json.Unmarshal(commit, &verdicts); err != nil || !verdicts.Valid {
+			t.Fatal("invalid archive security verdicts")
+		}
 	}
 	const plugin = "w73-fixture"
 	pluginRepo := filepath.Join(workspace, plugin)
@@ -156,7 +184,14 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	call("plugins.setEnabled", map[string]any{"pluginId": plugin, "enabled": true}, "enabled")
 	call("plugins.refresh", empty, "reloaded")
 	call("plugins.list", empty, "plugins")
-	call("plugins.search", map[string]string{"query": plugin}, "results")
+	pluginResults := call("plugins.search", map[string]string{"query": plugin}, "results")
+	if catalog {
+		var rows []struct{ ID, CatalogID string }
+		if err := json.Unmarshal(pluginResults, &rows); err != nil || len(rows) != 1 || rows[0].ID != plugin || rows[0].CatalogID != plugin {
+			t.Fatalf("unexpected plugin catalog results: %s (%v)", pluginResults, err)
+		}
+		call("plugins.install", map[string]string{"catalog_id": rows[0].CatalogID}, "ok")
+	}
 	var descriptors []struct{ PluginID, Presentation string }
 	if err := json.Unmarshal(call("plugins.uiDescriptors", target, "descriptors"), &descriptors); err != nil {
 		t.Fatal(err)
@@ -172,14 +207,22 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 			t.Fatalf("missing live plugin descriptor %s: %+v", kind, descriptors)
 		}
 	}
-	writePlugin("1.1.0")
-	write("openclaw.plugin.json", `{"id":"w73-fixture","name":"W7.3 Fixture","version":"1.1.0","entry":"index.js"}`)
-	commitPlugin("update")
-	var changes []struct{ Status string }
-	if err := json.Unmarshal(call("plugins.update", map[string]any{"plugin_ids": []string{plugin}}, "outcomes"), &changes); err != nil || len(changes) != 1 || changes[0].Status != "updated" {
-		t.Fatalf("plugin update: %+v, %v", changes, err)
+	if !catalog {
+		writePlugin("1.1.0")
+		write("openclaw.plugin.json", `{"id":"w73-fixture","name":"W7.3 Fixture","version":"1.1.0","entry":"index.js"}`)
+		commitPlugin("update")
+		var changes []struct{ Status string }
+		if err := json.Unmarshal(call("plugins.update", map[string]any{"plugin_ids": []string{plugin}}, "outcomes"), &changes); err != nil || len(changes) != 1 || changes[0].Status != "updated" {
+			t.Fatalf("plugin update: %+v, %v", changes, err)
+		}
 	}
 	call("plugins.uninstall", map[string]string{"plugin_id": plugin}, "deletedFiles")
+	if catalog {
+		if reply, err := client.Call(ctx, "plugins.install", setupParams(t, map[string]string{"catalog_id": plugin})); err == nil {
+			t.Fatalf("removed plugin allowed catalog install: %s", reply)
+		}
+		return
+	}
 
 	const server = "w73-fixture"
 	mcpServer := sdk.NewServer(&sdk.Implementation{Name: server, Version: "1"}, nil)

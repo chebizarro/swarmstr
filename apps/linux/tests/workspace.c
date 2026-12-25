@@ -832,6 +832,63 @@ static void oauth_peer(gpointer data, guint64 gen G_GNUC_UNUSED, const char *met
     reply(envelope, NULL, ticket);
 }
 
+static void catalog_peer(gpointer data, guint64 generation G_GNUC_UNUSED, const char *method, json_t *args,
+    GCancellable *cancel G_GNUC_UNUSED, AppReply reply, gpointer ticket)
+{
+    guint *searches = data;
+    json_t *result;
+    if (!strcmp(method, "plugins.search") || !strcmp(method, "skills.search")) {
+        g_assert_cmpstr(app_string(args, "query"), ==, "");
+        g_assert_cmpint(json_integer_value(json_object_get(args, "limit")), ==, 20);
+        if (!strcmp(method, "plugins.search")) {
+            searches[0]++;
+            result = json_pack("{s:[{s:s,s:s}]}", "results", "id", "catalog-plugin", "catalogId", "catalog-plugin");
+        } else {
+            searches[1]++;
+            result = json_pack("{s:[{s:s,s:[{s:s}]}]}", "results", "skillKey", "catalog-skill", "install", "id", "fixture-dependency");
+        }
+    } else if (!strcmp(method, "plugins.list")) result = json_pack("{s:[]}", "plugins");
+    else if (!strcmp(method, "plugins.uiDescriptors")) result = json_pack("{s:[]}", "descriptors");
+    else if (!strcmp(method, "skills.status")) result = json_pack("{s:[]}", "skills");
+    else g_error("Unexpected catalog fixture method: %s", method);
+    json_auto_t *response = json_pack("{s:b,s:o}", "ok", TRUE, "payload", result);
+    reply(response, NULL, ticket);
+}
+
+static void catalog_search_respects_install_scope(void)
+{
+    guint searches[2] = {0};
+    SettingsPeer state = {0};
+    AppController *c = app_controller_new_fake(catalog_peer, searches, settings_changed, &state);
+    const char *methods[] = {"plugins.list", "plugins.inspect", "plugins.uiDescriptors", "plugins.search", "plugins.install",
+        "skills.status", "skills.search", "skills.detail", "skills.securityVerdicts", "skills.skillCard", "skills.install"};
+    json_auto_t *hello = json_pack("{s:{s:s},s:{s:s,s:[s]},s:{s:[],s:[]}}", "server", "version", "v0.1.0-alpha.11.w73c1",
+        "auth", "role", "operator", "scopes", "operator.read", "features", "methods", "methodDescriptors");
+    json_t *features = json_object_get(hello, "features");
+    for (guint i = 0; i < G_N_ELEMENTS(methods); i++) {
+        json_array_append_new(json_object_get(features, "methods"), json_string(methods[i]));
+        json_array_append_new(json_object_get(features, "methodDescriptors"), json_pack("{s:s,s:s}", "name", methods[i],
+            "scope", g_str_has_suffix(methods[i], ".install") ? "operator.admin" : "operator.read"));
+    }
+    app_controller_fake_ready(c, 1, hello);
+    g_autoptr(GtkWidget) page = g_object_ref_sink(capabilities_page_new());
+    capabilities_bind(page, c);
+    const char *labels[] = {"Search Plugins", "Search Skills"};
+    for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
+        GtkWidget *button = settings_control(page, GTK_TYPE_BUTTON, labels[i]);
+        g_assert_nonnull(button);
+        g_assert_true(gtk_widget_is_sensitive(button));
+        g_signal_emit_by_name(button, "clicked");
+        g_assert_cmpuint(searches[i], ==, 1);
+    }
+    GtkWidget *dependency = settings_control(page, GTK_TYPE_BUTTON, "Install Dependency…");
+    g_assert_nonnull(dependency);
+    g_assert_false(gtk_widget_is_sensitive(dependency));
+    capabilities_bind(page, NULL);
+    app_controller_quit(c);
+    app_controller_free(c);
+}
+
 static void oauth_cancel_authorization(void)
 {
     guint writes = 0;
@@ -1306,6 +1363,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/workspace/SharedDeepLinkVectors", shared_link_vectors);
+    g_test_add_func("/workspace/CatalogSearchRespectsInstallScope", catalog_search_respects_install_scope);
     g_test_add_func("/workspace/LinkWaitsAndFailsClosed", link_waits_and_fails_closed);
     g_test_add_func("/workspace/PaletteDoesNotWrite", palette_does_not_write);
     g_test_add_func("/workspace/HotkeyFallback", hotkey_fallback);

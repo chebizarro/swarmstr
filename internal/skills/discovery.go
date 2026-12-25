@@ -113,7 +113,16 @@ func SearchSkills(cfg state.ConfigDoc, agentID, query string, limit int) (map[st
 	results := make([]map[string]any, 0, len(matches))
 	for _, m := range matches {
 		resolved := m.resolved
+		options := make([]map[string]string, 0)
+		if !resolved.Disabled && !resolved.BlockedByAllowlist && len(resolved.Missing.OS) == 0 {
+			for _, spec := range resolved.Skill.InstallSpecs() {
+				if spec.ID != "" {
+					options = append(options, map[string]string{"id": spec.ID, "label": spec.Label})
+				}
+			}
+		}
 		results = append(results, map[string]any{
+			"install":     options,
 			"score":       m.score,
 			"slug":        m.key,
 			"skillKey":    m.key,
