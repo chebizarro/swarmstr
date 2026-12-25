@@ -247,6 +247,9 @@
 #define METIQ_DESKTOP_EVENT_question_resolved "question.resolved"
 #define METIQ_DESKTOP_EVENT_sessions_changed "sessions.changed"
 #define METIQ_DESKTOP_EVENT_shutdown "shutdown"
+#define METIQ_DESKTOP_EVENT_talk_session_audio "talk.session.audio"
+#define METIQ_DESKTOP_EVENT_talk_session_closed "talk.session.closed"
+#define METIQ_DESKTOP_EVENT_talk_session_transcript "talk.session.transcript"
 #define METIQ_DESKTOP_EVENT_task "task"
 #define METIQ_DESKTOP_EVENT_task_suggestion "task.suggestion"
 #define METIQ_DESKTOP_EVENT_terminal_data "terminal.data"
@@ -630,6 +633,9 @@ static const MetiqDesktopEventRule metiq_desktop_events[] = {
     { METIQ_DESKTOP_EVENT_question_resolved, "core", NULL },
     { METIQ_DESKTOP_EVENT_sessions_changed, "core", NULL },
     { METIQ_DESKTOP_EVENT_shutdown, "core", NULL },
+    { METIQ_DESKTOP_EVENT_talk_session_audio, "core", NULL },
+    { METIQ_DESKTOP_EVENT_talk_session_closed, "core", NULL },
+    { METIQ_DESKTOP_EVENT_talk_session_transcript, "core", NULL },
     { METIQ_DESKTOP_EVENT_task, "core", NULL },
     { METIQ_DESKTOP_EVENT_task_suggestion, "core", NULL },
     { METIQ_DESKTOP_EVENT_terminal_data, "core", NULL },
@@ -1120,9 +1126,9 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_task, NULL },
       (const char *const[]){ "operator.write", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_talk_relay, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,
-      (const char *const[]){ METIQ_DESKTOP_METHOD_talk_catalog, METIQ_DESKTOP_METHOD_talk_config, METIQ_DESKTOP_METHOD_talk_session_create, METIQ_DESKTOP_METHOD_talk_session_appendAudio, METIQ_DESKTOP_METHOD_talk_session_startTurn, METIQ_DESKTOP_METHOD_talk_session_endTurn, METIQ_DESKTOP_METHOD_talk_session_cancelOutput, METIQ_DESKTOP_METHOD_talk_session_close, NULL },
-      (const char *const[]){ NULL },
+    { METIQ_DESKTOP_FEATURE_talk_relay, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w911",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_events_subscribe, METIQ_DESKTOP_METHOD_talk_catalog, METIQ_DESKTOP_METHOD_talk_config, METIQ_DESKTOP_METHOD_talk_session_create, METIQ_DESKTOP_METHOD_talk_session_appendAudio, METIQ_DESKTOP_METHOD_talk_session_startTurn, METIQ_DESKTOP_METHOD_talk_session_endTurn, METIQ_DESKTOP_METHOD_talk_session_cancelOutput, METIQ_DESKTOP_METHOD_talk_session_close, NULL },
+      (const char *const[]){ METIQ_DESKTOP_EVENT_talk_session_audio, METIQ_DESKTOP_EVENT_talk_session_closed, METIQ_DESKTOP_EVENT_talk_session_transcript, NULL },
       (const char *const[]){ "operator.admin", "operator.read", "operator.write", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_talk_speak, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,

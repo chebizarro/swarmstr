@@ -91,7 +91,7 @@ must all be present, and server authorization always wins.
 | tasks | subagent-controls | subagents.steer, subagents.stop | task | operator: operator.write | online | qualified | v0.1.0-alpha.11.w75.1 |  |
 | tasks | subagent-read | subagents.list | task | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75.1 |  |
 | tasks | subagent-recovery | tasks.dismiss, tasks.retry | task | operator: operator.write | online | unqualified | **blocked** |  |
-| chat | talk-relay | talk.catalog, talk.config, talk.session.create, talk.session.appendAudio, talk.session.startTurn, talk.session.endTurn, talk.session.cancelOutput, talk.session.close |  | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |
+| chat | talk-relay | events.subscribe, talk.catalog, talk.config, talk.session.create, talk.session.appendAudio, talk.session.startTurn, talk.session.endTurn, talk.session.cancelOutput, talk.session.close | talk.session.audio, talk.session.closed, talk.session.transcript | operator: operator.admin, operator.read, operator.write | online | qualified | v0.1.0-alpha.11.w911 |  |
 | chat | talk-speak | talk.speak |  | operator: operator.write | online | unqualified | **blocked** |  |
 | chat | targeted-steering | events.subscribe, sessions.steerActive, sessions.steerTarget, users.self | chat | operator: operator.read, operator.write | online | qualified | v0.1.0-alpha.11.w65.3 | Paired live operator captured an active target and received stale_run after its terminal event; the desktop only admits steering to that observed run. |
 | tasks | task-actions | tasks.cancel, tasks.create, tasks.resume | task | operator: operator.write | online | qualified | v0.1.0-alpha.11.w75 |  |

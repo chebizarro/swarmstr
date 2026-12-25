@@ -370,6 +370,9 @@ internal static class DesktopContract
         internal const string Event_question_resolved = "question.resolved";
         internal const string Event_sessions_changed = "sessions.changed";
         internal const string Event_shutdown = "shutdown";
+        internal const string Event_talk_session_audio = "talk.session.audio";
+        internal const string Event_talk_session_closed = "talk.session.closed";
+        internal const string Event_talk_session_transcript = "talk.session.transcript";
         internal const string Event_task = "task";
         internal const string Event_task_suggestion = "task.suggestion";
         internal const string Event_terminal_data = "terminal.data";
@@ -626,6 +629,9 @@ internal static class DesktopContract
         [Event.Event_question_resolved] = new("core", null),
         [Event.Event_sessions_changed] = new("core", null),
         [Event.Event_shutdown] = new("core", null),
+        [Event.Event_talk_session_audio] = new("core", null),
+        [Event.Event_talk_session_closed] = new("core", null),
+        [Event.Event_talk_session_transcript] = new("core", null),
         [Event.Event_task] = new("core", null),
         [Event.Event_task_suggestion] = new("core", null),
         [Event.Event_terminal_data] = new("core", null),
@@ -952,8 +958,8 @@ internal static class DesktopContract
         [Feature.Feature_subagent_recovery] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_tasks_dismiss, Method.Method_tasks_retry), List(Event.Event_task), List("operator.write"),
             NoExceptions),
-        [Feature.Feature_talk_relay] = new(Route.Route_chat, "operator", "online", "unqualified", null,
-            List(Method.Method_talk_catalog, Method.Method_talk_config, Method.Method_talk_session_create, Method.Method_talk_session_appendAudio, Method.Method_talk_session_startTurn, Method.Method_talk_session_endTurn, Method.Method_talk_session_cancelOutput, Method.Method_talk_session_close), List(), List("operator.admin", "operator.read", "operator.write"),
+        [Feature.Feature_talk_relay] = new(Route.Route_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w911",
+            List(Method.Method_events_subscribe, Method.Method_talk_catalog, Method.Method_talk_config, Method.Method_talk_session_create, Method.Method_talk_session_appendAudio, Method.Method_talk_session_startTurn, Method.Method_talk_session_endTurn, Method.Method_talk_session_cancelOutput, Method.Method_talk_session_close), List(Event.Event_talk_session_audio, Event.Event_talk_session_closed, Event.Event_talk_session_transcript), List("operator.admin", "operator.read", "operator.write"),
             NoExceptions),
         [Feature.Feature_talk_speak] = new(Route.Route_chat, "operator", "online", "unqualified", null,
             List(Method.Method_talk_speak), List(), List("operator.write"),

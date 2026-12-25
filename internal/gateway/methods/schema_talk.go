@@ -42,11 +42,12 @@ func (r TalkCatalogRequest) Normalize() (TalkCatalogRequest, error) { return r, 
 
 // TalkSpeakRequest synthesizes speech through the live tts manager.
 type TalkSpeakRequest struct {
-	Text     string `json:"text"`
-	Provider string `json:"provider,omitempty"`
-	Voice    string `json:"voice,omitempty"`
-	Persona  string `json:"persona,omitempty"`
-	Format   string `json:"format,omitempty"`
+	Text       string `json:"text"`
+	Provider   string `json:"provider,omitempty"`
+	Voice      string `json:"voice,omitempty"`
+	Persona    string `json:"persona,omitempty"`
+	Format     string `json:"format,omitempty"`
+	InlineOnly bool   `json:"inlineOnly,omitempty"`
 }
 
 func (r TalkSpeakRequest) Normalize() (TalkSpeakRequest, error) {

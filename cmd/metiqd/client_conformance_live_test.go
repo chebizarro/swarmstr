@@ -274,6 +274,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	if settingsLive {
 		cmd.Env = append(cmd.Env, "METIQ_W71_VAULT_TOKEN=w71-fixture-vault")
 	}
+	if os.Getenv("METIQ_W911_LIVE") == "1" {
+		cmd.Env = append(cmd.Env, "OPENAI_API_KEY=local-loopback-test", "OPENAI_REALTIME_URL="+desktopTalkProvider(t))
+	}
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -516,6 +519,11 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			t.Fatal(err)
 		}
 		return sub
+	}
+	if os.Getenv("METIQ_W911_LIVE") == "1" {
+		peer := dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+		verifyDesktopTalk(t, ctx, peer, issuer)
+		peer.Close()
 	}
 	events := subscribe(c)
 	var terminal desktopTerminalFixture

@@ -1,0 +1,98 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gorilla/websocket"
+	"metiq/pkg/metiqclient"
+)
+
+func desktopTalkProvider(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			var req struct{ Type, Audio string }
+			if conn.ReadJSON(&req) != nil {
+				return
+			}
+			if req.Type == "input_audio_buffer.append" {
+				if conn.WriteJSON(map[string]string{"type": "response.output_audio.delta", "delta": req.Audio}) != nil {
+					return
+				}
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return "ws" + strings.TrimPrefix(server.URL, "http")
+}
+
+func verifyDesktopTalk(t *testing.T, ctx context.Context, peer, operator *metiqclient.Client) {
+	t.Helper()
+	call := func(c *metiqclient.Client, method string, params any, dst any) {
+		t.Helper()
+		raw, err := c.Call(ctx, method, setupParams(t, params))
+		if err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		if dst != nil && json.Unmarshal(raw, dst) != nil {
+			t.Fatalf("%s: invalid reply %s", method, raw)
+		}
+	}
+	sub, err := peer.Subscribe(ctx, metiqclient.SubscriptionSpec{Events: []string{"talk.session.audio", "talk.session.closed", "talk.session.transcript"}, BufferSize: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(peer, "talk.config", map[string]string{}, nil)
+	call(peer, "talk.catalog", map[string]string{}, nil)
+	var created struct {
+		SessionID               string
+		InputAudio, OutputAudio struct {
+			Encoding               string
+			SampleRateHz, Channels int
+		}
+	}
+	call(peer, "talk.session.create", map[string]string{"mode": "realtime", "provider": "openai-realtime"}, &created)
+	if created.SessionID == "" || created.InputAudio.Encoding != "pcm16" || created.InputAudio.SampleRateHz != 24000 ||
+		created.InputAudio.Channels != 1 || created.InputAudio != created.OutputAudio {
+		t.Fatalf("unexpected audio descriptors: %+v", created)
+	}
+	ref := map[string]string{"session_id": created.SessionID}
+	if _, err := operator.Call(ctx, "talk.session.startTurn", setupParams(t, ref)); err == nil {
+		t.Fatal("operator socket accessed talk socket session")
+	}
+	call(peer, "talk.session.startTurn", ref, nil)
+	call(peer, "talk.session.appendAudio", map[string]string{"session_id": created.SessionID, "audioBase64": "AAABAA=="}, nil)
+	for {
+		select {
+		case ev, ok := <-sub.Events:
+			if !ok {
+				t.Fatal("talk stream closed")
+			}
+			if ev.Name != "talk.session.audio" {
+				continue
+			}
+			var output struct{ SessionID, AudioBase64, Format string }
+			if json.Unmarshal(ev.Payload, &output) != nil || output.SessionID != created.SessionID || output.AudioBase64 != "AAABAA==" || output.Format != "pcm16" {
+				t.Fatalf("unexpected audio event: %s", ev.Payload)
+			}
+		case <-ctx.Done():
+			t.Fatal("talk audio not delivered")
+		}
+		break
+	}
+	call(peer, "talk.session.endTurn", ref, nil)
+	call(peer, "talk.session.cancelOutput", ref, nil)
+	call(peer, "talk.session.close", ref, nil)
+	t.Log("W9.11: dedicated gateway relay socket and loopback PCM verified")
+}
