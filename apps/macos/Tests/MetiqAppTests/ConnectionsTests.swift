@@ -31,7 +31,7 @@ import Testing
     }
 }
 
-@Test func unqualifiedConnectionsControlsStayUnavailable() async throws {
+@Test func unavailableConnectionsControlsStayUnavailable() async throws {
     let fixture = try FakeConnection()
     for feature: DesktopContract.Feature in [.feature_whatsapp_link,
                                             .feature_device_management, .feature_node_management] {

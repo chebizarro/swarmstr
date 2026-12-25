@@ -31,7 +31,7 @@ must all be present, and server authorization always wins.
 | settings | daemon-service |  |  | local | local | local | — |  |
 | overview | deep-links |  |  | local | local | local | — |  |
 | settings | deferred-restart | config.desktopPatch, gateway.restart.preflight, gateway.restart.request |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
-| connections | device-management | device.pair.approve, device.pair.list, device.pair.reject, device.pair.remove, device.pair.rename, device.token.revoke, device.token.rotate | device.pair.changed | operator: operator.pairing | online | unqualified | **blocked** | W7.2: live rename, rotate, revoke and remove captured; live device approve/reject lifecycle not verified. |
+| connections | device-management | device.pair.approve, device.pair.list, device.pair.reject, device.pair.remove, device.pair.rename, device.token.revoke, device.token.rotate | device.pair.changed | operator: operator.pairing | online | qualified | v0.1.0-alpha.11 | W7.2: TestLiveGatewayClientConformance with METIQ_CONNECTIONS_PAIRING_LIVE=1 verifies setup-code redemption, live decisions on fixture requests, rename, rotation, revocation, removal and rejected reconnects. |
 | connections | device-pair-code | device.pair.code |  | operator: operator.admin | online | baseline | v0.1.0-alpha.11 |  |
 | chat | direct-messages | chat.send, sessions.send |  | operator: operator.write | online | unqualified | **blocked** |  |
 | diagnostics | doctor | diagnostics.doctor |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: diagnostics.doctor with an authenticated admin. |
@@ -56,7 +56,7 @@ must all be present, and server authorization always wins.
 | library | memory-write | memory.put |  | operator | online | planned | **blocked** |  |
 | settings | model-actions | models.authLogout, models.probe |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
 | settings | model-catalog | models.authStatus, models.list |  | operator: operator.read | online | unqualified | **blocked** |  |
-| connections | node-management | node.pair.approve, node.pair.list, node.pair.reject, node.pair.remove, node.rename | node.pair.requested, node.pair.resolved | operator: operator.pairing | online | unqualified | **blocked** | W7.2: current-tree live node management not verified. Node removal revokes node credentials; no standalone node token RPC. |
+| connections | node-management | node.pair.approve, node.pair.list, node.pair.reject, node.pair.remove, node.rename | node.pair.requested, node.pair.resolved | operator: operator.pairing | online | qualified | v0.1.0-alpha.11 | W7.2: TestLiveGatewayClientConformance with METIQ_CONNECTIONS_PAIRING_LIVE=1 verifies live decisions on seeded pending nodes, rename, removal and rejected reconnect. Removal revokes the node credential; no standalone node token RPC. |
 | connections | node-read | node.describe, node.list | node.presence | operator: operator.read | online | unqualified | **blocked** |  |
 | overview | notification-routing |  |  | local | local | local | — |  |
 | overview | operator-input | events.subscribe, operator.input.list, operator.input.resolve | operator.input.requested, operator.input.resolved | operator: operator.approvals, operator.read | online | unqualified | **blocked** |  |
