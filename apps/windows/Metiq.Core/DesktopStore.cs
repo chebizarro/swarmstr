@@ -205,6 +205,44 @@ internal sealed class DesktopStore : IDisposable
         return id;
     }
 
+    internal IReadOnlyList<DesktopOutbox.Row> OutboxRows(DesktopCacheBinding requested)
+    {
+        if (requested != binding) throw new InvalidOperationException("Invalid outbox binding.");
+        var db = connection ?? throw new ObjectDisposedException(nameof(DesktopStore));
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT message_id,session_lookup,body,state FROM outbox
+            WHERE state!='acknowledged' ORDER BY ordinal
+            """;
+        using var reader = cmd.ExecuteReader();
+        var rows = new List<DesktopOutbox.Row>();
+        while (reader.Read())
+            rows.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2),
+                Enum.Parse<DesktopOutbox.State>(reader.GetString(3), ignoreCase: true)));
+        return rows;
+    }
+
+    internal bool AdvanceOutbox(DesktopCacheBinding requested, DesktopOutbox.Row row,
+        DesktopOutbox.State next, long now, string? receipt = null, string? failure = null)
+    {
+        if (requested != binding || !DesktopOutbox.Permits(row.State, next))
+            throw new InvalidOperationException("Invalid outbox transition.");
+        var db = connection ?? throw new ObjectDisposedException(nameof(DesktopStore));
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            UPDATE outbox SET state=$next,receipt=$receipt,failure_code=$failure,updated_ms=$now
+            WHERE message_id=$id AND state=$previous AND body=$body
+            """;
+        cmd.Parameters.AddWithValue("$next", next.ToString().ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$receipt", (object?)receipt ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$failure", (object?)failure ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$now", now);
+        cmd.Parameters.AddWithValue("$id", row.Id);
+        cmd.Parameters.AddWithValue("$previous", row.State.ToString().ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$body", row.Body);
+        return cmd.ExecuteNonQuery() == 1;
+    }
+
     internal string? Snapshot(DesktopCacheBinding requested, DesktopSnapshotKind kind, string lookup,
         bool incognito, bool cacheAllowed, long now, string? displayJson = null)
     {
