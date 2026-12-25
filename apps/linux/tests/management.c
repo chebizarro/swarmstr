@@ -104,7 +104,7 @@ static void workspace_matrix(void)
 
 static void tasks_matrix(void)
 {
-    const char *features[] = {"task-read", "task-actions", "task-edit", "plan-read", "board-read", "task-suggestions"};
+    const char *features[] = {"task-read", "task-actions", "task-edit", "plan-read", "board-read", "task-suggestions", "subagent-read", "subagent-controls"};
     for (guint i = 0; i < G_N_ELEMENTS(features); i++) {
         const MetiqDesktopFeatureRule *rule = app_surface_feature(features[i]);
         g_assert_nonnull(rule->minimum_daemon_build);

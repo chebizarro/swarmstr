@@ -31,7 +31,7 @@ static const char * const surface_event_features[] = {
     METIQ_DESKTOP_FEATURE_tool_activity, METIQ_DESKTOP_FEATURE_reasoning,
     METIQ_DESKTOP_FEATURE_plugin_approvals, METIQ_DESKTOP_FEATURE_operator_input,
     METIQ_DESKTOP_FEATURE_mcp_app_read, METIQ_DESKTOP_FEATURE_task_read, METIQ_DESKTOP_FEATURE_plan_read,
-    METIQ_DESKTOP_FEATURE_board_read, METIQ_DESKTOP_FEATURE_task_suggestions, NULL
+    METIQ_DESKTOP_FEATURE_board_read, METIQ_DESKTOP_FEATURE_task_suggestions, METIQ_DESKTOP_FEATURE_subagent_read, NULL
 };
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
@@ -1851,7 +1851,8 @@ static void surface_reply(json_t *envelope, const GError *error, gpointer data)
                  (payload = json_object_get(envelope, "payload"))) status = SURFACE_OK;
         else if (!g_strcmp0(code, "INVALID_REQUEST") &&
                  (!g_strcmp0(app_string(json_object_get(remote, "details"), "resource"), "config") ||
-                  g_str_has_prefix(app_string(json_object_get(remote, "details"), "resource") ?: "", "task:"))) status = SURFACE_CONFLICT;
+                  g_str_has_prefix(app_string(json_object_get(remote, "details"), "resource") ?: "", "task:") ||
+                  g_str_has_prefix(app_string(json_object_get(remote, "details"), "resource") ?: "", "subagent:"))) status = SURFACE_CONFLICT;
         else if (!error && code && json_is_false(json_object_get(envelope, "ok"))) status = SURFACE_REJECTED;
         else status = SURFACE_FAILED;
     }

@@ -1,7 +1,7 @@
 #include "tasks.h"
 
 typedef enum { TASKS, PLANS, SUBAGENTS, BOARDS, SUGGESTIONS } Tab;
-typedef enum { LIST, DETAIL, PLAN, BOARD, SUGGEST, CREATE, EDIT, CANCEL, RESUME, ACCEPT, DISMISS } Op;
+typedef enum { LIST, DETAIL, PLAN, BOARD, SUGGEST, SUBAGENT_LIST, CREATE, EDIT, CANCEL, RESUME, ACCEPT, DISMISS, STEER, STOP } Op;
 static const struct { const char *feature, *method; } rules[] = {
     [LIST] = {METIQ_DESKTOP_FEATURE_task_read, METIQ_DESKTOP_METHOD_tasks_list},
     [DETAIL] = {METIQ_DESKTOP_FEATURE_task_read, METIQ_DESKTOP_METHOD_tasks_get},
@@ -13,7 +13,10 @@ static const struct { const char *feature, *method; } rules[] = {
     [CANCEL] = {METIQ_DESKTOP_FEATURE_task_actions, METIQ_DESKTOP_METHOD_tasks_cancel},
     [RESUME] = {METIQ_DESKTOP_FEATURE_task_actions, METIQ_DESKTOP_METHOD_tasks_resume},
     [ACCEPT] = {METIQ_DESKTOP_FEATURE_task_suggestions, METIQ_DESKTOP_METHOD_taskSuggestions_accept},
-    [DISMISS] = {METIQ_DESKTOP_FEATURE_task_suggestions, METIQ_DESKTOP_METHOD_taskSuggestions_dismiss}
+    [DISMISS] = {METIQ_DESKTOP_FEATURE_task_suggestions, METIQ_DESKTOP_METHOD_taskSuggestions_dismiss},
+    [SUBAGENT_LIST] = {METIQ_DESKTOP_FEATURE_subagent_read, METIQ_DESKTOP_METHOD_subagents_list},
+    [STEER] = {METIQ_DESKTOP_FEATURE_subagent_controls, METIQ_DESKTOP_METHOD_subagents_steer},
+    [STOP] = {METIQ_DESKTOP_FEATURE_subagent_controls, METIQ_DESKTOP_METHOD_subagents_stop}
 };
 
 typedef struct {
@@ -22,14 +25,14 @@ typedef struct {
     AppFence fence;
     guint binding, selection;
     gboolean reading, dirty, writing;
-    char *id, *plan, *board;
+    char *id, *plan, *board, *subagent_parent;
     GPtrArray *order;
     json_t *inventory;
 } Page;
 
 typedef struct { GWeakRef root; guint binding, selection; Op op; } Request;
 typedef struct { Page *page; Op op; char *id; json_t *task; } Action;
-typedef struct { Request *request; gchar *id; json_t *task; GtkWidget *title, *instructions; } Editor;
+typedef struct { Request *request; gchar *id; json_t *task; GtkWidget *title, *instructions, *urgent; } Editor;
 
 static void load(Page *);
 static void render_order(Page *);
@@ -117,6 +120,24 @@ static void confirm_response(AdwAlertDialog *dialog, const char *response, gpoin
     Op op = e->request->op;
     if (!p || e->request->binding != p->binding || e->request->selection != p->selection ||
         p->writing || !allowed(p, op) || g_strcmp0(response, "confirm")) return;
+    if (op == STEER || op == STOP) {
+        const char *parent = app_string(e->task, "parent_session_id");
+        json_t *generation = json_object_get(e->task, "generation");
+        if (!e->id || !parent || g_strcmp0(parent, p->subagent_parent) ||
+            !json_is_integer(generation) || json_integer_value(generation) <= 0) return;
+        g_autoptr(json_t) args = json_pack("{s:s,s:s,s:O}", "parent_session_id", parent, "run_id", e->id, "generation", generation);
+        if (op == STEER) {
+            g_autofree char *text = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(e->instructions))));
+            if (!*text || strlen(text) > 65536) {
+                gtk_label_set_text(GTK_LABEL(p->notice), "Enter a steering message");
+                return;
+            }
+            json_object_set_new(args, "text", json_string(text));
+            json_object_set_new(args, "priority", json_string(gtk_check_button_get_active(GTK_CHECK_BUTTON(e->urgent)) ? "urgent" : "normal"));
+        }
+        send(p, op, args);
+        return;
+    }
     if (op == CANCEL) {
         g_autoptr(json_t) args = json_pack("{s:s}", "task_id", e->id);
         send(p, CANCEL, args);
@@ -145,16 +166,31 @@ static void confirm_response(AdwAlertDialog *dialog, const char *response, gpoin
 
 static void show_editor(Page *p, Op op, json_t *task, const char *id)
 {
+    gboolean destructive = op == CANCEL || op == STOP;
     AdwAlertDialog *confirm = ADW_ALERT_DIALOG(adw_alert_dialog_new(
+        op == STOP ? "Stop this subagent?" : op == STEER ? "Steer Subagent" :
         op == CANCEL ? "Cancel this task?" : op == CREATE ? "New Task" : "Edit Task", NULL));
-    adw_alert_dialog_add_responses(confirm, "close", op == CANCEL ? "Keep Task" : "Cancel",
-        "confirm", op == CANCEL ? "Cancel Task" : "Save", NULL);
+    adw_alert_dialog_add_responses(confirm, "close", op == STOP ? "Keep Running" : op == CANCEL ? "Keep Task" : "Cancel",
+        "confirm", op == STOP ? "Stop Subagent" : op == STEER ? "Send" : op == CANCEL ? "Cancel Task" : "Save", NULL);
     adw_alert_dialog_set_close_response(confirm, "close");
-    adw_alert_dialog_set_default_response(confirm, op == CANCEL ? "close" : "confirm");
-    adw_alert_dialog_set_response_appearance(confirm, "confirm", op == CANCEL ? ADW_RESPONSE_DESTRUCTIVE : ADW_RESPONSE_SUGGESTED);
+    adw_alert_dialog_set_default_response(confirm, destructive ? "close" : "confirm");
+    adw_alert_dialog_set_response_appearance(confirm, "confirm", destructive ? ADW_RESPONSE_DESTRUCTIVE : ADW_RESPONSE_SUGGESTED);
     Editor *e = g_new0(Editor, 1);
     e->request = request(p, op); e->id = g_strdup(id); e->task = json_incref(task);
-    if (op != CANCEL) {
+    if (op == STEER) {
+        GtkWidget *fields = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        GtkWidget *form = gtk_list_box_new();
+        gtk_list_box_set_selection_mode(GTK_LIST_BOX(form), GTK_SELECTION_NONE);
+        gtk_widget_add_css_class(form, "boxed-list");
+        e->instructions = adw_entry_row_new();
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(e->instructions), "Steering Message");
+        gtk_list_box_append(GTK_LIST_BOX(form), e->instructions);
+        gtk_box_append(GTK_BOX(fields), form);
+        e->urgent = gtk_check_button_new_with_label("Urgent");
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(e->urgent), TRUE);
+        gtk_box_append(GTK_BOX(fields), e->urgent);
+        adw_alert_dialog_set_extra_child(confirm, fields);
+    } else if (!destructive) {
         GtkWidget *fields = gtk_list_box_new();
         gtk_list_box_set_selection_mode(GTK_LIST_BOX(fields), GTK_SELECTION_NONE);
         gtk_widget_add_css_class(fields, "boxed-list");
@@ -187,11 +223,11 @@ static void clicked(GtkButton *button, gpointer data)
         g_free(p->id); p->id = g_strdup(a->id); p->selection++;
         clear(p->detail); load(p);
         break;
-    case CREATE: case EDIT: case CANCEL: show_editor(p, a->op, a->task, a->id); break;
-    case PLAN: case BOARD: {
-        char **selector = a->op == PLAN ? &p->plan : &p->board;
+    case CREATE: case EDIT: case CANCEL: case STEER: case STOP: show_editor(p, a->op, a->task, a->id); break;
+    case PLAN: case BOARD: case SUBAGENT_LIST: {
+        char **selector = a->op == PLAN ? &p->plan : a->op == SUBAGENT_LIST ? &p->subagent_parent : &p->board;
         g_free(*selector); *selector = g_strdup(a->id);
-        gtk_drop_down_set_selected(GTK_DROP_DOWN(p->tabs), a->op == PLAN ? PLANS : BOARDS);
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(p->tabs), a->op == PLAN ? PLANS : a->op == SUBAGENT_LIST ? SUBAGENTS : BOARDS);
         break;
     }
     default: {
@@ -277,6 +313,7 @@ static void render_detail(Page *p, const json_t *payload)
     }
     if (allowed(p, PLAN) && app_string(task, "plan_id")) action(p, p->detail, "View Plan", PLAN, app_string(task, "plan_id"), NULL);
     if (allowed(p, BOARD) && app_string(task, "session_id")) action(p, p->detail, "View Board", BOARD, app_string(task, "session_id"), NULL);
+    if (allowed(p, SUBAGENT_LIST) && app_string(task, "session_id")) action(p, p->detail, "View Subagents", SUBAGENT_LIST, app_string(task, "session_id"), NULL);
     const char *current_run = app_string(task, "current_run_id");
     if (allowed(p, EDIT) && (!current_run || !*current_run) && status_in(status, (const char *[]){"pending","planned","ready","blocked",NULL})) action(p, p->detail, "Edit Task…", EDIT, id, task);
     if (allowed(p, RESUME) && status_in(status, (const char *[]){"pending","planned","ready","blocked","failed",NULL})) action(p, p->detail, "Resume Task", RESUME, id, NULL);
@@ -333,6 +370,30 @@ static void render(Page *p, Op op, const json_t *payload)
         }
         break;
     }
+    case SUBAGENT_LIST: {
+        clear(p->list);
+        json_t *records = json_object_get(payload, "records");
+        if (!json_is_array(records)) {
+            add_text(p->list, "Invalid subagent inventory");
+            break;
+        }
+        if (!json_array_size(records)) add_text(p->list, "No subagents for this session");
+        json_array_foreach(records, i, row) {
+            const char *id = app_string(row, "run_id"), *status = app_string(row, "status");
+            if (!id || !*id || g_strcmp0(p->subagent_parent, app_string(row, "parent_session_id")) ||
+                !json_is_integer(json_object_get(row, "generation")) || json_integer_value(json_object_get(row, "generation")) <= 0) continue;
+            add_text(p->list, app_string(row, "message") ?: id);
+            g_autofree char *detail = g_strdup_printf("%s · %s", status ?: "Unknown", app_string(row,"session_id") ?: id);
+            add_text(p->list, detail);
+            if (g_strcmp0(status, "running") == 0) {
+                GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+                gtk_widget_set_sensitive(action(p, line, "Steer…", STEER, id, row), allowed(p, STEER));
+                gtk_widget_set_sensitive(action(p, line, "Stop…", STOP, id, row), allowed(p, STOP));
+                gtk_box_append(GTK_BOX(p->list), line);
+            }
+        }
+        break;
+    }
     case SUGGEST:
         clear(p->list);
         if (!json_array_size(json_object_get(payload, "suggestions"))) add_text(p->list, "No suggestions");
@@ -365,7 +426,8 @@ static void done(SurfaceStatus status, const json_t *payload, gpointer data)
         if (p->selection == r->selection) {
             gtk_label_set_text(GTK_LABEL(p->notice), status == SURFACE_OK ? "" :
                 status == SURFACE_DENIED ? "The daemon denied access" :
-                status == SURFACE_CONFLICT ? "The task changed. Refresh and review before editing again." :
+                status == SURFACE_CONFLICT ? (r->op >= STEER ? "The subagent changed. Refresh before acting again." :
+                    "The task changed. Refresh and review before editing again.") :
                 status == SURFACE_UNAVAILABLE ? "Unavailable on this connection" :
                 "Could not confirm the operation. Refresh before trying again.");
             if (!writing && status == SURFACE_OK) render(p, r->op, payload);
@@ -391,7 +453,7 @@ static void load(Page *p)
     if (p->writing || p->reading) { p->dirty = TRUE; return; }
     p->dirty = FALSE;
     Tab tab = active(p);
-    gtk_widget_set_visible(p->lookup, tab == PLANS ? allowed(p, PLAN) : tab == BOARDS && allowed(p, BOARD));
+    gtk_widget_set_visible(p->lookup, tab == PLANS ? allowed(p, PLAN) : tab == SUBAGENTS ? allowed(p, SUBAGENT_LIST) : tab == BOARDS && allowed(p, BOARD));
     gtk_widget_set_visible(p->new_task, tab == TASKS && allowed(p, CREATE));
     if (!p->c || app_controller_state(p->c) != APP_READY) return;
     g_autoptr(json_t) args = NULL;
@@ -399,6 +461,16 @@ static void load(Page *p)
     switch (tab) {
     case TASKS: op = LIST; args = json_pack("{s:i}", "limit", 500); break;
     case PLANS: if (!p->plan || !*p->plan) return; op = PLAN; args = json_pack("{s:s}", "plan_id", p->plan); break;
+    case SUBAGENTS:
+        if (!allowed(p, SUBAGENT_LIST)) {
+            gtk_label_set_text(GTK_LABEL(p->notice), "Subagents are unavailable on this connection");
+            return;
+        }
+        if (!p->subagent_parent || !*p->subagent_parent) {
+            gtk_label_set_text(GTK_LABEL(p->notice), "Open a parent session by its key");
+            return;
+        }
+        op = SUBAGENT_LIST; args = json_pack("{s:s}", "parent_session_id", p->subagent_parent); break;
     case BOARDS: if (!p->board || !*p->board) return; op = BOARD; args = json_pack("{s:s}", "sessionKey", p->board); break;
     case SUGGESTIONS: op = SUGGEST; args = json_object(); break;
     default: return;
@@ -410,9 +482,8 @@ static void tab_changed(GObject *object, GParamSpec *param, gpointer data)
 {
     Page *p = data;
     clear(p->list); clear(p->detail);
-    gtk_label_set_text(GTK_LABEL(p->notice), active(p) == SUBAGENTS ?
-        "Live run controls are not available through the desktop gateway." : "");
-    gtk_editable_set_text(GTK_EDITABLE(p->entry), (active(p) == PLANS ? p->plan : p->board) ?: "");
+    gtk_label_set_text(GTK_LABEL(p->notice), "");
+    gtk_editable_set_text(GTK_EDITABLE(p->entry), (active(p) == PLANS ? p->plan : active(p) == SUBAGENTS ? p->subagent_parent : p->board) ?: "");
     p->selection++;
     load(p);
     (void)object; (void)param;
@@ -421,7 +492,7 @@ static void refresh(GtkButton *button, gpointer data) { (void)button; load(data)
 static void lookup(GtkButton *button, gpointer data)
 {
     Page *p = data;
-    char **id = active(p) == PLANS ? &p->plan : &p->board;
+    char **id = active(p) == PLANS ? &p->plan : active(p) == SUBAGENTS ? &p->subagent_parent : &p->board;
     g_free(*id); *id = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(p->entry))));
     tab_changed(NULL, NULL, p);
     (void)button;
@@ -430,7 +501,7 @@ static void lookup(GtkButton *button, gpointer data)
 static void destroy(gpointer data)
 {
     Page *p = data;
-    g_free(p->id); g_free(p->plan); g_free(p->board);
+    g_free(p->id); g_free(p->plan); g_free(p->board); g_free(p->subagent_parent);
     g_ptr_array_unref(p->order); json_decref(p->inventory); g_free(p);
 }
 
@@ -481,7 +552,7 @@ void tasks_page_bind(GtkWidget *root, AppController *c, AppChange what)
         p->reading = p->dirty = p->writing = FALSE;
         if (different_owner) {
             g_ptr_array_set_size(p->order, 0);
-            g_clear_pointer(&p->id, g_free); g_clear_pointer(&p->plan, g_free); g_clear_pointer(&p->board, g_free);
+            g_clear_pointer(&p->id, g_free); g_clear_pointer(&p->plan, g_free); g_clear_pointer(&p->board, g_free); g_clear_pointer(&p->subagent_parent, g_free);
         }
         clear(p->list); clear(p->detail); json_object_clear(p->inventory);
         gtk_widget_set_sensitive(root, c && app_controller_state(c) == APP_READY);
