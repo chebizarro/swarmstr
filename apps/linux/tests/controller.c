@@ -357,6 +357,33 @@ static void HistoryOlderPagePreservesCheckpoint(void)
     shutdown_and_free(c, &f);
 }
 
+static void tool_cards(void)
+{
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    g_autoptr(json_t) hello = json_loads("{\"server\":{\"version\":\"v0.1.0-alpha.11\"},"
+        "\"auth\":{\"role\":\"operator\",\"scopes\":[\"operator.read\"]},"
+        "\"features\":{\"methods\":[\"events.subscribe\"],\"events\":[\"tool.start\",\"tool.progress\",\"tool.result\",\"tool.error\"],"
+        "\"methodDescriptors\":[{\"name\":\"events.subscribe\",\"scope\":\"operator.read\"}]}}", 0, NULL);
+    g_assert_nonnull(hello);
+    app_controller_fake_ready(c, 1, hello);
+    app_controller_select(c, "selected");
+    g_autoptr(json_t) payload = json_pack("{s:s,s:s,s:s,s:s,s:s}", "session_id", "selected", "turn_id", "one",
+        "tool_call_id", "call", "tool_name", "Example", "result", "done");
+    event(c, 2, "tool.start", json_incref(payload));
+    g_assert_null(app_controller_tools(c));
+    event(c, 1, "tool.start", json_incref(payload));
+    event(c, 1, "tool.result", json_incref(payload));
+    event(c, 1, "tool.error", json_incref(payload));
+    g_assert_cmpstr(app_string(json_array_get(app_controller_tools(c), 0), "state"), ==, "Finished");
+    json_object_set_new(payload, "turn_id", json_string("two"));
+    event(c, 1, "tool.error", json_incref(payload));
+    g_assert_cmpuint(json_array_size(app_controller_tools(c)), ==, 2);
+    app_controller_select(c, "other");
+    g_assert_null(app_controller_tools(c));
+    shutdown_and_free(c, &f);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -367,6 +394,7 @@ int main(int argc, char **argv)
     g_test_add_func("/app/questions-restart", questions_restart);
     g_test_add_func("/app/decision-selection-fence", switch_during_decision);
     g_test_add_func("/app/streaming-and-quit", streaming_and_quit);
+    g_test_add_func("/app/tool-cards", tool_cards);
     g_test_add_func("/app/private-bootstrap", private_bootstrap);
     g_test_add_func("/app/ConnectionsEventRefresh", connections_event_refresh);
     return g_test_run();

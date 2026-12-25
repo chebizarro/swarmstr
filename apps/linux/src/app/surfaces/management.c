@@ -6,7 +6,8 @@ typedef struct {
 } Panel;
 
 typedef struct {
-    GtkWidget *root, *run;
+    GtkWidget *root, *run, *save, *cancel_save, *save_status;
+    GCancellable *download;
     const char *route;
     AppController *controller;
     AppFence fence;
@@ -71,14 +72,115 @@ static void update_run(Page *page)
             !page->panels[MANAGEMENT_RUN].pending);
 }
 
+typedef struct {
+    Request *request;
+    GCancellable *cancel;
+    GBytes *contents;
+} Download;
+
+static void update_save(Page *page)
+{
+    if (!page->save) return;
+    gtk_widget_set_sensitive(page->save, page->selection && !page->download && ready(page, MANAGEMENT_PREVIEW));
+    gtk_widget_set_visible(page->cancel_save, page->download != NULL);
+}
+
+static void cancel_download(Page *page)
+{
+    if (page->download) g_cancellable_cancel(page->download);
+    g_clear_object(&page->download);
+    if (page->save_status) gtk_label_set_text(GTK_LABEL(page->save_status), "");
+    update_save(page);
+}
+
+static Page *current_download(GtkWidget *root, Download *download)
+{
+    Page *page = root ? g_object_get_data(G_OBJECT(root), "management-page") : NULL;
+    return page && page->download == download->cancel && page->epoch == download->request->epoch &&
+        !g_strcmp0(page->selection, download->request->id) && !g_cancellable_is_cancelled(download->cancel) ? page : NULL;
+}
+
+static void download_done(Page *page, Download *download, const char *notice)
+{
+    if (page) {
+        g_clear_object(&page->download);
+        gtk_label_set_text(GTK_LABEL(page->save_status), notice ? notice : "");
+        update_save(page);
+    }
+    request_free(download->request);
+    g_clear_pointer(&download->contents, g_bytes_unref);
+    g_object_unref(download->cancel);
+    g_free(download);
+}
+
+static void artifact_written(GObject *file, GAsyncResult *result, gpointer data)
+{
+    Download *download = data;
+    g_autoptr(GtkWidget) root = g_weak_ref_get(&download->request->root);
+    gboolean ok = g_file_replace_contents_finish(G_FILE(file), result, NULL, NULL);
+    download_done(current_download(root, download), download, ok ? "Artifact saved." : "Could not save the artifact.");
+}
+
+static void artifact_destination(GObject *dialog, GAsyncResult *result, gpointer data)
+{
+    Download *download = data;
+    g_autoptr(GtkWidget) root = g_weak_ref_get(&download->request->root);
+    g_autoptr(GFile) file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(dialog), result, NULL);
+    Page *page = current_download(root, download);
+    if (!file || !page) { download_done(page, download, NULL); return; }
+    g_file_replace_contents_bytes_async(file, download->contents, NULL, FALSE,
+        G_FILE_CREATE_PRIVATE | G_FILE_CREATE_REPLACE_DESTINATION, download->cancel, artifact_written, download);
+}
+
+static void artifact_received(SurfaceStatus status, const json_t *reply, gpointer data)
+{
+    Download *download = data;
+    g_autoptr(GtkWidget) root = g_weak_ref_get(&download->request->root);
+    Page *page = current_download(root, download);
+    if (!page) { download_done(NULL, download, NULL); return; }
+    if (status == SURFACE_OK) download->contents = management_artifact_bytes(reply, download->request->id);
+    if (!download->contents) {
+        download_done(page, download, status == SURFACE_DENIED ? "The daemon denied access." : "Could not download the artifact.");
+        return;
+    }
+    GtkRoot *parent = gtk_widget_get_root(root);
+    if (!GTK_IS_WINDOW(parent)) { download_done(page, download, NULL); return; }
+    g_autoptr(GtkFileDialog) dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Save Artifact");
+    gtk_file_dialog_set_initial_name(dialog, "Artifact");
+    gtk_file_dialog_save(dialog, GTK_WINDOW(parent), download->cancel, artifact_destination, download);
+}
+
+static void save_artifact(GtkButton *button G_GNUC_UNUSED, gpointer data)
+{
+    Page *page = data;
+    if (page->download || !page->selection || !ready(page, MANAGEMENT_PREVIEW)) return;
+    Download *download = g_new0(Download, 1);
+    download->request = request_new(page, MANAGEMENT_PREVIEW);
+    download->cancel = g_cancellable_new();
+    page->download = g_object_ref(download->cancel);
+    gtk_label_set_text(GTK_LABEL(page->save_status), "Downloading…");
+    update_save(page);
+    g_autoptr(json_t) params = json_pack("{s:s}", "artifactId", download->request->id);
+    app_surface_call_cancellable(page->controller, management_feature(MANAGEMENT_PREVIEW), management_method(MANAGEMENT_PREVIEW),
+                                 params, download->cancel, artifact_received, download);
+}
+
+static void cancel_save_clicked(GtkButton *button G_GNUC_UNUSED, gpointer data)
+{
+    cancel_download(data);
+}
+
 static void row_activated(GtkButton *button, gpointer data)
 {
     Page *page = data;
     gboolean routine = page->run != NULL;
     ManagementOperation op = routine ? MANAGEMENT_HISTORY : MANAGEMENT_ARTIFACT;
     const char *id = g_object_get_data(G_OBJECT(button), "management-id");
+    cancel_download(page);
     g_free(page->selection);
     page->selection = g_strdup(id);
+    update_save(page);
     gtk_widget_set_visible(page->panels[op].box, TRUE);
     if (!routine) {
         Panel *preview = &page->panels[MANAGEMENT_PREVIEW];
@@ -236,6 +338,8 @@ static void panel_new(Page *page, ManagementOperation op, const char *title, gbo
 static void page_free(gpointer data)
 {
     Page *page = data;
+    if (page->download) g_cancellable_cancel(page->download);
+    g_clear_object(&page->download);
     g_free(page->selection);
     g_free(page);
 }
@@ -259,6 +363,17 @@ GtkWidget *management_page(const char *route)
     } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_library)) {
         panel_new(page, MANAGEMENT_ARTIFACTS, "Artifacts", FALSE);
         panel_new(page, MANAGEMENT_ARTIFACT, "Artifact Details", TRUE);
+        GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        page->save = gtk_button_new_with_mnemonic("_Save Artifact…");
+        page->cancel_save = gtk_button_new_with_mnemonic("_Cancel Download");
+        page->save_status = text(NULL);
+        g_signal_connect(page->save, "clicked", G_CALLBACK(save_artifact), page);
+        g_signal_connect(page->cancel_save, "clicked", G_CALLBACK(cancel_save_clicked), page);
+        gtk_box_append(GTK_BOX(actions), page->save);
+        gtk_box_append(GTK_BOX(actions), page->cancel_save);
+        gtk_box_append(GTK_BOX(root), actions);
+        gtk_box_append(GTK_BOX(root), page->save_status);
+        update_save(page);
         panel_new(page, MANAGEMENT_PREVIEW, "Text Preview", TRUE);
     } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_overview)) {
         panel_new(page, MANAGEMENT_HEALTH, "Daemon Health", FALSE);
@@ -288,6 +403,7 @@ void management_bind(GtkWidget *root, AppController *controller, AppChange chang
         page->controller = controller;
         page->epoch++;
         g_clear_pointer(&page->selection, g_free);
+        cancel_download(page);
         for (guint op = 0; op < MANAGEMENT_N_OPERATIONS; op++) {
             Panel *panel = &page->panels[op];
             if (!panel->box) continue;

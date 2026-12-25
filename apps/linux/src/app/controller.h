@@ -59,7 +59,8 @@ gboolean app_controller_is_local(AppController *);
 AppFence app_controller_fence(AppController *);
 AppState app_controller_state(AppController *);
 const char *app_controller_session(AppController *);
-const char *app_controller_tool(AppController *);
+const json_t *app_controller_tools(AppController *);
+const char *app_controller_reasoning(AppController *);
 const char *app_controller_run_status(AppController *);
 gboolean app_controller_busy(AppController *);
 gboolean app_controller_allows(AppController *, const char *method);
@@ -85,6 +86,8 @@ SurfaceStatus app_surface_hello_gate(const json_t *, const MetiqDesktopFeatureRu
 SurfaceStatus app_surface_gate(AppController *, const MetiqDesktopFeatureRule *);
 void app_surface_call(AppController *, const MetiqDesktopFeatureRule *, const char *,
                       json_t *, SurfaceReply, gpointer);
+void app_surface_call_cancellable(AppController *, const MetiqDesktopFeatureRule *, const char *,
+                                  json_t *, GCancellable *, SurfaceReply, gpointer);
 typedef struct { gboolean paused; GSourceFunc ready; gpointer data; } AppRestartBarrier;
 gboolean app_restart_barrier_begin(AppRestartBarrier *, gboolean draining, GSourceFunc ready, gpointer);
 void app_restart_barrier_drained(AppRestartBarrier *);

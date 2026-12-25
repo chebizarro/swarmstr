@@ -71,6 +71,33 @@ public static class Management
         return Project(operation, await connection.CallAsync(Binding(operation).Method, parameters, cancel), id);
     }
 
+    public static async Task<byte[]> DownloadArtifactAsync(IOperatorConnection connection, string id, CancellationToken cancel)
+    {
+        var grant = Availability(connection, ManagementOperation.Preview);
+        if (grant != ManagementAvailability.Available)
+            throw new GatewayException(grant == ManagementAvailability.Denied ? "denied" : "unsupported");
+        var reply = await connection.CallAsync(DesktopContract.Method.Method_artifacts_download, new { artifactId = Required(id) }, cancel);
+        cancel.ThrowIfCancellationRequested();
+        return ArtifactBytes(reply, id);
+    }
+
+    internal static byte[] ArtifactBytes(JsonElement reply, string id)
+    {
+        const int limit = 16 << 20; // artifacts.Store.MaxBlobBytes
+        var metadata = reply.At("artifact");
+        var encoded = reply.String("data");
+        if (metadata.String("id") != id || reply.String("encoding") != "base64" ||
+            encoded is null || encoded.Length > ((limit + 2) / 3) * 4)
+            throw new GatewayException("protocol");
+        try
+        {
+            var data = Convert.FromBase64String(encoded);
+            if (data.Length > limit || Number(metadata, "sizeBytes") != data.Length) throw new GatewayException("protocol");
+            return data;
+        }
+        catch (FormatException) { throw new GatewayException("protocol"); }
+    }
+
     public static string ErrorText(GatewayException error) => error.IsPermissionDenial ?
         "The daemon denied access." : error.Code.ToUpperInvariant() switch
     {

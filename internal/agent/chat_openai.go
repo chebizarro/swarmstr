@@ -244,6 +244,11 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 			finishReason = choice.FinishReason
 		}
 		delta := choice.Delta
+		if opts.onThinking != nil {
+			if thinking := openAICompatibleThinkingDelta(delta.RawJSON()); thinking != "" {
+				opts.onThinking(thinking)
+			}
+		}
 		if delta.Content != "" {
 			textBuf.WriteString(delta.Content)
 			if onDelta != nil {

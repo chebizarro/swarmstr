@@ -51,6 +51,16 @@ struct ManagementSurfacesTests {
         #expect(try OverviewData.usageRows(trace("usage.status")).contains(.init(id: "Control Calls", detail: "30")))
     }
 
+    @Test func artifactDownloadRequiresMatchingIdentityAndSize() throws {
+        let reply: JSONValue = .object(["artifact": .object(["id": .string("selected"), "sizeBytes": .integer(1)]),
+                                      "encoding": .string("base64"), "data": .string("/w==")])
+        #expect(try LibraryData.downloadBytes(reply, id: "selected") == Data([255]))
+        #expect(throws: GatewayFailure.protocolViolation) { try LibraryData.downloadBytes(reply, id: "other") }
+        let truncated: JSONValue = .object(["artifact": .object(["id": .string("selected"), "sizeBytes": .integer(2)]),
+                                           "encoding": .string("base64"), "data": .string("/w==")])
+        #expect(throws: GatewayFailure.protocolViolation) { try LibraryData.downloadBytes(truncated, id: "selected") }
+    }
+
     @Test func doctorProjectionIncludesRemediation() throws {
         let payload = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"checks":[{"id":"bootstrap","status":"fail","message":"Bootstrap file is missing or inaccessible."}]}"#.utf8))
         #expect(try DoctorData.checks(payload).first?.detail.contains("check the bootstrap file") == true)

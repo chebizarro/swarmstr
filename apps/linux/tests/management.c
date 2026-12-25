@@ -165,6 +165,19 @@ static json_t *trace(const char *file, const char *method, const char *marker)
     g_error("Fixture missing: %s", method);
 }
 
+static void artifact_bytes(void)
+{
+    g_autoptr(json_t) reply = json_pack("{s:{s:s,s:i},s:s,s:s}", "artifact", "id", "selected", "sizeBytes", 1,
+                                       "encoding", "base64", "data", "/w==");
+    g_autoptr(GBytes) bytes = management_artifact_bytes(reply, "selected");
+    g_assert_nonnull(bytes);
+    g_assert_cmpuint(g_bytes_get_size(bytes), ==, 1);
+    g_assert_cmpuint(*(const guint8 *)g_bytes_get_data(bytes, NULL), ==, 255);
+    g_assert_null(management_artifact_bytes(reply, "other"));
+    json_object_set_new(json_object_get(reply, "artifact"), "sizeBytes", json_integer(2));
+    g_assert_null(management_artifact_bytes(reply, "selected"));
+}
+
 static void projections(void)
 {
     const struct {
@@ -199,6 +212,7 @@ int main(int argc, char **argv)
     g_test_add_data_func("/management/overview-usage", GUINT_TO_POINTER(MANAGEMENT_USAGE), matrix);
     g_test_add_data_func("/management/diagnostics", GUINT_TO_POINTER(MANAGEMENT_DOCTOR), matrix);
     g_test_add_func("/management/projections", projections);
+    g_test_add_func("/management/artifact-bytes", artifact_bytes);
     g_test_add_func("/capabilities/feature-matrix", capabilities_matrix);
     g_test_add_func("/capabilities/oauth-origin", oauth_origin);
     g_test_add_func("/settings/FeatureMatrix", settings_matrix);

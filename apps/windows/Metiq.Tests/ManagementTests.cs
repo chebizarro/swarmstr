@@ -57,6 +57,58 @@ public sealed class ManagementTests
     }
 
     [Fact]
+    public void ReasoningDropsUncorrelatedAndTerminalDeltas()
+    {
+        var rows = new ReasoningCards();
+        JsonElement Delta(string run, string text = "detail") => JsonSerializer.SerializeToElement(new { run_id = run, turn_id = "turn", text });
+        JsonElement Start(string run) => JsonSerializer.SerializeToElement(new
+        { sessionKey = "s", runId = run, seq = 0, state = "status", phase = "starting_model" });
+        Assert.False(rows.Apply("s", Delta("r")));
+        rows.ObserveChat("s", Start("r"));
+        Assert.False(rows.Apply("s", Delta("wrong")));
+        Assert.True(rows.Apply("s", Delta("r")));
+        Assert.Equal("detail", rows.For("s")?.Text);
+        Assert.True(rows.Apply("s", Delta("r", new string('x', 32768))));
+        Assert.True(rows.For("s")?.Truncated);
+        Assert.False(rows.Apply("s", Delta("r", "hidden gap")));
+        Assert.True(rows.ObserveChat("s", Start("successor")));
+        using var terminal = JsonDocument.Parse("""{"sessionKey":"s","runId":"r","seq":1,"state":"final"}""");
+        Assert.False(rows.ObserveChat("s", terminal.RootElement));
+        Assert.False(rows.Apply("s", Delta("r")));
+        Assert.True(rows.Apply("s", Delta("successor")));
+        Assert.Equal("successor", rows.For("s")?.Run);
+    }
+
+    [Fact]
+    public void ToolCardsDoNotCrossTurnsOrSessionsAndKeepFirstTerminal()
+    {
+        var cards = new ToolCards();
+        JsonElement Payload(string turn, string session) => JsonSerializer.SerializeToElement(new
+        {
+            turn_id = turn, session_id = session, tool_call_id = "call", tool_name = "Example", result = "done", error = "late"
+        });
+        Assert.True(cards.Apply("tool.start", Payload("one", "first")));
+        Assert.True(cards.Apply("tool.result", Payload("one", "first")));
+        Assert.False(cards.Apply("tool.error", Payload("one", "first")));
+        Assert.True(cards.Apply("tool.error", Payload("two", "first")));
+        Assert.True(cards.Apply("tool.progress", Payload("one", "second")));
+        Assert.Equal(new[] { "Finished", "Failed" }, cards.For("first").Select(card => card.Status));
+        Assert.Equal("Preparing", Assert.Single(cards.For("second")).Status);
+        cards.Clear();
+        Assert.Empty(cards.For("first"));
+    }
+
+    [Fact]
+    public void ArtifactDownloadRequiresMatchingIdentityAndSize()
+    {
+        using var valid = JsonDocument.Parse("""{"artifact":{"id":"selected","sizeBytes":1},"encoding":"base64","data":"/w=="}""");
+        Assert.Equal(new byte[] { 255 }, Management.ArtifactBytes(valid.RootElement, "selected"));
+        Assert.Throws<GatewayException>(() => Management.ArtifactBytes(valid.RootElement, "other"));
+        using var wrongSize = JsonDocument.Parse("""{"artifact":{"id":"selected","sizeBytes":2},"encoding":"base64","data":"/w=="}""");
+        Assert.Throws<GatewayException>(() => Management.ArtifactBytes(wrongSize.RootElement, "selected"));
+    }
+
+    [Fact]
     public void DoctorProjection()
     {
         using var reply = JsonDocument.Parse("""{"checks":[{"id":"relays","status":"warn","message":"No relays configured."}]}""");

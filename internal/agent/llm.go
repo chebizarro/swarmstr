@@ -119,7 +119,8 @@ type ResponseFormatConfig struct {
 
 // ChatOptions configures a single LLM API call.
 type ChatOptions struct {
-	setupProbe     bool // bounded single request, without SDK retries
+	setupProbe     bool         // bounded single request, without SDK retries
+	onThinking     func(string) // ephemeral provider stream sink; never included in messages
 	MaxTokens      int
 	ThinkingBudget int
 	Reasoning      ReasoningPolicy

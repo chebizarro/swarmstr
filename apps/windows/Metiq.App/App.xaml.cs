@@ -130,6 +130,12 @@ internal sealed class Shell
     private readonly Button older = new() { Content = "Load older messages", Visibility = Visibility.Collapsed };
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
     private readonly ObservableCollection<TimelineRow> timelineRows = [];
+    private readonly StackPanel toolCards = new() { Spacing = 4 };
+    private readonly Expander reasoningCard = new() { Header = "Model reasoning", Visibility = Visibility.Collapsed,
+        Content = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true } };
+    private string? reasoningRun;
+    private readonly Dictionary<(string Turn, string Call), Expander> visibleTools = [];
+    private long? toolPresentation;
     private readonly Button latest = new() { Content = "Jump to latest", Visibility = Visibility.Collapsed };
     private ScrollViewer? transcriptScroll;
     private long? timelinePresentation;
@@ -249,7 +255,7 @@ internal sealed class Shell
             latest.Visibility = Visibility.Visible;
             await workspace.LoadOlderAsync();
         };
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, sessions, older, transcript, latest, outbox, composer, connections.View, storageSettings })
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, sessions, older, transcript, latest, reasoningCard, toolCards, outbox, composer, connections.View, storageSettings })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -450,7 +456,7 @@ internal sealed class Shell
             if (managementPage?.Matches(context, route) != true)
             {
                 ClearManagement();
-                managementPage = new ManagementPage(context, route);
+                managementPage = new ManagementPage(context, route, Window);
                 management.Content = managementPage.Content;
                 managementPage.Start();
             }
@@ -478,14 +484,53 @@ internal sealed class Shell
             items.ValueKind == JsonValueKind.Array ? items.EnumerateArray()
                 .Select(TimelineEntry).OfType<TimelineRow>().ToArray() : [];
         UpdateTimeline(rowsForTimeline);
+        var chatSession = showChat ? workspace.Destination.Resource : null;
+        var reasoning = chatSession is not null ? context!.ReasoningFor(chatSession) : null;
+        if (reasoning?.Run != reasoningRun || toolPresentation != workspace.PresentationRevision) reasoningCard.IsExpanded = false;
+        reasoningRun = reasoning?.Run;
+        reasoningCard.Visibility = reasoning is null ? Visibility.Collapsed : Visibility.Visible;
+        ((TextBlock)reasoningCard.Content).Text = reasoning?.Text ?? "";
+        RenderTools(chatSession is not null ? context!.ToolActivityFor(chatSession) : []);
         latest.Visibility = showChat && timelineRows.Count != 0 && !followLatest ? Visibility.Visible : Visibility.Collapsed;
         updating = false;
     }
 
+    private void RenderTools(IReadOnlyList<ToolCard> rows)
+    {
+        if (toolPresentation != workspace.PresentationRevision)
+        {
+            toolPresentation = workspace.PresentationRevision;
+            visibleTools.Clear();
+            toolCards.Children.Clear();
+        }
+        var unseen = visibleTools.Keys.ToHashSet();
+        foreach (var card in rows)
+        {
+            var key = (card.Turn, card.Call);
+            if (!visibleTools.TryGetValue(key, out var expander))
+            {
+                expander = new Expander { Content = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true } };
+                visibleTools.Add(key, expander);
+                toolCards.Children.Add(expander);
+            }
+            unseen.Remove(key);
+            expander.Header = $"{card.Name} — {card.Status}";
+            ((TextBlock)expander.Content).Text = card.Detail ?? card.Status;
+        }
+        foreach (var key in unseen)
+        {
+            toolCards.Children.Remove(visibleTools[key]);
+            visibleTools.Remove(key);
+        }
+    }
+
     private static TimelineRow? TimelineEntry(JsonElement row)
     {
-        if (row.Text("text") is not { Length: > 0 } text) return null;
-        var title = row.Text("role") switch { "assistant" => "Assistant", "user" => "You", "tool" => "Tool result", _ => "Message" };
+        var role = row.Text("role");
+        var value = role == "tool" && row.TryObjectProperty("meta", out var meta) ? meta.Text("tool_call_id") :
+            role == "tool" ? null : row.Text("text");
+        if (value is not { Length: > 0 } text) return null;
+        var title = role switch { "assistant" => "Assistant", "user" => "You", "tool" => "Tool result", _ => "Message" };
         return new(row.Text("entry_id"), $"{title}\n{text}");
     }
 

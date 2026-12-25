@@ -710,6 +710,12 @@ func chatWithTurnSpan(ctx context.Context, cfg AgenticLoopConfig, phase string, 
 	var resp *LLMResponse
 	var err error
 	if streamer, ok := provider.(StreamingChatProvider); ok && cfg.OnTextDelta != nil {
+		if sink := cfg.budgetTurn.RuntimeEventSink; sink != nil {
+			opts.onThinking = func(text string) {
+				emitRuntimeEvent(sink, RuntimeEvent{Type: RuntimeEventThinkingDelta, Delta: text,
+					SessionID: cfg.SessionID, TurnID: cfg.TurnID, Trace: cfg.budgetTurn.Trace})
+			}
+		}
 		resp, err = streamer.ChatStream(ctx, messages, normalizedTools, opts, cfg.OnTextDelta)
 	} else {
 		resp, err = provider.Chat(ctx, messages, normalizedTools, opts)

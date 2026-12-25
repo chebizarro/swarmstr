@@ -16,7 +16,7 @@ must all be present, and server authorization always wins.
 | overview | approvals-decide | exec.approval.resolve |  | operator: operator.approvals | online | baseline | v0.1.0-alpha.11 |  |
 | overview | approvals-read | events.subscribe, exec.approval.list | exec.approval.requested, exec.approval.resolved | operator: operator.approvals, operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | library | artifact-library | artifacts.download, artifacts.get, artifacts.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: workspace fixture list, metadata open, and byte download. |
-| chat | attachments | agent |  | operator: operator.write | online | unqualified | **blocked** | Agent DTO accepts attachments but managed launch does not preprocess them. |
+| chat | attachments | agent |  | operator: operator.write | online | unqualified | **blocked** | Managed agent admission normalizes bounded inline PNG/JPEG images only; remote URLs and other media are rejected. Native picker and live qualification pending. |
 | tasks | board-edit | board.update | board.changed | operator: operator.write | online | unqualified | **blocked** |  |
 | tasks | board-frame | board.action, board.data.read, board.event, board.prompt.authorize |  | operator: operator.read, operator.write | online | unqualified | **blocked** |  |
 | tasks | board-read | board.get | board.changed | operator: operator.read | online | unqualified | **blocked** |  |
@@ -69,7 +69,7 @@ must all be present, and server authorization always wins.
 | overview | questions-answer | question.resolve |  | operator: operator.questions | online | baseline | v0.1.0-alpha.11 |  |
 | overview | questions-read | events.subscribe, question.get, question.list | question.requested, question.resolved | operator: operator.questions, operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | chat | quick-entry |  |  | local | local | local | — |  |
-| chat | reasoning | events.subscribe | thinking.delta | operator: operator.read | online | unqualified | **blocked** |  |
+| chat | reasoning | events.subscribe | chat, thinking.delta | operator: operator.read | online | qualified | v0.1.0-alpha.11.w65 | W6.5 source-built daemon: paired operator receives a provider reasoning delta correlated to the preceding session and chat run. Clients discard uncorrelated events and never cache reasoning. |
 | chat | receipted-composer | chat.submit, chat.submitStatus | chat | operator | outbox | planned | **blocked** |  |
 | chat | relay-chat |  |  | separate-transport | online | unqualified | **blocked** | Separate experimental Nostr transport; not a gateway RPC capability. |
 | settings | release-updates |  |  | local | local | local | — |  |

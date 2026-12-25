@@ -19,6 +19,23 @@ const MetiqDesktopFeatureRule *management_feature(ManagementOperation op)
 }
 const char *management_method(ManagementOperation op) { return operations[op].method; }
 
+GBytes *management_artifact_bytes(const json_t *payload, const char *id)
+{
+    const gsize limit = 16 << 20; /* artifacts.Store.MaxBlobBytes */
+    const json_t *metadata = json_object_get(payload, "artifact");
+    const char *encoded = app_string(payload, "data");
+    const json_t *size = json_object_get(metadata, "sizeBytes");
+    if (!id || g_strcmp0(id, app_string(metadata, "id")) ||
+        g_strcmp0("base64", app_string(payload, "encoding")) || !encoded ||
+        strlen(encoded) > ((limit + 2) / 3) * 4 || !json_is_integer(size)) return NULL;
+    gsize length = 0;
+    g_autofree guchar *decoded = g_base64_decode(encoded, &length);
+    if (length > limit || json_integer_value(size) != (json_int_t)length) return NULL;
+    g_autofree char *canonical = g_base64_encode(decoded, length);
+    if (strcmp(canonical, encoded)) return NULL;
+    return g_bytes_new_take(g_steal_pointer(&decoded), length);
+}
+
 static void field(json_t *rows, const char *id, const char *text)
 {
     json_array_append_new(rows, json_pack("{s:s,s:s}", "id", id, "text", text));
