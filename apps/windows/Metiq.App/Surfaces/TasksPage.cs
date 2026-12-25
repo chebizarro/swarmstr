@@ -19,7 +19,7 @@ internal sealed class TasksPage : IDisposable
     private readonly TaskVisualOrder order;
     private Dictionary<string, JsonElement> inventory = [];
     private string? selected;
-    private string plan = "", board = "";
+    private string plan = "", board = "", subagentParent = "";
     private bool busy, dirty, disposed;
     private long lastRevision = -1;
     private int selectionEpoch;
@@ -40,8 +40,10 @@ internal sealed class TasksPage : IDisposable
         search.Children.Add(lookup);
         var open = Button("Open", () => {
             if (tab.SelectedIndex == 1) plan = lookup.Text.Trim();
+            if (tab.SelectedIndex == 2) subagentParent = lookup.Text.Trim();
             if (tab.SelectedIndex == 3) board = lookup.Text.Trim();
             selectionEpoch++;
+            rows.Children.Clear();
             Invalidate();
         });
         search.Children.Add(open);
@@ -53,11 +55,13 @@ internal sealed class TasksPage : IDisposable
         void SelectTab()
         {
             selectionEpoch++;
+            rows.Children.Clear();
             bool isPlan = tab.SelectedIndex == 1;
             bool show = isPlan ? Allows(TasksContract.Plans, "plans.get") :
+                tab.SelectedIndex == 2 ? Allows(TasksContract.Subagents, "subagents.list") :
                 tab.SelectedIndex == 3 && Allows(TasksContract.Boards, "board.get");
-            lookup.Header = isPlan ? "Plan ID" : "Session key";
-            lookup.Text = isPlan ? plan : board;
+            lookup.Header = isPlan ? "Plan ID" : tab.SelectedIndex == 2 ? "Parent session key" : "Session key";
+            lookup.Text = isPlan ? plan : tab.SelectedIndex == 2 ? subagentParent : board;
             lookup.Visibility = open.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             Invalidate();
         }
@@ -155,7 +159,45 @@ internal sealed class TasksPage : IDisposable
                 result.Children.Add(Label(decisions.Length == 0 ? "No decisions recorded" : string.Join(", ", decisions)));
                 break;
             case 2:
-                result.Children.Add(Label("Live run controls are not available through the desktop gateway."));
+                if (!Allows(TasksContract.Subagents, "subagents.list"))
+                {
+                    result.Children.Add(Label("Subagents are unavailable on this connection."));
+                    break;
+                }
+                var parent = subagentParent;
+                if (parent.Length == 0)
+                {
+                    result.Children.Add(Label("Open a parent session by its key."));
+                    break;
+                }
+                var subagents = await Call(TasksContract.Subagents, "subagents.list", new { parent_session_id = parent });
+                if (!StillSelected()) return;
+                if (subagents.At("records").ValueKind != JsonValueKind.Array) throw new GatewayException("protocol");
+                var records = Items(subagents, "records").ToArray();
+                if (records.Length == 0) result.Children.Add(Label("No subagents for this session."));
+                foreach (var row in records)
+                {
+                    var generation = row.At("generation");
+                    if (row.Text("parent_session_id") != parent || row.Text("run_id") is not { Length: > 0 } run ||
+                        generation.ValueKind != JsonValueKind.Number || !generation.TryGetInt32(out var version) || version <= 0)
+                        throw new GatewayException("protocol");
+                    var running = row.Text("status") == "running";
+                    result.Children.Add(Label($"{row.Text("message")}\n{row.Text("status")} · {row.Text("session_id")}"));
+                    if (!running) continue;
+                    bool TargetCurrent() => Current && epoch == selectionEpoch && tab.SelectedIndex == 2 && subagentParent == parent;
+                    var steer = Button("Steer…", () => {
+                        if (TargetCurrent()) _ = SteerSubagent(parent, run, version, epoch);
+                    });
+                    steer.IsEnabled = Allows(TasksContract.SubagentControls, "subagents.steer");
+                    result.Children.Add(steer);
+                    var stop = Button("Stop…", async () => {
+                        if (TargetCurrent() && await Confirm(new ContentDialog { Title = "Stop this subagent?", PrimaryButtonText = "Stop Subagent", CloseButtonText = "Keep Running" }))
+                            SubagentAction("subagents.stop", "cancellation_requested", run, parent, epoch,
+                                new { parent_session_id = parent, run_id = run, generation = version });
+                    });
+                    stop.IsEnabled = Allows(TasksContract.SubagentControls, "subagents.stop");
+                    result.Children.Add(stop);
+                }
                 break;
             case 3:
                 if (board.Length == 0) { result.Children.Add(Label("Open a board by its session key.")); break; }
@@ -226,6 +268,8 @@ internal sealed class TasksPage : IDisposable
             result.Children.Add(Button("View plan", () => { plan = planId; tab.SelectedIndex = 1; }));
         if (task.Text("session_id") is { Length: > 0 } session && Allows(TasksContract.Boards, "board.get"))
             result.Children.Add(Button("View board", () => { board = session; tab.SelectedIndex = 3; }));
+        if (task.Text("session_id") is { Length: > 0 } parent && Allows(TasksContract.Subagents, "subagents.list"))
+            result.Children.Add(Button("View subagents", () => { subagentParent = parent; tab.SelectedIndex = 2; }));
         if ((state is "pending" or "planned" or "ready" or "blocked") && string.IsNullOrEmpty(task.Text("current_run_id")) && Allows(TasksContract.Edit, "tasks.update"))
             result.Children.Add(Button("Edit task…", () => _ = Edit(task)));
         if ((state is "pending" or "planned" or "ready" or "blocked" or "failed") && Allows(TasksContract.Actions, "tasks.resume"))
@@ -236,6 +280,32 @@ internal sealed class TasksPage : IDisposable
                     Mutate(TasksContract.Actions, "tasks.cancel", new { task_id = id });
             }));
     }
+
+    private async Task SteerSubagent(string parent, string run, int generation, int epoch)
+    {
+        if (busy || !Allows(TasksContract.SubagentControls, "subagents.steer")) return;
+        var text = new TextBox { Header = "Steering message", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
+        var urgent = new CheckBox { Content = "Urgent", IsChecked = true };
+        var fields = new StackPanel { Spacing = 8 };
+        fields.Children.Add(text);
+        fields.Children.Add(urgent);
+        var prompt = new ContentDialog { Title = "Steer subagent", Content = fields, PrimaryButtonText = "Send",
+            CloseButtonText = "Cancel", IsPrimaryButtonEnabled = false };
+        text.TextChanged += (_, _) => prompt.IsPrimaryButtonEnabled =
+            !string.IsNullOrWhiteSpace(text.Text) && System.Text.Encoding.UTF8.GetByteCount(text.Text) <= 65536;
+        if (!await Confirm(prompt)) return;
+        SubagentAction("subagents.steer", "queued", run, parent, epoch, new { parent_session_id = parent, run_id = run,
+            generation, text = text.Text, priority = urgent.IsChecked == true ? "urgent" : "normal" });
+    }
+
+    private void SubagentAction(string method, string flag, string run, string parent, int epoch, object args) => _ = Run(async () =>
+    {
+        if (epoch != selectionEpoch || tab.SelectedIndex != 2 || subagentParent != parent) return;
+        var reply = await Call(TasksContract.SubagentControls, method, args);
+        if (reply.Text("run_id") != run || reply.At(flag).ValueKind != JsonValueKind.True)
+            throw new GatewayException("protocol");
+        if (Current) Invalidate();
+    });
 
     private async Task<bool> Confirm(ContentDialog prompt)
     {

@@ -6,13 +6,14 @@ namespace Metiq;
 internal static class TasksContract
 {
     internal const string Read = "task-read", Actions = "task-actions", Edit = "task-edit", Plans = "plan-read",
-        Boards = "board-read", Suggestions = "task-suggestions";
+        Boards = "board-read", Suggestions = "task-suggestions", Subagents = "subagent-read",
+        SubagentControls = "subagent-controls";
     internal static bool Allows(IOperatorConnection? owner, string feature, string method) =>
         Capabilities.Availability(owner, DesktopContract.Features[feature], method) == ManagementAvailability.Available;
     internal static bool LocalOrder => DesktopContract.Features["task-order"].GrantPredicate == "local";
 
     internal static IEnumerable<string> Events(IOperatorConnection owner) =>
-        new[] { Read, Plans, Boards, Suggestions }.Select(id => DesktopContract.Features[id])
+        new[] { Read, Plans, Boards, Suggestions, Subagents }.Select(id => DesktopContract.Features[id])
             .Where(rule => rule.Methods.All(method => Capabilities.Availability(owner, rule, method) == ManagementAvailability.Available))
             .SelectMany(rule => rule.Events).Distinct();
 

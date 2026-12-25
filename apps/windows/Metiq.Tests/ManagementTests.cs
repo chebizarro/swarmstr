@@ -68,6 +68,9 @@ public sealed class ManagementTests
     [InlineData("task-suggestions", "taskSuggestions.list")]
     [InlineData("task-suggestions", "taskSuggestions.accept")]
     [InlineData("task-suggestions", "taskSuggestions.dismiss")]
+    [InlineData("subagent-read", "subagents.list")]
+    [InlineData("subagent-controls", "subagents.steer")]
+    [InlineData("subagent-controls", "subagents.stop")]
     public async Task TaskFeatureMatrix(string feature, string method)
     {
         var rule = DesktopContract.Features[feature];
