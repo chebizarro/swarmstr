@@ -803,11 +803,13 @@ type ChatChunkPayload struct {
 
 // ThinkingDeltaPayload is the payload for EventThinkingDelta events.
 type ThinkingDeltaPayload struct {
-	TS        int64  `json:"ts_ms"`
-	AgentID   string `json:"agent_id,omitempty"`
-	SessionID string `json:"session_id"`
-	TurnID    string `json:"turn_id,omitempty"`
-	Text      string `json:"text"`
+	TS         int64  `json:"ts_ms"`
+	AgentID    string `json:"agent_id,omitempty"`
+	SessionID  string `json:"session_id"`
+	SessionKey string `json:"session_key,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+	TurnID     string `json:"turn_id,omitempty"`
+	Text       string `json:"text"`
 }
 
 // CanvasUpdatePayload is the payload for EventCanvasUpdate events.

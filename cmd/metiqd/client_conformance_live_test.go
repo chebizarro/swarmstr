@@ -19,6 +19,7 @@ import (
 
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/protocol/contractfixture"
+	gatewayws "metiq/internal/gateway/ws"
 	"metiq/pkg/metiqclient"
 )
 
@@ -75,6 +76,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	macApp := os.Getenv("METIQ_MACOS_APP_SMOKE")
 	captureRequested := os.Getenv("METIQ_DESKTOP_CAPTURE") != ""
 	pairingLive := os.Getenv("METIQ_CONNECTIONS_PAIRING_LIVE") == "1"
+	reasoningLive := os.Getenv("METIQ_W65_REASONING") == "1"
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (swift != "" || macApp != "") && r.Method == "GET" && r.URL.Path == "/fixture/release-model" {
 			releaseSSE()
@@ -98,6 +100,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"desktop-fixture-tool","type":"function","function":{"name":"my_identity","arguments":"{}"}},{"index":1,"id":"desktop-fixture-missing-tool","type":"function","function":{"name":"desktop_fixture_missing","arguments":"{}"}}]},"finish_reason":null}]}`+"\n\n")
 			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
 			return
+		}
+		if reasoningLive {
+			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"reasoning_content":"fixture reasoning"},"finish_reason":null}]}`+"\n\n")
 		}
 		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"contract \"},\"finish_reason\":null}]}\n\n")
 		w.(http.Flusher).Flush()
@@ -416,6 +421,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}
 	}
 	names := []string{"chat", "exec.approval.requested", "exec.approval.resolved"}
+	if reasoningLive && capture == nil {
+		names = append(names, "thinking.delta")
+	}
 	if capture != nil {
 		names = append(names, "thinking.delta", "tool.start", "tool.progress", "tool.result", "tool.error")
 	}
@@ -438,7 +446,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}}
 		flooded, floodedID = terminal.flood()
 	}
-	if capture != nil {
+	if capture != nil || reasoningLive {
 		call(issuer, "sessions.create", map[string]any{"key": "contract-live", "label": "Capture conversation"})
 	}
 	var accepted struct {
@@ -448,6 +456,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		t.Fatal("agent did not accept run")
 	}
 	var preview metiqclient.ChatPreview
+	reasoningSeen := false
 	capturedEvents := map[string]bool{}
 	for !preview.Terminal {
 		select {
@@ -456,6 +465,14 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 				t.Fatalf("stream closed: %+v", events.State())
 			}
 			if ev.Name != "chat" {
+				if reasoningLive && ev.Name == "thinking.delta" {
+					var payload gatewayws.ThinkingDeltaPayload
+					if err := json.Unmarshal(ev.Payload, &payload); err != nil || payload.RunID != accepted.RunID ||
+						payload.SessionKey != "contract-live" || payload.TurnID == "" || payload.Text != "fixture reasoning" || preview.Last.RunID != accepted.RunID {
+						t.Fatalf("reasoning event not correlated to the preceding chat run: %+v (%v)", payload, err)
+					}
+					reasoningSeen = true
+				}
 				if capture != nil {
 					switch ev.Name {
 					case "thinking.delta", "tool.start", "tool.progress", "tool.result", "tool.error":
@@ -485,6 +502,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("no chat terminal")
 		}
+	}
+	if reasoningLive && !reasoningSeen {
+		t.Fatal("missing correlated reasoning event")
 	}
 	if preview.Last.State != "final" || preview.Text != "contract ok" {
 		t.Fatalf("unexpected chat preview %+v", preview)

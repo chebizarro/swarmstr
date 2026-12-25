@@ -138,9 +138,11 @@ func (p *RuntimeChatProjection) HandleRuntimeEvent(evt agent.RuntimeEvent) {
 		p.usage = evt.Usage
 	case agent.RuntimeEventThinkingDelta:
 		if evt.Delta != "" && p.emitter != nil {
+			p.startLocked()
 			p.emitter.Emit(EventThinkingDelta, ThinkingDeltaPayload{
 				TS: timestampOrNow(evt.TS), AgentID: p.agentID,
-				SessionID: runtimeSessionID(evt, p.stream), TurnID: evt.TurnID, Text: evt.Delta,
+				SessionID: runtimeSessionID(evt, p.stream), SessionKey: p.stream.base.SessionKey,
+				RunID: p.stream.RunID(), TurnID: evt.TurnID, Text: evt.Delta,
 			})
 		}
 	case agent.RuntimeEventAssistantToolCallDelta:
