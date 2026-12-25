@@ -138,10 +138,17 @@ public sealed partial class DaemonContext
             if (Storage?.Enabled == true && owner.PairedDeviceId is { } device) { savedDevice = device; savedSessions = safe; }
             Sessions = reply;
             sessionsSaved = false;
-            Changed?.Invoke();
             await DrainOutboxAsync(owner, reconcile: true);
         }
         catch (Exception e) when (e is GatewayException or OperationCanceledException) { }
+        finally
+        {
+            if (owner == Connection)
+            {
+                entrySessionReadOwner = owner;
+                Changed?.Invoke();
+            }
+        }
     });
 
     private bool SavedSession(string session) => Storage?.Enabled == true && savedSessions.At("sessions") is

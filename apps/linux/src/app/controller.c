@@ -58,6 +58,7 @@ struct AppController {
     gboolean deleting;
     gboolean administrator, quitting, pairing, issuing, submitting, aborting, draining;
     gboolean deciding[2], routine_running;
+    gboolean navigation_only;
     gboolean outbox_running, outbox_dirty, outbox_reconcile, sessions_reconciled;
     gboolean restart_pending;
     AppRestartBarrier restart_barrier;
@@ -626,7 +627,7 @@ static void run_outbox(AppController *c, OutboxJob *job)
 static void start_outbox(AppController *c, const char *text, const char *agent, gboolean reconcile, gboolean purge)
 {
     gboolean offline = text && (c->state == APP_RECONNECTING || c->state == APP_LOADING) && app_controller_can_queue(c);
-    if (c->quitting || (c->restart_barrier.paused && !text && !purge) || (!purge && !offline && (c->state != APP_READY || !c->sessions_reconciled ||
+    if (c->quitting || (c->navigation_only && !text && !purge) || (c->restart_barrier.paused && !text && !purge) || (!purge && !offline && (c->state != APP_READY || !c->sessions_reconciled ||
         !app_controller_uses_outbox(c) || !c->client))) return;
     if (c->outbox_running) {
         if (!text) { c->outbox_dirty = TRUE; c->outbox_reconcile |= reconcile; }
@@ -1749,6 +1750,9 @@ void app_controller_load_older(AppController *c)
 }
 const json_t *app_controller_approvals(AppController *c) { return c->reads[APPROVALS].value; }
 const json_t *app_controller_questions(AppController *c) { return c->reads[QUESTIONS].value; }
+void app_controller_navigation_only(AppController *c, gboolean enabled) { c->navigation_only = enabled; }
+gboolean app_controller_sessions_current(AppController *c) { return c && c->sessions_reconciled; }
+
 const json_t *app_controller_sessions(AppController *c) { return c->reads[SESSIONS].value; }
 const json_t *app_controller_status(AppController *c) { return c->reads[STATUS].value; }
 

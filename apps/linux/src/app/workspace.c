@@ -38,6 +38,9 @@ struct WorkspaceWindow {
     guint64 steer_epoch;
     const char *route;
     char *session, *session_agent;
+    DesktopLink *link;
+    DaemonContext *link_context;
+    gboolean link_sessions_failed;
     guint64 epoch;
 #ifdef METIQ_SMOKE
     guint smoke_step;
@@ -1307,7 +1310,7 @@ static void remember_selection(WorkspaceWindow *w, const json_t *row)
         toast(w, "Could not remember the selected daemon");
 }
 
-static void connect_profile(WorkspaceWindow *w, json_t *row, json_t *auth, gboolean force)
+static void bind_profile(WorkspaceWindow *w, json_t *row, json_t *auth, gboolean force, gboolean remember)
 {
     gboolean created;
     DaemonContext *next = daemon_contexts_get(w->desktop->contexts, row, &created);
@@ -1325,7 +1328,7 @@ static void connect_profile(WorkspaceWindow *w, json_t *row, json_t *auth, gbool
     if (w->profile != daemon_context_profile(next)) app_signer_reset(w->window);
 #endif
     w->profile = daemon_context_profile(next);
-    if (!auth || listed_profile(w, row)) remember_selection(w, row);
+    if (remember && (!auth || listed_profile(w, row))) remember_selection(w, row);
     gboolean supported = app_transport(row) != APP_TRANSPORT_UNSUPPORTED;
     set_action(w, "pair", supported);
     set_action(w, "device-key", supported);
@@ -1338,6 +1341,11 @@ static void connect_profile(WorkspaceWindow *w, json_t *row, json_t *auth, gbool
     else if (created || force || auth)
         app_controller_connect(controller(w), row, auth, auth != NULL);
     else change(controller(w), APP_STATE, app_controller_state_detail(controller(w)), w);
+}
+
+static void connect_profile(WorkspaceWindow *w, json_t *row, json_t *auth, gboolean force)
+{
+    bind_profile(w, row, auth, force, TRUE);
 }
 
 typedef struct {
@@ -1651,6 +1659,8 @@ static void offline_setting(AdwSwitchRow *row, GParamSpec *pspec G_GNUC_UNUSED, 
     app_controller_set_offline_storage(data, adw_switch_row_get_active(row));
 }
 
+#include "workspace-entry.inc"
+
 static void settings(WorkspaceWindow *w)
 {
     AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG(adw_preferences_dialog_new());
@@ -1687,6 +1697,21 @@ static void settings(WorkspaceWindow *w)
         adw_preferences_page_add(page, background);
     }
 #endif
+    if (w->desktop->shortcut) {
+        AdwPreferencesGroup *entry = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+        adw_preferences_group_set_title(entry, "Quick Entry");
+        AdwComboRow *row = ADW_COMBO_ROW(adw_combo_row_new());
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Global Shortcut");
+        g_autoptr(GtkStringList) choices = gtk_string_list_new((const char *[]){"Off", "Ctrl+Alt+Shift+1", "Ctrl+Alt+Shift+2",
+            "Ctrl+Alt+Shift+3", "Ctrl+Alt+Shift+4", "Ctrl+Alt+Shift+5", "Ctrl+Alt+Shift+6",
+            "Ctrl+Alt+Shift+7", "Ctrl+Alt+Shift+8", "Ctrl+Alt+Shift+9", NULL});
+        adw_combo_row_set_model(row, G_LIST_MODEL(choices));
+        adw_combo_row_set_selected(row, global_shortcut_digit(w->desktop->shortcut));
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), global_shortcut_status(w->desktop->shortcut));
+        g_signal_connect(row, "notify::selected", G_CALLBACK(hotkey_changed), w);
+        adw_preferences_group_add(entry, GTK_WIDGET(row));
+        adw_preferences_page_add(page, entry);
+    }
     adw_preferences_dialog_add(dialog, page);
     adw_dialog_present(ADW_DIALOG(dialog), GTK_WIDGET(w->window));
 }
@@ -1782,6 +1807,10 @@ static void context_changed(DaemonContext *context, AppChange which, const char 
         }
         if (context == w->context) remember_selection(w, row);
     } else if (context == w->context) change(controller(w), which, detail, w);
+    if (context == w->link_context && (which == APP_STATE || which == APP_SESSIONS)) {
+        if (which == APP_SESSIONS && detail) w->link_sessions_failed = TRUE;
+        resolve_link(w);
+    }
 }
 
 #ifdef METIQ_HAVE_SIGNER
@@ -1839,10 +1868,11 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
     }
     if (!strcmp(name, "os-open")) workspace_open(desktop);
     else if (!strcmp(name, "os-quick-entry")) {
-        if (app_os_local(METIQ_DESKTOP_FEATURE_quick_entry) && app_os_can_open(controller(w), METIQ_DESKTOP_FEATURE_history)) {
-            workspace_open(desktop);
-            g_action_group_activate_action(G_ACTION_GROUP(desktop->app), "new", NULL);
-        }
+        if (app_os_local(METIQ_DESKTOP_FEATURE_quick_entry)) quick_entry(w);
+    } else if (!strcmp(name, "palette")) {
+        if (app_os_local(METIQ_DESKTOP_FEATURE_command_palette)) palette_open(w);
+    } else if (!strcmp(name, "hotkey-status")) {
+        if (gtk_widget_get_visible(GTK_WIDGET(w->window))) toast(w, g_variant_get_string(target, NULL));
     } else if (!strcmp(name, "os-service-status")) {
         if (app_os_local(METIQ_DESKTOP_FEATURE_daemon_service)) {
             workspace_open(desktop);
@@ -1887,7 +1917,8 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
         for (guint i = 0; i < w->desktop->rows->len; i++) {
             json_t *row = w->desktop->rows->pdata[i];
             if (!g_strcmp0(id, app_string(row, "id"))) {
-                if (!json_equal(row, w->profile)) connect_profile(w, row, NULL, FALSE);
+                connect_profile(w, row, NULL, FALSE);
+                if (controller(w)) app_controller_navigation_only(controller(w), FALSE);
                 break;
             }
         }
@@ -1991,6 +2022,8 @@ void workspace_open(Desktop *desktop)
 #ifndef METIQ_SMOKE
     if (!(g_application_get_flags(app) & G_APPLICATION_NON_UNIQUE))
         desktop->os = app_os_new(app, restore_without_tray, desktop);
+    if (!(g_application_get_flags(app) & G_APPLICATION_NON_UNIQUE) && app_os_local(METIQ_DESKTOP_FEATURE_quick_entry))
+        desktop->shortcut = global_shortcut_new(app, NULL);
 #endif
     w->desktop = desktop;
     w->ui = gtk_builder_new_from_resource("/org/metiq/Desktop/window.ui");
@@ -2032,6 +2065,8 @@ void workspace_open(Desktop *desktop)
 
     g_autoptr(GMenu) menu = g_menu_new();
     g_menu_append(menu, "New Chat", "app.new");
+    g_menu_append(menu, "Quick Entry…", "app.os-quick-entry");
+    g_menu_append(menu, "Command Palette…", "app.palette");
     g_menu_append(menu, "Daemon Status", "app.diagnostics");
     g_menu_append(menu, "Gateway Device Key…", "app.device-key");
 #ifdef METIQ_HAVE_SIGNER
@@ -2063,7 +2098,7 @@ void workspace_open(Desktop *desktop)
     change(NULL, APP_STATE, NULL, w);
     for (guint i = 0; i < w->desktop->rows->len; i++) {
         json_t *row = w->desktop->rows->pdata[i];
-        if (!g_strcmp0(w->desktop->selected_id, app_string(row, "id"))) {
+        if (!desktop->launch_link && !g_strcmp0(w->desktop->selected_id, app_string(row, "id"))) {
             connect_profile(w, row, NULL, FALSE);
             break;
         }
@@ -2090,6 +2125,7 @@ void workspace_free(WorkspaceWindow *w)
     g_clear_object(&w->timeline);
     g_free(w->session);
     g_free(w->session_agent);
+    desktop_link_free(w->link);
     g_free(w->steer_key); g_free(w->steer_run); g_free(w->steer_text);
     g_free(w);
 }
@@ -2099,6 +2135,7 @@ void workspace_install_actions(Desktop *desktop)
 {
     AdwApplication *app = desktop->app;
     const GActionEntry actions[] = {
+        ACTION("palette", NULL), ACTION("hotkey-status", "s"),
         ACTION("os-open", NULL), ACTION("os-quick-entry", NULL), ACTION("os-service-status", NULL),
         ACTION("notification-route", "(sss)"), ACTION("add", NULL), ACTION("pair", NULL), ACTION("profile", "s"), ACTION("reconnect", NULL),
         ACTION("disconnect", NULL), ACTION("new", NULL), ACTION("send", NULL), ACTION("steer", NULL), ACTION("attach", NULL), ACTION("chat-controls", NULL), ACTION("stop", NULL), ACTION("close", NULL),
@@ -2109,6 +2146,8 @@ void workspace_install_actions(Desktop *desktop)
 #endif
     };
     g_action_map_add_action_entries(G_ACTION_MAP(app), actions, G_N_ELEMENTS(actions), desktop);
+    gtk_application_set_accels_for_action(GTK_APPLICATION(app), "app.os-quick-entry", (const char *[]){"<Primary><Shift>j", NULL});
+    gtk_application_set_accels_for_action(GTK_APPLICATION(app), "app.palette", (const char *[]){"<Primary>k", NULL});
     gtk_application_set_accels_for_action(GTK_APPLICATION(app), "app.new", (const char *[]){"<Primary>n", NULL});
     gtk_application_set_accels_for_action(GTK_APPLICATION(app), "app.preferences", (const char *[]){"<Primary>comma", NULL});
     gtk_application_set_accels_for_action(GTK_APPLICATION(app), "app.close", (const char *[]){"<Primary>w", NULL});

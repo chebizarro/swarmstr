@@ -212,7 +212,7 @@ struct WorkspaceDestination: Hashable {
         defer { if self.presentation == presentation { sending = false } }
         do {
             _ = try await outbox.enqueue(session: session, text: draft, agent: conversationAgent, cacheAllowed: true)
-            await context.outboxChanged()
+            await context.outboxChanged(explicitSend: true)
             return self.presentation == presentation
         } catch {
             if self.presentation == presentation { notice = "Could not save the message. Your draft was kept." }

@@ -249,7 +249,7 @@ public sealed partial class DaemonContext
         }
         var queued = await Storage!.EnqueueAsync(owner.PairedDeviceId!, session, text, agent: agent);
         if (Connection == owner) { outboxRows = queued; Changed?.Invoke(); }
-        await DrainOutboxAsync(owner, reconcile: false);
+        await DrainOutboxAsync(owner, reconcile: false, explicitSend: true);
     }
 
     private IReadOnlyList<OutboxItem> outboxRows = Array.Empty<OutboxItem>();
@@ -304,9 +304,9 @@ public sealed partial class DaemonContext
         }
     }
 
-    private async Task DrainOutboxAsync(IOperatorConnection owner, bool reconcile)
+    private async Task DrainOutboxAsync(IOperatorConnection owner, bool reconcile, bool explicitSend = false)
     {
-        if (restartPaused || !UseOutbox(owner) || owner.PairedDeviceId is null || Connection != owner) return;
+        if ((NavigationOnly && !explicitSend) || restartPaused || !UseOutbox(owner) || owner.PairedDeviceId is null || Connection != owner) return;
         var work = Storage!.DrainAsync(owner, reconcile, stop.Token, () => !restartPaused && Connection == owner);
         draining.Add(work);
         try
@@ -328,6 +328,9 @@ public sealed partial class DaemonContext
 
     public long Generation { get; private set; }
     public IOperatorConnection? Connection { get; private set; }
+    internal bool NavigationOnly { get; set; }
+    private IOperatorConnection? entrySessionReadOwner;
+    public bool EntrySessionReadFinished => Connection is { } current && current == entrySessionReadOwner;
     public JsonElement Sessions { get; private set; }
 
     internal string? SessionAgent(string? session) => session is not null && Sessions.At("sessions") is { ValueKind: JsonValueKind.Array } rows
@@ -649,15 +652,19 @@ public sealed class DesktopRegistry(Func<NativeProfile, DaemonContext> factory)
 {
     private readonly Dictionary<string, DaemonContext> contexts = new(StringComparer.Ordinal);
     private bool quitting;
-    public DaemonContext Activate(NativeProfile profile)
+    public DaemonContext? Find(string id) => contexts.GetValueOrDefault(id);
+
+    public DaemonContext Activate(NativeProfile profile, bool navigationOnly = false)
     {
         if (quitting) throw new InvalidOperationException("Quitting.");
         if (contexts.TryGetValue(profile.Id, out var existing))
         {
             if (existing.Profile != profile) throw new InvalidDataException("Conflicting trust binding.");
+            if (!navigationOnly) existing.NavigationOnly = false;
             return existing;
         }
         var context = factory(profile);
+        context.NavigationOnly = navigationOnly;
         contexts.Add(profile.Id, context);
         context.Start();
         return context;

@@ -4,6 +4,7 @@
 #define _XOPEN_SOURCE 700
 #include <libsoup/soup.h>
 #include <unistd.h>
+#include <glib/gstdio.h>
 #include "../src/app/workspace.c"
 
 typedef struct {
@@ -929,9 +930,165 @@ static void ApprovalNotificationCannotDecide(void)
     g_assert_false(app_os_can_open(NULL, METIQ_DESKTOP_FEATURE_approvals_read));
 }
 
+static void shared_link_vectors(void)
+{
+    g_autofree char *content = NULL;
+    g_assert_true(g_file_get_contents(g_getenv("METIQ_DESKTOP_LINK_VECTORS"), &content, NULL, NULL));
+    g_auto(GStrv) lines = g_strsplit(content, "\n", -1);
+    for (guint i = 0; lines[i]; i++) {
+        if (!*lines[i] || *lines[i] == '#') continue;
+        g_auto(GStrv) fields = g_strsplit(lines[i], "\t", 2);
+        g_autoptr(DesktopLink) link = desktop_link_parse(fields[1]);
+        g_autofree char *actual = link && link->session ? g_strdup_printf("%s:%s", link->section, link->session) : NULL;
+        g_assert_cmpstr(link ? (actual ? actual : link->section) : "reject", ==, fields[0]);
+    }
+}
+
+static void link_waits_and_fails_closed(void)
+{
+    g_autoptr(DesktopLink) link = desktop_link_parse(
+        "metiq://open?profile=12345678-abcd-4111-8111-123456789abc&section=chat&session=one");
+    g_assert_nonnull(link);
+    g_assert_cmpint(desktop_link_resolve(link, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE), ==, LINK_WAIT);
+    g_assert_cmpint(desktop_link_resolve(link, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE), ==, LINK_INERT);
+    g_assert_cmpint(desktop_link_resolve(link, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE), ==, LINK_WAIT);
+    g_assert_cmpint(desktop_link_resolve(link, TRUE, TRUE, FALSE, FALSE, TRUE, TRUE, TRUE), ==, LINK_INERT);
+    g_assert_cmpint(desktop_link_resolve(link, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE), ==, LINK_WAIT);
+    g_assert_cmpint(desktop_link_resolve(link, TRUE, TRUE, FALSE, TRUE, TRUE, TRUE, FALSE), ==, LINK_INERT);
+    g_assert_cmpint(desktop_link_resolve(link, TRUE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE), ==, LINK_NAVIGATE);
+}
+
+static void palette_does_not_write(void)
+{
+    Desktop d = {0};
+    WorkspaceWindow *w = open_fixture(&d);
+    Peer p = {.tenancy = TRUE};
+    peer_init(&p, "shared");
+    g_ptr_array_add(d.rows, json_incref(p.profile));
+    activate_peer(w, &p);
+    for (guint i = 0; metiq_desktop_routes[i]; i++) {
+        GtkWidget *box;
+        GtkWindow *palette = entry_window(w, "Command Palette", &box);
+        GtkListBox *rows = GTK_LIST_BOX(gtk_list_box_new());
+        gtk_box_append(GTK_BOX(box), GTK_WIDGET(rows));
+        palette_add(rows, w, "route", NULL, metiq_desktop_routes[i], NULL);
+        palette_select(rows, gtk_list_box_get_row_at_index(rows, 0), palette);
+        g_assert_cmpstr(w->route, ==, metiq_desktop_routes[i]);
+    }
+    const char *id = app_string(p.profile, "id");
+    const char *sections[] = {METIQ_DESKTOP_ROUTE_overview, METIQ_DESKTOP_ROUTE_chat, METIQ_DESKTOP_ROUTE_chat};
+    for (guint i = 0; i < G_N_ELEMENTS(sections); i++) {
+        GtkWidget *box;
+        GtkWindow *palette = entry_window(w, "Command Palette", &box);
+        GtkListBox *rows = GTK_LIST_BOX(gtk_list_box_new());
+        gtk_box_append(GTK_BOX(box), GTK_WIDGET(rows));
+        palette_add(rows, w, "target", id, sections[i], i > 0 ? "shared" : NULL);
+        palette_select(rows, gtk_list_box_get_row_at_index(rows, 0), palette);
+        g_assert_cmpstr(w->route, ==, sections[i]);
+    }
+    AWAIT(p.history_id);
+    history_reply(&p, "navigation-only");
+    AWAIT(app_controller_messages(controller(w)));
+    g_assert_cmpuint(p.submissions, ==, 0);
+    clear_fixture(&d);
+    peer_clear(&p);
+}
+
+typedef struct {
+    gboolean acquired;
+    guint created, bound;
+} ShortcutPortal;
+
+static void portal_acquired(GDBusConnection *bus G_GNUC_UNUSED, const char *name G_GNUC_UNUSED, gpointer data)
+{
+    ((ShortcutPortal *)data)->acquired = TRUE;
+}
+
+static void portal_request(GDBusConnection *bus, const char *sender, const char *path,
+                           const char *interface G_GNUC_UNUSED, const char *method,
+                           GVariant *args, GDBusMethodInvocation *call, gpointer data)
+{
+    ShortcutPortal *portal = data;
+    gboolean create = !strcmp(method, "CreateSession");
+    g_autoptr(GVariant) opts = g_variant_get_child_value(args, create ? 0 : 3);
+    const char *token = NULL;
+    g_assert_true(g_variant_lookup(opts, "handle_token", "&s", &token));
+    g_autofree char *unique = g_strdup(sender + 1);
+    g_strdelimit(unique, ".", '_');
+    g_autofree char *request_path = g_strdup_printf("%s/request/%s/%s", path, unique, token);
+    GVariantBuilder results;
+    g_variant_builder_init(&results, G_VARIANT_TYPE_VARDICT);
+    if (create) {
+        portal->created++;
+        const char *session_token = NULL;
+        g_assert_true(g_variant_lookup(opts, "session_handle_token", "&s", &session_token));
+        g_autofree char *session = g_strdup_printf("%s/session/%s/%s", path, unique, session_token);
+        g_variant_builder_add(&results, "{sv}", "session_handle", g_variant_new_string(session));
+    } else {
+        portal->bound++;
+        g_autoptr(GVariant) shortcuts = g_variant_get_child_value(args, 1);
+        g_autoptr(GVariant) props = NULL;
+        const char *name, *trigger;
+        g_variant_get_child(shortcuts, 0, "(&s@a{sv})", &name, &props);
+        g_assert_cmpstr(name, ==, "quick-entry");
+        g_assert_true(g_variant_lookup(props, "preferred_trigger", "&s", &trigger));
+        g_assert_cmpstr(trigger, ==, "CTRL+ALT+SHIFT+4");
+    }
+    g_dbus_method_invocation_return_value(call, g_variant_new("(o)", request_path));
+    g_assert_true(g_dbus_connection_emit_signal(bus, sender, request_path, "org.freedesktop.portal.Request", "Response",
+                  g_variant_new("(ua{sv})", create ? 0u : 1u, &results), NULL));
+}
+
+static void hotkey_fallback(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
+    g_assert_no_error(error);
+    const char *xml = "<node><interface name='org.freedesktop.portal.GlobalShortcuts'>"
+        "<method name='CreateSession'><arg type='a{sv}' direction='in'/><arg type='o' direction='out'/></method>"
+        "<method name='BindShortcuts'><arg type='o' direction='in'/><arg type='a(sa{sv})' direction='in'/>"
+        "<arg type='s' direction='in'/><arg type='a{sv}' direction='in'/><arg type='o' direction='out'/></method>"
+        "</interface></node>";
+    g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(xml, &error);
+    g_assert_no_error(error);
+    ShortcutPortal portal = {0};
+    const GDBusInterfaceVTable vtable = {.method_call = portal_request};
+    guint obj = g_dbus_connection_register_object(bus, "/org/freedesktop/portal/desktop", node->interfaces[0],
+                                                   &vtable, &portal, NULL, &error);
+    g_assert_no_error(error);
+    guint name = g_bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop", G_BUS_NAME_OWNER_FLAGS_NONE,
+                                             portal_acquired, NULL, &portal, NULL);
+    AWAIT(portal.acquired);
+    Desktop desktop = {0};
+    open_fixture(&desktop);
+    g_autofree char *scratch = g_dir_make_tmp("metiq-hotkey-test-XXXXXX", &error);
+    g_assert_no_error(error);
+    g_autofree char *preference = g_build_filename(scratch, "quick-entry", NULL);
+    GlobalShortcut *shortcut = global_shortcut_new(G_APPLICATION(desktop.app), preference);
+    g_assert_cmpint(global_shortcut_digit(shortcut), ==, 0);
+    g_assert_cmpuint(portal.created, ==, 0);
+    global_shortcut_configure(shortcut, 4);
+    AWAIT(strstr(global_shortcut_status(shortcut), "in use"));
+    g_assert_cmpuint(portal.created, ==, 1);
+    g_assert_cmpuint(portal.bound, ==, 1);
+    g_assert_nonnull(strstr(global_shortcut_status(shortcut), "menu"));
+    g_assert_nonnull(strstr(global_shortcut_status(shortcut), "Ctrl+Shift+J"));
+    g_assert_true(g_action_group_has_action(G_ACTION_GROUP(desktop.app), "os-quick-entry"));
+    global_shortcut_free(shortcut);
+    clear_fixture(&desktop);
+    g_bus_unown_name(name);
+    g_dbus_connection_unregister_object(bus, obj);
+    g_assert_cmpint(g_unlink(preference), ==, 0);
+    g_assert_cmpint(g_rmdir(scratch), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/workspace/SharedDeepLinkVectors", shared_link_vectors);
+    g_test_add_func("/workspace/LinkWaitsAndFailsClosed", link_waits_and_fails_closed);
+    g_test_add_func("/workspace/PaletteDoesNotWrite", palette_does_not_write);
+    g_test_add_func("/workspace/HotkeyFallback", hotkey_fallback);
     g_test_add_func("/workspace/ApprovalNotificationCannotDecide", ApprovalNotificationCannotDecide);
     g_test_add_func("/workspace/WindowRestoresWithoutTray", window_restores_without_tray);
     g_test_add_func("/workspace/AgentSwitchDoesNotRetargetDraft", AgentSwitchDoesNotRetargetDraft);

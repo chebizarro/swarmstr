@@ -162,13 +162,38 @@ public sealed class LifecycleTests
         finally { await context.StopAsync().WaitAsync(deadline.Token); }
     }
 
+    [Fact]
+    public async Task PaletteDestinationsNeverWrite()
+    {
+        using var deadline = Deadline();
+        var fake = new FakeConnection { SessionAgent = "alpha",
+            History = _ => Task.FromResult(JsonSerializer.SerializeToElement(new
+                { kind = "full", sessionKey = "bound", messages = Array.Empty<object>() }))
+        };
+        var desktop = new DesktopRegistry(p => new DaemonContext(p, (_, _) => Task.FromResult<IOperatorConnection>(fake)));
+        try
+        {
+            var context = desktop.Activate(Profile(), navigationOnly: true);
+            var workspace = new WorkspaceState();
+            foreach (var destination in Enum.GetValues<Route>().Select(route => new Destination(route))
+                .Append(new(Route.Overview)).Append(new(Route.Chat, "bound")).Append(new(Route.Chat, "bound")))
+            {
+                workspace.Navigate(context, destination);
+                Assert.Equal(destination, workspace.Destination);
+            }
+            await workspace.LoadHistoryAsync(deadline.Token);
+            Assert.Equal(0, fake.EntryWrites);
+        }
+        finally { await desktop.QuitAsync().WaitAsync(deadline.Token); }
+    }
+
     private sealed class FakeConnection : IOperatorConnection
     {
         private readonly Channel<GatewayEvent> events = Channel.CreateUnbounded<GatewayEvent>();
         private readonly TaskCompletionSource<string> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Closing = Barrier(), Closed = Barrier(), SecondApprovalRead = Barrier();
         public TaskCompletionSource? Release, Subscribed;
-        public int Subscriptions;
+        public int Subscriptions, EntryWrites;
         private int approvals;
         public Func<CancellationToken, Task<JsonElement>>? History;
         public ChannelReader<GatewayEvent> Events => events.Reader;
@@ -187,6 +212,7 @@ public sealed class LifecycleTests
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
             if (method is "chat.history" or "sessions.list") Assert.True(Subscriptions > 0);
+            if (method is "sessions.create" or "agent" or "chat.submit" or "tasks.update" or "config.patch" or "exec.approval.resolve") EntryWrites++;
             if (method == "agent" || method == "chat.submit")
             {
                 LastSend = method;

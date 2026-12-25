@@ -2,6 +2,7 @@
 #include <adwaita.h>
 #include "contexts.h"
 #include "os-integration.h"
+#include "desktop-entry.h"
 #ifdef METIQ_HAVE_PORTAL
 #include <libportal/portal.h>
 #endif
@@ -15,7 +16,8 @@ typedef struct {
     GPtrArray *rows;
     WorkspaceWindow *workspace;
     AppOSIntegration *os;
-    gboolean quitting, held, launch_hidden;
+    GlobalShortcut *shortcut;
+    gboolean quitting, held, launch_hidden, launch_link;
     gchar *selected_path, *selected_id;
 #ifdef METIQ_HAVE_PORTAL
     XdpPortal *portal;
@@ -26,5 +28,6 @@ typedef struct {
 } Desktop;
 
 void workspace_open(Desktop *);
+void workspace_open_link(Desktop *, const char *);
 void workspace_free(WorkspaceWindow *);
 void workspace_install_actions(Desktop *);

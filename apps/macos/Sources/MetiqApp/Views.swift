@@ -11,10 +11,49 @@ struct MainWindow: View {
     @State private var openSession: WorkspaceState.Fence?
     @State private var sessionKey = ""
 
+    @State private var palette = false
+    @State private var quickDraft: DaemonContext?
+    @State private var linkNotice: String?
+
+    private var linkResolution: DesktopLink.Resolution? {
+        guard let request = integration?.linkRequest else { return nil }
+        guard let link = request.link else { return .unavailable }
+        let context = store.contexts[link.profile]
+        return link.resolve(loaded: store.profilesLoaded, known: store.profiles.contains { $0.id == link.profile },
+            authenticating: context == nil || context?.phase == .loading || context?.phase == .reconnecting,
+            allowed: context?.fence != nil && context?.availability(link.feature) == .available,
+            sessionsReady: context?.sessionsReconciled == true || context?.readErrors[.sessions] != nil,
+            sessionsAllowed: context?.availability(.feature_sessions) == .available,
+            hasSession: context?.sessions.contains { $0.id == link.session } == true && context?.sessionsReconciled == true)
+    }
+
+    private var paletteRows: [PaletteRow] {
+        var rows = DesktopContract.Route.allCases.map { PaletteRow(label: $0.title, profile: nil, destination: .init($0)) }
+        for profile in store.profiles {
+            rows.append(.init(label: "Daemon: \(profile.endpoint)", profile: profile.id, destination: .init(.route_overview)))
+            guard let context = store.contexts[profile.id], context.fence != nil,
+                  context.availability(.feature_sessions) == .available, !context.sessionsSaved else { continue }
+            if context.availability(.feature_history) == .available {
+                rows += context.sessions.map { .init(label: "Session: " + $0.title, profile: profile.id, destination: .init(session: $0.id)) }
+            }
+            if context.availability(.feature_agents_read) == .available,
+               context.availability(.feature_history) == .available {
+                var seen = Set<String>()
+                rows += context.sessions.compactMap { session in
+                    guard let agent = session.agent, seen.insert(agent).inserted else { return nil }
+                    return .init(label: "Agent: \(agent) — \(session.title)", profile: profile.id,
+                                 destination: .init(session: session.id))
+                }
+            }
+        }
+        return rows
+    }
+
     var body: some View {
         NavigationSplitView {
             List(selection: Binding<DesktopContract.Route?>(get: { workspace.destination.section }, set: {
                 if let section = $0, section != workspace.destination.section {
+                    linkNotice = nil
                     workspace.navigate(WorkspaceDestination(section))
                 }
             })) {
@@ -29,7 +68,11 @@ struct MainWindow: View {
                 if let notice = workspace.notice ?? workspace.context?.notice {
                     Text(notice).frame(maxWidth: .infinity, alignment: .leading).padding(8).background(.bar)
                 }
-                detail.navigationTitle(workspace.destination.section.title)
+                if let linkNotice {
+                    ContentUnavailableView(linkNotice, systemImage: "link")
+                } else {
+                    detail.navigationTitle(workspace.destination.section.title)
+                }
             }
         }
         .toolbar {
@@ -44,6 +87,9 @@ struct MainWindow: View {
                 }.disabled(store.pairing || store.quitting)
             }
             ToolbarItem { Button("Add Daemon…", systemImage: "plus") { setup = true }.disabled(store.quitting) }
+            ToolbarItem { Button("Command Palette", systemImage: "magnifyingglass") { palette = true }.keyboardShortcut("k") }
+            ToolbarItem { Button("Quick Entry", systemImage: "square.and.pencil") { quickDraft = workspace.context }
+                .keyboardShortcut("j", modifiers: [.command, .shift]).disabled(workspace.context?.fence == nil) }
             ToolbarItem { SettingsLink { Label("App Settings", systemImage: "gearshape") } }
         }
         .onChange(of: store.profileID, initial: true) {
@@ -52,16 +98,39 @@ struct MainWindow: View {
         }
         .onChange(of: integration?.revision, initial: true) {
             if integration?.takeQuickEntry() == true {
-                guard workspace.allows(.feature_history) else { return }
-                workspace.navigate(.init(.route_chat))
-                if workspace.context?.explicitAgentRequired == true { agentPicker = true }
-                else { sessionKey = ""; openSession = workspace.fence }
+                if let context = store.selectedContext ?? workspace.context, context.fence != nil { quickDraft = context }
             } else if let route = integration?.takeRoute() {
                 if let destination = route.destination(in: store.contexts[route.profile]) {
                     workspace.bind(store.contexts[route.profile])
                     workspace.navigate(destination)
                 } else { workspace.navigate(.init(.route_overview)) }
             }
+        }
+        .onChange(of: integration?.linkRequest?.id, initial: true) { prepareLink() }
+        .onChange(of: store.profilesLoaded) { prepareLink() }
+        .onChange(of: linkResolution, initial: true) {
+            guard let request = integration?.linkRequest, let resolution = linkResolution else { return }
+            switch resolution {
+            case .waiting: linkNotice = "Waiting for Daemon Authorization"
+            case .unavailable:
+                linkNotice = "Link Unavailable"
+                integration?.finishLink(request.id)
+            case .navigate(let target):
+                guard let id = request.link?.profile else { return }
+                workspace.bind(store.contexts[id])
+                workspace.navigate(target)
+                linkNotice = nil
+                integration?.finishLink(request.id)
+            }
+        }
+        .sheet(isPresented: $palette) {
+            DesktopPalette(rows: paletteRows) { row in
+                linkNotice = nil
+                row.select(in: workspace, context: store.navigationContext)
+            }
+        }
+        .sheet(isPresented: Binding(get: { quickDraft != nil }, set: { if !$0 { quickDraft = nil } })) {
+            if let quickDraft { QuickEntryDraft(context: quickDraft) }
         }
         .onDisappear { workspace.close() }
         .sheet(isPresented: $setup) { OnboardingSheet(app: store) }
@@ -76,6 +145,12 @@ struct MainWindow: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("Enter an existing session key or leave it blank for a new session.")
+        }
+    }
+
+    private func prepareLink() {
+        if store.profilesLoaded, let link = integration?.linkRequest?.link {
+            _ = store.navigationContext(link.profile)
         }
     }
 
