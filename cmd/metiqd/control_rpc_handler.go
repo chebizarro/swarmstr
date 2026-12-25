@@ -17,6 +17,7 @@ import (
 	attachpkg "metiq/internal/gateway/attach"
 	boardpkg "metiq/internal/gateway/board"
 	"metiq/internal/gateway/channels"
+	"metiq/internal/gateway/chatsubmit"
 	conversationspkg "metiq/internal/gateway/conversations"
 	environmentspkg "metiq/internal/gateway/environments"
 	mcpapppkg "metiq/internal/gateway/mcpapp"
@@ -57,6 +58,8 @@ type controlRPCDeps struct {
 	docsRepo          *state.DocsRepository
 	taskService       *taskspkg.Service
 	transcriptRepo    *state.TranscriptRepository
+	chatReceipts      *chatsubmit.Store
+	chatSubmitBarrier func(chatSubmitStage) error
 	memoryIndex       memory.Store
 	memoryProjection  memory.ForgetProjection
 	memoryArchiveDir  string
@@ -218,6 +221,9 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 
 	if result, handled, err := h.handleSoulFactoryRPC(ctx, in, method, cfg); handled {
 		return result, err
+	}
+	if method == methods.MethodChatSubmit || method == methods.MethodChatSubmitStatus {
+		return h.handleChatSubmitRPC(ctx, in, method, cfg)
 	}
 	if result, handled, err := h.handleAgentRPC(ctx, in, method, cfg); handled {
 		return result, err

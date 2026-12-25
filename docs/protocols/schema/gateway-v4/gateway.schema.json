@@ -804,6 +804,154 @@
         "state"
       ]
     },
+    "ChatSubmit": {
+      "type": "object",
+      "properties": {
+        "sessionKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "clientMessageId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "agentId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionKey",
+        "clientMessageId",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "ChatSubmitStatus": {
+      "type": "object",
+      "properties": {
+        "clientMessageId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "clientMessageId"
+      ],
+      "additionalProperties": false
+    },
+    "ChatSubmitReceipt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "clientMessageId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "state": {
+              "const": "accepted"
+            },
+            "sessionKey": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "runId": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "clientMessageId",
+            "state",
+            "sessionKey",
+            "runId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "clientMessageId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "state": {
+              "const": "rejected"
+            },
+            "sessionKey": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "reason": {
+              "enum": [
+                "session_not_found",
+                "session_access_denied",
+                "cache_policy_denied",
+                "admission_unavailable",
+                "agent_mismatch",
+                "admission_failed"
+              ]
+            }
+          },
+          "required": [
+            "clientMessageId",
+            "state",
+            "sessionKey",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "clientMessageId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "state": {
+              "const": "unknown"
+            },
+            "sessionKey": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "clientMessageId",
+            "state",
+            "sessionKey"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "clientMessageId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "state": {
+              "const": "notFound"
+            }
+          },
+          "required": [
+            "clientMessageId",
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "ChatHistory": {
       "type": "object",
       "properties": {
@@ -2365,6 +2513,44 @@
             "properties": {
               "params": {
                 "$ref": "#/$defs/ChatAbort"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "chat.submit"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ChatSubmit"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "chat.submitStatus"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ChatSubmitStatus"
               }
             },
             "required": [

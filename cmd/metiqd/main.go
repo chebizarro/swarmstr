@@ -35,6 +35,7 @@ import (
 	attachpkg "metiq/internal/gateway/attach"
 	boardpkg "metiq/internal/gateway/board"
 	"metiq/internal/gateway/channels"
+	"metiq/internal/gateway/chatsubmit"
 	conversationspkg "metiq/internal/gateway/conversations"
 	environmentspkg "metiq/internal/gateway/environments"
 	mcpapppkg "metiq/internal/gateway/mcpapp"
@@ -563,6 +564,12 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		exit(daemonservice.ExitConfig)
 	}
 	defer releaseState()
+	chatReceipts, err := chatsubmit.Open(daemonservice.StateDir(homeDir), 100)
+	if err != nil {
+		log.Printf("open chat submit receipts: %v", err)
+		os.Exit(daemonservice.ExitConfig)
+	}
+	defer chatReceipts.Close()
 	var meetingArchive *transcripts.Archive
 	if transcriptsImportDir != "" {
 		meetingArchive, err = transcripts.Open(ctx, daemonservice.StateDir(homeDir), transcripts.DirectoryProvider{Dir: transcriptsImportDir})
@@ -5963,6 +5970,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		runtimeConfig:    controlRuntimeConfig,
 		docsRepo:         docsRepo,
 		transcriptRepo:   transcriptRepo,
+		chatReceipts:     chatReceipts,
 		nostrRefResolver: nostrRefResolver,
 		tasks: taskRuntimeServices{
 			store:         taskStore,

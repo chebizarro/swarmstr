@@ -28,6 +28,8 @@
     "channels.leave",
     "channels.list",
     "channels.send",
+    "chat.submit",
+    "chat.submitStatus",
     "config.put",
     "device.pair.code",
     "diagnostics.doctor",

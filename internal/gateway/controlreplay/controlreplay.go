@@ -16,6 +16,10 @@ func MethodPolicy(method string) Policy {
 		return EventAndRequest
 	}
 	switch method {
+	case "chat.submit", "chat.submitStatus":
+		// This ledger performs owner-bound replay after current ACL checks.
+		// A transport replay cache would bypass those checks.
+		return None
 	case "secrets.resolve", "secrets.store.list", "secrets.store.set", "secrets.store.delete":
 		// Secret responses (including env-kind values) must never enter the
 		// durable control-response replay cache.

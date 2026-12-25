@@ -102,6 +102,51 @@ func initSessionAuthority(ctx context.Context, db *sql.DB, author string) error 
 	return tx.Commit()
 }
 
+// WithSessionAdmission holds the daemon's authoritative session writer
+// connection while taking the admission snapshot and invoking admit. The
+// callback must only validate this snapshot and reserve/launch the run; it
+// must not call the repository or wait on the run. This orders admission
+// against local session, sharing and placement mutations.
+func (r *DocsRepository) WithSessionAdmission(ctx context.Context, key string, admit func(SessionDoc, SessionSharingDoc, SessionPlacementDoc) error) error {
+	if !validAuthoritativeSessionKey(key) {
+		return ErrNotFound
+	}
+	var doc SessionDoc
+	var sharing SessionSharingDoc
+	var placement SessionPlacementDoc
+	if r.sessions == nil {
+		// Lightweight repositories used by handler fixtures have no local writer.
+		var err error
+		if doc, err = r.GetSession(ctx, key); err != nil {
+			return err
+		}
+		if sharing, err = r.GetSessionSharing(ctx, key); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if placement, err = r.GetSessionPlacement(ctx, key); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	} else {
+		conn, err := r.sessions.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		d := sessionDTag(key)
+		if _, err := r.readSessionState(ctx, conn, d, &doc); err != nil {
+			return err
+		}
+		if _, err := r.readSessionState(ctx, conn, d+":sharing", &sharing); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if _, err := r.readSessionState(ctx, conn, d+":placement", &placement); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		return admit(doc, sharing, placement)
+	}
+	return admit(doc, sharing, placement)
+}
+
 func (r *DocsRepository) CloseSessionAuthority() error {
 	if r.sessions == nil {
 		return nil

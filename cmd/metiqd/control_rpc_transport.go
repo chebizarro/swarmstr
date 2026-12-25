@@ -9,6 +9,7 @@ import (
 
 	"metiq/internal/agent"
 	"metiq/internal/gateway/channels"
+	"metiq/internal/gateway/chatsubmit"
 	"metiq/internal/gateway/methods"
 	gatewayprotocol "metiq/internal/gateway/protocol"
 	gatewayws "metiq/internal/gateway/ws"
@@ -88,6 +89,7 @@ func handleControlRPCRequest(
 		docsRepo:          docsRepo,
 		taskService:       svc.tasks.service,
 		transcriptRepo:    transcriptRepo,
+		chatReceipts:      svc.chatReceipts,
 		memoryIndex:       memoryIndex,
 		memoryProjection:  controlMemoryProjection,
 		memoryArchiveDir:  defaultSessionArchiveDir(),
@@ -224,6 +226,9 @@ func sendControlDM(ctx context.Context, toPubKey, text string) {
 func mapGatewayWSError(err error) *gatewayprotocol.ErrorShape {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, chatsubmit.ErrConflict) {
+		return gatewayprotocol.NewError(gatewayprotocol.ErrorCodeInvalidRequest, err.Error(), map[string]any{"reason": "client_message_id_conflict"})
 	}
 	var conflict *methods.PreconditionConflictError
 	if errors.As(err, &conflict) {

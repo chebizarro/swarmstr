@@ -21,6 +21,7 @@ import (
 	"metiq/internal/canvas"
 	ctxengine "metiq/internal/context"
 	"metiq/internal/gateway/channels"
+	"metiq/internal/gateway/chatsubmit"
 	"metiq/internal/gateway/nodepending"
 	"metiq/internal/gateway/sessioncoord"
 	gatewayws "metiq/internal/gateway/ws"
@@ -53,6 +54,7 @@ type daemonServices struct {
 	runtimeConfig    *runtimeConfigStore
 	docsRepo         *state.DocsRepository
 	transcriptRepo   *state.TranscriptRepository
+	chatReceipts     *chatsubmit.Store
 	nostrRefResolver *refresolve.Chained
 	tasks            taskRuntimeServices
 	pubKeyHex        string

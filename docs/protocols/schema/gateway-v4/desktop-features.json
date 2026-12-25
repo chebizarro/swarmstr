@@ -19,6 +19,8 @@
     "chat.abort": "ChatAbortResult",
     "chat.history": "HistoryResult",
     "chat.send": "ChatSendResult",
+    "chat.submit": "ChatSubmitReceipt",
+    "chat.submitStatus": "ChatSubmitReceipt",
     "device.pair.code": "PairCodeResult",
     "events.subscribe": "EventSubscriptions",
     "events.unsubscribe": "EventSubscriptions",

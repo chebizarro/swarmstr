@@ -142,7 +142,7 @@ func (s *Store) Settle(ctx context.Context, subject string, r Receipt, state, re
 	if (state != Accepted || reason != "") && (state != Rejected || reason == "") {
 		return errors.New("invalid receipt settlement")
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE receipt SET state=?,reason=?,claimed_ms=NULL WHERE subject=? AND message_id=? AND run_id=? AND state='claimed'`, state, reason, subject, r.MessageID, r.RunID)
+	result, err := s.db.ExecContext(ctx, `UPDATE receipt SET state=?,reason=?,claimed_ms=NULL WHERE subject=? AND message_id=? AND run_id=? AND (state='claimed' OR (state=? AND reason=?))`, state, reason, subject, r.MessageID, r.RunID, state, reason)
 	if err != nil {
 		return err
 	}

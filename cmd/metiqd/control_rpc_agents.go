@@ -19,14 +19,11 @@ import (
 func (h controlRPCHandler) handleAgentRPC(ctx context.Context, in nostruntime.ControlRPCInbound, method string, cfg state.ConfigDoc) (nostruntime.ControlRPCResult, bool, error) {
 	dmBus := h.deps.dmBus
 	docsRepo := h.deps.docsRepo
-	memoryIndex := h.deps.memoryIndex
 	tools := h.deps.tools
 	pluginMgr := h.deps.pluginMgr
 	agentJobs := h.deps.agentJobs
 	sessionRouter := h.deps.sessionRouter
 	agentRegistry := h.deps.agentRegistry
-	agentRuntime := h.deps.agentRuntime
-	toolRegistry := h.deps.toolRegistry
 
 	switch method {
 	case methods.MethodAgent:
@@ -41,76 +38,8 @@ func (h controlRPCHandler) handleAgentRPC(ctx context.Context, in nostruntime.Co
 		if req.SessionID == "" {
 			req.SessionID = in.FromPubKey
 		}
-		if agentJobs == nil {
-			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("agent runtime not configured")
-		}
-		var rt agent.Runtime
-		if sessionRouter != nil && agentRegistry != nil {
-			activeAgentID := sessionRouter.Get(req.SessionID)
-			rt = agentRegistry.Get(activeAgentID)
-		}
-		if rt == nil {
-			rt = agentRuntime
-		}
-		if rt == nil {
-			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("agent runtime not configured")
-		}
-		activeAgentID := ""
-		if sessionRouter != nil {
-			activeAgentID = sessionRouter.Get(req.SessionID)
-		}
-		if disabledState, disabled := soulFactoryAgentRuntimeDisabled(ctx, docsRepo, activeAgentID); disabled {
-			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("agent %q is %s by SoulFactory runtime control", activeAgentID, disabledState)
-		}
-		rt = applyAgentProfileFilter(ctx, rt, req.SessionID, cfg, docsRepo)
-		var fallbackRuntimes []agent.Runtime
-		primaryLabel := strings.TrimSpace(cfg.Agent.DefaultModel)
-		if primaryLabel == "" {
-			primaryLabel = "primary"
-		}
-		runtimeLabels := []string{primaryLabel}
-		if agCfg, ok := resolveAgentConfigByID(cfg, activeAgentID); ok {
-			if strings.TrimSpace(agCfg.Model) != "" {
-				primaryLabel = strings.TrimSpace(agCfg.Model)
-				runtimeLabels[0] = primaryLabel
-			}
-			for _, fbModel := range agCfg.FallbackModels {
-				fbModel = strings.TrimSpace(fbModel)
-				if fbModel == "" {
-					continue
-				}
-				fbRt, fbErr := buildRuntimeForAgentModel(cfg, agCfg, fbModel, toolRegistry)
-				if fbErr == nil && fbRt != nil {
-					fbRt = applyAgentProfileFilterForAgent(ctx, fbRt, activeAgentID, cfg, docsRepo)
-					fallbackRuntimes = append(fallbackRuntimes, fbRt)
-					runtimeLabels = append(runtimeLabels, fbModel)
-				}
-			}
-		}
-		runID := fmt.Sprintf("run-%d", time.Now().UnixNano())
-		snapshot := agentJobs.Begin(runID, req.SessionID)
-		ctrl := currentAgentRunController()
-		ctrl.inputOwner = gatewayws.CaptureOperatorInputOwner(ctx)
-		if ctrl.jobs == nil {
-			ctrl.jobs = agentJobs
-		}
-		// Existing WS sessions have a durable chat timeline. Keep legacy
-		// stateless agent submissions and internal jobs on their old path.
-		if _, ws := gatewayws.ConnectionIDFromContext(ctx); ws && docsRepo != nil && h.deps.transcriptRepo != nil && h.deps.chatCancels != nil {
-			if _, lookupErr := docsRepo.GetSession(ctx, req.SessionID); lookupErr == nil {
-				ctrl.operatorChat = true
-				ctrl.transcriptRepo = h.deps.transcriptRepo
-				ctrl.steering.runs = h.deps.chatCancels
-			} else if !errors.Is(lookupErr, state.ErrNotFound) {
-				agentJobs.Finish(runID, "", lookupErr)
-				return nostruntime.ControlRPCResult{}, true, lookupErr
-			}
-		}
-		if err := ctrl.launchManagedRun(runID, req, rt, fallbackRuntimes, runtimeLabels, memoryIndex, agentJobs, nil); err != nil {
-			agentJobs.Finish(runID, "", err)
-			return nostruntime.ControlRPCResult{}, true, err
-		}
-		return nostruntime.ControlRPCResult{Result: methods.ApplyCompatResponseAliases(map[string]any{"run_id": runID, "status": "accepted", "accepted_at": snapshot.StartedAt})}, true, nil
+		result, err := h.admitAgentTurn(ctx, cfg, req, fmt.Sprintf("run-%d", time.Now().UnixNano()), "", "", nil)
+		return result, true, err
 	case methods.MethodAgentWait:
 		req, err := methods.DecodeAgentWaitParams(in.Params)
 		if err != nil {
@@ -452,4 +381,107 @@ func (h controlRPCHandler) handleAgentRPC(ctx context.Context, in nostruntime.Co
 	default:
 		return nostruntime.ControlRPCResult{}, false, nil
 	}
+}
+
+// admitAgentTurn is the shared agent admission boundary. An error means
+// launchManagedRun did not start a goroutine. Receipted turns must have already
+// validated the target and committed their claim before entering here.
+func (h controlRPCHandler) admitAgentTurn(ctx context.Context, cfg state.ConfigDoc, req methods.AgentRequest, runID, clientMessageID, assertedAgentID string, guard func(func() error) error) (nostruntime.ControlRPCResult, error) {
+	docsRepo := h.deps.docsRepo
+	agentJobs := h.deps.agentJobs
+	sessionRouter := h.deps.sessionRouter
+	agentRegistry := h.deps.agentRegistry
+	agentRuntime := h.deps.agentRuntime
+	toolRegistry := h.deps.toolRegistry
+	memoryIndex := h.deps.memoryIndex
+	if agentJobs == nil {
+		return nostruntime.ControlRPCResult{}, fmt.Errorf("agent runtime not configured")
+	}
+	activeAgentID := ""
+	if sessionRouter != nil {
+		activeAgentID = sessionRouter.Get(req.SessionID)
+	}
+	if assertedAgentID != "" && assertedAgentID != defaultAgentID(activeAgentID) {
+		return nostruntime.ControlRPCResult{}, errSubmitAgentMismatch
+	}
+	var rt agent.Runtime
+	if sessionRouter != nil && agentRegistry != nil {
+		rt = agentRegistry.Get(activeAgentID)
+	}
+	if rt == nil {
+		rt = agentRuntime
+	}
+	if rt == nil {
+		return nostruntime.ControlRPCResult{}, fmt.Errorf("agent runtime not configured")
+	}
+	if disabledState, disabled := soulFactoryAgentRuntimeDisabled(ctx, docsRepo, activeAgentID); disabled {
+		return nostruntime.ControlRPCResult{}, fmt.Errorf("agent %q is %s by SoulFactory runtime control", activeAgentID, disabledState)
+	}
+	if clientMessageID != "" {
+		rt = applyAgentProfileFilterForAgent(ctx, rt, defaultAgentID(activeAgentID), cfg, docsRepo)
+	} else {
+		rt = applyAgentProfileFilter(ctx, rt, req.SessionID, cfg, docsRepo)
+	}
+	var fallbackRuntimes []agent.Runtime
+	primaryLabel := strings.TrimSpace(cfg.Agent.DefaultModel)
+	if primaryLabel == "" {
+		primaryLabel = "primary"
+	}
+	runtimeLabels := []string{primaryLabel}
+	if agCfg, ok := resolveAgentConfigByID(cfg, activeAgentID); ok {
+		if strings.TrimSpace(agCfg.Model) != "" {
+			primaryLabel = strings.TrimSpace(agCfg.Model)
+			runtimeLabels[0] = primaryLabel
+		}
+		for _, fbModel := range agCfg.FallbackModels {
+			fbModel = strings.TrimSpace(fbModel)
+			if fbModel == "" {
+				continue
+			}
+			fbRt, fbErr := buildRuntimeForAgentModel(cfg, agCfg, fbModel, toolRegistry)
+			if fbErr == nil && fbRt != nil {
+				fbRt = applyAgentProfileFilterForAgent(ctx, fbRt, activeAgentID, cfg, docsRepo)
+				fallbackRuntimes = append(fallbackRuntimes, fbRt)
+				runtimeLabels = append(runtimeLabels, fbModel)
+			}
+		}
+	}
+	snapshot := agentJobs.Begin(runID, req.SessionID)
+	ctrl := currentAgentRunController()
+	ctrl.inputOwner = gatewayws.CaptureOperatorInputOwner(ctx)
+	if ctrl.jobs == nil {
+		ctrl.jobs = agentJobs
+	}
+	// Existing WS sessions have a durable chat timeline. Keep legacy
+	// stateless agent submissions and internal jobs on their old path.
+	if clientMessageID != "" {
+		ctrl.operatorChat = true
+		ctrl.transcriptRepo = h.deps.transcriptRepo
+		ctrl.steering.runs = h.deps.chatCancels
+		ctrl.clientMessageID = clientMessageID
+		ctrl.admittedAgentID = defaultAgentID(activeAgentID)
+	} else if _, ws := gatewayws.ConnectionIDFromContext(ctx); ws && docsRepo != nil && h.deps.transcriptRepo != nil && h.deps.chatCancels != nil {
+		if _, lookupErr := docsRepo.GetSession(ctx, req.SessionID); lookupErr == nil {
+			ctrl.operatorChat = true
+			ctrl.transcriptRepo = h.deps.transcriptRepo
+			ctrl.steering.runs = h.deps.chatCancels
+		} else if !errors.Is(lookupErr, state.ErrNotFound) {
+			agentJobs.Finish(runID, "", lookupErr)
+			return nostruntime.ControlRPCResult{}, lookupErr
+		}
+	}
+	launch := func() error {
+		return ctrl.launchManagedRun(runID, req, rt, fallbackRuntimes, runtimeLabels, memoryIndex, agentJobs, nil)
+	}
+	var err error
+	if guard != nil {
+		err = guard(launch)
+	} else {
+		err = launch()
+	}
+	if err != nil {
+		agentJobs.Finish(runID, "", err)
+		return nostruntime.ControlRPCResult{}, err
+	}
+	return nostruntime.ControlRPCResult{Result: methods.ApplyCompatResponseAliases(map[string]any{"run_id": runID, "status": "accepted", "accepted_at": snapshot.StartedAt})}, nil
 }
