@@ -34,7 +34,6 @@ internal sealed class TasksPage : IDisposable
         generation = context.Generation;
         cancel = lifetime.Token;
         tab.SelectedIndex = 0;
-        tab.SelectionChanged += (_, _) => SelectTab();
         Content.Children.Add(tab);
         Content.Children.Add(status);
         var search = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -50,6 +49,7 @@ internal sealed class TasksPage : IDisposable
         Content.Children.Add(Button("Refresh", Invalidate));
         Content.Children.Add(rows);
         lookup.Visibility = open.Visibility = Visibility.Collapsed;
+        tab.SelectionChanged += (_, _) => SelectTab();
         void SelectTab()
         {
             selectionEpoch++;
