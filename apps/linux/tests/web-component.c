@@ -225,6 +225,7 @@ static void McpAppReadOnlyViewCannotCallTool(void)
     g_signal_handlers_disconnect_by_data(children, &fixture);
     mcp_apps_bind(page, NULL);
     g_object_unref(fixture.widget);
+    app_controller_quit(controller);
     app_controller_free(controller);
 }
 
