@@ -1,7 +1,7 @@
 app_ui = import('gnome').compile_resources('metiq-ui', '../../data/metiq.gresource.xml',
   source_dir: '../../data')
 app_sources = files('controller.c', 'trust.c', 'desktop-snapshots.c')
-management_sources = files('surfaces/management.c', 'surfaces/management-data.c')
+management_sources = files('surfaces/management.c', 'surfaces/management-data.c', 'surfaces/tasks.c')
 capability_sources = files('surfaces/capabilities.c', 'surfaces/mcp-apps.c')
 settings_sources = files('surfaces/settings.c')
 service_sources = files('service-controller.c')

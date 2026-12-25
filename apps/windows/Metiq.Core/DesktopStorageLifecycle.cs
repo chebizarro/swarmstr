@@ -149,6 +149,15 @@ public sealed class DesktopStorageLifecycle
     internal Task<T> UsePendingEditsAsync<T>(string device, Func<DesktopPendingEdits, T> action) => Run(() =>
         action(new DesktopPendingEdits(OpenStore(device, authenticated: false), Bind(device))));
 
+    internal Task<DesktopPendingEdits.Edit> StageTaskEditAsync(IOperatorConnection owner,
+        Func<DesktopPendingEdits, DesktopPendingEdits.Edit> save) => Run(() =>
+    {
+        if (owner.PairedDeviceId is not { } device || owner.Completion.IsCompleted ||
+            !TasksContract.Allows(owner, TasksContract.Edit, "tasks.update"))
+            throw new InvalidOperationException("No current authenticated task edit binding.");
+        return save(new DesktopPendingEdits(OpenStore(device), Bind(device)));
+    });
+
     internal Task<DesktopPendingEdits.Outcome> SubmitPendingEditAsync(IOperatorConnection owner,
         DesktopPendingEdits.Edit reviewed, long now, CancellationToken cancel) =>
         UsePendingRPCAsync(owner, (edits, rpc) => edits.Submit(reviewed, now, rpc), cancel);

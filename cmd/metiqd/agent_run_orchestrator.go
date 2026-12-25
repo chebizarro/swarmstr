@@ -214,10 +214,10 @@ func (c agentRunController) spawnSubagent(ctx context.Context, req methods.Sessi
 	}
 
 	resolvedAgentID := exec.agentID
-	var parentRunID string
+	var parentRunID, parentConversationID string
 	if c.sessionStore != nil {
 		if parent, ok := c.sessionStore.Get(req.ParentSessionID); ok {
-			parentRunID = parent.ActiveRunID
+			parentRunID, parentConversationID = parent.ActiveRunID, parent.SessionID
 		}
 	}
 	orch := &subagentstore.Orchestrator{}
@@ -225,7 +225,7 @@ func (c agentRunController) spawnSubagent(ctx context.Context, req methods.Sessi
 		AgentID: resolvedAgentID, ParentSessionID: req.ParentSessionID, Task: req.Message,
 	}, subagentstore.ManagedLifecycle{
 		Admit: func(record subagentstore.SubagentRunRecord) (subagentstore.SubagentRunRecord, error) {
-			record.ParentRunID = parentRunID
+			record.ParentRunID, record.ParentConversationID = parentRunID, parentConversationID
 			record.Managed = exec.options
 			if previous != nil {
 				record.PreviousRunID, record.ChildSessionKey = previous.RunID, previous.ChildSessionKey

@@ -1,6 +1,7 @@
 #include "../src/app/surfaces/management.h"
 #include "../src/app/surfaces/capabilities.h"
 #include "../src/app/surfaces/settings.h"
+#include "../src/app/surfaces/tasks.h"
 
 typedef struct {
     guint sent, received;
@@ -99,6 +100,31 @@ static void workspace_matrix(void)
     matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_attachments), METIQ_DESKTOP_METHOD_agent);
     matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_plugin_approvals), METIQ_DESKTOP_METHOD_plugin_approval_resolve);
     matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_operator_input), METIQ_DESKTOP_METHOD_operator_input_resolve);
+}
+
+static void tasks_matrix(void)
+{
+    const char *features[] = {"task-read", "task-actions", "task-edit", "plan-read", "board-read", "task-suggestions", "subagent-read", "subagent-controls"};
+    for (guint i = 0; i < G_N_ELEMENTS(features); i++) {
+        const MetiqDesktopFeatureRule *rule = app_surface_feature(features[i]);
+        g_assert_nonnull(rule->minimum_daemon_build);
+        for (guint j = 0; rule->methods[j]; j++) matrix_run(*rule, rule->methods[j]);
+    }
+}
+
+static void task_reorder_does_not_dispatch(void)
+{
+    g_autoptr(GPtrArray) order = g_ptr_array_new_with_free_func(g_free);
+    g_autoptr(json_t) before = json_loads("[{\"task_id\":\"a\"},{\"task_id\":\"b\"},{\"task_id\":\"c\"}]", 0, NULL);
+    g_autoptr(json_t) after = json_loads("[{\"task_id\":\"a\"},{\"task_id\":\"b\"},{\"task_id\":\"d\"}]", 0, NULL);
+    task_visual_order_reconcile(order, before);
+    task_visual_order_move(order, "b", -1);
+    task_visual_order_reconcile(order, after);
+    g_assert_cmpuint(order->len, ==, 3);
+    g_assert_cmpstr(order->pdata[0], ==, "b");
+    g_assert_cmpstr(order->pdata[1], ==, "a");
+    g_assert_cmpstr(order->pdata[2], ==, "d");
+    g_assert_cmpstr(app_string(json_array_get(before, 0), "task_id"), ==, "a");
 }
 
 static void oauth_origin(void)
@@ -231,5 +257,7 @@ int main(int argc, char **argv)
     g_test_add_func("/settings/ConfigEventDuringEdit", config_event_during_edit);
     g_test_add_func("/settings/DeferredRestartPausesOutbox", deferred_restart_pauses_outbox);
     g_test_add_func("/tenancy/feature-matrix", tenancy_matrix);
+    g_test_add_func("/tasks/feature-matrix", tasks_matrix);
+    g_test_add_func("/tasks/TaskReorderDoesNotDispatch", task_reorder_does_not_dispatch);
     return g_test_run();
 }

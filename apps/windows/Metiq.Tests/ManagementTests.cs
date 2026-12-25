@@ -57,6 +57,38 @@ public sealed class ManagementTests
     }
 
     [Theory]
+    [InlineData("task-read", "tasks.list")]
+    [InlineData("task-read", "tasks.get")]
+    [InlineData("task-actions", "tasks.create")]
+    [InlineData("task-actions", "tasks.cancel")]
+    [InlineData("task-actions", "tasks.resume")]
+    [InlineData("task-edit", "tasks.update")]
+    [InlineData("plan-read", "plans.get")]
+    [InlineData("board-read", "board.get")]
+    [InlineData("task-suggestions", "taskSuggestions.list")]
+    [InlineData("task-suggestions", "taskSuggestions.accept")]
+    [InlineData("task-suggestions", "taskSuggestions.dismiss")]
+    [InlineData("subagent-read", "subagents.list")]
+    [InlineData("subagent-controls", "subagents.steer")]
+    [InlineData("subagent-controls", "subagents.stop")]
+    public async Task TaskFeatureMatrix(string feature, string method)
+    {
+        var rule = DesktopContract.Features[feature];
+        var grant = new ManagementGrant(rule.MinimumDaemonBuild!, "operator", rule.AllScopes, rule.Methods);
+        var missing = new Fake(grant with { Methods = rule.Methods.Where(name => name != method).ToArray() }, rule.Events);
+        var unscoped = new Fake(grant with { Scopes = [] }, rule.Events);
+        var admitted = new Fake(grant, rule.Events);
+        async Task<string> Failure(Fake owner) => (await Assert.ThrowsAsync<GatewayException>(
+            () => TasksContract.Call(owner, feature, method, new { }, CancellationToken.None))).Code;
+        Assert.Equal("unsupported", await Failure(missing));
+        Assert.Equal("denied", await Failure(unscoped));
+        Assert.Empty(missing.Calls);
+        Assert.Empty(unscoped.Calls);
+        Assert.Equal("denied", await Failure(admitted));
+        Assert.Equal([method], admitted.Calls);
+    }
+
+    [Theory]
     [InlineData(ManagementOperation.Jobs, "wire", "cron.list", "", null, "0 0 * * * (disabled)")]
     [InlineData(ManagementOperation.History, "management", "cron.runs", "fixture-manual", null, "ok")]
     [InlineData(ManagementOperation.Artifacts, "handlers", "artifacts.list", "fixture.txt", null, "fixture.txt")]

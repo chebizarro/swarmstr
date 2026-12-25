@@ -3,7 +3,8 @@ package methods
 import "testing"
 
 func TestControlMethodReplayPolicy(t *testing.T) {
-	for _, method := range []string{MethodSecretsResolve, MethodSecretsStoreList, MethodSecretsStoreSet, MethodSecretsStoreDelete} {
+	for _, method := range []string{MethodSecretsResolve, MethodSecretsStoreList, MethodSecretsStoreSet, MethodSecretsStoreDelete,
+		MethodSubagentsList, MethodSubagentsSteer, MethodSubagentsStop} {
 		if got := ControlMethodReplayPolicy(method); got != ControlReplayNone {
 			t.Fatalf("%s replay policy = %v, want none", method, got)
 		}

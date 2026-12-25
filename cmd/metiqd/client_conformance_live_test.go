@@ -116,6 +116,15 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if os.Getenv("METIQ_W75_SUBAGENTS_LIVE") == "1" && slices.ContainsFunc(req.Messages, func(m message) bool {
+			return m.Role == "user" && strings.Contains(string(m.Content), desktopSubagentPrompt)
+		}) {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+
 		if mcpAppLive && !slices.ContainsFunc(req.Messages, func(m message) bool { return m.Role == "tool" }) {
 			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"desktop-clock","type":"function","function":{"name":"mcp_clock_show","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
 			return
@@ -180,6 +189,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		"private_key": randomSecretKeyHex(t), "relays": []string{relay.URL()},
 		"admin_listen_addr": "127.0.0.1:0", "gateway_ws_listen_addr": "127.0.0.1:0",
 		"gateway_ws_token": "contract-fixture-shared", "secret_backend": map[string]string{"type": "none"},
+	}
+	if os.Getenv("METIQ_W75_LIVE") == "1" {
+		bootConfig["private_key"] = seedDesktopTaskPlan(ctx, t, relay.URL())
 	}
 	settingsLive := os.Getenv("METIQ_W71_LIVE") == "1"
 	if settingsLive {
@@ -804,6 +816,18 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},
 			append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
 		verifyDesktopCapabilities(ctx, t, admin, root)
+	}
+	if os.Getenv("METIQ_W75_LIVE") == "1" {
+		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},
+			append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+		reader := dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, []string{protocol.MethodScopeOperatorRead}, nil)
+		verifyDesktopTasks(ctx, t, admin, reader, filepath.Join(root, "workspace"))
+	}
+	if os.Getenv("METIQ_W75_SUBAGENTS_LIVE") == "1" {
+		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},
+			append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+		reader := dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, []string{protocol.MethodScopeOperatorRead}, nil)
+		verifyDesktopSubagents(ctx, t, admin, reader)
 	}
 	if os.Getenv("METIQ_W76_LIVE") != "" {
 		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},

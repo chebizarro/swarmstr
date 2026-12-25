@@ -96,6 +96,8 @@ public enum DesktopContract {
         case feature_skills_upload = "skills-upload"
         case feature_status_item = "status-item"
         case feature_stop = "stop"
+        case feature_subagent_controls = "subagent-controls"
+        case feature_subagent_read = "subagent-read"
         case feature_subagent_recovery = "subagent-recovery"
         case feature_talk_relay = "talk-relay"
         case feature_talk_speak = "talk-speak"
@@ -275,6 +277,9 @@ public enum DesktopContract {
         case method_skills_upload_chunk = "skills.upload.chunk"
         case method_skills_upload_commit = "skills.upload.commit"
         case method_status = "status"
+        case method_subagents_list = "subagents.list"
+        case method_subagents_steer = "subagents.steer"
+        case method_subagents_stop = "subagents.stop"
         case method_talk_catalog = "talk.catalog"
         case method_talk_config = "talk.config"
         case method_talk_session_appendAudio = "talk.session.appendAudio"
@@ -535,6 +540,9 @@ public enum DesktopContract {
         .method_skills_upload_chunk: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_skills_upload_commit: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_status: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_subagents_list: .init(registration: "core", scope: "operator.read", requestDef: "SubagentsListParams", resultDef: "SubagentsListResult", paramsRequired: true),
+        .method_subagents_steer: .init(registration: "core", scope: "operator.write", requestDef: "SubagentsSteerParams", resultDef: "SubagentsSteerResult", paramsRequired: true),
+        .method_subagents_stop: .init(registration: "core", scope: "operator.write", requestDef: "SubagentsStopParams", resultDef: "SubagentsStopResult", paramsRequired: true),
         .method_talk_catalog: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_talk_config: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_talk_session_appendAudio: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -668,6 +676,13 @@ public enum DesktopContract {
         "PluginApprovalRecord": "{\"type\":\"object\",\"required\":[\"id\",\"action\",\"createdAtMs\",\"expiresAtMs\",\"status\"],\"properties\":{\"id\":{\"type\":\"string\"},\"action\":{\"type\":\"string\"},\"createdAtMs\":{\"type\":\"integer\"},\"expiresAtMs\":{\"type\":\"integer\"},\"status\":{\"enum\":[\"pending\",\"approved\",\"denied\",\"expired\"]},\"decision\":{\"enum\":[\"approve\",\"deny\"]}}}",
         "SessionsList": "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\"},\"activeMinutes\":{\"type\":\"integer\"},\"includeGlobal\":{\"type\":\"boolean\"},\"includeUnknown\":{\"type\":\"boolean\"},\"includeDerivedTitles\":{\"type\":\"boolean\"},\"includeLastMessage\":{\"type\":\"boolean\"},\"label\":{\"type\":\"string\"},\"spawnedBy\":{\"type\":\"string\"},\"agentId\":{\"type\":\"string\"},\"agent_id\":{\"type\":\"string\"},\"search\":{\"type\":\"string\"}},\"additionalProperties\":false}",
         "SessionsListResult": "{\"type\":\"object\",\"properties\":{\"sessions\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"cachePolicy\":{\"$ref\":\"#/$defs/ChatCachePolicy\"},\"key\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"key\"]}}},\"required\":[\"sessions\"]}",
+        "SubagentSummary": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"generation\":{\"type\":\"integer\",\"minimum\":1},\"session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"depth\":{\"type\":\"integer\",\"minimum\":0},\"status\":{\"type\":\"string\"},\"message\":{\"type\":\"string\"},\"started_at\":{\"type\":\"integer\"},\"updated_at\":{\"type\":\"integer\"}},\"required\":[\"parent_session_id\",\"run_id\",\"generation\",\"session_id\",\"depth\",\"status\",\"message\",\"started_at\",\"updated_at\"]}",
+        "SubagentsListParams": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512}},\"required\":[\"parent_session_id\"]}",
+        "SubagentsListResult": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"records\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/SubagentSummary\"}}},\"required\":[\"records\"]}",
+        "SubagentsSteerParams": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"generation\":{\"type\":\"integer\",\"minimum\":1},\"text\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":65536},\"priority\":{\"enum\":[\"urgent\",\"normal\"]}},\"required\":[\"parent_session_id\",\"run_id\",\"generation\",\"text\"]}",
+        "SubagentsSteerResult": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"queued\":{\"const\":true}},\"required\":[\"run_id\",\"queued\"]}",
+        "SubagentsStopParams": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"generation\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"parent_session_id\",\"run_id\",\"generation\"]}",
+        "SubagentsStopResult": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"cancellation_requested\":{\"const\":true}},\"required\":[\"run_id\",\"cancellation_requested\"]}",
         "TasksUpdateParams": "{\"type\":\"object\",\"required\":[\"task_id\",\"expected_revision\",\"changes\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"expected_revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"changes\":{\"type\":\"object\",\"minProperties\":1,\"additionalProperties\":false,\"properties\":{\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512,\"pattern\":\"\\\\S\"},\"instructions\":{\"type\":\"string\",\"maxLength\":16384,\"pattern\":\"\\\\S\"},\"priority\":{\"enum\":[\"high\",\"medium\",\"low\"]},\"assigned_agent\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"pattern\":\"\\\\S\"},\"dependencies\":{\"type\":\"array\",\"maxItems\":64,\"uniqueItems\":true,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"}}}}},\"additionalProperties\":false}",
         "TasksUpdateResult": "{\"type\":\"object\",\"required\":[\"task\"],\"properties\":{\"task\":{\"type\":\"object\",\"required\":[\"task_id\",\"title\",\"status\",\"revision\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991}}}},\"additionalProperties\":false}",
         "WorktreesDiffParams": "{\"type\":\"object\",\"required\":[\"id\"],\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"base\":{\"type\":\"string\",\"maxLength\":256},\"paths\":{\"type\":\"array\",\"maxItems\":64,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4096}},\"cursor\":{\"type\":\"string\",\"maxLength\":8192}}}",
@@ -709,7 +724,7 @@ public enum DesktopContract {
         .feature_board_frame: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_board_action, .method_board_data_read, .method_board_event, .method_board_prompt_authorize, ], events: [], allScopes: ["operator.read", "operator.write", ],
             platformExceptions: [:]),
-        .feature_board_read: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_board_read: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75",
             methods: [.method_board_get, ], events: [.event_board_changed, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_canvas_delete_refresh: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "planned", minimumDaemonBuild: nil,
@@ -835,7 +850,7 @@ public enum DesktopContract {
         .feature_operator_input: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w65.3",
             methods: [.method_events_subscribe, .method_operator_input_list, .method_operator_input_resolve, ], events: [.event_operator_input_requested, .event_operator_input_resolved, ], allScopes: ["operator.approvals", "operator.read", ],
             platformExceptions: [:]),
-        .feature_plan_read: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_plan_read: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75",
             methods: [.method_plans_get, ], events: [.event_task, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_plugin_approvals: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w65.3",
@@ -916,6 +931,12 @@ public enum DesktopContract {
         .feature_stop: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "baseline", minimumDaemonBuild: "v0.1.0-alpha.11",
             methods: [.method_chat_abort, ], events: [.event_chat, ], allScopes: ["operator.write", ],
             platformExceptions: [:]),
+        .feature_subagent_controls: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75.1",
+            methods: [.method_subagents_steer, .method_subagents_stop, ], events: [.event_task, ], allScopes: ["operator.write", ],
+            platformExceptions: [:]),
+        .feature_subagent_read: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75.1",
+            methods: [.method_subagents_list, ], events: [.event_task, ], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
         .feature_subagent_recovery: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_tasks_dismiss, .method_tasks_retry, ], events: [.event_task, ], allScopes: ["operator.write", ],
             platformExceptions: [:]),
@@ -928,22 +949,22 @@ public enum DesktopContract {
         .feature_targeted_steering: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w65.3",
             methods: [.method_events_subscribe, .method_sessions_steerActive, .method_sessions_steerTarget, .method_users_self, ], events: [.event_chat, ], allScopes: ["operator.read", "operator.write", ],
             platformExceptions: [:]),
-        .feature_task_actions: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_task_actions: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75",
             methods: [.method_tasks_cancel, .method_tasks_create, .method_tasks_resume, ], events: [.event_task, ], allScopes: ["operator.write", ],
             platformExceptions: [:]),
         .feature_task_diagnostics: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_tasks_doctor, .method_tasks_trace, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_task_edit: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "pending-edit", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_task_edit: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "pending-edit", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75",
             methods: [.method_tasks_get, .method_tasks_update, ], events: [.event_task, ], allScopes: ["operator.read", "operator.write", ],
             platformExceptions: [:]),
         .feature_task_order: .init(route: .route_tasks, grantPredicate: "local", offlineMode: "local", status: "local", minimumDaemonBuild: nil,
             methods: [], events: [], allScopes: [],
             platformExceptions: [:]),
-        .feature_task_read: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "snapshot", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_task_read: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "snapshot", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75",
             methods: [.method_tasks_get, .method_tasks_list, ], events: [.event_task, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_task_suggestions: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_task_suggestions: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w75",
             methods: [.method_taskSuggestions_accept, .method_taskSuggestions_dismiss, .method_taskSuggestions_list, ], events: [.event_task_suggestion, ], allScopes: ["operator.admin", "operator.read", "operator.write", ],
             platformExceptions: [:]),
         .feature_terminal_native: .init(route: .route_workspace, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w99",

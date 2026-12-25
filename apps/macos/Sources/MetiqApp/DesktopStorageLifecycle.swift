@@ -85,7 +85,10 @@ import MetiqKit
         guard Self.enabled(for: profile, defaults: defaults), role == .operator, !device.isEmpty else { return }
         let binding = DesktopCacheNamespace(profile: profile.id, credential: profile.credentialRef,
                                             device: device, role: role.rawValue)
-        if savedBinding == binding, store != nil { return }
+        if savedBinding == binding, let store {
+            if pendingEdits == nil { pendingEdits = DesktopPendingEdits(binding: binding, store: store) }
+            return
+        }
         if let previous = savedBinding, previous != binding { try await purge() }
         try Task.checkCancellation()
         defaults.set(device, forKey: Self.key(profile, "device"))

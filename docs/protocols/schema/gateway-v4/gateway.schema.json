@@ -14,6 +14,185 @@
     }
   ],
   "$defs": {
+    "SubagentsListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "parent_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "parent_session_id"
+      ]
+    },
+    "SubagentsStopParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "parent_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "parent_session_id",
+        "run_id",
+        "generation"
+      ]
+    },
+    "SubagentsSteerParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "parent_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "priority": {
+          "enum": [
+            "urgent",
+            "normal"
+          ]
+        }
+      },
+      "required": [
+        "parent_session_id",
+        "run_id",
+        "generation",
+        "text"
+      ]
+    },
+    "SubagentsListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SubagentSummary"
+          }
+        }
+      },
+      "required": [
+        "records"
+      ]
+    },
+    "SubagentSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "parent_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "started_at": {
+          "type": "integer"
+        },
+        "updated_at": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "parent_session_id",
+        "run_id",
+        "generation",
+        "session_id",
+        "depth",
+        "status",
+        "message",
+        "started_at",
+        "updated_at"
+      ]
+    },
+    "SubagentsSteerResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "queued": {
+          "const": true
+        }
+      },
+      "required": [
+        "run_id",
+        "queued"
+      ]
+    },
+    "SubagentsStopResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "cancellation_requested": {
+          "const": true
+        }
+      },
+      "required": [
+        "run_id",
+        "cancellation_requested"
+      ]
+    },
     "TasksUpdateParams": {
       "type": "object",
       "required": [
@@ -2977,6 +3156,63 @@
             "properties": {
               "params": {
                 "$ref": "#/$defs/ChatAbort"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "subagents.list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/SubagentsListParams"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "subagents.steer"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/SubagentsSteerParams"
+              }
+            },
+            "required": [
+              "params"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "subagents.stop"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/SubagentsStopParams"
               }
             },
             "required": [

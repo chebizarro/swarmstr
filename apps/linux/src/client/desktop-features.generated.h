@@ -171,6 +171,9 @@
 #define METIQ_DESKTOP_METHOD_skills_upload_chunk "skills.upload.chunk"
 #define METIQ_DESKTOP_METHOD_skills_upload_commit "skills.upload.commit"
 #define METIQ_DESKTOP_METHOD_status "status"
+#define METIQ_DESKTOP_METHOD_subagents_list "subagents.list"
+#define METIQ_DESKTOP_METHOD_subagents_steer "subagents.steer"
+#define METIQ_DESKTOP_METHOD_subagents_stop "subagents.stop"
 #define METIQ_DESKTOP_METHOD_talk_catalog "talk.catalog"
 #define METIQ_DESKTOP_METHOD_talk_config "talk.config"
 #define METIQ_DESKTOP_METHOD_talk_session_appendAudio "talk.session.appendAudio"
@@ -333,6 +336,8 @@
 #define METIQ_DESKTOP_FEATURE_skills_upload "skills-upload"
 #define METIQ_DESKTOP_FEATURE_status_item "status-item"
 #define METIQ_DESKTOP_FEATURE_stop "stop"
+#define METIQ_DESKTOP_FEATURE_subagent_controls "subagent-controls"
+#define METIQ_DESKTOP_FEATURE_subagent_read "subagent-read"
 #define METIQ_DESKTOP_FEATURE_subagent_recovery "subagent-recovery"
 #define METIQ_DESKTOP_FEATURE_talk_relay "talk-relay"
 #define METIQ_DESKTOP_FEATURE_talk_speak "talk-speak"
@@ -546,6 +551,9 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_skills_upload_chunk, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_skills_upload_commit, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_status, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_subagents_list, "core", "operator.read", "SubagentsListParams", "SubagentsListResult", true },
+    { METIQ_DESKTOP_METHOD_subagents_steer, "core", "operator.write", "SubagentsSteerParams", "SubagentsSteerResult", true },
+    { METIQ_DESKTOP_METHOD_subagents_stop, "core", "operator.write", "SubagentsStopParams", "SubagentsStopResult", true },
     { METIQ_DESKTOP_METHOD_talk_catalog, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_talk_config, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_talk_session_appendAudio, "core", "operator.write", NULL, NULL, false },
@@ -681,6 +689,13 @@ static const MetiqDesktopSchemaDef metiq_desktop_schema_defs[] = {
     { "PluginApprovalRecord", "{\"type\":\"object\",\"required\":[\"id\",\"action\",\"createdAtMs\",\"expiresAtMs\",\"status\"],\"properties\":{\"id\":{\"type\":\"string\"},\"action\":{\"type\":\"string\"},\"createdAtMs\":{\"type\":\"integer\"},\"expiresAtMs\":{\"type\":\"integer\"},\"status\":{\"enum\":[\"pending\",\"approved\",\"denied\",\"expired\"]},\"decision\":{\"enum\":[\"approve\",\"deny\"]}}}" },
     { "SessionsList", "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\"},\"activeMinutes\":{\"type\":\"integer\"},\"includeGlobal\":{\"type\":\"boolean\"},\"includeUnknown\":{\"type\":\"boolean\"},\"includeDerivedTitles\":{\"type\":\"boolean\"},\"includeLastMessage\":{\"type\":\"boolean\"},\"label\":{\"type\":\"string\"},\"spawnedBy\":{\"type\":\"string\"},\"agentId\":{\"type\":\"string\"},\"agent_id\":{\"type\":\"string\"},\"search\":{\"type\":\"string\"}},\"additionalProperties\":false}" },
     { "SessionsListResult", "{\"type\":\"object\",\"properties\":{\"sessions\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"cachePolicy\":{\"$ref\":\"#/$defs/ChatCachePolicy\"},\"key\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"key\"]}}},\"required\":[\"sessions\"]}" },
+    { "SubagentSummary", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"generation\":{\"type\":\"integer\",\"minimum\":1},\"session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"depth\":{\"type\":\"integer\",\"minimum\":0},\"status\":{\"type\":\"string\"},\"message\":{\"type\":\"string\"},\"started_at\":{\"type\":\"integer\"},\"updated_at\":{\"type\":\"integer\"}},\"required\":[\"parent_session_id\",\"run_id\",\"generation\",\"session_id\",\"depth\",\"status\",\"message\",\"started_at\",\"updated_at\"]}" },
+    { "SubagentsListParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512}},\"required\":[\"parent_session_id\"]}" },
+    { "SubagentsListResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"records\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/SubagentSummary\"}}},\"required\":[\"records\"]}" },
+    { "SubagentsSteerParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"generation\":{\"type\":\"integer\",\"minimum\":1},\"text\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":65536},\"priority\":{\"enum\":[\"urgent\",\"normal\"]}},\"required\":[\"parent_session_id\",\"run_id\",\"generation\",\"text\"]}" },
+    { "SubagentsSteerResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"queued\":{\"const\":true}},\"required\":[\"run_id\",\"queued\"]}" },
+    { "SubagentsStopParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"generation\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"parent_session_id\",\"run_id\",\"generation\"]}" },
+    { "SubagentsStopResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"cancellation_requested\":{\"const\":true}},\"required\":[\"run_id\",\"cancellation_requested\"]}" },
     { "TasksUpdateParams", "{\"type\":\"object\",\"required\":[\"task_id\",\"expected_revision\",\"changes\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"expected_revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"changes\":{\"type\":\"object\",\"minProperties\":1,\"additionalProperties\":false,\"properties\":{\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512,\"pattern\":\"\\\\S\"},\"instructions\":{\"type\":\"string\",\"maxLength\":16384,\"pattern\":\"\\\\S\"},\"priority\":{\"enum\":[\"high\",\"medium\",\"low\"]},\"assigned_agent\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"pattern\":\"\\\\S\"},\"dependencies\":{\"type\":\"array\",\"maxItems\":64,\"uniqueItems\":true,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"}}}}},\"additionalProperties\":false}" },
     { "TasksUpdateResult", "{\"type\":\"object\",\"required\":[\"task\"],\"properties\":{\"task\":{\"type\":\"object\",\"required\":[\"task_id\",\"title\",\"status\",\"revision\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991}}}},\"additionalProperties\":false}" },
     { "WorktreesDiffParams", "{\"type\":\"object\",\"required\":[\"id\"],\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"base\":{\"type\":\"string\",\"maxLength\":256},\"paths\":{\"type\":\"array\",\"maxItems\":64,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4096}},\"cursor\":{\"type\":\"string\",\"maxLength\":8192}}}" },
@@ -745,7 +760,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", "operator.write", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_board_read, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_board_read, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75",
       (const char *const[]){ METIQ_DESKTOP_METHOD_board_get, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_board_changed, NULL },
       (const char *const[]){ "operator.read", NULL },
@@ -955,7 +970,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_operator_input_requested, METIQ_DESKTOP_EVENT_operator_input_resolved, NULL },
       (const char *const[]){ "operator.approvals", "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_plan_read, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_plan_read, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75",
       (const char *const[]){ METIQ_DESKTOP_METHOD_plans_get, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_task, NULL },
       (const char *const[]){ "operator.read", NULL },
@@ -1090,6 +1105,16 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_chat, NULL },
       (const char *const[]){ "operator.write", NULL },
       NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_subagent_controls, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75.1",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_subagents_steer, METIQ_DESKTOP_METHOD_subagents_stop, NULL },
+      (const char *const[]){ METIQ_DESKTOP_EVENT_task, NULL },
+      (const char *const[]){ "operator.write", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_subagent_read, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75.1",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_subagents_list, NULL },
+      (const char *const[]){ METIQ_DESKTOP_EVENT_task, NULL },
+      (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_subagent_recovery, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_tasks_dismiss, METIQ_DESKTOP_METHOD_tasks_retry, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_task, NULL },
@@ -1110,7 +1135,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_chat, NULL },
       (const char *const[]){ "operator.read", "operator.write", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_task_actions, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_task_actions, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75",
       (const char *const[]){ METIQ_DESKTOP_METHOD_tasks_cancel, METIQ_DESKTOP_METHOD_tasks_create, METIQ_DESKTOP_METHOD_tasks_resume, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_task, NULL },
       (const char *const[]){ "operator.write", NULL },
@@ -1120,7 +1145,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_task_edit, METIQ_DESKTOP_ROUTE_tasks, "operator", "pending-edit", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_task_edit, METIQ_DESKTOP_ROUTE_tasks, "operator", "pending-edit", "qualified", "v0.1.0-alpha.11.w75",
       (const char *const[]){ METIQ_DESKTOP_METHOD_tasks_get, METIQ_DESKTOP_METHOD_tasks_update, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_task, NULL },
       (const char *const[]){ "operator.read", "operator.write", NULL },
@@ -1130,12 +1155,12 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_task_read, METIQ_DESKTOP_ROUTE_tasks, "operator", "snapshot", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_task_read, METIQ_DESKTOP_ROUTE_tasks, "operator", "snapshot", "qualified", "v0.1.0-alpha.11.w75",
       (const char *const[]){ METIQ_DESKTOP_METHOD_tasks_get, METIQ_DESKTOP_METHOD_tasks_list, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_task, NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_task_suggestions, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_task_suggestions, METIQ_DESKTOP_ROUTE_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75",
       (const char *const[]){ METIQ_DESKTOP_METHOD_taskSuggestions_accept, METIQ_DESKTOP_METHOD_taskSuggestions_dismiss, METIQ_DESKTOP_METHOD_taskSuggestions_list, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_task_suggestion, NULL },
       (const char *const[]){ "operator.admin", "operator.read", "operator.write", NULL },

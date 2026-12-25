@@ -30,6 +30,11 @@ type suspendAdmissionRuntime struct {
 	coordinator *suspendpkg.Coordinator
 }
 
+func (r *suspendAdmissionRuntime) SupportsSteering() bool {
+	capable, ok := r.base.(interface{ SupportsSteering() bool })
+	return ok && capable.SupportsSteering()
+}
+
 func (r *suspendAdmissionRuntime) PrepareContextBudget(turn *agent.Turn) {
 	if base, ok := r.base.(interface{ PrepareContextBudget(*agent.Turn) }); ok {
 		base.PrepareContextBudget(turn)

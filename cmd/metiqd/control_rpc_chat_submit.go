@@ -172,7 +172,10 @@ func (h controlRPCHandler) handleChatSubmitRPC(ctx context.Context, in nostrunti
 // Use the fail-closed durable ACL check, not the legacy mutation hook's
 // permissive storage-error fallback. Status is also session-scoped.
 func (h controlRPCHandler) authorizeChatReceipt(ctx context.Context, key string, p gatewayws.ControlPrincipal, write bool) error {
-	docs := h.deps.docsRepo
+	return authorizeSessionSnapshot(ctx, h.deps.docsRepo, key, gatewayPrincipalCollabActor(p), write)
+}
+
+func authorizeSessionSnapshot(ctx context.Context, docs *state.DocsRepository, key string, actor sessioncoord.Actor, write bool) error {
 	sharing, err := docs.GetSessionSharing(ctx, key)
 	if err != nil && !errors.Is(err, state.ErrNotFound) {
 		return errors.New("session authorization unavailable")
@@ -185,7 +188,7 @@ func (h controlRPCHandler) authorizeChatReceipt(ctx context.Context, key string,
 	if write {
 		authorize = sessioncoord.AuthorizeSessionPatch
 	}
-	if err := authorize(sharing, placement, gatewayPrincipalCollabActor(p)); err != nil {
+	if err := authorize(sharing, placement, actor); err != nil {
 		return errSubmitSessionDenied
 	}
 	return nil

@@ -240,3 +240,48 @@ skill. Skill dependency installation is a separate operation. Plugin
 uninstall may delete a local source even when the response reports
 `deletedFiles: false` (swarmstr-4z07b); the desktop confirmation and
 receipt deliberately do not promise source preservation.
+
+### W7.5 task and board qualification
+
+`v0.1.0-alpha.11.w75` is a source-built qualification candidate. The live
+fixture exercises task create/list/get/revision-checked edit/resume/cancel,
+a read-only edit denial, a plan seeded through relay backfill, suggestions
+accept/dismiss, and session board reads with plugin, HTML and canvas-doc
+fixtures. It subscribes before reads and observes invalidations. The client
+must never render board frame URLs or use view tickets for W7.5 cards.
+MCP app hosting is deferred; the W7.5 UI only displays its placeholder.
+
+```sh
+METIQ_W75_LIVE=1 METIQ_W75_EXPECT_BUILD=v0.1.0-alpha.11.w75 \
+  GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w75' \
+  bash scripts/client-conformance.sh go
+```
+
+### W7.5 live subagent qualification
+
+`v0.1.0-alpha.11.w75.1` adds three operator WebSocket methods. The parent
+session ID is the logical session key (the parent the agent runtime uses),
+not the physical conversation incarnation. A fresh `subagents.list`
+returns only the selected parent's registry summaries. The existing
+`task` lifecycle push invalidates this read; reconnect starts with an
+acknowledged subscription and a fresh list. Both reads and lifecycle fanout
+enforce parent-session visibility. A run is also bound to the parent
+conversation incarnation captured when it spawned. Resetting or reusing a
+key never adopts old runs; older registry records without an incarnation
+remain available to the original agent tools but are not exposed here.
+
+`subagents.steer` queues text at urgent (default) or normal priority.
+`subagents.stop` acknowledges cancellation requested, not completed.
+Both require a current run ID and generation and the parent's write
+authorization. A stale generation returns the standard precondition
+conflict details for `subagent:<run_id>`. These methods are not exposed
+over HTTP /call or Nostr control, and do not admit response replay or
+automatic mutation retry. Delivery retry/dismiss and session-wide abort are
+different operations.
+
+```sh
+METIQ_W75_LIVE=1 METIQ_W75_SUBAGENTS_LIVE=1 \
+  METIQ_W75_EXPECT_BUILD=v0.1.0-alpha.11.w75.1 \
+  GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w75.1' \
+  bash scripts/client-conformance.sh go
+```

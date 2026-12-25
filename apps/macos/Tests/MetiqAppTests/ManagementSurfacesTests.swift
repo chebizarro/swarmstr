@@ -18,13 +18,14 @@ struct ManagementSurfacesTests {
         SurfaceRPC(.feature_worktree_manage, .method_worktrees_restore),
         SurfaceRPC(.feature_worktree_manage, .method_worktrees_gc),
         SurfaceRPC(.feature_session_touched_files, .method_sessions_files_list),
-        SurfaceRPC(.feature_session_touched_files, .method_sessions_files_get)])
+        SurfaceRPC(.feature_session_touched_files, .method_sessions_files_get),
+        TaskRPC.list, TaskRPC.detail, TaskRPC.create, TaskRPC.cancel, TaskRPC.resume, TaskRPC.update,
+        TaskRPC.plan, TaskRPC.board, TaskRPC.suggestions, TaskRPC.accept, TaskRPC.dismiss,
+        SubagentRPC.list, SubagentRPC.steer, SubagentRPC.stop])
     func featureMatrix(_ rpc: SurfaceRPC) async throws {
         let feature = try #require(DesktopContract.features[rpc.feature])
-        let reviewFeatures: [DesktopContract.Feature] = [.feature_worktree_list, .feature_worktree_review, .feature_worktree_manage, .feature_session_touched_files]
-        let review = reviewFeatures.contains(rpc.feature)
-        let baseline = review ? "v0.1.0-alpha.11.w99.10" : "v0.1.0-alpha.11"
-        let minimum = review ? feature.minimumDaemonBuild : baseline
+        let baseline = feature.minimumDaemonBuild ?? "v0.1.0-alpha.11"
+        let minimum = baseline
         let descriptors = feature.methods.map { method in
             ["name": method.rawValue, "scope": DesktopContract.methods[method]?.scope ?? ""]
         }
@@ -60,6 +61,16 @@ struct ManagementSurfacesTests {
         #expect(Set(WorktreeReview.reads.map(\.method)).isDisjoint(with: DesktopContract.features[.feature_worktree_manage]!.methods))
         let patch = "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-before\n+after\n"
         #expect(String(WorktreeReview.highlight(patch).characters) == patch)
+    }
+
+    @Test func TaskReorderDoesNotDispatch() {
+        let daemonOrder = ["a", "b", "c"]
+        var order = TaskVisualOrder()
+        order.reconcile(daemonOrder)
+        order.move("b", by: -1)
+        order.reconcile(["a", "b", "d"])
+        #expect(order.ids == ["b", "a", "d"])
+        #expect(daemonOrder == ["a", "b", "c"])
     }
 
     @Test func w11Projections() throws {

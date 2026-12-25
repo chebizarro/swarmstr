@@ -13,6 +13,11 @@
       "reason": "Session entry field names are idiomatic Go structs serialized with OpenClaw-compatible JSON keys."
     },
     {
+      "id": "subagents.operator-websocket",
+      "scope": "subagents.list/steer/stop",
+      "reason": "Metiq exposes its managed child registry to authorized operators over v4 WebSocket, fencing mutations by parent session, run and generation."
+    },
+    {
       "id": "meeting-transcripts.opt-in-websocket",
       "reason": "Archive read methods are advertised only when a provider is configured, and are not exposed over HTTP or Nostr control.",
       "scope": "transcripts.list/get/export/status"

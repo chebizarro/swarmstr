@@ -365,6 +365,7 @@ public sealed partial class DaemonContext
         }
     }
 
+    public long TasksRevision { get; private set; }
     public long CronRevision { get; private set; }
     public long HealthRevision { get; private set; }
     public long InboxRevision { get; private set; }
@@ -451,7 +452,7 @@ public sealed partial class DaemonContext
                 Generation++;
                 SetStatus("loading");
                 var events = new[] { "chat", "sessions.changed", "exec.approval.requested", "exec.approval.resolved" }
-                    .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Concat(Management.Events(connection)).Concat(SettingsContract.Events(connection)).Distinct().ToArray();
+                    .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Concat(Management.Events(connection)).Concat(SettingsContract.Events(connection)).Concat(TasksContract.Events(connection)).Distinct().ToArray();
                 var showTools = Management.Availability(connection, DesktopContract.Method.Method_events_subscribe, ToolActivity) == ManagementAvailability.Available;
                 bool showMcpApps = Capabilities.Availability(connection, DesktopContract.Feature.Feature_mcp_app_read,
                     DesktopContract.Method.Method_mcp_app_view) == ManagementAvailability.Available;
@@ -513,6 +514,7 @@ public sealed partial class DaemonContext
                         }
                         if (inboxEvents.Contains(item.Name)) { InboxRevision++; changed = true; }
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
+                        if (item.Name is "task" or "task.suggestion" or "board.changed") { TasksRevision++; changed = true; }
                         if (item.Name == "config.updated") { ConfigRevision++; changed = true; }
                         if (item.Name is "cron.tick" or "cron.result") { CronRevision++; changed = true; }
                         if (item.Name is "health" or "shutdown") { HealthRevision++; changed = true; }

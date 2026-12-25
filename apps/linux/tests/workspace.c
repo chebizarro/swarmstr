@@ -371,6 +371,15 @@ static void reconnect_resumes_after_network_event(void)
     peer_clear(&p);
 }
 
+static gboolean has_visible_label(GtkWidget *tree, const char *text)
+{
+    if (!gtk_widget_get_visible(tree)) return FALSE;
+    if (GTK_IS_LABEL(tree) && !g_strcmp0(gtk_label_get_text(GTK_LABEL(tree)), text)) return TRUE;
+    for (GtkWidget *child = gtk_widget_get_first_child(tree); child; child = gtk_widget_get_next_sibling(child))
+        if (has_visible_label(child, text)) return TRUE;
+    return FALSE;
+}
+
 static void workspace_routes_and_focus(void)
 {
     Desktop d = {0};
@@ -398,8 +407,12 @@ static void workspace_routes_and_focus(void)
     g_assert_false(allows(w, METIQ_DESKTOP_FEATURE_task_edit));
     navigate(w, METIQ_DESKTOP_ROUTE_tasks, TRUE);
     GtkWidget *page = gtk_stack_get_visible_child(GTK_STACK(UI(w, "workspace_pages")));
-    GtkLabel *summary = g_object_get_data(G_OBJECT(page), "summary");
-    g_assert_nonnull(strstr(gtk_label_get_text(summary), "Task edit: Not yet available"));
+    GtkWidget *tasks = g_object_get_data(G_OBJECT(page), "tasks-page");
+    g_assert_nonnull(tasks);
+    g_assert_true(has_visible_label(tasks, "Unavailable on this connection"));
+    GtkWidget *create = find_button(tasks, "New Task…");
+    g_assert_nonnull(create);
+    g_assert_false(gtk_widget_get_visible(create));
     clear_fixture(&d);
     AWAIT(p.closes == 1);
     peer_clear(&p);

@@ -107,6 +107,8 @@ internal static class DesktopContract
         internal const string Feature_skills_upload = "skills-upload";
         internal const string Feature_status_item = "status-item";
         internal const string Feature_stop = "stop";
+        internal const string Feature_subagent_controls = "subagent-controls";
+        internal const string Feature_subagent_read = "subagent-read";
         internal const string Feature_subagent_recovery = "subagent-recovery";
         internal const string Feature_talk_relay = "talk-relay";
         internal const string Feature_talk_speak = "talk-speak";
@@ -288,6 +290,9 @@ internal static class DesktopContract
         internal const string Method_skills_upload_chunk = "skills.upload.chunk";
         internal const string Method_skills_upload_commit = "skills.upload.commit";
         internal const string Method_status = "status";
+        internal const string Method_subagents_list = "subagents.list";
+        internal const string Method_subagents_steer = "subagents.steer";
+        internal const string Method_subagents_stop = "subagents.stop";
         internal const string Method_talk_catalog = "talk.catalog";
         internal const string Method_talk_config = "talk.config";
         internal const string Method_talk_session_appendAudio = "talk.session.appendAudio";
@@ -541,6 +546,9 @@ internal static class DesktopContract
         [Method.Method_skills_upload_chunk] = new("core", "operator.admin", null, null, false),
         [Method.Method_skills_upload_commit] = new("core", "operator.admin", null, null, false),
         [Method.Method_status] = new("core", "operator.read", null, null, false),
+        [Method.Method_subagents_list] = new("core", "operator.read", "SubagentsListParams", "SubagentsListResult", true),
+        [Method.Method_subagents_steer] = new("core", "operator.write", "SubagentsSteerParams", "SubagentsSteerResult", true),
+        [Method.Method_subagents_stop] = new("core", "operator.write", "SubagentsStopParams", "SubagentsStopResult", true),
         [Method.Method_talk_catalog] = new("core", "operator.read", null, null, false),
         [Method.Method_talk_config] = new("core", "operator.admin", null, null, false),
         [Method.Method_talk_session_appendAudio] = new("core", "operator.write", null, null, false),
@@ -678,6 +686,13 @@ internal static class DesktopContract
         ["PluginApprovalRecord"] = "{\"type\":\"object\",\"required\":[\"id\",\"action\",\"createdAtMs\",\"expiresAtMs\",\"status\"],\"properties\":{\"id\":{\"type\":\"string\"},\"action\":{\"type\":\"string\"},\"createdAtMs\":{\"type\":\"integer\"},\"expiresAtMs\":{\"type\":\"integer\"},\"status\":{\"enum\":[\"pending\",\"approved\",\"denied\",\"expired\"]},\"decision\":{\"enum\":[\"approve\",\"deny\"]}}}",
         ["SessionsList"] = "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\"},\"activeMinutes\":{\"type\":\"integer\"},\"includeGlobal\":{\"type\":\"boolean\"},\"includeUnknown\":{\"type\":\"boolean\"},\"includeDerivedTitles\":{\"type\":\"boolean\"},\"includeLastMessage\":{\"type\":\"boolean\"},\"label\":{\"type\":\"string\"},\"spawnedBy\":{\"type\":\"string\"},\"agentId\":{\"type\":\"string\"},\"agent_id\":{\"type\":\"string\"},\"search\":{\"type\":\"string\"}},\"additionalProperties\":false}",
         ["SessionsListResult"] = "{\"type\":\"object\",\"properties\":{\"sessions\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"cachePolicy\":{\"$ref\":\"#/$defs/ChatCachePolicy\"},\"key\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"key\"]}}},\"required\":[\"sessions\"]}",
+        ["SubagentSummary"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"generation\":{\"type\":\"integer\",\"minimum\":1},\"session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"depth\":{\"type\":\"integer\",\"minimum\":0},\"status\":{\"type\":\"string\"},\"message\":{\"type\":\"string\"},\"started_at\":{\"type\":\"integer\"},\"updated_at\":{\"type\":\"integer\"}},\"required\":[\"parent_session_id\",\"run_id\",\"generation\",\"session_id\",\"depth\",\"status\",\"message\",\"started_at\",\"updated_at\"]}",
+        ["SubagentsListParams"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512}},\"required\":[\"parent_session_id\"]}",
+        ["SubagentsListResult"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"records\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/SubagentSummary\"}}},\"required\":[\"records\"]}",
+        ["SubagentsSteerParams"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"generation\":{\"type\":\"integer\",\"minimum\":1},\"text\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":65536},\"priority\":{\"enum\":[\"urgent\",\"normal\"]}},\"required\":[\"parent_session_id\",\"run_id\",\"generation\",\"text\"]}",
+        ["SubagentsSteerResult"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"queued\":{\"const\":true}},\"required\":[\"run_id\",\"queued\"]}",
+        ["SubagentsStopParams"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"parent_session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512},\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"generation\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"parent_session_id\",\"run_id\",\"generation\"]}",
+        ["SubagentsStopResult"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"run_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"cancellation_requested\":{\"const\":true}},\"required\":[\"run_id\",\"cancellation_requested\"]}",
         ["TasksUpdateParams"] = "{\"type\":\"object\",\"required\":[\"task_id\",\"expected_revision\",\"changes\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"expected_revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"changes\":{\"type\":\"object\",\"minProperties\":1,\"additionalProperties\":false,\"properties\":{\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":512,\"pattern\":\"\\\\S\"},\"instructions\":{\"type\":\"string\",\"maxLength\":16384,\"pattern\":\"\\\\S\"},\"priority\":{\"enum\":[\"high\",\"medium\",\"low\"]},\"assigned_agent\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"pattern\":\"\\\\S\"},\"dependencies\":{\"type\":\"array\",\"maxItems\":64,\"uniqueItems\":true,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"}}}}},\"additionalProperties\":false}",
         ["TasksUpdateResult"] = "{\"type\":\"object\",\"required\":[\"task\"],\"properties\":{\"task\":{\"type\":\"object\",\"required\":[\"task_id\",\"title\",\"status\",\"revision\"],\"properties\":{\"task_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256,\"pattern\":\"\\\\S\"},\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991}}}},\"additionalProperties\":false}",
         ["WorktreesDiffParams"] = "{\"type\":\"object\",\"required\":[\"id\"],\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"base\":{\"type\":\"string\",\"maxLength\":256},\"paths\":{\"type\":\"array\",\"maxItems\":64,\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4096}},\"cursor\":{\"type\":\"string\",\"maxLength\":8192}}}",
@@ -721,7 +736,7 @@ internal static class DesktopContract
         [Feature.Feature_board_frame] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_board_action, Method.Method_board_data_read, Method.Method_board_event, Method.Method_board_prompt_authorize), List(), List("operator.read", "operator.write"),
             NoExceptions),
-        [Feature.Feature_board_read] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
+        [Feature.Feature_board_read] = new(Route.Route_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75",
             List(Method.Method_board_get), List(Event.Event_board_changed), List("operator.read"),
             NoExceptions),
         [Feature.Feature_canvas_delete_refresh] = new(Route.Route_library, "operator", "online", "planned", null,
@@ -847,7 +862,7 @@ internal static class DesktopContract
         [Feature.Feature_operator_input] = new(Route.Route_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
             List(Method.Method_events_subscribe, Method.Method_operator_input_list, Method.Method_operator_input_resolve), List(Event.Event_operator_input_requested, Event.Event_operator_input_resolved), List("operator.approvals", "operator.read"),
             NoExceptions),
-        [Feature.Feature_plan_read] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
+        [Feature.Feature_plan_read] = new(Route.Route_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75",
             List(Method.Method_plans_get), List(Event.Event_task), List("operator.read"),
             NoExceptions),
         [Feature.Feature_plugin_approvals] = new(Route.Route_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
@@ -928,6 +943,12 @@ internal static class DesktopContract
         [Feature.Feature_stop] = new(Route.Route_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
             List(Method.Method_chat_abort), List(Event.Event_chat), List("operator.write"),
             NoExceptions),
+        [Feature.Feature_subagent_controls] = new(Route.Route_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75.1",
+            List(Method.Method_subagents_steer, Method.Method_subagents_stop), List(Event.Event_task), List("operator.write"),
+            NoExceptions),
+        [Feature.Feature_subagent_read] = new(Route.Route_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75.1",
+            List(Method.Method_subagents_list), List(Event.Event_task), List("operator.read"),
+            NoExceptions),
         [Feature.Feature_subagent_recovery] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_tasks_dismiss, Method.Method_tasks_retry), List(Event.Event_task), List("operator.write"),
             NoExceptions),
@@ -940,22 +961,22 @@ internal static class DesktopContract
         [Feature.Feature_targeted_steering] = new(Route.Route_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
             List(Method.Method_events_subscribe, Method.Method_sessions_steerActive, Method.Method_sessions_steerTarget, Method.Method_users_self), List(Event.Event_chat), List("operator.read", "operator.write"),
             NoExceptions),
-        [Feature.Feature_task_actions] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
+        [Feature.Feature_task_actions] = new(Route.Route_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75",
             List(Method.Method_tasks_cancel, Method.Method_tasks_create, Method.Method_tasks_resume), List(Event.Event_task), List("operator.write"),
             NoExceptions),
         [Feature.Feature_task_diagnostics] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
             List(Method.Method_tasks_doctor, Method.Method_tasks_trace), List(), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_task_edit] = new(Route.Route_tasks, "operator", "pending-edit", "unqualified", null,
+        [Feature.Feature_task_edit] = new(Route.Route_tasks, "operator", "pending-edit", "qualified", "v0.1.0-alpha.11.w75",
             List(Method.Method_tasks_get, Method.Method_tasks_update), List(Event.Event_task), List("operator.read", "operator.write"),
             NoExceptions),
         [Feature.Feature_task_order] = new(Route.Route_tasks, "local", "local", "local", null,
             List(), List(), List(),
             NoExceptions),
-        [Feature.Feature_task_read] = new(Route.Route_tasks, "operator", "snapshot", "unqualified", null,
+        [Feature.Feature_task_read] = new(Route.Route_tasks, "operator", "snapshot", "qualified", "v0.1.0-alpha.11.w75",
             List(Method.Method_tasks_get, Method.Method_tasks_list), List(Event.Event_task), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_task_suggestions] = new(Route.Route_tasks, "operator", "online", "unqualified", null,
+        [Feature.Feature_task_suggestions] = new(Route.Route_tasks, "operator", "online", "qualified", "v0.1.0-alpha.11.w75",
             List(Method.Method_taskSuggestions_accept, Method.Method_taskSuggestions_dismiss, Method.Method_taskSuggestions_list), List(Event.Event_task_suggestion), List("operator.admin", "operator.read", "operator.write"),
             NoExceptions),
         [Feature.Feature_terminal_native] = new(Route.Route_workspace, "operator", "online", "qualified", "v0.1.0-alpha.11.w99",
