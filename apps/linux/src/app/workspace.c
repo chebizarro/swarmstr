@@ -3,6 +3,7 @@
 #include "surfaces/connections.h"
 #include "surfaces/capabilities.h"
 #include "surfaces/management.h"
+#include "surfaces/settings.h"
 #include "surfaces/workspace.h"
 #include "webview-host.h"
 #include "desktop-features.generated.h"
@@ -594,6 +595,7 @@ static void navigate(WorkspaceWindow *w, const char *route, gboolean show_detail
         section_summary(w);
         GtkWidget *page = gtk_stack_get_child_by_name(pages, w->route);
         management_bind(g_object_get_data(G_OBJECT(page), "management"), controller(w), APP_STATE);
+        settings_bind(g_object_get_data(G_OBJECT(page), "settings-page"), controller(w), FALSE);
         if (show_detail)
             adw_navigation_split_view_set_show_content(ADW_NAVIGATION_SPLIT_VIEW(UI(w, "split")), TRUE);
         return;
@@ -651,6 +653,11 @@ static void make_sections(WorkspaceWindow *w)
             if (management) {
                 gtk_box_append(GTK_BOX(box), management);
                 g_object_set_data(G_OBJECT(scroll), "management", management);
+            }
+            if (!strcmp(route, METIQ_DESKTOP_ROUTE_settings)) {
+                GtkWidget *settings = settings_page_new();
+                gtk_box_append(GTK_BOX(box), settings);
+                g_object_set_data(G_OBJECT(scroll), "settings-page", settings);
             }
             if (!strcmp(route, METIQ_DESKTOP_ROUTE_settings) || !strcmp(route, METIQ_DESKTOP_ROUTE_connections)) {
                 gboolean settings = !strcmp(route, METIQ_DESKTOP_ROUTE_settings);
@@ -1137,6 +1144,10 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
     if (w->route && (which == APP_STATE || which == APP_ROUTINES_CHANGED || which == APP_HEALTH_CHANGED)) {
         GtkWidget *page = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), w->route);
         management_bind(g_object_get_data(G_OBJECT(page), "management"), c, which);
+    }
+    if (which == APP_STATE || which == APP_CONFIG_CHANGED) {
+        GtkWidget *settings = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), METIQ_DESKTOP_ROUTE_settings);
+        if (settings) settings_bind(g_object_get_data(G_OBJECT(settings), "settings-page"), c, which == APP_CONFIG_CHANGED);
     }
     if (which == APP_STATE) {
         AppState s = c ? app_controller_state(c) : APP_DISCONNECTED;

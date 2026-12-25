@@ -9,7 +9,7 @@ typedef enum {
     APP_DENIED, APP_UNSUPPORTED, APP_LOCKED, APP_UNPAIRED, APP_FAILED, APP_STOPPED
 } AppState;
 typedef enum {
-    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS, APP_ROUTINES_CHANGED, APP_HEALTH_CHANGED, APP_OUTBOX_COMMITTED, APP_OUTBOX_COPY
+    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS, APP_ROUTINES_CHANGED, APP_HEALTH_CHANGED, APP_OUTBOX_COMMITTED, APP_OUTBOX_COPY, APP_CONFIG_CHANGED
 } AppChange;
 typedef struct {
     guint64 owner, generation, selection;
@@ -73,10 +73,16 @@ const json_t *app_controller_connection_snapshot(AppController *, const char *me
 gboolean app_connection_destructive(const char *method);
 gboolean app_controller_connection_action(AppController *, AppFence, const char *feature,
     const char *method, json_t *, gboolean confirmed, const char *refresh, AppReply, gpointer);
-typedef enum { SURFACE_OK, SURFACE_UNAVAILABLE, SURFACE_DENIED, SURFACE_FAILED, SURFACE_STALE } SurfaceStatus;
+typedef enum { SURFACE_OK, SURFACE_UNAVAILABLE, SURFACE_DENIED, SURFACE_FAILED, SURFACE_STALE, SURFACE_CONFLICT, SURFACE_REJECTED } SurfaceStatus;
 typedef void (*SurfaceReply)(SurfaceStatus, const json_t *, gpointer);
 const MetiqDesktopFeatureRule *app_surface_feature(const char *);
 SurfaceStatus app_surface_hello_gate(const json_t *, const MetiqDesktopFeatureRule *);
 SurfaceStatus app_surface_gate(AppController *, const MetiqDesktopFeatureRule *);
 void app_surface_call(AppController *, const MetiqDesktopFeatureRule *, const char *,
                       json_t *, SurfaceReply, gpointer);
+typedef struct { gboolean paused; GSourceFunc ready; gpointer data; } AppRestartBarrier;
+gboolean app_restart_barrier_begin(AppRestartBarrier *, gboolean draining, GSourceFunc ready, gpointer);
+void app_restart_barrier_drained(AppRestartBarrier *);
+gboolean app_controller_restart_pending(AppController *);
+void app_controller_mark_restart_pending(AppController *);
+void app_controller_restart_after_preflight(AppController *, AppFence, SurfaceReply, gpointer);
