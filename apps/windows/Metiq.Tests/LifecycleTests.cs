@@ -29,6 +29,27 @@ public sealed class LifecycleTests
     }
 
     [Fact]
+    public async Task AgentSwitchDoesNotRetargetDraft()
+    {
+        using var deadline = Deadline();
+        var fake = new FakeConnection { Legacy = true, SessionAgent = "alpha" };
+        var desktop = new DesktopRegistry(p => new DaemonContext(p, (_, _) => Task.FromResult<IOperatorConnection>(fake)));
+        try
+        {
+            var context = desktop.Activate(Profile());
+            var window = new WorkspaceState();
+            window.Navigate(context, new(Route.Chat, "bound"));
+            window.Draft = "bound draft";
+            window.NewSessionAgent = "beta";
+            Assert.True(await window.SendAsync(window.Draft, deadline.Token));
+            Assert.Equal("alpha", fake.LastSendParams.String("agent_id"));
+            Assert.Equal("bound", fake.LastSendParams.String("session_id"));
+            Assert.Equal("bound draft", fake.LastSendParams.String("message"));
+        }
+        finally { await desktop.QuitAsync().WaitAsync(deadline.Token); }
+    }
+
+    [Fact]
     public async Task MultiDaemonLateReplyFence()
     {
         using var deadline = Deadline();
@@ -44,8 +65,12 @@ public sealed class LifecycleTests
             var destination = new Destination(Route.Chat, "same-session");
             var context = desktop.Activate(a);
             window.Navigate(context, destination);
+            window.Draft = "private draft";
+            window.NewSessionAgent = "private agent";
             var previous = window.LoadHistoryAsync(deadline.Token);
             window.Navigate(desktop.Activate(b), destination);
+            Assert.Empty(window.Draft);
+            Assert.Null(window.NewSessionAgent);
             await window.LoadHistoryAsync(deadline.Token);
             held.SetResult(JsonSerializer.SerializeToElement(new { origin = "first", entries = Array.Empty<object>() }));
             await previous.WaitAsync(deadline.Token);
@@ -149,7 +174,8 @@ public sealed class LifecycleTests
         public ChannelReader<GatewayEvent> Events => events.Reader;
         public Task<string> Completion => completion.Task;
         public bool Legacy;
-        public string? LastSend;
+        public string? LastSend, SessionAgent;
+        public JsonElement LastSendParams;
         public bool Allows(string method) => !Legacy || method != "chat.submit";
         public bool SupportsEvent(string name) => true;
         public Task SubscribeAsync(string[] names, CancellationToken cancel)
@@ -160,15 +186,20 @@ public sealed class LifecycleTests
         }
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
-            if (method == "agent" || method == "chat.submit") LastSend = method;
             if (method is "chat.history" or "sessions.list") Assert.True(Subscriptions > 0);
+            if (method == "agent" || method == "chat.submit")
+            {
+                LastSend = method;
+                LastSendParams = JsonSerializer.SerializeToElement(parameters);
+            }
             if (method == "chat.history") return History!(cancel);
             if (method == "exec.approval.list")
             {
                 if (++approvals == 2) SecondApprovalRead.SetResult();
                 return Task.FromResult(JsonSerializer.SerializeToElement(Array.Empty<object>()));
             }
-            return Task.FromResult(JsonSerializer.SerializeToElement(new { sessions = Array.Empty<object>() }));
+            object[] sessions = SessionAgent is null ? [] : [new { key = "bound", agentId = SessionAgent }];
+            return Task.FromResult(JsonSerializer.SerializeToElement(new { sessions }));
         }
         public void Push(string name) => events.Writer.TryWrite(new(name, default));
         public void Lose() { completion.TrySetResult("transport"); events.Writer.TryComplete(); }

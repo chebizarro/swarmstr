@@ -139,9 +139,9 @@ public sealed class DesktopStorageLifecycle
 
     internal Task RevokeCacheAsync() => Run(() => { Purge(); return true; });
 
-    internal Task<IReadOnlyList<OutboxItem>> EnqueueAsync(string device, string session, string text, bool authenticated = true) => Run(() =>
+    internal Task<IReadOnlyList<OutboxItem>> EnqueueAsync(string device, string session, string text, bool authenticated = true, string? agent = null) => Run(() =>
     {
-        Open(device, authenticated).Enqueue(session, text, null, true);
+        Open(device, authenticated).Enqueue(session, text, agent, true);
         return Rows(Bind(device));
     });
 

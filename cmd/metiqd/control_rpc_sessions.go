@@ -317,6 +317,11 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 		created := false
 		session, getErr := docsRepo.GetSession(ctx, key)
 		if getErr != nil {
+			if req.AgentID != "" {
+				if err := isKnownAgentID(ctx, docsRepo, req.AgentID); err != nil {
+					return nostruntime.ControlRPCResult{}, true, err
+				}
+			}
 			requirement, err := sessionSandboxRequirement(cfg, "operator")
 			if err != nil {
 				return nostruntime.ControlRPCResult{}, true, err
@@ -333,6 +338,9 @@ func (h controlRPCHandler) handleSessionRPC(ctx context.Context, in nostruntime.
 					return nostruntime.ControlRPCResult{}, true, err
 				}
 			}
+		}
+		if created && req.AgentID != "" && h.deps.sessionRouter != nil {
+			h.deps.sessionRouter.Assign(key, req.AgentID)
 		}
 		result := map[string]any{"ok": true, "key": key, "sessionId": key, "entry": session, "created": created, "runStarted": false}
 		return nostruntime.ControlRPCResult{Result: result}, true, nil

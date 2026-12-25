@@ -114,7 +114,7 @@ static void selection_fence(void)
     reply(old, history("alpha", "stale same session"));
     reply(beta, history("beta", "stale different session"));
     g_assert_cmpstr(app_string(json_array_get(app_controller_messages(c), 0), "text"), ==, "current");
-    app_controller_send(c, "new turn");
+    app_controller_send(c, "new turn", NULL);
     Request *send = take(&f, "agent");
     g_assert_cmpstr(app_string(send->params, "session_id"), ==, "alpha");
     app_controller_select(c, "beta");
@@ -317,7 +317,7 @@ static void OutboxOlderDaemonUsesLegacyComposer(void)
     ready(c, 1);
     app_controller_select(c, "s");
     reply(take(&f, "chat.history"), history("s", "earlier"));
-    app_controller_send(c, "online only");
+    app_controller_send(c, "online only", NULL);
     Request *send = take(&f, "agent");
     g_assert_cmpstr(app_string(send->params, "message"), ==, "online only");
     reply(send, json_pack("{s:s}", "run_id", "legacy-run"));

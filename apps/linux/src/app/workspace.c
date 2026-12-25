@@ -4,6 +4,7 @@
 #include "surfaces/capabilities.h"
 #include "surfaces/management.h"
 #include "surfaces/settings.h"
+#include "surfaces/tenancy.h"
 #include "surfaces/workspace.h"
 #include "webview-host.h"
 #include "desktop-features.generated.h"
@@ -17,12 +18,12 @@ struct WorkspaceWindow {
     json_t *profile;        /* context binding, borrowed */
     GtkBuilder *ui;
     GtkWindow *window;
-    GtkWidget *connections, *terminal, *capabilities;
+    GtkWidget *connections, *terminal, *capabilities, *tenancy, *agent_picker, *agent_expander;
     GtkStringList *sessions;
     GtkSingleSelection *selection;
     gboolean follow_chat;
     const char *route;
-    char *session;
+    char *session, *session_agent;
     guint64 epoch;
 #ifdef METIQ_SMOKE
     guint smoke_step;
@@ -133,7 +134,8 @@ static void composer_state(WorkspaceWindow *w)
     gboolean session = w->session != NULL;
     gboolean busy = c && app_controller_busy(c);
     gboolean durable = app_controller_durable_target(c);
-    gboolean can_send = session &&
+    gboolean explicit_agent = app_surface_gate(c, app_surface_feature(METIQ_DESKTOP_FEATURE_agents_read)) == SURFACE_OK;
+    gboolean can_send = session && (!explicit_agent || w->session_agent) &&
         (durable ? app_controller_can_queue(c) : ready && allows(w, METIQ_DESKTOP_FEATURE_legacy_composer));
     gboolean can_stop = ready && session && allows(w, METIQ_DESKTOP_FEATURE_stop);
     const char *text = gtk_editable_get_text(GTK_EDITABLE(UI(w, "message")));
@@ -143,7 +145,7 @@ static void composer_state(WorkspaceWindow *w)
     set_action(w, "send", can_send && (durable || !busy) && *g_strstrip(trimmed));
     gtk_widget_set_visible(UI(w, "stop"), can_stop && busy && !g_strcmp0(w->route, METIQ_DESKTOP_ROUTE_chat));
     set_action(w, "stop", can_stop && busy);
-    set_action(w, "new", ready && allows(w, METIQ_DESKTOP_FEATURE_legacy_composer));
+    set_action(w, "new", ready && (explicit_agent || allows(w, METIQ_DESKTOP_FEATURE_legacy_composer)));
     set_action(w, "refresh-outbox", ready && app_controller_uses_outbox(c));
 }
 
@@ -531,7 +533,13 @@ static const char *section_title(const char *route)
 
 static void section_summary(WorkspaceWindow *w)
 {
-    if (!w->route || !strcmp(w->route, METIQ_DESKTOP_ROUTE_chat)) return;
+    if (!w->route) return;
+    gboolean chat = !strcmp(w->route, METIQ_DESKTOP_ROUTE_chat);
+    gboolean available = chat && app_surface_gate(controller(w), app_surface_feature(METIQ_DESKTOP_FEATURE_agents_read)) == SURFACE_OK;
+    gtk_widget_set_visible(w->agent_expander, available);
+    tenancy_bind(w->agent_picker, available ? controller(w) : NULL, w->epoch);
+    tenancy_bind(w->tenancy, !strcmp(w->route, METIQ_DESKTOP_ROUTE_settings) ? controller(w) : NULL, w->epoch);
+    if (chat) return;
     GtkStack *pages = GTK_STACK(UI(w, "workspace_pages"));
     GtkWidget *page = gtk_stack_get_child_by_name(pages, w->route);
     if (!strcmp(w->route, METIQ_DESKTOP_ROUTE_connections)) {
@@ -619,6 +627,8 @@ static void section_activated(GtkListBox *list G_GNUC_UNUSED, GtkListBoxRow *row
     navigate(data, g_object_get_data(G_OBJECT(row), "route"), TRUE);
 }
 
+static void created_session(const char *key, const char *agent, gpointer data);
+
 static void make_sections(WorkspaceWindow *w)
 {
     GtkStack *pages = GTK_STACK(UI(w, "workspace_pages"));
@@ -639,6 +649,14 @@ static void make_sections(WorkspaceWindow *w)
         gtk_list_box_append(sections, row);
 
         if (!strcmp(route, METIQ_DESKTOP_ROUTE_chat)) {
+            w->agent_picker = tenancy_page_new(created_session, w);
+            w->agent_expander = gtk_expander_new_with_mnemonic("_New Session");
+            GtkWidget *catalog = gtk_scrolled_window_new();
+            gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(catalog), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+            gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(catalog), 180);
+            gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(catalog), w->agent_picker);
+            gtk_expander_set_child(GTK_EXPANDER(w->agent_expander), catalog);
+            adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(UI(w, "chat_page")), w->agent_expander);
             gtk_stack_add_named(pages, UI(w, "chat_page"), route);
         } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_capabilities)) {
             w->capabilities = capabilities_page_new();
@@ -673,6 +691,10 @@ static void make_sections(WorkspaceWindow *w)
             }
             if (!strcmp(route, METIQ_DESKTOP_ROUTE_settings) || !strcmp(route, METIQ_DESKTOP_ROUTE_connections)) {
                 gboolean settings = !strcmp(route, METIQ_DESKTOP_ROUTE_settings);
+                if (settings) {
+                    w->tenancy = tenancy_page_new(NULL, NULL);
+                    gtk_box_append(GTK_BOX(box), w->tenancy);
+                }
                 GtkWidget *button = gtk_button_new_with_mnemonic(settings ? "_Preferences" : "_Add Daemon…");
                 gtk_actionable_set_action_name(GTK_ACTIONABLE(button), settings ? "app.preferences" : "app.add");
                 gtk_widget_set_halign(button, GTK_ALIGN_START);
@@ -708,13 +730,24 @@ static void render_sessions(WorkspaceWindow *w)
     gtk_single_selection_set_selected(w->selection, selected);
 }
 
-static void select_session(WorkspaceWindow *w, const char *key)
+static void select_session(WorkspaceWindow *w, const char *key, const char *agent)
 {
     if (!controller(w)) return;
     if (g_strcmp0(w->session, key)) {
         w->epoch++;
         g_free(w->session);
         w->session = g_strdup(key);
+        g_clear_pointer(&w->session_agent, g_free);
+        if (agent) w->session_agent = g_strdup(agent);
+        else {
+            size_t i; json_t *row;
+            const json_t *list = json_object_get(app_controller_sessions(controller(w)), "sessions");
+            json_array_foreach(list, i, row)
+                if (!g_strcmp0(app_string(row, "key"), key)) {
+                    w->session_agent = g_strdup(app_string(row, "agentId"));
+                    break;
+                }
+        }
         gtk_editable_set_text(GTK_EDITABLE(UI(w, "message")), "");
     }
     navigate(w, METIQ_DESKTOP_ROUTE_chat, TRUE);
@@ -723,11 +756,19 @@ static void select_session(WorkspaceWindow *w, const char *key)
     adw_navigation_split_view_set_show_content(ADW_NAVIGATION_SPLIT_VIEW(UI(w, "split")), TRUE);
 }
 
+static void created_session(const char *key, const char *agent, gpointer data)
+{
+    WorkspaceWindow *w = data;
+    gtk_expander_set_expanded(GTK_EXPANDER(w->agent_expander), FALSE);
+    select_session(w, key, agent);
+    gtk_widget_grab_focus(UI(w, "message"));
+}
+
 static void session_activated(GtkListView *list G_GNUC_UNUSED, guint pos, gpointer data)
 {
     WorkspaceWindow *w = data;
     const char *key = gtk_string_list_get_string(w->sessions, pos);
-    if (key) select_session(w, key);
+    if (key) select_session(w, key, NULL);
 }
 
 static void factory_setup(GtkSignalListItemFactory *f G_GNUC_UNUSED, GtkListItem *item,
@@ -794,6 +835,7 @@ static void connect_profile(WorkspaceWindow *w, json_t *row, json_t *auth, gbool
         AppController *previous = controller(w);
         w->context = next;
         g_clear_pointer(&w->session, g_free);
+        g_clear_pointer(&w->session_agent, g_free);
         if (previous) app_controller_select(previous, NULL);
     }
 #ifdef METIQ_HAVE_SIGNER
@@ -1312,14 +1354,19 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
             }
         }
     } else if (!strcmp(name, "new")) {
+        if (app_surface_gate(controller(w), app_surface_feature(METIQ_DESKTOP_FEATURE_agents_read)) == SURFACE_OK) {
+            navigate(w, METIQ_DESKTOP_ROUTE_chat, TRUE);
+            gtk_expander_set_expanded(GTK_EXPANDER(w->agent_expander), TRUE);
+            return;
+        }
         g_autofree char *key = g_uuid_string_random();
-        select_session(w, key);
+        select_session(w, key, NULL);
         gtk_widget_grab_focus(UI(w, "message"));
     } else if (!strcmp(name, "send")) {
         GtkEditable *entry = GTK_EDITABLE(UI(w, "message"));
         g_autofree char *text = g_strdup(gtk_editable_get_text(entry));
         gboolean durable = app_controller_durable_target(controller(w));
-        app_controller_send(controller(w), g_strstrip(text));
+        app_controller_send(controller(w), g_strstrip(text), w->session_agent);
         if (!durable) gtk_editable_set_text(entry, "");
     } else if (!strcmp(name, "stop")) app_controller_abort(controller(w));
     else if (!strcmp(name, "refresh-outbox")) app_controller_refresh_outbox(controller(w));
@@ -1476,6 +1523,7 @@ void workspace_free(WorkspaceWindow *w)
     g_clear_object(&w->selection);
     g_clear_object(&w->sessions);
     g_free(w->session);
+    g_free(w->session_agent);
     g_free(w);
 }
 

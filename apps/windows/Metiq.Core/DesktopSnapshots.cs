@@ -131,7 +131,7 @@ public sealed partial class DaemonContext
             var reply = await owner.CallAsync("sessions.list", new { limit = 100 }, snapshotToken);
             if (owner != Connection || !Gateway.Valid("SessionsListResult", reply)) return;
             var rows = reply.At("sessions").EnumerateArray().Where(row => row.String("cachePolicy") == "allowed")
-                .Take(100).Select(row => new { key = row.String("key"), cachePolicy = "allowed" });
+                .Take(100).Select(row => new { key = row.String("key"), agentId = row.String("agentId"), cachePolicy = "allowed" });
             var safe = JsonSerializer.SerializeToElement(new { sessions = rows });
             await SaveAsync(owner, DesktopSnapshotKind.Sessions, "", safe.At("sessions"));
             if (owner != Connection) return;

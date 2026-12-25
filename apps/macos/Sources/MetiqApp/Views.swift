@@ -6,6 +6,7 @@ struct MainWindow: View {
     @State private var workspace = WorkspaceState()
     @State private var setup = false
     @State private var chatFeatures = false
+    @State private var agentPicker = false
     @State private var openSession: WorkspaceState.Fence?
     @State private var sessionKey = ""
 
@@ -146,9 +147,17 @@ struct MainWindow: View {
                         Text(key).tag(Optional(key))
                     }
                 }
-                Button("Open Session…", systemImage: "square.and.pencil") {
-                    sessionKey = ""; openSession = workspace.fence
-                }.disabled(!workspace.allows(.feature_history))
+                if context.explicitAgentRequired {
+                    Button("New Session…", systemImage: "square.and.pencil") { agentPicker = true }
+                        .disabled(!workspace.allows(.feature_agent_session_picker))
+                        .popover(isPresented: $agentPicker) {
+                            AgentSessionPicker(workspace: workspace, context: context).id(context.fence)
+                        }
+                } else {
+                    Button("Open Session…", systemImage: "square.and.pencil") {
+                        sessionKey = ""; openSession = workspace.fence
+                    }.disabled(!workspace.allows(.feature_history))
+                }
                 Button("Refresh Sessions", systemImage: "arrow.clockwise") { context.refresh(.sessions) }
                     .disabled(!workspace.allows(.feature_sessions))
                 Button("Chat Features", systemImage: "info.circle") { chatFeatures = true }
@@ -331,7 +340,7 @@ struct Conversation: View {
                         }
                     } else if store.send(draft, fence: fence) { draft = "" }
                 }.keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!(store.usesOutbox ? store.canQueue : store.allows(.feature_legacy_composer)) || wireTrim(draft).isEmpty || store.sending)
+                    .disabled(!store.canAddressConversation || !(store.usesOutbox ? store.canQueue : store.allows(.feature_legacy_composer)) || wireTrim(draft).isEmpty || store.sending)
                 Button("Stop Run", systemImage: "stop.circle") { store.abort(fence: fence) }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!store.allows(.feature_stop))

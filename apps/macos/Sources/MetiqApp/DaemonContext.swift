@@ -30,7 +30,10 @@ extension GatewayConnection: OperatorConnection {}
     struct Session: Identifiable {
         let id: String
         let title: String
+        var agent: String? = nil
     }
+    var explicitAgentRequired: Bool { availability(.feature_agents_read) == .available }
+
     enum Read: Hashable { case sessions, approvals, questions, channels, memberships, senders, devices, nodes }
 
     let profile: NativeProfile
@@ -390,7 +393,8 @@ extension GatewayConnection: OperatorConnection {}
         var seen = Set<String>()
         return rows.compactMap { row in
             guard let key = row["key"]?.string, !key.isEmpty, seen.insert(key).inserted else { return nil }
-            return Session(id: key, title: row["label"]?.string ?? row["displayName"]?.string ?? key)
+            return Session(id: key, title: row["label"]?.string ?? row["displayName"]?.string ?? key,
+                           agent: row["agentId"]?.string.flatMap { $0.isEmpty ? nil : $0 })
         }
     }
 
@@ -420,7 +424,11 @@ extension GatewayConnection: OperatorConnection {}
             var saved: [Session]?
             if let cache, cache.enabled, let device = connection.pairedDeviceID, device == cache.device {
                 let allowed = Self.sessionRows(rows.filter { $0["cachePolicy"]?.string == "allowed" }.prefix(100).map { $0 })
-                let projection: JSONValue = .array(allowed.map { .object(["key": .string($0.id), "label": .string($0.title)]) })
+                let projection: JSONValue = .array(allowed.map { row in
+                    var fields: [String: JSONValue] = ["key": .string(row.id), "label": .string(row.title)]
+                    if let agent = row.agent { fields["agentId"] = .string(agent) }
+                    return .object(fields)
+                })
                 do { try await cache.save(.sessions, projection: projection); saved = allowed } catch { }
             }
             return {

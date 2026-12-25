@@ -75,6 +75,44 @@ provider. The restart request is the last operation on the fixture daemon;
 this gate does not claim that a supervisor relaunched it. Native tests cover
 client-side draft review and the outbox barrier separately.
 
+### W7.4 daemon qualification
+
+`v0.1.0-alpha.11.w74` is a source-built qualification candidate, not a released
+build. Run from the repository root:
+
+```sh
+METIQ_W74_LIVE=1 METIQ_W74_EXPECT_BUILD=v0.1.0-alpha.11.w74 \
+  GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w74' \
+  bash scripts/client-conformance.sh go
+```
+
+`TestDesktopTenancyLive` starts two standalone processes with separate relay,
+state, workspace, provider, and paired device. It checks `users.self`, admin
+role set/clear and list, denial to a non-admin, independent session catalogs,
+foreign-token rejection, explicit agent selection and correctly bound chat
+pushes. The separate role-ceiling tests verify effective grants and live
+revocation. Providers are loopback fixtures. The optional `METIQ_W74_MACOS_PROBE`
+adds real-daemon verification of the macOS workspace and encrypted outbox:
+it rejects a stale draft after a profile switch, queues on both bindings,
+and checks the resulting histories for crossed canaries. First build the
+macOS test package using `swift test --package-path apps/macos --build-system
+native`. Point `METIQ_W74_MACOS_PROBE` at an absolute executable that runs
+`swift test --package-path <absolute apps/macos path> --build-system native
+--skip-build --filter DesktopTenancyTwoDaemons` with the same scratch path
+as the first build. The harness provides a private, disposable synthetic
+credential file via `METIQ_W74_MACOS_FIXTURE`; the Swift test uses memory
+vaults. GTK and Windows exercise desktop window transitions and outbox
+namespaces against native fixtures.
+
+`agents.list` reports the built-in `main` runtime when it has no authored row.
+`sessions.create` binds the explicit agent only when creating the session.
+An explicit `agent_id` in a gateway `agent` request is an assertion: a stale
+assignment is rejected, not redirected. The receipted composer uses its
+existing `agentId` assertion. Existing clients may leave the assertion absent.
+`users.self` uses the authenticated pair's identity and never accepts a target
+user. On WebSocket `users.list` and `users.setRole` require administrator scope;
+non-WebSocket ACLs are unchanged.
+
 ### W7.6 daemon qualification
 
 `v0.1.0-alpha.11.w76` is a source-built qualification candidate, not a published

@@ -6,13 +6,13 @@ namespace Metiq;
 public static class Capabilities
 {
     public static ManagementAvailability Availability(IOperatorConnection? connection, string feature, string method) =>
-        DesktopContract.Features.TryGetValue(feature, out var rule)
+        DesktopContract.Features.TryGetValue(feature, out var rule) && rule.Route == "capabilities"
             ? Availability(connection, rule, method)
             : ManagementAvailability.Unavailable;
 
     internal static ManagementAvailability Availability(IOperatorConnection? connection, DesktopContract.FeatureRule rule, string method)
     {
-        if (connection?.ManagementGrant is not { } grant || rule.Route != "capabilities" ||
+        if (connection?.ManagementGrant is not { } grant ||
             rule.GrantPredicate != "operator" || rule.MinimumDaemonBuild is not { } minimum ||
             rule.PlatformExceptions.ContainsKey("windows") || !ConnectionActions.BuildAtLeast(grant.Build, minimum) ||
             !rule.Methods.Contains(method) || !rule.Methods.All(grant.Methods.Contains) ||
@@ -27,7 +27,7 @@ public static class Capabilities
 
     public static Task<JsonElement> CallAsync(IOperatorConnection connection, string feature, string method,
         object parameters, CancellationToken cancel) =>
-        DesktopContract.Features.TryGetValue(feature, out var rule) ? CallAsync(connection, rule, method, parameters, cancel) :
+        DesktopContract.Features.TryGetValue(feature, out var rule) && rule.Route == "capabilities" ? CallAsync(connection, rule, method, parameters, cancel) :
             Task.FromException<JsonElement>(new GatewayException("unsupported"));
 
     internal static async Task<JsonElement> CallAsync(IOperatorConnection connection, DesktopContract.FeatureRule rule,

@@ -38,7 +38,12 @@ func (h controlRPCHandler) handleAgentRPC(ctx context.Context, in nostruntime.Co
 		if req.SessionID == "" {
 			req.SessionID = in.FromPubKey
 		}
-		result, err := h.admitAgentTurn(ctx, cfg, req, fmt.Sprintf("run-%d", time.Now().UnixNano()), "", "", nil)
+		// On the gateway an explicit agent is an assertion, never a reassignment.
+		var assertedAgent string
+		if _, ws := gatewayws.ConnectionIDFromContext(ctx); ws {
+			assertedAgent = req.AgentID
+		}
+		result, err := h.admitAgentTurn(ctx, cfg, req, fmt.Sprintf("run-%d", time.Now().UnixNano()), "", assertedAgent, nil)
 		return result, true, err
 	case methods.MethodAgentWait:
 		req, err := methods.DecodeAgentWaitParams(in.Params)
@@ -118,6 +123,17 @@ func (h controlRPCHandler) handleAgentRPC(ctx context.Context, in nostruntime.Co
 		result, err := methods.ListAgents(ctx, docsRepo, req.Limit)
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
+		}
+		// The built-in runtime need not have an authored agent document.
+		if _, ws := gatewayws.ConnectionIDFromContext(ctx); ws && h.deps.agentRuntime != nil {
+			agents, _ := result["agents"].([]state.AgentDoc)
+			hasMain := false
+			for _, agent := range agents {
+				hasMain = hasMain || agent.AgentID == "main"
+			}
+			if !hasMain && len(agents) < req.Limit {
+				result["agents"] = append(agents, state.AgentDoc{Version: 1, AgentID: "main", Name: "Main"})
+			}
 		}
 		return nostruntime.ControlRPCResult{Result: result}, true, nil
 	case methods.MethodAgentsCreate:

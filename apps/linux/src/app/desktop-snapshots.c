@@ -120,8 +120,10 @@ json_t *desktop_sessions_save(const json_t *reply)
         const char *key = app_string(row, "key");
         if (key && !g_strcmp0(app_string(row, "cachePolicy"), "allowed")) {
             const char *title = app_string(row, "label");
-            json_array_append_new(safe, json_pack("{s:s,s:s,s:s}", "key", key, "label", title ? title : key,
-                "cachePolicy", "allowed"));
+            const char *agent = app_string(row, "agentId");
+            json_t *entry = json_pack("{s:s,s:s,s:s}", "key", key, "label", title ? title : key, "cachePolicy", "allowed");
+            if (agent && *agent) json_object_set_new(entry, "agentId", json_string(agent));
+            json_array_append_new(safe, entry);
             if (json_array_size(safe) == 100) break;
         }
     }

@@ -5,7 +5,7 @@ import MetiqKit
 import Testing
 @testable import MetiqApp
 
-private actor CacheVaultFixture: DesktopCacheVault {
+actor CacheVaultFixture: DesktopCacheVault {
     var locked = false
     var keys: [String: Data] = [:]
     func lock() { locked = true }

@@ -81,6 +81,15 @@ static void capabilities_matrix(void)
     matrix_run(*app_surface_feature("mcp-oauth"), "mcp.auth.start");
 }
 
+static void tenancy_matrix(void)
+{
+    matrix_run(*app_surface_feature("user-badge"), "users.self");
+    matrix_run(*app_surface_feature("user-roles"), "users.list");
+    matrix_run(*app_surface_feature("user-roles"), "users.setRole");
+    matrix_run(*app_surface_feature("agents-read"), "agents.list");
+    matrix_run(*app_surface_feature("agent-session-picker"), "sessions.create");
+}
+
 static void oauth_origin(void)
 {
     const char *expected = "https://provider.example/authorize";
@@ -195,5 +204,6 @@ int main(int argc, char **argv)
     g_test_add_func("/settings/FeatureMatrix", settings_matrix);
     g_test_add_func("/settings/ConfigEventDuringEdit", config_event_during_edit);
     g_test_add_func("/settings/DeferredRestartPausesOutbox", deferred_restart_pauses_outbox);
+    g_test_add_func("/tenancy/feature-matrix", tenancy_matrix);
     return g_test_run();
 }

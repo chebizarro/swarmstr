@@ -9,8 +9,9 @@ must all be present, and server authorization always wins.
 | Route | Feature | Methods | Events | Grant (all scopes) | Offline | Status | Minimum build | Platform exceptions / notes |
 |---|---|---|---|---|---|---|---|---|
 | settings | agent-files-read | agents.files.get, agents.files.list |  | operator: operator.read | online | unqualified | **blocked** |  |
+| chat | agent-session-picker | agents.list, sessions.create, agent |  | operator: operator.admin, operator.read, operator.write | online | qualified | v0.1.0-alpha.11.w74 |  |
 | settings | agents-edit | agents.assign, agents.create, agents.delete, agents.files.set, agents.unassign, agents.update |  | operator: operator.admin | online | unqualified | **blocked** |  |
-| settings | agents-read | agents.list |  | operator: operator.read | snapshot | unqualified | **blocked** |  |
+| settings | agents-read | agents.list |  | operator: operator.read | snapshot | qualified | v0.1.0-alpha.11.w74 |  |
 | settings | app-autostart |  |  | local | local | local | — |  |
 | overview | approvals-decide | exec.approval.resolve |  | operator: operator.approvals | online | baseline | v0.1.0-alpha.11 |  |
 | overview | approvals-read | events.subscribe, exec.approval.list | exec.approval.requested, exec.approval.resolved | operator: operator.approvals, operator.read | online | baseline | v0.1.0-alpha.11 |  |
@@ -101,8 +102,8 @@ must all be present, and server authorization always wins.
 | settings | typed-settings-edit | config.desktopGet, config.desktopPatch, config.desktopSchema | config.updated | operator: operator.admin, operator.read | pending-edit | qualified | v0.1.0-alpha.11.w71 |  |
 | settings | typed-settings-read | config.desktopGet, config.desktopSchema | config.updated | operator: operator.read | snapshot | qualified | v0.1.0-alpha.11.w71 |  |
 | overview | usage | usage.cost, usage.status |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: usage.status and usage.cost with an authenticated operator. |
-| settings | user-badge | users.self |  | operator: operator.read | online | unqualified | **blocked** |  |
-| settings | user-roles | users.list, users.setRole |  | operator: operator.admin, operator.read | online | unqualified | **blocked** | Discover the optional role-ceiling switch control.enforce_user_roles via config.desktopSchema. Scope ceilings are not tenant isolation. |
+| settings | user-badge | users.self |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w74 |  |
+| settings | user-roles | users.list, users.setRole |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w74 | Discover the optional role-ceiling switch control.enforce_user_roles via config.desktopSchema. Scope ceilings are not tenant isolation. |
 | chat | wake-word | wake |  | operator: operator.write | online | unqualified | **blocked** |  |
 | diagnostics | web-component-engine |  |  | local | local | local | — | linux: swarmstr-5v4ua.58: optional WebKitGTK 6.0 build; no web content when omitted.; macos: swarmstr-5v4ua.58: requires system WKWebView; scripted content uses per-view Lockdown Mode.; windows: swarmstr-5v4ua.58: requires WebView2 Evergreen; see Windows review for WebRTC egress limits.;  |
 | connections | whatsapp-link | whatsappweb.auth_pair_code, whatsappweb.auth_qr, whatsappweb.auth_status, whatsappweb.logout |  | operator: operator.admin | online | unqualified | **blocked** | W7.2: rejection-only captures; live QR and phone-code linking require a configured bridge and a phone. |

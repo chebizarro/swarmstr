@@ -42,4 +42,4 @@ elif [[ "$runner" == macos-app ]]; then
 else
   go test -race ./internal/gateway/protocol/contract ./internal/gateway/ws ./pkg/metiqclient
 fi
-METIQ_CONFORMANCE_DAEMON="$scratch/metiqd" go test -race -count=1 -v -run '^Test(LiveGatewayClientConformance|NativeNodeRunners|NativeNodeInvocationRestart|NodeRejectsPendingPairing|NodeDuplicateInvokeDoesNotCaptureTwice)$' ./cmd/metiqd
+METIQ_CONFORMANCE_DAEMON="$scratch/metiqd" go test -race -count=1 -v -run '^Test(LiveGatewayClientConformance|DesktopTenancyLive|NativeNodeRunners|NativeNodeInvocationRestart|NodeRejectsPendingPairing|NodeDuplicateInvokeDoesNotCaptureTwice)$' ./cmd/metiqd

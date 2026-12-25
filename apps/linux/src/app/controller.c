@@ -84,7 +84,7 @@ typedef struct {
 } Ticket;
 
 static void read_model(AppController *, Operation);
-static void start_outbox(AppController *, const char *, gboolean, gboolean);
+static void start_outbox(AppController *, const char *, const char *, gboolean, gboolean);
 static void open_client(AppController *, const json_t *);
 static void subscribed(GObject *, GAsyncResult *, gpointer);
 static gboolean make_client(AppController *, gboolean);
@@ -331,7 +331,7 @@ typedef struct {
     AppFence fence;
     json_t *profile;
     GMainContext *main;
-    char *device, *session, *text, *row_id, *draft;
+    char *device, *session, *text, *agent, *row_id, *draft;
     MetiqOutboxAction action;
     GPtrArray *rows;
     gboolean applied;
@@ -355,6 +355,7 @@ static void outbox_job_free(gpointer data)
     g_free(job->device);
     g_free(job->session);
     g_free(job->text);
+    g_free(job->agent);
     g_free(job->row_id);
     g_free(job->draft);
     g_clear_pointer(&job->rows, g_ptr_array_unref);
@@ -431,6 +432,7 @@ static void outbox_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointer d
     } else if (!rc && job->text) {
         g_autofree char *id = NULL;
         g_autoptr(json_t) body = json_pack("{s:s,s:s}", "sessionKey", job->session, "text", job->text);
+        if (body && job->agent) json_object_set_new(body, "agentId", json_string(job->agent));
         g_autofree char *payload = body ? json_dumps(body, JSON_COMPACT) : NULL;
         rc = metiq_desktop_store_enqueue_text(store, &binding, job->session, FALSE, TRUE,
             g_get_real_time() / 1000, payload, &id);
@@ -495,7 +497,7 @@ static void outbox_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoint
     if (c->outbox_dirty || job->committed || (job->applied && job->action != METIQ_OUTBOX_COPY)) {
         gboolean reconcile = c->outbox_reconcile;
         c->outbox_dirty = c->outbox_reconcile = FALSE;
-        start_outbox(c, NULL, reconcile, FALSE);
+        start_outbox(c, NULL, NULL, reconcile, FALSE);
     }
     c->pending--;
     run_storage(c);
@@ -513,7 +515,7 @@ static void run_outbox(AppController *c, OutboxJob *job)
     change(c, APP_CHAT, NULL);
 }
 
-static void start_outbox(AppController *c, const char *text, gboolean reconcile, gboolean purge)
+static void start_outbox(AppController *c, const char *text, const char *agent, gboolean reconcile, gboolean purge)
 {
     gboolean offline = text && (c->state == APP_RECONNECTING || c->state == APP_LOADING) && app_controller_can_queue(c);
     if (c->quitting || (c->restart_barrier.paused && !text && !purge) || (!purge && !offline && (c->state != APP_READY || !c->sessions_reconciled ||
@@ -527,7 +529,7 @@ static void start_outbox(AppController *c, const char *text, gboolean reconcile,
     OutboxJob *job = g_new0(OutboxJob, 1);
     *job = (OutboxJob){.controller = c, .fence = c->fence, .profile = json_incref(c->profile),
         .main = g_main_context_ref_thread_default(), .device = g_strdup(device),
-        .session = g_strdup(c->session), .text = g_strdup(text), .reconcile = reconcile, .purge = purge, .authenticated = !offline};
+        .session = g_strdup(c->session), .text = g_strdup(text), .agent = g_strdup(agent), .reconcile = reconcile, .purge = purge, .authenticated = !offline};
     run_outbox(c, job);
 }
 
@@ -560,7 +562,7 @@ void app_controller_outbox_action(AppController *c, const char *id, MetiqOutboxA
 
 void app_controller_refresh_outbox(AppController *c)
 {
-    if (c) start_outbox(c, NULL, TRUE, FALSE);
+    if (c) start_outbox(c, NULL, NULL, TRUE, FALSE);
 }
 
 void app_controller_set_offline_storage(AppController *c, gboolean enabled)
@@ -574,7 +576,7 @@ void app_controller_set_offline_storage(AppController *c, gboolean enabled)
         change(c, APP_NOTICE, "Could not save the offline storage setting");
         return;
     }
-    start_outbox(c, NULL, enabled, !enabled);
+    start_outbox(c, NULL, NULL, enabled, !enabled);
     if (!enabled) {
         g_clear_pointer(&c->saved_sessions, json_decref);
         g_clear_pointer(&c->offline_session, g_free);
@@ -876,7 +878,7 @@ static void wire_reply(json_t *reply, const GError *error, gpointer data)
                 g_clear_pointer(&c->saved_sessions, json_decref);
                 c->saved_sessions = desktop_sessions_save(payload);
                 save_projection(c, SESSIONS, json_object_get(c->saved_sessions, "sessions"));
-                start_outbox(c, NULL, TRUE, FALSE);
+                start_outbox(c, NULL, NULL, TRUE, FALSE);
             }
             change(c, changes[op], payload ? NULL : "Could not refresh this view");
         }
@@ -1067,7 +1069,7 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
     if (!strcmp(name, "chat")) {
         const char *terminal = app_string(p, "state");
         if (!g_strcmp0(terminal, "final") || !g_strcmp0(terminal, "aborted") || !g_strcmp0(terminal, "error"))
-            start_outbox(c, NULL, FALSE, FALSE);
+            start_outbox(c, NULL, NULL, FALSE, FALSE);
     }
     if (!strcmp(name, "chat") && c->session && !g_strcmp0(c->session, app_string(p, "sessionKey"))) {
         const char *run = app_string(p, "runId");
@@ -1228,7 +1230,7 @@ static void opened(GObject *source, GAsyncResult *res, gpointer data)
                 if (c->storage_choice_pending) {
                     if (!metiq_storage_set_choice(c->profile, c->storage_choice))
                         change(c, APP_NOTICE, "Could not save the offline storage setting");
-                    else if (!c->storage_choice) start_outbox(c, NULL, FALSE, TRUE);
+                    else if (!c->storage_choice) start_outbox(c, NULL, NULL, FALSE, TRUE);
                     c->storage_choice_pending = FALSE;
                 }
                 if (c->pairing_store) change(c, APP_PAIRED, NULL);
@@ -1443,11 +1445,12 @@ void app_controller_select(AppController *c, const char *session)
     if (refresh_status) read_model(c, STATUS);
 }
 
-void app_controller_send(AppController *c, const char *message)
+void app_controller_send(AppController *c, const char *message, const char *agent)
 {
+    if (!c || (!agent && app_surface_gate(c, app_surface_feature(METIQ_DESKTOP_FEATURE_agents_read)) == SURFACE_OK)) return;
     if (app_controller_durable_target(c)) {
         if (message && *message && app_controller_can_queue(c))
-            start_outbox(c, message, FALSE, FALSE);
+            start_outbox(c, message, agent, FALSE, FALSE);
         return;
     }
     if (c->quitting || c->state != APP_READY || !c->session || !message || !*message ||
@@ -1459,6 +1462,7 @@ void app_controller_send(AppController *c, const char *message)
     c->run_status = g_strdup("Sending…");
     g_autoptr(json_t) params = json_pack("{s:s,s:s,s:b}", "session_id", c->session, "message", message,
                                         "deliver", 0);
+    if (agent) json_object_set_new(params, "agent_id", json_string(agent));
     change(c, APP_CHAT, NULL);
     call(c, SEND, params);
 }
@@ -1473,6 +1477,11 @@ void app_controller_abort(AppController *c)
 }
 
 void app_controller_diagnostics(AppController *c) { read_model(c, STATUS); }
+void app_controller_refresh_sessions(AppController *c) { invalidate(c, SESSIONS); }
+const json_t *app_controller_scopes(AppController *c)
+{
+    return c ? json_object_get(json_object_get(c->hello, "auth"), "scopes") : NULL;
+}
 
 static json_t *pending_prompt(AppController *c, AppFence fence, Operation op, const char *id)
 {

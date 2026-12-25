@@ -20,22 +20,27 @@ public sealed class CapabilitiesTests
     public void OAuthOrigin(string candidate, bool accepted) =>
         Assert.Equal(accepted, Capabilities.AuthorizationUrl(candidate, "https://provider.example/authorize") is not null);
 
-    [Fact]
-    public async Task FeatureMatrix()
+    [Theory]
+    [InlineData("skills-upload", "skills.upload.begin")]
+    [InlineData(Tenancy.Badge, "users.self")]
+    [InlineData(Tenancy.Roles, "users.list")]
+    [InlineData(Tenancy.Roles, "users.setRole")]
+    [InlineData(Tenancy.Agents, "agents.list")]
+    [InlineData(Tenancy.Picker, "sessions.create")]
+    public async Task FeatureMatrix(string feature, string method)
     {
-        const string method = "skills.upload.begin";
-        var rule = DesktopContract.Features["skills-upload"] with { MinimumDaemonBuild = "v0.1.0-alpha.11.w73" };
+        var rule = DesktopContract.Features[feature] with { MinimumDaemonBuild = "v0.1.0-alpha.11.w74" };
         var grant = new ManagementGrant(rule.MinimumDaemonBuild, "operator", rule.AllScopes, rule.Methods);
         var missing = new Fixture(grant with { Methods = rule.Methods.Where(name => name != method).ToArray() });
-        var readOnly = new Fixture(grant with { Scopes = ["operator.read"] });
+        var unscoped = new Fixture(grant with { Scopes = [] });
         var full = new Fixture(grant);
         async Task<string> Check(Fixture fixture) => (await Assert.ThrowsAsync<GatewayException>(
             () => Capabilities.CallAsync(fixture, rule, method, new { }, CancellationToken.None))).Code;
         Assert.Equal("unsupported", await Check(missing));
-        Assert.Equal("denied", await Check(readOnly));
+        Assert.Equal("denied", await Check(unscoped));
         Assert.Equal("denied", await Check(full));
         Assert.Equal(0, missing.Calls);
-        Assert.Equal(0, readOnly.Calls);
+        Assert.Equal(0, unscoped.Calls);
         Assert.Equal(1, full.Calls);
     }
 
