@@ -90,6 +90,15 @@ static void tenancy_matrix(void)
     matrix_run(*app_surface_feature("agent-session-picker"), "sessions.create");
 }
 
+static void workspace_matrix(void)
+{
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_targeted_steering), METIQ_DESKTOP_METHOD_sessions_steerActive);
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_session_controls), METIQ_DESKTOP_METHOD_sessions_patch);
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_attachments), METIQ_DESKTOP_METHOD_agent);
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_plugin_approvals), METIQ_DESKTOP_METHOD_plugin_approval_resolve);
+    matrix_run(*app_surface_feature(METIQ_DESKTOP_FEATURE_operator_input), METIQ_DESKTOP_METHOD_operator_input_resolve);
+}
+
 static void oauth_origin(void)
 {
     const char *expected = "https://provider.example/authorize";
@@ -216,6 +225,7 @@ int main(int argc, char **argv)
     g_test_add_func("/capabilities/feature-matrix", capabilities_matrix);
     g_test_add_func("/capabilities/oauth-origin", oauth_origin);
     g_test_add_func("/settings/FeatureMatrix", settings_matrix);
+    g_test_add_func("/workspace/FeatureMatrix", workspace_matrix);
     g_test_add_func("/settings/ConfigEventDuringEdit", config_event_during_edit);
     g_test_add_func("/settings/DeferredRestartPausesOutbox", deferred_restart_pauses_outbox);
     g_test_add_func("/tenancy/feature-matrix", tenancy_matrix);

@@ -6,7 +6,12 @@ import Testing
 struct ManagementSurfacesTests {
     @MainActor @Test(arguments: [RoutineData.list, LibraryData.list, OverviewData.health, OverviewData.usage,
         DoctorData.report, RoutineData.run, SettingsRPC.schema, SettingsRPC.patch, SettingsRPC.set, SettingsRPC.restart,
-        TenancyRPC.selfProfile, TenancyRPC.users, TenancyRPC.role, TenancyRPC.agents, TenancyRPC.create])
+        TenancyRPC.selfProfile, TenancyRPC.users, TenancyRPC.role, TenancyRPC.agents, TenancyRPC.create,
+        SurfaceRPC(.feature_targeted_steering, .method_sessions_steerActive),
+        SurfaceRPC(.feature_session_controls, .method_sessions_patch),
+        SurfaceRPC(.feature_attachments, .method_agent),
+        SurfaceRPC(.feature_plugin_approvals, .method_plugin_approval_resolve),
+        SurfaceRPC(.feature_operator_input, .method_operator_input_resolve)])
     func featureMatrix(_ rpc: SurfaceRPC) async throws {
         let feature = try #require(DesktopContract.features[rpc.feature])
         let baseline = "v0.1.0-alpha.11"
