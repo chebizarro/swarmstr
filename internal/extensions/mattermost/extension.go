@@ -606,7 +606,7 @@ func (b *mmBot) dialWS(ctx context.Context) (*websocket.Conn, error) {
 				msg = frame.Error.Message
 			}
 			conn.Close(websocket.StatusPolicyViolation, "auth failed")
-			return nil, fmt.Errorf("websocket auth: %s", msg)
+			return nil, fmt.Errorf("websocket auth: %s: %w", msg, sdk.ErrChannelAuthentication)
 		}
 	}
 }

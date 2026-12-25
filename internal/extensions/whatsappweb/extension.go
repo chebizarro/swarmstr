@@ -253,7 +253,10 @@ func (b *bot) dial(ctx context.Context) (*websocket.Conn, error) {
 	if b.account.Token != "" {
 		header.Set("Authorization", "Bearer "+b.account.Token)
 	}
-	conn, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: b.httpClient, HTTPHeader: header})
+	conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: b.httpClient, HTTPHeader: header})
+	if err != nil && resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		return nil, sdk.ErrChannelAuthentication
+	}
 	if err == nil {
 		conn.SetReadLimit(1 << 20)
 	}
@@ -295,7 +298,7 @@ func (b *bot) run(ctx context.Context, conn *websocket.Conn) {
 				conn = next
 				break
 			}
-
+			sdk.ReportChannelTransportFailure(ctx, dialErr)
 		}
 	}
 }
@@ -527,6 +530,9 @@ func bridgePost(ctx context.Context, client *http.Client, account bridgeAccount,
 		return nil, fmt.Errorf("Baileys bridge: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, sdk.ErrChannelAuthentication
+	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10+1))
 	if len(body) > 64<<10 {
 		return nil, fmt.Errorf("Baileys bridge response exceeds 65536 bytes")

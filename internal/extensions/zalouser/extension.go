@@ -221,7 +221,10 @@ func (b *zaloUserBot) dial(ctx context.Context) (*websocket.Conn, error) {
 	if b.account.Token != "" {
 		header.Set("Authorization", "Bearer "+b.account.Token)
 	}
-	conn, _, err := websocket.Dial(ctx, wsURL.String(), &websocket.DialOptions{HTTPClient: b.httpClient, HTTPHeader: header})
+	conn, resp, err := websocket.Dial(ctx, wsURL.String(), &websocket.DialOptions{HTTPClient: b.httpClient, HTTPHeader: header})
+	if err != nil && resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		return nil, sdk.ErrChannelAuthentication
+	}
 	if err == nil {
 		conn.SetReadLimit(1 << 20)
 	}
@@ -257,7 +260,7 @@ func (b *zaloUserBot) run(ctx context.Context, conn *websocket.Conn) {
 				conn = next
 				break
 			}
-
+			sdk.ReportChannelTransportFailure(ctx, dialErr)
 		}
 	}
 }
