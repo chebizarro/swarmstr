@@ -36,11 +36,10 @@ internal sealed class WebComponentHost : IAsyncDisposable
         Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
         MakeAsync(html, null, grantedOrigins, authorize, dispatch);
 
-    // MCP app views never accept contributed network grants. Defense in depth
-    // is specific to this entry point; the W9.6 synthetic grant test is separate.
+    // MCP app views never accept contributed network grants.
     internal static Task<WebComponentHost?> MakeMcpViewAsync(string html,
         Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
-        MakeAsync(html, null, [], authorize, dispatch, lockRtc: true);
+        MakeAsync(html, null, [], authorize, dispatch);
 
     internal static Task<WebComponentHost?> MakeBoardAsync(Uri frame, IReadOnlyCollection<Uri> grantedOrigins,
         Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
@@ -50,7 +49,7 @@ internal sealed class WebComponentHost : IAsyncDisposable
             ? MakeAsync(null, frame, grantedOrigins, authorize, dispatch) : Task.FromResult<WebComponentHost?>(null);
 
     private static async Task<WebComponentHost?> MakeAsync(string? html, Uri? board, IReadOnlyCollection<Uri> grants,
-        Func<string, bool>? authorize, Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch, bool lockRtc = false)
+        Func<string, bool>? authorize, Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch)
     {
         if (!EngineAvailable) return null;
         var host = new WebComponentHost { scripted = authorize is not null };
@@ -60,8 +59,9 @@ internal sealed class WebComponentHost : IAsyncDisposable
             .Select(NetworkOrigin).OfType<string>().ToHashSet(StringComparer.Ordinal);
         var csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; " +
             (host.scripted ? "script-src 'unsafe-inline'; connect-src " + (origins.Count == 0 ? "'none'" : string.Join(' ', origins)) : "");
-        if (lockRtc) csp += "; webrtc 'block'; frame-src 'none'; worker-src 'none'";
-        var isolatedHeaders = lockRtc ? "\r\nConnection-Allowlist: ()\r\nX-DNS-Prefetch-Control: off" : "";
+        if (host.scripted) csp += "; webrtc 'block'; frame-src 'none'; worker-src 'none'";
+        bool denyNetwork = host.scripted && origins.Count == 0;
+        var isolatedHeaders = denyNetwork ? "\r\nConnection-Allowlist: ()\r\nX-DNS-Prefetch-Control: off" : "";
         var profileRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Metiq", "Desktop", "WebComponentProfiles");
 #if DEBUG
@@ -76,7 +76,7 @@ internal sealed class WebComponentHost : IAsyncDisposable
             {
                 AllowSingleSignOnUsingOSPrimaryAccount = false,
                 AdditionalBrowserArguments = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" +
-                    (lockRtc ? " --enable-features=ConnectionAllowlists,OverrideConnectionAllowlistOriginTrial" : "")
+                    (denyNetwork ? " --enable-features=ConnectionAllowlists,OverrideConnectionAllowlistOriginTrial" : "")
             });
             host.ownedEnvironment = environment;
             host.dataDirectory = data;
@@ -142,13 +142,10 @@ internal sealed class WebComponentHost : IAsyncDisposable
                     }
                     catch (Exception) { /* No native errors or sensitive request context cross the bridge. */ }
                 };
-                if (lockRtc)
-                    await core.AddScriptToExecuteOnDocumentCreatedAsync("""
-                        for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
-                            Object.defineProperty(globalThis, name, {value: undefined, writable: false, configurable: false});
-                        }
-                        """);
                 await core.AddScriptToExecuteOnDocumentCreatedAsync("""
+                    for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
+                        Object.defineProperty(globalThis, name, {value: undefined, writable: false, configurable: false});
+                    }
                     if (window === window.top) {
                         const channel = window.chrome.webview;
                         window.addEventListener('message', event => {

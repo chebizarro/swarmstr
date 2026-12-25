@@ -1,0 +1,22 @@
+<!doctype html>
+<title>Read-only fixture</title>
+<script>
+const send = (id, method, params) => postMessage({jsonrpc:'2.0', id, method, params}, '*');
+const received = new Set();
+addEventListener('message', ({data}) => {
+    const caps = data.result?.hostCapabilities;
+    if (data.id === 1 && data.result?.protocolVersion === '2026-01-26' &&
+        caps && !('serverTools' in caps) && !('updateModelContext' in caps)) {
+        postMessage({jsonrpc:'2.0', method:'ui/notifications/initialized'}, '*');
+    }
+    if (data.method === 'ui/notifications/tool-result' && data.params.structuredContent?.result === 'clock') {
+        send(2, 'tools/call', {name:'write'});
+        send(3, 'ui/update-model-context', {content:[{type:'text',text:'write'}]});
+        send(4, 'resources/read', {uri:'ui://clock/view'});
+    }
+    if ((data.id === 2 || data.id === 3) && data.error?.message === 'View is read-only') received.add(data.id);
+    if (data.id === 4 && Array.isArray(data.result?.contents)) received.add(4);
+    if (received.size === 3) document.title = 'WebComponent:read-only verified';
+});
+send(1, 'ui/initialize', {appInfo:{name:'fixture',version:'1'},appCapabilities:{},protocolVersion:'2026-01-26'});
+</script>

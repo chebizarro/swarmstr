@@ -135,7 +135,8 @@ else
   test('GTK workspace', workspace_test, env: workspace_test_env)
 endif
 
-web_component_test = executable('metiq-web-component-test', '../../tests/web-component.c', web_component_sources,
+web_component_test = executable('metiq-web-component-test', '../../tests/web-component.c', 'surfaces/mcp-apps.c',
+  web_component_sources, app_sources, store_sources,
   include_directories: include_directories('.'), dependencies: desktop_deps, c_args: desktop_args)
 web_component_env = ['METIQ_WEB_BRIDGE_TRACES=' + meson.project_source_root() / contract / 'traces/desktop-w9.1']
 if webkit.found() and xvfb.found() and dbus_session.found()
