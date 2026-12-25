@@ -24,6 +24,8 @@ public partial class DesktopApp : Application
     private string root = null!;
     internal ProfileStore Profiles => profiles!;
     internal Pairing Pairing => new(Profiles, vault!);
+    internal DpapiVault OnboardingVault => vault!;
+    internal string OnboardingMetadata => root;
     internal DesktopRegistry Desktop => desktop!;
     internal bool WebEngineAvailable { get; private set; }
 
@@ -163,7 +165,7 @@ internal sealed class Shell
         this.app = app;
         connections = new ConnectionsSurface(lifetime.Token);
         var toolbar = new CommandBar { DefaultLabelPosition = CommandBarDefaultLabelPosition.Right };
-        Command("Pair…", () => pairing is { IsCompleted: false } ? pairing : pairing = PairAsync());
+        Command("Add Daemon…", () => pairing is { IsCompleted: false } ? pairing : pairing = OnboardAsync());
         Command("New window", () => { app.Open((picker.SelectedItem as NativeProfile)?.Id); return Task.CompletedTask; });
         Command("Disconnect", DisconnectAsync);
         Command("Refresh outbox", () => workspace.Context?.RefreshOutboxAsync() ?? Task.CompletedTask);
@@ -349,12 +351,21 @@ internal sealed class Shell
         RefreshPicker(null);
     }
 
-    private async Task PairAsync()
+    private async Task OnboardAsync()
+    {
+        using var wizard = new OnboardingController(app, lifetime.Token);
+        var choice = await wizard.ShowAsync(navigation.XamlRoot);
+        if (stopping) return;
+        if (choice.Manual) await PairAsync(choice.Endpoint);
+        else if (choice.Profile is { } profile) { RefreshPicker(profile.Id); Select(profile); }
+    }
+
+    private async Task PairAsync(string initialEndpoint)
     {
         try
         {
             var connectionType = new ComboBox { Header = "Transport", ItemsSource = new[] { "Local loopback", "Remote (TLS)" }, SelectedIndex = 0 };
-            var endpoint = new TextBox { Header = "Gateway address", PlaceholderText = "ws://127.0.0.1:1338/ws" };
+            var endpoint = new TextBox { Header = "Gateway address", Text = initialEndpoint, PlaceholderText = "ws://127.0.0.1:18789/ws" };
             var code = new PasswordBox { Header = "Single-use setup code" };
             var fields = new StackPanel { Spacing = 12 };
             fields.Children.Add(connectionType);

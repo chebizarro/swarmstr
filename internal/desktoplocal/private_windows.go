@@ -2,8 +2,8 @@ package desktoplocal
 
 import (
 	"errors"
+	"fmt"
 	"golang.org/x/sys/windows"
-	"os"
 	"path/filepath"
 	"unsafe"
 )
