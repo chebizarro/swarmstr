@@ -268,7 +268,9 @@ private struct TalkKeyMonitor: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stop()
-            guard window != nil else { return }
+            guard let window else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(releaseKey),
+                                                   name: NSWindow.didResignKeyNotification, object: window)
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
                 guard let self, event.keyCode == 100, event.window == self.window,
                       let action = self.action else { return event }
@@ -277,8 +279,12 @@ private struct TalkKeyMonitor: NSViewRepresentable {
                 return nil
             }
         }
-        func stop() {
+        @objc private func releaseKey() {
             if held { held = false; action?(false) }
+        }
+        func stop() {
+            releaseKey()
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
             if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         }
     }
