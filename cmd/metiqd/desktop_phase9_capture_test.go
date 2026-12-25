@@ -130,6 +130,32 @@ func TestDesktopPhase9TalkCapture(t *testing.T) {
 	}
 }
 
+func TestDesktopTalkSpeakInlineNeverStagesAudio(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TEMP", tmp)
+	t.Setenv("TMP", tmp)
+	speech := tts.NewManager()
+	speech.Register(phase9Voice{})
+	h := newControlRPCHandler(controlRPCDeps{ops: newOperationsRegistry(),
+		services: &daemonServices{handlers: handlerServices{ttsManager: speech}}})
+	result, handled, err := h.handleTalkRPC(t.Context(), rt.ControlRPCInbound{
+		Method: methods.MethodTalkSpeak,
+		Params: json.RawMessage(`{"text":"Fixture","provider":"fixture","inlineOnly":true}`),
+	}, methods.MethodTalkSpeak, state.ConfigDoc{})
+	if err != nil || !handled {
+		t.Fatalf("speak handled=%v: %v", handled, err)
+	}
+	reply, ok := result.Result.(talk.SpeakResult)
+	if !ok || reply.AudioBase64 != "Zml4dHVyZS1ieXRlcw==" || reply.AudioPath != "" {
+		t.Fatalf("unexpected inline result: %+v", reply)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("synthesis wrote files: %v (%v)", entries, err)
+	}
+}
+
 func TestDesktopPhase9MCPGatewayCapture(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

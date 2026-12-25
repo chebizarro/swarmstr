@@ -355,6 +355,9 @@ public enum DesktopContract {
         case event_question_resolved = "question.resolved"
         case event_sessions_changed = "sessions.changed"
         case event_shutdown = "shutdown"
+        case event_talk_session_audio = "talk.session.audio"
+        case event_talk_session_closed = "talk.session.closed"
+        case event_talk_session_transcript = "talk.session.transcript"
         case event_task = "task"
         case event_task_suggestion = "task.suggestion"
         case event_terminal_data = "terminal.data"
@@ -618,6 +621,9 @@ public enum DesktopContract {
         .event_question_resolved: .init(registration: "core", payloadDef: nil),
         .event_sessions_changed: .init(registration: "core", payloadDef: nil),
         .event_shutdown: .init(registration: "core", payloadDef: nil),
+        .event_talk_session_audio: .init(registration: "core", payloadDef: nil),
+        .event_talk_session_closed: .init(registration: "core", payloadDef: nil),
+        .event_talk_session_transcript: .init(registration: "core", payloadDef: nil),
         .event_task: .init(registration: "core", payloadDef: nil),
         .event_task_suggestion: .init(registration: "core", payloadDef: nil),
         .event_terminal_data: .init(registration: "core", payloadDef: nil),
@@ -940,10 +946,10 @@ public enum DesktopContract {
         .feature_subagent_recovery: .init(route: .route_tasks, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_tasks_dismiss, .method_tasks_retry, ], events: [.event_task, ], allScopes: ["operator.write", ],
             platformExceptions: [:]),
-        .feature_talk_relay: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
-            methods: [.method_talk_catalog, .method_talk_config, .method_talk_session_create, .method_talk_session_appendAudio, .method_talk_session_startTurn, .method_talk_session_endTurn, .method_talk_session_cancelOutput, .method_talk_session_close, ], events: [], allScopes: ["operator.admin", "operator.read", "operator.write", ],
+        .feature_talk_relay: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w911",
+            methods: [.method_events_subscribe, .method_talk_catalog, .method_talk_config, .method_talk_session_create, .method_talk_session_appendAudio, .method_talk_session_startTurn, .method_talk_session_endTurn, .method_talk_session_cancelOutput, .method_talk_session_close, ], events: [.event_talk_session_audio, .event_talk_session_closed, .event_talk_session_transcript, ], allScopes: ["operator.admin", "operator.read", "operator.write", ],
             platformExceptions: [:]),
-        .feature_talk_speak: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_talk_speak: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w911",
             methods: [.method_talk_speak, ], events: [], allScopes: ["operator.write", ],
             platformExceptions: [:]),
         .feature_targeted_steering: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w65.3",

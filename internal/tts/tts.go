@@ -109,16 +109,26 @@ type ConvertResult struct {
 	Voice string
 }
 
-// Convert synthesises text using the named provider, writes the audio to a
-// temporary file, and returns a ConvertResult.
-func (m *Manager) Convert(ctx context.Context, providerID, text, voice string) (*ConvertResult, error) {
+// ConvertInline synthesises without staging the result in a temporary file.
+func (m *Manager) ConvertInline(ctx context.Context, providerID, text, voice string) (*ConvertResult, error) {
+	providerID, voice, data, format, err := m.synthesise(ctx, providerID, text, voice)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 512*1024 {
+		return nil, fmt.Errorf("inline speech exceeds 512 KiB")
+	}
+	return &ConvertResult{AudioBase64: base64.StdEncoding.EncodeToString(data), Format: format, Provider: providerID, Voice: voice}, nil
+}
+
+func (m *Manager) synthesise(ctx context.Context, providerID, text, voice string) (string, string, []byte, string, error) {
 	providerID = strings.ToLower(strings.TrimSpace(providerID))
 	p, ok := m.providers[providerID]
 	if !ok {
-		return nil, fmt.Errorf("unknown TTS provider %q", providerID)
+		return "", "", nil, "", fmt.Errorf("unknown TTS provider %q", providerID)
 	}
 	if !p.Configured() {
-		return nil, fmt.Errorf("TTS provider %q is not configured (check environment variables)", providerID)
+		return "", "", nil, "", fmt.Errorf("TTS provider %q is not configured (check environment variables)", providerID)
 	}
 
 	if voice == "" {
@@ -129,6 +139,17 @@ func (m *Manager) Convert(ctx context.Context, providerID, text, voice string) (
 	}
 
 	data, format, err := p.Convert(ctx, text, voice)
+	if err != nil {
+		return "", "", nil, "", err
+	}
+
+	return providerID, voice, data, format, nil
+}
+
+// Convert synthesises text using the named provider, writes the audio to a
+// temporary file, and returns a ConvertResult.
+func (m *Manager) Convert(ctx context.Context, providerID, text, voice string) (*ConvertResult, error) {
+	providerID, voice, data, format, err := m.synthesise(ctx, providerID, text, voice)
 	if err != nil {
 		return nil, err
 	}

@@ -1079,9 +1079,18 @@ static void palette_does_not_write(void)
 }
 
 typedef struct {
-    gboolean acquired;
+    gboolean acquired, talk, allow;
     guint created, bound;
+    char *session;
 } ShortcutPortal;
+
+typedef struct { guint presses, releases; } TalkEdges;
+static void talk_edge(gboolean pressed, gpointer data)
+{
+    TalkEdges *edges = data;
+    if (pressed) edges->presses++;
+    else edges->releases++;
+}
 
 static void portal_acquired(GDBusConnection *bus G_GNUC_UNUSED, const char *name G_GNUC_UNUSED, gpointer data)
 {
@@ -1107,6 +1116,8 @@ static void portal_request(GDBusConnection *bus, const char *sender, const char 
         const char *session_token = NULL;
         g_assert_true(g_variant_lookup(opts, "session_handle_token", "&s", &session_token));
         g_autofree char *session = g_strdup_printf("%s/session/%s/%s", path, unique, session_token);
+        g_free(portal->session);
+        portal->session = g_strdup(session);
         g_variant_builder_add(&results, "{sv}", "session_handle", g_variant_new_string(session));
     } else {
         portal->bound++;
@@ -1114,13 +1125,21 @@ static void portal_request(GDBusConnection *bus, const char *sender, const char 
         g_autoptr(GVariant) props = NULL;
         const char *name, *trigger;
         g_variant_get_child(shortcuts, 0, "(&s@a{sv})", &name, &props);
-        g_assert_cmpstr(name, ==, "quick-entry");
+        g_assert_cmpstr(name, ==, portal->talk ? "talk-ptt" : "quick-entry");
         g_assert_true(g_variant_lookup(props, "preferred_trigger", "&s", &trigger));
-        g_assert_cmpstr(trigger, ==, "CTRL+ALT+SHIFT+4");
+        g_assert_cmpstr(trigger, ==, portal->talk ? "CTRL+ALT+4" : "CTRL+ALT+SHIFT+4");
+        if (portal->allow) {
+            GVariantBuilder bindings, assigned;
+            g_variant_builder_init(&bindings, G_VARIANT_TYPE("a(sa{sv})"));
+            g_variant_builder_init(&assigned, G_VARIANT_TYPE_VARDICT);
+            g_variant_builder_add(&assigned, "{sv}", "trigger_description", g_variant_new_string(trigger));
+            g_variant_builder_add(&bindings, "(sa{sv})", name, &assigned);
+            g_variant_builder_add(&results, "{sv}", "shortcuts", g_variant_builder_end(&bindings));
+        }
     }
     g_dbus_method_invocation_return_value(call, g_variant_new("(o)", request_path));
     g_assert_true(g_dbus_connection_emit_signal(bus, sender, request_path, "org.freedesktop.portal.Request", "Response",
-                  g_variant_new("(ua{sv})", create ? 0u : 1u, &results), NULL));
+                  g_variant_new("(ua{sv})", create || portal->allow ? 0u : 1u, &results), NULL));
 }
 
 static void hotkey_fallback(void)
@@ -1159,6 +1178,33 @@ static void hotkey_fallback(void)
     g_assert_nonnull(strstr(global_shortcut_status(shortcut), "Ctrl+Shift+J"));
     g_assert_true(g_action_group_has_action(G_ACTION_GROUP(desktop.app), "os-quick-entry"));
     global_shortcut_free(shortcut);
+
+    portal.talk = portal.allow = TRUE;
+    g_autofree char *talk_prefs = g_build_filename(scratch, "talk-ptt", NULL);
+    TalkEdges edges = {0};
+    g_assert_false(g_action_group_has_action(G_ACTION_GROUP(desktop.app), "os-talk-ptt"));
+    shortcut = global_talk_shortcut_new(G_APPLICATION(desktop.app), talk_prefs, talk_edge, &edges);
+    global_shortcut_configure(shortcut, 4);
+    AWAIT(strstr(global_shortcut_status(shortcut), "Hold the assigned shortcut"));
+    g_assert_cmpuint(portal.created, ==, 2);
+    g_assert_cmpuint(portal.bound, ==, 2);
+    const char *signals[] = {"Activated", "Activated", "Deactivated"};
+    for (guint i = 0; i < G_N_ELEMENTS(signals); i++) {
+        GVariantBuilder props;
+        g_variant_builder_init(&props, G_VARIANT_TYPE_VARDICT);
+        g_assert_true(g_dbus_connection_emit_signal(bus, NULL, "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.GlobalShortcuts", signals[i],
+            g_variant_new("(osta{sv})", portal.session, "talk-ptt", (guint64)i, &props), NULL));
+    }
+    AWAIT(edges.releases == 1);
+    g_assert_cmpuint(edges.presses, ==, 1);
+    portal.allow = FALSE;
+    global_shortcut_configure(shortcut, 4);
+    AWAIT(strstr(global_shortcut_status(shortcut), "F8"));
+    g_assert_cmpuint(portal.bound, ==, 3);
+    global_shortcut_free(shortcut);
+    g_free(portal.session);
+    g_assert_cmpint(g_unlink(talk_prefs), ==, 0);
     clear_fixture(&desktop);
     g_bus_unown_name(name);
     g_dbus_connection_unregister_object(bus, obj);

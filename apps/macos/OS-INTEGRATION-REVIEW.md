@@ -26,3 +26,25 @@ widget, weak library or web view, and no credential or write API in the draft.
 Manual (NOT RUN): register a real hotkey, introduce a conflict, verify
 wake/activation and the fallback; dispatch cold and warm metiq links from
 Launch Services in an installed bundle.
+
+## W9.11 Talk (DD8, swarmstr-5v4ua.63)
+
+SwiftUI controls and AVFoundation (macOS 15 SDK baseline) cover this surface.
+AVAudioEngine voice processing supplies echo cancellation and AVAudioConverter
+converts the negotiated PCM formats. No extracted widget, weak dependency,
+or web content. Microphone authorization starts from an explicit Talk prompt;
+the OS associates it with the signed bundle identity.
+
+G9 manual hardware checks: speaker echo cancellation — NOT RUN; latency —
+NOT RUN; barge-in feel — NOT RUN; device change mid-session — NOT RUN;
+denied microphone then Settings — NOT RUN. Requires an interactive signed
+bundle and audio devices.
+
+An independent opt-in Talk shortcut reuses the W8.4 registration. Carbon sends pressed and released events for hold-to-talk.
+If registration is denied, unavailable, or in conflict, hold F8 in an open
+Talk session. Shortcuts never open a microphone session on their own.
+
+While playing assistant audio, the echo-processed input goes only to an
+on-device PCM activity detector. A voiced run cancels output once; it does not
+upload microphone frames or start a turn. Settings exposes the typed, bounded
+barge-in sensitivity, and the nonsecret Read Aloud provider and voice defaults.

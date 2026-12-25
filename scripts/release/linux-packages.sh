@@ -31,7 +31,7 @@ if [[ ${5:-} != --cli-only ]]; then
   cmake --install "$work/nostrc-build"
   export PKG_CONFIG_PATH="$work/nostrc-stage/lib/pkgconfig"
   meson setup "$work/gtk" "$root/apps/linux" --prefix=/usr --buildtype=release \
-    --default-library=static -Ddesktop=enabled -Drelay_chat=enabled
+    --default-library=static -Ddesktop=enabled -Drelay_chat=enabled -Dtalk_audio=enabled
   meson compile -C "$work/gtk"
   mkdir -- "$work/home"
   HOME="$work/home" XDG_CONFIG_HOME="$work/home/config" XDG_DATA_HOME="$work/home/data" \
@@ -79,7 +79,7 @@ if [[ $format == deb ]]; then
     {
       printf 'Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: Metiq release producer <noreply@invalid.example>\nSection: utils\nPriority: optional\n' "$pkg" "$version" "$arch"
       if [[ $pkg == metiq-desktop ]]; then
-        printf 'Depends: metiq (= %s), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), libglib2.0-0t64 (>= 2.80), %s\nRecommends: grotto\n' "$version" "${deps#shlibs:Depends=}"
+        printf 'Depends: metiq (= %s), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), libglib2.0-0t64 (>= 2.80), gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-pipewire, %s\nRecommends: grotto\n' "$version" "${deps#shlibs:Depends=}"
       fi
       printf 'Description: Metiq %s\n' "$([[ $pkg == metiq ]] && echo 'CLI and daemon' || echo 'GTK desktop')"
     } > "$work/$pkg/DEBIAN/control"
@@ -100,7 +100,7 @@ if [[ $format == rpm ]]; then
     {
       printf 'Name: %s\nVersion: %s\nRelease: 1\nSummary: Metiq %s\nLicense: LicenseRef-Metiq\nBuildArch: %s\n' "$pkg" "$version" "$pkg" "$rpm_arch"
       if [[ $pkg == metiq-desktop ]]; then
-        printf 'Requires: metiq = %s-1\nRequires: gtk4 >= 4.14\nRequires: libadwaita >= 1.5\nRequires: glib2 >= 2.80\nRecommends: grotto\n' "$version"
+        printf 'Requires: metiq = %s-1\nRequires: gtk4 >= 4.14\nRequires: libadwaita >= 1.5\nRequires: glib2 >= 2.80\nRequires: gstreamer1-plugins-base\nRequires: gstreamer1-plugins-good\nRequires: gstreamer1-plugins-bad-free\nRequires: pipewire-gstreamer\nRecommends: grotto\n' "$version"
       fi
       printf '\n%%description\nMetiq %s\n\n%%install\nmkdir -p "%%{buildroot}"\ncp -a "%s/usr" "%%{buildroot}/usr"\n\n%%files\n' "$pkg" "$work/$pkg"
       if [[ $pkg == metiq ]]; then

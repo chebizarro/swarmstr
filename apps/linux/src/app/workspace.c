@@ -12,6 +12,7 @@
 #include "surfaces/tenancy.h"
 #include "surfaces/inbox-extras.h"
 #include "surfaces/workspace.h"
+#include "surfaces/voice.h"
 #include "surfaces/review.h"
 #include "webview-host.h"
 #include "desktop-features.generated.h"
@@ -144,6 +145,14 @@ static gboolean allows(WorkspaceWindow *w, const char *feature)
     return FALSE;
 }
 
+static void open_talk(GtkButton *button G_GNUC_UNUSED, WorkspaceWindow *w)
+{
+    GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(button));
+    if (GTK_IS_WINDOW(root) && w->profile && w->desktop->vault &&
+        allows(w, METIQ_DESKTOP_FEATURE_talk_relay))
+        talk_present(G_APPLICATION(w->desktop->app), GTK_WINDOW(root), w->profile, w->desktop->vault);
+}
+
 static void composer_state(WorkspaceWindow *w)
 {
     AppController *c = controller(w);
@@ -164,6 +173,7 @@ static void composer_state(WorkspaceWindow *w)
     const char *text = gtk_editable_get_text(GTK_EDITABLE(UI(w, "message")));
     g_autofree char *trimmed = g_strdup(text);
     gtk_widget_set_visible(UI(w, "composer"), session);
+    gtk_widget_set_visible(UI(w, "talk_button"), allows(w, METIQ_DESKTOP_FEATURE_talk_relay));
     gboolean can_steer = ready && session && app_controller_steering_run(c) && allows(w, METIQ_DESKTOP_FEATURE_targeted_steering);
     gboolean can_attach = ready && session && !busy && (!explicit_agent || w->session_agent) && allows(w, METIQ_DESKTOP_FEATURE_attachments);
     gtk_widget_set_visible(UI(w, "attach"), ready && allows(w, METIQ_DESKTOP_FEATURE_attachments));
@@ -618,8 +628,15 @@ static void older_clicked(GtkButton *button G_GNUC_UNUSED, gpointer data)
     app_controller_load_older(controller(w));
 }
 
+static void read_aloud(GtkButton *button, WorkspaceWindow *w)
+{
+    if (!w->profile || !w->desktop->vault || !allows(w, METIQ_DESKTOP_FEATURE_talk_speak)) return;
+    GtkWidget *body = g_object_get_data(G_OBJECT(button), "message-body");
+    talk_read_aloud(w->window, w->profile, w->desktop->vault, gtk_label_get_text(GTK_LABEL(body)));
+}
+
 static void timeline_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkListItem *item,
-                           gpointer unused G_GNUC_UNUSED)
+                           WorkspaceWindow *w)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     GtkWidget *heading = label(NULL), *body = label(NULL);
@@ -632,12 +649,17 @@ static void timeline_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkL
     gtk_label_set_selectable(GTK_LABEL(tool_detail), TRUE);
     gtk_expander_set_child(GTK_EXPANDER(tool), tool_detail);
     gtk_box_append(GTK_BOX(box), tool);
+    GtkWidget *read = gtk_button_new_with_label("Read Aloud");
+    gtk_widget_set_halign(read, GTK_ALIGN_START);
+    g_object_set_data(G_OBJECT(read), "message-body", body);
+    g_signal_connect(read, "clicked", G_CALLBACK(read_aloud), w);
+    gtk_box_append(GTK_BOX(box), read);
     gtk_list_item_set_child(item, box);
     gtk_list_item_set_activatable(item, FALSE);
 }
 
 static void timeline_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkListItem *item,
-                          gpointer unused G_GNUC_UNUSED)
+                          WorkspaceWindow *w)
 {
     GtkWidget *heading = gtk_widget_get_first_child(gtk_list_item_get_child(item));
     const char *row = gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item)));
@@ -650,6 +672,7 @@ static void timeline_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkLi
     gtk_widget_set_visible(body, !saved_tool);
     gtk_widget_set_visible(GTK_WIDGET(tool), saved_tool);
     gtk_expander_set_expanded(tool, FALSE);
+    gtk_widget_set_visible(gtk_widget_get_next_sibling(GTK_WIDGET(tool)), !saved_tool && allows(w, METIQ_DESKTOP_FEATURE_talk_speak));
     gtk_label_set_text(GTK_LABEL(gtk_expander_get_child(tool)), saved_tool ? separator + 1 : "");
     gtk_label_set_text(GTK_LABEL(heading), title);
     gtk_label_set_text(GTK_LABEL(body), saved_tool ? "" : separator + 1);
@@ -1712,6 +1735,20 @@ static void settings(WorkspaceWindow *w)
         adw_preferences_group_add(entry, GTK_WIDGET(row));
         adw_preferences_page_add(page, entry);
     }
+    if (w->desktop->talk_shortcut) {
+        AdwPreferencesGroup *talk = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+        adw_preferences_group_set_title(talk, "Talk");
+        AdwComboRow *row = ADW_COMBO_ROW(adw_combo_row_new());
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Global Push-to-Talk");
+        g_autoptr(GtkStringList) choices = gtk_string_list_new((const char *[]){"Off", "Ctrl+Alt+1", "Ctrl+Alt+2",
+            "Ctrl+Alt+3", "Ctrl+Alt+4", "Ctrl+Alt+5", "Ctrl+Alt+6", "Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9", NULL});
+        adw_combo_row_set_model(row, G_LIST_MODEL(choices));
+        adw_combo_row_set_selected(row, global_shortcut_digit(w->desktop->talk_shortcut));
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), global_shortcut_status(w->desktop->talk_shortcut));
+        g_signal_connect(row, "notify::selected", G_CALLBACK(talk_hotkey_changed), w);
+        adw_preferences_group_add(talk, GTK_WIDGET(row));
+        adw_preferences_page_add(page, talk);
+    }
     adw_preferences_dialog_add(dialog, page);
     adw_dialog_present(ADW_DIALOG(dialog), GTK_WIDGET(w->window));
 }
@@ -2038,6 +2075,7 @@ void workspace_open(Desktop *desktop)
         desktop->os = app_os_new(app, restore_without_tray, desktop);
     if (!(g_application_get_flags(app) & G_APPLICATION_NON_UNIQUE) && app_os_local(METIQ_DESKTOP_FEATURE_quick_entry))
         desktop->shortcut = global_shortcut_new(app, NULL);
+    if (desktop->shortcut) desktop->talk_shortcut = global_talk_shortcut_new(app, NULL, talk_global_ptt, app);
 #endif
     w->desktop = desktop;
     w->ui = gtk_builder_new_from_resource("/org/metiq/Desktop/window.ui");
@@ -2061,12 +2099,13 @@ void workspace_open(Desktop *desktop)
     g_signal_connect(UI(w, "message"), "changed", G_CALLBACK(message_changed), w);
     GtkAdjustment *scroll = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(UI(w, "chat_scroll")));
     w->follow_chat = TRUE;
+    g_signal_connect(UI(w, "talk_button"), "clicked", G_CALLBACK(open_talk), w);
     w->timeline = gtk_string_list_new(NULL);
     GtkListView *timeline = GTK_LIST_VIEW(UI(w, "chat_timeline"));
     g_autoptr(GtkNoSelection) timeline_selection = gtk_no_selection_new(G_LIST_MODEL(g_object_ref(w->timeline)));
     g_autoptr(GtkListItemFactory) timeline_factory = gtk_signal_list_item_factory_new();
-    g_signal_connect(timeline_factory, "setup", G_CALLBACK(timeline_setup), NULL);
-    g_signal_connect(timeline_factory, "bind", G_CALLBACK(timeline_bind), NULL);
+    g_signal_connect(timeline_factory, "setup", G_CALLBACK(timeline_setup), w);
+    g_signal_connect(timeline_factory, "bind", G_CALLBACK(timeline_bind), w);
     gtk_list_view_set_factory(timeline, timeline_factory);
     gtk_list_view_set_model(timeline, GTK_SELECTION_MODEL(timeline_selection));
     accessible(GTK_WIDGET(timeline), "Session History");

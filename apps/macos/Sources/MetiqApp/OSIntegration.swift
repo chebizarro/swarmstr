@@ -89,6 +89,22 @@ enum DesktopIcon: String {
     private(set) var hotkeyDigit = 0
     private(set) var hotkeyStatus: String?
     @ObservationIgnored private lazy var hotkey = DesktopHotkey { [weak self] in self?.openQuickEntry() }
+    private(set) var talkHotkeyDigit = 0
+    private(set) var talkHotkeyStatus: String?
+    @ObservationIgnored var talkContext: (() -> TalkMode?)?
+    @ObservationIgnored private weak var heldTalk: TalkMode?
+    @ObservationIgnored private lazy var talkHotkey = DesktopHotkey(talkAction: { [weak self] pressed in
+        guard let self else { return }
+        if pressed {
+            if let target = self.talkContext?(), target.ready {
+                self.heldTalk = target
+                target.setGlobalPressed(true)
+            }
+        } else {
+            self.heldTalk?.setGlobalPressed(false)
+            self.heldTalk = nil
+        }
+    })
     private(set) var quickEntry = false
 
     func openLink(_ raw: String) {
@@ -110,7 +126,13 @@ enum DesktopIcon: String {
         hotkeyStatus = hotkey.configure(hotkeyDigit)
     }
 
-    func stopHotkey() { hotkey.stop() }
+    func configureTalkHotkey(_ digit: Int) {
+        talkHotkeyDigit = (0...9).contains(digit) ? digit : 0
+        UserDefaults.standard.set(talkHotkeyDigit, forKey: "TalkGlobalDigit")
+        talkHotkeyStatus = talkHotkey.configure(talkHotkeyDigit)
+    }
+
+    func stopHotkey() { hotkey.stop(); talkHotkey.stop() }
     private(set) var pending: NotificationRoute?
     private(set) var revision = UUID()
     private var center: UNUserNotificationCenter? {
@@ -125,6 +147,7 @@ enum DesktopIcon: String {
     func start() {
         refreshLogin()
         configureHotkey(UserDefaults.standard.integer(forKey: "QuickEntryGlobalDigit"))
+        configureTalkHotkey(UserDefaults.standard.integer(forKey: "TalkGlobalDigit"))
         guard Self.allows(.feature_notification_routing), let center else { return }
         center.delegate = self
         center.setNotificationCategories(Set(NotificationRoute.Section.allCategories))

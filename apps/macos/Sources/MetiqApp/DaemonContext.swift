@@ -39,6 +39,7 @@ extension GatewayConnection: OperatorConnection {}
     let profile: NativeProfile
     let cache: DesktopStorageLifecycle?
     let terminal: TerminalWorkspace
+    let talk: TalkMode
     private let connect: Dial
     private let delay: Delay
     private(set) var node = NodeCoordinator()
@@ -176,6 +177,7 @@ extension GatewayConnection: OperatorConnection {}
          cache: DesktopStorageLifecycle? = nil) {
         self.profile = profile
         self.cache = cache
+        self.talk = TalkMode(profile: profile, dial: connect)
         self.terminal = TerminalWorkspace(profile: profile, dial: connect, delay: delay)
         self.delay = delay
         self.connect = connect
@@ -351,6 +353,7 @@ extension GatewayConnection: OperatorConnection {}
         let running = driver
         driver = nil
         let drain = Task {
+            talk.stop()
             await terminal.stop()
             let failures = await node.shutdown()
             running?.cancel()

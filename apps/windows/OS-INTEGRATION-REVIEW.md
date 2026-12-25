@@ -28,3 +28,24 @@ No custom widget, pinned weak component, extraction or WebView is needed.
 Manual (NOT RUN in Session 0): real registration and conflict in the interactive
 desktop, plus cold and warm URL dispatch from an installed package and an
 unpackaged build.
+
+## W9.11 Talk (DD8, swarmstr-5v4ua.63)
+
+WinUI controls and Windows SDK 26100 AudioGraph cover audio without a new
+widget or embedded web view. Use Communications processing and require an
+endpoint that reports acoustic echo cancellation; do not silently substitute
+raw capture. Record denial or an unsupported endpoint without starting a turn.
+
+G9 manual hardware checks: speaker echo cancellation — NOT RUN; latency —
+NOT RUN; barge-in feel — NOT RUN; device change mid-session — NOT RUN;
+denied microphone then Settings — NOT RUN. SSH is non-interactive and the VM
+has no qualifying audio devices.
+
+An independent opt-in Talk shortcut reuses the W8.4 registration. RegisterHotKey sends presses only, so this is labeled as a toggle: press again to end the turn.
+If registration is denied, unavailable, or in conflict, hold F8 in an open
+Talk session. Shortcuts never open a microphone session on their own.
+
+While playing assistant audio, the echo-processed input goes only to an
+on-device PCM activity detector. A voiced run cancels output once; it does not
+upload microphone frames or start a turn. Settings exposes the typed, bounded
+barge-in sensitivity, and the nonsecret Read Aloud provider and voice defaults.

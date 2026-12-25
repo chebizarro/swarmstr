@@ -9,11 +9,12 @@ import (
 
 // SpeakRequest is the resolved input to Speak.
 type SpeakRequest struct {
-	Text     string
-	Provider string
-	Voice    string
-	Persona  string
-	Format   string
+	Text       string
+	Provider   string
+	Voice      string
+	Persona    string
+	Format     string
+	InlineOnly bool
 }
 
 // SpeakResult is the synthesized-audio payload returned by talk.speak.
@@ -69,7 +70,15 @@ func Speak(ctx context.Context, mgr *tts.Manager, extra map[string]any, req Spea
 
 	voice := resolveVoiceAlias(talk, firstNonBlank(req.Voice, persona.Voice, asString(talk["voice_model"])))
 
-	result, err := mgr.Convert(ctx, provider, req.Text, voice)
+	convert := mgr.Convert
+	if req.InlineOnly {
+		// The Kokoro CLI requires file output; do not invoke it for this mode.
+		if _, usesFiles := p.(*tts.KokoroProvider); usesFiles {
+			return SpeakResult{}, newReasonedError(ReasonSynthesisFailed, "provider requires audio files")
+		}
+		convert = mgr.ConvertInline
+	}
+	result, err := convert(ctx, provider, req.Text, voice)
 	if err != nil {
 		return SpeakResult{}, newReasonedError(ReasonSynthesisFailed, "%s", err.Error())
 	}

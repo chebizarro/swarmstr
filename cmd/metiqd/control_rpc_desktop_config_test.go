@@ -229,11 +229,11 @@ func TestDesktopConfigReadsProjectOnlyVerifiedFields(t *testing.T) {
 		}
 		switch out := res.Result.(type) {
 		case methods.DesktopConfigSnapshot:
-			if len(out.Values) != 6 || out.Values["control.enforce_user_roles"] != false || out.BaseHash != policy.NormalizeConfig(doc).Hash() || out.Values["storage.encrypt"] != true || !strings.Contains(string(raw), `"providers.openai.api_key":{"present":true}`) {
+			if len(out.Values) != 9 || out.Values["talk.barge_in_sensitivity"] != 0.5 || out.Values["control.enforce_user_roles"] != false || out.BaseHash != policy.NormalizeConfig(doc).Hash() || out.Values["storage.encrypt"] != true || !strings.Contains(string(raw), `"providers.openai.api_key":{"present":true}`) {
 				t.Fatalf("wrong projection: %s", raw)
 			}
 		case methods.DesktopConfigSchema:
-			if out.SchemaVersion != 1 || len(out.Fields) != 6 {
+			if out.SchemaVersion != 1 || len(out.Fields) != 9 {
 				t.Fatalf("wrong schema: %s", raw)
 			}
 			for _, f := range out.Fields {

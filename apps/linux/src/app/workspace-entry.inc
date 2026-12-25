@@ -163,6 +163,11 @@ static void quick_entry(WorkspaceWindow *w)
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), editor);
     gtk_box_append(GTK_BOX(box), scroll);
     gtk_box_append(GTK_BOX(box), gtk_label_new("Local draft only. Closing this window discards it."));
+    if (allows(w, METIQ_DESKTOP_FEATURE_talk_relay)) {
+        GtkWidget *talk = gtk_button_new_with_label("Talk…");
+        gtk_box_append(GTK_BOX(box), talk);
+        g_signal_connect(talk, "clicked", G_CALLBACK(open_talk), w);
+    }
     g_signal_connect(picker, "notify::selected", G_CALLBACK(draft_agent_changed), editor);
     gtk_window_set_focus(window, picker);
     gtk_window_present(window);
@@ -277,4 +282,11 @@ static void hotkey_changed(AdwComboRow *row, GParamSpec *spec G_GNUC_UNUSED, Wor
 {
     global_shortcut_configure(w->desktop->shortcut, adw_combo_row_get_selected(row));
     adw_action_row_set_subtitle(ADW_ACTION_ROW(row), global_shortcut_status(w->desktop->shortcut));
+}
+
+
+static void talk_hotkey_changed(AdwComboRow *row, GParamSpec *spec G_GNUC_UNUSED, WorkspaceWindow *w)
+{
+    global_shortcut_configure(w->desktop->talk_shortcut, adw_combo_row_get_selected(row));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(row), global_shortcut_status(w->desktop->talk_shortcut));
 }

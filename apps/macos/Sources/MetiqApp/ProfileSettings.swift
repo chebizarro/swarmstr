@@ -52,6 +52,14 @@ struct ProfileSettings: View {
                 Text(integration.hotkeyStatus ?? "Use ⌘⇧J or the Quick Entry menu command in Metiq.")
                     .foregroundStyle(.secondary)
             }
+            Section("Talk") {
+                Picker("Global Push-to-Talk", selection: Binding(get: { integration.talkHotkeyDigit }, set: integration.configureTalkHotkey)) {
+                    Text("Off").tag(0)
+                    ForEach(1...9, id: \.self) { Text("⌘⌥\($0)").tag($0) }
+                }
+                Text(integration.talkHotkeyStatus ?? "Hold F8 in an open Talk session.")
+                    .foregroundStyle(.secondary)
+            }
             Section("Background") {
                 Text("Closing windows keeps the connection active. Quit Metiq from the menu bar to disconnect.")
                 OSIntegrationSettings(integration: integration)

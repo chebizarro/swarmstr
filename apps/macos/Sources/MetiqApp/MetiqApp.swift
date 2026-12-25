@@ -39,6 +39,7 @@ import OSLog
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        integration.talkContext = { [weak self] in self?.store?.selectedContext?.talk }
         integration.start()
         store?.integration = integration
         store?.start()

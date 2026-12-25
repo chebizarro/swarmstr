@@ -106,11 +106,12 @@ func (h controlRPCHandler) handleTalkRPC(ctx context.Context, in nostruntime.Con
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		result, err := talkpkg.Speak(ctx, h.ttsManager(), cfg.Extra, talkpkg.SpeakRequest{
-			Text:     req.Text,
-			Provider: req.Provider,
-			Voice:    req.Voice,
-			Persona:  req.Persona,
-			Format:   req.Format,
+			Text:       req.Text,
+			Provider:   req.Provider,
+			Voice:      req.Voice,
+			Persona:    req.Persona,
+			Format:     req.Format,
+			InlineOnly: req.InlineOnly,
 		})
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err

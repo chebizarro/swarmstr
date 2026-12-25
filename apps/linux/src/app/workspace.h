@@ -16,7 +16,7 @@ typedef struct {
     GPtrArray *rows;
     WorkspaceWindow *workspace;
     AppOSIntegration *os;
-    GlobalShortcut *shortcut;
+    GlobalShortcut *shortcut, *talk_shortcut;
     gboolean quitting, held, launch_hidden, launch_link;
     gchar *selected_path, *selected_id;
 #ifdef METIQ_HAVE_PORTAL

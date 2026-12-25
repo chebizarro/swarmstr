@@ -8,8 +8,11 @@ service_sources = files('service-controller.c')
 service_test = executable('metiq-service-controller-test', '../../tests/service-controller.c', service_sources,
   include_directories: include_directories('.'), dependencies: [client_dep])
 test('Desktop local service controller', service_test)
+voice_test = executable('metiq-voice-test', '../../tests/voice.c',
+  include_directories: include_directories('.'), dependencies: [client_dep])
+test('GTK Talk media', voice_test)
 vte = dependency('vte-2.91-gtk4')
-workspace_support = service_sources + files('os-integration.c', 'desktop-entry.c', 'global-shortcut.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
+workspace_support = service_sources + files('os-integration.c', 'desktop-entry.c', 'global-shortcut.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/voice.c', 'audio.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
 workspace_sources = workspace_support + files('workspace.c')
 qrencode = dependency('libqrencode')
 # Upstream sqlcipher.pc reports the SQLite baseline, not the cipher release.
@@ -44,6 +47,15 @@ desktop_deps = [client_dep, gtk, adw, sqlcipher, secret, qrencode, vte]
 web_component_sources = files('webview-host.c', 'webview-bridge.c')
 webkit = dependency('webkitgtk-6.0', required: get_option('web_component'))
 desktop_args = []
+gstreamer = dependency('gstreamer-app-1.0', required: get_option('talk_audio'))
+talk_deps = []
+talk_args = []
+if gstreamer.found()
+  talk_args += ['-DMETIQ_HAVE_GSTREAMER']
+  talk_deps += [gstreamer]
+endif
+desktop_args += talk_args
+desktop_deps += talk_deps
 if webkit.found()
   desktop_args += ['-DMETIQ_HAVE_WEBKIT']
   desktop_deps += [webkit]
@@ -84,14 +96,14 @@ install_data('../../data/org.metiq.Desktop.desktop', install_dir: get_option('da
 install_data('../../data/org.metiq.Desktop.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 
 executable('metiq-gtk-smoke', 'main.c', workspace_sources, web_component_sources, app_sources, store_sources, app_ui,
-  dependencies: [client_dep, gtk, adw, qrencode, sqlcipher, secret, vte], c_args: ['-DMETIQ_SMOKE'])
+  dependencies: [client_dep, gtk, adw, qrencode, sqlcipher, secret, vte] + talk_deps, c_args: ['-DMETIQ_SMOKE'] + talk_args)
 
 controller_test = executable('metiq-controller-test', '../../tests/controller.c', app_sources, store_sources,
   include_directories: include_directories('.'), dependencies: [client_dep, sqlcipher, secret])
 test('GTK desktop controller', controller_test)
 
 workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', workspace_support, web_component_sources, app_sources, store_sources, app_ui,
-  dependencies: [client_dep, soup, gtk, adw, qrencode, sqlcipher, secret, vte])
+  dependencies: [client_dep, soup, gtk, adw, qrencode, sqlcipher, secret, vte] + talk_deps, c_args: talk_args)
 dbus_session = find_program('dbus-run-session', required: false)
 xvfb = find_program('xvfb-run', required: false)
 workspace_test_env = ['GTK_A11Y=test',

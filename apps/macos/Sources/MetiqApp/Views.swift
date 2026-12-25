@@ -388,6 +388,11 @@ struct Conversation: View {
                                 }
                             } else if let text = messageText(row.message) {
                                 MessageRow(title: row.message["role"]?.string?.capitalized ?? "Message", text: text)
+                                    .contextMenu {
+                                        if let context = store.context, context.availability(.feature_talk_speak) == .available {
+                                            Button("Read Aloud") { Task { await context.talk.speak(text) } }
+                                        }
+                                    }
                             }
                         }
                         ForEach(store.previews.keys.sorted(), id: \.self) { id in
@@ -445,6 +450,9 @@ struct Conversation: View {
                 }
             }
             Divider()
+            if let context = store.context {
+                TalkControls(talk: context.talk, available: context.availability(.feature_talk_relay) == .available)
+            }
             ChatControls(store: store)
             if let context = store.context, store.usesOutbox {
                 let rows = context.outboxRows.filter { $0.session == session }

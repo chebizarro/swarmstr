@@ -3,6 +3,7 @@ package methods
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -49,10 +50,26 @@ var desktopConfigFields = []desktopConfigField{
 		}{strings.TrimSpace(p.APIKey) != ""}
 	}},
 	{DesktopConfigField{Path: "agent.default_model", Label: "Default model", Group: "Models", Type: "string", Default: "", Restart: true, Editable: true}, func(c state.ConfigDoc) any { return c.Agent.DefaultModel }},
+	{DesktopConfigField{Path: "talk.tts_provider", Label: "Read-aloud provider", Group: "Talk", Type: "string", Default: "", Editable: true}, func(c state.ConfigDoc) any { return talkDesktopString(c, "tts_provider") }},
+	{DesktopConfigField{Path: "talk.voice_model", Label: "Read-aloud voice", Group: "Talk", Type: "string", Default: "", Editable: true}, func(c state.ConfigDoc) any { return talkDesktopString(c, "voice_model") }},
+	{DesktopConfigField{Path: "talk.barge_in_sensitivity", Label: "Barge-in sensitivity (0–1)", Group: "Talk", Type: "number", Default: 0.5, Editable: true}, func(c state.ConfigDoc) any {
+		value, _ := c.Extra["talk"].(map[string]any)
+		if n, ok := value["barge_in_sensitivity"].(float64); ok && n >= 0 && n <= 1 {
+			return n
+		}
+		return 0.5
+	}},
+
 	{DesktopConfigField{Path: "dm.policy", Label: "Direct message policy", Group: "DM Policy", Type: "enum", Default: policy.DMPolicyPairing, Enum: []string{policy.DMPolicyPairing, policy.DMPolicyAllowlist, policy.DMPolicyOpen, policy.DMPolicyDisabled}, Editable: true}, func(c state.ConfigDoc) any { return c.DM.Policy }},
 	{DesktopConfigField{Path: "dm.reply_scheme", Label: "Reply scheme", Group: "DM Policy", Type: "enum", Default: "auto", Enum: []string{"auto", "nip17", "nip04"}, Editable: true}, func(c state.ConfigDoc) any { return c.DM.ReplyScheme }},
 	{DesktopConfigField{Path: "control.enforce_user_roles", Label: "Enforce paired user roles", Group: "Runtime", Type: "bool", Default: false, Editable: true}, func(c state.ConfigDoc) any { return c.Control.EnforceUserRoles }},
 	{DesktopConfigField{Path: "storage.encrypt", Label: "Encrypt state", Group: "Runtime", Type: "bool", Default: true, Editable: true}, func(c state.ConfigDoc) any { return c.StorageEncryptEnabled() }},
+}
+
+func talkDesktopString(cfg state.ConfigDoc, key string) string {
+	raw, _ := cfg.Extra["talk"].(map[string]any)
+	s, _ := raw[key].(string)
+	return strings.TrimSpace(s)
 }
 
 func desktopConfigPathManaged(cfg state.ConfigDoc, path string) bool {
@@ -104,6 +121,21 @@ func ApplyDesktopConfigChanges(cfg state.ConfigDoc, changes []ConfigDesktopChang
 		if json.Unmarshal(change.Value, &value) != nil || !validDesktopConfigValue(field, value) {
 			return cfg, fmt.Errorf("invalid value for desktop config field %s", field.Path)
 		}
+		if key, ok := strings.CutPrefix(field.Path, "talk."); ok {
+			extra := maps.Clone(next.Extra)
+			if extra == nil {
+				extra = map[string]any{}
+			}
+			old, _ := extra["talk"].(map[string]any)
+			talk := maps.Clone(old)
+			if talk == nil {
+				talk = map[string]any{}
+			}
+			talk[key] = value
+			extra["talk"] = talk
+			next.Extra = extra
+			continue
+		}
 		var err error
 		next, err = ApplyConfigSet(next, field.Path, value)
 		if err != nil {
@@ -115,6 +147,9 @@ func ApplyDesktopConfigChanges(cfg state.ConfigDoc, changes []ConfigDesktopChang
 
 func validDesktopConfigValue(field desktopConfigField, value any) bool {
 	switch field.Type {
+	case "number":
+		n, ok := value.(float64)
+		return ok && n >= 0 && n <= 1
 	case "bool":
 		_, ok := value.(bool)
 		return ok
