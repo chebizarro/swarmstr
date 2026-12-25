@@ -42,6 +42,31 @@
         "providerCheck": {"$ref": "#/$defs/SetupProviderCheck"}
       }
     },
+    "DiagnosticsDoctorParams": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "DiagnosticsDoctorResult": {
+      "type": "object",
+      "required": ["checks"],
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["id", "status", "message"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "maxLength": 64},
+              "status": {"enum": ["pass", "warn", "fail", "unavailable"]},
+              "message": {"type": "string", "maxLength": 256}
+            }
+          }
+        }
+      }
+    },
     "OperatorInput": {
       "type": "object",
       "properties": {

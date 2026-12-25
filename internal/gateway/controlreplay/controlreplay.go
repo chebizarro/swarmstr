@@ -20,6 +20,9 @@ func MethodPolicy(method string) Policy {
 		// Secret responses (including env-kind values) must never enter the
 		// durable control-response replay cache.
 		return None
+	case "diagnostics.doctor":
+		// This method is a fresh gateway-only observation, never a replay.
+		return None
 	case "supportedmethods",
 		"health",
 		"doctor.memory.status",

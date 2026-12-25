@@ -158,6 +158,7 @@ var exactMethodScopes = map[string]string{
 	MethodSessionsSteerTarget:          protocol.MethodScopeOperatorWrite,
 	MethodSessionsSteerActive:          protocol.MethodScopeOperatorWrite,
 	MethodDiagnosticsCapabilities:      protocol.MethodScopeOperatorRead,
+	MethodDiagnosticsDoctor:            protocol.MethodScopeOperatorAdmin,
 	MethodHealth:                       protocol.MethodScopeOperatorRead,
 	// setup.* performs its own fail-closed local-WS setup-token admission. Read
 	// scope lets a pre-identity WebSocket reach that stronger bootstrap gate.

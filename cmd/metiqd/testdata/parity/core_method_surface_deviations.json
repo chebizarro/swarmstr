@@ -30,6 +30,7 @@
     "channels.send",
     "config.put",
     "device.pair.code",
+    "diagnostics.doctor",
     "doctor.memory.backfillDreamDiary",
     "doctor.memory.dedupeDreamDiary",
     "doctor.memory.dreamDiary",

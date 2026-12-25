@@ -409,6 +409,7 @@ var adminDispatchRegistry = []struct {
 	{AdminDispatchSystem, []string{
 		MethodSupportedMethods,
 		MethodDiagnosticsCapabilities,
+		MethodDiagnosticsDoctor,
 		MethodSessionReactionsList, MethodSessionReactionsSet,
 		MethodChatSteerNow, MethodChatPendingInputsOwn, MethodChatPendingInputsDismiss, MethodSessionsSteerTarget, MethodSessionsSteerActive,
 		MethodHealth,
