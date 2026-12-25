@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"metiq/internal/catalog"
 	"metiq/internal/store/state"
 )
 
@@ -73,6 +74,16 @@ func scoreSkillMatch(query string, resolved *ResolvedSkill) int {
 	return score
 }
 
+// CatalogInstallRevision binds a search result to the exact dependency choice
+// and its source. It does not grant installation authority.
+func CatalogInstallRevision(skill *Skill, spec InstallSpec) string {
+	return catalog.Revision("skill:"+skill.SkillKey, struct {
+		Path       string
+		Provenance InstallRecord
+		Spec       InstallSpec
+	}{skill.FilePath, skill.Provenance, spec})
+}
+
 // SearchSkills ranks the merged catalog against a substring query, returning the
 // top matches up to limit (results:[{score,slug,displayName,summary,...}]).
 func SearchSkills(cfg state.ConfigDoc, agentID, query string, limit int) (map[string]any, error) {
@@ -113,7 +124,16 @@ func SearchSkills(cfg state.ConfigDoc, agentID, query string, limit int) (map[st
 	results := make([]map[string]any, 0, len(matches))
 	for _, m := range matches {
 		resolved := m.resolved
+		options := make([]map[string]string, 0)
+		if !resolved.Disabled && !resolved.BlockedByAllowlist && len(resolved.Missing.OS) == 0 {
+			for _, spec := range resolved.Skill.InstallSpecs() {
+				if revision := CatalogInstallRevision(resolved.Skill, spec); spec.ID != "" && revision != "" {
+					options = append(options, map[string]string{"id": spec.ID, "label": spec.Label, "catalogRevision": revision})
+				}
+			}
+		}
 		results = append(results, map[string]any{
+			"install":     options,
 			"score":       m.score,
 			"slug":        m.key,
 			"skillKey":    m.key,

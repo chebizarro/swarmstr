@@ -82,6 +82,7 @@ internal static class DesktopContract
         internal const string Feature_operator_input = "operator-input";
         internal const string Feature_plan_read = "plan-read";
         internal const string Feature_plugin_approvals = "plugin-approvals";
+        internal const string Feature_plugin_catalog_install = "plugin-catalog-install";
         internal const string Feature_plugins_edit = "plugins-edit";
         internal const string Feature_plugins_read = "plugins-read";
         internal const string Feature_profiles = "profiles";
@@ -102,6 +103,7 @@ internal static class DesktopContract
         internal const string Feature_session_files_reveal = "session-files-reveal";
         internal const string Feature_session_touched_files = "session-touched-files";
         internal const string Feature_sessions = "sessions";
+        internal const string Feature_skill_catalog_install = "skill-catalog-install";
         internal const string Feature_skills_edit = "skills-edit";
         internal const string Feature_skills_read = "skills-read";
         internal const string Feature_skills_upload = "skills-upload";
@@ -874,6 +876,9 @@ internal static class DesktopContract
         [Feature.Feature_plugin_approvals] = new(Route.Route_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w65.3",
             List(Method.Method_events_subscribe, Method.Method_plugin_approval_list, Method.Method_plugin_approval_resolve), List(Event.Event_plugin_approval_requested, Event.Event_plugin_approval_resolved), List("operator.admin", "operator.read"),
             NoExceptions),
+        [Feature.Feature_plugin_catalog_install] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73c1",
+            List(Method.Method_plugins_install, Method.Method_plugins_search), List(), List("operator.admin", "operator.read"),
+            NoExceptions),
         [Feature.Feature_plugins_edit] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
             List(Method.Method_plugins_install, Method.Method_plugins_refresh, Method.Method_plugins_setEnabled, Method.Method_plugins_uninstall, Method.Method_plugins_update), List(), List("operator.admin"),
             NoExceptions),
@@ -933,6 +938,9 @@ internal static class DesktopContract
             NoExceptions),
         [Feature.Feature_sessions] = new(Route.Route_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
             List(Method.Method_sessions_list), List(Event.Event_sessions_changed), List("operator.read"),
+            NoExceptions),
+        [Feature.Feature_skill_catalog_install] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73c1",
+            List(Method.Method_skills_install, Method.Method_skills_search), List(), List("operator.admin", "operator.read"),
             NoExceptions),
         [Feature.Feature_skills_edit] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
             List(Method.Method_skills_install, Method.Method_skills_update), List(), List("operator.admin"),

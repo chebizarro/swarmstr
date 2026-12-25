@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 
+	"metiq/internal/catalog"
 	"metiq/internal/gateway/methods"
 	pluginapprovalpkg "metiq/internal/gateway/pluginapproval"
 	gatewayws "metiq/internal/gateway/ws"
@@ -280,6 +281,12 @@ func (h controlRPCHandler) handlePluginSurfaceRPC(ctx context.Context, in nostru
 			}
 			rec := item.rec
 			rec["score"] = item.score
+			id := stringField(rec, "id")
+			if record := configuredCatalogInstall(cfg, id); record != nil {
+				if revision := catalog.Revision("plugin:"+id, record); revision != "" {
+					rec["catalogId"], rec["catalogRevision"] = id, revision
+				}
+			}
 			results = append(results, rec)
 		}
 		return nostruntime.ControlRPCResult{Result: map[string]any{

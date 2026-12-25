@@ -71,6 +71,7 @@ public enum DesktopContract {
         case feature_operator_input = "operator-input"
         case feature_plan_read = "plan-read"
         case feature_plugin_approvals = "plugin-approvals"
+        case feature_plugin_catalog_install = "plugin-catalog-install"
         case feature_plugins_edit = "plugins-edit"
         case feature_plugins_read = "plugins-read"
         case feature_profiles = "profiles"
@@ -91,6 +92,7 @@ public enum DesktopContract {
         case feature_session_files_reveal = "session-files-reveal"
         case feature_session_touched_files = "session-touched-files"
         case feature_sessions = "sessions"
+        case feature_skill_catalog_install = "skill-catalog-install"
         case feature_skills_edit = "skills-edit"
         case feature_skills_read = "skills-read"
         case feature_skills_upload = "skills-upload"
@@ -862,6 +864,9 @@ public enum DesktopContract {
         .feature_plugin_approvals: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w65.3",
             methods: [.method_events_subscribe, .method_plugin_approval_list, .method_plugin_approval_resolve, ], events: [.event_plugin_approval_requested, .event_plugin_approval_resolved, ], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
+        .feature_plugin_catalog_install: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73c1",
+            methods: [.method_plugins_install, .method_plugins_search, ], events: [], allScopes: ["operator.admin", "operator.read", ],
+            platformExceptions: [:]),
         .feature_plugins_edit: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73",
             methods: [.method_plugins_install, .method_plugins_refresh, .method_plugins_setEnabled, .method_plugins_uninstall, .method_plugins_update, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
@@ -921,6 +926,9 @@ public enum DesktopContract {
             platformExceptions: [:]),
         .feature_sessions: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "baseline", minimumDaemonBuild: "v0.1.0-alpha.11",
             methods: [.method_sessions_list, ], events: [.event_sessions_changed, ], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
+        .feature_skill_catalog_install: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73c1",
+            methods: [.method_skills_install, .method_skills_search, ], events: [], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
         .feature_skills_edit: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73",
             methods: [.method_skills_install, .method_skills_update, ], events: [], allScopes: ["operator.admin", ],

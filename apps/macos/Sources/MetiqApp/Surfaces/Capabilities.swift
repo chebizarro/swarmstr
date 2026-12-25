@@ -83,6 +83,9 @@ struct CapabilitiesSurface: View {
     @State private var running = false
     @State private var visible = false
     @State private var feedback = ""
+    @State private var pluginQuery = ""
+    @State private var skillQuery = ""
+    @State private var catalogResults: [Bool: CatalogResults] = [:]
     @State private var pluginID = ""
     @State private var pluginPath = ""
     @State private var pluginGit = false
@@ -95,6 +98,11 @@ struct CapabilitiesSurface: View {
     @State private var mcpEndpoint = ""
     @State private var pending: Action?
     @State private var denied: Set<DesktopContract.Method> = []
+
+    private struct CatalogResults {
+        let fence: DaemonContext.Fence
+        let rows: [JSONValue]
+    }
 
     private struct Action {
         let title: String
@@ -152,6 +160,7 @@ struct CapabilitiesSurface: View {
                     }
                 }
             }
+            catalog(skills: false)
             TextField("Plugin ID", text: $pluginID).disabled(!allows(.feature_plugins_edit, .method_plugins_install))
             Picker("Source", selection: $pluginGit) {
                 Text("Path on Daemon").tag(false)
@@ -209,12 +218,64 @@ struct CapabilitiesSurface: View {
                     }
                 }
             }
+            catalog(skills: true)
             TextField("Archive slug", text: $slug).disabled(!allows(.feature_skills_upload, .method_skills_upload_begin))
             Button("Upload Skill Archive…") {
                 uploadFence = context.fence
                 uploadSlug = wireTrim(slug)
                 choosingArchive = true
             }.disabled(!allows(.feature_skills_upload, .method_skills_upload_begin) || wireTrim(slug).isEmpty)
+        }
+    }
+
+    @ViewBuilder private func catalog(skills: Bool) -> some View {
+        let feature: DesktopContract.Feature = skills ? .feature_skills_read : .feature_plugins_read
+        let method: DesktopContract.Method = skills ? .method_skills_search : .method_plugins_search
+        TextField(skills ? "Search skills" : "Search plugins", text: skills ? $skillQuery : $pluginQuery)
+            .disabled(!allows(feature, method))
+        Button(skills ? "Search Skills" : "Search Plugins") {
+            guard let fence = context.fence, allows(feature, method) else { return }
+            let query = wireTrim(skills ? skillQuery : pluginQuery)
+            catalogResults[skills] = nil
+            feedback = ""
+            running = true
+            context.launch {
+                defer { running = false }
+                do {
+                    let reply = try await context.surfaceCall(.init(feature, method),
+                        params: ["query": .string(query), "limit": .integer(20)], fence: fence)
+                    guard visible, context.fence == fence else { return }
+                    catalogResults[skills] = .init(fence: fence, rows: try CapabilityData.list(reply, "results"))
+                } catch {
+                    guard visible, context.fence == fence else { return }
+                    if (error as? GatewayFailure) == .permissionDenied { denied.insert(method) }
+                    feedback = errorText(error)
+                }
+            }
+        }.disabled(!allows(feature, method))
+        if let results = catalogResults[skills], context.fence == results.fence {
+            if results.rows.isEmpty { Text("No catalog matches") }
+            ForEach(Array(results.rows.enumerated()), id: \.offset) { _, row in
+                if let id = row[skills ? "skillKey" : "id"]?.string, !id.isEmpty {
+                    LabeledContent(row[skills ? "displayName" : "name"]?.string ?? id,
+                                   value: row["description"]?.string ?? "")
+                    if !skills, row["catalogId"]?.string == id,
+                       let revision = row["catalogRevision"]?.string, !revision.isEmpty {
+                        button("Install Plugin…", .feature_plugin_catalog_install, .method_plugins_install,
+                               ["catalog_id": .string(id), "catalog_revision": .string(revision)], warning: "Install \(id) from the daemon's configured catalog source?")
+                    } else if skills {
+                        ForEach(Array((row["install"]?.array ?? []).enumerated()), id: \.offset) { _, option in
+                            if let installID = option["id"]?.string, !installID.isEmpty,
+                               let revision = option["catalogRevision"]?.string, !revision.isEmpty {
+                                let label = option["label"]?.string ?? installID
+                                button("Install Dependency…", .feature_skill_catalog_install, .method_skills_install,
+                                       ["skill_key": .string(id), "install_id": .string(installID), "catalog_revision": .string(revision)],
+                                       warning: "Run the daemon's dependency installer \(label) for \(id)?")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

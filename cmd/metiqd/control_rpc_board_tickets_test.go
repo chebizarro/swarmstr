@@ -290,6 +290,34 @@ func TestBoardPluginBindingUngrantedFailsClosed(t *testing.T) {
 	}
 }
 
+func TestBoardPluginGrantDoesNotFollowDescriptorAcrossWidgets(t *testing.T) {
+	h, dispatch := newBoardPluginSurfaceHandler(t)
+	granted := mintGrantedTicket(t, h, "granted-chart", `{"tools":["dash.stats","dash.refresh"]}`)
+	other := mintGrantedTicket(t, h, "other-chart", `{"tools":["health"]}`)
+	for _, call := range []struct{ method, key, id string }{
+		{methods.MethodBoardDataRead, "bindingId", "dash.stats"},
+		{methods.MethodBoardAction, "action", "dash.refresh"},
+	} {
+		params := func(ticket string) string {
+			return `{"ticket":"` + ticket + `","` + call.key + `":"` + call.id + `"}`
+		}
+		if _, err := workspaceSurfaceCall(t, h, call.method, params(granted)); err != nil {
+			t.Fatalf("granted %s: %v", call.method, err)
+		}
+		if _, err := workspaceSurfaceCall(t, h, call.method, params(other)); err == nil || !strings.Contains(err.Error(), "not granted") {
+			t.Fatalf("other widget %s: want not granted, got %v", call.method, err)
+		}
+	}
+	if len(dispatch.calls) != 2 {
+		t.Fatalf("want only the two granted dispatches, got %#v", dispatch.calls)
+	}
+	for _, call := range dispatch.calls {
+		if call.meta["widget"] != "granted-chart" {
+			t.Fatalf("dispatch lost its widget binding: %#v", call.meta)
+		}
+	}
+}
+
 // TestBoardPluginUnknownIDFailsClosed proves that even a GRANTED id that no
 // plugin declares never dispatches (registry fails closed).
 func TestBoardPluginUnknownIDFailsClosed(t *testing.T) {

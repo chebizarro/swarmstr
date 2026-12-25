@@ -35,7 +35,7 @@ func pluginTestConfig() state.ConfigDoc {
 					"disabled-plug": map[string]any{"enabled": false},
 				},
 				"installs": map[string]any{
-					"weather":        map[string]any{"source": "npm", "installPath": "/x/weather", "version": "1.2.3"},
+					"weather":        map[string]any{"source": "npm", "spec": "weather@1.2.3", "installPath": "/x/weather", "version": "1.2.3"},
 					"orphan-install": map[string]any{"source": "git"},
 				},
 			},
@@ -103,6 +103,9 @@ func TestPluginsListAndSearchHandlers(t *testing.T) {
 	}
 	if _, ok := results[0]["score"]; !ok {
 		t.Fatalf("search result missing score: %+v", results[0])
+	}
+	if results[0]["catalogId"] != "weather" || configuredCatalogInstall(cfg, "orphan-install") != nil {
+		t.Fatalf("wrong catalog install eligibility: %+v", results[0])
 	}
 }
 

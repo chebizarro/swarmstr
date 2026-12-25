@@ -6,11 +6,17 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.Web.WebView2.Core;
 
 namespace Metiq.App;
 
 internal static class WebComponentEngineChecks
 {
+    private const string BoardFramePath = "/__metiq__/board/session/widget/index.html?bt=fixture";
+    private const string BoardFrameHeaders = "Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: " +
+        "default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; webrtc 'block'; " +
+        "frame-src 'none'; sandbox allow-scripts\r\n";
+
     internal static async Task RunAsync(string result, string traces)
     {
         var root = new Grid();
@@ -33,15 +39,24 @@ internal static class WebComponentEngineChecks
                 await using var host = await RequireHost("<title>locked</title>");
                 var view = Attach(host);
                 var core = view.CoreWebView2;
-                var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                string original = core.Source;
+                if (!original.EndsWith(".metiq.invalid/index", StringComparison.Ordinal))
+                    throw new InvalidOperationException($"Unexpected starting document: {original}");
+                ulong? rejected = null;
+                var completed = new TaskCompletionSource<CoreWebView2NavigationCompletedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
                 core.NavigationStarting += (_, e) =>
                 {
-                    if (e.Uri == "https://invalid.example/" && e.Cancel) blocked.TrySetResult();
+                    if (e.Uri == "https://invalid.example/" && e.Cancel) rejected = e.NavigationId;
+                };
+                core.NavigationCompleted += (_, e) =>
+                {
+                    if (e.NavigationId == rejected) completed.TrySetResult(e);
                 };
                 await core.ExecuteScriptAsync("location.assign('https://invalid.example/')");
-                await blocked.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                if (!core.Source.EndsWith(".metiq.invalid/index", StringComparison.Ordinal))
-                    throw new InvalidOperationException("Document navigated away");
+                var outcome = await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                if (outcome.IsSuccess || outcome.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled ||
+                    core.Source != original || await core.ExecuteScriptAsync("document.title") != "\"locked\"")
+                    throw new InvalidOperationException($"Unexpected navigation result: {outcome.WebErrorStatus}, source {core.Source}");
             });
             await Check("WebComponentNetworkDeniedByDefault", async () =>
             {
@@ -79,55 +94,97 @@ internal static class WebComponentEngineChecks
                 if (!await completed.Task.WaitAsync(TimeSpan.FromSeconds(10)) || denied.Requests != 0 || granted.Requests != 2)
                     throw new InvalidOperationException($"Unexpected HTTP fixture traffic: {denied.Requests}/{granted.Requests}");
             });
-            await Check("McpAppCannotStartTcpTurn", async () =>
+            await Check("BoardScriptedHostNetworkDenied", async () =>
             {
-                using var tcp = new TcpListener(IPAddress.Loopback, 0);
-                tcp.Start();
-                int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-                string fixture = $$"""
-                    <title>checking RTC</title><script>
-                    try {
-                        const pc = new RTCPeerConnection({iceTransportPolicy:'relay', iceServers:[{
-                            urls:'turn:127.0.0.1:{{port}}?transport=tcp', username:'fixture', credential:'fixture'
-                        }]});
-                        pc.createDataChannel('fixture');
-                        pc.setLocalDescription();
-                        document.title='rtc:enabled';
-                    } catch {
-                        const names=['RTCPeerConnection','webkitRTCPeerConnection'];
-                        document.title=names.every(n => typeof globalThis[n] === 'undefined' &&
-                            Object.getOwnPropertyDescriptor(globalThis,n)?.configurable === false) ? 'rtc:blocked' : 'rtc:unverified';
-                    }
+                await using var denied = new HTTPFixture();
+                string rendered = $$"""
+                    <title>Checking board isolation</title><script>
+                    const rtcDisabled = ['RTCPeerConnection','webkitRTCPeerConnection'].every(name => {
+                        const property = Object.getOwnPropertyDescriptor(globalThis, name);
+                        return typeof globalThis[name] === 'undefined' &&
+                            property?.configurable === false && property.writable === false;
+                    });
+                    const target = '{{denied.Origin}}fixture';
+                    const xhr = new Promise(done => {
+                        const request = new XMLHttpRequest();
+                        request.onerror = () => done(false); request.onload = () => done(true);
+                        request.open('GET', target); request.send();
+                    });
+                    const ws = new Promise(done => {
+                        try {
+                            const socket = new WebSocket(target.replace('http:', 'ws:'));
+                            socket.onerror = () => done(false);
+                            socket.onopen = () => { socket.close(); done(true); };
+                        } catch { done(false); }
+                    });
+                    Promise.all([fetch(target).then(() => true, () => false), xhr, ws]).then(results => {
+                        document.title = 'board:' + [rtcDisabled, ...results].join(',');
+                    });
                     </script>
                     """;
-                var host = await RequireHost(fixture, lockRtc: true);
-                var view = Attach(host);
-                var core = view.CoreWebView2;
-                using var browser = Process.GetProcessById(checked((int)core.BrowserProcessId));
-                string folder = host.UserDataFolder ?? throw new InvalidOperationException("No owned UDF");
-                // Open a process handle before closing so process identity cannot
-                // be confused with a recycled PID.
-                _ = browser.Handle;
-                string? result = null;
+                await using var frame = new HTTPFixture(rendered, BoardFrameHeaders);
+                await using var host = await WebComponentHost.MakeBoardAsync(new Uri(frame.Origin, BoardFramePath), [],
+                    _ => true, _ => Task.FromResult<JsonElement?>(null)) ?? throw new InvalidOperationException("Board unavailable");
+                var core = Attach(host).CoreWebView2;
+                var completed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Observe()
+                {
+                    if (core.DocumentTitle.StartsWith("board:", StringComparison.Ordinal)) completed.TrySetResult(core.DocumentTitle);
+                }
+                core.DocumentTitleChanged += (_, _) => Observe();
+                Observe();
+                if (await completed.Task.WaitAsync(TimeSpan.FromSeconds(10)) != "board:true,false,false,false" ||
+                    frame.Requests != 1 || denied.Requests != 0)
+                    throw new InvalidOperationException($"Board isolation failed: {core.DocumentTitle}; requests: {frame.Requests}/{denied.Requests}");
+            });
+            await Check("McpAppCannotStartTcpTurn", () =>
+                CheckTcpTurn(html => RequireHost(html, lockRtc: true)));
+            await Check("BoardScriptedHostCannotStartTcpTurn", async () =>
+            {
+                HTTPFixture? frame = null;
                 try
                 {
-                    if (!Directory.Exists(folder)) throw new InvalidOperationException("UDF was not created");
-                    result = await core.ExecuteScriptAsync("document.title");
-                    if (result != "\"rtc:blocked\"" || tcp.Pending())
-                        throw new InvalidOperationException($"RTC startup was not blocked: {result}");
-                }
-                finally
-                {
-                    root.Children.Remove(view);
-                    try { await host.DisposeAsync(); }
-                    catch (TimeoutException ex)
+                    await CheckTcpTurn(async html =>
                     {
-                        throw new InvalidOperationException($"BrowserProcessExited missing: pid={browser.Id}, " +
-                            $"osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, documentTitle={result}", ex);
-                    }
+                        frame = new HTTPFixture(html, BoardFrameHeaders);
+                        return await WebComponentHost.MakeBoardAsync(new Uri(frame.Origin, BoardFramePath), [],
+                            _ => true, _ => Task.FromResult<JsonElement?>(null))
+                            ?? throw new InvalidOperationException("Board unavailable");
+                    });
+                    if (frame?.Requests != 1) throw new InvalidOperationException($"Unexpected board loads: {frame?.Requests}");
                 }
-                if (!browser.HasExited || Directory.Exists(folder) || tcp.Pending())
-                    throw new InvalidOperationException($"Unexpected teardown: osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, tcpPending={tcp.Pending()}");
+                finally { if (frame is not null) await frame.DisposeAsync(); }
+            });
+            await Check("McpAppReadOnlyViewCannotCallTool", async () =>
+            {
+                string html = File.ReadAllText(Path.Combine(traces, "mcp-read-only.html"));
+                var payload = JsonSerializer.SerializeToElement(new
+                {
+                    messageSupported = false, updateModelContextSupported = false,
+                    toolResultPayload = new { structuredContent = new { result = "clock" } }
+                });
+                List<string> methods = [];
+                var dispatch = McpApps.CreateBridge(payload, "session", "view", () => true, (_, _) => true,
+                    (_, method, args) =>
+                    {
+                        methods.Add(method);
+                        if (method != "mcp.app.readResource" || !Equals(args["sessionKey"], "session") ||
+                            !Equals(args["viewId"], "view") || ((JsonElement)args["uri"]).GetString() != "ui://clock/view")
+                            throw new InvalidOperationException($"Unexpected read-only RPC: {method}");
+                        return Task.FromResult(JsonSerializer.SerializeToElement(new { contents = Array.Empty<object>() }));
+                    });
+                await using var host = await RequireHost(html, dispatch: dispatch, lockRtc: true);
+                var core = Attach(host).CoreWebView2;
+                var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Observe()
+                {
+                    if (core.DocumentTitle == "WebComponent:read-only verified") completed.TrySetResult();
+                }
+                core.DocumentTitleChanged += (_, _) => Observe();
+                Observe();
+                await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                if (!methods.SequenceEqual(["mcp.app.readResource"]))
+                    throw new InvalidOperationException($"Unexpected RPCs: {string.Join(", ", methods)}");
             });
             await Check("WebBridgeRejectsUnknownVerb", async () =>
             {
@@ -168,6 +225,65 @@ internal static class WebComponentEngineChecks
             Application.Current.Exit();
         }
 
+        async Task CheckTcpTurn(Func<string, Task<WebComponentHost>> createHost)
+        {
+            using var tcp = new TcpListener(IPAddress.Loopback, 0);
+            tcp.Start();
+            int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+            string fixture = $$"""
+                <title>checking RTC</title><script>
+                try {
+                    const pc = new RTCPeerConnection({iceTransportPolicy:'relay', iceServers:[{
+                        urls:'turn:127.0.0.1:{{port}}?transport=tcp', username:'fixture', credential:'fixture'
+                    }]});
+                    pc.createDataChannel('fixture');
+                    pc.setLocalDescription();
+                    document.title='rtc:enabled';
+                } catch {
+                    const names=['RTCPeerConnection','webkitRTCPeerConnection'];
+                    document.title=names.every(n => typeof globalThis[n] === 'undefined' &&
+                        Object.getOwnPropertyDescriptor(globalThis,n)?.configurable === false) ? 'rtc:blocked' : 'rtc:unverified';
+                }
+                </script>
+                """;
+            var host = await createHost(fixture);
+            var view = Attach(host);
+            var core = view.CoreWebView2;
+            using var browser = Process.GetProcessById(checked((int)core.BrowserProcessId));
+            string folder = host.UserDataFolder ?? throw new InvalidOperationException("No owned UDF");
+            // Open a process handle before closing so process identity cannot
+            // be confused with a recycled PID.
+            _ = browser.Handle;
+            string? result = null;
+            try
+            {
+                if (!Directory.Exists(folder)) throw new InvalidOperationException("UDF was not created");
+                var finished = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Observe()
+                {
+                    if (core.DocumentTitle.StartsWith("rtc:", StringComparison.Ordinal))
+                        finished.TrySetResult(core.DocumentTitle);
+                }
+                core.DocumentTitleChanged += (_, _) => Observe();
+                Observe();
+                result = await finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                if (result != "rtc:blocked" || tcp.Pending())
+                    throw new InvalidOperationException($"RTC startup was not blocked: {result}");
+            }
+            finally
+            {
+                root.Children.Remove(view);
+                try { await host.DisposeAsync(); }
+                catch (TimeoutException ex)
+                {
+                    throw new InvalidOperationException($"BrowserProcessExited missing: pid={browser.Id}, " +
+                        $"osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, documentTitle={result}", ex);
+                }
+            }
+            if (!browser.HasExited || Directory.Exists(folder) || tcp.Pending())
+                throw new InvalidOperationException($"Unexpected teardown: osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, tcpPending={tcp.Pending()}");
+        }
+
         async Task Check(string name, Func<Task> check)
         {
             try { await check(); rows.Add("PASS " + name); }
@@ -205,10 +321,17 @@ internal static class WebComponentEngineChecks
         private readonly TcpListener listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource stop = new();
         private readonly Task server;
+        private readonly byte[] response;
         private int requests;
         internal int Requests => Volatile.Read(ref requests);
         internal Uri Origin => new($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/");
-        internal HTTPFixture() { listener.Start(); server = ServeAsync(); }
+        internal HTTPFixture(string body = "ok", string headers = "Access-Control-Allow-Origin: *\r\n")
+        {
+            var payload = Encoding.UTF8.GetBytes(body);
+            response = [.. Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {payload.Length}\r\n{headers}Connection: close\r\n\r\n"), .. payload];
+            listener.Start();
+            server = ServeAsync();
+        }
         private async Task ServeAsync()
         {
             try
@@ -220,8 +343,7 @@ internal static class WebComponentEngineChecks
                     var input = new byte[8192];
                     if (await stream.ReadAsync(input, stop.Token).ConfigureAwait(false) == 0) continue;
                     Interlocked.Increment(ref requests);
-                    await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n" +
-                        "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\nok"), stop.Token).ConfigureAwait(false);
+                    await stream.WriteAsync(response, stop.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }

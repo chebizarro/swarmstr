@@ -314,6 +314,7 @@
 #define METIQ_DESKTOP_FEATURE_operator_input "operator-input"
 #define METIQ_DESKTOP_FEATURE_plan_read "plan-read"
 #define METIQ_DESKTOP_FEATURE_plugin_approvals "plugin-approvals"
+#define METIQ_DESKTOP_FEATURE_plugin_catalog_install "plugin-catalog-install"
 #define METIQ_DESKTOP_FEATURE_plugins_edit "plugins-edit"
 #define METIQ_DESKTOP_FEATURE_plugins_read "plugins-read"
 #define METIQ_DESKTOP_FEATURE_profiles "profiles"
@@ -334,6 +335,7 @@
 #define METIQ_DESKTOP_FEATURE_session_files_reveal "session-files-reveal"
 #define METIQ_DESKTOP_FEATURE_session_touched_files "session-touched-files"
 #define METIQ_DESKTOP_FEATURE_sessions "sessions"
+#define METIQ_DESKTOP_FEATURE_skill_catalog_install "skill-catalog-install"
 #define METIQ_DESKTOP_FEATURE_skills_edit "skills-edit"
 #define METIQ_DESKTOP_FEATURE_skills_read "skills-read"
 #define METIQ_DESKTOP_FEATURE_skills_upload "skills-upload"
@@ -986,6 +988,11 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_plugin_approval_requested, METIQ_DESKTOP_EVENT_plugin_approval_resolved, NULL },
       (const char *const[]){ "operator.admin", "operator.read", NULL },
       NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_plugin_catalog_install, METIQ_DESKTOP_ROUTE_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73c1",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_plugins_install, METIQ_DESKTOP_METHOD_plugins_search, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.admin", "operator.read", NULL },
+      NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_plugins_edit, METIQ_DESKTOP_ROUTE_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
       (const char *const[]){ METIQ_DESKTOP_METHOD_plugins_install, METIQ_DESKTOP_METHOD_plugins_refresh, METIQ_DESKTOP_METHOD_plugins_setEnabled, METIQ_DESKTOP_METHOD_plugins_uninstall, METIQ_DESKTOP_METHOD_plugins_update, NULL },
       (const char *const[]){ NULL },
@@ -1085,6 +1092,11 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_METHOD_sessions_list, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_sessions_changed, NULL },
       (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_skill_catalog_install, METIQ_DESKTOP_ROUTE_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73c1",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_skills_install, METIQ_DESKTOP_METHOD_skills_search, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.admin", "operator.read", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_skills_edit, METIQ_DESKTOP_ROUTE_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
       (const char *const[]){ METIQ_DESKTOP_METHOD_skills_install, METIQ_DESKTOP_METHOD_skills_update, NULL },

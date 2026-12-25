@@ -70,6 +70,71 @@ internal sealed class McpApps(DaemonContext? context, IOperatorConnection? conne
         if (closing is not null) await closing.DisposeAsync();
     }
 
+    internal static Func<WebComponentBridge.Request, Task<JsonElement?>> CreateBridge(JsonElement loaded,
+        string sessionKey, string viewId, Func<bool> Current, Func<string, string, bool> Allowed,
+        Func<string, string, Dictionary<string, object>, Task<JsonElement>> call)
+    {
+        int phase = 0;
+        bool canCall = At(loaded, "messageSupported").ValueKind == JsonValueKind.True;
+        bool canUpdate = At(loaded, "updateModelContextSupported").ValueKind == JsonValueKind.True;
+        return async request =>
+        {
+            JsonElement Ok(object result) => JsonSerializer.SerializeToElement(new { jsonrpc = "2.0", id = request.Id, result });
+            JsonElement? Fail(string message) => request.Id.ValueKind == JsonValueKind.Undefined ? null :
+                JsonSerializer.SerializeToElement(new { jsonrpc = "2.0", id = request.Id, error = new { code = -32000, message } });
+            if (!Current()) return Fail("View is unavailable or expired");
+            switch (request.Verb)
+            {
+                case WebComponentBridge.Verb.Initialize:
+                    if (phase != 0 || request.Params.Text("protocolVersion") != "2026-01-26") return Fail("Unsupported MCP Apps initialization");
+                    phase = 1;
+                    var hostCapabilities = new Dictionary<string, object> { ["serverResources"] = new {} };
+                    if (canCall && Allowed(Interactive, DesktopContract.Method.Method_mcp_app_callTool)) hostCapabilities["serverTools"] = new {};
+                    if (canUpdate && Allowed(Interactive, DesktopContract.Method.Method_mcp_app_updateModelContext)) hostCapabilities["updateModelContext"] = new {};
+                    return Ok(new { protocolVersion = "2026-01-26", hostInfo = new { name = "Metiq", version = "1.0.0" }, hostCapabilities, hostContext = new {} });
+                case WebComponentBridge.Verb.Initialized:
+                    if (phase != 1) return null;
+                    phase = 2;
+                    var input = At(loaded, "toolInput");
+                    var result = At(loaded, "toolResultPayload");
+                    return JsonSerializer.SerializeToElement(new object[] {
+                        new { jsonrpc = "2.0", method = "ui/notifications/tool-input", @params = new { arguments = input.ValueKind == JsonValueKind.Object ? input : JsonSerializer.SerializeToElement(new {}) } },
+                        new { jsonrpc = "2.0", method = "ui/notifications/tool-result", @params = result.ValueKind == JsonValueKind.Object ? result : JsonSerializer.SerializeToElement(new { content = new[] { new { type = "text", text = loaded.Text("toolResult") ?? "" } }, isError = false }) }
+                    });
+            }
+            if (phase != 2) return Fail("MCP App is not initialized");
+            var parameters = new Dictionary<string, object> { ["sessionKey"] = sessionKey, ["viewId"] = viewId };
+            void Add(string target, string source)
+            {
+                var value = At(request.Params, source);
+                if (value.ValueKind != JsonValueKind.Undefined) parameters[target] = value;
+            }
+            string? method = request.Verb switch
+            {
+                WebComponentBridge.Verb.ListTools => DesktopContract.Method.Method_mcp_app_listTools,
+                WebComponentBridge.Verb.ListResources => DesktopContract.Method.Method_mcp_app_listResources,
+                WebComponentBridge.Verb.ListTemplates => DesktopContract.Method.Method_mcp_app_listResourceTemplates,
+                WebComponentBridge.Verb.ReadResource => DesktopContract.Method.Method_mcp_app_readResource,
+                WebComponentBridge.Verb.CallTool => DesktopContract.Method.Method_mcp_app_callTool,
+                WebComponentBridge.Verb.UpdateContext => DesktopContract.Method.Method_mcp_app_updateModelContext,
+                _ => null
+            };
+            if (method is null) return Fail("Unsupported request");
+            if (request.Verb == WebComponentBridge.Verb.CallTool && !canCall || request.Verb == WebComponentBridge.Verb.UpdateContext && !canUpdate)
+                return Fail("View is read-only");
+            if (!Allowed(request.Feature, method)) return Fail("Permission denied");
+            Add("cursor", "cursor"); Add("uri", "uri"); Add("toolName", "name"); Add("arguments", "arguments");
+            if (At(request.Params, "structuredContent").ValueKind == JsonValueKind.Object) parameters["content"] = request.Params;
+            else Add("content", "content");
+            try
+            {
+                var result = await call(request.Feature, method, parameters);
+                return Current() ? Ok(request.Verb == WebComponentBridge.Verb.UpdateContext ? new {} : result) : null;
+            }
+            catch (GatewayException e) { return Current() ? Fail(Management.ErrorText(e)) : null; }
+        };
+    }
+
     private async Task Open(JsonElement app)
     {
         Task closing = Close("Opening MCP app…");
@@ -87,66 +152,10 @@ internal sealed class McpApps(DaemonContext? context, IOperatorConnection? conne
             expiry = Math.Min(expiry, Expiry(loaded));
             if (!Current() || loaded.Text("html") is not { Length: > 0 } html)
             { if (open == lifetime) await Close("MCP app view unavailable or expired."); return; }
-            int phase = 0;
+            var dispatch = CreateBridge(loaded, sessionKey, viewId, Current, Allowed,
+                (feature, method, parameters) => Capabilities.CallAsync(connection!, feature, method, parameters, token));
             bool canCall = At(loaded, "messageSupported").ValueKind == JsonValueKind.True;
-            bool canUpdate = At(loaded, "updateModelContextSupported").ValueKind == JsonValueKind.True;
-            async Task<JsonElement?> Dispatch(WebComponentBridge.Request request)
-            {
-                JsonElement Ok(object result) => JsonSerializer.SerializeToElement(new { jsonrpc = "2.0", id = request.Id, result });
-                JsonElement? Fail(string message) => request.Id.ValueKind == JsonValueKind.Undefined ? null :
-                    JsonSerializer.SerializeToElement(new { jsonrpc = "2.0", id = request.Id, error = new { code = -32000, message } });
-                if (!Current()) return Fail("View is unavailable or expired");
-                switch (request.Verb)
-                {
-                    case WebComponentBridge.Verb.Initialize:
-                        if (phase != 0 || request.Params.Text("protocolVersion") != "2026-01-26") return Fail("Unsupported MCP Apps initialization");
-                        phase = 1;
-                        var hostCapabilities = new Dictionary<string, object> { ["serverResources"] = new {} };
-                        if (canCall && Allowed(Interactive, DesktopContract.Method.Method_mcp_app_callTool)) hostCapabilities["serverTools"] = new {};
-                        if (canUpdate && Allowed(Interactive, DesktopContract.Method.Method_mcp_app_updateModelContext)) hostCapabilities["updateModelContext"] = new {};
-                        return Ok(new { protocolVersion = "2026-01-26", hostInfo = new { name = "Metiq", version = "1.0.0" }, hostCapabilities, hostContext = new {} });
-                    case WebComponentBridge.Verb.Initialized:
-                        if (phase != 1) return null;
-                        phase = 2;
-                        var input = At(loaded, "toolInput");
-                        var result = At(loaded, "toolResultPayload");
-                        return JsonSerializer.SerializeToElement(new object[] {
-                            new { jsonrpc = "2.0", method = "ui/notifications/tool-input", @params = new { arguments = input.ValueKind == JsonValueKind.Object ? input : JsonSerializer.SerializeToElement(new {}) } },
-                            new { jsonrpc = "2.0", method = "ui/notifications/tool-result", @params = result.ValueKind == JsonValueKind.Object ? result : JsonSerializer.SerializeToElement(new { content = new[] { new { type = "text", text = loaded.Text("toolResult") ?? "" } }, isError = false }) }
-                        });
-                }
-                if (phase != 2) return Fail("MCP App is not initialized");
-                var parameters = new Dictionary<string, object> { ["sessionKey"] = sessionKey, ["viewId"] = viewId };
-                void Add(string target, string source)
-                {
-                    var value = At(request.Params, source);
-                    if (value.ValueKind != JsonValueKind.Undefined) parameters[target] = value;
-                }
-                string? method = request.Verb switch
-                {
-                    WebComponentBridge.Verb.ListTools => DesktopContract.Method.Method_mcp_app_listTools,
-                    WebComponentBridge.Verb.ListResources => DesktopContract.Method.Method_mcp_app_listResources,
-                    WebComponentBridge.Verb.ListTemplates => DesktopContract.Method.Method_mcp_app_listResourceTemplates,
-                    WebComponentBridge.Verb.ReadResource => DesktopContract.Method.Method_mcp_app_readResource,
-                    WebComponentBridge.Verb.CallTool => DesktopContract.Method.Method_mcp_app_callTool,
-                    WebComponentBridge.Verb.UpdateContext => DesktopContract.Method.Method_mcp_app_updateModelContext,
-                    _ => null
-                };
-                if (method is null) return Fail("Unsupported request");
-                if (request.Verb == WebComponentBridge.Verb.CallTool && !canCall || request.Verb == WebComponentBridge.Verb.UpdateContext && !canUpdate)
-                    return Fail("View is read-only");
-                if (!Allowed(request.Feature, method)) return Fail("Permission denied");
-                Add("cursor", "cursor"); Add("uri", "uri"); Add("toolName", "name"); Add("arguments", "arguments");
-                if (At(request.Params, "structuredContent").ValueKind == JsonValueKind.Object) parameters["content"] = request.Params;
-                else Add("content", "content");
-                try
-                {
-                    var result = await Capabilities.CallAsync(connection!, request.Feature, method, parameters, token);
-                    return Current() ? Ok(request.Verb == WebComponentBridge.Verb.UpdateContext ? new {} : result) : null;
-                }
-                catch (GatewayException e) { return Current() ? Fail(Management.ErrorText(e)) : null; }
-            }
-            var created = await WebComponentHost.MakeMcpViewAsync(html, _ => Current(), Dispatch);
+            var created = await WebComponentHost.MakeMcpViewAsync(html, _ => Current(), dispatch);
             if (!Current() || created is null)
             {
                 if (created is not null) await created.DisposeAsync();

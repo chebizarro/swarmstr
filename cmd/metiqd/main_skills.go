@@ -245,7 +245,7 @@ var execCommandContext = exec.CommandContext
 
 // findInstallSpec searches the merged skill catalog for the install spec with the
 // given ID on the named skill.
-func findInstallSpec(cfg state.ConfigDoc, agentID, name, installID string) (*skillspkg.InstallSpec, *skillspkg.ResolvedSkill, bool) {
+func findInstallSpec(cfg state.ConfigDoc, agentID, name, skillKey, installID string) (*skillspkg.InstallSpec, *skillspkg.ResolvedSkill, bool) {
 	nameNorm := strings.ToLower(strings.TrimSpace(name))
 	idNorm := strings.ToLower(strings.TrimSpace(installID))
 
@@ -258,7 +258,12 @@ func findInstallSpec(cfg state.ConfigDoc, agentID, name, installID string) (*ski
 			continue
 		}
 		skillName := strings.ToLower(strings.TrimSpace(resolved.Skill.Manifest.Name))
-		if skillName != nameNorm && strings.ToLower(resolved.Skill.SkillKey) != nameNorm {
+		key := strings.ToLower(resolved.Skill.SkillKey)
+		if skillKey != "" {
+			if key != skillKey {
+				continue
+			}
+		} else if skillName != nameNorm && key != nameNorm {
 			continue
 		}
 		if resolved.Disabled || resolved.BlockedByAllowlist || len(resolved.Missing.OS) != 0 {
@@ -394,7 +399,7 @@ func applySkillInstall(ctx context.Context, docsRepo *state.DocsRepository, conf
 	installPrefs := skillspkg.ResolveInstallPreferences(cfg)
 
 	// Find the install spec in the merged skill catalog.
-	spec, resolved, found := findInstallSpec(cfg, agentID, req.Name, req.InstallID)
+	spec, resolved, found := findInstallSpec(cfg, agentID, req.Name, req.SkillKey, req.InstallID)
 
 	var installResult map[string]any
 	if !found {
@@ -407,6 +412,9 @@ func applySkillInstall(ctx context.Context, docsRepo *state.DocsRepository, conf
 		}
 		return state.ConfigDoc{}, installResult, nil
 	} else {
+		if req.SkillKey != "" && (req.CatalogRevision == "" || req.CatalogRevision != skillspkg.CatalogInstallRevision(resolved.Skill, *spec)) {
+			return state.ConfigDoc{}, nil, fmt.Errorf("skill catalog dependency changed; search again before installing")
+		}
 		// Apply timeout from the request.
 		timeout := time.Duration(req.TimeoutMS) * time.Millisecond
 		installCtx, cancel := context.WithTimeout(ctx, timeout)

@@ -3,6 +3,7 @@
 #ifdef METIQ_HAVE_WEBKIT
 #include <webkit/webkit.h>
 #include <libsoup/soup.h>
+#include "surfaces/capabilities.h"
 
 static void static_title(WebKitWebView *view, GParamSpec *property, gpointer data)
 {
@@ -137,6 +138,97 @@ static void async_component(void)
     g_object_unref(fixture.widget);
 }
 
+typedef struct {
+    const char *html;
+    json_int_t expires;
+    unsigned opens, reads;
+} ReadOnlyPeer;
+
+static void read_only_changed(AppController *controller, AppChange change, const char *detail, gpointer data)
+{
+    (void) detail;
+    if (change == APP_MCP_APPS) mcp_apps_bind(data, controller);
+}
+
+static void read_only_peer(gpointer data, guint64 generation, const char *method,
+    json_t *args, GCancellable *cancel, AppReply reply, gpointer ticket)
+{
+    (void) generation; (void) cancel;
+    ReadOnlyPeer *peer = data;
+    json_t *payload;
+    if (!strcmp(method, "mcp.app.view")) {
+        peer->opens++;
+        payload = json_pack("{s:s,s:I,s:b,s:b,s:{s:{s:s}}}", "html", peer->html, "expiresAtMs", peer->expires,
+            "messageSupported", 0, "updateModelContextSupported", 0,
+            "toolResultPayload", "structuredContent", "result", "clock");
+    } else {
+        g_assert_cmpstr(method, ==, "mcp.app.readResource");
+        g_assert_cmpstr(app_string(args, "uri"), ==, "ui://clock/view");
+        peer->reads++;
+        payload = json_pack("{s:[]}", "contents");
+    }
+    g_assert_cmpstr(app_string(args, "sessionKey"), ==, "session");
+    g_assert_cmpstr(app_string(args, "viewId"), ==, "view");
+    json_auto_t *envelope = json_pack("{s:b,s:o}", "ok", 1, "payload", payload);
+    reply(envelope, NULL, ticket);
+}
+
+static void read_only_component_added(GListModel *children, guint position, guint removed,
+    guint added, gpointer data)
+{
+    (void) removed;
+    ScriptFixture *fixture = data;
+    for (guint i = position; i < position + added; ++i) {
+        g_autoptr(GtkWidget) child = g_list_model_get_item(children, i);
+        GtkWidget *view = gtk_widget_get_first_child(child);
+        if (WEBKIT_IS_WEB_VIEW(view)) scripted_ready(child, fixture);
+    }
+}
+
+static void McpAppReadOnlyViewCannotCallTool(void)
+{
+    g_autofree char *path = g_build_filename(g_getenv("METIQ_WEB_BRIDGE_TRACES"), "mcp-read-only.html", NULL);
+    g_autofree char *html = NULL;
+    g_assert_true(g_file_get_contents(path, &html, NULL, NULL));
+    ReadOnlyPeer peer = {.html = html, .expires = g_get_real_time() / 1000 + 60000};
+    g_autoptr(GtkWidget) page = g_object_ref_sink(mcp_apps_new());
+    AppController *controller = app_controller_new_fake(read_only_peer, &peer, read_only_changed, page);
+    json_auto_t *hello = json_loads("{\"server\":{\"version\":\"v0.1.0-alpha.11.w98\"},"
+        "\"auth\":{\"role\":\"operator\",\"scopes\":[\"operator.read\",\"operator.write\"]},\"features\":{"
+        "\"methods\":[\"mcp.app.view\",\"mcp.app.listTools\",\"mcp.app.listResources\",\"mcp.app.listResourceTemplates\","
+        "\"mcp.app.readResource\",\"mcp.app.callTool\",\"mcp.app.updateModelContext\"],\"events\":[\"mcp.app.viewCreated\"],"
+        "\"methodDescriptors\":[{\"name\":\"mcp.app.view\",\"scope\":\"operator.read\"},"
+        "{\"name\":\"mcp.app.listTools\",\"scope\":\"operator.read\"},{\"name\":\"mcp.app.listResources\",\"scope\":\"operator.read\"},"
+        "{\"name\":\"mcp.app.listResourceTemplates\",\"scope\":\"operator.read\"},{\"name\":\"mcp.app.readResource\",\"scope\":\"operator.read\"},"
+        "{\"name\":\"mcp.app.callTool\",\"scope\":\"operator.write\"},{\"name\":\"mcp.app.updateModelContext\",\"scope\":\"operator.write\"}]}}", 0, NULL);
+    g_assert_nonnull(hello);
+    app_controller_fake_ready(controller, 1, hello);
+    g_assert_cmpint(app_surface_gate(controller, app_surface_feature("mcp-app-interactive")), ==, SURFACE_OK);
+    json_auto_t *event = json_pack("{s:s,s:{s:s,s:s,s:I}}", "event", "mcp.app.viewCreated", "payload",
+        "sessionKey", "session", "viewId", "view", "expiresAtMs", peer.expires);
+    app_controller_event(controller, 1, event);
+    GtkWidget *rows = gtk_widget_get_next_sibling(gtk_widget_get_first_child(page));
+    GtkWidget *button = gtk_widget_get_first_child(rows);
+    g_assert_true(GTK_IS_BUTTON(button));
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    ScriptFixture fixture = {.loop = loop};
+    g_autoptr(GListModel) children = gtk_widget_observe_children(gtk_widget_get_last_child(page));
+    g_signal_connect(children, "items-changed", G_CALLBACK(read_only_component_added), &fixture);
+    g_signal_emit_by_name(button, "clicked");
+    g_main_loop_run(loop);
+    g_assert_nonnull(fixture.widget);
+    WebKitWebView *view = WEBKIT_WEB_VIEW(gtk_widget_get_first_child(fixture.widget));
+    g_assert_cmpstr(webkit_web_view_get_title(view), ==, "WebComponent:read-only verified");
+    g_assert_cmpuint(peer.opens, ==, 1);
+    g_assert_cmpuint(peer.reads, ==, 1);
+    g_signal_handlers_disconnect_by_data(view, loop);
+    g_signal_handlers_disconnect_by_data(children, &fixture);
+    mcp_apps_bind(page, NULL);
+    g_object_unref(fixture.widget);
+    app_controller_quit(controller);
+    app_controller_free(controller);
+}
+
 static void http_fixture(SoupServer *server, SoupServerMessage *message, const char *path, GHashTable *query, gpointer data)
 {
     (void) server; (void) path; (void) query;
@@ -254,6 +346,7 @@ int main(int argc, char **argv)
     gtk_init();
     g_test_add_func("/web-component/scripted-engine", scripted_component);
     g_test_add_func("/web-component/mcp-async-dispatch", async_component);
+    g_test_add_func("/web-component/McpAppReadOnlyViewCannotCallTool", McpAppReadOnlyViewCannotCallTool);
 #endif
     g_test_add_func("/web-component/static-or-unavailable", static_component);
     g_test_add_func("/web-component/BridgeRejectsUnknownVerbTracePolicy", bridge_trace_policy);

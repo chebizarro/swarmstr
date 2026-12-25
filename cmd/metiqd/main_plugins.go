@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"metiq/internal/catalog"
 	"metiq/internal/gateway/methods"
 	gatewayws "metiq/internal/gateway/ws"
 	"metiq/internal/plugins/installer"
@@ -39,8 +40,49 @@ func applyPluginInstallRuntime(ctx context.Context, docsRepo *state.DocsReposito
 	return svc.applyPluginInstallRuntime(ctx, docsRepo, configState, req)
 }
 
+// configuredCatalogInstall resolves a locally configured install record, never a
+// source supplied by a catalog client. Installed or loaded entries without a
+// configured source are browse-only.
+func configuredCatalogInstall(cfg state.ConfigDoc, id string) map[string]any {
+	installs, _ := pluginExtensions(cfg)["installs"].(map[string]any)
+	record, _ := installs[id].(map[string]any)
+	path := firstConfiguredInstallField(record, "sourcePath", "source_path")
+	valid := false
+	switch strings.ToLower(stringField(record, "source")) {
+	case "path", "archive":
+		valid = path != ""
+	case "npm":
+		valid = isValidNPMSpec(stringField(record, "spec"))
+	case "git":
+		valid = firstConfiguredInstallField(record, "url", "spec") != "" || path != ""
+	case "url":
+		valid = (stringField(record, "url") != "" || path != "") && firstConfiguredInstallField(record, "checksum", "integrity") != ""
+	}
+	if valid {
+		return record
+	}
+	return nil
+}
+
+func firstConfiguredInstallField(record map[string]any, first, second string) string {
+	if value := stringField(record, first); value != "" {
+		return value
+	}
+	return stringField(record, second)
+}
+
 func (s *daemonServices) applyPluginInstallRuntime(ctx context.Context, docsRepo *state.DocsRepository, configState *runtimeConfigStore, req methods.PluginsInstallRequest) (map[string]any, error) {
 	cfg := configState.Get()
+	if req.CatalogID != "" {
+		record := configuredCatalogInstall(cfg, req.CatalogID)
+		if record == nil {
+			return nil, state.ErrNotFound
+		}
+		if req.CatalogRevision == "" || req.CatalogRevision != catalog.Revision("plugin:"+req.CatalogID, record) {
+			return nil, fmt.Errorf("plugin catalog source changed; search again before installing")
+		}
+		req.PluginID, req.Install = req.CatalogID, record
+	}
 	baseHash := cfg.Hash()
 	cfg.Extra = cloneMapAny(cfg.Extra)
 	install := map[string]any{}
