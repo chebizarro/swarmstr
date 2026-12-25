@@ -1,4 +1,5 @@
 #include "connections.h"
+#include "../service-controller.h"
 #include <qrencode.h>
 
 typedef struct {
@@ -323,6 +324,76 @@ void connections_page_update(GtkWidget *widget, AppController *c, const char *er
     pair_rows(widget, p->groups[4], FALSE);
 }
 
+static const char *const local_actions[] = {
+    "Check Status", "Install", "Start", "Stop", "Restart", "Uninstall", NULL
+};
+
+static void local_service_finished(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(AdwPreferencesGroup) group = data;
+    AdwActionRow *status = g_object_get_data(G_OBJECT(group), "status");
+    AdwComboRow *action = g_object_get_data(G_OBJECT(group), "action");
+    MetiqServiceResult value = metiq_service_finish(METIQ_SERVICE_CONTROLLER(source), result);
+    const char *message = value.state;
+    switch (value.outcome) {
+    case METIQ_SERVICE_OBSERVED: break;
+    case METIQ_SERVICE_RECONCILED: message = "Action not confirmed; current status:"; break;
+    case METIQ_SERVICE_UNTRUSTED: message = "Could not verify the installed Metiq helper"; break;
+    case METIQ_SERVICE_BUSY: message = "Another service action is in progress"; break;
+    case METIQ_SERVICE_CANCELLED: message = "Service action cancelled"; break;
+    case METIQ_SERVICE_UNKNOWN: message = "Status unknown; check status before trying again"; break;
+    }
+    g_autofree char *text = value.outcome == METIQ_SERVICE_RECONCILED
+        ? g_strdup_printf("%s %s", message, value.state) : g_strdup(message);
+    adw_action_row_set_subtitle(status, text);
+    g_object_set_data(G_OBJECT(group), "known", GINT_TO_POINTER(value.state != NULL));
+    adw_combo_row_set_selected(action, METIQ_SERVICE_STATUS);
+    gtk_widget_set_sensitive(GTK_WIDGET(group), TRUE);
+}
+
+static void local_action_changed(AdwComboRow *action, GParamSpec *spec G_GNUC_UNUSED, GtkButton *button)
+{
+    AdwPreferencesGroup *group = g_object_get_data(G_OBJECT(button), "group");
+    gtk_widget_set_sensitive(GTK_WIDGET(button), adw_combo_row_get_selected(action) == METIQ_SERVICE_STATUS ||
+                             g_object_get_data(G_OBJECT(group), "known") != NULL);
+}
+
+static void local_service_clicked(GtkButton *button, AdwPreferencesGroup *group)
+{
+    AdwComboRow *action = g_object_get_data(G_OBJECT(group), "action");
+    AdwActionRow *status = g_object_get_data(G_OBJECT(group), "status");
+    guint selected = adw_combo_row_get_selected(action);
+    if (selected >= METIQ_SERVICE_N_OPERATIONS || !gtk_widget_is_sensitive(GTK_WIDGET(button))) return;
+    gtk_widget_set_sensitive(GTK_WIDGET(group), FALSE);
+    adw_action_row_set_subtitle(status, "Service action in progress…");
+    metiq_service_call(metiq_service_controller_local(), selected, NULL, local_service_finished, g_object_ref(group));
+}
+
+static void add_local_service(AdwPreferencesPage *page)
+{
+    AdwPreferencesGroup *group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    adw_preferences_group_set_title(group, "Local Metiq Service");
+    adw_preferences_group_set_description(group, "Manages the service for this OS account, not the selected connection. Uninstall keeps local data.");
+    AdwActionRow *status = ADW_ACTION_ROW(adw_action_row_new());
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(status), "Supervisor Status");
+    adw_action_row_set_subtitle(status, "Not checked");
+    adw_preferences_group_add(group, GTK_WIDGET(status));
+    AdwComboRow *action = ADW_COMBO_ROW(adw_combo_row_new());
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(action), "Service Action");
+    g_autoptr(GtkStringList) options = gtk_string_list_new(local_actions);
+    adw_combo_row_set_model(action, G_LIST_MODEL(options));
+    adw_preferences_group_add(group, GTK_WIDGET(action));
+    GtkWidget *button = gtk_button_new_with_mnemonic("_Run Service Action");
+    gtk_widget_set_halign(button, GTK_ALIGN_START);
+    adw_preferences_group_add(group, button);
+    g_object_set_data(G_OBJECT(group), "status", status);
+    g_object_set_data(G_OBJECT(group), "action", action);
+    g_object_set_data(G_OBJECT(button), "group", group);
+    g_signal_connect_object(action, "notify::selected", G_CALLBACK(local_action_changed), button, 0);
+    g_signal_connect_object(button, "clicked", G_CALLBACK(local_service_clicked), group, 0);
+    adw_preferences_page_add(page, group);
+}
+
 GtkWidget *connections_page_new(void)
 {
     GtkWidget *page = adw_preferences_page_new();
@@ -346,6 +417,7 @@ GtkWidget *connections_page_new(void)
     adw_preferences_group_add(output, GTK_WIDGET(p->qr));
     adw_preferences_group_add(output, GTK_WIDGET(p->code));
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), output);
+    add_local_service(ADW_PREFERENCES_PAGE(page));
     connections_page_update(page, NULL, NULL);
     return page;
 }
