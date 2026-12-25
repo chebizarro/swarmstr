@@ -77,13 +77,14 @@ int metiq_storage_purge(const json_t *profile, const char *collection)
     return rc;
 }
 
-int metiq_storage_open(const json_t *profile, const char *device, const char *collection, MetiqDesktopStore **store)
+int metiq_storage_open(const json_t *profile, const char *device, gboolean authenticated, const char *collection, MetiqDesktopStore **store)
 {
     if (!device || !*device || !metiq_storage_enabled(profile)) return SQLITE_AUTH;
     g_autofree char *path = prefs(profile);
     g_autoptr(GKeyFile) file = load(path);
     g_autofree char *previous = g_key_file_get_string(file, "Storage", "Device", NULL);
     if (g_strcmp0(previous, device)) {
+        if (!authenticated) return SQLITE_AUTH;
         if (previous) {
             int rc = metiq_storage_purge(profile, collection);
             if (rc) return rc;
@@ -93,5 +94,5 @@ int metiq_storage_open(const json_t *profile, const char *device, const char *co
     }
     g_autofree char *root = cache_root();
     MetiqCacheBinding binding = bind(profile, device);
-    return metiq_desktop_store_open(store, root, &binding, &binding, TRUE, collection);
+    return metiq_desktop_store_open(store, root, &binding, authenticated ? &binding : NULL, TRUE, collection);
 }

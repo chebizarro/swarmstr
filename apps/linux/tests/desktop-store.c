@@ -193,7 +193,7 @@ static void OutboxStorageEnablementAndPurge(void)
     g_assert_true(metiq_storage_set_choice(profile, TRUE));
     g_assert_true(metiq_storage_enabled(profile));
     MetiqDesktopStore *store = NULL;
-    g_assert_cmpint(metiq_storage_open(profile, binding.device, collection, &store), ==, SQLITE_OK);
+    g_assert_cmpint(metiq_storage_open(profile, binding.device, TRUE, collection, &store), ==, SQLITE_OK);
     g_autofree char *directory = g_strdup(store->directory);
     metiq_desktop_store_close(&store);
     g_assert_true(metiq_storage_set_choice(profile, FALSE));

@@ -57,7 +57,7 @@ struct AppController {
     json_t *profile, *hello, *messages;
     MetiqProfileStore *pairing_store; /* borrowed until the fenced pairing completes */
     Read reads[N_READS];
-    char *session, *tool, *run_status, *accepted;
+    char *session, *tool, *run_status, *accepted, *offline_device, *offline_session;
     gboolean daemon_busy;
     GQueue terminal_runs;
     MetiqChatPreview preview;
@@ -156,6 +156,10 @@ static void reset_wire(AppController *c, gboolean preserve_interrupted)
     c->fence.generation = 0;
     c->routine_running = FALSE;
     c->sessions_reconciled = FALSE;
+    if (!preserve_interrupted) {
+        g_clear_pointer(&c->offline_device, g_free);
+        g_clear_pointer(&c->offline_session, g_free);
+    }
     clear_selection(c);
     if (preserve_interrupted && interrupted) c->run_status = g_strdup("Reply interrupted; checking history");
     if (c->connection) g_cancellable_cancel(c->connection);
@@ -234,6 +238,8 @@ void app_controller_free(AppController *c)
     g_clear_pointer(&c->profile, json_decref);
     g_clear_pointer(&c->vault, metiq_vault_unref);
     g_free(c->session);
+    g_free(c->offline_device);
+    g_free(c->offline_session);
     g_free(c->state_detail);
     g_free(c);
 }
@@ -274,14 +280,16 @@ gboolean app_controller_uses_outbox(AppController *c)
 
 gboolean app_controller_durable_target(AppController *c)
 {
-    return app_controller_uses_outbox(c) &&
-        !g_strcmp0(app_string(c->reads[HISTORY].value, "cachePolicy"), "allowed");
+    return c && c->session && ((app_controller_uses_outbox(c) &&
+        !g_strcmp0(app_string(c->reads[HISTORY].value, "cachePolicy"), "allowed")) ||
+        (c->state == APP_RECONNECTING && app_controller_offline_storage(c) &&
+        c->offline_device && !g_strcmp0(c->session, c->offline_session)));
 }
 
 gboolean app_controller_can_queue(AppController *c)
 {
-    return app_controller_durable_target(c) && c->client && metiq_client_paired_device_id(c->client) &&
-        c->sessions_reconciled && !c->outbox_running;
+    return app_controller_durable_target(c) && !c->outbox_running &&
+        (c->state == APP_RECONNECTING || (c->client && metiq_client_paired_device_id(c->client) && c->sessions_reconciled));
 }
 
 void app_controller_pair_storage_choice(AppController *c, gboolean enabled)
@@ -297,7 +305,7 @@ typedef struct {
     json_t *profile;
     GMainContext *main;
     char *device, *session, *text;
-    gboolean reconcile, purge, committed;
+    gboolean reconcile, purge, committed, authenticated;
 } OutboxJob;
 
 typedef struct {
@@ -381,7 +389,7 @@ static void outbox_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointer d
         return;
     }
     MetiqDesktopStore *store = NULL;
-    int rc = metiq_storage_open(job->profile, job->device, NULL, &store);
+    int rc = metiq_storage_open(job->profile, job->device, job->authenticated, NULL, &store);
     MetiqCacheBinding binding = {app_string(job->profile, "id"), app_string(job->profile, "credential_ref"),
         job->device, "operator"};
     if (!rc && job->text) {
@@ -446,18 +454,19 @@ static void outbox_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoint
 
 static void start_outbox(AppController *c, const char *text, gboolean reconcile, gboolean purge)
 {
-    if (c->quitting || (!purge && (c->state != APP_READY || !c->sessions_reconciled ||
+    gboolean offline = text && c->state == APP_RECONNECTING && app_controller_can_queue(c);
+    if (c->quitting || (!purge && !offline && (c->state != APP_READY || !c->sessions_reconciled ||
         !app_controller_uses_outbox(c) || !c->client))) return;
     if (c->outbox_running) {
         if (!text) { c->outbox_dirty = TRUE; c->outbox_reconcile |= reconcile; }
         return;
     }
-    const char *device = c->client ? metiq_client_paired_device_id(c->client) : NULL;
+    const char *device = offline ? c->offline_device : c->client ? metiq_client_paired_device_id(c->client) : NULL;
     if (!purge && !device) return;
     OutboxJob *job = g_new0(OutboxJob, 1);
     *job = (OutboxJob){.controller = c, .fence = c->fence, .profile = json_incref(c->profile),
         .main = g_main_context_ref_thread_default(), .device = g_strdup(device),
-        .session = g_strdup(c->session), .text = g_strdup(text), .reconcile = reconcile, .purge = purge};
+        .session = g_strdup(c->session), .text = g_strdup(text), .reconcile = reconcile, .purge = purge, .authenticated = !offline};
     c->outbox_running = TRUE;
     c->pending++;
     g_autoptr(GTask) task = g_task_new(NULL, NULL, outbox_done, c);
@@ -571,7 +580,16 @@ static void wire_reply(json_t *reply, const GError *error, gpointer data)
         if (r->dirty) {
             read_model(c, op);
         } else {
-            if (payload && op == HISTORY) history_result(c, payload);
+            if (payload && op == HISTORY) {
+                history_result(c, payload);
+                g_clear_pointer(&c->offline_device, g_free);
+                g_clear_pointer(&c->offline_session, g_free);
+                if (c->client && app_controller_uses_outbox(c) &&
+                    !g_strcmp0(app_string(payload, "cachePolicy"), "allowed")) {
+                    c->offline_session = g_strdup(c->session);
+                    c->offline_device = g_strdup(metiq_client_paired_device_id(c->client));
+                }
+            }
             g_clear_pointer(&r->value, json_decref);
             if (op == APPROVALS || op == QUESTIONS)
                 r->value = payload ? prompt_rows(op == APPROVALS ? payload : json_object_get(payload, "questions")) : NULL;

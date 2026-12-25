@@ -130,8 +130,8 @@ static void composer_state(WorkspaceWindow *w)
     gboolean session = w->session != NULL;
     gboolean busy = c && app_controller_busy(c);
     gboolean durable = app_controller_durable_target(c);
-    gboolean can_send = ready && session &&
-        (durable ? app_controller_can_queue(c) : allows(w, METIQ_DESKTOP_FEATURE_legacy_composer));
+    gboolean can_send = session &&
+        (durable ? app_controller_can_queue(c) : ready && allows(w, METIQ_DESKTOP_FEATURE_legacy_composer));
     gboolean can_stop = ready && session && allows(w, METIQ_DESKTOP_FEATURE_stop);
     const char *text = gtk_editable_get_text(GTK_EDITABLE(UI(w, "message")));
     g_autofree char *trimmed = g_strdup(text);
