@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -401,17 +402,58 @@ func (s *NostrStore) watchTaskDocuments(ctx context.Context, apply func(context.
 	var workers sync.WaitGroup
 	for _, relay := range s.relays {
 		workers.Go(func() {
-			s.pool.WatchRelayLive(ctx, relay, filter, func(e nostr.Event) {
-				if !s.validTaskEvent(e) {
-					return
+			snapshot := taskRelaySnapshot{apply: func(e Event) {
+				if err := apply(ctx, e); err != nil && ctx.Err() == nil {
+					report(fmt.Errorf("apply task event %s: %w", e.ID, err))
 				}
-				if err := apply(ctx, fromNostrEvent(e)); err != nil && ctx.Err() == nil {
-					report(fmt.Errorf("apply live task event %s: %w", e.ID.Hex(), err))
+			}}
+			s.pool.WatchRelaySnapshot(ctx, relay, filter, snapshot.begin, func(e nostr.Event) {
+				if s.validTaskEvent(e) {
+					snapshot.accept(fromNostrEvent(e))
 				}
-			}, func() {}, func(rc relaypool.RelayClosed) { report(fmt.Errorf("task subscription %s: %w", relay, rc.Err)) })
+			}, func() { snapshot.finish(ctx) }, func(rc relaypool.RelayClosed) { report(fmt.Errorf("task subscription %s: %w", relay, rc.Err)) })
 		})
 	}
 	workers.Wait()
+}
+
+// taskRelaySnapshot belongs to one subscription goroutine. A new REQ
+// discards an incomplete snapshot. Nil pending means EOSE has been handled.
+type taskRelaySnapshot struct {
+	pending map[string]Event
+	apply   func(Event)
+}
+
+func (s *taskRelaySnapshot) begin() { s.pending = make(map[string]Event) }
+
+func (s *taskRelaySnapshot) accept(e Event) {
+	if s.pending != nil {
+		s.pending[e.ID] = e
+		return
+	}
+	s.apply(e)
+}
+
+func (s *taskRelaySnapshot) finish(ctx context.Context) {
+	// Relays normally return one winner per address. Order any extras
+	// newest-first; the authority ignores echoes, duplicates and losers.
+	snapshot := make([]Event, 0, len(s.pending))
+	for _, e := range s.pending {
+		snapshot = append(snapshot, e)
+	}
+	s.pending = nil
+	sort.Slice(snapshot, func(i, j int) bool {
+		if snapshot[i].CreatedAt != snapshot[j].CreatedAt {
+			return snapshot[i].CreatedAt > snapshot[j].CreatedAt
+		}
+		return snapshot[i].ID < snapshot[j].ID
+	})
+	for _, e := range snapshot {
+		if ctx.Err() != nil {
+			return
+		}
+		s.apply(e)
+	}
 }
 
 func (s *NostrStore) prepareTaskProjection(ctx context.Context, task TaskSpec, payload string, created int64) (Event, error) {

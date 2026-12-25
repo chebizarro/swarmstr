@@ -182,7 +182,7 @@ type RelayClosed struct {
 	Err         error
 }
 
-func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Filter, live, liveOnly bool, receive func(*nostr.Event) bool, closed func(RelayClosed)) {
+func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Filter, live bool, onRequest func(), receive func(*nostr.Event) bool, closed func(RelayClosed)) {
 	meta := &nostr.Relay{URL: url}
 	report := func(err error, handled bool) {
 		var detail *RelayClosedError
@@ -214,10 +214,10 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 			requestEOSE = true
 			return receive(nil)
 		}
-		if liveOnly {
+		if onRequest != nil {
 			// This path delegates deduplication to the transactional consumer;
 			// receipt alone must not suppress redelivery after a failed commit.
-			return !requestEOSE || receive(evt)
+			return receive(evt)
 		}
 		if _, duplicate := seen[evt.ID]; duplicate {
 			return true
@@ -242,7 +242,7 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 	resume := func() {
 		// A partial backfill may be newest-first. Keep its filter until EOSE
 		// rather than advancing past older events that haven't been delivered.
-		if !liveOnly && requestEOSE && latest > 0 {
+		if onRequest == nil && requestEOSE && latest > 0 {
 			filter.Since = max(originalSince, latest-2)
 			filter.LimitZero = false
 			for id, createdAt := range seen {
@@ -271,6 +271,9 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 	generation:
 		for {
 			requestEOSE = false
+			if onRequest != nil {
+				onRequest()
+			}
 			err = r.subscribe(ctx, filter, deliver)
 			if err == nil || ctx.Err() != nil {
 				return
@@ -325,7 +328,7 @@ func (p *Pool) runSubscription(ctx context.Context, url string, filter nostr.Fil
 // event. Unlike an events-only stream, it returns the terminal relay error.
 func (p *Pool) FetchRelay(ctx context.Context, url string, f nostr.Filter, receive func(nostr.Event) bool) error {
 	var failure error
-	p.runSubscription(ctx, nostr.NormalizeURL(url), f, false, false, func(evt *nostr.Event) bool {
+	p.runSubscription(ctx, nostr.NormalizeURL(url), f, false, nil, func(evt *nostr.Event) bool {
 		return evt != nil && receive(*evt)
 	}, func(rc RelayClosed) {
 		if !rc.HandledAuth {
@@ -377,7 +380,7 @@ func (p *Pool) subscribeMany(ctx context.Context, urls []string, filter nostr.Fi
 					}
 				}()
 				relay := &nostr.Relay{URL: url}
-				p.runSubscription(ctx, url, filter, !fetch, false, func(evt *nostr.Event) bool {
+				p.runSubscription(ctx, url, filter, !fetch, nil, func(evt *nostr.Event) bool {
 					if evt == nil {
 						if !reached {
 							reached = true
@@ -496,7 +499,7 @@ func (p *Pool) SubscribeRelay(ctx context.Context, url string, f nostr.Filter) *
 		defer close(events)
 		defer cancel()
 		reached := false
-		p.runSubscription(ctx, nostr.NormalizeURL(url), f, true, false, func(evt *nostr.Event) bool {
+		p.runSubscription(ctx, nostr.NormalizeURL(url), f, true, nil, func(evt *nostr.Event) bool {
 			if evt == nil {
 				if !reached {
 					reached = true
@@ -538,14 +541,12 @@ func (p *Pool) PublishRelay(ctx context.Context, url string, evt nostr.Event) Pu
 	return result
 }
 
-// WatchRelayLive uses the same live-only filter for every socket generation.
-// No stored EVENT is forwarded before that generation's EOSE. receive and
-// onEOSE run in wire order. CLOSED, AUTH and reconnect handling are shared
-// with the ordinary subscription path.
-func (p *Pool) WatchRelayLive(ctx context.Context, url string, f nostr.Filter, receive func(nostr.Event), onEOSE func(), report func(RelayClosed)) {
-	f.Limit = 0
-	f.LimitZero = true
-	p.runSubscription(ctx, nostr.NormalizeURL(url), f, true, true, func(evt *nostr.Event) bool {
+// WatchRelaySnapshot uses the supplied filter unchanged on every REQ, including
+// after reconnect or AUTH. It delivers onRequest, EVENT and EOSE in wire order
+// so the consumer can discard an incomplete snapshot and commit at EOSE.
+// The consumer owns event deduplication across requests.
+func (p *Pool) WatchRelaySnapshot(ctx context.Context, url string, f nostr.Filter, onRequest func(), receive func(nostr.Event), onEOSE func(), report func(RelayClosed)) {
+	p.runSubscription(ctx, nostr.NormalizeURL(url), f, true, func() { onRequest() }, func(evt *nostr.Event) bool {
 		if evt == nil {
 			onEOSE()
 		} else {

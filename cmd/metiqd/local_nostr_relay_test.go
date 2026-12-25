@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -11,6 +13,7 @@ import (
 
 	"fiatjaf.com/nostr"
 	"github.com/gorilla/websocket"
+	"metiq/internal/nostr/events"
 )
 
 type localNostrRelay struct {
@@ -22,9 +25,37 @@ type localNostrRelay struct {
 
 	// Only the task authority fixture asks for live delivery. The other
 	// daemon fixtures retain their stored-only behavior.
-	taskReady chan struct{}
-	taskSubs  map[*websocket.Conn]string
-	wireMu    sync.Mutex
+	taskReady     chan struct{}
+	taskSubs      map[*websocket.Conn]string
+	wireMu        sync.Mutex
+	taskReconnect *taskReconnectBarrier
+}
+
+type taskReconnectBarrier struct {
+	ctx          context.Context
+	published    chan struct{}
+	snapshotSent chan struct{}
+	allowEOSE    chan struct{}
+}
+
+// Retire the live socket and hold its successor's snapshot until the test
+// publishes an edit over a separate connection during the gap.
+func (r *localNostrRelay) disconnectTaskStream(ctx context.Context) *taskReconnectBarrier {
+	r.t.Helper()
+	r.wireMu.Lock()
+	defer r.wireMu.Unlock()
+	if len(r.taskSubs) != 1 {
+		r.t.Fatalf("want one live task subscription, got %d", len(r.taskSubs))
+	}
+	b := &taskReconnectBarrier{ctx: ctx, published: make(chan struct{}), snapshotSent: make(chan struct{}), allowEOSE: make(chan struct{})}
+	r.taskReconnect = b
+	for conn := range r.taskSubs {
+		delete(r.taskSubs, conn)
+		if err := conn.Close(); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	return b
 }
 
 func newLocalNostrRelay(t *testing.T) *localNostrRelay {
@@ -138,15 +169,45 @@ func (r *localNostrRelay) handleMessage(conn *websocket.Conn, payload []byte) er
 			}
 			filters = append(filters, f)
 		}
+		taskStream := r.taskReady != nil && len(filters) == 1 && len(filters[0].Authors) == 1 &&
+			len(filters[0].Kinds) == 1 && filters[0].Kinds[0] == nostr.Kind(events.KindAppData) &&
+			len(filters[0].Tags["t"]) == 1 && filters[0].Tags["t"][0] == "task"
+		var barrier *taskReconnectBarrier
+		if taskStream {
+			if filters[0].LimitZero || filters[0].Limit != 0 || filters[0].Since != 0 || filters[0].Until != 0 {
+				return fmt.Errorf("unexpected cutoff in task snapshot filter: %+v", filters[0])
+			}
+			barrier, r.taskReconnect = r.taskReconnect, nil
+			if barrier != nil {
+				r.wireMu.Unlock()
+				select {
+				case <-barrier.published:
+				case <-barrier.ctx.Done():
+				}
+				r.wireMu.Lock()
+				if err := barrier.ctx.Err(); err != nil {
+					return err
+				}
+			}
+		}
+
 		for _, evt := range r.matchingEvents(filters) {
 			if err := conn.WriteJSON([]any{"EVENT", subID, evt}); err != nil {
 				return err
 			}
 		}
+		if barrier != nil {
+			close(barrier.snapshotSent)
+			select {
+			case <-barrier.allowEOSE:
+			case <-barrier.ctx.Done():
+				return barrier.ctx.Err()
+			}
+		}
 		if err := conn.WriteJSON([]any{"EOSE", subID}); err != nil {
 			return err
 		}
-		if r.taskReady != nil && len(filters) == 1 && filters[0].LimitZero {
+		if taskStream {
 			r.taskSubs[conn] = subID
 			select {
 			case r.taskReady <- struct{}{}:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -205,5 +206,25 @@ func TestTaskProjectionSupersededAndFailureDoesNotStarveOtherTasks(t *testing.T)
 	var pending int
 	if err := r.tasks.db.QueryRowContext(ctx, `SELECT count(*) FROM task_projection`).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("projection queue after replacement: pending=%d err=%v", pending, err)
+	}
+}
+
+func TestTaskRelaySnapshotWaitsForEOSEAndDiscardsPartialBackfill(t *testing.T) {
+	var ids []string
+	snapshot := taskRelaySnapshot{apply: func(e Event) { ids = append(ids, e.ID) }}
+	snapshot.begin()
+	snapshot.accept(Event{ID: "abandoned", CreatedAt: 4})
+	snapshot.begin() // Socket closed before EOSE; retry must not flush its EVENTs.
+	winner := Event{ID: "a", CreatedAt: 3}
+	snapshot.accept(Event{ID: "z", CreatedAt: 3})
+	snapshot.accept(winner)
+	snapshot.accept(winner)
+	if len(ids) != 0 {
+		t.Fatalf("before EOSE, applied %v", ids)
+	}
+	snapshot.finish(t.Context())
+	snapshot.accept(Event{ID: "live", CreatedAt: 4})
+	if want := []string{"a", "z", "live"}; !slices.Equal(ids, want) {
+		t.Fatalf("applied %v, want %v", ids, want)
 	}
 }

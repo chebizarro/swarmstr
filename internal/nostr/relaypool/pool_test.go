@@ -162,7 +162,7 @@ func TestPublishOKMessageAndRateLimit(t *testing.T) {
 	}
 }
 
-func TestWatchRelayLiveWaitsForEOSEOnEachConnection(t *testing.T) {
+func TestWatchRelaySnapshotUsesSameFilterOnEachConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	key := nostr.Generate()
@@ -182,8 +182,8 @@ func TestWatchRelayLiveWaitsForEOSEOnEachConnection(t *testing.T) {
 			return
 		}
 		var filter nostr.Filter
-		if err := json.Unmarshal(req[2], &filter); err != nil || !filter.LimitZero || filter.Since != 0 || len(filter.Authors) != 1 {
-			t.Errorf("unexpected live filter: %s %v", req[2], err)
+		if err := json.Unmarshal(req[2], &filter); err != nil || filter.LimitZero || filter.Since != 0 || len(filter.Authors) != 1 {
+			t.Errorf("unexpected snapshot filter: %s %v", req[2], err)
 			return
 		}
 		event := func(content string) nostr.Event {
@@ -220,16 +220,16 @@ func TestWatchRelayLiveWaitsForEOSEOnEachConnection(t *testing.T) {
 	}
 	pk = proof.PubKey
 	got := []string{}
-	p.WatchRelayLive(ctx, "ws"+relay.URL[4:], nostr.Filter{Kinds: []nostr.Kind{1}, Authors: []nostr.PubKey{pk}}, func(e nostr.Event) {
+	p.WatchRelaySnapshot(ctx, "ws"+relay.URL[4:], nostr.Filter{Kinds: []nostr.Kind{1}, Authors: []nostr.PubKey{pk}}, func() { got = append(got, "REQ") }, func(e nostr.Event) {
 		got = append(got, e.Content)
 		if e.Content == "live-1" {
 			close(firstLive)
 		}
-		if len(got) == 4 {
+		if len(got) == 8 {
 			cancel()
 		}
 	}, func() { got = append(got, "EOSE") }, func(rc RelayClosed) { t.Errorf("unexpected CLOSED: %v", rc.Err) })
-	if want := []string{"EOSE", "live-1", "EOSE", "live-2"}; !slices.Equal(got, want) {
+	if want := []string{"REQ", "stored", "EOSE", "live-1", "REQ", "stored", "EOSE", "live-2"}; !slices.Equal(got, want) {
 		t.Fatalf("wire order: got %v want %v", got, want)
 	}
 }

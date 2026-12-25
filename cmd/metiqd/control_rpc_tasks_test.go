@@ -415,4 +415,49 @@ func TestTaskLiveRelayReplacement(t *testing.T) {
 	if got := get(); got.Revision != 4 || invalidations.Load() != 4 {
 		t.Fatalf("duplicate event changed authority: %+v", got)
 	}
+
+	barrier := relay.disconnectTaskStream(ctx)
+	missed := sign(signer, "written while disconnected", own.CreatedAt+2)
+	otherMissed := sign(signer, "other disconnected edit", own.CreatedAt+2)
+	winnerTitle := "written while disconnected"
+	if otherMissed.ID.Hex() < missed.ID.Hex() {
+		missed, otherMissed = otherMissed, missed
+		winnerTitle = "other disconnected edit"
+	}
+	publish(otherMissed)
+	publish(missed)
+	close(barrier.published)
+	select {
+	case <-barrier.snapshotSent:
+	case <-ctx.Done():
+		t.Fatal("reconnect did not deliver stored task EVENTs")
+	}
+	if got := get(); got.Revision != 4 || invalidations.Load() != 4 {
+		t.Fatalf("catch-up changed authority before EOSE: %+v", got)
+	}
+	close(barrier.allowEOSE)
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("reconnect did not send EOSE")
+	}
+	// The fixture also returns older stored versions. A live stale EVENT
+	// behind them is a barrier proving the entire EOSE batch was processed.
+	stale := sign(signer, "older live replacement", own.CreatedAt-1)
+	publish(stale)
+	sawMissed := false
+catchup:
+	for {
+		e := next()
+		switch e.ID {
+		case missed.ID.Hex():
+			sawMissed = true
+		case stale.ID.Hex():
+			break catchup
+		}
+	}
+	if got := get(); !sawMissed || got.Revision != 5 || got.Title != winnerTitle || invalidations.Load() != 5 {
+		t.Fatalf("reconnect did not apply exactly one revision: %+v invalidations=%d sawMissed=%t", got, invalidations.Load(), sawMissed)
+	}
+
 }
