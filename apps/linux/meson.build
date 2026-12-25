@@ -21,6 +21,8 @@ client_dep = declare_dependency(link_with: client, include_directories: client_i
   dependencies: [gio, jansson, sodium])
 vectors = executable('metiq-vectors', 'tests/vectors.c', dependencies: client_dep)
 test('gateway-v4 vectors and codec', vectors, args: meson.project_source_root() / contract)
+desktop_contract_test = executable('metiq-desktop-contract-test', 'tests/desktop-contract.c', include_directories: client_inc)
+test('desktop feature tables', desktop_contract_test)
 
 pixbuf = dependency('gdk-pixbuf-2.0')
 pipewire = dependency('libpipewire-0.3', version: '>=0.3.44', required: false)
