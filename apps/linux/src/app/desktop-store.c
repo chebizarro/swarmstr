@@ -329,3 +329,65 @@ int metiq_desktop_store_enqueue_text(MetiqDesktopStore *s, const MetiqCacheBindi
     if (!rc) *message_id = g_steal_pointer(&id);
     return rc;
 }
+
+static void outbox_row_free(gpointer data)
+{
+    MetiqOutboxRow *row = data;
+    g_free(row->id);
+    g_free(row->session);
+    g_free(row->body);
+    g_free(row->state);
+    g_free(row);
+}
+
+int metiq_desktop_store_outbox_rows(MetiqDesktopStore *s, const MetiqCacheBinding *binding,
+    GPtrArray **rows)
+{
+    *rows = NULL;
+    g_autofree char *slot = slot_for(binding);
+    if (!s || !s->db || g_strcmp0(slot, s->slot)) return SQLITE_AUTH;
+    g_autoptr(GPtrArray) result = g_ptr_array_new_with_free_func(outbox_row_free);
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(s->db,
+        "SELECT message_id,session_lookup,body,state FROM outbox WHERE state!='acknowledged' ORDER BY ordinal",
+        -1, &stmt, NULL);
+    if (!rc) {
+        while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+            MetiqOutboxRow *row = g_new0(MetiqOutboxRow, 1);
+            row->id = g_strdup((const char *)sqlite3_column_text(stmt, 0));
+            row->session = g_strdup((const char *)sqlite3_column_text(stmt, 1));
+            row->body = g_strdup((const char *)sqlite3_column_text(stmt, 2));
+            row->state = g_strdup((const char *)sqlite3_column_text(stmt, 3));
+            g_ptr_array_add(result, row);
+        }
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) return rc;
+    *rows = g_steal_pointer(&result);
+    return SQLITE_OK;
+}
+
+int metiq_desktop_store_outbox_update(MetiqDesktopStore *s, const MetiqCacheBinding *binding,
+    const MetiqOutboxRow *row, const char *next, const char *receipt, const char *failure,
+    gint64 now, gboolean *changed)
+{
+    *changed = FALSE;
+    g_autofree char *slot = slot_for(binding);
+    if (!s || !s->db || g_strcmp0(slot, s->slot)) return SQLITE_AUTH;
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(s->db,
+        "UPDATE outbox SET state=?1,receipt=?2,failure_code=?3,updated_ms=?4 "
+        "WHERE message_id=?5 AND state=?6 AND body=?7", -1, &stmt, NULL);
+    if (!rc) rc = sqlite3_bind_text(stmt, 1, next, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_text(stmt, 2, receipt, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_text(stmt, 3, failure, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_int64(stmt, 4, now);
+    if (!rc) rc = sqlite3_bind_text(stmt, 5, row->id, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_text(stmt, 6, row->state, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_bind_text(stmt, 7, row->body, -1, SQLITE_STATIC);
+    if (!rc) rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) return rc;
+    *changed = sqlite3_changes(s->db) == 1;
+    return SQLITE_OK;
+}

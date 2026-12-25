@@ -25,6 +25,16 @@ int metiq_desktop_store_purge_binding(const char *root, const MetiqCacheBinding 
 int metiq_desktop_store_snapshot(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
     MetiqSnapshotKind kind, const char *lookup, gboolean incognito, gboolean allowed,
     gint64 now, const char *display_json, char **result);
+typedef struct {
+    char *id, *session, *body, *state;
+} MetiqOutboxRow;
+
+int metiq_desktop_store_outbox_rows(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
+    GPtrArray **rows);
+int metiq_desktop_store_outbox_update(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
+    const MetiqOutboxRow *row, const char *next, const char *receipt, const char *failure,
+    gint64 now, gboolean *changed);
+
 int metiq_desktop_store_enqueue_text(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
     const char *lookup, gboolean incognito, gboolean allowed, gint64 now,
     const char *body_json, char **message_id);
