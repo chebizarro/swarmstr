@@ -162,6 +162,78 @@ func TestPublishOKMessageAndRateLimit(t *testing.T) {
 	}
 }
 
+func TestLiveSubscriptionHealthAcrossInternalReconnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var generation atomic.Int32
+	drop := make(chan struct{})
+	deny := make(chan struct{})
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g := generation.Add(1)
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		var req []json.RawMessage
+		if err := wsjson.Read(ctx, conn, &req); err != nil || len(req) != 3 || string(req[0]) != `"REQ"` {
+			t.Errorf("live REQ: %s %v", req, err)
+			return
+		}
+		if err := wsjson.Write(ctx, conn, []any{"EOSE", req[1]}); err != nil {
+			t.Error(err)
+			return
+		}
+		if g == 1 {
+			select {
+			case <-drop:
+			case <-ctx.Done():
+			}
+			return
+		}
+		select {
+		case <-deny:
+		case <-ctx.Done():
+			return
+		}
+		if err := wsjson.Write(ctx, conn, []any{"CLOSED", req[1], "restricted: denied"}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer relay.Close()
+	p := NewPool()
+	defer p.Close("test complete")
+	changes := make(chan SubscriptionHealth, 8)
+	sub := p.SubscribeRelayWithHealth(ctx, "ws"+relay.URL[4:], nostr.Filter{Kinds: []nostr.Kind{1}}, func(health SubscriptionHealth) { changes <- health })
+	defer sub.Unsub()
+	require := func(want SubscriptionHealth) {
+		t.Helper()
+		select {
+		case got := <-changes:
+			if got != want {
+				t.Fatalf("health %q, want %q", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("missing health %q", want)
+		}
+	}
+	require(SubscriptionConnected)
+	close(drop)
+	require(SubscriptionDisconnected)
+	require(SubscriptionConnected)
+	close(deny)
+	require(SubscriptionAuthFailed)
+	select {
+	case reason := <-sub.ClosedReason:
+		if reason != "restricted: denied" {
+			t.Fatalf("terminal CLOSED: %q", reason)
+		}
+	case <-ctx.Done():
+		t.Fatal("missing terminal CLOSED")
+	}
+}
+
 func TestWatchRelaySnapshotUsesSameFilterOnEachConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

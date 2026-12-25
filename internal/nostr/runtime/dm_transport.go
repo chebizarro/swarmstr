@@ -5,7 +5,60 @@
 // interface, allowing callers to swap protocols without changing business logic.
 package runtime
 
-import "context"
+import (
+	"context"
+	"sync"
+)
+
+// dmReceiveHealth aggregates actual per-relay subscription state. The
+// receiver cancels a cycle before clearing it; callbacks from that cycle
+// cannot repopulate the new snapshot.
+type dmReceiveHealth struct {
+	mu      sync.Mutex
+	relays  map[string]string
+	changed func()
+}
+
+func (h *dmReceiveHealth) Read() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.aggregate()
+}
+
+func (h *dmReceiveHealth) aggregate() string {
+	health := "disconnected"
+	for _, state := range h.relays {
+		switch state {
+		case "connected":
+			return state
+		case "auth_failed":
+			health = state
+		case "connecting":
+			if health == "disconnected" {
+				health = state
+			}
+		}
+	}
+	return health
+}
+
+func (h *dmReceiveHealth) update(ctx context.Context, relay, health string) {
+	h.mu.Lock()
+	before := h.aggregate()
+	if relay == "" {
+		clear(h.relays)
+	} else if ctx.Err() == nil {
+		if h.relays == nil {
+			h.relays = make(map[string]string)
+		}
+		h.relays[relay] = health
+	}
+	changed := before != h.aggregate()
+	h.mu.Unlock()
+	if changed && h.changed != nil {
+		h.changed()
+	}
+}
 
 // DMTransport abstracts over NIP-04 and NIP-17 DM transports.
 type DMTransport interface {

@@ -75,16 +75,17 @@ type DMBusOptions struct {
 	// Keyer is an optional pre-built nostr.Keyer (e.g. a NIP-46 BunkerSigner).
 	// When set, it is used for NIP-42 AUTH signing. PrivateKey is still needed
 	// for NIP-04 encryption/decryption (which requires a raw secret key).
-	Keyer        nostr.Keyer
-	Hub          *NostrHub
-	Relays       []string
-	SinceUnix    int64
-	OnMessage    func(context.Context, InboundDM) error
-	OnError      func(error)
-	SeenCap      int
-	WorkerCount  int
-	QueueSize    int
-	ReplayWindow time.Duration
+	Keyer                  nostr.Keyer
+	Hub                    *NostrHub
+	Relays                 []string
+	SinceUnix              int64
+	OnMessage              func(context.Context, InboundDM) error
+	OnError                func(error)
+	OnReceiveHealthChanged func()
+	SeenCap                int
+	WorkerCount            int
+	QueueSize              int
+	ReplayWindow           time.Duration
 }
 
 type DMBus struct {
@@ -97,16 +98,17 @@ type DMBus struct {
 	signKeyer nostr.Keyer
 	// nip04Keyer is used for NIP-04 encryption/decryption when a raw secret key
 	// is available locally.
-	nip04Keyer   nip04KeyerAdapter
-	hasNIP04Key  bool
-	relays       []string
-	relaysMu     sync.RWMutex
-	public       nostr.PubKey
-	onMessage    func(context.Context, InboundDM) error
-	onError      func(error)
-	health       *RelayHealthTracker
-	subHealth    *SubHealthTracker
-	replayWindow time.Duration
+	nip04Keyer    nip04KeyerAdapter
+	hasNIP04Key   bool
+	relays        []string
+	relaysMu      sync.RWMutex
+	public        nostr.PubKey
+	onMessage     func(context.Context, InboundDM) error
+	onError       func(error)
+	health        *RelayHealthTracker
+	subHealth     *SubHealthTracker
+	receiveHealth dmReceiveHealth
+	replayWindow  time.Duration
 
 	seenMu   sync.Mutex
 	seenSet  map[string]struct{}
@@ -228,25 +230,26 @@ func StartDMBus(parent context.Context, opts DMBusOptions) (*DMBus, error) {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	bus := &DMBus{
-		authKeyer:    authKeyer,
-		signKeyer:    signKeyer,
-		nip04Keyer:   nip04Key,
-		hasNIP04Key:  hasNIP04Key,
-		pool:         pool,
-		hub:          opts.Hub,
-		ownsPool:     ownsPool,
-		relays:       initialRelays,
-		public:       public,
-		onMessage:    opts.OnMessage,
-		health:       health,
-		onError:      opts.OnError,
-		replayWindow: replayWindow,
-		seenSet:      make(map[string]struct{}),
-		seenCap:      max(opts.SeenCap, 10_000),
-		messageQueue: make(chan InboundDM, queueSize),
-		rebindCh:     make(chan struct{}, 1),
-		ctx:          ctx,
-		cancel:       cancel,
+		authKeyer:     authKeyer,
+		signKeyer:     signKeyer,
+		nip04Keyer:    nip04Key,
+		hasNIP04Key:   hasNIP04Key,
+		pool:          pool,
+		hub:           opts.Hub,
+		ownsPool:      ownsPool,
+		relays:        initialRelays,
+		public:        public,
+		onMessage:     opts.OnMessage,
+		health:        health,
+		onError:       opts.OnError,
+		receiveHealth: dmReceiveHealth{changed: opts.OnReceiveHealthChanged},
+		replayWindow:  replayWindow,
+		seenSet:       make(map[string]struct{}),
+		seenCap:       max(opts.SeenCap, 10_000),
+		messageQueue:  make(chan InboundDM, queueSize),
+		rebindCh:      make(chan struct{}, 1),
+		ctx:           ctx,
+		cancel:        cancel,
 	}
 
 	if bus.onMessage != nil {
@@ -556,7 +559,11 @@ func (b *DMBus) subscriptionLoop(initialSince int64) {
 	}
 }
 
+// ReceiveHealth reflects the active subscriptions, not the configured relay list.
+func (b *DMBus) ReceiveHealth() string { return b.receiveHealth.Read() }
+
 func (b *DMBus) runSubscription(since int64) bool {
+	defer b.receiveHealth.update(b.ctx, "", "")
 	filter := b.dmFilter(since)
 	if b.hub != nil {
 		return b.runHubSubscription(filter)
@@ -744,7 +751,10 @@ func (b *DMBus) runPoolSubscription(filter nostr.Filter) bool {
 }
 
 func (b *DMBus) runDMRelaySubscription(ctx context.Context, relayURL string, filter nostr.Filter, generation int, emitEvent func(nostr.RelayEvent) bool, emitEOSE func(dmRelayEOSE), emitClosed func(dmRelayClose)) {
-	sub := b.pool.SubscribeRelay(ctx, relayURL, filter)
+	b.receiveHealth.update(ctx, relayURL, "connecting")
+	sub := b.pool.SubscribeRelayWithHealth(ctx, relayURL, filter, func(health relaypool.SubscriptionHealth) {
+		b.receiveHealth.update(ctx, relayURL, string(health))
+	})
 	defer sub.Unsub()
 
 	eose := sub.EndOfStoredEvents
@@ -845,11 +855,15 @@ func (b *DMBus) runHubSubscription(filter nostr.Filter) bool {
 		if relayKey == "" {
 			return true
 		}
+		b.receiveHealth.update(subCtx, relayKey, "connecting")
 		if _, err := b.hub.Subscribe(subCtx, SubOpts{
 			ID:      b.dmSubID(relayKey, gen),
 			Filter:  filter,
 			Relays:  []string{relayKey},
 			OnEvent: b.handleInbound,
+			OnHealth: func(_ string, health relaypool.SubscriptionHealth) {
+				b.receiveHealth.update(subCtx, relayKey, string(health))
+			},
 			OnClosed: func(closedRelay *nostr.Relay, reason string, handledAuth bool) {
 				reportedRelay := relayKey
 				if closedRelay != nil && strings.TrimSpace(closedRelay.URL) != "" {
@@ -861,6 +875,7 @@ func (b *DMBus) runHubSubscription(filter nostr.Filter) bool {
 			if b.health != nil {
 				b.health.RecordFailure(relayKey)
 			}
+			b.receiveHealth.update(subCtx, relayKey, "disconnected")
 			b.emitErr(fmt.Errorf("dm subscription start relay=%s: %w", relayKey, err))
 			return false
 		}

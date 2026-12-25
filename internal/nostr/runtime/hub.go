@@ -56,6 +56,8 @@ type SubOpts struct {
 	// OnClosed is called when a relay sends a CLOSED message.  Optional.
 	// If the closure was caused by auth-required and was handled, handledAuth is true.
 	OnClosed func(relay *nostr.Relay, reason string, handledAuth bool)
+	// OnHealth observes EOSE and connection loss on each bound relay.
+	OnHealth func(string, relaypool.SubscriptionHealth)
 	// OnEnd is called when the subscription event stream ends unexpectedly
 	// without the caller cancelling the subscription. Optional.
 	OnEnd func()
@@ -209,8 +211,8 @@ func (h *NostrHub) Subscribe(ctx context.Context, opts SubOpts) (*ManagedSub, er
 	// CLOSED signals are dispatched to the caller. This hub API does not expose
 	// aggregated EOSE callbacks; callers that need explicit EOSE handling should
 	// use a pool method that provides EOSE directly.
-	events, closedCh := h.pool.SubscribeManyNotifyClosed(
-		subCtx, relays, filter, nostr.SubscriptionOptions{},
+	events, closedCh := h.pool.SubscribeManyWithHealth(
+		subCtx, relays, filter, nostr.SubscriptionOptions{}, opts.OnHealth,
 	)
 
 	// Start the event dispatch goroutine.

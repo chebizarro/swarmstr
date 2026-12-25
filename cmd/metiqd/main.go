@@ -5821,18 +5821,19 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 	}
 
+	dmReceiveHealthChanged := func() {
+		if !channelState.IsLoggedOut() {
+			emitChannelStatusChanged()
+		}
+	}
 	nip17bus, nip17err := nostruntime.StartNIP17Bus(ctx, nostruntime.NIP17BusOptions{
-		OnReceiveHealthChanged: func() {
-			if !channelState.IsLoggedOut() {
-				emitChannelStatusChanged()
-			}
-		},
-		Keyer:     controlKeyer,
-		Hub:       controlHub,
-		Relays:    cfg.Relays,
-		SinceUnix: checkpointSinceUnix(checkpoint.LastUnix),
-		OnMessage: dmOnMessage,
-		OnError:   dmOnError,
+		OnReceiveHealthChanged: dmReceiveHealthChanged,
+		Keyer:                  controlKeyer,
+		Hub:                    controlHub,
+		Relays:                 cfg.Relays,
+		SinceUnix:              checkpointSinceUnix(checkpoint.LastUnix),
+		OnMessage:              dmOnMessage,
+		OnError:                dmOnError,
 	})
 	if nip17err != nil {
 		log.Printf("dm transport: NIP-17 unavailable (%v); NIP-04 only", nip17err)
@@ -5841,7 +5842,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		log.Printf("dm transport: NIP-17 (gift-wrapped) active")
 		defer nip17bus.Close()
 	}
-	nip04bus, nip04err := nostruntime.StartDMBus(ctx, nostruntime.DMBusOptions{
+	nip04opts := nostruntime.DMBusOptions{
 		LegacyCompatibility: cfg.EnableLegacyNIP04,
 		Keyer:               controlKeyer,
 		Hub:                 controlHub,
@@ -5849,7 +5850,13 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		SinceUnix:           checkpointSinceUnix(checkpoint.LastUnix),
 		OnMessage:           dmOnMessage,
 		OnError:             dmOnError,
-	})
+	}
+	if nip17err != nil {
+		// channels.status projects the selected Nostr transport. An optional
+		// secondary legacy transport must not invalidate the primary's row.
+		nip04opts.OnReceiveHealthChanged = dmReceiveHealthChanged
+	}
+	nip04bus, nip04err := nostruntime.StartDMBus(ctx, nip04opts)
 	if errors.Is(nip04err, nostruntime.ErrLegacyNIP04Disabled) {
 		log.Printf("dm transport: NIP-04 legacy compatibility disabled")
 	} else if nip04err != nil {
