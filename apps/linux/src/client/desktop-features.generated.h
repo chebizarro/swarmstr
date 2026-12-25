@@ -60,7 +60,6 @@
 #define METIQ_DESKTOP_METHOD_config_desktopSetCredential "config.desktopSetCredential"
 #define METIQ_DESKTOP_METHOD_cron_add "cron.add"
 #define METIQ_DESKTOP_METHOD_cron_get "cron.get"
-#define METIQ_DESKTOP_METHOD_cron_history "cron.history"
 #define METIQ_DESKTOP_METHOD_cron_list "cron.list"
 #define METIQ_DESKTOP_METHOD_cron_remove "cron.remove"
 #define METIQ_DESKTOP_METHOD_cron_run "cron.run"
@@ -434,7 +433,6 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_config_desktopSetCredential, "core", "operator.admin", "DesktopSetCredentialParams", "DesktopConfigPatchResult", true },
     { METIQ_DESKTOP_METHOD_cron_add, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_cron_get, "core", "operator.read", NULL, NULL, false },
-    { METIQ_DESKTOP_METHOD_cron_history, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_cron_list, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_cron_remove, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_cron_run, "core", "operator.admin", NULL, NULL, false },
@@ -721,7 +719,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_exec_approval_requested, METIQ_DESKTOP_EVENT_exec_approval_resolved, NULL },
       (const char *const[]){ "operator.approvals", "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_artifact_library, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_artifact_library, METIQ_DESKTOP_ROUTE_library, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
       (const char *const[]){ METIQ_DESKTOP_METHOD_artifacts_download, METIQ_DESKTOP_METHOD_artifacts_get, METIQ_DESKTOP_METHOD_artifacts_list, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
@@ -786,7 +784,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_daemon_health, METIQ_DESKTOP_ROUTE_overview, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_daemon_health, METIQ_DESKTOP_ROUTE_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
       (const char *const[]){ METIQ_DESKTOP_METHOD_health, METIQ_DESKTOP_METHOD_status, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_health, METIQ_DESKTOP_EVENT_shutdown, NULL },
       (const char *const[]){ "operator.read", NULL },
@@ -821,7 +819,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.write", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_doctor, METIQ_DESKTOP_ROUTE_diagnostics, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_doctor, METIQ_DESKTOP_ROUTE_diagnostics, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
       (const char *const[]){ METIQ_DESKTOP_METHOD_diagnostics_doctor, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", NULL },
@@ -1016,12 +1014,12 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_cron_result, METIQ_DESKTOP_EVENT_cron_tick, NULL },
       (const char *const[]){ "operator.admin", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_ROUTE_routines, "operator", "online", "unqualified", NULL,
-      (const char *const[]){ METIQ_DESKTOP_METHOD_cron_get, METIQ_DESKTOP_METHOD_cron_history, METIQ_DESKTOP_METHOD_cron_list, METIQ_DESKTOP_METHOD_cron_runs, METIQ_DESKTOP_METHOD_cron_status, NULL },
+    { METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_ROUTE_routines, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_cron_get, METIQ_DESKTOP_METHOD_cron_list, METIQ_DESKTOP_METHOD_cron_runs, METIQ_DESKTOP_METHOD_cron_status, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_cron_result, METIQ_DESKTOP_EVENT_cron_tick, NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_routine_run, METIQ_DESKTOP_ROUTE_routines, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_routine_run, METIQ_DESKTOP_ROUTE_routines, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
       (const char *const[]){ METIQ_DESKTOP_METHOD_cron_run, NULL },
       (const char *const[]){ METIQ_DESKTOP_EVENT_cron_result, METIQ_DESKTOP_EVENT_cron_tick, NULL },
       (const char *const[]){ "operator.admin", NULL },
@@ -1151,7 +1149,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_EVENT_config_updated, NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_usage, METIQ_DESKTOP_ROUTE_overview, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_usage, METIQ_DESKTOP_ROUTE_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
       (const char *const[]){ METIQ_DESKTOP_METHOD_usage_cost, METIQ_DESKTOP_METHOD_usage_status, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },

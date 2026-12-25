@@ -39,7 +39,7 @@ public static class Management
     {
         if (connection?.ManagementGrant is not { } grant || rule.MinimumDaemonBuild is null ||
             rule.PlatformExceptions.ContainsKey("windows") || rule.GrantPredicate != "operator" ||
-            !string.Equals(rule.MinimumDaemonBuild.TrimStart('v'), grant.Build?.TrimStart('v'), StringComparison.Ordinal) ||
+            !ConnectionActions.BuildAtLeast(grant.Build, rule.MinimumDaemonBuild) ||
             !rule.Methods.Contains(Binding(operation).Method) ||
             !rule.Methods.All(grant.Methods.Contains) || !rule.Events.All(connection.SupportsEvent))
             return ManagementAvailability.Unavailable;
@@ -71,7 +71,8 @@ public static class Management
         return Project(operation, await connection.CallAsync(Binding(operation).Method, parameters, cancel), id);
     }
 
-    public static string ErrorText(GatewayException error) => error.Code.ToUpperInvariant() switch
+    public static string ErrorText(GatewayException error) => error.IsPermissionDenial ?
+        "The daemon denied access." : error.Code.ToUpperInvariant() switch
     {
         "DENIED" or "FORBIDDEN" or "UNAUTHORIZED" or "MISSING_SCOPE" or "AUTH_REQUIRED" => "The daemon denied access.",
         "UNSUPPORTED" => "Unavailable on this daemon build.",

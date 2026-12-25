@@ -31,8 +31,8 @@ struct ManagementSurfacesTests {
         }
         #expect(dispatched == 0)
         let admitted = try grant(methods: methods, scopes: ["operator.admin"])
-        let denial = try JSONDecoder().decode(GatewayRejection.self, from: Data(#"{"code":"FORBIDDEN","message":"denied"}"#.utf8))
-        await #expect(throws: GatewayRejection.self) {
+        let denial = try JSONDecoder().decode(GatewayRejection.self, from: Data(#"{"code":"INVALID_REQUEST","message":"denied","details":{"code":"METHOD_ROLE_DENIED"}}"#.utf8))
+        await #expect(throws: GatewayFailure.permissionDenied) {
             try await rpc.call(grant: admitted, minimum: baseline) { _, _ in dispatched += 1; throw denial }
         }
         #expect(dispatched == 1)

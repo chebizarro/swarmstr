@@ -49,6 +49,7 @@ type DeviceSigner interface {
 // FeatureSet reports the negotiated protocol, advertised capabilities and
 // granted role/scopes. Requested privileges need not match granted privileges.
 type FeatureSet struct {
+	ServerVersion     string `json:"-"`
 	Protocol          int
 	Methods           []string           `json:"methods"`
 	Events            []string           `json:"events"`
@@ -144,6 +145,7 @@ func handshake(ctx context.Context, conn *websocket.Conn, opts Options) (Feature
 		}
 		features := *hello.Features
 		features.Protocol, features.Role, features.Scopes = hello.Protocol, "", nil
+		features.ServerVersion = hello.Server.Version
 		if hello.Auth != nil {
 			features.Role, features.Scopes = hello.Auth.Role, hello.Auth.Scopes
 		}

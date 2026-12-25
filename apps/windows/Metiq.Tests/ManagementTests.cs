@@ -26,7 +26,9 @@ public sealed class ManagementTests
         Assert.Equal("denied", await Failure(missingScope));
         Assert.Empty(missingMethod.Calls);
         Assert.Empty(missingScope.Calls);
-        Assert.Equal("FORBIDDEN", await Failure(serverDenied));
+        var rejection = await Assert.ThrowsAsync<GatewayException>(
+            () => Management.ReadAsync(serverDenied, operation, "fixture-job", rule, CancellationToken.None));
+        Assert.Equal("The daemon denied access.", Management.ErrorText(rejection));
         Assert.Equal([method], serverDenied.Calls);
     }
 
@@ -74,7 +76,7 @@ public sealed class ManagementTests
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
             Calls.Add(method);
-            return Task.FromException<JsonElement>(new GatewayException("FORBIDDEN"));
+            return Task.FromException<JsonElement>(new GatewayException("INVALID_REQUEST") { IsPermissionDenial = true });
         }
     }
 }

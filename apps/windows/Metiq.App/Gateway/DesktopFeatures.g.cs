@@ -174,7 +174,6 @@ internal static class DesktopContract
         internal const string Method_config_desktopSetCredential = "config.desktopSetCredential";
         internal const string Method_cron_add = "cron.add";
         internal const string Method_cron_get = "cron.get";
-        internal const string Method_cron_history = "cron.history";
         internal const string Method_cron_list = "cron.list";
         internal const string Method_cron_remove = "cron.remove";
         internal const string Method_cron_run = "cron.run";
@@ -429,7 +428,6 @@ internal static class DesktopContract
         [Method.Method_config_desktopSetCredential] = new("core", "operator.admin", "DesktopSetCredentialParams", "DesktopConfigPatchResult", true),
         [Method.Method_cron_add] = new("core", "operator.admin", null, null, false),
         [Method.Method_cron_get] = new("core", "operator.read", null, null, false),
-        [Method.Method_cron_history] = new("core", "operator.read", null, null, false),
         [Method.Method_cron_list] = new("core", "operator.read", null, null, false),
         [Method.Method_cron_remove] = new("core", "operator.admin", null, null, false),
         [Method.Method_cron_run] = new("core", "operator.admin", null, null, false),
@@ -707,7 +705,7 @@ internal static class DesktopContract
         [Feature.Feature_approvals_read] = new(Route.Route_overview, "operator", "online", "baseline", "v0.1.0-alpha.11",
             List(Method.Method_events_subscribe, Method.Method_exec_approval_list), List(Event.Event_exec_approval_requested, Event.Event_exec_approval_resolved), List("operator.approvals", "operator.read"),
             NoExceptions),
-        [Feature.Feature_artifact_library] = new(Route.Route_library, "operator", "online", "unqualified", null,
+        [Feature.Feature_artifact_library] = new(Route.Route_library, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
             List(Method.Method_artifacts_download, Method.Method_artifacts_get, Method.Method_artifacts_list), List(), List("operator.read"),
             NoExceptions),
         [Feature.Feature_attachments] = new(Route.Route_chat, "operator", "online", "unqualified", null,
@@ -746,7 +744,7 @@ internal static class DesktopContract
         [Feature.Feature_credentials] = new(Route.Route_settings, "operator", "online", "unqualified", null,
             List(Method.Method_config_desktopSetCredential, Method.Method_secrets_store_delete, Method.Method_secrets_store_list, Method.Method_secrets_store_set), List(), List("operator.admin"),
             NoExceptions),
-        [Feature.Feature_daemon_health] = new(Route.Route_overview, "operator", "online", "unqualified", null,
+        [Feature.Feature_daemon_health] = new(Route.Route_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
             List(Method.Method_health, Method.Method_status), List(Event.Event_health, Event.Event_shutdown), List("operator.read"),
             NoExceptions),
         [Feature.Feature_daemon_service] = new(Route.Route_settings, "local", "local", "local", null,
@@ -767,7 +765,7 @@ internal static class DesktopContract
         [Feature.Feature_direct_messages] = new(Route.Route_chat, "operator", "online", "unqualified", null,
             List(Method.Method_chat_send, Method.Method_sessions_send), List(), List("operator.write"),
             NoExceptions),
-        [Feature.Feature_doctor] = new(Route.Route_diagnostics, "operator", "online", "unqualified", null,
+        [Feature.Feature_doctor] = new(Route.Route_diagnostics, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
             List(Method.Method_diagnostics_doctor), List(), List("operator.admin"),
             NoExceptions),
         [Feature.Feature_encrypted_store] = new(Route.Route_settings, "local", "local", "local", null,
@@ -884,10 +882,10 @@ internal static class DesktopContract
         [Feature.Feature_routine_edit] = new(Route.Route_routines, "operator", "online", "unqualified", null,
             List(Method.Method_cron_add, Method.Method_cron_remove, Method.Method_cron_update), List(Event.Event_cron_result, Event.Event_cron_tick), List("operator.admin"),
             NoExceptions),
-        [Feature.Feature_routine_read] = new(Route.Route_routines, "operator", "online", "unqualified", null,
-            List(Method.Method_cron_get, Method.Method_cron_history, Method.Method_cron_list, Method.Method_cron_runs, Method.Method_cron_status), List(Event.Event_cron_result, Event.Event_cron_tick), List("operator.read"),
+        [Feature.Feature_routine_read] = new(Route.Route_routines, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
+            List(Method.Method_cron_get, Method.Method_cron_list, Method.Method_cron_runs, Method.Method_cron_status), List(Event.Event_cron_result, Event.Event_cron_tick), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_routine_run] = new(Route.Route_routines, "operator", "online", "unqualified", null,
+        [Feature.Feature_routine_run] = new(Route.Route_routines, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
             List(Method.Method_cron_run), List(Event.Event_cron_result, Event.Event_cron_tick), List("operator.admin"),
             NoExceptions),
         [Feature.Feature_saved_history] = new(Route.Route_chat, "operator", "snapshot", "unqualified", null,
@@ -965,7 +963,7 @@ internal static class DesktopContract
         [Feature.Feature_typed_settings_read] = new(Route.Route_settings, "operator", "snapshot", "unqualified", null,
             List(Method.Method_config_desktopGet, Method.Method_config_desktopSchema), List(Event.Event_config_updated), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_usage] = new(Route.Route_overview, "operator", "online", "unqualified", null,
+        [Feature.Feature_usage] = new(Route.Route_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
             List(Method.Method_usage_cost, Method.Method_usage_status), List(), List("operator.read"),
             NoExceptions),
         [Feature.Feature_user_badge] = new(Route.Route_settings, "operator", "online", "unqualified", null,

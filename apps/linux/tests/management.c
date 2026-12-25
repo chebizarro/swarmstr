@@ -13,7 +13,8 @@ static void deny(gpointer data, guint64 generation G_GNUC_UNUSED, const char *me
 {
     Fixture *fixture = data;
     fixture->sent++;
-    g_autoptr(json_t) denied = json_pack("{s:b,s:{s:s}}", "ok", 0, "error", "code", "FORBIDDEN");
+    g_autoptr(json_t) denied = json_pack("{s:b,s:{s:s,s:{s:s}}}", "ok", 0, "error", "code", "INVALID_REQUEST",
+                                          "details", "code", "METHOD_ROLE_DENIED");
     reply(denied, NULL, request);
 }
 
@@ -38,7 +39,8 @@ static json_t *hello(MetiqDesktopFeatureRule rule, const char *missing, gboolean
         }
     for (guint i = 0; rule.events[i]; i++) json_array_append_new(events, json_string(rule.events[i]));
     for (guint i = 0; scoped && rule.all_scopes[i]; i++) json_array_append_new(scopes, json_string(rule.all_scopes[i]));
-    return json_pack("{s:{s:s,s:O},s:{s:O,s:O,s:O}}", "auth", "role", "operator", "scopes", scopes,
+    return json_pack("{s:{s:s},s:{s:s,s:O},s:{s:O,s:O,s:O}}",
+                     "server", "version", METIQ_DESKTOP_PRIOR_BASELINE, "auth", "role", "operator", "scopes", scopes,
                      "features", "methods", names, "methodDescriptors", descriptors, "events", events);
 }
 

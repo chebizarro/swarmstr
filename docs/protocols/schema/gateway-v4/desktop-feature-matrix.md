@@ -14,7 +14,7 @@ must all be present, and server authorization always wins.
 | settings | app-autostart |  |  | local | local | local | — |  |
 | overview | approvals-decide | exec.approval.resolve |  | operator: operator.approvals | online | baseline | v0.1.0-alpha.11 |  |
 | overview | approvals-read | events.subscribe, exec.approval.list | exec.approval.requested, exec.approval.resolved | operator: operator.approvals, operator.read | online | baseline | v0.1.0-alpha.11 |  |
-| library | artifact-library | artifacts.download, artifacts.get, artifacts.list |  | operator: operator.read | online | unqualified | **blocked** | Pending native desktop end-to-end library qualification. |
+| library | artifact-library | artifacts.download, artifacts.get, artifacts.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: workspace fixture list, metadata open, and byte download. |
 | chat | attachments | agent |  | operator: operator.write | online | unqualified | **blocked** | Agent DTO accepts attachments but managed launch does not preprocess them. |
 | tasks | board-edit | board.update | board.changed | operator: operator.write | online | unqualified | **blocked** |  |
 | tasks | board-frame | board.action, board.data.read, board.event, board.prompt.authorize |  | operator: operator.read, operator.write | online | unqualified | **blocked** |  |
@@ -27,14 +27,14 @@ must all be present, and server authorization always wins.
 | connections | channels-read | channels.list, channels.status |  | operator: operator.read | online | baseline | v0.1.0-alpha.11 | TestLiveGatewayClientConformance checks both reads with a paired operator. Prior build: W1.1 previous/wire.jsonl. |
 | overview | command-palette |  |  | local | local | local | — |  |
 | settings | credentials | config.desktopSetCredential, secrets.store.delete, secrets.store.list, secrets.store.set |  | operator: operator.admin | online | unqualified | **blocked** |  |
-| overview | daemon-health | health, status | health, shutdown | operator: operator.read | online | unqualified | **blocked** | Pending native desktop end-to-end health and status qualification. |
+| overview | daemon-health | health, status | health, shutdown | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: health and status reads; health and shutdown subscription acknowledged. |
 | settings | daemon-service |  |  | local | local | local | — |  |
 | overview | deep-links |  |  | local | local | local | — |  |
 | settings | deferred-restart | config.desktopPatch, gateway.restart.preflight, gateway.restart.request |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
 | connections | device-management | device.pair.approve, device.pair.list, device.pair.reject, device.pair.remove, device.pair.rename, device.token.revoke, device.token.rotate | device.pair.changed | operator: operator.pairing | online | unqualified | **blocked** | W7.2: live rename, rotate, revoke and remove captured; live device approve/reject lifecycle not verified. |
 | connections | device-pair-code | device.pair.code |  | operator: operator.admin | online | baseline | v0.1.0-alpha.11 |  |
 | chat | direct-messages | chat.send, sessions.send |  | operator: operator.write | online | unqualified | **blocked** |  |
-| diagnostics | doctor | diagnostics.doctor |  | operator: operator.admin | online | unqualified | **blocked** | Registered admin-only RPC; pending native desktop end-to-end qualification. |
+| diagnostics | doctor | diagnostics.doctor |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: diagnostics.doctor with an authenticated admin. |
 | settings | encrypted-store |  |  | local | local | local | — |  |
 | settings | environments-edit | environments.create, environments.destroy |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | settings | environments-read | environments.list, environments.status |  | operator: operator.read | online | unqualified | **blocked** |  |
@@ -73,8 +73,8 @@ must all be present, and server authorization always wins.
 | chat | relay-chat |  |  | separate-transport | online | unqualified | **blocked** | Separate experimental Nostr transport; not a gateway RPC capability. |
 | settings | release-updates |  |  | local | local | local | — |  |
 | routines | routine-edit | cron.add, cron.remove, cron.update | cron.result, cron.tick | operator: operator.admin | online | unqualified | **blocked** |  |
-| routines | routine-read | cron.get, cron.history, cron.list, cron.runs, cron.status | cron.result, cron.tick | operator: operator.read | online | unqualified | **blocked** | Pending native desktop end-to-end job and run history qualification. |
-| routines | routine-run | cron.run | cron.result, cron.tick | operator: operator.admin | online | unqualified | **blocked** | Pending native desktop end-to-end manual run qualification. |
+| routines | routine-read | cron.get, cron.list, cron.runs, cron.status | cron.result, cron.tick | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: list, get, status and retained run history. The separate cron.history chat-context RPC is not used by this page. |
+| routines | routine-run | cron.run | cron.result, cron.tick | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: explicit run of a disabled fixture job, cron.tick and cron.result, and retained run ID. |
 | chat | saved-history | chat.history, sessions.list | sessions.changed | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | connections | sender-pairing | channels.pairing.approve, channels.pairing.dismiss, channels.pairing.list | channel.pairing.requested, channel.pairing.resolved | operator: operator.pairing | online | unqualified | **blocked** | W7.2: current-tree live sender approval and dismissal not verified. |
 | chat | session-controls | agents.list, models.list, sessions.create, sessions.patch |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
@@ -100,7 +100,7 @@ must all be present, and server authorization always wins.
 | chat | tool-activity | events.subscribe | tool.error, tool.progress, tool.result, tool.start | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | settings | typed-settings-edit | config.desktopGet, config.desktopPatch, config.desktopSchema | config.updated | operator: operator.admin, operator.read | pending-edit | unqualified | **blocked** |  |
 | settings | typed-settings-read | config.desktopGet, config.desktopSchema | config.updated | operator: operator.read | snapshot | unqualified | **blocked** |  |
-| overview | usage | usage.cost, usage.status |  | operator: operator.read | online | unqualified | **blocked** | Pending native desktop end-to-end usage qualification. |
+| overview | usage | usage.cost, usage.status |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: usage.status and usage.cost with an authenticated operator. |
 | settings | user-badge | users.self |  | operator: operator.read | online | unqualified | **blocked** |  |
 | settings | user-roles | users.list, users.setRole |  | operator: operator.admin, operator.read | online | unqualified | **blocked** | Discover the optional role-ceiling switch control.enforce_user_roles via config.desktopSchema. Scope ceilings are not tenant isolation. |
 | chat | wake-word | wake |  | operator: operator.write | online | unqualified | **blocked** |  |

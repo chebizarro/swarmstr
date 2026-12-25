@@ -54,3 +54,25 @@ its daemon contract and build are qualified; registration is not qualification.
 The optional WhatsApp method catalog is derived from its adapter, but its
 feature remains blocked pending positive evidence. W9.1 adds the `workspace`
 route and phase-9 contracts here rather than adding generator branches.
+
+### W7.6 daemon qualification
+
+`v0.1.0-alpha.11.w76` is a source-built qualification candidate, not a published
+release or a claim about alpha.11. It sorts after alpha.11 and before alpha.12.
+The gateway advertises the existing linker-supplied daemon version in
+`hello-ok`; an unstamped development build does not satisfy this minimum.
+
+Run against a standalone daemon in the isolated live harness:
+
+```sh
+METIQ_W76_LIVE=1 METIQ_W76_EXPECT_BUILD=v0.1.0-alpha.11.w76 \
+  GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w76' \
+  bash scripts/client-conformance.sh go
+```
+
+The test verifies the hello build, health and usage replies, admin doctor
+checks, scoped fixture artifact list/open/download, job list/get/status,
+a manually triggered disabled fixture job and its retained run ID, ordered
+cron tick/result events, and acknowledgement of the health/shutdown
+subscription. It does not claim the one-shot boot health or shutdown event
+was received, or replace the native fixture and feature-matrix tests.

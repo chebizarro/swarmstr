@@ -963,6 +963,37 @@ const MetiqDesktopFeatureRule *app_surface_feature(const char *feature)
     return NULL;
 }
 
+/* Compare valid SemVer core and prerelease identifiers. Build metadata does
+ * not affect precedence. The generated minimum is itself a valid SemVer. */
+static gboolean surface_build_at_least(const char *actual, const char *minimum)
+{
+    if (!actual || !*actual) return FALSE;
+    if (*actual == 'v') actual++;
+    if (*minimum == 'v') minimum++;
+    static const char *pattern = "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)"
+        "(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$";
+    g_autoptr(GRegex) regex = g_regex_new(pattern, G_REGEX_DOLLAR_ENDONLY, 0, NULL);
+    g_autoptr(GMatchInfo) have = NULL, need = NULL;
+    if (!g_regex_match(regex, actual, 0, &have) || !g_regex_match(regex, minimum, 0, &need)) return FALSE;
+    for (guint i = 1; i <= 3; i++) {
+        g_autofree char *a = g_match_info_fetch(have, i), *b = g_match_info_fetch(need, i);
+        if (strlen(a) != strlen(b)) return strlen(a) > strlen(b);
+        if (strcmp(a, b)) return strcmp(a, b) > 0;
+    }
+    g_autofree char *a_pre = g_match_info_fetch(have, 4), *b_pre = g_match_info_fetch(need, 4);
+    if (!*a_pre || !*b_pre) return !*a_pre;
+    g_auto(GStrv) a_ids = g_strsplit(a_pre, ".", -1), b_ids = g_strsplit(b_pre, ".", -1);
+    for (guint i = 0; a_ids[i] && b_ids[i]; i++) {
+        const char *a = a_ids[i], *b = b_ids[i];
+        if (!strcmp(a, b)) continue;
+        gboolean an = strspn(a, "0123456789") == strlen(a), bn = strspn(b, "0123456789") == strlen(b);
+        if (an != bn) return bn;
+        if (an && strlen(a) != strlen(b)) return strlen(a) > strlen(b);
+        return strcmp(a, b) > 0;
+    }
+    return g_strv_length(a_ids) >= g_strv_length(b_ids);
+}
+
 SurfaceStatus app_surface_gate(AppController *c, const MetiqDesktopFeatureRule *rule)
 {
     if (!c || !rule || !rule->minimum_daemon_build || rule->linux_exception ||
@@ -970,8 +1001,7 @@ SurfaceStatus app_surface_gate(AppController *c, const MetiqDesktopFeatureRule *
         strcmp(rule->grant_predicate, "operator"))
         return SURFACE_UNAVAILABLE;
     const json_t *hello = c->hello;
-    if (strcmp(rule->minimum_daemon_build, METIQ_DESKTOP_PRIOR_BASELINE) &&
-        g_strcmp0(rule->minimum_daemon_build, app_string(json_object_get(hello, "server"), "version")))
+    if (!surface_build_at_least(app_string(json_object_get(hello, "server"), "version"), rule->minimum_daemon_build))
         return SURFACE_UNAVAILABLE;
     const json_t *features = json_object_get(hello, "features");
     for (guint i = 0; rule->methods[i]; i++)
@@ -1007,11 +1037,15 @@ static void surface_reply(json_t *envelope, const GError *error, gpointer data)
     const json_t *payload = NULL;
     if (current(c, t->fence, FALSE)) {
         if (request->run) c->routine_running = FALSE;
-        const char *code = app_string(json_object_get(envelope, "error"), "code");
+        const json_t *remote = json_object_get(envelope, "error");
+        const char *code = app_string(remote, "code");
+        const char *reason = app_string(json_object_get(remote, "details"), "code");
         if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_SCOPE) ||
             g_error_matches(error, METIQ_ERROR, METIQ_ERROR_AUTH) ||
             !g_strcmp0(code, "FORBIDDEN") || !g_strcmp0(code, "UNAUTHORIZED") ||
-            !g_strcmp0(code, "MISSING_SCOPE")) status = SURFACE_DENIED;
+            !g_strcmp0(code, "NOT_LINKED") || !g_strcmp0(code, "NOT_PAIRED") ||
+            !g_strcmp0(reason, "METHOD_SCOPE_REQUIRED") || !g_strcmp0(reason, "METHOD_ROLE_DENIED") ||
+            !g_strcmp0(reason, "OPERATOR_ROLE_DENIED")) status = SURFACE_DENIED;
         else if (!error && json_is_true(json_object_get(envelope, "ok")) &&
                  (payload = json_object_get(envelope, "payload"))) status = SURFACE_OK;
         else status = SURFACE_FAILED;

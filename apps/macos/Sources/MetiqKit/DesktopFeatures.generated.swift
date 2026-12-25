@@ -161,7 +161,6 @@ public enum DesktopContract {
         case method_config_desktopSetCredential = "config.desktopSetCredential"
         case method_cron_add = "cron.add"
         case method_cron_get = "cron.get"
-        case method_cron_history = "cron.history"
         case method_cron_list = "cron.list"
         case method_cron_remove = "cron.remove"
         case method_cron_run = "cron.run"
@@ -423,7 +422,6 @@ public enum DesktopContract {
         .method_config_desktopSetCredential: .init(registration: "core", scope: "operator.admin", requestDef: "DesktopSetCredentialParams", resultDef: "DesktopConfigPatchResult", paramsRequired: true),
         .method_cron_add: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_cron_get: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
-        .method_cron_history: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_cron_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_cron_remove: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_cron_run: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -695,7 +693,7 @@ public enum DesktopContract {
         .feature_approvals_read: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "baseline", minimumDaemonBuild: "v0.1.0-alpha.11",
             methods: [.method_events_subscribe, .method_exec_approval_list, ], events: [.event_exec_approval_requested, .event_exec_approval_resolved, ], allScopes: ["operator.approvals", "operator.read", ],
             platformExceptions: [:]),
-        .feature_artifact_library: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_artifact_library: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w76",
             methods: [.method_artifacts_download, .method_artifacts_get, .method_artifacts_list, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_attachments: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
@@ -734,7 +732,7 @@ public enum DesktopContract {
         .feature_credentials: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_config_desktopSetCredential, .method_secrets_store_delete, .method_secrets_store_list, .method_secrets_store_set, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
-        .feature_daemon_health: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_daemon_health: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w76",
             methods: [.method_health, .method_status, ], events: [.event_health, .event_shutdown, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_daemon_service: .init(route: .route_settings, grantPredicate: "local", offlineMode: "local", status: "local", minimumDaemonBuild: nil,
@@ -755,7 +753,7 @@ public enum DesktopContract {
         .feature_direct_messages: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_chat_send, .method_sessions_send, ], events: [], allScopes: ["operator.write", ],
             platformExceptions: [:]),
-        .feature_doctor: .init(route: .route_diagnostics, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_doctor: .init(route: .route_diagnostics, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w76",
             methods: [.method_diagnostics_doctor, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
         .feature_encrypted_store: .init(route: .route_settings, grantPredicate: "local", offlineMode: "local", status: "local", minimumDaemonBuild: nil,
@@ -872,10 +870,10 @@ public enum DesktopContract {
         .feature_routine_edit: .init(route: .route_routines, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_cron_add, .method_cron_remove, .method_cron_update, ], events: [.event_cron_result, .event_cron_tick, ], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
-        .feature_routine_read: .init(route: .route_routines, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
-            methods: [.method_cron_get, .method_cron_history, .method_cron_list, .method_cron_runs, .method_cron_status, ], events: [.event_cron_result, .event_cron_tick, ], allScopes: ["operator.read", ],
+        .feature_routine_read: .init(route: .route_routines, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w76",
+            methods: [.method_cron_get, .method_cron_list, .method_cron_runs, .method_cron_status, ], events: [.event_cron_result, .event_cron_tick, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_routine_run: .init(route: .route_routines, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_routine_run: .init(route: .route_routines, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w76",
             methods: [.method_cron_run, ], events: [.event_cron_result, .event_cron_tick, ], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
         .feature_saved_history: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "snapshot", status: "unqualified", minimumDaemonBuild: nil,
@@ -953,7 +951,7 @@ public enum DesktopContract {
         .feature_typed_settings_read: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "snapshot", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_config_desktopGet, .method_config_desktopSchema, ], events: [.event_config_updated, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_usage: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_usage: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w76",
             methods: [.method_usage_cost, .method_usage_status, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_user_badge: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,

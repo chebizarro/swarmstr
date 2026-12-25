@@ -19,8 +19,17 @@ struct SurfaceRPC {
         case .disconnected: throw GatewayFailure.closed
         case .unsupported: throw GatewayFailure.unsupported
         }
-        guard let reply = try await send(method.rawValue, .object(params)) else { throw GatewayFailure.protocolViolation }
-        return reply
+        do {
+            guard let reply = try await send(method.rawValue, .object(params)) else { throw GatewayFailure.protocolViolation }
+            return reply
+        } catch let rejection as GatewayRejection {
+            let reason = rejection.details?["code"]?.string ?? ""
+            if ["NOT_LINKED", "NOT_PAIRED"].contains(rejection.code) ||
+               ["METHOD_SCOPE_REQUIRED", "METHOD_ROLE_DENIED", "OPERATOR_ROLE_DENIED"].contains(reason) {
+                throw GatewayFailure.permissionDenied
+            }
+            throw rejection
+        }
     }
 }
 
@@ -67,7 +76,7 @@ struct SurfaceRead<Value: Sendable, Content: View>: View {
     var body: some View {
         let availability = context.availability(rpc.feature)
         if availability == .available, let fence = context.fence {
-            Group {
+            VStack(alignment: .leading, spacing: 6) {
                 Button("Refresh") { refresh += 1 }.disabled(busy)
                 if let failure { Text(failure) }
                 if busy { ProgressView() }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -14,6 +15,11 @@ import (
 // against the separate metiqd process, not the in-process handler captures.
 func verifyDesktopManagement(ctx context.Context, t *testing.T, client *metiqclient.Client, workspace string) {
 	t.Helper()
+	gotBuild := client.Features().ServerVersion
+	if expected := os.Getenv("METIQ_W76_EXPECT_BUILD"); expected != "" && gotBuild != expected {
+		t.Fatalf("W7.6 hello build: got %q want %q", gotBuild, expected)
+	}
+	t.Logf("W7.6 live: hello build %s", gotBuild)
 	call := func(method string, params any, keys ...string) map[string]json.RawMessage {
 		t.Helper()
 		raw := setupParams(t, params)
@@ -33,6 +39,12 @@ func verifyDesktopManagement(ctx context.Context, t *testing.T, client *metiqcli
 		t.Logf("W7.6 live: %s", method)
 		return body
 	}
+	health, err := client.Subscribe(ctx, metiqclient.SubscriptionSpec{Events: []string{"health", "shutdown"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer health.Close()
+	t.Log("W7.6 live: acknowledged health and shutdown subscription")
 	empty := map[string]any{}
 	call("health", empty, "ok")
 	call("status", empty, "uptime_seconds")
@@ -63,8 +75,19 @@ func verifyDesktopManagement(ctx context.Context, t *testing.T, client *metiqcli
 		t.Fatal(err)
 	}
 	defer sub.Close()
-	call("cron.run", jobParams, "run")
-	call("cron.runs", jobParams, "runs")
+	var run struct {
+		ID string `json:"run_id"`
+	}
+	if err := json.Unmarshal(call("cron.run", jobParams, "run")["run"], &run); err != nil || run.ID == "" {
+		t.Fatal("manual run did not return its ID")
+	}
+	var retained []struct {
+		ID string `json:"run_id"`
+	}
+	if err := json.Unmarshal(call("cron.runs", jobParams, "runs")["runs"], &retained); err != nil ||
+		len(retained) != 1 || retained[0].ID != run.ID {
+		t.Fatal("manual run was not retained in the selected job's history")
+	}
 	for _, name := range []string{"cron.tick", "cron.result"} {
 		select {
 		case event := <-sub.Events:
