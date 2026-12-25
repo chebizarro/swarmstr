@@ -126,3 +126,25 @@ func (l *Ledger) validateTaskGraph(ctx context.Context, task state.TaskSpec) err
 	}
 	return nil
 }
+
+// ApplyRelayReplacement serializes live imports with graph validation and local
+// transitions. Cached working snapshots see the new authoritative revision.
+func (s *Service) ApplyRelayReplacement(ctx context.Context, e state.Event) error {
+	docs, ok := s.store.(*DocsStore)
+	if !ok || !docs.repo.HasTaskAuthority() {
+		return fmt.Errorf("task relay import requires the daemon authority")
+	}
+	l := s.ledger
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	doc, applied, err := docs.repo.ApplyTaskReplacement(ctx, e)
+	if !applied || err != nil {
+		return err
+	}
+	if cached := l.tasks[doc.TaskID]; cached != nil {
+		replacement := ledgerEntryFromTaskDoc(doc)
+		replacement.Runs = cached.Runs
+		l.tasks[doc.TaskID] = replacement
+	}
+	return nil
+}

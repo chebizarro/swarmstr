@@ -16,10 +16,15 @@ import (
 )
 
 type taskAuthority struct {
-	db        *sql.DB
-	migration sync.Mutex
-	migrated  bool
-	committed func()
+	db               *sql.DB
+	migration        sync.Mutex
+	migrated         bool
+	committed        func()
+	ready            chan struct{}
+	wake             chan struct{}
+	projectionMu     sync.Mutex
+	projectingID     string
+	cancelProjection context.CancelFunc
 }
 
 // OpenTaskAuthority is startup-only and requires the daemon's exclusive state lock.
@@ -53,7 +58,7 @@ func (r *DocsRepository) OpenTaskAuthority(ctx context.Context, path string, com
 		db.Close()
 		return err
 	}
-	r.tasks = &taskAuthority{db: db, committed: committed}
+	r.tasks = &taskAuthority{db: db, committed: committed, ready: make(chan struct{}), wake: make(chan struct{}, 1)}
 	return nil
 }
 
@@ -64,7 +69,10 @@ func initTaskAuthority(ctx context.Context, db *sql.DB, author string) error {
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS task_authority (id INTEGER PRIMARY KEY CHECK(id=1), author TEXT NOT NULL, migrated INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS task_docs (kind TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind,id));`); err != nil {
+ CREATE TABLE IF NOT EXISTS task_docs (kind TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind,id));
+ CREATE TABLE IF NOT EXISTS task_relay_head (id TEXT PRIMARY KEY, created INTEGER NOT NULL, event_id TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS task_own_event (event_id TEXT PRIMARY KEY);
+ CREATE TABLE IF NOT EXISTS task_projection (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, created INTEGER NOT NULL, payload TEXT NOT NULL, signed BLOB);`); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO task_authority VALUES (1, ?, 0)`, author); err != nil {
@@ -87,7 +95,7 @@ type taskBackfiller interface {
 }
 
 // Import only the NIP-01 winner at each address. Never commit a partial
-// backfill, and never consult relay documents after the cutover commits.
+// backfill. Subsequent changes are handled by the live task subscription.
 func (r *DocsRepository) migrateTaskDocuments(ctx context.Context) error {
 	a := r.tasks
 	a.migration.Lock()
@@ -101,6 +109,7 @@ func (r *DocsRepository) migrateTaskDocuments(ctx context.Context) error {
 	}
 	if done {
 		a.migrated = true
+		close(a.ready)
 		return nil
 	}
 	src, ok := r.store.(taskBackfiller)
@@ -148,6 +157,9 @@ func (r *DocsRepository) migrateTaskDocuments(ctx context.Context) error {
 				return fmt.Errorf("legacy task address mismatch: %s", d)
 			}
 			v.Revision = 1
+			if err := writeTaskRelayHead(ctx, tx, id, e); err != nil {
+				return err
+			}
 			doc = v
 		case "task_run":
 			var v TaskRun
@@ -188,6 +200,7 @@ func (r *DocsRepository) migrateTaskDocuments(ctx context.Context) error {
 		return err
 	}
 	a.migrated = true
+	close(a.ready)
 	return nil
 }
 
@@ -280,6 +293,8 @@ func (r *DocsRepository) SaveTaskRevision(ctx context.Context, doc TaskSpec, exp
 	if err := doc.Validate(); err != nil {
 		return TaskSpec{}, err
 	}
+	r.tasks.projectionMu.Lock()
+	defer r.tasks.projectionMu.Unlock()
 	err := r.taskTransaction(ctx, func(tx *sql.Tx) error {
 		var prior TaskSpec
 		err := r.readTaskDoc(ctx, tx, "task", doc.TaskID, &prior)
@@ -289,8 +304,9 @@ func (r *DocsRepository) SaveTaskRevision(ctx context.Context, doc TaskSpec, exp
 		if expected != prior.Revision {
 			return &TaskRevisionConflict{doc.TaskID, expected, prior.Revision}
 		}
-		if prior.Revision == int(^uint(0)>>1) || int64(prior.Revision) >= 9007199254740991 {
-			return errors.New("task revision exhausted")
+		revision, err := nextTaskRevision(prior.Revision)
+		if err != nil {
+			return err
 		}
 		for _, run := range runs {
 			run = run.Normalize()
@@ -304,9 +320,23 @@ func (r *DocsRepository) SaveTaskRevision(ctx context.Context, doc TaskSpec, exp
 				return err
 			}
 		}
-		doc.Revision = prior.Revision + 1
-		return r.writeTaskDoc(ctx, tx, "task", doc.TaskID, doc)
+		doc.Revision = revision
+		if err := r.writeTaskDoc(ctx, tx, "task", doc.TaskID, doc); err != nil {
+			return err
+		}
+		if _, ok := r.store.(taskProjector); ok {
+			_, err = tx.ExecContext(ctx, `INSERT INTO task_projection
+    SELECT id, ?, ?, payload, NULL FROM task_docs WHERE kind='task' AND id=?
+    ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, created=excluded.created, payload=excluded.payload, signed=NULL`,
+				revision, time.Now().Unix(), doc.TaskID)
+			return err
+		}
+		return nil
 	})
+	if err == nil {
+		r.tasks.cancelTaskProjection(doc.TaskID)
+		r.tasks.signalProjection()
+	}
 	return doc, err
 }
 

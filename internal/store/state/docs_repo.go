@@ -350,6 +350,10 @@ func (r *DocsRepository) PutTask(ctx context.Context, doc TaskSpec) (Event, erro
 	if err := doc.Validate(); err != nil {
 		return Event{}, err
 	}
+	return r.putStateDocWithTags(ctx, fmt.Sprintf("metiq:task:%s", doc.TaskID), "task_doc", doc, taskDocTags(doc))
+}
+
+func taskDocTags(doc TaskSpec) [][]string {
 	tags := [][]string{{"t", "task"}, {"task", protectedTagValue(doc.TaskID)}, {"status", string(doc.Status)}, {"priority", string(doc.Priority)}}
 	if goal := protectedTagValue(doc.GoalID); goal != "" {
 		tags = append(tags, []string{"goal", goal})
@@ -363,7 +367,7 @@ func (r *DocsRepository) PutTask(ctx context.Context, doc TaskSpec) (Event, erro
 	if session := protectedTagValue(doc.SessionID); session != "" {
 		tags = append(tags, []string{"session", session})
 	}
-	return r.putStateDocWithTags(ctx, fmt.Sprintf("metiq:task:%s", doc.TaskID), "task_doc", doc, tags)
+	return tags
 }
 
 func (r *DocsRepository) GetTask(ctx context.Context, taskID string) (TaskSpec, error) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"metiq/internal/nostr/events"
 )
@@ -118,5 +119,91 @@ func TestTaskAuthorityPlanProjectionIsRevisionBound(t *testing.T) {
 	if err := other.OpenTaskAuthority(ctx, path, nil); err == nil {
 		other.CloseTaskAuthority()
 		t.Fatal("another author opened the database")
+	}
+}
+
+type taskProjectionFixture struct {
+	*taskMigrationSource
+	send func(context.Context, Event) error
+}
+
+func (f *taskProjectionFixture) prepareTaskProjection(_ context.Context, task TaskSpec, payload string, created int64) (Event, error) {
+	return Event{ID: "projection-" + task.TaskID, PubKey: "author", Kind: events.KindAppData, CreatedAt: created,
+		Tags: [][]string{{"t", "task"}, {"d", "metiq:task:" + task.TaskID}}, Content: payload}, nil
+}
+func (f *taskProjectionFixture) publishTaskProjection(ctx context.Context, e Event) error {
+	return f.send(ctx, e)
+}
+
+func TestTaskProjectionSupersededAndFailureDoesNotStarveOtherTasks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	src := &taskProjectionFixture{taskMigrationSource: &taskMigrationSource{fakeStateStore: newFakeStateStore()}}
+	r := NewDocsRepository(src, "author")
+	if err := r.OpenTaskAuthority(ctx, filepath.Join(t.TempDir(), "tasks.sqlite"), nil); err != nil {
+		t.Fatal(err)
+	}
+	defer r.CloseTaskAuthority()
+	run := TaskRun{TaskID: "a", RunID: "local-run", Attempt: 1, Status: TaskRunStatusQueued}
+	for _, id := range []string{"a", "b"} {
+		doc := TaskSpec{TaskID: id, Title: "local", Instructions: "local task", Status: TaskStatusReady}
+		var runs []TaskRun
+		if id == "a" {
+			doc.CurrentRunID, doc.LastRunID = run.RunID, run.RunID
+			runs = []TaskRun{run}
+		}
+		if _, err := r.SaveTaskRevision(ctx, doc, 0, runs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := errors.New("relay rejected projection a")
+	var sentB bool
+	src.send = func(_ context.Context, e Event) error {
+		if e.ID == "projection-a" {
+			return reject
+		}
+		sentB = true
+		return nil
+	}
+	if err := r.drainTaskProjection(ctx, src); !errors.Is(err, reject) || !sentB {
+		t.Fatalf("rejected projection blocked unrelated task: %v, sentB=%t", err, sentB)
+	}
+
+	started := make(chan string, 1)
+	drained := make(chan error, 1)
+	src.send = func(ctx context.Context, e Event) error {
+		started <- e.ID
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	go func() { drained <- r.drainTaskProjection(ctx, src) }()
+	t.Cleanup(func() { cancel() })
+	select {
+	case id := <-started:
+		if id != "projection-a" {
+			t.Errorf("expected signed A retry, got %s", id)
+		}
+	case <-ctx.Done():
+		t.Fatal("signed retry never reserved")
+	}
+	replacement := Event{ID: "newer", PubKey: "author", Kind: events.KindAppData, CreatedAt: 100,
+		Tags:    [][]string{{"d", "metiq:task:a"}, {"t", "task"}},
+		Content: `{"task_id":"a","title":"remote","instructions":"remote edit","status":"completed","current_run_id":"nonlocal-run"}`,
+	}
+	doc, applied, err := r.ApplyTaskReplacement(ctx, replacement)
+	if err != nil || !applied || doc.Revision != 2 || doc.Title != "remote" || doc.Status != TaskStatusReady || doc.CurrentRunID != run.RunID || doc.LastRunID != run.RunID {
+		t.Errorf("relay import disturbed local execution state: %+v applied=%t err=%v", doc, applied, err)
+	}
+	select {
+	case err := <-drained:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("superseded dispatch was not canceled")
+	}
+	var pending int
+	if err := r.tasks.db.QueryRowContext(ctx, `SELECT count(*) FROM task_projection`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("projection queue after replacement: pending=%d err=%v", pending, err)
 	}
 }

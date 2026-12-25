@@ -3,9 +3,12 @@ package relaypool
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,5 +159,77 @@ func TestPublishOKMessageAndRateLimit(t *testing.T) {
 	}
 	if _, ok := <-results; ok {
 		t.Fatal("extra publish result")
+	}
+}
+
+func TestWatchRelayLiveWaitsForEOSEOnEachConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	key := nostr.Generate()
+	var generation atomic.Int32
+	firstLive := make(chan struct{})
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g := generation.Add(1)
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		var req []json.RawMessage
+		if err := wsjson.Read(ctx, conn, &req); err != nil || len(req) != 3 || string(req[0]) != `"REQ"` {
+			t.Errorf("live REQ: %s %v", req, err)
+			return
+		}
+		var filter nostr.Filter
+		if err := json.Unmarshal(req[2], &filter); err != nil || !filter.LimitZero || filter.Since != 0 || len(filter.Authors) != 1 {
+			t.Errorf("unexpected live filter: %s %v", req[2], err)
+			return
+		}
+		event := func(content string) nostr.Event {
+			e := nostr.Event{Kind: 1, CreatedAt: nostr.Now(), Content: content}
+			if err := e.Sign(key); err != nil {
+				t.Error(err)
+			}
+			return e
+		}
+		frames := [][]any{{"EVENT", req[1], event("stored")}, {"EOSE", req[1]}, {"EVENT", req[1], event(fmt.Sprintf("live-%d", g))}}
+		for _, frame := range frames {
+			if err := wsjson.Write(ctx, conn, frame); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+		if g == 1 {
+			select {
+			case <-firstLive:
+			case <-ctx.Done():
+			}
+			return
+		} // Reconnect after the first live event is consumed.
+		var closeFrame []json.RawMessage
+		_ = wsjson.Read(ctx, conn, &closeFrame)
+	}))
+	defer relay.Close()
+	p := NewPool()
+	defer p.Close("test done")
+	var pk nostr.PubKey
+	proof := nostr.Event{Kind: 1, CreatedAt: nostr.Now()}
+	if err := proof.Sign(key); err != nil {
+		t.Fatal(err)
+	}
+	pk = proof.PubKey
+	got := []string{}
+	p.WatchRelayLive(ctx, "ws"+relay.URL[4:], nostr.Filter{Kinds: []nostr.Kind{1}, Authors: []nostr.PubKey{pk}}, func(e nostr.Event) {
+		got = append(got, e.Content)
+		if e.Content == "live-1" {
+			close(firstLive)
+		}
+		if len(got) == 4 {
+			cancel()
+		}
+	}, func() { got = append(got, "EOSE") }, func(rc RelayClosed) { t.Errorf("unexpected CLOSED: %v", rc.Err) })
+	if want := []string{"EOSE", "live-1", "EOSE", "live-2"}; !slices.Equal(got, want) {
+		t.Fatalf("wire order: got %v want %v", got, want)
 	}
 }

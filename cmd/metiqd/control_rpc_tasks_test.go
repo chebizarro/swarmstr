@@ -217,36 +217,6 @@ func TestTaskUpdateRevisionAndCycle(t *testing.T) {
 	if commits != 1 || conflicts != 1 || notifications.Load() != 2 {
 		t.Fatal("CAS did not commit and invalidate exactly once")
 	}
-	winner := get("a")
-	publishReplacement := func(writer nostr.Keyer, title string, offset time.Duration) {
-		t.Helper()
-		body, err := json.Marshal(state.TaskSpec{TaskID: "a", Title: title, Instructions: "external edit", Status: state.TaskStatusReady})
-		if err != nil {
-			t.Fatal(err)
-		}
-		event := nostr.Event{
-			Kind: nostr.Kind(events.KindAppData), Tags: nostr.Tags{{"d", "metiq:task:a"}, {"t", "task"}},
-			CreatedAt: nostr.Timestamp(time.Now().Add(offset).Unix()), Content: string(body),
-		}
-		if err := writer.SignEvent(ctx, &event); err != nil {
-			t.Fatal(err)
-		}
-		pool := nostruntime.NewPoolNIP42(writer)
-		defer pool.Close("external task writer done")
-		if ok := pool.PublishRelay(ctx, relay.URL(), event); ok.Error != nil {
-			t.Fatalf("publish replacement: relay=%s message=%q err=%v", ok.RelayURL, ok.Message, ok.Error)
-		}
-	}
-	publishReplacement(signer, "same-author remote replacement", time.Minute)
-	foreignKey := nostr.SecretKey{31: 2}
-	publishReplacement(mainTestKeyer{KeySigner: keyer.NewPlainKeySigner([32]byte(foreignKey)), sk: foreignKey}, "foreign-author remote replacement", 2*time.Minute)
-	if got, err := legacy.GetTask(ctx, "a"); err != nil || got.Title != "same-author remote replacement" {
-		t.Fatalf("relay-backed task read did not see the newer same-author replacement: %+v, %v", got, err)
-	}
-	if got := get("a"); got.Revision != winner.Revision || got.Title != winner.Title {
-		t.Fatalf("relay replacement changed the daemon authority: %+v", got)
-	}
-
 	if _, err = call(methods.MethodTasksResume, `{"task_id":"b","decision":"approved"}`); err == nil {
 		t.Fatal("approval decision accepted without a pending approval")
 	}
@@ -280,13 +250,12 @@ func TestTaskUpdateRevisionAndCycle(t *testing.T) {
 	if err = docs.CloseTaskAuthority(); err != nil {
 		t.Fatal(err)
 	}
-	// Reopen while the newer relay events are reachable: the cutover marker
-	// must prevent another import even without an in-memory task cache.
-	docs, h, _ = open()
-	if got := get("a"); got.Revision != winner.Revision || got.Title != winner.Title {
-		t.Fatalf("reopen imported a relay replacement: %+v", got)
-	}
 	remote.Close()
+	docs, h, _ = open()
+	if got := get("a"); got.Revision != 3 {
+		t.Fatalf("reopen: %+v", got)
+	}
+
 	if got := get("b"); got.Revision != 3 || got.Status != state.TaskStatusCancelled {
 		t.Fatalf("reopen cancel: %+v", got)
 	}
@@ -302,3 +271,148 @@ func TestTaskUpdateRevisionAndCycle(t *testing.T) {
 
 // The edit path only enumerates registered agent IDs.
 type taskEditTestRuntime struct{ agent.Runtime }
+
+// Real subscriptions and accepted OK frames drive this test. The callback
+// channel is a processing barrier, not a timer or a relay history query.
+func TestTaskLiveRelayReplacement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ready := make(chan struct{}, 1)
+	relay := newLocalNostrRelayWithTaskStream(t, ready)
+	defer relay.Close()
+	signer := newMainTestKeyer(t)
+	author, err := signer.GetPublicKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := state.NewNostrStore(signer, []string{relay.URL()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	docs := state.NewDocsRepository(source, author.Hex())
+	var invalidations atomic.Int64
+	if err := docs.OpenTaskAuthority(ctx, filepath.Join(t.TempDir(), "tasks.sqlite"), func() { invalidations.Add(1) }); err != nil {
+		t.Fatal(err)
+	}
+	defer docs.CloseTaskAuthority()
+	svc := tasks.NewService(tasks.NewDocsStore(docs))
+	handled := make(chan state.Event, 10)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		docs.RunTaskRelay(ctx, func(ctx context.Context, e state.Event) error {
+			err := svc.ApplyRelayReplacement(ctx, e)
+			select {
+			case handled <- e:
+			case <-ctx.Done():
+			}
+			return err
+		}, func(err error) { t.Error(err) })
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("live task REQ did not reach EOSE")
+	}
+	task := state.TaskSpec{TaskID: "echo", Title: "local title", Instructions: "validate replacement", Status: state.TaskStatusReady}
+	if _, err := svc.CreateTask(ctx, task, tasks.TaskSourceManual, "", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	next := func() state.Event {
+		t.Helper()
+		select {
+		case e := <-handled:
+			return e
+		case <-ctx.Done():
+			t.Fatal("live relay EVENT was not processed")
+			return state.Event{}
+		}
+	}
+	get := func() state.TaskSpec {
+		t.Helper()
+		doc, _, err := svc.GetTask(ctx, task.TaskID, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	initialEcho := next()
+	if got := get(); got.Revision != 1 || got.Title != task.Title || invalidations.Load() != 1 {
+		t.Fatalf("own echo advanced or invalidated local state: %+v", got)
+	}
+
+	title := "local edit"
+	if doc, err := svc.UpdateTask(ctx, task.TaskID, 1, tasks.TaskChanges{Title: &title}, nil); err != nil || doc.Revision != 2 {
+		t.Fatalf("local edit: %+v %v", doc, err)
+	}
+	own := next()
+	if got := get(); got.Revision != 2 || got.Title != title || invalidations.Load() != 2 {
+		t.Fatalf("edit echo changed local state: %+v", got)
+	}
+
+	sign := func(sk nostr.Keyer, title string, created int64) nostr.Event {
+		t.Helper()
+		doc := task
+		doc.Title = title
+		doc.Revision = 500 // A remote's revision never controls the local counter.
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := nostr.Event{Kind: nostr.Kind(events.KindAppData), CreatedAt: nostr.Timestamp(created),
+			Tags: nostr.Tags{{"t", "task"}, {"d", "metiq:task:" + doc.TaskID}}, Content: string(raw)}
+		if err := sk.SignEvent(ctx, &e); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	pool := nostruntime.NewPoolNIP42(signer)
+	defer pool.Close("test writer finished")
+	publish := func(e nostr.Event) {
+		t.Helper()
+		if ok := pool.PublishRelay(ctx, relay.URL(), e); ok.Error != nil {
+			t.Fatalf("publish replacement: %s: %v", ok.Message, ok.Error)
+		}
+	}
+	// The local write and both incoming candidates are from the same second.
+	// Only prior external winners, not the local projection's ID, break the tie.
+	left := sign(signer, "left", own.CreatedAt)
+	right := sign(signer, "right", own.CreatedAt)
+	if left.ID.Hex() < right.ID.Hex() {
+		left, right = right, left
+	}
+	foreignKey := nostr.SecretKey{31: 2}
+	foreign := mainTestKeyer{KeySigner: keyer.NewPlainKeySigner([32]byte(foreignKey)), sk: foreignKey}
+	publish(sign(foreign, "forbidden", own.CreatedAt+1))
+	publish(left)
+	if e := next(); e.ID != left.ID.Hex() {
+		t.Fatalf("unexpected live event (foreign author leaked?): %+v", e)
+	}
+	if got := get(); got.Revision != 3 || got.Title == "forbidden" {
+		t.Fatalf("new same-author event not imported: %+v", got)
+	}
+	publish(right)
+	winning := next()
+	if got := get(); winning.ID != right.ID.Hex() || got.Revision != 4 || invalidations.Load() != 4 {
+		t.Fatalf("same-second lower ID was not applied exactly once: event=%s task=%+v invalidations=%d", winning.ID, got, invalidations.Load())
+	}
+	h := newControlRPCHandler(controlRPCDeps{docsRepo: docs, taskService: svc})
+	_, handledRPC, err := h.handleTaskRPC(ctx, nostruntime.ControlRPCInbound{FromPubKey: "operator",
+		Params: json.RawMessage(`{"task_id":"echo","expected_revision":2,"changes":{"title":"stale"}}`)}, methods.MethodTasksUpdate)
+	var conflict *methods.PreconditionConflictError
+	if !handledRPC || !errors.As(err, &conflict) || conflict.ExpectedVersion != 2 || conflict.CurrentVersion != 4 {
+		t.Fatalf("stale client did not receive a precondition conflict: %v", err)
+	}
+	// Re-delivery at the authority boundary must be idempotent, including
+	// after a reconnect or a duplicate from a different relay.
+	for _, event := range []state.Event{initialEcho, own, winning} {
+		if err := svc.ApplyRelayReplacement(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := get(); got.Revision != 4 || invalidations.Load() != 4 {
+		t.Fatalf("duplicate event changed authority: %+v", got)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	nostr "fiatjaf.com/nostr"
@@ -151,6 +152,10 @@ func (s *NostrStore) prepareReplaceable(ctx context.Context, addr Address, conte
 }
 
 func (s *NostrStore) publishSessionProjection(ctx context.Context, row Event) error {
+	return s.publishReplaceableProjection(ctx, row)
+}
+
+func (s *NostrStore) publishReplaceableProjection(ctx context.Context, row Event) error {
 	evt := nostr.Event{PubKey: s.pub, Kind: toNostrKind(row.Kind), CreatedAt: nostr.Timestamp(row.CreatedAt), Tags: toNostrTags(row.Tags), Content: row.Content}
 	evt.ID = evt.GetID()
 	if evt.ID.Hex() != row.ID || row.PubKey != s.pub.Hex() {
@@ -380,10 +385,44 @@ func (s *NostrStore) backfillTaskDocuments(ctx context.Context, receive func(Eve
 		Tags:    nostr.TagMap{"t": {"task", "task_run", "plan"}},
 	}
 	return s.pool.Backfill(ctx, s.relays, f, func(row nostr.RelayEvent) {
-		e := row.Event
-		if e.PubKey == s.pub && e.Kind == toNostrKind(events.KindAppData) && e.CreatedAt > 0 &&
-			e.CreatedAt <= nostr.Timestamp(time.Now().Add(10*time.Minute).Unix()) && e.CheckID() && e.VerifySignature() {
-			receive(fromNostrEvent(e))
+		if s.validTaskEvent(row.Event) {
+			receive(fromNostrEvent(row.Event))
 		}
 	})
+}
+
+func (s *NostrStore) validTaskEvent(e nostr.Event) bool {
+	return e.PubKey == s.pub && e.Kind == toNostrKind(events.KindAppData) && e.CreatedAt > 0 &&
+		e.CreatedAt <= nostr.Timestamp(time.Now().Add(10*time.Minute).Unix()) && e.CheckID() && e.VerifySignature()
+}
+
+func (s *NostrStore) watchTaskDocuments(ctx context.Context, apply func(context.Context, Event) error, report func(error)) {
+	filter := nostr.Filter{Kinds: []nostr.Kind{toNostrKind(events.KindAppData)}, Authors: []nostr.PubKey{s.pub}, Tags: nostr.TagMap{"t": {"task"}}}
+	var workers sync.WaitGroup
+	for _, relay := range s.relays {
+		workers.Go(func() {
+			s.pool.WatchRelayLive(ctx, relay, filter, func(e nostr.Event) {
+				if !s.validTaskEvent(e) {
+					return
+				}
+				if err := apply(ctx, fromNostrEvent(e)); err != nil && ctx.Err() == nil {
+					report(fmt.Errorf("apply live task event %s: %w", e.ID.Hex(), err))
+				}
+			}, func() {}, func(rc relaypool.RelayClosed) { report(fmt.Errorf("task subscription %s: %w", relay, rc.Err)) })
+		})
+	}
+	workers.Wait()
+}
+
+func (s *NostrStore) prepareTaskProjection(ctx context.Context, task TaskSpec, payload string, created int64) (Event, error) {
+	address := Address{Kind: events.KindAppData, PubKey: s.pub.Hex(), DTag: "metiq:task:" + task.TaskID}
+	evt, err := s.prepareReplaceable(ctx, address, payload, taskDocTags(task), created)
+	if err != nil {
+		return Event{}, err
+	}
+	return fromNostrEvent(evt), nil
+}
+
+func (s *NostrStore) publishTaskProjection(ctx context.Context, e Event) error {
+	return s.publishReplaceableProjection(ctx, e)
 }

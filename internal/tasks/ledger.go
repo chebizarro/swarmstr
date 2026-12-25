@@ -844,12 +844,12 @@ func cloneAnyMap(src map[string]any) map[string]any {
 // Helper functions
 
 func (l *Ledger) ensureTaskLoaded(ctx context.Context, taskID string) (*LedgerEntry, error) {
-	l.mu.RLock()
-	entry, ok := l.tasks[taskID]
-	l.mu.RUnlock()
-	if ok {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if entry, ok := l.tasks[taskID]; ok {
 		return entry, nil
 	}
+
 	if l.store == nil {
 		return nil, fmt.Errorf("task %q not found", taskID)
 	}
@@ -860,12 +860,7 @@ func (l *Ledger) ensureTaskLoaded(ctx context.Context, taskID string) (*LedgerEn
 	if entry == nil {
 		return nil, fmt.Errorf("task %q not found", taskID)
 	}
-	l.mu.Lock()
-	if existing, ok := l.tasks[taskID]; ok {
-		entry = existing
-	} else {
-		l.tasks[taskID] = entry
-	}
+	l.tasks[taskID] = entry
 	for i := range entry.Runs {
 		run := entry.Runs[i]
 		if _, ok := l.runs[run.RunID]; !ok {
@@ -878,7 +873,6 @@ func (l *Ledger) ensureTaskLoaded(ctx context.Context, taskID string) (*LedgerEn
 			}
 		}
 	}
-	l.mu.Unlock()
 	return entry, nil
 }
 

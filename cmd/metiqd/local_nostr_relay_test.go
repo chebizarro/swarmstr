@@ -19,11 +19,22 @@ type localNostrRelay struct {
 
 	mu     sync.RWMutex
 	events []nostr.Event
+
+	// Only the task authority fixture asks for live delivery. The other
+	// daemon fixtures retain their stored-only behavior.
+	taskReady chan struct{}
+	taskSubs  map[*websocket.Conn]string
+	wireMu    sync.Mutex
 }
 
 func newLocalNostrRelay(t *testing.T) *localNostrRelay {
 	t.Helper()
-	r := &localNostrRelay{t: t}
+	return newLocalNostrRelayWithTaskStream(t, nil)
+}
+
+func newLocalNostrRelayWithTaskStream(t *testing.T, ready chan struct{}) *localNostrRelay {
+	t.Helper()
+	r := &localNostrRelay{t: t, taskReady: ready, taskSubs: map[*websocket.Conn]string{}}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	r.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		conn, err := upgrader.Upgrade(w, req, nil)
@@ -31,13 +42,22 @@ func newLocalNostrRelay(t *testing.T) *localNostrRelay {
 			return
 		}
 		defer conn.Close()
+		if r.taskReady != nil {
+			defer func() { r.wireMu.Lock(); delete(r.taskSubs, conn); r.wireMu.Unlock() }()
+		}
 		for {
 			_, payload, err := conn.ReadMessage()
 			if err != nil {
 				return
 			}
 			if err := r.handleMessage(conn, payload); err != nil {
+				if r.taskReady != nil {
+					r.wireMu.Lock()
+				}
 				_ = conn.WriteJSON([]any{"NOTICE", err.Error()})
+				if r.taskReady != nil {
+					r.wireMu.Unlock()
+				}
 			}
 		}
 	}))
@@ -69,6 +89,10 @@ func (r *localNostrRelay) handleMessage(conn *websocket.Conn, payload []byte) er
 	if err := json.Unmarshal(frame[0], &kind); err != nil {
 		return err
 	}
+	if r.taskReady != nil {
+		r.wireMu.Lock()
+		defer r.wireMu.Unlock()
+	}
 	switch kind {
 	case "EVENT":
 		if len(frame) < 2 {
@@ -87,7 +111,17 @@ func (r *localNostrRelay) handleMessage(conn *websocket.Conn, payload []byte) er
 		if !r.storeEvent(evt) {
 			return conn.WriteJSON([]any{"OK", evt.ID.Hex(), false, "duplicate event"})
 		}
-		return conn.WriteJSON([]any{"OK", evt.ID.Hex(), true, ""})
+		if err := conn.WriteJSON([]any{"OK", evt.ID.Hex(), true, ""}); err != nil {
+			return err
+		}
+		for sub, id := range r.taskSubs {
+			// Deliberately also deliver foreign-author events: the daemon must
+			// enforce the author filter even if a relay does not.
+			if err := sub.WriteJSON([]any{"EVENT", id, evt}); err != nil {
+				return err
+			}
+		}
+		return nil
 	case "REQ":
 		if len(frame) < 3 {
 			return nil
@@ -109,8 +143,24 @@ func (r *localNostrRelay) handleMessage(conn *websocket.Conn, payload []byte) er
 				return err
 			}
 		}
-		return conn.WriteJSON([]any{"EOSE", subID})
+		if err := conn.WriteJSON([]any{"EOSE", subID}); err != nil {
+			return err
+		}
+		if r.taskReady != nil && len(filters) == 1 && filters[0].LimitZero {
+			r.taskSubs[conn] = subID
+			select {
+			case r.taskReady <- struct{}{}:
+			default:
+			}
+		}
+		return nil
 	case "CLOSE":
+		if len(frame) >= 2 {
+			var id string
+			if json.Unmarshal(frame[1], &id) == nil && r.taskSubs[conn] == id {
+				delete(r.taskSubs, conn)
+			}
+		}
 		return nil
 	default:
 		return nil
@@ -138,6 +188,9 @@ func (r *localNostrRelay) matchingEvents(filters []nostr.Filter) []nostr.Event {
 	matches := make([]nostr.Event, 0)
 	seen := make(map[string]struct{})
 	for _, filter := range filters {
+		if filter.LimitZero {
+			continue
+		}
 		count := 0
 		for i := len(r.events) - 1; i >= 0; i-- {
 			evt := r.events[i]

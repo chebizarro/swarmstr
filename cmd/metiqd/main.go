@@ -7379,6 +7379,14 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	}()
 	defer func() { cancelOutbox(); <-outboxDone }()
 
+	taskRelayCtx, cancelTaskRelay := context.WithCancel(ctx)
+	taskRelayDone := make(chan struct{})
+	go func() {
+		defer close(taskRelayDone)
+		docsRepo.RunTaskRelay(taskRelayCtx, taskService.ApplyRelayReplacement, func(err error) { log.Printf("task relay: %v", err) })
+	}()
+	defer func() { cancelTaskRelay(); <-taskRelayDone }()
+
 	stopRemoteChat, remoteChatErr := startRemoteChat(ctx, controlServices.relay.keyer, docsRepo)
 	if remoteChatErr != nil {
 		log.Printf("remote chat not started: %v", remoteChatErr)
