@@ -74,6 +74,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	swift := os.Getenv("METIQ_CONFORMANCE_SWIFT")
 	macApp := os.Getenv("METIQ_MACOS_APP_SMOKE")
 	captureRequested := os.Getenv("METIQ_DESKTOP_CAPTURE") != ""
+	pairingLive := os.Getenv("METIQ_CONNECTIONS_PAIRING_LIVE") == "1"
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (swift != "" || macApp != "") && r.Method == "GET" && r.URL.Path == "/fixture/release-model" {
 			releaseSSE()
@@ -152,6 +153,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(desktopSkill), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if pairingLive {
+		cfg = connectionsPairingFixture(t, ctx, cfg)
 	}
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
@@ -235,7 +239,10 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}
 	grants := []string{protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite, protocol.MethodScopeOperatorApprovals}
 	if capture != nil {
-		grants = append(grants, protocol.MethodScopeOperatorQuestions, protocol.MethodScopeOperatorPairing)
+		grants = append(grants, protocol.MethodScopeOperatorQuestions)
+	}
+	if capture != nil || pairingLive {
+		grants = append(grants, protocol.MethodScopeOperatorPairing)
 	}
 	dial := func(creds metiqclient.Credentials, scopes []string, store func(context.Context, string) error, versions ...[2]int) *metiqclient.Client {
 		t.Helper()
@@ -516,6 +523,10 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
 		verifyDesktopManagement(ctx, t, admin, filepath.Join(root, "workspace"))
 	}
+	if pairingLive {
+		testConnectionsPairing(t, ctx, "ws://"+addr+"/ws", c)
+	}
+
 	if capture != nil {
 		runDesktopCapture(ctx, capture, issuer, c, func() *metiqclient.Client {
 			return dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
