@@ -60,11 +60,16 @@ func runSmoke(_ args: [String]) async throws {
     let vault = MemoryDeviceVault(key: try Curve25519.Signing.PrivateKey(rawRepresentation: seed))
     let profiles = DaemonProfiles(store: NativeProfileStore()) { _ in vault }
     let profile = try NativeProfile(id: UUID(), transport: .local, endpoint: args[0], credentialRef: UUID())
-    try await profiles.pair(profile, bootstrapPath: args[1], setupCode: "")
+    do { try await profiles.pair(profile, bootstrapPath: args[1], setupCode: "") }
+    catch { print("Metiq fixture pairing failed"); throw error }
     guard try await profiles.store.load(profile.id) == profile else { throw GatewayFailure.pairingIncomplete }
-    let connection = try await profiles.connect(profile)
+    let connection: GatewayConnection
+    do { connection = try await profiles.connect(profile) }
+    catch { print("Metiq fixture device-token dial failed"); throw error }
     do {
-        let stream = try await connection.subscribe(["chat"])
+        let stream: AsyncThrowingStream<GatewayEvent, any Error>
+        do { stream = try await connection.subscribe(["chat"]) }
+        catch { print("Metiq fixture chat subscription failed"); throw error }
         let session = "contract-app"
         let run: String
         if testOutbox {
