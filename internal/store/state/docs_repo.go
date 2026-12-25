@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ type DocsRepository struct {
 	author   string
 	codec    secure.EnvelopeCodec
 	sessions *sessionAuthority
+	tasks    *taskAuthority
 }
 
 func NewDocsRepository(store NostrStateStore, authorPubKey string) *DocsRepository {
@@ -340,10 +342,18 @@ func (r *DocsRepository) PutAgentFile(ctx context.Context, agentID string, name 
 }
 
 func (r *DocsRepository) PutTask(ctx context.Context, doc TaskSpec) (Event, error) {
+	if r.tasks != nil {
+		_, err := r.SaveTaskRevision(ctx, doc, doc.Revision)
+		return Event{}, err
+	}
 	doc = doc.Normalize()
 	if err := doc.Validate(); err != nil {
 		return Event{}, err
 	}
+	return r.putStateDocWithTags(ctx, fmt.Sprintf("metiq:task:%s", doc.TaskID), "task_doc", doc, taskDocTags(doc))
+}
+
+func taskDocTags(doc TaskSpec) [][]string {
 	tags := [][]string{{"t", "task"}, {"task", protectedTagValue(doc.TaskID)}, {"status", string(doc.Status)}, {"priority", string(doc.Priority)}}
 	if goal := protectedTagValue(doc.GoalID); goal != "" {
 		tags = append(tags, []string{"goal", goal})
@@ -357,11 +367,15 @@ func (r *DocsRepository) PutTask(ctx context.Context, doc TaskSpec) (Event, erro
 	if session := protectedTagValue(doc.SessionID); session != "" {
 		tags = append(tags, []string{"session", session})
 	}
-	return r.putStateDocWithTags(ctx, fmt.Sprintf("metiq:task:%s", doc.TaskID), "task_doc", doc, tags)
+	return tags
 }
 
 func (r *DocsRepository) GetTask(ctx context.Context, taskID string) (TaskSpec, error) {
 	var out TaskSpec
+	if r.tasks != nil {
+		err := r.getLocalTaskDoc(ctx, "task", taskID, &out)
+		return out, err
+	}
 	if err := r.getStateDoc(ctx, fmt.Sprintf("metiq:task:%s", taskID), &out); err != nil {
 		return TaskSpec{}, err
 	}
@@ -372,43 +386,54 @@ func (r *DocsRepository) ListTasks(ctx context.Context, limit int) ([]TaskSpec, 
 	if limit <= 0 {
 		limit = 100
 	}
-	type latestTaskDoc struct {
-		doc   TaskSpec
-		event Event
-	}
-	byID := make(map[string]latestTaskDoc, limit)
-	pageLimit := limit * 4
-	var cursor *EventPageCursor
-	for {
-		page, err := r.store.ListByTagForAuthorPage(ctx, events.KindAppData, r.author, "t", "task", pageLimit, cursor)
+	var out []TaskSpec
+	if r.tasks != nil {
+		docs, err := listLocalTaskDocs[TaskSpec](ctx, r, "task")
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range page.Events {
-			if !hasTagValue(row.Tags, "t", "task") {
-				continue
-			}
-			var doc TaskSpec
-			if err := decodeEnvelopePayload(row.Content, &doc, r.codec); err != nil {
-				continue
-			}
-			doc = doc.Normalize()
-			doc.TaskID = firstNonEmpty(strings.TrimSpace(doc.TaskID), strings.TrimSpace(tagValue(row.Tags, "task")))
-			if doc.TaskID == "" {
-				continue
-			}
-			if prior, ok := byID[doc.TaskID]; !ok || eventIsNewer(row, prior.event) {
-				byID[doc.TaskID] = latestTaskDoc{doc: doc, event: row}
-			}
+		for _, doc := range docs {
+			out = append(out, doc)
 		}
-		if page.NextCursor == nil {
-			break
+	} else {
+		type latestTaskDoc struct {
+			doc   TaskSpec
+			event Event
 		}
-		cursor = page.NextCursor
-	}
-	out := make([]TaskSpec, 0, len(byID))
-	for _, entry := range byID {
-		out = append(out, entry.doc)
+		byID := make(map[string]latestTaskDoc, limit)
+		pageLimit := limit * 4
+		var cursor *EventPageCursor
+		for {
+			page, err := r.store.ListByTagForAuthorPage(ctx, events.KindAppData, r.author, "t", "task", pageLimit, cursor)
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range page.Events {
+				if !hasTagValue(row.Tags, "t", "task") {
+					continue
+				}
+				var doc TaskSpec
+				if err := decodeEnvelopePayload(row.Content, &doc, r.codec); err != nil {
+					continue
+				}
+				doc = doc.Normalize()
+				doc.TaskID = firstNonEmpty(strings.TrimSpace(doc.TaskID), strings.TrimSpace(tagValue(row.Tags, "task")))
+				if doc.TaskID == "" {
+					continue
+				}
+				if prior, ok := byID[doc.TaskID]; !ok || eventIsNewer(row, prior.event) {
+					byID[doc.TaskID] = latestTaskDoc{doc: doc, event: row}
+				}
+			}
+			if page.NextCursor == nil {
+				break
+			}
+			cursor = page.NextCursor
+		}
+		out = make([]TaskSpec, 0, len(byID))
+		for _, entry := range byID {
+			out = append(out, entry.doc)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].UpdatedAt == out[j].UpdatedAt {
@@ -427,6 +452,9 @@ func (r *DocsRepository) PutTaskRun(ctx context.Context, doc TaskRun) (Event, er
 	if err := doc.Validate(); err != nil {
 		return Event{}, err
 	}
+	if r.tasks != nil {
+		return Event{}, r.taskTransaction(ctx, func(tx *sql.Tx) error { return r.writeTaskDoc(ctx, tx, "task_run", doc.RunID, doc) })
+	}
 	tags := [][]string{{"t", "task_run"}, {"run", protectedTagValue(doc.RunID)}, {"task", protectedTagValue(doc.TaskID)}, {"status", string(doc.Status)}, {"attempt", fmt.Sprintf("%d", doc.Attempt)}}
 	if goal := protectedTagValue(doc.GoalID); goal != "" {
 		tags = append(tags, []string{"goal", goal})
@@ -442,6 +470,10 @@ func (r *DocsRepository) PutTaskRun(ctx context.Context, doc TaskRun) (Event, er
 
 func (r *DocsRepository) GetTaskRun(ctx context.Context, runID string) (TaskRun, error) {
 	var out TaskRun
+	if r.tasks != nil {
+		err := r.getLocalTaskDoc(ctx, "task_run", runID, &out)
+		return out, err
+	}
 	if err := r.getStateDoc(ctx, fmt.Sprintf("metiq:task_run:%s", runID), &out); err != nil {
 		return TaskRun{}, err
 	}
@@ -452,51 +484,65 @@ func (r *DocsRepository) ListTaskRuns(ctx context.Context, taskID string, limit 
 	if limit <= 0 {
 		limit = 100
 	}
-	taskTag := protectedTagValue(taskID)
-	tagKey, tagFilterValue := "t", "task_run"
-	if taskTag != "" {
-		tagKey, tagFilterValue = "task", taskTag
-	}
-	type latestTaskRunDoc struct {
-		doc   TaskRun
-		event Event
-	}
-	byID := make(map[string]latestTaskRunDoc, limit)
-	pageLimit := limit * 4
-	var cursor *EventPageCursor
-	for {
-		page, err := r.store.ListByTagForAuthorPage(ctx, events.KindAppData, r.author, tagKey, tagFilterValue, pageLimit, cursor)
+	var out []TaskRun
+	if r.tasks != nil {
+		docs, err := listLocalTaskDocs[TaskRun](ctx, r, "task_run")
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range page.Events {
-			if !hasTagValue(row.Tags, "t", "task_run") {
+		for _, doc := range docs {
+			if taskID != "" && doc.TaskID != taskID {
 				continue
 			}
-			if taskTag != "" && tagValue(row.Tags, "task") != taskTag {
-				continue
-			}
-			var doc TaskRun
-			if err := decodeEnvelopePayload(row.Content, &doc, r.codec); err != nil {
-				continue
-			}
-			doc = doc.Normalize()
-			doc.RunID = firstNonEmpty(strings.TrimSpace(doc.RunID), strings.TrimSpace(tagValue(row.Tags, "run")))
-			if doc.RunID == "" {
-				continue
-			}
-			if prior, ok := byID[doc.RunID]; !ok || eventIsNewer(row, prior.event) {
-				byID[doc.RunID] = latestTaskRunDoc{doc: doc, event: row}
-			}
+			out = append(out, doc)
 		}
-		if page.NextCursor == nil {
-			break
+	} else {
+		taskTag := protectedTagValue(taskID)
+		tagKey, tagFilterValue := "t", "task_run"
+		if taskTag != "" {
+			tagKey, tagFilterValue = "task", taskTag
 		}
-		cursor = page.NextCursor
-	}
-	out := make([]TaskRun, 0, len(byID))
-	for _, entry := range byID {
-		out = append(out, entry.doc)
+		type latestTaskRunDoc struct {
+			doc   TaskRun
+			event Event
+		}
+		byID := make(map[string]latestTaskRunDoc, limit)
+		pageLimit := limit * 4
+		var cursor *EventPageCursor
+		for {
+			page, err := r.store.ListByTagForAuthorPage(ctx, events.KindAppData, r.author, tagKey, tagFilterValue, pageLimit, cursor)
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range page.Events {
+				if !hasTagValue(row.Tags, "t", "task_run") {
+					continue
+				}
+				if taskTag != "" && tagValue(row.Tags, "task") != taskTag {
+					continue
+				}
+				var doc TaskRun
+				if err := decodeEnvelopePayload(row.Content, &doc, r.codec); err != nil {
+					continue
+				}
+				doc = doc.Normalize()
+				doc.RunID = firstNonEmpty(strings.TrimSpace(doc.RunID), strings.TrimSpace(tagValue(row.Tags, "run")))
+				if doc.RunID == "" {
+					continue
+				}
+				if prior, ok := byID[doc.RunID]; !ok || eventIsNewer(row, prior.event) {
+					byID[doc.RunID] = latestTaskRunDoc{doc: doc, event: row}
+				}
+			}
+			if page.NextCursor == nil {
+				break
+			}
+			cursor = page.NextCursor
+		}
+		out = make([]TaskRun, 0, len(byID))
+		for _, entry := range byID {
+			out = append(out, entry.doc)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Attempt == out[j].Attempt {
@@ -518,6 +564,19 @@ func (r *DocsRepository) PutPlan(ctx context.Context, doc PlanSpec) (Event, erro
 	if doc.HasCycle() {
 		return Event{}, fmt.Errorf("plan step dependency graph contains a cycle")
 	}
+	if r.tasks != nil {
+		return Event{}, r.taskTransaction(ctx, func(tx *sql.Tx) error {
+			var current PlanSpec
+			err := r.readTaskDoc(ctx, tx, "plan", doc.PlanID, &current)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			if current.Revision >= doc.Revision {
+				return fmt.Errorf("plan revision must advance")
+			}
+			return r.writeTaskDoc(ctx, tx, "plan", doc.PlanID, doc)
+		})
+	}
 	tags := [][]string{
 		{"t", "plan"},
 		{"plan", protectedTagValue(doc.PlanID)},
@@ -532,6 +591,10 @@ func (r *DocsRepository) PutPlan(ctx context.Context, doc PlanSpec) (Event, erro
 
 func (r *DocsRepository) GetPlan(ctx context.Context, planID string) (PlanSpec, error) {
 	var out PlanSpec
+	if r.tasks != nil {
+		err := r.getLocalTaskDoc(ctx, "plan", planID, &out)
+		return out, err
+	}
 	if err := r.getStateDoc(ctx, fmt.Sprintf("metiq:plan:%s", planID), &out); err != nil {
 		return PlanSpec{}, err
 	}
@@ -542,51 +605,65 @@ func (r *DocsRepository) ListPlans(ctx context.Context, goalID string, limit int
 	if limit <= 0 {
 		limit = 100
 	}
-	goalTag := protectedTagValue(goalID)
-	tagKey, tagFilterValue := "t", "plan"
-	if goalTag != "" {
-		tagKey, tagFilterValue = "goal", goalTag
-	}
-	type latestPlanDoc struct {
-		doc   PlanSpec
-		event Event
-	}
-	byID := make(map[string]latestPlanDoc, limit)
-	pageLimit := limit * 4
-	var cursor *EventPageCursor
-	for {
-		page, err := r.store.ListByTagForAuthorPage(ctx, events.KindAppData, r.author, tagKey, tagFilterValue, pageLimit, cursor)
+	var out []PlanSpec
+	if r.tasks != nil {
+		docs, err := listLocalTaskDocs[PlanSpec](ctx, r, "plan")
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range page.Events {
-			if !hasTagValue(row.Tags, "t", "plan") {
+		for _, doc := range docs {
+			if goalID != "" && doc.GoalID != goalID {
 				continue
 			}
-			if goalTag != "" && tagValue(row.Tags, "goal") != goalTag {
-				continue
-			}
-			var doc PlanSpec
-			if err := decodeEnvelopePayload(row.Content, &doc, r.codec); err != nil {
-				continue
-			}
-			doc = doc.Normalize()
-			doc.PlanID = firstNonEmpty(strings.TrimSpace(doc.PlanID), strings.TrimSpace(tagValue(row.Tags, "plan")))
-			if doc.PlanID == "" {
-				continue
-			}
-			if prior, ok := byID[doc.PlanID]; !ok || eventIsNewer(row, prior.event) {
-				byID[doc.PlanID] = latestPlanDoc{doc: doc, event: row}
-			}
+			out = append(out, doc)
 		}
-		if page.NextCursor == nil {
-			break
+	} else {
+		goalTag := protectedTagValue(goalID)
+		tagKey, tagFilterValue := "t", "plan"
+		if goalTag != "" {
+			tagKey, tagFilterValue = "goal", goalTag
 		}
-		cursor = page.NextCursor
-	}
-	out := make([]PlanSpec, 0, len(byID))
-	for _, entry := range byID {
-		out = append(out, entry.doc)
+		type latestPlanDoc struct {
+			doc   PlanSpec
+			event Event
+		}
+		byID := make(map[string]latestPlanDoc, limit)
+		pageLimit := limit * 4
+		var cursor *EventPageCursor
+		for {
+			page, err := r.store.ListByTagForAuthorPage(ctx, events.KindAppData, r.author, tagKey, tagFilterValue, pageLimit, cursor)
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range page.Events {
+				if !hasTagValue(row.Tags, "t", "plan") {
+					continue
+				}
+				if goalTag != "" && tagValue(row.Tags, "goal") != goalTag {
+					continue
+				}
+				var doc PlanSpec
+				if err := decodeEnvelopePayload(row.Content, &doc, r.codec); err != nil {
+					continue
+				}
+				doc = doc.Normalize()
+				doc.PlanID = firstNonEmpty(strings.TrimSpace(doc.PlanID), strings.TrimSpace(tagValue(row.Tags, "plan")))
+				if doc.PlanID == "" {
+					continue
+				}
+				if prior, ok := byID[doc.PlanID]; !ok || eventIsNewer(row, prior.event) {
+					byID[doc.PlanID] = latestPlanDoc{doc: doc, event: row}
+				}
+			}
+			if page.NextCursor == nil {
+				break
+			}
+			cursor = page.NextCursor
+		}
+		out = make([]PlanSpec, 0, len(byID))
+		for _, entry := range byID {
+			out = append(out, entry.doc)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].UpdatedAt == out[j].UpdatedAt {

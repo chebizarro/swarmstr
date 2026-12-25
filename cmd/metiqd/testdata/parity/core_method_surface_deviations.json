@@ -111,6 +111,8 @@
     "tasks.get",
     "tasks.list",
     "tasks.resume",
+    "tasks.update",
+    "plans.get",
     "tasks.retry",
     "tasks.summary",
     "tasks.trace",

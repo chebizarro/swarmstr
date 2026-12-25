@@ -402,6 +402,8 @@ var adminDispatchRegistry = []struct {
 	{AdminDispatchTasks, []string{
 		MethodTasksCreate,
 		MethodTasksGet,
+		MethodTasksUpdate,
+		MethodPlansGet,
 		MethodTasksList,
 		MethodTasksCancel,
 		MethodTasksRetry,

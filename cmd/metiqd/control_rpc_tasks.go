@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,11 +19,37 @@ import (
 func (h controlRPCHandler) handleTaskRPC(ctx context.Context, in nostruntime.ControlRPCInbound, method string) (nostruntime.ControlRPCResult, bool, error) {
 	docsRepo := h.deps.docsRepo
 	taskService := h.deps.taskService
-	if taskService == nil && docsRepo != nil {
+	if taskService == nil && docsRepo != nil && !docsRepo.HasTaskAuthority() {
 		taskService = taskspkg.NewService(taskspkg.NewDocsStore(docsRepo))
 	}
 
 	switch method {
+	case methods.MethodTasksUpdate:
+		req, err := methods.DecodeTasksUpdateParams(in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		task, err := taskService.UpdateTask(ctx, req.TaskID, req.ExpectedRevision, req.Changes, func(id string) bool {
+			return h.deps.agentRegistry != nil && (id == "main" || slices.Contains(h.deps.agentRegistry.Registered(), id))
+		})
+		var conflict *state.TaskRevisionConflict
+		if errors.As(err, &conflict) {
+			err = &methods.PreconditionConflictError{Resource: "task:" + conflict.TaskID, ExpectedVersion: conflict.Expected, CurrentVersion: conflict.Current}
+		}
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		return nostruntime.ControlRPCResult{Result: methods.TasksGetResponse{Task: task}}, true, nil
+	case methods.MethodPlansGet:
+		req, err := methods.DecodePlansGetParams(in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		result, err := docsRepo.GetPlanProjection(ctx, req.PlanID)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		return nostruntime.ControlRPCResult{Result: result}, true, nil
 	case methods.MethodTasksCreate:
 		req, err := methods.DecodeTasksCreateParams(in.Params)
 		if err != nil {

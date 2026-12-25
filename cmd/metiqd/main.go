@@ -794,6 +794,14 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		fatalf("open authoritative session docs: %v", err)
 	}
 	defer docsRepo.CloseSessionAuthority()
+	if err := docsRepo.OpenTaskAuthority(ctx, filepath.Join(daemonservice.StateDir(homeDir), "tasks.sqlite"), func() {
+		emitControlWSEvent(gatewayws.EventTaskLifecycle, gatewayws.TaskLifecyclePayload{
+			Action: "invalidate", Kind: "task", Type: "task.changed", TS: time.Now().UnixMilli(),
+		})
+	}); err != nil {
+		fatalf("open authoritative task docs: %v", err)
+	}
+	defer docsRepo.CloseTaskAuthority()
 	taskStore := taskspkg.NewDocsStore(docsRepo)
 	taskEvents := taskspkg.NewEventEmitter()
 	taskService := taskspkg.NewService(taskStore, taskspkg.WithServiceEvents(taskEvents))
@@ -3675,20 +3683,6 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	var wsEmitter gatewayws.EventEmitter = newObservedEventEmitter(gatewayws.NoopEmitter{}, eventBuffer)
 	filteredMCPLifecycle := newFilteredMCPLifecycleTracker()
 	setControlWSEmitter(wsEmitter)
-	taskEvents.AddHandler(func(_ context.Context, event taskspkg.Event) {
-		ts := event.Timestamp
-		if ts > 0 && ts < 1_000_000_000_000 {
-			ts *= 1000
-		}
-		if ts == 0 {
-			ts = time.Now().UnixMilli()
-		}
-		emitControlWSEvent(gatewayws.EventTaskLifecycle, gatewayws.TaskLifecyclePayload{
-			Action: "upserted", Kind: "task", Type: string(event.Type),
-			TaskID: event.TaskID, RunID: event.RunID, Status: event.Status,
-			Source: string(event.Source), Reason: event.Reason, TS: ts, Task: event,
-		})
-	})
 	subagents.SetLifecycleEmitter(func(record SubagentRecord) {
 		emitControlWSEvent(gatewayws.EventTaskLifecycle, gatewayws.TaskLifecyclePayload{
 			Action: "upserted", Kind: "subagent", Type: "subagent." + record.Status,
@@ -7384,6 +7378,14 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		docsRepo.RunSessionOutbox(outboxCtx, sessionCoordinator.BroadcastSessionChange, func(err error) { log.Printf("session outbox: %v", err) })
 	}()
 	defer func() { cancelOutbox(); <-outboxDone }()
+
+	taskRelayCtx, cancelTaskRelay := context.WithCancel(ctx)
+	taskRelayDone := make(chan struct{})
+	go func() {
+		defer close(taskRelayDone)
+		docsRepo.RunTaskRelay(taskRelayCtx, taskService.ApplyRelayReplacement, func(err error) { log.Printf("task relay: %v", err) })
+	}()
+	defer func() { cancelTaskRelay(); <-taskRelayDone }()
 
 	stopRemoteChat, remoteChatErr := startRemoteChat(ctx, controlServices.relay.keyer, docsRepo)
 	if remoteChatErr != nil {

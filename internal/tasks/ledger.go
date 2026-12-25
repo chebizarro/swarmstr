@@ -153,6 +153,7 @@ func (l *Ledger) AddObserver(obs Observer) {
 // CreateTask registers a new task in the ledger.
 func (l *Ledger) CreateTask(ctx context.Context, task state.TaskSpec, source TaskSource, sourceRef string) (*LedgerEntry, error) {
 	task = task.Normalize()
+	task.Revision = 1
 	if err := task.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid task: %w", err)
 	}
@@ -178,70 +179,41 @@ func (l *Ledger) CreateTask(ctx context.Context, task state.TaskSpec, source Tas
 	}
 	l.tasks[task.TaskID] = entry
 	observers := append([]Observer(nil), l.observers...)
-	l.mu.Unlock()
 
 	// Persist
 	if l.store != nil {
-		if err := l.store.SaveTask(ctx, entry); err != nil {
-			l.mu.Lock()
+		if err := l.persistTask(ctx, entry, true); err != nil {
 			delete(l.tasks, task.TaskID)
 			l.mu.Unlock()
 			return nil, fmt.Errorf("persist task %q: %w", task.TaskID, err)
 		}
 	}
 
+	result := cloneLedgerEntry(entry)
+	l.mu.Unlock()
+
 	// Notify observers
 	for _, obs := range observers {
-		obs.OnTaskCreated(ctx, *entry)
+		obs.OnTaskCreated(ctx, *result)
 	}
 
-	return entry, nil
+	return result, nil
 }
 
 // GetTask retrieves a task by ID.
 func (l *Ledger) GetTask(ctx context.Context, taskID string) (*LedgerEntry, error) {
-	l.mu.RLock()
-	entry, ok := l.tasks[taskID]
-	l.mu.RUnlock()
-
-	if ok {
-		return entry, nil
-	}
-
-	// Try store
-	if l.store != nil {
-		entry, err := l.store.LoadTask(ctx, taskID)
-		if err != nil {
-			return nil, err
-		}
-		if entry != nil {
-			l.mu.Lock()
-			l.tasks[taskID] = entry
-			l.mu.Unlock()
-			return entry, nil
-		}
-	}
-
-	return nil, fmt.Errorf("task %q not found", taskID)
-}
-
-// SnapshotTask returns a defensive copy of the current ledger entry.
-func (l *Ledger) SnapshotTask(ctx context.Context, taskID string) (*LedgerEntry, error) {
-	entry, err := l.GetTask(ctx, taskID)
-	if err != nil {
+	if _, err := l.ensureTaskLoaded(ctx, taskID); err != nil {
 		return nil, err
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	if current, ok := l.tasks[taskID]; ok {
-		return cloneLedgerEntry(current), nil
-	}
-	return cloneLedgerEntry(entry), nil
+	return cloneLedgerEntry(l.tasks[taskID]), nil
 }
 
-// SaveTaskState persists a non-transition task snapshot through the ledger store
-// and refreshes the in-memory cache. Lifecycle status changes should still use
-// UpdateTaskStatus so observers see transition events.
+func (l *Ledger) SnapshotTask(ctx context.Context, taskID string) (*LedgerEntry, error) {
+	return l.GetTask(ctx, taskID)
+}
+
 func (l *Ledger) SaveTaskState(ctx context.Context, task state.TaskSpec, source TaskSource, sourceRef string) (*LedgerEntry, error) {
 	task = task.Normalize()
 	if err := task.Validate(); err != nil {
@@ -252,6 +224,10 @@ func (l *Ledger) SaveTaskState(ctx context.Context, task state.TaskSpec, source 
 	entry, ok := l.tasks[task.TaskID]
 	var original *LedgerEntry
 	if ok {
+		if entry.Task.Revision != task.Revision {
+			l.mu.Unlock()
+			return nil, &state.TaskRevisionConflict{TaskID: task.TaskID, Expected: task.Revision, Current: entry.Task.Revision}
+		}
 		original = cloneLedgerEntry(entry)
 	} else {
 		entry = &LedgerEntry{CreatedAt: task.CreatedAt}
@@ -278,11 +254,9 @@ func (l *Ledger) SaveTaskState(ctx context.Context, task state.TaskSpec, source 
 		entry.Task.UpdatedAt = entry.UpdatedAt
 	}
 	snapshot := cloneLedgerEntry(entry)
-	l.mu.Unlock()
 
-	if l.store != nil {
-		if err := l.store.SaveTask(ctx, snapshot); err != nil {
-			l.mu.Lock()
+	{
+		if err := l.persistTask(ctx, snapshot, false); err != nil {
 			if original != nil {
 				l.tasks[task.TaskID] = original
 			} else {
@@ -292,6 +266,8 @@ func (l *Ledger) SaveTaskState(ctx context.Context, task state.TaskSpec, source 
 			return nil, fmt.Errorf("persist task snapshot %q: %w", task.TaskID, err)
 		}
 	}
+	entry.Task.Revision = snapshot.Task.Revision
+	l.mu.Unlock()
 	return snapshot, nil
 }
 
@@ -346,11 +322,9 @@ func (l *Ledger) SaveRunState(ctx context.Context, run state.TaskRun, source Tas
 		}
 	}
 	snapshot := cloneRunEntry(entry)
-	l.mu.Unlock()
 
 	if l.store != nil {
 		if err := l.store.SaveRun(ctx, snapshot); err != nil {
-			l.mu.Lock()
 			if original != nil {
 				l.runs[run.RunID] = original
 			} else {
@@ -363,6 +337,7 @@ func (l *Ledger) SaveRunState(ctx context.Context, run state.TaskRun, source Tas
 			return nil, fmt.Errorf("persist run snapshot %q: %w", run.RunID, err)
 		}
 	}
+	l.mu.Unlock()
 	return snapshot, nil
 }
 
@@ -376,20 +351,23 @@ func (l *Ledger) UpdateTaskStatusWithMeta(ctx context.Context, taskID string, to
 	return l.updateTaskStatus(ctx, taskID, to, actor, source, reason, meta)
 }
 
-func (l *Ledger) updateTaskStatus(ctx context.Context, taskID string, to state.TaskStatus, actor, source, reason string, meta map[string]any) (*LedgerEntry, error) {
-	loadedEntry, err := l.ensureTaskLoaded(ctx, taskID)
+func (l *Ledger) updateTaskStatus(ctx context.Context, taskID string, to state.TaskStatus, actor, source, reason string, meta map[string]any, expected ...int) (*LedgerEntry, error) {
+	_, err := l.ensureTaskLoaded(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
 
 	l.mu.Lock()
-	entry := loadedEntry
-	if cached, ok := l.tasks[taskID]; ok {
-		entry = cached
-	}
+	entry := l.tasks[taskID]
 	if entry == nil {
 		l.mu.Unlock()
 		return nil, fmt.Errorf("task %q not found", taskID)
+	}
+
+	if len(expected) > 0 && entry.Task.Revision != expected[0] {
+		conflict := &state.TaskRevisionConflict{TaskID: taskID, Expected: expected[0], Current: entry.Task.Revision}
+		l.mu.Unlock()
+		return nil, conflict
 	}
 
 	now := time.Now().Unix()
@@ -403,12 +381,10 @@ func (l *Ledger) updateTaskStatus(ctx context.Context, taskID string, to state.T
 
 	observers := append([]Observer(nil), l.observers...)
 	transition := entry.Task.Transitions[len(entry.Task.Transitions)-1]
-	l.mu.Unlock()
 
 	// Persist
-	if l.store != nil {
-		if err := l.store.SaveTask(ctx, entry); err != nil {
-			l.mu.Lock()
+	{
+		if err := l.persistTask(ctx, entry, false); err != nil {
 			if len(entry.Task.Transitions) > 0 {
 				entry.Task.Transitions = entry.Task.Transitions[:len(entry.Task.Transitions)-1]
 			}
@@ -420,12 +396,15 @@ func (l *Ledger) updateTaskStatus(ctx context.Context, taskID string, to state.T
 		}
 	}
 
+	result := cloneLedgerEntry(entry)
+	l.mu.Unlock()
+
 	// Notify observers
 	for _, obs := range observers {
-		obs.OnTaskUpdated(ctx, *entry, transition)
+		obs.OnTaskUpdated(ctx, *result, transition)
 	}
 
-	return entry, nil
+	return result, nil
 }
 
 // CreateRun starts a new execution attempt for a task.
@@ -473,47 +452,31 @@ func (l *Ledger) CreateRun(ctx context.Context, taskID, runID, trigger, actor, s
 	taskEntry.UpdatedAt = now
 
 	observers := append([]Observer(nil), l.observers...)
-	l.mu.Unlock()
 
-	// Persist
-	if l.store != nil {
-		if err := l.store.SaveRun(ctx, runEntry); err != nil {
-			l.mu.Lock()
-			delete(l.runs, runID)
-			if n := len(taskEntry.Runs); n > 0 {
-				taskEntry.Runs = taskEntry.Runs[:n-1]
-			}
-			taskEntry.Task.CurrentRunID = prevCurrentRunID
-			taskEntry.Task.LastRunID = prevLastRunID
-			taskEntry.UpdatedAt = prevTaskUpdatedAt
-			l.mu.Unlock()
-			return nil, fmt.Errorf("persist run %q: %w", runID, err)
-		}
-		if err := l.store.SaveTask(ctx, taskEntry); err != nil {
-			l.mu.Lock()
-			delete(l.runs, runID)
-			if n := len(taskEntry.Runs); n > 0 {
-				taskEntry.Runs = taskEntry.Runs[:n-1]
-			}
-			taskEntry.Task.CurrentRunID = prevCurrentRunID
-			taskEntry.Task.LastRunID = prevLastRunID
-			taskEntry.UpdatedAt = prevTaskUpdatedAt
-			l.mu.Unlock()
-			return nil, fmt.Errorf("persist task %q with new run %q: %w", taskID, runID, err)
-		}
+	if err := l.persistTaskAndRuns(ctx, taskEntry, runEntry); err != nil {
+		delete(l.runs, runID)
+		taskEntry.Runs = taskEntry.Runs[:len(taskEntry.Runs)-1]
+		taskEntry.Task.CurrentRunID = prevCurrentRunID
+		taskEntry.Task.LastRunID = prevLastRunID
+		taskEntry.UpdatedAt = prevTaskUpdatedAt
+		l.mu.Unlock()
+		return nil, fmt.Errorf("persist task %q with new run %q: %w", taskID, runID, err)
 	}
+
+	result := cloneRunEntry(runEntry)
+	l.mu.Unlock()
 
 	// Notify observers
 	for _, obs := range observers {
-		obs.OnRunCreated(ctx, *runEntry)
+		obs.OnRunCreated(ctx, *result)
 	}
 
-	return runEntry, nil
+	return result, nil
 }
 
 // UpdateRunStatus transitions a run to a new status.
 func (l *Ledger) UpdateRunStatus(ctx context.Context, runID string, to state.TaskRunStatus, actor, source, reason string) (*RunEntry, error) {
-	entry, err := l.ensureRunLoaded(ctx, runID)
+	entry, err := l.GetRun(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -559,111 +522,53 @@ func (l *Ledger) UpdateRunStatus(ctx context.Context, runID string, to state.Tas
 	}
 	observers := append([]Observer(nil), l.observers...)
 	transition := entry.Run.Transitions[len(entry.Run.Transitions)-1]
-	l.mu.Unlock()
 
-	// Persist both the run and the task entry because the task embeds run
-	// snapshots and last-run bookkeeping that were updated above.
-	if l.store != nil {
-		if err := l.store.SaveRun(ctx, runSnapshot); err != nil {
-			l.mu.Lock()
-			entry.Run = originalRun.Run
-			entry.UpdatedAt = originalRun.UpdatedAt
-			if originalTask != nil {
-				if taskEntry, ok := l.tasks[entry.Run.TaskID]; ok {
-					*taskEntry = *originalTask
-				}
-			}
-			l.mu.Unlock()
-			return nil, fmt.Errorf("persist run status update %q: %w", runID, err)
+	if err := l.persistTaskAndRuns(ctx, taskSnapshot, runSnapshot); err != nil {
+		*entry = *originalRun
+		if originalTask != nil {
+			*taskEntryToPersist = *originalTask
 		}
-		if taskSnapshot != nil {
-			if err := l.store.SaveTask(ctx, taskSnapshot); err != nil {
-				l.mu.Lock()
-				entry.Run = originalRun.Run
-				entry.UpdatedAt = originalRun.UpdatedAt
-				if originalTask != nil {
-					if taskEntry, ok := l.tasks[entry.Run.TaskID]; ok {
-						*taskEntry = *originalTask
-					}
-				}
-				l.mu.Unlock()
-				return nil, fmt.Errorf("persist task snapshot for run %q: %w", runID, err)
-			}
-		}
+		l.mu.Unlock()
+		return nil, fmt.Errorf("persist run status update %q: %w", runID, err)
 	}
+
+	if taskSnapshot != nil {
+		taskEntryToPersist.Task.Revision = taskSnapshot.Task.Revision
+	}
+	l.mu.Unlock()
 
 	// Notify observers
 	for _, obs := range observers {
-		obs.OnRunUpdated(ctx, *entry, transition)
+		obs.OnRunUpdated(ctx, *runSnapshot, transition)
 	}
 
-	return entry, nil
+	return runSnapshot, nil
 }
 
 // GetRun retrieves a run by ID.
 func (l *Ledger) GetRun(ctx context.Context, runID string) (*RunEntry, error) {
+	if _, err := l.ensureRunLoaded(ctx, runID); err != nil {
+		return nil, err
+	}
 	l.mu.RLock()
-	entry, ok := l.runs[runID]
-	l.mu.RUnlock()
-
-	if ok {
-		return entry, nil
-	}
-
-	// Try store
-	if l.store != nil {
-		entry, err := l.store.LoadRun(ctx, runID)
-		if err != nil {
-			return nil, err
-		}
-		if entry != nil {
-			l.mu.Lock()
-			l.runs[runID] = entry
-			l.mu.Unlock()
-			return entry, nil
-		}
-	}
-
-	return nil, fmt.Errorf("run %q not found", runID)
+	defer l.mu.RUnlock()
+	return cloneRunEntry(l.runs[runID]), nil
 }
 
-// ListTasks returns tasks matching the given filters.
 func (l *Ledger) ListTasks(ctx context.Context, opts ListTasksOptions) ([]*LedgerEntry, error) {
 	if opts.Limit <= 0 {
 		opts.Limit = 100
 	}
 
 	if l.store != nil {
-		results, err := l.store.ListTasks(ctx, opts)
-		if err != nil {
-			return nil, err
-		}
-		l.mu.Lock()
-		for _, entry := range results {
-			if entry == nil {
-				continue
-			}
-			l.tasks[entry.Task.TaskID] = entry
-			for i := range entry.Runs {
-				run := entry.Runs[i]
-				l.runs[run.RunID] = &RunEntry{
-					Run:       run,
-					Source:    entry.Source,
-					SourceRef: entry.SourceRef,
-					CreatedAt: entry.CreatedAt,
-					UpdatedAt: entry.UpdatedAt,
-				}
-			}
-		}
-		l.mu.Unlock()
-		return results, nil
+		return l.store.ListTasks(ctx, opts)
 	}
 
 	l.mu.RLock()
 	var results []*LedgerEntry
 	for _, entry := range l.tasks {
 		if matchesTaskFilter(entry, opts) {
-			results = append(results, entry)
+			results = append(results, cloneLedgerEntry(entry))
 		}
 	}
 	l.mu.RUnlock()
@@ -690,26 +595,14 @@ func (l *Ledger) ListRuns(ctx context.Context, opts ListRunsOptions) ([]*RunEntr
 	}
 
 	if l.store != nil {
-		results, err := l.store.ListRuns(ctx, opts)
-		if err != nil {
-			return nil, err
-		}
-		l.mu.Lock()
-		for _, entry := range results {
-			if entry == nil {
-				continue
-			}
-			l.runs[entry.Run.RunID] = entry
-		}
-		l.mu.Unlock()
-		return results, nil
+		return l.store.ListRuns(ctx, opts)
 	}
 
 	l.mu.RLock()
 	var results []*RunEntry
 	for _, entry := range l.runs {
 		if matchesRunFilter(entry, opts) {
-			results = append(results, entry)
+			results = append(results, cloneRunEntry(entry))
 		}
 	}
 	l.mu.RUnlock()
@@ -831,39 +724,18 @@ func (l *Ledger) CancelTask(ctx context.Context, taskID, actor, reason string) e
 	}
 	taskSnapshot := cloneLedgerEntry(entry)
 	observers := append([]Observer(nil), l.observers...)
-	l.mu.Unlock()
 
-	// Persist
-	if l.store != nil {
-		for _, runEntry := range runSnapshots {
-			if err := l.store.SaveRun(ctx, runEntry); err != nil {
-				l.mu.Lock()
-				if originalTask != nil {
-					*entry = *originalTask
-				}
-				for runID, originalRun := range originalRuns {
-					if currentRun, ok := l.runs[runID]; ok {
-						*currentRun = *originalRun
-					}
-				}
-				l.mu.Unlock()
-				return fmt.Errorf("persist cancelled run %q: %w", runEntry.Run.RunID, err)
-			}
+	if err := l.persistTaskAndRuns(ctx, taskSnapshot, runSnapshots...); err != nil {
+		*entry = *originalTask
+		for runID, originalRun := range originalRuns {
+			l.runs[runID] = originalRun
 		}
-		if err := l.store.SaveTask(ctx, taskSnapshot); err != nil {
-			l.mu.Lock()
-			if originalTask != nil {
-				*entry = *originalTask
-			}
-			for runID, originalRun := range originalRuns {
-				if currentRun, ok := l.runs[runID]; ok {
-					*currentRun = *originalRun
-				}
-			}
-			l.mu.Unlock()
-			return fmt.Errorf("persist cancelled task %q: %w", taskID, err)
-		}
+		l.mu.Unlock()
+		return fmt.Errorf("persist cancelled task %q: %w", taskID, err)
 	}
+
+	entry.Task.Revision = taskSnapshot.Task.Revision
+	l.mu.Unlock()
 
 	for i, runSnapshot := range runSnapshots {
 		if i < len(runTransitions) {
@@ -900,7 +772,7 @@ func (l *Ledger) GetTaskLineage(ctx context.Context, taskID string) ([]*LedgerEn
 		if !ok {
 			return
 		}
-		lineage = append(lineage, entry)
+		lineage = append(lineage, cloneLedgerEntry(entry))
 
 		// Find children
 		for _, e := range l.tasks {
@@ -926,6 +798,9 @@ func cloneLedgerEntry(entry *LedgerEntry) *LedgerEntry {
 	out.Task.Dependencies = append([]string(nil), entry.Task.Dependencies...)
 	out.Task.EnabledTools = append([]string(nil), entry.Task.EnabledTools...)
 	out.Task.Transitions = append([]state.TaskTransition(nil), entry.Task.Transitions...)
+	for i := range out.Task.Transitions {
+		out.Task.Transitions[i].Meta = cloneAnyMap(out.Task.Transitions[i].Meta)
+	}
 	out.Task.Verification = cloneVerificationSpec(entry.Task.Verification)
 	out.Task.Meta = cloneAnyMap(entry.Task.Meta)
 	return &out
@@ -969,12 +844,12 @@ func cloneAnyMap(src map[string]any) map[string]any {
 // Helper functions
 
 func (l *Ledger) ensureTaskLoaded(ctx context.Context, taskID string) (*LedgerEntry, error) {
-	l.mu.RLock()
-	entry, ok := l.tasks[taskID]
-	l.mu.RUnlock()
-	if ok {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if entry, ok := l.tasks[taskID]; ok {
 		return entry, nil
 	}
+
 	if l.store == nil {
 		return nil, fmt.Errorf("task %q not found", taskID)
 	}
@@ -985,12 +860,7 @@ func (l *Ledger) ensureTaskLoaded(ctx context.Context, taskID string) (*LedgerEn
 	if entry == nil {
 		return nil, fmt.Errorf("task %q not found", taskID)
 	}
-	l.mu.Lock()
-	if existing, ok := l.tasks[taskID]; ok {
-		entry = existing
-	} else {
-		l.tasks[taskID] = entry
-	}
+	l.tasks[taskID] = entry
 	for i := range entry.Runs {
 		run := entry.Runs[i]
 		if _, ok := l.runs[run.RunID]; !ok {
@@ -1003,7 +873,6 @@ func (l *Ledger) ensureTaskLoaded(ctx context.Context, taskID string) (*LedgerEn
 			}
 		}
 	}
-	l.mu.Unlock()
 	return entry, nil
 }
 
@@ -1147,4 +1016,44 @@ func isTerminalRunStatus(status state.TaskRunStatus) bool {
 		return true
 	}
 	return false
+}
+
+// persistTask runs with the ledger mutation lock held. Durable stores allocate
+// the revision at commit; fixture stores without CAS use the same increment.
+func (l *Ledger) persistTask(ctx context.Context, entry *LedgerEntry, create bool) error {
+	if docs, ok := l.store.(*DocsStore); ok {
+		if create {
+			return docs.createTask(ctx, entry)
+		}
+		return docs.SaveTask(ctx, entry)
+	}
+	if !create {
+		entry.Task.Revision++
+	}
+	if l.store != nil {
+		if err := l.store.SaveTask(ctx, cloneLedgerEntry(entry)); err != nil {
+			if !create {
+				entry.Task.Revision--
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *Ledger) persistTaskAndRuns(ctx context.Context, task *LedgerEntry, runs ...*RunEntry) error {
+	if docs, ok := l.store.(*DocsStore); ok && docs.repo.HasTaskAuthority() && task != nil {
+		return docs.saveTask(ctx, task, task.Task.Revision, runs...)
+	}
+	for _, run := range runs {
+		if l.store != nil {
+			if err := l.store.SaveRun(ctx, cloneRunEntry(run)); err != nil {
+				return err
+			}
+		}
+	}
+	if task != nil {
+		return l.persistTask(ctx, task, false)
+	}
+	return nil
 }

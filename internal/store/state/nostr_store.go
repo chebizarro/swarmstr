@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	nostr "fiatjaf.com/nostr"
@@ -151,6 +153,10 @@ func (s *NostrStore) prepareReplaceable(ctx context.Context, addr Address, conte
 }
 
 func (s *NostrStore) publishSessionProjection(ctx context.Context, row Event) error {
+	return s.publishReplaceableProjection(ctx, row)
+}
+
+func (s *NostrStore) publishReplaceableProjection(ctx context.Context, row Event) error {
 	evt := nostr.Event{PubKey: s.pub, Kind: toNostrKind(row.Kind), CreatedAt: nostr.Timestamp(row.CreatedAt), Tags: toNostrTags(row.Tags), Content: row.Content}
 	evt.ID = evt.GetID()
 	if evt.ID.Hex() != row.ID || row.PubKey != s.pub.Hex() {
@@ -371,4 +377,94 @@ func toNostrKind(kind events.Kind) nostr.Kind {
 
 func toSwarmKind(kind nostr.Kind) events.Kind {
 	return events.Kind(kind)
+}
+
+func (s *NostrStore) backfillTaskDocuments(ctx context.Context, receive func(Event)) error {
+	f := nostr.Filter{
+		Kinds:   []nostr.Kind{toNostrKind(events.KindAppData)},
+		Authors: []nostr.PubKey{s.pub},
+		Tags:    nostr.TagMap{"t": {"task", "task_run", "plan"}},
+	}
+	return s.pool.Backfill(ctx, s.relays, f, func(row nostr.RelayEvent) {
+		if s.validTaskEvent(row.Event) {
+			receive(fromNostrEvent(row.Event))
+		}
+	})
+}
+
+func (s *NostrStore) validTaskEvent(e nostr.Event) bool {
+	return e.PubKey == s.pub && e.Kind == toNostrKind(events.KindAppData) && e.CreatedAt > 0 &&
+		e.CreatedAt <= nostr.Timestamp(time.Now().Add(10*time.Minute).Unix()) && e.CheckID() && e.VerifySignature()
+}
+
+func (s *NostrStore) watchTaskDocuments(ctx context.Context, apply func(context.Context, Event) error, report func(error)) {
+	filter := nostr.Filter{Kinds: []nostr.Kind{toNostrKind(events.KindAppData)}, Authors: []nostr.PubKey{s.pub}, Tags: nostr.TagMap{"t": {"task"}}}
+	var workers sync.WaitGroup
+	for _, relay := range s.relays {
+		workers.Go(func() {
+			snapshot := taskRelaySnapshot{apply: func(e Event) {
+				if err := apply(ctx, e); err != nil && ctx.Err() == nil {
+					report(fmt.Errorf("apply task event %s: %w", e.ID, err))
+				}
+			}}
+			s.pool.WatchRelaySnapshot(ctx, relay, filter, snapshot.begin, func(e nostr.Event) {
+				if s.validTaskEvent(e) {
+					snapshot.accept(fromNostrEvent(e))
+				}
+			}, func() { snapshot.finish(ctx) }, func(rc relaypool.RelayClosed) { report(fmt.Errorf("task subscription %s: %w", relay, rc.Err)) })
+		})
+	}
+	workers.Wait()
+}
+
+// taskRelaySnapshot belongs to one subscription goroutine. A new REQ
+// discards an incomplete snapshot. Nil pending means EOSE has been handled.
+type taskRelaySnapshot struct {
+	pending map[string]Event
+	apply   func(Event)
+}
+
+func (s *taskRelaySnapshot) begin() { s.pending = make(map[string]Event) }
+
+func (s *taskRelaySnapshot) accept(e Event) {
+	if s.pending != nil {
+		s.pending[e.ID] = e
+		return
+	}
+	s.apply(e)
+}
+
+func (s *taskRelaySnapshot) finish(ctx context.Context) {
+	// Relays normally return one winner per address. Order any extras
+	// newest-first; the authority ignores echoes, duplicates and losers.
+	snapshot := make([]Event, 0, len(s.pending))
+	for _, e := range s.pending {
+		snapshot = append(snapshot, e)
+	}
+	s.pending = nil
+	sort.Slice(snapshot, func(i, j int) bool {
+		if snapshot[i].CreatedAt != snapshot[j].CreatedAt {
+			return snapshot[i].CreatedAt > snapshot[j].CreatedAt
+		}
+		return snapshot[i].ID < snapshot[j].ID
+	})
+	for _, e := range snapshot {
+		if ctx.Err() != nil {
+			return
+		}
+		s.apply(e)
+	}
+}
+
+func (s *NostrStore) prepareTaskProjection(ctx context.Context, task TaskSpec, payload string, created int64) (Event, error) {
+	address := Address{Kind: events.KindAppData, PubKey: s.pub.Hex(), DTag: "metiq:task:" + task.TaskID}
+	evt, err := s.prepareReplaceable(ctx, address, payload, taskDocTags(task), created)
+	if err != nil {
+		return Event{}, err
+	}
+	return fromNostrEvent(evt), nil
+}
+
+func (s *NostrStore) publishTaskProjection(ctx context.Context, e Event) error {
+	return s.publishReplaceableProjection(ctx, e)
 }

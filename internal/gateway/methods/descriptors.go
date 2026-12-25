@@ -421,6 +421,8 @@ var exactMethodScopes = map[string]string{
 	MethodNodeDescribe:                protocol.MethodScopeOperatorRead,
 	MethodCanvasGet:                   protocol.MethodScopeOperatorRead,
 	MethodCanvasList:                  protocol.MethodScopeOperatorRead,
+	MethodTasksUpdate:                 protocol.MethodScopeOperatorWrite,
+	MethodPlansGet:                    protocol.MethodScopeOperatorRead,
 	MethodTasksGet:                    protocol.MethodScopeOperatorRead,
 	MethodTasksList:                   protocol.MethodScopeOperatorRead,
 	MethodTasksRetry:                  protocol.MethodScopeOperatorWrite,

@@ -5,6 +5,7 @@ package planner
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -17,12 +18,51 @@ import (
 type PlanController struct {
 	mu        sync.RWMutex
 	planner   *Planner
-	approvals []state.PlanApproval // in-memory audit log; production wires to DocsRepository
+	approvals []state.PlanApproval
+	store     *state.DocsRepository
 }
 
 // NewPlanController creates a controller wrapping the given planner.
 func NewPlanController(planner *Planner) *PlanController {
 	return &PlanController{planner: planner}
+}
+
+// NewStoredPlanController binds planner decisions to the daemon authority.
+// Callers must store the draft before asking this controller to decide it.
+func NewStoredPlanController(planner *Planner, docs *state.DocsRepository) (*PlanController, error) {
+	if !docs.HasTaskAuthority() {
+		return nil, fmt.Errorf("plan authority unavailable")
+	}
+	return &PlanController{planner: planner, store: docs}, nil
+}
+
+func (c *PlanController) record(ctx context.Context, prior, next state.PlanSpec, a state.PlanApproval) error {
+	if c.store != nil {
+		return c.store.CommitPlanDecision(ctx, prior, next, a)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.approvals = append(c.approvals, a)
+	return nil
+}
+
+func (c *PlanController) planApprovals(plan state.PlanSpec) ([]state.PlanApproval, bool) {
+	if c.store != nil {
+		out, err := c.store.GetPlanProjection(context.Background(), plan.PlanID)
+		if err != nil || out.Plan.Revision != plan.Revision || out.Plan.Status != plan.Status {
+			return nil, false
+		}
+		return out.Approvals, true
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	var history []state.PlanApproval
+	for _, a := range c.approvals {
+		if a.PlanID == plan.PlanID {
+			history = append(history, a)
+		}
+	}
+	return history, true
 }
 
 // PlanPreview is a read-only summary of a plan for operator review.
@@ -71,15 +111,7 @@ func (c *PlanController) Preview(plan state.PlanSpec, mode state.AutonomyMode) P
 		}
 	}
 
-	// Collect approval history for this plan.
-	c.mu.RLock()
-	var history []state.PlanApproval
-	for _, a := range c.approvals {
-		if a.PlanID == plan.PlanID {
-			history = append(history, a)
-		}
-	}
-	c.mu.RUnlock()
+	history, _ := c.planApprovals(plan)
 
 	needsApproval := mode.RequiresPlanApproval() && plan.Status == state.PlanStatusDraft
 
@@ -117,6 +149,8 @@ func (c *PlanController) Approve(req ApproveRequest) (state.PlanSpec, state.Plan
 		return state.PlanSpec{}, state.PlanApproval{}, fmt.Errorf("approve: plan status is %q, expected draft or revising", plan.Status)
 	}
 
+	prior := plan
+	plan.Meta = maps.Clone(plan.Meta)
 	now := req.Now
 	if now <= 0 {
 		now = time.Now().Unix()
@@ -130,9 +164,6 @@ func (c *PlanController) Approve(req ApproveRequest) (state.PlanSpec, state.Plan
 		Reason:    req.Reason,
 		CreatedAt: now,
 	}
-	c.mu.Lock()
-	c.approvals = append(c.approvals, approval)
-	c.mu.Unlock()
 
 	plan.Status = state.PlanStatusActive
 	plan.UpdatedAt = now
@@ -142,6 +173,9 @@ func (c *PlanController) Approve(req ApproveRequest) (state.PlanSpec, state.Plan
 	plan.Meta["approved_by"] = req.Actor
 	plan.Meta["approved_at"] = now
 
+	if err := c.record(context.Background(), prior, plan, approval); err != nil {
+		return state.PlanSpec{}, state.PlanApproval{}, err
+	}
 	return plan, approval, nil
 }
 
@@ -167,6 +201,8 @@ func (c *PlanController) Reject(req RejectRequest) (state.PlanSpec, state.PlanAp
 		return state.PlanSpec{}, state.PlanApproval{}, fmt.Errorf("reject: plan is already terminal (%s)", plan.Status)
 	}
 
+	prior := plan
+	plan.Meta = maps.Clone(plan.Meta)
 	now := req.Now
 	if now <= 0 {
 		now = time.Now().Unix()
@@ -180,9 +216,6 @@ func (c *PlanController) Reject(req RejectRequest) (state.PlanSpec, state.PlanAp
 		Reason:    req.Reason,
 		CreatedAt: now,
 	}
-	c.mu.Lock()
-	c.approvals = append(c.approvals, approval)
-	c.mu.Unlock()
 
 	plan.Status = state.PlanStatusCancelled
 	plan.UpdatedAt = now
@@ -192,6 +225,9 @@ func (c *PlanController) Reject(req RejectRequest) (state.PlanSpec, state.PlanAp
 	plan.Meta["rejected_by"] = req.Actor
 	plan.Meta["rejected_reason"] = req.Reason
 
+	if err := c.record(context.Background(), prior, plan, approval); err != nil {
+		return state.PlanSpec{}, state.PlanApproval{}, err
+	}
 	return plan, approval, nil
 }
 
@@ -237,9 +273,6 @@ func (c *PlanController) Amend(ctx context.Context, req AmendRequest) (state.Pla
 		Reason:    req.Feedback,
 		CreatedAt: now,
 	}
-	c.mu.Lock()
-	c.approvals = append(c.approvals, approval)
-	c.mu.Unlock()
 
 	// Use the replanning path with operator feedback as context.
 	newPlan, _, err := c.planner.Replan(ctx, ReplanRequest{
@@ -259,6 +292,9 @@ func (c *PlanController) Amend(ctx context.Context, req AmendRequest) (state.Pla
 	// Amended plans return to draft for re-approval.
 	newPlan.Status = state.PlanStatusDraft
 
+	if err := c.record(ctx, plan, newPlan, approval); err != nil {
+		return state.PlanSpec{}, state.PlanApproval{}, err
+	}
 	return newPlan, approval, nil
 }
 
@@ -268,13 +304,13 @@ func (c *PlanController) MayCompile(plan state.PlanSpec, mode state.AutonomyMode
 	if plan.Status != state.PlanStatusActive {
 		return false
 	}
+	records, ok := c.planApprovals(plan)
+	if !ok {
+		return false
+	}
 	if mode.RequiresPlanApproval() {
-		c.mu.RLock()
-		defer c.mu.RUnlock()
-		// Check that the current revision has been approved.
-		for i := len(c.approvals) - 1; i >= 0; i-- {
-			a := c.approvals[i]
-			if a.PlanID == plan.PlanID && a.Revision == plan.Revision && a.Decision == state.PlanApprovalApproved {
+		for _, a := range records {
+			if a.Revision == plan.Revision && a.Meta["step_id"] == nil && a.Decision == state.PlanApprovalApproved {
 				return true
 			}
 		}
@@ -293,14 +329,14 @@ func (c *PlanController) MayExecuteStep(plan state.PlanSpec, stepID string, mode
 		return true
 	}
 	// Under step_approval or supervised, check for a step-level approval.
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	for i := len(c.approvals) - 1; i >= 0; i-- {
-		a := c.approvals[i]
-		if a.PlanID == plan.PlanID && a.Revision == plan.Revision {
-			if meta, ok := a.Meta["step_id"].(string); ok && meta == stepID && a.Decision == state.PlanApprovalApproved {
-				return true
-			}
+	records, ok := c.planApprovals(plan)
+	if !ok {
+		return false
+	}
+	for _, a := range records {
+		step, _ := a.Meta["step_id"].(string)
+		if a.Revision == plan.Revision && step == stepID && a.Decision == state.PlanApprovalApproved {
+			return true
 		}
 	}
 	return false
@@ -339,9 +375,9 @@ func (c *PlanController) ApproveStep(plan state.PlanSpec, stepID, actor, reason 
 		CreatedAt: now,
 		Meta:      map[string]any{"step_id": stepID},
 	}
-	c.mu.Lock()
-	c.approvals = append(c.approvals, approval)
-	c.mu.Unlock()
+	if err := c.record(context.Background(), plan, plan, approval); err != nil {
+		return state.PlanApproval{}, err
+	}
 	return approval, nil
 }
 

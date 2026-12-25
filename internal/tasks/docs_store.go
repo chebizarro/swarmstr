@@ -28,6 +28,17 @@ func NewDocsStore(repo *state.DocsRepository) *DocsStore {
 }
 
 func (s *DocsStore) SaveTask(ctx context.Context, entry *LedgerEntry) error {
+	if entry == nil {
+		return fmt.Errorf("task entry is nil")
+	}
+	return s.saveTask(ctx, entry, entry.Task.Revision)
+}
+
+func (s *DocsStore) createTask(ctx context.Context, entry *LedgerEntry) error {
+	return s.saveTask(ctx, entry, 0)
+}
+
+func (s *DocsStore) saveTask(ctx context.Context, entry *LedgerEntry, expected int, runs ...*RunEntry) error {
 	if s == nil || s.repo == nil {
 		return fmt.Errorf("docs store repository is nil")
 	}
@@ -53,7 +64,24 @@ func (s *DocsStore) SaveTask(ctx context.Context, entry *LedgerEntry) error {
 		task.Meta[metaLedgerUpdatedAt] = entry.UpdatedAt
 	}
 
+	if s.repo.HasTaskAuthority() {
+		docs := make([]state.TaskRun, 0, len(runs))
+		for _, run := range runs {
+			docs = append(docs, ledgerRunDoc(run))
+		}
+		saved, err := s.repo.SaveTaskRevision(ctx, task, expected, docs...)
+		if err == nil {
+			entry.Task.Revision = saved.Revision
+		}
+		return err
+	}
+	if expected != 0 {
+		task.Revision++
+	}
 	_, err := s.repo.PutTask(ctx, task)
+	if err == nil {
+		entry.Task.Revision = task.Revision
+	}
 	return err
 }
 
@@ -125,6 +153,11 @@ func (s *DocsStore) SaveRun(ctx context.Context, entry *RunEntry) error {
 		return fmt.Errorf("run entry is nil")
 	}
 
+	_, err := s.repo.PutTaskRun(ctx, ledgerRunDoc(entry))
+	return err
+}
+
+func ledgerRunDoc(entry *RunEntry) state.TaskRun {
 	run := entry.Run
 	run.Meta = cloneAnyMap(run.Meta)
 	if run.Meta == nil {
@@ -143,8 +176,7 @@ func (s *DocsStore) SaveRun(ctx context.Context, entry *RunEntry) error {
 		run.Meta[metaLedgerUpdatedAt] = entry.UpdatedAt
 	}
 
-	_, err := s.repo.PutTaskRun(ctx, run)
-	return err
+	return run
 }
 
 func (s *DocsStore) LoadRun(ctx context.Context, runID string) (*RunEntry, error) {
