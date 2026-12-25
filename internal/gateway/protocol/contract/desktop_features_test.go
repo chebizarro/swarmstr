@@ -71,7 +71,7 @@ func TestDesktopBaselineHasSuccessfulRPCs(t *testing.T) {
 				readCaptureSuccess(t, path, success)
 			}
 			if revision == "current" {
-				for _, method := range desktopCurrentSuccesses {
+				for _, method := range []string{"mcp.auth.start", "mcp.auth.refresh", "sessions.messages.subscribe"} {
 					if !success[method] {
 						t.Errorf("no successful current capture for %s", method)
 					}

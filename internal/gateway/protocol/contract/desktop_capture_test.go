@@ -6,18 +6,17 @@ import (
 	"testing"
 )
 
-var desktopCurrentSuccesses = []string{"mcp.auth.start", "mcp.auth.refresh", "sessions.messages.subscribe"}
-
 // Captures use the server-step grammar, but aren't scripted conformance
 // scenarios: calls span multiple authenticated clients and fixture services.
 func TestDesktopRPCCaptures(t *testing.T) {
 	for _, version := range []string{"current", "previous"} {
 		t.Run(version, func(t *testing.T) {
-			fixtures := []struct {
+			type captureFixture struct {
 				file    string
 				anchors []string
 				pushes  []string
-			}{
+			}
+			fixtures := []captureFixture{
 				{"wire.jsonl", []string{"agent", "chat.history", "sessions.patch", "tasks.create", "question.resolve", "plugins.uiDescriptors", "skills.upload.commit", "mcp.put", "device.token.rotate"}, []string{"tool.start", "tool.progress", "tool.result", "tool.error"}},
 				{"handlers.jsonl", []string{"setup.verify", "setup.activate", "artifacts.download", "environments.create", "plugins.uiDescriptors", "channels.pairing.approve", "channels.pairing.dismiss"}, nil},
 				{"steering.jsonl", []string{"sessions.steerTarget", "sessions.steerActive", "chat.steerNow"}, nil},
@@ -25,10 +24,8 @@ func TestDesktopRPCCaptures(t *testing.T) {
 				{"management.jsonl", []string{"channels.start", "channels.stop", "channels.logout", "channels.join", "channels.leave", "node.pair.request", "node.pair.approve", "node.pair.reject", "node.describe", "node.pair.remove", "device.pair.approve", "device.pair.reject", "cron.run", "plugins.install", "plugins.inspect", "plugins.uninstall", "operator.input.resolve"}, []string{"operator.input.requested", "operator.input.resolved", "thinking.delta"}},
 			}
 			if version == "current" {
-				fixtures = append(fixtures, struct {
-					file            string
-					anchors, pushes []string
-				}{"oauth-subscription.jsonl", desktopCurrentSuccesses, []string{"chat"}})
+				fixtures = append(fixtures, captureFixture{"oauth-subscription.jsonl",
+					[]string{"mcp.auth.start", "mcp.auth.refresh", "sessions.messages.subscribe"}, []string{"chat"}})
 			}
 			for _, fixture := range fixtures {
 				t.Run(fixture.file, func(t *testing.T) {
