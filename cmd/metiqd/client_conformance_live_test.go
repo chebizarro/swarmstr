@@ -511,6 +511,11 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}
 	}
 
+	if os.Getenv("METIQ_W76_LIVE") != "" {
+		admin := dial(metiqclient.Credentials{Token: "contract-fixture-shared"},
+			append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+		verifyDesktopManagement(ctx, t, admin, filepath.Join(root, "workspace"))
+	}
 	if capture != nil {
 		runDesktopCapture(ctx, capture, issuer, c, func() *metiqclient.Client {
 			return dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)

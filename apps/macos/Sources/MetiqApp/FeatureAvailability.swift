@@ -5,10 +5,14 @@ enum FeatureAvailability: Equatable {
     case available, disconnected, unsupported, denied
 
     init(_ feature: DesktopContract.Feature, grant: GatewayGrant?) {
+        self.init(feature, grant: grant, minimum: DesktopContract.features[feature]?.minimumDaemonBuild)
+    }
+
+    init(_ feature: DesktopContract.Feature, grant: GatewayGrant?, minimum: String?) {
         guard let rule = DesktopContract.features[feature] else { self = .unsupported; return }
         if rule.grantPredicate == "local", rule.status == "local" { self = .available; return }
         // A missing minimum is intentionally unsatisfiable for daemon features.
-        guard rule.grantPredicate == "operator", let minimum = rule.minimumDaemonBuild,
+        guard rule.grantPredicate == "operator", let minimum,
               let required = DaemonBuild(minimum) else { self = .unsupported; return }
         guard let grant else { self = .disconnected; return }
         guard let version = grant.serverVersion.flatMap(DaemonBuild.init), version >= required,

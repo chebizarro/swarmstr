@@ -88,6 +88,18 @@ public sealed class DaemonContext
         }
     }
 
+    public long CronRevision { get; private set; }
+    public long HealthRevision { get; private set; }
+    private readonly HashSet<(long, string)> pendingRoutines = [];
+
+    public async Task<ManagementResult> RunRoutineAsync(string id, CancellationToken cancel)
+    {
+        if (Status != "ready" || Connection is not { } connection) throw new GatewayException("unsupported");
+        var key = (Generation, id);
+        if (!pendingRoutines.Add(key)) throw new GatewayException("indeterminate");
+        try { return await Management.ReadAsync(connection, ManagementOperation.Run, id, cancel); }
+        finally { pendingRoutines.Remove(key); }
+    }
 
     public DaemonContext(NativeProfile profile, Func<NativeProfile, CancellationToken, Task<IOperatorConnection>> dial,
         Func<TimeSpan, CancellationToken, Task>? delay = null)
@@ -146,7 +158,7 @@ public sealed class DaemonContext
                 Generation++;
                 SetStatus("loading");
                 var events = new[] { "chat", "exec.approval.requested", "exec.approval.resolved" }
-                    .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Distinct().ToArray();
+                    .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Concat(Management.Events(connection)).Distinct().ToArray();
                 if (events.Length > 0) await connection.SubscribeAsync(events, stop.Token);
                 if (connection.Allows("sessions.list"))
                 {
@@ -164,14 +176,18 @@ public sealed class DaemonContext
                 while (await connection.Events.WaitToReadAsync(stop.Token))
                 {
                     bool dirty = false;
+                    bool changed = false;
                     var invalidated = new HashSet<string>();
                     while (connection.Events.TryRead(out var item))
                     {
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
+                        if (item.Name is "cron.tick" or "cron.result") { CronRevision++; changed = true; }
+                        if (item.Name is "health" or "shutdown") { HealthRevision++; changed = true; }
                         if (ConnectionActions.InvalidatedRead(connection, item.Name) is { } method) invalidated.Add(method);
                     }
                     foreach (var method in invalidated) await RefreshConnectionAsync(connection, method);
                     if (dirty && connection.Allows("exec.approval.list")) await RefreshApprovals(connection);
+                    else if (changed) Changed?.Invoke();
                 }
                 var reason = await connection.Completion.WaitAsync(stop.Token);
                 if (!Retry(reason)) throw new GatewayException(reason);

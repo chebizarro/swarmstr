@@ -20,6 +20,7 @@ public sealed class GatewayException(string code) : Exception(code)
 public readonly record struct GatewayEvent(string Name, JsonElement Payload);
 public interface IOperatorConnection : IAsyncDisposable
 {
+    ManagementGrant? ManagementGrant => null;
     bool Allows(string method);
     bool SupportsEvent(string name);
     bool AllowsConnectionFeature(string feature) => false;
@@ -58,6 +59,7 @@ public sealed class Gateway : IOperatorConnection
     }
     private static readonly ConcurrentDictionary<string, JsonSchema> Schemas = new();
 
+    public ManagementGrant ManagementGrant { get; }
     public string Role { get; }
     private readonly string? serverVersion;
     public int Protocol { get; }
@@ -82,6 +84,8 @@ public sealed class Gateway : IOperatorConnection
         var granted = auth.At("scopes");
         Scopes = Array.AsReadOnly(granted.ValueKind == JsonValueKind.Null && Role == "node" ? [] : granted.Strings());
         scopes = Scopes.ToHashSet(StringComparer.Ordinal);
+        ManagementGrant = new(hello.At("server").String("version"), Role, Scopes,
+                              Array.AsReadOnly(methods.ToArray()));
         IssuedToken = auth.String("deviceToken");
         var bound = hello.At("policy").At("maxPayload");
         maxPayload = bound.ValueKind == JsonValueKind.Undefined ? Limit : Math.Clamp(bound.GetInt32(), 1, Limit);

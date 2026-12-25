@@ -140,6 +140,9 @@ func TestDesktopRepresentativeBindings(t *testing.T) {
 			t.Fatalf("desktop config read binding: %+v", got)
 		}
 	}
+	if got := methods["diagnostics.doctor"]; got.Registration != "core" || got.Scope != protocol.MethodScopeOperatorAdmin || got.RequestDef != "DiagnosticsDoctorParams" || got.ResultDef != "DiagnosticsDoctorResult" || got.ParamsRequired {
+		t.Fatalf("doctor binding: %+v", got)
+	}
 	for _, name := range tables.PlannedMethods {
 		if got := methods[name]; got.Registration != "planned" || got.Scope != "" {
 			t.Fatalf("planned binding: %+v", got)

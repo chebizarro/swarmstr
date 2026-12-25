@@ -7286,7 +7286,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			InternalMethodDescriptors: []gatewayprotocol.MethodDescriptor{
 				methods.MethodDescriptor(methods.MethodNodeRunnerInventoryUpdate),
 			},
-			Version:                 "metiqd",
+			Version:                 version,
 			HandshakeTTL:            10 * time.Second,
 			AuthRateLimitPerMin:     120,
 			UnauthorizedBurstMax:    8,

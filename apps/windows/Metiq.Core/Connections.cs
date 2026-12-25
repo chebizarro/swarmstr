@@ -41,7 +41,7 @@ public static class ConnectionActions
         BuildAtLeast(version, minimum) &&
         rule.Methods.All(method) && rule.Events.All(supportsEvent) && rule.AllScopes.All(scope);
 
-    private static bool BuildAtLeast(string? actual, string minimum)
+    internal static bool BuildAtLeast(string? actual, string minimum)
     {
         static string[] Parse(string value) => value.TrimStart('v').Split('+')[0].Split('-', 2);
         if (actual is null) return false;

@@ -1,5 +1,6 @@
 #include "workspace.h"
 #include "surfaces/connections.h"
+#include "surfaces/management.h"
 #include "desktop-features.generated.h"
 #ifdef METIQ_HAVE_SIGNER
 #include "signer-panel.h"
@@ -441,7 +442,13 @@ static void navigate(WorkspaceWindow *w, const char *route, gboolean show_detail
     GtkListBox *sections = GTK_LIST_BOX(UI(w, "sections"));
     for (guint i = 0; metiq_desktop_routes[i]; i++) {
         if (strcmp(route, metiq_desktop_routes[i])) continue;
-        if (g_strcmp0(w->route, route)) w->epoch++;
+        if (g_strcmp0(w->route, route)) {
+            if (w->route) {
+                GtkWidget *old = gtk_stack_get_child_by_name(pages, w->route);
+                management_bind(g_object_get_data(G_OBJECT(old), "management"), NULL, APP_STATE);
+            }
+            w->epoch++;
+        }
         w->route = metiq_desktop_routes[i];
         gtk_list_box_select_row(sections, gtk_list_box_get_row_at_index(sections, i));
         gtk_stack_set_visible_child_name(pages, w->route);
@@ -456,6 +463,8 @@ static void navigate(WorkspaceWindow *w, const char *route, gboolean show_detail
             question_rows(w, NULL);
         }
         section_summary(w);
+        GtkWidget *page = gtk_stack_get_child_by_name(pages, w->route);
+        management_bind(g_object_get_data(G_OBJECT(page), "management"), controller(w), APP_STATE);
         if (show_detail)
             adw_navigation_split_view_set_show_content(ADW_NAVIGATION_SPLIT_VIEW(UI(w, "split")), TRUE);
         return;
@@ -503,6 +512,11 @@ static void make_sections(WorkspaceWindow *w)
             gtk_label_set_selectable(GTK_LABEL(summary), TRUE);
             gtk_box_append(GTK_BOX(box), summary);
             g_object_set_data(G_OBJECT(scroll), "summary", summary);
+            GtkWidget *management = management_page(route);
+            if (management) {
+                gtk_box_append(GTK_BOX(box), management);
+                g_object_set_data(G_OBJECT(scroll), "management", management);
+            }
             if (!strcmp(route, METIQ_DESKTOP_ROUTE_settings) || !strcmp(route, METIQ_DESKTOP_ROUTE_connections)) {
                 gboolean settings = !strcmp(route, METIQ_DESKTOP_ROUTE_settings);
                 GtkWidget *button = gtk_button_new_with_mnemonic(settings ? "_Preferences" : "_Add Daemon…");
@@ -949,6 +963,10 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
 {
     WorkspaceWindow *w = data;
     if (w->desktop->quitting) return;
+    if (w->route && (which == APP_STATE || which == APP_ROUTINES_CHANGED || which == APP_HEALTH_CHANGED)) {
+        GtkWidget *page = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), w->route);
+        management_bind(g_object_get_data(G_OBJECT(page), "management"), c, which);
+    }
     if (which == APP_STATE) {
         AppState s = c ? app_controller_state(c) : APP_DISCONNECTED;
         GtkWidget *banner = UI(w, "banner");

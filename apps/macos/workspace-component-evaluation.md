@@ -18,3 +18,13 @@ system QR generator produces a local raster shown in a native Image with an
 accessible label; the phone code offers a text alternative. No external component,
 custom reusable widget or embedded web view is needed. Node removal revokes node
 credentials; the gateway has no separate node-token rotation or revocation RPC.
+
+## W7.6 management surfaces — swarmstr-5v4ua.43
+
+DD8 step 1: SwiftUI forms, disclosure groups, buttons, a sheet, a confirmation
+dialog and labelled values cover the four surfaces. The routine confirmation
+names the job and describes the immediate side effect. The library opens an
+artifact's details in a native sheet; it does not execute or render untrusted
+active content. Diagnostic status is readable as text, not color alone.
+No extracted, third-party, or web component is needed. Hands-on VoiceOver
+and keyboard qualification is not included in the automated projection tests.
