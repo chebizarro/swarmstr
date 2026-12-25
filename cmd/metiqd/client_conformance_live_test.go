@@ -97,10 +97,15 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}
 		var req struct {
 			Stream   bool
+			Model    string
 			Messages []message
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.Stream {
 			http.Error(w, "expected streaming fixture request", 400)
+			return
+		}
+		if controlsLive && req.Model != "desktop-override" {
+			http.Error(w, "session model override missing", http.StatusBadRequest)
 			return
 		}
 		if attachmentLive && !slices.ContainsFunc(req.Messages, func(m message) bool {
@@ -485,7 +490,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		if err := json.Unmarshal(call(issuer, "models.list", map[string]any{}), &catalog); err != nil || len(catalog.Models) == 0 {
 			t.Fatalf("model catalog unavailable: %v", err)
 		}
-		patch := map[string]any{"key": "contract-live", "meta": map[string]any{"model": "lmstudio/contract-test", "thinking_level": "low"}}
+		patch := map[string]any{"key": "contract-live", "meta": map[string]any{"model": "lmstudio/desktop-override", "thinking_level": "low"}}
 		if _, err := c.Call(ctx, "sessions.patch", setupParams(t, patch)); err == nil {
 			t.Fatal("non-admin patched session overrides")
 		}
@@ -494,8 +499,13 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			Session struct{ Meta map[string]any }
 		}
 		if err := json.Unmarshal(call(issuer, "sessions.patch", patch), &receipt); err != nil || !receipt.OK ||
-			receipt.Session.Meta["model"] != "lmstudio/contract-test" || receipt.Session.Meta["thinking_level"] != "low" {
+			receipt.Session.Meta["model"] != "lmstudio/desktop-override" || receipt.Session.Meta["thinking_level"] != "low" {
 			t.Fatalf("session override not confirmed: %+v (%v)", receipt, err)
+		}
+		receipt.Session.Meta = nil
+		if err := json.Unmarshal(call(issuer, "sessions.get", map[string]any{"key": "contract-live"}), &receipt); err != nil ||
+			receipt.Session.Meta["model"] != "lmstudio/desktop-override" || receipt.Session.Meta["thinking_level"] != "low" {
+			t.Fatalf("session read did not project current overrides: %+v (%v)", receipt, err)
 		}
 	}
 	var observedTarget struct {

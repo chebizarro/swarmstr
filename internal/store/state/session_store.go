@@ -445,21 +445,24 @@ func (s *SessionStore) Put(key string, entry SessionEntry) error {
 	})
 }
 
-// SetArchived atomically updates durable catalog archive state without
-// overwriting concurrent session telemetry.
 // SetChatOverrides updates only the requested runtime fields for future turns.
-func (s *SessionStore) SetChatOverrides(key string, model, thinking *string) error {
-	return s.mutateEntryAndJournal(key, func(entry *SessionEntry) error {
+func (s *SessionStore) SetChatOverrides(key string, model, thinking *string) (SessionEntry, error) {
+	var applied SessionEntry
+	err := s.mutateEntryAndJournal(key, func(entry *SessionEntry) error {
 		if model != nil {
 			entry.ModelOverride = *model
 		}
 		if thinking != nil {
 			entry.ThinkingLevel = *thinking
 		}
+		applied = cloneSessionEntry(*entry)
 		return nil
 	})
+	return applied, err
 }
 
+// SetArchived atomically updates durable catalog archive state without
+// overwriting concurrent session telemetry.
 func (s *SessionStore) SetArchived(key string, archived bool) (SessionEntry, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {

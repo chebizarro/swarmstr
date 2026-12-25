@@ -35,12 +35,24 @@ func getStoredSession(ctx context.Context, docs *state.DocsRepository, transcrip
 	if docs != nil {
 		doc, docErr := docs.GetSession(ctx, entry.SessionID)
 		if docErr == nil {
-			result["session"] = doc
+			result["session"] = projectChatOverrides(doc, entry)
 		} else if !errors.Is(docErr, state.ErrNotFound) {
 			return nil, docErr
 		}
 	}
 	return result, nil
+}
+
+func projectChatOverrides(doc state.SessionDoc, entry state.SessionEntry) state.SessionDoc {
+	overrides := make(map[string]any, 2)
+	if _, exists := doc.Meta["model"]; exists || entry.ModelOverride != "" {
+		overrides["model"] = entry.ModelOverride
+	}
+	if _, exists := doc.Meta["thinking_level"]; exists || entry.ThinkingLevel != "" {
+		overrides["thinking_level"] = entry.ThinkingLevel
+	}
+	doc.Meta = mergeSessionMeta(doc.Meta, overrides)
+	return doc
 }
 
 type storedSessionCandidate struct {
