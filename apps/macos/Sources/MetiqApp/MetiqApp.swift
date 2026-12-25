@@ -43,6 +43,7 @@ import OSLog
         integration.start()
         store?.integration = integration
         store?.start()
+        integration.startWake { [weak self] in self?.store?.selectedContext }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -60,6 +61,7 @@ import OSLog
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         integration.stopHotkey()
+        integration.stopWake()
         guard let store else { return .terminateNow }
         guard !terminating else { return .terminateLater }
         terminating = true
@@ -100,6 +102,7 @@ struct DesktopApp: App {
         MenuBarExtra(isInserted: .constant(OSIntegration.allows(.feature_status_item))) {
             let context = delegate.store?.selectedContext
             Text(DesktopIcon(context: context).rawValue)
+            if delegate.integration.wake.listening { Text("Listening for Hey Metiq") }
             Button("Open Metiq") { activate("main") }
             if OSIntegration.allows(.feature_quick_entry) {
                 Button("Quick Entry") {
@@ -138,7 +141,8 @@ struct DesktopApp: App {
             Button("Quit Metiq") { NSApp.terminate(nil) }.keyboardShortcut("q")
         } label: {
             let state = DesktopIcon(context: delegate.store?.selectedContext)
-            Label("Metiq: \(state.rawValue)", systemImage: state.symbol)
+            if delegate.integration.wake.listening { Label("Metiq: Listening for Hey Metiq", systemImage: "mic.fill") }
+            else { Label("Metiq: \(state.rawValue)", systemImage: state.symbol) }
         }
     }
 

@@ -35,5 +35,19 @@ install_name_tool -change '@rpath/SQLCipher.framework/Versions/A/SQLCipher' \
 codesign --force --sign - "$output/Contents/MacOS/MetiqApp"
 cp -- "$package/Info.plist" "$output/Contents/Info.plist"
 cp -- "$package/ThirdPartyNotices.txt" "$output/Contents/Resources/ThirdPartyNotices.txt"
+# Stage the native-only fallback and its notices together, outside app source.
+wake_build=$(mktemp -d "$(dirname "$output")/wake-spotter-build.XXXXXX")
+trap 'rm -rf -- "$wake_build"' EXIT
+cmake -S "$package/../linux/subprojects/metiq-wake" -B "$wake_build" \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+  -DCMAKE_OSX_ARCHITECTURES="${METIQ_SWIFT_ARCH:-$(uname -m)}"
+cmake --build "$wake_build" --target wake-spotter-smoke --parallel 4
+ctest --test-dir "$wake_build" --output-on-failure
+
+cmake --install "$wake_build" --prefix "$output/Contents/Resources/WakeSpotter"
+# Keep executable code inside the bundle's code directory for release signing.
+mv "$output/Contents/Resources/WakeSpotter/libmetiq-wake.dylib" "$output/Contents/Frameworks/"
+ln -s ../../Frameworks/libmetiq-wake.dylib "$output/Contents/Resources/WakeSpotter/libmetiq-wake.dylib"
+codesign --force --sign - "$output/Contents/Frameworks/libmetiq-wake.dylib"
 plutil -lint "$output/Contents/Info.plist"
 printf '%s\n' "$output"

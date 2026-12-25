@@ -1,3 +1,5 @@
+import Speech
+import AVFoundation
 import AppKit
 import MetiqKit
 import Observation
@@ -105,6 +107,121 @@ enum DesktopIcon: String {
             self.heldTalk = nil
         }
     })
+    let wake = WakeListener()
+    private(set) var wakeOptIn = false
+    private(set) var wakePermissionMessage: String?
+    private var permissionRequest = UUID()
+    private var wakeContext: (() -> DaemonContext?)?
+    private var wakeObservation = UUID()
+    private var wakeTarget: UUID?
+    private var screenLocked = true
+    private var sessionActive = false
+    private(set) var wakeRevision = UUID()
+
+    func startWake(_ selected: @escaping () -> DaemonContext?) {
+        wakeContext = selected
+        let screen = DistributedNotificationCenter.default()
+        screen.addObserver(self, selector: #selector(didLock), name: .init("com.apple.screenIsLocked"), object: nil, suspensionBehavior: .deliverImmediately)
+        screen.addObserver(self, selector: #selector(didUnlock), name: .init("com.apple.screenIsUnlocked"), object: nil, suspensionBehavior: .deliverImmediately)
+        let session = NSWorkspace.shared.notificationCenter
+        session.addObserver(self, selector: #selector(didDeactivateSession), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        session.addObserver(self, selector: #selector(didActivateSession), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        readScreenState()
+        watchWakeContext()
+        if UserDefaults.standard.bool(forKey: "WakeWordEnabled") {
+            wakeOptIn = true
+            wake.setEnabled((!AppleWakeDetector.canRecognizeOnDevice || SFSpeechRecognizer.authorizationStatus() == .authorized) &&
+                            AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+            if !wake.enabled { wakePermissionMessage = "Check microphone and speech permissions, then turn wake word off and on." }
+        }
+    }
+
+    private func readScreenState() {
+        let state = CGSessionCopyCurrentDictionary() as? [String: Any]
+        sessionActive = state?[kCGSessionOnConsoleKey as String] as? Bool == true &&
+                        state?[kCGSessionLoginDoneKey as String] as? Bool == true
+        screenLocked = state == nil || (state?["CGSSessionScreenIsLocked"] as? Bool == true)
+        wake.setLocked(screenLocked || !sessionActive)
+    }
+
+    @objc private func didLock() { screenLocked = true; wake.setLocked(true) }
+    @objc private func didUnlock() { screenLocked = false; wake.setLocked(!sessionActive) }
+    @objc private func didDeactivateSession() { sessionActive = false; wake.setLocked(true) }
+    @objc private func didActivateSession() { readScreenState() }
+
+    func configureWake(_ enabled: Bool) {
+        wakeOptIn = enabled
+        wakePermissionMessage = nil
+        let request = UUID()
+        permissionRequest = request
+        UserDefaults.standard.set(enabled, forKey: "WakeWordEnabled")
+        if !enabled { wake.setEnabled(false); return }
+        Task { [weak self] in
+            guard let self, self.permissionRequest == request else { return }
+            let speech: SFSpeechRecognizerAuthorizationStatus
+            if AppleWakeDetector.canRecognizeOnDevice {
+                speech = await withCheckedContinuation { continuation in
+                    SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+                }
+            } else { speech = .authorized }
+            guard self.permissionRequest == request else { return }
+            let allowed = speech == .authorized ? await AVCaptureDevice.requestAccess(for: .audio) : false
+            guard self.permissionRequest == request else { return }
+            if !allowed { self.wakePermissionMessage = "Allow microphone and speech recognition in System Settings to use wake word." }
+            self.wake.setEnabled(allowed)
+        }
+    }
+
+    private func watchWakeContext() {
+        guard let wakeContext else { return }
+        let observation = wakeObservation
+        let target = withObservationTracking {
+            guard let context = wakeContext(), context.fence != nil, !context.talk.open,
+                  context.availability(.feature_wake_word) == .available,
+                  context.availability(.feature_talk_relay) == .available else { return nil as DaemonContext? }
+            return context
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.wakeObservation == observation else { return }
+                self.watchWakeContext()
+            }
+        }
+        wake.bind(target?.fence) { [weak self, weak target, origin = target?.fence] in
+            guard let self, let target, let origin, target.fence == origin,
+                  self.wakeContext?() === target, !self.screenLocked, self.sessionActive else { return }
+            target.talk.start()
+            self.wakeTarget = origin.profile
+            self.quickEntry = false
+            self.pending = nil
+            self.wakeRevision = UUID()
+            NSApp.activate()
+            self.openWindow?()
+            Task { [weak self] in
+                do {
+                    let reply = try await target.surfaceCall(.init(.feature_wake_word, .method_wake),
+                      params: ["source": .string("voice"), "text": .string("Desktop wake word")], fence: origin)
+                    guard reply["woken"]?.bool == true else { throw GatewayFailure.protocolViolation }
+                } catch {
+                    self?.wakePermissionMessage = "The daemon did not confirm wake."
+                }
+            }
+        }
+    }
+
+    func takeWakeTarget() -> UUID? {
+        defer { wakeTarget = nil }
+        return wakeTarget
+    }
+
+    func stopWake() {
+        permissionRequest = UUID()
+        wakeObservation = UUID()
+        wakeContext = nil
+        wake.setEnabled(false)
+        DistributedNotificationCenter.default().removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
     private(set) var quickEntry = false
 
     func openLink(_ raw: String) {

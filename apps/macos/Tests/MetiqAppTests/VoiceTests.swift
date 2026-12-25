@@ -134,3 +134,68 @@ func TalkBargeInFlushesPlayback(speech: Bool) async throws {
     shortcut.stop()
     #expect(edges == [true, false])
 }
+
+@MainActor private final class WakeProbe: WakeDetector {
+    var match: (() -> Void)?
+    var frames = 0
+    let receipts: AsyncStream<String>.Continuation
+    init(_ receipts: AsyncStream<String>.Continuation) { self.receipts = receipts }
+    func start(match: @escaping @MainActor () -> Void, failed: @escaping @MainActor () -> Void) throws { self.match = match }
+    func feed(_ pcm: Data) throws { frames += 1; receipts.yield("local") }
+    func stop() { receipts.yield("detector stopped") }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func WakeWordAudioStaysOnDevice() async {
+    let events = AsyncStream<String>.makeStream()
+    var receipt = events.stream.makeAsyncIterator()
+    let device = Device(events.continuation)
+    let detector = WakeProbe(events.continuation)
+    let wake = WakeListener(audio: { device }, detector: { detector })
+    var gatewaySends = 0
+    wake.bind(.init(profile: UUID(), owner: ObjectIdentifier(device), generation: UUID())) { gatewaySends += 1 }
+    wake.setLocked(false)
+    #expect(!wake.listening)
+    wake.setEnabled(true)
+    #expect(wake.listening)
+    #expect(await receipt.next() == "ready")
+    #expect(await receipt.next() == "capture")
+    device.input.continuation.yield(Data([1, 0, 2, 0]))
+    #expect(await receipt.next() == "local")
+    #expect(detector.frames == 1)
+    #expect(gatewaySends == 0)
+    detector.match?()
+    #expect(!wake.listening)
+    #expect(gatewaySends == 1)
+    #expect(await receipt.next() == "detector stopped")
+    #expect(await receipt.next() == "flush")
+    detector.match?()
+    #expect(gatewaySends == 1)
+    wake.setEnabled(false)
+}
+
+@Test @MainActor func WakeWordStopsWhenLocked() {
+    let events = AsyncStream<String>.makeStream()
+    let device = Device(events.continuation)
+    let detector = WakeProbe(events.continuation)
+    let wake = WakeListener(audio: { device }, detector: { detector })
+    var gatewaySends = 0
+    wake.bind(.init(profile: UUID(), owner: ObjectIdentifier(device), generation: UUID())) { gatewaySends += 1 }
+    wake.setEnabled(true)
+    #expect(!wake.listening)
+    wake.setLocked(false)
+    #expect(wake.listening)
+    let late = detector.match
+    wake.setLocked(true)
+    #expect(!wake.listening)
+    if case .terminated = device.input.continuation.yield(Data([1, 0])) {} else {
+        Issue.record("capture was not closed by the lock event")
+    }
+    late?()
+    #expect(gatewaySends == 0)
+    wake.setLocked(false)
+    #expect(wake.listening)
+    late?()
+    #expect(gatewaySends == 0)
+    wake.setEnabled(false)
+    #expect(!wake.listening)
+}
