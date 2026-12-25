@@ -52,6 +52,10 @@ struct WorkspaceDestination: Hashable {
     }
     private(set) var tools: [ToolKey: ToolActivity] = [:]
     private(set) var toolOrder: [ToolKey] = []
+    struct Reasoning {
+        let run, turn, text: String
+    }
+    private(set) var reasoning: Reasoning?
     var historyError: String? { historyQuery?.error }
     private(set) var notice: String?
     var readingHistory: Bool { historyQuery?.reading == true }
@@ -119,6 +123,7 @@ struct WorkspaceDestination: Hashable {
     func connectionLost(interrupted: Bool) {
         tools = [:]
         toolOrder = []
+        reasoning = nil
         notice = nil
         sending = false
         if interrupted {
@@ -142,6 +147,19 @@ struct WorkspaceDestination: Hashable {
                 ?? ChatPreview(generation: event.generation)
             guard (try? preview.apply(event)) == true else { return }
             previews[chat.runID] = preview
+            if preview.terminal, reasoning?.run == chat.runID { reasoning = nil }
+        case .event_thinking_delta:
+            let payload = event.push.payload
+            guard context.availability(.feature_reasoning) == .available,
+                  context.fence?.generation == event.generation, payload?["session_key"]?.string == session,
+                  let run = payload?["run_id"]?.string, let preview = previews[run], !preview.terminal,
+                  preview.generation == event.generation, !preview.interrupted,
+                  let turn = payload?["turn_id"]?.string, !turn.isEmpty,
+                  let delta = payload?["text"]?.string, !delta.isEmpty else { return }
+            let prior = reasoning.flatMap { $0.run == run && $0.turn == turn ? $0.text : nil } ?? ""
+            let limit = 32_768
+            guard prior.utf8.count + delta.utf8.count <= limit else { return }
+            reasoning = Reasoning(run: run, turn: turn, text: prior + delta)
         case .event_tool_start, .event_tool_progress, .event_tool_result, .event_tool_error:
             let payload = event.push.payload
             guard context.availability(.feature_tool_activity) == .available,

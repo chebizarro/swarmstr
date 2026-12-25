@@ -300,6 +300,10 @@ struct Conversation: View {
                         if let run = store.history?.projections["inFlightRun"], run.object != nil, store.previews.isEmpty {
                             Label("Run in progress on daemon", systemImage: "hourglass")
                         }
+                        if store.allows(.feature_reasoning), let reasoning = store.reasoning {
+                            DisclosureGroup("Model Reasoning") { Text(verbatim: reasoning.text).textSelection(.enabled) }
+                                .id(reasoning.run)
+                        }
                         if store.allows(.feature_tool_activity) {
                             ForEach(store.toolOrder, id: \.self) { id in
                                 if let tool = store.tools[id] {
