@@ -13,6 +13,9 @@ public sealed class WorkspaceState
     public Guid WindowId { get; } = Guid.NewGuid();
     public DaemonContext? Context { get; private set; }
     public Destination Destination { get; private set; }
+    public string? ConversationAgent { get; private set; }
+    public string Draft { get; set; } = "";
+    public string? NewSessionAgent { get; set; }
     public JsonElement History => Destination.Resource is { } session ? Context?.HistoryFor(session) ?? default : default;
     public bool HistorySaved => Destination.Resource is { } session && Context?.HistorySaved(session) == true;
     public bool HasOlder => Destination.Resource is { } session && Context?.HasOlder(session) == true;
@@ -23,22 +26,29 @@ public sealed class WorkspaceState
     private long epoch;
     public long PresentationRevision => epoch;
 
-    public void Navigate(DaemonContext? context, Destination destination)
+    public void Navigate(DaemonContext? context, Destination destination, string? createdAgent = null)
     {
+        if (Context != context) NewSessionAgent = null;
+        if (Context != context || Destination != destination)
+        {
+            Draft = "";
+            ConversationAgent = createdAgent ?? context?.SessionAgent(destination.Resource);
+        }
         Context = context;
         Destination = destination;
         epoch++;
     }
 
     public bool CanSend => !Hidden && Destination is { Section: Route.Chat, Resource: not null } &&
-        Context?.CanSend(CacheAllowed) == true;
+        Context?.CanSend(CacheAllowed) == true &&
+        (Tenancy.Availability(Context.Connection, Tenancy.Agents, "agents.list") != ManagementAvailability.Available || ConversationAgent is not null);
 
     public async Task<bool> SendAsync(string text, CancellationToken cancel)
     {
         if (!CanSend || Context is not { } owner || Destination.Resource is not { } session ||
             string.IsNullOrWhiteSpace(text)) return false;
         var origin = (epoch, owner, Destination);
-        await owner.SendAsync(session, text.Trim(), CacheAllowed, cancel);
+        await owner.SendAsync(session, text.Trim(), CacheAllowed, cancel, ConversationAgent);
         return origin == (epoch, Context, Destination) && !Hidden;
     }
 
@@ -76,22 +86,24 @@ public sealed partial class DaemonContext
             (Status == "offline — reconnecting" || Status == "connecting");
     }
 
-    internal async Task SendAsync(string session, string text, bool cacheAllowed, CancellationToken cancel)
+    internal async Task SendAsync(string session, string text, bool cacheAllowed, CancellationToken cancel, string? agent = null)
     {
         if (!CanSend(cacheAllowed)) throw new GatewayException("unsupported");
         if (Status != "ready" || Connection is not { } owner)
         {
             var offlineGeneration = Generation;
-            var rows = await Storage!.EnqueueAsync(lastDurableDevice!, session, text, authenticated: false);
+            var rows = await Storage!.EnqueueAsync(lastDurableDevice!, session, text, authenticated: false, agent: agent);
             if (offlineGeneration == Generation) { outboxRows = rows; Changed?.Invoke(); }
             return;
         }
         if (!UseOutbox(owner) || !cacheAllowed)
         {
-            await owner.CallAsync("agent", new { session_id = session, message = text }, cancel);
+            var parameters = new Dictionary<string, string> { ["session_id"] = session, ["message"] = text };
+            if (agent is not null) parameters["agent_id"] = agent;
+            await owner.CallAsync("agent", parameters, cancel);
             return;
         }
-        var queued = await Storage!.EnqueueAsync(owner.PairedDeviceId!, session, text);
+        var queued = await Storage!.EnqueueAsync(owner.PairedDeviceId!, session, text, agent: agent);
         if (Connection == owner) { outboxRows = queued; Changed?.Invoke(); }
         await DrainOutboxAsync(owner, reconcile: false);
     }
@@ -173,6 +185,12 @@ public sealed partial class DaemonContext
     public long Generation { get; private set; }
     public IOperatorConnection? Connection { get; private set; }
     public JsonElement Sessions { get; private set; }
+
+    internal string? SessionAgent(string? session) => session is not null && Sessions.At("sessions") is { ValueKind: JsonValueKind.Array } rows
+        ? rows.EnumerateArray().FirstOrDefault(row => row.String("key") == session).String("agentId") : null;
+
+    public Task RefreshSessionsAsync(CancellationToken cancel) => Connection is { } owner
+        ? RefreshSessionsAsync(owner).WaitAsync(cancel) : Task.CompletedTask;
     public JsonElement Approvals { get; private set; }
     public string Status { get; private set; } = "disconnected";
     public event Action? Changed;

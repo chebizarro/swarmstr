@@ -120,6 +120,8 @@ internal sealed class Shell
     private ManagementPage? managementPage;
     private CapabilitiesPage? capabilitiesPage;
     private SettingsPage? settingsPage;
+    private TenancyPage? tenancyPage;
+    private readonly ContentControl tenancyHost = new();
     private readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
     private readonly Button older = new() { Content = "Load older messages", Visibility = Visibility.Collapsed };
@@ -184,7 +186,11 @@ internal sealed class Shell
             }
             Render();
         };
-        draft.TextChanged += (_, _) => send.IsEnabled = !sending && workspace.CanSend && !string.IsNullOrWhiteSpace(draft.Text);
+        draft.TextChanged += (_, _) =>
+        {
+            if (!updating) workspace.Draft = draft.Text;
+            send.IsEnabled = !sending && workspace.CanSend && !string.IsNullOrWhiteSpace(draft.Text);
+        };
         send.Click += async (_, _) =>
         {
             if (sending || stopping || !workspace.CanSend) return;
@@ -195,7 +201,7 @@ internal sealed class Shell
             var destination = workspace.Destination;
             try
             {
-                if (await workspace.SendAsync(value, lifetime.Token) && value == draft.Text) draft.Text = "";
+                if (await workspace.SendAsync(value, lifetime.Token) && value == workspace.Draft) workspace.Draft = "";
             }
             catch (Exception e) when (e is GatewayException or IOException or UnauthorizedAccessException or
                 InvalidOperationException or OperationCanceledException or Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException)
@@ -206,7 +212,7 @@ internal sealed class Shell
         };
         var panel = new StackPanel { Padding = new Thickness(20), Spacing = 12 };
         older.Click += async (_, _) => await workspace.LoadOlderAsync();
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, management, sessions, older, transcript, outbox, composer, connections.View, storageSettings })
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, sessions, older, transcript, outbox, composer, connections.View, storageSettings })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -243,6 +249,7 @@ internal sealed class Shell
             if (stopping) return;
             args.Cancel = true;
             workspace.Hide();
+            ClearTenancy();
             ClearManagement();
             if (Window.AppWindow.Presenter is OverlappedPresenter presenter) presenter.Minimize();
         };
@@ -364,6 +371,22 @@ internal sealed class Shell
         if (route == Route.Diagnostics)
             detail.Text += app.WebEngineAvailable ? "\nHTML engine: Installed" : "\nHTML engine: Unavailable";
         connections.Show(context, route == Route.Connections);
+        if ((route is Route.Settings or Route.Chat) && context?.Status == "ready" && context.Connection is { } owner)
+        {
+            if (tenancyPage?.Current != true)
+            {
+                ClearTenancy();
+                tenancyPage = new TenancyPage(context, owner, workspace, (key, agent) =>
+                {
+                    workspace.Navigate(context, new(Route.Chat, key), agent);
+                    Render();
+                    _ = ReloadCreatedSession(context);
+                });
+                tenancyHost.Content = tenancyPage.Content;
+                _ = tenancyPage.Refresh();
+            }
+        }
+        else ClearTenancy();
         if (route == Route.Settings)
         {
             if (settingsPage?.Matches(context) != true)
@@ -404,6 +427,7 @@ internal sealed class Shell
         transcript.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         updating = true;
         RenderOutbox(context, route);
+        if (draft.Text != workspace.Draft) draft.Text = workspace.Draft;
         composer.Visibility = route == Route.Chat && workspace.Destination.Resource is not null &&
             (showChat || workspace.CanSend) ? Visibility.Visible : Visibility.Collapsed;
         send.IsEnabled = !sending && workspace.CanSend && !string.IsNullOrWhiteSpace(draft.Text);
@@ -496,6 +520,27 @@ internal sealed class Shell
         finally { outboxDialog = null; Render(); }
     }
 
+    private async Task ReloadCreatedSession(DaemonContext context)
+    {
+        try
+        {
+            await context.RefreshSessionsAsync(lifetime.Token);
+            if (workspace.Context == context) await workspace.LoadHistoryAsync(lifetime.Token);
+        }
+        catch (Exception e) when (e is GatewayException or OperationCanceledException)
+        {
+            if (workspace.Context == context) presentationError = "Could not refresh the session.";
+        }
+        Render();
+    }
+
+    private void ClearTenancy()
+    {
+        tenancyPage?.Dispose();
+        tenancyPage = null;
+        tenancyHost.Content = null;
+    }
+
     private void ClearManagement()
     {
         settingsPage?.Dispose();
@@ -523,6 +568,7 @@ internal sealed class Shell
         pairDialog?.Hide();
         outboxDialog?.Hide();
         connections.Show(null, false);
+        ClearTenancy();
         ClearManagement();
         if (workspace.Context is { } owner) owner.Changed -= Render;
         workspace.Hide();
