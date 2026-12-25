@@ -392,6 +392,12 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		return out
 	}
 	issuer := dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+	if os.Getenv("METIQ_W73_LIVE") != "" && os.Getenv("METIQ_W73_CATALOG_LIVE") != "" {
+		// Keep the catalog profile within the production write rate limit. The
+		// ordinary profile below still exercises the other live gateway families.
+		verifyDesktopCapabilities(ctx, t, issuer, root)
+		return
+	}
 	if capture == nil {
 		// Synthetic loopback provider/relay and isolated, disposable daemon state.
 		// Use the fixture operator with admin scope for the doctor projection.
