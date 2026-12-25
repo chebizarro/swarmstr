@@ -295,6 +295,8 @@ var adminDispatchRegistry = []struct {
 	{AdminDispatchSessions, []string{
 		MethodChatSend,
 		MethodChatHistory,
+		MethodChatSubmit,
+		MethodChatSubmitStatus,
 		MethodSessionGet,
 		MethodSessionsGet,
 		MethodSessionsResolve,

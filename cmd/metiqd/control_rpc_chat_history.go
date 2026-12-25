@@ -96,7 +96,8 @@ func (h controlRPCHandler) chatHistory(ctx context.Context, in nostruntime.Contr
 	if h.deps.docsRepo == nil || h.deps.transcriptRepo == nil {
 		return nil, fmt.Errorf("history repository unavailable")
 	}
-	if _, err := h.deps.docsRepo.GetSession(ctx, req.SessionID); err != nil {
+	doc, err := h.deps.docsRepo.GetSession(ctx, req.SessionID)
+	if err != nil {
 		return nil, err
 	}
 	entries, err := h.deps.transcriptRepo.ListSessionAll(ctx, req.SessionID)
@@ -107,7 +108,12 @@ func (h controlRPCHandler) chatHistory(ctx context.Context, in nostruntime.Contr
 	if h.deps.steeringMailboxes != nil {
 		mailbox = h.deps.steeringMailboxes.GetIfExists(req.SessionID)
 	}
-	return projectChatHistory(req, entries, mailbox.PendingFor(historyPrincipal(ctx, in)), h.deps.chatCancels.projectedChatRun(req.SessionID))
+	out, err := projectChatHistory(req, entries, mailbox.PendingFor(historyPrincipal(ctx, in)), h.deps.chatCancels.projectedChatRun(req.SessionID))
+	if err != nil {
+		return nil, err
+	}
+	out["cachePolicy"] = methods.ChatCachePolicyForSession(doc)
+	return out, nil
 }
 
 func historyDigest(value any) string {
@@ -156,14 +162,20 @@ func projectChatHistory(req methods.ChatHistoryRequest, entries []state.Transcri
 	}
 	// Activity carries persisted tool identities, not their command or result text.
 	activity := make([]map[string]any, 0)
+	messages := make([]methods.ChatHistoryMessage, 0, len(entries)-start)
 	for _, entry := range entries[start:] {
+		message := methods.ChatHistoryMessage{TranscriptEntryDoc: entry}
+		if entry.Role == "user" {
+			message.ClientMessageID, _ = entry.Meta["client_message_id"].(string)
+		}
+		messages = append(messages, message)
 		if id, _ := entry.Meta["tool_call_id"].(string); entry.Role == "tool" && id != "" {
 			activity = append(activity, map[string]any{"messageId": entry.EntryID, "items": []map[string]any{{"itemId": id, "phase": "end", "kind": "tool", "title": "Tool result", "toolCallId": id}}})
 		}
 	}
 	pendingPage := map[string]any{"items": pending}
 	rev := methods.ChatHistoryState{PendingInputs: historyDigest(pendingPage), InFlightRun: historyDigest(run)}
-	out := map[string]any{"kind": "full", "session_id": req.SessionID, "sessionKey": req.SessionID, "messages": entries[start:], "deltaCursor": historyCursor(req.SessionID, entries), "stateRevision": rev, "activity": activity}
+	out := map[string]any{"kind": "full", "session_id": req.SessionID, "sessionKey": req.SessionID, "messages": messages, "deltaCursor": historyCursor(req.SessionID, entries), "stateRevision": rev, "activity": activity}
 	if delta {
 		out["kind"] = "delta"
 	} else {

@@ -55,6 +55,8 @@ const (
 	MethodAgentIdentityGet                   = "agent.identity.get"
 	MethodChatSend                           = "chat.send"
 	MethodChatHistory                        = "chat.history"
+	MethodChatSubmit                         = "chat.submit"
+	MethodChatSubmitStatus                   = "chat.submitStatus"
 	MethodChatAbort                          = "chat.abort"
 	MethodSessionGet                         = "session.get"
 	MethodSessionsGet                        = "sessions.get"

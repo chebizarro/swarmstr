@@ -411,6 +411,8 @@ var exactMethodScopes = map[string]string{
 	MethodSessionsMessagesSubscribe:   protocol.MethodScopeOperatorRead,
 	MethodSessionsMessagesUnsubscribe: protocol.MethodScopeOperatorRead,
 	MethodChatHistory:                 protocol.MethodScopeOperatorRead,
+	MethodChatSubmit:                  protocol.MethodScopeOperatorWrite,
+	MethodChatSubmitStatus:            protocol.MethodScopeOperatorRead,
 	MethodNodeList:                    protocol.MethodScopeOperatorRead,
 	MethodNodeDescribe:                protocol.MethodScopeOperatorRead,
 	MethodCanvasGet:                   protocol.MethodScopeOperatorRead,
@@ -537,6 +539,7 @@ var startupUnavailableMethods = map[string]bool{
 	MethodSessionsCatalogArchive:  true,
 }
 
+// Chat turns (including chat.submit) deliberately do not use the control-plane write limiter.
 var controlPlaneWriteMethods = map[string]bool{
 	MethodSessionsPatchMany:       true,
 	MethodSessionsCompanionReset:  true,

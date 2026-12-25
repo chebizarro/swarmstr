@@ -36,8 +36,9 @@ func handleSessionsCatalogList(ctx context.Context, cfg state.ConfigDoc, docs *s
 	}
 	agentID := defaultAgentID(req.AgentID)
 	type keyed struct {
-		key   string
-		entry state.SessionEntry
+		key         string
+		entry       state.SessionEntry
+		cachePolicy methods.ChatCachePolicy
 	}
 	all := make([]keyed, 0)
 	query := strings.ToLower(req.Search)
@@ -52,7 +53,7 @@ func handleSessionsCatalogList(ctx context.Context, cfg state.ConfigDoc, docs *s
 		if err != nil || boolMeta(doc.Meta, "deleted") {
 			continue
 		}
-		all = append(all, keyed{key: key, entry: entry})
+		all = append(all, keyed{key: key, entry: entry, cachePolicy: methods.ChatCachePolicyForSession(doc)})
 	}
 	sort.Slice(all, func(i, j int) bool {
 		if !all[i].entry.UpdatedAt.Equal(all[j].entry.UpdatedAt) {
@@ -93,7 +94,7 @@ func handleSessionsCatalogList(ctx context.Context, cfg state.ConfigDoc, docs *s
 		if entry.UpdatedAt.IsZero() {
 			updated = 0
 		}
-		rows = append(rows, methods.SessionCatalogSession{ThreadID: item.key, Name: entry.Label, CWD: workspace.ResolveSessionWorkspaceDir(cfg, entry), Status: status, CreatedAt: created, UpdatedAt: updated, RecencyAt: updated, Source: "metiq", ModelProvider: entry.ModelProvider, Archived: entry.Archived, SessionKey: item.key, CanContinue: true, CanArchive: !entry.Archived && strings.TrimSpace(entry.ActiveRunID) == ""})
+		rows = append(rows, methods.SessionCatalogSession{ThreadID: item.key, Name: entry.Label, CWD: workspace.ResolveSessionWorkspaceDir(cfg, entry), Status: status, CreatedAt: created, UpdatedAt: updated, RecencyAt: updated, Source: "metiq", ModelProvider: entry.ModelProvider, Archived: entry.Archived, SessionKey: item.key, CachePolicy: item.cachePolicy, CanContinue: true, CanArchive: !entry.Archived && strings.TrimSpace(entry.ActiveRunID) == ""})
 	}
 	next := ""
 	if end < len(all) {

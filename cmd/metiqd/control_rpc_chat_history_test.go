@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"metiq/internal/autoreply"
@@ -11,6 +12,101 @@ import (
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
 )
+
+func TestHistoryCachePolicyIncognito(t *testing.T) {
+	f := newSubmitFixture(t)
+	store, err := state.NewSessionStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.deps.sessionStore = store
+	for _, key := range []string{"session", "private", "peer", "missing-doc"} {
+		if err := store.Put(key, state.SessionEntry{SessionID: key, AgentID: "main"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, doc := range []state.SessionDoc{
+		{SessionID: "private", Meta: map[string]any{"incognito": true}},
+		{SessionID: "peer", PeerPubKey: "remote-peer"},
+	} {
+		if _, err := f.h.deps.docsRepo.PutSession(f.ctx, doc.SessionID, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r, err := f.submit(submitReq("private", "not admitted", "")); err != nil || r.State != "rejected" || r.Reason != "cache_policy_denied" {
+		t.Fatalf("incognito submit: %+v %v", r, err)
+	}
+	req := submitReq("session", "correlate", "")
+	req.ClientMessageID = "00000000-0000-4000-8000-000000000002"
+	if r, err := f.submit(req); err != nil || r.State != "accepted" {
+		t.Fatalf("regular submit: %+v %v", r, err)
+	}
+	f.wg.Wait()
+	call := func(method, params string) any {
+		t.Helper()
+		result, err := f.h.Handle(f.ctx, nostruntime.ControlRPCInbound{Method: method, Params: json.RawMessage(params), Internal: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Result
+	}
+	full := call(methods.MethodChatHistory, `{"sessionKey":"session"}`).(map[string]any)
+	if full["cachePolicy"] != methods.ChatCacheAllowed {
+		t.Fatalf("regular history policy: %v", full["cachePolicy"])
+	}
+	messages := full["messages"].([]methods.ChatHistoryMessage)
+	var user methods.ChatHistoryMessage
+	for _, message := range messages {
+		if message.Role == "user" {
+			user = message
+		} else if message.ClientMessageID != "" {
+			t.Fatalf("unexpected correlation on %s", message.Role)
+		}
+	}
+	if len(messages) != 2 || user.ClientMessageID != req.ClientMessageID {
+		t.Fatalf("history correlation: %+v", messages)
+	}
+	wire, err := json.Marshal(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(wire, &decoded); err != nil || decoded["clientMessageId"] != req.ClientMessageID {
+		t.Fatalf("wire correlation: %s %v", wire, err)
+	}
+	private := call(methods.MethodChatHistory, `{"sessionKey":"private"}`).(map[string]any)
+	if private["cachePolicy"] != methods.ChatCacheDenied {
+		t.Fatalf("incognito history policy: %v", private["cachePolicy"])
+	}
+	if _, err := f.h.deps.docsRepo.PutSession(f.ctx, "session", state.SessionDoc{SessionID: "session", Meta: map[string]any{"incognito": true}}); err != nil {
+		t.Fatal(err)
+	}
+	delta := call(methods.MethodChatHistory, fmt.Sprintf(`{"sessionKey":"session","cursor":%q}`, full["deltaCursor"])).(map[string]any)
+	if delta["kind"] != "delta" || delta["cachePolicy"] != methods.ChatCacheDenied {
+		t.Fatalf("delta failed to surface privacy change: %+v", delta)
+	}
+	list := call(methods.MethodSessionsList, `{}`).(map[string]any)
+	want := map[string]methods.ChatCachePolicy{"session": methods.ChatCacheDenied, "private": methods.ChatCacheDenied, "peer": methods.ChatCacheDenied, "missing-doc": methods.ChatCacheUnknown}
+	rows := list["sessions"].([]map[string]any)
+	if len(rows) != len(want) {
+		t.Fatalf("legacy rows: %+v", rows)
+	}
+	for _, row := range rows {
+		if row["cachePolicy"] != want[row["key"].(string)] {
+			t.Fatalf("legacy row policy: %+v", row)
+		}
+	}
+	catalog := call(methods.MethodSessionsCatalogList, `{}`).(methods.SessionsCatalogListResult)
+	catalogRows := catalog.Catalogs[0].Hosts[0].Sessions
+	if len(catalogRows) != 3 {
+		t.Fatalf("catalog rows: %+v", catalogRows)
+	}
+	for _, row := range catalogRows {
+		if row.CachePolicy != want[row.SessionKey] {
+			t.Fatalf("catalog row policy: %+v", row)
+		}
+	}
+}
 
 func TestChatHistoryDeltaCursor(t *testing.T) {
 	ctx := context.Background()
@@ -59,7 +155,7 @@ func TestChatHistoryDeltaCursor(t *testing.T) {
 	}
 	appendEntry("two", "tool", 2)
 	delta := fetch("session", full["deltaCursor"].(string), full["stateRevision"])
-	if messages := delta["messages"].([]state.TranscriptEntryDoc); delta["kind"] != "delta" || len(messages) != 1 || messages[0].EntryID != "two" {
+	if messages := delta["messages"].([]methods.ChatHistoryMessage); delta["kind"] != "delta" || len(messages) != 1 || messages[0].EntryID != "two" {
 		t.Fatalf("delta = %#v", delta)
 	}
 	if _, present := delta["pendingInputs"]; present {
@@ -104,7 +200,7 @@ func TestChatHistoryBackwardPages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		msgs := res["messages"].([]state.TranscriptEntryDoc)
+		msgs := res["messages"].([]methods.ChatHistoryMessage)
 		if res["kind"] != "full" || len(msgs) != len(want) {
 			t.Fatalf("unexpected page: %v", res)
 		}

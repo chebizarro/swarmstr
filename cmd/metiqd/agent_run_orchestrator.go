@@ -26,6 +26,8 @@ import (
 type agentRunController struct {
 	inputOwner         *gatewayws.OperatorInputOwner
 	operatorChat       bool
+	clientMessageID    string
+	admittedAgentID    string
 	runtimeConfig      *runtimeConfigStore
 	sessionStore       *state.SessionStore
 	transcriptRepo     *state.TranscriptRepository
@@ -701,14 +703,21 @@ func (c agentRunController) executeAgentRunWithFallbacks(baseCtx context.Context
 }
 
 func (c agentRunController) persistOperatorChatMessage(ctx context.Context, session, run, role, text string) error {
+	meta := map[string]any{"run_id": run}
+	if role == "user" && c.clientMessageID != "" {
+		meta["client_message_id"] = c.clientMessageID
+	}
 	_, err := c.transcriptRepo.PutEntry(ctx, state.TranscriptEntryDoc{
 		SessionID: session, EntryID: "turn:" + run + ":" + role, Role: role, Text: text,
-		Meta: map[string]any{"run_id": run},
+		Meta: meta,
 	})
 	return err
 }
 
 func (c agentRunController) runAgentID(sessionID string) string {
+	if c.admittedAgentID != "" {
+		return c.admittedAgentID
+	}
 	if c.subagentTurn != nil {
 		return c.subagentTurn.agentID
 	}

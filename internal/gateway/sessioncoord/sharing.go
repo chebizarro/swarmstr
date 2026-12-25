@@ -217,6 +217,29 @@ func AuthorizeSessionPatch(doc state.SessionSharingDoc, placement state.SessionP
 	return nil
 }
 
+// AuthorizeSessionRead checks a durable sharing/placement snapshot for read
+// access. Read-only and suggest visibility still permit viewers to read.
+func AuthorizeSessionRead(doc state.SessionSharingDoc, placement state.SessionPlacementDoc, actor Actor) error {
+	if actor.Admin {
+		return nil
+	}
+	visibility := normalizeVisibility(doc.Visibility)
+	if !isValidVisibility(visibility) {
+		return ErrForbidden
+	}
+	if visibility != VisibilityDraft {
+		return nil
+	}
+	owner := strings.TrimSpace(doc.OwnerSubject)
+	if owner == "" {
+		owner = strings.TrimSpace(placement.OwnerSubject)
+	}
+	if owner == "" || owner != strings.TrimSpace(actor.Subject) {
+		return ErrForbidden
+	}
+	return nil
+}
+
 func canManageSharing(role string) bool {
 	return role == RoleAdmin || role == RoleOwner
 }

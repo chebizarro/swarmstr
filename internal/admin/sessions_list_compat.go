@@ -132,7 +132,14 @@ func BuildSessionsListResponse(ctx context.Context, req methods.SessionsListRequ
 			}
 		}
 
+		// The chat methods address the logical key. A document found only
+		// under a different physical ID is not a positive decision for it.
+		cachePolicy := methods.ChatCachePolicyForSession(docsByID[key])
+		if cachePolicy == methods.ChatCacheUnknown && hasDoc && methods.ChatCachePolicyForSession(doc) == methods.ChatCacheDenied {
+			cachePolicy = methods.ChatCacheDenied
+		}
 		row := map[string]any{
+			"cachePolicy":      cachePolicy,
 			"key":              key,
 			"sessionId":        firstNonEmpty(sessionID, strings.TrimSpace(doc.SessionID)),
 			"updatedAt":        updatedAtMS,
