@@ -46,6 +46,11 @@ struct TasksSurface: View {
     @State private var busy = false
     @State private var notice = ""
     @State private var revision = 0
+    @State private var savedTasks: [JSONValue] = []
+    @State private var agentIDs: [String] = []
+    @State private var pendingRows: [DesktopPendingEdits.Edit] = []
+
+    private var offlineEditing: Bool { context.fence == nil && context.pendingEdits != nil }
 
     var body: some View {
         Form {
@@ -59,12 +64,15 @@ struct TasksSurface: View {
                 SubagentPanel(context: context, session: $subagentSession)
             case "Boards": boards
             case "Suggestions": suggestions
-            default: tasks
+            default:
+                if context.fence == nil { offlineTasks }
+                else { tasks }
             }
         }
         .formStyle(.grouped)
+        .task(id: context.taskRevision + revision + context.pendingEditRevision) { await readSavedTasks() }
         .sheet(item: $editor) { model in
-            TaskEditor(model: model, canSave: allowed(model.task == nil ? TaskRPC.create : TaskRPC.update)) { fields in
+            TaskEditor(model: model, canSave: model.task == nil ? allowed(TaskRPC.create) : allowed(TaskRPC.update) || offlineEditing) { fields in
                 if let task = model.task { await save(task, fields: fields) }
                 else { await perform(TaskRPC.create, ["task": .object(fields)]) }
                 editor = nil
@@ -84,26 +92,28 @@ struct TasksSurface: View {
                 if allowed(TaskRPC.create) { Button("New Task…") { editor = .init(task: nil) }.disabled(busy) }
                 SurfaceRead(context, TaskRPC.list, revision: context.taskRevision + revision,
                             params: ["limit": .integer(500)], decode: { reply in
-                    try surfaceRows(reply, key: "tasks", id: "task_id") { $0["title"]?.string }
+                    _ = try surfaceRows(reply, key: "tasks", id: "task_id") { $0["title"]?.string }
+                    return reply["tasks"]?.array ?? []
                 }) { rows in
-                    let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
-                    ForEach(order.ids.compactMap { byID[$0] }) { row in
+                    let byID = Dictionary(uniqueKeysWithValues: rows.compactMap { row in row["task_id"]?.string.map { ($0, row) } })
+                    ForEach(order.ids.filter { byID[$0] != nil }, id: \.self) { id in
+                        let title = byID[id]?["title"]?.string ?? id
                         HStack {
-                            Button(row.detail) { selected = row.id }.buttonStyle(.borderless)
+                            Button(title) { selected = id }.buttonStyle(.borderless)
                             Spacer()
                             if context.availability(.feature_task_order) == .available {
-                                Button { context.taskVisualOrder.move(row.id, by: -1) } label: { Image(systemName: "arrow.up") }
-                                    .accessibilityLabel("Move \(row.detail) up").disabled(order.ids.first == row.id)
-                                Button { context.taskVisualOrder.move(row.id, by: 1) } label: { Image(systemName: "arrow.down") }
-                                    .accessibilityLabel("Move \(row.detail) down").disabled(order.ids.last == row.id)
+                                Button { context.taskVisualOrder.move(id, by: -1) } label: { Image(systemName: "arrow.up") }
+                                    .accessibilityLabel("Move \(title) up").disabled(order.ids.first == id)
+                                Button { context.taskVisualOrder.move(id, by: 1) } label: { Image(systemName: "arrow.down") }
+                                    .accessibilityLabel("Move \(title) down").disabled(order.ids.last == id)
                             }
                         }
                     }
                     if rows.isEmpty { Text("No tasks") }
                     Color.clear.frame(height: 0).onChange(of: rows, initial: true) {
-                        context.taskVisualOrder.reconcile(rows.map(\.id))
+                        context.taskVisualOrder.reconcile(rows.compactMap { $0["task_id"]?.string })
                         if let selected, byID[selected] == nil { self.selected = nil }
-                    }
+                    }.task(id: rows) { await cacheTasks(rows) }
                 }
             }
             if let selected {
@@ -119,12 +129,50 @@ struct TasksSurface: View {
         }
     }
 
+    private var offlineTasks: some View {
+        Group {
+            Section("Saved Tasks / Offline") {
+                if !offlineEditing { Text("Connect to a daemon to edit tasks. No offline editor is available.") }
+                else if savedTasks.isEmpty { Text("No saved tasks.") }
+                ForEach(savedTasks.compactMap { task in task["task_id"]?.string }, id: \.self) { id in
+                    Button(savedTasks.first { $0["task_id"]?.string == id }?["title"]?.string ?? id) { selected = id }
+                }
+            }
+            if let selected, let task = savedTasks.first(where: { $0["task_id"]?.string == selected }) {
+                Section("Task Details") { taskDetail(task, runs: [], id: selected) }
+            }
+        }
+    }
+
+    private func cacheTasks(_ rows: [JSONValue]) async {
+        guard context.fence != nil, context.pendingEdits != nil, !Task.isCancelled else { return }
+        let keys = ["task_id", "title", "instructions", "revision", "status", "current_run_id", "assigned_agent", "dependencies"]
+        let safe = rows.prefix(500).compactMap { value -> JSONValue? in
+            guard let task = value.object else { return nil }
+            return .object(task.filter { keys.contains($0.key) })
+        }
+        do { try await context.cache?.save(.tasks, projection: .array(safe)) }
+        catch { if !Task.isCancelled { notice = "Could not refresh the saved task snapshot." } }
+    }
+
+    private func readSavedTasks() async {
+        if context.fence == nil {
+            savedTasks = (try? await context.cache?.saved(.tasks))?.array ?? []
+        }
+        agentIDs = await context.workspaceAgents()
+        pendingRows = (try? await context.pendingEdits?.list().filter { $0.state != .applied }) ?? []
+    }
+
     @ViewBuilder private func taskDetail(_ task: JSONValue, runs: [JSONValue], id: String) -> some View {
         let status = task["status"]?.string ?? ""
+        let pending = pendingRows.first { $0.target == .task(id) }
         Text(task["title"]?.string ?? id).font(.headline)
+        PendingEditField(context: context, target: .task(id), field: "title", row: pending)
         Text(task["instructions"]?.string ?? "").textSelection(.enabled)
+        PendingEditField(context: context, target: .task(id), field: "instructions", row: pending)
         LabeledContent("Status", value: status)
-        LabeledContent("Agent", value: task["assigned_agent"]?.string ?? "Unassigned")
+        let agent = task["assigned_agent"]?.string
+        LabeledContent("Agent", value: agent.map { context.fence == nil && !agentIDs.contains($0) ? "\($0) (not in saved catalog)" : $0 } ?? "Unassigned")
         LabeledContent("Dependencies", value: task["dependencies"]?.array?.compactMap(\.string).joined(separator: ", ") ?? "None")
         LabeledContent("Authority", value: task["authority"]?["autonomy_mode"]?.string ?? "Not specified")
         ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
@@ -139,7 +187,7 @@ struct TasksSurface: View {
         if let session = task["session_id"]?.string, context.availability(.feature_subagent_read) == .available {
             Button("View Subagents") { subagentSession = session; tab = "Subagents" }
         }
-        if allowed(TaskRPC.update), task["current_run_id"]?.string?.isEmpty != false, ["pending", "planned", "ready", "blocked"].contains(status) {
+        if allowed(TaskRPC.update) || offlineEditing, task["current_run_id"]?.string?.isEmpty != false, ["pending", "planned", "ready", "blocked"].contains(status) {
             Button("Edit Task…") { editor = .init(task: task) }.disabled(busy)
         }
         if allowed(TaskRPC.resume), ["pending", "planned", "ready", "blocked", "failed"].contains(status) {
@@ -229,8 +277,9 @@ struct TasksSurface: View {
     }
 
     @MainActor private func save(_ task: JSONValue, fields: [String: JSONValue]) async {
-        guard let id = task["task_id"]?.string, let base = task["revision"], let fence = context.fence,
-              !busy, allowed(TaskRPC.update) else { return }
+        let fence = context.fence
+        guard let id = task["task_id"]?.string, let base = task["revision"],
+              !busy, allowed(TaskRPC.update) || offlineEditing else { return }
         let changes = fields.filter { task[$0.key] != $0.value }
         guard !changes.isEmpty else { return }
         if context.cache?.enabled != true {
@@ -242,13 +291,9 @@ struct TasksSurface: View {
         do {
             guard let edits = context.cache?.pendingEdits else { throw GatewayFailure.closed }
             let target = DesktopPendingEdits.Target.task(id)
-            let draft = try await edits.save(target: target, base: base, originals: task.object ?? [:], changes: changes, now: nowMS())
-            guard context.fence == fence else { return }
-            let outcome = try await edits.submit(target, reviewed: draft, now: nowMS()) { method, params in
-                guard method == TaskRPC.update.method.rawValue, let params = params.object else { throw GatewayFailure.unsupported }
-                return try await context.surfaceCall(TaskRPC.update, params: params, fence: fence, preserveRejection: true)
-            }
-            if context.fence == fence { notice = outcome.state == .applied ? "" : "Task edit: \(outcome.state.rawValue)." }
+            _ = try await edits.save(target: target, base: base, originals: task.object ?? [:], changes: changes, now: nowMS())
+            context.pendingEditRevision += 1
+            if context.fence == fence { notice = "Task edit saved for review. Nothing was submitted." }
         } catch { if context.fence == fence { notice = errorText(error) } }
         if context.fence == fence { revision += 1 }
     }
