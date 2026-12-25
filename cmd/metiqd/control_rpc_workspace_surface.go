@@ -172,11 +172,13 @@ func (h controlRPCHandler) handleTerminalOpen(ctx context.Context, in nostruntim
 	}
 	cwd := workspace.ResolveWorkspaceDir(cfg, req.AgentID)
 	result, err := h.deps.terminalManager.Open(terminalpkg.OpenRequest{
-		ConnID:  connID,
-		AgentID: req.AgentID,
-		Cwd:     cwd,
-		Cols:    req.Cols,
-		Rows:    req.Rows,
+		ConnID:             connID,
+		AgentID:            req.AgentID,
+		Cwd:                cwd,
+		Cols:               req.Cols,
+		Rows:               req.Rows,
+		Encoding:           req.Encoding,
+		DetachOnDisconnect: req.DetachOnDisconnect,
 	})
 	if err != nil {
 		return nostruntime.ControlRPCResult{}, true, err

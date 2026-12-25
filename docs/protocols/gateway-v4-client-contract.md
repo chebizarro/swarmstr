@@ -6,6 +6,24 @@ artifacts live in [schema/gateway-v4](schema/gateway-v4/). These rules are
 normative for clients. An observed server gap is not permission to invent a
 wire operation.
 
+## Native terminal byte stream
+
+`terminal.open` and `terminal.attach` accept `encoding: "base64"`. In this
+mode `terminal.data` contains `sessionId`, `dataBase64` and `offset`; the
+attach reply contains `bufferBase64` and `offset` instead of `buffer` and `seq`.
+Each offset is the **exclusive** byte position in the session stream. Subtract
+the decoded length to find the inclusive start. Decode each chunk separately;
+do not interpret it as UTF-8. Queue data events that arrive before the attach
+reply, apply the reply's replay first, and discard overlap by byte offset.
+An offset gap means bytes were lost (for example, replay ring truncation).
+Omitting encoding selects the unchanged string stream for that attachment.
+
+`terminal.open` may opt into `detachOnDisconnect: true`. The PTY retains its
+session slot and keeps buffering but has no event recipient. `terminal.list`
+reports `attached: false, owner: "detached"`; an admin may attach or close it.
+An attached PTY retains the previous takeover and ownership rules. There is
+no detach timeout. Shutdown and shell exit still terminate the session.
+
 ## Handshake, trust, and framing
 
 A connection starts with `event(connect.challenge)` containing `nonce` and

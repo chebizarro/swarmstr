@@ -390,7 +390,19 @@ func (r *Runtime) EmitToConnection(connID, event string, payload any) bool {
 		"payload": payload,
 	}
 	if err := c.enqueueEvent(frame); err != nil {
-		r.dropClient(c, err.Error())
+		// Targeted producers may hold an ownership lock that OnDisconnect
+		// needs. Retire the recipient immediately, but never close the socket
+		// or call disconnect handlers on the producer's stack.
+		r.mu.Lock()
+		active := r.clients[c.id] == c
+		if active {
+			delete(r.clients, c.id)
+		}
+		r.mu.Unlock()
+		if active {
+			c.closeEventQueue()
+			go r.dropClient(c, err.Error())
+		}
 		return false
 	}
 	return true
