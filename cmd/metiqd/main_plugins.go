@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"metiq/internal/catalog"
 	"metiq/internal/gateway/methods"
 	gatewayws "metiq/internal/gateway/ws"
 	"metiq/internal/plugins/installer"
@@ -76,6 +77,9 @@ func (s *daemonServices) applyPluginInstallRuntime(ctx context.Context, docsRepo
 		record := configuredCatalogInstall(cfg, req.CatalogID)
 		if record == nil {
 			return nil, state.ErrNotFound
+		}
+		if req.CatalogRevision == "" || req.CatalogRevision != catalog.Revision("plugin:"+req.CatalogID, record) {
+			return nil, fmt.Errorf("plugin catalog source changed; search again before installing")
 		}
 		req.PluginID, req.Install = req.CatalogID, record
 	}

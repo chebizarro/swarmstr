@@ -842,10 +842,10 @@ static void catalog_peer(gpointer data, guint64 generation G_GNUC_UNUSED, const 
         g_assert_cmpint(json_integer_value(json_object_get(args, "limit")), ==, 20);
         if (!strcmp(method, "plugins.search")) {
             searches[0]++;
-            result = json_pack("{s:[{s:s,s:s}]}", "results", "id", "catalog-plugin", "catalogId", "catalog-plugin");
+            result = json_pack("{s:[{s:s,s:s,s:s}]}", "results", "id", "catalog-plugin", "catalogId", "catalog-plugin", "catalogRevision", "fixture-revision");
         } else {
             searches[1]++;
-            result = json_pack("{s:[{s:s,s:[{s:s}]}]}", "results", "skillKey", "catalog-skill", "install", "id", "fixture-dependency");
+            result = json_pack("{s:[{s:s,s:[{s:s,s:s}]}]}", "results", "skillKey", "catalog-skill", "install", "id", "fixture-dependency", "catalogRevision", "fixture-revision");
         }
     } else if (!strcmp(method, "plugins.list")) result = json_pack("{s:[]}", "plugins");
     else if (!strcmp(method, "plugins.uiDescriptors")) result = json_pack("{s:[]}", "descriptors");
@@ -881,6 +881,9 @@ static void catalog_search_respects_install_scope(void)
         g_signal_emit_by_name(button, "clicked");
         g_assert_cmpuint(searches[i], ==, 1);
     }
+    GtkWidget *plugin = settings_control(page, GTK_TYPE_BUTTON, "Install Plugin…");
+    g_assert_nonnull(plugin);
+    g_assert_false(gtk_widget_is_sensitive(plugin));
     GtkWidget *dependency = settings_control(page, GTK_TYPE_BUTTON, "Install Dependency…");
     g_assert_nonnull(dependency);
     g_assert_false(gtk_widget_is_sensitive(dependency));

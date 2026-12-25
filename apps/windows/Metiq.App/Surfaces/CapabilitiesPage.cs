@@ -152,14 +152,14 @@ internal sealed class CapabilitiesPage : IDisposable
                 if (row.Text(skills ? "skillKey" : "id") is not { Length: > 0 } id) continue;
                 results.Children.Add(Text(row.Text(skills ? "displayName" : "name") ?? id));
                 if (row.Text("description") is { Length: > 0 } description) results.Children.Add(Text(description));
-                if (!skills && row.Text("catalogId") == id)
+                if (!skills && row.Text("catalogId") == id && row.Text("catalogRevision") is { Length: > 0 } pluginRevision)
                     Action(results, "Install Plugin…", "plugin-catalog-install", "plugins.install",
-                        () => new { catalog_id = id }, $"Install {id} from the daemon's configured catalog source?");
+                        () => new { catalog_id = id, catalog_revision = pluginRevision }, $"Install {id} from the daemon's configured catalog source?");
                 if (skills && Property(row, "install").ValueKind == JsonValueKind.Array)
                     foreach (var option in Rows(row, "install"))
-                        if (option.Text("id") is { Length: > 0 } optionId)
+                        if (option.Text("id") is { Length: > 0 } optionId && option.Text("catalogRevision") is { Length: > 0 } skillRevision)
                             Action(results, "Install Dependency…", "skill-catalog-install", "skills.install",
-                                () => new { skill_key = id, install_id = optionId },
+                                () => new { skill_key = id, install_id = optionId, catalog_revision = skillRevision },
                                 $"Run the daemon's dependency installer {option.Text("label") ?? optionId} for {id}?");
             }
         }, method, search);

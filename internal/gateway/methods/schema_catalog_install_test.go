@@ -10,10 +10,11 @@ func TestCatalogInstallSelectors(t *testing.T) {
 		params string
 		ok     bool
 	}{
-		{`{"catalog_id":"weather"}`, true},
+		{`{"catalog_id":"weather","catalog_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, true},
 		{`{"plugin_id":"weather","install":{"source":"path"}}`, true},
 		{`{"catalog_id":"weather","plugin_id":"remote","install":{"source":"git"}}`, false},
-		{`{"catalog_id":"../weather"}`, false},
+		{`{"catalog_id":"../weather","catalog_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, false},
+		{`{"catalog_id":"weather"}`, false},
 		{`{"catalog_id":"weather","url":"https://example.invalid"}`, false},
 	} {
 		request, err := DecodePluginsInstallParams(json.RawMessage(tc.params))
@@ -28,10 +29,11 @@ func TestCatalogInstallSelectors(t *testing.T) {
 		params string
 		ok     bool
 	}{
-		{`{"skill_key":"search","install_id":"tool"}`, true},
+		{`{"skill_key":"search","install_id":"tool","catalog_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, true},
 		{`{"name":"Search","install_id":"tool"}`, true},
 		{`{"skill_key":"search","name":"other","install_id":"tool"}`, false},
 		{`{"skill_key":"search"}`, false},
+		{`{"skill_key":"search","install_id":"tool"}`, false},
 		{`{"install_id":"tool"}`, false},
 	} {
 		request, err := DecodeSkillsInstallParams(json.RawMessage(tc.params))

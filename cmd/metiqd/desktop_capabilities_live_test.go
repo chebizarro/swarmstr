@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -50,6 +51,7 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	}
 	empty := map[string]any{}
 	const skill = "desktop-fixture"
+	var skillRevision string
 	call("skills.status", empty, "skills")
 	skillResults := call("skills.search", map[string]string{"query": skill}, "results")
 	call("skills.detail", map[string]string{"slug": skill}, "skillKey")
@@ -58,12 +60,18 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	if catalog {
 		var rows []struct {
 			SkillKey string
-			Install  []struct{ ID string }
+			Install  []struct{ ID, CatalogRevision string }
 		}
-		if err := json.Unmarshal(skillResults, &rows); err != nil || len(rows) != 1 || rows[0].SkillKey != skill || len(rows[0].Install) != 1 || rows[0].Install[0].ID != "fixture-download" {
+		if err := json.Unmarshal(skillResults, &rows); err != nil || len(rows) != 1 || rows[0].SkillKey != skill || len(rows[0].Install) != 1 || rows[0].Install[0].ID != "fixture-download" || len(rows[0].Install[0].CatalogRevision) != 64 {
 			t.Fatalf("unexpected skill catalog results: %s (%v)", skillResults, err)
 		}
-		call("skills.install", map[string]string{"skill_key": rows[0].SkillKey, "install_id": rows[0].Install[0].ID}, "ok")
+		skillRevision = rows[0].Install[0].CatalogRevision
+		selection := map[string]string{"skill_key": rows[0].SkillKey, "install_id": rows[0].Install[0].ID, "catalog_revision": strings.Repeat("0", 64)}
+		if reply, err := client.Call(ctx, "skills.install", setupParams(t, selection)); err == nil {
+			t.Fatalf("stale dependency revision allowed install: %s", reply)
+		}
+		selection["catalog_revision"] = skillRevision
+		call("skills.install", selection, "ok")
 	} else {
 		call("skills.install", map[string]string{"name": skill, "install_id": "fixture-download"}, "ok")
 	}
@@ -77,7 +85,7 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 			OK      bool
 			Message string
 		}
-		reply, err := client.Call(ctx, "skills.install", setupParams(t, map[string]string{"skill_key": skill, "install_id": "fixture-download"}))
+		reply, err := client.Call(ctx, "skills.install", setupParams(t, map[string]string{"skill_key": skill, "install_id": "fixture-download", "catalog_revision": skillRevision}))
 		if err != nil || json.Unmarshal(reply, &denied) != nil || denied.OK || denied.Message != "Skill install option not found" {
 			t.Fatalf("disabled skill allowed catalog install: %s (%v)", reply, err)
 		}
@@ -185,12 +193,19 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	call("plugins.refresh", empty, "reloaded")
 	call("plugins.list", empty, "plugins")
 	pluginResults := call("plugins.search", map[string]string{"query": plugin}, "results")
+	var pluginRevision string
 	if catalog {
-		var rows []struct{ ID, CatalogID string }
-		if err := json.Unmarshal(pluginResults, &rows); err != nil || len(rows) != 1 || rows[0].ID != plugin || rows[0].CatalogID != plugin {
+		var rows []struct{ ID, CatalogID, CatalogRevision string }
+		if err := json.Unmarshal(pluginResults, &rows); err != nil || len(rows) != 1 || rows[0].ID != plugin || rows[0].CatalogID != plugin || len(rows[0].CatalogRevision) != 64 {
 			t.Fatalf("unexpected plugin catalog results: %s (%v)", pluginResults, err)
 		}
-		call("plugins.install", map[string]string{"catalog_id": rows[0].CatalogID}, "ok")
+		pluginRevision = rows[0].CatalogRevision
+		selection := map[string]string{"catalog_id": rows[0].CatalogID, "catalog_revision": strings.Repeat("0", 64)}
+		if reply, err := client.Call(ctx, "plugins.install", setupParams(t, selection)); err == nil {
+			t.Fatalf("stale plugin revision allowed install: %s", reply)
+		}
+		selection["catalog_revision"] = pluginRevision
+		call("plugins.install", selection, "ok")
 	}
 	var descriptors []struct{ PluginID, Presentation string }
 	if err := json.Unmarshal(call("plugins.uiDescriptors", target, "descriptors"), &descriptors); err != nil {
@@ -218,7 +233,7 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	}
 	call("plugins.uninstall", map[string]string{"plugin_id": plugin}, "deletedFiles")
 	if catalog {
-		if reply, err := client.Call(ctx, "plugins.install", setupParams(t, map[string]string{"catalog_id": plugin})); err == nil {
+		if reply, err := client.Call(ctx, "plugins.install", setupParams(t, map[string]string{"catalog_id": plugin, "catalog_revision": pluginRevision})); err == nil {
 			t.Fatalf("removed plugin allowed catalog install: %s", reply)
 		}
 		return

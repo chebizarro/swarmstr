@@ -259,15 +259,17 @@ struct CapabilitiesSurface: View {
                 if let id = row[skills ? "skillKey" : "id"]?.string, !id.isEmpty {
                     LabeledContent(row[skills ? "displayName" : "name"]?.string ?? id,
                                    value: row["description"]?.string ?? "")
-                    if !skills, row["catalogId"]?.string == id {
+                    if !skills, row["catalogId"]?.string == id,
+                       let revision = row["catalogRevision"]?.string, !revision.isEmpty {
                         button("Install Plugin…", .feature_plugin_catalog_install, .method_plugins_install,
-                               ["catalog_id": .string(id)], warning: "Install \(id) from the daemon's configured catalog source?")
+                               ["catalog_id": .string(id), "catalog_revision": .string(revision)], warning: "Install \(id) from the daemon's configured catalog source?")
                     } else if skills {
                         ForEach(Array((row["install"]?.array ?? []).enumerated()), id: \.offset) { _, option in
-                            if let installID = option["id"]?.string, !installID.isEmpty {
+                            if let installID = option["id"]?.string, !installID.isEmpty,
+                               let revision = option["catalogRevision"]?.string, !revision.isEmpty {
                                 let label = option["label"]?.string ?? installID
                                 button("Install Dependency…", .feature_skill_catalog_install, .method_skills_install,
-                                       ["skill_key": .string(id), "install_id": .string(installID)],
+                                       ["skill_key": .string(id), "install_id": .string(installID), "catalog_revision": .string(revision)],
                                        warning: "Run the daemon's dependency installer \(label) for \(id)?")
                             }
                         }

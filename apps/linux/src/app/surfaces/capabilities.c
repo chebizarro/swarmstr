@@ -563,19 +563,22 @@ static void catalog_reply(SurfaceStatus status, const json_t *reply, gpointer da
         const char *description = app_string(row, "description");
         if (description && *description) text(box, description);
         if (tab == 0) {
-            const char *catalog_id = app_string(row, "catalogId");
-            if (catalog_id && !strcmp(id, catalog_id))
+            const char *catalog_id = app_string(row, "catalogId"), *revision = app_string(row, "catalogRevision");
+            if (catalog_id && !strcmp(id, catalog_id) && revision && *revision) {
+                g_autofree char *warning = g_strdup_printf("Install %s from the daemon's configured catalog source?", id);
                 action(p, box, "Install Plugin…", "plugin-catalog-install", "plugins.install",
-                    json_pack("{s:s}", "catalog_id", catalog_id), "Install this plugin from the daemon's configured catalog source?");
+                    json_pack("{s:s,s:s}", "catalog_id", catalog_id, "catalog_revision", revision), warning);
+            }
         } else {
             size_t j;
             json_t *option;
             json_array_foreach(json_object_get(row, "install"), j, option) {
                 const char *install_id = app_string(option, "id"), *name = app_string(option, "label");
-                if (!install_id || !*install_id) continue;
-                g_autofree char *warning = g_strdup_printf("Run the daemon's dependency installer for %s?", name && *name ? name : install_id);
+                const char *revision = app_string(option, "catalogRevision");
+                if (!install_id || !*install_id || !revision || !*revision) continue;
+                g_autofree char *warning = g_strdup_printf("Run the daemon's dependency installer %s for %s?", name && *name ? name : install_id, id);
                 action(p, box, "Install Dependency…", "skill-catalog-install", "skills.install",
-                    json_pack("{s:s,s:s}", "skill_key", id, "install_id", install_id), warning);
+                    json_pack("{s:s,s:s,s:s}", "skill_key", id, "install_id", install_id, "catalog_revision", revision), warning);
             }
         }
     }

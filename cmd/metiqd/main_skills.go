@@ -412,6 +412,9 @@ func applySkillInstall(ctx context.Context, docsRepo *state.DocsRepository, conf
 		}
 		return state.ConfigDoc{}, installResult, nil
 	} else {
+		if req.SkillKey != "" && (req.CatalogRevision == "" || req.CatalogRevision != skillspkg.CatalogInstallRevision(resolved.Skill, *spec)) {
+			return state.ConfigDoc{}, nil, fmt.Errorf("skill catalog dependency changed; search again before installing")
+		}
 		// Apply timeout from the request.
 		timeout := time.Duration(req.TimeoutMS) * time.Millisecond
 		installCtx, cancel := context.WithTimeout(ctx, timeout)

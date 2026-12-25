@@ -96,11 +96,12 @@ type SkillsStatusRequest struct {
 type SkillsBinsRequest struct{}
 
 type SkillsInstallRequest struct {
-	AgentID   string `json:"agent_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	SkillKey  string `json:"skill_key,omitempty"`
-	InstallID string `json:"install_id"`
-	TimeoutMS int    `json:"timeout_ms,omitempty"`
+	AgentID         string `json:"agent_id,omitempty"`
+	Name            string `json:"name,omitempty"`
+	SkillKey        string `json:"skill_key,omitempty"`
+	CatalogRevision string `json:"catalog_revision,omitempty"`
+	InstallID       string `json:"install_id"`
+	TimeoutMS       int    `json:"timeout_ms,omitempty"`
 }
 
 type SkillsUpdateRequest struct {
@@ -114,6 +115,7 @@ type SkillsUpdateRequest struct {
 type PluginsInstallRequest struct {
 	// CatalogID selects a configured daemon install record instead of a caller-supplied source.
 	CatalogID       string         `json:"catalog_id,omitempty"`
+	CatalogRevision string         `json:"catalog_revision,omitempty"`
 	PluginID        string         `json:"plugin_id"`
 	Install         map[string]any `json:"install"`
 	EnableEntry     *bool          `json:"enable_entry,omitempty"`
@@ -293,6 +295,9 @@ func (r SkillsInstallRequest) Normalize() (SkillsInstallRequest, error) {
 	if (r.Name == "") == (r.SkillKey == "") {
 		return r, fmt.Errorf("exactly one of name or skill_key is required")
 	}
+	if err := validateCatalogRevision(r.SkillKey != "", r.CatalogRevision); err != nil {
+		return r, err
+	}
 	if r.InstallID == "" {
 		return r, fmt.Errorf("install_id is required")
 	}
@@ -330,9 +335,22 @@ func (r SkillsUpdateRequest) Normalize() (SkillsUpdateRequest, error) {
 	return r, nil
 }
 
+func validateCatalogRevision(selected bool, revision string) error {
+	if !selected && revision == "" {
+		return nil
+	}
+	if !selected || len(revision) != 64 || strings.Trim(revision, "0123456789abcdef") != "" {
+		return fmt.Errorf("a valid catalog_revision must accompany the catalog selector")
+	}
+	return nil
+}
+
 func (r PluginsInstallRequest) Normalize() (PluginsInstallRequest, error) {
 	r.CatalogID = strings.ToLower(strings.TrimSpace(r.CatalogID))
 	r.PluginID = strings.ToLower(strings.TrimSpace(r.PluginID))
+	if err := validateCatalogRevision(r.CatalogID != "", r.CatalogRevision); err != nil {
+		return r, err
+	}
 	if r.CatalogID != "" {
 		if !isSafePluginID(r.CatalogID) {
 			return r, fmt.Errorf("invalid catalog_id")
