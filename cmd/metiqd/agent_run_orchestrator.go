@@ -45,6 +45,7 @@ type agentRunController struct {
 	transcripts        *state.TranscriptRepository
 	subagentTurn       *subagentExecution
 	profileCredentials sessionProfileCredentials
+	inputImages        []agent.ImageRef // validated inline media for this admission only
 }
 
 func currentAgentRunController() agentRunController {
@@ -489,6 +490,7 @@ func (c agentRunController) runAgentTurnWithFallbacks(baseCtx context.Context, r
 	}
 	prepared = applyPromptEnvelopeToPreparedTurn(prepared, turnPromptBuilderParams{Config: cfg, SessionID: req.SessionID, WorkingDir: sessionPromptWorkingDir(c.sessionStore, req.SessionID), AgentID: agentID, Channel: channel, StaticSystemPrompt: prepared.Turn.StaticSystemPrompt, Context: prepared.Turn.Context, Tools: prepared.Turn.Tools, SessionThinkingLevel: thinking, SessionModel: pinnedModel})
 	turn := prepared.Turn
+	turn.Images = append(turn.Images, c.inputImages...)
 	if c.operatorChat {
 		entries, err := c.transcriptRepo.ListSessionAll(ctx, req.SessionID)
 		if err != nil {

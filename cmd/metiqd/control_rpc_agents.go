@@ -420,6 +420,11 @@ func (h controlRPCHandler) admitAgentTurn(ctx context.Context, cfg state.ConfigD
 	if assertedAgentID != "" && assertedAgentID != defaultAgentID(activeAgentID) {
 		return nostruntime.ControlRPCResult{}, errSubmitAgentMismatch
 	}
+	images, attachmentErr := prepareManagedAgentImages(ctx, req.Attachments)
+	if attachmentErr != nil {
+		return nostruntime.ControlRPCResult{}, attachmentErr
+	}
+	req.Attachments = nil // Only the sanitized images reach the provider, never the wire objects.
 	var rt agent.Runtime
 	if sessionRouter != nil && agentRegistry != nil {
 		rt = agentRegistry.Get(activeAgentID)
@@ -465,6 +470,7 @@ func (h controlRPCHandler) admitAgentTurn(ctx context.Context, cfg state.ConfigD
 	snapshot := agentJobs.Begin(runID, req.SessionID)
 	ctrl := currentAgentRunController()
 	ctrl.inputOwner = gatewayws.CaptureOperatorInputOwner(ctx)
+	ctrl.inputImages = images
 	if ctrl.jobs == nil {
 		ctrl.jobs = agentJobs
 	}

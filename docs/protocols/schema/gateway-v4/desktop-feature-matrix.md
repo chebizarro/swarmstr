@@ -16,7 +16,7 @@ must all be present, and server authorization always wins.
 | overview | approvals-decide | exec.approval.resolve |  | operator: operator.approvals | online | baseline | v0.1.0-alpha.11 |  |
 | overview | approvals-read | events.subscribe, exec.approval.list | exec.approval.requested, exec.approval.resolved | operator: operator.approvals, operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | library | artifact-library | artifacts.download, artifacts.get, artifacts.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: workspace fixture list, metadata open, and byte download. |
-| chat | attachments | agent |  | operator: operator.write | online | unqualified | **blocked** | Agent DTO accepts attachments but managed launch does not preprocess them. |
+| chat | attachments | agent |  | operator: operator.write | online | unqualified | **blocked** | Managed agent admission normalizes bounded inline PNG/JPEG images only; remote URLs and other media are rejected. Native picker and live qualification pending. |
 | tasks | board-edit | board.update | board.changed | operator: operator.write | online | unqualified | **blocked** |  |
 | tasks | board-frame | board.action, board.data.read, board.event, board.prompt.authorize |  | operator: operator.read, operator.write | online | unqualified | **blocked** |  |
 | tasks | board-read | board.get | board.changed | operator: operator.read | online | unqualified | **blocked** |  |
