@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import MetiqKit
 import Testing
 @testable import MetiqApp
 
@@ -27,6 +28,149 @@ private struct CacheFixture {
     }
 
     func cleanup() { try? FileManager.default.removeItem(at: root) }
+}
+
+@Test @MainActor func OutboxStorageEnablementAndPurge() async throws {
+    let suite = "metiq-outbox-test-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let local = try NativeProfile(id: f.binding.profile, transport: .local, endpoint: "ws://127.0.0.1:3210/ws",
+                                  credentialRef: f.binding.credential)
+    let remote = try NativeProfile(id: UUID(), transport: .wss, endpoint: "wss://example.test/ws", credentialRef: UUID())
+    #expect(!DesktopStorageLifecycle.enabled(for: local, defaults: defaults))
+    DesktopStorageLifecycle.recordManagedServiceAssociation("managed-demo", for: remote, defaults: defaults)
+    #expect(!DesktopStorageLifecycle.enabled(for: remote, defaults: defaults))
+    DesktopStorageLifecycle.setChoice(true, for: remote, defaults: defaults)
+    #expect(DesktopStorageLifecycle.enabled(for: remote, defaults: defaults))
+    DesktopStorageLifecycle.recordManagedServiceAssociation("managed-demo", for: local, defaults: defaults)
+    #expect(DesktopStorageLifecycle.enabled(for: local, defaults: defaults))
+    let cache = DesktopStorageLifecycle(profile: local, root: f.root, defaults: defaults, vault: f.vault)
+    try await cache.authenticate(device: f.binding.device, role: .operator)
+    #expect(cache.outbox != nil)
+    try await cache.disable()
+    #expect(!DesktopStorageLifecycle.enabled(for: local, defaults: defaults))
+    #expect(cache.outbox == nil)
+    #expect(!FileManager.default.fileExists(atPath: f.root.appending(path: f.binding.slot).path))
+    let key = try await f.vault.desktopCacheKey(f.binding.slot)
+    #expect(key == nil)
+}
+
+@Test @MainActor func OutboxOlderDaemonUsesLegacyComposer() {
+    #expect(!DaemonContext.usesOutbox(storageEnabled: true, methods: ["agent", "chat.submitStatus"]))
+    #expect(!DaemonContext.usesOutbox(storageEnabled: false, methods: ["agent", "chat.submit", "chat.submitStatus"]))
+    #expect(DaemonContext.usesOutbox(storageEnabled: true, methods: ["agent", "chat.submit", "chat.submitStatus"]))
+}
+
+@Test func OutboxCommitBeforeSend() async throws {
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let store = try await f.open()
+    let outbox = DesktopOutbox(binding: f.binding, store: store)
+    let id = try await outbox.enqueue(session: "s", text: "hello", agent: nil, cacheAllowed: true)
+    let initial = try await store.outboxRows()
+    #expect(initial.map(\.state) == [.queued])
+    try await outbox.drain(for: f.binding, idleSessions: ["s"], reconcile: false) { method, params in
+        #expect(method == .method_chat_submit)
+        let inFlight = try await store.outboxRows()
+        #expect(inFlight.map(\.state) == [.sending])
+        #expect(params["clientMessageId"]?.string == id.uuidString.lowercased())
+        return .result(.object(["clientMessageId": .string(id.uuidString.lowercased()), "sessionKey": .string("s"),
+                                "state": .string("accepted"), "runId": .string("run")]))
+    }
+    let outstanding = try await store.outboxRows()
+    #expect(outstanding.isEmpty)
+    try await store.close()
+}
+
+@Test func OutboxAmbiguousNeverReplays() async throws {
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let store = try await f.open()
+    let outbox = DesktopOutbox(binding: f.binding, store: store)
+    let id = try await outbox.enqueue(session: "s", text: "hello", agent: nil, cacheAllowed: true)
+    let rows = try await store.outboxRows()
+    let queued = try #require(rows.first)
+    let dispatched = try await store.advanceOutbox(queued, to: .sending, now: 1)
+    #expect(dispatched)
+    try await store.close()
+    let reopened = try await f.open(authenticated: false)
+    let recovered = DesktopOutbox(binding: f.binding, store: reopened)
+    for _ in 0..<2 {
+        try await recovered.drain(for: f.binding, idleSessions: ["s"], reconcile: true) { method, params in
+            #expect(method == .method_chat_submitStatus)
+            #expect(params["clientMessageId"]?.string == id.uuidString.lowercased())
+            return .result(.object(["state": .string("notFound")]))
+        }
+        let outstanding = try await reopened.outboxRows()
+        #expect(outstanding.map(\.state) == [.ambiguous])
+    }
+    try await reopened.close()
+}
+
+@Test func OutboxProfileSwitchDoesNotRetarget() async throws {
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let store = try await f.open()
+    let outbox = DesktopOutbox(binding: f.binding, store: store)
+    _ = try await outbox.enqueue(session: "s", text: "hello", agent: nil, cacheAllowed: true)
+    let other = DesktopCacheNamespace(profile: UUID(), credential: f.binding.credential,
+                                      device: f.binding.device, role: f.binding.role)
+    try await outbox.drain(for: other, idleSessions: ["s"], reconcile: true) { _, _ in
+        Issue.record("Different profile must not send or reconcile the row")
+        return .frameNotWritten
+    }
+    let initial = try await store.outboxRows()
+    #expect(initial.map(\.state) == [.queued])
+    try await store.close()
+}
+
+@Test func OutboxActionsRespectDispatchBoundary() async throws {
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let store = try await f.open()
+    let outbox = DesktopOutbox(binding: f.binding, store: store)
+    let id = try await outbox.enqueue(session: "s", text: "first", agent: nil, cacheAllowed: true).uuidString
+    let rows = try await store.outboxRows()
+    let stale = try #require(rows.first)
+    let edited = try await outbox.editQueued(id: id, text: "edited")
+    #expect(edited)
+    let staleDispatch = try await store.advanceOutbox(stale, to: .sending, now: 1)
+    #expect(!staleDispatch)
+    try await outbox.drain(for: f.binding, idleSessions: ["s"], reconcile: false) { method, params in
+        #expect(method == .method_chat_submit)
+        #expect(params["text"]?.string == "edited")
+        let edited = try await outbox.editQueued(id: id, text: "too late")
+        let discarded = try await outbox.discard(id: id)
+        #expect(!edited && !discarded)
+        return .frameNotWritten
+    }
+    let retryable = try await store.outboxRows()
+    #expect(retryable.map(\.state) == [.queued])
+    try await outbox.drain(for: f.binding, idleSessions: ["s"], reconcile: false) { method, params in
+        #expect(method == .method_chat_submit)
+        #expect(params["clientMessageId"]?.string == id.lowercased())
+        return .result(nil)
+    }
+    let copy = try await outbox.copyToDraft(id: id)
+    #expect(copy?.text == "edited")
+    #expect(copy?.warning == DesktopOutbox.duplicateWarning)
+    let discarded = try await outbox.discard(id: id)
+    #expect(discarded)
+    let remaining = try await store.outboxRows()
+    #expect(remaining.isEmpty)
+    try await store.close()
+}
+
+@Test func OutboxTransitionTable() {
+    let expected: [DesktopOutbox.State: Set<DesktopOutbox.State>] = [
+        .queued: [.sending], .sending: [.queued, .acknowledged, .failed, .ambiguous],
+        .ambiguous: [.acknowledged, .failed], .acknowledged: [], .failed: []
+    ]
+    for from in DesktopOutbox.State.allCases {
+        #expect(Set(DesktopOutbox.State.allCases.filter { from.permits($0) }) == expected[from])
+    }
 }
 
 @Test func CacheLockedAndDiskFullPreserveDraft() async throws {

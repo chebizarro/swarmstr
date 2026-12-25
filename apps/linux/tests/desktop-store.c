@@ -1,4 +1,6 @@
 #include "../src/app/desktop-store.c"
+#include "../src/app/desktop-outbox.h"
+#include "../src/app/desktop-storage-lifecycle.h"
 
 static const MetiqCacheBinding binding = {
     "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002",
@@ -98,11 +100,125 @@ static void CacheDatabaseAndWALCanaries(void)
     g_assert_cmpint(g_rmdir(root), ==, 0);
 }
 
+typedef struct {
+    MetiqDesktopStore *store;
+    const char *id;
+    const char *method;
+    unsigned calls;
+} OutboxFixture;
+
+static json_t *outbox_call(const char *method, json_t *params, gboolean *not_written,
+    gpointer data)
+{
+    OutboxFixture *f = data;
+    f->calls++;
+    g_assert_cmpstr(method, ==, f->method);
+    g_assert_cmpstr(json_string_value(json_object_get(params, "clientMessageId")), ==, f->id);
+    g_assert_false(*not_written);
+    g_autoptr(GPtrArray) rows = NULL;
+    g_assert_cmpint(metiq_desktop_store_outbox_rows(f->store, &binding, &rows), ==, SQLITE_OK);
+    g_assert_cmpuint(rows->len, ==, 1);
+    MetiqOutboxRow *row = rows->pdata[0];
+    if (g_str_equal(method, "chat.submitStatus")) {
+        g_assert_cmpstr(row->state, ==, "ambiguous");
+        return json_pack("{s:s,s:s}", "state", "notFound", "clientMessageId", f->id);
+    }
+    g_assert_cmpstr(row->state, ==, "sending");
+    g_assert_cmpstr(json_string_value(json_object_get(params, "text")), ==, "hello");
+    return json_pack("{s:s,s:s,s:s,s:s}", "state", "accepted", "clientMessageId", f->id,
+        "sessionKey", "s", "runId", "run");
+}
+
+static void test_outbox(gboolean recover, gboolean switch_profile)
+{
+    g_autofree char *root = root_new();
+    g_autofree char *id = NULL;
+    MetiqDesktopStore *store = NULL;
+    g_assert_cmpint(metiq_desktop_store_open(&store, root, &binding, &binding, TRUE, collection), ==, SQLITE_OK);
+    g_assert_cmpint(metiq_desktop_store_enqueue_text(store, &binding, "s", FALSE, TRUE, 1,
+        "{\"sessionKey\":\"s\",\"text\":\"hello\"}", &id), ==, SQLITE_OK);
+    g_autoptr(GPtrArray) rows = NULL;
+    g_assert_cmpint(metiq_desktop_store_outbox_rows(store, &binding, &rows), ==, SQLITE_OK);
+    g_assert_cmpuint(rows->len, ==, 1);
+    MetiqOutboxRow *row = rows->pdata[0];
+    g_assert_cmpstr(row->state, ==, "queued");
+    if (recover) {
+        gboolean changed = FALSE;
+        g_assert_cmpint(metiq_desktop_store_outbox_update(store, &binding, row, "sending", NULL, NULL, 2, &changed), ==, SQLITE_OK);
+        g_assert_true(changed);
+        metiq_desktop_store_close(&store);
+        g_assert_cmpint(metiq_desktop_store_open(&store, root, &binding, NULL, TRUE, collection), ==, SQLITE_OK);
+    }
+    OutboxFixture f = {store, id, recover ? "chat.submitStatus" : "chat.submit", 0};
+    g_autoptr(GHashTable) idle = g_hash_table_new(g_str_hash, g_str_equal);
+    g_hash_table_add(idle, "s");
+    MetiqCacheBinding current = binding;
+    if (switch_profile) current.profile = "00000000-0000-4000-8000-000000000003";
+    g_assert_cmpint(metiq_outbox_drain(store, &current, idle, recover, outbox_call, &f), ==,
+        switch_profile ? SQLITE_AUTH : SQLITE_OK);
+    if (recover)
+        g_assert_cmpint(metiq_outbox_drain(store, &current, idle, TRUE, outbox_call, &f), ==, SQLITE_OK);
+    g_assert_cmpuint(f.calls, ==, recover ? 2 : switch_profile ? 0 : 1);
+    g_clear_pointer(&rows, g_ptr_array_unref);
+    g_assert_cmpint(metiq_desktop_store_outbox_rows(store, &binding, &rows), ==, SQLITE_OK);
+    g_assert_cmpuint(rows->len, ==, (recover || switch_profile) ? 1 : 0);
+    if (rows->len) g_assert_cmpstr(((MetiqOutboxRow *)rows->pdata[0])->state, ==, recover ? "ambiguous" : "queued");
+    g_assert_cmpint(metiq_desktop_store_purge(&store), ==, SQLITE_OK);
+    g_assert_cmpint(g_rmdir(root), ==, 0);
+}
+
+static void OutboxCommitBeforeSend(void) { test_outbox(FALSE, FALSE); }
+static void OutboxAmbiguousNeverReplays(void) { test_outbox(TRUE, FALSE); }
+static void OutboxProfileSwitchDoesNotRetarget(void) { test_outbox(FALSE, TRUE); }
+
+static void OutboxTransitionTable(void)
+{
+    const char *states[] = {"queued", "sending", "acknowledged", "failed", "ambiguous"};
+    const unsigned allowed[] = {2, 29, 0, 0, 12};
+    for (unsigned from = 0; from < G_N_ELEMENTS(states); from++)
+        for (unsigned to = 0; to < G_N_ELEMENTS(states); to++)
+            g_assert_cmpint(metiq_outbox_transition(states[from], states[to]), ==,
+                !!(allowed[from] & (1u << to)));
+}
+
+static void OutboxStorageEnablementAndPurge(void)
+{
+    g_assert_cmpstr(g_getenv("METIQ_PRIVATE_SIGNER_TEST"), ==, "1");
+    g_assert_true(metiq_storage_default("local", "managed"));
+    g_assert_false(metiq_storage_default("local", NULL));
+    g_assert_false(metiq_storage_default("wss", "managed"));
+    json_auto_t *profile = json_pack("{s:s,s:s,s:s}", "id", binding.profile,
+        "credential_ref", binding.credential, "transport", "local");
+    g_assert_false(metiq_storage_enabled(profile));
+    g_assert_true(metiq_storage_record_managed_service(profile, "managed"));
+    g_assert_true(metiq_storage_enabled(profile));
+    json_auto_t *remote = json_deep_copy(profile);
+    json_object_set_new(remote, "id", json_string("00000000-0000-4000-8000-000000000003"));
+    json_object_set_new(remote, "transport", json_string("wss"));
+    g_assert_false(metiq_storage_record_managed_service(remote, "managed"));
+    g_assert_false(metiq_storage_enabled(remote));
+    g_assert_true(metiq_storage_set_choice(remote, TRUE));
+    g_assert_true(metiq_storage_enabled(remote));
+    MetiqDesktopStore *store = NULL;
+    g_assert_cmpint(metiq_storage_open(profile, binding.device, TRUE, collection, &store), ==, SQLITE_OK);
+    g_autofree char *directory = g_strdup(store->directory);
+    metiq_desktop_store_close(&store);
+    g_assert_true(metiq_storage_set_choice(profile, FALSE));
+    g_assert_false(metiq_storage_enabled(profile));
+    g_assert_cmpint(metiq_storage_purge(profile, collection), ==, SQLITE_OK);
+    g_assert_false(g_file_test(directory, G_FILE_TEST_EXISTS));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/desktop-store/CacheLockedAndDiskFullPreserveDraft", CacheLockedAndDiskFullPreserveDraft);
     g_test_add_func("/desktop-store/CacheRejectsIncognitoAndOtherPrincipal", CacheRejectsIncognitoAndOtherPrincipal);
     g_test_add_func("/desktop-store/CacheDatabaseAndWALCanaries", CacheDatabaseAndWALCanaries);
+    g_test_add_func("/desktop-store/OutboxCommitBeforeSend", OutboxCommitBeforeSend);
+    g_test_add_func("/desktop-store/OutboxAmbiguousNeverReplays", OutboxAmbiguousNeverReplays);
+    g_test_add_func("/desktop-store/OutboxProfileSwitchDoesNotRetarget", OutboxProfileSwitchDoesNotRetarget);
+    g_test_add_func("/desktop-store/OutboxTransitionTable", OutboxTransitionTable);
+    g_test_add_func("/desktop-store/OutboxStorageEnablementAndPurge", OutboxStorageEnablementAndPurge);
     return g_test_run();
 }

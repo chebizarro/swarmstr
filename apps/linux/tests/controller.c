@@ -306,9 +306,27 @@ static void connections_event_refresh(void)
     shutdown_and_free(c, &f);
 }
 
+static void OutboxOlderDaemonUsesLegacyComposer(void)
+{
+    g_assert_false(app_outbox_supported(TRUE, FALSE, TRUE));
+    g_assert_false(app_outbox_supported(FALSE, TRUE, TRUE));
+    g_assert_true(app_outbox_supported(TRUE, TRUE, TRUE));
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    ready(c, 1);
+    app_controller_select(c, "s");
+    reply(take(&f, "chat.history"), history("s", "earlier"));
+    app_controller_send(c, "online only");
+    Request *send = take(&f, "agent");
+    g_assert_cmpstr(app_string(send->params, "message"), ==, "online only");
+    reply(send, json_pack("{s:s}", "run_id", "legacy-run"));
+    shutdown_and_free(c, &f);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/controller/OutboxOlderDaemonUsesLegacyComposer", OutboxOlderDaemonUsesLegacyComposer);
     g_test_add_func("/app/selection-fence", selection_fence);
     g_test_add_func("/app/approval-restart", approval_restart);
     g_test_add_func("/app/questions-restart", questions_restart);

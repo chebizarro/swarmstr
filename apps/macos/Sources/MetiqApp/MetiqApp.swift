@@ -30,7 +30,8 @@ import OSLog
             let profiles = try NativeProfileStore(directory: url)
             store = AppStore(profiles: DaemonProfiles(store: profiles) { profile in
                 KeychainDeviceVault(service: "org.metiq.desktop.operator.\(profile.credentialRef.uuidString)", profile: profile.id)
-            }, defaults: .standard, monitorNetwork: true)
+            }, defaults: .standard, monitorNetwork: true,
+               cacheRoot: url.deletingLastPathComponent().appending(path: "DesktopCache"))
         } catch { store = nil }
         super.init()
     }

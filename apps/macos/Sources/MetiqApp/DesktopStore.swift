@@ -143,6 +143,79 @@ actor DesktopStore {
         return id
     }
 
+    func outboxRows() async throws -> [DesktopOutbox.Row] {
+        guard let queue else { throw Failure.closed }
+        return try await queue.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT message_id,session_lookup,body,state FROM outbox
+                WHERE state != 'acknowledged' ORDER BY ordinal
+                """).map { row in
+                guard let state = DesktopOutbox.State(rawValue: row["state"]) else { throw Failure.schema }
+                return DesktopOutbox.Row(id: row["message_id"], session: row["session_lookup"],
+                                         body: row["body"], state: state)
+            }
+        }
+    }
+
+    func advanceOutbox(_ row: DesktopOutbox.Row, to next: DesktopOutbox.State,
+                       receipt: String? = nil, failureCode: String? = nil, now: Int64) async throws -> Bool {
+        guard row.state.permits(next) else { throw Failure.policy }
+        guard let queue else { throw Failure.closed }
+        return try await queue.write { db in
+            try db.execute(sql: """
+                UPDATE outbox SET state=?,receipt=?,failure_code=?,updated_ms=?
+                WHERE message_id=? AND state=? AND body=?
+                """, arguments: [next.rawValue, receipt, failureCode, now, row.id, row.state.rawValue, row.body])
+            return db.changesCount == 1
+        }
+    }
+
+    func outboxTrackedSessions() async throws -> [String] {
+        guard let queue else { throw Failure.closed }
+        return try await queue.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT DISTINCT session_lookup FROM outbox WHERE body IS NOT NULL AND state!='failed'
+                ORDER BY session_lookup
+                """)
+        }
+    }
+
+    func reconcileOutboxTranscript(session: String, ids: [String], now: Int64) async throws {
+        guard let queue else { throw Failure.closed }
+        try await queue.write { db in
+            for id in ids {
+                guard let uuid = UUID(uuidString: id), uuid.uuidString.lowercased() == id else { continue }
+                try db.execute(sql: """
+                    UPDATE outbox SET body=NULL,state='acknowledged',updated_ms=?
+                    WHERE session_lookup=? AND message_id=? AND body IS NOT NULL
+                        AND state IN ('ambiguous','sending','acknowledged')
+                    """, arguments: [now, session, uuid.uuidString])
+            }
+            try Self.prune(db, now: now)
+        }
+    }
+
+    func editQueuedOutbox(id: String, text: String, now: Int64) async throws -> Bool {
+        guard !text.isEmpty, text.utf8.count <= 16_384 else { throw Failure.policy }
+        guard let queue else { throw Failure.closed }
+        return try await queue.write { db in
+            try db.execute(sql: """
+                UPDATE outbox SET body=json_set(body,'$.text',?),updated_ms=?
+                WHERE message_id=? AND state='queued'
+                """, arguments: [text, now, id])
+            return db.changesCount == 1
+        }
+    }
+
+    func discardOutbox(id: String) async throws -> Bool {
+        guard let queue else { throw Failure.closed }
+        return try await queue.write { db in
+            try db.execute(sql: "DELETE FROM outbox WHERE message_id=? AND state IN ('queued','ambiguous','failed')",
+                           arguments: [id])
+            return db.changesCount == 1
+        }
+    }
+
     func saveSnapshot(for binding: DesktopCacheNamespace, kind: SnapshotKind, lookup: String,
                       displayJSON: String, incognito: Bool, cacheAllowed: Bool, now: Int64) async throws {
         guard binding == namespace, !incognito, now >= 0, kind != .history || (cacheAllowed && !lookup.isEmpty) else { throw Failure.policy }

@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Xunit;
 
@@ -26,6 +27,107 @@ public sealed class DesktopStoreTests : IDisposable
         DesktopStore.Open(CacheRoot, binding, authenticated ? binding : null, true, Vault, maxPages);
 
     public void Dispose() => Directory.Delete(root, recursive: true);
+
+    [WindowsCacheFact]
+    public async Task OutboxStorageEnablementAndPurge()
+    {
+        var local = NativeProfile.Create("ws://127.0.0.1:3210/ws", remote: false);
+        var remote = NativeProfile.Create("wss://example.test/ws", remote: true);
+        var owned = new DesktopStorageLifecycle(root, local, Vault);
+        var other = new DesktopStorageLifecycle(root, remote, Vault);
+        Assert.False(owned.Enabled);
+        await other.RecordManagedServiceAsync("managed");
+        Assert.False(other.Enabled);
+        await other.SetEnabledAsync(true);
+        Assert.True(other.Enabled);
+        await owned.RecordManagedServiceAsync("managed");
+        Assert.True(owned.Enabled);
+        await owned.EnqueueAsync("authenticated-device", "s", "hello");
+        var key = new DesktopCacheBinding(Guid.Parse(local.Id), Guid.Parse(local.CredentialRef), "authenticated-device", "operator");
+        Assert.NotNull(Vault.ReadKey(key.Slot));
+        await owned.SetEnabledAsync(false);
+        Assert.False(owned.Enabled);
+        Assert.Null(Vault.ReadKey(key.Slot));
+        Assert.False(Directory.Exists(Path.Combine(root, "DesktopCache", key.Slot)));
+    }
+
+    [WindowsCacheFact]
+    public void OutboxOlderDaemonUsesLegacyComposer()
+    {
+        Directory.CreateDirectory(root);
+        Assert.False(DaemonContext.UsesOutbox(true, false, true));
+        Assert.False(DaemonContext.UsesOutbox(false, true, true));
+        Assert.True(DaemonContext.UsesOutbox(true, true, true));
+    }
+
+    [WindowsCacheFact]
+    public void OutboxCommitBeforeSend()
+    {
+        using var store = Open();
+        var outbox = new DesktopOutbox(store, binding);
+        Guid id = outbox.Enqueue("s", "hello", null, true);
+        Assert.Equal(DesktopOutbox.State.Queued, Assert.Single(store.OutboxRows(binding)).State);
+        outbox.Drain(binding, new HashSet<string> { "s" }, false, (method, parameters) =>
+        {
+            Assert.Equal("chat.submit", method);
+            Assert.Equal(id.ToString(), parameters["clientMessageId"]?.GetValue<string>());
+            Assert.Equal(DesktopOutbox.State.Sending, Assert.Single(store.OutboxRows(binding)).State);
+            return new(new JsonObject
+            {
+                ["clientMessageId"] = id.ToString(), ["sessionKey"] = "s",
+                ["state"] = "accepted", ["runId"] = "run"
+            });
+        });
+        Assert.Empty(store.OutboxRows(binding));
+    }
+
+    [WindowsCacheFact]
+    public void OutboxAmbiguousNeverReplays()
+    {
+        Guid id;
+        using (var store = Open())
+        {
+            id = new DesktopOutbox(store, binding).Enqueue("s", "hello", null, true);
+            Assert.True(store.AdvanceOutbox(binding, Assert.Single(store.OutboxRows(binding)),
+                DesktopOutbox.State.Sending, 1));
+        }
+        using var reopened = Open(authenticated: false);
+        var outbox = new DesktopOutbox(reopened, binding);
+        int requests = 0;
+        for (int i = 0; i < 2; i++)
+            outbox.Drain(binding, new HashSet<string> { "s" }, true, (method, parameters) =>
+            {
+                requests++;
+                Assert.Equal("chat.submitStatus", method);
+                Assert.Equal(id.ToString(), parameters["clientMessageId"]?.GetValue<string>());
+                return new(new JsonObject { ["clientMessageId"] = id.ToString(), ["state"] = "notFound" });
+            });
+        Assert.Equal(2, requests);
+        Assert.Equal(DesktopOutbox.State.Ambiguous, Assert.Single(reopened.OutboxRows(binding)).State);
+    }
+
+    [WindowsCacheFact]
+    public void OutboxProfileSwitchDoesNotRetarget()
+    {
+        using var store = Open();
+        var outbox = new DesktopOutbox(store, binding);
+        outbox.Enqueue("s", "hello", null, true);
+        var other = binding with { Profile = Guid.NewGuid() };
+        outbox.Drain(other, new HashSet<string> { "s" }, true,
+            (_, _) => throw new InvalidOperationException("Wrong profile dispatched"));
+        Assert.Equal(DesktopOutbox.State.Queued, Assert.Single(store.OutboxRows(binding)).State);
+    }
+
+    [WindowsCacheFact]
+    public void OutboxTransitionTable()
+    {
+        // This test also runs on the native SQLCipher test lane.
+        using var store = Open();
+        int[] allowed = [2, 29, 0, 0, 12];
+        foreach (var from in Enum.GetValues<DesktopOutbox.State>())
+        foreach (var to in Enum.GetValues<DesktopOutbox.State>())
+            Assert.Equal((allowed[(int)from] & (1 << (int)to)) != 0, DesktopOutbox.Permits(from, to));
+    }
 
     [WindowsCacheFact]
     public void CacheLockedAndDiskFullPreserveDraft()

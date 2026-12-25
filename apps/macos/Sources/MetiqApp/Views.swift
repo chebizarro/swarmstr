@@ -211,6 +211,7 @@ struct Conversation: View {
     let store: WorkspaceState
     let session: String
     @State private var draft = ""
+    @State private var editingQueued: String?
     private var messageCount: Int { store.history?.messages.count ?? 0 }
     private var lastSequences: [Int64] { store.previews.keys.sorted().compactMap { store.previews[$0]?.last?.sequence } }
 
@@ -260,17 +261,73 @@ struct Conversation: View {
                 .onChange(of: lastSequences) { proxy.scrollTo("latest", anchor: .bottom) }
             }
             Divider()
+            if let context = store.context, store.usesOutbox {
+                let rows = context.outboxRows.filter { $0.session == session }
+                ForEach(rows, id: \.id) { row in
+                    HStack {
+                        Text(row.state.rawValue.capitalized)
+                        Text(row.text ?? "").lineLimit(1)
+                        Spacer()
+                        if row.state == .queued, let text = row.text {
+                            Button("Edit") { editingQueued = row.id; draft = text }
+                        }
+                        if row.state == .failed || row.state == .ambiguous {
+                            Button("Copy to Draft") {
+                                editingQueued = nil
+                                draft = row.text ?? ""
+                                store.showNotice(DesktopOutbox.duplicateWarning)
+                            }
+                        }
+                        if row.state == .queued || row.state == .failed || row.state == .ambiguous {
+                            Button("Dismiss") {
+                                Task {
+                                    do {
+                                        _ = try await context.outbox?.discard(id: row.id)
+                                        await context.outboxChanged()
+                                    } catch { store.showNotice("Could not dismiss the message.") }
+                                }
+                            }
+                        }
+                    }.padding(.horizontal)
+                }
+                if !rows.isEmpty {
+                    Button("Refresh Outbox") { context.refreshOutbox(reconcile: true) }
+                        .disabled(store.fence == nil)
+                }
+            }
             HStack(alignment: .bottom) {
                 TextField("Message", text: $draft, axis: .vertical).lineLimit(1...5)
                     .accessibilityHint("Press Command Return to send")
-                Button("Send", systemImage: "arrow.up.circle") {
-                    if store.send(draft, fence: fence) { draft = "" }
+                Button(editingQueued == nil ? "Send" : "Save Edit", systemImage: "arrow.up.circle") {
+                    if let id = editingQueued, let context = store.context, let outbox = context.outbox {
+                        let submitted = draft
+                        let presentation = store.presentation
+                        Task {
+                            do {
+                                let edited = try await outbox.editQueued(id: id, text: submitted)
+                                await context.outboxChanged()
+                                guard store.presentation == presentation else { return }
+                                if edited {
+                                    if draft == submitted { draft = "" }
+                                    editingQueued = nil
+                                } else {
+                                    store.showNotice("This message can no longer be edited. Your draft was kept.")
+                                }
+                            } catch { store.showNotice("Could not save the edit.") }
+                        }
+                    } else if store.usesOutbox {
+                        let submitted = draft
+                        let presentation = store.presentation
+                        Task {
+                            if await store.enqueue(submitted, presentation: presentation), draft == submitted { draft = "" }
+                        }
+                    } else if store.send(draft, fence: fence) { draft = "" }
                 }.keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!store.allows(.feature_legacy_composer) || wireTrim(draft).isEmpty || store.sending)
+                    .disabled(!(store.usesOutbox ? store.canQueue : store.allows(.feature_legacy_composer)) || wireTrim(draft).isEmpty || store.sending)
                 Button("Stop Run", systemImage: "stop.circle") { store.abort(fence: fence) }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!store.allows(.feature_stop))
-            }.padding().disabled(store.fence == nil)
+            }.padding().disabled(store.fence == nil && !store.canQueue)
         }
         .navigationTitle(session)
     }

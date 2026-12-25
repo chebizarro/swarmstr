@@ -15,6 +15,7 @@ public sealed class WorkspaceState
     public Destination Destination { get; private set; }
     private JsonElement history;
     private long historyGeneration;
+    private bool cacheAllowed;
     public JsonElement History => Context?.Generation == historyGeneration ? history : default;
     public bool Hidden { get; private set; }
     private long epoch;
@@ -24,7 +25,20 @@ public sealed class WorkspaceState
         Context = context;
         Destination = destination;
         history = default;
+        cacheAllowed = false;
         epoch++;
+    }
+
+    public bool CanSend => !Hidden && Destination is { Section: Route.Chat, Resource: not null } &&
+        Context?.CanSend(cacheAllowed) == true;
+
+    public async Task<bool> SendAsync(string text, CancellationToken cancel)
+    {
+        if (!CanSend || Context is not { } owner || Destination.Resource is not { } session ||
+            string.IsNullOrWhiteSpace(text)) return false;
+        var origin = (epoch, owner, Destination);
+        await owner.SendAsync(session, text.Trim(), cacheAllowed, cancel);
+        return origin == (epoch, Context, Destination) && !Hidden;
     }
 
     public void Hide() { Hidden = true; epoch++; }
@@ -39,6 +53,7 @@ public sealed class WorkspaceState
         if (!Hidden && fence == (WindowId, epoch, Destination, Context, Context?.Generation ?? -1, Context?.Connection))
         {
             this.history = history;
+            cacheAllowed = history.String("cachePolicy") == "allowed";
             historyGeneration = owner.Generation;
         }
     }
@@ -54,7 +69,53 @@ public sealed class DaemonContext
     private CancellationTokenSource? backoff;
     private Task? run;
     private bool networkChanged;
+    private string? lastDurableDevice;
     public NativeProfile Profile { get; }
+    public DesktopStorageLifecycle? Storage { get; }
+    private bool UseOutbox(IOperatorConnection connection) =>
+        UsesOutbox(Storage?.Enabled == true, connection.Allows("chat.submit"), connection.Allows("chat.submitStatus"));
+    internal static bool UsesOutbox(bool enabled, bool submit, bool status) => enabled && submit && status;
+
+    internal bool CanSend(bool cacheAllowed)
+    {
+        if (stop.IsCancellationRequested) return false;
+        if (Status == "ready" && Connection is { } connection)
+            return UseOutbox(connection) && cacheAllowed ? connection.PairedDeviceId is not null : connection.Allows("agent");
+        return Storage?.Enabled == true && lastDurableDevice is not null && cacheAllowed &&
+            (Status == "offline — reconnecting" || Status == "connecting");
+    }
+
+    internal async Task SendAsync(string session, string text, bool cacheAllowed, CancellationToken cancel)
+    {
+        if (!CanSend(cacheAllowed)) throw new GatewayException("unsupported");
+        if (Status != "ready" || Connection is not { } owner)
+        {
+            await Storage!.EnqueueAsync(lastDurableDevice!, session, text, authenticated: false);
+            return;
+        }
+        if (!UseOutbox(owner) || !cacheAllowed)
+        {
+            await owner.CallAsync("agent", new { session_id = session, message = text }, cancel);
+            return;
+        }
+        await Storage!.EnqueueAsync(owner.PairedDeviceId!, session, text);
+        await DrainOutboxAsync(owner, reconcile: false);
+    }
+
+    public Task RefreshOutboxAsync() => Status == "ready" && Connection is { } owner
+        ? DrainOutboxAsync(owner, reconcile: true) : Task.CompletedTask;
+
+    private async Task DrainOutboxAsync(IOperatorConnection owner, bool reconcile)
+    {
+        if (!UseOutbox(owner) || owner.PairedDeviceId is null || Connection != owner) return;
+        try { await Storage!.DrainAsync(owner, reconcile, stop.Token); }
+        catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException or
+            Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException)
+        {
+            // Keep the admission path fail-closed. A failed commit is not a legacy send.
+        }
+    }
+
     public long Generation { get; private set; }
     public IOperatorConnection? Connection { get; private set; }
     public JsonElement Sessions { get; private set; }
@@ -102,9 +163,10 @@ public sealed class DaemonContext
     }
 
     public DaemonContext(NativeProfile profile, Func<NativeProfile, CancellationToken, Task<IOperatorConnection>> dial,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, DesktopStorageLifecycle? storage = null)
     {
         Profile = profile;
+        Storage = storage;
         this.dial = dial;
         this.delay = delay ?? Task.Delay;
     }
@@ -126,6 +188,7 @@ public sealed class DaemonContext
     {
         stop.Cancel();
         if (run is not null) await run;
+        if (Storage is not null) await Storage.CloseAsync();
     }
 
     private static bool Retry(string code) => code is "closed" or "transport" or "overflow" or "indeterminate" or "connect-timeout";
@@ -172,19 +235,22 @@ public sealed class DaemonContext
                 foreach (var (method, _) in ConnectionActions.Reads)
                     if (ConnectionActions.CanRead(connection, method)) await RefreshConnectionAsync(connection, method);
                 failures = 0;
+                lastDurableDevice = UseOutbox(connection) ? connection.PairedDeviceId : null;
                 SetStatus("ready");
+                await DrainOutboxAsync(connection, reconcile: true);
                 while (await connection.Events.WaitToReadAsync(stop.Token))
                 {
-                    bool dirty = false;
-                    bool changed = false;
+                    bool dirty = false, terminal = false, changed = false;
                     var invalidated = new HashSet<string>();
                     while (connection.Events.TryRead(out var item))
                     {
+                        terminal |= item.Name == "chat" && item.Payload.String("state") is "final" or "error" or "aborted";
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
                         if (item.Name is "cron.tick" or "cron.result") { CronRevision++; changed = true; }
                         if (item.Name is "health" or "shutdown") { HealthRevision++; changed = true; }
                         if (ConnectionActions.InvalidatedRead(connection, item.Name) is { } method) invalidated.Add(method);
                     }
+                    if (terminal) await DrainOutboxAsync(connection, reconcile: false);
                     foreach (var method in invalidated) await RefreshConnectionAsync(connection, method);
                     if (dirty && connection.Allows("exec.approval.list")) await RefreshApprovals(connection);
                     else if (changed) Changed?.Invoke();
@@ -198,7 +264,7 @@ public sealed class DaemonContext
                 var code = error is GatewayException g ? g.Code :
                     error is WebSocketException ? "transport" : "unsupported";
                 retry = Retry(code);
-                if (!retry) SetStatus(SafeStatus(code));
+                if (!retry) { lastDurableDevice = null; SetStatus(SafeStatus(code)); }
             }
             finally
             {

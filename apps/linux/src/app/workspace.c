@@ -1,3 +1,4 @@
+#include "desktop-storage-lifecycle.h"
 #include "workspace.h"
 #include "surfaces/connections.h"
 #include "surfaces/management.h"
@@ -128,16 +129,19 @@ static void composer_state(WorkspaceWindow *w)
     gboolean ready = c && app_controller_state(c) == APP_READY;
     gboolean session = w->session != NULL;
     gboolean busy = c && app_controller_busy(c);
-    gboolean can_send = ready && session && allows(w, METIQ_DESKTOP_FEATURE_legacy_composer);
+    gboolean durable = app_controller_durable_target(c);
+    gboolean can_send = session &&
+        (durable ? app_controller_can_queue(c) : ready && allows(w, METIQ_DESKTOP_FEATURE_legacy_composer));
     gboolean can_stop = ready && session && allows(w, METIQ_DESKTOP_FEATURE_stop);
     const char *text = gtk_editable_get_text(GTK_EDITABLE(UI(w, "message")));
     g_autofree char *trimmed = g_strdup(text);
     gtk_widget_set_visible(UI(w, "composer"), session);
     gtk_widget_set_sensitive(UI(w, "message"), can_send);
-    set_action(w, "send", can_send && !busy && *g_strstrip(trimmed));
+    set_action(w, "send", can_send && (durable || !busy) && *g_strstrip(trimmed));
     gtk_widget_set_visible(UI(w, "stop"), can_stop && busy && !g_strcmp0(w->route, METIQ_DESKTOP_ROUTE_chat));
     set_action(w, "stop", can_stop && busy);
     set_action(w, "new", ready && allows(w, METIQ_DESKTOP_FEATURE_legacy_composer));
+    set_action(w, "refresh-outbox", ready && app_controller_uses_outbox(c));
 }
 
 static void detail_title(WorkspaceWindow *w)
@@ -618,6 +622,7 @@ static void profile_menu(WorkspaceWindow *w)
     g_menu_append(commands, "Add Daemon…", "app.add");
     g_menu_append(commands, "Pair Selected Daemon…", "app.pair");
     g_menu_append(commands, "Reconnect", "app.reconnect");
+    g_menu_append(commands, "Refresh Outbox", "app.refresh-outbox");
     g_menu_append(commands, "Disconnect", "app.disconnect");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(commands));
     gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(UI(w, "profiles")), G_MENU_MODEL(menu));
@@ -675,6 +680,7 @@ typedef struct {
     AdwComboRow *transport;
     AdwEntryRow *endpoint, *path;
     AdwPasswordEntryRow *code;
+    AdwSwitchRow *offline;
     json_t *existing;
     guint64 epoch;
     AppFence fence;
@@ -726,7 +732,11 @@ static void setup_response(AdwAlertDialog *dialog, const char *response, gpointe
     gtk_editable_set_text(GTK_EDITABLE(s->code), "");
     g_autoptr(json_t) auth = row ? app_pairing_auth(row, transport == APP_TRANSPORT_LOCAL ?
         gtk_editable_get_text(GTK_EDITABLE(s->path)) : NULL, code, &error) : NULL;
-    if (auth) connect_profile(w, row, auth, TRUE);
+    if (auth) {
+        connect_profile(w, row, auth, TRUE);
+        if (!g_strcmp0(app_string(w->profile, "id"), app_string(row, "id")))
+            app_controller_pair_storage_choice(controller(w), adw_switch_row_get_active(s->offline));
+    }
     else {
         const char *body = error ? error->message : transport == APP_TRANSPORT_WSS ?
             "Enter a wss:// address with no credentials, query or fragment." :
@@ -779,6 +789,12 @@ static void present_setup_full(WorkspaceWindow *w, json_t *existing, gboolean ro
     adw_preferences_group_add(fields, GTK_WIDGET(s->endpoint));
     adw_preferences_group_add(fields, GTK_WIDGET(s->path));
     adw_preferences_group_add(fields, GTK_WIDGET(s->code));
+    s->offline = ADW_SWITCH_ROW(adw_switch_row_new());
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(s->offline), "_Offline Storage");
+    adw_preferences_row_set_use_underline(ADW_PREFERENCES_ROW(s->offline), TRUE);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(s->offline), METIQ_OFFLINE_NOTICE);
+    adw_switch_row_set_active(s->offline, existing && !rotate && metiq_storage_enabled(existing));
+    adw_preferences_group_add(fields, GTK_WIDGET(s->offline));
     adw_alert_dialog_set_extra_child(alert, GTK_WIDGET(fields));
     adw_alert_dialog_add_responses(alert, "cancel", "_Cancel", "pair", "_Trust and Pair", NULL);
     setup_transport_changed(NULL, NULL, s);
@@ -943,6 +959,11 @@ static void add_portal_preference(AdwPreferencesGroup *group, WorkspaceWindow *w
 }
 #endif
 
+static void offline_setting(AdwSwitchRow *row, GParamSpec *pspec G_GNUC_UNUSED, gpointer data)
+{
+    app_controller_set_offline_storage(data, adw_switch_row_get_active(row));
+}
+
 static void settings(WorkspaceWindow *w)
 {
     AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG(adw_preferences_dialog_new());
@@ -957,6 +978,18 @@ static void settings(WorkspaceWindow *w)
     g_signal_connect(select, "notify::active", G_CALLBACK(preview_setting), w);
     adw_preferences_group_add(group, select);
     adw_preferences_page_add(page, group);
+    if (controller(w)) {
+        AdwPreferencesGroup *storage = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+        adw_preferences_group_set_title(storage, "Offline Storage");
+        AdwSwitchRow *row = ADW_SWITCH_ROW(adw_switch_row_new());
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "_Offline Storage");
+        adw_preferences_row_set_use_underline(ADW_PREFERENCES_ROW(row), TRUE);
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), METIQ_OFFLINE_NOTICE);
+        adw_switch_row_set_active(row, app_controller_offline_storage(controller(w)));
+        g_signal_connect(row, "notify::active", G_CALLBACK(offline_setting), controller(w));
+        adw_preferences_group_add(storage, GTK_WIDGET(row));
+        adw_preferences_page_add(page, storage);
+    }
 #ifdef METIQ_HAVE_PORTAL
     AdwPreferencesGroup *background = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
     adw_preferences_group_set_title(background, "Background");
@@ -1008,6 +1041,12 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
             connections_page_update(w->connections, c, NULL);
     } else if (which == APP_CONNECTIONS && w->connections) connections_page_update(w->connections, c, detail);
     else if (which == APP_CHAT || which == APP_HISTORY) render_chat(w, which == APP_HISTORY, detail);
+    else if (which == APP_OUTBOX_COMMITTED) {
+        GtkEditable *entry = GTK_EDITABLE(UI(w, "message"));
+        g_autofree char *draft = g_strdup(gtk_editable_get_text(entry));
+        if (!g_strcmp0(g_strstrip(draft), detail)) gtk_editable_set_text(entry, "");
+        toast(w, "Message queued");
+    }
     else if (which == APP_SESSIONS) render_sessions(w);
     else if (which == APP_APPROVALS) approval_rows(w, detail);
     else if (which == APP_QUESTIONS) question_rows(w, detail);
@@ -1115,9 +1154,11 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
     } else if (!strcmp(name, "send")) {
         GtkEditable *entry = GTK_EDITABLE(UI(w, "message"));
         g_autofree char *text = g_strdup(gtk_editable_get_text(entry));
+        gboolean durable = app_controller_durable_target(controller(w));
         app_controller_send(controller(w), g_strstrip(text));
-        gtk_editable_set_text(entry, "");
+        if (!durable) gtk_editable_set_text(entry, "");
     } else if (!strcmp(name, "stop")) app_controller_abort(controller(w));
+    else if (!strcmp(name, "refresh-outbox")) app_controller_refresh_outbox(controller(w));
     else if (!strcmp(name, "diagnostics")) navigate(w, METIQ_DESKTOP_ROUTE_diagnostics, TRUE);
     else if (!strcmp(name, "preferences")) settings(w);
     else if (!strcmp(name, "about")) {
@@ -1281,7 +1322,7 @@ void workspace_install_actions(Desktop *desktop)
         ACTION("add", NULL), ACTION("pair", NULL), ACTION("profile", "s"), ACTION("reconnect", NULL),
         ACTION("disconnect", NULL), ACTION("new", NULL), ACTION("send", NULL), ACTION("stop", NULL), ACTION("close", NULL),
         ACTION("quit", NULL), ACTION("about", NULL), ACTION("diagnostics", NULL), ACTION("preferences", NULL),
-        ACTION("device-key", NULL),
+        ACTION("device-key", NULL), ACTION("refresh-outbox", NULL),
 #ifdef METIQ_HAVE_SIGNER
         ACTION("nostr-signer", NULL),
 #endif

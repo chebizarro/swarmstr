@@ -105,7 +105,7 @@ public struct ChatHistory: Sendable {
             guard known.values.allSatisfy({ $0.string != nil }) else { throw GatewayFailure.protocolViolation }
             stateRevision = known
         } else { stateRevision = nil }
-        projections = p.filter { ["pendingInputs", "inFlightRun", "activity"].contains($0.key) }
+        projections = p.filter { ["pendingInputs", "inFlightRun", "activity", "cachePolicy"].contains($0.key) }
     }
 
     /// Omitted projections are unchanged on delta; `.null` is a clear.

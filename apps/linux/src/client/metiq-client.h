@@ -95,6 +95,7 @@ guint metiq_client_retry_delay_ms(MetiqClient *);
 void metiq_client_reset_backoff(MetiqClient *);
 guint64 metiq_client_generation(MetiqClient *);
 gboolean metiq_client_is_current(MetiqClient *, guint64 generation);
+const char *metiq_client_paired_device_id(MetiqClient *); /* borrowed for current READY generation */
 const json_t *metiq_client_hello(MetiqClient *); /* borrowed; excludes device token */
 
 /* Returns a full response envelope, including a well-formed gateway rejection.

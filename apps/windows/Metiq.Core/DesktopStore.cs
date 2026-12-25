@@ -205,6 +205,84 @@ internal sealed class DesktopStore : IDisposable
         return id;
     }
 
+    internal IReadOnlyList<DesktopOutbox.Row> OutboxRows(DesktopCacheBinding requested)
+    {
+        if (requested != binding) throw new InvalidOperationException("Invalid outbox binding.");
+        var db = connection ?? throw new ObjectDisposedException(nameof(DesktopStore));
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT message_id,session_lookup,body,state FROM outbox
+            WHERE state!='acknowledged' ORDER BY ordinal
+            """;
+        using var reader = cmd.ExecuteReader();
+        var rows = new List<DesktopOutbox.Row>();
+        while (reader.Read())
+            rows.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2),
+                Enum.Parse<DesktopOutbox.State>(reader.GetString(3), ignoreCase: true)));
+        return rows;
+    }
+
+    internal IReadOnlyList<string> OutboxTrackedSessions(DesktopCacheBinding requested)
+    {
+        if (requested != binding) throw new InvalidOperationException("Invalid outbox binding.");
+        var db = connection ?? throw new ObjectDisposedException(nameof(DesktopStore));
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT DISTINCT session_lookup FROM outbox WHERE body IS NOT NULL AND state!='failed'
+            ORDER BY session_lookup
+            """;
+        using var reader = cmd.ExecuteReader();
+        var sessions = new List<string>();
+        while (reader.Read()) sessions.Add(reader.GetString(0));
+        return sessions;
+    }
+
+    internal void ReconcileOutboxTranscript(DesktopCacheBinding requested, string session, IEnumerable<string> ids, long now)
+    {
+        if (requested != binding) throw new InvalidOperationException("Invalid outbox binding.");
+        var db = connection ?? throw new ObjectDisposedException(nameof(DesktopStore));
+        using var tx = db.BeginTransaction();
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE outbox SET state='acknowledged',body=NULL,updated_ms=$now
+            WHERE session_lookup=$session AND message_id=$id AND body IS NOT NULL
+            AND state IN ('sending','ambiguous','acknowledged')
+            """;
+        cmd.Parameters.AddWithValue("$now", now);
+        cmd.Parameters.AddWithValue("$session", session);
+        var parameter = cmd.Parameters.Add("$id", SqliteType.Text);
+        foreach (var id in ids)
+        {
+            if (!Guid.TryParseExact(id, "D", out var parsed) || parsed.ToString() != id) continue;
+            parameter.Value = id;
+            cmd.ExecuteNonQuery();
+        }
+        Prune(db, tx, now);
+        tx.Commit();
+    }
+
+    internal bool AdvanceOutbox(DesktopCacheBinding requested, DesktopOutbox.Row row,
+        DesktopOutbox.State next, long now, string? receipt = null, string? failure = null)
+    {
+        if (requested != binding || !DesktopOutbox.Permits(row.State, next))
+            throw new InvalidOperationException("Invalid outbox transition.");
+        var db = connection ?? throw new ObjectDisposedException(nameof(DesktopStore));
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            UPDATE outbox SET state=$next,receipt=$receipt,failure_code=$failure,updated_ms=$now
+            WHERE message_id=$id AND state=$previous AND body=$body
+            """;
+        cmd.Parameters.AddWithValue("$next", next.ToString().ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$receipt", (object?)receipt ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$failure", (object?)failure ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$now", now);
+        cmd.Parameters.AddWithValue("$id", row.Id);
+        cmd.Parameters.AddWithValue("$previous", row.State.ToString().ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$body", row.Body);
+        return cmd.ExecuteNonQuery() == 1;
+    }
+
     internal string? Snapshot(DesktopCacheBinding requested, DesktopSnapshotKind kind, string lookup,
         bool incognito, bool cacheAllowed, long now, string? displayJson = null)
     {

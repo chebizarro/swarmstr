@@ -34,6 +34,7 @@ struct WorkspaceDestination: Hashable {
     private(set) var notice: String?
     private(set) var readingHistory = false
     private(set) var sending = false
+    private var eligibleOffline = false
     @ObservationIgnored private var historyTask: Task<Void, Never>?
     @ObservationIgnored private var historyDirty = false
 
@@ -77,10 +78,12 @@ struct WorkspaceDestination: Hashable {
 
     private func resetPresentation() {
         epoch = UUID()
+        eligibleOffline = false
         connectionLost(interrupted: false)
     }
 
     func connectionLost(interrupted: Bool) {
+        if !interrupted { eligibleOffline = false }
         historyTask?.cancel()
         historyTask = nil
         readingHistory = false
@@ -108,6 +111,7 @@ struct WorkspaceDestination: Hashable {
                     guard matches(fence), !Task.isCancelled else { return }
                     if !historyDirty {
                         history = result
+                        eligibleOffline = result.projections["cachePolicy"]?.string == "allowed"
                         previews = previews.filter { $0.value.generation == fence.connection.generation }
                         historyError = nil
                     }
@@ -145,9 +149,29 @@ struct WorkspaceDestination: Hashable {
 
     func allows(_ feature: DesktopContract.Feature) -> Bool { context?.availability(feature) == .available }
 
+    var usesOutbox: Bool { context?.durableComposer == true && eligibleOffline }
+    var canQueue: Bool {
+        usesOutbox && context?.outbox != nil
+    }
+
+    func enqueue(_ draft: String, presentation: Presentation) async -> Bool {
+        guard self.presentation == presentation, canQueue, let context,
+              let outbox = context.outbox, let session, !wireTrim(draft).isEmpty, !sending else { return false }
+        sending = true
+        defer { if self.presentation == presentation { sending = false } }
+        do {
+            _ = try await outbox.enqueue(session: session, text: draft, agent: agent, cacheAllowed: true)
+            await context.outboxChanged()
+            return self.presentation == presentation
+        } catch {
+            if self.presentation == presentation { notice = "Could not save the message. Your draft was kept." }
+            return false
+        }
+    }
+
     @discardableResult func send(_ draft: String, fence: Fence?) -> Bool {
         let text = wireTrim(draft)
-        guard let context, let session, let fence, matches(fence), !text.isEmpty, !sending,
+        guard !usesOutbox, let context, let session, let fence, matches(fence), !text.isEmpty, !sending,
               allows(.feature_legacy_composer) else { return false }
         sending = context.mutate(.method_agent, params: ["session_id": .string(session), "message": .string(text)],
                                  key: "send/" + session, window: self, fence: fence,

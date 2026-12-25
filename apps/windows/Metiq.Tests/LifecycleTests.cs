@@ -11,6 +11,24 @@ public sealed class LifecycleTests
     private static CancellationTokenSource Deadline() => new(TimeSpan.FromSeconds(10));
 
     [Fact]
+    public async Task OutboxLegacyComposerActuallyCallsAgent()
+    {
+        using var deadline = Deadline();
+        var fake = new FakeConnection { Legacy = true };
+        var desktop = new DesktopRegistry(p => new DaemonContext(p, (_, _) => Task.FromResult<IOperatorConnection>(fake)));
+        try
+        {
+            var context = desktop.Activate(Profile());
+            var window = new WorkspaceState();
+            window.Navigate(context, new(Route.Chat, "legacy"));
+            Assert.True(window.CanSend);
+            Assert.True(await window.SendAsync("online only", deadline.Token));
+            Assert.Equal("agent", fake.LastSend);
+        }
+        finally { await desktop.QuitAsync().WaitAsync(deadline.Token); }
+    }
+
+    [Fact]
     public async Task MultiDaemonLateReplyFence()
     {
         using var deadline = Deadline();
@@ -130,7 +148,9 @@ public sealed class LifecycleTests
         public Func<CancellationToken, Task<JsonElement>>? History;
         public ChannelReader<GatewayEvent> Events => events.Reader;
         public Task<string> Completion => completion.Task;
-        public bool Allows(string method) => true;
+        public bool Legacy;
+        public string? LastSend;
+        public bool Allows(string method) => !Legacy || method != "chat.submit";
         public bool SupportsEvent(string name) => true;
         public Task SubscribeAsync(string[] names, CancellationToken cancel)
         {
@@ -140,6 +160,7 @@ public sealed class LifecycleTests
         }
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
+            if (method == "agent" || method == "chat.submit") LastSend = method;
             if (method == "chat.history") return History!(cancel);
             if (method == "exec.approval.list")
             {

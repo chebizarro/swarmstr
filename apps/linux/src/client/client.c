@@ -32,7 +32,7 @@ struct _MetiqClient {
     MetiqVault *vault;
     gchar *url, *profile;
     json_t *metadata, *scopes, *caps, *commands, *hello, *override;
-    gchar *role;
+    gchar *role, *paired_device_id;
     gboolean create_device, redeeming, require_device_token;
     GHashTable *pending;
     gsize pending_bytes;
@@ -178,6 +178,7 @@ static void end_generation(MetiqClient *self, GError *error, gboolean notify)
     if (self->phase == CLOSED) return;
     guint64 generation = self->generation;
     self->phase = CLOSED;
+    g_clear_pointer(&self->paired_device_id, g_free);
     drop_source(&self->dial);
     drop_source(&self->watchdog);
     drop_source(&self->open_cancel);
@@ -329,13 +330,14 @@ MetiqClient *metiq_client_new(const MetiqClientOptions *opt, MetiqVault *vault, 
 typedef struct {
     guint64 generation;
     json_t *connect;
-    gchar *token;
+    gchar *token, *paired_device_id;
 } VaultJob;
 
 static void job_free(VaultJob *job)
 {
     json_decref(job->connect);
     wipe_free(job->token);
+    g_free(job->paired_device_id);
     g_free(job);
 }
 
@@ -371,6 +373,7 @@ static void vault_job(GTask *task, gpointer source, gpointer data, GCancellable 
         g_task_return_new_error(task, METIQ_ERROR, METIQ_ERROR_VAULT, "device key unavailable or signing failed");
         return;
     }
+    if (str(auth, "deviceToken")) job->paired_device_id = g_strdup(str(get(job->connect, "device"), "id"));
     gchar *encoded = encode_request("connect", "connect", job->connect, &error);
     g_clear_pointer(&job->connect, json_decref);
     if (encoded)
@@ -419,6 +422,7 @@ static void vault_result(GObject *source, GAsyncResult *result)
         fail(self, METIQ_ERROR_TRANSPORT, "socket closed before connect");
     else {
         self->phase = HELLO;
+        self->paired_device_id = g_steal_pointer(&job->paired_device_id);
         soup_websocket_connection_send_text(self->ws, encoded);
     }
     wipe_free(encoded);
@@ -827,6 +831,11 @@ gboolean metiq_client_is_current(MetiqClient *self, guint64 generation)
 {
     return self->phase == READY && self->generation == generation;
 }
+const char *metiq_client_paired_device_id(MetiqClient *self)
+{
+    return self->phase == READY ? self->paired_device_id : NULL;
+}
+
 const json_t *metiq_client_hello(MetiqClient *self)
 {
     return self->phase == READY ? self->hello : NULL;

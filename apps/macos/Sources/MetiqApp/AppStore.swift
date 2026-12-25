@@ -17,6 +17,8 @@ import MetiqKit
     private let connect: DaemonContext.Dial
     private let delay: DaemonContext.Delay
     private let defaults: UserDefaults?
+    private let cacheRoot: URL?
+    private(set) var offlineChoices: [UUID: Bool] = [:]
     private let monitor: NWPathMonitor?
     private var startup: Task<Void, Never>?
     private var credentialWork: Task<Void, Never>?
@@ -25,9 +27,10 @@ import MetiqKit
 
     init(profiles: DaemonProfiles, defaults: UserDefaults? = nil, monitorNetwork: Bool = false,
          delay: @escaping DaemonContext.Delay = { try await Task.sleep(for: $0) },
-         connect: DaemonContext.Dial? = nil) {
+         connect: DaemonContext.Dial? = nil, cacheRoot: URL? = nil) {
         service = profiles
         self.defaults = defaults
+        self.cacheRoot = cacheRoot
         self.delay = delay
         self.connect = connect ?? { try await profiles.connect($0) }
         monitor = monitorNetwork ? NWPathMonitor() : nil
@@ -49,6 +52,9 @@ import MetiqKit
                 let rows = try await service.store.list()
                 guard !quitting else { return }
                 profiles = rows
+                if let defaults {
+                    offlineChoices = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, DesktopStorageLifecycle.enabled(for: $0, defaults: defaults)) })
+                }
                 if profileID == nil, let saved = defaults?.string(forKey: Self.selectionKey),
                    let id = UUID(uuidString: saved) { activate(id) }
             } catch {
@@ -65,7 +71,7 @@ import MetiqKit
 
     @discardableResult func activate(_ id: UUID) -> DaemonContext? {
         guard !quitting, !pairing, let profile = profiles.first(where: { $0.id == id }) else { return nil }
-        let context = contexts[id] ?? DaemonContext(profile: profile, delay: delay, connect: connect)
+        let context = contexts[id] ?? DaemonContext(profile: profile, delay: delay, connect: connect, cache: lifecycle(profile))
         contexts[id] = context
         if profileID != id {
             profileID = id
@@ -76,7 +82,7 @@ import MetiqKit
         return context
     }
 
-    func pair(endpoint: String, transport: NativeProfile.Transport = .local, path: String, code: String, rePair: NativeProfile? = nil) {
+    func pair(endpoint: String, transport: NativeProfile.Transport = .local, path: String, code: String, rePair: NativeProfile? = nil, offlineStorage: Bool? = nil) {
         guard !quitting, !pairing else { return }
         guard transport == .local || transport == .wss else { return }
         let bootstrapPath = transport == .local ? path : ""
@@ -109,6 +115,11 @@ import MetiqKit
                 try await service.pair(profile, bootstrapPath: bootstrapPath, setupCode: code)
                 guard !quitting else { return }
                 pendingProfile = nil
+                if let offlineStorage, let defaults {
+                    if offlineStorage { DesktopStorageLifecycle.setChoice(true, for: profile, defaults: defaults) }
+                    else { try await (contexts[profile.id]?.cache ?? lifecycle(profile))?.disable() }
+                    offlineChoices[profile.id] = offlineStorage
+                }
                 if rePair == nil { profiles.append(profile) }
                 pairing = false
                 activate(profile.id)
@@ -118,6 +129,31 @@ import MetiqKit
                 if let needsOperator = error as? PairingNeedsOperator { pendingDevice = needsOperator.deviceID }
                 pairingNotice = errorText(error)
             }
+        }
+    }
+
+    private func lifecycle(_ profile: NativeProfile) -> DesktopStorageLifecycle? {
+        guard let cacheRoot, let defaults, let vault = service.vault(profile) as? any DesktopCacheVault else { return nil }
+        return DesktopStorageLifecycle(profile: profile, root: cacheRoot, defaults: defaults, vault: vault)
+    }
+
+    func setOfflineStorage(_ enabled: Bool, profile: NativeProfile) {
+        guard !quitting, !pairing, let defaults, let cache = contexts[profile.id]?.cache ?? lifecycle(profile) else { return }
+        let context = contexts[profile.id]
+        let reconnect = context?.phase == .connected || context?.phase == .reconnecting || context?.phase == .loading
+        let stopped = context?.stop()
+        pairing = true
+        offlineChoices[profile.id] = enabled
+        DesktopStorageLifecycle.setChoice(enabled, for: profile, defaults: defaults)
+        credentialWork = Task {
+            _ = await stopped?.value
+            defer { pairing = false }
+            do {
+                if !enabled { try await cache.disable() }
+            } catch {
+                pairingNotice = "Offline storage is disabled, but the cache purge could not be completed."
+            }
+            if reconnect, !quitting { context?.start() }
         }
     }
 
@@ -132,6 +168,7 @@ import MetiqKit
             defer { pairing = false }
             guard !quitting else { return }
             do {
+                try await context.cache?.purge()
                 try await vault.resetDevice(replace: replace)
                 pairingNotice = "Device credentials removed locally. Revoke the old device on the daemon. To reconnect, review trust and pair again."
             } catch {

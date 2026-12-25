@@ -23,6 +23,7 @@ public interface IOperatorConnection : IAsyncDisposable
     ManagementGrant? ManagementGrant => null;
     bool Allows(string method);
     bool SupportsEvent(string name);
+    string? PairedDeviceId => null;
     bool AllowsConnectionFeature(string feature) => false;
     Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel);
     Task SubscribeAsync(string[] events, CancellationToken cancel);
@@ -61,6 +62,7 @@ public sealed class Gateway : IOperatorConnection
 
     public ManagementGrant ManagementGrant { get; }
     public string Role { get; }
+    public string? PairedDeviceId { get; }
     private readonly string? serverVersion;
     public int Protocol { get; }
     public IReadOnlyList<string> Scopes { get; }
@@ -69,9 +71,10 @@ public sealed class Gateway : IOperatorConnection
     public ChannelReader<GatewayEvent> Events => events.Reader;
     public Task<string> Completion => completion.Task;
 
-    private Gateway(WebSocket socket, IDisposable? handler, JsonElement hello, int buffer)
+    private Gateway(WebSocket socket, IDisposable? handler, JsonElement hello, int buffer, string? pairedDeviceId)
     {
         this.socket = socket;
+        PairedDeviceId = pairedDeviceId;
         this.handler = handler;
         serverVersion = hello.At("server").String("version");
         Protocol = hello.GetProperty("protocol").GetInt32();
@@ -165,7 +168,7 @@ public sealed class Gateway : IOperatorConnection
                 hello.GetProperty("protocol").GetInt32() < min || hello.GetProperty("protocol").GetInt32() > max)
                 throw new GatewayException("protocol");
             if (hello.At("auth").String("role") != role) throw new GatewayException("auth");
-            return new Gateway(socket, handler, hello, buffer);
+            return new Gateway(socket, handler, hello, buffer, field == "deviceToken" ? identity.Id : null);
         }
         catch (Exception e) when (e is KeyNotFoundException or JsonException or InvalidOperationException or FormatException)
         { throw new GatewayException("protocol"); }

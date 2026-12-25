@@ -163,6 +163,17 @@ private actor RetryDial {
         return (app, context, window)
     }
 
+    @Test func OutboxLegacyComposerActuallyCallsAgent() async throws {
+        let client = try FakeConnection()
+        let (app, _, window) = try await makeStore(client)
+        window.navigate(.init(session: "legacy"))
+        #expect(!window.usesOutbox)
+        #expect(window.send("online only", fence: window.fence))
+        try await until { !window.sending }
+        #expect(await client.writes == ["agent"])
+        #expect(await app.shutdown().isEmpty)
+    }
+
     @Test func selectionFencesLateHistoryAndChatGeneration() async throws {
         let client = try FakeConnection()
         let (app, _, window) = try await makeStore(client)
