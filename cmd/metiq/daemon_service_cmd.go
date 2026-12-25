@@ -26,15 +26,16 @@ type daemonResult struct {
 }
 
 func runDaemon(args []string) error {
-	return runDaemonCommand(args, os.Stdout, os.Stderr, daemonservice.New)
+	return runDaemonCommand(args, os.Stdout, os.Stderr, daemonservice.New, daemonservice.NewUserTask)
 }
 
-func runDaemonCommand(args []string, out, diagnostics io.Writer, newBackend func(string) (daemonservice.Backend, error)) (err error) {
+func runDaemonCommand(args []string, out, diagnostics io.Writer, newBackend, newUserTask func(string) (daemonservice.Backend, error)) (err error) {
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
 	var pidFile, adminAddr, adminToken string
 	var spec daemonservice.Spec
-	var useService, asJSON bool
+	var useService, useTask, asJSON bool
+	fs.BoolVar(&useTask, "user-task", false, "use the Windows per-user scheduled task")
 	fs.BoolVar(&useService, "service", false, "use the OS service instead of the manual daemon")
 	fs.BoolVar(&asJSON, "json", jsonFlagDefault(), "emit one structured JSON result")
 	fs.BoolVar(&spec.ReconcileLegacy, "reconcile-legacy", false, "back up and replace a recognized stopped legacy systemd unit")
@@ -78,16 +79,13 @@ func runDaemonCommand(args []string, out, diagnostics io.Writer, newBackend func
 		op = "status-repair"
 	}
 	result.Operation = op
-	if op == "install" || op == "uninstall" {
-		useService = true
-	}
 	if useService {
 		result.Mode = "service"
 	}
 	// Parse known CLI flags following the verb too. Manual start/restart still
 	// forward metiqd options; -- explicitly ends CLI option parsing.
 	rest := sub[1:]
-	if (op == "start" || op == "restart") && !useService {
+	if (op == "start" || op == "restart") && !useService && !useTask {
 		n := 0
 		for n < len(rest) && rest[n] != "--" {
 			key, _, hasValue := strings.Cut(strings.TrimLeft(rest[n], "-"), "=")
@@ -114,10 +112,20 @@ func runDaemonCommand(args []string, out, diagnostics io.Writer, newBackend func
 		}
 		rest = fs.Args()
 	}
-	if useService {
+	if useTask {
+		result.Mode = "user-task"
+		if useService {
+			return errors.New("--service and --user-task are mutually exclusive")
+		}
+		if spec.Identity != "" || spec.StateHome != "" || spec.ReconcileLegacy {
+			return errors.New("SCM and systemd registration options do not apply to --user-task")
+		}
+		newBackend = newUserTask
+	} else if useService || op == "install" || op == "uninstall" {
+		useService = true
 		result.Mode = "service"
 	}
-	if useService {
+	if useService || useTask {
 		if len(rest) != 0 || pidFile != "" || adminAddr != "" || adminToken != "" {
 			return fmt.Errorf("service commands do not accept manual PID/admin options or forwarded daemon arguments")
 		}
@@ -142,7 +150,7 @@ func runDaemonCommand(args []string, out, diagnostics io.Writer, newBackend func
 		defer cancel()
 		switch op {
 		case "install":
-			if err := prepareServiceSpec(&spec, home); err != nil {
+			if err := prepareRegistrationSpec(&spec, home, useTask); err != nil {
 				return err
 			}
 			err = backend.Install(ctx, spec)
@@ -220,8 +228,8 @@ func runDaemonCommand(args []string, out, diagnostics io.Writer, newBackend func
 	return nil
 }
 
-func prepareServiceSpec(s *daemonservice.Spec, home string) error {
-	if runtime.GOOS == "windows" {
+func prepareRegistrationSpec(s *daemonservice.Spec, home string, userTask bool) error {
+	if runtime.GOOS == "windows" && !userTask {
 		if !filepath.IsAbs(s.StateHome) || !filepath.IsAbs(s.Bootstrap) {
 			return fmt.Errorf("Windows service registration requires an absolute --state-home and --bootstrap")
 		}

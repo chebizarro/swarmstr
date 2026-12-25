@@ -128,10 +128,12 @@ nssm start metiqd
 
 The [desktop plan](../plans/metiq-desktop-app-2026-12-24.md) calls for a per-user
 WinUI 3 MSIX with matching signed CLI and daemon helpers. Bundling does not
-start or register a daemon. The planned Windows user task (W2.4) runs as the
-current interactive user, without elevation, demand-start by default and with
-an optional logon trigger. It is not SCM and does not adopt manually created
-tasks. The app manages at most one local instance per OS user.
+start or register a daemon. `metiq daemon … --user-task --json` manages the
+Windows task for the current interactive user without elevation. It is
+demand-start by default, with an optional `install --autostart` logon trigger.
+It is not SCM and does not adopt manually created tasks. The worker refuses
+an elevated token; use a standard interactive account if Windows is configured
+without UAC token filtering. The app manages at most one local instance per OS user.
 
 For fresh local onboarding, the planned private handoff (W2.1) uses explicit
 inherited handles; setup credentials never go in arguments, environment or

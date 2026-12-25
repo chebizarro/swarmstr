@@ -5,6 +5,7 @@ go 1.25.10
 require (
 	fiatjaf.com/nostr v0.0.0-20260913065642-3a206607a952
 	git.sharegap.net/cascadia/cascadia-go v1.2.1
+	github.com/Microsoft/go-winio v0.6.1
 	github.com/anthropics/anthropic-sdk-go v1.27.1
 	github.com/aws/aws-sdk-go-v2 v1.43.0
 	github.com/aws/aws-sdk-go-v2/config v1.32.31
