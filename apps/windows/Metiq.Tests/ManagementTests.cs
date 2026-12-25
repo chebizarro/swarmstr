@@ -57,6 +57,16 @@ public sealed class ManagementTests
     }
 
     [Fact]
+    public void ArtifactDownloadRequiresMatchingIdentityAndSize()
+    {
+        using var valid = JsonDocument.Parse("""{"artifact":{"id":"selected","sizeBytes":1},"encoding":"base64","data":"/w=="}""");
+        Assert.Equal(new byte[] { 255 }, Management.ArtifactBytes(valid.RootElement, "selected"));
+        Assert.Throws<GatewayException>(() => Management.ArtifactBytes(valid.RootElement, "other"));
+        using var wrongSize = JsonDocument.Parse("""{"artifact":{"id":"selected","sizeBytes":2},"encoding":"base64","data":"/w=="}""");
+        Assert.Throws<GatewayException>(() => Management.ArtifactBytes(wrongSize.RootElement, "selected"));
+    }
+
+    [Fact]
     public void DoctorProjection()
     {
         using var reply = JsonDocument.Parse("""{"checks":[{"id":"relays","status":"warn","message":"No relays configured."}]}""");

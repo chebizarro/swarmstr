@@ -450,7 +450,7 @@ internal sealed class Shell
             if (managementPage?.Matches(context, route) != true)
             {
                 ClearManagement();
-                managementPage = new ManagementPage(context, route);
+                managementPage = new ManagementPage(context, route, Window);
                 management.Content = managementPage.Content;
                 managementPage.Start();
             }

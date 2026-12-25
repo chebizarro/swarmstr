@@ -22,6 +22,11 @@ internal sealed class ManagementPage : IDisposable
     private readonly Dictionary<ManagementOperation, Panel> panels = [];
     private readonly Button run = new() { Content = "Run now…", IsEnabled = false };
     private ContentDialog? confirmation;
+    private readonly Window window;
+    private readonly Button save = new() { Content = "Save artifact…", IsEnabled = false };
+    private readonly Button cancelSave = new() { Content = "Cancel download", Visibility = Visibility.Collapsed };
+    private readonly TextBlock saveStatus = Text("");
+    private CancellationTokenSource? download;
     private string? selected;
     private long cronRevision, healthRevision;
     private bool disposed;
@@ -35,9 +40,10 @@ internal sealed class ManagementPage : IDisposable
     private static IOperatorConnection? Ready(DaemonContext? owner) =>
         owner?.Status == "ready" ? owner.Connection : null;
 
-    internal ManagementPage(DaemonContext? context, Route route)
+    internal ManagementPage(DaemonContext? context, Route route, Window window)
     {
         this.context = context;
+        this.window = window;
         Route = route;
         Generation = context?.Generation ?? 0;
         connection = Ready(context);
@@ -55,6 +61,13 @@ internal sealed class ManagementPage : IDisposable
             case Route.Library:
                 Add(ManagementOperation.Artifacts, "Artifacts");
                 Add(ManagementOperation.Artifact, "Artifact details", false);
+                save.Click += async (_, _) => await SaveArtifactAsync();
+                cancelSave.Click += (_, _) => download?.Cancel();
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                actions.Children.Add(save);
+                actions.Children.Add(cancelSave);
+                Content.Children.Add(actions);
+                Content.Children.Add(saveStatus);
                 Add(ManagementOperation.Preview, "Text preview", false);
                 break;
             case Route.Overview:
@@ -141,7 +154,10 @@ internal sealed class ManagementPage : IDisposable
 
     private async Task SelectAsync(string id)
     {
+        download?.Cancel();
+        saveStatus.Text = "";
         selected = id;
+        UpdateSave();
         var op = Route == Route.Routines ? ManagementOperation.History : ManagementOperation.Artifact;
         panels[op].Rows.Children.Clear();
         panels[op].Root.Visibility = Visibility.Visible;
@@ -152,6 +168,63 @@ internal sealed class ManagementPage : IDisposable
         }
         UpdateRun();
         await LoadAsync(op);
+    }
+
+    private void UpdateSave()
+    {
+        save.IsEnabled = !disposed && download is null && selected is not null &&
+            Matches(context, Route) && Management.Availability(connection, ManagementOperation.Preview) == ManagementAvailability.Available;
+    }
+
+    private async Task SaveArtifactAsync()
+    {
+        if (!save.IsEnabled || selected is not { } artifact || connection is not { } owner) return;
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        download = operation;
+        bool Current() => !disposed && !operation.IsCancellationRequested && selected == artifact && Matches(context, Route);
+        cancelSave.Visibility = Visibility.Visible;
+        saveStatus.Text = "Downloading…";
+        UpdateSave();
+        string? staged = null;
+        try
+        {
+            var data = await Management.DownloadArtifactAsync(owner, artifact, operation.Token);
+            if (!Current()) return;
+            var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = "Artifact" };
+            picker.FileTypeChoices.Add("Artifact", new[] { ".bin" });
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(window));
+            var destination = await picker.PickSaveFileAsync();
+            if (destination is null || !Current()) return;
+            var path = destination.Path;
+            if (string.IsNullOrEmpty(path)) throw new IOException();
+            var temporary = Path.Combine(Path.GetDirectoryName(path)!, $".metiq-download-{Guid.NewGuid():N}");
+            await using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                staged = temporary; // Own the name only after CreateNew succeeds.
+                await file.WriteAsync(data, operation.Token);
+            }
+            if (!Current()) return;
+            File.Move(temporary, path, overwrite: true);
+            staged = null;
+            saveStatus.Text = "Artifact saved.";
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
+        catch (GatewayException e) { if (Current()) saveStatus.Text = Management.ErrorText(e); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        { if (Current()) saveStatus.Text = "Could not save the artifact."; }
+        finally
+        {
+            if (staged is not null)
+                try { File.Delete(staged); } catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                { if (!disposed) saveStatus.Text = "Could not remove the temporary download file."; }
+            download = null;
+            if (!disposed)
+            {
+                if (saveStatus.Text == "Downloading…") saveStatus.Text = "";
+                cancelSave.Visibility = Visibility.Collapsed;
+                UpdateSave();
+            }
+        }
     }
 
     private async Task LoadAsync(ManagementOperation operation)
