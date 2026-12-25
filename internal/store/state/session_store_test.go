@@ -319,6 +319,37 @@ func TestSessionStore_PutInitializesIdentityAndTimestamps(t *testing.T) {
 	}
 }
 
+func TestSessionStore_ChatOverridesRollbackAndReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	store, err := NewSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := SessionEntry{SessionID: "chat", ModelOverride: "default", ThinkingLevel: "medium", InputTokens: 23}
+	if err := store.Put("chat", before); err != nil {
+		t.Fatal(err)
+	}
+	denied, next := errors.New("forced journal failure"), "override"
+	store.journalFn = func(string, []byte) error { return denied }
+	if _, err := store.SetChatOverrides("chat", &next, nil); !errors.Is(err, denied) {
+		t.Fatalf("expected journal error, got %v", err)
+	}
+	if current, _ := store.Get("chat"); current.ModelOverride != before.ModelOverride {
+		t.Fatalf("failed write leaked into reads: %q", current.ModelOverride)
+	}
+	store.journalFn = defaultSessionStoreAppendJournal
+	if _, err := store.SetChatOverrides("chat", &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved, _ := reloaded.Get("chat"); saved.ModelOverride != next || saved.ThinkingLevel != before.ThinkingLevel || saved.InputTokens != before.InputTokens {
+		t.Fatalf("chat patch failed to preserve unrelated fields or replay: %+v", saved)
+	}
+}
+
 func TestSessionStore_PutRollbackOnPersistFailure(t *testing.T) {
 	ss, err := NewSessionStore(filepath.Join(t.TempDir(), "sessions.json"))
 	if err != nil {

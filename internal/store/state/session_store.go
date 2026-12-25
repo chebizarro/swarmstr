@@ -458,7 +458,10 @@ func (s *SessionStore) SetChatOverrides(key string, model, thinking *string) (Se
 		applied = cloneSessionEntry(*entry)
 		return nil
 	})
-	return applied, err
+	if err != nil {
+		return SessionEntry{}, err
+	}
+	return applied, nil
 }
 
 // SetArchived atomically updates durable catalog archive state without
