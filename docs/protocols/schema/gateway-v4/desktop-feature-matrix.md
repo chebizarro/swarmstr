@@ -22,16 +22,16 @@ must all be present, and server authorization always wins.
 | library | canvas-delete-refresh | canvas.get | canvas.deleted | operator: operator.read | online | planned | **blocked** |  |
 | library | canvas-read | canvas.get, canvas.list | canvas.update | operator: operator.read | online | unqualified | **blocked** |  |
 | diagnostics | capability-report | diagnostics.capabilities, events.list |  | operator: operator.read | online | unqualified | **blocked** |  |
-| connections | channels-control | channels.join, channels.leave, channels.logout, channels.start, channels.stop |  | operator: operator.admin | online | unqualified | **blocked** |  |
-| connections | channels-live-status | channels.status, events.subscribe | channels.status.changed | operator: operator.read | online | unqualified | **blocked** |  |
-| connections | channels-read | channels.list, channels.status |  | operator: operator.read | online | unqualified | **blocked** |  |
+| connections | channels-control | channels.join, channels.leave, channels.logout, channels.start, channels.stop |  | operator: operator.admin | online | unqualified | **blocked** | W7.2: current-tree live daemon lifecycle not verified. |
+| connections | channels-live-status | channels.status, events.subscribe | channels.status.changed | operator: operator.read | online | qualified | v0.1.0-alpha.11 | W7.2: TestLiveGatewayClientConformance with METIQ_CONNECTIONS_STATUS_LIVE=1 verifies logout, event delivery and paired reread. Version is the v4 compatibility floor; alpha.11 lacks the required event and remains ineligible. |
+| connections | channels-read | channels.list, channels.status |  | operator: operator.read | online | baseline | v0.1.0-alpha.11 | TestLiveGatewayClientConformance checks both reads with a paired operator. Prior build: W1.1 previous/wire.jsonl. |
 | overview | command-palette |  |  | local | local | local | — |  |
 | settings | credentials | config.desktopSetCredential, secrets.store.delete, secrets.store.list, secrets.store.set |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | overview | daemon-health | health, status | health, shutdown | operator: operator.read | online | unqualified | **blocked** |  |
 | settings | daemon-service |  |  | local | local | local | — |  |
 | overview | deep-links |  |  | local | local | local | — |  |
 | settings | deferred-restart | config.desktopPatch, gateway.restart.preflight, gateway.restart.request |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
-| connections | device-management | device.pair.approve, device.pair.list, device.pair.reject, device.pair.remove, device.pair.rename, device.token.revoke, device.token.rotate | device.pair.changed | operator: operator.pairing | online | unqualified | **blocked** |  |
+| connections | device-management | device.pair.approve, device.pair.list, device.pair.reject, device.pair.remove, device.pair.rename, device.token.revoke, device.token.rotate | device.pair.changed | operator: operator.pairing | online | unqualified | **blocked** | W7.2: live rename, rotate, revoke and remove captured; live device approve/reject lifecycle not verified. |
 | connections | device-pair-code | device.pair.code |  | operator: operator.admin | online | baseline | v0.1.0-alpha.11 |  |
 | chat | direct-messages | chat.send, sessions.send |  | operator: operator.write | online | unqualified | **blocked** |  |
 | diagnostics | doctor | diagnostics.doctor |  | operator | online | planned | **blocked** |  |
@@ -56,7 +56,7 @@ must all be present, and server authorization always wins.
 | library | memory-write | memory.put |  | operator | online | planned | **blocked** |  |
 | settings | model-actions | models.authLogout, models.probe |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
 | settings | model-catalog | models.authStatus, models.list |  | operator: operator.read | online | unqualified | **blocked** |  |
-| connections | node-management | node.pair.approve, node.pair.list, node.pair.reject, node.pair.remove, node.rename | node.pair.requested, node.pair.resolved | operator: operator.pairing | online | unqualified | **blocked** |  |
+| connections | node-management | node.pair.approve, node.pair.list, node.pair.reject, node.pair.remove, node.rename | node.pair.requested, node.pair.resolved | operator: operator.pairing | online | unqualified | **blocked** | W7.2: current-tree live node management not verified. Node removal revokes node credentials; no standalone node token RPC. |
 | connections | node-read | node.describe, node.list | node.presence | operator: operator.read | online | unqualified | **blocked** |  |
 | overview | notification-routing |  |  | local | local | local | — |  |
 | overview | operator-input | events.subscribe, operator.input.list, operator.input.resolve | operator.input.requested, operator.input.resolved | operator: operator.approvals, operator.read | online | unqualified | **blocked** |  |
@@ -76,7 +76,7 @@ must all be present, and server authorization always wins.
 | routines | routine-read | cron.get, cron.history, cron.list, cron.runs, cron.status | cron.result, cron.tick | operator: operator.read | online | unqualified | **blocked** |  |
 | routines | routine-run | cron.run | cron.result, cron.tick | operator: operator.admin | online | unqualified | **blocked** |  |
 | chat | saved-history | chat.history, sessions.list | sessions.changed | operator: operator.read | snapshot | unqualified | **blocked** |  |
-| connections | sender-pairing | channels.pairing.approve, channels.pairing.dismiss, channels.pairing.list | channel.pairing.requested, channel.pairing.resolved | operator: operator.pairing | online | unqualified | **blocked** |  |
+| connections | sender-pairing | channels.pairing.approve, channels.pairing.dismiss, channels.pairing.list | channel.pairing.requested, channel.pairing.resolved | operator: operator.pairing | online | unqualified | **blocked** | W7.2: current-tree live sender approval and dismissal not verified. |
 | chat | session-controls | agents.list, models.list, sessions.create, sessions.patch |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
 | workspace | session-files | sessions.files.list, sessions.files.get, sessions.files.preview, sessions.files.preview.release |  | operator: operator.read | online | unqualified | **blocked** |  |
 | workspace | session-files-reveal | sessions.files.reveal |  | operator: operator.admin | online | unqualified | **blocked** |  |
@@ -104,7 +104,7 @@ must all be present, and server authorization always wins.
 | settings | user-badge | users.self |  | operator: operator.read | online | unqualified | **blocked** |  |
 | settings | user-roles | users.list, users.setRole |  | operator: operator.admin, operator.read | online | unqualified | **blocked** | Discover the optional role-ceiling switch control.enforce_user_roles via config.desktopSchema. Scope ceilings are not tenant isolation. |
 | chat | wake-word | wake |  | operator: operator.write | online | unqualified | **blocked** |  |
-| connections | whatsapp-link | whatsappweb.auth_pair_code, whatsappweb.auth_qr, whatsappweb.auth_status, whatsappweb.logout |  | operator: operator.admin | online | unqualified | **blocked** | Rejection-only captures; requires a configured linked-device adapter. |
+| connections | whatsapp-link | whatsappweb.auth_pair_code, whatsappweb.auth_qr, whatsappweb.auth_status, whatsappweb.logout |  | operator: operator.admin | online | unqualified | **blocked** | W7.2: rejection-only captures; live QR and phone-code linking require a configured bridge and a phone. |
 | workspace | worktree-list | worktrees.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | workspace | worktree-manage | worktrees.branches, worktrees.create, worktrees.remove, worktrees.restore, worktrees.gc |  | operator: operator.admin, operator.write | online | unqualified | **blocked** |  |
 | workspace | worktree-review | worktrees.status, worktrees.diff |  | operator: operator.read | online | unqualified | **blocked** |  |

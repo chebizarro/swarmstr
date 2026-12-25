@@ -61,6 +61,33 @@ public sealed class DaemonContext
     public JsonElement Approvals { get; private set; }
     public string Status { get; private set; } = "disconnected";
     public event Action? Changed;
+    private readonly Dictionary<string, JsonElement> connectionRows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> connectionReadRevisions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> connectionErrors = new(StringComparer.Ordinal);
+    public JsonElement ConnectionSnapshot(string method) => connectionRows.GetValueOrDefault(method);
+    public string? ConnectionError(string method) => connectionErrors.GetValueOrDefault(method);
+
+    public async Task<JsonElement> ConnectionActionAsync(long origin, string feature, string method,
+        object parameters, bool confirmed, string? refresh, CancellationToken cancel)
+    {
+        if (origin != Generation || Status != "ready" || Connection is not { } connection ||
+            !ConnectionActions.CanDispatch(connection, feature, method, confirmed))
+            throw new GatewayException("unsupported");
+        try
+        {
+            var result = await connection.CallAsync(method, parameters, cancel);
+            if (origin != Generation || Connection != connection)
+                throw new GatewayException("closed");
+            return result;
+        }
+        finally
+        {
+            if (refresh is not null && origin == Generation && Connection == connection &&
+                ConnectionActions.CanRead(connection, refresh) && !stop.IsCancellationRequested)
+                await RefreshConnectionAsync(connection, refresh);
+        }
+    }
+
 
     public DaemonContext(NativeProfile profile, Func<NativeProfile, CancellationToken, Task<IOperatorConnection>> dial,
         Func<TimeSpan, CancellationToken, Task>? delay = null)
@@ -119,7 +146,7 @@ public sealed class DaemonContext
                 Generation++;
                 SetStatus("loading");
                 var events = new[] { "chat", "exec.approval.requested", "exec.approval.resolved" }
-                    .Where(connection.SupportsEvent).ToArray();
+                    .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Distinct().ToArray();
                 if (events.Length > 0) await connection.SubscribeAsync(events, stop.Token);
                 if (connection.Allows("sessions.list"))
                 {
@@ -130,13 +157,20 @@ public sealed class DaemonContext
                 if (connection.Allows("exec.approval.list") &&
                     events.Contains("exec.approval.requested") && events.Contains("exec.approval.resolved"))
                     await RefreshApprovals(connection);
+                foreach (var (method, _) in ConnectionActions.Reads)
+                    if (ConnectionActions.CanRead(connection, method)) await RefreshConnectionAsync(connection, method);
                 failures = 0;
                 SetStatus("ready");
                 while (await connection.Events.WaitToReadAsync(stop.Token))
                 {
                     bool dirty = false;
+                    var invalidated = new HashSet<string>();
                     while (connection.Events.TryRead(out var item))
+                    {
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
+                        if (ConnectionActions.InvalidatedRead(connection, item.Name) is { } method) invalidated.Add(method);
+                    }
+                    foreach (var method in invalidated) await RefreshConnectionAsync(connection, method);
                     if (dirty && connection.Allows("exec.approval.list")) await RefreshApprovals(connection);
                 }
                 var reason = await connection.Completion.WaitAsync(stop.Token);
@@ -156,6 +190,9 @@ public sealed class DaemonContext
                 Generation++;
                 Sessions = default;
                 Approvals = default;
+                connectionRows.Clear();
+                connectionReadRevisions.Clear();
+                connectionErrors.Clear();
                 Changed?.Invoke();
                 if (connection is not null)
                 {
@@ -174,6 +211,31 @@ public sealed class DaemonContext
             finally { backoff = null; }
         }
         if (stop.IsCancellationRequested) SetStatus("disconnected");
+    }
+
+    private async Task RefreshConnectionAsync(IOperatorConnection connection, string method)
+    {
+        if (!ConnectionActions.CanRead(connection, method)) return;
+        var origin = Generation;
+        var revision = connectionReadRevisions.GetValueOrDefault(method) + 1;
+        connectionReadRevisions[method] = revision;
+        bool Current() => origin == Generation && Connection == connection &&
+            connectionReadRevisions.GetValueOrDefault(method) == revision;
+        try
+        {
+            var result = await connection.CallAsync(method, new { }, stop.Token);
+            if (!Current()) return;
+            if (result.ValueKind != JsonValueKind.Object) throw new GatewayException("protocol");
+            connectionRows[method] = result;
+            connectionErrors.Remove(method);
+        }
+        catch (GatewayException error)
+        {
+            if (!Current()) return;
+            connectionRows.Remove(method);
+            connectionErrors[method] = error.IsPermissionDenial ? "Unavailable — permission denied" : "Could not refresh this view";
+        }
+        Changed?.Invoke();
     }
 
     private async Task RefreshApprovals(IOperatorConnection connection)

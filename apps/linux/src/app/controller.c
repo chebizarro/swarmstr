@@ -1,20 +1,25 @@
 #include "controller.h"
 #include "desktop-features.generated.h"
 
-typedef enum { SESSIONS, HISTORY, APPROVALS, QUESTIONS, STATUS, N_READS, SEND = N_READS, ABORT,
-               DECIDE, ANSWER, ISSUE } Operation;
+typedef enum { SESSIONS, HISTORY, APPROVALS, QUESTIONS, STATUS, CHANNELS, MEMBERSHIPS, SENDERS, DEVICES, NODES, N_READS, SEND = N_READS, ABORT,
+               DECIDE, ANSWER, ISSUE, CONNECTION_ACTION } Operation;
 
 static const char * const methods[] = {
     METIQ_DESKTOP_METHOD_sessions_list, METIQ_DESKTOP_METHOD_chat_history,
     METIQ_DESKTOP_METHOD_exec_approval_list, METIQ_DESKTOP_METHOD_question_list,
-    METIQ_DESKTOP_METHOD_diagnostics_capabilities, METIQ_DESKTOP_METHOD_agent,
+    METIQ_DESKTOP_METHOD_diagnostics_capabilities,
+    METIQ_DESKTOP_METHOD_channels_status, METIQ_DESKTOP_METHOD_channels_list,
+    METIQ_DESKTOP_METHOD_channels_pairing_list, METIQ_DESKTOP_METHOD_device_pair_list,
+    METIQ_DESKTOP_METHOD_node_pair_list, METIQ_DESKTOP_METHOD_agent,
     METIQ_DESKTOP_METHOD_chat_abort, METIQ_DESKTOP_METHOD_exec_approval_resolve,
     METIQ_DESKTOP_METHOD_question_resolve, METIQ_DESKTOP_METHOD_device_pair_code
 };
-static const AppChange changes[] = {APP_SESSIONS, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS};
+static const AppChange changes[] = {APP_SESSIONS, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_CONNECTIONS, APP_CONNECTIONS, APP_CONNECTIONS, APP_CONNECTIONS, APP_CONNECTIONS};
 static const char * const events[] = {
     "chat", "tool.start", "tool.progress", "tool.result", "tool.error", "sessions.changed",
-    "exec.approval.requested", "exec.approval.resolved", "question.requested", "question.resolved", NULL
+    "exec.approval.requested", "exec.approval.resolved", "question.requested", "question.resolved",
+    "channels.status.changed", "channel.pairing.requested", "channel.pairing.resolved",
+    "device.pair.changed", "node.pair.requested", "node.pair.resolved", NULL
 };
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
@@ -55,6 +60,9 @@ typedef struct {
     Operation op;
     gboolean reopen;
     json_t *bootstrap;
+    AppReply callback;
+    gpointer callback_data;
+    Operation refresh;
 } Ticket;
 
 static void read_model(AppController *, Operation);
@@ -94,6 +102,7 @@ static Ticket *ticket(AppController *c, Operation op)
 static void done(Ticket *t)
 {
     AppController *c = t->app;
+    if (t->callback) t->callback(NULL, NULL, t->callback_data);
     json_decref(t->bootstrap);
     g_free(t);
     c->pending--;
@@ -110,7 +119,7 @@ static gboolean current(AppController *c, AppFence f, gboolean selection)
 
 static gboolean selected_op(Operation op)
 {
-    return op != ISSUE;
+    return op != ISSUE && op != CONNECTION_ACTION && !(op >= CHANNELS && op <= NODES);
 }
 
 static void clear_selection(AppController *c)
@@ -230,7 +239,7 @@ gboolean app_controller_allows(AppController *c, const char *method)
     json_array_foreach(json_object_get(features, "methodDescriptors"), i, d) {
         const char *scope = app_string(d, "scope");
         if (!scope || g_strcmp0(app_string(d, "name"), method)) continue;
-        return !strcmp(scope, "dynamic") || app_contains(grants, scope) ||
+        return !strcmp(scope, "dynamic") || app_contains(grants, scope) || app_contains(grants, "operator.admin") ||
                (!strcmp(scope, "operator.read") && app_contains(grants, "operator.write"));
     }
     return FALSE;
@@ -315,7 +324,12 @@ static void wire_reply(json_t *reply, const GError *error, gpointer data)
         return;
     }
     json_t *payload = json_is_true(json_object_get(reply, "ok")) ? json_object_get(reply, "payload") : NULL;
-    if (op < N_READS) {
+    if (op == CONNECTION_ACTION) {
+        AppReply cb = t->callback;
+        t->callback = NULL;
+        cb(reply, error, t->callback_data);
+        if (t->refresh >= CHANNELS && t->refresh <= NODES) read_model(c, t->refresh);
+    } else if (op < N_READS) {
         Read *r = &c->reads[op];
         r->pending = FALSE;
         if (r->dirty) {
@@ -392,10 +406,89 @@ static void call(AppController *c, Operation op, json_t *params)
         metiq_client_call_async(c->client, c->fence.generation, methods[op], params, cancel, real_reply, t);
 }
 
+gboolean app_controller_connection_feature(AppController *c, const char *id)
+{
+    if (!c) return FALSE;
+    const json_t *auth = json_object_get(c->hello, "auth");
+    const json_t *scopes = json_object_get(auth, "scopes");
+    const json_t *advertised = json_object_get(json_object_get(c->hello, "features"), "events");
+    for (guint i = 0; i < G_N_ELEMENTS(metiq_desktop_features); i++) {
+        const MetiqDesktopFeatureRule *r = &metiq_desktop_features[i];
+        if (g_strcmp0(r->id, id)) continue;
+        if (g_strcmp0(r->route, "connections") || r->linux_exception || !r->minimum_daemon_build ||
+            g_strcmp0(r->grant_predicate, "operator") || g_strcmp0(app_string(auth, "role"), "operator"))
+            return FALSE;
+        if (g_strcmp0(r->minimum_daemon_build, METIQ_DESKTOP_PRIOR_BASELINE) &&
+            g_strcmp0(r->minimum_daemon_build, app_string(json_object_get(c->hello, "server"), "version"))) return FALSE;
+        for (guint j = 0; r->methods[j]; j++)
+            if (!app_controller_allows(c, r->methods[j])) return FALSE;
+        for (guint j = 0; r->events[j]; j++)
+            if (!app_contains(advertised, r->events[j])) return FALSE;
+        for (guint j = 0; r->all_scopes[j]; j++)
+            if (!app_contains(scopes, r->all_scopes[j]) && !app_contains(scopes, "operator.admin") &&
+                (g_strcmp0(r->all_scopes[j], "operator.read") || !app_contains(scopes, "operator.write"))) return FALSE;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static Operation connection_read(const char *method)
+{
+    for (Operation op = CHANNELS; op <= NODES; op++)
+        if (!g_strcmp0(method, methods[op])) return op;
+    return N_READS;
+}
+
+const json_t *app_controller_connection_snapshot(AppController *c, const char *method)
+{
+    Operation op = connection_read(method);
+    return c && op != N_READS ? c->reads[op].value : NULL;
+}
+
+gboolean app_connection_destructive(const char *method)
+{
+    const char *names[] = {"channels.stop", "channels.leave", "channels.logout", "channels.pairing.dismiss",
+        "whatsappweb.logout", "device.pair.reject", "device.pair.remove", "device.token.rotate",
+        "device.token.revoke", "node.pair.reject", "node.pair.remove", NULL};
+    for (guint i = 0; names[i]; i++)
+        if (!g_strcmp0(method, names[i])) return TRUE;
+    return FALSE;
+}
+
+gboolean app_controller_connection_action(AppController *c, AppFence origin, const char *feature,
+    const char *method, json_t *params, gboolean confirmed, const char *refresh, AppReply cb, gpointer data)
+{
+    if (!c || !cb || !current(c, origin, FALSE) || c->state != APP_READY ||
+        (app_connection_destructive(method) && !confirmed) || !app_controller_connection_feature(c, feature)) return FALSE;
+    gboolean allowed = FALSE;
+    for (guint i = 0; i < G_N_ELEMENTS(metiq_desktop_features); i++) {
+        const MetiqDesktopFeatureRule *rule = &metiq_desktop_features[i];
+        if (g_strcmp0(rule->id, feature)) continue;
+        for (guint j = 0; rule->methods[j]; j++)
+            allowed |= !g_strcmp0(rule->methods[j], method);
+        break;
+    }
+    if (!allowed) return FALSE;
+    Ticket *t = ticket(c, CONNECTION_ACTION);
+    t->callback = cb;
+    t->callback_data = data;
+    t->refresh = connection_read(refresh);
+    if (c->fake_call) c->fake_call(c->fake, c->fence.generation, method, params, c->connection, wire_reply, t);
+    else metiq_client_call_async(c->client, c->fence.generation, method, params, c->connection, real_reply, t);
+    return TRUE;
+}
+
+static gboolean can_read_connection(AppController *c, Operation op)
+{
+    const char *features[] = {"channels-read", "channels-read", "sender-pairing", "device-management", "node-management"};
+    return app_controller_connection_feature(c, features[op - CHANNELS]) ||
+        (op == CHANNELS && app_controller_connection_feature(c, "channels-live-status"));
+}
+
 static void read_model(AppController *c, Operation op)
 {
     if (c->state != APP_READY || !app_controller_allows(c, methods[op]) ||
-        (op == HISTORY && !c->session)) return;
+        (op == HISTORY && !c->session) || (op >= CHANNELS && op <= NODES && !can_read_connection(c, op))) return;
     Read *r = &c->reads[op];
     if (r->pending) { r->dirty = TRUE; return; }
     r->dirty = FALSE;
@@ -466,6 +559,11 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
     } else if (g_str_has_prefix(name, "exec.approval.")) invalidate(c, APPROVALS);
     else if (g_str_has_prefix(name, "question.")) invalidate(c, QUESTIONS);
     else if (!strcmp(name, "sessions.changed")) invalidate(c, SESSIONS);
+    else if (!strcmp(name, "channels.status.changed") && app_controller_connection_feature(c, "channels-live-status"))
+        invalidate(c, CHANNELS);
+    else if (g_str_has_prefix(name, "channel.pairing.")) invalidate(c, SENDERS);
+    else if (!strcmp(name, "device.pair.changed")) invalidate(c, DEVICES);
+    else if (g_str_has_prefix(name, "node.pair.")) invalidate(c, NODES);
 }
 
 static void drain(MetiqSubscription *sub, AppController *c)
@@ -487,6 +585,8 @@ static void load_views(AppController *c)
 {
     for (guint i = 0; i < STATUS; i++)
         if (!c->reads[i].pending && !c->reads[i].value) read_model(c, i);
+    for (Operation op = CHANNELS; op <= NODES; op++)
+        if (!c->reads[op].pending && !c->reads[op].value) read_model(c, op);
 }
 
 static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
@@ -514,7 +614,14 @@ static void start_subscription(AppController *c)
     const char *names[G_N_ELEMENTS(events)] = {0};
     guint n = 0;
     for (guint i = 0; events[i]; i++)
-        if (app_contains(available, events[i])) names[n++] = events[i];
+        if (app_contains(available, events[i])) {
+            const char *name = events[i];
+            const char *feature = !strcmp(name, "channels.status.changed") ? "channels-live-status" :
+                g_str_has_prefix(name, "channel.pairing.") ? "sender-pairing" :
+                !strcmp(name, "device.pair.changed") ? "device-management" :
+                g_str_has_prefix(name, "node.pair.") ? "node-management" : NULL;
+            if (!feature || app_controller_connection_feature(c, feature)) names[n++] = name;
+        }
     const json_t *advertised = json_object_get(json_object_get(c->hello, "features"), "methods");
     if (!app_contains(advertised, "events.subscribe") || !app_contains(available, "chat")) {
         state(c, APP_UNSUPPORTED, "Update the daemon to enable desktop chat");
@@ -717,6 +824,7 @@ void app_controller_select(AppController *c, const char *session)
     gboolean refresh_status = c->reads[STATUS].pending || c->reads[STATUS].value;
     clear_selection(c);
     for (guint i = 0; i < N_READS; i++) {
+        if (i >= CHANNELS) continue;
         if (i != SESSIONS) g_clear_pointer(&c->reads[i].value, json_decref);
         c->reads[i].pending = c->reads[i].dirty = FALSE;
     }

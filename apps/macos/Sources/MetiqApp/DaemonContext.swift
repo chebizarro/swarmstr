@@ -29,7 +29,7 @@ extension GatewayConnection: OperatorConnection {}
         let id: String
         let title: String
     }
-    enum Read: Hashable { case sessions, approvals, questions }
+    enum Read: Hashable { case sessions, approvals, questions, channels, memberships, senders, devices, nodes }
 
     let profile: NativeProfile
     private let connect: Dial
@@ -41,6 +41,7 @@ extension GatewayConnection: OperatorConnection {}
     private(set) var sessions: [Session] = []
     private(set) var approvals: [Approval] = []
     private(set) var questions: [QuestionRequest] = []
+    private(set) var connectionReads: [Read: JSONValue] = [:]
     private(set) var reading: Set<Read> = []
     private(set) var readErrors: [Read: String] = [:]
     @ObservationIgnored private var owner: (any OperatorConnection)?
@@ -112,7 +113,8 @@ extension GatewayConnection: OperatorConnection {}
                     try connection.grant.require(DesktopContract.Method.method_events_subscribe.rawValue)
                     let features: [DesktopContract.Feature] = [
                         .feature_sessions, .feature_history, .feature_legacy_composer,
-                        .feature_tool_activity, .feature_approvals_read, .feature_questions_read
+                        .feature_tool_activity, .feature_approvals_read, .feature_questions_read,
+                        .feature_channels_live_status, .feature_sender_pairing, .feature_device_management, .feature_node_management
                     ]
                     let names = Set(features.filter { FeatureAvailability($0, grant: connection.grant) == .available }
                         .flatMap { DesktopContract.features[$0]?.events ?? [] }.map(\.rawValue))
@@ -126,7 +128,7 @@ extension GatewayConnection: OperatorConnection {}
                     notice = nil
                     backoff = .milliseconds(250)
                     observedNetwork = networkRevision
-                    for read in [Read.sessions, .approvals, .questions] { refresh(read) }
+                    for read in [Read.sessions, .approvals, .questions, .channels, .memberships, .senders, .devices, .nodes] { refresh(read) }
                     windows.values.forEach { $0.value?.refreshHistory() }
                     for try await event in stream {
                         guard !Task.isCancelled, let fence, fence.owner == ObjectIdentifier(connection),
@@ -178,7 +180,7 @@ extension GatewayConnection: OperatorConnection {}
         grant = nil
         for task in work.values { task.cancel() }
         reading = []; dirty = []; readRevision = [:]; pendingWrites = []
-        sessions = []; approvals = []; questions = []; readErrors = [:]
+        sessions = []; approvals = []; questions = []; readErrors = [:]; connectionReads = [:]
         windows.values.forEach { $0.value?.connectionLost(interrupted: interrupted) }
     }
 
@@ -225,6 +227,11 @@ extension GatewayConnection: OperatorConnection {}
         case .sessions: feature = .feature_sessions
         case .approvals: feature = .feature_approvals_read
         case .questions: feature = .feature_questions_read
+        case .channels: feature = availability(.feature_channels_live_status) == .available ? .feature_channels_live_status : .feature_channels_read
+        case .memberships: feature = .feature_channels_read
+        case .senders: feature = .feature_sender_pairing
+        case .devices: feature = .feature_device_management
+        case .nodes: feature = .feature_node_management
         }
         guard availability(feature) == .available else { return }
         readRevision[read] = UUID()
@@ -274,11 +281,18 @@ extension GatewayConnection: OperatorConnection {}
             guard let rows = payload?["questions"]?.array else { throw GatewayFailure.protocolViolation }
             let result = unique(rows.compactMap(QuestionRequest.init))
             return { $0.questions = result }
+        case .channels, .memberships, .senders, .devices, .nodes:
+            guard let method = ConnectionsContract.reads[read],
+                  let payload = try await connection.call(method.rawValue, params: .object([:])),
+                  payload.object != nil else { throw GatewayFailure.protocolViolation }
+            return { $0.connectionReads[read] = payload }
         }
     }
 
     private func receive(_ event: GatewayEvent) {
-        switch DesktopContract.Event(rawValue: event.push.name) {
+        let name = DesktopContract.Event(rawValue: event.push.name)
+        if let read = ConnectionsContract.invalidatedRead(name) { refresh(read); return }
+        switch name {
         case .event_sessions_changed: refresh(.sessions)
         case .event_exec_approval_requested, .event_exec_approval_resolved: refresh(.approvals)
         case .event_question_requested, .event_question_resolved: refresh(.questions)
@@ -286,6 +300,20 @@ extension GatewayConnection: OperatorConnection {}
             windows.values.forEach { $0.value?.receive(event) }
         default: break
         }
+    }
+
+    func connectionAction(_ action: ConnectionsContract.Action, fence: Fence,
+                          confirmed: Bool) async throws -> JSONValue? {
+        guard self.fence == fence, let owner,
+              DesktopContract.features[action.feature]?.methods.contains(action.method) == true,
+              availability(action.feature) == .available else { throw GatewayFailure.unsupported }
+        try action.requireConfirmation(confirmed)
+        defer {
+            if self.fence == fence, let read = action.refresh { refresh(read) }
+        }
+        let result = try await owner.call(action.method.rawValue, params: .object(action.params))
+        guard self.fence == fence, !Task.isCancelled else { throw GatewayFailure.closed }
+        return result
     }
 
     func history(session: String, previous: ChatHistorySnapshot?, fence: Fence) async throws -> ChatHistorySnapshot {

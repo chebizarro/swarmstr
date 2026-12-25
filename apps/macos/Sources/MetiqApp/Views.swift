@@ -89,7 +89,7 @@ struct MainWindow: View {
                     } else {
                         Button("Connect") { context.start() }.disabled(store.pairing || store.quitting)
                     }
-                    SectionFeatures(route: .route_connections, context: context)
+                    ConnectionsSurface(context: context).id(context.fence)
                 }.formStyle(.grouped)
             case .route_tasks, .route_routines, .route_library, .route_capabilities, .route_settings, .route_workspace:
                 Form { SectionFeatures(route: workspace.destination.section, context: context) }.formStyle(.grouped)

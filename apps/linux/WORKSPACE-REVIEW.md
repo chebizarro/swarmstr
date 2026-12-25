@@ -49,3 +49,14 @@ for both contexts to drain on Quit, and emits a network-monitor event across
 transport reconnection. Existing controller tests are unchanged. The opt-in
 node, signer, remote transport, and later daemon feature pages are not
 qualified by this review.
+
+## W7.2 Connections (swarmstr-5v4ua.39)
+
+The page uses libadwaita preferences groups (boxed lists), action and
+entry rows, and AdwAlertDialog with Cancel and an explicit destructive
+response. Native widgets retain keyboard, theme, and AT-SPI behavior. GTK has
+no QR encoder: Debian's existing libqrencode dependency encodes locally;
+a GTK picture displays the raster with an accessible name, and a phone pairing
+code is available as a text alternative. No custom widget or web view is
+needed. Device tokens have rotate and revoke actions; node removal is the
+only node credential revocation RPC.

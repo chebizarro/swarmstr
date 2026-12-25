@@ -1,4 +1,5 @@
 #include "workspace.h"
+#include "surfaces/connections.h"
 #include "desktop-features.generated.h"
 #ifdef METIQ_HAVE_SIGNER
 #include "signer-panel.h"
@@ -10,6 +11,7 @@ struct WorkspaceWindow {
     json_t *profile;        /* context binding, borrowed */
     GtkBuilder *ui;
     GtkWindow *window;
+    GtkWidget *connections;
     GtkStringList *sessions;
     GtkSingleSelection *selection;
     gboolean follow_chat;
@@ -407,6 +409,10 @@ static void section_summary(WorkspaceWindow *w)
     if (!w->route || !strcmp(w->route, METIQ_DESKTOP_ROUTE_chat)) return;
     GtkStack *pages = GTK_STACK(UI(w, "workspace_pages"));
     GtkWidget *page = gtk_stack_get_child_by_name(pages, w->route);
+    if (!strcmp(w->route, METIQ_DESKTOP_ROUTE_connections)) {
+        connections_page_update(w->connections, controller(w), NULL);
+        return;
+    }
     GtkLabel *summary = g_object_get_data(G_OBJECT(page), "summary");
     AppController *c = controller(w);
     g_autoptr(GString) text = g_string_new(NULL);
@@ -482,6 +488,9 @@ static void make_sections(WorkspaceWindow *w)
 
         if (!strcmp(route, METIQ_DESKTOP_ROUTE_chat)) {
             gtk_stack_add_named(pages, UI(w, "chat_page"), route);
+        } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_connections)) {
+            w->connections = connections_page_new();
+            gtk_stack_add_named(pages, w->connections, route);
         } else {
             GtkWidget *scroll = gtk_scrolled_window_new();
             gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -967,7 +976,10 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
             question_rows(w, NULL);
         } else composer_state(w);
         section_summary(w);
-    } else if (which == APP_CHAT || which == APP_HISTORY) render_chat(w, which == APP_HISTORY, detail);
+        if (w->connections && g_strcmp0(w->route, METIQ_DESKTOP_ROUTE_connections))
+            connections_page_update(w->connections, c, NULL);
+    } else if (which == APP_CONNECTIONS && w->connections) connections_page_update(w->connections, c, detail);
+    else if (which == APP_CHAT || which == APP_HISTORY) render_chat(w, which == APP_HISTORY, detail);
     else if (which == APP_SESSIONS) render_sessions(w);
     else if (which == APP_APPROVALS) approval_rows(w, detail);
     else if (which == APP_QUESTIONS) question_rows(w, detail);

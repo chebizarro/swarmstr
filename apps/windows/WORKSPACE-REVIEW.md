@@ -21,3 +21,17 @@ Use a signed internal package and a disposable Windows desktop account on Window
 - Open windows on two profiles, include a valid system-trusted WSS endpoint, and verify active subscriptions through close/minimize, taskbar restore, profile switching and explicit Quit. Confirm the daemon stays alive and pending approvals are not modified. The automated WSS test verifies refusal of untrusted TLS; it does not qualify acceptance of a deployed certificate chain.
 
 The headless lifecycle tests exercise the workspace model, not WinUI rendering or Narrator. ARM64 package construction and interactive installation are separate checks. Hosted CI and x64 runtime results must be recorded separately from the ARM64 VM.
+
+## W7.2 Connections (swarmstr-5v4ua.39)
+
+WinUI headings, text boxes, buttons, an Image and a ContentDialog use native
+focus, high-contrast styling and automation. The destructive dialog defaults
+to Cancel. WinUI has no general QR encoder; use the MIT-licensed
+[QRCoder 1.7.0](https://github.com/Shane32/QRCoder/releases/tag/v1.7.0)
+(October 2025), whose PngByteQRCode renderer emits PNG bytes without invoking its transitive
+System.Drawing dependency or a native QR DLL. The native Image supplies the automation name; a pairing code
+is the accessible text alternative. ZXing.Net would also encode but brings
+scanning features this page does not need; hand rendering, extraction and an
+isolated web view add code or an engine without improving the result. Node
+removal is the only node credential revocation RPC; device tokens support
+rotate and revoke separately. No interactive Narrator or scan test was run.
