@@ -898,7 +898,7 @@ static void settings_event_during_edit(void)
     app_controller_free(c);
 }
 
-typedef struct { guint calls; gboolean deny; } ReviewPeer;
+typedef struct { guint calls, status_pages; gboolean deny; } ReviewPeer;
 
 static void review_changed(AppController *c G_GNUC_UNUSED, AppChange change G_GNUC_UNUSED,
                            const char *notice G_GNUC_UNUSED, gpointer data G_GNUC_UNUSED) {}
@@ -911,7 +911,12 @@ static void review_call(gpointer data, guint64 generation G_GNUC_UNUSED, const c
     const char *wire = NULL;
     if (peer->deny) wire = "{\"ok\":false,\"error\":{\"code\":\"INVALID_REQUEST\",\"details\":{\"code\":\"METHOD_SCOPE_REQUIRED\"}}}";
     else if (!strcmp(method, "worktrees.list")) wire = "{\"ok\":true,\"payload\":{\"worktrees\":[{\"id\":\"sample\",\"branch\":\"topic\",\"baseRef\":\"main\"}]}}";
-    else if (!strcmp(method, "worktrees.status")) wire = "{\"ok\":true,\"payload\":{\"branch\":\"topic\",\"files\":[]}}";
+    else if (!strcmp(method, "worktrees.status")) {
+        const char *cursor = json_string_value(json_object_get(params, "cursor"));
+        g_assert_cmpstr(cursor, ==, peer->status_pages++ ? "status-more" : NULL);
+        wire = cursor ? "{\"ok\":true,\"payload\":{\"branch\":\"topic\",\"files\":[{\"path\":\"second.txt\"}],\"truncated\":false}}" :
+            "{\"ok\":true,\"payload\":{\"branch\":\"topic\",\"files\":[{\"path\":\"first.txt\"}],\"cursor\":\"status-more\",\"truncated\":true}}";
+    }
     else if (!strcmp(method, "worktrees.diff")) wire = "{\"ok\":true,\"payload\":{\"files\":[{\"path\":\"demo.txt\",\"patch\":\"-old\\n+new\\n\"}],\"cursor\":\"more\"}}";
     else g_error("Unexpected method from review pane: %s", method);
     g_autoptr(json_t) envelope = json_loads(wire, 0, NULL);
@@ -1002,8 +1007,14 @@ static void ReviewPaneHasNoWriteAction(void)
     g_assert_null(settings_control(pane, GTK_TYPE_EDITABLE, NULL));
     GtkWidget *more = settings_control(pane, GTK_TYPE_BUTTON, "Load More Diff Files");
     g_assert_nonnull(more);
-    g_assert_true(settings_control(pane, GTK_TYPE_BUTTON, NULL) == more);
+    GtkWidget *more_status = settings_control(pane, GTK_TYPE_BUTTON, "Load More Status Files");
+    g_assert_nonnull(more_status);
     g_assert_cmpuint(peer.calls, ==, 3);
+    g_signal_emit_by_name(more_status, "clicked");
+    g_assert_cmpuint(peer.calls, ==, 4);
+    g_assert_cmpuint(peer.status_pages, ==, 2);
+    g_assert_null(settings_control(pane, GTK_TYPE_BUTTON, "Load More Status Files"));
+    g_assert_true(settings_control(pane, GTK_TYPE_BUTTON, NULL) == more);
     review_page_bind(page, NULL, 2, NULL, NULL);
     app_controller_quit(c);
     app_controller_free(c);

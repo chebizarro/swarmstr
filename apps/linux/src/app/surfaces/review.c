@@ -7,7 +7,7 @@
 #define TOUCHED METIQ_DESKTOP_FEATURE_session_touched_files
 
 typedef struct {
-    GtkWidget *root, *refresh, *notice, *receipt, *rows, *pane, *admin, *repo, *name, *base, *restore;
+    GtkWidget *root, *refresh, *notice, *receipt, *rows, *pane, *status_rows, *admin, *repo, *name, *base, *restore;
     AppController *controller;
     guint64 epoch, binding, revision;
     AppFence fence;
@@ -120,7 +120,7 @@ static void more_clicked(GtkButton *button, Page *p)
     g_autofree char *id = g_strdup(g_object_get_data(G_OBJECT(button), "id"));
     g_autofree char *cursor = g_strdup(g_object_get_data(G_OBJECT(button), "cursor"));
     gboolean status_page = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "status-page"));
-    gtk_box_remove(GTK_BOX(p->pane), GTK_WIDGET(button));
+    gtk_box_remove(GTK_BOX(gtk_widget_get_parent(GTK_WIDGET(button))), GTK_WIDGET(button));
     if (status_page) load_status(p, id, cursor);
     else load_diff(p, id, cursor);
 }
@@ -132,7 +132,7 @@ static void more_button(Page *p, const char *id, const char *cursor, const char 
     g_object_set_data_full(G_OBJECT(button), "cursor", g_strdup(cursor), g_free);
     g_object_set_data(G_OBJECT(button), "status-page", GINT_TO_POINTER(status_page));
     g_signal_connect(button, "clicked", G_CALLBACK(more_clicked), p);
-    gtk_box_append(GTK_BOX(p->pane), button);
+    gtk_box_append(GTK_BOX(status_page ? p->status_rows : p->pane), button);
 }
 
 static void diff_done(SurfaceStatus status, const json_t *out, gpointer data)
@@ -191,18 +191,18 @@ static void status_done(SurfaceStatus status, const json_t *out, gpointer data)
     if (!r->cursor) {
         g_autofree char *heading = g_strdup_printf("%s · Ahead %lld · Behind %lld", branch,
             (long long)json_integer_value(json_object_get(out, "ahead")), (long long)json_integer_value(json_object_get(out, "behind")));
-        gtk_box_append(GTK_BOX(p->pane), label(heading));
-        if (!json_array_size(files) && !next) gtk_box_append(GTK_BOX(p->pane), label("No uncommitted changes."));
+        gtk_box_append(GTK_BOX(p->status_rows), label(heading));
+        if (!json_array_size(files) && !next) gtk_box_append(GTK_BOX(p->status_rows), label("No uncommitted changes."));
     }
     size_t i; json_t *file;
     json_array_foreach(files, i, file) {
         const char *path = app_string(file, "path"), *index = app_string(file, "index"), *tree = app_string(file, "worktree");
         if (!path) continue;
         g_autofree char *text = g_strdup_printf("%s%s  %s", index ? index : "", tree ? tree : "", path);
-        gtk_box_append(GTK_BOX(p->pane), label(text));
+        gtk_box_append(GTK_BOX(p->status_rows), label(text));
     }
     if (next) more_button(p, r->id, next, "Load More Status Files", TRUE);
-    else {
+    if (!r->cursor) {
         gtk_box_append(GTK_BOX(p->pane), label("Unified Diff"));
         load_diff(p, r->id, NULL);
     }
@@ -237,7 +237,12 @@ static void select_row(GtkButton *button, Page *p)
     p->revision++;
     clear(p->pane);
     notice(p, "Loading…");
-    if (!p->changes) { load_status(p, id, NULL); return; }
+    if (!p->changes) {
+        p->status_rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        gtk_box_append(GTK_BOX(p->pane), p->status_rows);
+        load_status(p, id, NULL);
+        return;
+    }
     g_autoptr(json_t) params = json_pack("{s:s,s:s}", "sessionKey", p->session, "path", id);
     call(p, TOUCHED, request(p, METIQ_DESKTOP_METHOD_sessions_files_get, id, NULL, params), file_done);
 }
