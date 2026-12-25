@@ -119,6 +119,7 @@ internal sealed partial class Shell
             {
                 await using var peer = await context.OpenTalkConnection(run.Token);
                 if (!TalkRelay.Available(peer)) throw new GatewayException("unsupported");
+                await peer.CallAsync("talk.config", new { }, run.Token);
                 await peer.SubscribeAsync(TalkRelay.Events, run.Token);
                 var reply = await peer.CallAsync("talk.session.create",
                     new { mode = transcription ? "transcription" : "realtime" }, run.Token);

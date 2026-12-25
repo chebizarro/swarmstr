@@ -100,7 +100,7 @@ internal sealed class AudioEngine : ITalkAudio, IDisposable
     public unsafe void Play(byte[] pcm)
     {
         if (output is not { } format || playback is not { } node || pcm.Length == 0 ||
-            pcm.Length % (format.Channels * 2) != 0 || node.QueuedSampleCount + pcm.Length / (format.Channels * 2) > format.Rate * 2)
+            pcm.Length % (format.Channels * 2) != 0 || node.QueuedSampleCount + (ulong)pcm.Length / (format.Channels * 2) > format.Rate * 2)
             throw new GatewayException("audio-playback");
         var frame = new AudioFrame((uint)pcm.Length);
         try
