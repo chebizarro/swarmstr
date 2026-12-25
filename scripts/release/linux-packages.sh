@@ -112,7 +112,7 @@ if [[ $format == rpm ]]; then
       if [[ $pkg == metiq ]]; then
         printf '/usr/bin/metiq\n/usr/bin/metiqd\n'
       else
-        printf '/usr/bin/metiq-desktop\n/usr/share/applications/org.metiq.Desktop.desktop\n/usr/share/icons/hicolor/scalable/apps/org.metiq.Desktop.svg\n%%license /usr/share/doc/metiq-desktop/*-LICENSE\n'
+        printf '/usr/bin/metiq-desktop\n/usr/share/applications/org.metiq.Desktop.desktop\n/usr/share/icons/hicolor/scalable/apps/org.metiq.Desktop.svg\n/usr/libexec/metiq-wake/\n%%license /usr/share/doc/metiq-desktop/*-LICENSE\n'
       fi
     } > "$spec"
     rpmbuild -bb --define "_topdir $work/rpmbuild" --define "_rpmdir $work/rpmbuild/RPMS" \
