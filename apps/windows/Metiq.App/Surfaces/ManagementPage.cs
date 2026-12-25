@@ -107,7 +107,7 @@ internal sealed class ManagementPage : IDisposable
 
     internal void Start()
     {
-        if (Route == Route.Workspace) new WorkspacePage(Content, connection, lifetime.Token, () => !disposed && Matches(context, Route)).Start();
+        if (Route == Route.Workspace) new WorkspacePage(Content, connection, lifetime.Token, () => !disposed && Matches(context, Route), context?.Profile.Endpoint).Start();
         foreach (var (operation, panel) in panels)
             if (panel.Root.Visibility == Visibility.Visible) _ = LoadAsync(operation);
     }

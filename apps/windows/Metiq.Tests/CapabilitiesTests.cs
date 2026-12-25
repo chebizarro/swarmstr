@@ -44,6 +44,58 @@ public sealed class CapabilitiesTests
         Assert.Equal(1, full.Calls);
     }
 
+    [Fact]
+    public void ReviewPaneHasNoWriteAction() => Assert.Equal(
+        new[] { "worktrees.list", "worktrees.status", "worktrees.diff", "sessions.files.list", "sessions.files.get" },
+        Enum.GetValues<ReviewRead>().Select(WorkspaceReview.Method));
+
+    [Theory]
+    [InlineData(ReviewRead.List, "worktree-list")]
+    [InlineData(ReviewRead.Status, "worktree-review")]
+    [InlineData(ReviewRead.Diff, "worktree-review")]
+    [InlineData(ReviewRead.SessionFiles, "session-touched-files")]
+    [InlineData(ReviewRead.SessionFile, "session-touched-files")]
+    public async Task ReviewGate(ReviewRead read, string feature)
+    {
+        var rule = DesktopContract.Features[feature];
+        var grant = new ManagementGrant("v0.1.0-alpha.11.w99.10", "operator", rule.AllScopes, rule.Methods);
+        var missing = new Fixture(grant with { Methods = rule.Methods.Where(m => m != WorkspaceReview.Method(read)).ToArray() });
+        var unscoped = new Fixture(grant with { Scopes = [] });
+        var admitted = new Fixture(grant);
+        async Task<string> Error(Fixture f) => (await Assert.ThrowsAsync<GatewayException>(
+            () => WorkspaceReview.ReadAsync(f, read, new { }, CancellationToken.None))).Code;
+        Assert.Equal("unsupported", await Error(missing));
+        Assert.Equal("denied", await Error(unscoped));
+        Assert.Equal("denied", await Error(admitted));
+        Assert.Equal(0, missing.Calls);
+        Assert.Equal(0, unscoped.Calls);
+        Assert.Equal(1, admitted.Calls);
+    }
+
+    [Theory]
+    [InlineData(WorktreeAction.Create, "worktrees.create")]
+    [InlineData(WorktreeAction.Remove, "worktrees.remove")]
+    [InlineData(WorktreeAction.Restore, "worktrees.restore")]
+    [InlineData(WorktreeAction.GarbageCollect, "worktrees.gc")]
+    public async Task ManageRequiresConfirmationAndGrant(WorktreeAction action, string method)
+    {
+        var rule = DesktopContract.Features["worktree-manage"];
+        var grant = new ManagementGrant("v0.1.0-alpha.11.w99.10", "operator", rule.AllScopes, rule.Methods);
+        var missing = new Fixture(grant with { Methods = rule.Methods.Where(m => m != method).ToArray() });
+        var unscoped = new Fixture(grant with { Scopes = [] });
+        var admitted = new Fixture(grant);
+        async Task<string> Error(Fixture f, bool confirmed = true) => (await Assert.ThrowsAsync<GatewayException>(
+            () => WorkspaceReview.ManageAsync(f, action, new { }, confirmed, CancellationToken.None))).Code;
+        Assert.Equal("confirmation_required", await Error(admitted, false));
+        Assert.Equal(0, admitted.Calls);
+        Assert.Equal("unsupported", await Error(missing));
+        Assert.Equal("denied", await Error(unscoped));
+        Assert.Equal("denied", await Error(admitted));
+        Assert.Equal(0, missing.Calls);
+        Assert.Equal(0, unscoped.Calls);
+        Assert.Equal(1, admitted.Calls);
+    }
+
     private sealed class Fixture(ManagementGrant grant) : IOperatorConnection
     {
         public int Calls { get; private set; }
