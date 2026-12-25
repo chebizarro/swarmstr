@@ -73,16 +73,14 @@ func (c *desktopCapture) record(method string, params, payload json.RawMessage, 
 	if rejection != nil {
 		reply["error"] = rejection.Code
 	} else {
-		if method == "device.pair.code" || method == "device.token.rotate" || strings.HasPrefix(method, "setup.") {
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(payload, &fields); err != nil {
+		if strings.HasPrefix(method, "device.") || strings.HasPrefix(method, "node.") || strings.HasPrefix(method, "setup.") {
+			var fields any
+			dec := json.NewDecoder(bytes.NewReader(payload))
+			dec.UseNumber()
+			if err := dec.Decode(&fields); err != nil {
 				c.t.Fatal(err)
 			}
-			for _, key := range []string{"code", "token", "nsec"} {
-				if _, ok := fields[key]; ok {
-					fields[key] = json.RawMessage(`"<redacted fixture value>"`)
-				}
-			}
+			redactDesktopCredentials(fields)
 			raw, err := json.Marshal(fields)
 			if err != nil {
 				c.t.Fatal(err)
@@ -92,6 +90,33 @@ func (c *desktopCapture) record(method string, params, payload json.RawMessage, 
 		reply["payload"] = payload
 	}
 	c.step(reply)
+}
+
+// Node approval returns a token inside its node object, not at the top level.
+func redactDesktopCredentials(v any) {
+	switch v := v.(type) {
+	case map[string]any:
+		for key, value := range v {
+			switch key {
+			case "code", "token", "nsec":
+				v[key] = "<redacted fixture value>"
+			default:
+				redactDesktopCredentials(value)
+			}
+		}
+	case []any:
+		for _, value := range v {
+			redactDesktopCredentials(value)
+		}
+	}
+}
+
+func TestDesktopCaptureRedactsNestedCredentials(t *testing.T) {
+	capture := &desktopCapture{t: t, normalize: strings.NewReplacer()}
+	capture.record("node.pair.approve", json.RawMessage(`{"request_id":"fixture"}`), json.RawMessage(`{"node":{"token":"synthetic-secret","node_id":"fixture-node","created_at_ms":9007199254740993}}`), nil)
+	if raw := capture.data.String(); strings.Contains(raw, "synthetic-secret") || !strings.Contains(raw, "fixture-node") || !strings.Contains(raw, "9007199254740993") || !strings.Contains(raw, "redacted fixture value") {
+		t.Fatal("recorder did not preserve non-secret fields while scrubbing the nested token")
+	}
 }
 
 func (c *desktopCapture) event(name string, payload json.RawMessage) {

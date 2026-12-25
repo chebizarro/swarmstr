@@ -14,11 +14,13 @@ func TestDesktopRPCCaptures(t *testing.T) {
 			for _, fixture := range []struct {
 				file    string
 				anchors []string
+				pushes  []string
 			}{
-				{"wire.jsonl", []string{"agent", "chat.history", "sessions.patch", "tasks.create", "question.resolve", "plugins.uiDescriptors", "skills.upload.commit", "mcp.put", "device.token.rotate"}},
-				{"handlers.jsonl", []string{"setup.verify", "setup.activate", "artifacts.download", "environments.create", "plugins.uiDescriptors", "channels.pairing.approve", "channels.pairing.dismiss"}},
-				{"steering.jsonl", []string{"sessions.steerTarget", "sessions.steerActive", "chat.steerNow"}},
-				{"cron.jsonl", []string{"cron.history"}},
+				{"wire.jsonl", []string{"agent", "chat.history", "sessions.patch", "tasks.create", "question.resolve", "plugins.uiDescriptors", "skills.upload.commit", "mcp.put", "device.token.rotate"}, []string{"tool.start", "tool.progress", "tool.result", "tool.error"}},
+				{"handlers.jsonl", []string{"setup.verify", "setup.activate", "artifacts.download", "environments.create", "plugins.uiDescriptors", "channels.pairing.approve", "channels.pairing.dismiss"}, nil},
+				{"steering.jsonl", []string{"sessions.steerTarget", "sessions.steerActive", "chat.steerNow"}, nil},
+				{"cron.jsonl", []string{"cron.history"}, nil},
+				{"management.jsonl", []string{"channels.start", "channels.stop", "channels.logout", "channels.join", "channels.leave", "node.pair.request", "node.pair.approve", "node.pair.reject", "node.describe", "node.pair.remove", "device.pair.approve", "device.pair.reject", "cron.run", "plugins.install", "plugins.inspect", "plugins.uninstall", "operator.input.resolve"}, []string{"operator.input.requested", "operator.input.resolved", "thinking.delta"}},
 			} {
 				t.Run(fixture.file, func(t *testing.T) {
 					path := filepath.Join("../../../../docs/protocols/schema/gateway-v4/traces/desktop-w1.1", version, fixture.file)
@@ -32,6 +34,7 @@ func TestDesktopRPCCaptures(t *testing.T) {
 					}
 					seen := make(map[string]bool)
 					success := make(map[string]bool)
+					pushed := make(map[string]bool)
 					var request traceStep
 					for _, step := range server[1] {
 						switch step.Op {
@@ -52,12 +55,18 @@ func TestDesktopRPCCaptures(t *testing.T) {
 							if step.Event == "" || len(step.Payload) == 0 {
 								t.Fatal("malformed event capture")
 							}
+							pushed[step.Event] = true
 						default:
 							t.Fatalf("unexpected capture operation %q", step.Op)
 						}
 					}
 					if request.ID != "" {
 						t.Fatalf("unanswered request: %s", request.ID)
+					}
+					for _, event := range fixture.pushes {
+						if !pushed[event] {
+							t.Errorf("missing push for %s", event)
+						}
 					}
 					for _, method := range fixture.anchors {
 						if !success[method] {
