@@ -27,7 +27,8 @@ static const char * const events[] = {
 };
 static const char * const surface_event_features[] = {
     METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_FEATURE_daemon_health, METIQ_DESKTOP_FEATURE_typed_settings_read,
-    METIQ_DESKTOP_FEATURE_tool_activity, METIQ_DESKTOP_FEATURE_reasoning, NULL
+    METIQ_DESKTOP_FEATURE_tool_activity, METIQ_DESKTOP_FEATURE_reasoning,
+    METIQ_DESKTOP_FEATURE_plugin_approvals, METIQ_DESKTOP_FEATURE_operator_input, NULL
 };
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
@@ -1164,6 +1165,9 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
         change(c, APP_CHAT, NULL);
     } else if (g_str_has_prefix(name, "exec.approval.")) invalidate(c, APPROVALS);
     else if (g_str_has_prefix(name, "question.")) invalidate(c, QUESTIONS);
+    else if (!strcmp(name, METIQ_DESKTOP_EVENT_plugin_approval_requested) || !strcmp(name, METIQ_DESKTOP_EVENT_plugin_approval_resolved) ||
+             !strcmp(name, METIQ_DESKTOP_EVENT_operator_input_requested) || !strcmp(name, METIQ_DESKTOP_EVENT_operator_input_resolved))
+        change(c, APP_INBOX_CHANGED, NULL);
     else if (!strcmp(name, "sessions.changed")) { invalidate(c, SESSIONS); invalidate(c, HISTORY); }
     else if (!strcmp(name, "channels.status.changed") && app_controller_connection_feature(c, "channels-live-status"))
         invalidate(c, CHANNELS);
@@ -1228,7 +1232,7 @@ static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
 static void start_subscription(AppController *c)
 {
     const json_t *available = json_object_get(json_object_get(c->hello, "features"), "events");
-    const char *names[G_N_ELEMENTS(events) + 10] = {0};
+    const char *names[G_N_ELEMENTS(events) + 14] = {0};
     guint n = 0;
     for (guint i = 0; events[i]; i++)
         if (app_contains(available, events[i])) {
@@ -1608,6 +1612,13 @@ void app_controller_network_changed(AppController *c)
 const char *app_controller_session(AppController *c) { return c->session; }
 const json_t *app_controller_tools(AppController *c) { return c ? c->tools : NULL; }
 const char *app_controller_reasoning(AppController *c) { return c ? c->reasoning : NULL; }
+const char *app_controller_steering_run(AppController *c)
+{
+    if (!c || c->state != APP_READY || !c->session) return NULL;
+    if (c->preview.run && !c->preview.terminal) return c->preview.run;
+    const char *run = app_string(json_object_get(c->history.latest, "inFlightRun"), "runId");
+    return run && !g_queue_find_custom(&c->terminal_runs, run, (GCompareFunc)g_strcmp0) ? run : NULL;
+}
 const char *app_controller_run_status(AppController *c) { return c->run_status; }
 gboolean app_controller_busy(AppController *c)
 {

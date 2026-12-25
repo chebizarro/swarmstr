@@ -8,7 +8,7 @@ service_test = executable('metiq-service-controller-test', '../../tests/service-
   include_directories: include_directories('.'), dependencies: [client_dep])
 test('Desktop local service controller', service_test)
 vte = dependency('vte-2.91-gtk4')
-workspace_sources = service_sources + files('onboarding.c', 'workspace.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/capabilities.c', 'surfaces/tenancy.c') + management_sources + settings_sources
+workspace_sources = service_sources + files('onboarding.c', 'workspace.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/capabilities.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + management_sources + settings_sources
 qrencode = dependency('libqrencode')
 # Upstream sqlcipher.pc reports the SQLite baseline, not the cipher release.
 sqlcipher = dependency('sqlcipher', method: 'pkg-config', required: false, allow_fallback: false)

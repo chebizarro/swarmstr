@@ -6,6 +6,7 @@
 #include "surfaces/management.h"
 #include "surfaces/settings.h"
 #include "surfaces/tenancy.h"
+#include "surfaces/inbox-extras.h"
 #include "surfaces/workspace.h"
 #include "webview-host.h"
 #include "desktop-features.generated.h"
@@ -23,7 +24,7 @@ struct WorkspaceWindow {
     GtkStringList *sessions, *timeline;
     guint64 timeline_epoch;
     GtkSingleSelection *selection;
-    gboolean follow_chat;
+    gboolean follow_chat, steering;
     const char *route;
     char *session, *session_agent;
     guint64 epoch;
@@ -143,12 +144,312 @@ static void composer_state(WorkspaceWindow *w)
     const char *text = gtk_editable_get_text(GTK_EDITABLE(UI(w, "message")));
     g_autofree char *trimmed = g_strdup(text);
     gtk_widget_set_visible(UI(w, "composer"), session);
-    gtk_widget_set_sensitive(UI(w, "message"), can_send);
-    set_action(w, "send", can_send && (durable || !busy) && *g_strstrip(trimmed));
+    gboolean can_steer = ready && session && app_controller_steering_run(c) && allows(w, METIQ_DESKTOP_FEATURE_targeted_steering);
+    gboolean can_attach = ready && session && !busy && (!explicit_agent || w->session_agent) && allows(w, METIQ_DESKTOP_FEATURE_attachments);
+    gtk_widget_set_visible(UI(w, "attach"), ready && allows(w, METIQ_DESKTOP_FEATURE_attachments));
+    set_action(w, "attach", can_attach && !w->steering && *g_strstrip(trimmed));
+    gtk_widget_set_visible(UI(w, "steer"), can_steer);
+    gtk_widget_set_sensitive(UI(w, "message"), can_send || can_steer);
+    gboolean controls = ready && session && allows(w, METIQ_DESKTOP_FEATURE_session_controls);
+    gtk_widget_set_visible(UI(w, "chat_controls"), controls);
+    set_action(w, "chat-controls", controls && !w->steering);
+    set_action(w, "steer", can_steer && !w->steering && strlen(text) <= 16384 && *g_strstrip(trimmed));
+    set_action(w, "send", can_send && !w->steering && (durable || !busy) && *g_strstrip(trimmed));
     gtk_widget_set_visible(UI(w, "stop"), can_stop && busy && !g_strcmp0(w->route, METIQ_DESKTOP_ROUTE_chat));
     set_action(w, "stop", can_stop && busy);
     set_action(w, "new", ready && (explicit_agent || allows(w, METIQ_DESKTOP_FEATURE_legacy_composer)));
     set_action(w, "refresh-outbox", ready && app_controller_uses_outbox(c));
+}
+
+typedef struct {
+    GWeakRef window;
+    AppFence fence;
+    guint64 epoch;
+    char *session, *run, *draft, *text, *key, *agent;
+    guint formats;
+    gsize limit, cap;
+} DraftRequest;
+
+static void draft_done(DraftRequest *r, WorkspaceWindow *w, const char *notice, gboolean accepted)
+{
+    if (w) {
+        w->steering = FALSE;
+        if (w->epoch == r->epoch && same_connection(w, r->fence)) {
+            GtkEditable *entry = GTK_EDITABLE(UI(w, "message"));
+            if (accepted && !strcmp(gtk_editable_get_text(entry), r->draft)) gtk_editable_set_text(entry, "");
+            toast(w, notice);
+        }
+        composer_state(w);
+    }
+    g_weak_ref_clear(&r->window);
+    g_free(r->session); g_free(r->run); g_free(r->draft); g_free(r->text); g_free(r->key); g_free(r->agent);
+    g_free(r);
+}
+
+static WorkspaceWindow *draft_window(GObject *window)
+{
+    return window ? g_object_get_data(window, "metiq-workspace") : NULL;
+}
+
+static const MetiqDesktopFeatureRule *steering_feature(void)
+{
+    return app_surface_feature(METIQ_DESKTOP_FEATURE_targeted_steering);
+}
+
+static void steering_result(SurfaceStatus status, const json_t *reply, gpointer data)
+{
+    DraftRequest *r = data;
+    g_autoptr(GObject) window = g_weak_ref_get(&r->window);
+    gboolean matched = status == SURFACE_OK && !g_strcmp0(app_string(reply, "runId"), r->run) &&
+                        !g_strcmp0(app_string(reply, "inputId"), r->key);
+    const char *reason = app_string(reply, "reason"), *state = app_string(reply, "status");
+    gboolean finished = matched && !g_strcmp0(state, "rejected") &&
+        (!g_strcmp0(reason, "stale_run") || !g_strcmp0(reason, "target_ended"));
+    gboolean accepted = matched && !g_strcmp0(state, "accepted") && json_is_true(json_object_get(reply, "receiptPersisted"));
+    draft_done(r, draft_window(window), finished ? "Run already finished" : accepted ?
+        "Steering queued for this run" : "Steering was not confirmed. The draft was kept.", accepted);
+}
+
+static void steering_target(SurfaceStatus status, const json_t *reply, gpointer data)
+{
+    DraftRequest *r = data;
+    g_autoptr(GObject) window = g_weak_ref_get(&r->window);
+    WorkspaceWindow *w = draft_window(window);
+    if (!w || w->epoch != r->epoch || !same_connection(w, r->fence) || status != SURFACE_OK) {
+        draft_done(r, w, "Steering is unavailable. The draft was kept.", FALSE); return;
+    }
+    const json_t *target = json_object_get(reply, "target");
+    const char *physical = app_string(target, "sessionId");
+    if (g_strcmp0(app_string(target, "runId"), r->run) || !physical || !*physical) {
+        draft_done(r, w, "Run already finished", FALSE); return;
+    }
+    g_autoptr(json_t) args = json_pack("{s:s,s:s,s:s,s:s,s:s}", "sessionKey", r->session, "sessionId", physical,
+                                     "runId", r->run, "idempotencyKey", r->key, "message", r->text);
+    app_surface_call(controller(w), steering_feature(), METIQ_DESKTOP_METHOD_sessions_steerActive, args, steering_result, r);
+}
+
+static void steering_profile(SurfaceStatus status, const json_t *reply G_GNUC_UNUSED, gpointer data)
+{
+    DraftRequest *r = data;
+    g_autoptr(GObject) window = g_weak_ref_get(&r->window);
+    WorkspaceWindow *w = draft_window(window);
+    if (!w || w->epoch != r->epoch || !same_connection(w, r->fence) || status != SURFACE_OK) {
+        draft_done(r, w, "Steering is unavailable. The draft was kept.", FALSE); return;
+    }
+    g_autoptr(json_t) args = json_pack("{s:s}", "sessionKey", r->session);
+    app_surface_call(controller(w), steering_feature(), METIQ_DESKTOP_METHOD_sessions_steerTarget, args, steering_target, r);
+}
+
+static void steer_run(WorkspaceWindow *w)
+{
+    const char *run = app_controller_steering_run(controller(w));
+    const char *draft = gtk_editable_get_text(GTK_EDITABLE(UI(w, "message")));
+    g_autofree char *text = g_strdup(draft);
+    if (!run || !w->session || w->steering || !allows(w, METIQ_DESKTOP_FEATURE_targeted_steering) ||
+        !*g_strstrip(text) || strlen(text) > 16384) return;
+    DraftRequest *r = g_new0(DraftRequest, 1);
+    g_weak_ref_init(&r->window, w->window);
+    r->fence = window_fence(w); r->epoch = w->epoch;
+    r->session = g_strdup(w->session); r->run = g_strdup(run);
+    r->draft = g_strdup(draft); r->text = g_steal_pointer(&text); r->key = g_uuid_string_random();
+    w->steering = TRUE;
+    composer_state(w);
+    g_autoptr(json_t) args = json_object();
+    app_surface_call(controller(w), steering_feature(), METIQ_DESKTOP_METHOD_users_self, args, steering_profile, r);
+}
+
+static const MetiqDesktopFeatureRule *attachment_feature(void)
+{
+    return app_surface_feature(METIQ_DESKTOP_FEATURE_attachments);
+}
+
+static gboolean draft_current(WorkspaceWindow *w, DraftRequest *r)
+{
+    return w && w->epoch == r->epoch && same_connection(w, r->fence);
+}
+
+static void attachment_sent(SurfaceStatus status, const json_t *reply, gpointer data)
+{
+    DraftRequest *r = data;
+    g_autoptr(GObject) window = g_weak_ref_get(&r->window);
+    gboolean accepted = status == SURFACE_OK && !g_strcmp0(app_string(reply, "status"), "accepted") && app_string(reply, "run_id");
+    draft_done(r, draft_window(window), accepted ? NULL : "Attachment not confirmed. The draft was kept.", accepted);
+}
+
+static void read_attachment(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    DraftRequest *r = data;
+    GFile *file = source;
+    g_autoptr(GError) error = NULL;
+    if (!g_file_is_native(file) || g_file_query_file_type(file, G_FILE_QUERY_INFO_NONE, cancel) != G_FILE_TYPE_REGULAR) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Not a local regular file"); return;
+    }
+    g_autoptr(GFileInputStream) stream = g_file_read(file, cancel, &error);
+    g_autofree guchar *bytes = g_malloc(r->limit + 1);
+    gsize length = 0;
+    if (!stream || !g_input_stream_read_all(G_INPUT_STREAM(stream), bytes, r->limit + 1, &length, cancel, &error)) {
+        g_task_return_error(task, g_steal_pointer(&error)); return;
+    }
+    const char *type = NULL;
+    if (length >= 8 && !memcmp(bytes, "\211PNG\r\n\032\n", 8) && (r->formats & 1)) type = "image/png";
+    if (length >= 3 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255 && (r->formats & 2)) type = "image/jpeg";
+    if (!type || length > r->limit) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Invalid attachment type or size"); return;
+    }
+    g_autofree char *base64 = g_base64_encode(bytes, length);
+    g_task_return_pointer(task, json_pack("[{s:s,s:s,s:s}]", "type", "image", "mime_type", type, "base64", base64),
+                          (GDestroyNotify)json_decref);
+}
+
+static void attachment_read(GObject *file G_GNUC_UNUSED, GAsyncResult *result, gpointer data)
+{
+    DraftRequest *r = data;
+    g_autoptr(GObject) window = g_weak_ref_get(&r->window);
+    WorkspaceWindow *w = draft_window(window);
+    g_autoptr(json_t) attachments = g_task_propagate_pointer(G_TASK(result), NULL);
+    if (!draft_current(w, r) || !attachments || app_controller_busy(controller(w))) {
+        draft_done(r, w, "Use a PNG or JPEG within the daemon’s limits. The draft was kept.", FALSE); return;
+    }
+    g_autoptr(json_t) args = json_pack("{s:s,s:s,s:b,s:O}", "session_id", r->session, "message", r->text,
+                                      "deliver", 0, "attachments", attachments);
+    if (r->agent) json_object_set_new(args, "agent_id", json_string(r->agent));
+    if (json_dumpb(args, NULL, 0, JSON_COMPACT | JSON_ENSURE_ASCII) >= r->cap - 512) {
+        draft_done(r, w, "The attachment exceeds the gateway frame limit.", FALSE); return;
+    }
+    app_surface_call(controller(w), attachment_feature(), METIQ_DESKTOP_METHOD_agent, args, attachment_sent, r);
+}
+
+static void attachment_picked(GObject *dialog, GAsyncResult *result, gpointer data)
+{
+    DraftRequest *r = data;
+    g_autoptr(GObject) window = g_weak_ref_get(&r->window);
+    WorkspaceWindow *w = draft_window(window);
+    g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(dialog), result, NULL);
+    if (!file || !draft_current(w, r)) { draft_done(r, w, NULL, FALSE); return; }
+    g_autoptr(GTask) task = g_task_new(file, NULL, attachment_read, r);
+    g_task_set_task_data(task, r, NULL);
+    g_task_run_in_thread(task, read_attachment);
+}
+
+static void attachment_policy(SurfaceStatus status, const json_t *reply, gpointer data)
+{
+    DraftRequest *r = data;
+    g_autoptr(GObject) window = g_weak_ref_get(&r->window);
+    WorkspaceWindow *w = draft_window(window);
+    const json_t *policy = json_object_get(reply, "agentAttachments");
+    const json_t *types = json_object_get(policy, "mimeTypes");
+    json_int_t bytes = json_integer_value(json_object_get(policy, "maxBytes"));
+    if (!draft_current(w, r) || status != SURFACE_OK || !json_is_true(json_object_get(policy, "inlineOnly")) || bytes <= 0) {
+        draft_done(r, w, "Attachments are unavailable on this daemon.", FALSE); return;
+    }
+    json_int_t cap = json_integer_value(json_object_get(json_object_get(app_controller_hello(controller(w)), "policy"), "maxPayload"));
+    r->formats = (app_contains(types, "image/png") ? 1 : 0) | (app_contains(types, "image/jpeg") ? 2 : 0);
+    if (cap <= 1024 || !r->formats) { draft_done(r, w, "Attachments are unavailable on this daemon.", FALSE); return; }
+    r->cap = MIN(cap, 16 << 20);
+    r->limit = MIN(bytes, r->cap - 1024);
+    g_autoptr(GtkFileFilter) filter = gtk_file_filter_new();
+    if (r->formats & 1) gtk_file_filter_add_mime_type(filter, "image/png");
+    if (r->formats & 2) gtk_file_filter_add_mime_type(filter, "image/jpeg");
+    g_autoptr(GListStore) filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+    g_list_store_append(filters, filter);
+    g_autoptr(GtkFileDialog) dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
+    gtk_file_dialog_set_accept_label(dialog, "Attach and Send");
+    gtk_file_dialog_open(dialog, w->window, NULL, attachment_picked, r);
+}
+
+static void attach_and_send(WorkspaceWindow *w)
+{
+    const char *draft = gtk_editable_get_text(GTK_EDITABLE(UI(w, "message")));
+    g_autofree char *text = g_strdup(draft);
+    if (!w->session || w->steering || app_controller_busy(controller(w)) || !*g_strstrip(text) ||
+        !allows(w, METIQ_DESKTOP_FEATURE_attachments)) return;
+    DraftRequest *r = g_new0(DraftRequest, 1);
+    g_weak_ref_init(&r->window, w->window);
+    r->fence = window_fence(w); r->epoch = w->epoch;
+    r->session = g_strdup(w->session); r->agent = g_strdup(w->session_agent);
+    r->draft = g_strdup(draft); r->text = g_steal_pointer(&text);
+    w->steering = TRUE;
+    composer_state(w);
+    g_autoptr(json_t) args = json_object();
+    app_surface_call(controller(w), attachment_feature(), METIQ_DESKTOP_METHOD_diagnostics_capabilities, args, attachment_policy, r);
+}
+
+static const char *const thinking_levels[] = {"Keep current setting", "inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max", "adaptive", NULL};
+
+static void chat_controls_saved(SurfaceStatus status, const json_t *reply, gpointer data)
+{
+    DraftRequest *r = data;
+    g_autoptr(GObject) window = g_weak_ref_get(&r->window);
+    gboolean ok = status == SURFACE_OK && json_is_true(json_object_get(reply, "ok")) &&
+        !g_strcmp0(r->session, app_string(json_object_get(reply, "session"), "session_id"));
+    draft_done(r, draft_window(window), ok ? "Session settings saved" : "The daemon did not confirm the settings", FALSE);
+}
+
+static void chat_controls_apply(AdwAlertDialog *dialog, const char *response, gpointer data)
+{
+    DraftRequest *r = data;
+    g_autoptr(GObject) window = g_weak_ref_get(&r->window);
+    WorkspaceWindow *w = draft_window(window);
+    if (strcmp(response, "apply") || !draft_current(w, r)) { draft_done(r, w, NULL, FALSE); return; }
+    GtkDropDown *models = g_object_get_data(G_OBJECT(dialog), "models");
+    GtkDropDown *thinking = g_object_get_data(G_OBJECT(dialog), "thinking");
+    guint selected = gtk_drop_down_get_selected(models), level = gtk_drop_down_get_selected(thinking);
+    g_autoptr(json_t) meta = json_object();
+    if (selected != GTK_INVALID_LIST_POSITION && selected > 0) {
+        const char *id = selected == 1 ? "" : gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_drop_down_get_selected_item(models)));
+        json_object_set_new(meta, "model", json_string(id));
+    }
+    if (level > 0 && level < G_N_ELEMENTS(thinking_levels)-1) json_object_set_new(meta, "thinking_level", json_string(thinking_levels[level]));
+    if (!json_object_size(meta)) { draft_done(r, w, NULL, FALSE); return; }
+    g_autoptr(json_t) args = json_pack("{s:s,s:O}", "key", r->session, "meta", meta);
+    app_surface_call(controller(w), app_surface_feature(METIQ_DESKTOP_FEATURE_session_controls),
+                     METIQ_DESKTOP_METHOD_sessions_patch, args, chat_controls_saved, r);
+}
+
+static void chat_models_loaded(SurfaceStatus status, const json_t *reply, gpointer data)
+{
+    DraftRequest *r = data;
+    g_autoptr(GObject) window = g_weak_ref_get(&r->window);
+    WorkspaceWindow *w = draft_window(window);
+    const json_t *rows = json_object_get(reply, "models");
+    if (status != SURFACE_OK || !draft_current(w, r) || !json_is_array(rows)) {
+        draft_done(r, w, "Could not load the model catalog", FALSE); return;
+    }
+    GtkStringList *models = gtk_string_list_new((const char *const[]){"Keep current setting", "Use agent default", NULL});
+    g_autoptr(GHashTable) known = g_hash_table_new(g_str_hash, g_str_equal);
+    size_t i; json_t *row;
+    json_array_foreach(rows, i, row) {
+        const char *id = app_string(row, "id");
+        if (id && *id && g_hash_table_add(known, (gpointer)id)) gtk_string_list_append(models, id);
+    }
+    AdwDialog *dialog = adw_alert_dialog_new("Model and Thinking", "Changes apply to future turns in this session.");
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    GtkWidget *model_picker = gtk_drop_down_new(G_LIST_MODEL(models), NULL);
+    GtkWidget *thinking_picker = gtk_drop_down_new_from_strings(thinking_levels);
+    accessible(model_picker, "Model"); accessible(thinking_picker, "Thinking Level");
+    gtk_box_append(GTK_BOX(box), label("Model")); gtk_box_append(GTK_BOX(box), model_picker);
+    gtk_box_append(GTK_BOX(box), label("Thinking level")); gtk_box_append(GTK_BOX(box), thinking_picker);
+    adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), box);
+    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "apply", "Apply to Session", NULL);
+    adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+    g_object_set_data(G_OBJECT(dialog), "models", model_picker);
+    g_object_set_data(G_OBJECT(dialog), "thinking", thinking_picker);
+    g_signal_connect(dialog, "response", G_CALLBACK(chat_controls_apply), r);
+    adw_dialog_present(dialog, GTK_WIDGET(w->window));
+}
+
+static void chat_controls(WorkspaceWindow *w)
+{
+    if (!w->session || w->steering || !allows(w, METIQ_DESKTOP_FEATURE_session_controls)) return;
+    DraftRequest *r = g_new0(DraftRequest, 1);
+    g_weak_ref_init(&r->window, w->window);
+    r->fence = window_fence(w); r->epoch = w->epoch; r->session = g_strdup(w->session);
+    w->steering = TRUE;
+    composer_state(w);
+    g_autoptr(json_t) args = json_object();
+    app_surface_call(controller(w), app_surface_feature(METIQ_DESKTOP_FEATURE_session_controls),
+                     METIQ_DESKTOP_METHOD_models_list, args, chat_models_loaded, r);
 }
 
 static void detail_title(WorkspaceWindow *w)
@@ -1318,6 +1619,7 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
 {
     WorkspaceWindow *w = data;
     if (w->desktop->quitting) return;
+    if (which == APP_STATE || which == APP_INBOX_CHANGED) inbox_extras_bind(UI(w, "inbox_extras"), c, which);
     if (w->route && (which == APP_STATE || which == APP_ROUTINES_CHANGED || which == APP_HEALTH_CHANGED)) {
         GtkWidget *page = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), w->route);
         management_bind(g_object_get_data(G_OBJECT(page), "management"), c, which);
@@ -1491,7 +1793,10 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
         gboolean durable = app_controller_durable_target(controller(w));
         app_controller_send(controller(w), g_strstrip(text), w->session_agent);
         if (!durable) gtk_editable_set_text(entry, "");
-    } else if (!strcmp(name, "stop")) app_controller_abort(controller(w));
+    } else if (!strcmp(name, "steer")) steer_run(w);
+    else if (!strcmp(name, "attach")) attach_and_send(w);
+    else if (!strcmp(name, "chat-controls")) chat_controls(w);
+    else if (!strcmp(name, "stop")) app_controller_abort(controller(w));
     else if (!strcmp(name, "refresh-outbox")) app_controller_refresh_outbox(controller(w));
     else if (!strcmp(name, "diagnostics")) navigate(w, METIQ_DESKTOP_ROUTE_diagnostics, TRUE);
     else if (!strcmp(name, "preferences")) settings(w);
@@ -1564,6 +1869,7 @@ void workspace_open(Desktop *desktop)
     w->desktop = desktop;
     w->ui = gtk_builder_new_from_resource("/org/metiq/Desktop/window.ui");
     w->window = GTK_WINDOW(UI(w, "window"));
+    g_object_set_data(G_OBJECT(w->window), "metiq-workspace", w);
     gtk_window_set_application(w->window, GTK_APPLICATION(app));
     g_signal_connect(w->window, "close-request", G_CALLBACK(close_window), w);
     w->desktop->rows = g_ptr_array_new_with_free_func((GDestroyNotify)json_decref);
@@ -1650,6 +1956,7 @@ void workspace_free(WorkspaceWindow *w)
 {
     if (!w) return;
     terminal_workspace_stop(w->terminal);
+    g_object_set_data(G_OBJECT(w->window), "metiq-workspace", NULL);
     gtk_window_destroy(w->window);
     g_clear_object(&w->ui);
     g_clear_object(&w->selection);
@@ -1666,7 +1973,7 @@ void workspace_install_actions(Desktop *desktop)
     AdwApplication *app = desktop->app;
     const GActionEntry actions[] = {
         ACTION("add", NULL), ACTION("pair", NULL), ACTION("profile", "s"), ACTION("reconnect", NULL),
-        ACTION("disconnect", NULL), ACTION("new", NULL), ACTION("send", NULL), ACTION("stop", NULL), ACTION("close", NULL),
+        ACTION("disconnect", NULL), ACTION("new", NULL), ACTION("send", NULL), ACTION("steer", NULL), ACTION("attach", NULL), ACTION("chat-controls", NULL), ACTION("stop", NULL), ACTION("close", NULL),
         ACTION("quit", NULL), ACTION("about", NULL), ACTION("diagnostics", NULL), ACTION("preferences", NULL),
         ACTION("device-key", NULL), ACTION("refresh-outbox", NULL),
 #ifdef METIQ_HAVE_SIGNER
