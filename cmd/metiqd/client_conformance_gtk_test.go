@@ -28,6 +28,9 @@ func runGTKSmoke(t *testing.T, ctx context.Context, binary, endpoint, bootstrap 
 		"GTK_A11Y=none", "GSETTINGS_BACKEND=memory", "G_DEBUG=fatal-criticals",
 		"GSK_RENDERER=cairo",
 	)
+	if os.Getenv("METIQ_SMOKE_G7") == "1" {
+		cmd.Env = append(cmd.Env, "METIQ_SMOKE_G7=1")
+	}
 	for _, k := range []string{"DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"} {
 		if v, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+v)
@@ -43,6 +46,9 @@ func runGTKSmoke(t *testing.T, ctx context.Context, binary, endpoint, bootstrap 
 		t.Fatal(err)
 	}
 	want := []string{"paired and subscribed", "provisional reply rendered", "terminal reply rendered"}
+	if os.Getenv("METIQ_SMOKE_G7") == "1" {
+		want = append(want, "G7 management pages read (loopback fixtures)")
+	}
 	i := 0
 	lines := bufio.NewScanner(stdout)
 	for lines.Scan() {

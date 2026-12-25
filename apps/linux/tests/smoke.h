@@ -67,6 +67,55 @@ static gboolean smoke_send(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+/* Optional G7 lane: use a build stamped at or above the management minima.
+ * Requests use the same gates and live controller as the visible pages. */
+static const struct { const char *route, *feature, *method; } g7_reads[] = {
+    {"settings", "typed-settings-read", "config.desktopSchema"},
+    {"settings", "typed-settings-read", "config.desktopGet"},
+    {"connections", "channels-read", "channels.status"},
+    {"capabilities", "plugins-read", "plugins.list"},
+    {"capabilities", "skills-read", "skills.status"},
+    {"capabilities", "mcp-read", "mcp.list"},
+    {"settings", "user-badge", "users.self"},
+    {"settings", "agents-read", "agents.list"},
+    {"tasks", "task-read", "tasks.list"},
+    {"routines", "routine-read", "cron.list"},
+    {"library", "artifact-library", "artifacts.list"},
+    {"overview", "daemon-health", "health"},
+    {"overview", "usage", "usage.status"},
+    {"diagnostics", "doctor", "diagnostics.doctor"},
+};
+
+static gboolean smoke_g7_read(gpointer data);
+
+static void smoke_g7_result(SurfaceStatus status, const json_t *payload, gpointer data)
+{
+    WorkspaceWindow *w = data;
+    guint i = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(w->window), "smoke-g7-read"));
+    g_autofree char *label = g_strdup_printf("G7 fixture %s: %s", g7_reads[i].route, g7_reads[i].method);
+    receipt(label);
+    g_assert_cmpint(status, ==, SURFACE_OK);
+    g_assert_true(json_is_object(payload) || json_is_array(payload));
+    g_object_set_data(G_OBJECT(w->window), "smoke-g7-read", GUINT_TO_POINTER(i + 1));
+    g_idle_add(smoke_g7_read, w);
+}
+
+static gboolean smoke_g7_read(gpointer data)
+{
+    WorkspaceWindow *w = data;
+    guint i = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(w->window), "smoke-g7-read"));
+    if (i == G_N_ELEMENTS(g7_reads)) {
+        receipt("G7 management pages read (loopback fixtures)");
+        return smoke_quit(w);
+    }
+    navigate(w, g7_reads[i].route, TRUE);
+    g_assert_cmpstr(w->route, ==, g7_reads[i].route);
+    g_autoptr(json_t) params = json_object();
+    app_surface_call(controller(w), app_surface_feature(g7_reads[i].feature), g7_reads[i].method,
+                     params, smoke_g7_result, w);
+    return G_SOURCE_REMOVE;
+}
+
 static void smoke_changed(WorkspaceWindow *w, AppChange which)
 {
     AppState state = app_controller_state(controller(w));
@@ -92,7 +141,7 @@ static void smoke_changed(WorkspaceWindow *w, AppChange which)
             g_assert_true(gtk_widget_get_visible(GTK_WIDGET(w->window)));
             receipt("terminal reply rendered");
             w->smoke_step = 4;
-            g_idle_add(smoke_quit, w);
+            g_idle_add(g_getenv("METIQ_SMOKE_G7") ? smoke_g7_read : smoke_quit, w);
         }
     }
     if (which == APP_STATE && w->smoke_step > 0 && state >= APP_DENIED && state < APP_STOPPED) {
@@ -143,6 +192,7 @@ static gboolean smoke_connect_existing(GtkWidget *wizard, GdkFrameClock *clock G
     g_assert_nonnull(boot);
     gtk_editable_set_text(GTK_EDITABLE(s->endpoint), endpoint);
     gtk_editable_set_text(GTK_EDITABLE(s->path), boot);
+    if (g_getenv("METIQ_SMOKE_G7")) adw_switch_row_set_active(s->administrator, TRUE);
     g_signal_emit_by_name(dialog, "response", "pair");
     g_assert_nonnull(w->profile);
     /* Dismiss from the frame clock: libadwaita 1.5 may defer sheet map. */
