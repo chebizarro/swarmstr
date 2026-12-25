@@ -8,6 +8,9 @@ service_sources = files('service-controller.c')
 service_test = executable('metiq-service-controller-test', '../../tests/service-controller.c', service_sources,
   include_directories: include_directories('.'), dependencies: [client_dep])
 test('Desktop local service controller', service_test)
+voice_test = executable('metiq-voice-test', '../../tests/voice.c',
+  include_directories: include_directories('.'), dependencies: [client_dep])
+test('GTK Talk media', voice_test)
 vte = dependency('vte-2.91-gtk4')
 workspace_support = service_sources + files('os-integration.c', 'desktop-entry.c', 'global-shortcut.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/voice.c', 'audio.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
 workspace_sources = workspace_support + files('workspace.c')

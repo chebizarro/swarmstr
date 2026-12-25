@@ -1,4 +1,5 @@
 #include "voice.h"
+#include "voice-media.h"
 #include "../audio.h"
 #include "../trust.h"
 #include "../controller.h"
@@ -17,6 +18,7 @@ typedef struct {
     TalkAudio *device;
     char *id;
     guint audio_watch;
+    TalkChunks chunks;
     gboolean pending, recording, pressed, suppress;
 } Voice;
 
@@ -24,6 +26,7 @@ static void stop(Voice *v, const char *message)
 {
     g_clear_handle_id(&v->audio_watch, g_source_remove);
     g_clear_pointer(&v->device, talk_audio_close);
+    talk_chunks_clear(&v->chunks);
     g_clear_pointer(&v->id, g_free);
     if (v->events) g_signal_handlers_disconnect_by_data(v->events, v);
     g_clear_object(&v->events);
@@ -153,12 +156,9 @@ static void ended(GObject *source, GAsyncResult *res, gpointer data)
 static void capture_next(Voice *v)
 {
     if (!v->recording || v->pending) return;
-    g_autoptr(GBytes) chunk = talk_audio_pull(v->device);
-    gsize count = 0;
-    const void *bytes = chunk ? g_bytes_get_data(chunk, &count) : NULL;
-    if (count > 32768) { disconnect(v, "The audio device supplied an oversized buffer."); return; }
-    if (count) {
-        g_autofree char *encoded = g_base64_encode(bytes, count);
+    if (!v->chunks.pending) v->chunks.pending = talk_audio_pull(v->device);
+    g_autofree char *encoded = talk_chunks_take(&v->chunks);
+    if (encoded) {
         g_autoptr(json_t) params = json_pack("{s:s,s:s}", "session_id", v->id, "audioBase64", encoded);
         v->pending = TRUE;
         rpc(v, "talk.session.appendAudio", params, appended);
@@ -199,12 +199,17 @@ static void cancelled_output(GObject *source, GAsyncResult *res, gpointer data)
         session_rpc(v, "talk.session.startTurn", started);
     }
 }
+static void flush_playback(gpointer data) { talk_audio_flush(((Voice *)data)->device); }
+static void cancel_playback(gpointer data)
+{
+    Voice *v = data;
+    v->pending = TRUE;
+    session_rpc(v, "talk.session.cancelOutput", cancelled_output);
+}
 static void interrupt(Voice *v)
 {
     if (!v->device || v->pending) return;
-    talk_audio_flush(v->device);
-    v->suppress = v->pending = TRUE;
-    session_rpc(v, "talk.session.cancelOutput", cancelled_output);
+    talk_barge_in(&v->suppress, flush_playback, cancel_playback, v);
 }
 static void set_turn(Voice *v, gboolean pressed)
 {
@@ -229,6 +234,12 @@ static void key_up(GtkEventControllerKey *k G_GNUC_UNUSED, guint key, guint code
     if (key == GDK_KEY_F8) set_turn(v, FALSE);
 }
 
+static gboolean device_error(gpointer data)
+{
+    disconnect(data, "Audio device unavailable. Check microphone permissions in system settings.");
+    return G_SOURCE_REMOVE;
+}
+
 static void created(GObject *source, GAsyncResult *res, gpointer data)
 {
     g_autoptr(Request) req = data;
@@ -244,6 +255,7 @@ static void created(GObject *source, GAsyncResult *res, gpointer data)
         disconnect(v, "Talk could not start. Check microphone access in system settings.");
         return;
     }
+    talk_audio_on_error(v->device, device_error, v);
     gtk_widget_set_sensitive(v->turn, TRUE);
     gtk_widget_set_sensitive(v->interrupt, TRUE);
     gtk_label_set_text(GTK_LABEL(v->status), "Talk is ready. Hold F8 to speak.");
@@ -262,6 +274,17 @@ static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
     g_autoptr(json_t) params = json_pack("{s:s}", "mode", mode);
     rpc(v, "talk.session.create", params, created);
 }
+static void configured(GObject *source, GAsyncResult *res, gpointer data)
+{
+    g_autoptr(Request) req = data;
+    MetiqClient *c = METIQ_CLIENT(source);
+    g_autoptr(json_t) reply = metiq_client_call_finish(c, res, NULL);
+    Voice *v = current(req, c);
+    if (!v) return;
+    if (!payload(reply)) { disconnect(v, "Talk configuration is unavailable."); return; }
+    const char *events[] = {AUDIO, CLOSED, TRANSCRIPT, NULL};
+    metiq_client_subscribe_async(c, metiq_client_generation(c), events, 32, NULL, subscribed, request(v));
+}
 static void opened(GObject *source, GAsyncResult *res, gpointer data)
 {
     g_autoptr(GtkWindow) window = data;
@@ -273,8 +296,8 @@ static void opened(GObject *source, GAsyncResult *res, gpointer data)
         disconnect(v, "Talk is unavailable on this daemon.");
         return;
     }
-    const char *events[] = {AUDIO, CLOSED, TRANSCRIPT, NULL};
-    metiq_client_subscribe_async(c, metiq_client_generation(c), events, 32, NULL, subscribed, request(v));
+    g_autoptr(json_t) params = json_object();
+    rpc(v, "talk.config", params, configured);
 }
 static void start(GtkButton *button G_GNUC_UNUSED, Voice *v)
 {
@@ -343,4 +366,64 @@ void talk_present(GtkWindow *parent, const json_t *profile, MetiqVault *vault)
     g_signal_connect(v->window, "notify::is-active", G_CALLBACK(activation), v);
     g_object_set_data_full(G_OBJECT(v->window), "talk", v, free_voice);
     gtk_window_present(v->window);
+}
+
+typedef struct {
+    GtkWindow *parent;
+    MetiqClient *peer;
+    char *text;
+    guint64 ticket;
+} SpeechRequest;
+
+static void speech_request_free(SpeechRequest *r)
+{
+    metiq_client_close(r->peer);
+    g_object_unref(r->peer);
+    g_object_unref(r->parent);
+    g_free(r->text);
+    g_free(r);
+}
+
+static void speech_ready(GObject *source, GAsyncResult *res, gpointer data)
+{
+    SpeechRequest *r = data;
+    g_autoptr(json_t) reply = metiq_client_call_finish(METIQ_CLIENT(source), res, NULL);
+    const char *encoded = app_string(payload(reply), "audioBase64");
+    if (encoded && gtk_widget_get_visible(GTK_WIDGET(r->parent)) &&
+        GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(r->parent), "talk-speech-ticket")) == r->ticket) {
+        gsize count = 0;
+        g_autofree guchar *pcm = g_base64_decode(encoded, &count);
+        g_object_set_data_full(G_OBJECT(r->parent), "talk-speech", talk_speech_play(pcm, count),
+                               (GDestroyNotify)talk_speech_stop);
+    }
+    speech_request_free(r);
+}
+
+static void speech_open(GObject *source, GAsyncResult *res, gpointer data)
+{
+    SpeechRequest *r = data;
+    if (!metiq_client_open_finish(METIQ_CLIENT(source), res, NULL) ||
+        app_surface_hello_gate(metiq_client_hello(r->peer), app_surface_feature(METIQ_DESKTOP_FEATURE_talk_speak)) != SURFACE_OK) {
+        speech_request_free(r);
+        return;
+    }
+    g_autoptr(json_t) params = json_pack("{s:s,s:b}", "text", r->text, "inlineOnly", 1);
+    metiq_client_call_async(r->peer, metiq_client_generation(r->peer), "talk.speak", params, NULL, speech_ready, r);
+}
+
+void talk_read_aloud(GtkWindow *parent, const json_t *profile, MetiqVault *vault, const char *text)
+{
+    if (!text || !*text) return;
+    g_autofree char *slot = app_profile_slot(profile);
+    MetiqClientOptions options = {.endpoint = app_string(profile, "endpoint"), .profile = slot,
+        .client_id = "metiq-gtk", .version = "0.1.0", .platform = "linux", .mode = "ui",
+        .device_family = "desktop", .require_device_token = TRUE};
+    MetiqClient *peer = metiq_client_new(&options, vault, NULL);
+    if (!peer) return;
+    guint ticket = 1 + GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(parent), "talk-speech-ticket"));
+    g_object_set_data(G_OBJECT(parent), "talk-speech-ticket", GUINT_TO_POINTER(ticket));
+    g_object_set_data(G_OBJECT(parent), "talk-speech", NULL);
+    SpeechRequest *r = g_new(SpeechRequest, 1);
+    *r = (SpeechRequest){g_object_ref(parent), peer, g_strdup(text), ticket};
+    metiq_client_open_async(peer, NULL, NULL, speech_open, r);
 }

@@ -628,8 +628,15 @@ static void older_clicked(GtkButton *button G_GNUC_UNUSED, gpointer data)
     app_controller_load_older(controller(w));
 }
 
+static void read_aloud(GtkButton *button, WorkspaceWindow *w)
+{
+    if (!w->profile || !w->desktop->vault || !allows(w, METIQ_DESKTOP_FEATURE_talk_speak)) return;
+    GtkWidget *body = g_object_get_data(G_OBJECT(button), "message-body");
+    talk_read_aloud(w->window, w->profile, w->desktop->vault, gtk_label_get_text(GTK_LABEL(body)));
+}
+
 static void timeline_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkListItem *item,
-                           gpointer unused G_GNUC_UNUSED)
+                           WorkspaceWindow *w)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     GtkWidget *heading = label(NULL), *body = label(NULL);
@@ -642,12 +649,17 @@ static void timeline_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkL
     gtk_label_set_selectable(GTK_LABEL(tool_detail), TRUE);
     gtk_expander_set_child(GTK_EXPANDER(tool), tool_detail);
     gtk_box_append(GTK_BOX(box), tool);
+    GtkWidget *read = gtk_button_new_with_label("Read Aloud");
+    gtk_widget_set_halign(read, GTK_ALIGN_START);
+    g_object_set_data(G_OBJECT(read), "message-body", body);
+    g_signal_connect(read, "clicked", G_CALLBACK(read_aloud), w);
+    gtk_box_append(GTK_BOX(box), read);
     gtk_list_item_set_child(item, box);
     gtk_list_item_set_activatable(item, FALSE);
 }
 
 static void timeline_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkListItem *item,
-                          gpointer unused G_GNUC_UNUSED)
+                          WorkspaceWindow *w)
 {
     GtkWidget *heading = gtk_widget_get_first_child(gtk_list_item_get_child(item));
     const char *row = gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item)));
@@ -660,6 +672,7 @@ static void timeline_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED, GtkLi
     gtk_widget_set_visible(body, !saved_tool);
     gtk_widget_set_visible(GTK_WIDGET(tool), saved_tool);
     gtk_expander_set_expanded(tool, FALSE);
+    gtk_widget_set_visible(gtk_widget_get_next_sibling(GTK_WIDGET(tool)), !saved_tool && allows(w, METIQ_DESKTOP_FEATURE_talk_speak));
     gtk_label_set_text(GTK_LABEL(gtk_expander_get_child(tool)), saved_tool ? separator + 1 : "");
     gtk_label_set_text(GTK_LABEL(heading), title);
     gtk_label_set_text(GTK_LABEL(body), saved_tool ? "" : separator + 1);
@@ -2076,8 +2089,8 @@ void workspace_open(Desktop *desktop)
     GtkListView *timeline = GTK_LIST_VIEW(UI(w, "chat_timeline"));
     g_autoptr(GtkNoSelection) timeline_selection = gtk_no_selection_new(G_LIST_MODEL(g_object_ref(w->timeline)));
     g_autoptr(GtkListItemFactory) timeline_factory = gtk_signal_list_item_factory_new();
-    g_signal_connect(timeline_factory, "setup", G_CALLBACK(timeline_setup), NULL);
-    g_signal_connect(timeline_factory, "bind", G_CALLBACK(timeline_bind), NULL);
+    g_signal_connect(timeline_factory, "setup", G_CALLBACK(timeline_setup), w);
+    g_signal_connect(timeline_factory, "bind", G_CALLBACK(timeline_bind), w);
     gtk_list_view_set_factory(timeline, timeline_factory);
     gtk_list_view_set_model(timeline, GTK_SELECTION_MODEL(timeline_selection));
     accessible(GTK_WIDGET(timeline), "Session History");
