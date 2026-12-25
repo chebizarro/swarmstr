@@ -22,17 +22,17 @@ struct InboxExtras: View {
         let rpc = SurfaceRPC(feature, plugin ? .method_plugin_approval_list : .method_operator_input_list)
         return Group {
             if store.allows(feature) {
-                SurfaceRead(context, rpc, decode: { reply in
+                SurfaceRead(context, rpc, revision: revision, decode: { reply in
                     try rows(reply, plugin: plugin)
                 }) { requests in
                     ForEach(requests) { request in
                         if plugin || store.session == nil || request.raw["sessionKey"]?.string == nil || request.raw["sessionKey"]?.string == store.session {
                             ExtraPrompt(raw: request.raw, plugin: plugin) { action, content in
-                                try await resolve(request, action: action, content: content, list: rpc, plugin: plugin, revision: revision)
+                                try await resolve(request, action: action, content: content, list: rpc, plugin: plugin)
                             }
                         }
                     }
-                }.id(revision)
+                }
             }
         }
     }
@@ -50,10 +50,10 @@ struct InboxExtras: View {
     }
 
     private func resolve(_ request: Request, action: String, content: [String: JSONValue]?, list: SurfaceRPC,
-                         plugin: Bool, revision: Int) async throws {
-        guard store.matches(fence), revision == context.inboxRevision else { throw GatewayFailure.closed }
+                         plugin: Bool) async throws {
+        guard store.matches(fence) else { throw GatewayFailure.closed }
         let latest = try await context.surfaceCall(list, params: [:], fence: fence.connection)
-        guard store.matches(fence), revision == context.inboxRevision,
+        guard store.matches(fence),
               try rows(latest, plugin: plugin).contains(where: { $0.id == request.id && $0.raw == request.raw }) else {
             throw GatewayFailure.closed
         }
@@ -114,8 +114,12 @@ private struct ExtraPrompt: View {
         guard !busy else { return }
         var content: [String: JSONValue] = [:]
         if form && action == "accept" {
-            for (key, value) in values where !value.isEmpty {
-                switch fields[key]?["type"]?.string {
+            let required = Set(raw["schema"]?["required"]?.array?.compactMap(\.string) ?? [])
+            for key in fields.keys {
+                let value = values[key] ?? ""
+                let type = fields[key]?["type"]?.string
+                guard !value.isEmpty || (type == "string" && required.contains(key)) else { continue }
+                switch type {
                 case "integer": if let n = Int64(value) { content[key] = .integer(n) }
                 case "number": if let n = Double(value), n.isFinite { content[key] = .floating(n) }
                 case "boolean": if value == "true" || value == "false" { content[key] = .bool(value == "true") }

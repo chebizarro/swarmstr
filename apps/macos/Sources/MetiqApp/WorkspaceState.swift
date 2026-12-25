@@ -299,6 +299,8 @@ struct WorkspaceDestination: Hashable {
         return true
     }
 
+    private var steeringRetry: (session: String, run: String, text: String, key: String)?
+
     func steer(_ draft: String, run: String, fence: Fence) async -> Bool {
         let text = wireTrim(draft)
         guard let context, let session, matches(fence), !sending, allows(.feature_targeted_steering),
@@ -316,12 +318,16 @@ struct WorkspaceDestination: Hashable {
                   let physical = current["target"]?["sessionId"]?.string, !physical.isEmpty else {
                 notice = "Run already finished"; return false
             }
-            let key = UUID().uuidString
+            if steeringRetry?.session != session || steeringRetry?.run != run || steeringRetry?.text != text {
+                steeringRetry = (session, run, text, UUID().uuidString)
+            }
+            guard let key = steeringRetry?.key else { return false }
             let reply = try await context.surfaceCall(SurfaceRPC(feature, .method_sessions_steerActive),
                 params: ["sessionKey": .string(session), "sessionId": .string(physical), "runId": .string(run),
                          "message": .string(text), "idempotencyKey": .string(key)], fence: fence.connection)
             guard matches(fence) else { return false }
             let accepted = try Self.steeringReceipt(reply, run: run, input: key)
+            steeringRetry = nil
             notice = accepted ? "Steering queued for this run" : "Run already finished"
             return accepted
         } catch {
