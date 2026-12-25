@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"metiq/internal/config"
@@ -85,7 +83,7 @@ func loopbackListenAddr(addr string) bool {
 // runFirstRunOnboarding starts a deliberately minimal loopback WebSocket that
 // advertises only setup.*. It returns only after setup.activate's response has
 // been written and the committed bootstrap can be loaded normally.
-func runFirstRunOnboarding(bootstrapPath, configPath, addrOverride, tokenOverride, pathOverride string) (config.BootstrapConfig, error) {
+func runFirstRunOnboarding(ctx context.Context, handoff *desktopHandoff, bootstrapPath, configPath, addrOverride, tokenOverride, pathOverride string) (config.BootstrapConfig, error) {
 	draft, _, err := loadBootstrapDraft(bootstrapPath)
 	if err != nil {
 		return config.BootstrapConfig{}, err
@@ -104,6 +102,9 @@ func runFirstRunOnboarding(bootstrapPath, configPath, addrOverride, tokenOverrid
 	if addr == "" {
 		addr = "127.0.0.1:8788"
 	}
+	if handoff != nil {
+		addr = "127.0.0.1:0"
+	}
 	if !loopbackListenAddr(addr) {
 		return config.BootstrapConfig{}, fmt.Errorf("first-run onboarding gateway must bind to loopback, got %q", addr)
 	}
@@ -119,19 +120,24 @@ func runFirstRunOnboarding(bootstrapPath, configPath, addrOverride, tokenOverrid
 		gatewayToken = strings.TrimSpace(draft.GatewayWSToken)
 	}
 
-	onboarding, _, err := openOnboardingService(onboardingServiceOptions{
-		BootstrapPath: bootstrapPath,
-		ConfigPath:    configPath,
-		Bootstrap:     draft,
-		Config:        live,
+	onboarding, setupToken, err := openOnboardingService(onboardingServiceOptions{
+		BootstrapPath:  bootstrapPath,
+		ConfigPath:     configPath,
+		Bootstrap:      draft,
+		Config:         live,
+		DesktopHandoff: handoff != nil,
 	})
 	if err != nil {
 		return config.BootstrapConfig{}, err
 	}
+	if handoff != nil {
+		if setupToken == "" {
+			return config.BootstrapConfig{}, fmt.Errorf("desktop setup is sealed")
+		}
+		gatewayToken = setupToken
+	}
 	handler := newControlRPCHandler(controlRPCDeps{onboarding: onboarding, configState: newRuntimeConfigStore(state.ConfigDoc{})})
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	activated := make(chan struct{})
 	var activatedOnce sync.Once
 	runtime, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{
@@ -159,16 +165,24 @@ func runFirstRunOnboarding(bootstrapPath, configPath, addrOverride, tokenOverrid
 	if err != nil {
 		return config.BootstrapConfig{}, fmt.Errorf("start first-run onboarding gateway: %w", err)
 	}
-	logFirstRunGateway(addr, wsPath)
+	if handoff != nil {
+		if err := handoff.send("setup", runtime.Addr(), wsPath, setupToken, ""); err != nil {
+			return config.BootstrapConfig{}, err
+		}
+	} else {
+		logFirstRunGateway(addr, wsPath)
+	}
 	select {
 	case <-activated:
 	case <-ctx.Done():
-		return config.BootstrapConfig{}, ctx.Err()
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := runtime.Shutdown(shutdownCtx); err != nil {
 		return config.BootstrapConfig{}, fmt.Errorf("stop first-run onboarding gateway: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return config.BootstrapConfig{}, err
 	}
 	cfg, err := config.LoadBootstrap(bootstrapPath)
 	if err != nil {

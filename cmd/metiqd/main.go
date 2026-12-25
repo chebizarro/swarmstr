@@ -482,32 +482,85 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	fs.BoolVar(&gatewayWSAllowInsecureControlUI, "gateway-ws-allow-insecure-control-ui", false, "allow control-ui without device identity outside localhost")
 	fs.StringVar(&pidFile, "pid-file", "", "write PID to this file on startup; removed on clean shutdown")
 	var supervised bool
-	var serviceHome, serviceLog string
+	var serviceHome, serviceLog, handoffArg string
 	fs.BoolVar(&supervised, "supervised", false, "require completed onboarding before starting")
 	fs.StringVar(&serviceHome, "service-home", "", "supervisor-selected home directory")
 	fs.StringVar(&serviceLog, "service-log", "", "supervisor-selected log file")
+	fs.StringVar(&handoffArg, "desktop-handoff", "", "inherited desktop lifetime and frame pipe ends")
 	_ = fs.Parse(args)
+	var handoff *desktopHandoff
+	failureCode := "startup_failed"
+	if handoffArg != "" {
+		var err error
+		handoff, err = openDesktopHandoff(handoffArg)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer func() {
+			defer handoff.frames.Close()
+			defer handoff.lifetime.Close()
+			failure := recover()
+			failureExit, expected := failure.(desktopStartupFailure)
+			if failure != nil && !expected {
+				panic(failure)
+			}
+			if !handoff.ready && (failureExit != 0 || ctx.Err() == nil) {
+				_ = handoff.send("failure", "", "", "", failureCode)
+			}
+			if failureExit != 0 {
+				_ = handoff.frames.Close()
+				_ = handoff.lifetime.Close()
+				os.Exit(int(failureExit))
+			}
+		}()
+		go handoff.watch(stop)
+	}
+	exit := func(code int) {
+		if handoff != nil {
+			if ctx.Err() != nil {
+				panic(desktopStartupFailure(0))
+			}
+			stop()
+			panic(desktopStartupFailure(code))
+		}
+		os.Exit(code)
+	}
+	fatalf := func(format string, args ...any) {
+		log.Printf(format, args...)
+		exit(1)
+	}
+	if handoff != nil && (supervised || serviceHome != "" || serviceLog != "" ||
+		!filepath.IsAbs(bootstrapPath) || !filepath.IsAbs(configFilePath) ||
+		gatewayWSToken != "" || gatewayWSAddr != "" || gatewayWSPath != "") {
+		fatalf("desktop setup requires explicit absolute bootstrap and config paths in foreground mode")
+	}
 
 	if serviceHome != "" {
 		if !supervised || !filepath.IsAbs(serviceHome) {
-			log.Fatal("--service-home requires supervised mode and an absolute path")
+			fatalf("--service-home requires supervised mode and an absolute path")
 		}
 		homeEnv := "HOME"
 		if runtime.GOOS == "windows" {
 			homeEnv = "USERPROFILE"
 		}
 		if err := os.Setenv(homeEnv, serviceHome); err != nil {
-			log.Fatalf("set service home: %v", err)
+			fatalf("set service home: %v", err)
 		}
 	}
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
-		log.Fatalf("resolve daemon home: %v", err)
+		fatalf("resolve daemon home: %v", err)
+	}
+	if handoff != nil {
+		if err := prepareDesktopPaths(daemonservice.StateDir(homeDir), bootstrapPath, configFilePath, defaultOnboardingStatePath(bootstrapPath)); err != nil {
+			fatalf("desktop setup paths: %v", err)
+		}
 	}
 	releaseState, err := daemonservice.LockState(daemonservice.StateDir(homeDir))
 	if err != nil {
+		failureCode = "state_unavailable"
 		log.Printf("lock daemon state: %v", err)
-		os.Exit(daemonservice.ExitConfig)
+		exit(daemonservice.ExitConfig)
 	}
 	defer releaseState()
 	var meetingArchive *transcripts.Archive
@@ -515,19 +568,19 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		meetingArchive, err = transcripts.Open(ctx, daemonservice.StateDir(homeDir), transcripts.DirectoryProvider{Dir: transcriptsImportDir})
 		if err != nil {
 			log.Printf("open meeting transcript archive: %v", err)
-			os.Exit(daemonservice.ExitConfig)
+			exit(daemonservice.ExitConfig)
 		}
 	}
 	if serviceLog != "" {
 		if !supervised || !filepath.IsAbs(serviceLog) {
-			log.Fatal("--service-log requires supervised mode and an absolute path")
+			fatalf("--service-log requires supervised mode and an absolute path")
 		}
 		if err := os.MkdirAll(filepath.Dir(serviceLog), 0700); err != nil {
-			log.Fatalf("create service log directory: %v", err)
+			fatalf("create service log directory: %v", err)
 		}
 		f, err := os.OpenFile(serviceLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 		if err != nil {
-			log.Fatalf("open service log: %v", err)
+			fatalf("open service log: %v", err)
 		}
 		previous := log.Writer()
 		log.SetOutput(f)
@@ -537,24 +590,31 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 	resolvedBootstrapPath, resolvedConfigPath, err := resolveFirstRunPaths(bootstrapPath, configFilePath)
 	if err != nil {
-		log.Fatalf("resolve first-run paths: %v", err)
+		fatalf("resolve first-run paths: %v", err)
 	}
 	bootstrapPath = resolvedBootstrapPath
 	configFilePath = resolvedConfigPath
 	cfg, err := config.LoadBootstrap(bootstrapPath)
+	if err == nil && handoff != nil {
+		failureCode = "already_configured"
+		fatalf("desktop setup refuses an existing configured instance")
+	}
 	if err != nil {
 		if supervised {
 			log.Print("supervised metiqd requires a valid bootstrap; complete onboarding before starting the service")
-			os.Exit(daemonservice.ExitConfig)
+			exit(daemonservice.ExitConfig)
 		}
 		draft, _, draftErr := loadBootstrapDraft(bootstrapPath)
 		if draftErr != nil || strings.TrimSpace(draft.PrivateKey) != "" || strings.TrimSpace(draft.SignerURL) != "" {
-			log.Fatalf("load bootstrap config: %v", err)
+			fatalf("load bootstrap config: %v", err)
 		}
 		log.Printf("bootstrap identity unavailable; entering local first-run onboarding: %v", err)
-		cfg, err = runFirstRunOnboarding(bootstrapPath, configFilePath, gatewayWSAddr, gatewayWSToken, gatewayWSPath)
+		cfg, err = runFirstRunOnboarding(ctx, handoff, bootstrapPath, configFilePath, gatewayWSAddr, gatewayWSToken, gatewayWSPath)
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
-			log.Fatalf("first-run onboarding: %v", err)
+			fatalf("first-run onboarding: %v", err)
 		}
 	}
 
@@ -575,7 +635,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		return
 	}
 	if kErr != nil {
-		log.Fatalf("resolve signer: %v", kErr)
+		fatalf("resolve signer: %v", kErr)
 	}
 	controlKeyer = kr
 	// Derive pubkey from the signer for identity tools and runtime wiring.
@@ -586,7 +646,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		return
 	}
 	if pkErr != nil {
-		log.Fatalf("signer: get public key: %v", pkErr)
+		fatalf("signer: get public key: %v", pkErr)
 	}
 	pubKeyHex := pk.Hex()
 	log.Printf("signer ready pubkey=%s", pk.Hex())
@@ -620,10 +680,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// Write PID file if requested; remove on clean shutdown.
 	if pidFile != "" {
 		if err := os.MkdirAll(filepath.Dir(pidFile), 0o755); err != nil {
-			log.Fatalf("create pid file directory %s: %v", filepath.Dir(pidFile), err)
+			fatalf("create pid file directory %s: %v", filepath.Dir(pidFile), err)
 		}
 		if err := os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o644); err != nil {
-			log.Fatalf("write pid file %s: %v", pidFile, err)
+			fatalf("write pid file %s: %v", pidFile, err)
 		}
 		defer func() {
 			if err := os.Remove(pidFile); err != nil && !os.IsNotExist(err) {
@@ -655,7 +715,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			},
 		})
 		if err != nil {
-			log.Fatalf("configure secret backend: %v", err)
+			fatalf("configure secret backend: %v", err)
 		}
 		secretsStore.SetBackend(backend)
 	}
@@ -695,7 +755,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 	store, err := state.NewNostrStore(controlKeyer, cfg.Relays)
 	if err != nil {
-		log.Fatalf("init state store: %v", err)
+		fatalf("init state store: %v", err)
 	}
 	defer store.Close()
 
@@ -703,13 +763,13 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 	codec, err := initEnvelopeCodec(controlKeyer)
 	if err != nil {
-		log.Fatalf("init envelope codec: %v", err)
+		fatalf("init envelope codec: %v", err)
 	}
 	controlStateEnvelopeCodec = codec
 
 	docsRepo := state.NewDocsRepositoryWithCodec(store, pubkey, codec)
 	if err := docsRepo.OpenSessionAuthority(ctx, filepath.Join(filepath.Dir(state.DefaultSessionStorePath()), "session-docs.sqlite")); err != nil {
-		log.Fatalf("open authoritative session docs: %v", err)
+		fatalf("open authoritative session docs: %v", err)
 	}
 	defer docsRepo.CloseSessionAuthority()
 	taskStore := taskspkg.NewDocsStore(docsRepo)
@@ -734,7 +794,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	controlSessionMemoryRuntime = sessionMemoryRuntime
 	baseMemoryIndex, err := memory.OpenIndex("")
 	if err != nil {
-		log.Fatalf("open memory index: %v", err)
+		fatalf("open memory index: %v", err)
 	}
 	defer func() {
 		if err := baseMemoryIndex.Save(); err != nil {
@@ -1281,7 +1341,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 	agentRuntime, err := agent.NewRuntimeFromEnv(tools)
 	if err != nil {
-		log.Fatalf("init agent runtime: %v", err)
+		fatalf("init agent runtime: %v", err)
 	}
 
 	// image: analyse an image via the configured vision-capable model.
@@ -1314,7 +1374,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 	runtimeCfg, err := ensureRuntimeConfig(ctx, docsRepo, cfg.Relays, pubkey, startupFileConfig, startupFileDefinesControl)
 	if err != nil {
-		log.Fatalf("load runtime config: %v", err)
+		fatalf("load runtime config: %v", err)
 	}
 	managedSettings := config.ManagedSettingsFromBootstrap(cfg)
 	runtimeCfg = config.ApplyManagedSettings(runtimeCfg, managedSettings)
@@ -1491,7 +1551,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 		if beErr != nil {
 			if memory.HasSessionTombstones(baseMemoryIndex) && !strings.EqualFold(memoryBackendName, "json-fts") {
-				log.Fatalf("restore memory tombstones: configured backend unavailable: %v", beErr)
+				fatalf("restore memory tombstones: configured backend unavailable: %v", beErr)
 			}
 			// Read fallback does not authorize a receipt that omits the configured backend.
 			controlMemoryProjection = nil
@@ -1500,7 +1560,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			log.Printf("memory backend: %s path=%q", memoryBackendName, memoryBackendPath)
 			memoryIndex = memory.NewHybridIndex(baseMemoryIndex, be)
 			if err := memory.RestoreSessionTombstones(memoryIndex); err != nil {
-				log.Fatalf("restore memory tombstones: %v", err)
+				fatalf("restore memory tombstones: %v", err)
 			}
 			if migrator, ok := be.(interface{ MigrateFromJSONIndex(string) error }); ok {
 				if jsonPath, pathErr := memory.DefaultIndexPath(); pathErr == nil {
@@ -1560,7 +1620,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	if configFilePath != "" {
 		validatedPath, err := config.ValidateConfigFilePath(configFilePath)
 		if err != nil {
-			log.Fatalf("invalid --config path: %v", err)
+			fatalf("invalid --config path: %v", err)
 		}
 		configFilePath = validatedPath
 	}
@@ -1572,7 +1632,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		IdentityCommitted: true,
 	})
 	if err != nil {
-		log.Fatalf("initialize sealed onboarding state: %v", err)
+		fatalf("initialize sealed onboarding state: %v", err)
 	}
 
 	// Load Goja (JS) plugins from config and register their tools.
@@ -1766,7 +1826,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 	checkpoint, err := ensureIngestCheckpoint(ctx, docsRepo)
 	if err != nil {
-		log.Fatalf("load ingest checkpoint: %v", err)
+		fatalf("load ingest checkpoint: %v", err)
 	}
 	tracker := newIngestTracker(checkpoint)
 	// Log checkpoint state at startup so future-dated or stale checkpoints are
@@ -1807,31 +1867,31 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	log.Printf("restart recovery: background agent_jobs_lost=0 subagents_reconcile=pending")
 	memoryCheckpoint, err := ensureMemoryIndexCheckpoint(ctx, docsRepo)
 	if err != nil {
-		log.Fatalf("load memory index checkpoint: %v", err)
+		fatalf("load memory index checkpoint: %v", err)
 	}
 	memoryTracker := newMemoryIndexTracker(memoryCheckpoint)
 	controlCheckpoint, err := ensureControlCheckpoint(ctx, docsRepo)
 	if err != nil {
-		log.Fatalf("load control checkpoint: %v", err)
+		fatalf("load control checkpoint: %v", err)
 	}
 	controlTracker := newControlTracker(controlCheckpoint)
 	chatCancels := newChatAbortRegistry()
 	agentJobs := newAgentJobRegistry()
 	nodeInvocations, err := openNodeInvocationRegistry(daemonservice.StateDir(homeDir))
 	if err != nil {
-		log.Fatalf("load node invocation ledger: %v", err)
+		fatalf("load node invocation ledger: %v", err)
 	}
 	nodePending := nodepending.New()
 	cronJobs := newCronRegistry()
 	execApprovals, err := newExecApprovalsRegistryAt(filepath.Join(filepath.Dir(configFilePath), "approval-ledger.json"))
 	if err != nil {
-		log.Fatalf("load approval ledger: %v", err)
+		fatalf("load approval ledger: %v", err)
 	}
 	wizards := newWizardRegistry()
 	ops := newOperationsRegistry()
 	subagents, err := openDurableSubagentRegistry(filepath.Join(filepath.Dir(state.DefaultSessionStorePath()), "subagents.sqlite"))
 	if err != nil {
-		log.Fatalf("load durable subagent registry: %v", err)
+		fatalf("load durable subagent registry: %v", err)
 	}
 	defer subagents.Close()
 	setRecoveryStatusField("subagents", map[string]any{"durable": true, "records": subagents.Count(), "reconciled": true})
@@ -1876,7 +1936,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	controlACPFlowRegistry = acpFlowRegistry
 	commitmentService, commitmentErr := newNostrCommitmentService(filepath.Join(filepath.Dir(state.DefaultSessionStorePath()), "commitments.json"))
 	if commitmentErr != nil {
-		log.Fatalf("commitment store init failed: %v", commitmentErr)
+		fatalf("commitment store init failed: %v", commitmentErr)
 	}
 	controlCommitmentService = commitmentService
 	unregisterCommitmentResolver := channels.RegisterCommitmentBackingResolver(commitmentService.resolve)
@@ -1900,7 +1960,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	controlExecApprovals = execApprovals
 	questionLedger, err := questionspkg.NewManagerAt(filepath.Join(filepath.Dir(configFilePath), "question-ledger.json"))
 	if err != nil {
-		log.Fatalf("load question ledger: %v", err)
+		fatalf("load question ledger: %v", err)
 	}
 	questionLedger.SetExpiryHook(func(rec questionspkg.Record) {
 		emitControlWSEvent(gatewayws.EventQuestionResolved, gatewayws.QuestionResolvedPayload{ID: rec.ID, Status: rec.Status})
@@ -1908,12 +1968,12 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	controlQuestions = questionLedger
 	pluginApprovalLedger, err := pluginapprovalpkg.NewManagerAt(filepath.Join(filepath.Dir(configFilePath), "plugin-approval-ledger.json"))
 	if err != nil {
-		log.Fatalf("load plugin approval ledger: %v", err)
+		fatalf("load plugin approval ledger: %v", err)
 	}
 	controlPluginApprovals = pluginApprovalLedger
 	userProfileLedger, err := userprofilespkg.NewManagerAt(filepath.Join(filepath.Dir(configFilePath), "user-profile-ledger.json"))
 	if err != nil {
-		log.Fatalf("load user profile ledger: %v", err)
+		fatalf("load user profile ledger: %v", err)
 	}
 	controlUserProfiles = userProfileLedger
 	// Cooperative daemon suspend coordinator (swarmstr-ngrd). Durable suspension
@@ -1921,7 +1981,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// recovers gated (workers paused) until an explicit gateway.suspend.resume.
 	suspendCoordinator, err := suspendpkg.NewCoordinatorAt(filepath.Join(filepath.Dir(configFilePath), "suspend-ledger.json"))
 	if err != nil {
-		log.Fatalf("load suspend ledger: %v", err)
+		fatalf("load suspend ledger: %v", err)
 	}
 	// Register the cooperative dispatchers that consult the accepting-work gate so
 	// gateway.suspend.status can report which workers pause while suspended.
@@ -5775,7 +5835,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	} else if nip04err == nil {
 		bus = nip04bus
 	} else {
-		log.Fatalf("dm transport: no transport available (NIP-17: %v, NIP-04: %v)", nip17err, nip04err)
+		fatalf("dm transport: no transport available (NIP-17: %v, NIP-04: %v)", nip17err, nip04err)
 	}
 
 	var fipsRuntime *fipsDaemonRuntime
@@ -7067,7 +7127,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	pairingPath := filepath.Join(filepath.Dir(configFilePath), "channel-pairing.json")
 	channelPairing, err := channels.NewPairingStore(pairingPath)
 	if err != nil {
-		log.Fatalf("channel pairing store: %v", err)
+		fatalf("channel pairing store: %v", err)
 	}
 
 	availableKinds := extensions.AvailableKinds()
@@ -7183,20 +7243,20 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		},
 	})
 	if err != nil {
-		log.Fatalf("start control rpc bus: %v", err)
+		fatalf("start control rpc bus: %v", err)
 	}
 	controlRPCBus = controlBus
 	controlServices.relay.controlBus = controlBus
 	defer controlBus.Close()
 
 	var wsRuntime *gatewayws.Runtime
+	wsPath := strings.TrimSpace(gatewayWSPath)
 	if gatewayWSAddr != "" {
 		wsMethods := gatewayWSMethods(configState.Get())
 		if meetingArchive != nil {
 			wsMethods = methods.WithMeetingTranscriptMethods(wsMethods)
 		}
 		wsDescriptors := methods.MethodDescriptors(wsMethods)
-		wsPath := strings.TrimSpace(gatewayWSPath)
 		if wsPath == "" {
 			wsPath = "/ws"
 		}
@@ -7259,7 +7319,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}))),
 		})
 		if err != nil {
-			log.Fatalf("start gateway ws runtime: %v", err)
+			failureCode = "gateway_unavailable"
+			fatalf("start gateway ws runtime: %v", err)
 		}
 		log.Printf("gateway websocket listening on %s", wsRuntime.Addr())
 		sessionCoordinator.SetBroadcaster(wsRuntime.Broadcast)
@@ -8249,6 +8310,15 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		go maintenance.Run(ctx)
 	}
 
+	if handoff != nil && ctx.Err() == nil {
+		if wsRuntime == nil {
+			failureCode = "gateway_unavailable"
+			fatalf("desktop setup has no normal gateway")
+		}
+		if err := handoff.send("gateway", wsRuntime.Addr(), wsPath, "", ""); err != nil {
+			stop()
+		}
+	}
 	<-ctx.Done()
 	if controlServices != nil && controlServices.tasks.runner != nil {
 		shutdownCtx, cancelTaskRuns := context.WithTimeout(context.Background(), 30*time.Second)

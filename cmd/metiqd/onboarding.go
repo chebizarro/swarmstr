@@ -82,6 +82,7 @@ type onboardingServiceOptions struct {
 	Bootstrap         config.BootstrapConfig
 	Config            state.ConfigDoc
 	IdentityCommitted bool
+	DesktopHandoff    bool // only set by first-run startup while holding the daemon state lock
 	TokenLogger       func(string)
 	ProbeRelay        func(context.Context, string) nostruntime.RelayHealthResult
 	ResolveSigner     func(context.Context, config.BootstrapConfig) (nostr.Keyer, error)
@@ -169,9 +170,10 @@ func openOnboardingService(opts onboardingServiceOptions) (*onboardingService, s
 		if svc.state.TokenHash == "" || svc.state.TokenSalt == "" {
 			return nil, "", fmt.Errorf("incomplete onboarding token verifier")
 		}
-		return svc, "", nil
-	}
-	if !created {
+		if !opts.DesktopHandoff {
+			return svc, "", nil
+		}
+	} else if !created {
 		return nil, "", fmt.Errorf("existing unsealed onboarding state has no token verifier")
 	}
 	tokenBytes := make([]byte, 32)
@@ -188,7 +190,9 @@ func openOnboardingService(opts onboardingServiceOptions) (*onboardingService, s
 	if err := svc.persistLocked(); err != nil {
 		return nil, "", err
 	}
-	opts.TokenLogger(token)
+	if !opts.DesktopHandoff {
+		opts.TokenLogger(token)
+	}
 	return svc, token, nil
 }
 
@@ -614,15 +618,7 @@ func writeJSONAtomic0600(path string, value any) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err == nil {
-		err = dir.Sync()
-		_ = dir.Close()
-	}
-	return err
+	return config.ReplaceSyncedFile(tmpPath, path)
 }
 
 func onboardingRevision(prepared *onboardingPrepared) string {

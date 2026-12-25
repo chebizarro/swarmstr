@@ -102,9 +102,9 @@ type RuntimeOptions struct {
 	// fast and non-blocking.
 	EventAuthorizer func(principal ControlPrincipal, event string, payload any) bool
 	HandleRequest   RequestHandler
-	// AfterResponse runs after a request response frame has been written. It is
-	// used by the first-run onboarding runtime to transition into normal startup
-	// only after setup.activate has received its acknowledgement.
+	// AfterResponse runs after the response write attempt. Its boolean is true
+	// only for a successful handler result and successful write. This is a
+	// transport write barrier, not a peer acknowledgement.
 	AfterResponse        func(context.Context, protocol.RequestFrame, bool)
 	ValidateDeviceToken  DeviceTokenValidator
 	RequirePairedNodes   bool
@@ -130,10 +130,11 @@ type RuntimeOptions struct {
 }
 
 type Runtime struct {
-	inputs   inputBroker
-	opts     RuntimeOptions
-	srv      *http.Server
-	listener net.Listener
+	inputs            inputBroker
+	opts              RuntimeOptions
+	srv               *http.Server
+	listener          net.Listener
+	cancelConnections context.CancelFunc
 
 	mu      sync.RWMutex
 	clients map[string]*client
@@ -300,7 +301,10 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		mux.Handle("/", opts.StaticHandler)
 	}
 
+	serverCtx, cancelConnections := context.WithCancel(ctx)
+	r.cancelConnections = cancelConnections
 	r.srv = &http.Server{
+		BaseContext:       func(net.Listener) context.Context { return serverCtx },
 		Addr:              listener.Addr().String(),
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -855,9 +859,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 					} else {
 						response["payload"] = payload
 					}
-					_ = c.writeFrame(ctx, r.writeTimeout(), response)
+					writeErr := c.writeFrame(ctx, r.writeTimeout(), response)
 					if r.opts.AfterResponse != nil {
-						r.opts.AfterResponse(ctx, frame, shape == nil)
+						r.opts.AfterResponse(ctx, frame, shape == nil && writeErr == nil)
 					}
 				}(reqCtx, reqFrame)
 			default:
@@ -879,9 +883,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		c.resetUnauthorized()
-		_ = c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": true, "payload": payload})
+		writeErr := c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": true, "payload": payload})
 		if r.opts.AfterResponse != nil {
-			r.opts.AfterResponse(reqCtx, reqFrame, true)
+			r.opts.AfterResponse(reqCtx, reqFrame, writeErr == nil)
 		}
 	}
 }
@@ -996,6 +1000,7 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 	if r == nil || r.srv == nil {
 		return nil
 	}
+	r.cancelConnections()
 	err := r.srv.Shutdown(ctx)
 	// Serve may not yet have registered the synchronously bound listener.
 	if r.listener != nil {
