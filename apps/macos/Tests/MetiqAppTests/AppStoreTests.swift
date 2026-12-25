@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import Testing
@@ -13,6 +14,8 @@ actor FakeConnection: OperatorConnection {
     private(set) var historyCalls = 0
     private(set) var closed = false
     private(set) var writes: [String] = []
+    private(set) var lastAgentRequest: JSONValue?
+    private let sessionRows: [JSONValue]
     let historyMarker: String?
     var pending: [JSONValue]
     var blockedHistory: CheckedContinuation<Void, Never>?
@@ -24,7 +27,8 @@ actor FakeConnection: OperatorConnection {
     private var questions: [JSONValue] = []
     private let calls = AsyncStream<String>.makeStream()
 
-    init(approvals: [JSONValue] = [], version: String = "0.1.0-alpha.11", scopes: String = "operator.admin", historyMarker: String? = nil) throws {
+    init(approvals: [JSONValue] = [], version: String = "0.1.0-alpha.11", scopes: String = "operator.admin", historyMarker: String? = nil, sessionRows: [JSONValue] = []) throws {
+        self.sessionRows = sessionRows
         pending = approvals
         self.historyMarker = historyMarker
         grant = try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: Data(#"{"type":"hello-ok","protocol":4,"server":{"connId":"fake","version":"\#(version)"},"auth":{"role":"operator","scopes":["\#(scopes)"]},"features":{"methods":["agent","sessions.list","events.subscribe","chat.history","exec.approval.list","exec.approval.resolve","question.get","question.list","question.resolve","chat.abort","tasks.list","tasks.get"],"events":["sessions.changed","task","chat","exec.approval.requested","exec.approval.resolved","question.requested","question.resolved"],"methodDescriptors":[{"name":"agent","scope":"operator.write"},{"name":"question.get","scope":"operator.questions"},{"name":"question.list","scope":"operator.questions"},{"name":"question.resolve","scope":"operator.questions"}]}}"#.utf8)))
@@ -69,7 +73,11 @@ actor FakeConnection: OperatorConnection {
             questions = []
             calls.continuation.yield("answer")
             return .object(["status": .string("answered")])
-        case "sessions.list": return .object(["sessions": .array([])])
+        case "sessions.list": return .object(["sessions": .array(sessionRows)])
+        case "agent":
+            writes.append(method)
+            lastAgentRequest = params
+            return .object([:])
         default: writes.append(method); return .object([:])
         }
     }
@@ -201,6 +209,74 @@ private actor RetryDial {
         #expect(window.send("online only", fence: window.fence))
         try await until { !window.sending }
         #expect(await client.writes == ["agent"])
+        #expect(await app.shutdown().isEmpty)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["METIQ_W74_MACOS_FIXTURE"] != nil))
+    func DesktopTenancyTwoDaemons() async throws {
+        struct Binding: Decodable { let endpoint, token, key, agent: String; let seed: UInt8 }
+        let path = try #require(ProcessInfo.processInfo.environment["METIQ_W74_MACOS_FIXTURE"])
+        let file = URL(fileURLWithPath: path)
+        let bindings = try JSONDecoder().decode([Binding].self, from: Data(contentsOf: file))
+        try #require(bindings.count == 2)
+        let suite = "metiq-w74-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let root = file.deletingLastPathComponent().appending(path: "native-cache")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cacheVault = CacheVaultFixture()
+        let contexts = try bindings.map { fixture in
+            let profile = try NativeProfile(id: UUID(), transport: .local, endpoint: fixture.endpoint, credentialRef: UUID())
+            var seed = Data(repeating: 0, count: 32)
+            seed[0] = fixture.seed
+            let vault = MemoryDeviceVault(key: try Curve25519.Signing.PrivateKey(rawRepresentation: seed), token: fixture.token)
+            let options = GatewayOptions(endpoint: try #require(URL(string: fixture.endpoint)),
+                client: ClientMetadata(id: "contract-live", version: "test", platform: "test", mode: "cli"),
+                scopes: ["operator.read", "operator.write"], vault: vault)
+            DesktopStorageLifecycle.setChoice(true, for: profile, defaults: defaults)
+            let cache = DesktopStorageLifecycle(profile: profile, root: root, defaults: defaults, vault: cacheVault)
+            return DaemonContext(profile: profile, delay: { _ in throw CancellationError() },
+                                 connect: { _ in try await GatewayConnection.dial(options) }, cache: cache)
+        }
+        let a = bindings[0], b = bindings[1]
+        let window = WorkspaceState()
+        do {
+            contexts.forEach { $0.start() }
+            try await until { contexts[0].sessions.contains { $0.id == a.key } && contexts[1].sessions.contains { $0.id == b.key } }
+            window.bind(contexts[0]); window.navigate(.init(session: a.key))
+            try await until { window.canQueue }
+            let origin = window.presentation
+            #expect(await window.enqueue("W74 native alpha canary", presentation: origin))
+            window.bind(contexts[1]); window.navigate(.init(session: b.key))
+            try await until { window.canQueue }
+            #expect(!(await window.enqueue("W74 stale foreign draft", presentation: origin)))
+            #expect(window.conversationAgent == b.agent)
+            window.selectAgent(a.agent)
+            #expect(await window.enqueue("W74 native beta canary", presentation: window.presentation))
+            try await until { window.history?.messages.contains { $0["text"]?.string == "W74 native beta canary" } == true }
+            window.bind(contexts[0]); window.navigate(.init(session: a.key))
+            try await until { window.history?.messages.contains { $0["text"]?.string == "W74 native alpha canary" } == true }
+            #expect(window.history?.messages.contains { $0["text"]?.string == "W74 native beta canary" } == false)
+        } catch {
+            for context in contexts { _ = await context.stop(quitting: true).value }
+            throw error
+        }
+        for context in contexts { #expect(await context.stop(quitting: true).value.isEmpty) }
+    }
+
+    @Test func AgentSwitchDoesNotRetargetDraft() async throws {
+        let client = try FakeConnection(sessionRows: [.object(["key": .string("bound"), "agentId": .string("alpha")])])
+        let (app, context, window) = try await makeStore(client)
+        try await until { context.sessions.count == 1 }
+        window.navigate(.init(session: "bound"))
+        let origin = try #require(window.fence)
+        window.selectAgent("beta")
+        #expect(window.matches(origin))
+        #expect(window.send("bound draft", fence: origin))
+        try await until { !window.sending }
+        let request = await client.lastAgentRequest
+        #expect(request?["session_id"]?.string == "bound")
+        #expect(request?["agent_id"]?.string == "alpha")
+        #expect(request?["message"]?.string == "bound draft")
         #expect(await app.shutdown().isEmpty)
     }
 

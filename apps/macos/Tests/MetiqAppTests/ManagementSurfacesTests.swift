@@ -5,7 +5,8 @@ import Testing
 
 struct ManagementSurfacesTests {
     @MainActor @Test(arguments: [RoutineData.list, LibraryData.list, OverviewData.health, OverviewData.usage,
-        DoctorData.report, RoutineData.run, SettingsRPC.schema, SettingsRPC.patch, SettingsRPC.set, SettingsRPC.restart])
+        DoctorData.report, RoutineData.run, SettingsRPC.schema, SettingsRPC.patch, SettingsRPC.set, SettingsRPC.restart,
+        TenancyRPC.selfProfile, TenancyRPC.users, TenancyRPC.role, TenancyRPC.agents, TenancyRPC.create])
     func featureMatrix(_ rpc: SurfaceRPC) async throws {
         let feature = try #require(DesktopContract.features[rpc.feature])
         let baseline = "v0.1.0-alpha.11"

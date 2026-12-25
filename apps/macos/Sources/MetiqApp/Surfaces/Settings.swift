@@ -93,6 +93,7 @@ struct SettingsSurface: View {
 
     var body: some View {
         Form {
+            TenancySection(context: context)
             let read = context.availability(.feature_typed_settings_read)
             if read != .available { Text(read == .denied ? "Permission denied." : "Settings unavailable on this daemon.") }
             else {

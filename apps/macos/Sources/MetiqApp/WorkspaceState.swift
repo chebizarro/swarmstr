@@ -26,6 +26,7 @@ struct WorkspaceDestination: Hashable {
     private(set) var context: DaemonContext?
     private(set) var destination = WorkspaceDestination(.route_overview)
     private(set) var agent: String?
+    private(set) var conversationAgent: String?
     private(set) var epoch = UUID()
     private var historyQuery: DesktopHistoryQuery? { session.flatMap { context?.historyQuery($0) } }
     var history: ChatHistorySnapshot? {
@@ -63,21 +64,36 @@ struct WorkspaceDestination: Hashable {
         self.context?.detach(self)
         self.context = context
         agent = nil
+        conversationAgent = nil
         destination = WorkspaceDestination(destination.section)
         resetPresentation()
         context?.attach(self)
     }
 
     func selectAgent(_ agent: String?) {
-        guard self.agent != agent else { return }
         self.agent = agent
-        destination = WorkspaceDestination(destination.section)
-        resetPresentation()
+    }
+
+    var canAddressConversation: Bool {
+        context?.explicitAgentRequired != true || conversationAgent != nil
+    }
+
+    func createSession(agent: String, origin: Fence) async throws {
+        guard matches(origin), let context else { throw GatewayFailure.closed }
+        let key = UUID().uuidString.lowercased()
+        let result = try await context.surfaceCall(TenancyRPC.create,
+            params: ["key": .string(key), "agentId": .string(agent)], fence: origin.connection)
+        guard result["created"]?.bool == true, result["key"]?.string == key else { throw GatewayFailure.protocolViolation }
+        context.refresh(.sessions)
+        guard matches(origin), !Task.isCancelled else { return }
+        navigate(WorkspaceDestination(session: key))
+        conversationAgent = agent
     }
 
     func navigate(_ destination: WorkspaceDestination) {
         guard self.destination != destination else { return }
         self.destination = destination
+        conversationAgent = context?.sessions.first { $0.id == session }?.agent
         resetPresentation()
         refreshHistory()
     }
@@ -134,12 +150,12 @@ struct WorkspaceDestination: Hashable {
     }
 
     func enqueue(_ draft: String, presentation: Presentation) async -> Bool {
-        guard self.presentation == presentation, canQueue, let context,
+        guard self.presentation == presentation, canQueue, canAddressConversation, let context,
               let outbox = context.outbox, let session, !wireTrim(draft).isEmpty, !sending else { return false }
         sending = true
         defer { if self.presentation == presentation { sending = false } }
         do {
-            _ = try await outbox.enqueue(session: session, text: draft, agent: agent, cacheAllowed: true)
+            _ = try await outbox.enqueue(session: session, text: draft, agent: conversationAgent, cacheAllowed: true)
             await context.outboxChanged()
             return self.presentation == presentation
         } catch {
@@ -151,8 +167,10 @@ struct WorkspaceDestination: Hashable {
     @discardableResult func send(_ draft: String, fence: Fence?) -> Bool {
         let text = wireTrim(draft)
         guard !usesOutbox, let context, let session, let fence, matches(fence), !text.isEmpty, !sending,
-              allows(.feature_legacy_composer) else { return false }
-        sending = context.mutate(.method_agent, params: ["session_id": .string(session), "message": .string(text)],
+              canAddressConversation, allows(.feature_legacy_composer) else { return false }
+        var parameters: [String: JSONValue] = ["session_id": .string(session), "message": .string(text)]
+        if let conversationAgent { parameters["agent_id"] = .string(conversationAgent) }
+        sending = context.mutate(.method_agent, params: parameters,
                                  key: "send/" + session, window: self, fence: fence,
                                  settled: { context.refresh(.sessions) }) { window, message in
             window.sending = false
