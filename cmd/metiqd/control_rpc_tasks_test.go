@@ -9,6 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	nostr "fiatjaf.com/nostr"
+	"fiatjaf.com/nostr/keyer"
+
 	"metiq/internal/agent"
 	"metiq/internal/nostr/events"
 	"metiq/internal/planner"
@@ -214,9 +217,34 @@ func TestTaskUpdateRevisionAndCycle(t *testing.T) {
 	if commits != 1 || conflicts != 1 || notifications.Load() != 2 {
 		t.Fatal("CAS did not commit and invalidate exactly once")
 	}
-	seed("a", "remote replacement")
-	if got := get("a"); got.Revision != 3 || got.Title == "remote replacement" {
-		t.Fatalf("remote changed the daemon authority: %+v", got)
+	winner := get("a")
+	publishReplacement := func(writer nostr.Keyer, title string, offset time.Duration) {
+		t.Helper()
+		body, err := json.Marshal(state.TaskSpec{TaskID: "a", Title: title, Instructions: "external edit", Status: state.TaskStatusReady})
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := nostr.Event{
+			Kind: nostr.Kind(events.KindAppData), Tags: nostr.Tags{{"d", "metiq:task:a"}, {"t", "task"}},
+			CreatedAt: nostr.Timestamp(time.Now().Add(offset).Unix()), Content: string(body),
+		}
+		if err := writer.SignEvent(ctx, &event); err != nil {
+			t.Fatal(err)
+		}
+		pool := nostruntime.NewPoolNIP42(writer)
+		defer pool.Close("external task writer done")
+		if ok := pool.PublishRelay(ctx, relay.URL(), event); ok.Error != nil {
+			t.Fatalf("publish replacement: relay=%s message=%q err=%v", ok.RelayURL, ok.Message, ok.Error)
+		}
+	}
+	publishReplacement(signer, "same-author remote replacement", time.Minute)
+	foreignKey := nostr.SecretKey{31: 2}
+	publishReplacement(mainTestKeyer{KeySigner: keyer.NewPlainKeySigner([32]byte(foreignKey)), sk: foreignKey}, "foreign-author remote replacement", 2*time.Minute)
+	if got, err := legacy.GetTask(ctx, "a"); err != nil || got.Title != "same-author remote replacement" {
+		t.Fatalf("relay-backed task read did not see the newer same-author replacement: %+v, %v", got, err)
+	}
+	if got := get("a"); got.Revision != winner.Revision || got.Title != winner.Title {
+		t.Fatalf("relay replacement changed the daemon authority: %+v", got)
 	}
 
 	if _, err = call(methods.MethodTasksResume, `{"task_id":"b","decision":"approved"}`); err == nil {
@@ -252,12 +280,13 @@ func TestTaskUpdateRevisionAndCycle(t *testing.T) {
 	if err = docs.CloseTaskAuthority(); err != nil {
 		t.Fatal(err)
 	}
-	// An offline relay cannot affect any task or plan read after the cutover.
-	remote.Close()
+	// Reopen while the newer relay events are reachable: the cutover marker
+	// must prevent another import even without an in-memory task cache.
 	docs, h, _ = open()
-	if got := get("a"); got.Revision != 3 || got.Title == "remote replacement" {
-		t.Fatalf("reopen: %+v", got)
+	if got := get("a"); got.Revision != winner.Revision || got.Title != winner.Title {
+		t.Fatalf("reopen imported a relay replacement: %+v", got)
 	}
+	remote.Close()
 	if got := get("b"); got.Revision != 3 || got.Status != state.TaskStatusCancelled {
 		t.Fatalf("reopen cancel: %+v", got)
 	}
