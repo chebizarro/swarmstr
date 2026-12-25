@@ -104,7 +104,16 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 		}
 	}
 	git("init", "-q")
-	write("index.js", "module.exports = { register() {} };")
+	writePlugin := func(version string) {
+		write("index.js", `exports.manifest = {id:"w73-fixture",version:"`+version+`",
+			surfaces:{board_widgets:[
+				{id:"w73-fixture.card",title:"Card",presentation:"card"},
+				{id:"w73-fixture.full",title:"Full Bleed",presentation:"full-bleed"},
+				{id:"w73-fixture.flat",title:"Frameless",presentation:"frameless"}
+			]}};
+			exports.invoke = function() { return {}; };`)
+	}
+	writePlugin("1.0.0")
 	write("openclaw.plugin.json", `{"id":"w73-fixture","name":"W7.3 Fixture","version":"1.0.0","entry":"index.js"}`)
 	commitPlugin := func(message string) {
 		git("add", ".")
@@ -148,8 +157,22 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	call("plugins.refresh", empty, "reloaded")
 	call("plugins.list", empty, "plugins")
 	call("plugins.search", map[string]string{"query": plugin}, "results")
-	call("plugins.uiDescriptors", empty, "descriptors")
-	write("index.js", "module.exports = { register() {} }; // second revision")
+	var descriptors []struct{ PluginID, Presentation string }
+	if err := json.Unmarshal(call("plugins.uiDescriptors", target, "descriptors"), &descriptors); err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{}
+	for _, desc := range descriptors {
+		if desc.PluginID == plugin {
+			kinds[desc.Presentation] = true
+		}
+	}
+	for _, kind := range []string{"card", "full-bleed", "frameless"} {
+		if !kinds[kind] {
+			t.Fatalf("missing live plugin descriptor %s: %+v", kind, descriptors)
+		}
+	}
+	writePlugin("1.1.0")
 	write("openclaw.plugin.json", `{"id":"w73-fixture","name":"W7.3 Fixture","version":"1.1.0","entry":"index.js"}`)
 	commitPlugin("update")
 	var changes []struct{ Status string }
@@ -172,7 +195,7 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	const oauthHost = "https://fixture.example.invalid/authorize"
 	token := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"access_token":"fixture","token_type":"Bearer"}`))
+		_, _ = w.Write([]byte(`{"access_token":"fixture","refresh_token":"fixture-refresh","token_type":"Bearer"}`))
 	}))
 	defer token.Close()
 	call("mcp.put", map[string]any{"server": server, "config": map[string]any{
@@ -234,5 +257,7 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	start()
 	callback(url.Values{"code": {"fixture-code"}}, http.StatusOK)
 	state("completed")
+	call("mcp.auth.refresh", params, "has_refresh_token")
+	call("mcp.auth.clear", params, "cleared")
 	call("mcp.remove", params, "removed")
 }

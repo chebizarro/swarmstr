@@ -295,3 +295,20 @@ func TestMCPAuthControllerClearCredentialForcesReconnectOnLiveManager(t *testing
 	}
 	t.Fatalf("expected reconnect after clear, attempts=%d", attempts.Load())
 }
+
+func TestMCPAuthCancellationDoesNotRewriteExpiredFlow(t *testing.T) {
+	c := newTestMCPAuthController(t)
+	now := time.Now()
+	f := &mcpOAuthFlow{id: "expired-flow", state: "pending", deadline: now.Add(-time.Second)}
+	c.flows["fixture"] = f
+	if got := f.stateAt(now.Add(-2 * time.Second)); got != "pending" {
+		t.Fatalf("before daemon expiry: %s", got)
+	}
+	result, err := c.cancelFlow("fixture", f.id)
+	if err != nil || result["flowState"] != "expired" {
+		t.Fatalf("cancellation must preserve timeout: %v %v", result, err)
+	}
+	if _, err := c.cancelFlow("fixture", "old-receipt"); err == nil {
+		t.Fatal("a stale receipt cancelled a different flow")
+	}
+}

@@ -77,7 +77,7 @@ func (c *mcpAuthController) status(cfg state.ConfigDoc, now time.Time) (map[stri
 		row := map[string]string{"serverName": name, "state": state}
 		c.flowMu.Lock()
 		if f := c.flows[name]; f != nil && f.configKey == mcppkg.CredentialKey(server.ServerConfig) {
-			row["flowId"], row["flowState"] = f.id, f.state
+			row["flowId"], row["flowState"] = f.id, f.stateAt(now)
 		}
 		c.flowMu.Unlock()
 		servers = append(servers, row)
@@ -164,6 +164,14 @@ type mcpOAuthFlow struct {
 	id, configKey, state string // protected by flowMu
 	cancel               context.CancelFunc
 	exchanging           bool
+	deadline             time.Time
+}
+
+func (f *mcpOAuthFlow) stateAt(now time.Time) string {
+	if f.state == "pending" && !now.Before(f.deadline) {
+		return "expired"
+	}
+	return f.state
 }
 
 func (c *mcpAuthController) cancelFlow(server, id string) (map[string]any, error) {
@@ -173,11 +181,11 @@ func (c *mcpAuthController) cancelFlow(server, id string) (map[string]any, error
 	if f == nil || f.id != id {
 		return nil, fmt.Errorf("mcp authorization flow not found")
 	}
-	if f.state == "pending" {
+	if f.stateAt(time.Now()) == "pending" {
 		f.state = "cancelled"
 		f.cancel()
 	}
-	return map[string]any{"ok": true, "flowId": f.id, "flowState": f.state}, nil
+	return map[string]any{"ok": true, "flowId": f.id, "flowState": f.stateAt(time.Now())}, nil
 }
 
 type mcpOAuthFlowStart struct {
@@ -265,7 +273,8 @@ func (c *mcpAuthController) startOAuthFlow(serverName string, cfg mcppkg.ServerC
 		return mcpOAuthFlowStart{}, err
 	}
 	flowCtx, cancel := context.WithTimeout(context.Background(), flowTimeout)
-	flow := &mcpOAuthFlow{id: flowID, configKey: mcppkg.CredentialKey(cfg), state: "pending", cancel: cancel}
+	deadline, _ := flowCtx.Deadline()
+	flow := &mcpOAuthFlow{id: flowID, configKey: mcppkg.CredentialKey(cfg), state: "pending", cancel: cancel, deadline: deadline}
 	c.flowMu.Lock()
 	for name, existing := range c.flows {
 		if name != serverName && len(c.flows) >= 128 && existing.state != "pending" {
@@ -392,7 +401,7 @@ func (c *mcpAuthController) startOAuthFlow(serverName string, cfg mcppkg.ServerC
 		FlowID:       flowID,
 		AuthorizeURL: authorizeURL,
 		CallbackURL:  callbackURL,
-		ExpiresAt:    time.Now().UTC().Add(flowTimeout),
+		ExpiresAt:    deadline.UTC(),
 		PKCE:         pkceEnabled,
 	}, nil
 }
