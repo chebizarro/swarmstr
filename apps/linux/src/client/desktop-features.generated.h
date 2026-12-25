@@ -256,6 +256,7 @@
 #define METIQ_DESKTOP_EVENT_tool_result "tool.result"
 #define METIQ_DESKTOP_EVENT_tool_start "tool.start"
 #define METIQ_DESKTOP_FEATURE_agent_files_read "agent-files-read"
+#define METIQ_DESKTOP_FEATURE_agent_session_picker "agent-session-picker"
 #define METIQ_DESKTOP_FEATURE_agents_edit "agents-edit"
 #define METIQ_DESKTOP_FEATURE_agents_read "agents-read"
 #define METIQ_DESKTOP_FEATURE_app_autostart "app-autostart"
@@ -578,7 +579,7 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_terminal_upload, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_usage_cost, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_usage_status, "core", "operator.read", NULL, NULL, false },
-    { METIQ_DESKTOP_METHOD_users_list, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_users_list, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_users_self, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_users_setRole, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_wake, "core", "operator.write", NULL, NULL, false },
@@ -697,12 +698,17 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_agent_session_picker, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w74",
+      (const char *const[]){ METIQ_DESKTOP_METHOD_agents_list, METIQ_DESKTOP_METHOD_sessions_create, METIQ_DESKTOP_METHOD_agent, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.admin", "operator.read", "operator.write", NULL },
+      NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_agents_edit, METIQ_DESKTOP_ROUTE_settings, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_agents_assign, METIQ_DESKTOP_METHOD_agents_create, METIQ_DESKTOP_METHOD_agents_delete, METIQ_DESKTOP_METHOD_agents_files_set, METIQ_DESKTOP_METHOD_agents_unassign, METIQ_DESKTOP_METHOD_agents_update, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_agents_read, METIQ_DESKTOP_ROUTE_settings, "operator", "snapshot", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_agents_read, METIQ_DESKTOP_ROUTE_settings, "operator", "snapshot", "qualified", "v0.1.0-alpha.11.w74",
       (const char *const[]){ METIQ_DESKTOP_METHOD_agents_list, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
@@ -1157,15 +1163,15 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_user_badge, METIQ_DESKTOP_ROUTE_settings, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_user_badge, METIQ_DESKTOP_ROUTE_settings, "operator", "online", "qualified", "v0.1.0-alpha.11.w74",
       (const char *const[]){ METIQ_DESKTOP_METHOD_users_self, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_user_roles, METIQ_DESKTOP_ROUTE_settings, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_user_roles, METIQ_DESKTOP_ROUTE_settings, "operator", "online", "qualified", "v0.1.0-alpha.11.w74",
       (const char *const[]){ METIQ_DESKTOP_METHOD_users_list, METIQ_DESKTOP_METHOD_users_setRole, NULL },
       (const char *const[]){ NULL },
-      (const char *const[]){ "operator.admin", "operator.read", NULL },
+      (const char *const[]){ "operator.admin", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_wake_word, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_wake, NULL },

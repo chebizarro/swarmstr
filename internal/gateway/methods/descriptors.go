@@ -286,7 +286,7 @@ var exactMethodScopes = map[string]string{
 	MethodPluginSurfaceRefresh: protocol.MethodScopeOperatorAdmin,
 	// Users durable-profile surface (swarmstr-5lln): reads enumerate/self,
 	// mutations (linkEmail/setDisplayName/setAvatar) require operator.admin.
-	MethodUsersList:           protocol.MethodScopeOperatorRead,
+	MethodUsersList:           protocol.MethodScopeOperatorAdmin,
 	MethodUsersSelf:           protocol.MethodScopeOperatorRead,
 	MethodUsersLinkEmail:      protocol.MethodScopeOperatorAdmin,
 	MethodUsersSetDisplayName: protocol.MethodScopeOperatorAdmin,

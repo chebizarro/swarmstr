@@ -207,10 +207,18 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 	// descriptor has already been admitted by the gateway; the legacy control
 	// admin ACL still applies to non-WebSocket reads and all desktop writes.
 	wsDesktopRead := false
-	if in.Authenticated && (method == methods.MethodConfigDesktopGet || method == methods.MethodConfigDesktopSchema) {
+	if in.Authenticated {
 		principal, _ := gatewayws.PrincipalFromContext(ctx)
 		_, connected := gatewayws.ConnectionIDFromContext(ctx)
-		wsDesktopRead = connected && principal.Authenticated && principal.Role == "operator"
+		if connected && principal.Authenticated && principal.Role == "operator" {
+			switch method {
+			case methods.MethodConfigDesktopGet, methods.MethodConfigDesktopSchema:
+				wsDesktopRead = true
+			case methods.MethodUsersSelf, methods.MethodAgentsList:
+				// Paired device identities need not appear in the legacy Nostr admin ACL.
+				wsDesktopRead = principal.DeviceCredentialID != "" && principal.Subject == in.FromPubKey
+			}
+		}
 	}
 	if wsDesktopRead {
 		decision = policy.ControlDecision{Allowed: true, Authenticated: true}

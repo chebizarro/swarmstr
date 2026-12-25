@@ -28,6 +28,7 @@ internal static class DesktopContract
     internal static class Feature
     {
         internal const string Feature_agent_files_read = "agent-files-read";
+        internal const string Feature_agent_session_picker = "agent-session-picker";
         internal const string Feature_agents_edit = "agents-edit";
         internal const string Feature_agents_read = "agents-read";
         internal const string Feature_app_autostart = "app-autostart";
@@ -573,7 +574,7 @@ internal static class DesktopContract
         [Method.Method_terminal_upload] = new("core", "operator.admin", null, null, false),
         [Method.Method_usage_cost] = new("core", "operator.read", null, null, false),
         [Method.Method_usage_status] = new("core", "operator.read", null, null, false),
-        [Method.Method_users_list] = new("core", "operator.read", null, null, false),
+        [Method.Method_users_list] = new("core", "operator.admin", null, null, false),
         [Method.Method_users_self] = new("core", "operator.read", null, null, false),
         [Method.Method_users_setRole] = new("core", "operator.admin", null, null, false),
         [Method.Method_wake] = new("core", "operator.write", null, null, false),
@@ -693,10 +694,13 @@ internal static class DesktopContract
         [Feature.Feature_agent_files_read] = new(Route.Route_settings, "operator", "online", "unqualified", null,
             List(Method.Method_agents_files_get, Method.Method_agents_files_list), List(), List("operator.read"),
             NoExceptions),
+        [Feature.Feature_agent_session_picker] = new(Route.Route_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w74",
+            List(Method.Method_agents_list, Method.Method_sessions_create, Method.Method_agent), List(), List("operator.admin", "operator.read", "operator.write"),
+            NoExceptions),
         [Feature.Feature_agents_edit] = new(Route.Route_settings, "operator", "online", "unqualified", null,
             List(Method.Method_agents_assign, Method.Method_agents_create, Method.Method_agents_delete, Method.Method_agents_files_set, Method.Method_agents_unassign, Method.Method_agents_update), List(), List("operator.admin"),
             NoExceptions),
-        [Feature.Feature_agents_read] = new(Route.Route_settings, "operator", "snapshot", "unqualified", null,
+        [Feature.Feature_agents_read] = new(Route.Route_settings, "operator", "snapshot", "qualified", "v0.1.0-alpha.11.w74",
             List(Method.Method_agents_list), List(), List("operator.read"),
             NoExceptions),
         [Feature.Feature_app_autostart] = new(Route.Route_settings, "local", "local", "local", null,
@@ -969,11 +973,11 @@ internal static class DesktopContract
         [Feature.Feature_usage] = new(Route.Route_overview, "operator", "online", "qualified", "v0.1.0-alpha.11.w76",
             List(Method.Method_usage_cost, Method.Method_usage_status), List(), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_user_badge] = new(Route.Route_settings, "operator", "online", "unqualified", null,
+        [Feature.Feature_user_badge] = new(Route.Route_settings, "operator", "online", "qualified", "v0.1.0-alpha.11.w74",
             List(Method.Method_users_self), List(), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_user_roles] = new(Route.Route_settings, "operator", "online", "unqualified", null,
-            List(Method.Method_users_list, Method.Method_users_setRole), List(), List("operator.admin", "operator.read"),
+        [Feature.Feature_user_roles] = new(Route.Route_settings, "operator", "online", "qualified", "v0.1.0-alpha.11.w74",
+            List(Method.Method_users_list, Method.Method_users_setRole), List(), List("operator.admin"),
             NoExceptions),
         [Feature.Feature_wake_word] = new(Route.Route_chat, "operator", "online", "unqualified", null,
             List(Method.Method_wake), List(), List("operator.write"),

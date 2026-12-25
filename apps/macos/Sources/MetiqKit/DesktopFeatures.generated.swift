@@ -17,6 +17,7 @@ public enum DesktopContract {
     }
     public enum Feature: String, CaseIterable, Sendable {
         case feature_agent_files_read = "agent-files-read"
+        case feature_agent_session_picker = "agent-session-picker"
         case feature_agents_edit = "agents-edit"
         case feature_agents_read = "agents-read"
         case feature_app_autostart = "app-autostart"
@@ -567,7 +568,7 @@ public enum DesktopContract {
         .method_terminal_upload: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_usage_cost: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_usage_status: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
-        .method_users_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_users_list: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_users_self: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_users_setRole: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_wake: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -681,10 +682,13 @@ public enum DesktopContract {
         .feature_agent_files_read: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_agents_files_get, .method_agents_files_list, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
+        .feature_agent_session_picker: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w74",
+            methods: [.method_agents_list, .method_sessions_create, .method_agent, ], events: [], allScopes: ["operator.admin", "operator.read", "operator.write", ],
+            platformExceptions: [:]),
         .feature_agents_edit: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_agents_assign, .method_agents_create, .method_agents_delete, .method_agents_files_set, .method_agents_unassign, .method_agents_update, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
-        .feature_agents_read: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "snapshot", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_agents_read: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "snapshot", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w74",
             methods: [.method_agents_list, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_app_autostart: .init(route: .route_settings, grantPredicate: "local", offlineMode: "local", status: "local", minimumDaemonBuild: nil,
@@ -957,11 +961,11 @@ public enum DesktopContract {
         .feature_usage: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w76",
             methods: [.method_usage_cost, .method_usage_status, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_user_badge: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_user_badge: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w74",
             methods: [.method_users_self, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_user_roles: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
-            methods: [.method_users_list, .method_users_setRole, ], events: [], allScopes: ["operator.admin", "operator.read", ],
+        .feature_user_roles: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w74",
+            methods: [.method_users_list, .method_users_setRole, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
         .feature_wake_word: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_wake, ], events: [], allScopes: ["operator.write", ],
