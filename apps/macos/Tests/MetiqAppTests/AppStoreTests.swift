@@ -309,6 +309,12 @@ private actor RetryDial {
         #expect(await client.writes.isEmpty)
     }
 
+    @Test func FinishedSteeringReceiptDoesNotAcceptTheDraft() throws {
+        let payload = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"inputId":"send","runId":"old","status":"rejected","reason":"stale_run","receiptPersisted":false}"#.utf8))
+        #expect(try WorkspaceState.steeringReceipt(payload, run: "old", input: "send") == false)
+        #expect(throws: GatewayFailure.protocolViolation) { try WorkspaceState.steeringReceipt(payload, run: "successor", input: "send") }
+    }
+
     @Test func ToolCardsSeparateTurnsAndKeepTheFirstTerminal() async throws {
         let client = try FakeConnection(toolEvents: true)
         let (app, _, store) = try await makeStore(client)

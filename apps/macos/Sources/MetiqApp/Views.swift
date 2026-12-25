@@ -340,6 +340,7 @@ struct Conversation: View {
                 }
             }
             Divider()
+            ChatControls(store: store)
             if let context = store.context, store.usesOutbox {
                 let rows = context.outboxRows.filter { $0.session == session }
                 ForEach(rows, id: \.id) { row in
@@ -403,6 +404,22 @@ struct Conversation: View {
                     } else if store.send(draft, fence: fence) { draft = "" }
                 }.keyboardShortcut(.return, modifiers: .command)
                     .disabled(!store.canAddressConversation || !(store.usesOutbox ? store.canQueue : store.allows(.feature_legacy_composer)) || wireTrim(draft).isEmpty || store.sending)
+                if store.allows(.feature_attachments), let fence, editingQueued == nil {
+                    Button("Attach and Send…", systemImage: "paperclip") {
+                        let text = draft
+                        Task {
+                            if await store.sendAttachment(text, fence: fence), draft == text { draft = "" }
+                        }
+                    }.disabled(store.sending || store.activeSteeringRun != nil || !store.canAddressConversation || wireTrim(draft).isEmpty)
+                }
+                if store.allows(.feature_targeted_steering), let run = store.activeSteeringRun, let fence, editingQueued == nil {
+                    Button("Steer Run") {
+                        let text = draft
+                        Task {
+                            if await store.steer(text, run: run, fence: fence), draft == text { draft = "" }
+                        }
+                    }.disabled(store.sending || wireTrim(draft).isEmpty || draft.utf8.count > 16_384)
+                }
                 Button("Stop Run", systemImage: "stop.circle") { store.abort(fence: fence) }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!store.allows(.feature_stop))
@@ -450,6 +467,7 @@ private struct Inbox: View {
                         context.answer(row, answers: $0, window: store, fence: fence)
                     }
                 }
+                InboxExtras(store: store, context: context, fence: fence)
             }
             .id(fence)
         }
