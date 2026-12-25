@@ -12,6 +12,7 @@
 #include "surfaces/tenancy.h"
 #include "surfaces/inbox-extras.h"
 #include "surfaces/workspace.h"
+#include "surfaces/voice.h"
 #include "surfaces/review.h"
 #include "webview-host.h"
 #include "desktop-features.generated.h"
@@ -144,6 +145,14 @@ static gboolean allows(WorkspaceWindow *w, const char *feature)
     return FALSE;
 }
 
+static void open_talk(GtkButton *button G_GNUC_UNUSED, WorkspaceWindow *w)
+{
+    GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(button));
+    if (GTK_IS_WINDOW(root) && w->profile && w->desktop->vault &&
+        allows(w, METIQ_DESKTOP_FEATURE_talk_relay))
+        talk_present(GTK_WINDOW(root), w->profile, w->desktop->vault);
+}
+
 static void composer_state(WorkspaceWindow *w)
 {
     AppController *c = controller(w);
@@ -164,6 +173,7 @@ static void composer_state(WorkspaceWindow *w)
     const char *text = gtk_editable_get_text(GTK_EDITABLE(UI(w, "message")));
     g_autofree char *trimmed = g_strdup(text);
     gtk_widget_set_visible(UI(w, "composer"), session);
+    gtk_widget_set_visible(UI(w, "talk_button"), allows(w, METIQ_DESKTOP_FEATURE_talk_relay));
     gboolean can_steer = ready && session && app_controller_steering_run(c) && allows(w, METIQ_DESKTOP_FEATURE_targeted_steering);
     gboolean can_attach = ready && session && !busy && (!explicit_agent || w->session_agent) && allows(w, METIQ_DESKTOP_FEATURE_attachments);
     gtk_widget_set_visible(UI(w, "attach"), ready && allows(w, METIQ_DESKTOP_FEATURE_attachments));
@@ -2061,6 +2071,7 @@ void workspace_open(Desktop *desktop)
     g_signal_connect(UI(w, "message"), "changed", G_CALLBACK(message_changed), w);
     GtkAdjustment *scroll = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(UI(w, "chat_scroll")));
     w->follow_chat = TRUE;
+    g_signal_connect(UI(w, "talk_button"), "clicked", G_CALLBACK(open_talk), w);
     w->timeline = gtk_string_list_new(NULL);
     GtkListView *timeline = GTK_LIST_VIEW(UI(w, "chat_timeline"));
     g_autoptr(GtkNoSelection) timeline_selection = gtk_no_selection_new(G_LIST_MODEL(g_object_ref(w->timeline)));

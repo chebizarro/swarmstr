@@ -9,7 +9,7 @@ service_test = executable('metiq-service-controller-test', '../../tests/service-
   include_directories: include_directories('.'), dependencies: [client_dep])
 test('Desktop local service controller', service_test)
 vte = dependency('vte-2.91-gtk4')
-workspace_support = service_sources + files('os-integration.c', 'desktop-entry.c', 'global-shortcut.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
+workspace_support = service_sources + files('os-integration.c', 'desktop-entry.c', 'global-shortcut.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/voice.c', 'audio.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
 workspace_sources = workspace_support + files('workspace.c')
 qrencode = dependency('libqrencode')
 # Upstream sqlcipher.pc reports the SQLite baseline, not the cipher release.
@@ -44,6 +44,11 @@ desktop_deps = [client_dep, gtk, adw, sqlcipher, secret, qrencode, vte]
 web_component_sources = files('webview-host.c', 'webview-bridge.c')
 webkit = dependency('webkitgtk-6.0', required: get_option('web_component'))
 desktop_args = []
+gstreamer = dependency('gstreamer-app-1.0', required: get_option('talk_audio'))
+if gstreamer.found()
+  desktop_args += ['-DMETIQ_HAVE_GSTREAMER']
+  desktop_deps += [gstreamer]
+endif
 if webkit.found()
   desktop_args += ['-DMETIQ_HAVE_WEBKIT']
   desktop_deps += [webkit]
