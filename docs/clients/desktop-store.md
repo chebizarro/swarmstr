@@ -83,6 +83,9 @@ first live read. Opening an eligible session displays its saved transcript
 while the live view catches up. Both are marked **Saved / Offline**. The
 operator subscription is established before live reads; a push received
 while a query is running marks it dirty and schedules one follow-up.
+A gateway with no relevant advertised events is unsupported for live
+projections; the client does not bypass subscription with one-off session or
+history reads, and it does not drain the outbox.
 
 Only positively cacheable sessions are written to the session projection.
 Saved transcript rows carry display text and role only, not live previews,

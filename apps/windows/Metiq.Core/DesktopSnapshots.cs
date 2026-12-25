@@ -125,7 +125,7 @@ public sealed partial class DaemonContext
 
     private Task RefreshSessionsAsync(IOperatorConnection owner) => sessionRead.RefreshAsync(async () =>
     {
-        if (owner != Connection || !owner.Allows("sessions.list")) return;
+        if (Status != "ready" || owner != Connection || !owner.Allows("sessions.list")) return;
         try
         {
             var reply = await owner.CallAsync("sessions.list", new { limit = 100 }, snapshotToken);

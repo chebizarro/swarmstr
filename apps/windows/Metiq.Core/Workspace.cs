@@ -489,7 +489,10 @@ public sealed partial class DaemonContext
                 if (showReasoning) events = events.Concat(ReasoningActivity.Events).Distinct().ToArray();
                 var inboxEvents = DesktopInbox.Events(connection).ToHashSet(StringComparer.Ordinal);
                 events = events.Concat(inboxEvents).Distinct().ToArray();
-                if (events.Length > 0) await connection.SubscribeAsync(events, stop.Token);
+                // Like GTK and macOS, do not treat an empty event grant as a
+                // live read-only connection: these projections need invalidations.
+                if (events.Length == 0) throw new GatewayException("unsupported");
+                await connection.SubscribeAsync(events, stop.Token);
                 if (connection.Allows("exec.approval.list") &&
                     events.Contains("exec.approval.requested") && events.Contains("exec.approval.resolved"))
                     await RefreshApprovals(connection);

@@ -11,6 +11,43 @@ public sealed class LifecycleTests
     private static CancellationTokenSource Deadline() => new(TimeSpan.FromSeconds(10));
 
     [Fact]
+    public async Task SnapshotsWaitForSubscriptionAcknowledgement()
+    {
+        using var deadline = Deadline();
+        var fake = new FakeConnection { Subscribed = Barrier(), SubscriptionAck = Barrier(),
+            History = _ => Task.FromResult(JsonSerializer.SerializeToElement(new { kind = "full", sessionKey = "bound", messages = Array.Empty<object>() })) };
+        var context = new DaemonContext(Profile(), (_, _) => Task.FromResult<IOperatorConnection>(fake));
+        try
+        {
+            context.Start();
+            await fake.Subscribed.Task.WaitAsync(deadline.Token);
+            await context.RefreshSessionsAsync(deadline.Token);
+            await context.RefreshHistoryAsync("bound");
+            Assert.Equal(0, fake.SnapshotReads);
+            fake.SubscriptionAck.SetResult();
+            await Task.WhenAll(fake.SessionsRead.Task, fake.HistoryRead.Task).WaitAsync(deadline.Token);
+        }
+        finally { await context.StopAsync().WaitAsync(deadline.Token); }
+    }
+
+    [Fact]
+    public async Task NoAdvertisedEventsNeverStartsLiveSnapshots()
+    {
+        using var deadline = Deadline();
+        var fake = new FakeConnection { NoEvents = true };
+        var context = new DaemonContext(Profile(), (_, _) => Task.FromResult<IOperatorConnection>(fake));
+        try
+        {
+            context.Start();
+            await fake.Closed.Task.WaitAsync(deadline.Token);
+            Assert.Equal("unsupported", context.Status);
+            Assert.Equal(0, fake.Subscriptions);
+            Assert.Equal(0, fake.SnapshotReads);
+        }
+        finally { await context.StopAsync().WaitAsync(deadline.Token); }
+    }
+
+    [Fact]
     public async Task OutboxLegacyComposerActuallyCallsAgent()
     {
         using var deadline = Deadline();
@@ -192,8 +229,10 @@ public sealed class LifecycleTests
         private readonly Channel<GatewayEvent> events = Channel.CreateUnbounded<GatewayEvent>();
         private readonly TaskCompletionSource<string> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Closing = Barrier(), Closed = Barrier(), SecondApprovalRead = Barrier();
-        public TaskCompletionSource? Release, Subscribed;
-        public int Subscriptions, EntryWrites;
+        public TaskCompletionSource? Release, Subscribed, SubscriptionAck;
+        public readonly TaskCompletionSource SessionsRead = Barrier(), HistoryRead = Barrier();
+        public int Subscriptions, EntryWrites, SnapshotReads;
+        public bool NoEvents;
         private int approvals;
         public Func<CancellationToken, Task<JsonElement>>? History;
         public ChannelReader<GatewayEvent> Events => events.Reader;
@@ -202,16 +241,21 @@ public sealed class LifecycleTests
         public string? LastSend, SessionAgent;
         public JsonElement LastSendParams;
         public bool Allows(string method) => !Legacy || method != "chat.submit";
-        public bool SupportsEvent(string name) => true;
+        public bool SupportsEvent(string name) => !NoEvents;
         public Task SubscribeAsync(string[] names, CancellationToken cancel)
         {
             Subscriptions++;
             Subscribed?.SetResult();
-            return Task.CompletedTask;
+            return SubscriptionAck?.Task.WaitAsync(cancel) ?? Task.CompletedTask;
         }
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
-            if (method is "chat.history" or "sessions.list") Assert.True(Subscriptions > 0);
+            if (method is "chat.history" or "sessions.list")
+            {
+                Assert.True(Subscriptions > 0 && SubscriptionAck?.Task.IsCompletedSuccessfully != false);
+                SnapshotReads++;
+                (method == "sessions.list" ? SessionsRead : HistoryRead).TrySetResult();
+            }
             if (method is "sessions.create" or "agent" or "chat.submit" or "tasks.update" or "config.patch" or "exec.approval.resolve") EntryWrites++;
             if (method == "agent" || method == "chat.submit")
             {
