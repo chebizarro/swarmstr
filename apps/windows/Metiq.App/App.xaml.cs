@@ -216,7 +216,7 @@ internal sealed partial class Shell
     private readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
     private readonly Button older = new() { Content = "Load older messages", Visibility = Visibility.Collapsed };
-    private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
+    private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.Single, Visibility = Visibility.Collapsed, MaxHeight = 420 };
     private readonly ObservableCollection<TimelineRow> timelineRows = [];
     private readonly StackPanel toolCards = new() { Spacing = 4 };
     private readonly Expander reasoningCard = new() { Header = "Model reasoning", Visibility = Visibility.Collapsed,
@@ -315,6 +315,7 @@ internal sealed partial class Shell
             </DataTemplate>
             """);
         transcript.ItemsSource = timelineRows;
+        WireVoice();
         transcript.Loaded += (_, _) =>
         {
             transcriptScroll = FindScrollViewer(transcript);
@@ -454,7 +455,7 @@ internal sealed partial class Shell
             await workspace.LoadOlderAsync();
         };
         var conversation = new StackPanel { Spacing = 12 };
-        foreach (var control in new UIElement[] { older, transcript, latest, reasoningCard, toolCards, outbox, composer })
+        foreach (var control in new UIElement[] { older, transcript, latest, reasoningCard, toolCards, outbox, chatTalk, composer })
             conversation.Children.Add(control);
         conversationTab.Content = conversation;
         changesTab.Content = changesPanel;
@@ -788,6 +789,7 @@ internal sealed partial class Shell
         older.Visibility = showChat && workspace.HasOlder ? Visibility.Visible : Visibility.Collapsed;
         sessions.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         transcript.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
+        chatTalk.Visibility = showChat && TalkRelay.Available(Context?.Connection) ? Visibility.Visible : Visibility.Collapsed;
         updating = true;
         RenderOutbox(context, route);
         if (draft.Text != workspace.Draft) draft.Text = workspace.Draft;

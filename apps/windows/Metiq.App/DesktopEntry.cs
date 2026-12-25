@@ -174,6 +174,13 @@ internal sealed partial class Shell
             catch (Exception e) when (e is GatewayException or OperationCanceledException)
             { message.Text = "Agents are unavailable."; }
         };
+        bool openTalk = false;
+        if (TalkRelay.Available(connection) && dialog.Content is StackPanel content)
+        {
+            var talk = new Button { Content = "Talk…" };
+            talk.Click += (_, _) => { openTalk = true; dialog.Hide(); };
+            content.Children.Add(talk);
+        }
         void CheckBinding()
         {
             if (context.Generation != generation || context.Status != "ready") dialog.Hide();
@@ -181,6 +188,7 @@ internal sealed partial class Shell
         context.Changed += CheckBinding;
         try { await ShowEntryDialog(dialog); }
         finally { context.Changed -= CheckBinding; }
+        if (openTalk && Context == context && context.Generation == generation) await OpenTalk();
     }
 
     private sealed record PaletteRow(string Label, NativeProfile? Profile, Destination Target);
