@@ -25,7 +25,12 @@ jobs:
             libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-pipewire gstreamer1.0-tools \
             libportal-dev libwebkitgtk-6.0-dev dbus-x11 xvfb xauth gnome-keyring libqrencode-dev \
-            cmake libsecp256k1-dev libwebsockets-dev libssl-dev libcurl4-openssl-dev libnsync-dev libjson-glib-dev
+            cmake libsecp256k1-dev libwebsockets-dev libssl-dev libcurl4-openssl-dev libnsync-dev libjson-glib-dev \
+            curl xz-utils libabsl-dev
+      - name: Build WebRTC DSP plugin omitted by Ubuntu 24.04
+        run: |
+          bash scripts/ci/build-noble-webrtcdsp.sh "$RUNNER_TEMP/webrtcdsp"
+          echo "GST_PLUGIN_PATH_1_0=$RUNNER_TEMP/webrtcdsp/plugins${GST_PLUGIN_PATH_1_0:+:$GST_PLUGIN_PATH_1_0}" >> "$GITHUB_ENV"
       - name: Check out pinned nostrc
         run: bash scripts/ci/fetch-pinned.sh https://github.com/chebizarro/nostrc e56af6891c4337e0f78ed6327a5d5f6afefbe2de .ci-nostrc --submodules
       - name: Build nostrc for relay chat and identity

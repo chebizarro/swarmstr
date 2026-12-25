@@ -122,11 +122,15 @@ xvfb = find_program('xvfb-run', required: false)
 workspace_test_env = ['GTK_A11Y=test',
   'METIQ_DESKTOP_LINK_VECTORS=' + meson.project_source_root() / '../../docs/protocols/desktop-link-vectors.tsv',
   'METIQ_WSS_FIXTURES=' + meson.project_source_root() / contract / 'fixtures/wss']
-if xvfb.found() and dbus_session.found()
-  # The Linux native CI lane runs Meson tests without an outer X server.
-  test('GTK workspace', xvfb, args: ['-a', dbus_session.full_path(), '--', workspace_test], env: workspace_test_env)
-elif dbus_session.found()
-  test('GTK workspace', dbus_session, args: ['--', workspace_test], env: workspace_test_env)
+if dbus_session.found()
+  workspace_bus = meson.project_source_root() / 'tests/workspace-bus.conf'
+  workspace_args = ['--config-file=' + workspace_bus, '--', workspace_test]
+  if xvfb.found()
+    # The Linux native CI lane runs Meson tests without an outer X server.
+    test('GTK workspace', xvfb, args: ['-a', dbus_session.full_path()] + workspace_args, env: workspace_test_env)
+  else
+    test('GTK workspace', dbus_session, args: workspace_args, env: workspace_test_env)
+  endif
 else
   test('GTK workspace', workspace_test, env: workspace_test_env)
 endif
