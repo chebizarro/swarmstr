@@ -50,6 +50,41 @@ jobs:
           meson setup "$RUNNER_TEMP/relay-chat" apps/linux -Drelay_chat=enabled
           meson test -C "$RUNNER_TEMP/relay-chat" --print-errorlogs -v
 
+  windows-client-conformance:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-11-arm, rid: win-arm64, platform: ARM64 }
+          - { runner: windows-2025, rid: win-x64, platform: x64 }
+    env:
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: dotnet test apps/windows/Metiq.sln -c Release --disable-build-servers -m:1 -p:Platform=${{ matrix.platform }}
+      - run: dotnet build apps/windows/Metiq.App -c Release -r ${{ matrix.rid }} --disable-build-servers -m:1
+      - name: Standalone C# live v4 gate
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          $daemon = Join-Path $env:RUNNER_TEMP metiq-windows-conformance.exe
+          try {
+            go build -o $daemon ./cmd/metiqd
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            dotnet run --no-build -c Release --project apps/windows/Metiq.Conformance -- live $daemon
+            exit $LASTEXITCODE
+          } finally {
+            Remove-Item -LiteralPath $daemon -ErrorAction SilentlyContinue
+          }
+
   swift-client-conformance:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15

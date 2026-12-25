@@ -1,0 +1,160 @@
+using System.Text.Json;
+using System.Threading.Channels;
+using Xunit;
+
+namespace Metiq.Tests;
+
+public sealed class LifecycleTests
+{
+    private static NativeProfile Profile() => NativeProfile.Create("ws://127.0.0.1:1338/", false);
+    private static TaskCompletionSource Barrier() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private static CancellationTokenSource Deadline() => new(TimeSpan.FromSeconds(10));
+
+    [Fact]
+    public async Task MultiDaemonLateReplyFence()
+    {
+        using var deadline = Deadline();
+        var (first, second) = (new FakeConnection(), new FakeConnection());
+        var held = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.History = _ => held.Task;
+        second.History = _ => Task.FromResult(JsonSerializer.SerializeToElement(new { origin = "second" }));
+        var (a, b) = (Profile(), Profile());
+        var desktop = new DesktopRegistry(p => new DaemonContext(p, (_, _) => Task.FromResult<IOperatorConnection>(p == a ? first : second)));
+        try
+        {
+            var window = new WorkspaceState();
+            var destination = new Destination(Route.Chat, "same-session");
+            var context = desktop.Activate(a);
+            window.Navigate(context, destination);
+            var previous = window.LoadHistoryAsync(deadline.Token);
+            window.Navigate(desktop.Activate(b), destination);
+            await window.LoadHistoryAsync(deadline.Token);
+            held.SetResult(JsonSerializer.SerializeToElement(new { origin = "first" }));
+            await previous.WaitAsync(deadline.Token);
+            Assert.Equal("second", window.History.String("origin"));
+            Assert.Same(context, desktop.Activate(a));
+            Assert.False(first.Closing.Task.IsCompleted);
+        }
+        finally { await desktop.QuitAsync().WaitAsync(deadline.Token); }
+    }
+
+    [Fact]
+    public async Task WindowCloseKeepsSubscriptions()
+    {
+        using var deadline = Deadline();
+        var fake = new FakeConnection();
+        var desktop = new DesktopRegistry(p => new DaemonContext(p, (_, _) => Task.FromResult<IOperatorConnection>(fake)));
+        try
+        {
+            var context = desktop.Activate(Profile());
+            var window = new WorkspaceState();
+            window.Navigate(context, new(Route.Overview));
+            window.Hide();
+            Assert.True(window.Hidden);
+            Assert.False(fake.Closing.Task.IsCompleted);
+            Assert.Equal(1, fake.Subscriptions);
+            fake.Push("exec.approval.requested");
+            await fake.SecondApprovalRead.Task.WaitAsync(deadline.Token);
+            Assert.Same(fake, context.Connection);
+        }
+        finally { await desktop.QuitAsync().WaitAsync(deadline.Token); }
+    }
+
+    [Fact]
+    public async Task QuitDrainsContexts()
+    {
+        using var deadline = Deadline();
+        var a = Profile();
+        var first = new FakeConnection { Release = Barrier() };
+        var second = new FakeConnection { Release = Barrier() };
+        var registry = new DesktopRegistry(p => new DaemonContext(p,
+            (_, _) => Task.FromResult<IOperatorConnection>(p == a ? first : second)));
+        registry.Activate(a);
+        registry.Activate(Profile());
+        var quit = registry.QuitAsync();
+        try
+        {
+            await Task.WhenAll(first.Closing.Task, second.Closing.Task).WaitAsync(deadline.Token);
+            Assert.False(quit.IsCompleted);
+            Assert.Throws<InvalidOperationException>(() => registry.Activate(a));
+            first.Release.SetResult();
+            await first.Closed.Task.WaitAsync(deadline.Token);
+            Assert.False(quit.IsCompleted);
+        }
+        finally
+        {
+            first.Release.TrySetResult();
+            second.Release.TrySetResult();
+            await quit.WaitAsync(deadline.Token);
+        }
+        Assert.True(second.Closed.Task.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task ReconnectResumesAfterNetworkEvent()
+    {
+        using var deadline = Deadline();
+        var backoffEntered = Barrier();
+        var subscribedAgain = Barrier();
+        var first = new FakeConnection();
+        var second = new FakeConnection { Subscribed = subscribedAgain };
+        int dials = 0;
+        var context = new DaemonContext(Profile(), (_, _) => Task.FromResult<IOperatorConnection>(++dials == 1 ? first : second),
+            (_, cancel) =>
+            {
+                backoffEntered.TrySetResult();
+                return Barrier().Task.WaitAsync(cancel);
+            });
+        try
+        {
+            context.Start();
+            first.Lose();
+            await backoffEntered.Task.WaitAsync(deadline.Token);
+            Assert.Equal(1, dials);
+            context.NetworkChanged();
+            await subscribedAgain.Task.WaitAsync(deadline.Token);
+            Assert.Equal(2, dials);
+            Assert.Same(second, context.Connection);
+        }
+        finally { await context.StopAsync().WaitAsync(deadline.Token); }
+    }
+
+    private sealed class FakeConnection : IOperatorConnection
+    {
+        private readonly Channel<GatewayEvent> events = Channel.CreateUnbounded<GatewayEvent>();
+        private readonly TaskCompletionSource<string> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Closing = Barrier(), Closed = Barrier(), SecondApprovalRead = Barrier();
+        public TaskCompletionSource? Release, Subscribed;
+        public int Subscriptions;
+        private int approvals;
+        public Func<CancellationToken, Task<JsonElement>>? History;
+        public ChannelReader<GatewayEvent> Events => events.Reader;
+        public Task<string> Completion => completion.Task;
+        public bool Allows(string method) => true;
+        public bool SupportsEvent(string name) => true;
+        public Task SubscribeAsync(string[] names, CancellationToken cancel)
+        {
+            Subscriptions++;
+            Subscribed?.SetResult();
+            return Task.CompletedTask;
+        }
+        public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
+        {
+            if (method == "chat.history") return History!(cancel);
+            if (method == "exec.approval.list")
+            {
+                if (++approvals == 2) SecondApprovalRead.SetResult();
+                return Task.FromResult(JsonSerializer.SerializeToElement(Array.Empty<object>()));
+            }
+            return Task.FromResult(JsonSerializer.SerializeToElement(new { sessions = Array.Empty<object>() }));
+        }
+        public void Push(string name) => events.Writer.TryWrite(new(name, default));
+        public void Lose() { completion.TrySetResult("transport"); events.Writer.TryComplete(); }
+        public async ValueTask DisposeAsync()
+        {
+            Closing.TrySetResult();
+            if (Release is not null) await Release.Task;
+            Closed.TrySetResult();
+        }
+    }
+}

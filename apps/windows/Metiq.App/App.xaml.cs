@@ -36,7 +36,7 @@ public partial class DesktopApp : Application
             profiles = new ProfileStore(root);
             vault = new DpapiVault(root);
             desktop = new DesktopRegistry(profile => new DaemonContext(profile,
-                async (binding, cancel) => await Gateway.DialAsync(binding, vault, cancel)));
+                async (binding, cancel) => await global::Metiq.Gateway.DialAsync(binding, vault, cancel)));
             NetworkChange.NetworkAddressChanged += NetworkChanged;
             Open(Profiles.Selected);
         }
@@ -235,7 +235,7 @@ internal sealed class Shell
         try
         {
             var connectionType = new ComboBox { Header = "Transport", ItemsSource = new[] { "Local loopback", "Remote (TLS)" }, SelectedIndex = 0 };
-            var endpoint = new TextBox { Header = "Gateway address", PlaceholderText = "ws://127.0.0.1:1338/" };
+            var endpoint = new TextBox { Header = "Gateway address", PlaceholderText = "ws://127.0.0.1:1338/ws" };
             var code = new PasswordBox { Header = "Single-use setup code" };
             var fields = new StackPanel { Spacing = 12 };
             fields.Children.Add(connectionType);
