@@ -62,6 +62,7 @@ public sealed class DaemonContext
     public string Status { get; private set; } = "disconnected";
     public event Action? Changed;
     private readonly Dictionary<string, JsonElement> connectionRows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> connectionReadRevisions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> connectionErrors = new(StringComparer.Ordinal);
     public JsonElement ConnectionSnapshot(string method) => connectionRows.GetValueOrDefault(method);
     public string? ConnectionError(string method) => connectionErrors.GetValueOrDefault(method);
@@ -190,6 +191,7 @@ public sealed class DaemonContext
                 Sessions = default;
                 Approvals = default;
                 connectionRows.Clear();
+                connectionReadRevisions.Clear();
                 connectionErrors.Clear();
                 Changed?.Invoke();
                 if (connection is not null)
@@ -215,17 +217,21 @@ public sealed class DaemonContext
     {
         if (!ConnectionActions.CanRead(connection, method)) return;
         var origin = Generation;
+        var revision = connectionReadRevisions.GetValueOrDefault(method) + 1;
+        connectionReadRevisions[method] = revision;
+        bool Current() => origin == Generation && Connection == connection &&
+            connectionReadRevisions.GetValueOrDefault(method) == revision;
         try
         {
             var result = await connection.CallAsync(method, new { }, stop.Token);
-            if (origin != Generation || Connection != connection) return;
+            if (!Current()) return;
             if (result.ValueKind != JsonValueKind.Object) throw new GatewayException("protocol");
             connectionRows[method] = result;
             connectionErrors.Remove(method);
         }
         catch (GatewayException error)
         {
-            if (origin != Generation || Connection != connection) return;
+            if (!Current()) return;
             connectionRows.Remove(method);
             connectionErrors[method] = error.IsPermissionDenial ? "Unavailable — permission denied" : "Could not refresh this view";
         }

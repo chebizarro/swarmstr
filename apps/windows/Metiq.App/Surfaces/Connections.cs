@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Storage.Streams;
@@ -18,7 +20,7 @@ internal sealed class ConnectionsSurface
     private readonly HashSet<string> denied = new();
     private readonly CancellationToken lifetime;
     private DaemonContext? context;
-    private long generation;
+    private long generation, presentation;
     private bool busy;
     private ContentDialog? confirmation;
 
@@ -37,6 +39,7 @@ internal sealed class ConnectionsSurface
         var revision = owner?.Generation ?? -1;
         if (!visible || owner != context || revision != generation)
         {
+            presentation++;
             confirmation?.Hide();
             feedback.Text = "";
             qr.Source = null;
@@ -75,9 +78,10 @@ internal sealed class ConnectionsSurface
         var button = new Button { Content = allowed ? title : title + " (Unavailable)", IsEnabled = allowed && !busy };
         var owner = context;
         var origin = generation;
+        var shown = presentation;
         button.Click += async (_, _) =>
         {
-            if (owner is null || owner != context || origin != generation || busy || !Allows(feature, method)) return;
+            if (owner is null || owner != context || origin != generation || shown != presentation || busy || !Allows(feature, method)) return;
             var args = parameters();
             if (args is null) { feedback.Text = "Fill in the required fields."; return; }
             bool confirmed = false;
@@ -94,14 +98,14 @@ internal sealed class ConnectionsSurface
                 finally { confirmation = null; }
                 if (!confirmed) return;
             }
-            if (owner != context || origin != generation || busy || lifetime.IsCancellationRequested || !Allows(feature, method)) return;
+            if (owner != context || origin != generation || shown != presentation || busy || lifetime.IsCancellationRequested || !Allows(feature, method)) return;
             busy = true;
             feedback.Text = "";
             qr.Source = null;
             try
             {
                 var response = await owner.ConnectionActionAsync(origin, feature, method, args, confirmed, refresh, lifetime);
-                if (owner != context || origin != generation) return;
+                if (owner != context || origin != generation || shown != presentation) return;
                 if (output)
                 {
                     var value = ConnectionActions.LinkValue(response, method);
@@ -115,7 +119,7 @@ internal sealed class ConnectionsSurface
                         stream.Seek(0);
                         var image = new BitmapImage();
                         await image.SetSourceAsync(stream);
-                        if (owner == context && origin == generation) qr.Source = image;
+                        if (owner == context && origin == generation && shown == presentation) qr.Source = image;
                     }
                     else feedback.Text = "Use this value only with the intended device: " + value;
                 }
@@ -124,18 +128,18 @@ internal sealed class ConnectionsSurface
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
             catch (GatewayException error)
             {
-                if (owner != context || origin != generation) return;
+                if (owner != context || origin != generation || shown != presentation) return;
                 if (error.IsPermissionDenial) denied.Add(method);
                 feedback.Text = error.IsPermissionDenial ? "The daemon denied this action." :
                     "Action not confirmed. It was not retried.";
             }
             catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
             {
-                if (owner == context && origin == generation) feedback.Text = "The linking value could not be displayed.";
+                if (owner == context && origin == generation && shown == presentation) feedback.Text = "The linking value could not be displayed.";
             }
             finally
             {
-                if (owner == context && origin == generation) { busy = false; Render(); }
+                if (owner == context && origin == generation && shown == presentation) { busy = false; Render(); }
             }
         };
         rows.Children.Add(button);
