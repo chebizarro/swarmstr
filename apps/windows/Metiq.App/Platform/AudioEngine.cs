@@ -12,7 +12,7 @@ using WinRT;
 
 namespace Metiq.App;
 
-internal sealed class AudioEngine : ITalkAudio, IDisposable
+internal sealed class AudioEngine : ITalkAudio, IWakeCapture, IDisposable
 {
     [ComImport, Guid("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private unsafe interface IMemoryBufferByteAccess { void GetBuffer(out byte* data, out uint capacity); }
@@ -30,17 +30,24 @@ internal sealed class AudioEngine : ITalkAudio, IDisposable
     private TalkFormat? output;
     internal bool HasPlayback { get { lock (playbackGate) return playing.Count != 0; } }
 
-    internal async Task Open(TalkFormat input, TalkFormat? render)
+    Task IWakeCapture.OpenWakeCapture(CancellationToken cancel) => Open(new TalkFormat(16000, 1), null, requireEchoCancellation: false, cancel: cancel);
+    ChannelReader<byte[]> IWakeCapture.StartWakeCapture() => StartCapture();
+
+    internal async Task Open(TalkFormat input, TalkFormat? render, bool requireEchoCancellation = true, CancellationToken cancel = default)
     {
         string endpoint = MediaDevice.GetDefaultAudioCaptureId(AudioDeviceRole.Communications);
         if (string.IsNullOrEmpty(endpoint)) throw new GatewayException("no-microphone");
-        var effects = AudioEffectsManager.CreateAudioCaptureEffectsManager(endpoint, MediaCategory.Communications, AudioProcessing.Default);
-        if (!effects.GetAudioCaptureEffects().Any(effect => effect.AudioEffectType == AudioEffectType.AcousticEchoCancellation))
-            throw new GatewayException("no-echo-cancellation");
+        if (requireEchoCancellation)
+        {
+            var effects = AudioEffectsManager.CreateAudioCaptureEffectsManager(endpoint, MediaCategory.Communications, AudioProcessing.Default);
+            if (!effects.GetAudioCaptureEffects().Any(effect => effect.AudioEffectType == AudioEffectType.AcousticEchoCancellation))
+                throw new GatewayException("no-echo-cancellation");
+        }
         var result = await AudioGraph.CreateAsync(new AudioGraphSettings(AudioRenderCategory.Communications));
         if (result.Status != AudioGraphCreationStatus.Success) throw new GatewayException("audio-graph");
         var active = graph = result.Graph;
         var endpointInfo = await Windows.Devices.Enumeration.DeviceInformation.CreateFromIdAsync(endpoint);
+        cancel.ThrowIfCancellationRequested();
         var source = await active.CreateDeviceInputNodeAsync(MediaCategory.Communications,
             AudioEncodingProperties.CreatePcm(input.Rate, input.Channels, 16), endpointInfo);
         if (source.Status != AudioDeviceNodeCreationStatus.Success) throw new GatewayException("microphone-unavailable");
@@ -60,6 +67,7 @@ internal sealed class AudioEngine : ITalkAudio, IDisposable
         }
         active.QuantumStarted += OnQuantum;
         active.UnrecoverableErrorOccurred += (_, _) => StopCapture(new GatewayException("audio-device-changed"));
+        cancel.ThrowIfCancellationRequested();
         active.Start();
     }
 

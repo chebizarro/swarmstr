@@ -23,6 +23,14 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.9457" />
     <ProjectReference Include="../Metiq.Core/Metiq.Core.csproj" />
+    <ProjectReference Include="../Packages/WakeSpotter/WakeSpotter.csproj" />
     <Content Include="Assets/*.png" />
+    <Content Include="../Packages/WakeSpotter/bin/$(PlatformTarget)/wake-spotter/**/*"
+             Link="wake-spotter/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="RequireWakeSpotterForMsix" BeforeTargets="PrepareForBuild"
+          Condition="'$(EnableMsixTooling)' == 'true' and !Exists('../Packages/WakeSpotter/bin/$(PlatformTarget)/wake-spotter/metiq-wake.dll')">
+    <Error Text="Build Packages/WakeSpotter with build.ps1 for $(PlatformTarget) before packaging." />
+  </Target>
 </Project>

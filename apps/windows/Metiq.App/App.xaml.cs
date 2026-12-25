@@ -78,8 +78,11 @@ public partial class DesktopApp : Application
             NetworkChange.NetworkAddressChanged += NetworkChanged;
             var shell = NewShell(protocolInput is null ? Profiles.Selected : null);
             statusShell = shell;
+            InitializeWakeWord();
             integration = new OSIntegration(queue, WinRT.Interop.WindowNative.GetWindowHandle(shell.Window),
-                shell.Restore, OpenNotification, TrayMenu, quickEntry: GlobalQuickEntry, talkToggle: GlobalTalkToggle);
+                shell.Restore, OpenNotification, TrayMenu, quickEntry: GlobalQuickEntry, talkToggle: GlobalTalkToggle,
+                sessionLock: locked => wakeWord?.SetLocked(locked));
+            InitializeWakePreference();
             integration.ConfigureHotkey(GlobalDigit);
             integration.ConfigureTalkHotkey(GlobalTalkDigit);
             if (DesktopNotificationRoute.Local(DesktopContract.Feature.Feature_deep_links)) RegisterUnpackagedProtocol();
@@ -116,7 +119,10 @@ public partial class DesktopApp : Application
     internal void UpdateStatus(Shell shell)
     {
         if (statusShell == shell)
+        {
             integration?.Observe(shell.Context, shell.Foreground);
+            RefreshWakeTarget();
+        }
     }
 
     internal void SessionCompleted(Shell shell, DaemonContext context, string key)
@@ -165,6 +171,7 @@ public partial class DesktopApp : Application
     {
         if (quitting) return;
         quitting = true;
+        wakeWord?.SetEnabled(false);
         NetworkChange.NetworkAddressChanged -= NetworkChanged;
         foreach (var shell in windows) shell.Stop();
         try
@@ -411,6 +418,7 @@ internal sealed partial class Shell
             }
             finally { sending = false; Render(); }
         };
+        WireWakePreference();
         storageSettings.Children.Add(offline);
         storageSettings.Children.Add(new TextBlock { Text = DesktopStorageLifecycle.Notice, TextWrapping = TextWrapping.Wrap });
         offline.Toggled += async (_, _) =>
@@ -462,7 +470,7 @@ internal sealed partial class Shell
         changesTab.Content = changesPanel;
         chatTabs.Items.Add(conversationTab);
         chatTabs.SelectionChanged += (_, _) => LoadSessionChanges();
-        foreach (var control in new UIElement[] { toolbar, picker, status, pendingEdits.Content, heading, detail, tenancyHost, management, inboxHost, sessions, chatTabs, connections.View, storageSettings })
+        foreach (var control in new UIElement[] { toolbar, picker, status, wakeIndicator, pendingEdits.Content, heading, detail, tenancyHost, management, inboxHost, sessions, chatTabs, connections.View, wakePreferences, storageSettings })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -803,6 +811,8 @@ internal sealed partial class Shell
         attach.IsEnabled = !sending && !string.IsNullOrWhiteSpace(draft.Text);
         steer.Visibility = workspace.SteeringRun is not null ? Visibility.Visible : Visibility.Collapsed;
         steer.IsEnabled = !sending && !string.IsNullOrWhiteSpace(draft.Text);
+        wakePreferences.Visibility = route == Route.Settings ? Visibility.Visible : Visibility.Collapsed;
+        RenderWake();
         storageSettings.Visibility = route == Route.Settings && context?.Storage is not null ? Visibility.Visible : Visibility.Collapsed;
         offline.IsOn = context?.Storage?.Enabled ?? false;
         sessions.ItemsSource = showChat && context!.Sessions.TryObjectProperty("sessions", out var rows) && rows.ValueKind == JsonValueKind.Array
