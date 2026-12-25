@@ -49,6 +49,23 @@ actor DesktopOutbox {
                                            incognito: false, cacheAllowed: cacheAllowed, now: Self.now)
     }
 
+    static let duplicateWarning = "The original may already have been sent. Sending this draft creates a new message and may duplicate it."
+
+    func editQueued(id: String, text: String) async throws -> Bool {
+        try await store.editQueuedOutbox(id: id, text: wireTrim(text), now: Self.now)
+    }
+
+    func discard(id: String) async throws -> Bool {
+        try await store.discardOutbox(id: id)
+    }
+
+    func copyToDraft(id: String) async throws -> (text: String, warning: String)? {
+        guard let row = try await store.outboxRows().first(where: { $0.id == id }),
+              row.state == .ambiguous || row.state == .failed,
+              let text = try JSONDecoder().decode([String: String].self, from: Data(row.body.utf8))["text"] else { return nil }
+        return (text, Self.duplicateWarning)
+    }
+
     /// Reconnect/refresh may query receipts. An inconclusive reply, including
     /// notFound, leaves the ambiguous row in place and never schedules a send.
     func drain(for authenticated: DesktopCacheNamespace, idleSessions: Set<String>,

@@ -93,6 +93,43 @@ private struct CacheFixture {
     try await store.close()
 }
 
+@Test func OutboxActionsRespectDispatchBoundary() async throws {
+    let f = CacheFixture()
+    defer { f.cleanup() }
+    let store = try await f.open()
+    let outbox = DesktopOutbox(binding: f.binding, store: store)
+    let id = try await outbox.enqueue(session: "s", text: "first", agent: nil, cacheAllowed: true).uuidString
+    let rows = try await store.outboxRows()
+    let stale = try #require(rows.first)
+    let edited = try await outbox.editQueued(id: id, text: "edited")
+    #expect(edited)
+    let staleDispatch = try await store.advanceOutbox(stale, to: .sending, now: 1)
+    #expect(!staleDispatch)
+    try await outbox.drain(for: f.binding, idleSessions: ["s"], reconcile: false) { method, params in
+        #expect(method == .method_chat_submit)
+        #expect(params["text"]?.string == "edited")
+        let edited = try await outbox.editQueued(id: id, text: "too late")
+        let discarded = try await outbox.discard(id: id)
+        #expect(!edited && !discarded)
+        return .frameNotWritten
+    }
+    let retryable = try await store.outboxRows()
+    #expect(retryable.map(\.state) == [.queued])
+    try await outbox.drain(for: f.binding, idleSessions: ["s"], reconcile: false) { method, params in
+        #expect(method == .method_chat_submit)
+        #expect(params["clientMessageId"]?.string == id.lowercased())
+        return .result(nil)
+    }
+    let copy = try await outbox.copyToDraft(id: id)
+    #expect(copy?.text == "edited")
+    #expect(copy?.warning == DesktopOutbox.duplicateWarning)
+    let discarded = try await outbox.discard(id: id)
+    #expect(discarded)
+    let remaining = try await store.outboxRows()
+    #expect(remaining.isEmpty)
+    try await store.close()
+}
+
 @Test func OutboxTransitionTable() {
     let expected: [DesktopOutbox.State: Set<DesktopOutbox.State>] = [
         .queued: [.sending], .sending: [.queued, .acknowledged, .failed, .ambiguous],

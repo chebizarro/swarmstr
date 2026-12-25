@@ -164,8 +164,29 @@ actor DesktopStore {
         return try await queue.write { db in
             try db.execute(sql: """
                 UPDATE outbox SET state=?,receipt=?,failure_code=?,updated_ms=?
-                WHERE message_id=? AND state=?
-                """, arguments: [next.rawValue, receipt, failureCode, now, row.id, row.state.rawValue])
+                WHERE message_id=? AND state=? AND body=?
+                """, arguments: [next.rawValue, receipt, failureCode, now, row.id, row.state.rawValue, row.body])
+            return db.changesCount == 1
+        }
+    }
+
+    func editQueuedOutbox(id: String, text: String, now: Int64) async throws -> Bool {
+        guard !text.isEmpty, text.utf8.count <= 16_384 else { throw Failure.policy }
+        guard let queue else { throw Failure.closed }
+        return try await queue.write { db in
+            try db.execute(sql: """
+                UPDATE outbox SET body=json_set(body,'$.text',?),updated_ms=?
+                WHERE message_id=? AND state='queued'
+                """, arguments: [text, now, id])
+            return db.changesCount == 1
+        }
+    }
+
+    func discardOutbox(id: String) async throws -> Bool {
+        guard let queue else { throw Failure.closed }
+        return try await queue.write { db in
+            try db.execute(sql: "DELETE FROM outbox WHERE message_id=? AND state IN ('queued','ambiguous','failed')",
+                           arguments: [id])
             return db.changesCount == 1
         }
     }
