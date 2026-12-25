@@ -25,14 +25,38 @@ public static class Capabilities
         return ManagementAvailability.Available;
     }
 
-    public static async Task<JsonElement> CallAsync(IOperatorConnection connection, string feature, string method,
-        object parameters, CancellationToken cancel)
+    public static Task<JsonElement> CallAsync(IOperatorConnection connection, string feature, string method,
+        object parameters, CancellationToken cancel) =>
+        DesktopContract.Features.TryGetValue(feature, out var rule) ? CallAsync(connection, rule, method, parameters, cancel) :
+            Task.FromException<JsonElement>(new GatewayException("unsupported"));
+
+    internal static async Task<JsonElement> CallAsync(IOperatorConnection connection, DesktopContract.FeatureRule rule,
+        string method, object parameters, CancellationToken cancel)
     {
-        var admission = Availability(connection, feature, method);
+        var admission = Availability(connection, rule, method);
         if (admission != ManagementAvailability.Available)
             throw new GatewayException(admission == ManagementAvailability.Denied ? "denied" : "unsupported");
         try { return await connection.CallAsync(method, parameters, cancel); }
         catch (GatewayException error) when (error.IsPermissionDenial) { throw new GatewayException("denied"); }
+    }
+
+    public static Uri? AuthorizationUrl(string? value, string? descriptor)
+    {
+        static Uri? Origin(string? raw)
+        {
+            if (raw is null || !raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                raw.Any(c => c <= 32 || c >= 127 || c == '\\')) return null;
+            var authority = raw[8..].Split('/', '?', '#')[0];
+            if (authority.Contains('@') || authority.Contains('%') ||
+                !Uri.TryCreate(raw, UriKind.Absolute, out var url) || url.Host.Length == 0 ||
+                url.UserInfo.Length != 0 || url.Fragment.Length != 0) return null;
+            return url;
+        }
+        var candidate = Origin(value);
+        var expected = Origin(descriptor);
+        return candidate is not null && expected is not null &&
+            candidate.Host.Equals(expected.Host, StringComparison.OrdinalIgnoreCase) &&
+            candidate.Port == expected.Port ? candidate : null;
     }
 
     public static string? Presentation(JsonElement descriptor) => descriptor.String("presentation") switch

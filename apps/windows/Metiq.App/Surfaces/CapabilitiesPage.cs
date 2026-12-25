@@ -19,7 +19,9 @@ internal sealed class CapabilitiesPage : IDisposable
     private readonly StackPanel content = new() { Spacing = 10 };
     private readonly StackPanel panels = new() { Spacing = 14 };
     private readonly TextBox pluginId = new() { Header = "Plugin ID" };
-    private readonly TextBox pluginPath = new() { Header = "Plugin path on daemon" };
+    private readonly ComboBox pluginSource = new() { Header = "Plugin source",
+        ItemsSource = new[] { "Path on Daemon", "Git Repository" }, SelectedIndex = 0 };
+    private readonly TextBox pluginPath = new() { Header = "Plugin path or repository URL" };
     private readonly TextBox slug = new() { Header = "Archive slug" };
     private readonly TextBox server = new() { Header = "Server name" };
     private readonly TextBox endpoint = new() { Header = "Server endpoint" };
@@ -86,6 +88,7 @@ internal sealed class CapabilitiesPage : IDisposable
                 feedback.Text = method switch
                 {
                     "plugins.uninstall" => $"Removed. Daemon deletedFiles: {Property(result, "deletedFiles")}. This does not prove the source was preserved.",
+                    "mcp.auth.cancel" => $"Daemon authorization state: {result.Text("flowState") ?? "unknown"}.",
                     "plugins.update" => string.Join("\n", Rows(result, "outcomes").Select(row => row.Text("message"))),
                     _ => "The daemon confirmed the operation."
                 };
@@ -141,9 +144,13 @@ internal sealed class CapabilitiesPage : IDisposable
                 "The daemon can delete local plugin sources even if it reports otherwise. Back up the source before removal.");
         }
         Input(plugins, pluginId, "plugins-edit", "plugins.install");
+        Input(plugins, pluginSource, "plugins-edit", "plugins.install");
         Input(plugins, pluginPath, "plugins-edit", "plugins.install");
-        Action(plugins, "Install Local Plugin", "plugins-edit", "plugins.install",
-            () => new { plugin_id = pluginId.Text.Trim(), install = new { source = "path", sourcePath = pluginPath.Text.Trim() } });
+        Action(plugins, "Install Plugin…", "plugins-edit", "plugins.install",
+            () => new { plugin_id = pluginId.Text.Trim(), install = pluginSource.SelectedIndex == 1
+                ? new Dictionary<string, string> { ["source"] = "git", ["url"] = pluginPath.Text.Trim() }
+                : new Dictionary<string, string> { ["source"] = "path", ["sourcePath"] = pluginPath.Text.Trim() } },
+            "Install only plugins from a source you trust. This can replace an existing install.");
         Action(plugins, "Reload Plugins", "plugins-edit", "plugins.refresh", () => new { });
 
         var descriptors = Section(fresh, "Plugin Descriptors");
@@ -193,19 +200,38 @@ internal sealed class CapabilitiesPage : IDisposable
             Action(mcp, "Remove…", "mcp-edit", "mcp.remove", () => new { server = name },
                 "This removes the server configuration from the daemon.");
             if (Property(row, "oauth_configured").ValueKind == JsonValueKind.True)
-                mcp.Children.Add(Text("Browser authorization requires a daemon with cancellable authorization flows."));
+            {
+                var expected = Property(row, "oauth").Text("authorize_url");
+                if (context?.Profile.Transport == "local" && expected is not null)
+                {
+                    Button authorize = new() { Content = "Authorize in Browser", IsEnabled = Allowed("mcp-oauth", "mcp.auth.start") };
+                    authorize.Click += async (_, _) => await Run(() => Authorize(name, expected), "mcp.auth.start", authorize);
+                    mcp.Children.Add(authorize);
+                }
+                else mcp.Children.Add(Text("Browser authorization is available only for a local daemon."));
+            }
         }
         Input(mcp, server, "mcp-edit", "mcp.put");
         Input(mcp, endpoint, "mcp-edit", "mcp.put");
         Action(mcp, "Save HTTP Server…", "mcp-edit", "mcp.put",
             () => new { server = server.Text.Trim(), config = new { type = "http", url = endpoint.Text.Trim() } },
             "This saves the endpoint on the daemon and can replace an existing server with the same name.");
+        var authorization = Section(fresh, "MCP Authorization");
+        foreach (var row in await Read(authorization, "mcp-oauth", "mcp.authStatus", "servers"))
+        {
+            if (row.Text("serverName") is not { } name) continue;
+            var flowState = row.Text("flowState");
+            authorization.Children.Add(Text($"{name} · {flowState ?? row.Text("state") ?? "Unknown"}"));
+            if (flowState == "pending" && row.Text("flowId") is { Length: > 0 } flowId)
+                Action(authorization, "Cancel Authorization", "mcp-oauth", "mcp.auth.cancel",
+                    () => new { server = name, flowId });
+        }
         if (!Matches(context)) return;
         panels.Children.Clear();
         panels.Children.Add(fresh);
     }
 
-    private void Input(Panel panel, TextBox input, string feature, string method)
+    private void Input(Panel panel, Control input, string feature, string method)
     {
         if (input.Parent is Panel previous) previous.Children.Remove(input);
         input.IsEnabled = Allowed(feature, method);
@@ -252,6 +278,36 @@ internal sealed class CapabilitiesPage : IDisposable
     private static JsonElement[] Rows(JsonElement result, string key) =>
         Property(result, key) is { ValueKind: JsonValueKind.Array } array ? array.EnumerateArray().ToArray() :
             throw new GatewayException("protocol");
+
+    private async Task Authorize(string server, string expected)
+    {
+        const string feature = "mcp-oauth";
+        if (context?.Profile.Transport != "local" || Capabilities.AuthorizationUrl(expected, expected) is null)
+        {
+            feedback.Text = "The authorization descriptor does not contain a valid HTTPS origin.";
+            return;
+        }
+        var result = await Send(feature, "mcp.auth.start", new { server });
+        if (!Matches(context)) return;
+        if (Property(result, "ok").ValueKind != JsonValueKind.True || result.Text("server") != server ||
+            result.Text("flowId") is not { Length: > 0 } flowId)
+            throw new GatewayException("protocol");
+        if (Capabilities.AuthorizationUrl(result.Text("authorize_url"), expected) is not { } uri)
+        {
+            try { _ = await Send(feature, "mcp.auth.cancel", new { server, flowId }); }
+            catch (GatewayException) { /* An authoritative status read still exposes a pending flow. */ }
+            if (!Matches(context)) return;
+            feedback.Text = "The authorization URL failed validation. No browser was opened.";
+        }
+        else
+        {
+            bool launched = await Windows.System.Launcher.LaunchUriAsync(uri);
+            if (!Matches(context)) return;
+            feedback.Text = launched ? "Continue in the browser, then refresh authorization status." :
+                "The browser did not open. Cancel authorization or check its status.";
+        }
+        await Populate();
+    }
 
     private async Task Upload()
     {
