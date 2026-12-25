@@ -69,7 +69,7 @@ must all be present, and server authorization always wins.
 | overview | questions-answer | question.resolve |  | operator: operator.questions | online | baseline | v0.1.0-alpha.11 |  |
 | overview | questions-read | events.subscribe, question.get, question.list | question.requested, question.resolved | operator: operator.questions, operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | chat | quick-entry |  |  | local | local | local | — |  |
-| chat | reasoning | events.subscribe | thinking.delta | operator: operator.read | online | unqualified | **blocked** |  |
+| chat | reasoning | events.subscribe | chat, thinking.delta | operator: operator.read | online | qualified | v0.1.0-alpha.11.w65 | W6.5 source-built daemon: paired operator receives a provider reasoning delta correlated to the preceding session and chat run. Clients discard uncorrelated events and never cache reasoning. |
 | chat | receipted-composer | chat.submit, chat.submitStatus | chat | operator | outbox | planned | **blocked** |  |
 | chat | relay-chat |  |  | separate-transport | online | unqualified | **blocked** | Separate experimental Nostr transport; not a gateway RPC capability. |
 | settings | release-updates |  |  | local | local | local | — |  |
