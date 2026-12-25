@@ -370,6 +370,7 @@ const (
 	MethodMCPAuthStart             = "mcp.auth.start"
 	MethodMCPAuthRefresh           = "mcp.auth.refresh"
 	MethodMCPAuthClear             = "mcp.auth.clear"
+	MethodMCPAuthCancel            = "mcp.auth.cancel"
 	MethodSecretsReload            = "secrets.reload"
 	MethodSandboxRun               = "sandbox.run"
 	MethodSecretsResolve           = "secrets.resolve"

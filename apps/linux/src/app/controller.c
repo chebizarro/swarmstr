@@ -1264,6 +1264,11 @@ void app_controller_answer(AppController *c, AppFence fence, const char *id, jso
     decide(c, ANSWER, QUESTIONS, params);
 }
 
+gboolean app_controller_is_local(AppController *c)
+{
+    return c && !g_strcmp0(app_string(c->profile, "transport"), "local");
+}
+
 AppFence app_controller_fence(AppController *c) { return c->fence; }
 AppState app_controller_state(AppController *c) { return c->state; }
 const char *app_controller_state_detail(AppController *c) { return c->state_detail; }

@@ -100,3 +100,36 @@ reattach returns overlapped byte replay with an observable gap and close
 emits terminal.exit. The native renderer-seam tests check the actual gap
 marker, overlap trimming and byte preservation separately. The Windows
 exception and manual G9 checklists are recorded with the platform reviews.
+
+### W7.3 daemon qualification
+
+`v0.1.0-alpha.11.w73` is a source-built qualification candidate, not a
+release. The live harness runs the standalone daemon with isolated state,
+a loopback Git repository, dependency download, and streamable HTTP MCP
+server. It tests the Git install/update and plugin enable/load/remove
+lifecycle, all three descriptor presentations, skill discovery and
+dependency install, archive staging and verdicts, and MCP management.
+
+```sh
+METIQ_W73_LIVE=1 GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w73' \
+  bash scripts/client-conformance.sh go
+```
+
+OAuth completion is the daemon's browser callback, not a desktop RPC.
+`mcp.auth.start` returns a flow receipt; `mcp.auth.cancel` accepts the
+server name and that receipt as `flowId`. The per-server
+`mcp.authStatus` record identifies the flow and reports `pending`,
+`completed`, `cancelled`, `failed`, or `expired`; this status is
+separate from saved credential authorization. A returned terminal state
+is never inferred from a browser launch or client-side deadline.
+Browser PKCE/state values and tokens are not returned by status. The
+desktop checks the authorization URL against the expected HTTPS
+descriptor origin and supports launch only for local daemon profiles.
+The live fixture drives the browser callback directly; it does not
+launch a desktop browser or use a real identity provider.
+
+A skill upload commit stages and scans an archive; it does not install a
+skill. Skill dependency installation is a separate operation. Plugin
+uninstall may delete a local source even when the response reports
+`deletedFiles: false` (swarmstr-4z07b); the desktop confirmation and
+receipt deliberately do not promise source preservation.

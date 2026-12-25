@@ -210,6 +210,7 @@ internal static class DesktopContract
         internal const string Method_mcp_app_readResource = "mcp.app.readResource";
         internal const string Method_mcp_app_updateModelContext = "mcp.app.updateModelContext";
         internal const string Method_mcp_app_view = "mcp.app.view";
+        internal const string Method_mcp_auth_cancel = "mcp.auth.cancel";
         internal const string Method_mcp_auth_clear = "mcp.auth.clear";
         internal const string Method_mcp_auth_refresh = "mcp.auth.refresh";
         internal const string Method_mcp_auth_start = "mcp.auth.start";
@@ -464,6 +465,7 @@ internal static class DesktopContract
         [Method.Method_mcp_app_readResource] = new("core", "operator.read", null, null, false),
         [Method.Method_mcp_app_updateModelContext] = new("core", "operator.write", null, null, false),
         [Method.Method_mcp_app_view] = new("core", "operator.read", null, null, false),
+        [Method.Method_mcp_auth_cancel] = new("core", "operator.admin", null, null, false),
         [Method.Method_mcp_auth_clear] = new("core", "operator.admin", null, null, false),
         [Method.Method_mcp_auth_refresh] = new("core", "operator.admin", null, null, false),
         [Method.Method_mcp_auth_start] = new("core", "operator.admin", null, null, false),
@@ -802,13 +804,13 @@ internal static class DesktopContract
         [Feature.Feature_mcp_app_read] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
             List(Method.Method_mcp_app_view, Method.Method_mcp_app_listTools, Method.Method_mcp_app_listResources, Method.Method_mcp_app_listResourceTemplates, Method.Method_mcp_app_readResource), List(Event.Event_mcp_app_viewCreated), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_mcp_edit] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
+        [Feature.Feature_mcp_edit] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
             List(Method.Method_mcp_put, Method.Method_mcp_reconnect, Method.Method_mcp_remove, Method.Method_mcp_test), List(Event.Event_mcp_lifecycle), List("operator.admin", "operator.read"),
             NoExceptions),
-        [Feature.Feature_mcp_oauth] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
-            List(Method.Method_mcp_auth_clear, Method.Method_mcp_auth_refresh, Method.Method_mcp_auth_start), List(), List("operator.admin"),
+        [Feature.Feature_mcp_oauth] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
+            List(Method.Method_mcp_auth_cancel, Method.Method_mcp_auth_clear, Method.Method_mcp_auth_refresh, Method.Method_mcp_auth_start, Method.Method_mcp_authStatus), List(), List("operator.admin", "operator.read"),
             NoExceptions),
-        [Feature.Feature_mcp_read] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
+        [Feature.Feature_mcp_read] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
             List(Method.Method_mcp_authStatus, Method.Method_mcp_get, Method.Method_mcp_list), List(), List("operator.read"),
             NoExceptions),
         [Feature.Feature_memory_browse] = new(Route.Route_library, "operator", "online", "planned", null,
@@ -850,10 +852,10 @@ internal static class DesktopContract
         [Feature.Feature_plugin_approvals] = new(Route.Route_overview, "operator", "online", "unqualified", null,
             List(Method.Method_events_subscribe, Method.Method_plugin_approval_list, Method.Method_plugin_approval_resolve), List(Event.Event_plugin_approval_requested, Event.Event_plugin_approval_resolved), List("operator.admin", "operator.read"),
             NoExceptions),
-        [Feature.Feature_plugins_edit] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
+        [Feature.Feature_plugins_edit] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
             List(Method.Method_plugins_install, Method.Method_plugins_refresh, Method.Method_plugins_setEnabled, Method.Method_plugins_uninstall, Method.Method_plugins_update), List(), List("operator.admin"),
             NoExceptions),
-        [Feature.Feature_plugins_read] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
+        [Feature.Feature_plugins_read] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
             List(Method.Method_plugins_inspect, Method.Method_plugins_list, Method.Method_plugins_search, Method.Method_plugins_uiDescriptors), List(), List("operator.read"),
             NoExceptions),
         [Feature.Feature_profiles] = new(Route.Route_connections, "local", "local", "local", null,
@@ -907,13 +909,13 @@ internal static class DesktopContract
         [Feature.Feature_sessions] = new(Route.Route_chat, "operator", "online", "baseline", "v0.1.0-alpha.11",
             List(Method.Method_sessions_list), List(Event.Event_sessions_changed), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_skills_edit] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
+        [Feature.Feature_skills_edit] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
             List(Method.Method_skills_install, Method.Method_skills_update), List(), List("operator.admin"),
             NoExceptions),
-        [Feature.Feature_skills_read] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
+        [Feature.Feature_skills_read] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
             List(Method.Method_skills_detail, Method.Method_skills_search, Method.Method_skills_securityVerdicts, Method.Method_skills_skillCard, Method.Method_skills_status), List(), List("operator.read"),
             NoExceptions),
-        [Feature.Feature_skills_upload] = new(Route.Route_capabilities, "operator", "online", "unqualified", null,
+        [Feature.Feature_skills_upload] = new(Route.Route_capabilities, "operator", "online", "qualified", "v0.1.0-alpha.11.w73",
             List(Method.Method_skills_upload_begin, Method.Method_skills_upload_chunk, Method.Method_skills_upload_commit), List(), List("operator.admin"),
             NoExceptions),
         [Feature.Feature_status_item] = new(Route.Route_overview, "local", "local", "local", null,

@@ -95,7 +95,8 @@ struct MainWindow: View {
             case .route_routines: Routines(context: context).id(context.fence)
             case .route_library: ArtifactLibrary(context: context).id(context.fence)
             case .route_workspace: WorkspacePage(context: context, terminal: context.terminal).id(context.profile.id)
-            case .route_tasks, .route_capabilities, .route_settings:
+            case .route_capabilities: CapabilitiesSurface(context: context).id(context.fence)
+            case .route_tasks, .route_settings:
                 Form { SectionFeatures(route: workspace.destination.section, context: context) }.formStyle(.grouped)
             }
         } else {

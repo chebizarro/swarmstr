@@ -704,6 +704,16 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: methods.ApplyCompatResponseAliases(out)}, true, nil
+	case methods.MethodMCPAuthCancel:
+		req, err := methods.DecodeMCPAuthCancelParams(in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		if h.deps.mcpAuth == nil {
+			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("mcp auth not configured")
+		}
+		out, err := h.deps.mcpAuth.cancelFlow(req.Server, req.FlowID)
+		return nostruntime.ControlRPCResult{Result: out}, true, err
 	case methods.MethodMCPAuthRefresh:
 		req, err := methods.DecodeMCPAuthRefreshParams(in.Params)
 		if err != nil {

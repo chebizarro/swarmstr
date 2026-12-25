@@ -197,6 +197,7 @@ public enum DesktopContract {
         case method_mcp_app_readResource = "mcp.app.readResource"
         case method_mcp_app_updateModelContext = "mcp.app.updateModelContext"
         case method_mcp_app_view = "mcp.app.view"
+        case method_mcp_auth_cancel = "mcp.auth.cancel"
         case method_mcp_auth_clear = "mcp.auth.clear"
         case method_mcp_auth_refresh = "mcp.auth.refresh"
         case method_mcp_auth_start = "mcp.auth.start"
@@ -458,6 +459,7 @@ public enum DesktopContract {
         .method_mcp_app_readResource: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_app_updateModelContext: .init(registration: "core", scope: "operator.write", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_app_view: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_mcp_auth_cancel: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_auth_clear: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_auth_refresh: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_auth_start: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -790,13 +792,13 @@ public enum DesktopContract {
         .feature_mcp_app_read: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_mcp_app_view, .method_mcp_app_listTools, .method_mcp_app_listResources, .method_mcp_app_listResourceTemplates, .method_mcp_app_readResource, ], events: [.event_mcp_app_viewCreated, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_mcp_edit: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_mcp_edit: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73",
             methods: [.method_mcp_put, .method_mcp_reconnect, .method_mcp_remove, .method_mcp_test, ], events: [.event_mcp_lifecycle, ], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
-        .feature_mcp_oauth: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
-            methods: [.method_mcp_auth_clear, .method_mcp_auth_refresh, .method_mcp_auth_start, ], events: [], allScopes: ["operator.admin", ],
+        .feature_mcp_oauth: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73",
+            methods: [.method_mcp_auth_cancel, .method_mcp_auth_clear, .method_mcp_auth_refresh, .method_mcp_auth_start, .method_mcp_authStatus, ], events: [], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
-        .feature_mcp_read: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_mcp_read: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73",
             methods: [.method_mcp_authStatus, .method_mcp_get, .method_mcp_list, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_memory_browse: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "planned", minimumDaemonBuild: nil,
@@ -838,10 +840,10 @@ public enum DesktopContract {
         .feature_plugin_approvals: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_events_subscribe, .method_plugin_approval_list, .method_plugin_approval_resolve, ], events: [.event_plugin_approval_requested, .event_plugin_approval_resolved, ], allScopes: ["operator.admin", "operator.read", ],
             platformExceptions: [:]),
-        .feature_plugins_edit: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_plugins_edit: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73",
             methods: [.method_plugins_install, .method_plugins_refresh, .method_plugins_setEnabled, .method_plugins_uninstall, .method_plugins_update, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
-        .feature_plugins_read: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_plugins_read: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73",
             methods: [.method_plugins_inspect, .method_plugins_list, .method_plugins_search, .method_plugins_uiDescriptors, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_profiles: .init(route: .route_connections, grantPredicate: "local", offlineMode: "local", status: "local", minimumDaemonBuild: nil,
@@ -895,13 +897,13 @@ public enum DesktopContract {
         .feature_sessions: .init(route: .route_chat, grantPredicate: "operator", offlineMode: "online", status: "baseline", minimumDaemonBuild: "v0.1.0-alpha.11",
             methods: [.method_sessions_list, ], events: [.event_sessions_changed, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_skills_edit: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_skills_edit: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73",
             methods: [.method_skills_install, .method_skills_update, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
-        .feature_skills_read: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_skills_read: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73",
             methods: [.method_skills_detail, .method_skills_search, .method_skills_securityVerdicts, .method_skills_skillCard, .method_skills_status, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
-        .feature_skills_upload: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+        .feature_skills_upload: .init(route: .route_capabilities, grantPredicate: "operator", offlineMode: "online", status: "qualified", minimumDaemonBuild: "v0.1.0-alpha.11.w73",
             methods: [.method_skills_upload_begin, .method_skills_upload_chunk, .method_skills_upload_commit, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
         .feature_status_item: .init(route: .route_overview, grantPredicate: "local", offlineMode: "local", status: "local", minimumDaemonBuild: nil,

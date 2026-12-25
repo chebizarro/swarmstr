@@ -1,6 +1,7 @@
 #include "desktop-storage-lifecycle.h"
 #include "workspace.h"
 #include "surfaces/connections.h"
+#include "surfaces/capabilities.h"
 #include "surfaces/management.h"
 #include "surfaces/workspace.h"
 #include "webview-host.h"
@@ -15,7 +16,7 @@ struct WorkspaceWindow {
     json_t *profile;        /* context binding, borrowed */
     GtkBuilder *ui;
     GtkWindow *window;
-    GtkWidget *connections, *terminal;
+    GtkWidget *connections, *terminal, *capabilities;
     GtkStringList *sessions;
     GtkSingleSelection *selection;
     gboolean follow_chat;
@@ -524,6 +525,10 @@ static void section_summary(WorkspaceWindow *w)
         connections_page_update(w->connections, controller(w), NULL);
         return;
     }
+    if (!strcmp(w->route, METIQ_DESKTOP_ROUTE_capabilities)) {
+        capabilities_bind(w->capabilities, controller(w));
+        return;
+    }
     GtkLabel *summary = g_object_get_data(G_OBJECT(page), "summary");
     AppController *c = controller(w);
     if (page == w->terminal) {
@@ -569,6 +574,7 @@ static void navigate(WorkspaceWindow *w, const char *route, gboolean show_detail
             if (w->route) {
                 GtkWidget *old = gtk_stack_get_child_by_name(pages, w->route);
                 management_bind(g_object_get_data(G_OBJECT(old), "management"), NULL, APP_STATE);
+                if (old == w->capabilities) capabilities_bind(old, NULL);
             }
             w->epoch++;
         }
@@ -620,6 +626,9 @@ static void make_sections(WorkspaceWindow *w)
 
         if (!strcmp(route, METIQ_DESKTOP_ROUTE_chat)) {
             gtk_stack_add_named(pages, UI(w, "chat_page"), route);
+        } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_capabilities)) {
+            w->capabilities = capabilities_page_new();
+            gtk_stack_add_named(pages, w->capabilities, route);
         } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_connections)) {
             w->connections = connections_page_new();
             gtk_stack_add_named(pages, w->connections, route);

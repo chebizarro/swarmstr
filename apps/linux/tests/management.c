@@ -1,4 +1,5 @@
 #include "../src/app/surfaces/management.h"
+#include "../src/app/surfaces/capabilities.h"
 
 typedef struct {
     guint sent, received;
@@ -44,12 +45,9 @@ static json_t *hello(MetiqDesktopFeatureRule rule, const char *missing, gboolean
                      "features", "methods", names, "methodDescriptors", descriptors, "events", events);
 }
 
-static void matrix(gconstpointer data)
+static void matrix_run(MetiqDesktopFeatureRule rule, const char *method)
 {
-    ManagementOperation op = GPOINTER_TO_UINT(data);
-    MetiqDesktopFeatureRule rule = *management_feature(op);
     rule.minimum_daemon_build = METIQ_DESKTOP_PRIOR_BASELINE;
-    const char *method = management_method(op);
     Fixture fixture = {0};
     AppController *app = app_controller_new_fake(deny, &fixture, changed, NULL);
     g_autoptr(json_t) missing = hello(rule, method, TRUE), unscoped = hello(rule, NULL, FALSE),
@@ -68,6 +66,29 @@ static void matrix(gconstpointer data)
     g_assert_cmpuint(fixture.received, ==, 3);
     app_controller_quit(app);
     app_controller_free(app);
+}
+
+static void matrix(gconstpointer data)
+{
+    ManagementOperation op = GPOINTER_TO_UINT(data);
+    matrix_run(*management_feature(op), management_method(op));
+}
+
+static void capabilities_matrix(void)
+{
+    matrix_run(*app_surface_feature("skills-upload"), "skills.upload.begin");
+    matrix_run(*app_surface_feature("mcp-oauth"), "mcp.auth.start");
+}
+
+static void oauth_origin(void)
+{
+    const char *expected = "https://provider.example/authorize";
+    g_assert_true(capabilities_authorization_url("https://provider.example:443/authorize?a=b", expected));
+    const char *rejected[] = {"http://provider.example/", "https://provider.example.evil.test/",
+        "https://name:pass@provider.example/", "https://@provider.example/", "https://provider.example:444/",
+        "javascript:alert(1)", "file:///a", "https://provider.example\\@evil.test/"};
+    for (guint i = 0; i < G_N_ELEMENTS(rejected); ++i)
+        g_assert_false(capabilities_authorization_url(rejected[i], expected));
 }
 
 static json_t *trace(const char *file, const char *method, const char *marker)
@@ -120,5 +141,7 @@ int main(int argc, char **argv)
     g_test_add_data_func("/management/overview-usage", GUINT_TO_POINTER(MANAGEMENT_USAGE), matrix);
     g_test_add_data_func("/management/diagnostics", GUINT_TO_POINTER(MANAGEMENT_DOCTOR), matrix);
     g_test_add_func("/management/projections", projections);
+    g_test_add_func("/capabilities/feature-matrix", capabilities_matrix);
+    g_test_add_func("/capabilities/oauth-origin", oauth_origin);
     return g_test_run();
 }

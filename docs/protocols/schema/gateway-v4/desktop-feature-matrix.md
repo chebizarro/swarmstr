@@ -46,9 +46,9 @@ must all be present, and server authorization always wins.
 | chat | legacy-composer | agent, events.subscribe | chat | operator: operator.read, operator.write | online | baseline | v0.1.0-alpha.11 |  |
 | capabilities | mcp-app-interactive | mcp.app.callTool, mcp.app.updateModelContext |  | operator: operator.write | online | unqualified | **blocked** |  |
 | capabilities | mcp-app-read | mcp.app.view, mcp.app.listTools, mcp.app.listResources, mcp.app.listResourceTemplates, mcp.app.readResource | mcp.app.viewCreated | operator: operator.read | online | unqualified | **blocked** |  |
-| capabilities | mcp-edit | mcp.put, mcp.reconnect, mcp.remove, mcp.test | mcp.lifecycle | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
-| capabilities | mcp-oauth | mcp.auth.clear, mcp.auth.refresh, mcp.auth.start |  | operator: operator.admin | online | unqualified | **blocked** | No successful OAuth handshake captured. |
-| capabilities | mcp-read | mcp.authStatus, mcp.get, mcp.list |  | operator: operator.read | online | unqualified | **blocked** |  |
+| capabilities | mcp-edit | mcp.put, mcp.reconnect, mcp.remove, mcp.test | mcp.lifecycle | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: put, test, reconnect and remove against a loopback streamable HTTP MCP server. |
+| capabilities | mcp-oauth | mcp.auth.cancel, mcp.auth.clear, mcp.auth.refresh, mcp.auth.start, mcp.authStatus |  | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: daemon flow receipt, user cancellation, provider denial and callback completion against a fixture; local-daemon browser flows only. |
+| capabilities | mcp-read | mcp.authStatus, mcp.get, mcp.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: loopback MCP fixture inventory, details and authorization status. |
 | library | memory-browse | memory.list |  | operator | online | planned | **blocked** |  |
 | library | memory-forget | memory.forget |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | library | memory-search | memory.get, memory.search, memory.status |  | operator: operator.read | online | unqualified | **blocked** |  |
@@ -62,8 +62,8 @@ must all be present, and server authorization always wins.
 | overview | operator-input | events.subscribe, operator.input.list, operator.input.resolve | operator.input.requested, operator.input.resolved | operator: operator.approvals, operator.read | online | unqualified | **blocked** |  |
 | tasks | plan-read | plans.get | task | operator: operator.read | online | unqualified | **blocked** |  |
 | overview | plugin-approvals | events.subscribe, plugin.approval.list, plugin.approval.resolve | plugin.approval.requested, plugin.approval.resolved | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
-| capabilities | plugins-edit | plugins.install, plugins.refresh, plugins.setEnabled, plugins.uninstall, plugins.update |  | operator: operator.admin | online | unqualified | **blocked** | Path uninstall source-preservation contract unresolved. |
-| capabilities | plugins-read | plugins.inspect, plugins.list, plugins.search, plugins.uiDescriptors |  | operator: operator.read | online | unqualified | **blocked** |  |
+| capabilities | plugins-edit | plugins.install, plugins.refresh, plugins.setEnabled, plugins.uninstall, plugins.update |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: fixture Git install and update, enable, refresh and uninstall. Local-source removal may delete files despite deletedFiles:false (swarmstr-4z07b). |
+| capabilities | plugins-read | plugins.inspect, plugins.list, plugins.search, plugins.uiDescriptors |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: installed fixture list, search, inspect and three native descriptor presentations. |
 | connections | profiles |  |  | local | local | local | — |  |
 | overview | questions-answer | question.resolve |  | operator: operator.questions | online | baseline | v0.1.0-alpha.11 |  |
 | overview | questions-read | events.subscribe, question.get, question.list | question.requested, question.resolved | operator: operator.questions, operator.read | online | baseline | v0.1.0-alpha.11 |  |
@@ -81,9 +81,9 @@ must all be present, and server authorization always wins.
 | workspace | session-files | sessions.files.list, sessions.files.get, sessions.files.preview, sessions.files.preview.release |  | operator: operator.read | online | unqualified | **blocked** |  |
 | workspace | session-files-reveal | sessions.files.reveal |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | chat | sessions | sessions.list | sessions.changed | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
-| capabilities | skills-edit | skills.install, skills.update |  | operator: operator.admin | online | unqualified | **blocked** |  |
-| capabilities | skills-read | skills.detail, skills.search, skills.securityVerdicts, skills.skillCard, skills.status |  | operator: operator.read | online | unqualified | **blocked** |  |
-| capabilities | skills-upload | skills.upload.begin, skills.upload.chunk, skills.upload.commit |  | operator: operator.admin | online | unqualified | **blocked** |  |
+| capabilities | skills-edit | skills.install, skills.update |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: dependency download from a loopback fixture and skill enablement update. |
+| capabilities | skills-read | skills.detail, skills.search, skills.securityVerdicts, skills.skillCard, skills.status |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: installed skill status, search, detail, card and security verdicts. |
+| capabilities | skills-upload | skills.upload.begin, skills.upload.chunk, skills.upload.commit |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: chunk acknowledgements and archive scan receipt. Commit stages the archive; it does not install it. |
 | overview | status-item |  |  | local | local | local | — |  |
 | chat | stop | chat.abort | chat | operator: operator.write | online | baseline | v0.1.0-alpha.11 |  |
 | tasks | subagent-recovery | tasks.dismiss, tasks.retry | task | operator: operator.write | online | unqualified | **blocked** |  |

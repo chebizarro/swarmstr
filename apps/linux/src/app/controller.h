@@ -53,6 +53,7 @@ void app_controller_answer(AppController *, AppFence, const char *id, json_t *an
 void app_controller_fake_ready(AppController *, guint64, json_t *hello);
 void app_controller_event(AppController *, guint64, const json_t *event);
 
+gboolean app_controller_is_local(AppController *);
 AppFence app_controller_fence(AppController *);
 AppState app_controller_state(AppController *);
 const char *app_controller_session(AppController *);

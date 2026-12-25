@@ -677,7 +677,7 @@ func resolveTrustedPluginInstallPath(rawExt map[string]any, pluginID string, ent
 		recordSourcePath := firstNonEmptyString(record["sourcePath"], record["source_path"])
 
 		switch source {
-		case "npm", "archive":
+		case "npm", "archive", "git":
 			candidate := firstNonEmptyString(entryInstallPath, recordInstallPath)
 			if candidate == "" {
 				return "", fmt.Errorf("managed plugin missing installPath")
