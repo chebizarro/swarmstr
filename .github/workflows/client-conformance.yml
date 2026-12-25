@@ -133,6 +133,9 @@ jobs:
         with:
           go-version-file: go.mod
       - run: test "$(uname -m)" = '${{ matrix.arch }}'
+      # Match the release toolchain (release.yml); the runner default Xcode 16 is stricter
+      # about SDK Sendable annotations than the Xcode the app ships with.
+      - run: echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
       # RelayChat/README.md records the macOS v1 exclusion; this job qualifies gateway only.
       - name: Swift gateway conformance
         run: bash scripts/client-conformance.sh swift
@@ -145,4 +148,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # Match the release toolchain (release.yml); the runner default Xcode 16 is stricter
+      # about SDK Sendable annotations than the Xcode the app ships with.
+      - run: echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
       - run: bash scripts/client-conformance.sh macos-app
