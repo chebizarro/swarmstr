@@ -59,6 +59,7 @@ internal static class WebComponentBridge
                 if (id.ValueKind == JsonValueKind.String ? id.GetString()!.Length is 0 or > 4096 :
                     id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var number) ||
                     number is < -9007199254740991 or > 9007199254740991) return null;
+                bool list = empty || (Fields(parameters, ["cursor"], []) && String(parameters, "cursor", out _));
                 verb = method switch
                 {
                     "ui/initialize" when Fields(parameters, ["appInfo", "appCapabilities", "protocolVersion"], []) &&
@@ -66,9 +67,9 @@ internal static class WebComponentBridge
                         Fields(parameters.GetProperty("appInfo"), ["name", "version"], []) &&
                         String(parameters.GetProperty("appInfo"), "name", out _) &&
                         String(parameters.GetProperty("appInfo"), "version", out _) => Verb.Initialize,
-                    "tools/list" when empty => Verb.ListTools,
-                    "resources/list" when empty => Verb.ListResources,
-                    "resources/templates/list" when empty => Verb.ListTemplates,
+                    "tools/list" when list => Verb.ListTools,
+                    "resources/list" when list => Verb.ListResources,
+                    "resources/templates/list" when list => Verb.ListTemplates,
                     "resources/read" when Fields(parameters, ["uri"], []) && String(parameters, "uri", out _) => Verb.ReadResource,
                     "tools/call" when Fields(parameters, ["name"], ["arguments"]) && String(parameters, "name", out _) &&
                         OptionalObject(parameters, "arguments") => Verb.CallTool,

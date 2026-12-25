@@ -576,6 +576,7 @@ internal sealed class Shell
                 management.Content = capabilitiesPage.Content;
                 _ = capabilitiesPage.Refresh();
             }
+            else capabilitiesPage.Update();
         }
         else if (route is Route.Routines or Route.Library or Route.Overview or Route.Diagnostics or Route.Workspace)
         {

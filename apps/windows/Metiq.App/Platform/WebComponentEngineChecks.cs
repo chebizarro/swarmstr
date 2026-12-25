@@ -78,6 +78,33 @@ internal static class WebComponentEngineChecks
                 if (!await completed.Task.WaitAsync(TimeSpan.FromSeconds(10)) || denied.Requests != 0 || granted.Requests != 2)
                     throw new InvalidOperationException($"Unexpected HTTP fixture traffic: {denied.Requests}/{granted.Requests}");
             });
+            await Check("McpAppCannotStartTcpTurn", async () =>
+            {
+                using var tcp = new TcpListener(IPAddress.Loopback, 0);
+                tcp.Start();
+                int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+                string fixture = $$"""
+                    <title>checking RTC</title><script>
+                    try {
+                        const pc = new RTCPeerConnection({iceTransportPolicy:'relay', iceServers:[{
+                            urls:'turn:127.0.0.1:{{port}}?transport=tcp', username:'fixture', credential:'fixture'
+                        }]});
+                        pc.createDataChannel('fixture');
+                        pc.setLocalDescription();
+                        document.title='rtc:enabled';
+                    } catch {
+                        const names=['RTCPeerConnection','webkitRTCPeerConnection'];
+                        document.title=names.every(n => typeof globalThis[n] === 'undefined' &&
+                            Object.getOwnPropertyDescriptor(globalThis,n)?.configurable === false) ? 'rtc:blocked' : 'rtc:unverified';
+                    }
+                    </script>
+                    """;
+                await using var host = await RequireHost(fixture, lockRtc: true);
+                var core = Attach(host).CoreWebView2;
+                var checkedTitle = await core.ExecuteScriptAsync("document.title");
+                if (checkedTitle != "\"rtc:blocked\"" || tcp.Pending())
+                    throw new InvalidOperationException($"RTC startup was not blocked: {checkedTitle}");
+            });
             await Check("WebBridgeRejectsUnknownVerb", async () =>
             {
                 foreach (var (name, kind, count) in new[] { ("board", WebComponentBridge.Kind.Board, 4), ("mcp", WebComponentBridge.Kind.Mcp, 2) })
@@ -130,10 +157,11 @@ internal static class WebComponentEngineChecks
             return view;
         }
         async Task<WebComponentHost> RequireHost(string html, Uri[]? origins = null,
-            Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch = null)
+            Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch = null, bool lockRtc = false)
         {
-            var host = await WebComponentHost.MakeMcpAsync(html, origins ?? [], _ => true,
-                dispatch ?? (_ => Task.FromResult<JsonElement?>(null)));
+            dispatch ??= _ => Task.FromResult<JsonElement?>(null);
+            var host = lockRtc ? await WebComponentHost.MakeMcpViewAsync(html, _ => true, dispatch) :
+                await WebComponentHost.MakeMcpAsync(html, origins ?? [], _ => true, dispatch);
             if (host is null) throw new InvalidOperationException("WebView2 initialization failed");
             var web = (WebView2)host.View;
             var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

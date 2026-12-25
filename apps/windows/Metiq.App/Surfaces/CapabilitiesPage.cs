@@ -13,6 +13,7 @@ internal sealed class CapabilitiesPage : IDisposable
     private readonly IOperatorConnection? connection;
     private readonly long generation;
     private readonly Window window;
+    private readonly McpApps mcpApps;
     private readonly CancellationTokenSource lifetime = new();
     private readonly HashSet<string> denied = [];
     private readonly TextBlock feedback = Text("");
@@ -38,6 +39,8 @@ internal sealed class CapabilitiesPage : IDisposable
         connection = Ready(context);
         AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
         content.Children.Add(feedback);
+        mcpApps = new(context, connection, () => Matches(context));
+        content.Children.Add(mcpApps.Build());
         content.Children.Add(panels);
     }
 
@@ -121,6 +124,7 @@ internal sealed class CapabilitiesPage : IDisposable
         finally { busy = false; }
     }
 
+    internal void Update() => mcpApps.Update();
     public Task Refresh() => Run(Populate);
     private async Task Populate()
     {
@@ -339,5 +343,6 @@ internal sealed class CapabilitiesPage : IDisposable
         confirmation?.Hide();
         lifetime.Cancel();
         lifetime.Dispose();
+        mcpApps.Dispose();
     }
 }

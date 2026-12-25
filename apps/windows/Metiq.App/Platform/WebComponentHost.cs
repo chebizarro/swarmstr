@@ -33,6 +33,12 @@ internal sealed class WebComponentHost : IAsyncDisposable
         Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
         MakeAsync(html, null, grantedOrigins, authorize, dispatch);
 
+    // MCP app views never accept contributed network grants. Defense in depth
+    // is specific to this entry point; the W9.6 synthetic grant test is separate.
+    internal static Task<WebComponentHost?> MakeMcpViewAsync(string html,
+        Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
+        MakeAsync(html, null, [], authorize, dispatch, lockRtc: true);
+
     internal static Task<WebComponentHost?> MakeBoardAsync(Uri frame, IReadOnlyCollection<Uri> grantedOrigins,
         Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
         NetworkOrigin(frame) is not null && frame.Fragment.Length == 0 &&
@@ -41,7 +47,7 @@ internal sealed class WebComponentHost : IAsyncDisposable
             ? MakeAsync(null, frame, grantedOrigins, authorize, dispatch) : Task.FromResult<WebComponentHost?>(null);
 
     private static async Task<WebComponentHost?> MakeAsync(string? html, Uri? board, IReadOnlyCollection<Uri> grants,
-        Func<string, bool>? authorize, Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch)
+        Func<string, bool>? authorize, Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch, bool lockRtc = false)
     {
         if (!EngineAvailable) return null;
         var host = new WebComponentHost { scripted = authorize is not null };
@@ -51,6 +57,8 @@ internal sealed class WebComponentHost : IAsyncDisposable
             .Select(NetworkOrigin).OfType<string>().ToHashSet(StringComparer.Ordinal);
         var csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; " +
             (host.scripted ? "script-src 'unsafe-inline'; connect-src " + (origins.Count == 0 ? "'none'" : string.Join(' ', origins)) : "");
+        if (lockRtc) csp += "; webrtc 'block'; frame-src 'none'; worker-src 'none'";
+        var isolatedHeaders = lockRtc ? "\r\nConnection-Allowlist: ()\r\nX-DNS-Prefetch-Control: off" : "";
         var profileRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Metiq", "Desktop", "WebComponentProfiles");
 #if DEBUG
@@ -64,7 +72,8 @@ internal sealed class WebComponentHost : IAsyncDisposable
             environment = await CoreWebView2Environment.CreateWithOptionsAsync(null, data, new CoreWebView2EnvironmentOptions
             {
                 AllowSingleSignOnUsingOSPrimaryAccount = false,
-                AdditionalBrowserArguments = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+                AdditionalBrowserArguments = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" +
+                    (lockRtc ? " --enable-features=ConnectionAllowlists,OverrideConnectionAllowlistOriginTrial" : "")
             });
             host.ownedEnvironment = environment;
             host.dataDirectory = data;
@@ -103,7 +112,7 @@ internal sealed class WebComponentHost : IAsyncDisposable
                 {
                     if (board is not null) return; // The daemon validates this ticket and supplies CSP.
                     args.Response = environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(html!)).AsRandomAccessStream(),
-                        200, "OK", $"Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: {csp}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer");
+                        200, "OK", $"Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: {csp}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer{isolatedHeaders}");
                     return;
                 }
                 if (args.ResourceContext != CoreWebView2WebResourceContext.Document &&
@@ -120,10 +129,20 @@ internal sealed class WebComponentHost : IAsyncDisposable
                     try
                     {
                         if (await dispatch!(request) is { } reply && !host.disposed && core.Source == host.document)
-                            core.PostWebMessageAsJson(reply.GetRawText());
+                        {
+                            if (reply.ValueKind == JsonValueKind.Array)
+                                foreach (var notification in reply.EnumerateArray()) core.PostWebMessageAsJson(notification.GetRawText());
+                            else core.PostWebMessageAsJson(reply.GetRawText());
+                        }
                     }
                     catch (Exception) { /* No native errors or sensitive request context cross the bridge. */ }
                 };
+                if (lockRtc)
+                    await core.AddScriptToExecuteOnDocumentCreatedAsync("""
+                        for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
+                            Object.defineProperty(globalThis, name, {value: undefined, writable: false, configurable: false});
+                        }
+                        """);
                 await core.AddScriptToExecuteOnDocumentCreatedAsync("""
                     if (window === window.top) {
                         const channel = window.chrome.webview;
