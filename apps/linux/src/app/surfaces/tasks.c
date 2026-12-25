@@ -264,7 +264,7 @@ static void render_detail(Page *p, const json_t *payload)
     add_text(p->detail, app_string(task, "instructions"));
     g_autofree char *metadata = g_strdup_printf("Status: %s · Agent: %s · Authority: %s", status ?: "Unknown",
         app_string(task, "assigned_agent") ?: "Unassigned",
-        app_string(json_object_get(task, "authority"), "mode") ?: "Not specified");
+        app_string(json_object_get(task, "authority"), "autonomy_mode") ?: "Not specified");
     add_text(p->detail, metadata);
     g_autoptr(GString) dependencies = g_string_new("Dependencies:");
     size_t i; json_t *item;
@@ -277,7 +277,8 @@ static void render_detail(Page *p, const json_t *payload)
     }
     if (allowed(p, PLAN) && app_string(task, "plan_id")) action(p, p->detail, "View Plan", PLAN, app_string(task, "plan_id"), NULL);
     if (allowed(p, BOARD) && app_string(task, "session_id")) action(p, p->detail, "View Board", BOARD, app_string(task, "session_id"), NULL);
-    if (allowed(p, EDIT) && status_in(status, (const char *[]){"pending","planned","ready","blocked",NULL})) action(p, p->detail, "Edit Task…", EDIT, id, task);
+    const char *current_run = app_string(task, "current_run_id");
+    if (allowed(p, EDIT) && (!current_run || !*current_run) && status_in(status, (const char *[]){"pending","planned","ready","blocked",NULL})) action(p, p->detail, "Edit Task…", EDIT, id, task);
     if (allowed(p, RESUME) && status_in(status, (const char *[]){"pending","planned","ready","blocked","failed",NULL})) action(p, p->detail, "Resume Task", RESUME, id, NULL);
     if (allowed(p, CANCEL) && !status_in(status, (const char *[]){"cancelled","completed",NULL})) action(p, p->detail, "Cancel Task…", CANCEL, id, NULL);
 }
@@ -358,7 +359,7 @@ static void done(SurfaceStatus status, const json_t *payload, gpointer data)
     if (p && p->binding == r->binding) {
         gboolean writing = r->op >= CREATE;
         if (writing) {
-            p->writing = FALSE; p->dirty = status == SURFACE_OK;
+            p->writing = FALSE; p->dirty |= status == SURFACE_OK;
             gtk_widget_set_sensitive(p->root, TRUE);
         } else p->reading = FALSE;
         if (p->selection == r->selection) {

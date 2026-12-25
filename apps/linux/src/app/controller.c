@@ -473,7 +473,8 @@ static void task_edit_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointe
     gint64 now = g_get_real_time() / 1000;
     if (!rc) rc = metiq_pending_edit_save(store, &binding, app_string(job->task, "task_id"),
         json_object_get(job->task, "revision"), job->task, job->changes, NULL, now, &saved);
-    if (!rc) rc = metiq_pending_edit_submit(store, &binding, saved, now, task_edit_rpc, owner, &job->outcome, NULL);
+    gboolean restart_pending = FALSE;
+    if (!rc) rc = metiq_pending_edit_submit(store, &binding, saved, now, task_edit_rpc, owner, &job->outcome, &restart_pending);
     metiq_desktop_store_close(&store);
     g_task_return_int(task, rc);
 }
@@ -1849,7 +1850,8 @@ static void surface_reply(json_t *envelope, const GError *error, gpointer data)
         else if (!error && json_is_true(json_object_get(envelope, "ok")) &&
                  (payload = json_object_get(envelope, "payload"))) status = SURFACE_OK;
         else if (!g_strcmp0(code, "INVALID_REQUEST") &&
-                 !g_strcmp0(app_string(json_object_get(remote, "details"), "resource"), "config")) status = SURFACE_CONFLICT;
+                 (!g_strcmp0(app_string(json_object_get(remote, "details"), "resource"), "config") ||
+                  g_str_has_prefix(app_string(json_object_get(remote, "details"), "resource") ?: "", "task:"))) status = SURFACE_CONFLICT;
         else if (!error && code && json_is_false(json_object_get(envelope, "ok"))) status = SURFACE_REJECTED;
         else status = SURFACE_FAILED;
     }
