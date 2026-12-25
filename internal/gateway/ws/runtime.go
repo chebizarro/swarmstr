@@ -803,6 +803,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		observations.Wait()
 	}()
 	observation := make(chan struct{}, 1)
+	mcpAppCall := make(chan struct{}, 1)
 	for {
 		kind, data, err := conn.Read(connectionCtx)
 		if err != nil {
@@ -880,15 +881,26 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		if binary != nil {
 			reqCtx = context.WithValue(reqCtx, nodeArtifactKey{}, binary)
 		}
-		if r.methodDescriptors[strings.TrimSpace(reqFrame.Method)].Observation || (c.attendedInput.Load() && attendedInputMethod(strings.TrimSpace(reqFrame.Method))) {
-			// Keep reading frames so the peer's close cancels the observation.
+		method := strings.TrimSpace(reqFrame.Method)
+		var pending chan struct{}
+		busy := "an observation is already pending"
+		switch {
+		case method == methods.MethodMcpAppCallTool:
+			// The same operator socket must be able to list and decide the
+			// approval while a tool call waits. Bound that work separately
+			// from observations and cancel it on disconnect.
+			pending, busy = mcpAppCall, "an MCP app tool call is already pending"
+		case r.methodDescriptors[method].Observation || (c.attendedInput.Load() && attendedInputMethod(method)):
+			pending = observation
+		}
+		if pending != nil {
 			select {
-			case observation <- struct{}{}:
+			case pending <- struct{}{}:
 				observations.Add(1)
-				go func(ctx context.Context, frame protocol.RequestFrame) {
+				go func(ctx context.Context, frame protocol.RequestFrame, slot chan struct{}) {
 					defer observations.Done()
 					var release sync.Once
-					free := func() { release.Do(func() { <-observation }) }
+					free := func() { release.Do(func() { <-slot }) }
 					defer free()
 					if !r.rolePolicyCurrent(c) {
 						return
@@ -911,9 +923,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 					if r.opts.AfterResponse != nil {
 						r.opts.AfterResponse(ctx, frame, shape == nil && writeErr == nil)
 					}
-				}(reqCtx, reqFrame)
+				}(reqCtx, reqFrame, pending)
 			default:
-				_ = c.writeFrame(connectionCtx, r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": protocol.NewError(protocol.ErrorCodeUnavailable, "an observation is already pending", nil)})
+				_ = c.writeFrame(connectionCtx, r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": protocol.NewError(protocol.ErrorCodeUnavailable, busy, nil)})
 			}
 			continue
 		}

@@ -20,11 +20,14 @@ internal sealed class WebComponentHost : IAsyncDisposable
     private bool scripted;
     private bool confirmingExternalLink;
     private bool disposed;
-    private CoreWebView2Profile? ownedProfile;
+    private uint browserProcessId;
     private CoreWebView2Environment? ownedEnvironment;
     private readonly TaskCompletionSource browserExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string? dataDirectory;
     internal FrameworkElement View => view;
+#if DEBUG
+    internal string? UserDataFolder => dataDirectory;
+#endif
 
     internal static Task<WebComponentHost?> MakeStaticAsync(string html) =>
         MakeAsync(html, null, [], null, null);
@@ -32,6 +35,12 @@ internal sealed class WebComponentHost : IAsyncDisposable
     internal static Task<WebComponentHost?> MakeMcpAsync(string html, IReadOnlyCollection<Uri> grantedOrigins,
         Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
         MakeAsync(html, null, grantedOrigins, authorize, dispatch);
+
+    // MCP app views never accept contributed network grants. Defense in depth
+    // is specific to this entry point; the W9.6 synthetic grant test is separate.
+    internal static Task<WebComponentHost?> MakeMcpViewAsync(string html,
+        Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
+        MakeAsync(html, null, [], authorize, dispatch, lockRtc: true);
 
     internal static Task<WebComponentHost?> MakeBoardAsync(Uri frame, IReadOnlyCollection<Uri> grantedOrigins,
         Func<string, bool> authorize, Func<WebComponentBridge.Request, Task<JsonElement?>> dispatch) =>
@@ -41,7 +50,7 @@ internal sealed class WebComponentHost : IAsyncDisposable
             ? MakeAsync(null, frame, grantedOrigins, authorize, dispatch) : Task.FromResult<WebComponentHost?>(null);
 
     private static async Task<WebComponentHost?> MakeAsync(string? html, Uri? board, IReadOnlyCollection<Uri> grants,
-        Func<string, bool>? authorize, Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch)
+        Func<string, bool>? authorize, Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch, bool lockRtc = false)
     {
         if (!EngineAvailable) return null;
         var host = new WebComponentHost { scripted = authorize is not null };
@@ -51,6 +60,8 @@ internal sealed class WebComponentHost : IAsyncDisposable
             .Select(NetworkOrigin).OfType<string>().ToHashSet(StringComparer.Ordinal);
         var csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; " +
             (host.scripted ? "script-src 'unsafe-inline'; connect-src " + (origins.Count == 0 ? "'none'" : string.Join(' ', origins)) : "");
+        if (lockRtc) csp += "; webrtc 'block'; frame-src 'none'; worker-src 'none'";
+        var isolatedHeaders = lockRtc ? "\r\nConnection-Allowlist: ()\r\nX-DNS-Prefetch-Control: off" : "";
         var profileRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Metiq", "Desktop", "WebComponentProfiles");
 #if DEBUG
@@ -64,7 +75,8 @@ internal sealed class WebComponentHost : IAsyncDisposable
             environment = await CoreWebView2Environment.CreateWithOptionsAsync(null, data, new CoreWebView2EnvironmentOptions
             {
                 AllowSingleSignOnUsingOSPrimaryAccount = false,
-                AdditionalBrowserArguments = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+                AdditionalBrowserArguments = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" +
+                    (lockRtc ? " --enable-features=ConnectionAllowlists,OverrideConnectionAllowlistOriginTrial" : "")
             });
             host.ownedEnvironment = environment;
             host.dataDirectory = data;
@@ -74,13 +86,15 @@ internal sealed class WebComponentHost : IAsyncDisposable
             options.IsInPrivateModeEnabled = true;
             await host.view.EnsureCoreWebView2Async(environment, options);
             var core = host.view.CoreWebView2;
-            if (!core.Profile.IsInPrivateModeEnabled || core.Profile.ProfileName != options.ProfileName)
+            host.browserProcessId = core.BrowserProcessId;
+            if (!core.Profile.IsInPrivateModeEnabled || core.Profile.ProfileName != options.ProfileName ||
+                !string.Equals(Path.GetFullPath(environment.UserDataFolder), Path.GetFullPath(data), StringComparison.OrdinalIgnoreCase))
             {
-                // Never delete a profile whose ownership was not established.
+                // Never delete a folder whose ownership was not established.
+                host.dataDirectory = null;
                 await host.DisposeAsync();
                 return null;
             }
-            host.ownedProfile = core.Profile;
             core.Settings.IsScriptEnabled = host.scripted;
             core.Settings.IsWebMessageEnabled = host.scripted;
             core.Settings.AreHostObjectsAllowed = false;
@@ -103,7 +117,7 @@ internal sealed class WebComponentHost : IAsyncDisposable
                 {
                     if (board is not null) return; // The daemon validates this ticket and supplies CSP.
                     args.Response = environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(html!)).AsRandomAccessStream(),
-                        200, "OK", $"Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: {csp}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer");
+                        200, "OK", $"Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: {csp}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer{isolatedHeaders}");
                     return;
                 }
                 if (args.ResourceContext != CoreWebView2WebResourceContext.Document &&
@@ -120,10 +134,20 @@ internal sealed class WebComponentHost : IAsyncDisposable
                     try
                     {
                         if (await dispatch!(request) is { } reply && !host.disposed && core.Source == host.document)
-                            core.PostWebMessageAsJson(reply.GetRawText());
+                        {
+                            if (reply.ValueKind == JsonValueKind.Array)
+                                foreach (var notification in reply.EnumerateArray()) core.PostWebMessageAsJson(notification.GetRawText());
+                            else core.PostWebMessageAsJson(reply.GetRawText());
+                        }
                     }
                     catch (Exception) { /* No native errors or sensitive request context cross the bridge. */ }
                 };
+                if (lockRtc)
+                    await core.AddScriptToExecuteOnDocumentCreatedAsync("""
+                        for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
+                            Object.defineProperty(globalThis, name, {value: undefined, writable: false, configurable: false});
+                        }
+                        """);
                 await core.AddScriptToExecuteOnDocumentCreatedAsync("""
                     if (window === window.top) {
                         const channel = window.chrome.webview;
@@ -147,8 +171,10 @@ internal sealed class WebComponentHost : IAsyncDisposable
         }
     }
 
-    private void BrowserProcessExited(CoreWebView2Environment sender, CoreWebView2BrowserProcessExitedEventArgs args) =>
-        browserExited.TrySetResult();
+    private void BrowserProcessExited(CoreWebView2Environment sender, CoreWebView2BrowserProcessExitedEventArgs args)
+    {
+        if (args.BrowserProcessId == browserProcessId) browserExited.TrySetResult();
+    }
 
     private static string? NetworkOrigin(Uri uri) =>
         uri.IsAbsoluteUri && uri.UserInfo.Length == 0 && uri.HostNameType is UriHostNameType.Dns or UriHostNameType.IPv4 &&
@@ -201,14 +227,15 @@ internal sealed class WebComponentHost : IAsyncDisposable
     {
         if (disposed) return;
         disposed = true;
-        var initialized = view.CoreWebView2 is not null;
-        try { ownedProfile?.Delete(); }
-        finally { view.Close(); }
         try
         {
+            // This environment has one controller and a dedicated UDF. Let the
+            // WinUI control close its own controller; Profile.Delete also closes
+            // the underlying CoreWebView2 and is redundant when removing the UDF.
+            view.Close();
             // The browser still holds the directory after Close(). Wait for
             // the unique environment's exit rather than racing its file locks.
-            if (initialized) await browserExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (browserProcessId != 0) await browserExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
             if (dataDirectory is { } path && Directory.Exists(path)) Directory.Delete(path, recursive: true);
         }
         finally

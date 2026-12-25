@@ -30,7 +30,7 @@ func mintTestView(registry *mcpapppkg.Registry, sessionKey string) mcpapppkg.Vie
 	view, _ := registry.ObserveToolResult(sessionKey, "srv", "show_chart", "call1", map[string]any{"q": "x"}, &mcpsdk.CallToolResult{Content: []mcpsdk.Content{
 		&mcpsdk.TextContent{Text: "rendered"},
 		&mcpsdk.EmbeddedResource{Resource: &mcpsdk.ResourceContents{URI: "ui://srv/app", MIMEType: "text/html", Text: "<html>app</html>"}},
-	}})
+	}}, nil)
 	return view
 }
 
@@ -74,6 +74,26 @@ func TestMcpAppViewLifecycle(t *testing.T) {
 	}
 	if _, err := workspaceSurfaceCall(t, h, methods.MethodMcpAppReadResource, `{"sessionKey":"sess","viewId":"`+view.ViewID+`"}`); err == nil || !strings.Contains(err.Error(), "uri") {
 		t.Fatalf("expected uri error, got %v", err)
+	}
+}
+
+func TestMcpAppReadOnlyViewCannotCallTool(t *testing.T) {
+	h, registry, mailboxes := newMcpAppTestHandler()
+	h.deps.execApprovals = newExecApprovalsRegistry()
+	h.deps.execApprovals.onWaitRegistered = func(string) { t.Fatal("read-only view reached the approval gate") }
+	view := registry.Mint(mcpapppkg.View{SessionKey: "sess", ServerName: "srv", ReadOnly: true})
+	mailbox := mailboxes.Get("sess")
+	for method, extra := range map[string]string{
+		methods.MethodMcpAppCallTool:           `,"toolName":"echo"`,
+		methods.MethodMcpAppUpdateModelContext: `,"content":[{"type":"text","text":"no"}]`,
+	} {
+		_, err := workspaceSurfaceCall(t, h, method, `{"sessionKey":"sess","viewId":"`+view.ViewID+`"`+extra+`}`)
+		if err == nil || !strings.Contains(err.Error(), "read-only") {
+			t.Fatalf("%s: want read-only denial, got %v", method, err)
+		}
+	}
+	if len(mailbox.Drain()) != 0 {
+		t.Fatal("read-only view updated model context")
 	}
 }
 

@@ -55,6 +55,29 @@ The optional WhatsApp method catalog is derived from its adapter, but its
 feature remains blocked pending positive evidence. W9.1 adds the `workspace`
 route and phase-9 contracts here rather than adding generator branches.
 
+### W9.8 daemon qualification
+
+`v0.1.0-alpha.11.w98` is a source-built qualification candidate, not a release.
+
+```sh
+METIQ_W98_LIVE=1 METIQ_W98_EXPECT_BUILD=v0.1.0-alpha.11.w98 \
+  GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w98' \
+  bash scripts/client-conformance.sh go
+```
+
+The loopback provider invokes a real MCP SDK Clock-style tool whose descriptor
+advertises `_meta.ui.resourceUri` and whose result has no link or embedded app.
+The paired connection receives `mcp.app.viewCreated`, fetches HTML and the full
+structured tool result, and exercises all six handle-scoped bridge methods.
+A pending board view is read-only even on the write-scoped connection. An
+interactive call cannot run before a one-shot approval appears in and is resolved
+through `exec.approval.list`/`exec.approval.resolve` on the same connection.
+This is real daemon and fixture-server wire evidence, not an upstream Clock,
+a native UI-to-daemon test, or a remote transport result. GTK and macOS engine
+checks are separate. On Windows, the interactive WebView2 fixture qualified
+MCP startup with TCP TURN denied, browser-process exit, and private folder
+cleanup (swarmstr-d24rl). See the Windows web component review for the scope.
+
 ### W7.1 daemon qualification
 
 `v0.1.0-alpha.11.w71` is a source-built qualification candidate, not a

@@ -9,7 +9,7 @@ typedef enum {
     APP_DENIED, APP_UNSUPPORTED, APP_LOCKED, APP_UNPAIRED, APP_FAILED, APP_STOPPED
 } AppState;
 typedef enum {
-    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS, APP_ROUTINES_CHANGED, APP_HEALTH_CHANGED, APP_OUTBOX_COMMITTED, APP_OUTBOX_COPY, APP_CONFIG_CHANGED, APP_INBOX_CHANGED
+    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS, APP_ROUTINES_CHANGED, APP_HEALTH_CHANGED, APP_OUTBOX_COMMITTED, APP_OUTBOX_COPY, APP_CONFIG_CHANGED, APP_INBOX_CHANGED, APP_MCP_APPS
 } AppChange;
 typedef struct {
     guint64 owner, generation, selection;
@@ -32,6 +32,7 @@ void app_controller_disconnect(AppController *);
 void app_controller_network_changed(AppController *);
 const char *app_controller_state_detail(AppController *);
 const json_t *app_controller_hello(AppController *);
+const json_t *app_controller_mcp_apps(AppController *);
 void app_controller_delete_device(AppController *, const json_t *profile, GAsyncReadyCallback, gpointer);
 void app_controller_select(AppController *, const char *session);
 gboolean app_outbox_supported(gboolean enabled, gboolean submit, gboolean status);

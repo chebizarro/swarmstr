@@ -67,9 +67,11 @@ const char *metiq_web_bridge_decode(const json_t *message, int board, MetiqWebVe
             !text(json_object_get(info, "version")) || !text(json_object_get(params, "protocolVersion")) ||
             !json_is_object(json_object_get(params, "appCapabilities"))) return NULL;
         *verb = METIQ_WEB_MCP_INITIALIZE;
-    } else if (!strcmp(method, "tools/list") && empty) *verb = METIQ_WEB_MCP_LIST_TOOLS;
-    else if (!strcmp(method, "resources/list") && empty) *verb = METIQ_WEB_MCP_LIST_RESOURCES;
-    else if (!strcmp(method, "resources/templates/list") && empty) *verb = METIQ_WEB_MCP_LIST_TEMPLATES;
+    } else if ((empty || (FIELDS(params, KEYS("cursor"), NONE) && text(json_object_get(params, "cursor")))) &&
+        (!strcmp(method, "tools/list") || !strcmp(method, "resources/list") || !strcmp(method, "resources/templates/list"))) {
+        *verb = !strcmp(method, "tools/list") ? METIQ_WEB_MCP_LIST_TOOLS :
+            !strcmp(method, "resources/list") ? METIQ_WEB_MCP_LIST_RESOURCES : METIQ_WEB_MCP_LIST_TEMPLATES;
+    }
     else if (!strcmp(method, "resources/read") && FIELDS(params, KEYS("uri"), NONE) &&
         text(json_object_get(params, "uri"))) *verb = METIQ_WEB_MCP_READ_RESOURCE;
     else if (!strcmp(method, "tools/call") && FIELDS(params, KEYS("name"), KEYS("arguments")) &&

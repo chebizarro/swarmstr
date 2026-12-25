@@ -131,7 +131,7 @@ func EvaluateControlCall(callerPubKey, method string, authenticated bool, cfg st
 
 func IsSensitiveControlMethod(method string) bool {
 	method = normalizeControlMethod(method)
-	if strings.HasPrefix(method, "soulfactory.") {
+	if strings.HasPrefix(method, "soulfactory.") || strings.HasPrefix(method, "mcp.app.") {
 		return true
 	}
 	switch method {

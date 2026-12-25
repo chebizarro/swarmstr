@@ -30,11 +30,11 @@ final class WebComponentBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let kind: Kind
     private let document: URL
     private let authorize: (DesktopContract.Feature) -> Bool
-    private let handle: @MainActor (Request) async throws -> [String: Any]?
+    private let handle: @MainActor (Request) async throws -> Any?
     weak var view: WKWebView?
 
     init(kind: Kind, document: URL, authorize: @escaping (DesktopContract.Feature) -> Bool,
-         handle: @escaping @MainActor (Request) async throws -> [String: Any]?) {
+         handle: @escaping @MainActor (Request) async throws -> Any?) {
         self.kind = kind
         self.document = document
         self.authorize = authorize
@@ -89,9 +89,9 @@ final class WebComponentBridge: NSObject, WKScriptMessageHandlerWithReply {
                 guard let info = params["appInfo"] as? [String: Any], Set(info.keys) == ["name", "version"],
                       Self.text(info["name"]), Self.text(info["version"]) else { return nil }
                 verb = .initialize
-            case "tools/list" where params.isEmpty: verb = .listTools
-            case "resources/list" where params.isEmpty: verb = .listResources
-            case "resources/templates/list" where params.isEmpty: verb = .listTemplates
+            case "tools/list" where Self.listParams(params): verb = .listTools
+            case "resources/list" where Self.listParams(params): verb = .listResources
+            case "resources/templates/list" where Self.listParams(params): verb = .listTemplates
             case "resources/read" where Set(params.keys) == ["uri"] && Self.text(params["uri"]): verb = .readResource
             case "tools/call" where Self.matches(params, required: ["name"], optional: ["arguments"])
                 && Self.text(params["name"]) && Self.object(params["arguments"]): verb = .callTool
@@ -102,6 +102,10 @@ final class WebComponentBridge: NSObject, WKScriptMessageHandlerWithReply {
             }
         }
         return Request(verb: verb, id: id, params: params)
+    }
+
+    private static func listParams(_ params: [String: Any]) -> Bool {
+        params.isEmpty || (Set(params.keys) == ["cursor"] && text(params["cursor"]))
     }
 
     private static func matches(_ params: [String: Any], required: Set<String>, optional: Set<String>) -> Bool {

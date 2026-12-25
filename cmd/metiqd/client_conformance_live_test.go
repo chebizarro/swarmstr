@@ -80,6 +80,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	attachmentLive := os.Getenv("METIQ_W65_ATTACHMENTS") == "1"
 	controlsLive := os.Getenv("METIQ_W65_CONTROLS") == "1"
 	inboxLive := os.Getenv("METIQ_W65_INBOX") == "1"
+	mcpAppLive := os.Getenv("METIQ_W98_LIVE") == "1"
 	steeringLive := os.Getenv("METIQ_W65_STEERING") == "1"
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (swift != "" || macApp != "") && r.Method == "GET" && r.URL.Path == "/fixture/release-model" {
@@ -115,6 +116,10 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if mcpAppLive && !slices.ContainsFunc(req.Messages, func(m message) bool { return m.Role == "tool" }) {
+			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"desktop-clock","type":"function","function":{"name":"mcp_clock_show","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
 		if captureRequested && !slices.ContainsFunc(req.Messages, func(m message) bool { return m.Role == "tool" }) {
 			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"desktop-fixture-tool","type":"function","function":{"name":"my_identity","arguments":"{}"}},{"index":1,"id":"desktop-fixture-missing-tool","type":"function","function":{"name":"desktop_fixture_missing","arguments":"{}"}}]},"finish_reason":null}]}`+"\n\n")
 			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
@@ -189,6 +194,13 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	}
 	cfg := liveHarnessConfigJSONWithApprovals(relay.URL(), "lmstudio/contract-test", filepath.Join(root, "workspace"), true, deviceID, nil, []string{"my_identity"})
 	cfg = strings.Replace(cfg, "http://localhost:1234/v1", provider.URL+"/v1", 1)
+	var clockCalls func() int32
+	if mcpAppLive {
+		var endpoint string
+		endpoint, clockCalls = desktopMcpAppClock(t)
+		cfg = strings.Replace(cfg, `"extra": {"approvals":`, fmt.Sprintf(`"extra": {"mcp":{"enabled":true,"servers":{"clock":{"enabled":true,"type":"http","url":%q}}},"approvals":`, endpoint), 1)
+		cfg = strings.Replace(cfg, `"enabled_tools": ["my_identity"]`, `"enabled_tools": ["my_identity", "mcp_clock_show"]`, 1)
+	}
 	if steeringLive {
 		var config map[string]any
 		if err := json.Unmarshal([]byte(cfg), &config); err != nil {
@@ -206,9 +218,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}
 		cfg = string(data)
 	}
-	if captureRequested {
+	if captureRequested || mcpAppLive {
 		// The common fixture's nil approval list serializes as [[]]. Use an
-		// empty list for the tool-enabled fixture; only my_identity is enabled.
+		// empty list for the tool-enabled fixtures.
 		cfg = strings.Replace(cfg, `"approvals": {"tools": [[]]}`, `"approvals": {"tools": []}`, 1)
 	}
 	capture := newDesktopCapture(t, root, provider.URL, relay.URL())
@@ -461,6 +473,9 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}
 	}
 	names := []string{"chat", "exec.approval.requested", "exec.approval.resolved"}
+	if mcpAppLive {
+		names = append(names, gatewayws.EventMcpAppViewCreated)
+	}
 	if reasoningLive && capture == nil {
 		names = append(names, "thinking.delta")
 	}
@@ -486,7 +501,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}}
 		flooded, floodedID = terminal.flood()
 	}
-	if capture != nil || reasoningLive || steeringLive || attachmentLive || controlsLive || os.Getenv("METIQ_W910_LIVE_ROOT") != "" {
+	if capture != nil || reasoningLive || steeringLive || attachmentLive || controlsLive || mcpAppLive || os.Getenv("METIQ_W910_LIVE_ROOT") != "" {
 		call(issuer, "sessions.create", map[string]any{"key": "contract-live", "label": "Capture conversation"})
 	}
 	if controlsLive {
@@ -537,10 +552,14 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		}
 		input["attachments"] = []map[string]string{{"type": "image", "mime_type": "image/png", "base64": fixtureManagedPNG(t)}}
 	}
+	if mcpAppLive {
+		releaseSSE()
+	}
 	if err := json.Unmarshal(call(c, "agent", input), &accepted); err != nil || accepted.RunID == "" {
 		t.Fatal("agent did not accept run")
 	}
 	var preview metiqclient.ChatPreview
+	var mcpApp gatewayws.McpAppViewCreatedPayload
 	reasoningSeen := false
 	capturedEvents := map[string]bool{}
 	for !preview.Terminal {
@@ -550,6 +569,11 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 				t.Fatalf("stream closed: %+v", events.State())
 			}
 			if ev.Name != "chat" {
+				if mcpAppLive && ev.Name == gatewayws.EventMcpAppViewCreated {
+					if err := json.Unmarshal(ev.Payload, &mcpApp); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if reasoningLive && ev.Name == "thinking.delta" {
 					var payload gatewayws.ThinkingDeltaPayload
 					if err := json.Unmarshal(ev.Payload, &payload); err != nil || payload.RunID != accepted.RunID ||
@@ -593,6 +617,10 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("no chat terminal")
 		}
+	}
+	if mcpAppLive {
+		checkDesktopMcpAppLive(t, ctx, c, events, mcpApp, clockCalls)
+		return
 	}
 	if steeringLive {
 		var receipt struct {

@@ -12,6 +12,10 @@ const (
 
 func MethodPolicy(method string) Policy {
 	method = strings.TrimSpace(method)
+	// An expired app handle must never return a cached response.
+	if strings.HasPrefix(method, "mcp.app.") {
+		return None
+	}
 	if strings.HasPrefix(method, "soulfactory.") {
 		return EventAndRequest
 	}

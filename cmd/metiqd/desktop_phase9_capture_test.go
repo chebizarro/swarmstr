@@ -170,11 +170,22 @@ func TestDesktopPhase9MCPGatewayCapture(t *testing.T) {
 	}
 	h, registry, mailboxes := newMcpAppTestHandler()
 	h.deps.mcpOps = &mcpOpsController{manager: &manager}
+	approvals := newExecApprovalsRegistry()
+	h.deps.execApprovals = approvals
+	approvals.onWaitRegistered = func(id string) {
+		pending, err := approvals.GetApproval(id)
+		if err != nil || pending.Status != "pending" || pending.AllowAlwaysAvailable || pending.Command != `MCP app tool "show" on "phase9"` {
+			t.Fatalf("MCP app approval: %+v, %v", pending, err)
+		}
+		if _, err := approvals.Resolve(methods.ExecApprovalResolveRequest{ID: id, Decision: "approve"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	seed, err := manager.CallTool(ctx, "phase9", "show", map[string]any{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	view, ok := registry.ObserveToolResult("sess", "phase9", "show", "call", map[string]any{}, seed)
+	view, ok := registry.ObserveToolResult("sess", "phase9", "show", "call", map[string]any{}, seed, nil)
 	if !ok {
 		t.Fatal("app view was not minted")
 	}

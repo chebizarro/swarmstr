@@ -28,7 +28,8 @@ static const char * const events[] = {
 static const char * const surface_event_features[] = {
     METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_FEATURE_daemon_health, METIQ_DESKTOP_FEATURE_typed_settings_read,
     METIQ_DESKTOP_FEATURE_tool_activity, METIQ_DESKTOP_FEATURE_reasoning,
-    METIQ_DESKTOP_FEATURE_plugin_approvals, METIQ_DESKTOP_FEATURE_operator_input, NULL
+    METIQ_DESKTOP_FEATURE_plugin_approvals, METIQ_DESKTOP_FEATURE_operator_input,
+    METIQ_DESKTOP_FEATURE_mcp_app_read, NULL
 };
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
@@ -63,7 +64,7 @@ struct AppController {
     gpointer restart_data;
     gboolean storage_choice_pending, storage_choice;
     GPtrArray *outbox_rows;
-    json_t *profile, *hello, *messages, *saved_sessions;
+    json_t *profile, *hello, *messages, *saved_sessions, *mcp_apps;
     DesktopHistory history;
     GQueue cache_jobs;
     gboolean cache_running, restoring_history, sessions_saved, history_saved;
@@ -203,6 +204,7 @@ static void reset_wire(AppController *c, gboolean preserve_interrupted)
     if (c->subscription) g_signal_handlers_disconnect_by_data(c->subscription, c);
     g_clear_object(&c->subscription);
     g_clear_pointer(&c->hello, json_decref);
+    g_clear_pointer(&c->mcp_apps, json_decref);
     for (guint i = 0; i < N_READS; i++) {
         g_clear_pointer(&c->reads[i].value, json_decref);
         c->reads[i] = (Read){0};
@@ -1079,6 +1081,19 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
     const char *name = app_string(event, "event");
     const json_t *p = json_object_get(event, "payload");
     if (!name) return;
+    if (!strcmp(name, METIQ_DESKTOP_EVENT_mcp_app_viewCreated)) {
+        if (app_surface_gate(c, app_surface_feature(METIQ_DESKTOP_FEATURE_mcp_app_read)) != SURFACE_OK) return;
+        const char *id = app_string(p, "viewId"), *session = app_string(p, "sessionKey");
+        json_int_t expiry = json_integer_value(json_object_get(p, "expiresAtMs"));
+        if (!id || !*id || !session || !*session || expiry <= g_get_real_time() / 1000) return;
+        if (!c->mcp_apps) c->mcp_apps = json_array();
+        for (size_t i = 0; i < json_array_size(c->mcp_apps); i++)
+            if (!g_strcmp0(id, app_string(json_array_get(c->mcp_apps, i), "viewId"))) return;
+        if (json_array_size(c->mcp_apps) >= 256) json_array_remove(c->mcp_apps, 0);
+        json_array_append(c->mcp_apps, (json_t *)p);
+        change(c, APP_MCP_APPS, NULL);
+        return;
+    }
     if (!strcmp(name, "chat")) {
         const char *terminal = app_string(p, "state");
         if (!g_strcmp0(terminal, "final") || !g_strcmp0(terminal, "aborted") || !g_strcmp0(terminal, "error"))
@@ -1232,8 +1247,7 @@ static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
 static void start_subscription(AppController *c)
 {
     const json_t *available = json_object_get(json_object_get(c->hello, "features"), "events");
-    const char *names[G_N_ELEMENTS(events) + 14] = {0};
-    guint n = 0;
+    g_autoptr(GPtrArray) names = g_ptr_array_new_null_terminated(G_N_ELEMENTS(events), NULL, TRUE);
     for (guint i = 0; events[i]; i++)
         if (app_contains(available, events[i])) {
             const char *name = events[i];
@@ -1241,13 +1255,14 @@ static void start_subscription(AppController *c)
                 g_str_has_prefix(name, "channel.pairing.") ? "sender-pairing" :
                 !strcmp(name, "device.pair.changed") ? "device-management" :
                 g_str_has_prefix(name, "node.pair.") ? "node-management" : NULL;
-            if (!feature || app_controller_connection_feature(c, feature)) names[n++] = name;
+            if (!feature || app_controller_connection_feature(c, feature)) g_ptr_array_add(names, (gpointer)name);
         }
     for (guint i = 0; surface_event_features[i]; i++) {
         const MetiqDesktopFeatureRule *rule = app_surface_feature(surface_event_features[i]);
         if (app_surface_gate(c, rule) == SURFACE_OK)
             for (guint j = 0; rule->events[j]; j++)
-                if (!g_strv_contains(names, rule->events[j])) names[n++] = rule->events[j];
+                if (!g_ptr_array_find_with_equal_func(names, rule->events[j], g_str_equal, NULL))
+                    g_ptr_array_add(names, (gpointer)rule->events[j]);
     }
     const json_t *advertised = json_object_get(json_object_get(c->hello, "features"), "methods");
     if (!app_contains(advertised, "events.subscribe") || !app_contains(available, "chat")) {
@@ -1258,7 +1273,7 @@ static void start_subscription(AppController *c)
         state(c, APP_DENIED, "Event subscription is not available for this device");
         return;
     }
-    metiq_client_subscribe_async(c->client, c->fence.generation, names, 32, c->connection,
+    metiq_client_subscribe_async(c->client, c->fence.generation, (const char *const *)names->pdata, 32, c->connection,
                                  subscribed, ticket(c, 0));
 }
 
@@ -1595,6 +1610,7 @@ AppFence app_controller_fence(AppController *c) { return c->fence; }
 AppState app_controller_state(AppController *c) { return c->state; }
 const char *app_controller_state_detail(AppController *c) { return c->state_detail; }
 const json_t *app_controller_hello(AppController *c) { return c->hello; }
+const json_t *app_controller_mcp_apps(AppController *c) { return c ? c->mcp_apps : NULL; }
 
 void app_controller_disconnect(AppController *c)
 {

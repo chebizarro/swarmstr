@@ -101,6 +101,8 @@ public sealed partial class DaemonContext
     private Task? run;
     private bool networkChanged;
     private readonly ToolCards tools = new();
+    private readonly List<JsonElement> mcpApps = [];
+    public IReadOnlyList<JsonElement> McpApps => mcpApps;
     private readonly ReasoningCards reasoning = new();
     private static DesktopContract.FeatureRule Attachments => DesktopContract.Features[DesktopContract.Feature.Feature_attachments];
     internal bool CanAttach => Status == "ready" &&
@@ -444,12 +446,16 @@ public sealed partial class DaemonContext
                         try { await Storage.RevokeCacheAsync(); } catch (Exception e) when (CacheFailure(e)) { }
                 }
                 stop.Token.ThrowIfCancellationRequested();
+                mcpApps.Clear();
                 Connection = connection;
                 Generation++;
                 SetStatus("loading");
                 var events = new[] { "chat", "sessions.changed", "exec.approval.requested", "exec.approval.resolved" }
                     .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Concat(Management.Events(connection)).Concat(SettingsContract.Events(connection)).Distinct().ToArray();
                 var showTools = Management.Availability(connection, DesktopContract.Method.Method_events_subscribe, ToolActivity) == ManagementAvailability.Available;
+                bool showMcpApps = Capabilities.Availability(connection, DesktopContract.Feature.Feature_mcp_app_read,
+                    DesktopContract.Method.Method_mcp_app_view) == ManagementAvailability.Available;
+                if (showMcpApps) events = events.Append(DesktopContract.Event.Event_mcp_app_viewCreated).Distinct().ToArray();
                 if (showTools) events = events.Concat(ToolActivity.Events).Distinct().ToArray();
                 var showReasoning = Management.Availability(connection, DesktopContract.Method.Method_events_subscribe, ReasoningActivity) == ManagementAvailability.Available;
                 if (showReasoning) events = events.Concat(ReasoningActivity.Events).Distinct().ToArray();
@@ -494,6 +500,17 @@ public sealed partial class DaemonContext
                         if (showReasoning && item.Name == DesktopContract.Event.Event_thinking_delta &&
                             item.Payload.String("session_key") is { } reasoningSession && histories.ContainsKey(reasoningSession))
                             changed |= reasoning.Apply(reasoningSession, item.Payload);
+                        if (showMcpApps && item.Name == DesktopContract.Event.Event_mcp_app_viewCreated &&
+                            item.Payload.String("viewId") is { Length: > 0 } viewId &&
+                            item.Payload.String("sessionKey") is { Length: > 0 } &&
+                            item.Payload.At("expiresAtMs") is { ValueKind: JsonValueKind.Number } expiry &&
+                            expiry.TryGetInt64(out long ms) && ms > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() &&
+                            !mcpApps.Any(app => app.String("viewId") == viewId))
+                        {
+                            if (mcpApps.Count >= 256) mcpApps.RemoveAt(0);
+                            mcpApps.Add(item.Payload.Clone());
+                            changed = true;
+                        }
                         if (inboxEvents.Contains(item.Name)) { InboxRevision++; changed = true; }
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
                         if (item.Name == "config.updated") { ConfigRevision++; changed = true; }

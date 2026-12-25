@@ -104,6 +104,39 @@ static json_t *scripted_dispatch(MetiqWebVerb verb, const json_t *id, const json
     return json_pack("{s:s,s:O,s:{s:s}}", "jsonrpc", "2.0", "id", id, "result", "protocolVersion", "2026-01-26");
 }
 
+typedef struct { MetiqWebFinish finish; void *data; json_t *response; } AsyncReply;
+static gboolean async_finish(void *data)
+{
+    AsyncReply *r = data;
+    r->finish(r->response, r->data);
+    g_free(r);
+    return G_SOURCE_REMOVE;
+}
+static void async_dispatch(MetiqWebVerb verb, const json_t *id, const json_t *params, void *data,
+    MetiqWebFinish finish, void *reply)
+{
+    AsyncReply *r = g_new(AsyncReply, 1);
+    *r = (AsyncReply){finish, reply, scripted_dispatch(verb, id, params, data)};
+    g_idle_add(async_finish, r);
+}
+static void async_component(void)
+{
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    ScriptFixture fixture = { .loop = loop };
+    metiq_web_component_new_mcp("<script>addEventListener('message',e=>{"
+        "if(e.data.id===1&&e.data.result?.protocolVersion==='2026-01-26')document.title='WebComponent:async';});"
+        "postMessage({jsonrpc:'2.0',id:1,method:'ui/initialize',params:{appInfo:{name:'fixture',version:'1'},"
+        "appCapabilities:{},protocolVersion:'2026-01-26'}},'*');</script>",
+        authorize_mcp, async_dispatch, &fixture, NULL, scripted_ready, &fixture);
+    g_main_loop_run(loop);
+    g_assert_nonnull(fixture.widget);
+    WebKitWebView *view = WEBKIT_WEB_VIEW(gtk_widget_get_first_child(fixture.widget));
+    g_assert_cmpstr(webkit_web_view_get_title(view), ==, "WebComponent:async");
+    g_assert_cmpuint(fixture.dispatches, ==, 1);
+    g_signal_handlers_disconnect_by_data(view, loop);
+    g_object_unref(fixture.widget);
+}
+
 static void http_fixture(SoupServer *server, SoupServerMessage *message, const char *path, GHashTable *query, gpointer data)
 {
     (void) server; (void) path; (void) query;
@@ -205,6 +238,7 @@ int main(int argc, char **argv)
 #ifdef METIQ_HAVE_WEBKIT
     gtk_init();
     g_test_add_func("/web-component/scripted-engine", scripted_component);
+    g_test_add_func("/web-component/mcp-async-dispatch", async_component);
 #endif
     g_test_add_func("/web-component/static-or-unavailable", static_component);
     g_test_add_func("/web-component/BridgeRejectsUnknownVerbTracePolicy", bridge_trace_policy);

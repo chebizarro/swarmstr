@@ -111,6 +111,7 @@ typedef struct {
     gboolean board;
     MetiqWebAuthorize authorize;
     MetiqWebDispatch dispatch;
+    MetiqWebDispatchAsync dispatch_async;
     void *data;
     GDestroyNotify release;
     MetiqWebReady ready;
@@ -138,6 +139,25 @@ static void release_scripted(void *data)
     g_free(state);
 }
 
+typedef struct {
+    WebKitScriptMessageReply *reply;
+    JSCContext *context;
+} PendingReply;
+
+static void finish_reply(json_t *response, void *data)
+{
+    PendingReply *pending = data;
+    g_autofree char *encoded = response ? json_dumps(response, JSON_COMPACT) : NULL;
+    json_decref(response);
+    if (encoded) {
+        g_autoptr(JSCValue) value = jsc_value_new_from_json(pending->context, encoded);
+        if (value) webkit_script_message_reply_return_value(pending->reply, value);
+    }
+    webkit_script_message_reply_unref(pending->reply);
+    g_object_unref(pending->context);
+    g_free(pending);
+}
+
 static gboolean message_received(WebKitUserContentManager *manager, JSCValue *value,
                                  WebKitScriptMessageReply *reply, Scripted *state)
 {
@@ -152,12 +172,12 @@ static gboolean message_received(WebKitUserContentManager *manager, JSCValue *va
         webkit_script_message_reply_return_error_message(reply, "Message rejected");
         return TRUE;
     }
-    json_auto_t *response = state->dispatch(verb, json_object_get(message, "id"), json_object_get(message, "params"), state->data);
-    g_autofree char *encoded = response ? json_dumps(response, JSON_COMPACT) : NULL;
-    if (encoded) {
-        g_autoptr(JSCValue) result = jsc_value_new_from_json(jsc_value_get_context(value), encoded);
-        if (result) webkit_script_message_reply_return_value(reply, result);
-    }
+    PendingReply *pending = g_new(PendingReply, 1);
+    pending->reply = webkit_script_message_reply_ref(reply);
+    pending->context = g_object_ref(jsc_value_get_context(value));
+    const json_t *id = json_object_get(message, "id"), *params = json_object_get(message, "params");
+    if (state->dispatch_async) state->dispatch_async(verb, id, params, state->data, finish_reply, pending);
+    else finish_reply(state->dispatch(verb, id, params, state->data), pending);
     return TRUE;
 }
 
@@ -210,7 +230,8 @@ static void filter_ready(GObject *source, GAsyncResult *result, void *data)
         "window.addEventListener('message', async (event) => {"
         " if (event.source !== window) return;"
         " try { const reply = await window.webkit.messageHandlers.metiqComponent.postMessage(event.data);"
-        " if (reply != null) window.postMessage(reply, '*'); } catch {}"
+        " if (Array.isArray(reply)) { for (const message of reply) window.postMessage(message, '*'); }"
+        " else if (reply != null) window.postMessage(reply, '*'); } catch {}"
         "});", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
         BRIDGE_WORLD, NULL, NULL);
     webkit_user_content_manager_add_script(manager, script);
@@ -252,12 +273,12 @@ static void allow_filter(json_t *rules, const char *literal, const char *suffix)
 }
 #endif
 
-void metiq_web_component_new_scripted(const char *mcp_html, const char *ticketed_board_uri,
-    const char *const *granted_origins, MetiqWebAuthorize authorize, MetiqWebDispatch dispatch,
+static void new_scripted(const char *mcp_html, const char *ticketed_board_uri,
+    const char *const *granted_origins, MetiqWebAuthorize authorize, MetiqWebDispatch dispatch, MetiqWebDispatchAsync async,
     void *dispatch_data, GDestroyNotify release, MetiqWebReady ready, void *ready_data)
 {
 #ifdef METIQ_HAVE_WEBKIT
-    if ((mcp_html != NULL) == (ticketed_board_uri != NULL) || !authorize || !dispatch) {
+    if ((mcp_html != NULL) == (ticketed_board_uri != NULL) || !authorize || (!dispatch && !async)) {
         if (release) release(dispatch_data);
         ready(NULL, ready_data);
         return;
@@ -287,6 +308,7 @@ void metiq_web_component_new_scripted(const char *mcp_html, const char *ticketed
     state->html = g_strdup(mcp_html);
     state->authorize = authorize;
     state->dispatch = dispatch;
+    state->dispatch_async = async;
     state->data = dispatch_data;
     state->release = release;
     state->ready = ready;
@@ -310,8 +332,21 @@ void metiq_web_component_new_scripted(const char *mcp_html, const char *ticketed
     g_autoptr(WebKitUserContentFilterStore) store = webkit_user_content_filter_store_new(state->directory);
     webkit_user_content_filter_store_save(store, "ContentPolicy", bytes, NULL, filter_ready, state);
 #else
-    (void) mcp_html; (void) ticketed_board_uri; (void) granted_origins; (void) authorize; (void) dispatch;
+    (void) mcp_html; (void) ticketed_board_uri; (void) granted_origins; (void) authorize; (void) dispatch; (void) async;
     if (release) release(dispatch_data);
     ready(NULL, ready_data);
 #endif
+}
+
+void metiq_web_component_new_scripted(const char *html, const char *board, const char *const *origins,
+    MetiqWebAuthorize authorize, MetiqWebDispatch dispatch, void *data, GDestroyNotify release,
+    MetiqWebReady ready, void *ready_data)
+{
+    new_scripted(html, board, origins, authorize, dispatch, NULL, data, release, ready, ready_data);
+}
+
+void metiq_web_component_new_mcp(const char *html, MetiqWebAuthorize authorize, MetiqWebDispatchAsync dispatch,
+    void *data, GDestroyNotify release, MetiqWebReady ready, void *ready_data)
+{
+    new_scripted(html, NULL, NULL, authorize, NULL, dispatch, data, release, ready, ready_data);
 }

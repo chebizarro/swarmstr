@@ -22,6 +22,8 @@ public sealed class CapabilitiesTests
 
     [Theory]
     [InlineData("skills-upload", "skills.upload.begin")]
+    [InlineData("mcp-app-read", "mcp.app.view")]
+    [InlineData("mcp-app-interactive", "mcp.app.callTool")]
     [InlineData(Tenancy.Badge, "users.self")]
     [InlineData(Tenancy.Roles, "users.list")]
     [InlineData(Tenancy.Roles, "users.setRole")]
@@ -29,7 +31,9 @@ public sealed class CapabilitiesTests
     [InlineData(Tenancy.Picker, "sessions.create")]
     public async Task FeatureMatrix(string feature, string method)
     {
-        var rule = DesktopContract.Features[feature] with { MinimumDaemonBuild = "v0.1.0-alpha.11.w74" };
+        var rule = DesktopContract.Features[feature] with {
+            MinimumDaemonBuild = "v0.1.0-alpha.11.w98", PlatformExceptions = new Dictionary<string, string>()
+        };
         var grant = new ManagementGrant(rule.MinimumDaemonBuild, "operator", rule.AllScopes, rule.Methods);
         var missing = new Fixture(grant with { Methods = rule.Methods.Where(name => name != method).ToArray() });
         var unscoped = new Fixture(grant with { Scopes = [] });
@@ -96,12 +100,26 @@ public sealed class CapabilitiesTests
         Assert.Equal(1, admitted.Calls);
     }
 
+    [Theory]
+    [InlineData("mcp-app-read", "mcp.app.view")]
+    [InlineData("mcp-app-interactive", "mcp.app.callTool")]
+    public void McpAppQualifiedGrantEnablesControl(string feature, string method)
+    {
+        var rule = DesktopContract.Features[feature];
+        Assert.NotNull(rule.MinimumDaemonBuild);
+        Assert.Equal("qualified", rule.Status);
+        Assert.False(rule.PlatformExceptions.ContainsKey("windows"));
+        var fixture = new Fixture(new(rule.MinimumDaemonBuild, "operator", rule.AllScopes, rule.Methods));
+        Assert.Equal(ManagementAvailability.Available, Capabilities.Availability(fixture, feature, method));
+        Assert.Equal(0, fixture.Calls);
+    }
+
     private sealed class Fixture(ManagementGrant grant) : IOperatorConnection
     {
         public int Calls { get; private set; }
         public ManagementGrant ManagementGrant => grant;
         public bool Allows(string method) => grant.Methods.Contains(method);
-        public bool SupportsEvent(string name) => false;
+        public bool SupportsEvent(string name) => name == DesktopContract.Event.Event_mcp_app_viewCreated;
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
             Calls++;

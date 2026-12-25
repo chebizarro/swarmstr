@@ -16,6 +16,12 @@ GtkWidget *metiq_web_component_new_static(const char *html);
  * the unparented widget (or NULL), after the deny-by-default filter is ready.
  * dispatch_data is owned by the view or released if creation fails. */
 typedef void (*MetiqWebReady)(GtkWidget *widget, void *data);
+/* Async dispatch borrows the request and must invoke finish exactly once.
+ * finish takes ownership of the reply. The MCP path never grants origins. */
+typedef void (*MetiqWebFinish)(json_t *reply, void *data);
+typedef void (*MetiqWebDispatchAsync)(MetiqWebVerb, const json_t *, const json_t *, void *, MetiqWebFinish, void *);
+void metiq_web_component_new_mcp(const char *html, MetiqWebAuthorize, MetiqWebDispatchAsync,
+    void *data, GDestroyNotify, MetiqWebReady, void *ready_data);
 void metiq_web_component_new_scripted(const char *mcp_html, const char *ticketed_board_uri,
     const char *const *granted_origins, MetiqWebAuthorize authorize, MetiqWebDispatch dispatch,
     void *dispatch_data, GDestroyNotify release, MetiqWebReady ready, void *ready_data);

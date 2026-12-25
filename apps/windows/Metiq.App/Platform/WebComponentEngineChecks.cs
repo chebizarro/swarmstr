@@ -1,4 +1,5 @@
 #if DEBUG
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -78,6 +79,56 @@ internal static class WebComponentEngineChecks
                 if (!await completed.Task.WaitAsync(TimeSpan.FromSeconds(10)) || denied.Requests != 0 || granted.Requests != 2)
                     throw new InvalidOperationException($"Unexpected HTTP fixture traffic: {denied.Requests}/{granted.Requests}");
             });
+            await Check("McpAppCannotStartTcpTurn", async () =>
+            {
+                using var tcp = new TcpListener(IPAddress.Loopback, 0);
+                tcp.Start();
+                int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+                string fixture = $$"""
+                    <title>checking RTC</title><script>
+                    try {
+                        const pc = new RTCPeerConnection({iceTransportPolicy:'relay', iceServers:[{
+                            urls:'turn:127.0.0.1:{{port}}?transport=tcp', username:'fixture', credential:'fixture'
+                        }]});
+                        pc.createDataChannel('fixture');
+                        pc.setLocalDescription();
+                        document.title='rtc:enabled';
+                    } catch {
+                        const names=['RTCPeerConnection','webkitRTCPeerConnection'];
+                        document.title=names.every(n => typeof globalThis[n] === 'undefined' &&
+                            Object.getOwnPropertyDescriptor(globalThis,n)?.configurable === false) ? 'rtc:blocked' : 'rtc:unverified';
+                    }
+                    </script>
+                    """;
+                var host = await RequireHost(fixture, lockRtc: true);
+                var view = Attach(host);
+                var core = view.CoreWebView2;
+                using var browser = Process.GetProcessById(checked((int)core.BrowserProcessId));
+                string folder = host.UserDataFolder ?? throw new InvalidOperationException("No owned UDF");
+                // Open a process handle before closing so process identity cannot
+                // be confused with a recycled PID.
+                _ = browser.Handle;
+                string? result = null;
+                try
+                {
+                    if (!Directory.Exists(folder)) throw new InvalidOperationException("UDF was not created");
+                    result = await core.ExecuteScriptAsync("document.title");
+                    if (result != "\"rtc:blocked\"" || tcp.Pending())
+                        throw new InvalidOperationException($"RTC startup was not blocked: {result}");
+                }
+                finally
+                {
+                    root.Children.Remove(view);
+                    try { await host.DisposeAsync(); }
+                    catch (TimeoutException ex)
+                    {
+                        throw new InvalidOperationException($"BrowserProcessExited missing: pid={browser.Id}, " +
+                            $"osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, documentTitle={result}", ex);
+                    }
+                }
+                if (!browser.HasExited || Directory.Exists(folder) || tcp.Pending())
+                    throw new InvalidOperationException($"Unexpected teardown: osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, tcpPending={tcp.Pending()}");
+            });
             await Check("WebBridgeRejectsUnknownVerb", async () =>
             {
                 foreach (var (name, kind, count) in new[] { ("board", WebComponentBridge.Kind.Board, 4), ("mcp", WebComponentBridge.Kind.Mcp, 2) })
@@ -130,10 +181,11 @@ internal static class WebComponentEngineChecks
             return view;
         }
         async Task<WebComponentHost> RequireHost(string html, Uri[]? origins = null,
-            Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch = null)
+            Func<WebComponentBridge.Request, Task<JsonElement?>>? dispatch = null, bool lockRtc = false)
         {
-            var host = await WebComponentHost.MakeMcpAsync(html, origins ?? [], _ => true,
-                dispatch ?? (_ => Task.FromResult<JsonElement?>(null)));
+            dispatch ??= _ => Task.FromResult<JsonElement?>(null);
+            var host = lockRtc ? await WebComponentHost.MakeMcpViewAsync(html, _ => true, dispatch) :
+                await WebComponentHost.MakeMcpAsync(html, origins ?? [], _ => true, dispatch);
             if (host is null) throw new InvalidOperationException("WebView2 initialization failed");
             var web = (WebView2)host.View;
             var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
