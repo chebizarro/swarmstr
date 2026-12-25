@@ -32,15 +32,15 @@ public static class Management
         DesktopContract.Features[Binding(operation).Feature];
 
     public static ManagementAvailability Availability(IOperatorConnection? connection, ManagementOperation operation) =>
-        Availability(connection, operation, Rule(operation));
+        Availability(connection, Binding(operation).Method, Rule(operation));
 
-    private static ManagementAvailability Availability(IOperatorConnection? connection, ManagementOperation operation,
+    internal static ManagementAvailability Availability(IOperatorConnection? connection, string method,
                                                           DesktopContract.FeatureRule rule)
     {
         if (connection?.ManagementGrant is not { } grant || rule.MinimumDaemonBuild is null ||
             rule.PlatformExceptions.ContainsKey("windows") || rule.GrantPredicate != "operator" ||
             !ConnectionActions.BuildAtLeast(grant.Build, rule.MinimumDaemonBuild) ||
-            !rule.Methods.Contains(Binding(operation).Method) ||
+            !rule.Methods.Contains(method) ||
             !rule.Methods.All(grant.Methods.Contains) || !rule.Events.All(connection.SupportsEvent))
             return ManagementAvailability.Unavailable;
         if (grant.Role != "operator" || !rule.AllScopes.All(scope => grant.Scopes.Contains(scope) ||
@@ -56,7 +56,7 @@ public static class Management
     internal static async Task<ManagementResult> ReadAsync(IOperatorConnection connection, ManagementOperation operation,
         string? id, DesktopContract.FeatureRule rule, CancellationToken cancel)
     {
-        switch (Availability(connection, operation, rule))
+        switch (Availability(connection, Binding(operation).Method, rule))
         {
             case ManagementAvailability.Unavailable: throw new GatewayException("unsupported");
             case ManagementAvailability.Denied: throw new GatewayException("denied");

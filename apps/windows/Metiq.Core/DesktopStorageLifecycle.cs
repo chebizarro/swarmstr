@@ -161,7 +161,7 @@ public sealed class DesktopStorageLifecycle
         return (result, Rows(binding));
     });
 
-    internal Task<IReadOnlyList<OutboxItem>> DrainAsync(IOperatorConnection owner, bool reconcile, CancellationToken cancel) => Run(() =>
+    internal Task<IReadOnlyList<OutboxItem>> DrainAsync(IOperatorConnection owner, bool reconcile, CancellationToken cancel, Func<bool>? maySend = null) => Run(() =>
     {
         cancel.ThrowIfCancellationRequested();
         if (!Enabled || owner.PairedDeviceId is not { } device) return (IReadOnlyList<OutboxItem>)Array.Empty<OutboxItem>();
@@ -184,7 +184,7 @@ public sealed class DesktopStorageLifecycle
         }
         outbox.Drain(binding, idle, reconcile, (method, parameters) =>
         {
-            if (cancel.IsCancellationRequested) return new(null, FrameNotWritten: true);
+            if (cancel.IsCancellationRequested || maySend?.Invoke() == false) return new(null, FrameNotWritten: true);
             try
             {
                 var reply = owner.CallAsync(method, parameters, cancel).GetAwaiter().GetResult();

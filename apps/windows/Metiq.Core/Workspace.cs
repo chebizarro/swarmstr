@@ -130,12 +130,42 @@ public sealed class DaemonContext
     public Task RefreshOutboxAsync() => Status == "ready" && Connection is { } owner
         ? DrainOutboxAsync(owner, reconcile: true) : Task.CompletedTask;
 
-    private async Task DrainOutboxAsync(IOperatorConnection owner, bool reconcile)
+    private volatile bool restartPaused;
+    private readonly HashSet<Task<IReadOnlyList<OutboxItem>>> draining = [];
+    public bool ConfigRestartPending { get; set; }
+    public long ConfigRevision { get; private set; }
+
+    public async Task RestartAfterPreflightAsync(IOperatorConnection owner, CancellationToken cancel)
     {
-        if (!UseOutbox(owner) || owner.PairedDeviceId is null || Connection != owner) return;
+        if (Connection != owner || Status != "ready" || restartPaused) throw new GatewayException("closed");
         try
         {
-            var rows = await Storage!.DrainAsync(owner, reconcile, stop.Token);
+            await SettingsRestartBarrier.PauseAndWaitAsync(() => restartPaused = true, draining);
+            if (Connection != owner || Status != "ready" || cancel.IsCancellationRequested)
+            {
+                if (Connection == owner) restartPaused = false;
+                throw new GatewayException("closed");
+            }
+            var reply = await SettingsContract.CallAsync(owner, SettingsOperation.Restart, new { }, cancel);
+            if (reply.At("scheduled").ValueKind != JsonValueKind.True) throw new GatewayException("indeterminate");
+            ConfigRestartPending = false;
+        }
+        catch (GatewayException error) when (Connection == owner && (error.IsPermissionDenial || error.Code is "denied" or "unsupported" or "INVALID_REQUEST" or "UNAVAILABLE"))
+        {
+            restartPaused = false;
+            await RefreshOutboxAsync();
+            throw;
+        }
+    }
+
+    private async Task DrainOutboxAsync(IOperatorConnection owner, bool reconcile)
+    {
+        if (restartPaused || !UseOutbox(owner) || owner.PairedDeviceId is null || Connection != owner) return;
+        var work = Storage!.DrainAsync(owner, reconcile, stop.Token, () => !restartPaused && Connection == owner);
+        draining.Add(work);
+        try
+        {
+            var rows = await work;
             if (Connection == owner)
             {
                 outboxRows = rows;
@@ -147,6 +177,7 @@ public sealed class DaemonContext
         {
             // Keep the admission path fail-closed. A failed commit is not a legacy send.
         }
+        finally { draining.Remove(work); }
     }
 
     public long Generation { get; private set; }
@@ -254,7 +285,7 @@ public sealed class DaemonContext
                 Generation++;
                 SetStatus("loading");
                 var events = new[] { "chat", "exec.approval.requested", "exec.approval.resolved" }
-                    .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Concat(Management.Events(connection)).Distinct().ToArray();
+                    .Where(connection.SupportsEvent).Concat(ConnectionActions.Events(connection)).Concat(Management.Events(connection)).Concat(SettingsContract.Events(connection)).Distinct().ToArray();
                 if (events.Length > 0) await connection.SubscribeAsync(events, stop.Token);
                 if (connection.Allows("sessions.list"))
                 {
@@ -281,6 +312,7 @@ public sealed class DaemonContext
                     {
                         terminal |= item.Name == "chat" && item.Payload.String("state") is "final" or "error" or "aborted";
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
+                        if (item.Name == "config.updated") { ConfigRevision++; changed = true; }
                         if (item.Name is "cron.tick" or "cron.result") { CronRevision++; changed = true; }
                         if (item.Name is "health" or "shutdown") { HealthRevision++; changed = true; }
                         if (ConnectionActions.InvalidatedRead(connection, item.Name) is { } method) invalidated.Add(method);
@@ -304,6 +336,7 @@ public sealed class DaemonContext
             finally
             {
                 Connection = null;
+                restartPaused = false;
                 Generation++;
                 Sessions = default;
                 Approvals = default;
