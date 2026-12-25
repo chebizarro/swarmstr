@@ -123,6 +123,8 @@ internal sealed class Shell
     private readonly TextBlock heading = new() { FontSize = 22 };
     private readonly ContentControl management = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private ManagementPage? managementPage;
+    private InboxPage? inbox;
+    private readonly ContentControl inboxHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private CapabilitiesPage? capabilitiesPage;
     private SettingsPage? settingsPage;
     private TenancyPage? tenancyPage;
@@ -149,6 +151,9 @@ internal sealed class Shell
     private ContentDialog? outboxDialog;
     private readonly TextBox draft = new() { Header = "Message", AcceptsReturn = true };
     private readonly Button send = new() { Content = "Send" };
+    private readonly Button chatControls = new() { Content = "Model and thinking…", Visibility = Visibility.Collapsed };
+    private readonly Button attach = new() { Content = "Attach and send…", Visibility = Visibility.Collapsed };
+    private readonly Button steer = new() { Content = "Steer run", Visibility = Visibility.Collapsed };
     private readonly StackPanel composer = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     private readonly ToggleSwitch offline = new() { Header = "Allow Offline Storage" };
     private readonly StackPanel storageSettings = new() { Spacing = 8, Visibility = Visibility.Collapsed };
@@ -214,6 +219,86 @@ internal sealed class Shell
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         composer.Children.Add(draft);
         composer.Children.Add(send);
+        composer.Children.Add(steer);
+        composer.Children.Add(attach);
+        composer.Children.Add(chatControls);
+        chatControls.Click += async (_, _) =>
+        {
+            if (sending || stopping || !workspace.CanEditChatControls) return;
+            var revision = workspace.PresentationRevision;
+            sending = true;
+            Render();
+            try
+            {
+                if (await workspace.EditChatControlsAsync(async (session, models) =>
+                {
+                    string[] levels = ["Keep current setting", "inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max", "adaptive"];
+                    var model = new ComboBox { Header = "Model", ItemsSource = new[] { "Keep current setting", "Use agent default" }.Concat(models).ToArray(), SelectedIndex = 0 };
+                    var thinking = new ComboBox { Header = "Thinking level", ItemsSource = levels, SelectedIndex = 0 };
+                    var box = new StackPanel { Spacing = 8 };
+                    box.Children.Add(new TextBlock { Text = $"Changes apply to future turns in {session}.", TextWrapping = TextWrapping.Wrap });
+                    box.Children.Add(model);
+                    box.Children.Add(thinking);
+                    var dialog = new ContentDialog { XamlRoot = navigation.XamlRoot, Title = "Model and thinking", Content = box,
+                        PrimaryButtonText = "Apply to session", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close };
+                    if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
+                    return (model.SelectedIndex == 1 ? "" : model.SelectedIndex > 1 ? models[model.SelectedIndex - 2] : null,
+                        thinking.SelectedIndex > 0 ? levels[thinking.SelectedIndex] : null);
+                }, lifetime.Token) && revision == workspace.PresentationRevision) presentationError = "Session settings saved";
+            }
+            catch (Exception e) when (e is GatewayException or OperationCanceledException or System.Runtime.InteropServices.COMException)
+            { if (revision == workspace.PresentationRevision) presentationError = "Session settings were not confirmed."; }
+            finally { sending = false; Render(); }
+        };
+        attach.Click += async (_, _) =>
+        {
+            if (sending || stopping || !workspace.CanAttach || string.IsNullOrWhiteSpace(draft.Text)) return;
+            var revision = workspace.PresentationRevision;
+            var submitted = draft.Text;
+            sending = true;
+            Render();
+            try
+            {
+                var accepted = await workspace.SendAttachmentAsync(submitted, async extensions =>
+                {
+                    var picker = new Windows.Storage.Pickers.FileOpenPicker { CommitButtonText = "Attach and send" };
+                    WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(Window));
+                    foreach (var extension in extensions) picker.FileTypeFilter.Add(extension);
+                    return (await picker.PickSingleFileAsync())?.Path;
+                }, lifetime.Token);
+                if (accepted && revision == workspace.PresentationRevision && submitted == workspace.Draft) workspace.Draft = "";
+            }
+            catch (Exception e) when (e is GatewayException or IOException or UnauthorizedAccessException or
+                OperationCanceledException or System.Runtime.InteropServices.COMException)
+            {
+                if (revision == workspace.PresentationRevision)
+                    presentationError = "Attachment not confirmed. Use a PNG or JPEG within the daemon’s limits. The draft was kept.";
+            }
+            finally { sending = false; Render(); }
+        };
+        steer.Click += async (_, _) =>
+        {
+            if (sending || stopping || workspace.SteeringRun is not { } run || string.IsNullOrWhiteSpace(draft.Text)) return;
+            var revision = workspace.PresentationRevision;
+            var text = draft.Text;
+            sending = true;
+            Render();
+            try
+            {
+                var accepted = await workspace.SteerAsync(text, run, lifetime.Token);
+                if (accepted is not null && revision == workspace.PresentationRevision)
+                {
+                    presentationError = accepted.Value ? "Steering queued for this run" : "Run already finished";
+                    if (accepted.Value && text == workspace.Draft) workspace.Draft = "";
+                }
+            }
+            catch (Exception e) when (e is GatewayException or OperationCanceledException)
+            {
+                if (revision == workspace.PresentationRevision) presentationError = e is GatewayException rejection
+                    ? Management.ErrorText(rejection) : "Steering could not be confirmed. The draft was kept.";
+            }
+            finally { sending = false; Render(); }
+        };
         storageSettings.Children.Add(offline);
         storageSettings.Children.Add(new TextBlock { Text = DesktopStorageLifecycle.Notice, TextWrapping = TextWrapping.Wrap });
         offline.Toggled += async (_, _) =>
@@ -229,6 +314,7 @@ internal sealed class Shell
         draft.TextChanged += (_, _) =>
         {
             if (!updating) workspace.Draft = draft.Text;
+            attach.IsEnabled = steer.IsEnabled = !sending && !string.IsNullOrWhiteSpace(draft.Text);
             send.IsEnabled = !sending && workspace.CanSend && !string.IsNullOrWhiteSpace(draft.Text);
         };
         send.Click += async (_, _) =>
@@ -257,7 +343,7 @@ internal sealed class Shell
             latest.Visibility = Visibility.Visible;
             await workspace.LoadOlderAsync();
         };
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, sessions, older, transcript, latest, reasoningCard, toolCards, outbox, composer, connections.View, storageSettings })
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, inboxHost, sessions, older, transcript, latest, reasoningCard, toolCards, outbox, composer, connections.View, storageSettings })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -422,6 +508,22 @@ internal sealed class Shell
             Route.Routines or Route.Library or Route.Workspace or Route.Capabilities or Route.Settings => "",
             _ => "This workspace page is not yet available."
         };
+        if (route == Route.Overview && context is { Status: "ready", Connection: { } inboxConnection })
+        {
+            if (inbox?.Matches(context) != true)
+            {
+                inbox?.Dispose();
+                inbox = new InboxPage(context, inboxConnection);
+                inboxHost.Content = inbox.View;
+            }
+            inbox.Update();
+        }
+        else
+        {
+            inbox?.Dispose();
+            inbox = null;
+            inboxHost.Content = null;
+        }
         if (route == Route.Diagnostics)
             detail.Text += app.WebEngineAvailable ? "\nHTML engine: Installed" : "\nHTML engine: Unavailable";
         connections.Show(context, route == Route.Connections);
@@ -485,6 +587,12 @@ internal sealed class Shell
         composer.Visibility = route == Route.Chat && workspace.Destination.Resource is not null &&
             (showChat || workspace.CanSend) ? Visibility.Visible : Visibility.Collapsed;
         send.IsEnabled = !sending && workspace.CanSend && !string.IsNullOrWhiteSpace(draft.Text);
+        chatControls.Visibility = workspace.CanEditChatControls ? Visibility.Visible : Visibility.Collapsed;
+        chatControls.IsEnabled = !sending;
+        attach.Visibility = workspace.CanAttach ? Visibility.Visible : Visibility.Collapsed;
+        attach.IsEnabled = !sending && !string.IsNullOrWhiteSpace(draft.Text);
+        steer.Visibility = workspace.SteeringRun is not null ? Visibility.Visible : Visibility.Collapsed;
+        steer.IsEnabled = !sending && !string.IsNullOrWhiteSpace(draft.Text);
         storageSettings.Visibility = route == Route.Settings && context?.Storage is not null ? Visibility.Visible : Visibility.Collapsed;
         offline.IsOn = context?.Storage?.Enabled ?? false;
         sessions.ItemsSource = showChat && context!.Sessions.TryObjectProperty("sessions", out var rows) && rows.ValueKind == JsonValueKind.Array
@@ -715,6 +823,8 @@ internal sealed class Shell
         stopping = true;
         pairDialog?.Hide();
         outboxDialog?.Hide();
+        inbox?.Dispose();
+        inbox = null;
         connections.Show(null, false);
         ClearTenancy();
         ClearManagement();

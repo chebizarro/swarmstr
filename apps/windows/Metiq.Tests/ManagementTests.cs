@@ -57,6 +57,14 @@ public sealed class ManagementTests
     }
 
     [Fact]
+    public void FinishedSteeringReceiptDoesNotAcceptTheDraft()
+    {
+        using var reply = JsonDocument.Parse("""{"inputId":"send","runId":"old","status":"rejected","reason":"stale_run","receiptPersisted":false}""");
+        Assert.False(DaemonContext.SteeringReceipt(reply.RootElement, "old", "send"));
+        Assert.Throws<GatewayException>(() => DaemonContext.SteeringReceipt(reply.RootElement, "successor", "send"));
+    }
+
+    [Fact]
     public void ReasoningDropsUncorrelatedAndTerminalDeltas()
     {
         var rows = new ReasoningCards();

@@ -25,6 +25,7 @@ public interface IOperatorConnection : IAsyncDisposable
     bool Allows(string method);
     bool SupportsEvent(string name);
     bool HistoryDelta => false;
+    int MaxPayload => 0;
     string? PairedDeviceId => null;
     bool AllowsConnectionFeature(string feature) => false;
     Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel);
@@ -69,6 +70,7 @@ public sealed class Gateway : IOperatorConnection
     public int Protocol { get; }
     public IReadOnlyList<string> Scopes { get; }
     public bool HistoryDelta { get; }
+    public int MaxPayload => maxPayload;
     internal string? IssuedToken { get; }
     public ChannelReader<GatewayEvent> Events => events.Reader;
     public Task<string> Completion => completion.Task;
