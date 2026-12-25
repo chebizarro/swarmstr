@@ -11,7 +11,7 @@ struct SurfaceRPC {
     }
 
     @MainActor func call(params: [String: JSONValue] = [:], grant: GatewayGrant?,
-                         minimum: String?, send: (String, JSONValue) async throws -> JSONValue?) async throws -> JSONValue {
+                         minimum: String?, preserveRejection: Bool = false, send: (String, JSONValue) async throws -> JSONValue?) async throws -> JSONValue {
         guard DesktopContract.features[feature]?.methods.contains(method) == true else { throw GatewayFailure.unsupported }
         switch FeatureAvailability(feature, grant: grant, minimum: minimum) {
         case .available: break
@@ -23,6 +23,7 @@ struct SurfaceRPC {
             guard let reply = try await send(method.rawValue, .object(params)) else { throw GatewayFailure.protocolViolation }
             return reply
         } catch let rejection as GatewayRejection {
+            if preserveRejection { throw rejection }
             let reason = rejection.details?["code"]?.string ?? ""
             if ["NOT_LINKED", "NOT_PAIRED"].contains(rejection.code) ||
                ["METHOD_SCOPE_REQUIRED", "METHOD_ROLE_DENIED", "OPERATOR_ROLE_DENIED"].contains(reason) {

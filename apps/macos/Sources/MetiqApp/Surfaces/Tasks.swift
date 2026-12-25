@@ -34,7 +34,7 @@ enum TaskRPC {
 struct TasksSurface: View {
     let context: DaemonContext
     @State private var selected: String?
-    @State private var order = TaskVisualOrder()
+    private var order: TaskVisualOrder { context.taskVisualOrder }
     @State private var tab = "Tasks"
     @State private var boardInput = ""
     @State private var boardSession = ""
@@ -91,16 +91,16 @@ struct TasksSurface: View {
                             Button(row.detail) { selected = row.id }.buttonStyle(.borderless)
                             Spacer()
                             if context.availability(.feature_task_order) == .available {
-                                Button { order.move(row.id, by: -1) } label: { Image(systemName: "arrow.up") }
+                                Button { context.taskVisualOrder.move(row.id, by: -1) } label: { Image(systemName: "arrow.up") }
                                     .accessibilityLabel("Move \(row.detail) up").disabled(order.ids.first == row.id)
-                                Button { order.move(row.id, by: 1) } label: { Image(systemName: "arrow.down") }
+                                Button { context.taskVisualOrder.move(row.id, by: 1) } label: { Image(systemName: "arrow.down") }
                                     .accessibilityLabel("Move \(row.detail) down").disabled(order.ids.last == row.id)
                             }
                         }
                     }
                     if rows.isEmpty { Text("No tasks") }
                     Color.clear.frame(height: 0).onChange(of: rows, initial: true) {
-                        order.reconcile(rows.map(\.id))
+                        context.taskVisualOrder.reconcile(rows.map(\.id))
                         if let selected, byID[selected] == nil { self.selected = nil }
                     }
                 }
@@ -125,7 +125,7 @@ struct TasksSurface: View {
         LabeledContent("Status", value: status)
         LabeledContent("Agent", value: task["assigned_agent"]?.string ?? "Unassigned")
         LabeledContent("Dependencies", value: task["dependencies"]?.array?.compactMap(\.string).joined(separator: ", ") ?? "None")
-        LabeledContent("Authority", value: task["authority"]?["mode"]?.string ?? "Not specified")
+        LabeledContent("Authority", value: task["authority"]?["autonomy_mode"]?.string ?? "Not specified")
         ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
             LabeledContent(run["run_id"]?.string ?? "Attempt", value: run["status"]?.string ?? "Unknown")
         }
@@ -135,7 +135,7 @@ struct TasksSurface: View {
         if let session = task["session_id"]?.string, allowed(TaskRPC.board) {
             Button("View Board") { boardInput = session; boardSession = session; tab = "Boards" }
         }
-        if allowed(TaskRPC.update), ["pending", "planned", "ready", "blocked"].contains(status) {
+        if allowed(TaskRPC.update), task["current_run_id"]?.string?.isEmpty != false, ["pending", "planned", "ready", "blocked"].contains(status) {
             Button("Edit Task…") { editor = .init(task: task) }.disabled(busy)
         }
         if allowed(TaskRPC.resume), ["pending", "planned", "ready", "blocked", "failed"].contains(status) {
@@ -242,7 +242,7 @@ struct TasksSurface: View {
             guard context.fence == fence else { return }
             let outcome = try await edits.submit(target, reviewed: draft, now: nowMS()) { method, params in
                 guard method == TaskRPC.update.method.rawValue, let params = params.object else { throw GatewayFailure.unsupported }
-                return try await context.surfaceCall(TaskRPC.update, params: params, fence: fence)
+                return try await context.surfaceCall(TaskRPC.update, params: params, fence: fence, preserveRejection: true)
             }
             if context.fence == fence { notice = outcome.state == .applied ? "" : "Task edit: \(outcome.state.rawValue)." }
         } catch { if context.fence == fence { notice = errorText(error) } }

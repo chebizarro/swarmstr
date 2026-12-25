@@ -59,6 +59,7 @@ extension GatewayConnection: OperatorConnection {}
     var configRestartPending = false
     private var restartPaused = false
     @ObservationIgnored private var outboxWork: Task<Void, Never>?
+    var taskVisualOrder = TaskVisualOrder()
     private(set) var taskRevision = 0
     private(set) var boardRevision = 0
     private(set) var suggestionRevision = 0
@@ -520,10 +521,10 @@ extension GatewayConnection: OperatorConnection {}
         return Set(result?["agents"]?.array?.compactMap { $0["id"]?.string } ?? []).sorted()
     }
 
-    func surfaceCall(_ rpc: SurfaceRPC, params: [String: JSONValue], fence: Fence) async throws -> JSONValue {
+    func surfaceCall(_ rpc: SurfaceRPC, params: [String: JSONValue], fence: Fence, preserveRejection: Bool = false) async throws -> JSONValue {
         guard self.fence == fence, let owner else { throw GatewayFailure.closed }
         let reply = try await rpc.call(params: params, grant: grant,
-                                      minimum: DesktopContract.features[rpc.feature]?.minimumDaemonBuild) {
+                                      minimum: DesktopContract.features[rpc.feature]?.minimumDaemonBuild, preserveRejection: preserveRejection) {
             try await owner.call($0, params: $1)
         }
         guard self.fence == fence else { throw GatewayFailure.closed }
