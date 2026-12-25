@@ -73,12 +73,12 @@ public sealed class DaemonContext
     internal static bool UsesOutbox(bool enabled, bool submit, bool status) => enabled && submit && status;
 
     internal bool CanSend(bool cacheAllowed) => Status == "ready" && Connection is { } connection &&
-        (UseOutbox(connection) ? cacheAllowed && connection.PairedDeviceId is not null : connection.Allows("agent"));
+        (UseOutbox(connection) && cacheAllowed ? connection.PairedDeviceId is not null : connection.Allows("agent"));
 
     internal async Task SendAsync(string session, string text, bool cacheAllowed, CancellationToken cancel)
     {
         if (!CanSend(cacheAllowed) || Connection is not { } owner) throw new GatewayException("unsupported");
-        if (!UseOutbox(owner))
+        if (!UseOutbox(owner) || !cacheAllowed)
         {
             await owner.CallAsync("agent", new { session_id = session, message = text }, cancel);
             return;
