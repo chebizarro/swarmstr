@@ -1206,7 +1206,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", NULL },
       NULL, NULL, NULL },
-    { METIQ_DESKTOP_FEATURE_wake_word, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "unqualified", NULL,
+    { METIQ_DESKTOP_FEATURE_wake_word, METIQ_DESKTOP_ROUTE_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w911",
       (const char *const[]){ METIQ_DESKTOP_METHOD_wake, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.write", NULL },

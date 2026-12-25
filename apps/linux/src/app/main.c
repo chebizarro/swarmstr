@@ -48,8 +48,8 @@ int main(int argc, char **argv)
     int status = g_application_run(G_APPLICATION(app), argc, argv);
     global_shortcut_free(w.shortcut);
     global_shortcut_free(w.talk_shortcut);
-    app_os_free(w.os);
     workspace_free(w.workspace);
+    app_os_free(w.os);
     daemon_contexts_free(w.contexts);
     g_clear_pointer(&w.rows, g_ptr_array_unref);
     metiq_profile_store_free(w.store);

@@ -26,6 +26,12 @@
               </object>
             </child>
             <child>
+              <object class="GtkLabel" id="wake_indicator">
+                <property name="visible">false</property>
+                <property name="label">Listening for Hey Metiq</property>
+              </object>
+            </child>
+            <child>
               <object class="AdwNavigationSplitView" id="split">
                 <property name="vexpand">true</property>
                 <property name="min-sidebar-width">215</property>

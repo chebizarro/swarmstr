@@ -9,6 +9,7 @@ struct AppOSIntegration {
     char *profile, *last_run;
     GHashTable *approvals;
     AppFence fence;
+    gboolean listening;
 #ifdef METIQ_HAVE_INDICATOR
     AppIndicator *indicator;
     GMenu *menu;
@@ -63,6 +64,7 @@ static void tray_connection(AppIndicator *indicator G_GNUC_UNUSED, gboolean conn
     gboolean lost = os->connected && !connected;
     os->connected = connected;
     if (lost) os->restore(os->data);
+    g_action_group_activate_action(G_ACTION_GROUP(os->app), "wake-talk-state", NULL);
 }
 
 static void menu_route(GMenu *menu, const char *title, const char *profile, const char *section, const char *session)
@@ -141,6 +143,11 @@ static void notify(AppOSIntegration *os, const char *section, const char *sessio
     g_application_send_notification(os->app, id, notification);
 }
 
+void app_os_wake_listening(AppOSIntegration *os, gboolean listening)
+{
+    if (os) os->listening = listening;
+}
+
 void app_os_update(AppOSIntegration *os, AppController *c, const char *profile, AppChange which,
                    gboolean foreground, gboolean read_failed)
 {
@@ -199,6 +206,11 @@ void app_os_update(AppOSIntegration *os, AppController *c, const char *profile, 
     default: break;
     }
     g_autofree char *summary = g_strdup_printf("Metiq: %s · %zu pending", state, json_array_size(rows));
+    if (os->listening) {
+        icon = "audio-input-microphone-symbolic";
+        g_free(summary);
+        summary = g_strdup("Metiq: Listening for Hey Metiq");
+    }
     app_indicator_set_icon(os->indicator, icon, summary);
     app_indicator_set_tooltip(os->indicator, icon, summary, "");
     g_menu_remove_all(os->menu);

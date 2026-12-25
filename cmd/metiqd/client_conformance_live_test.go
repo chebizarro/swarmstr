@@ -526,6 +526,21 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		verifyDesktopTalk(t, ctx, peer, issuer)
 		peer.Close()
 	}
+	if os.Getenv("METIQ_W912_LIVE") == "1" {
+		features := c.Features()
+		if features.ServerVersion != "v0.1.0-alpha.11.w911" || !slices.Contains(features.Methods, "wake") {
+			t.Fatalf("wake not advertised on the qualified daemon build: %q", features.ServerVersion)
+		}
+		var reply struct {
+			OK     bool   `json:"ok"`
+			Woken  bool   `json:"woken"`
+			Source string `json:"source"`
+		}
+		if err := json.Unmarshal(call(c, "wake", map[string]any{"source": "voice", "text": "Desktop wake word"}), &reply); err != nil || !reply.OK || !reply.Woken || reply.Source != "voice" {
+			t.Fatalf("voice wake was not acknowledged: %+v (%v)", reply, err)
+		}
+		t.Log("W9.12 voice wake acknowledged")
+	}
 	events := subscribe(c)
 	var terminal desktopTerminalFixture
 	var flooded *metiqclient.Client

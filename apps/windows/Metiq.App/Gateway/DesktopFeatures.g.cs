@@ -1006,7 +1006,7 @@ internal static class DesktopContract
         [Feature.Feature_user_roles] = new(Route.Route_settings, "operator", "online", "qualified", "v0.1.0-alpha.11.w74",
             List(Method.Method_users_list, Method.Method_users_setRole), List(), List("operator.admin"),
             NoExceptions),
-        [Feature.Feature_wake_word] = new(Route.Route_chat, "operator", "online", "unqualified", null,
+        [Feature.Feature_wake_word] = new(Route.Route_chat, "operator", "online", "qualified", "v0.1.0-alpha.11.w911",
             List(Method.Method_wake), List(), List("operator.write"),
             NoExceptions),
         [Feature.Feature_web_component_engine] = new(Route.Route_diagnostics, "local", "local", "local", null,

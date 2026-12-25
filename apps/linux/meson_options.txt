@@ -2,4 +2,5 @@ option('desktop', type: 'feature', value: 'auto', description: 'Build native GTK
 option('web_component', type: 'feature', value: 'auto', description: 'Build the isolated WebKitGTK 6.0 content host')
 option('relay_chat', type: 'feature', value: 'disabled', description: 'Build provisional nostrc relay-chat library and fixtures')
 
+option('wake_word', type: 'feature', value: 'auto', description: 'Build the offline wake word model and runtime')
 option('talk_audio', type: 'feature', value: 'auto', description: 'GStreamer and PipeWire desktop talk audio')

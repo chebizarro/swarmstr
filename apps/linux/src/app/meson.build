@@ -12,7 +12,7 @@ voice_test = executable('metiq-voice-test', '../../tests/voice.c',
   include_directories: include_directories('.'), dependencies: [client_dep])
 test('GTK Talk media', voice_test)
 vte = dependency('vte-2.91-gtk4')
-workspace_support = service_sources + files('os-integration.c', 'desktop-entry.c', 'global-shortcut.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/voice.c', 'audio.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
+workspace_support = service_sources + files('os-integration.c', 'desktop-entry.c', 'global-shortcut.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/voice.c', 'surfaces/wake-word.c', 'audio.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
 workspace_sources = workspace_support + files('workspace.c')
 qrencode = dependency('libqrencode')
 # Upstream sqlcipher.pc reports the SQLite baseline, not the cipher release.
@@ -55,7 +55,20 @@ if gstreamer.found()
   talk_deps += [gstreamer]
 endif
 desktop_args += talk_args
-desktop_deps += talk_deps
+gmodule = dependency('gmodule-2.0')
+desktop_deps += talk_deps + [gmodule]
+wake_option = get_option('wake_word').require(gstreamer.found(), error_message: 'Wake word requires Talk microphone capture')
+wake_cmake = find_program('cmake', required: wake_option)
+wake_option = wake_option.disable_auto_if(not wake_cmake.found())
+if not wake_option.disabled()
+  wake_pkg = subproject('metiq-wake', required: wake_option)
+  if wake_pkg.found()
+    desktop_args += ['-DMETIQ_WAKE_PACKAGE="' + wake_pkg.get_variable('kws_install') + '"']
+  endif
+endif
+wake_test = executable('metiq-wake-test', '../../tests/wake-word.c', 'surfaces/wake-word.c', 'audio.c',
+  include_directories: include_directories('.'), dependencies: [client_dep, gmodule])
+test('GTK Wake word privacy lifecycle', wake_test)
 if webkit.found()
   desktop_args += ['-DMETIQ_HAVE_WEBKIT']
   desktop_deps += [webkit]
@@ -96,14 +109,14 @@ install_data('../../data/org.metiq.Desktop.desktop', install_dir: get_option('da
 install_data('../../data/org.metiq.Desktop.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 
 executable('metiq-gtk-smoke', 'main.c', workspace_sources, web_component_sources, app_sources, store_sources, app_ui,
-  dependencies: [client_dep, gtk, adw, qrencode, sqlcipher, secret, vte] + talk_deps, c_args: ['-DMETIQ_SMOKE'] + talk_args)
+  dependencies: [client_dep, gtk, adw, qrencode, sqlcipher, secret, vte, gmodule] + talk_deps, c_args: ['-DMETIQ_SMOKE'] + talk_args)
 
 controller_test = executable('metiq-controller-test', '../../tests/controller.c', app_sources, store_sources,
   include_directories: include_directories('.'), dependencies: [client_dep, sqlcipher, secret])
 test('GTK desktop controller', controller_test)
 
 workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', workspace_support, web_component_sources, app_sources, store_sources, app_ui,
-  dependencies: [client_dep, soup, gtk, adw, qrencode, sqlcipher, secret, vte] + talk_deps, c_args: talk_args)
+  dependencies: [client_dep, soup, gtk, adw, qrencode, sqlcipher, secret, vte, gmodule] + talk_deps, c_args: talk_args)
 dbus_session = find_program('dbus-run-session', required: false)
 xvfb = find_program('xvfb-run', required: false)
 workspace_test_env = ['GTK_A11Y=test',
