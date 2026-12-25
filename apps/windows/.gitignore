@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+**/AppPackages/
+**/TestResults/
+.vs/
+*.user
+*.msix
+*.msixbundle
+*.pfx
+
+.qualification/

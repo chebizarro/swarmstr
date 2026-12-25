@@ -1,0 +1,316 @@
+using System.Net.NetworkInformation;
+using System.Text.Json;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Metiq.App;
+
+public partial class DesktopApp : Application
+{
+    private readonly List<Shell> windows = [];
+    private ProfileStore? profiles;
+    private DpapiVault? vault;
+    private DesktopRegistry? desktop;
+    private DispatcherQueue queue = null!;
+    private Mutex? instance;
+    private bool quitting;
+    internal ProfileStore Profiles => profiles!;
+    internal Pairing Pairing => new(Profiles, vault!);
+    internal DesktopRegistry Desktop => desktop!;
+
+    public DesktopApp() => InitializeComponent();
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        queue = DispatcherQueue.GetForCurrentThread();
+        SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
+        instance = new Mutex(true, @"Local\Metiq.Desktop.ProfileWriter", out bool isOwner);
+        if (!isOwner) { instance.Dispose(); Exit(); return; }
+        try
+        {
+            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Metiq", "Desktop");
+            profiles = new ProfileStore(root);
+            vault = new DpapiVault(root);
+            desktop = new DesktopRegistry(profile => new DaemonContext(profile,
+                async (binding, cancel) => await Gateway.DialAsync(binding, vault, cancel)));
+            NetworkChange.NetworkAddressChanged += NetworkChanged;
+            Open(Profiles.Selected);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            var failure = new Window
+            {
+                Title = "Metiq",
+                Content = new TextBlock { Text = "Desktop state could not be opened. Check its location and permissions.", TextWrapping = TextWrapping.Wrap }
+            };
+            failure.Activate();
+        }
+    }
+
+    internal void Open(string? selected)
+    {
+        if (quitting) return;
+        var shell = new Shell(this, selected);
+        windows.Add(shell);
+        shell.Window.Activate();
+    }
+
+    private void NetworkChanged(object? sender, EventArgs args) =>
+        queue.TryEnqueue(() => { if (!quitting) Desktop.NetworkChanged(); });
+
+    internal async Task QuitAsync()
+    {
+        if (quitting) return;
+        quitting = true;
+        NetworkChange.NetworkAddressChanged -= NetworkChanged;
+        foreach (var shell in windows) shell.Stop();
+        try { await Desktop.QuitAsync(); }
+        catch (GatewayException)
+        {
+            var first = windows.First();
+            first.Window.Activate();
+            await new ContentDialog
+            {
+                XamlRoot = ((FrameworkElement)first.Window.Content).XamlRoot,
+                Title = "Connection closure unconfirmed",
+                CloseButtonText = "Exit"
+            }.ShowAsync();
+        }
+        finally
+        {
+            foreach (var shell in windows) shell.Window.Close();
+            instance?.ReleaseMutex();
+            instance?.Dispose();
+            Exit();
+        }
+    }
+}
+
+internal sealed class Shell
+{
+    private readonly DesktopApp app;
+    private readonly WorkspaceState workspace = new();
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly NavigationView navigation = new() { IsSettingsVisible = false, PaneTitle = "Workspace" };
+    private readonly ComboBox picker = new() { Header = "Daemon profile", DisplayMemberPath = nameof(NativeProfile.Endpoint), MaxWidth = 340 };
+    private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock heading = new() { FontSize = 22 };
+    private readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
+    private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.None, Visibility = Visibility.Collapsed, MaxHeight = 420 };
+    private bool stopping, updating;
+    private bool pairing;
+    private string? presentationError;
+    public Window Window { get; } = new() { Title = "Metiq" };
+
+    public Shell(DesktopApp app, string? selected)
+    {
+        this.app = app;
+        var toolbar = new CommandBar { DefaultLabelPosition = CommandBarDefaultLabelPosition.Right };
+        Command("Pair…", PairAsync);
+        Command("New window", () => { app.Open((picker.SelectedItem as NativeProfile)?.Id); return Task.CompletedTask; });
+        Command("Disconnect", DisconnectAsync);
+        Command("Quit", app.QuitAsync);
+        void Command(string label, Func<Task> execute)
+        {
+            var button = new AppBarButton { Label = label };
+            button.Click += async (_, _) =>
+            {
+                if (stopping) return;
+                try { await execute(); }
+                catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or GatewayException or System.Security.Cryptography.CryptographicException)
+                {
+                    presentationError = "Operation not confirmed. Check connection or local state before trying again.";
+                    Render();
+                }
+            };
+            toolbar.PrimaryCommands.Add(button);
+        }
+
+        AutomationProperties.SetName(picker, "Daemon profile");
+        AutomationProperties.SetName(sessions, "Session");
+        AutomationProperties.SetName(transcript, "Session history");
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        var panel = new StackPanel { Padding = new Thickness(20), Spacing = 12 };
+        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, sessions, transcript })
+            panel.Children.Add(control);
+        navigation.Content = new ScrollViewer { Content = panel };
+        foreach (var id in WorkspaceState.RouteIds)
+        {
+            var route = Enum.Parse<Route>(id, ignoreCase: true);
+            navigation.MenuItems.Add(new NavigationViewItem { Content = route.ToString(), Tag = route });
+        }
+        navigation.SelectionChanged += (_, e) =>
+        {
+            if (e.SelectedItem is NavigationViewItem { Tag: Route route })
+            {
+                workspace.Navigate(workspace.Context, new(route));
+                presentationError = null;
+                Render();
+            }
+        };
+        sessions.SelectionChanged += async (_, _) =>
+        {
+            if (updating || sessions.SelectedItem is not string session) return;
+            workspace.Navigate(workspace.Context, new(Route.Chat, session));
+            presentationError = null;
+            try { await workspace.LoadHistoryAsync(lifetime.Token); }
+            catch (GatewayException) { }
+            catch (OperationCanceledException) when (stopping) { }
+            Render();
+        };
+        picker.SelectionChanged += (_, _) =>
+        {
+            if (!updating && picker.SelectedItem is NativeProfile profile) Select(profile);
+        };
+        Window.Content = navigation;
+        Window.AppWindow.Closing += (_, args) =>
+        {
+            if (stopping) return;
+            args.Cancel = true;
+            workspace.Hide();
+            if (Window.AppWindow.Presenter is OverlappedPresenter presenter) presenter.Minimize();
+        };
+        Window.Activated += (_, e) =>
+        {
+            if (e.WindowActivationState != WindowActivationState.Deactivated && workspace.Hidden)
+            {
+                workspace.Show();
+                Render();
+            }
+        };
+        navigation.SelectedItem = navigation.MenuItems[0];
+        RefreshPicker(selected);
+        if (picker.SelectedItem is NativeProfile profile) Select(profile);
+        Render();
+    }
+
+    private void RefreshPicker(string? selected)
+    {
+        updating = true;
+        var choices = app.Profiles.All.ToArray();
+        picker.ItemsSource = choices;
+        picker.SelectedItem = choices.FirstOrDefault(p => p.Id == selected);
+        updating = false;
+    }
+
+    private void Select(NativeProfile profile)
+    {
+        if (workspace.Context is { } old) old.Changed -= Render;
+        workspace.Navigate(null, workspace.Destination with { Resource = null });
+        presentationError = null;
+        try
+        {
+            _ = profile.GatewayUri();
+            app.Profiles.Select(profile.Id);
+            var context = app.Desktop.Activate(profile);
+            workspace.Navigate(context, workspace.Destination);
+            context.Changed += Render;
+        }
+        catch (NotSupportedException)
+        { presentationError = "This transport is unavailable on Windows."; }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        { presentationError = "Profile could not be activated."; }
+        Render();
+    }
+
+    private async Task DisconnectAsync()
+    {
+        if (workspace.Context is not { } context) return;
+        context.Changed -= Render;
+        workspace.Navigate(null, workspace.Destination with { Resource = null });
+        Render();
+        await app.Desktop.DisconnectAsync(context.Profile.Id);
+        RefreshPicker(null);
+    }
+
+    private async Task PairAsync()
+    {
+        if (pairing) return;
+        pairing = true;
+        try
+        {
+            var connectionType = new ComboBox { Header = "Transport", ItemsSource = new[] { "Local loopback", "Remote (TLS)" }, SelectedIndex = 0 };
+            var endpoint = new TextBox { Header = "Gateway address", PlaceholderText = "ws://127.0.0.1:1338/" };
+            var code = new PasswordBox { Header = "Single-use setup code" };
+            var fields = new StackPanel { Spacing = 12 };
+            fields.Children.Add(connectionType);
+            fields.Children.Add(endpoint);
+            fields.Children.Add(code);
+            fields.Children.Add(new TextBlock { Text = "Pair only with a daemon you trust. Ask an authorized operator for a setup code.", TextWrapping = TextWrapping.Wrap });
+            var dialog = new ContentDialog { Title = "Pair a daemon", Content = fields, PrimaryButtonText = "Pair", CloseButtonText = "Cancel", XamlRoot = navigation.XamlRoot };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary || stopping) return;
+            var binding = NativeProfile.Create(endpoint.Text.Trim(), connectionType.SelectedIndex == 1);
+            var secret = code.Password;
+            code.Password = "";
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            try
+            {
+                await app.Pairing.RedeemAsync(binding, secret, timeout.Token);
+                if (stopping) return;
+                RefreshPicker(binding.Id);
+                Select(binding);
+            }
+            catch (Exception e) when (e is GatewayException or System.Net.WebSockets.WebSocketException or OperationCanceledException)
+            {
+                presentationError = "Pairing was not confirmed. Do not reuse the code; ask the operator to check the pairing.";
+                Render();
+            }
+        }
+        finally { pairing = false; }
+    }
+
+    private void Render()
+    {
+        if (stopping || workspace.Hidden) return;
+        var context = workspace.Context;
+        status.Text = presentationError ?? context?.Status ?? "No active daemon. Select a profile or pair a daemon.";
+        var route = workspace.Destination.Section;
+        heading.Text = route.ToString();
+        detail.Text = route switch
+        {
+            Route.Overview => context?.Approvals is { ValueKind: JsonValueKind.Array } approvals
+                ? $"{approvals.GetArrayLength()} pending approvals" : "No current approval snapshot.",
+            Route.Chat => context?.Status == "ready" ? "Select a session to read its history." : "Session history requires an active connection.",
+            Route.Connections => "Pair, switch, or disconnect daemon profiles.",
+            Route.Diagnostics => context is null ? "No active connection." : $"Gateway: {context.Status}",
+            _ => "This workspace page is not yet available."
+        };
+        var showChat = route == Route.Chat && context?.Connection is not null;
+        sessions.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
+        transcript.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
+        updating = true;
+        sessions.ItemsSource = showChat && context!.Sessions.TryObjectProperty("sessions", out var rows) && rows.ValueKind == JsonValueKind.Array
+            ? rows.EnumerateArray().Select(row => row.Text("key")).OfType<string>().Distinct().ToArray() : Array.Empty<string>();
+        sessions.SelectedItem = workspace.Destination.Resource;
+        var history = workspace.History;
+        transcript.ItemsSource = showChat && (history.TryObjectProperty("messages", out var items) || history.TryObjectProperty("entries", out items)) &&
+            items.ValueKind == JsonValueKind.Array ? items.EnumerateArray().Select(row => row.Text("text")).OfType<string>().ToArray() : Array.Empty<string>();
+        updating = false;
+    }
+
+    public void Stop()
+    {
+        stopping = true;
+        if (workspace.Context is { } owner) owner.Changed -= Render;
+        workspace.Hide();
+        lifetime.Cancel();
+    }
+}
+
+internal static class ShellJson
+{
+    internal static bool TryObjectProperty(this JsonElement e, string name, out JsonElement value)
+    {
+        value = default;
+        return e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out value);
+    }
+
+    internal static string? Text(this JsonElement e, string name) =>
+        e.TryObjectProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+}
