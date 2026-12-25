@@ -14,6 +14,9 @@ import (
 func dispatchConfig(ctx context.Context, opts ServerOptions, method string, call methods.CallRequest, cfg state.ConfigDoc) (any, int, error) {
 	switch method {
 	case methods.MethodConfigGet:
+		if opts.ConfigSnapshot != nil {
+			return opts.ConfigSnapshot(), http.StatusOK, nil
+		}
 		if opts.GetConfig == nil {
 			return nil, http.StatusNotImplemented, fmt.Errorf("config provider not configured")
 		}
@@ -120,7 +123,7 @@ func dispatchConfig(ctx context.Context, opts ServerOptions, method string, call
 		}
 		return map[string]any{"ok": true}, http.StatusOK, nil
 	case methods.MethodConfigPut:
-		if opts.PutConfig == nil {
+		if opts.PutConfig == nil && opts.ConfigPut == nil {
 			return nil, http.StatusNotImplemented, fmt.Errorf("config provider not configured")
 		}
 		req, err := methods.DecodeConfigPutParams(call.Params)
@@ -130,6 +133,9 @@ func dispatchConfig(ctx context.Context, opts ServerOptions, method string, call
 		req, err = req.Normalize()
 		if err != nil {
 			return nil, http.StatusBadRequest, err
+		}
+		if opts.ConfigPut != nil {
+			return opts.ConfigPut(ctx, req)
 		}
 		if req.ExpectedVersionSet || req.ExpectedEvent != "" {
 			if opts.GetConfigWithEvent == nil {

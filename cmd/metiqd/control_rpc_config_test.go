@@ -171,110 +171,28 @@ func configMutationParams(t *testing.T, method string, current, next state.Confi
 	return raw
 }
 
-func TestConfigMutationRepoFailureRollsBackFileForMutatingMethods(t *testing.T) {
-	methodsUnderTest := []string{
-		methods.MethodConfigPut,
-		methods.MethodConfigSet,
-		methods.MethodConfigApply,
-		methods.MethodConfigPatch,
-	}
-	for _, method := range methodsUnderTest {
-		method := method
+func TestConfigMutationFileFailureLeavesConfigUnchanged(t *testing.T) {
+	for _, method := range []string{methods.MethodConfigPut, methods.MethodConfigSet, methods.MethodConfigApply, methods.MethodConfigPatch} {
 		t.Run(method, func(t *testing.T) {
 			initial := baseConfigMutationDoc()
 			next := initial
 			next.DM.Policy = "disabled"
 			path := filepath.Join(t.TempDir(), "config.json")
 			if err := config.WriteConfigFile(path, initial); err != nil {
-				t.Fatalf("seed config file: %v", err)
+				t.Fatal(err)
 			}
-			withRuntimeConfigFile(t, path)
-
-			store := &configPutFailStore{testStore: newTestStore(), err: errors.New("repo unavailable")}
-			docsRepo := state.NewDocsRepository(store, "author")
-			if _, err := docsRepo.PutConfig(context.Background(), initial); err != nil {
-				t.Fatalf("seed repo: %v", err)
-			}
-			store.setFailConfig(true)
-			cfgState := newRuntimeConfigStore(initial)
-			var onChangeCalls atomic.Int32
-			cfgState.SetOnChange(func(state.ConfigDoc) { onChangeCalls.Add(1) })
-			h := configMutationHandler(docsRepo, cfgState)
-
-			_, err := h.Handle(context.Background(), nostruntime.ControlRPCInbound{
-				Method:   method,
-				Params:   configMutationParams(t, method, initial, next),
-				Internal: true,
-			})
-			if err == nil {
-				t.Fatal("expected repo failure")
-			}
-			var durabilityErr *configMutationDurabilityError
-			if !errors.As(err, &durabilityErr) {
-				t.Fatalf("expected configMutationDurabilityError, got %T: %v", err, err)
-			}
-			if durabilityErr.Partial {
-				t.Fatalf("rollback should have succeeded, got partial error: %v", durabilityErr)
-			}
-			if got := readConfigFileDoc(t, path); got.Hash() != initial.Hash() {
-				t.Fatalf("file hash = %s, want initial %s", got.Hash(), initial.Hash())
-			}
-			if got := cfgState.Get(); got.Hash() != initial.Hash() {
-				t.Fatalf("runtime hash = %s, want initial %s", got.Hash(), initial.Hash())
-			}
-			if onChangeCalls.Load() != 0 {
-				t.Fatalf("configState.Set called %d times on failed commit", onChangeCalls.Load())
+			cfg := newRuntimeConfigStore(initial)
+			cfg.authority = newConfigAuthority(path, initial, config.Projection{}, "author")
+			failure := errors.New("atomic file write failed")
+			cfg.authority.write = func(string, state.ConfigDoc, config.Projection) error { return failure }
+			var applies int
+			cfg.SetOnChange(func(state.ConfigDoc) { applies++ })
+			h := configMutationHandler(state.NewDocsRepository(newTestStore(), "author"), cfg)
+			_, err := h.Handle(t.Context(), nostruntime.ControlRPCInbound{Method: method, Params: configMutationParams(t, method, initial, next), Internal: true})
+			if !errors.Is(err, failure) || applies != 0 || cfg.Get().Hash() != initial.Hash() || readConfigFileDoc(t, path).Hash() != initial.Hash() {
+				t.Fatalf("failed commit: %v, applies=%d", err, applies)
 			}
 		})
-	}
-}
-
-func TestConfigMutationRollbackFailureReportsPartialDurability(t *testing.T) {
-	initial := baseConfigMutationDoc()
-	next := initial
-	next.DM.Policy = "disabled"
-	path := filepath.Join(t.TempDir(), "config.json")
-	if err := config.WriteConfigFile(path, initial); err != nil {
-		t.Fatalf("seed config file: %v", err)
-	}
-	withRuntimeConfigFile(t, path)
-
-	store := &configPutFailStore{testStore: newTestStore(), err: errors.New("repo unavailable")}
-	docsRepo := state.NewDocsRepository(store, "author")
-	if _, err := docsRepo.PutConfig(context.Background(), initial); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	store.setFailConfig(true)
-	cfgState := newRuntimeConfigStore(initial)
-	h := configMutationHandler(docsRepo, cfgState)
-
-	prevWrite := writeRuntimeConfigFile
-	var writes atomic.Int32
-	writeRuntimeConfigFile = func(path string, doc state.ConfigDoc) error {
-		if writes.Add(1) == 2 {
-			return errors.New("rollback write failed")
-		}
-		return prevWrite(path, doc)
-	}
-	t.Cleanup(func() { writeRuntimeConfigFile = prevWrite })
-
-	_, err := h.Handle(context.Background(), nostruntime.ControlRPCInbound{
-		Method:   methods.MethodConfigSet,
-		Params:   configMutationParams(t, methods.MethodConfigSet, initial, next),
-		Internal: true,
-	})
-	if err == nil {
-		t.Fatal("expected rollback failure")
-	}
-	var durabilityErr *configMutationDurabilityError
-	if !errors.As(err, &durabilityErr) {
-		t.Fatalf("expected configMutationDurabilityError, got %T: %v", err, err)
-	}
-	if !durabilityErr.Partial || durabilityErr.RollbackErr == nil {
-		t.Fatalf("expected partial durability error with rollback cause, got %#v", durabilityErr)
-	}
-	if got := cfgState.Get(); got.Hash() != initial.Hash() {
-		t.Fatalf("runtime hash = %s, want initial %s", got.Hash(), initial.Hash())
 	}
 }
 
@@ -294,14 +212,15 @@ func TestConfigMutationSkipsDuplicateRuntimeApplyWhenWatcherAlreadyApplied(t *te
 		t.Fatalf("seed repo: %v", err)
 	}
 	cfgState := newRuntimeConfigStore(initial)
+	cfgState.authority = newConfigAuthority(path, initial, config.Projection{}, "author")
 	var onChangeCalls atomic.Int32
 	cfgState.SetOnChange(func(state.ConfigDoc) { onChangeCalls.Add(1) })
 	h := configMutationHandler(docsRepo, cfgState)
 
-	prevWrite := writeRuntimeConfigFile
+	prevWrite := cfgState.authority.write
 	var injected atomic.Bool
-	writeRuntimeConfigFile = func(path string, doc state.ConfigDoc) error {
-		if err := prevWrite(path, doc); err != nil {
+	cfgState.authority.write = func(path string, doc state.ConfigDoc, projection config.Projection) error {
+		if err := prevWrite(path, doc, projection); err != nil {
 			return err
 		}
 		if doc.Hash() == next.Hash() && injected.CompareAndSwap(false, true) {
@@ -309,7 +228,6 @@ func TestConfigMutationSkipsDuplicateRuntimeApplyWhenWatcherAlreadyApplied(t *te
 		}
 		return nil
 	}
-	t.Cleanup(func() { writeRuntimeConfigFile = prevWrite })
 
 	res, err := h.Handle(context.Background(), nostruntime.ControlRPCInbound{
 		Method:   methods.MethodConfigApply,
@@ -338,6 +256,7 @@ func TestReloadRuntimeConfigFileSuppressesNoop(t *testing.T) {
 	}
 	repo := state.NewDocsRepository(newTestStore(), "author")
 	cfgState := newRuntimeConfigStore(initial)
+	cfgState.authority = newConfigAuthority(path, initial, config.Projection{}, "author")
 	var calls atomic.Int32
 	cfgState.SetOnChange(func(state.ConfigDoc) { calls.Add(1) })
 	if err := reloadRuntimeConfigFile(context.Background(), path, repo, cfgState, normalizeAndValidateRuntimeConfigDoc); err != nil {
@@ -377,15 +296,16 @@ func TestConfigMutationCommitsAreSerialized(t *testing.T) {
 		t.Fatalf("seed repo: %v", err)
 	}
 	cfgState := newRuntimeConfigStore(initial)
+	cfgState.authority = newConfigAuthority(path, initial, config.Projection{}, "author")
 	h := configMutationHandler(docsRepo, cfgState)
 
-	prevWrite := writeRuntimeConfigFile
+	prevWrite := cfgState.authority.write
 	enteredFirst := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	enteredSecondWhileFirstBlocked := make(chan struct{}, 1)
 	var active atomic.Int32
 	var first atomic.Bool
-	writeRuntimeConfigFile = func(path string, doc state.ConfigDoc) error {
+	cfgState.authority.write = func(path string, doc state.ConfigDoc, projection config.Projection) error {
 		if active.Add(1) > 1 {
 			enteredSecondWhileFirstBlocked <- struct{}{}
 		}
@@ -393,11 +313,10 @@ func TestConfigMutationCommitsAreSerialized(t *testing.T) {
 			close(enteredFirst)
 			<-releaseFirst
 		}
-		err := prevWrite(path, doc)
+		err := prevWrite(path, doc, projection)
 		active.Add(-1)
 		return err
 	}
-	t.Cleanup(func() { writeRuntimeConfigFile = prevWrite })
 
 	ctx := context.Background()
 	firstDone := make(chan error, 1)

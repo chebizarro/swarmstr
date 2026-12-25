@@ -35,7 +35,7 @@ func roleCatalog(scopes ...string) map[string]any {
 }
 
 func TestRoleCeilingEnablementRequiresOwnerRecovery(t *testing.T) {
-	h, durable, path := desktopPatchFixture(t)
+	h, _, path := desktopPatchFixture(t)
 	store := h.deps.configState
 	initial := store.Get()
 	initial.Extra = copyRecord(initial.Extra)
@@ -47,6 +47,7 @@ func TestRoleCeilingEnablementRequiresOwnerRecovery(t *testing.T) {
 	if _, err := h.deps.docsRepo.PutConfig(context.Background(), initial); err != nil {
 		t.Fatal(err)
 	}
+	store.authority = newConfigAuthority(path, initial, config.Projection{}, "author")
 	const enable = `[{"path":"control.enforce_user_roles","value":true}]`
 	assertUnchanged := func() {
 		t.Helper()
@@ -65,12 +66,13 @@ func TestRoleCeilingEnablementRequiresOwnerRecovery(t *testing.T) {
 	}
 	assertUnchanged()
 	store.roleRecoveryPath = path
-	durable.setFailConfig(true)
+	write := store.authority.write
+	store.authority.write = func(string, state.ConfigDoc, config.Projection) error { return errors.New("config file write failed") }
 	if _, err := submitDesktopPatch(h, initial.Hash(), "defer", enable); err == nil {
 		t.Fatal("expected failed durable commit")
 	}
 	assertUnchanged()
-	durable.setFailConfig(false)
+	store.authority.write = write
 	if _, err := submitDesktopPatch(h, initial.Hash(), "defer", enable); err != nil {
 		t.Fatal(err)
 	}
@@ -79,10 +81,7 @@ func TestRoleCeilingEnablementRequiresOwnerRecovery(t *testing.T) {
 	}
 	// A domain writer that prepared its update before activation must not
 	// persist that old config and silently turn enforcement off again.
-	_, err = commitPreparedRuntimeConfig(context.Background(), h.deps.docsRepo, store, initial.Hash(), initial, func(state.ConfigDoc) error {
-		t.Fatal("stale prepared update reached persistence")
-		return nil
-	})
+	_, err = commitPreparedRuntimeConfig(context.Background(), h.deps.docsRepo, store, initial.Hash(), initial)
 	if !errors.Is(err, methods.ErrConfigConflict) {
 		t.Fatalf("expected stale prepared update conflict: %v", err)
 	}

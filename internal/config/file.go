@@ -4,8 +4,10 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,43 +58,143 @@ func ValidateConfigWritePath(path string) (string, error) {
 // LoadConfigFile reads a JSON5 (or plain JSON) or YAML config file
 // and returns a ConfigDoc. OpenClaw config fields are mapped automatically.
 func LoadConfigFile(path string) (state.ConfigDoc, error) {
+	doc, _, err := LoadConfigRevision(path)
+	return doc, err
+}
+
+const projectionKey = "_metiq_projection"
+
+// DirectorySyncError means the rename published the new file, but its
+// survival across power loss could not be confirmed.
+type DirectorySyncError struct{ Err error }
+
+func (e *DirectorySyncError) Error() string { return "sync destination directory: " + e.Err.Error() }
+func (e *DirectorySyncError) Unwrap() error { return e.Err }
+
+// Projection is local commit metadata, excluded from ConfigDoc and relay envelopes.
+type Projection struct {
+	Owner     string `json:"owner,omitempty"`
+	Revision  string `json:"revision"`
+	Hash      string `json:"hash"`
+	EventID   string `json:"projected_event_id,omitempty"`
+	State     string `json:"state"`
+	CreatedAt int64  `json:"created_at,omitempty"`
+}
+
+func LoadConfigRevision(path string) (state.ConfigDoc, Projection, error) {
 	var err error
 	path, err = ValidateConfigFilePath(path)
 	if err != nil {
-		return state.ConfigDoc{}, err
+		return state.ConfigDoc{}, Projection{}, err
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return state.ConfigDoc{}, fmt.Errorf("read config file: %w", err)
+		return state.ConfigDoc{}, Projection{}, fmt.Errorf("read config file: %w", err)
+	}
+	return ParseConfigRevision(raw, path)
+}
+
+// ParseConfigRevision preserves the native writer's exact typed representation;
+// externally edited or OpenClaw-compatible files use the existing strict mapper.
+func ParseConfigRevision(raw []byte, path string) (state.ConfigDoc, Projection, error) {
+	if native, ok := decodeConfigRevision(raw); ok {
+		return native.ConfigDoc, native.Projection, nil
 	}
 	var obj map[string]any
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
 	case ".yaml", ".yml":
 		if err := yaml.Unmarshal(raw, &obj); err != nil {
-			return state.ConfigDoc{}, fmt.Errorf("parse YAML config: %w", err)
+			return state.ConfigDoc{}, Projection{}, fmt.Errorf("parse YAML config: %w", err)
 		}
 	default:
 		// JSON5 / HuJSON: standardise to plain JSON first.
 		standardised, err := hujson.Standardize(raw)
 		if err != nil {
-			return state.ConfigDoc{}, fmt.Errorf("parse JSON5 config: %w", err)
+			return state.ConfigDoc{}, Projection{}, fmt.Errorf("parse JSON5 config: %w", err)
 		}
 		if err := json.Unmarshal(standardised, &obj); err != nil {
-			return state.ConfigDoc{}, fmt.Errorf("parse JSON config: %w", err)
+			return state.ConfigDoc{}, Projection{}, fmt.Errorf("parse JSON config: %w", err)
 		}
 	}
 	if obj == nil {
-		return state.ConfigDoc{}, fmt.Errorf("config file is empty or null")
+		return state.ConfigDoc{}, Projection{}, fmt.Errorf("config file is empty or null")
 	}
-	return parseRawConfigMap(obj)
+	doc, err := parseRawConfigMap(obj)
+	return doc, Projection{}, err
+}
+
+type nativeConfigRevision struct {
+	state.ConfigDoc
+	Projection Projection `json:"_metiq_projection"`
+}
+
+func decodeConfigRevision(raw []byte) (nativeConfigRevision, bool) {
+	var native nativeConfigRevision
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&native) != nil || dec.Decode(new(any)) != io.EOF || native.Projection.Revision == "" ||
+		native.Projection.Hash == "" || native.Projection.Hash != native.ConfigDoc.Hash() ||
+		validateConcordChannelConfigs(native.NostrChannels) != nil {
+		return nativeConfigRevision{}, false
+	}
+	return native, true
 }
 
 // WriteConfigFile serialises a ConfigDoc to a JSON file at path.
 // Parent directories are created as needed.
 func WriteConfigFile(path string, doc state.ConfigDoc) error {
-	var err error
-	path, err = ValidateConfigWritePath(path)
+	return writeConfigFile(path, doc)
+}
+
+// WriteConfigRevision atomically replaces the configuration and its projection
+// metadata together. A separate metadata file would permit an ABA match after
+// a crash between replacing the two files.
+func WriteConfigRevision(path string, doc state.ConfigDoc, projection Projection) error {
+	raw, err := ConfigRevisionBytes(doc, projection)
+	if err != nil {
+		return err
+	}
+	return writeConfigFileBytes(path, raw, createConfigTemp, ReplaceSyncedFile)
+}
+
+// ConfigRevisionBytes returns the exact bytes used by the atomic writer.
+func ConfigRevisionBytes(doc state.ConfigDoc, projection Projection) ([]byte, error) {
+	raw, err := json.MarshalIndent(nativeConfigRevision{doc, projection}, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshal config revision: %w", err)
+	}
+	if _, ok := decodeConfigRevision(raw); !ok {
+		return nil, fmt.Errorf("config revision cannot be reopened losslessly")
+	}
+	return append(raw, '\n'), nil
+}
+
+type configTempFile interface {
+	Name() string
+	Write([]byte) (int, error)
+	Sync() error
+	Close() error
+}
+
+func createConfigTemp(dir, pattern string) (configTempFile, error) {
+	return os.CreateTemp(dir, pattern)
+}
+
+func writeConfigFile(path string, doc any) error {
+	return writeConfigFileWith(path, doc, createConfigTemp, ReplaceSyncedFile)
+}
+
+func writeConfigFileWith(path string, doc any, create func(string, string) (configTempFile, error), replace func(string, string) error) error {
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	return writeConfigFileBytes(path, append(data, '\n'), create, replace)
+}
+
+func writeConfigFileBytes(path string, data []byte, create func(string, string) (configTempFile, error), replace func(string, string) error) error {
+	path, err := ValidateConfigWritePath(path)
 	if err != nil {
 		return err
 	}
@@ -100,11 +202,7 @@ func WriteConfigFile(path string, doc state.ConfigDoc) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("mkdir for config file: %w", err)
 	}
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal config: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	tmp, err := create(dir, filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("create config temp file: %w", err)
 	}
@@ -115,7 +213,7 @@ func WriteConfigFile(path string, doc state.ConfigDoc) error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write config temp file: %w", err)
 	}
@@ -126,7 +224,7 @@ func WriteConfigFile(path string, doc state.ConfigDoc) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close config temp file: %w", err)
 	}
-	if err := ReplaceSyncedFile(tmpPath, path); err != nil {
+	if err := replace(tmpPath, path); err != nil {
 		return fmt.Errorf("commit config file: %w", err)
 	}
 	cleanup = false
@@ -137,6 +235,9 @@ func WriteConfigFile(path string, doc state.ConfigDoc) error {
 // contains ".yaml"/".yml") and returns a ConfigDoc.  ext is optional; an
 // empty string defaults to JSON5 parsing.
 func ParseConfigBytes(raw []byte, extHint string) (state.ConfigDoc, error) {
+	if native, ok := decodeConfigRevision(raw); ok {
+		return native.ConfigDoc, nil
+	}
 	extHint = strings.ToLower(strings.TrimSpace(extHint))
 	ext := filepath.Ext(extHint)
 	var obj map[string]any
@@ -921,6 +1022,7 @@ func parseAgentConfigList(list []any) state.AgentsConfig {
 }
 
 func parseRawConfigMap(raw map[string]any) (state.ConfigDoc, error) {
+	delete(raw, projectionKey)
 	if errs := detectUnknownConfigKeys(raw); len(errs) > 0 {
 		return state.ConfigDoc{}, fmt.Errorf("unsupported config fields:\n  - %s", strings.Join(errs, "\n  - "))
 	}
@@ -1243,7 +1345,7 @@ func detectUnknownPermissionsKeys(raw any) []string {
 		return nil
 	}
 	allowedTop := []string{"default_behavior", "audit_enabled", "agents", "rules"}
-	allowedAgentFields := []string{"behavior", "deny_patterns", "ask_patterns"}
+	allowedAgentFields := []string{"behavior", "deny_patterns", "ask_patterns", "allowed_tools", "allow_categories"}
 	allowedRuleFields := []string{"id", "behavior", "tool", "content", "category", "origin", "origin_name", "originName", "agent", "description"}
 
 	var errs []string

@@ -175,6 +175,7 @@ func TestApplyConfigSetAndPatch(t *testing.T) {
 	if len(scopes) != 2 || scopes[0] != "profile" || scopes[1] != "offline_access" {
 		t.Fatalf("unexpected mcp oauth scopes: %#v", oauth)
 	}
+	previousOAuth := oauth
 	next, err = ApplyConfigSet(next, "mcp.servers.remote.oauth.callback_port", 4317)
 	if err != nil {
 		t.Fatalf("ApplyConfigSet mcp oauth callback_port error: %v", err)
@@ -211,6 +212,9 @@ func TestApplyConfigSetAndPatch(t *testing.T) {
 	oauth, _ = remote["oauth"].(map[string]any)
 	if oauth["callback_port"] != 4317 || oauth["client_secret_ref"] != "env:MCP_SECRET" {
 		t.Fatalf("unexpected nested mcp oauth fields: %#v", oauth)
+	}
+	if previousOAuth["callback_port"] != nil || previousOAuth["client_secret_ref"] != nil {
+		t.Fatalf("MCP mutation changed the previous config snapshot: %#v", previousOAuth)
 	}
 	rawPolicy, _ := rawMCP["policy"].(map[string]any)
 	if rawPolicy["require_remote_approval"] != true {

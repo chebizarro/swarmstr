@@ -64,6 +64,7 @@ func ensureControlCheckpoint(ctx context.Context, repo *state.DocsRepository) (s
 // ---------------------------------------------------------------------------
 
 type runtimeConfigStore struct {
+	authority              *configAuthority
 	deviceBootstrap        deviceBootstrapCodes
 	mu                     sync.RWMutex
 	cfg                    state.ConfigDoc

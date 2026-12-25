@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"metiq/internal/agent"
+	"metiq/internal/config"
 	"metiq/internal/gateway/methods"
 	mcppkg "metiq/internal/mcp"
 	"metiq/internal/policy"
@@ -17,26 +18,26 @@ import (
 )
 
 type mcpOpsController struct {
-	manager           **mcppkg.Manager
-	tools             *agent.ToolRegistry
-	auth              *mcpAuthController
-	configState       *runtimeConfigStore
-	docsRepo          *state.DocsRepository
-	managerFactory    func() *mcppkg.Manager
-	persistConfigFile func(state.ConfigDoc) error
-	scheduleRestart   func(old, next state.ConfigDoc, delayMS int) bool
+	manager        **mcppkg.Manager
+	tools          *agent.ToolRegistry
+	auth           *mcpAuthController
+	configState    *runtimeConfigStore
+	docsRepo       *state.DocsRepository
+	managerFactory func() *mcppkg.Manager
+
+	scheduleRestart func(old, next state.ConfigDoc, delayMS int) bool
 }
 
 func newMCPOpsController(manager **mcppkg.Manager, tools *agent.ToolRegistry, auth *mcpAuthController, configState *runtimeConfigStore, docsRepo *state.DocsRepository) *mcpOpsController {
 	return &mcpOpsController{
-		manager:           manager,
-		tools:             tools,
-		auth:              auth,
-		configState:       configState,
-		docsRepo:          docsRepo,
-		managerFactory:    mcppkg.NewManager,
-		persistConfigFile: persistRuntimeConfigFile,
-		scheduleRestart:   scheduleRestartIfNeeded,
+		manager:        manager,
+		tools:          tools,
+		auth:           auth,
+		configState:    configState,
+		docsRepo:       docsRepo,
+		managerFactory: mcppkg.NewManager,
+
+		scheduleRestart: scheduleRestartIfNeeded,
 	}
 }
 
@@ -83,26 +84,27 @@ func (c *mcpOpsController) applyPut(ctx context.Context, req methods.MCPPutReque
 	if err != nil {
 		return nil, err
 	}
-	eventID, restartPending, err := c.persistConfig(ctx, cfg, next)
-	if err != nil {
-		return nil, err
-	}
-	_, resolved, snapshot, err := c.inventoryState()
-	if err != nil {
-		return nil, err
-	}
-	server, ok := c.lookupInventoryServer(req.Server, resolved, snapshot)
+	// Resolve the response before committing. A later, concurrent mutation
+	// must not turn a successful local write into a failed receipt.
+	server, ok := c.lookupInventoryServer(req.Server, mcppkg.ResolveConfigDoc(next), c.managerSnapshot())
 	if !ok {
 		return nil, fmt.Errorf("mcp server %s not configured after put", req.Server)
 	}
+	projection, restartPending, err := c.persistConfig(ctx, cfg, next)
+	if err != nil {
+		return nil, err
+	}
+
 	result := map[string]any{
 		"ok":              true,
-		"hash":            next.Hash(),
+		"hash":            projection.Hash,
+		"revision":        projection.Revision,
+		"projection":      projection.State,
 		"restart_pending": restartPending,
 		"server":          server,
 	}
-	if eventID != "" {
-		result["event_id"] = eventID
+	if projection.EventID != "" {
+		result["event_id"] = projection.EventID
 	}
 	return result, nil
 }
@@ -124,7 +126,7 @@ func (c *mcpOpsController) applyRemove(ctx context.Context, req methods.MCPRemov
 	if err != nil {
 		return nil, err
 	}
-	eventID, restartPending, err := c.persistConfig(ctx, cfg, next)
+	projection, restartPending, err := c.persistConfig(ctx, cfg, next)
 	if err != nil {
 		return nil, err
 	}
@@ -132,12 +134,14 @@ func (c *mcpOpsController) applyRemove(ctx context.Context, req methods.MCPRemov
 		"ok":              true,
 		"removed":         true,
 		"server":          req.Server,
-		"hash":            next.Hash(),
+		"hash":            projection.Hash,
+		"revision":        projection.Revision,
+		"projection":      projection.State,
 		"restart_pending": restartPending,
 		"remaining":       len(c.buildInventory(mcppkg.ResolveConfigDoc(next), c.managerSnapshot())),
 	}
-	if eventID != "" {
-		result["event_id"] = eventID
+	if projection.EventID != "" {
+		result["event_id"] = projection.EventID
 	}
 	return result, nil
 }
@@ -263,27 +267,26 @@ func (c *mcpOpsController) liveManager() *mcppkg.Manager {
 	return *c.manager
 }
 
-func (c *mcpOpsController) persistConfig(ctx context.Context, oldCfg, next state.ConfigDoc) (string, bool, error) {
+func (c *mcpOpsController) persistConfig(ctx context.Context, oldCfg, next state.ConfigDoc) (config.Projection, bool, error) {
 	if c == nil || c.docsRepo == nil || c.configState == nil {
-		return "", false, fmt.Errorf("config persistence not configured")
+		return config.Projection{}, false, fmt.Errorf("config persistence not configured")
 	}
 	next = policy.NormalizeConfig(next)
 	if err := policy.ValidateConfig(next); err != nil {
-		return "", false, err
+		return config.Projection{}, false, err
 	}
-	persist := c.persistConfigFile
-	if persist == nil {
-		persist = persistRuntimeConfigFile
-	}
-	evt, err := commitPreparedRuntimeConfig(ctx, c.docsRepo, c.configState, oldCfg.Hash(), next, persist)
+	projection, err := commitPreparedRuntimeConfig(ctx, c.docsRepo, c.configState, oldCfg.Hash(), next)
 	if err != nil {
-		return "", false, err
+		return config.Projection{}, false, err
 	}
 	schedule := c.scheduleRestart
 	if schedule == nil {
 		schedule = scheduleRestartIfNeeded
 	}
-	return strings.TrimSpace(evt.ID), schedule(oldCfg, next, 0), nil
+	if projection.State != configAccepted {
+		projection.State = configPending
+	}
+	return projection, schedule(oldCfg, next, 0), nil
 }
 
 func (c *mcpOpsController) resolveTestServer(req methods.MCPTestRequest) (mcppkg.ResolvedServerConfig, bool, error) {

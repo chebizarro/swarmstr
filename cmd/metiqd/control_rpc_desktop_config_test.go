@@ -48,7 +48,9 @@ func desktopPatchFixture(t *testing.T) (controlRPCHandler, *configPutFailStore, 
 	if _, err := repo.PutConfig(context.Background(), initial); err != nil {
 		t.Fatal(err)
 	}
-	return configMutationHandler(repo, newRuntimeConfigStore(initial)), store, path
+	cfg := newRuntimeConfigStore(initial)
+	cfg.authority = newConfigAuthority(path, initial, config.Projection{}, "author")
+	return configMutationHandler(repo, cfg), store, path
 }
 
 func submitDesktopPatch(h controlRPCHandler, hash, restart, changes string) (nostruntime.ControlRPCResult, error) {
@@ -75,17 +77,7 @@ func TestDesktopConfigPatchPreservesSecrets(t *testing.T) {
 	})
 	const change = `[{"path":"storage.encrypt","value":false}]`
 	store.setFailConfig(true)
-	var failed *configMutationDurabilityError
-	if _, err := submitDesktopPatch(h, initial.Hash(), "defer", change); !errors.As(err, &failed) || failed.Partial {
-		t.Fatalf("expected repository failure with successful rollback, got %v", err)
-	}
-	if err := reloadRuntimeConfigFile(context.Background(), path, h.deps.docsRepo, cfg, normalizeAndValidateRuntimeConfigDoc); err != nil {
-		t.Fatal(err)
-	}
-	if applies != 0 || cfg.Get().Hash() != initial.Hash() || readConfigFileDoc(t, path).Hash() != initial.Hash() {
-		t.Fatal("failed write changed disk/runtime or published an update")
-	}
-	store.setFailConfig(false)
+
 	res, err := submitDesktopPatch(h, initial.Hash(), "defer", change)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +86,7 @@ func TestDesktopConfigPatchPreservesSecrets(t *testing.T) {
 	want.Storage.Encrypt = state.BoolPtr(false)
 	out := res.Result.(methods.ConfigDesktopPatchResult)
 	persisted, err := h.deps.docsRepo.GetConfig(context.Background())
-	if !out.OK || out.RestartPending || err != nil || out.Hash != want.Hash() || cfg.Get().Hash() != want.Hash() || readConfigFileDoc(t, path).Hash() != want.Hash() || persisted.Hash() != want.Hash() {
+	if !out.OK || out.RestartPending || err != nil || out.Hash != want.Hash() || cfg.Get().Hash() != want.Hash() || readConfigFileDoc(t, path).Hash() != want.Hash() || persisted.Hash() != initial.Hash() || cfg.authority.current.State != configPending {
 		t.Fatal("patch failed to preserve untouched config")
 	}
 	if err := reloadRuntimeConfigFile(context.Background(), path, h.deps.docsRepo, cfg, normalizeAndValidateRuntimeConfigDoc); err != nil {
