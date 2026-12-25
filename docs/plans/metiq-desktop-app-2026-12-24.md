@@ -1061,6 +1061,13 @@ The generated draft was integrated in full. These are the deliberate differences
 | Wake word is required on all three platforms and is part of G9 (W9.12). | User decision, read as "required everywhere". Detection stays on the device. |
 | DD8 gains a weighing step and a destination rule. When the choice is a web view or a substandard or deprecated widget, the row weighs extraction from a working application, reimplementation and a new implementation. Anything built goes into nostrc (`nostr-gtk`, `nostr-gobject`) or a self-contained package that can be offered upstream. | User direction. |
 
+**Desktop audit amendments (2026-12-25).**
+
+| Change | Reason |
+|---|---|
+| W8.2: `setup.detect` covers pre-seal resume. After seal, the wizard identifies its instance by the app-local activation marker plus the sealed identity, resumes via `--desktop-resume`, and pairs through the signed-device loopback `device.pair.code` flow. | The setup listener is gone after sealing; resume must not reopen the pre-identity surface. |
+| DD8: `grotto-panels-0` is an exception to the pkg-config/no-wrap rule. Consume it through a Meson wrap pinned to an exact commit and archive checksum. Link it statically with whole-archive semantics so the GResource constructor is retained. | The pinned nostrc build does not install this library. |
+
 ## 10. Open questions
 
 1. **Windows toolkit.** This plan reads "fully native" as WinUI 3 in C#. The review rounds named a C# library for Windows and each platform's own web view, which fits that reading, so it is treated as settled unless corrected. It still blocks W5.3.
