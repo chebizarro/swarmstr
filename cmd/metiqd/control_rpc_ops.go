@@ -738,6 +738,32 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 			return nostruntime.ControlRPCResult{}, true, err
 		}
 		return nostruntime.ControlRPCResult{Result: methods.ApplyCompatResponseAliases(out)}, true, nil
+	case methods.MethodConfigDesktopSetCredential:
+		if !in.Internal {
+			if _, ok := gatewayws.ConnectionIDFromContext(ctx); !ok || !in.Authenticated {
+				return nostruntime.ControlRPCResult{}, true, fmt.Errorf("forbidden: authenticated WebSocket connection required")
+			}
+		}
+		if h.deps.services == nil || h.deps.services.handlers.secretsStore == nil {
+			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("protected secret store unavailable")
+		}
+		req, err := methods.DecodeDesktopSetCredentialParams(in.Params)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		commit, err := commitRuntimeConfigMutation(ctx, h.deps.docsRepo, h.deps.configState, configMutationCommitRequest{
+			BaseHash: req.BaseHash, CheckBaseBeforeBuild: true, SkipIfUnchanged: true, DeferRestart: req.Restart == "defer",
+			BuildNext: func(current state.ConfigDoc) (state.ConfigDoc, error) {
+				if _, err := h.deps.services.handlers.secretsStore.ResolveStoredCredential(req.SecretName); err != nil {
+					return current, err
+				}
+				return methods.AssociateDesktopCredential(current, req)
+			},
+		})
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, true, err
+		}
+		return nostruntime.ControlRPCResult{Result: methods.ConfigDesktopPatchResult{OK: true, Hash: commit.Next.Hash(), RestartPending: commit.RestartPending}}, true, nil
 	case methods.MethodSecretsStoreList, methods.MethodSecretsStoreSet, methods.MethodSecretsStoreDelete:
 		if _, ok := gatewayws.ConnectionIDFromContext(ctx); !ok && !in.Internal {
 			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("%s requires an authenticated WebSocket connection", method)

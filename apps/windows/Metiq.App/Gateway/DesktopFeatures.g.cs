@@ -145,6 +145,7 @@ internal static class DesktopContract
         internal const string Method_config_desktopGet = "config.desktopGet";
         internal const string Method_config_desktopPatch = "config.desktopPatch";
         internal const string Method_config_desktopSchema = "config.desktopSchema";
+        internal const string Method_config_desktopSetCredential = "config.desktopSetCredential";
         internal const string Method_cron_add = "cron.add";
         internal const string Method_cron_get = "cron.get";
         internal const string Method_cron_history = "cron.history";
@@ -343,6 +344,7 @@ internal static class DesktopContract
         [Method.Method_config_desktopGet] = new("core", "operator.read", "DesktopConfigReadParams", "DesktopConfigGetResult", false),
         [Method.Method_config_desktopPatch] = new("core", "operator.admin", "DesktopConfigPatchParams", "DesktopConfigPatchResult", true),
         [Method.Method_config_desktopSchema] = new("core", "operator.read", "DesktopConfigReadParams", "DesktopConfigSchemaResult", false),
+        [Method.Method_config_desktopSetCredential] = new("core", "operator.admin", "DesktopSetCredentialParams", "DesktopConfigPatchResult", true),
         [Method.Method_cron_add] = new("core", "operator.admin", null, null, false),
         [Method.Method_cron_get] = new("core", "operator.read", null, null, false),
         [Method.Method_cron_history] = new("core", "operator.read", null, null, false),
@@ -525,6 +527,7 @@ internal static class DesktopContract
         ["DesktopConfigPatchResult"] = "{\"type\":\"object\",\"required\":[\"ok\",\"hash\",\"restart_pending\"],\"additionalProperties\":false,\"properties\":{\"ok\":{\"const\":true},\"hash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"restart_pending\":{\"type\":\"boolean\"}}}",
         ["DesktopConfigReadParams"] = "{\"type\":\"object\",\"additionalProperties\":false}",
         ["DesktopConfigSchemaResult"] = "{\"type\":\"object\",\"required\":[\"schemaVersion\",\"fields\"],\"additionalProperties\":false,\"properties\":{\"schemaVersion\":{\"const\":1},\"fields\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"path\",\"label\",\"group\",\"type\",\"nullable\",\"sensitive\",\"restart\",\"editable\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"group\":{\"enum\":[\"Providers\",\"Models\",\"DM Policy\",\"Runtime\"]},\"type\":{\"enum\":[\"bool\",\"string\",\"integer\",\"number\",\"enum\",\"stringList\"]},\"default\":{},\"enum\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"nullable\":{\"type\":\"boolean\"},\"sensitive\":{\"type\":\"boolean\"},\"restart\":{\"type\":\"boolean\"},\"editable\":{\"type\":\"boolean\"}}}}}}",
+        ["DesktopSetCredentialParams"] = "{\"type\":\"object\",\"description\":\"Associate an existing secret-kind store entry, never a credential value.\",\"required\":[\"baseHash\",\"kind\",\"target\",\"secretName\",\"restart\"],\"additionalProperties\":false,\"properties\":{\"baseHash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"kind\":{\"enum\":[\"provider\",\"channel\",\"mcp\"]},\"target\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z0-9_-]{1,128}$\"},\"secretName\":{\"type\":\"string\",\"pattern\":\"^[A-Z][A-Z0-9_]{0,127}$\"},\"restart\":{\"enum\":[\"defer\",\"schedule\"]}}}",
         ["EventSubscriptions"] = "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"events\"]}",
         ["EventsSubscribe"] = "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
         ["EventsUnsubscribe"] = "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
@@ -590,7 +593,7 @@ internal static class DesktopContract
             List(), List(), List(),
             NoExceptions),
         [Feature.Feature_credentials] = new(Route.Route_settings, "operator", "online", "unqualified", null,
-            List(Method.Method_secrets_store_delete, Method.Method_secrets_store_list, Method.Method_secrets_store_set), List(), List("operator.admin"),
+            List(Method.Method_config_desktopSetCredential, Method.Method_secrets_store_delete, Method.Method_secrets_store_list, Method.Method_secrets_store_set), List(), List("operator.admin"),
             NoExceptions),
         [Feature.Feature_daemon_health] = new(Route.Route_overview, "operator", "online", "unqualified", null,
             List(Method.Method_health, Method.Method_status), List(Event.Event_health, Event.Event_shutdown), List("operator.read"),

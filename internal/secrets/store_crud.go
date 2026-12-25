@@ -115,6 +115,42 @@ func saveStoredSecretCatalog(backend ProtectedSecretBackend, catalog storedSecre
 
 func storedSecretValueKey(name string) string { return gatewayStoreProvider + "/" + name }
 
+// StoredCredentialRef is the string form used by adapters whose existing
+// credential fields are strings. It is deliberately NOT handled by Resolve:
+// generic env resolution (including secrets.resolve) must not read the vault.
+func StoredCredentialRef(name string) string { return "stored:" + name }
+
+func StoredCredentialName(ref string) (string, bool) {
+	return strings.CutPrefix(strings.TrimSpace(ref), "stored:")
+}
+
+// ResolveStoredCredential reads only a secret-kind protected entry. A public
+// env entry with the same name is not a credential and cannot be substituted.
+func (s *Store) ResolveStoredCredential(name string) (string, error) {
+	if s == nil || name != strings.TrimSpace(name) || ValidateStoredSecretName(name, false) != nil {
+		return "", errors.New("stored credential unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	backend, err := s.protectedGatewayBackendLocked()
+	if err != nil {
+		return "", errors.New("stored credential unavailable")
+	}
+	catalog, err := loadStoredSecretCatalog(backend)
+	if err == nil {
+		for _, entry := range catalog.Entries {
+			if entry.Name == name && entry.Kind == StoredSecretKindSecret {
+				value, ok, err := backend.Get(storedSecretValueKey(name))
+				if err == nil && ok && strings.TrimSpace(value) != "" {
+					return value, nil
+				}
+				break
+			}
+		}
+	}
+	return "", errors.New("stored credential unavailable")
+}
+
 // ListStoredSecrets returns catalog entries, resolving values only for env-kind
 // projections. Internal one-time GitHub setup handles are deliberately hidden.
 func (s *Store) ListStoredSecrets() ([]StoredSecretRecord, error) {

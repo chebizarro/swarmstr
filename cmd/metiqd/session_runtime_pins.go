@@ -79,7 +79,15 @@ func (c sessionProfileCredentials) pinnedProvider(cfg state.ConfigDoc, agentID s
 		if ref = strings.TrimSpace(ref); ref == "" {
 			continue
 		}
-		value, ok := resolver.Resolve(ref)
+		var value string
+		var ok bool
+		if name, stored := secrets.StoredCredentialName(ref); stored {
+			var err error
+			value, err = resolver.ResolveStoredCredential(name)
+			ok = err == nil
+		} else {
+			value, ok = resolver.Resolve(ref)
+		}
 		if !ok || strings.TrimSpace(value) == "" {
 			return nil, "", fmt.Errorf("unresolved credential for provider profile %q", pin.ProviderProfileID)
 		}

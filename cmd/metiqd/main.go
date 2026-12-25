@@ -726,6 +726,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 		secretsStore.SetBackend(backend)
 	}
+	providerCredentialStore.Store(secretsStore)
 	if _, warns := secretsStore.Reload(); len(warns) > 0 {
 		for _, warning := range warns {
 			log.Printf("secrets: %s", warning)
@@ -3358,15 +3359,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 					fbOverrides[fbModel] = resolveModelProviderOverride(configState.Get(), agCfg, fbModel)
 				}
-				fbProvider, fbErr := agent.NewFallbackChainProvider(
-					model,
-					override.APIKey,
-					override.BaseURL,
-					override.PromptCache,
-					agCfg.FallbackModels,
-					fbOverrides,
-					override.SystemPrompt,
-				)
+				fbProvider, fbErr := buildConfiguredFallbackChain(model, override, agCfg.FallbackModels, fbOverrides)
 				if fbErr == nil {
 					effectiveProvider = fbProvider
 					log.Printf("agent config: fallback chain enabled id=%s primary=%q fallbacks=%v", agentID, model, agCfg.FallbackModels)
@@ -8537,6 +8530,9 @@ func refreshKeyRings(providers map[string]state.ProviderEntry) {
 	}
 	rings := make(map[string]*agent.KeyRing, len(providers))
 	for providerID, pe := range providers {
+		if _, stored := secretspkg.StoredCredentialName(pe.APIKey); stored {
+			continue // resolve stored references only at the provider boundary
+		}
 		// Build the full key pool: APIKeys list + single APIKey if non-empty.
 		keys := make([]string, 0, len(pe.APIKeys)+1)
 		keys = append(keys, pe.APIKeys...)
@@ -8716,11 +8712,19 @@ func buildProviderForAgentModel(cfg state.ConfigDoc, agCfg state.AgentConfig, mo
 		}
 	}
 	override := resolveModelProviderOverride(cfg, agCfg, model)
+	override, err := resolveProviderCredential(override)
+	if err != nil {
+		return nil, err
+	}
 	return agent.BuildProviderWithOverride(strings.TrimSpace(model), override)
 }
 
 func buildRuntimeForAgentModel(cfg state.ConfigDoc, agCfg state.AgentConfig, model string, tools agent.ToolExecutor) (agent.Runtime, error) {
 	override := resolveModelProviderOverride(cfg, agCfg, model)
+	override, err := resolveProviderCredential(override)
+	if err != nil {
+		return nil, err
+	}
 	return agent.BuildRuntimeWithOverride(strings.TrimSpace(model), override, tools)
 }
 

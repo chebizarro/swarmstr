@@ -33,6 +33,7 @@
     "config.desktopGet",
     "config.desktopPatch",
     "config.desktopSchema",
+    "config.desktopSetCredential",
     "config.put",
     "device.pair.code",
     "diagnostics.doctor",

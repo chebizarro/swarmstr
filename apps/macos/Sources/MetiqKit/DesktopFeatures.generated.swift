@@ -132,6 +132,7 @@ public enum DesktopContract {
         case method_config_desktopGet = "config.desktopGet"
         case method_config_desktopPatch = "config.desktopPatch"
         case method_config_desktopSchema = "config.desktopSchema"
+        case method_config_desktopSetCredential = "config.desktopSetCredential"
         case method_cron_add = "cron.add"
         case method_cron_get = "cron.get"
         case method_cron_history = "cron.history"
@@ -337,6 +338,7 @@ public enum DesktopContract {
         .method_config_desktopGet: .init(registration: "core", scope: "operator.read", requestDef: "DesktopConfigReadParams", resultDef: "DesktopConfigGetResult", paramsRequired: false),
         .method_config_desktopPatch: .init(registration: "core", scope: "operator.admin", requestDef: "DesktopConfigPatchParams", resultDef: "DesktopConfigPatchResult", paramsRequired: true),
         .method_config_desktopSchema: .init(registration: "core", scope: "operator.read", requestDef: "DesktopConfigReadParams", resultDef: "DesktopConfigSchemaResult", paramsRequired: false),
+        .method_config_desktopSetCredential: .init(registration: "core", scope: "operator.admin", requestDef: "DesktopSetCredentialParams", resultDef: "DesktopConfigPatchResult", paramsRequired: true),
         .method_cron_add: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_cron_get: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_cron_history: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -515,6 +517,7 @@ public enum DesktopContract {
         "DesktopConfigPatchResult": "{\"type\":\"object\",\"required\":[\"ok\",\"hash\",\"restart_pending\"],\"additionalProperties\":false,\"properties\":{\"ok\":{\"const\":true},\"hash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"restart_pending\":{\"type\":\"boolean\"}}}",
         "DesktopConfigReadParams": "{\"type\":\"object\",\"additionalProperties\":false}",
         "DesktopConfigSchemaResult": "{\"type\":\"object\",\"required\":[\"schemaVersion\",\"fields\"],\"additionalProperties\":false,\"properties\":{\"schemaVersion\":{\"const\":1},\"fields\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"path\",\"label\",\"group\",\"type\",\"nullable\",\"sensitive\",\"restart\",\"editable\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"group\":{\"enum\":[\"Providers\",\"Models\",\"DM Policy\",\"Runtime\"]},\"type\":{\"enum\":[\"bool\",\"string\",\"integer\",\"number\",\"enum\",\"stringList\"]},\"default\":{},\"enum\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"nullable\":{\"type\":\"boolean\"},\"sensitive\":{\"type\":\"boolean\"},\"restart\":{\"type\":\"boolean\"},\"editable\":{\"type\":\"boolean\"}}}}}}",
+        "DesktopSetCredentialParams": "{\"type\":\"object\",\"description\":\"Associate an existing secret-kind store entry, never a credential value.\",\"required\":[\"baseHash\",\"kind\",\"target\",\"secretName\",\"restart\"],\"additionalProperties\":false,\"properties\":{\"baseHash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"kind\":{\"enum\":[\"provider\",\"channel\",\"mcp\"]},\"target\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z0-9_-]{1,128}$\"},\"secretName\":{\"type\":\"string\",\"pattern\":\"^[A-Z][A-Z0-9_]{0,127}$\"},\"restart\":{\"enum\":[\"defer\",\"schedule\"]}}}",
         "EventSubscriptions": "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"events\"]}",
         "EventsSubscribe": "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
         "EventsUnsubscribe": "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
@@ -578,7 +581,7 @@ public enum DesktopContract {
             methods: [], events: [], allScopes: [],
             platformExceptions: [:]),
         .feature_credentials: .init(route: .route_settings, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
-            methods: [.method_secrets_store_delete, .method_secrets_store_list, .method_secrets_store_set, ], events: [], allScopes: ["operator.admin", ],
+            methods: [.method_config_desktopSetCredential, .method_secrets_store_delete, .method_secrets_store_list, .method_secrets_store_set, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
         .feature_daemon_health: .init(route: .route_overview, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_health, .method_status, ], events: [.event_health, .event_shutdown, ], allScopes: ["operator.read", ],

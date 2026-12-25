@@ -50,6 +50,7 @@
 #define METIQ_DESKTOP_METHOD_config_desktopGet "config.desktopGet"
 #define METIQ_DESKTOP_METHOD_config_desktopPatch "config.desktopPatch"
 #define METIQ_DESKTOP_METHOD_config_desktopSchema "config.desktopSchema"
+#define METIQ_DESKTOP_METHOD_config_desktopSetCredential "config.desktopSetCredential"
 #define METIQ_DESKTOP_METHOD_cron_add "cron.add"
 #define METIQ_DESKTOP_METHOD_cron_get "cron.get"
 #define METIQ_DESKTOP_METHOD_cron_history "cron.history"
@@ -347,6 +348,7 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_config_desktopGet, "core", "operator.read", "DesktopConfigReadParams", "DesktopConfigGetResult", false },
     { METIQ_DESKTOP_METHOD_config_desktopPatch, "core", "operator.admin", "DesktopConfigPatchParams", "DesktopConfigPatchResult", true },
     { METIQ_DESKTOP_METHOD_config_desktopSchema, "core", "operator.read", "DesktopConfigReadParams", "DesktopConfigSchemaResult", false },
+    { METIQ_DESKTOP_METHOD_config_desktopSetCredential, "core", "operator.admin", "DesktopSetCredentialParams", "DesktopConfigPatchResult", true },
     { METIQ_DESKTOP_METHOD_cron_add, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_cron_get, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_cron_history, "core", "operator.read", NULL, NULL, false },
@@ -527,6 +529,7 @@ static const MetiqDesktopSchemaDef metiq_desktop_schema_defs[] = {
     { "DesktopConfigPatchResult", "{\"type\":\"object\",\"required\":[\"ok\",\"hash\",\"restart_pending\"],\"additionalProperties\":false,\"properties\":{\"ok\":{\"const\":true},\"hash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"restart_pending\":{\"type\":\"boolean\"}}}" },
     { "DesktopConfigReadParams", "{\"type\":\"object\",\"additionalProperties\":false}" },
     { "DesktopConfigSchemaResult", "{\"type\":\"object\",\"required\":[\"schemaVersion\",\"fields\"],\"additionalProperties\":false,\"properties\":{\"schemaVersion\":{\"const\":1},\"fields\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"path\",\"label\",\"group\",\"type\",\"nullable\",\"sensitive\",\"restart\",\"editable\"],\"additionalProperties\":false,\"properties\":{\"path\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"group\":{\"enum\":[\"Providers\",\"Models\",\"DM Policy\",\"Runtime\"]},\"type\":{\"enum\":[\"bool\",\"string\",\"integer\",\"number\",\"enum\",\"stringList\"]},\"default\":{},\"enum\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"nullable\":{\"type\":\"boolean\"},\"sensitive\":{\"type\":\"boolean\"},\"restart\":{\"type\":\"boolean\"},\"editable\":{\"type\":\"boolean\"}}}}}}" },
+    { "DesktopSetCredentialParams", "{\"type\":\"object\",\"description\":\"Associate an existing secret-kind store entry, never a credential value.\",\"required\":[\"baseHash\",\"kind\",\"target\",\"secretName\",\"restart\"],\"additionalProperties\":false,\"properties\":{\"baseHash\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{64}$\"},\"kind\":{\"enum\":[\"provider\",\"channel\",\"mcp\"]},\"target\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z0-9_-]{1,128}$\"},\"secretName\":{\"type\":\"string\",\"pattern\":\"^[A-Z][A-Z0-9_]{0,127}$\"},\"restart\":{\"enum\":[\"defer\",\"schedule\"]}}}" },
     { "EventSubscriptions", "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"events\"]}" },
     { "EventsSubscribe", "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}" },
     { "EventsUnsubscribe", "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}" },
@@ -621,7 +624,7 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_credentials, METIQ_DESKTOP_ROUTE_settings, "operator", "online", "unqualified", NULL,
-      (const char *const[]){ METIQ_DESKTOP_METHOD_secrets_store_delete, METIQ_DESKTOP_METHOD_secrets_store_list, METIQ_DESKTOP_METHOD_secrets_store_set, NULL },
+      (const char *const[]){ METIQ_DESKTOP_METHOD_config_desktopSetCredential, METIQ_DESKTOP_METHOD_secrets_store_delete, METIQ_DESKTOP_METHOD_secrets_store_list, METIQ_DESKTOP_METHOD_secrets_store_set, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", NULL },
       NULL, NULL, NULL },

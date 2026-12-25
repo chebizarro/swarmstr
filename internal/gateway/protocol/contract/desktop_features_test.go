@@ -107,6 +107,9 @@ func TestDesktopRepresentativeBindings(t *testing.T) {
 	if got := methods["chat.history"]; got.Scope != protocol.MethodScopeOperatorRead || got.RequestDef != "ChatHistory" || got.ResultDef != "HistoryResult" || !got.ParamsRequired {
 		t.Fatalf("history binding: %+v", got)
 	}
+	if got := methods["config.desktopSetCredential"]; got.Scope != protocol.MethodScopeOperatorAdmin || got.RequestDef != "DesktopSetCredentialParams" || got.ResultDef != "DesktopConfigPatchResult" || !got.ParamsRequired {
+		t.Fatalf("desktop credential binding: %+v", got)
+	}
 	if got := methods["config.desktopPatch"]; got.Scope != protocol.MethodScopeOperatorAdmin || got.RequestDef != "DesktopConfigPatchParams" || got.ResultDef != "DesktopConfigPatchResult" || !got.ParamsRequired {
 		t.Fatalf("desktop config patch binding: %+v", got)
 	}

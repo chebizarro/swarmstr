@@ -2450,6 +2450,19 @@
         "scopes"
       ]
     },
+    "DesktopSetCredentialParams": {
+      "type": "object",
+      "description": "Associate an existing secret-kind store entry, never a credential value.",
+      "required": ["baseHash", "kind", "target", "secretName", "restart"],
+      "additionalProperties": false,
+      "properties": {
+        "baseHash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "kind": {"enum": ["provider", "channel", "mcp"]},
+        "target": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "secretName": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,127}$"},
+        "restart": {"enum": ["defer", "schedule"]}
+      }
+    },
     "DesktopConfigPatchParams": {
       "type": "object",
       "required": ["baseHash", "changes", "restart"],
@@ -2562,6 +2575,10 @@
       ],
       "additionalProperties": false,
       "allOf": [
+        {
+          "if": {"properties": {"method": {"const": "config.desktopSetCredential"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/DesktopSetCredentialParams"}}}
+        },
         {
           "if": {"properties": {"method": {"const": "config.desktopPatch"}}},
           "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/DesktopConfigPatchParams"}}}

@@ -23,7 +23,7 @@ must all be present, and server authorization always wins.
 | connections | channels-live-status | channels.status, events.subscribe | channels.status.changed | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | channels-read | channels.list, channels.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | overview | command-palette |  |  | local | local | local | — |  |
-| settings | credentials | secrets.store.delete, secrets.store.list, secrets.store.set |  | operator: operator.admin | online | unqualified | **blocked** |  |
+| settings | credentials | config.desktopSetCredential, secrets.store.delete, secrets.store.list, secrets.store.set |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | overview | daemon-health | health, status | health, shutdown | operator: operator.read | online | unqualified | **blocked** |  |
 | settings | daemon-service |  |  | local | local | local | — |  |
 | overview | deep-links |  |  | local | local | local | — |  |

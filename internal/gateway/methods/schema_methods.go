@@ -154,6 +154,7 @@ const (
 	MethodConfigDesktopSchema                = "config.desktopSchema"
 	MethodConfigDesktopGet                   = "config.desktopGet"
 	MethodConfigDesktopPatch                 = "config.desktopPatch"
+	MethodConfigDesktopSetCredential         = "config.desktopSetCredential"
 	MethodConfigSchema                       = "config.schema"
 	MethodConfigSchemaLookup                 = "config.schema.lookup"
 	MethodSecurityAudit                      = "security.audit"

@@ -159,6 +159,7 @@ var adminDispatchRegistry = []struct {
 		MethodConfigDesktopSchema,
 		MethodConfigDesktopGet,
 		MethodConfigDesktopPatch,
+		MethodConfigDesktopSetCredential,
 		MethodConfigSchema,
 		MethodConfigSchemaLookup,
 		MethodSecurityAudit,
