@@ -24,7 +24,7 @@ jobs:
             libglib2.0-dev libsoup-3.0-dev libjansson-dev libsodium-dev libsecret-1-dev libsqlcipher-dev tcl \
             libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-pipewire gstreamer1.0-tools \
-            libportal-dev libwebkitgtk-6.0-dev dbus-x11 xvfb xauth gnome-keyring libqrencode-dev \
+            libportal-dev libwebkitgtk-6.0-dev at-spi2-core bubblewrap dbus-x11 xvfb xauth gnome-keyring libqrencode-dev \
             cmake libsecp256k1-dev libwebsockets-dev libssl-dev libcurl4-openssl-dev libnsync-dev libjson-glib-dev \
             curl xz-utils libabsl-dev
       - name: Build WebRTC DSP plugin omitted by Ubuntu 24.04
@@ -55,6 +55,15 @@ jobs:
           meson test -C "$PWD/apps/linux/build-native" --list | grep -F 'NIP-55L private session bus'
           meson test -C "$PWD/apps/linux/build-native" --list | grep -F 'SQLCipher desktop store'
           meson test -C "$PWD/apps/linux/build-native" --list | grep -F 'libsecret private session collection'
+      - name: Run native tests with WebKit sandbox enabled
+        run: |
+          # Noble's runner policy can deny bubblewrap's unprivileged UID map.
+          # Relax the runner policy only for these tests, not WebKit's sandbox.
+          key=kernel.apparmor_restrict_unprivileged_userns
+          if old=$(sysctl -n "$key" 2>/dev/null); then
+            trap 'sudo sysctl -w "$key=$old"' EXIT
+            sudo sysctl -w "$key=0"
+          fi
           meson test -C "$PWD/apps/linux/build-native" --print-errorlogs
       - name: Smoke-test D8 and streaming with an isolated daemon
         run: |

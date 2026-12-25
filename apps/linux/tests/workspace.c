@@ -7,9 +7,11 @@
 #include <glib/gstdio.h>
 #include "../src/app/workspace.c"
 
-typedef struct {
+typedef struct Peer {
     SoupServer *server;
     SoupWebsocketConnection *socket;
+    struct Peer *terminal;
+    gboolean terminal_only, terminal_open;
     json_t *profile;
     char *history_id;
     guint subscriptions, session_reads, closes, connects, redemptions;
@@ -94,18 +96,43 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
             json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", "agent", "scope", "operator.write"));
             json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", "sessions.create", "scope", "operator.admin"));
         }
+        if (p->terminal_only) {
+            const MetiqDesktopFeatureRule *feature = app_surface_feature(METIQ_DESKTOP_FEATURE_terminal_native);
+            for (const char *const *name = feature->methods; *name; name++) {
+                json_array_append_new(names, json_string(*name));
+                json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", *name, "scope", "operator.admin"));
+            }
+        }
         json_t *hello = json_pack("{s:s,s:i,s:{s:s,s:s},s:{s:[s,s,s],s:O,s:O},s:{s:s,s:[s,s]},"
             "s:{s:n,s:n,s:{s:i,s:i},s:i},s:{s:i,s:i,s:i}}",
-            "type", "hello-ok", "protocol", 4, "server", "connId", "fixture", "version", p->tenancy ? "v0.1.0-alpha.11.w74" : "fixture",
+            "type", "hello-ok", "protocol", 4, "server", "connId", "fixture", "version", p->terminal_only ? "v0.1.0-alpha.11.w99" : p->tenancy ? "v0.1.0-alpha.11.w74" : "fixture",
             "features", "events", "chat", "sessions.changed", "task", "methods", names, "methodDescriptors", descriptors,
             "auth", "role", "operator", "scopes", "operator.write", "operator.admin",
             "snapshot", "presence", "health", "stateVersion", "presence", 0, "health", 0, "uptimeMs", 0,
             "policy", "maxPayload", 1 << 20, "maxBufferedBytes", 1 << 20, "tickIntervalMs", 30000);
+        if (p->terminal_only) {
+            json_t *events = json_object_get(json_object_get(hello, "features"), "events");
+            json_array_append_new(events, json_string("terminal.data"));
+            json_array_append_new(events, json_string("terminal.exit"));
+        }
         if (redeeming) json_object_set_new(json_object_get(hello, "auth"), "deviceToken", json_string("fixture-device-token"));
         respond(p, id, hello);
     } else if (!strcmp(method, "events.subscribe")) {
+        const json_t *params = json_object_get(req, "params");
+        if (p->terminal_only || p->terminal)
+            g_assert_cmpint(app_contains(json_object_get(params, "events"), "terminal.data"), ==, p->terminal_only);
         p->subscriptions++;
-        respond(p, id, json_incref(json_object_get(req, "params")));
+        respond(p, id, json_incref(params));
+    } else if (p->terminal_only) {
+        if (!strcmp(method, "agents.list")) {
+            respond(p, id, json_pack("{s:[]}", "agents"));
+        } else if (!strcmp(method, "terminal.list")) {
+            respond(p, id, json_pack("{s:[s],s:[],s:s}", "encodings", "base64", "sessions", "user", "fixture"));
+        } else if (!strcmp(method, "terminal.open")) {
+            g_assert_cmpuint(p->subscriptions, ==, 1);
+            g_assert_cmpstr(app_string(json_object_get(req, "params"), "encoding"), ==, "base64");
+            p->terminal_open = TRUE; /* Deliberately withhold the reply. */
+        } else g_error("Unexpected terminal request: %s", method);
     } else if (!strcmp(method, "sessions.list")) {
         g_assert_cmpuint(p->subscriptions, >, 0);
         p->session_reads++;
@@ -136,6 +163,10 @@ static void accept_peer(SoupServer *server G_GNUC_UNUSED, SoupServerMessage *msg
                         const char *path G_GNUC_UNUSED, SoupWebsocketConnection *socket, gpointer data)
 {
     Peer *p = data;
+    if (p->terminal && p->socket) {
+        p = p->terminal;
+        g_assert_null(p->socket);
+    }
     g_set_object(&p->socket, socket);
     g_signal_connect(socket, "message", G_CALLBACK(request), p);
     g_signal_connect(socket, "closed", G_CALLBACK(peer_closed), p);
@@ -278,6 +309,54 @@ static GtkWidget *find_button(GtkWidget *tree, const char *label)
         if (match) return match;
     }
     return NULL;
+}
+
+static void terminal_chunks(Peer *p, int first, int last)
+{
+    for (int offset = first; offset <= last; offset++)
+        send_json(p, json_pack("{s:s,s:s,s:{s:s,s:s,s:i}}", "type", "event", "event", "terminal.data",
+            "payload", "sessionId", "fixture-terminal", "dataBase64", "eA==", "offset", offset));
+}
+
+static void TerminalFloodDoesNotDropChat(void)
+{
+    Desktop d = {0};
+    WorkspaceWindow *w = open_fixture(&d);
+    Peer term = {.terminal_only = TRUE}, chat = {.terminal = &term};
+    peer_init(&chat, "shared");
+    AppController *c = activate_peer(w, &chat);
+    navigate(w, METIQ_DESKTOP_ROUTE_workspace, TRUE);
+    gtk_notebook_set_current_page(GTK_NOTEBOOK(w->workspace_tabs), 1);
+    GtkWidget *open = find_button(w->terminal, "_Open Terminal");
+    g_assert_nonnull(open);
+    AWAIT(gtk_widget_get_sensitive(open));
+    g_assert_true(chat.socket != term.socket);
+    g_signal_emit_by_name(open, "clicked");
+    AWAIT(term.terminal_open);
+
+    terminal_chunks(&term, 1, 16);
+    app_controller_select(c, "shared");
+    AWAIT(chat.history_id);
+    history_reply(&chat, "Chat during terminal stream");
+    AWAIT(app_controller_messages(c));
+    g_assert_cmpstr(app_string(json_array_get(app_controller_messages(c), 0), "text"), ==, "Chat during terminal stream");
+    g_assert_cmpuint(term.closes, ==, 0);
+
+    // The open reply is still pending: exceed the native early-output limit.
+    // The peer never closes the socket itself.
+    terminal_chunks(&term, 17, 33);
+    AWAIT(term.closes == 1);
+    chat.key = "after-terminal-overflow";
+    push_sessions(&chat);
+    AWAIT(!g_strcmp0(first_session(c), chat.key));
+    g_assert_cmpint(app_controller_state(c), ==, APP_READY);
+    g_assert_cmpuint(chat.closes, ==, 0);
+    g_assert_cmpuint(chat.connects, ==, 1);
+    g_assert_cmpuint(chat.subscriptions, ==, 1);
+
+    clear_fixture(&d);
+    g_clear_object(&term.socket);
+    peer_clear(&chat);
 }
 
 static void AgentSwitchDoesNotRetargetDraft(void)
@@ -1235,6 +1314,7 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/RoutesAndFocus", workspace_routes_and_focus);
     g_test_add_func("/settings/ConfigEventDuringEditWidgets", settings_event_during_edit);
     g_test_add_func("/workspace/TerminalReplayGapIsMarked", terminal_replay_gap_is_marked);
+    g_test_add_func("/workspace/TerminalFloodDoesNotDropChat", TerminalFloodDoesNotDropChat);
     g_test_add_func("/workspace/ReviewPaneHasNoWriteAction", ReviewPaneHasNoWriteAction);
     g_test_add_func("/workspace/ReviewGates", review_gates);
     g_test_add_func("/workspace/FIPSStopsBeforeTransport", fips_stops_before_transport);

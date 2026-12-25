@@ -1,5 +1,8 @@
+#define _XOPEN_SOURCE 700
 #include "service-controller.h"
 #include <glib/gstdio.h>
+#include <pwd.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -75,7 +78,7 @@ static void reject(void)
     g_assert_cmpint(g_chmod(dir, 0777), ==, 0);
     g_assert_cmpint(run(service, METIQ_SERVICE_STOP).outcome, ==, METIQ_SERVICE_UNTRUSTED);
     g_assert_cmpint(g_chmod(dir, 0700), ==, 0);
-    g_autoptr(MetiqServiceController) wrong = metiq_service_controller_new(helper, getuid() + 1);
+    g_autoptr(MetiqServiceController) wrong = metiq_service_controller_new(helper, geteuid() + 1);
     g_assert_cmpint(run(wrong, METIQ_SERVICE_STATUS).outcome, ==, METIQ_SERVICE_UNTRUSTED);
     expect_log("");
 }
@@ -109,8 +112,14 @@ static void serialized(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
-    g_autofree char *cwd = g_get_current_dir();
-    dir = g_build_filename(cwd, "service-fixture-XXXXXX", NULL);
+    uid_t owner = geteuid();
+    struct passwd *account = getpwuid(owner);
+    g_assert_nonnull(account);
+    /* The build tree may belong to a different UID (for example, in root-run
+     * CI containers). The trust check also rejects /tmp and symlink parents. */
+    g_autofree char *home = realpath(account->pw_dir, NULL);
+    g_assert_nonnull(home);
+    dir = g_build_filename(home, "metiq-service-fixture-XXXXXX", NULL);
     g_assert_nonnull(g_mkdtemp(dir));
     helper = g_build_filename(dir, "metiq", NULL);
     daemon = g_build_filename(dir, "metiqd", NULL);
@@ -137,7 +146,7 @@ int main(int argc, char **argv)
         "printf '{\"schema_version\":1,\"mode\":\"service\",\"operation\":\"%s\",\"ok\":true,\"status\":{\"state\":\"%s\"}}\\n' \"$4\" \"$state\"\n");
     g_assert_cmpint(g_chmod(helper, 0700), ==, 0);
     g_assert_cmpint(g_chmod(daemon, 0700), ==, 0);
-    service = metiq_service_controller_new(helper, getuid());
+    service = metiq_service_controller_new(helper, owner);
     g_test_add_func("/local-service/operations", operations);
     g_test_add_func("/local-service/unknown", unknown);
     g_test_add_func("/local-service/reject", reject);

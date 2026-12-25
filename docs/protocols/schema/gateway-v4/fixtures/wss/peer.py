@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import ssl
 import sys
+from threading import Event
 
 
 class Peer(BaseHTTPRequestHandler):
@@ -44,6 +45,9 @@ class Peer(BaseHTTPRequestHandler):
             if not request:
                 return
             assert request['method'] == 'connect'
+            if sys.argv[1] == 'terminal-flood':
+                self.terminal_flood(request)
+                return
             auth = request['params']['auth']
             assert auth['bootstrapToken'] == 'fixture-code' and 'token' not in auth and 'deviceToken' not in auth
             self.frame({'type': 'res', 'id': request['id'], 'ok': True, 'payload': {
@@ -57,6 +61,77 @@ class Peer(BaseHTTPRequestHandler):
                 self.wfile.write(b'\x88\x02\x03\xe8')
         except (ConnectionError, ssl.SSLError):
             pass
+
+    def terminal_flood(self, connect):
+        assert connect['params']['auth']['deviceToken'] == 'fixture-device-token'
+        methods = {
+            'events.subscribe': 'operator.read', 'sessions.list': 'operator.read', 'chat.history': 'operator.read',
+            **{f'terminal.{name}': 'operator.admin' for name in
+               ('open', 'attach', 'list', 'input', 'resize', 'close', 'upload')},
+        }
+        terminal_events = {'terminal.data', 'terminal.exit'}
+
+        def reply(request, payload):
+            self.frame({'type': 'res', 'id': request['id'], 'ok': True, 'payload': payload})
+
+        def chunks(first, last):
+            for offset in range(first, last + 1):
+                self.frame({'type': 'event', 'event': 'terminal.data', 'payload': {
+                    'sessionId': 'fixture-terminal', 'offset': offset, 'dataBase64': 'eA==',
+                }})
+
+        reply(connect, {
+            'type': 'hello-ok', 'protocol': 4, 'server': {'connId': 'fixture', 'version': 'v0.1.0-alpha.11.w99'},
+            'features': {'methods': list(methods), 'events': ['sessions.changed', 'chat', *sorted(terminal_events)],
+                         'methodDescriptors': [{'name': name, 'scope': scope} for name, scope in methods.items()]},
+            'auth': {'role': 'operator', 'scopes': ['operator.read', 'operator.admin']},
+            'snapshot': {'presence': None, 'health': None, 'stateVersion': {'presence': 0, 'health': 0}, 'uptimeMs': 0},
+            'policy': {'maxPayload': 1048576, 'maxBufferedBytes': 1048576, 'tickIntervalMs': 30000},
+        })
+        terminal = False
+        chat = False
+        while request := self.read_frame():
+            method, params = request['method'], request.get('params') or {}
+            if method == 'terminal.list':
+                assert not chat
+                terminal = True
+                reply(request, {'encodings': ['base64'], 'sessions': [], 'user': 'fixture'})
+            elif method == 'events.subscribe':
+                subscribed = set(params['events'])
+                if terminal:
+                    assert subscribed == terminal_events
+                else:
+                    assert not subscribed & terminal_events
+                chat = not terminal
+                reply(request, params)
+            elif method == 'sessions.list' and chat:
+                reply(request, {'sessions': [{'key': 'shared'}]})
+            elif method == 'terminal.open' and terminal:
+                assert params['encoding'] == 'base64' and params['detachOnDisconnect']
+                # Keep the open reply pending. Only the client may close this socket.
+                chunks(1, 16)
+                self.server.streaming.set()
+                assert self.server.overflow.wait(10), 'No second chat history request'
+                chunks(17, 33)
+                self.connection.settimeout(10)
+                head = self.rfile.read(2)
+                assert not head or head[0] == 0x88, 'Terminal did not close on overflow'
+                self.server.terminal_closed.set()
+                return
+            elif method == 'chat.history' and chat:
+                session = params['sessionKey']
+                if session == 'shared':
+                    assert self.server.streaming.wait(10), 'No terminal output'
+                    text = 'Chat during terminal stream'
+                else:
+                    assert session == 'after-overflow'
+                    self.server.overflow.set()
+                    assert self.server.terminal_closed.wait(10), 'No terminal disconnect'
+                    text = 'Chat after terminal overflow'
+                reply(request, {'kind': 'full', 'sessionKey': session, 'deltaCursor': 'fixture',
+                                'messages': [{'role': 'assistant', 'text': text}]})
+            else:
+                raise AssertionError(f'Unexpected {method} on this connection')
 
     def frame(self, payload):
         buf = json.dumps(payload, separators=(',', ':')).encode()
@@ -81,5 +156,7 @@ with ThreadingHTTPServer(('127.0.0.1', 0), Peer) as server:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(fixture / 'server.pem', fixture / 'server-key.pem')
         server.socket = tls.wrap_socket(server.socket, server_side=True)
+    if sys.argv[1] == 'terminal-flood':
+        server.streaming, server.overflow, server.terminal_closed = Event(), Event(), Event()
     print(server.server_port, flush=True)
     server.serve_forever()
