@@ -34,6 +34,9 @@ func TestExecApprovalGetListFiltersExpiresAndSorts(t *testing.T) {
 	if _, err := applyExecApprovalGet(reg, methods.ExecApprovalGetRequest{ID: expired.ID}); err == nil {
 		t.Fatal("expected expired approval to be absent")
 	}
+	if _, err := applyExecApprovalResolve(reg, methods.ExecApprovalResolveRequest{ID: expired.ID, Decision: "allow-once"}); err == nil {
+		t.Fatal("expired approval accepted a reviewer decision before cleanup")
+	}
 	got, err := applyExecApprovalGet(reg, methods.ExecApprovalGetRequest{ID: first.ID})
 	if err != nil || got["commandText"] != "first" || got["expiresAtMs"] == nil {
 		t.Fatalf("got=%#v err=%v", got, err)

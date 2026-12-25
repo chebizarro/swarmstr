@@ -8,6 +8,18 @@ namespace Metiq.Tests;
 public sealed class CapabilitiesTests
 {
     [Theory]
+    [InlineData("pending", "flow", true)]
+    [InlineData("cancelled", "flow", false)]
+    [InlineData("pending", "", false)]
+    public void CancelAuthorizationTargetsOnlyPendingFlow(string state, string flow, bool expected)
+    {
+        var row = JsonSerializer.SerializeToElement(new { serverName = "fixture", flowState = state, flowId = flow });
+        var target = Capabilities.CancelAuthorizationTarget(row);
+        if (expected) Assert.Equal(("fixture", flow), target!.Value);
+        else Assert.Null(target);
+    }
+
+    [Theory]
     [InlineData("https://provider.example:443/authorize?a=b", true)]
     [InlineData("https://provider.example:444/", false)]
     [InlineData("https://provider.example.evil.test/", false)]

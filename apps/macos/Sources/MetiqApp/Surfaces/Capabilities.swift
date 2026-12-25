@@ -3,6 +3,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum CapabilityData {
+    static func cancelAuthorizationParams(_ row: JSONValue) -> [String: JSONValue]? {
+        guard row["flowState"]?.string == "pending",
+              let name = row["serverName"]?.string, !name.isEmpty,
+              let flow = row["flowId"]?.string, !flow.isEmpty else { return nil }
+        return ["server": .string(name), "flowId": .string(flow)]
+    }
+
     static func list(_ value: JSONValue, _ key: String) throws -> [JSONValue] {
         guard let rows = value[key]?.array, rows.allSatisfy({ $0.object != nil }) else {
             throw GatewayFailure.protocolViolation
@@ -258,9 +265,8 @@ struct CapabilitiesSurface: View {
                             button("Clear Credential…", .feature_mcp_oauth, .method_mcp_auth_clear,
                                    ["server": .string(name)], warning: "This removes the daemon's saved credential for this server.")
                         }
-                        if row["flowState"]?.string == "pending", let flow = row["flowId"]?.string {
-                            button("Cancel Authorization", .feature_mcp_oauth, .method_mcp_auth_cancel,
-                                   ["server": .string(name), "flowId": .string(flow)])
+                        if let params = CapabilityData.cancelAuthorizationParams(row) {
+                            button("Cancel Authorization", .feature_mcp_oauth, .method_mcp_auth_cancel, params)
                         }
                     }
                 }

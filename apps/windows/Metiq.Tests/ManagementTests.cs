@@ -7,6 +7,37 @@ namespace Metiq.Tests;
 
 public sealed class ManagementTests
 {
+    // Phase-7 bindings; expand the method cases from the generated contract.
+    public static IEnumerable<object[]> G7Methods() => new[] {
+        "typed-settings-read", "typed-settings-edit", "credentials", "deferred-restart",
+        "channels-read", "channels-live-status", "device-management", "node-management",
+        "plugins-read", "plugins-edit", "skills-read", "skills-edit", "skills-upload", "mcp-read", "mcp-edit", "mcp-oauth",
+        "agents-read", "user-badge", "user-roles", "agent-session-picker",
+        "task-read", "task-actions", "task-edit", "plan-read", "board-read", "task-suggestions", "subagent-read", "subagent-controls",
+        "routine-read", "routine-run", "artifact-library", "daemon-health", "usage", "doctor",
+        "approvals-read", "approvals-decide",
+    }.SelectMany(id => DesktopContract.Features[id].Methods.Select(method => new object[] { id, method }));
+
+    [Theory]
+    [MemberData(nameof(G7Methods))]
+    public async Task G7FeatureMatrix(string feature, string method)
+    {
+        var rule = DesktopContract.Features[feature];
+        Assert.NotNull(rule.MinimumDaemonBuild);
+        var grant = new ManagementGrant(rule.MinimumDaemonBuild, "operator", rule.AllScopes, rule.Methods);
+        var missing = new Fake(grant with { Methods = rule.Methods.Where(name => name != method).ToArray() }, rule.Events);
+        var unscoped = new Fake(grant with { Scopes = [] }, rule.Events);
+        var admitted = new Fake(grant, rule.Events);
+        async Task<string> Failure(Fake owner) => (await Assert.ThrowsAsync<GatewayException>(
+            () => Capabilities.CallAsync(owner, rule, method, new { }, CancellationToken.None))).Code;
+        Assert.Equal("unsupported", await Failure(missing));
+        Assert.Equal("denied", await Failure(unscoped));
+        Assert.Empty(missing.Calls);
+        Assert.Empty(unscoped.Calls);
+        Assert.Equal("denied", await Failure(admitted));
+        Assert.Equal([method], admitted.Calls);
+    }
+
     [Theory]
     [InlineData(ManagementOperation.Jobs, "cron.list")]
     [InlineData(ManagementOperation.Run, "cron.run")]
@@ -199,10 +230,32 @@ public sealed class ManagementTests
         Assert.True(denial.IsPermissionDenial);
     }
 
+    [Theory]
+    [InlineData("resolved", long.MaxValue)]
+    [InlineData("pending", 1L)]
+    public async Task StaleApprovalCannotDecide(string status, long expiresAtMs)
+    {
+        var read = DesktopContract.Features["approvals-read"];
+        var write = DesktopContract.Features["approvals-decide"];
+        var owner = new Fake(new ManagementGrant(read.MinimumDaemonBuild, "operator", read.AllScopes.Concat(write.AllScopes).ToArray(),
+            read.Methods.Concat(write.Methods).ToArray()), read.Events);
+        owner.Approvals = JsonSerializer.SerializeToElement(new[] {
+            new { id = "fixture", status = "pending", expiresAtMs = long.MaxValue, allowedDecisions = new[] { "deny" } }
+        });
+        var old = Assert.Single(await DesktopInbox.ReadAsync(owner, InboxKind.Execution, CancellationToken.None));
+        owner.Approvals = JsonSerializer.SerializeToElement(new[] { new { id = old.Id, status, expiresAtMs } });
+        Assert.Empty(await DesktopInbox.ReadAsync(owner, InboxKind.Execution, CancellationToken.None));
+        var error = await Assert.ThrowsAsync<GatewayException>(() =>
+            DesktopInbox.ResolveAsync(owner, old, "deny", null, () => true, CancellationToken.None));
+        Assert.Equal("closed", error.Code);
+        Assert.Equal(Enumerable.Repeat("exec.approval.list", 3), owner.Calls);
+    }
+
     private sealed class Fake(ManagementGrant grant, IReadOnlyList<string> events) : IOperatorConnection
     {
         public ManagementGrant ManagementGrant => grant;
         public List<string> Calls { get; } = [];
+        public JsonElement? Approvals { get; set; }
         public bool Allows(string method) => grant.Methods.Contains(method);
         public bool SupportsEvent(string name) => events.Contains(name);
         public ChannelReader<GatewayEvent> Events => throw new NotSupportedException();
@@ -212,6 +265,7 @@ public sealed class ManagementTests
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
             Calls.Add(method);
+            if (method == "exec.approval.list" && Approvals is { } rows) return Task.FromResult(rows);
             return Task.FromException<JsonElement>(new GatewayException("INVALID_REQUEST") { IsPermissionDenial = true });
         }
     }

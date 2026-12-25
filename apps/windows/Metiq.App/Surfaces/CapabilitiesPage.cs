@@ -232,9 +232,9 @@ internal sealed class CapabilitiesPage : IDisposable
                 Action(authorization, "Clear Credential…", "mcp-oauth", "mcp.auth.clear", () => new { server = name },
                     "This removes the daemon's saved credential for this server.");
             }
-            if (flowState == "pending" && row.Text("flowId") is { Length: > 0 } flowId)
+            if (Capabilities.CancelAuthorizationTarget(row) is { } target)
                 Action(authorization, "Cancel Authorization", "mcp-oauth", "mcp.auth.cancel",
-                    () => new { server = name, flowId });
+                    () => new { server = target.Server, flowId = target.FlowId });
         }
         if (!Matches(context)) return;
         panels.Children.Clear();

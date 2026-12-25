@@ -37,6 +37,17 @@ import Testing
     #expect(sent == 1)
 }
 
+@Test func cancelAuthorizationTargetsOnlyPendingFlow() throws {
+    var row: [String: JSONValue] = ["serverName": .string("fixture"), "flowId": .string("flow"), "flowState": .string("pending")]
+    let params = try #require(CapabilityData.cancelAuthorizationParams(.object(row)))
+    #expect(params == ["server": .string("fixture"), "flowId": .string("flow")])
+    row["flowState"] = .string("cancelled")
+    #expect(CapabilityData.cancelAuthorizationParams(.object(row)) == nil)
+    row["flowState"] = .string("pending")
+    row["flowId"] = .string("")
+    #expect(CapabilityData.cancelAuthorizationParams(.object(row)) == nil)
+}
+
 @Test func knownCapabilityDescriptors() {
     for (wire, label) in [("", "Card"), ("card", "Card"), ("full-bleed", "Full Bleed"), ("frameless", "Frameless")] {
         #expect(CapabilityData.presentation(.object(["presentation": .string(wire)])) == label)
