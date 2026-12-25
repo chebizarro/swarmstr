@@ -1,0 +1,11 @@
+# W5.2 macOS workspace: DD8 component evaluation
+
+Issue: `swarmstr-5v4ua.23`. This is the record for the issue owner to attach; the implementation run was instructed not to write to Beads.
+
+**Decision: platform controls (DD8 step 1).** Use the macOS 15+ system SwiftUI toolkit: `WindowGroup` for independent windows, `NavigationSplitView` with native list selection for the nine sections, and `Picker`, `Form`, `LabeledContent`, native buttons, sheets and alerts for profile selection and scoped actions. Keep the existing SwiftUI `Settings` and `MenuBarExtra`, and AppKit application termination handling. The views compose the system controls directly; `WorkspaceState` and `DaemonContext` are application models, not reusable widgets.
+
+The native controls provide semantic labels, keyboard focus, system appearance and VoiceOver integration without a separately packaged library or a second rendering engine. The app supplies text alongside icons for route names and connection state; it does not convey availability by color alone. Split navigation adapts using the system control. The shell handles gateway state in Swift; it exposes no gateway credentials to web content. No third-party, extracted, weak, or embedded component was needed, so no manifest platform exception is requested.
+
+## Accessibility evidence
+
+VoiceOver and narrow-window keyboard/focus qualification (`swarmstr-4b9z`): **NOT RUN**. The automated tests exercise app state, not accessibility. For the manual pass, use an isolated test account and paired test daemons: verify sidebar announcement and selection, profile picker, session picker, composer, confirmation dialogs and return focus; repeat with a narrow window and two workspaces on different profiles. Confirm that unavailable/denied/disconnected labels are announced and that closing one window leaves the other usable. Attach the OS/build, observations and pass/fail to `swarmstr-4b9z`.

@@ -3,85 +3,202 @@ import MetiqKit
 
 struct MainWindow: View {
     let store: AppStore
+    @State private var workspace = WorkspaceState()
     @State private var setup = false
-    @State private var newSession = false
+    @State private var chatFeatures = false
+    @State private var openSession: WorkspaceState.Fence?
     @State private var sessionKey = ""
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         NavigationSplitView {
-            List(selection: Binding(get: { store.session }, set: { store.select($0) })) {
-                Section("Sessions") {
-                    if store.reading.contains(.sessions), store.sessions.isEmpty { ProgressView("Loading Sessions") }
-                    ForEach(store.sessions) { row in Text(row.title).tag(row.id) }
-                    if let key = store.session, !store.sessions.contains(where: { $0.id == key }) {
-                        Text(key).tag(key)
-                    }
+            List(selection: Binding<DesktopContract.Route?>(get: { workspace.destination.section }, set: {
+                if let section = $0, section != workspace.destination.section {
+                    workspace.navigate(WorkspaceDestination(section))
                 }
-                Section {
-                    Button("Open Session…", systemImage: "square.and.pencil") {
-                        sessionKey = ""; newSession = true
-                    }.keyboardShortcut("n").disabled(store.phase != .connected)
-                    Button("Refresh Sessions", systemImage: "arrow.clockwise") { store.refresh(.sessions) }
-                        .disabled(store.phase != .connected)
-                }
-            }.navigationSplitViewColumnWidth(min: 200, ideal: 245)
-        } detail: {
-            VStack(spacing: 0) {
-                if let notice = store.notice {
-                    Text(notice).frame(maxWidth: .infinity, alignment: .leading).padding(8).background(.bar)
-                }
-                if store.profiles.isEmpty {
-                    ContentUnavailableView {
-                        Label("Connect to Metiq", systemImage: "personalhotspot")
-                    } description: {
-                        Text("Add a trusted local daemon to get started.")
-                    } actions: {
-                        Button("Add Daemon…") { setup = true }
-                    }
-                } else if let session = store.session {
-                    Conversation(store: store, session: session).id(store.fence)
-                } else if store.phase == .connected {
-                    ContentUnavailableView("Select a Session", systemImage: "bubble.left.and.bubble.right",
-                                           description: Text("Choose a session or open one by key."))
-                } else {
-                    ContentUnavailableView(store.phase.rawValue, systemImage: "personalhotspot.slash")
+            })) {
+                ForEach(DesktopContract.Route.allCases, id: \.self) { route in
+                    Label(route.title, systemImage: route.icon).tag(route)
                 }
             }
-            .safeAreaInset(edge: .bottom) {
-                if store.session == nil { Inbox(store: store) }
+            .navigationTitle("Workspace")
+            .navigationSplitViewColumnWidth(min: 155, ideal: 200)
+        } detail: {
+            VStack(spacing: 0) {
+                if let notice = workspace.notice ?? workspace.context?.notice {
+                    Text(notice).frame(maxWidth: .infinity, alignment: .leading).padding(8).background(.bar)
+                }
+                detail.navigationTitle(workspace.destination.section.title)
             }
         }
         .toolbar {
             ToolbarItem {
-                Picker("Daemon Profile", selection: Binding(get: { store.profileID }, set: { if let id = $0 { store.activate(id) } })) {
-                    if store.profileID == nil { Text("No Profile").tag(UUID?.none) }
+                Picker("Daemon Profile", selection: Binding(get: { workspace.context?.profile.id }, set: { id in
+                    if let id, let context = store.activate(id) { workspace.bind(context) }
+                })) {
+                    if workspace.context == nil { Text("No Profile").tag(UUID?.none) }
                     ForEach(store.profiles, id: \.id) { profile in
                         Text("\(profile.endpoint) · \(profile.id.uuidString.prefix(6))").tag(Optional(profile.id))
                     }
-                }.disabled(store.phase == .pairing || store.quitting)
+                }.disabled(store.pairing || store.quitting)
             }
-            ToolbarItem {
-                Button("Diagnostics", systemImage: "stethoscope") { openWindow(id: "diagnostics") }
-            }
-            ToolbarItem { SettingsLink { Label("Settings", systemImage: "gearshape") } }
+            ToolbarItem { Button("Add Daemon…", systemImage: "plus") { setup = true }.disabled(store.quitting) }
+            ToolbarItem { SettingsLink { Label("App Settings", systemImage: "gearshape") } }
         }
+        .onChange(of: store.profileID, initial: true) {
+            // An existing window never follows another window's profile selection.
+            if workspace.context == nil { workspace.bind(store.selectedContext) }
+        }
+        .onDisappear { workspace.close() }
         .sheet(isPresented: $setup) { PairingForm(store: store) }
-        .alert("Open Session", isPresented: $newSession) {
+        .alert("Open Session", isPresented: Binding(get: { openSession != nil }, set: { if !$0 { openSession = nil } }),
+               presenting: openSession) { origin in
             TextField("Session key", text: $sessionKey)
             Button("Open") {
+                guard workspace.matches(origin) else { return }
                 let key = wireTrim(sessionKey)
-                store.select(key.isEmpty ? UUID().uuidString.lowercased() : key)
+                workspace.navigate(WorkspaceDestination(session: key.isEmpty ? UUID().uuidString.lowercased() : key))
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("Enter an existing session key or leave it blank for a new session.")
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let context = workspace.context {
+            switch workspace.destination.section {
+            case .route_chat: chat(context)
+            case .route_overview:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        LabeledContent("Connection", value: context.phase.rawValue)
+                        Inbox(store: workspace)
+                        SectionFeatures(route: .route_overview, context: context)
+                    }.padding()
+                }
+            case .route_diagnostics:
+                Diagnostics(context: context, reconnect: {
+                    if !store.pairing, !store.quitting { context.start() }
+                })
+            case .route_connections:
+                Form {
+                    LabeledContent("Daemon", value: context.profile.endpoint)
+                    LabeledContent("Connection", value: context.phase.rawValue)
+                    if context.phase == .connected || context.phase == .reconnecting || context.phase == .loading {
+                        Button("Disconnect") { _ = context.stop() }.disabled(store.pairing || store.quitting)
+                    } else {
+                        Button("Connect") { context.start() }.disabled(store.pairing || store.quitting)
+                    }
+                    SectionFeatures(route: .route_connections, context: context)
+                }.formStyle(.grouped)
+            case .route_tasks, .route_routines, .route_library, .route_capabilities, .route_settings:
+                Form { SectionFeatures(route: workspace.destination.section, context: context) }.formStyle(.grouped)
+            }
+        } else {
+            ContentUnavailableView {
+                Label("Connect to Metiq", systemImage: "personalhotspot")
+            } description: {
+                Text(store.profiles.isEmpty ? "Add a trusted local daemon to get started." : "Choose a daemon profile to open this workspace.")
+            } actions: {
+                if store.profiles.isEmpty { Button("Add Daemon…") { setup = true } }
+            }
+        }
+    }
+
+    private func chat(_ context: DaemonContext) -> some View {
+        VStack(spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack { sessionControls(context) }
+                VStack(alignment: .leading) { sessionControls(context) }
+            }.padding()
+            if let error = context.readErrors[.sessions] { Text(error).foregroundStyle(.secondary) }
+            if context.reading.contains(.sessions), context.sessions.isEmpty { ProgressView("Loading Sessions") }
+            Divider()
+            if let session = workspace.session {
+                Conversation(store: workspace, session: session).id(workspace.epoch)
+            } else if context.phase != .connected {
+                ContentUnavailableView(context.phase.rawValue, systemImage: "personalhotspot.slash")
+            } else if workspace.allows(.feature_history) {
+                ContentUnavailableView("Select a Session", systemImage: "bubble.left.and.bubble.right")
+            } else {
+                ContentUnavailableView("Chat Unavailable", systemImage: "bubble.left.and.bubble.right",
+                                       description: Text("Check daemon build, capabilities and permissions in Diagnostics."))
+            }
+        }
+    }
+
+    @ViewBuilder private func sessionControls(_ context: DaemonContext) -> some View {
+                Picker("Session", selection: Binding(get: { workspace.session }, set: {
+                    workspace.navigate($0.map { WorkspaceDestination(session: $0) } ?? WorkspaceDestination(.route_chat))
+                })) {
+                    Text("No Session").tag(String?.none)
+                    ForEach(context.sessions) { Text($0.title).tag(Optional($0.id)) }
+                    if let key = workspace.session, !context.sessions.contains(where: { $0.id == key }) {
+                        Text(key).tag(Optional(key))
+                    }
+                }
+                Button("Open Session…", systemImage: "square.and.pencil") {
+                    sessionKey = ""; openSession = workspace.fence
+                }.disabled(!workspace.allows(.feature_history))
+                Button("Refresh Sessions", systemImage: "arrow.clockwise") { context.refresh(.sessions) }
+                    .disabled(!workspace.allows(.feature_sessions))
+                Button("Chat Features", systemImage: "info.circle") { chatFeatures = true }
+                    .popover(isPresented: $chatFeatures) {
+                        Form { SectionFeatures(route: .route_chat, context: context) }
+                            .formStyle(.grouped).frame(width: 375, height: 300)
+                    }
+    }
+}
+
+struct SectionFeatures: View {
+    let route: DesktopContract.Route
+    let context: DaemonContext
+
+    var body: some View {
+        Section("Features") {
+            ForEach(DesktopContract.Feature.allCases.filter { DesktopContract.features[$0]?.route == route }, id: \.self) { feature in
+                LabeledContent(feature.rawValue.replacingOccurrences(of: "-", with: " ").capitalized,
+                               value: status(feature))
+            }
+        }
+    }
+
+    private func status(_ feature: DesktopContract.Feature) -> String {
+        switch context.availability(feature) {
+        case .unsupported: "Unavailable on This Build"
+        case .denied: "Permission Denied"
+        case .disconnected: context.phase.rawValue
+        case .available:
+            // Daemon support is not proof that a native page is implemented.
+            switch feature {
+            case .feature_approvals_read, .feature_approvals_decide, .feature_questions_read, .feature_questions_answer,
+                 .feature_sessions, .feature_history, .feature_legacy_composer, .feature_stop, .feature_tool_activity,
+                 .feature_profiles, .feature_status_item: "Available"
+            default: "No Workspace Control"
+            }
+        }
+    }
+}
+
+private extension DesktopContract.Route {
+    var title: String { rawValue.capitalized }
+    var icon: String {
+        switch self {
+        case .route_overview: "rectangle.grid.2x2"
+        case .route_chat: "bubble.left.and.bubble.right"
+        case .route_tasks: "checklist"
+        case .route_routines: "clock"
+        case .route_library: "books.vertical"
+        case .route_capabilities: "puzzlepiece.extension"
+        case .route_connections: "personalhotspot"
+        case .route_settings: "gearshape"
+        case .route_diagnostics: "stethoscope"
         }
     }
 }
 
 struct Conversation: View {
-    let store: AppStore
+    let store: WorkspaceState
     let session: String
     @State private var draft = ""
     private var messageCount: Int { store.history?.messages.count ?? 0 }
@@ -93,8 +210,12 @@ struct Conversation: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        if store.history == nil, store.reading.contains(.history) { ProgressView("Loading Conversation") }
-                        if let error = store.readErrors[.history] { Text(error).foregroundStyle(.secondary) }
+                        if store.history == nil, store.readingHistory { ProgressView("Loading Conversation") }
+                        if !store.allows(.feature_history) {
+                            Label(store.context?.phase == .connected ? "History Unavailable" : (store.context?.phase.rawValue ?? "Disconnected"),
+                                  systemImage: "exclamationmark.circle")
+                        }
+                        if let error = store.historyError { Text(error).foregroundStyle(.secondary) }
                         ForEach(Array((store.history?.messages ?? []).enumerated()), id: \.offset) { _, message in
                             if let text = messageText(message), message["role"]?.string != "tool" {
                                 MessageRow(title: message["role"]?.string?.capitalized ?? "Message", text: text)
@@ -135,11 +256,11 @@ struct Conversation: View {
                 Button("Send", systemImage: "arrow.up.circle") {
                     if store.send(draft, fence: fence) { draft = "" }
                 }.keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!store.allows("agent") || wireTrim(draft).isEmpty || store.sending)
+                    .disabled(!store.allows(.feature_legacy_composer) || wireTrim(draft).isEmpty || store.sending)
                 Button("Stop Run", systemImage: "stop.circle") { store.abort(fence: fence) }
                     .keyboardShortcut(".", modifiers: .command)
-                    .disabled(!store.allows("chat.abort"))
-            }.padding().disabled(store.phase != .connected)
+                    .disabled(!store.allows(.feature_stop))
+            }.padding().disabled(store.fence == nil)
         }
         .navigationTitle(session)
     }
@@ -167,17 +288,21 @@ private struct MessageRow: View {
 }
 
 private struct Inbox: View {
-    let store: AppStore
+    let store: WorkspaceState
     var body: some View {
         let fence = store.fence
-        let questions = store.questions.filter { $0.session == nil || $0.session == store.session }
-        if !store.approvals.isEmpty || !questions.isEmpty {
+        if let context = store.context, let fence {
+            let questions = context.questions.filter { $0.session == nil || $0.session == store.session }
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(store.approvals) { row in
-                    ApprovalCard(row: row, enabled: store.allows("exec.approval.resolve")) { store.decide(row, decision: $0, fence: fence) }
+                ForEach(context.approvals) { row in
+                    ApprovalCard(row: row, enabled: store.allows(.feature_approvals_decide)) {
+                        context.decide(row, decision: $0, window: store, fence: fence)
+                    }
                 }
                 ForEach(questions) { row in
-                    QuestionCard(row: row, enabled: store.allows("question.resolve")) { store.answer(row, answers: $0, fence: fence) }
+                    QuestionCard(row: row, enabled: store.allows(.feature_questions_answer)) {
+                        context.answer(row, answers: $0, window: store, fence: fence)
+                    }
                 }
             }
             .id(fence)

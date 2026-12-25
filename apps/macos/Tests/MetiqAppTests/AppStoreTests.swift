@@ -8,29 +8,34 @@ actor FakeConnection: OperatorConnection {
     nonisolated let generation = UUID()
     nonisolated let grant: GatewayGrant
     private let stream = AsyncThrowingStream<GatewayEvent, any Error>.makeStream()
-    private var subscribed = false
+    private var subscribedNames: Set<String> = []
+    private(set) var subscribeCount = 0
     private(set) var closed = false
     private(set) var writes: [String] = []
+    let historyMarker: String?
     var pending: [JSONValue]
     var blockedHistory: CheckedContinuation<Void, Never>?
     private var holdHistory = false
+    private var closeGate: AsyncStream<Void>?
     private var holdApprovals = false
     private var blockedApprovals: CheckedContinuation<Void, Never>?
     private let approvalRead = AsyncStream<Void>.makeStream()
     private var questions: [JSONValue] = []
     private let calls = AsyncStream<String>.makeStream()
 
-    init(approvals: [JSONValue] = []) throws {
+    init(approvals: [JSONValue] = [], version: String = "0.1.0-alpha.11", scopes: String = "operator.admin", historyMarker: String? = nil) throws {
         pending = approvals
-        grant = try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: Data(#"{"type":"hello-ok","protocol":4,"server":{"connId":"fake"},"auth":{"role":"operator","scopes":["operator.admin"]},"features":{"methods":["agent","sessions.list","events.subscribe","chat.history","exec.approval.list","exec.approval.resolve","question.list","question.resolve"],"events":["chat","exec.approval.requested","exec.approval.resolved","question.requested","question.resolved"],"methodDescriptors":[{"name":"agent","scope":"operator.write"},{"name":"question.list","scope":"operator.read"},{"name":"question.resolve","scope":"operator.write"}]}}"#.utf8)))
+        self.historyMarker = historyMarker
+        grant = try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: Data(#"{"type":"hello-ok","protocol":4,"server":{"connId":"fake","version":"\#(version)"},"auth":{"role":"operator","scopes":["\#(scopes)"]},"features":{"methods":["agent","sessions.list","events.subscribe","chat.history","exec.approval.list","exec.approval.resolve","question.get","question.list","question.resolve","chat.abort","tasks.list","tasks.get"],"events":["sessions.changed","task","chat","exec.approval.requested","exec.approval.resolved","question.requested","question.resolved"],"methodDescriptors":[{"name":"agent","scope":"operator.write"},{"name":"question.get","scope":"operator.questions"},{"name":"question.list","scope":"operator.questions"},{"name":"question.resolve","scope":"operator.questions"}]}}"#.utf8)))
     }
 
     func subscribe(_ names: [String], buffer: Int) async throws -> AsyncThrowingStream<GatewayEvent, any Error> {
-        subscribed = true
+        subscribeCount += 1
+        subscribedNames = Set(names)
         return stream.stream
     }
     func chatHistory(session: String, previous: ChatHistorySnapshot?) async throws -> ChatHistory {
-        guard subscribed else { throw GatewayFailure.protocolViolation }
+        guard !subscribedNames.isEmpty else { throw GatewayFailure.protocolViolation }
         if holdHistory {
             holdHistory = false
             await withCheckedContinuation { continuation in
@@ -38,10 +43,10 @@ actor FakeConnection: OperatorConnection {
                 calls.continuation.yield("history-blocked")
             }
         }
-        return try ChatHistory(session: session, payload: .object(["entries": .array([.string(session)])]), requestedCursor: false)
+        return try ChatHistory(session: session, payload: .object(["entries": .array([.string(historyMarker ?? session)])]), requestedCursor: false)
     }
     func call(_ method: String, params: JSONValue?) async throws -> JSONValue? {
-        guard subscribed else { throw GatewayFailure.protocolViolation }
+        guard !subscribedNames.isEmpty else { throw GatewayFailure.protocolViolation }
         switch method {
         case "exec.approval.list":
             let snapshot = pending
@@ -66,7 +71,16 @@ actor FakeConnection: OperatorConnection {
         default: writes.append(method); return .object([:])
         }
     }
-    func close() { closed = true; stream.continuation.finish() }
+    func close() async {
+        stream.continuation.finish()
+        if let gate = closeGate {
+            calls.continuation.yield("closing")
+            for await _ in gate {}
+        }
+        closed = true
+    }
+    func holdClose(on gate: AsyncStream<Void>) { closeGate = gate }
+    func loseTransport() { stream.continuation.finish(throwing: GatewayFailure.transport) }
     func blockHistory() { holdHistory = true }
     func blockApprovals() { holdApprovals = true }
     func approvalsEntered() async {
@@ -85,6 +99,7 @@ actor FakeConnection: OperatorConnection {
     }
     func releaseHistory() { blockedHistory?.resume(); blockedHistory = nil }
     func push(_ name: String, _ payload: JSONValue, generation: UUID? = nil) {
+        guard subscribedNames.contains(name) else { return }
         stream.continuation.yield(GatewayEvent(generation: generation ?? self.generation,
                                              push: GatewayPush(name: name, payload: payload, sequence: nil, stateVersion: nil)))
     }
@@ -108,24 +123,54 @@ private actor FakeNode: NodeConnection {
     func close() { record.yield("closed node") }
 }
 
-@MainActor struct AppStoreTests {
-    private func makeStore(_ client: FakeConnection) async throws -> AppStore {
+private actor RetryDial {
+    let client: FakeConnection
+    private(set) var attempts = 0
+
+    init(_ client: FakeConnection) { self.client = client }
+
+    func connect() throws -> FakeConnection {
+        attempts += 1
+        if attempts <= 8 { throw GatewayFailure.transport }
+        if attempts == 9 { return client }
+        throw GatewayFailure.permissionDenied
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) @MainActor struct AppStoreTests {
+    private func makeProfile(_ port: Int = 8080) throws -> NativeProfile {
+        try NativeProfile(id: UUID(), transport: .local, endpoint: "ws://127.0.0.1:\(port)/ws", credentialRef: UUID())
+    }
+
+    private func makeApp(_ rows: [NativeProfile], delay: @escaping DaemonContext.Delay = { try await Task.sleep(for: $0) },
+                         connect: @escaping DaemonContext.Dial) async throws -> AppStore {
         let profiles = DaemonProfiles(store: NativeProfileStore()) { _ in MemoryDeviceVault() }
-        try await profiles.store.save(NativeProfile(id: UUID(), transport: .local, endpoint: "ws://127.0.0.1/ws", credentialRef: UUID()))
-        let store = AppStore(profiles: profiles) { _, _ in client }
-        store.start()
-        try await until { store.phase == .connected }
-        return store
+        for profile in rows { try await profiles.store.save(profile) }
+        let app = AppStore(profiles: profiles, delay: delay, connect: connect)
+        app.start()
+        try await until { app.profiles.count == rows.count }
+        #expect(app.contexts.isEmpty) // No saved selection in the fixture.
+        return app
+    }
+
+    private func makeStore(_ client: FakeConnection) async throws -> (AppStore, DaemonContext, WorkspaceState) {
+        let profile = try makeProfile()
+        let app = try await makeApp([profile]) { _ in client }
+        let context = try #require(app.activate(profile.id))
+        let window = WorkspaceState()
+        window.bind(context)
+        try await until { context.phase == .connected }
+        return (app, context, window)
     }
 
     @Test func selectionFencesLateHistoryAndChatGeneration() async throws {
         let client = try FakeConnection()
-        let store = try await makeStore(client)
+        let (app, _, window) = try await makeStore(client)
         await client.blockHistory()
-        store.select("old")
+        window.navigate(.init(session: "old"))
         #expect(await client.nextCall() == "history-blocked")
-        store.select("current")
-        try await until { store.history?.sessionKey == "current" }
+        window.navigate(.init(session: "current"))
+        try await until { window.history?.sessionKey == "current" }
         await client.releaseHistory()
         func chat(_ seq: Int64, _ state: String, _ text: String) -> JSONValue {
             .object(["runId": .string("run"), "sessionKey": .string("current"), "seq": .integer(seq),
@@ -133,16 +178,16 @@ private actor FakeNode: NodeConnection {
         }
         await client.push("chat", chat(10, "delta", "stale"), generation: UUID())
         await client.push("chat", chat(1, "delta", "provisional"))
-        try await until { store.previews["run"]?.text == "provisional" }
+        try await until { window.previews["run"]?.text == "provisional" }
         await client.push("chat", chat(2, "delta", ""))
-        try await until { store.previews["run"]?.text == "" }
+        try await until { window.previews["run"]?.text == "" }
         await client.push("chat", chat(3, "final", ""))
         await client.push("chat", chat(4, "delta", "late"))
-        try await until { store.previews["run"]?.terminal == true }
-        #expect(await store.shutdown().isEmpty)
+        try await until { window.previews["run"]?.terminal == true }
+        #expect(window.history?.sessionKey == "current")
+        #expect(window.previews["run"]?.text == "")
+        #expect(await app.shutdown().isEmpty)
         #expect(await client.closed)
-        #expect(store.history?.sessionKey == "current")
-        #expect(store.previews["run"]?.text == "")
         #expect(await client.writes.isEmpty)
     }
 
@@ -151,15 +196,15 @@ private actor FakeNode: NodeConnection {
                                       "expiresAtMs": .integer(nowMS() + 60_000),
                                       "command": .string("echo example"), "allowedDecisions": .array([.string("deny")])])
         let first = try FakeConnection(approvals: [row])
-        let before = try await makeStore(first)
+        let (beforeApp, before, beforeWindow) = try await makeStore(first)
         try await until { before.approvals.count == 1 }
-        let old = before.fence
-        _ = await before.shutdown()
+        let old = try #require(beforeWindow.fence)
+        _ = await beforeApp.shutdown()
         let second = try FakeConnection(approvals: [row, row])
-        let after = try await makeStore(second)
+        let (afterApp, after, afterWindow) = try await makeStore(second)
         try await until { after.approvals.count == 1 }
-        after.decide(try #require(after.approvals.first), decision: "deny", fence: old)
-        _ = await after.shutdown()
+        after.decide(try #require(after.approvals.first), decision: "deny", window: afterWindow, fence: old)
+        _ = await afterApp.shutdown()
         #expect(await first.writes.isEmpty)
         #expect(await second.writes.isEmpty)
     }
@@ -170,7 +215,7 @@ private actor FakeNode: NodeConnection {
                      "command": .string("echo example"), "allowedDecisions": .array([.string("deny")])])
         }
         let client = try FakeConnection(approvals: [row("same")])
-        let store = try await makeStore(client)
+        let (app, store, window) = try await makeStore(client)
         try await until { store.approvals.count == 1 }
         let oldRow = try #require(store.approvals.first)
         await client.blockApprovals()
@@ -190,19 +235,19 @@ private actor FakeNode: NodeConnection {
         try await until { store.questions.count == 1 }
         await client.releaseApprovals(with: [row("new")])
         try await until { store.approvals.map(\.id) == ["new"] }
-        store.decide(oldRow, decision: "deny", fence: store.fence)
-        store.select("test")
+        store.decide(oldRow, decision: "deny", window: window, fence: try #require(window.fence))
+        window.navigate(.init(session: "test"))
         try await until { store.questions.count == 1 }
-        store.answer(try #require(store.questions.first), answers: ["q1": ["Continue"]], fence: store.fence)
+        store.answer(try #require(store.questions.first), answers: ["q1": ["Continue"]], window: window, fence: try #require(window.fence))
         #expect(await client.nextCall() == "answer")
         try await until { !store.reading.contains(.questions) && store.questions.isEmpty && store.readErrors[.questions] == nil }
-        _ = await store.shutdown()
+        _ = await app.shutdown()
         #expect(await client.writes == ["question.resolve"])
     }
 
     @Test func quitDuringCaptureReportsCancelled() async throws {
         let client = try FakeConnection()
-        let store = try await makeStore(client)
+        let (app, store, _) = try await makeStore(client)
         let entered = AsyncStream<Void>.makeStream()
         let finished = AsyncStream<String>.makeStream()
         let node = try FakeNode(record: finished.continuation, operatorClient: client)
@@ -218,12 +263,150 @@ private actor FakeNode: NodeConnection {
         #expect(admitted)
         var ready = entered.stream.makeAsyncIterator()
         _ = await ready.next()
-        #expect(await store.shutdown().isEmpty)
+        #expect(await app.shutdown().isEmpty)
         var order = finished.stream.makeAsyncIterator()
         #expect(await order.next() == "adapter released")
         #expect(await order.next() == "cancelled fixture-node/capture")
         #expect(await order.next() == "closed node")
         #expect(await client.closed)
+    }
+
+    @Test func MultiDaemonLateReplyFence() async throws {
+        let a = try makeProfile(8080), b = try makeProfile(8081)
+        let first = try FakeConnection(historyMarker: "A"), second = try FakeConnection(historyMarker: "B")
+        let app = try await makeApp([a, b]) { $0.id == a.id ? first : second }
+        let one = try #require(app.activate(a.id))
+        let window = WorkspaceState(), sibling = WorkspaceState()
+        window.bind(one); sibling.bind(one)
+        try await until { one.phase == .connected }
+        await first.blockHistory()
+        window.navigate(.init(session: "shared-key"))
+        #expect(await first.nextCall() == "history-blocked")
+        let old = try #require(window.fence)
+        sibling.navigate(.init(session: "sibling"))
+        try await until { sibling.history?.sessionKey == "sibling" }
+        let two = try #require(app.activate(b.id))
+        window.bind(two)
+        window.navigate(.init(session: "shared-key"))
+        try await until { window.history?.sessionKey == "shared-key" }
+        #expect(window.fence != old)
+        #expect(!window.send("stale callback", fence: old))
+        #expect(!sibling.send("wrong window", fence: old))
+        #expect(one.phase == .connected && two.phase == .connected)
+        #expect(await !first.closed)
+        #expect(await !second.closed)
+        await first.releaseHistory()
+        _ = await one.stop().value  // The old read is drained before the assertion.
+        #expect(window.context === two && window.history?.sessionKey == "shared-key")
+        #expect(window.history?.messages == [.string("B")])
+        #expect(await first.writes.isEmpty)
+        #expect(await second.writes.isEmpty)
+        _ = await app.shutdown()
+    }
+
+    @Test func WindowCloseKeepsSubscriptions() async throws {
+        let client = try FakeConnection()
+        let (app, context, window) = try await makeStore(client)
+        let id = context.profile.id
+        let second = WorkspaceState()
+        second.bind(app.activate(id))
+        #expect(second.context === context)
+        window.close()
+        second.close()
+        #expect(await !client.closed)
+        let row: JSONValue = .object(["id": .string("background"), "status": .string("pending"),
+                                      "expiresAtMs": .integer(nowMS() + 60_000),
+                                      "command": .string("echo example"), "allowedDecisions": .array([.string("deny")])])
+        await client.releaseApprovals(with: [row])
+        await client.push("exec.approval.requested", .null)
+        try await until { context.approvals.first?.id == "background" }
+        let reopened = WorkspaceState()
+        reopened.bind(app.activate(id))
+        #expect(reopened.context === context)
+        #expect(await client.subscribeCount == 1)
+        _ = await app.shutdown()
+    }
+
+    @Test func QuitDrainsContexts() async throws {
+        let a = try makeProfile(8080), b = try makeProfile(8081)
+        let first = try FakeConnection(), second = try FakeConnection()
+        let app = try await makeApp([a, b]) { $0.id == a.id ? first : second }
+        let one = try #require(app.activate(a.id)), two = try #require(app.activate(b.id))
+        try await until { one.phase == .connected && two.phase == .connected }
+        let window = WorkspaceState()
+        window.bind(two)
+        await second.blockHistory()
+        window.navigate(.init(session: "pending"))
+        #expect(await second.nextCall() == "history-blocked")
+        let close = AsyncStream<Void>.makeStream()
+        await second.holdClose(on: close.stream)
+        var finished = false
+        let quit = Task {
+            let failures = await app.shutdown()
+            finished = true
+            return failures
+        }
+        #expect(await second.nextCall() == "closing")
+        #expect(one.phase == .quitting && two.phase == .quitting)
+        #expect(window.fence == nil)
+        #expect(app.activate(a.id) == nil)
+        #expect(!finished)
+        await second.releaseHistory()
+        close.continuation.finish()
+        #expect(await quit.value.isEmpty)
+        #expect(await first.closed)
+        #expect(await second.closed)
+        #expect(window.history == nil)
+        #expect(await first.writes.isEmpty)
+        #expect(await second.writes.isEmpty)
+    }
+
+    @Test func ReconnectResumesAfterNetworkEvent() async throws {
+        let client = try FakeConnection()
+        let profile = try makeProfile()
+        let delays = AsyncStream<(Duration, AsyncStream<Void>.Continuation)>.makeStream()
+        let dial = RetryDial(client)
+        let app = try await makeApp([profile], delay: { duration in
+            let gate = AsyncStream<Void>.makeStream()
+            delays.continuation.yield((duration, gate.continuation))
+            for await _ in gate.stream {}
+        }, connect: { _ in try await dial.connect() })
+        let context = try #require(app.activate(profile.id))
+        var next = delays.stream.makeAsyncIterator()
+        let expected: [Duration] = [.milliseconds(250), .milliseconds(500), .seconds(1), .seconds(2),
+                                    .seconds(4), .seconds(8), .seconds(8), .seconds(8)]
+        for (index, duration) in expected.enumerated() {
+            let wait = try #require(await next.next())
+            #expect(wait.0 == duration)
+            #expect(context.phase == .reconnecting)
+            if index == expected.count - 1 { app.networkChanged() } // Do not release the old timer.
+            else { wait.1.finish() }
+        }
+        try await until { context.phase == .connected }
+        #expect(await dial.attempts == 9)
+        await client.loseTransport()
+        let reset = try #require(await next.next())
+        #expect(reset.0 == .milliseconds(250))
+        reset.1.finish()
+        try await until { context.phase == .denied }
+        app.networkChanged()
+        _ = await app.shutdown()
+        #expect(await dial.attempts == 10)
+    }
+
+    @Test func generatedRoutesAndBuildGates() throws {
+        #expect(DesktopContract.Route.allCases.count == 9)
+        let current = try FakeConnection()
+        #expect(FeatureAvailability(.feature_history, grant: current.grant) == .available)
+        #expect(FeatureAvailability(.feature_task_edit, grant: current.grant) == .unsupported)
+        let newer = try FakeConnection(version: "v0.1.0-alpha.12+test")
+        let old = try FakeConnection(version: "0.1.0-alpha.9")
+        let unversioned = try FakeConnection(version: "dev")
+        let readOnly = try FakeConnection(scopes: "operator.read")
+        #expect(FeatureAvailability(.feature_history, grant: newer.grant) == .available)
+        #expect(FeatureAvailability(.feature_history, grant: old.grant) == .unsupported)
+        #expect(FeatureAvailability(.feature_history, grant: unversioned.grant) == .unsupported)
+        #expect(FeatureAvailability(.feature_legacy_composer, grant: readOnly.grant) == .denied)
     }
 
     private static func watch(_ check: @MainActor @Sendable () -> Bool) async {

@@ -51,7 +51,7 @@ struct PairingForm: View {
                 Text("Use only the bootstrap file for this daemon, or get a single-use setup code from an authorized operator. A loopback address alone does not prove trust.")
                     .foregroundStyle(.secondary)
             }
-            if let notice = store.notice { Text(notice) }
+            if let notice = store.pairingNotice { Text(notice) }
             if let id = store.pendingDevice {
                 Text("Ask an authorized operator to run the following command if this device is pending:")
                 Text("metiq devices approve \(id)").font(.system(.body, design: .monospaced)).textSelection(.enabled)
@@ -73,31 +73,31 @@ struct PairingForm: View {
             } message: {
                 Text("Pair with \(endpoint). Metiq requests permission to read and write sessions and to resolve approvals. The device key and issued token are stored in Keychain.")
             }
-            .onChange(of: store.profileID) { _, id in if existing == nil, id != nil { dismiss() } }
+            .onChange(of: store.profiles.count) { if existing == nil { dismiss() } }
             .onChange(of: store.phase) { _, phase in if existing != nil, phase == .connected { dismiss() } }
     }
 }
 
 struct Diagnostics: View {
-    let store: AppStore
+    let context: DaemonContext
+    let reconnect: () -> Void
+
     var body: some View {
         Form {
-            LabeledContent("Connection", value: store.phase.rawValue)
-            if let profile = store.profiles.first(where: { $0.id == store.profileID }) {
-                LabeledContent("Daemon", value: profile.endpoint)
-                Button("Reconnect") { store.activate(profile.id) }
-                    .disabled(store.phase == .loading || store.phase == .pairing || store.quitting)
-            }
-            if let grant = store.grant {
-                LabeledContent("Gateway Protocol", value: "4")
+            LabeledContent("Connection", value: context.phase.rawValue)
+            LabeledContent("Daemon", value: context.profile.endpoint)
+            Button("Reconnect", action: reconnect)
+                .disabled([.loading, .connected, .reconnecting, .quitting].contains(context.phase))
+            if let grant = context.grant {
+                LabeledContent("Gateway Protocol", value: String(DesktopContract.protocolVersion))
                 LabeledContent("Daemon Version", value: grant.serverVersion ?? "Not reported")
                 LabeledContent("Role", value: grant.role.rawValue)
                 LabeledContent("Granted Scopes", value: grant.scopes.joined(separator: ", "))
             }
-            if let notice = store.notice { Text(notice) }
-            ForEach([AppStore.Read.sessions, .history, .approvals, .questions], id: \.self) { read in
-                if let error = store.readErrors[read] { LabeledContent(String(describing: read).capitalized, value: error) }
+            ForEach([DaemonContext.Read.sessions, .approvals, .questions], id: \.self) { read in
+                if let error = context.readErrors[read] { LabeledContent(String(describing: read).capitalized, value: error) }
             }
+            SectionFeatures(route: .route_diagnostics, context: context)
         }.formStyle(.grouped)
     }
 }

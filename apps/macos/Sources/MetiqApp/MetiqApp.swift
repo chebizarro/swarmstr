@@ -30,7 +30,7 @@ import OSLog
             let profiles = try NativeProfileStore(directory: url)
             store = AppStore(profiles: DaemonProfiles(store: profiles) { profile in
                 KeychainDeviceVault(service: "org.metiq.desktop.operator.\(profile.credentialRef.uuidString)", profile: profile.id)
-            })
+            }, defaults: .standard, monitorNetwork: true)
         } catch { store = nil }
         super.init()
     }
@@ -62,7 +62,7 @@ struct DesktopApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        Window("Metiq", id: "main") {
+        WindowGroup("Metiq", id: "main") {
             if let store = delegate.store { MainWindow(store: store) }
             else { ContentUnavailableView("Cannot Open Profiles", systemImage: "folder.badge.questionmark") }
         }
@@ -70,18 +70,17 @@ struct DesktopApp: App {
         Settings {
             if let store = delegate.store { ProfileSettings(store: store).frame(width: 530) }
         }
-        Window("Metiq Diagnostics", id: "diagnostics") {
-            if let store = delegate.store { Diagnostics(store: store).frame(minWidth: 420, minHeight: 280) }
-        }
         #if METIQ_EXPERIMENTAL_RELAY_CHAT
         Window("Experimental Relay Chat", id: "relay-chat") {
             if let store = delegate.store { RelayChatWindow(identity: store.identity).id(store.profileID) }
         }
         #endif
         MenuBarExtra("Metiq", systemImage: "bubble.left.and.bubble.right") {
-            Text(delegate.store?.phase.rawValue ?? "Profiles Unavailable")
-            Button("Open Metiq") { activate("main") }
-            Button("Diagnostics…") { activate("diagnostics") }
+            if let store = delegate.store {
+                let connected = store.contexts.values.filter { $0.phase == .connected }.count
+                Text(store.contexts.count > 1 ? "\(connected) of \(store.contexts.count) daemons connected" : store.phase.rawValue)
+            } else { Text("Profiles Unavailable") }
+            Button("Open Workspace") { activate("main") }
 #if METIQ_EXPERIMENTAL_RELAY_CHAT
             Button("Experimental Relay Chat…") { activate("relay-chat") }
 #endif
