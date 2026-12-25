@@ -530,8 +530,11 @@ func bridgePost(ctx context.Context, client *http.Client, account bridgeAccount,
 		return nil, fmt.Errorf("Baileys bridge: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, sdk.ErrChannelAuthentication
+	classify := func(err error) error {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("%w: %w", err, sdk.ErrChannelAuthentication)
+		}
+		return err
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10+1))
 	if len(body) > 64<<10 {
@@ -547,7 +550,7 @@ func bridgePost(ctx context.Context, client *http.Client, account bridgeAccount,
 	}
 	if len(strings.TrimSpace(string(body))) > 0 {
 		if err := json.Unmarshal(body, &envelope); err != nil {
-			return nil, fmt.Errorf("Baileys bridge HTTP %d: invalid response: %w", resp.StatusCode, err)
+			return nil, classify(fmt.Errorf("Baileys bridge HTTP %d: invalid response: %w", resp.StatusCode, err))
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !envelope.OK {
@@ -555,7 +558,7 @@ func bridgePost(ctx context.Context, client *http.Client, account bridgeAccount,
 		if message == "" {
 			message = http.StatusText(resp.StatusCode)
 		}
-		return nil, fmt.Errorf("Baileys bridge HTTP %d %s: %s", resp.StatusCode, envelope.Error.Code, message)
+		return nil, classify(fmt.Errorf("Baileys bridge HTTP %d %s: %s", resp.StatusCode, envelope.Error.Code, message))
 	}
 	if envelope.Result == nil {
 		envelope.Result = map[string]any{}
