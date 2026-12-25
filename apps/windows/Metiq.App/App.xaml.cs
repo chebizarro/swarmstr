@@ -201,6 +201,7 @@ internal sealed partial class Shell
     private readonly NavigationView navigation = new() { IsSettingsVisible = false, PaneTitle = "Workspace" };
     private readonly ComboBox picker = new() { Header = "Daemon profile", DisplayMemberPath = nameof(NativeProfile.Endpoint), MaxWidth = 340 };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly PendingEditsView pendingEdits = new();
     private readonly TextBlock heading = new() { FontSize = 22 };
     private readonly ContentControl management = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private ManagementPage? managementPage;
@@ -459,7 +460,7 @@ internal sealed partial class Shell
         changesTab.Content = changesPanel;
         chatTabs.Items.Add(conversationTab);
         chatTabs.SelectionChanged += (_, _) => LoadSessionChanges();
-        foreach (var control in new UIElement[] { toolbar, picker, status, heading, detail, tenancyHost, management, inboxHost, sessions, chatTabs, connections.View, storageSettings })
+        foreach (var control in new UIElement[] { toolbar, picker, status, pendingEdits.Content, heading, detail, tenancyHost, management, inboxHost, sessions, chatTabs, connections.View, storageSettings })
             panel.Children.Add(control);
         navigation.Content = new ScrollViewer { Content = panel };
         foreach (var id in WorkspaceState.RouteIds)
@@ -685,6 +686,7 @@ internal sealed partial class Shell
                 Go(new(Route.Overview));
             }
         }
+        pendingEdits.Update(context);
         status.Text = presentationError ?? context?.Status ?? "No active daemon. Select a profile or pair a daemon.";
         var route = workspace.Destination.Section;
         heading.Text = route.ToString();
@@ -1054,6 +1056,7 @@ internal sealed partial class Shell
         stopping = true;
         ClearLink();
         entryDialog?.Hide();
+        pendingEdits.Dispose();
         pairDialog?.Hide();
         outboxDialog?.Hide();
         inbox?.Dispose();

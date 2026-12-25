@@ -21,7 +21,9 @@ internal sealed class TasksPage : IDisposable
     private string? selected;
     private string plan = "", board = "", subagentParent = "";
     private bool busy, dirty, disposed;
-    private long lastRevision = -1;
+    private long lastRevision = -1, pendingRevision = -1;
+    private IReadOnlyList<DesktopPendingEdits.Edit> pending = [];
+    private HashSet<string> savedAgents = [];
     private int selectionEpoch;
     private ContentDialog? dialog;
     internal StackPanel Content { get; } = new() { Spacing = 8 };
@@ -30,7 +32,7 @@ internal sealed class TasksPage : IDisposable
     {
         this.context = context;
         this.order = order;
-        owner = context.Connection;
+        owner = context.Status == "ready" ? context.Connection : null;
         generation = context.Generation;
         cancel = lifetime.Token;
         tab.SelectedIndex = 0;
@@ -67,13 +69,16 @@ internal sealed class TasksPage : IDisposable
         }
     }
 
-    internal bool Matches(DaemonContext value) => !disposed && value == context && owner == value.Connection && generation == value.Generation;
+    internal bool Matches(DaemonContext value) => !disposed && value == context && owner == (value.Status == "ready" ? value.Connection : null) && generation == value.Generation;
     private bool Current => !disposed && owner is not null && Matches(context) && context.Status == "ready";
+    private bool Offline => !disposed && Matches(context) && owner is null && context.Storage?.PendingDevice is not null;
+    private bool Active => Current || Offline;
     internal void Update()
     {
-        if (lastRevision == context.TasksRevision && !(owner is not null && context.Status == "ready" && lastRevision == -1)) return;
-        if (!Current) { status.Text = "Connect to a daemon to view tasks."; return; }
+        if (!Active) { status.Text = "Connect to a daemon to edit tasks. No offline editor is available."; return; }
+        if (lastRevision == context.TasksRevision && pendingRevision == context.PendingEditRevision) return;
         lastRevision = context.TasksRevision;
+        pendingRevision = context.PendingEditRevision;
         Invalidate();
     }
     public void Dispose() { disposed = true; lifetime.Cancel(); dialog?.Hide(); lifetime.Dispose(); }
@@ -92,14 +97,14 @@ internal sealed class TasksPage : IDisposable
         document.At(field) is { ValueKind: JsonValueKind.Array } values ? values.EnumerateArray().ToArray() : [];
     private void Invalidate()
     {
-        if (!Current) return;
+        if (!Active) return;
         dirty = true;
         if (!busy) _ = Run(async () => { dirty = false; await Load(); });
     }
 
     private async Task Run(Func<Task> action)
     {
-        if (!Current || busy) return;
+        if (!Active || busy) return;
         busy = true;
         rows.IsHitTestVisible = false;
         status.Text = "";
@@ -119,11 +124,28 @@ internal sealed class TasksPage : IDisposable
     private async Task Load()
     {
         var epoch = selectionEpoch;
-        bool StillSelected() => Current && epoch == selectionEpoch;
+        bool StillSelected() => Active && epoch == selectionEpoch;
+        var storage = context.Storage;
+        pending = storage?.PendingDevice is { } device ? await storage.UsePendingEditsAsync(device,
+            edits => edits.List().Where(row => row.State != "applied").ToArray()) : [];
+        if (!StillSelected()) return;
         var result = new StackPanel { Spacing = 8 };
         switch (tab.SelectedIndex)
         {
             case 0:
+                if (Offline)
+                {
+                    var cachedTasks = await storage!.ReadEditorSnapshotAsync(DesktopSnapshotKind.Tasks);
+                    var agents = await storage.ReadEditorSnapshotAsync(DesktopSnapshotKind.Agents);
+                    if (!StillSelected()) return;
+                    savedAgents = agents.ValueKind == JsonValueKind.Array ? agents.EnumerateArray().Select(a => a.GetString() ?? "").ToHashSet() : [];
+                    inventory = Items(cachedTasks, "tasks").ToDictionary(row => row.Text("task_id")!);
+                    order.Reconcile(inventory.Keys);
+                    result.Children.Add(Label("Saved Tasks / Offline"));
+                    RenderOrder(result);
+                    if (selected is { } cached && inventory.TryGetValue(cached, out var task)) Detail(result, task, default, cached);
+                    break;
+                }
                 if (Allows(TasksContract.Actions, "tasks.create")) result.Children.Add(Button("New task…", () => _ = Edit(default)));
                 if (Allows(TasksContract.Read, "tasks.list"))
                 {
@@ -131,6 +153,20 @@ internal sealed class TasksPage : IDisposable
                     if (!StillSelected()) return;
                     inventory = Items(document,"tasks").Where(row => row.Text("task_id") is { Length: > 0 })
                         .DistinctBy(row => row.Text("task_id")).ToDictionary(row => row.Text("task_id")!);
+                    if (storage?.Enabled == true && owner?.PairedDeviceId is { } paired)
+                    {
+                        var allowedFields = new HashSet<string>(["task_id", "title", "instructions", "revision", "status", "current_run_id", "assigned_agent", "dependencies"]);
+                        await storage.SaveProjectionAsync(paired, DesktopSnapshotKind.Tasks, "", JsonSerializer.SerializeToElement(new {
+                            tasks = inventory.Values.Take(500).Select(task => task.EnumerateObject().Where(field => allowedFields.Contains(field.Name)).ToDictionary(field => field.Name, field => field.Value)).ToArray()
+                        }), cancel);
+                        if (owner.Allows("agents.list"))
+                        {
+                            var agents = await owner.CallAsync("agents.list", new { }, cancel);
+                            await storage.SaveProjectionAsync(paired, DesktopSnapshotKind.Agents, "", JsonSerializer.SerializeToElement(
+                                Items(agents, "agents").Select(row => row.Text("agent_id")).OfType<string>().Distinct().ToArray()), cancel);
+                        }
+                        if (!StillSelected()) return;
+                    }
                     order.Reconcile(inventory.Keys);
                     var list = new StackPanel { Spacing = 4 };
                     RenderOrder(list);
@@ -259,8 +295,22 @@ internal sealed class TasksPage : IDisposable
     private void Detail(StackPanel result, JsonElement task, JsonElement detail, string id)
     {
         var state = task.Text("status") ?? "";
-        result.Children.Add(Label($"{task.Text("title")} · {state}\n{task.Text("instructions")}"));
-        result.Children.Add(Label("Agent: " + (task.Text("assigned_agent") ?? "Unassigned")));
+        var draft = pending.FirstOrDefault(row => row.Target.TaskId == id);
+        result.Children.Add(Label($"{task.Text("title")} · {state}"));
+        PendingField("title");
+        result.Children.Add(Label(task.Text("instructions") ?? ""));
+        PendingField("instructions");
+        void PendingField(string field)
+        {
+            if (draft is null || !DesktopPendingEdits.Assignments(draft).TryGetValue(field, out var value)) return;
+            result.Children.Add(Label($"Pending {field}: {value}"));
+            if (draft.State != "submitting") result.Children.Add(Button($"Discard Pending {field}", () => _ = Run(async () => {
+                await PendingEditsView.Revise(context, draft, DesktopPendingEdits.Assignments(draft).Keys.Where(key => key != field).ToHashSet());
+                await Load();
+            })));
+        }
+        var agent = task.Text("assigned_agent");
+        result.Children.Add(Label("Agent: " + (agent ?? "Unassigned") + (Offline && agent is not null && !savedAgents.Contains(agent) ? " (not in saved catalog)" : "")));
         result.Children.Add(Label("Dependencies: " + string.Join(", ", Items(task, "dependencies").Select(d => d.GetString()))));
         result.Children.Add(Label("Authority: " + (task.At("authority").Text("autonomy_mode") ?? "Not specified")));
         foreach (var run in Items(detail, "runs")) result.Children.Add(Label($"{run.Text("run_id")} · {run.Text("status")}"));
@@ -270,7 +320,7 @@ internal sealed class TasksPage : IDisposable
             result.Children.Add(Button("View board", () => { board = session; tab.SelectedIndex = 3; }));
         if (task.Text("session_id") is { Length: > 0 } parent && Allows(TasksContract.Subagents, "subagents.list"))
             result.Children.Add(Button("View subagents", () => { subagentParent = parent; tab.SelectedIndex = 2; }));
-        if ((state is "pending" or "planned" or "ready" or "blocked") && string.IsNullOrEmpty(task.Text("current_run_id")) && Allows(TasksContract.Edit, "tasks.update"))
+        if ((state is "pending" or "planned" or "ready" or "blocked") && string.IsNullOrEmpty(task.Text("current_run_id")) && (Offline || Allows(TasksContract.Edit, "tasks.update")))
             result.Children.Add(Button("Edit task…", () => _ = Edit(task)));
         if ((state is "pending" or "planned" or "ready" or "blocked" or "failed") && Allows(TasksContract.Actions, "tasks.resume"))
             result.Children.Add(Button("Resume task", () => Mutate(TasksContract.Actions, "tasks.resume", new { task_id = id })));
@@ -309,11 +359,11 @@ internal sealed class TasksPage : IDisposable
 
     private async Task<bool> Confirm(ContentDialog prompt)
     {
-        if (!Current || dialog is not null || Content.XamlRoot is null) return false;
+        if (!Active || dialog is not null || Content.XamlRoot is null) return false;
         var epoch = selectionEpoch;
         dialog = prompt;
         prompt.XamlRoot = Content.XamlRoot;
-        try { return await prompt.ShowAsync() == ContentDialogResult.Primary && Current && epoch == selectionEpoch; }
+        try { return await prompt.ShowAsync() == ContentDialogResult.Primary && Active && epoch == selectionEpoch; }
         finally { dialog = null; }
     }
 
@@ -334,9 +384,9 @@ internal sealed class TasksPage : IDisposable
         if (create) Mutate(TasksContract.Actions, "tasks.create", new { task = new { title = title.Text, instructions = instructions.Text } });
         else await Run(async () => {
             var state = await TasksContract.Save(context, owner!, snapshot, title.Text, instructions.Text, cancel);
-            if (!Current) return;
-            if (state != "applied") status.Text = $"Task edit: {state}.";
+            if (!Active) return;
             await Load();
+            if (state == "pending") status.Text = "Task edit saved for review. Nothing was submitted.";
         });
     }
 

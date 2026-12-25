@@ -118,6 +118,15 @@ public sealed class DesktopStorageLifecycle
         return Snapshot(device, DesktopSnapshotKind.History, session);
     });
 
+    internal string? PendingDevice => Enabled ? metadata.Device : null;
+
+    internal Task<JsonElement> ReadEditorSnapshotAsync(DesktopSnapshotKind kind) => Run(() =>
+    {
+        if (!Enabled || metadata.Device is not { } device) return default;
+        _ = OpenStore(device, authenticated: false);
+        return Snapshot(device, kind, "").At("projection");
+    });
+
     private JsonElement Snapshot(string device, DesktopSnapshotKind kind, string lookup)
     {
         var body = store!.Snapshot(Bind(device), kind, lookup, false, true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -166,14 +175,25 @@ public sealed class DesktopStorageLifecycle
         DesktopPendingEdits.Target target, long now, CancellationToken cancel) =>
         UsePendingRPCAsync(owner, (edits, rpc) => edits.Reconcile(target, now, rpc), cancel);
 
-    private Task<DesktopPendingEdits.Outcome> UsePendingRPCAsync(IOperatorConnection owner,
-        Func<DesktopPendingEdits, DesktopPendingEdits.Rpc, DesktopPendingEdits.Outcome> action, CancellationToken cancel) => Run(() =>
+    internal Task<IReadOnlyList<DesktopPendingEdits.Edit>> ReviewPendingEditsAsync(IOperatorConnection owner, CancellationToken cancel) =>
+        UsePendingRPCAsync(owner, (edits, rpc) => edits.ReviewOnConnect(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), rpc), cancel);
+
+    private Task<T> UsePendingRPCAsync<T>(IOperatorConnection owner,
+        Func<DesktopPendingEdits, DesktopPendingEdits.Rpc, T> action, CancellationToken cancel) => Run(() =>
     {
         cancel.ThrowIfCancellationRequested();
         if (owner.PairedDeviceId is not { } device || metadata.Device != device || owner.Completion.IsCompleted)
             throw new InvalidOperationException("No current authenticated cache binding.");
         return action(new DesktopPendingEdits(OpenStore(device, authenticated: false), Bind(device)),
-            (method, parameters) => owner.CallAsync(method, parameters, cancel).GetAwaiter().GetResult());
+            (method, parameters) => (method switch
+            {
+                "config.desktopSchema" => SettingsContract.CallAsync(owner, SettingsOperation.Schema, parameters, cancel),
+                "config.desktopGet" => SettingsContract.CallAsync(owner, SettingsOperation.Read, parameters, cancel),
+                "config.desktopPatch" => SettingsContract.CallAsync(owner, SettingsOperation.Patch, parameters, cancel),
+                "tasks.get" => TasksContract.Call(owner, TasksContract.Read, method, parameters, cancel),
+                "tasks.update" => TasksContract.Call(owner, TasksContract.Edit, method, parameters, cancel),
+                _ => throw new GatewayException("unsupported")
+            }).GetAwaiter().GetResult());
     });
 
     private IReadOnlyList<OutboxItem> Rows(DesktopCacheBinding binding) => store!.OutboxRows(binding).Select(row =>

@@ -80,6 +80,12 @@ internal sealed class DesktopPendingEdits(DesktopStore store, DesktopCacheBindin
         return store.PendingEditTransaction(binding, (db, tx) =>
         {
             var previous = Read(db, tx, target);
+            if (previous?.State == "applied")
+            {
+                using var delete = Command(db, tx, "DELETE FROM pending_edit WHERE row_id=$id", ("$id", previous.Id));
+                delete.ExecuteNonQuery();
+                previous = null;
+            }
             if (previous is not null && (previous.State != "draft" || !JsonElement.DeepEquals(previous.Body.At(target.BaseKey), @base)))
                 throw StaleDraft();
             var merged = previous is null ? new Dictionary<string, JsonElement>(StringComparer.Ordinal) : Assignments(previous);
@@ -106,6 +112,67 @@ internal sealed class DesktopPendingEdits(DesktopStore store, DesktopCacheBindin
             return new Edit(id, target, encoded, "draft", null);
         });
     }
+
+    internal static (JsonElement Base, JsonElement Current) Current(Target target, Rpc rpc)
+    {
+        var result = target.TaskId is null ? rpc("config.desktopGet", Empty) : rpc("tasks.get", new { task_id = target.TaskId }).At("task");
+        if (target.TaskId is not null && result.String("task_id") != target.TaskId) throw new GatewayException("protocol");
+        return target.TaskId is null ? (result.GetProperty("baseHash"), result.GetProperty("values")) : (result.GetProperty("revision"), result);
+    }
+
+    internal IReadOnlyList<Edit> ReviewOnConnect(long now, Rpc rpc)
+    {
+        foreach (var row in List())
+        {
+            try
+            {
+                if (row.State == "submitting") Reconcile(row.Target, now, rpc);
+                else if (row.State == "draft")
+                {
+                    if (row.Target.TaskId is null && InvalidFields(Assignments(row), rpc("config.desktopSchema", Empty)) is { Length: > 0 } invalid)
+                    {
+                        store.PendingEditTransaction(binding, (db, tx) => {
+                            Transition(db, tx, row, "draft", "failed", now, "schema_changed", SchemaFailureBody(row, invalid));
+                            return true;
+                        });
+                        continue;
+                    }
+                    if (!JsonElement.DeepEquals(row.Body.At(row.Target.BaseKey), Current(row.Target, rpc).Base))
+                        store.PendingEditTransaction(binding, (db, tx) => {
+                            Transition(db, tx, row, "draft", "conflict", now);
+                            return true;
+                        });
+                }
+            }
+            catch (GatewayException) { /* Preserve unreviewable drafts without submitting. */ }
+        }
+        return List().Where(row => row.State != "applied").ToArray();
+    }
+
+    internal void Revise(Edit reviewed, HashSet<string> keep, long now, JsonElement freshBase = default, JsonElement current = default) =>
+        store.PendingEditTransaction(binding, (db, tx) =>
+        {
+            var row = Read(db, tx, reviewed.Target);
+            if (row is null || row.Id != reviewed.Id || row.State != reviewed.State || row.State == "submitting" ||
+                !JsonElement.DeepEquals(row.Body, reviewed.Body)) throw StaleDraft();
+            var changes = Assignments(row).Where(pair => keep.Contains(pair.Key)).ToDictionary();
+            if (changes.Count == 0)
+            {
+                using var delete = Command(db, tx, "DELETE FROM pending_edit WHERE row_id=$id", ("$id", row.Id));
+                delete.ExecuteNonQuery();
+            }
+            else
+            {
+                var body = Object(row.Body).ToDictionary(pair => pair.Key, pair => (object)pair.Value);
+                body["changes"] = WireChanges(row.Target, changes);
+                var originals = Object(freshBase.ValueKind == JsonValueKind.Undefined ? row.Body.At("originals") : current);
+                body["originals"] = originals.Where(pair => changes.ContainsKey(pair.Key)).ToDictionary();
+                var rebase = freshBase.ValueKind != JsonValueKind.Undefined;
+                if (rebase) { body[row.Target.BaseKey] = freshBase; body.Remove("invalid_fields"); }
+                Transition(db, tx, row, row.State, rebase ? "draft" : row.State, now, rebase ? null : row.FailureCode, JsonSerializer.Serialize(body));
+            }
+            return true;
+        });
 
     internal void Discard(string id) => store.PendingEditTransaction(binding, (db, tx) =>
     {
@@ -187,14 +254,16 @@ internal sealed class DesktopPendingEdits(DesktopStore store, DesktopCacheBindin
         return Finish(edit, matches ? "applied" : "conflict", now);
     }
 
-    private Outcome SchemaFailed(Edit edit, string[] invalid, long now)
+    private Outcome SchemaFailed(Edit edit, string[] invalid, long now) =>
+        Finish(edit, "failed", now, "schema_changed", SchemaFailureBody(edit, invalid));
+
+    private static string SchemaFailureBody(Edit edit, string[] invalid)
     {
         var original = Object(edit.Body.At("originals"));
         var changes = Assignments(edit);
         foreach (var field in invalid) { original.Remove(field); changes.Remove(field); }
-        var body = JsonSerializer.Serialize(new { baseHash = edit.Body.At("baseHash"), originals = original,
+        return JsonSerializer.Serialize(new { baseHash = edit.Body.At("baseHash"), originals = original,
             changes = WireChanges(edit.Target, changes), invalid_fields = invalid });
-        return Finish(edit, "failed", now, "schema_changed", body);
     }
 
     private Outcome Finish(Edit edit, string state, long now, string? code = null, string? body = null) =>
@@ -216,7 +285,7 @@ internal sealed class DesktopPendingEdits(DesktopStore store, DesktopCacheBindin
 
     private static Dictionary<string, JsonElement> Object(JsonElement obj) => obj.ValueKind == JsonValueKind.Object
         ? obj.EnumerateObject().ToDictionary(prop => prop.Name, prop => prop.Value, StringComparer.Ordinal) : throw InvalidEdit();
-    private static Dictionary<string, JsonElement> Assignments(Edit edit) => edit.Target.TaskId is null
+    internal static Dictionary<string, JsonElement> Assignments(Edit edit) => edit.Target.TaskId is null
         ? edit.Body.At("changes").EnumerateArray().ToDictionary(item => item.String("path")!, item => item.At("value"), StringComparer.Ordinal)
         : Object(edit.Body.At("changes"));
     private static object WireChanges(Target target, Dictionary<string, JsonElement> changes) => target.TaskId is null

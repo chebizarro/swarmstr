@@ -20,10 +20,12 @@ internal static class TasksContract
     internal static Task<JsonElement> Call(IOperatorConnection owner, string feature, string method, object args, CancellationToken cancel) =>
         Capabilities.CallAsync(owner, DesktopContract.Features[feature], method, args, cancel);
 
-    internal static async Task<string> Save(DaemonContext context, IOperatorConnection owner, JsonElement snapshot,
+    internal static async Task<string> Save(DaemonContext context, IOperatorConnection? owner, JsonElement snapshot,
         string title, string instructions, CancellationToken cancel)
     {
-        if (context.Connection != owner || context.Status != "ready" || !Allows(owner, Edit, "tasks.update"))
+        var online = context.Status == "ready";
+        if (online ? (owner is null || context.Connection != owner || !Allows(owner, Edit, "tasks.update")) :
+            context.Storage?.PendingDevice is null)
             throw new GatewayException("denied");
         var id = snapshot.String("task_id") ?? throw new GatewayException("protocol");
         var revision = snapshot.GetProperty("revision");
@@ -33,18 +35,20 @@ internal static class TasksContract
         if (changes.Count == 0) return "applied";
         if (context.Storage is not { Enabled: true } storage)
         {
-            await Call(owner, Edit, "tasks.update", new { task_id = id, expected_revision = revision, changes }, cancel);
+            await Call(owner!, Edit, "tasks.update", new { task_id = id, expected_revision = revision, changes }, cancel);
             return "applied";
         }
-        if (owner.PairedDeviceId is null) throw new GatewayException("closed");
+        var device = online ? owner?.PairedDeviceId : storage.PendingDevice;
+        if (device is null) throw new GatewayException("closed");
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var payload = JsonSerializer.SerializeToElement(changes);
-        var edit = await storage.StageTaskEditAsync(owner, edits =>
-            edits.Save(new(id), revision, JsonSerializer.SerializeToElement(
-                changes.Keys.ToDictionary(key => key, key => snapshot.TryGetProperty(key, out var value) ? value : JsonSerializer.SerializeToElement<object?>(null))), payload, now));
-        cancel.ThrowIfCancellationRequested();
-        if (context.Connection != owner || !Allows(owner, Edit, "tasks.update")) throw new GatewayException("closed");
-        return (await storage.SubmitPendingEditAsync(owner, edit, now, cancel)).State;
+        await storage.UsePendingEditsAsync(device, edits => {
+            cancel.ThrowIfCancellationRequested();
+            return edits.Save(new(id), revision, JsonSerializer.SerializeToElement(
+                changes.Keys.ToDictionary(key => key, key => snapshot.TryGetProperty(key, out var value) ? value : JsonSerializer.SerializeToElement<object?>(null))), payload, now);
+        });
+        context.PendingEditsChanged();
+        return "pending";
     }
 }
 

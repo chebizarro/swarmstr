@@ -30,7 +30,12 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
     private ContentDialog? dialog;
     private readonly StackPanel panel = new() { Spacing = 12 };
     internal ScrollViewer Content => new() { Content = panel, MaxHeight = 620 };
-    private bool Current => !disposed && connection != null && Matches(owner);
+    private bool Offline => connection is null && owner?.Storage?.Enabled == true;
+    private bool Current => !disposed && Matches(owner) && (connection != null || Offline);
+    private bool CanEdit => Offline || Allows(SettingsOperation.Patch);
+    private JsonElement cachedSchema;
+    private DesktopPendingEdits.Edit? pending;
+    private long pendingRevision = -1;
     internal bool Matches(DaemonContext? context) => context == owner && generation == (context?.Generation ?? 0) &&
         connection == (context?.Status == "ready" ? context.Connection : null);
     private bool Allows(SettingsOperation op) => SettingsContract.Availability(connection, op) == ManagementAvailability.Available;
@@ -45,7 +50,7 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
     internal void Start()
     {
         panel.Children.Add(status);
-        if (!Allows(SettingsOperation.Read))
+        if (!Offline && !Allows(SettingsOperation.Read))
         {
             status.Text = connection == null ? "Connect to a daemon to edit settings." :
                 SettingsContract.Availability(connection, SettingsOperation.Read) == ManagementAvailability.Denied ?
@@ -54,7 +59,8 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
         }
         panel.Children.Add(Button("Refresh", () => Run(LoadAsync)));
         foreach (var element in new UIElement[] { fields, merge, save, secrets, restart }) panel.Children.Add(element);
-        save.Visibility = Allows(SettingsOperation.Patch) ? Visibility.Visible : Visibility.Collapsed;
+        save.Visibility = CanEdit ? Visibility.Visible : Visibility.Collapsed;
+        if (owner?.Storage?.Enabled == true) save.Content = "Save Pending Settings";
         save.Click += (_, _) => Run(SaveAsync);
         restart.Click += (_, _) => Run(RestartAsync);
         Run(LoadAsync);
@@ -62,7 +68,7 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
 
     internal void Update()
     {
-        if (Current && !busy && Allows(SettingsOperation.Read) && revision != owner!.ConfigRevision) Run(LoadAsync);
+        if (Current && !busy && (pendingRevision != owner!.PendingEditRevision || revision != owner.ConfigRevision)) Run(LoadAsync);
         Buttons();
     }
 
@@ -77,7 +83,7 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
             await operation();
             while (Current && revision != owner!.ConfigRevision) await LoadAsync();
         }
-        catch (Exception error) when (error is GatewayException or InvalidOperationException or JsonException or OperationCanceledException or IOException or KeyNotFoundException or FormatException)
+        catch (Exception error) when (error is GatewayException or InvalidOperationException or JsonException or OperationCanceledException or IOException or KeyNotFoundException or FormatException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
         {
             if (Current) status.Text = ErrorText(error);
         }
@@ -89,7 +95,7 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
 
     private async Task<JsonElement> Call(SettingsOperation op, object? args = null)
     {
-        if (!Current) throw new GatewayException("closed");
+        if (!Current || connection is null) throw new GatewayException("closed");
         var reply = await SettingsContract.CallAsync(connection!, op, args ?? new { }, lifetime.Token);
         if (!Current) throw new GatewayException("closed");
         return reply;
@@ -98,8 +104,32 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
     private async Task LoadAsync()
     {
         var observed = owner!.ConfigRevision;
-        schema = SettingsSnapshot.Schema(await Call(SettingsOperation.Schema));
-        var snapshot = SettingsSnapshot.Read(await Call(SettingsOperation.Read), schema);
+        var storage = owner.Storage;
+        var rawSchema = Offline ? await storage!.ReadEditorSnapshotAsync(DesktopSnapshotKind.ConfigSchema) : await Call(SettingsOperation.Schema);
+        var rawValues = Offline ? await storage!.ReadEditorSnapshotAsync(DesktopSnapshotKind.Config) : await Call(SettingsOperation.Read);
+        revision = observed;
+        pendingRevision = owner.PendingEditRevision;
+        if (!Current) return;
+        if (rawSchema.ValueKind == JsonValueKind.Undefined || rawValues.ValueKind == JsonValueKind.Undefined)
+        {
+            status.Text = "Connect to a daemon to load settings for offline editing.";
+            return;
+        }
+        schema = SettingsSnapshot.Schema(rawSchema);
+        var snapshot = SettingsSnapshot.Read(rawValues, schema);
+        var paths = schema.Where(field => !field.Sensitive).Select(field => field.Path).ToHashSet();
+        cachedSchema = JsonSerializer.SerializeToElement(new { schemaVersion = 1, fields = rawSchema.GetProperty("fields").EnumerateArray()
+            .Where(field => paths.Contains(field.String("path") ?? "")).ToArray() });
+        if (storage?.Enabled == true && connection?.PairedDeviceId is { } device)
+        {
+            await storage.SaveProjectionAsync(device, DesktopSnapshotKind.ConfigSchema, "", cachedSchema, lifetime.Token);
+            await storage.SaveProjectionAsync(device, DesktopSnapshotKind.Config, "", JsonSerializer.SerializeToElement(new {
+                baseHash = snapshot.Hash, values = snapshot.Values.Where(pair => paths.Contains(pair.Key)).ToDictionary()
+            }), lifetime.Token);
+        }
+        pending = storage?.PendingDevice is { } cachedDevice ? await storage.UsePendingEditsAsync(cachedDevice, edits =>
+            edits.List().FirstOrDefault(row => row.Target == DesktopPendingEdits.Target.Config && row.State != "applied")) : null;
+        if (!Current) return;
         var safe = schema.Where(f => f.Editable && !f.Sensitive).Select(f => f.Path).ToHashSet();
         var removed = draft.Changes.Keys.Where(path => !safe.Contains(path)).ToArray();
         foreach (var path in removed) draft.Changes.Remove(path);
@@ -112,7 +142,7 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
             catch (GatewayException error) { if (Current) { credentialsLoaded = false; status.Text = ErrorText(error); } return; }
         }
         status.Text = removed.Length > 0 ? "Some fields are no longer editable. Those changes were removed." :
-            schema.Length == 0 ? "No settings available." : "";
+            schema.Length == 0 ? "No settings available." : Offline ? "Saved Settings / Offline. Edits are held for review." : "";
     }
 
     private static string Display(JsonElement value) => value.ValueKind switch
@@ -132,7 +162,7 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
             {
                 var value = draft.Value(f.Path);
                 UIElement control;
-                if (f.Sensitive || !f.Editable || !Allows(SettingsOperation.Patch))
+                if (f.Sensitive || !f.Editable || !CanEdit)
                     control = Text($"{f.Label}: {(f.Sensitive ? value.ValueKind == JsonValueKind.True ? "Configured" : "Not configured" : Display(value))}");
                 else if (f.Type == "bool")
                 {
@@ -165,7 +195,15 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
                 }
                 else control = Text($"{f.Label}: Unsupported field type");
                 fields.Children.Add(control);
-                if (f.Nullable && f.Editable && !f.Sensitive && Allows(SettingsOperation.Patch))
+                if (!f.Sensitive && pending is { } row && DesktopPendingEdits.Assignments(row).TryGetValue(f.Path, out var assignment))
+                {
+                    fields.Children.Add(Text($"Pending {f.Label}: {Display(assignment)}"));
+                    if (row.State != "submitting") fields.Children.Add(Button($"Discard Pending {f.Label}", () => Run(async () => {
+                        await PendingEditsView.Revise(owner!, row, DesktopPendingEdits.Assignments(row).Keys.Where(path => path != f.Path).ToHashSet());
+                        await LoadAsync();
+                    })));
+                }
+                if (f.Nullable && f.Editable && !f.Sensitive && CanEdit)
                     fields.Children.Add(Button($"Unset {f.Label}", () => { Set(JsonSerializer.SerializeToElement<object?>(null)); RenderFields(); }));
                 void Set(JsonElement next) { malformed.Remove(f.Path); draft.Set(f.Path, next); Buttons(); }
             }
@@ -211,6 +249,18 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
     private async Task SaveAsync()
     {
         if (draft.Base is not { } basis || draft.Stale || revision != owner!.ConfigRevision || malformed.Count != 0) return;
+        if (owner.Storage is { Enabled: true } storage)
+        {
+            var device = storage.PendingDevice ?? throw new GatewayException("closed");
+            await storage.UsePendingEditsAsync(device, edits => edits.Save(DesktopPendingEdits.Target.Config,
+                JsonSerializer.SerializeToElement(basis.Hash), JsonSerializer.SerializeToElement(basis.Values),
+                JsonSerializer.SerializeToElement(draft.Changes), PendingEditsView.Now, cachedSchema));
+            draft.Changes.Clear();
+            owner.PendingEditsChanged();
+            await LoadAsync();
+            status.Text = "Settings saved for review. Nothing was submitted.";
+            return;
+        }
         try
         {
             Accept(await Call(SettingsOperation.Patch, new { baseHash = basis.Hash, restart = "defer",
