@@ -29,9 +29,58 @@ internal sealed class ConnectionsSurface
         this.lifetime = lifetime;
         AutomationProperties.SetName(qr, "WhatsApp linking QR code");
         AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
+        AddLocalService();
         View.Children.Add(feedback);
         View.Children.Add(qr);
         View.Children.Add(rows);
+    }
+
+    private void AddLocalService()
+    {
+        View.Children.Add(new TextBlock { Text = "Local Metiq Service", FontSize = 18 });
+        View.Children.Add(new TextBlock
+        {
+            Text = "Manages the service for this OS account, not the selected connection. Uninstall keeps local data.",
+            TextWrapping = TextWrapping.Wrap
+        });
+        var status = new TextBlock { Text = "Supervisor status: Not checked", TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        View.Children.Add(status);
+        var operations = Enum.GetValues<ServiceController.Operation>();
+        var actions = new ComboBox
+        {
+            Header = "Service Action", ItemsSource = operations.Select(op => op == ServiceController.Operation.Status
+                ? "Check Status" : op.ToString()).ToArray(), SelectedIndex = 0
+        };
+        var run = new Button { Content = "Run Service Action" };
+        bool known = false;
+        bool working = false;
+        void UpdateRun() => run.IsEnabled = !working && actions.SelectedIndex >= 0 && (known || actions.SelectedIndex == 0);
+        actions.SelectionChanged += (_, _) => UpdateRun();
+        run.Click += async (_, _) =>
+        {
+            if (!run.IsEnabled || lifetime.IsCancellationRequested) return;
+            var operation = operations[actions.SelectedIndex];
+            working = true;
+            actions.IsEnabled = false;
+            UpdateRun();
+            status.Text = "Service action in progress…";
+            try
+            {
+                var result = await ServiceController.Local.CallAsync(operation, lifetime);
+                known = result.State is not null;
+                status.Text = "Supervisor status: " + result.Message;
+            }
+            finally
+            {
+                working = false;
+                actions.SelectedIndex = 0;
+                actions.IsEnabled = true;
+                UpdateRun();
+            }
+        };
+        View.Children.Add(actions);
+        View.Children.Add(run);
     }
 
     public void Show(DaemonContext? owner, bool visible)

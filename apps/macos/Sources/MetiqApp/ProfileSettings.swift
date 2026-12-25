@@ -4,6 +4,8 @@ import MetiqKit
 struct ProfileSettings: View {
     let store: AppStore
     @State private var add = false
+    @State private var serviceAction: ServiceController.Operation = .status
+    private let service = ServiceController.local
     var body: some View {
         Form {
             Section("Daemon Profiles") {
@@ -27,9 +29,23 @@ struct ProfileSettings: View {
                 }
                 IdentitySettings(app: store, profile: profile).id(profile.id)
             }
+            Section("Local Metiq Service") {
+                LabeledContent("Supervisor Status", value: service.busy ? "Service action in progress…" :
+                    service.lastResult?.message ?? "Not checked")
+                Text("Manages the service for this OS account, not the selected connection. Uninstall keeps local data.")
+                    .foregroundStyle(.secondary)
+                Picker("Service Action", selection: $serviceAction) {
+                    ForEach(ServiceController.Operation.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.disabled(service.busy || store.quitting)
+                Button("Run Service Action") {
+                    let operation = serviceAction
+                    serviceAction = .status
+                    Task { await service.call(operation) }
+                }.disabled(service.busy || store.quitting || (serviceAction != .status && service.lastResult?.state == nil))
+            }
             Section("Background") {
                 Text("Closing windows keeps the connection active. Quit Metiq from the menu bar to disconnect.")
-                Text("Capture and service installation are not enabled in this build.")
+                Text("Capture is not enabled in this build.")
             }
         }.formStyle(.grouped)
             .sheet(isPresented: $add) { PairingForm(store: store) }

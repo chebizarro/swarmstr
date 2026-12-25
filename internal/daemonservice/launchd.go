@@ -96,7 +96,8 @@ func (d launchd) inspect(ctx context.Context) ([]byte, Status, bool, error) {
 	switch f["state"] {
 	case "running":
 		state = Running
-	case "spawn scheduled", "spawning", "starting":
+	case "spawn scheduled", "spawning", "starting", "xpcproxy":
+		// launchd can report the launcher before it execs the daemon.
 		state = Starting
 	case "exiting":
 		state = "stopping"

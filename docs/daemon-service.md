@@ -19,7 +19,7 @@ metiq daemon uninstall
 - **macOS:** Uses the logged-in GUI user and `~/Library/LaunchAgents/com.metiq.metiqd.plist`. Start explicitly loads the job if needed and requests a launch. Stop unloads the job but retains its plist so it can be started again. Registration sets `RunAtLoad` only with `--autostart` (start at login) and never sets `KeepAlive`.
 - **Windows:** Manual mode remains an option without elevation. SCM registration requires an elevated terminal, `--service-identity "NT SERVICE\Metiqd"`, and explicit absolute `--state-home` and `--bootstrap` paths. Provision a local, dedicated service home and a separately onboarded service bootstrap; grant the virtual account read/execute on the binary, read on its bootstrap, and write access to the service state/log locations. Protect those locations and the binary from modification by untrusted users. No ACLs or secrets are copied from the interactive account. Default config/log/state are under `<state-home>\.metiq`. To change SCM registration options, uninstall and reinstall; data is retained. `--autostart` does not change the SCM start type. SCM changes require elevation; status depends on SCM query permissions.
 
-## Desktop-managed service boundary (planned)
+## Desktop-managed service boundary (W8.1)
 
 The [desktop plan (DD3)](plans/metiq-desktop-app-2026-12-24.md#dd3-desktop-onboarding-and-supervisor-ownership)
 allows one desktop-managed local instance per OS user. Use the verified CLI
@@ -30,7 +30,59 @@ endpoints and locks; see [Multiple Instances](gateway/multiple-gateways.md).
 Linux retains the systemd user unit and macOS retains the launchd agent.
 Daemon start at login is separate from desktop app autostart.
 
-**Windows user task:** `metiq daemon … --user-task --json`
+The desktop service controls require an initial status check. They never
+retry a mutation automatically. After a missing, failed or malformed mutation
+receipt, the adapter checks status once under the same operation lock. If
+that also fails, check status explicitly before attempting another change.
+Supervisor state is not gateway readiness. Controls do not change the
+selected connection, enable login activation, or remove local data.
+
+### Linux
+
+Connections → **Local Metiq Service** uses the package-managed
+`/usr/bin/metiq` and registers only the verified sibling `/usr/bin/metiqd`.
+The app checks root ownership, executable permissions, and non-writable path
+components (no symlinks and no group/other write) on every CLI invocation;
+Linux release authenticity is established by package installation rather than
+an executable signature format. No binaries are discovered via `PATH`.
+
+**DD8 evaluation (swarmstr-5v4ua.46):** `AdwPreferencesGroup`, `AdwActionRow`,
+`AdwComboRow` and `GtkButton` supply the existing preferences layout, labeled
+status, keyboard-operable selection and explicit activation. The toolkit
+composition fits without an external widget or manifest exception.
+
+### macOS
+
+App Settings → **Local Metiq Service** uses `Contents/Helpers/metiq` in
+Metiq.app. The app checks path ownership, modes and ACLs, and uses Security
+framework code validation against the running app's Apple signing team and
+the exact helper identifiers (`org.metiq.desktop.helpers.metiq` and
+`org.metiq.desktop.helpers.metiqd`). Install also verifies and passes the
+absolute sibling `metiqd` path. An unsigned or ad-hoc development build
+cannot use production helpers; W8.5 supplies the nested pair with these
+signing identifiers.
+
+**DD8 evaluation (swarmstr-5v4ua.46):** SwiftUI `Section`, `LabeledContent`,
+`Picker` and `Button` fit the existing settings form and supply native
+labeling and keyboard navigation. No external widget or manifest exception.
+
+### Windows user task
+
+Connections → **Local Metiq Service** invokes the CLI at
+`%USERPROFILE%\AppData\Local\Metiq\Helpers\metiq.exe`. Use a stable, local,
+non-reparse directory with a protected owner/DACL. W8.5 must Authenticode-sign
+the app PE before MSIX packaging and sign both helper PEs with the same
+publisher certificate. The app verifies trust and leaf signer identity, not
+just the presence of a signature. A successful start or restart receipt is
+followed by an independently verified status call; a queued or stopped task
+is not reported as running.
+
+**DD8 evaluation (swarmstr-5v4ua.46):** WinUI `TextBlock`, `ComboBox` and
+`Button` provide a labeled, keyboard-operable selection and explicit command,
+with status marked as a polite live region. No external widget or manifest
+exception.
+
+`metiq daemon … --user-task --json`
 manages the per-user `Metiqd-<SID>` Task Scheduler registration for the current
 interactive user without elevation. It is demand-start unless a logon
 trigger is explicitly requested with `install --autostart`. Use `install`,

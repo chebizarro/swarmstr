@@ -1,0 +1,153 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
+
+namespace Metiq.App;
+
+[SupportedOSPlatform("windows")]
+internal static class HelperTrust
+{
+    internal static string Profile => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    private static readonly Guid VerifyV2 = new("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
+
+    // A release must sign the app PE and both helper PEs with the same publisher certificate.
+    // Trust a signer from WinVerifyTrust's verified chain, not an arbitrary certificate in the file.
+    internal static IDisposable? OpenVerified(string path)
+    {
+        FileStream? file = null;
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is not { } owner || !PathTrusted(path, Profile, owner) ||
+                Environment.ProcessPath is not { } appPath) return null;
+            file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!AclTrusted(file.GetAccessControl(), owner)) return null;
+            using var app = File.Open(appPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var publisher = TrustedSigner(app);
+            if (publisher is null || TrustedSigner(file) != publisher) return null;
+            var held = file;
+            file = null;
+            return held; // Deny writes/deletion of the exact verified file through process completion.
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or CryptographicException or ArgumentException)
+        {
+            return null;
+        }
+        finally { file?.Dispose(); }
+    }
+
+    internal static bool PathTrusted(string file, string profile, SecurityIdentifier owner)
+    {
+        if (!Path.IsPathFullyQualified(file) || !Path.IsPathFullyQualified(profile) ||
+            file != Path.GetFullPath(file) || file.Length < 4 || file[1] != ':' || file[2] != '\\' ||
+            file.AsSpan(3).Contains(':') || !file.StartsWith(profile + "\\", StringComparison.OrdinalIgnoreCase) ||
+            (File.GetAttributes(file) & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device)) != 0)
+            return false;
+        for (var directory = Path.GetDirectoryName(file); directory is not null; directory = Path.GetDirectoryName(directory))
+        {
+            if ((File.GetAttributes(directory) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != FileAttributes.Directory)
+                return false;
+            bool aboveProfile = directory.Length < profile.Length;
+            if (!AclTrusted(new DirectoryInfo(directory).GetAccessControl(), owner, aboveProfile)) return false;
+        }
+        return true;
+    }
+
+    internal static bool AclTrusted(FileSystemSecurity security, SecurityIdentifier owner, bool ancestor = false)
+    {
+        // Above the profile, creating a sibling (e.g. at the drive root) is not
+        // authority to replace the verified path. Delete-child or ACL changes are.
+        const int replace = (int)(FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
+            FileSystemRights.TakeOwnership) | 0x10000000; // GENERIC_ALL
+        const int write = replace | (int)FileSystemRights.Write | 0x40000000; // GENERIC_WRITE
+        bool Trusted(SecurityIdentifier sid) => sid.IsWellKnown(WellKnownSidType.LocalSystemSid) ||
+            sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+            sid.Value == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" || // TrustedInstaller
+            (!ancestor && sid.Equals(owner));
+        var descriptor = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
+        if (descriptor.Owner is null || !Trusted(descriptor.Owner) || descriptor.DiscretionaryAcl is null) return false;
+        foreach (GenericAce ace in descriptor.DiscretionaryAcl)
+        {
+            if ((ace.AceFlags & AceFlags.InheritOnly) != 0) continue;
+            if (ace is not QualifiedAce qualified) return false;
+            if (qualified.AceQualifier == AceQualifier.AccessAllowed && !Trusted(qualified.SecurityIdentifier) &&
+                (qualified.AccessMask & (ancestor ? replace : write)) != 0) return false;
+        }
+        return true;
+    }
+
+    internal static string? TrustedSigner(FileStream file)
+    {
+        var data = new WinTrustData
+        {
+            Size = (uint)Marshal.SizeOf<WinTrustData>(), UIChoice = 2, RevocationChecks = 1, UnionChoice = 1,
+            StateAction = 1, ProviderFlags = 0x80, // WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
+        };
+        var action = VerifyV2;
+        var info = Marshal.AllocHGlobal(Marshal.SizeOf<WinTrustFile>());
+        var path = Marshal.StringToHGlobalUni(file.Name);
+        try
+        {
+            Marshal.StructureToPtr(new WinTrustFile
+            {
+                Size = (uint)Marshal.SizeOf<WinTrustFile>(), Path = path,
+                File = file.SafeFileHandle.DangerousGetHandle()
+            }, info, false);
+            data.FileInfo = info;
+            if (WinVerifyTrust(new IntPtr(-1), ref action, ref data) != 0) return null;
+            var provider = WTHelperProvDataFromStateData(data.StateData);
+            if (provider == IntPtr.Zero) return null;
+            var signer = WTHelperGetProvSignerFromChain(provider, 0, false, 0);
+            if (signer == IntPtr.Zero) return null;
+            var certificate = WTHelperGetProvCertFromChain(signer, 0);
+            if (certificate == IntPtr.Zero) return null;
+            var context = Marshal.PtrToStructure<ProviderCertPrefix>(certificate).CertContext;
+            if (context == IntPtr.Zero) return null;
+            using var cert = new X509Certificate2(context);
+            return cert.GetCertHashString(HashAlgorithmName.SHA256);
+        }
+        finally
+        {
+            if (data.StateData != IntPtr.Zero)
+            {
+                data.StateAction = 2;
+                WinVerifyTrust(new IntPtr(-1), ref action, ref data);
+            }
+            Marshal.FreeHGlobal(path);
+            Marshal.FreeHGlobal(info);
+            GC.KeepAlive(file);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WinTrustFile { internal uint Size; internal IntPtr Path, File, KnownSubject; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WinTrustData
+    {
+        internal uint Size;
+        internal IntPtr PolicyCallbackData, ClientData;
+        internal uint UIChoice, RevocationChecks, UnionChoice;
+        internal IntPtr FileInfo;
+        internal uint StateAction;
+        internal IntPtr StateData, UrlReference;
+        internal uint ProviderFlags, UIContext;
+        internal IntPtr SignatureSettings;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProviderCertPrefix { internal uint Size; internal IntPtr CertContext; }
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern int WinVerifyTrust(IntPtr hwnd, ref Guid action, ref WinTrustData data);
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperProvDataFromStateData(IntPtr state);
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperGetProvSignerFromChain(IntPtr provider, uint index, [MarshalAs(UnmanagedType.Bool)] bool counter, uint counterIndex);
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperGetProvCertFromChain(IntPtr signer, uint index);
+}
