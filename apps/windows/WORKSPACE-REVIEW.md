@@ -1,0 +1,23 @@
+# W5.3 Windows workspace: DD8 component evaluation
+
+Issue: `swarmstr-5v4ua.24`. This is the record for the issue owner to attach; no Beads writes were made.
+
+| Need | Choice | Fit |
+| --- | --- | --- |
+| Native routed window and narrow navigation | WinUI 3 `Window` and `NavigationView` | Adaptive pane visibility and built-in collapse, named routes and a single logical content tree. Native focus order, access through UI Automation, and system themes. |
+| Daemon/session choice, history and status | `ComboBox`, `ListView`, `TextBlock`, `CommandBar` | Native selection and text semantics; explicit accessible labels and text for states, no color-only signals. The surface renders safe text, never HTML. |
+| Pairing and failure | `ContentDialog`, `TextBox`, `PasswordBox` | Modal focus and dismissal semantics, no echoed setup code, clear consent for the exact address and selected trust transport. |
+| Background and restore | `AppWindow` closing event and `OverlappedPresenter` minimize | The taskbar remains a normal way to restore the app; closing the presentation does not tear down the gateway. Explicit Quit is separate. |
+
+The chosen controls are in the pinned Windows App SDK. This stops at DD8 steps 1 and 3: native controls and compositions, not new reusable widgets. No third-party control, weak dependency, extraction, embedded browser, bridge or manifest exception is needed. Shell settings and workflow pages not delivered by W5.3 are visibly unavailable; this record does not choose components for future surfaces.
+
+## Interactive acceptance — NOT RUN (SSH Session 0)
+
+Use a signed internal package and a disposable Windows desktop account on Windows 11 24H2. Record OS, architecture, package and observations under `swarmstr-5v4ua.24`:
+
+- Install and activate the package. Verify packaged startup, load of the selected profile, DPAPI across quit/relaunch, and no unintended second writer.
+- With Narrator, navigate all nine sections, the daemon and session selectors, and history. Check action names, selection, connection state announcements and dismiss/return focus in pairing and failure dialogs.
+- Repeat with a system contrast theme and at narrow widths. Check pane dismissal and rediscovery, keyboard focus visibility, meaningful text without color, and that actions remain reachable in the command overflow.
+- Open windows on two profiles, include a valid system-trusted WSS endpoint, and verify active subscriptions through close/minimize, taskbar restore, profile switching and explicit Quit. Confirm the daemon stays alive and pending approvals are not modified. The automated WSS test verifies refusal of untrusted TLS; it does not qualify acceptance of a deployed certificate chain.
+
+The headless lifecycle tests exercise the workspace model, not WinUI rendering or Narrator. ARM64 package construction and interactive installation are separate checks. Hosted CI and x64 runtime results must be recorded separately from the ARM64 VM.

@@ -1,0 +1,222 @@
+using System.Net.WebSockets;
+using System.Text.Json;
+using Metiq.App.Gateway;
+
+namespace Metiq;
+
+public enum Route { Overview, Chat, Tasks, Routines, Library, Capabilities, Connections, Settings, Diagnostics }
+public readonly record struct Destination(Route Section, string? Resource = null);
+
+public sealed class WorkspaceState
+{
+    public static IReadOnlyList<string> RouteIds => DesktopContract.Routes;
+    public Guid WindowId { get; } = Guid.NewGuid();
+    public DaemonContext? Context { get; private set; }
+    public Destination Destination { get; private set; }
+    private JsonElement history;
+    private long historyGeneration;
+    public JsonElement History => Context?.Generation == historyGeneration ? history : default;
+    public bool Hidden { get; private set; }
+    private long epoch;
+
+    public void Navigate(DaemonContext? context, Destination destination)
+    {
+        Context = context;
+        Destination = destination;
+        history = default;
+        epoch++;
+    }
+
+    public void Hide() { Hidden = true; epoch++; }
+    public void Show() { Hidden = false; epoch++; }
+
+    public async Task LoadHistoryAsync(CancellationToken cancel)
+    {
+        if (Destination is not { Section: Route.Chat, Resource: { } session } || Context is not { } owner ||
+            owner.Connection is not { } connection || !connection.Allows("chat.history")) return;
+        var fence = (WindowId, epoch, Destination, owner, owner.Generation, connection);
+        var history = await connection.CallAsync("chat.history", new { sessionKey = session }, cancel);
+        if (!Hidden && fence == (WindowId, epoch, Destination, Context, Context?.Generation ?? -1, Context?.Connection))
+        {
+            this.history = history;
+            historyGeneration = owner.Generation;
+        }
+    }
+}
+
+// Application/workspace callers and continuations run on the UI dispatcher;
+// the gateway itself owns socket I/O and publishes data through a channel.
+public sealed class DaemonContext
+{
+    private readonly Func<NativeProfile, CancellationToken, Task<IOperatorConnection>> dial;
+    private readonly Func<TimeSpan, CancellationToken, Task> delay;
+    private readonly CancellationTokenSource stop = new();
+    private CancellationTokenSource? backoff;
+    private Task? run;
+    private bool networkChanged;
+    public NativeProfile Profile { get; }
+    public long Generation { get; private set; }
+    public IOperatorConnection? Connection { get; private set; }
+    public JsonElement Sessions { get; private set; }
+    public JsonElement Approvals { get; private set; }
+    public string Status { get; private set; } = "disconnected";
+    public event Action? Changed;
+
+    public DaemonContext(NativeProfile profile, Func<NativeProfile, CancellationToken, Task<IOperatorConnection>> dial,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        Profile = profile;
+        this.dial = dial;
+        this.delay = delay ?? Task.Delay;
+    }
+
+    private void SetStatus(string state)
+    {
+        Status = state;
+        Changed?.Invoke();
+    }
+
+    public void Start() => run ??= RunAsync();
+    public void NetworkChanged()
+    {
+        networkChanged = true;
+        backoff?.Cancel();
+    }
+
+    public async Task StopAsync()
+    {
+        stop.Cancel();
+        if (run is not null) await run;
+    }
+
+    private static bool Retry(string code) => code is "closed" or "transport" or "overflow" or "indeterminate" or "connect-timeout";
+    private static string SafeStatus(string code) => code switch
+    {
+        "trust" => "trust rejected", "unpaired" => "unpaired", "vault-locked" => "vault locked",
+        "protocol" or "read-limit" => "incompatible gateway", "unsupported" => "unsupported",
+        "close-unconfirmed" => "close unconfirmed", _ => "access denied"
+    };
+
+    private async Task RunAsync()
+    {
+        int failures = 0;
+        while (!stop.IsCancellationRequested)
+        {
+            IOperatorConnection? connection = null;
+            bool retry = true;
+            try
+            {
+                SetStatus("connecting");
+                using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token))
+                {
+                    deadline.CancelAfter(TimeSpan.FromSeconds(20));
+                    try { connection = await dial(Profile, deadline.Token); }
+                    catch (OperationCanceledException) when (!stop.IsCancellationRequested)
+                    { throw new GatewayException("connect-timeout"); }
+                }
+                stop.Token.ThrowIfCancellationRequested();
+                Connection = connection;
+                Generation++;
+                SetStatus("loading");
+                var events = new[] { "chat", "exec.approval.requested", "exec.approval.resolved" }
+                    .Where(connection.SupportsEvent).ToArray();
+                if (events.Length > 0) await connection.SubscribeAsync(events, stop.Token);
+                if (connection.Allows("sessions.list"))
+                {
+                    var sessions = await connection.CallAsync("sessions.list", new { }, stop.Token);
+                    if (!Gateway.Valid("SessionsListResult", sessions)) throw new GatewayException("protocol");
+                    Sessions = sessions;
+                }
+                if (connection.Allows("exec.approval.list") &&
+                    events.Contains("exec.approval.requested") && events.Contains("exec.approval.resolved"))
+                    await RefreshApprovals(connection);
+                failures = 0;
+                SetStatus("ready");
+                while (await connection.Events.WaitToReadAsync(stop.Token))
+                {
+                    bool dirty = false;
+                    while (connection.Events.TryRead(out var item))
+                        dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
+                    if (dirty && connection.Allows("exec.approval.list")) await RefreshApprovals(connection);
+                }
+                var reason = await connection.Completion.WaitAsync(stop.Token);
+                if (!Retry(reason)) throw new GatewayException(reason);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            catch (Exception error) when (error is GatewayException or WebSocketException or IOException or NotSupportedException)
+            {
+                var code = error is GatewayException g ? g.Code :
+                    error is WebSocketException ? "transport" : "unsupported";
+                retry = Retry(code);
+                if (!retry) SetStatus(SafeStatus(code));
+            }
+            finally
+            {
+                Connection = null;
+                Generation++;
+                Sessions = default;
+                Approvals = default;
+                Changed?.Invoke();
+                if (connection is not null)
+                {
+                    try { await connection.DisposeAsync(); }
+                    catch (GatewayException e) when (e.Code == "close-unconfirmed")
+                    { if (stop.IsCancellationRequested) throw; }
+                }
+            }
+            if (stop.IsCancellationRequested || !retry) break;
+            SetStatus("offline — reconnecting");
+            if (networkChanged) { networkChanged = false; failures = 0; continue; }
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            backoff = wait;
+            try { await delay(TimeSpan.FromMilliseconds(Math.Min(30_000, 250 << Math.Min(failures++, 7))), wait.Token); }
+            catch (OperationCanceledException) when (wait.IsCancellationRequested) { }
+            finally { backoff = null; }
+        }
+        if (stop.IsCancellationRequested) SetStatus("disconnected");
+    }
+
+    private async Task RefreshApprovals(IOperatorConnection connection)
+    {
+        var list = await connection.CallAsync("exec.approval.list", new { }, stop.Token);
+        if (!Gateway.Valid("ApprovalListResult", list)) throw new GatewayException("protocol");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        Approvals = JsonSerializer.SerializeToElement(list.EnumerateArray().Where(row => seen.Add(row.String("id")!)));
+        Changed?.Invoke();
+    }
+}
+
+public sealed class DesktopRegistry(Func<NativeProfile, DaemonContext> factory)
+{
+    private readonly Dictionary<string, DaemonContext> contexts = new(StringComparer.Ordinal);
+    private bool quitting;
+    public DaemonContext Activate(NativeProfile profile)
+    {
+        if (quitting) throw new InvalidOperationException("Quitting.");
+        if (contexts.TryGetValue(profile.Id, out var existing))
+        {
+            if (existing.Profile != profile) throw new InvalidDataException("Conflicting trust binding.");
+            return existing;
+        }
+        var context = factory(profile);
+        contexts.Add(profile.Id, context);
+        context.Start();
+        return context;
+    }
+    public void NetworkChanged()
+    {
+        foreach (var context in contexts.Values) context.NetworkChanged();
+    }
+    public async Task DisconnectAsync(string id)
+    {
+        if (!contexts.TryGetValue(id, out var context)) return;
+        try { await context.StopAsync(); }
+        finally { contexts.Remove(id); }
+    }
+    public async Task QuitAsync()
+    {
+        quitting = true;
+        try { await Task.WhenAll(contexts.Values.Select(c => c.StopAsync())); }
+        finally { contexts.Clear(); }
+    }
+}

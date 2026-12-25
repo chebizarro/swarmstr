@@ -1,0 +1,206 @@
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Metiq.Conformance;
+using Xunit;
+
+namespace Metiq.Tests;
+
+public sealed class FoundationTests
+{
+    private static string Fixture(string group, string name) => Path.Combine(AppContext.BaseDirectory, group, name);
+    private static string TempRoot() => Path.Combine(Path.GetTempPath(), "metiq-windows-test-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public void SharedSigningVectors()
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Fixture("vectors", "device_auth_v3.json")));
+        Assert.NotEmpty(doc.RootElement.EnumerateArray());
+        foreach (var vector in doc.RootElement.EnumerateArray())
+        {
+            var identity = new DeviceIdentity(Convert.FromHexString(vector.String("seedHex")!));
+            var connect = vector.GetProperty("connect");
+            var signed = DeviceIdentity.Preimage(connect);
+            Assert.Equal(vector.String("publicKeyHex"), Convert.ToHexStringLower(identity.PublicKey));
+            Assert.Equal(connect.At("device").String("id"), identity.Id);
+            Assert.Equal(vector.String("preimageHex"), Convert.ToHexStringLower(signed));
+            Assert.Equal(connect.At("device").String("signature"), DeviceIdentity.Base64Url(identity.Sign(signed)));
+        }
+    }
+
+    [Fact]
+    public void SharedProfileVectors()
+    {
+        var vectors = JsonNode.Parse(File.ReadAllText(Fixture("vectors", "native_profile.json")))!;
+        var profiles = vectors["profiles"]!.AsObject();
+        foreach (var (_, profile) in profiles) NativeProfile.Parse(profile!.ToJsonString());
+        foreach (var outcome in new[] { "accept", "reject" })
+        foreach (var url in vectors["endpoints"]![outcome]!.AsArray())
+        {
+            var candidate = profiles["v2_wss"]!.DeepClone();
+            candidate["endpoint"] = url!.DeepClone();
+            if (outcome == "accept") Assert.Equal("wss", NativeProfile.Parse(candidate.ToJsonString()).GatewayUri().Scheme);
+            else Assert.Throws<InvalidDataException>(() => NativeProfile.Parse(candidate.ToJsonString()));
+        }
+        foreach (var test in vectors["reject_profiles"]!.AsArray())
+        {
+            var candidate = profiles[(string)test!["base"]!]!.DeepClone().AsObject();
+            foreach (var (key, change) in test["changes"]!.AsObject())
+                if (change is null) candidate.Remove(key); else candidate[key] = change.DeepClone();
+            Assert.Throws<InvalidDataException>(() => NativeProfile.Parse(candidate.ToJsonString()));
+        }
+        foreach (var test in vectors["storage_cases"]!.AsArray())
+        {
+            var root = TempRoot();
+            try
+            {
+                foreach (var entry in test!["files"]!.AsArray())
+                {
+                    var directory = Path.Combine(root, ((string)entry!["directory"]!).Replace("v1", "Profiles").Replace("v2", "Profiles-v2"));
+                    Directory.CreateDirectory(directory);
+                    var profile = profiles[(string)entry["profile"]!]!;
+                    File.WriteAllText(Path.Combine(directory, (string)profile["id"]! + ".json"), profile.ToJsonString());
+                }
+                if (test["error"] is null)
+                {
+                    var expected = test["merged"]!.AsArray().Select(name => (string)profiles[(string)name!]!["id"]!);
+                    Assert.Equal(expected.Order(), new ProfileStore(root).All.Select(p => p.Id).Order());
+                }
+                else Assert.Throws<InvalidDataException>(() => new ProfileStore(root));
+            }
+            finally { Directory.Delete(root, true); }
+        }
+    }
+
+    public static IEnumerable<object[]> TraceNames() => Directory.GetFiles(Fixture("traces", ""), "*.jsonl")
+        .Order().Select(file => new object[] { Path.GetFileName(file) });
+
+    [Theory]
+    [MemberData(nameof(TraceNames))]
+    public async Task SharedTrace(string name)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await TraceRunner.RunAsync(Fixture("traces", name), deadline.Token);
+    }
+
+    [Fact]
+    public async Task ProfileWSSRequiresValidTLS()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddIpAddress(System.Net.IPAddress.Loopback);
+        request.CertificateExtensions.Add(san.Build());
+        using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        // Schannel must be able to load the private key in the Win32 TLS provider.
+        // No certificate is added to a trust store.
+        using var cert = X509CertificateLoader.LoadPkcs12(generated.Export(X509ContentType.Pfx), null);
+        int requests = 0;
+        await using var server = await LoopbackServer.StartAsync(ctx =>
+        {
+            Interlocked.Increment(ref requests);
+            ctx.Response.StatusCode = 500;
+            return Task.CompletedTask;
+        }, deadline.Token, cert);
+        var vault = new RecordingVault();
+        var e = await Assert.ThrowsAsync<GatewayException>(() =>
+            Gateway.DialAsync(NativeProfile.Create(server.Address.ToString(), true), vault, deadline.Token));
+        Assert.Equal("trust", e.Code);
+        Assert.Equal(0, vault.Reads);
+        Assert.Equal(0, requests);
+    }
+
+    [Fact]
+    public async Task UpgradeNeverFollowsRedirect()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        int targetRequests = 0;
+        await using var target = await LoopbackServer.StartAsync(ctx =>
+        {
+            Interlocked.Increment(ref targetRequests);
+            ctx.Response.StatusCode = 500;
+            return Task.CompletedTask;
+        }, deadline.Token);
+        await using var redirect = await LoopbackServer.StartAsync(ctx =>
+        {
+            ctx.Response.Redirect(target.Address.ToString());
+            return Task.CompletedTask;
+        }, deadline.Token);
+        var vault = new RecordingVault();
+        var e = await Assert.ThrowsAsync<GatewayException>(() =>
+            Gateway.DialAsync(NativeProfile.Create(redirect.Address.ToString(), false), vault, deadline.Token));
+        Assert.Equal("trust", e.Code);
+        Assert.Equal(0, targetRequests);
+        Assert.Equal(0, vault.Reads);
+    }
+
+    [Fact]
+    public async Task RemoteNeverReadsLocalBootstrap()
+    {
+        var store = new ProfileStore();
+        var remote = NativeProfile.Create("wss://gateway.example", true);
+        var local = NativeProfile.Create("ws://127.0.0.1:1338/", false);
+        var vault = new RecordingVault { OnRead = profile => Assert.Equal(remote, profile) };
+        vault.WriteNew(local, "operator", new Credential(new byte[32], "local-canary"));
+        vault.OnWrite = profile => Assert.Null(store.Find(profile.Id));
+        await new Pairing(store, vault).RedeemAsync(remote, "authorized-fixture-code", (_, secret, _) =>
+        {
+            Assert.Equal("authorized-fixture-code", secret);
+            Assert.Null(store.Find(remote.Id));
+            return Task.FromResult<string?>("paired-fixture-token");
+        }, CancellationToken.None);
+        Assert.Equal(remote, store.Find(remote.Id));
+        Assert.Equal("paired-fixture-token", vault.Read(remote, "operator")!.Token);
+    }
+
+    [Fact]
+    public async Task VaultFailureDoesNotSaveProfile()
+    {
+        var store = new ProfileStore();
+        var profile = NativeProfile.Create("wss://gateway.example", true);
+        var vault = new RecordingVault { OnWrite = _ => throw new IOException("test write failure") };
+        await Assert.ThrowsAsync<IOException>(() => new Pairing(store, vault).RedeemAsync(
+            profile, "code", (_, _, _) => Task.FromResult<string?>("issued"), CancellationToken.None));
+        Assert.Empty(store.All);
+    }
+
+    [Fact]
+    public void DpapiIsRoleAndEndpointBound()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = TempRoot();
+        try
+        {
+            var vault = new DpapiVault(root);
+            var profile = NativeProfile.Create("wss://gateway.example", true);
+            vault.WriteNew(profile, "operator", new Credential(new byte[32], "synthetic-token"));
+            Assert.Equal("synthetic-token", vault.Read(profile, "operator")!.Token);
+            Assert.Null(vault.Read(profile, "node"));
+            Assert.Equal("vault-locked", Assert.Throws<GatewayException>(() =>
+                vault.Read(profile with { Endpoint = "wss://different.example" }, "operator")).Code);
+            Assert.DoesNotContain("synthetic-token", File.ReadAllText(Directory.GetFiles(Path.Combine(root, "DeviceVault")).Single()));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class RecordingVault : IDeviceVault
+    {
+        private readonly Dictionary<(string, string, string), Credential> slots = new();
+        public Action<NativeProfile>? OnWrite, OnRead;
+        public int Reads;
+        public Credential? Read(NativeProfile profile, string role)
+        {
+            Reads++;
+            OnRead?.Invoke(profile);
+            return slots.GetValueOrDefault((profile.Id, profile.CredentialRef, role));
+        }
+        public void WriteNew(NativeProfile profile, string role, Credential value)
+        {
+            OnWrite?.Invoke(profile);
+            slots.Add((profile.Id, profile.CredentialRef, role), new Credential(value.Seed.ToArray(), value.Token));
+        }
+    }
+}

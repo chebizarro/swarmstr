@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../Metiq.App/Gateway/DesktopFeatures.g.cs" Link="Gateway/DesktopFeatures.g.cs" />
+    <EmbeddedResource Include="../../../docs/protocols/schema/gateway-v4/native-profile.schema.json" />
+    <EmbeddedResource Include="../../../docs/protocols/schema/gateway-v4/gateway.schema.json" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <PackageReference Include="JsonSchema.Net" Version="7.3.4" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.0" />
+    <InternalsVisibleTo Include="Metiq.Tests" />
+    <InternalsVisibleTo Include="Metiq.Conformance" />
+  </ItemGroup>
+</Project>
