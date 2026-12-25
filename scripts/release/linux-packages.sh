@@ -56,6 +56,9 @@ if [[ ${5:-} != --cli-only ]]; then
   done
   install -Dm644 "$nostrc/LICENSE" "$desktop/usr/share/doc/metiq-desktop/nostrc-LICENSE"
   install -Dm644 "$nostrc/third_party/nsync/LICENSE" "$desktop/usr/share/doc/metiq-desktop/nsync-LICENSE"
+  # Grotto panels are linked statically for the signer; Meson installs their notice.
+  install -Dm644 "$work/installed/usr/share/doc/metiq-desktop/grotto-panels-LICENSE" \
+    "$desktop/usr/share/doc/metiq-desktop/grotto-panels-LICENSE"
 
 fi
 cli="$work/metiq"
@@ -82,6 +85,9 @@ if [[ $format == deb ]]; then
     dpkg-deb --root-owner-group --build "$work/$pkg" "$deb"
     test "$(dpkg-deb -f "$deb" Version)" = "$version"
     test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
+    if [[ $pkg == metiq-desktop ]]; then
+      dpkg-deb -c "$deb" | grep -q '/usr/share/doc/metiq-desktop/grotto-panels-LICENSE$'
+    fi
   done
 fi
 
@@ -108,5 +114,8 @@ if [[ $format == rpm ]]; then
     rpm="$out/assets/$pkg-$tagver-1.$rpm_arch.rpm"
     cp -- "$work/rpmbuild/RPMS/$rpm_arch/$pkg-$version-1.$rpm_arch.rpm" "$rpm"
     test "$(rpm -qp --qf '%{VERSION}-%{RELEASE}.%{ARCH}' "$rpm")" = "$version-1.$rpm_arch"
+    if [[ $pkg == metiq-desktop ]]; then
+      rpm -qpL "$rpm" | grep -qx '/usr/share/doc/metiq-desktop/grotto-panels-LICENSE'
+    fi
   done
 fi
