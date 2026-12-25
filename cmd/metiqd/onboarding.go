@@ -538,7 +538,22 @@ func (s *onboardingService) Activate(token string) (map[string]any, error) {
 		return nil, fmt.Errorf("setup.activate: %w", err)
 	}
 	live := s.pendingConfigLocked()
-	if err := config.WriteConfigFile(s.opts.ConfigPath, live); err != nil {
+	// Store the advert as ordinary JSON data, just as the loader will read
+	// it. A typed struct inside Extra has a different JSON key order.
+	if advert, ok := live.Extra["onboarding_capability_advert"].(nostruntime.FIPSOverlayAdvert); ok {
+		raw, err := json.Marshal(advert)
+		if err != nil {
+			return nil, err
+		}
+		var record map[string]any
+		if err := json.Unmarshal(raw, &record); err != nil {
+			return nil, err
+		}
+		live.Extra = copyRecord(live.Extra)
+		live.Extra["onboarding_capability_advert"] = record
+	}
+	authority := newConfigAuthority(s.opts.ConfigPath, live, config.Projection{}, bootstrapIdentityPublicKey(bootstrap))
+	if _, err := authority.commit(live); err != nil {
 		return nil, fmt.Errorf("setup.activate: commit live config: %w", err)
 	}
 	if err := writeJSONAtomic0600(s.opts.BootstrapPath, bootstrap); err != nil {
@@ -618,6 +633,7 @@ func (s *onboardingService) pendingConfigLocked() state.ConfigDoc {
 		}
 	}
 	out.Agents = agents
+	out.Extra = copyRecord(out.Extra)
 	if out.Extra == nil {
 		out.Extra = map[string]any{}
 	}

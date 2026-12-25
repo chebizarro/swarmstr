@@ -22,6 +22,12 @@ The human-maintained inputs are:
 - `core-deviations.json` and `control-transport-deviations.json` — accepted
   architectural deviations.
 
+Runtime config receipts intentionally differ from upstream transport receipts:
+`config.put` preserves its event precondition but fences it against the accepted
+projection of the local revision. Metiq's `mcp.put` and `mcp.remove` return a
+local revision and projection state, not a guarantee of an `event_id` on
+success. See the [config wire contract](../protocols/gateway-v4-client-contract.md#legacy-config-revision-preconditions).
+
 Refresh from an OpenClaw checkout:
 
 ```bash

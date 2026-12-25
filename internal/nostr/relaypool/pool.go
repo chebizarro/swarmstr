@@ -62,11 +62,33 @@ func (p *Pool) CheckRelay(ctx context.Context, url string) error {
 	return err
 }
 
+// WatchRelayConnections reports each established socket generation once.
+// The endpoint owns reconnect backoff; a subscriber never polls for readiness.
+func (p *Pool) WatchRelayConnections(ctx context.Context, url string, connected func(bool)) {
+	ctx, done := p.operationContext(ctx)
+	defer done()
+	endpoint := p.endpoint(nostr.NormalizeURL(url))
+	for ctx.Err() == nil {
+		conn, err := endpoint.acquire(ctx)
+		if err != nil {
+			continue
+		}
+		connected(true)
+		select {
+		case <-conn.ctx.Done():
+		case <-ctx.Done():
+		}
+		conn.release()
+		connected(false)
+	}
+}
+
 type PublishResult struct {
-	RelayURL string
-	Relay    *nostr.Relay
-	Error    error
-	Message  string
+	Acknowledged bool
+	RelayURL     string
+	Relay        *nostr.Relay
+	Error        error
+	Message      string
 }
 
 func prefix(reason string) string {
@@ -99,11 +121,13 @@ func (p *Pool) publish(ctx context.Context, url string, evt nostr.Event) Publish
 	defer r.release()
 	authed := false
 	for retry := 0; ; {
+		out.Acknowledged = false
 		ack, err := r.exchange(ctx, evt.ID, nostr.EventEnvelope{Event: evt})
 		if err != nil {
 			out.Error = err
 			return out
 		}
+		out.Acknowledged = true
 		out.Message = ack.Reason
 		if ack.OK {
 			out.Error = nil

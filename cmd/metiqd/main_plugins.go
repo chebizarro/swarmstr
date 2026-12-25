@@ -269,7 +269,7 @@ func (s *daemonServices) applyPluginInstallRuntime(ctx context.Context, docsRepo
 	if includeLoadPath && source == "path" && sourcePath != "" {
 		next = appendPluginLoadPath(next, sourcePath)
 	}
-	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, baseHash, next, persistRuntimeConfigFile); err != nil {
+	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, baseHash, next); err != nil {
 		return nil, err
 	}
 	record := lifecycleInstallRecord(installed)
@@ -326,7 +326,7 @@ func applyPluginUninstallRuntime(ctx context.Context, docsRepo *state.DocsReposi
 	var actions methods.PluginUninstallActions
 	actions.Entry = true
 	actions.Install = true
-	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, baseHash, next, persistRuntimeConfigFile); err != nil {
+	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, baseHash, next); err != nil {
 		return nil, err
 	}
 	warnings := []string{}
@@ -442,7 +442,7 @@ func applyPluginUpdateRuntime(ctx context.Context, docsRepo *state.DocsRepositor
 			return nil, err
 		}
 		next = lc.ApplyToConfig(cfg)
-		if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, baseHash, next, persistRuntimeConfigFile); err != nil {
+		if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, baseHash, next); err != nil {
 			return nil, err
 		}
 	}

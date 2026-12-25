@@ -53,6 +53,10 @@ func (s *NostrStore) GetLatestReplaceable(ctx context.Context, addr Address) (Ev
 }
 
 func (s *NostrStore) latestReplaceable(ctx context.Context, addr Address, strict bool) (Event, error) {
+	return s.latestReplaceableOn(ctx, addr, strict, s.relays)
+}
+
+func (s *NostrStore) latestReplaceableOn(ctx context.Context, addr Address, strict bool, relays []string) (Event, error) {
 	author, err := s.addressAuthor(addr)
 	if err != nil {
 		return Event{}, err
@@ -94,11 +98,11 @@ func (s *NostrStore) latestReplaceable(ctx context.Context, addr Address, strict
 		}
 	}
 	if strict {
-		if err := s.pool.Backfill(ctx, s.relays, filter, receive); err != nil {
+		if err := s.pool.Backfill(ctx, relays, filter, receive); err != nil {
 			return Event{}, err
 		}
 	} else {
-		for relayEvent := range s.pool.FetchMany(ctx, s.relays, filter, nostr.SubscriptionOptions{}) {
+		for relayEvent := range s.pool.FetchMany(ctx, relays, filter, nostr.SubscriptionOptions{}) {
 			receive(relayEvent)
 		}
 	}

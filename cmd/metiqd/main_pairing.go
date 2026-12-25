@@ -125,9 +125,6 @@ func toRecordSlice(raw any) []map[string]any {
 func applyPairingConfigUpdate(ctx context.Context, docsRepo *state.DocsRepository, configState *runtimeConfigStore, mutator func(map[string]any) (map[string]any, map[string]any, error)) (map[string]any, error) {
 	runtimeConfigCommitMu.Lock()
 	defer runtimeConfigCommitMu.Unlock()
-	if controlServices != nil {
-		return controlServices.applyPairingConfigUpdate(ctx, docsRepo, configState, mutator)
-	}
 
 	cfg := configState.Get()
 	cfg.Extra = copyRecord(cfg.Extra)
@@ -140,35 +137,7 @@ func applyPairingConfigUpdate(ctx context.Context, docsRepo *state.DocsRepositor
 		cfg.Extra = map[string]any{}
 	}
 	cfg.Extra["pairing"] = nextPairing
-	if err := persistRuntimeConfigFile(cfg); err != nil {
-		return nil, err
-	}
-	if _, err := docsRepo.PutConfig(ctx, cfg); err != nil {
-		return nil, err
-	}
-	configState.Set(cfg)
-	return result, nil
-}
-
-func (s *daemonServices) applyPairingConfigUpdate(ctx context.Context, docsRepo *state.DocsRepository, configState *runtimeConfigStore, mutator func(map[string]any) (map[string]any, map[string]any, error)) (map[string]any, error) {
-	s.handlers.pairingConfigMu.Lock()
-	defer s.handlers.pairingConfigMu.Unlock()
-
-	cfg := configState.Get()
-	cfg.Extra = copyRecord(cfg.Extra)
-	pairing := cloneMapAny(pairingData(cfg))
-	nextPairing, result, err := mutator(pairing)
-	if err != nil {
-		return nil, err
-	}
-	if cfg.Extra == nil {
-		cfg.Extra = map[string]any{}
-	}
-	cfg.Extra["pairing"] = nextPairing
-	if err := persistRuntimeConfigFile(cfg); err != nil {
-		return nil, err
-	}
-	if _, err := docsRepo.PutConfig(ctx, cfg); err != nil {
+	if _, err := commitConfigRevisionLocked(ctx, docsRepo, configState, cfg); err != nil {
 		return nil, err
 	}
 	configState.Set(cfg)
@@ -251,12 +220,10 @@ func applyChannelPairingAllow(ctx context.Context, docsRepo *state.DocsRepositor
 	account.AllowFrom = append(account.AllowFrom, strings.TrimSpace(req.SenderID))
 	nextChannels[resolved.ID] = account
 	cfg.NostrChannels = nextChannels
-	if err := persistRuntimeConfigFile(cfg); err != nil {
+	if _, err := commitConfigRevisionLocked(ctx, docsRepo, configState, cfg); err != nil {
 		return fmt.Errorf("persist channel pairing config: %w", err)
 	}
-	if _, err := docsRepo.PutConfig(ctx, cfg); err != nil {
-		return fmt.Errorf("persist channel pairing state: %w", err)
-	}
+
 	configState.Set(cfg)
 	channels.ConfigureChannelAccounts(cfg.NostrChannels)
 	return nil

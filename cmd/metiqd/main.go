@@ -1393,6 +1393,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// See the deferred registration below (after ttsMgr = ttspkg.NewManager()).
 	validateRuntimeConfigDoc := normalizeAndValidateRuntimeConfigDoc
 	var startupFileConfig *state.ConfigDoc
+	var startupProjection config.Projection
 	startupFileDefinesControl := false
 	cfgPath := strings.TrimSpace(configFilePath)
 	if cfgPath == "" {
@@ -1405,13 +1406,15 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			cfgPath = absolute
 		}
 	}
+	_, startupDisk, _ := readConfigDisk(cfgPath)
 	if cfgPath != "" && config.ConfigFileExists(cfgPath) {
 		startupFileDefinesControl = configFileDeclaresTopLevelKey(cfgPath, "control")
-		if fileDoc, fileErr := config.LoadConfigFile(cfgPath); fileErr == nil {
+		if fileDoc, projection, fileErr := config.LoadConfigRevision(cfgPath); fileErr == nil {
 			if fileDoc, validateErr := validateRuntimeConfigDoc(fileDoc); validateErr != nil {
 				log.Printf("config: startup file rejected invalid config (%v); using persisted state", validateErr)
 			} else {
 				startupFileConfig = &fileDoc
+				startupProjection = projection
 				log.Printf("config: startup file candidate %s", cfgPath)
 			}
 		} else {
@@ -1428,6 +1431,20 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	codec.SetEncrypt(runtimeCfg.StorageEncryptEnabled())
 	configState = newRuntimeConfigStoreWithManaged(runtimeCfg, managedSettings)
 	configState.roleRecoveryPath = cfgPath
+	cfgPath, err = config.ValidateConfigWritePath(cfgPath)
+	if err != nil {
+		fatalf("configure local config authority: %v", err)
+	}
+	configState.authority = newConfigAuthority(cfgPath, configState.Get(), startupProjection, pubkey)
+	configState.authority.active = startupFileConfig != nil
+	configState.authority.disk = startupDisk
+	projectionCtx, cancelProjection := context.WithCancel(ctx)
+	projectionDone := make(chan struct{})
+	defer func() { cancelProjection(); <-projectionDone }()
+	go func() {
+		defer close(projectionDone)
+		configState.authority.run(projectionCtx, docsRepo)
+	}()
 	controlRuntimeConfig = configState
 	legacyDVMConfig = dvm.CompatibilityConfigFromExtra(runtimeCfg.Extra)
 	if legacyDVMConfig.Enabled {
@@ -7448,7 +7465,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	// Start config file watcher for hot-reload (disk → runtimeConfigStore → relay).
 	// The debounced watcher uses the same commit lock and live publisher as
 	// RPC writes. A notification for our own write becomes a no-op.
-	if configFilePath != "" && config.ConfigFileExists(configFilePath) {
+	if configFilePath != "" {
 		syncEngine, syncErr := config.NewSyncEngine(configFilePath, docsRepo,
 			config.WithFileReload(func(reloadCtx context.Context, path string) error {
 				return reloadRuntimeConfigFile(reloadCtx, path, docsRepo, configState, validateRuntimeConfigDoc)
@@ -7483,25 +7500,12 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					return
 				case <-sighupCh:
 					log.Printf("SIGHUP received: reloading config from %s", configFilePath)
-					commit, commitErr := commitRuntimeConfigMutation(ctx, docsRepo, configState, configMutationCommitRequest{
-						BuildNext: func(current state.ConfigDoc) (state.ConfigDoc, error) {
-							newDoc, err := config.LoadConfigFile(configFilePath)
-							if err != nil {
-								return state.ConfigDoc{}, err
-							}
-							return validateRuntimeConfigDoc(newDoc)
-						},
-					})
-					if commitErr != nil {
-						log.Printf("SIGHUP reload: durable config apply failed err=%v", commitErr)
+					before := configState.Get()
+					if err := reloadRuntimeConfigFile(ctx, configFilePath, docsRepo, configState, validateRuntimeConfigDoc); err != nil {
+						log.Printf("SIGHUP reload: %v", err)
 						continue
 					}
-					if commit.RuntimeApplied {
-						log.Printf("SIGHUP reload: config applied successfully agents=%d relays=%d",
-							len(commit.Next.Agents), len(commit.Next.Relays.Read))
-					} else {
-						log.Printf("SIGHUP reload: durable config refreshed; live apply unchanged")
-					}
+					scheduleRestartIfNeeded(before, configState.Get(), 0)
 				}
 			}
 		}()
@@ -8184,10 +8188,18 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					// overridden by potentially stale/empty relay-stored config.
 					return configState.Get(), nil
 				},
-				GetConfigWithEvent: func(ctx context.Context) (state.ConfigDoc, state.Event, error) {
-					// For event-aware config fetch, still use relay but this is only called
-					// for config management operations, not authentication checks.
-					return docsRepo.GetConfigWithEvent(ctx)
+				ConfigSnapshot: func() map[string]any { return runtimeConfigSnapshot(configState, state.ConfigDoc{}) },
+				ConfigPut: func(ctx context.Context, req methods.ConfigPutRequest) (map[string]any, int, error) {
+					_, err := commitRuntimeConfigMutation(ctx, docsRepo, configState, configMutationCommitRequest{
+						BaseHash: req.BaseHash, ExpectedVersion: req.ExpectedVersion, ExpectedVersionSet: req.ExpectedVersionSet, ExpectedEvent: req.ExpectedEvent,
+						BuildNext: func(state.ConfigDoc) (state.ConfigDoc, error) {
+							return advanceConditionalConfigVersion(req, req.Config), nil
+						},
+					})
+					if err != nil {
+						return nil, controlConfigMutationStatus(err), err
+					}
+					return map[string]any{"ok": true}, http.StatusOK, nil
 				},
 				SupportedMethods: func(_ context.Context) ([]string, error) {
 					return supportedMethods(configState.Get()), nil
@@ -8418,26 +8430,11 @@ func ensureRuntimeConfig(ctx context.Context, repo *state.DocsRepository, relays
 		if err := validateRoleConfig(next, recoveryPath); err != nil {
 			return state.ConfigDoc{}, err
 		}
-		current, currentErr := repo.GetConfig(ctx)
-		if currentErr == nil {
-			if current, err := normalizeAndValidateRuntimeConfigDoc(current); err == nil && current.Hash() == next.Hash() {
-				return next, nil
-			}
-		} else if errors.Is(currentErr, state.ErrNotFound) {
-			if !preferredDefinesControl {
-				seed := defaultRuntimeConfigDoc(relays, adminPubKey)
-				next.Control = seed.Control
+		if !preferredDefinesControl {
+			if _, err := repo.GetConfig(ctx); errors.Is(err, state.ErrNotFound) {
+				next.Control = defaultRuntimeConfigDoc(relays, adminPubKey).Control
 				next = policy.NormalizeConfig(next)
 			}
-		} else {
-			// If relay config fetch fails (relay unavailable, network error, etc.),
-			// continue with preferred file config rather than failing startup.
-			// This ensures daemon can start even when relays are temporarily unreachable.
-			log.Printf("runtime config: relay fetch failed (%v); using file config", currentErr)
-		}
-		if _, err := repo.PutConfig(ctx, next); err != nil {
-			// If relay config persist fails, log but continue - file config is already valid
-			log.Printf("runtime config: relay persist failed (%v); daemon will use file config", err)
 		}
 		return next, nil
 	}
@@ -8455,9 +8452,6 @@ func ensureRuntimeConfig(ctx context.Context, repo *state.DocsRepository, relays
 	}
 
 	fallback := defaultRuntimeConfigDoc(relays, adminPubKey)
-	if _, err := repo.PutConfig(ctx, fallback); err != nil {
-		return state.ConfigDoc{}, err
-	}
 	return normalizeAndValidateRuntimeConfigDoc(fallback)
 }
 
@@ -8636,15 +8630,6 @@ func applyRuntimeConfigSideEffects(cfg state.ConfigDoc) {
 	}
 	// Rebuild runtimes for agents whose runtime parameters changed (swarmstr-v2uq).
 	reprovisionChangedAgentRuntimes(cfg)
-}
-
-var writeRuntimeConfigFile = config.WriteConfigFile
-
-func persistRuntimeConfigFile(doc state.ConfigDoc) error {
-	if controlServices == nil || strings.TrimSpace(controlServices.handlers.configFilePath) == "" {
-		return nil
-	}
-	return writeRuntimeConfigFile(controlServices.handlers.configFilePath, doc)
 }
 
 func providerOverrideForEntry(name string, pe state.ProviderEntry) agent.ProviderOverride {

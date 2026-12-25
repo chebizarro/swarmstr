@@ -15,6 +15,18 @@ import (
 	"metiq/internal/store/state"
 )
 
+func TestMCPConfigReceiptIdentifiesLocalCommitBeforeRelayOK(t *testing.T) {
+	h, _, path := desktopPatchFixture(t)
+	c := &mcpOpsController{configState: h.deps.configState, docsRepo: h.deps.docsRepo}
+	out, err := c.applyPut(t.Context(), methods.MCPPutRequest{Server: "loopback", Config: map[string]any{"type": "http", "url": "http://127.0.0.1:65534/mcp"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["projection"] != configPending || out["event_id"] != nil || out["revision"] == "" || out["hash"] != readConfigFileDoc(t, path).Hash() {
+		t.Fatalf("MCP did not acknowledge the local revision: %+v", out)
+	}
+}
+
 func TestMCPOpsControllerApplyListIncludesRuntimeAndAuthMetadata(t *testing.T) {
 	cfgState := newRuntimeConfigStore(state.ConfigDoc{Extra: map[string]any{
 		"mcp": map[string]any{

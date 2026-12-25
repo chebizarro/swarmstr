@@ -104,7 +104,7 @@ func TestEnsureRuntimeConfigDefaultsStorageEncryption(t *testing.T) {
 	}
 }
 
-func TestEnsureRuntimeConfigPersistsPreferredConfig(t *testing.T) {
+func TestEnsureRuntimeConfigLoadsPreferredWithoutPublishing(t *testing.T) {
 	docs := state.NewDocsRepository(newTestStore(), "author")
 	preferred := state.ConfigDoc{
 		Version: 1,
@@ -124,18 +124,11 @@ func TestEnsureRuntimeConfigPersistsPreferredConfig(t *testing.T) {
 	if cfg.Control.RequireAuth {
 		t.Fatal("expected preferred control policy to be used")
 	}
-	persisted, err := docs.GetConfig(context.Background())
-	if err != nil {
-		t.Fatalf("GetConfig: %v", err)
+	if cfg.Hash() != expected.Hash() {
+		t.Fatal("preferred config not loaded")
 	}
-	if persisted.Hash() != expected.Hash() {
-		t.Fatalf("persisted hash = %s, want %s", persisted.Hash(), expected.Hash())
-	}
-	if persisted.Control.RequireAuth {
-		t.Fatal("expected persisted config to match preferred config")
-	}
-	if persisted.StorageEncryptEnabled() {
-		t.Fatal("expected persisted storage encrypt=false from preferred config")
+	if _, err := docs.GetConfig(context.Background()); !errors.Is(err, state.ErrNotFound) {
+		t.Fatalf("unexpected startup publication: %v", err)
 	}
 }
 
@@ -173,8 +166,8 @@ func TestEnsureRuntimeConfigPreferredConfigOverridesExistingRepoConfig(t *testin
 	if err != nil {
 		t.Fatalf("GetConfig: %v", err)
 	}
-	if persisted.Hash() != expected.Hash() {
-		t.Fatalf("persisted hash = %s, want %s", persisted.Hash(), expected.Hash())
+	if persisted.Hash() != initial.Hash() {
+		t.Fatalf("persisted hash = %s, want %s", persisted.Hash(), initial.Hash())
 	}
 }
 
@@ -196,12 +189,8 @@ func TestEnsureRuntimeConfigPreferredConfigWithoutControlKeepsSecureDefaultsOnFi
 	if len(cfg.Control.Admins) != 1 || cfg.Control.Admins[0].PubKey != "admin-pubkey" {
 		t.Fatalf("unexpected admin defaults: %#v", cfg.Control.Admins)
 	}
-	persisted, err := docs.GetConfig(context.Background())
-	if err != nil {
-		t.Fatalf("GetConfig: %v", err)
-	}
-	if !persisted.Control.RequireAuth {
-		t.Fatal("expected persisted config to keep secure control defaults")
+	if _, err := docs.GetConfig(context.Background()); !errors.Is(err, state.ErrNotFound) {
+		t.Fatalf("unexpected startup publication: %v", err)
 	}
 }
 

@@ -3,6 +3,7 @@ package methods
 import "fmt"
 
 type PreconditionConflictError struct {
+	Reason          string
 	Resource        string
 	ExpectedVersion int
 	CurrentVersion  int
@@ -11,6 +12,9 @@ type PreconditionConflictError struct {
 }
 
 func (e *PreconditionConflictError) Error() string {
+	if e.Reason != "" {
+		return "precondition failed: " + e.Reason
+	}
 	return fmt.Sprintf(
 		"precondition failed resource=%s expected_version=%d current_version=%d expected_event=%s current_event=%s",
 		e.Resource,

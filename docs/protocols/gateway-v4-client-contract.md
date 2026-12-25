@@ -6,6 +6,14 @@ artifacts live in [schema/gateway-v4](schema/gateway-v4/). These rules are
 normative for clients. An observed server gap is not permission to invent a
 wire operation.
 
+## Legacy config revision preconditions
+
+`config.put` still accepts `expected_event`. The check and the config-file commit run under the same lock. The precondition matches only the accepting relay event ID of the **current local revision**. If projection is pending or rejected, the daemon returns a precondition conflict naming that state even if the supplied ID still appears on a relay. Re-read `config.get` and review before retrying. An unconditional write does not wait for a relay. `expected_version` and `baseHash`, when supplied, compare with the local config.
+
+`config.get` exposes `revision`, `projection` (`pending`, `accepted`, or `rejected`), and optional `projected_event_id`. An event ID is not an acknowledgement unless the projection is `accepted`. Older daemons may omit these fields. Do not replay the write merely because projection has not yet been accepted.
+
+`mcp.put` and `mcp.remove` acknowledge the local config commit. Their receipts include `revision`, `hash`, and `projection`; `event_id` is optional and can identify an attempt. A new write normally returns `pending`. Read `config.get` to see the projected ID once known, checking that the revision still matches the receipt. See [desktop config authority](schema/gateway-v4/desktop-config.md#commit-authority-and-relay-projection).
+
 ## Native terminal byte stream
 
 `terminal.open` and `terminal.attach` accept `encoding: "base64"`. In this

@@ -2,6 +2,7 @@ package methods
 
 import (
 	"fmt"
+	"maps"
 	"metiq/internal/store/state"
 	"strings"
 )
@@ -15,14 +16,17 @@ func applyMCPConfigSet(cfg state.ConfigDoc, key string, value any) (state.Config
 	if len(segments) == 0 || segments[0] != "mcp" {
 		return cfg, false, nil
 	}
+	// Write paths must not mutate overlapping runtime snapshots before commit.
+	cfg.Extra = maps.Clone(cfg.Extra)
 	if cfg.Extra == nil {
 		cfg.Extra = map[string]any{}
 	}
 	rawMCP, _ := cfg.Extra["mcp"].(map[string]any)
+	rawMCP = maps.Clone(rawMCP)
 	if rawMCP == nil {
 		rawMCP = map[string]any{}
-		cfg.Extra["mcp"] = rawMCP
 	}
+	cfg.Extra["mcp"] = rawMCP
 	if len(segments) == 2 && segments[1] == "enabled" {
 		b, ok := value.(bool)
 		if !ok {
@@ -52,10 +56,11 @@ func applyMCPConfigSet(cfg state.ConfigDoc, key string, value any) (state.Config
 			return cfg, true, fmt.Errorf("unsupported config key %q", key)
 		}
 		rawPolicy, _ := rawMCP["policy"].(map[string]any)
+		rawPolicy = maps.Clone(rawPolicy)
 		if rawPolicy == nil {
 			rawPolicy = map[string]any{}
-			rawMCP["policy"] = rawPolicy
 		}
+		rawMCP["policy"] = rawPolicy
 		if err := applyMCPPolicyField(rawPolicy, strings.TrimSpace(segments[2]), value); err != nil {
 			return cfg, true, err
 		}
@@ -102,10 +107,11 @@ func applyMCPConfigSet(cfg state.ConfigDoc, key string, value any) (state.Config
 		return cfg, true, fmt.Errorf("mcp.servers.<id> requires non-empty id")
 	}
 	rawServers, _ := rawMCP["servers"].(map[string]any)
+	rawServers = maps.Clone(rawServers)
 	if rawServers == nil {
 		rawServers = map[string]any{}
-		rawMCP["servers"] = rawServers
 	}
+	rawMCP["servers"] = rawServers
 	if len(segments) == 3 {
 		if value == nil {
 			delete(rawServers, serverID)
@@ -124,9 +130,13 @@ func applyMCPConfigSet(cfg state.ConfigDoc, key string, value any) (state.Config
 	}
 	if len(segments) == 5 && strings.TrimSpace(segments[3]) == "oauth" {
 		entry, _ := rawServers[serverID].(map[string]any)
+		entry = maps.Clone(entry)
 		if entry == nil {
 			entry = map[string]any{}
-			rawServers[serverID] = entry
+		}
+		rawServers[serverID] = entry
+		if oauth, ok := entry["oauth"].(map[string]any); ok {
+			entry["oauth"] = maps.Clone(oauth)
 		}
 		if err := applyMCPOAuthField(entry, serverID, strings.TrimSpace(segments[4]), value); err != nil {
 			return cfg, true, err
@@ -140,10 +150,11 @@ func applyMCPConfigSet(cfg state.ConfigDoc, key string, value any) (state.Config
 		return cfg, true, fmt.Errorf("unsupported config key %q", key)
 	}
 	entry, _ := rawServers[serverID].(map[string]any)
+	entry = maps.Clone(entry)
 	if entry == nil {
 		entry = map[string]any{}
-		rawServers[serverID] = entry
 	}
+	rawServers[serverID] = entry
 	if err := applyMCPServerField(entry, serverID, strings.TrimSpace(segments[3]), value); err != nil {
 		return cfg, true, err
 	}

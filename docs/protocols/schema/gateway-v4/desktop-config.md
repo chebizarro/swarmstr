@@ -4,6 +4,16 @@
 
 Submit a single `config.desktopPatch` with the reviewed `baseHash` and distinct `{path,value}` assignments. Always send `restart: "defer"` from the desktop. On conflict fetch a new snapshot and require user review; on an indeterminate write reconcile touched values before making another submission. A restart-required write can be durable before all running components use it. `config.updated` invalidates the snapshot, never carries config values, and does not acknowledge a particular client submission.
 
+## Commit authority and relay projection
+
+The daemon commits runtime config to its **local config file**. After checking the base hash under the mutation lock, it flushes a temporary file and atomically replaces the target. The file includes a daemon-owned `_metiq_projection` record containing the opaque local revision and content hash; this record is not part of the config hash or the relay document. A failure before replacement leaves the previous config and credential references untouched. After replacement the result is committed, even if projection fails. A post-rename directory-sync error is logged; it cannot be reported as an unchanged file.
+
+A valid file takes precedence at startup and on reload. Startup can still use the relay document if the file is missing or invalid. Reload applies a valid local edit without waiting for a relay. The daemon republishes at startup or on relay reconnection if the current revision is pending or repository contents differ. It waits for a scoped backfill's EOSE before comparing the head, treats CLOSED as a failed backfill, and uses the existing NIP-42 and reconnect handling. Only an accepting relay OK marks publication accepted; a rejected OK is a projection status, never a rollback. Lost acknowledgements leave the projection pending.
+
+Projection receipts live in a separate atomic `<config-path>.projection.json` file so an acknowledgement cannot overwrite a concurrent external config edit. A receipt is usable only when its opaque revision and hash match the authoritative file. A crash after the config replacement, but before either publication or receipt persistence, therefore resumes with a pending projection. Keep the config file's daemon-owned metadata intact when copying it as part of a daemon backup; an ordinary config import does not import authority from a different daemon's relay.
+
+For legacy conditional writes and MCP receipts, see [Legacy config revision preconditions](../../gateway-v4-client-contract.md#legacy-config-revision-preconditions).
+
 ## Credential entry: two separate operations
 
 1. Use authenticated `secrets.store.set` with `kind: "secret"`, a **new**, user-approved entry name, and the credential entered in a secure field. Do not send credentials as `kind: "env"`; the legacy list contract returns env-kind values. Do not use `secrets.resolve`.

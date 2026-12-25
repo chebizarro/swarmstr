@@ -462,7 +462,7 @@ func applySkillInstall(ctx context.Context, docsRepo *state.DocsRepository, conf
 	entry["updated_at"] = time.Now().Unix()
 	entries[key] = entry
 	next := configWithSkillEntries(cfg, entries)
-	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next, persistRuntimeConfigFile); err != nil {
+	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next); err != nil {
 		return state.ConfigDoc{}, installResult, err
 	}
 	skillspkg.InvalidateSkillCatalogCache()
@@ -530,7 +530,7 @@ func applySkillUpdate(ctx context.Context, docsRepo *state.DocsRepository, confi
 	entry["updated_at"] = time.Now().Unix()
 	entries[skillKey] = entry
 	next := configWithSkillEntries(cfg, entries)
-	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next, persistRuntimeConfigFile); err != nil {
+	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next); err != nil {
 		return state.ConfigDoc{}, nil, err
 	}
 	skillspkg.InvalidateSkillCatalogCache()

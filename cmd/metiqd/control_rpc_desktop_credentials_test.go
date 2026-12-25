@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"metiq/internal/agent"
+	"metiq/internal/config"
 	"metiq/internal/gateway/channels"
 	"metiq/internal/gateway/methods"
 	"metiq/internal/mcp"
@@ -22,7 +24,7 @@ import (
 )
 
 func TestDesktopCredentialAssociationFailureIsObservableAndCleanable(t *testing.T) {
-	h, repoStore, path := desktopPatchFixture(t)
+	h, _, path := desktopPatchFixture(t)
 	vault := secrets.NewStore([]string{path + ".unused-env"})
 	vault.SetBackend(&gatewayProtectedBackend{})
 	h.deps.services = &daemonServices{handlers: handlerServices{secretsStore: vault}}
@@ -42,7 +44,9 @@ func TestDesktopCredentialAssociationFailureIsObservableAndCleanable(t *testing.
 	}
 	writeSecret()
 	initial := h.deps.configState.Get()
-	repoStore.setFailConfig(true)
+	authority := h.deps.configState.authority
+	write := authority.write
+	authority.write = func(string, state.ConfigDoc, config.Projection) error { return errors.New("config file write failed") }
 	if _, err := attach("provider", "openai"); err == nil || strings.Contains(err.Error(), canary) {
 		t.Fatal("unsanitized or missing commit failure")
 	}
@@ -63,7 +67,7 @@ func TestDesktopCredentialAssociationFailureIsObservableAndCleanable(t *testing.
 	if _, err := vault.ResolveStoredCredential("NEW_TOKEN"); err == nil {
 		t.Fatal("cleanup left credential available")
 	}
-	repoStore.setFailConfig(false)
+	authority.write = write
 	if _, err := attach("provider", "openai"); err == nil {
 		t.Fatal("associated a missing credential")
 	}

@@ -20,34 +20,6 @@ import (
 
 var runtimeConfigCommitMu sync.Mutex
 
-type configMutationDurabilityError struct {
-	Stage       string
-	Err         error
-	RollbackErr error
-	Partial     bool
-}
-
-func (e *configMutationDurabilityError) Error() string {
-	if e == nil {
-		return ""
-	}
-	stage := strings.TrimSpace(e.Stage)
-	if stage == "" {
-		stage = "unknown"
-	}
-	if e.RollbackErr != nil {
-		return fmt.Sprintf("config mutation durable commit failed at %s: %v; rollback failed: %v; disk may differ from relay/live state", stage, e.Err, e.RollbackErr)
-	}
-	return fmt.Sprintf("config mutation durable commit failed at %s: %v; file rollback succeeded", stage, e.Err)
-}
-
-func (e *configMutationDurabilityError) Unwrap() error {
-	if e == nil {
-		return nil
-	}
-	return e.Err
-}
-
 type configMutationCommitRequest struct {
 	BaseHash             string
 	RestartDelayMS       int
@@ -95,9 +67,14 @@ func commitRuntimeConfigMutationLocked(ctx context.Context, docsRepo *state.Docs
 	runtimeConfigCommitMu.Lock()
 	defer runtimeConfigCommitMu.Unlock()
 
+	if configState.authority != nil {
+		if err := configState.authority.checkDisk(); err != nil {
+			return configMutationCommitResult{}, err
+		}
+	}
 	current := policy.NormalizeConfig(configState.Get())
 	if req.ExpectedVersionSet || strings.TrimSpace(req.ExpectedEvent) != "" {
-		if err := checkConfigMutationPreconditions(ctx, docsRepo, req); err != nil {
+		if err := checkConfigMutationPreconditions(ctx, docsRepo, configState, req); err != nil {
 			return configMutationCommitResult{}, err
 		}
 	}
@@ -136,17 +113,8 @@ func commitRuntimeConfigMutationLocked(ctx context.Context, docsRepo *state.Docs
 	if req.SkipIfUnchanged && current.Hash() == next.Hash() {
 		return configMutationCommitResult{Current: current, Next: next}, nil
 	}
-	if err := persistRuntimeConfigFile(next); err != nil {
+	if _, err := commitConfigRevisionLocked(ctx, docsRepo, configState, next); err != nil {
 		return configMutationCommitResult{}, err
-	}
-	if _, err := docsRepo.PutConfig(ctx, next); err != nil {
-		rollbackErr := persistRuntimeConfigFile(current)
-		return configMutationCommitResult{}, &configMutationDurabilityError{
-			Stage:       "repo_persist",
-			Err:         err,
-			RollbackErr: rollbackErr,
-			Partial:     rollbackErr != nil,
-		}
 	}
 
 	result := configMutationCommitResult{Current: current, Next: next}
@@ -160,28 +128,63 @@ func commitRuntimeConfigMutationLocked(ctx context.Context, docsRepo *state.Docs
 // Some domain operations prepare a config snapshot while doing external work.
 // Serialize their final write with full config edits and reject stale snapshots
 // rather than letting them restore an earlier authorization policy.
-func commitPreparedRuntimeConfig(ctx context.Context, repo *state.DocsRepository, store *runtimeConfigStore, baseHash string, next state.ConfigDoc, persist func(state.ConfigDoc) error) (state.Event, error) {
+func commitPreparedRuntimeConfig(ctx context.Context, repo *state.DocsRepository, store *runtimeConfigStore, baseHash string, next state.ConfigDoc) (config.Projection, error) {
 	runtimeConfigCommitMu.Lock()
 	defer runtimeConfigCommitMu.Unlock()
+	if store.authority != nil {
+		if err := store.authority.checkDisk(); err != nil {
+			return config.Projection{}, err
+		}
+	}
 	if err := methods.CheckBaseHash(store.Get(), baseHash); err != nil {
-		return state.Event{}, err
+		return config.Projection{}, err
 	}
 	if err := validateRoleConfig(next, store.roleRecoveryPath); err != nil {
-		return state.Event{}, err
+		return config.Projection{}, err
 	}
-	if err := persist(next); err != nil {
-		return state.Event{}, err
+	if err := config.EnforceManagedSettings(store.Get(), next); err != nil {
+		return config.Projection{}, err
 	}
-	event, err := repo.PutConfig(ctx, next)
+	if store.authority != nil && store.Get().Hash() == policy.NormalizeConfig(next).Hash() {
+		return store.authority.current, nil
+	}
+	projected, err := commitConfigRevisionLocked(ctx, repo, store, next)
 	if err != nil {
-		return state.Event{}, err
+		return config.Projection{}, err
 	}
 	store.Set(next)
-	return event, nil
+	return projected, nil
 }
 
-func checkConfigMutationPreconditions(ctx context.Context, docsRepo *state.DocsRepository, req configMutationCommitRequest) error {
+func commitConfigRevisionLocked(ctx context.Context, repo *state.DocsRepository, store *runtimeConfigStore, next state.ConfigDoc) (config.Projection, error) {
+	if store.authority != nil {
+		next = policy.NormalizeConfig(config.ApplyManagedSettings(next, store.managed))
+		return store.authority.commit(next)
+	}
+	// Repositories injected by in-process fixtures have no daemon config file.
+	event, err := repo.PutConfig(ctx, next)
+	if err != nil {
+		return config.Projection{}, err
+	}
+	return config.Projection{Hash: next.Hash(), State: configAccepted, EventID: event.ID}, nil
+}
+
+func checkConfigMutationPreconditions(ctx context.Context, docsRepo *state.DocsRepository, store *runtimeConfigStore, req configMutationCommitRequest) error {
 	expectedEvent := strings.TrimSpace(req.ExpectedEvent)
+	if store.authority != nil {
+		current, projection := store.Get(), store.authority.current
+		conflict := &methods.PreconditionConflictError{Resource: "config", ExpectedVersion: req.ExpectedVersion, CurrentVersion: current.Version, ExpectedEvent: expectedEvent}
+		if projection.State == configAccepted && projection.Hash == current.Hash() {
+			conflict.CurrentEvent = projection.EventID
+		} else if expectedEvent != "" {
+			conflict.Reason = "config projection " + projection.State + "; re-read and retry"
+			return conflict
+		}
+		if req.ExpectedVersionSet && (req.ExpectedVersion == 0 || req.ExpectedVersion != current.Version) || expectedEvent != "" && expectedEvent != conflict.CurrentEvent {
+			return conflict
+		}
+		return nil
+	}
 	current, evt, err := docsRepo.GetConfigWithEvent(ctx)
 	if err != nil {
 		if errors.Is(err, state.ErrNotFound) {
@@ -225,14 +228,17 @@ func publishConfigUpdated(emitter gatewayws.EventEmitter) {
 }
 
 func reloadRuntimeConfigFile(ctx context.Context, path string, docsRepo *state.DocsRepository, configState *runtimeConfigStore, validate func(state.ConfigDoc) (state.ConfigDoc, error)) error {
-	// Read after acquiring the same lock as the RPC commit. The watcher must
-	// never read the tentative file written before repository persistence.
 	runtimeConfigCommitMu.Lock()
 	defer runtimeConfigCommitMu.Unlock()
-	doc, err := config.LoadConfigFile(path)
+	raw, observed, err := readConfigDisk(path)
 	if err != nil {
 		return err
 	}
+	doc, metadata, err := config.ParseConfigRevision(raw, path)
+	if err != nil {
+		return err
+	}
+
 	doc, err = validate(doc)
 	if err != nil {
 		return err
@@ -240,12 +246,35 @@ func reloadRuntimeConfigFile(ctx context.Context, path string, docsRepo *state.D
 	if err := validateRoleConfig(doc, configState.roleRecoveryPath); err != nil {
 		return err
 	}
-	if configState.Get().Hash() == doc.Hash() {
+	doc = policy.NormalizeConfig(config.ApplyManagedSettings(doc, configState.managed))
+	unchanged := configState.Get().Hash() == doc.Hash()
+	if authority := configState.authority; authority != nil {
+		if unchanged && authority.active && observed == authority.disk {
+			return nil
+		}
+		previous := authority.disk
+		authority.disk = observed
+		// An unrelated external change in formatting alone is not a commit
+		// when the same generation survived the editor's save.
+		if unchanged && authority.active && metadata.Revision == authority.current.Revision {
+			return nil
+		}
+		if _, err := commitConfigRevisionLocked(ctx, docsRepo, configState, doc); err != nil {
+			authority.disk = previous
+			return err
+		}
+	} else {
+		if unchanged {
+			return nil
+		}
+		if _, err := commitConfigRevisionLocked(ctx, docsRepo, configState, doc); err != nil {
+			return err
+		}
+	}
+	if unchanged {
 		return nil
 	}
-	if _, err := docsRepo.PutConfig(ctx, doc); err != nil {
-		return err
-	}
+
 	// Share the Set hook (including config.updated) with RPC mutations.
 	configState.Set(doc)
 	return nil
@@ -294,13 +323,7 @@ func (h controlRPCHandler) handleConfigRPC(ctx context.Context, in nostruntime.C
 		}
 		return nostruntime.ControlRPCResult{Result: methods.ProjectDesktopConfig(cfg)}, true, nil
 	case methods.MethodConfigGet:
-		redacted := config.Redact(cfg)
-		// Include base_hash so OpenClaw clients can use optimistic-lock semantics on mutations.
-		return nostruntime.ControlRPCResult{Result: map[string]any{
-			"config":    redacted,
-			"hash":      cfg.Hash(),
-			"base_hash": cfg.Hash(),
-		}}, true, nil
+		return nostruntime.ControlRPCResult{Result: runtimeConfigSnapshot(configState, cfg)}, true, nil
 	case methods.MethodRelayPolicyGet:
 		dmRelays := []string{}
 		controlRelays := []string{}
@@ -410,13 +433,9 @@ func (h controlRPCHandler) handleConfigRPC(ctx context.Context, in nostruntime.C
 			BuildNext: func(current state.ConfigDoc) (state.ConfigDoc, error) {
 				return req.Config, nil
 			},
-			PrepareNext: func(current, next state.ConfigDoc) (state.ConfigDoc, error) {
-				newVersion := 1
-				if req.ExpectedVersionSet && req.ExpectedVersion > 0 {
-					newVersion = req.ExpectedVersion + 1
-				}
-				next.Version = newVersion
-				return next, nil
+			PrepareNext: func(_ state.ConfigDoc, next state.ConfigDoc) (state.ConfigDoc, error) {
+				next.Version = 1
+				return advanceConditionalConfigVersion(req, next), nil
 			},
 		})
 		if err != nil {
@@ -542,4 +561,33 @@ func (h controlRPCHandler) handleConfigRPC(ctx context.Context, in nostruntime.C
 	default:
 		return nostruntime.ControlRPCResult{}, false, nil
 	}
+}
+
+func runtimeConfigSnapshot(configState *runtimeConfigStore, cfg state.ConfigDoc) map[string]any {
+	runtimeConfigCommitMu.Lock()
+	defer runtimeConfigCommitMu.Unlock()
+	if configState != nil {
+		cfg = configState.Get()
+	}
+	result := map[string]any{
+		"config":    config.Redact(cfg),
+		"hash":      cfg.Hash(),
+		"base_hash": cfg.Hash(),
+	}
+	if configState != nil && configState.authority != nil {
+		projection := configState.authority.current
+		result["revision"] = projection.Revision
+		result["projection"] = projection.State
+		if projection.EventID != "" {
+			result["projected_event_id"] = projection.EventID
+		}
+	}
+	return result
+}
+
+func advanceConditionalConfigVersion(req methods.ConfigPutRequest, next state.ConfigDoc) state.ConfigDoc {
+	if req.ExpectedVersionSet {
+		next.Version = req.ExpectedVersion + 1
+	}
+	return next
 }

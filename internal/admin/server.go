@@ -185,6 +185,8 @@ type ServerOptions struct {
 	TTSConvert                  func(context.Context, methods.TTSConvertRequest) (map[string]any, error)
 	GetConfig                   func(context.Context) (state.ConfigDoc, error)
 	PutConfig                   func(context.Context, state.ConfigDoc) error
+	ConfigSnapshot              func() map[string]any
+	ConfigPut                   func(context.Context, methods.ConfigPutRequest) (map[string]any, int, error)
 	ConfigSet                   func(context.Context, methods.ConfigSetRequest) (map[string]any, int, error)
 	ConfigApply                 func(context.Context, methods.ConfigApplyRequest) (map[string]any, int, error)
 	ConfigPatch                 func(context.Context, methods.ConfigPatchRequest) (map[string]any, int, error)
