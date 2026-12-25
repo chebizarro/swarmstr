@@ -277,7 +277,11 @@ struct Conversation: View {
                         }
                         if let error = store.historyError { Text(error).foregroundStyle(.secondary) }
                         ForEach(timelineRows) { row in
-                            if let text = messageText(row.message), row.message["role"]?.string != "tool" {
+                            if row.message["role"]?.string == "tool" {
+                                if let call = row.message["meta"]?["tool_call_id"]?.string, !call.isEmpty {
+                                    DisclosureGroup("Tool Result") { Text(verbatim: call).textSelection(.enabled) }
+                                }
+                            } else if let text = messageText(row.message) {
                                 MessageRow(title: row.message["role"]?.string?.capitalized ?? "Message", text: text)
                             }
                         }
@@ -306,9 +310,6 @@ struct Conversation: View {
                                     }
                                 }
                             }
-                        }
-                        if let activity = store.history?.projections["activity"]?.array, !activity.isEmpty {
-                            Label("\(activity.count) tool result(s) in history", systemImage: "wrench.and.screwdriver")
                         }
                         Inbox(store: store)
                         Color.clear.frame(height: 1).id(TimelineRowID.latest)
