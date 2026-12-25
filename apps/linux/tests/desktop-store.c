@@ -190,8 +190,15 @@ static void OutboxStorageEnablementAndPurge(void)
     json_auto_t *profile = json_pack("{s:s,s:s,s:s}", "id", binding.profile,
         "credential_ref", binding.credential, "transport", "local");
     g_assert_false(metiq_storage_enabled(profile));
-    g_assert_true(metiq_storage_set_choice(profile, TRUE));
+    g_assert_true(metiq_storage_record_managed_service(profile, "managed"));
     g_assert_true(metiq_storage_enabled(profile));
+    json_auto_t *remote = json_deep_copy(profile);
+    json_object_set_new(remote, "id", json_string("00000000-0000-4000-8000-000000000003"));
+    json_object_set_new(remote, "transport", json_string("wss"));
+    g_assert_false(metiq_storage_record_managed_service(remote, "managed"));
+    g_assert_false(metiq_storage_enabled(remote));
+    g_assert_true(metiq_storage_set_choice(remote, TRUE));
+    g_assert_true(metiq_storage_enabled(remote));
     MetiqDesktopStore *store = NULL;
     g_assert_cmpint(metiq_storage_open(profile, binding.device, TRUE, collection, &store), ==, SQLITE_OK);
     g_autofree char *directory = g_strdup(store->directory);

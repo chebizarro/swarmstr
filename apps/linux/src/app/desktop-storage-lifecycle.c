@@ -30,6 +30,15 @@ gboolean metiq_storage_default(const char *transport, const char *service)
     return !g_strcmp0(transport, "local") && service && *service;
 }
 
+gboolean metiq_storage_record_managed_service(const json_t *profile, const char *service)
+{
+    if (!metiq_storage_default(json_string_value(json_object_get(profile, "transport")), service)) return FALSE;
+    g_autofree char *path = prefs(profile);
+    g_autoptr(GKeyFile) file = load(path);
+    g_key_file_set_string(file, "Storage", "ManagedService", service);
+    return save(file, path);
+}
+
 gboolean metiq_storage_enabled(const json_t *profile)
 {
     g_autofree char *path = prefs(profile);
