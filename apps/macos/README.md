@@ -57,3 +57,14 @@ Use Swift 6.1 or newer. SwiftPM resolves Zetetic's GRDB 7.12.1 fork and the
 official SQLCipher 4.14.0 framework (SQLite 3.51.3); `build-app.sh` embeds it
 in the app. The namespace key is held in the Data Protection Keychain.
 See [the desktop store notes](../../docs/clients/desktop-store.md).
+
+### Native terminal
+
+The Workspace terminal uses the SwiftTerm CoreText view and a dedicated
+gateway connection. An authorized administrator can opt in at pairing
+(default off); a remote setup code must grant the requested scopes.
+Swift Build toolchains that compile package Metal resources require
+Xcode's Metal Toolchain even though Metiq does not enable Metal rendering.
+On development hosts without that optional toolchain, SwiftPM's native
+backend can build and test the CoreText path with
+`swift test --build-system native`.

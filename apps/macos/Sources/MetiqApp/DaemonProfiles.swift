@@ -53,7 +53,7 @@ struct DaemonProfiles: Sendable {
     func options(_ profile: NativeProfile, vault makeVault: @autoclosure () -> any DeviceVault) throws -> GatewayOptions {
         let endpoint = try gatewayEndpoint(profile)
         let vault = makeVault()
-        return GatewayOptions(endpoint: endpoint, client: metadata, scopes: Self.scopes, vault: vault) {
+        return GatewayOptions(endpoint: endpoint, client: metadata, scopes: [], vault: vault) {
             guard let token = try await vault.loadDeviceToken() else { throw GatewayFailure.pairingIncomplete }
             return GatewayCredentials(deviceToken: token)
         }
@@ -64,7 +64,8 @@ struct DaemonProfiles: Sendable {
     }
 
     // Only called after explicit confirmation of the exact profile and source.
-    func pair(_ profile: NativeProfile, bootstrapPath: String, setupCode: String) async throws {
+    func pair(_ profile: NativeProfile, bootstrapPath: String, setupCode: String, administrator: Bool = false) async throws {
+        let requested = Self.scopes + (administrator ? ["operator.admin"] : [])
         if profile.transport == .wss && wireTrim(setupCode).isEmpty { throw PairingRecovery.remoteCodeRequired }
         let options = try options(profile, vault: vault(profile))
         guard let vault = options.vault else { throw GatewayFailure.pairingIncomplete }
@@ -84,17 +85,17 @@ struct DaemonProfiles: Sendable {
             }
             code = try await GatewayConnection.withConnection(issuer) { connection in
                 let reply = try await connection.call("device.pair.code", params: .object([
-                    "scopes": .array(Self.scopes.map(JSONValue.string)),
+                    "scopes": .array(requested.map(JSONValue.string)),
                 ]))
                 guard let code = reply?["code"]?.string, !wireTrim(code).isEmpty,
                       let expires = reply?["expiresAtMs"]?.integer, expires > nowMS(),
-                      let scopes = reply?["scopes"]?.array, Set(scopes.compactMap(\.string)) == Set(Self.scopes) else {
+                      let scopes = reply?["scopes"]?.array, Set(scopes.compactMap(\.string)) == Set(requested) else {
                     throw GatewayFailure.protocolViolation
                 }
                 return code
             }
         }
-        let redemption = GatewayOptions(endpoint: options.endpoint, client: metadata, scopes: Self.scopes, vault: vault) {
+        let redemption = GatewayOptions(endpoint: options.endpoint, client: metadata, scopes: requested, vault: vault) {
             GatewayCredentials(bootstrapToken: code)
         }
         do {

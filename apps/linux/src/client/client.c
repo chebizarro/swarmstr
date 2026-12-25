@@ -210,7 +210,8 @@ static void end_generation(MetiqClient *self, GError *error, gboolean notify)
         g_autoptr(GTask) opening = g_steal_pointer(&self->opening);
         g_task_return_error(opening, g_error_copy(error));
     }
-    if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_TRANSPORT)) {
+    if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_TRANSPORT) ||
+        g_error_matches(error, METIQ_ERROR, METIQ_ERROR_OVERFLOW)) {
         self->retry_ms = self->retry_ms ? MIN(30000, 2 * self->retry_ms) : 250;
         self->retry_at = g_get_monotonic_time() + self->retry_ms * G_TIME_SPAN_MILLISECOND;
     } else {

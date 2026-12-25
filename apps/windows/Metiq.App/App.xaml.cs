@@ -352,15 +352,15 @@ internal sealed class Shell
             Route.Chat => context?.Status == "ready" ? "Select a session to read its history." : "Session history requires an active connection.",
             Route.Connections => "Pair, switch, or disconnect daemon profiles.",
             Route.Diagnostics => context is null ? "No active connection." : $"Gateway: {context.Status}",
-            Route.Tasks or Route.Library or Route.Capabilities or Route.Workspace when !app.WebEngineAvailable
+            Route.Tasks or Route.Library or Route.Capabilities when !app.WebEngineAvailable
                 => "HTML content is unavailable on this system.",
-            Route.Routines or Route.Library => "",
+            Route.Routines or Route.Library or Route.Workspace => "",
             _ => "This workspace page is not yet available."
         };
         if (route == Route.Diagnostics)
             detail.Text += app.WebEngineAvailable ? "\nHTML engine: Installed" : "\nHTML engine: Unavailable";
         connections.Show(context, route == Route.Connections);
-        if (route is Route.Routines or Route.Library or Route.Overview or Route.Diagnostics)
+        if (route is Route.Routines or Route.Library or Route.Overview or Route.Diagnostics or Route.Workspace)
         {
             if (managementPage?.Matches(context, route) != true)
             {

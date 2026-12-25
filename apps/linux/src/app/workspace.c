@@ -2,6 +2,7 @@
 #include "workspace.h"
 #include "surfaces/connections.h"
 #include "surfaces/management.h"
+#include "surfaces/workspace.h"
 #include "webview-host.h"
 #include "desktop-features.generated.h"
 #ifdef METIQ_HAVE_SIGNER
@@ -14,7 +15,7 @@ struct WorkspaceWindow {
     json_t *profile;        /* context binding, borrowed */
     GtkBuilder *ui;
     GtkWindow *window;
-    GtkWidget *connections;
+    GtkWidget *connections, *terminal;
     GtkStringList *sessions;
     GtkSingleSelection *selection;
     gboolean follow_chat;
@@ -525,6 +526,10 @@ static void section_summary(WorkspaceWindow *w)
     }
     GtkLabel *summary = g_object_get_data(G_OBJECT(page), "summary");
     AppController *c = controller(w);
+    if (page == w->terminal) {
+        terminal_workspace_bind(w->terminal, w->profile, w->desktop->vault, c);
+        return;
+    }
     g_autoptr(GString) text = g_string_new(NULL);
     if (w->profile) {
         g_string_append_printf(text, "%s\n%s", app_string(w->profile, "endpoint"),
@@ -618,6 +623,9 @@ static void make_sections(WorkspaceWindow *w)
         } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_connections)) {
             w->connections = connections_page_new();
             gtk_stack_add_named(pages, w->connections, route);
+        } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_workspace)) {
+            w->terminal = terminal_workspace_new();
+            gtk_stack_add_named(pages, w->terminal, route);
         } else {
             GtkWidget *scroll = gtk_scrolled_window_new();
             gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -753,6 +761,7 @@ static void connect_profile(WorkspaceWindow *w, json_t *row, json_t *auth, gbool
     DaemonContext *next = daemon_contexts_get(w->desktop->contexts, row, &created);
     if (!next) { toast(w, "The daemon profile could not be activated"); return; }
     if (next != w->context || force || auth) {
+        terminal_workspace_stop(w->terminal);
         w->epoch++;
         AppController *previous = controller(w);
         w->context = next;
@@ -785,6 +794,7 @@ typedef struct {
     AdwEntryRow *endpoint, *path;
     AdwPasswordEntryRow *code;
     AdwSwitchRow *offline;
+    AdwSwitchRow *administrator;
     json_t *existing;
     guint64 epoch;
     AppFence fence;
@@ -837,6 +847,7 @@ static void setup_response(AdwAlertDialog *dialog, const char *response, gpointe
     g_autoptr(json_t) auth = row ? app_pairing_auth(row, transport == APP_TRANSPORT_LOCAL ?
         gtk_editable_get_text(GTK_EDITABLE(s->path)) : NULL, code, &error) : NULL;
     if (auth) {
+        if (adw_switch_row_get_active(s->administrator)) json_object_set_new(auth, "requestAdmin", json_true());
         connect_profile(w, row, auth, TRUE);
         if (!g_strcmp0(app_string(w->profile, "id"), app_string(row, "id")))
             app_controller_pair_storage_choice(controller(w), adw_switch_row_get_active(s->offline));
@@ -899,6 +910,10 @@ static void present_setup_full(WorkspaceWindow *w, json_t *existing, gboolean ro
     adw_action_row_set_subtitle(ADW_ACTION_ROW(s->offline), METIQ_OFFLINE_NOTICE);
     adw_switch_row_set_active(s->offline, existing && !rotate && metiq_storage_enabled(existing));
     adw_preferences_group_add(fields, GTK_WIDGET(s->offline));
+    s->administrator = ADW_SWITCH_ROW(adw_switch_row_new());
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(s->administrator), "Request administrator access");
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(s->administrator), "Permits unconfined shells on the daemon host");
+    adw_preferences_group_add(fields, GTK_WIDGET(s->administrator));
     adw_alert_dialog_set_extra_child(alert, GTK_WIDGET(fields));
     adw_alert_dialog_add_responses(alert, "cancel", "_Cancel", "pair", "_Trust and Pair", NULL);
     setup_transport_changed(NULL, NULL, s);
@@ -1116,6 +1131,9 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
     }
     if (which == APP_STATE) {
         AppState s = c ? app_controller_state(c) : APP_DISCONNECTED;
+        if (s == APP_DISCONNECTED || s == APP_PAIRING || s == APP_DENIED ||
+            s == APP_LOCKED || s == APP_UNSUPPORTED || s == APP_STOPPED)
+            terminal_workspace_stop(w->terminal);
         GtkWidget *banner = UI(w, "banner");
         adw_banner_set_revealed(ADW_BANNER(banner), s != APP_READY && w->profile != NULL);
         adw_banner_set_title(ADW_BANNER(banner), detail ? detail :
@@ -1209,6 +1227,7 @@ static void quit(WorkspaceWindow *w)
     g_cancellable_cancel(w->desktop->portal_cancel);
 #endif
     gtk_widget_set_visible(GTK_WIDGET(w->window), FALSE);
+    terminal_workspace_stop(w->terminal);
     daemon_contexts_quit(w->desktop->contexts);
     finish_quit(w);
 }
@@ -1247,6 +1266,7 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
 #endif
     else if (!strcmp(name, "disconnect") && controller(w)) {
         w->epoch++;
+        terminal_workspace_stop(w->terminal);
         app_controller_disconnect(controller(w));
     }
     else if (!strcmp(name, "reconnect") && listed_profile(w, w->profile)) connect_profile(w, w->profile, NULL, TRUE);
@@ -1418,6 +1438,7 @@ void workspace_open(Desktop *desktop)
 void workspace_free(WorkspaceWindow *w)
 {
     if (!w) return;
+    terminal_workspace_stop(w->terminal);
     gtk_window_destroy(w->window);
     g_clear_object(&w->ui);
     g_clear_object(&w->selection);

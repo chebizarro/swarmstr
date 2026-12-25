@@ -20,7 +20,7 @@ jobs:
       - name: Install desktop build and virtual display dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libgtk-4-dev libadwaita-1-dev \
+          sudo apt-get install -y meson ninja-build libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev \
             libglib2.0-dev libsoup-3.0-dev libjansson-dev libsodium-dev libsecret-1-dev libsqlcipher-dev tcl \
             libportal-dev libwebkitgtk-6.0-dev dbus-x11 xvfb xauth gnome-keyring libqrencode-dev \
             cmake libsecp256k1-dev libwebsockets-dev libssl-dev libcurl4-openssl-dev libnsync-dev libjson-glib-dev

@@ -70,3 +70,26 @@ previews are bounded, selectable, plain GTK labels, never active content.
 Errors and check statuses are readable as text. No additional toolkit,
 extracted component, or web renderer is used. The automated cases do not
 qualify hands-on keyboard or assistive-technology behavior.
+
+## W9.9 — Terminal (swarmstr-5v4ua.61)
+
+GTK and libadwaita do not ship a VT emulator. Select
+[GTK4 VTE](https://gnome.pages.gitlab.gnome.org/vte/gtk4/class.Terminal.html)
+(LGPL-3.0-or-later, Debian 13 arm64 build 0.80.1). VTE supports raw feed,
+native commit and cell dimensions, scrollback, and GTK accessibility.
+It does not spawn a local shell. GTK text controls cannot emulate VT
+screen modes and composed text views would duplicate terminal parsing,
+shaping, screen state and accessibility. No extraction or web view is
+needed. Native release producers require the GTK4 VTE package (not GTK3 VTE).
+
+G9 manual checks (GTK4/Wayland interactive desktop):
+
+| Check | Result |
+| --- | --- |
+| Wide characters and split byte stream in the visible widget | NOT RUN |
+| Resize and redraw after changing the window size | NOT RUN |
+| Full-screen terminal program | NOT RUN |
+| Keyboard navigation and screen reader | NOT RUN |
+
+Headless GTK tests cover the offset-to-renderer seam and shell routing;
+they do not replace an interactive terminal or accessibility pass.

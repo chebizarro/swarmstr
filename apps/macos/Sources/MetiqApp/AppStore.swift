@@ -82,7 +82,7 @@ import MetiqKit
         return context
     }
 
-    func pair(endpoint: String, transport: NativeProfile.Transport = .local, path: String, code: String, rePair: NativeProfile? = nil, offlineStorage: Bool? = nil) {
+    func pair(endpoint: String, transport: NativeProfile.Transport = .local, path: String, code: String, rePair: NativeProfile? = nil, offlineStorage: Bool? = nil, administrator: Bool = false) {
         guard !quitting, !pairing else { return }
         guard transport == .local || transport == .wss else { return }
         let bootstrapPath = transport == .local ? path : ""
@@ -112,7 +112,7 @@ import MetiqKit
             defer { pairing = false }
             do {
                 try Task.checkCancellation()
-                try await service.pair(profile, bootstrapPath: bootstrapPath, setupCode: code)
+                try await service.pair(profile, bootstrapPath: bootstrapPath, setupCode: code, administrator: administrator)
                 guard !quitting else { return }
                 pendingProfile = nil
                 if let offlineStorage, let defaults {

@@ -50,7 +50,7 @@ struct AppController {
     guint pending;
     GTask *device_delete;
     gboolean deleting;
-    gboolean quitting, pairing, issuing, submitting, aborting, draining;
+    gboolean administrator, quitting, pairing, issuing, submitting, aborting, draining;
     gboolean deciding[2], routine_running;
     gboolean outbox_running, outbox_dirty, outbox_reconcile, sessions_reconciled;
     gboolean storage_choice_pending, storage_choice;
@@ -246,10 +246,10 @@ void app_controller_free(AppController *c)
     g_free(c);
 }
 
-gboolean app_controller_allows(AppController *c, const char *method)
+static gboolean hello_allows(const json_t *hello, const char *method)
 {
-    const json_t *features = json_object_get(c->hello, "features");
-    const json_t *auth = json_object_get(c->hello, "auth");
+    const json_t *features = json_object_get(hello, "features");
+    const json_t *auth = json_object_get(hello, "auth");
     const json_t *grants = json_object_get(auth, "scopes");
     if (g_strcmp0(app_string(auth, "role"), "operator") ||
         !app_contains(json_object_get(features, "methods"), method)) return FALSE;
@@ -262,6 +262,11 @@ gboolean app_controller_allows(AppController *c, const char *method)
                (!strcmp(scope, "operator.read") && app_contains(grants, "operator.write"));
     }
     return FALSE;
+}
+
+gboolean app_controller_allows(AppController *c, const char *method)
+{
+    return c && hello_allows(c->hello, method);
 }
 
 gboolean app_outbox_supported(gboolean enabled, gboolean submit, gboolean status)
@@ -1000,7 +1005,8 @@ static void opened(GObject *source, GAsyncResult *res, gpointer data)
             c->hello = json_incref((json_t *)metiq_client_hello(c->client));
             if (c->issuing) {
                 g_autoptr(json_t) requested = json_array();
-                for (guint i = 0; scopes[i]; i++) json_array_append_new(requested, json_string(scopes[i]));
+                const char * const *requested_scopes = c->administrator ? issuer_scopes : scopes;
+                for (guint i = 0; requested_scopes[i]; i++) json_array_append_new(requested, json_string(requested_scopes[i]));
                 g_autoptr(json_t) params = json_pack("{s:O}", "scopes", requested);
                 call(c, ISSUE, params);
             } else start_subscription(c);
@@ -1032,7 +1038,7 @@ static gboolean make_client(AppController *c, gboolean create)
     MetiqClientOptions options = {
         .endpoint = app_string(c->profile, "endpoint"), .profile = slot,
         .client_id = "metiq-gtk", .version = "0.1.0", .platform = "linux", .mode = "ui",
-        .device_family = "desktop", .scopes = c->issuing ? issuer_scopes : c->pairing ? scopes : NULL, .create_device = create,
+        .device_family = "desktop", .scopes = c->issuing || (c->pairing && c->administrator) ? issuer_scopes : c->pairing ? scopes : NULL, .create_device = create,
         .require_device_token = TRUE
     };
     g_autoptr(GError) error = NULL;
@@ -1104,6 +1110,10 @@ static void connect_profile(AppController *c, const json_t *profile, json_t *aut
     g_clear_pointer(&c->session, g_free);
     g_clear_pointer(&c->profile, json_decref);
     c->profile = json_deep_copy(profile);
+    c->administrator = json_is_true(json_object_get(auth, "requestAdmin"));
+    g_autoptr(json_t) wire_auth = json_copy(auth);
+    if (c->administrator) json_object_del(wire_auth, "requestAdmin");
+    auth = wire_auth;
     c->pairing = auth != NULL;
     c->issuing = json_object_get(auth, "token") != NULL;
     c->pairing_store = pairing_store;
@@ -1325,13 +1335,11 @@ static gboolean surface_build_at_least(const char *actual, const char *minimum)
     return g_strv_length(a_ids) >= g_strv_length(b_ids);
 }
 
-SurfaceStatus app_surface_gate(AppController *c, const MetiqDesktopFeatureRule *rule)
+SurfaceStatus app_surface_hello_gate(const json_t *hello, const MetiqDesktopFeatureRule *rule)
 {
-    if (!c || !rule || !rule->minimum_daemon_build || rule->linux_exception ||
-        (c->state != APP_READY && c->state != APP_LOADING && c->state != APP_RECONNECTING) ||
+    if (!rule || !rule->minimum_daemon_build || rule->linux_exception ||
         strcmp(rule->grant_predicate, "operator"))
         return SURFACE_UNAVAILABLE;
-    const json_t *hello = c->hello;
     if (!surface_build_at_least(app_string(json_object_get(hello, "server"), "version"), rule->minimum_daemon_build))
         return SURFACE_UNAVAILABLE;
     const json_t *features = json_object_get(hello, "features");
@@ -1348,8 +1356,15 @@ SurfaceStatus app_surface_gate(AppController *c, const MetiqDesktopFeatureRule *
             (strcmp(scope, "operator.read") || !app_contains(scopes, "operator.write"))) return SURFACE_DENIED;
     }
     for (guint i = 0; rule->methods[i]; i++)
-        if (!app_controller_allows(c, rule->methods[i])) return SURFACE_DENIED;
+        if (!hello_allows(hello, rule->methods[i])) return SURFACE_DENIED;
     return SURFACE_OK;
+}
+
+SurfaceStatus app_surface_gate(AppController *c, const MetiqDesktopFeatureRule *rule)
+{
+    if (!c || (c->state != APP_READY && c->state != APP_LOADING && c->state != APP_RECONNECTING))
+        return SURFACE_UNAVAILABLE;
+    return app_surface_hello_gate(c->hello, rule);
 }
 
 typedef struct {

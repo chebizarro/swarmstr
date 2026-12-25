@@ -96,7 +96,7 @@ must all be present, and server authorization always wins.
 | tasks | task-order |  |  | local | local | local | — |  |
 | tasks | task-read | tasks.get, tasks.list | task | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | tasks | task-suggestions | taskSuggestions.accept, taskSuggestions.dismiss, taskSuggestions.list | task.suggestion | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |
-| workspace | terminal-native | terminal.open, terminal.attach, terminal.list, terminal.input, terminal.resize, terminal.close, terminal.upload | terminal.data, terminal.exit | operator: operator.admin | online | unqualified | **blocked** | Requires the DD9 base64 stream and a qualified native terminal component. |
+| workspace | terminal-native | terminal.open, terminal.attach, terminal.list, terminal.input, terminal.resize, terminal.close, terminal.upload | terminal.data, terminal.exit | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w99 | windows: No qualified native control for unpackaged WinUI 3 ARM64/x64; no web fallback (swarmstr-5v4ua.61).; W9.9 source-built daemon: base64 list/open/input/resize/upload/close/attach and exit, separate chat connection during terminal overflow. Clients also require the advertised base64 encoding. |
 | chat | tool-activity | events.subscribe | tool.error, tool.progress, tool.result, tool.start | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | settings | typed-settings-edit | config.desktopGet, config.desktopPatch, config.desktopSchema | config.updated | operator: operator.admin, operator.read | pending-edit | unqualified | **blocked** |  |
 | settings | typed-settings-read | config.desktopGet, config.desktopSchema | config.updated | operator: operator.read | snapshot | unqualified | **blocked** |  |
@@ -106,6 +106,6 @@ must all be present, and server authorization always wins.
 | chat | wake-word | wake |  | operator: operator.write | online | unqualified | **blocked** |  |
 | diagnostics | web-component-engine |  |  | local | local | local | — | linux: swarmstr-5v4ua.58: optional WebKitGTK 6.0 build; no web content when omitted.; macos: swarmstr-5v4ua.58: requires system WKWebView; scripted content uses per-view Lockdown Mode.; windows: swarmstr-5v4ua.58: requires WebView2 Evergreen; see Windows review for WebRTC egress limits.;  |
 | connections | whatsapp-link | whatsappweb.auth_pair_code, whatsappweb.auth_qr, whatsappweb.auth_status, whatsappweb.logout |  | operator: operator.admin | online | unqualified | **blocked** | W7.2: rejection-only captures; live QR and phone-code linking require a configured bridge and a phone. |
-| workspace | worktree-list | worktrees.list |  | operator: operator.read | online | unqualified | **blocked** |  |
+| workspace | worktree-list | worktrees.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w99 |  |
 | workspace | worktree-manage | worktrees.branches, worktrees.create, worktrees.remove, worktrees.restore, worktrees.gc |  | operator: operator.admin, operator.write | online | unqualified | **blocked** |  |
-| workspace | worktree-review | worktrees.status, worktrees.diff |  | operator: operator.read | online | unqualified | **blocked** |  |
+| workspace | worktree-review | worktrees.status, worktrees.diff |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w99 |  |
