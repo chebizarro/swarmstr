@@ -67,8 +67,8 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 		}
 		skillRevision = rows[0].Install[0].CatalogRevision
 		selection := map[string]string{"skill_key": rows[0].SkillKey, "install_id": rows[0].Install[0].ID, "catalog_revision": strings.Repeat("0", 64)}
-		if reply, err := client.Call(ctx, "skills.install", setupParams(t, selection)); err == nil {
-			t.Fatalf("stale dependency revision allowed install: %s", reply)
+		if reply, err := client.Call(ctx, "skills.install", setupParams(t, selection)); err == nil || !strings.Contains(err.Error(), "skill catalog dependency changed") {
+			t.Fatalf("stale dependency revision was not rejected as stale: %s (%v)", reply, err)
 		}
 		selection["catalog_revision"] = skillRevision
 		call("skills.install", selection, "ok")
@@ -189,8 +189,10 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	spec := "git://" + listener.Addr().String() + "/" + plugin + "/.git"
 	call("plugins.install", map[string]any{"plugin_id": plugin, "install": map[string]string{"source": "git", "url": spec}}, "ok")
 	call("plugins.inspect", target, "plugin")
-	call("plugins.setEnabled", map[string]any{"pluginId": plugin, "enabled": true}, "enabled")
-	call("plugins.refresh", empty, "reloaded")
+	if !catalog {
+		call("plugins.setEnabled", map[string]any{"pluginId": plugin, "enabled": true}, "enabled")
+		call("plugins.refresh", empty, "reloaded")
+	}
 	call("plugins.list", empty, "plugins")
 	pluginResults := call("plugins.search", map[string]string{"query": plugin}, "results")
 	var pluginRevision string
@@ -201,8 +203,8 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 		}
 		pluginRevision = rows[0].CatalogRevision
 		selection := map[string]string{"catalog_id": rows[0].CatalogID, "catalog_revision": strings.Repeat("0", 64)}
-		if reply, err := client.Call(ctx, "plugins.install", setupParams(t, selection)); err == nil {
-			t.Fatalf("stale plugin revision allowed install: %s", reply)
+		if reply, err := client.Call(ctx, "plugins.install", setupParams(t, selection)); err == nil || !strings.Contains(err.Error(), "plugin catalog source changed") {
+			t.Fatalf("stale plugin revision was not rejected as stale: %s (%v)", reply, err)
 		}
 		selection["catalog_revision"] = pluginRevision
 		call("plugins.install", selection, "ok")
@@ -233,8 +235,8 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	}
 	call("plugins.uninstall", map[string]string{"plugin_id": plugin}, "deletedFiles")
 	if catalog {
-		if reply, err := client.Call(ctx, "plugins.install", setupParams(t, map[string]string{"catalog_id": plugin, "catalog_revision": pluginRevision})); err == nil {
-			t.Fatalf("removed plugin allowed catalog install: %s", reply)
+		if reply, err := client.Call(ctx, "plugins.install", setupParams(t, map[string]string{"catalog_id": plugin, "catalog_revision": pluginRevision})); err == nil || !strings.Contains(strings.ToLower(err.Error()), "not found") {
+			t.Fatalf("removed plugin selector did not report not found: %s (%v)", reply, err)
 		}
 		return
 	}
