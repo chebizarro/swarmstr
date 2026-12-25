@@ -11,8 +11,12 @@ for this composition. A new component, weaker external native option or web
 view would add lifecycle or accessibility work without filling a gap in the
 toolkit. No platform component exception is requested.
 
+**Live subagents:** SwiftUI Form and TextField, Toggle for priority, a sheet for steering and a confirmation dialog for Stop. The selected parent session owns the
+list and actions; a task linked to a session can open that list directly.
+Lifecycle pushes invalidate the list rather than replacing the authoritative
+projection. Read-only operators can inspect the list but cannot steer or
+stop. No additional component or exception is required.
+
 **Manual acceptance: NOT RUN.** Keyboard focus, screen reader, narrow
-layouts, task editing/cancellation flows and placeholder presentation have
-not been exercised interactively. Subagent inventory and steer/stop require
-an operator gateway contract; the display does not substitute delivery
-retry or session abort for subagent control.
+layouts, task editing/cancellation, subagent dialogs and placeholder
+presentation have not been exercised interactively.

@@ -38,6 +38,7 @@ struct TasksSurface: View {
     @State private var tab = "Tasks"
     @State private var boardInput = ""
     @State private var boardSession = ""
+    @State private var subagentSession = ""
     @State private var planInput = ""
     @State private var planID = ""
     @State private var editor: TaskEditor.Model?
@@ -55,7 +56,7 @@ struct TasksSurface: View {
             switch tab {
             case "Plans": plans
             case "Subagents":
-                Text("Live run controls are not available through the desktop gateway.")
+                SubagentPanel(context: context, session: $subagentSession)
             case "Boards": boards
             case "Suggestions": suggestions
             default: tasks
@@ -134,6 +135,9 @@ struct TasksSurface: View {
         }
         if let session = task["session_id"]?.string, allowed(TaskRPC.board) {
             Button("View Board") { boardInput = session; boardSession = session; tab = "Boards" }
+        }
+        if let session = task["session_id"]?.string, context.availability(.feature_subagent_read) == .available {
+            Button("View Subagents") { subagentSession = session; tab = "Subagents" }
         }
         if allowed(TaskRPC.update), task["current_run_id"]?.string?.isEmpty != false, ["pending", "planned", "ready", "blocked"].contains(status) {
             Button("Edit Task…") { editor = .init(task: task) }.disabled(busy)

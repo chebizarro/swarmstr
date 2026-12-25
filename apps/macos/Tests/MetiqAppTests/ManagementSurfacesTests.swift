@@ -20,7 +20,8 @@ struct ManagementSurfacesTests {
         SurfaceRPC(.feature_session_touched_files, .method_sessions_files_list),
         SurfaceRPC(.feature_session_touched_files, .method_sessions_files_get),
         TaskRPC.list, TaskRPC.detail, TaskRPC.create, TaskRPC.cancel, TaskRPC.resume, TaskRPC.update,
-        TaskRPC.plan, TaskRPC.board, TaskRPC.suggestions, TaskRPC.accept, TaskRPC.dismiss])
+        TaskRPC.plan, TaskRPC.board, TaskRPC.suggestions, TaskRPC.accept, TaskRPC.dismiss,
+        SubagentRPC.list, SubagentRPC.steer, SubagentRPC.stop])
     func featureMatrix(_ rpc: SurfaceRPC) async throws {
         let feature = try #require(DesktopContract.features[rpc.feature])
         let baseline = feature.minimumDaemonBuild ?? "v0.1.0-alpha.11"
