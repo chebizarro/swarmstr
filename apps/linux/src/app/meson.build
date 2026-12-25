@@ -39,7 +39,8 @@ workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', '
   dependencies: [client_dep, soup, gtk, adw])
 dbus_session = find_program('dbus-run-session', required: false)
 xvfb = find_program('xvfb-run', required: false)
-workspace_test_env = ['GTK_A11Y=test']
+workspace_test_env = ['GTK_A11Y=test',
+  'METIQ_WSS_FIXTURES=' + meson.project_source_root() / contract / 'fixtures/wss']
 if xvfb.found() and dbus_session.found()
   # The Linux native CI lane runs Meson tests without an outer X server.
   test('GTK workspace', xvfb, args: ['-a', dbus_session.full_path(), '--', workspace_test], env: workspace_test_env)

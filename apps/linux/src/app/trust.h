@@ -4,6 +4,10 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(json_t, json_decref)
 
 #define METIQ_APP_ID "org.metiq.Desktop"
 
+typedef enum { APP_TRANSPORT_LOCAL, APP_TRANSPORT_WSS, APP_TRANSPORT_UNSUPPORTED } AppTransport;
+AppTransport app_transport(const json_t *profile);
+json_t *app_gateway_profile(AppTransport, const char *endpoint);
+json_t *app_pairing_auth(const json_t *profile, const char *path, const char *code, GError **error);
 json_t *app_local_profile(const char *endpoint);
 char *app_profile_slot(const json_t *profile);
 json_t *app_local_bootstrap(const char *path, GError **error);

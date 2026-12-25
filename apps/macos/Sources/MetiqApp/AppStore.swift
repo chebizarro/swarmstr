@@ -76,21 +76,27 @@ import MetiqKit
         return context
     }
 
-    func pair(endpoint: String, path: String, code: String, rePair: NativeProfile? = nil) {
+    func pair(endpoint: String, transport: NativeProfile.Transport = .local, path: String, code: String, rePair: NativeProfile? = nil) {
         guard !quitting, !pairing else { return }
+        guard transport == .local || transport == .wss else { return }
+        let bootstrapPath = transport == .local ? path : ""
         let profile: NativeProfile
         do {
             if let rePair {
                 guard profiles.contains(where: { $0.id == rePair.id }), profileID == rePair.id,
-                      rePair.endpoint == endpoint, rePair.transport == .local else { return }
+                      rePair.endpoint == endpoint, rePair.transport == transport else { return }
                 profile = rePair
-            } else if let pendingProfile, pendingProfile.profile.endpoint == endpoint, pendingProfile.path == path {
+            } else if let pendingProfile, pendingProfile.profile.endpoint == endpoint,
+                      pendingProfile.profile.transport == transport, pendingProfile.path == bootstrapPath {
                 profile = pendingProfile.profile
             } else {
-                profile = try NativeProfile(id: UUID(), transport: .local, endpoint: endpoint, credentialRef: UUID())
+                profile = try NativeProfile(id: UUID(), transport: transport, endpoint: endpoint, credentialRef: UUID())
             }
-        } catch { pairingNotice = "Enter a literal loopback WebSocket URL."; return }
-        pendingProfile = (profile, path)
+        } catch {
+            pairingNotice = transport == .local ? "Enter a literal loopback WebSocket URL." : "Enter a wss:// URL with no credentials, query or fragment."
+            return
+        }
+        pendingProfile = (profile, bootstrapPath)
         pendingDevice = nil
         pairing = true
         pairingNotice = nil
@@ -100,7 +106,7 @@ import MetiqKit
             defer { pairing = false }
             do {
                 try Task.checkCancellation()
-                try await service.pair(profile, bootstrapPath: path, setupCode: code)
+                try await service.pair(profile, bootstrapPath: bootstrapPath, setupCode: code)
                 guard !quitting else { return }
                 pendingProfile = nil
                 if rePair == nil { profiles.append(profile) }

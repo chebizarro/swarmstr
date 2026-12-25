@@ -6,16 +6,29 @@ struct PairingNeedsOperator: Error {
     let deviceID: String
 }
 
+enum PairingRecovery: Error {
+    case remoteCodeRequired, tokenNotConfirmed, profileNotSaved
+}
+
 struct DaemonProfiles: Sendable {
     static let scopes = ["operator.read", "operator.write", "operator.approvals"]
     let store: NativeProfileStore
     let vault: @Sendable (NativeProfile) -> any DeviceVault
+    private let bootstrapReader: @Sendable (String) -> String?
+
+    init(store: NativeProfileStore, bootstrapReader: @escaping @Sendable (String) -> String? = readBootstrapToken,
+         vault: @escaping @Sendable (NativeProfile) -> any DeviceVault) {
+        self.store = store
+        self.bootstrapReader = bootstrapReader
+        self.vault = vault
+    }
     private let metadata = ClientMetadata(id: "metiq-macos", version: "0.1.0", mode: "ui", deviceFamily: "Mac")
 
     func options(_ profile: NativeProfile, vault: any DeviceVault) throws -> GatewayOptions {
-        // The current MetiqKit dialer only admits plain WebSocket on loopback.
-        // Never route a FIPS or relay credential through a different transport.
-        guard profile.transport == .local else { throw GatewayFailure.unsupported }
+        switch profile.transport {
+        case .local, .wss: break
+        case .fips, .relayChat: throw GatewayFailure.unsupported
+        }
         guard let endpoint = URL(string: profile.endpoint), endpoint.port.map({ (1...65535).contains($0) }) ?? true else {
             throw GatewayFailure.invalidEndpoint
         }
@@ -31,6 +44,7 @@ struct DaemonProfiles: Sendable {
 
     // Only called after explicit confirmation of the exact profile and source.
     func pair(_ profile: NativeProfile, bootstrapPath: String, setupCode: String) async throws {
+        if profile.transport == .wss && wireTrim(setupCode).isEmpty { throw PairingRecovery.remoteCodeRequired }
         let vault = vault(profile)
         let options = try options(profile, vault: vault)
         let key = try await vault.createKey()
@@ -39,7 +53,8 @@ struct DaemonProfiles: Sendable {
         if !setupCode.isEmpty {
             code = setupCode
         } else {
-            guard let shared = readBootstrapToken(bootstrapPath) else {
+            guard profile.transport == .local else { throw GatewayFailure.unsupported }
+            guard let shared = bootstrapReader(bootstrapPath) else {
                 throw PairingNeedsOperator(deviceID: deviceID)
             }
             let issuer = GatewayOptions(endpoint: options.endpoint, client: metadata,
@@ -61,11 +76,14 @@ struct DaemonProfiles: Sendable {
         let redemption = GatewayOptions(endpoint: options.endpoint, client: metadata, scopes: Self.scopes, vault: vault) {
             GatewayCredentials(bootstrapToken: code)
         }
-        try await GatewayConnection.withConnection(redemption) { _ in
-            guard try await vault.loadDeviceToken() != nil else { throw GatewayFailure.pairingIncomplete }
+        do {
+            try await GatewayConnection.withConnection(redemption) { _ in }
+        } catch GatewayFailure.pairingIncomplete {
+            throw PairingRecovery.tokenNotConfirmed
         }
         try Task.checkCancellation()
-        try await store.save(profile)
+        do { try await store.save(profile) }
+        catch { throw PairingRecovery.profileNotSaved }
     }
 }
 

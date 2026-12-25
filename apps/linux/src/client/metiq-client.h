@@ -51,6 +51,8 @@ MetiqProfileStore *metiq_profile_store_new_memory(void);
 MetiqProfileStore *metiq_profile_store_new_directory(const gchar *, GError **);
 void metiq_profile_store_free(MetiqProfileStore *);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(MetiqProfileStore, metiq_profile_store_free)
+gboolean metiq_profile_validate(const json_t *, GError **);
+json_t *metiq_profile_store_list(MetiqProfileStore *, GError **);
 gboolean metiq_profile_store_save(MetiqProfileStore *, const json_t *, GError **);
 json_t *metiq_profile_store_load(MetiqProfileStore *, const gchar *id, GError **);
 gboolean metiq_profile_store_remove(MetiqProfileStore *, const gchar *id, GError **);
@@ -71,6 +73,7 @@ typedef struct {
  * Plain WS requires a literal loopback address. WSS uses system PKI.
  * The endpoint/profile binding is immutable; use a different credential ref
  * when changing trust identity. */
+gboolean metiq_client_wss_supported(void);
 MetiqClient *metiq_client_new(const MetiqClientOptions *options, MetiqVault *vault,
                               GError **error);
 /* Optional one-dial override: {token:...}, {password:...}, or {bootstrapToken:...}.

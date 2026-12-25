@@ -258,24 +258,35 @@ static void metiq_client_class_init(MetiqClientClass *klass)
         0, NULL, NULL, NULL, G_TYPE_NONE, 2, G_TYPE_UINT64, G_TYPE_ERROR);
 }
 
+gboolean metiq_client_wss_supported(void)
+{
+    gpointer ws_type = g_type_class_ref(SOUP_TYPE_WEBSOCKET_CONNECTION);
+    gboolean bounded = g_object_class_find_property(ws_type, "max-total-message-size") != NULL;
+    g_type_class_unref(ws_type);
+    return bounded;
+}
+
 MetiqClient *metiq_client_new(const MetiqClientOptions *opt, MetiqVault *vault, GError **error)
 {
     g_autoptr(GUri) uri = opt && opt->endpoint ? g_uri_parse(opt->endpoint, G_URI_FLAGS_NONE, NULL) : NULL;
     const char *host = uri ? g_uri_get_host(uri) : NULL;
     const char *scheme = uri ? g_uri_get_scheme(uri) : NULL;
     g_autoptr(GInetAddress) addr = host ? g_inet_address_new_from_string(host) : NULL;
-    if (!host || !*host || g_uri_get_userinfo(uri) || g_uri_get_query(uri) || g_uri_get_fragment(uri) ||
+    if (!host || !*host || g_uri_get_port(uri) == 0 || g_uri_get_userinfo(uri) || g_uri_get_query(uri) || g_uri_get_fragment(uri) ||
         (g_strcmp0(scheme, "wss") && (g_strcmp0(scheme, "ws") || !addr || !g_inet_address_get_is_loopback(addr)))) {
         g_set_error_literal(error, METIQ_ERROR, METIQ_ERROR_TRUST, "requires WSS or literal loopback WS without URL credentials");
         return NULL;
     }
     if (!g_strcmp0(scheme, "wss")) {
-        gpointer ws_type = g_type_class_ref(SOUP_TYPE_WEBSOCKET_CONNECTION);
-        gboolean bounded = g_object_class_find_property(ws_type, "max-total-message-size") != NULL;
-        g_type_class_unref(ws_type);
-        if (!bounded) {
-            g_set_error_literal(error, METIQ_ERROR, METIQ_ERROR_TRUST,
-                                "remote WSS requires a libsoup with aggregate message limits");
+        const char *path = strchr(opt->endpoint + strlen("wss://"), '/');
+        // GLib removes dot segments when parsing; never dial a different path.
+        if (!metiq_valid_wss_endpoint(opt->endpoint) || g_strcmp0(path ? path : "", g_uri_get_path(uri))) {
+            g_set_error_literal(error, METIQ_ERROR, METIQ_ERROR_TRUST, "invalid WSS gateway endpoint");
+            return NULL;
+        }
+        if (!metiq_client_wss_supported()) {
+            g_set_error_literal(error, METIQ_ERROR, METIQ_ERROR_UNSUPPORTED,
+                                "Remote WSS requires libsoup with aggregate WebSocket message limits");
             return NULL;
         }
     }

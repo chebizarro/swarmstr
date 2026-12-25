@@ -29,12 +29,46 @@ gboolean app_contains(const json_t *array, const char *string)
 
 json_t *app_local_profile(const char *endpoint)
 {
+    return app_gateway_profile(APP_TRANSPORT_LOCAL, endpoint);
+}
+
+AppTransport app_transport(const json_t *profile)
+{
+    const char *transport = app_string(profile, "transport");
+    if (!g_strcmp0(transport, "local")) return APP_TRANSPORT_LOCAL;
+    if (!g_strcmp0(transport, "wss")) return APP_TRANSPORT_WSS;
+    return APP_TRANSPORT_UNSUPPORTED;
+}
+
+json_t *app_gateway_profile(AppTransport transport, const char *endpoint)
+{
     g_autofree char *id = g_uuid_string_random(), *ref = g_uuid_string_random();
     g_autoptr(GUri) uri = g_uri_parse(endpoint, G_URI_FLAGS_NONE, NULL);
-    if (!uri || g_uri_get_port(uri) == 0 || g_uri_get_port(uri) > 65535)
+    if (transport == APP_TRANSPORT_UNSUPPORTED || !uri || g_uri_get_port(uri) == 0 || g_uri_get_port(uri) > 65535)
         return NULL;
-    return json_pack("{s:i,s:s,s:s,s:s,s:s}", "schema_version", 1, "id", id,
-                     "credential_ref", ref, "transport", "local", "endpoint", endpoint);
+    gboolean remote = transport == APP_TRANSPORT_WSS;
+    g_autoptr(json_t) row = json_pack("{s:i,s:s,s:s,s:s,s:s}", "schema_version", remote ? 2 : 1, "id", id,
+                     "credential_ref", ref, "transport", remote ? "wss" : "local", "endpoint", endpoint);
+    return metiq_profile_validate(row, NULL) ? g_steal_pointer(&row) : NULL;
+}
+
+json_t *app_pairing_auth(const json_t *profile, const char *path, const char *code, GError **error)
+{
+    switch (app_transport(profile)) {
+    case APP_TRANSPORT_LOCAL:
+        if (!code || !*code) return app_local_bootstrap(path, error);
+        break;
+    case APP_TRANSPORT_WSS:
+        if (!code || !*code) {
+            g_set_error_literal(error, METIQ_ERROR, METIQ_ERROR_UNPAIRED, "Enter a setup code from an authorized operator");
+            return NULL;
+        }
+        break;
+    default:
+        g_set_error_literal(error, METIQ_ERROR, METIQ_ERROR_UNSUPPORTED, "Gateway transport unavailable");
+        return NULL;
+    }
+    return json_pack("{s:s}", "bootstrapToken", code);
 }
 
 char *app_profile_slot(const json_t *profile)
@@ -52,7 +86,7 @@ void app_wipe_entry_copy(char *text)
  * O_NONBLOCK prevents opening an operator-supplied FIFO from hanging the UI. */
 static int open_bootstrap(const char *path)
 {
-    if (!g_path_is_absolute(path)) return -1;
+    if (!path || !g_path_is_absolute(path)) return -1;
     g_auto(GStrv) parts = g_strsplit(path + 1, "/", -1);
     int dir = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     for (guint i = 0; dir >= 0 && parts[i]; i++) {

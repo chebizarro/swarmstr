@@ -7,7 +7,7 @@
 struct WorkspaceWindow {
     Desktop *desktop;
     DaemonContext *context; /* registry-owned */
-    json_t *profile;        /* profile-store row, borrowed */
+    json_t *profile;        /* context binding, borrowed */
     GtkBuilder *ui;
     GtkWindow *window;
     GtkStringList *sessions;
@@ -590,6 +590,21 @@ static void profile_menu(WorkspaceWindow *w)
     gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(UI(w, "profiles")), G_MENU_MODEL(menu));
 }
 
+static gboolean listed_profile(WorkspaceWindow *w, const json_t *row)
+{
+    for (guint i = 0; row && i < w->desktop->rows->len; i++)
+        if (json_equal(row, w->desktop->rows->pdata[i])) return TRUE;
+    return FALSE;
+}
+
+static void remember_selection(WorkspaceWindow *w, const json_t *row)
+{
+    if (w->desktop->selected_path &&
+        !g_file_set_contents_full(w->desktop->selected_path, app_string(row, "id"), -1,
+                                  G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE, 0600, NULL))
+        toast(w, "Could not remember the selected daemon");
+}
+
 static void connect_profile(WorkspaceWindow *w, json_t *row, json_t *auth, gboolean force)
 {
     gboolean created;
@@ -603,26 +618,28 @@ static void connect_profile(WorkspaceWindow *w, json_t *row, json_t *auth, gbool
         if (previous) app_controller_select(previous, NULL);
     }
 #ifdef METIQ_HAVE_SIGNER
-    if (w->profile != row) app_signer_reset(w->window);
+    if (w->profile != daemon_context_profile(next)) app_signer_reset(w->window);
 #endif
-    w->profile = row;
-    if (w->desktop->selected_path &&
-        !g_file_set_contents_full(w->desktop->selected_path, app_string(row, "id"), -1,
-                                  G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE, 0600, NULL))
-        toast(w, "Could not remember the selected daemon");
-    set_action(w, "pair", !g_strcmp0(app_string(row, "transport"), "local"));
-    set_action(w, "device-key", !g_strcmp0(app_string(row, "transport"), "local"));
+    w->profile = daemon_context_profile(next);
+    if (!auth || listed_profile(w, row)) remember_selection(w, row);
+    gboolean supported = app_transport(row) != APP_TRANSPORT_UNSUPPORTED;
+    set_action(w, "pair", supported);
+    set_action(w, "device-key", supported);
 #ifdef METIQ_HAVE_SIGNER
     set_action(w, "nostr-signer", TRUE);
 #endif
     gtk_editable_set_text(GTK_EDITABLE(UI(w, "message")), "");
-    if (created || force || auth)
+    if (auth && w->desktop->store)
+        app_controller_pair(controller(w), row, auth, w->desktop->store);
+    else if (created || force || auth)
         app_controller_connect(controller(w), row, auth, auth != NULL);
     else change(controller(w), APP_STATE, app_controller_state_detail(controller(w)), w);
 }
 
 typedef struct {
     WorkspaceWindow *w;
+    AdwAlertDialog *dialog;
+    AdwComboRow *transport;
     AdwEntryRow *endpoint, *path;
     AdwPasswordEntryRow *code;
     json_t *existing;
@@ -638,19 +655,26 @@ static void setup_free(gpointer data)
     g_free(s);
 }
 
-static gboolean pair_profile(WorkspaceWindow *w, json_t *row, const char *path, const char *code,
-                             gboolean existing, GError **error)
+static AppTransport setup_transport(const Setup *s)
 {
-    g_autoptr(json_t) auth = code && *code ? json_pack("{s:s}", "bootstrapToken", code) :
-                                          app_local_bootstrap(path, error);
-    if (!auth) return FALSE;
-    if (!existing && !metiq_profile_store_save(w->desktop->store, row, error)) return FALSE;
-    if (!existing) {
-        g_ptr_array_add(w->desktop->rows, json_incref(row));
-        profile_menu(w);
-    }
-    connect_profile(w, row, auth, TRUE);
-    return TRUE;
+    return s->existing ? app_transport(s->existing) :
+        adw_combo_row_get_selected(s->transport) == 0 ? APP_TRANSPORT_LOCAL : APP_TRANSPORT_WSS;
+}
+
+static void setup_transport_changed(GObject *source G_GNUC_UNUSED, GParamSpec *spec G_GNUC_UNUSED, Setup *s)
+{
+    gboolean local = setup_transport(s) == APP_TRANSPORT_LOCAL;
+    gboolean available = local || metiq_client_wss_supported();
+    adw_alert_dialog_set_response_enabled(s->dialog, "pair", available);
+    if (!s->rotate) adw_alert_dialog_set_body(s->dialog, !available ?
+        "Remote connections need a libsoup build with aggregate WebSocket message limits." : local ?
+        "Confirm the loopback address. Use the daemon’s private bootstrap file or a setup code from an authorized operator." :
+        "Confirm the address. Remote daemons require a trusted TLS certificate and a setup code from an authorized operator.");
+    gtk_widget_set_visible(GTK_WIDGET(s->path), local);
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(s->code), local ? "_Setup code (optional)" : "_Setup code");
+    if (!s->existing)
+        gtk_editable_set_text(GTK_EDITABLE(s->endpoint), local ? "ws://127.0.0.1:18789/ws" : "");
+    gtk_editable_set_text(GTK_EDITABLE(s->code), "");
 }
 
 static void setup_response(AdwAlertDialog *dialog, const char *response, gpointer data)
@@ -661,14 +685,17 @@ static void setup_response(AdwAlertDialog *dialog, const char *response, gpointe
         s->epoch != w->epoch || !same_connection(w, s->fence)) return;
     g_autoptr(GError) error = NULL;
     const char *ep = gtk_editable_get_text(GTK_EDITABLE(s->endpoint));
-    g_autoptr(json_t) row = s->existing && !s->rotate ? json_incref(s->existing) : app_local_profile(ep);
+    AppTransport transport = setup_transport(s);
+    g_autoptr(json_t) row = s->existing && !s->rotate ? json_incref(s->existing) : app_gateway_profile(transport, ep);
     g_autofree char *code = g_strdup(gtk_editable_get_text(GTK_EDITABLE(s->code)));
     gtk_editable_set_text(GTK_EDITABLE(s->code), "");
-    if (!row || !pair_profile(w, row, gtk_editable_get_text(GTK_EDITABLE(s->path)),
-                              code, s->existing && !s->rotate, &error)) {
-        const char *body = g_error_matches(error, METIQ_ERROR, METIQ_ERROR_TRUST) ?
-            "Select the daemon’s same-user, private bootstrap.json file, or ask an authorized operator for a setup code." :
-            "Enter a literal loopback address and check that the profile store is writable.";
+    g_autoptr(json_t) auth = row ? app_pairing_auth(row, transport == APP_TRANSPORT_LOCAL ?
+        gtk_editable_get_text(GTK_EDITABLE(s->path)) : NULL, code, &error) : NULL;
+    if (auth) connect_profile(w, row, auth, TRUE);
+    else {
+        const char *body = error ? error->message : transport == APP_TRANSPORT_WSS ?
+            "Enter a wss:// address with no credentials, query or fragment." :
+            "Enter a literal loopback WebSocket address.";
         AdwDialog *notice = adw_alert_dialog_new("Could Not Pair Daemon", body);
         adw_alert_dialog_add_response(ADW_ALERT_DIALOG(notice), "close", "Close");
         adw_dialog_present(notice, GTK_WIDGET(w->window));
@@ -688,27 +715,38 @@ static void present_setup_full(WorkspaceWindow *w, json_t *existing, gboolean ro
     s->fence = window_fence(w);
     AdwDialog *dialog = adw_alert_dialog_new(rotate ? "Rotate and Pair Device Key?" : "Trust This Daemon?",
         rotate ? "A new device key and profile will be paired with this daemon. This does not revoke the old device; remove its pairing separately when the new connection is ready." :
-        "Confirm the address and the daemon’s bootstrap file before pairing. Pairing grants this device access to chats, questions and command approvals.");
-    AdwAlertDialog *alert = ADW_ALERT_DIALOG(dialog);
+        "Confirm the address before pairing. Remote daemons require a setup code from an authorized operator and a trusted TLS certificate.");
+    AdwAlertDialog *alert = s->dialog = ADW_ALERT_DIALOG(dialog);
     AdwPreferencesGroup *fields = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    if (!existing) {
+        const char *choices[] = {"Local (loopback)", "Remote (WSS)", NULL};
+        g_autoptr(GtkStringList) options = gtk_string_list_new(choices);
+        s->transport = ADW_COMBO_ROW(adw_combo_row_new());
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(s->transport), "Connection");
+        adw_combo_row_set_model(s->transport, G_LIST_MODEL(options));
+        adw_preferences_group_add(fields, GTK_WIDGET(s->transport));
+    }
     s->endpoint = ADW_ENTRY_ROW(adw_entry_row_new());
     s->path = ADW_ENTRY_ROW(adw_entry_row_new());
     s->code = ADW_PASSWORD_ENTRY_ROW(adw_password_entry_row_new());
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(s->endpoint), "Daemon _address");
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(s->path), "_Bootstrap file");
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(s->code), "_Setup code (optional)");
     adw_preferences_row_set_use_underline(ADW_PREFERENCES_ROW(s->endpoint), TRUE);
     adw_preferences_row_set_use_underline(ADW_PREFERENCES_ROW(s->path), TRUE);
     adw_preferences_row_set_use_underline(ADW_PREFERENCES_ROW(s->code), TRUE);
-    gtk_editable_set_text(GTK_EDITABLE(s->endpoint), existing ? app_string(existing, "endpoint") : "ws://127.0.0.1:18789/ws");
+    if (existing) gtk_editable_set_text(GTK_EDITABLE(s->endpoint), app_string(existing, "endpoint"));
     gtk_editable_set_editable(GTK_EDITABLE(s->endpoint), !existing);
-    g_autofree char *path = g_build_filename(g_get_home_dir(), ".metiq", "bootstrap.json", NULL);
-    gtk_editable_set_text(GTK_EDITABLE(s->path), path);
+    if (setup_transport(s) == APP_TRANSPORT_LOCAL) {
+        g_autofree char *path = g_build_filename(g_get_home_dir(), ".metiq", "bootstrap.json", NULL);
+        gtk_editable_set_text(GTK_EDITABLE(s->path), path);
+    }
     adw_preferences_group_add(fields, GTK_WIDGET(s->endpoint));
     adw_preferences_group_add(fields, GTK_WIDGET(s->path));
     adw_preferences_group_add(fields, GTK_WIDGET(s->code));
     adw_alert_dialog_set_extra_child(alert, GTK_WIDGET(fields));
     adw_alert_dialog_add_responses(alert, "cancel", "_Cancel", "pair", "_Trust and Pair", NULL);
+    setup_transport_changed(NULL, NULL, s);
+    if (s->transport) g_signal_connect(s->transport, "notify::selected", G_CALLBACK(setup_transport_changed), s);
     adw_alert_dialog_set_close_response(alert, "cancel");
     adw_alert_dialog_set_response_appearance(alert, "pair", ADW_RESPONSE_SUGGESTED);
     /* No adw_dialog_set_content_width(): AdwAlertDialog sizes itself, and on
@@ -905,14 +943,16 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
         adw_banner_set_revealed(ADW_BANNER(banner), s != APP_READY && w->profile != NULL);
         adw_banner_set_title(ADW_BANNER(banner), detail ? detail :
                             s == APP_PAIRING ? "Pairing the device…" : "Connecting to the daemon…");
-        gboolean retry = s == APP_DENIED || s == APP_LOCKED || s == APP_FAILED || s == APP_DISCONNECTED;
+        gboolean retry = listed_profile(w, w->profile) &&
+            (s == APP_DENIED || s == APP_LOCKED || s == APP_FAILED || s == APP_DISCONNECTED);
+        set_action(w, "pair", w->profile && app_transport(w->profile) != APP_TRANSPORT_UNSUPPORTED && s != APP_PAIRING);
         adw_banner_set_button_label(ADW_BANNER(banner), retry ? "Reconnect" : NULL);
         set_action(w, "reconnect", retry && w->profile);
         set_action(w, "disconnect", w->profile && s != APP_DISCONNECTED);
         if (s != APP_READY) {
             adw_status_page_set_title(ADW_STATUS_PAGE(UI(w, "empty")), w->profile ? "Daemon Profile" : "Add a Daemon");
             adw_status_page_set_description(ADW_STATUS_PAGE(UI(w, "empty")),
-                w->profile ? "Use Daemon Profiles to pair or select a daemon" : "Pair Metiq with a local daemon to start a chat");
+                w->profile ? "Use Daemon Profiles to pair or select a daemon" : "Pair Metiq with a daemon to start a chat");
             gtk_widget_set_visible(UI(w, "add"), !w->profile);
         } else {
             if (!w->desktop->held) { g_application_hold(G_APPLICATION(w->desktop->app)); w->desktop->held = TRUE; }
@@ -941,7 +981,14 @@ static void context_changed(DaemonContext *context, AppChange which, const char 
         if (which == APP_STATE) finish_quit(w);
         return;
     }
-    if (context == w->context) change(controller(w), which, detail, w);
+    if (which == APP_PAIRED) {
+        json_t *row = daemon_context_profile(context);
+        if (!listed_profile(w, row)) {
+            g_ptr_array_add(w->desktop->rows, json_incref(row));
+            profile_menu(w);
+        }
+        if (context == w->context) remember_selection(w, row);
+    } else if (context == w->context) change(controller(w), which, detail, w);
 }
 
 #ifdef METIQ_HAVE_SIGNER
@@ -1008,13 +1055,13 @@ static void action(GSimpleAction *action, GVariant *target, gpointer data)
         w->epoch++;
         app_controller_disconnect(controller(w));
     }
-    else if (!strcmp(name, "reconnect") && w->profile) connect_profile(w, w->profile, NULL, TRUE);
+    else if (!strcmp(name, "reconnect") && listed_profile(w, w->profile)) connect_profile(w, w->profile, NULL, TRUE);
     else if (!strcmp(name, "profile")) {
         const char *id = g_variant_get_string(target, NULL);
         for (guint i = 0; i < w->desktop->rows->len; i++) {
             json_t *row = w->desktop->rows->pdata[i];
             if (!g_strcmp0(id, app_string(row, "id"))) {
-                if (row != w->profile) connect_profile(w, row, NULL, FALSE);
+                if (!json_equal(row, w->profile)) connect_profile(w, row, NULL, FALSE);
                 break;
             }
         }
@@ -1074,19 +1121,11 @@ static void load_profiles(WorkspaceWindow *w)
             n == sizeof id - 1 && g_uuid_string_is_valid(id))
             w->desktop->selected_id = g_strdup(id);
     }
-    GDir *files = g_dir_open(dir, 0, NULL);
-    if (!files) return;
-    const char *name;
-    gboolean invalid = FALSE;
-    while ((name = g_dir_read_name(files))) {
-        if (!g_str_has_suffix(name, ".json")) continue;
-        g_autofree char *id = g_strndup(name, strlen(name) - 5);
-        json_t *row = metiq_profile_store_load(w->desktop->store, id, NULL);
-        if (row) g_ptr_array_add(w->desktop->rows, row);
-        else invalid = TRUE;
-    }
-    g_dir_close(files);
-    if (invalid) toast(w, "Some profiles could not be loaded");
+    g_autoptr(json_t) profiles = metiq_profile_store_list(w->desktop->store, &error);
+    if (!profiles) { toast(w, "Could not load daemon profiles. Existing files were not changed"); return; }
+    size_t i;
+    json_t *row;
+    json_array_foreach(profiles, i, row) g_ptr_array_add(w->desktop->rows, json_incref(row));
 }
 
 #endif

@@ -42,6 +42,7 @@ struct AppController {
     gboolean quitting, pairing, issuing, submitting, aborting, draining;
     gboolean deciding[2];
     json_t *profile, *hello, *messages;
+    MetiqProfileStore *pairing_store; /* borrowed until the fenced pairing completes */
     Read reads[N_READS];
     char *session, *tool, *run_status, *accepted;
     gboolean daemon_busy;
@@ -240,7 +241,11 @@ static void error_state(AppController *c, const GError *e)
     if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_UNPAIRED))
         state(c, APP_UNPAIRED, "Pair this profile before connecting");
     else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_VAULT))
-        state(c, APP_LOCKED, "Unlock the credential vault or pair this profile again");
+        state(c, APP_LOCKED, c->pairing && !c->issuing ?
+            "Pairing did not confirm token storage. Check the vault and device status; request a fresh setup code." :
+            "Unlock the credential vault or pair this profile again");
+    else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_TRUST))
+        state(c, APP_FAILED, "Gateway transport could not be trusted. Check its address and certificate.");
     else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_SCOPE) ||
              g_error_matches(e, METIQ_ERROR, METIQ_ERROR_AUTH))
         state(c, APP_DENIED, "The daemon did not grant access");
@@ -534,7 +539,16 @@ static void opened(GObject *source, GAsyncResult *res, gpointer data)
         else if (c->pairing && !c->issuing) {
             c->pairing = FALSE;
             reset_wire(c, FALSE);
-            retire_client(c, TRUE, NULL);
+            // open_finish succeeds only after the redeemed token is stored.
+            if (c->pairing_store && !metiq_profile_store_save(c->pairing_store, c->profile, NULL)) {
+                c->pairing_store = NULL;
+                retire_client(c, FALSE, NULL);
+                state(c, APP_FAILED, "Device token stored, but the profile could not be saved. Check profile storage and revoke the unused device on the daemon before pairing again.");
+            } else {
+                if (c->pairing_store) change(c, APP_PAIRED, NULL);
+                c->pairing_store = NULL;
+                retire_client(c, TRUE, NULL);
+            }
         } else {
             c->hello = json_incref((json_t *)metiq_client_hello(c->client));
             if (c->issuing) {
@@ -576,7 +590,11 @@ static gboolean make_client(AppController *c, gboolean create)
     };
     g_autoptr(GError) error = NULL;
     c->client = metiq_client_new(&options, c->vault, &error);
-    if (!c->client) { error_state(c, error); return FALSE; }
+    if (!c->client) {
+        if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_UNSUPPORTED)) state(c, APP_UNSUPPORTED, error->message);
+        else error_state(c, error);
+        return FALSE;
+    }
     g_signal_connect(c->client, "closed", G_CALLBACK(closed), c);
     return TRUE;
 }
@@ -630,7 +648,8 @@ void app_controller_delete_device(AppController *c, const json_t *profile, GAsyn
     delete_when_drained(c);
 }
 
-void app_controller_connect(AppController *c, const json_t *profile, json_t *auth, gboolean create)
+static void connect_profile(AppController *c, const json_t *profile, json_t *auth, gboolean create,
+                            MetiqProfileStore *pairing_store)
 {
     if (c->quitting || c->device_delete) return;
     reset_wire(c, FALSE);
@@ -640,13 +659,39 @@ void app_controller_connect(AppController *c, const json_t *profile, json_t *aut
     c->profile = json_deep_copy(profile);
     c->pairing = auth != NULL;
     c->issuing = json_object_get(auth, "token") != NULL;
-    if (g_strcmp0(app_string(profile, "transport"), "local")) {
+    c->pairing_store = pairing_store;
+    switch (app_transport(profile)) {
+    case APP_TRANSPORT_LOCAL:
+        break;
+    case APP_TRANSPORT_WSS:
+        if (auth && (json_object_size(auth) != 1 || !app_string(auth, "bootstrapToken") ||
+                     !*app_string(auth, "bootstrapToken"))) {
+            state(c, APP_DENIED, "Remote pairing requires an authorized setup code");
+            return;
+        }
+        break;
+    default:
         state(c, APP_UNSUPPORTED, "This transport is not supported by the desktop client");
+        return;
+    }
+    if (!metiq_profile_validate(profile, NULL)) {
+        state(c, APP_FAILED, "Invalid daemon profile");
         return;
     }
     if (!make_client(c, create && c->pairing)) return;
     state(c, c->pairing ? APP_PAIRING : APP_LOADING, NULL);
     open_client(c, auth);
+}
+
+void app_controller_connect(AppController *c, const json_t *profile, json_t *auth, gboolean create)
+{
+    connect_profile(c, profile, auth, create, NULL);
+}
+
+void app_controller_pair(AppController *c, const json_t *profile, json_t *auth, MetiqProfileStore *store)
+{
+    g_return_if_fail(auth && store);
+    connect_profile(c, profile, auth, TRUE, store);
 }
 
 void app_controller_fake_ready(AppController *c, guint64 generation, json_t *hello)

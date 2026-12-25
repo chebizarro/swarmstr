@@ -72,6 +72,11 @@ DaemonContext *daemon_contexts_get(DaemonContexts *registry, const json_t *bindi
     return context;
 }
 
+json_t *daemon_context_profile(DaemonContext *context)
+{
+    return context->binding;
+}
+
 AppController *daemon_context_controller(DaemonContext *context)
 {
     return context ? context->controller : NULL;

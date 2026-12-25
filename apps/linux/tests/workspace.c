@@ -1,7 +1,9 @@
 /* Exercise the workspace callbacks and actual loopback clients. The fixture
  * withholds replies at deliberate wire barriers; no Secret Service or daemon
  * profile directory is used. */
+#define _XOPEN_SOURCE 700
 #include <libsoup/soup.h>
+#include <unistd.h>
 #include "../src/app/workspace.c"
 
 typedef struct {
@@ -9,7 +11,7 @@ typedef struct {
     SoupWebsocketConnection *socket;
     json_t *profile;
     char *history_id;
-    guint subscriptions, session_reads, closes;
+    guint subscriptions, session_reads, closes, connects, redemptions;
     const char *key;
 } Peer;
 
@@ -50,19 +52,29 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
     g_assert_nonnull(method);
     g_assert_nonnull(id);
     if (!strcmp(method, "connect")) {
+        p->connects++;
+        const json_t *auth = json_object_get(json_object_get(req, "params"), "auth");
+        gboolean redeeming = app_string(auth, "bootstrapToken") != NULL;
+        if (redeeming) {
+            p->redemptions++;
+            g_assert_cmpstr(app_string(auth, "bootstrapToken"), ==, "fixture-code");
+            g_assert_null(app_string(auth, "token"));
+        }
         const char *methods[] = {"events.subscribe", "sessions.list", "chat.history", "tasks.get", "tasks.update"};
         g_autoptr(json_t) names = json_array(), descriptors = json_array();
         for (guint i = 0; i < G_N_ELEMENTS(methods); i++) {
             json_array_append_new(names, json_string(methods[i]));
             json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", methods[i], "scope", "operator.read"));
         }
-        respond(p, id, json_pack("{s:s,s:i,s:{s:s,s:s},s:{s:[s,s,s],s:O,s:O},s:{s:s,s:[s,s]},"
+        json_t *hello = json_pack("{s:s,s:i,s:{s:s,s:s},s:{s:[s,s,s],s:O,s:O},s:{s:s,s:[s,s]},"
             "s:{s:n,s:n,s:{s:i,s:i},s:i},s:{s:i,s:i,s:i}}",
             "type", "hello-ok", "protocol", 4, "server", "connId", "fixture", "version", "fixture",
             "features", "events", "chat", "sessions.changed", "task", "methods", names, "methodDescriptors", descriptors,
             "auth", "role", "operator", "scopes", "operator.read", "operator.admin",
             "snapshot", "presence", "health", "stateVersion", "presence", 0, "health", 0, "uptimeMs", 0,
-            "policy", "maxPayload", 1 << 20, "maxBufferedBytes", 1 << 20, "tickIntervalMs", 30000));
+            "policy", "maxPayload", 1 << 20, "maxBufferedBytes", 1 << 20, "tickIntervalMs", 30000);
+        if (redeeming) json_object_set_new(json_object_get(hello, "auth"), "deviceToken", json_string("fixture-device-token"));
+        respond(p, id, hello);
     } else if (!strcmp(method, "events.subscribe")) {
         p->subscriptions++;
         respond(p, id, json_incref(json_object_get(req, "params")));
@@ -317,6 +329,186 @@ static void workspace_routes_and_focus(void)
     peer_clear(&p);
 }
 
+static void remote_never_reads_local_bootstrap(void)
+{
+    g_autofree char *file = NULL;
+    int fd = g_file_open_tmp("metiq-bootstrap-XXXXXX", &file, NULL);
+    const char fixture[] = "{\"gateway_ws_token\":\"local-only\"}";
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, fixture, sizeof fixture - 1), ==, sizeof fixture - 1);
+    g_assert_cmpint(close(fd), ==, 0);
+    g_autofree char *path = realpath(file, NULL);
+    g_assert_nonnull(path);
+    g_autoptr(json_t) local = app_local_profile("ws://127.0.0.1:1/");
+    g_autoptr(json_t) remote = app_gateway_profile(APP_TRANSPORT_WSS, "wss://127.0.0.1:1/");
+    g_autoptr(json_t) local_auth = app_pairing_auth(local, path, "", NULL);
+    g_assert_cmpstr(app_string(local_auth, "token"), ==, "local-only");
+    g_autoptr(GError) error = NULL;
+    g_assert_null(app_pairing_auth(remote, path, "", &error));
+    g_assert_error(error, METIQ_ERROR, METIQ_ERROR_UNPAIRED);
+    g_autoptr(json_t) code = app_pairing_auth(remote, path, "fixture-code", NULL);
+    g_assert_cmpstr(app_string(code, "bootstrapToken"), ==, "fixture-code");
+    g_assert_null(app_string(code, "token"));
+    g_assert_cmpint(unlink(path), ==, 0);
+}
+
+static void redirect_fixture(SoupServer *server G_GNUC_UNUSED, SoupServerMessage *message,
+                             const char *path G_GNUC_UNUSED, GHashTable *query G_GNUC_UNUSED,
+                             gpointer data)
+{
+    soup_server_message_set_redirect(message, SOUP_STATUS_FOUND, data);
+}
+
+static void sink_fixture(SoupServer *server G_GNUC_UNUSED, SoupServerMessage *message,
+                         const char *path G_GNUC_UNUSED, GHashTable *query G_GNUC_UNUSED,
+                         gpointer data)
+{
+    (*(guint *)data)++;
+    soup_server_message_set_status(message, SOUP_STATUS_BAD_REQUEST, NULL);
+}
+
+static gboolean pair_vault_store(gpointer data, const gchar *slot G_GNUC_UNUSED,
+                                 const gchar *key, const gchar *value, GCancellable *cancel G_GNUC_UNUSED,
+                                 GError **error)
+{
+    g_assert_cmpstr(key, ==, "device-token");
+    g_assert_cmpstr(value, ==, "fixture-device-token");
+    if (*(gboolean *)data) return TRUE;
+    g_set_error_literal(error, METIQ_ERROR, METIQ_ERROR_VAULT, "fixture vault write failed");
+    return FALSE;
+}
+
+static void ignore_change(AppController *c G_GNUC_UNUSED, AppChange which G_GNUC_UNUSED,
+                          const char *detail G_GNUC_UNUSED, gpointer data G_GNUC_UNUSED)
+{
+}
+
+static void profile_wss_requires_valid_tls(void)
+{
+    if (!metiq_client_wss_supported()) {
+        g_test_skip("libsoup has no aggregate WebSocket message limit");
+        return;
+    }
+    const char *fixtures = g_getenv("METIQ_WSS_FIXTURES");
+    g_assert_nonnull(fixtures);
+    g_autoptr(GError) error = NULL;
+    g_autofree char *directory = g_dir_make_tmp("metiq-wss-XXXXXX", &error);
+    g_assert_no_error(error);
+    g_autofree char *script = g_build_filename(fixtures, "certificates.sh", NULL);
+    char *argv[] = {"/bin/sh", script, directory, NULL};
+    int status;
+    g_autofree char *diagnostics = NULL;
+    g_assert_true(g_spawn_sync(NULL, argv, NULL, G_SPAWN_STDOUT_TO_DEV_NULL,
+        NULL, NULL, NULL, &diagnostics, &status, &error));
+    if (!g_spawn_check_wait_status(status, &error)) g_error("Cannot create fixtures: %s", diagnostics);
+    g_autofree char *cert_path = g_build_filename(directory, "server.pem", NULL);
+    g_autofree char *key_path = g_build_filename(directory, "server-key.pem", NULL);
+    g_autofree char *ca_path = g_build_filename(directory, "ca.pem", NULL);
+    g_autoptr(GTlsCertificate) cert = g_tls_certificate_new_from_files(cert_path, key_path, &error);
+    g_assert_no_error(error);
+    Peer p = {.server = soup_server_new("tls-certificate", cert, NULL), .key = "tls"};
+    soup_server_add_websocket_handler(p.server, "/ws", NULL, NULL, accept_peer, &p, NULL);
+    g_assert_true(soup_server_listen_local(p.server, 0, SOUP_SERVER_LISTEN_HTTPS | SOUP_SERVER_LISTEN_IPV4_ONLY, &error));
+    GSList *uris = soup_server_get_uris(p.server);
+    gint port = g_uri_get_port(uris->data);
+    g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
+    g_autofree char *endpoint = g_strdup_printf("wss://127.0.0.1:%d/ws", port);
+    p.profile = app_gateway_profile(APP_TRANSPORT_WSS, endpoint);
+    g_assert_nonnull(p.profile);
+    g_autoptr(SoupServer) plain = soup_server_new(NULL, NULL);
+    guint plaintext_requests = 0, redirected_requests = 0;
+    soup_server_add_handler(plain, NULL, sink_fixture, &plaintext_requests, NULL);
+    g_assert_true(soup_server_listen_local(plain, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, &error));
+    uris = soup_server_get_uris(plain);
+    g_autofree char *downgrade = g_uri_to_string(uris->data);
+    g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
+    g_autofree char *redirect = g_strdup_printf("https://127.0.0.1:%d/redirected", port);
+    soup_server_add_handler(p.server, "/redirected", sink_fixture, &redirected_requests, NULL);
+    soup_server_add_handler(p.server, "/redirect", redirect_fixture, redirect, NULL);
+    soup_server_add_handler(p.server, "/downgrade", redirect_fixture, downgrade, NULL);
+
+    g_autoptr(MetiqProfileStore) store = metiq_profile_store_new_memory();
+    gboolean write_ok = FALSE;
+    MetiqVault *vault = metiq_vault_new(fixture_load, pair_vault_store, &write_ok, NULL);
+    AppController *c = app_controller_new(vault, ignore_change, NULL);
+    app_controller_connect(c, p.profile, NULL, FALSE);
+    AWAIT(app_controller_state(c) == APP_FAILED);
+    g_assert_nonnull(strstr(app_controller_state_detail(c), "trusted"));
+    g_assert_cmpuint(p.connects, ==, 0);
+
+    // Substitute only the CA database in this test process, not the socket's
+    // certificate verification or the host's trust settings.
+    GTlsBackend *backend = g_tls_backend_get_default();
+    g_autoptr(GTlsDatabase) original = g_object_ref(g_tls_backend_get_default_database(backend));
+    g_autoptr(GTlsDatabase) fixture_ca = g_tls_file_database_new(ca_path, &error);
+    g_assert_no_error(error);
+    g_tls_backend_set_default_database(backend, fixture_ca);
+    const char *reject[] = {"localhost:%d/ws", "127.0.0.1:%d/redirect", "127.0.0.1:%d/downgrade"};
+    for (guint i = 0; i < G_N_ELEMENTS(reject); i++) {
+        g_autofree char *authority = g_strdup_printf(reject[i], port);
+        g_autofree char *url = g_strconcat("wss://", authority, NULL);
+        g_autoptr(json_t) row = app_gateway_profile(APP_TRANSPORT_WSS, url);
+        app_controller_connect(c, row, NULL, FALSE);
+        AWAIT(app_controller_state(c) != APP_LOADING);
+        g_assert_cmpint(app_controller_state(c), ==, i == 0 ? APP_FAILED : APP_UNSUPPORTED);
+        g_assert_cmpuint(p.connects, ==, 0);
+        g_assert_cmpuint(plaintext_requests, ==, 0);
+        g_assert_cmpuint(redirected_requests, ==, 0);
+    }
+    g_assert_null(app_gateway_profile(APP_TRANSPORT_WSS, "ws://127.0.0.1:1/ws"));
+    g_autofree char *normalized = g_strdup_printf("wss://127.0.0.1:%d/a/../ws", port);
+    g_autoptr(json_t) normalized_row = app_gateway_profile(APP_TRANSPORT_WSS, normalized);
+    g_assert_nonnull(normalized_row);
+    app_controller_connect(c, normalized_row, NULL, FALSE);
+    g_assert_cmpint(app_controller_state(c), ==, APP_FAILED);
+
+    g_autoptr(json_t) auth = app_pairing_auth(p.profile, NULL, "fixture-code", NULL);
+    const char *id = app_string(p.profile, "id");
+    app_controller_pair(c, p.profile, auth, store);
+    g_assert_null(metiq_profile_store_load(store, id, NULL));
+    AWAIT(app_controller_state(c) == APP_LOCKED);
+    g_assert_null(metiq_profile_store_load(store, id, NULL));
+    g_assert_cmpuint(p.redemptions, ==, 1);
+
+    write_ok = TRUE;
+    app_controller_pair(c, p.profile, auth, store); // Explicit new pairing action.
+    g_assert_null(metiq_profile_store_load(store, id, NULL));
+    AWAIT(app_controller_state(c) == APP_READY);
+    g_autoptr(json_t) saved = metiq_profile_store_load(store, id, &error);
+    g_assert_no_error(error);
+    g_assert_true(json_equal(saved, p.profile));
+    g_assert_cmpuint(p.redemptions, ==, 2);
+    g_assert_cmpuint(p.connects, ==, 3);
+    app_controller_quit(c);
+    AWAIT(app_controller_state(c) == APP_STOPPED);
+    app_controller_free(c);
+    metiq_vault_unref(vault);
+    g_tls_backend_set_default_database(backend, original);
+    peer_clear(&p);
+    g_assert_cmpint(unlink(cert_path), ==, 0);
+    g_assert_cmpint(unlink(key_path), ==, 0);
+    g_assert_cmpint(unlink(ca_path), ==, 0);
+    g_assert_cmpint(rmdir(directory), ==, 0);
+}
+
+static void profile_wss_unavailable_without_aggregate_limit(void)
+{
+    if (metiq_client_wss_supported()) {
+        g_test_skip("libsoup provides the aggregate limit");
+        return;
+    }
+    g_autoptr(json_t) row = app_gateway_profile(APP_TRANSPORT_WSS, "wss://127.0.0.1:1/");
+    MetiqVault *vault = metiq_vault_new(fixture_load, fixture_store, NULL, NULL);
+    AppController *c = app_controller_new(vault, ignore_change, NULL);
+    app_controller_connect(c, row, NULL, FALSE);
+    g_assert_cmpint(app_controller_state(c), ==, APP_UNSUPPORTED);
+    g_assert_nonnull(strstr(app_controller_state_detail(c), "aggregate"));
+    app_controller_quit(c);
+    AWAIT(app_controller_state(c) == APP_STOPPED);
+    app_controller_free(c);
+    metiq_vault_unref(vault);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -327,5 +519,8 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/QuitDrainsContexts", quit_drains_contexts);
     g_test_add_func("/workspace/ReconnectResumesAfterNetworkEvent", reconnect_resumes_after_network_event);
     g_test_add_func("/workspace/RoutesAndFocus", workspace_routes_and_focus);
+    g_test_add_func("/workspace/RemoteNeverReadsLocalBootstrap", remote_never_reads_local_bootstrap);
+    g_test_add_func("/workspace/ProfileWSSRequiresValidTLS", profile_wss_requires_valid_tls);
+    g_test_add_func("/workspace/ProfileWSSUnavailableWithoutAggregateLimit", profile_wss_unavailable_without_aggregate_limit);
     return g_test_run();
 }
