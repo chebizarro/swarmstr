@@ -184,6 +184,8 @@ public sealed partial class DaemonContext
         return true;
     }
 
+    private (string Session, string Run, string Text, string Key)? steeringRetry;
+
     internal async Task<bool?> SteerAsync(string session, string run, string text, Func<bool> presentation, CancellationToken cancel)
     {
         if (Status != "ready" || Connection is not { } owner || !CanSteer(owner) ||
@@ -196,10 +198,14 @@ public sealed partial class DaemonContext
         var target = (await owner.CallAsync(DesktopContract.Method.Method_sessions_steerTarget, new { sessionKey = session }, cancel)).At("target");
         if (!Current()) return null;
         if (target.String("runId") != run || target.String("sessionId") is not { Length: > 0 } physical) return false;
-        var key = Guid.NewGuid().ToString("N");
+        if (steeringRetry is not { } retry || (retry.Session, retry.Run, retry.Text) != (session, run, text))
+            steeringRetry = retry = (session, run, text, Guid.NewGuid().ToString("N"));
         var reply = await owner.CallAsync(DesktopContract.Method.Method_sessions_steerActive,
-            new { sessionKey = session, sessionId = physical, runId = run, message = text, idempotencyKey = key }, cancel);
-        return Current() ? SteeringReceipt(reply, run, key) : null;
+            new { sessionKey = session, sessionId = physical, runId = run, message = text, idempotencyKey = retry.Key }, cancel);
+        if (!Current()) return null;
+        var accepted = SteeringReceipt(reply, run, retry.Key);
+        if (steeringRetry?.Key == retry.Key) steeringRetry = null;
+        return accepted;
     }
 
     private static DesktopContract.FeatureRule ReasoningActivity => DesktopContract.Features[DesktopContract.Feature.Feature_reasoning];

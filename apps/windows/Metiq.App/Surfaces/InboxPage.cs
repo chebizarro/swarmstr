@@ -12,6 +12,7 @@ internal sealed class InboxPage(DaemonContext context, IOperatorConnection conne
     private CancellationTokenSource? read;
     private long revision = -1;
     private ContentDialog? dialog;
+    private readonly TextBlock decisionNotice = Text("");
     private bool disposed;
     internal StackPanel View { get; } = new() { Spacing = 8 };
     internal bool Matches(DaemonContext? owner) => !disposed && owner == context && owner.Status == "ready" &&
@@ -21,7 +22,6 @@ internal sealed class InboxPage(DaemonContext context, IOperatorConnection conne
     {
         if (!Matches(context) || revision == context.InboxRevision) return;
         revision = context.InboxRevision;
-        dialog?.Hide();
         Reload();
     }
 
@@ -31,6 +31,7 @@ internal sealed class InboxPage(DaemonContext context, IOperatorConnection conne
         var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         read = request;
         View.Children.Clear();
+        View.Children.Add(decisionNotice);
         _ = LoadAsync(request, revision);
     }
 
@@ -59,7 +60,7 @@ internal sealed class InboxPage(DaemonContext context, IOperatorConnection conne
                     foreach (var row in rows)
                     {
                         var button = new Button { Content = "Review request…", IsEnabled = DesktopInbox.WriteAvailability(connection, kind) == ManagementAvailability.Available };
-                        button.Click += async (_, _) => await ReviewAsync(row, expected, note);
+                        button.Click += async (_, _) => await ReviewAsync(row);
                         View.Children.Add(Text(Describe(row)));
                         View.Children.Add(button);
                     }
@@ -133,7 +134,9 @@ internal sealed class InboxPage(DaemonContext context, IOperatorConnection conne
         if (row.Text("kind") != "mcp-elicitation") return null;
         if (row.Text("mode") == "url") { parent.Children.Add(Text(row.Text("url") ?? "")); return () => null; }
         if (row.Text("mode") != "form") return null;
-        var fields = Field(Field(row, "schema"), "properties");
+        var schema = Field(row, "schema");
+        var fields = Field(schema, "properties");
+        var required = Array(schema, "required").Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString()).ToHashSet();
         var collect = new List<(string Name, string Type, Func<string> Value)>();
         if (fields.ValueKind == JsonValueKind.Object)
         {
@@ -150,7 +153,7 @@ internal sealed class InboxPage(DaemonContext context, IOperatorConnection conne
             foreach (var field in collect)
             {
                 string value = field.Value();
-                if (value.Length == 0) continue;
+                if (value.Length == 0 && !(field.Type == "string" && required.Contains(field.Name))) continue;
                 values[field.Name] = field.Type switch
                 {
                     "string" => value,
@@ -164,10 +167,11 @@ internal sealed class InboxPage(DaemonContext context, IOperatorConnection conne
         };
     }
 
-    private async Task ReviewAsync(InboxPrompt row, long expected, TextBlock notice)
+    private async Task ReviewAsync(InboxPrompt row)
     {
-        bool Current() => Matches(context) && context.InboxRevision == expected;
+        bool Current() => Matches(context);
         if (!Current() || dialog is not null) return;
+        decisionNotice.Text = "";
         var box = new StackPanel { Spacing = 8 };
         box.Children.Add(Text(Describe(row)));
         var request = new ContentDialog { XamlRoot = View.XamlRoot, Title = "Review request", CloseButtonText = "Close", DefaultButton = ContentDialogButton.Close };
@@ -195,8 +199,8 @@ internal sealed class InboxPage(DaemonContext context, IOperatorConnection conne
             await DesktopInbox.ResolveAsync(connection, row, decision, content, Current, lifetime.Token);
             if (Current()) Reload();
         }
-        catch (GatewayException error) { if (Current()) notice.Text = Management.ErrorText(error); }
-        catch (Exception error) when (error is FormatException or OverflowException) { if (Current()) notice.Text = "Enter a valid answer."; }
+        catch (GatewayException error) { if (Current()) decisionNotice.Text = Management.ErrorText(error); }
+        catch (Exception error) when (error is FormatException or OverflowException) { if (Current()) decisionNotice.Text = "Enter a valid answer."; }
         catch (OperationCanceledException) when (disposed) { }
         finally { dialog = null; }
     }
