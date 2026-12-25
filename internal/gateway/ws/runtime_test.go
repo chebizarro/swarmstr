@@ -787,6 +787,39 @@ func TestUnauthorizedBurstClosesConnection(t *testing.T) {
 	}
 }
 
+func TestTargetedOverflowRetiresWithoutReentrantDisconnect(t *testing.T) {
+	c := &client{id: "target", eventQueue: make(chan any, 1), eventDone: make(chan struct{})}
+	c.eventQueue <- "already full"
+	allowDisconnect := make(chan struct{})
+	disconnected := make(chan string, 1)
+	r := &Runtime{clients: map[string]*client{c.id: c}, opts: RuntimeOptions{OnDisconnect: func(_ context.Context, info ConnectionInfo) {
+		<-allowDisconnect
+		disconnected <- info.ID
+	}}}
+	result := make(chan bool, 1)
+	go func() { result <- r.EmitToConnection(c.id, "terminal.data", nil) }()
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	select {
+	case ok := <-result:
+		close(allowDisconnect)
+		if ok || r.IsConnectionActive(c.id) {
+			t.Fatal("overflow did not retire the recipient")
+		}
+	case <-deadline.C:
+		close(allowDisconnect)
+		t.Fatal("targeted emitter waited for disconnect on its own stack")
+	}
+	select {
+	case id := <-disconnected:
+		if id != c.id {
+			t.Fatalf("disconnected %q", id)
+		}
+	case <-deadline.C:
+		t.Fatal("disconnect callback was not delivered")
+	}
+}
+
 func TestDisconnectCallbackRunsOnce(t *testing.T) {
 	calls := 0
 	r := &Runtime{opts: RuntimeOptions{OnDisconnect: func(_ context.Context, info ConnectionInfo) {

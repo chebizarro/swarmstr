@@ -1,0 +1,8 @@
+{"direction":"view-to-host","message":{"source":"metiq-board-widget","type":"request","id":"0","method":"prompt.authorize","params":{}}}
+{"direction":"host-to-view","message":{"source":"metiq-board-host","type":"response","id":"0","ok":true,"result":{"confirmationRequired":false}}}
+{"direction":"view-to-host","message":{"source":"metiq-board-widget","type":"request","id":"1","method":"data.read","params":{"bindingId":"dash.stats","params":{"range":"7d"}}}}
+{"direction":"host-to-view","message":{"source":"metiq-board-host","type":"response","id":"1","ok":true,"result":{"bindingId":"dash.stats","pluginId":"dash","result":{"value":42}}}}
+{"direction":"view-to-host","message":{"source":"metiq-board-widget","type":"request","id":"2","method":"action","params":{"action":"dash.refresh"}}}
+{"direction":"host-to-view","message":{"source":"metiq-board-host","type":"response","id":"2","ok":true,"result":{"action":"dash.refresh","pluginId":"dash","result":{"value":42}}}}
+{"direction":"view-to-host","message":{"source":"metiq-board-widget","type":"request","id":"3","method":"event","params":{"payload":{"clicked":true}}}}
+{"direction":"host-to-view","message":{"source":"metiq-board-host","type":"response","id":"3","ok":true,"result":{"appended":false,"ok":true}}}

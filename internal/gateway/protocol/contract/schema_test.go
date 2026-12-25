@@ -159,6 +159,29 @@ func TestGatewaySchemaLiveHandshake(t *testing.T) {
 	}
 }
 
+func TestWorktreeReviewContract(t *testing.T) {
+	request := loadSchema(t, "Request")
+	accepts(t, request, json.RawMessage(`{"type":"req","id":"1","method":"worktrees.status","params":{"id":"wt_fixture"}}`))
+	accepts(t, request, json.RawMessage(`{"type":"req","id":"1","method":"worktrees.diff","params":{"id":"wt_fixture","base":"HEAD","paths":["main.go"],"cursor":"YQ"}}`))
+	for _, method := range []string{methods.MethodWorktreesStatus, methods.MethodWorktreesDiff} {
+		var frame any
+		if err := json.Unmarshal([]byte(`{"type":"req","id":"1","method":"`+method+`","params":{"id":"fixture","directory":"/outside"}}`), &frame); err != nil {
+			t.Fatal(err)
+		}
+		if err := request.Validate(frame); err == nil {
+			t.Fatalf("%s accepted a directory", method)
+		}
+	}
+	if _, err := methods.DecodeWorktreesDiffParams(json.RawMessage(`{"id":"fixture","directory":"/outside"}`)); err == nil {
+		t.Fatal("daemon accepted a directory")
+	}
+	if _, err := methods.DecodeWorktreesStatusParams(json.RawMessage(`{"id":"fixture","directory":"/outside"}`)); err == nil {
+		t.Fatal("daemon accepted a directory")
+	}
+	accepts(t, loadSchema(t, "WorktreesStatusResult"), json.RawMessage(`{"branch":"feature","upstream":"main","ahead":1,"behind":2,"files":[{"path":"main.go","index":"M","worktree":"."}]}`))
+	accepts(t, loadSchema(t, "WorktreesDiffResult"), json.RawMessage(`{"base":"commit","files":[{"path":"image.png","binary":true,"truncated":false}],"truncated":false}`))
+}
+
 func TestGatewaySchemaStrictRequests(t *testing.T) {
 	for _, row := range []struct {
 		def, raw string

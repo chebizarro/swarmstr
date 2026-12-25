@@ -1,0 +1,8 @@
+{"generation":1,"id":"rpc-001","method":"board.prompt.authorize","op":"expect","params":{"ticket":"fixture-ticket"},"side":"server"}
+{"generation":1,"id":"rpc-001","op":"reply","payload":{"confirmationRequired":false},"side":"server"}
+{"generation":1,"id":"rpc-002","method":"board.data.read","op":"expect","params":{"ticket":"fixture-ticket","bindingId":"dash.stats","params":{"range":"7d"}},"side":"server"}
+{"generation":1,"id":"rpc-002","op":"reply","payload":{"bindingId":"dash.stats","pluginId":"dash","result":{"value":42}},"side":"server"}
+{"generation":1,"id":"rpc-003","method":"board.action","op":"expect","params":{"ticket":"fixture-ticket","action":"dash.refresh"},"side":"server"}
+{"generation":1,"id":"rpc-003","op":"reply","payload":{"action":"dash.refresh","pluginId":"dash","result":{"value":42}},"side":"server"}
+{"generation":1,"id":"rpc-004","method":"board.event","op":"expect","params":{"ticket":"fixture-ticket","payload":{"clicked":true}},"side":"server"}
+{"generation":1,"id":"rpc-004","op":"reply","payload":{"appended":false,"ok":true},"side":"server"}

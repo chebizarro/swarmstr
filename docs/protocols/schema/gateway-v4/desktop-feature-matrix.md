@@ -17,7 +17,10 @@ must all be present, and server authorization always wins.
 | library | artifact-library | artifacts.download, artifacts.get, artifacts.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | chat | attachments | agent |  | operator: operator.write | online | unqualified | **blocked** | Agent DTO accepts attachments but managed launch does not preprocess them. |
 | tasks | board-edit | board.update | board.changed | operator: operator.write | online | unqualified | **blocked** |  |
+| tasks | board-frame | board.action, board.data.read, board.event, board.prompt.authorize |  | operator: operator.read, operator.write | online | unqualified | **blocked** |  |
 | tasks | board-read | board.get | board.changed | operator: operator.read | online | unqualified | **blocked** |  |
+| library | canvas-delete-refresh | canvas.get | canvas.deleted | operator: operator.read | online | planned | **blocked** |  |
+| library | canvas-read | canvas.get, canvas.list | canvas.update | operator: operator.read | online | unqualified | **blocked** |  |
 | diagnostics | capability-report | diagnostics.capabilities, events.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | channels-control | channels.join, channels.leave, channels.logout, channels.start, channels.stop |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | connections | channels-live-status | channels.status, events.subscribe | channels.status.changed | operator: operator.read | online | unqualified | **blocked** |  |
@@ -41,9 +44,16 @@ must all be present, and server authorization always wins.
 | connections | gateway-wss |  |  | operator | online | unqualified | **blocked** | Requires W5.4 system-PKI transport qualification. |
 | chat | history | chat.history | chat | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | chat | legacy-composer | agent, events.subscribe | chat | operator: operator.read, operator.write | online | baseline | v0.1.0-alpha.11 |  |
+| capabilities | mcp-app-interactive | mcp.app.callTool, mcp.app.updateModelContext |  | operator: operator.write | online | unqualified | **blocked** |  |
+| capabilities | mcp-app-read | mcp.app.view, mcp.app.listTools, mcp.app.listResources, mcp.app.listResourceTemplates, mcp.app.readResource | mcp.app.viewCreated | operator: operator.read | online | unqualified | **blocked** |  |
 | capabilities | mcp-edit | mcp.put, mcp.reconnect, mcp.remove, mcp.test | mcp.lifecycle | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
 | capabilities | mcp-oauth | mcp.auth.clear, mcp.auth.refresh, mcp.auth.start |  | operator: operator.admin | online | unqualified | **blocked** | No successful OAuth handshake captured. |
 | capabilities | mcp-read | mcp.authStatus, mcp.get, mcp.list |  | operator: operator.read | online | unqualified | **blocked** |  |
+| library | memory-browse | memory.list |  | operator | online | planned | **blocked** |  |
+| library | memory-forget | memory.forget |  | operator: operator.admin | online | unqualified | **blocked** |  |
+| library | memory-search | memory.get, memory.search, memory.status |  | operator: operator.read | online | unqualified | **blocked** |  |
+| library | memory-standing-intents | memory.intents.arm, memory.intents.cancel |  | operator: operator.write | online | unqualified | **blocked** |  |
+| library | memory-write | memory.put |  | operator | online | planned | **blocked** |  |
 | settings | model-actions | models.authLogout, models.probe |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
 | settings | model-catalog | models.authStatus, models.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | node-management | node.pair.approve, node.pair.list, node.pair.reject, node.pair.remove, node.rename | node.pair.requested, node.pair.resolved | operator: operator.pairing | online | unqualified | **blocked** |  |
@@ -68,6 +78,8 @@ must all be present, and server authorization always wins.
 | chat | saved-history | chat.history, sessions.list | sessions.changed | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | connections | sender-pairing | channels.pairing.approve, channels.pairing.dismiss, channels.pairing.list | channel.pairing.requested, channel.pairing.resolved | operator: operator.pairing | online | unqualified | **blocked** |  |
 | chat | session-controls | agents.list, models.list, sessions.create, sessions.patch |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
+| workspace | session-files | sessions.files.list, sessions.files.get, sessions.files.preview, sessions.files.preview.release |  | operator: operator.read | online | unqualified | **blocked** |  |
+| workspace | session-files-reveal | sessions.files.reveal |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | chat | sessions | sessions.list | sessions.changed | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | capabilities | skills-edit | skills.install, skills.update |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | capabilities | skills-read | skills.detail, skills.search, skills.securityVerdicts, skills.skillCard, skills.status |  | operator: operator.read | online | unqualified | **blocked** |  |
@@ -75,6 +87,8 @@ must all be present, and server authorization always wins.
 | overview | status-item |  |  | local | local | local | — |  |
 | chat | stop | chat.abort | chat | operator: operator.write | online | baseline | v0.1.0-alpha.11 |  |
 | tasks | subagent-recovery | tasks.dismiss, tasks.retry | task | operator: operator.write | online | unqualified | **blocked** |  |
+| chat | talk-relay | talk.catalog, talk.config, talk.session.create, talk.session.appendAudio, talk.session.startTurn, talk.session.endTurn, talk.session.cancelOutput, talk.session.close |  | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |
+| chat | talk-speak | talk.speak |  | operator: operator.write | online | unqualified | **blocked** |  |
 | chat | targeted-steering | chat.steerNow, sessions.steerActive, sessions.steerTarget |  | operator: operator.write | online | unqualified | **blocked** |  |
 | tasks | task-actions | tasks.cancel, tasks.create, tasks.resume | task | operator: operator.write | online | unqualified | **blocked** |  |
 | tasks | task-diagnostics | tasks.doctor, tasks.trace |  | operator: operator.read | online | unqualified | **blocked** |  |
@@ -82,10 +96,15 @@ must all be present, and server authorization always wins.
 | tasks | task-order |  |  | local | local | local | — |  |
 | tasks | task-read | tasks.get, tasks.list | task | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | tasks | task-suggestions | taskSuggestions.accept, taskSuggestions.dismiss, taskSuggestions.list | task.suggestion | operator: operator.admin, operator.read, operator.write | online | unqualified | **blocked** |  |
+| workspace | terminal-native | terminal.open, terminal.attach, terminal.list, terminal.input, terminal.resize, terminal.close, terminal.upload | terminal.data, terminal.exit | operator: operator.admin | online | unqualified | **blocked** | Requires the DD9 base64 stream and a qualified native terminal component. |
 | chat | tool-activity | events.subscribe | tool.error, tool.progress, tool.result, tool.start | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
 | settings | typed-settings-edit | config.desktopGet, config.desktopPatch, config.desktopSchema | config.updated | operator: operator.admin, operator.read | pending-edit | unqualified | **blocked** |  |
 | settings | typed-settings-read | config.desktopGet, config.desktopSchema | config.updated | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | overview | usage | usage.cost, usage.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | settings | user-badge | users.self |  | operator: operator.read | online | unqualified | **blocked** |  |
 | settings | user-roles | users.list, users.setRole |  | operator: operator.admin, operator.read | online | unqualified | **blocked** | Discover the optional role-ceiling switch control.enforce_user_roles via config.desktopSchema. Scope ceilings are not tenant isolation. |
+| chat | wake-word | wake |  | operator: operator.write | online | unqualified | **blocked** |  |
 | connections | whatsapp-link | whatsappweb.auth_pair_code, whatsappweb.auth_qr, whatsappweb.auth_status, whatsappweb.logout |  | operator: operator.admin | online | unqualified | **blocked** | Rejection-only captures; requires a configured linked-device adapter. |
+| workspace | worktree-list | worktrees.list |  | operator: operator.read | online | unqualified | **blocked** |  |
+| workspace | worktree-manage | worktrees.branches, worktrees.create, worktrees.remove, worktrees.restore, worktrees.gc |  | operator: operator.admin, operator.write | online | unqualified | **blocked** |  |
+| workspace | worktree-review | worktrees.status, worktrees.diff |  | operator: operator.read | online | unqualified | **blocked** |  |

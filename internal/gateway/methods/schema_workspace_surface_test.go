@@ -77,11 +77,16 @@ func TestWorkspaceSurfaceMethodsRegistered(t *testing.T) {
 	for _, m := range []string{
 		MethodTerminalOpen, MethodTerminalInput, MethodTerminalResize, MethodTerminalClose,
 		MethodFSListDir,
-		MethodWorktreesList, MethodWorktreesBranches, MethodWorktreesCreate,
+		MethodWorktreesList, MethodWorktreesStatus, MethodWorktreesDiff, MethodWorktreesBranches, MethodWorktreesCreate,
 		MethodWorktreesRemove, MethodWorktreesRestore, MethodWorktreesGc,
 	} {
 		if _, ok := supported[m]; !ok {
 			t.Fatalf("method not registered as supported: %s", m)
+		}
+	}
+	for _, m := range []string{MethodWorktreesList, MethodWorktreesStatus, MethodWorktreesDiff} {
+		if d := MethodDescriptor(m); d.Scope != "operator.read" || d.ControlPlaneWrite {
+			t.Fatalf("%s must be read-only: %+v", m, d)
 		}
 	}
 	// Terminal methods must remain operator.admin.

@@ -16,12 +16,13 @@ import (
 
 type WebSocketProvider struct {
 	id, name, apiKeyEnv, endpoint string
+	commit                        string
 	query                         func(SessionConfig) url.Values
 	headers                       func(string) http.Header
 }
 
 func NewDeepgramProvider() *WebSocketProvider {
-	return &WebSocketProvider{id: "deepgram", name: "Deepgram Realtime", apiKeyEnv: "DEEPGRAM_API_KEY", endpoint: "wss://api.deepgram.com/v1/listen", query: func(c SessionConfig) url.Values {
+	return &WebSocketProvider{id: "deepgram", name: "Deepgram Realtime", apiKeyEnv: "DEEPGRAM_API_KEY", endpoint: "wss://api.deepgram.com/v1/listen", commit: "Finalize", query: func(c SessionConfig) url.Values {
 		q := url.Values{}
 		if c.Model != "" {
 			q.Set("model", c.Model)
@@ -29,7 +30,10 @@ func NewDeepgramProvider() *WebSocketProvider {
 		if c.Language != "" {
 			q.Set("language", c.Language)
 		}
-		if c.Encoding != "" {
+		if c.Encoding == "pcm16" {
+			q.Set("encoding", "linear16")
+			q.Set("endpointing", "false")
+		} else if c.Encoding != "" {
 			q.Set("encoding", c.Encoding)
 		}
 		if c.SampleRate > 0 {
@@ -43,17 +47,27 @@ func NewDeepgramProvider() *WebSocketProvider {
 	}, headers: func(k string) http.Header { h := http.Header{}; h.Set("Authorization", "Token "+k); return h }}
 }
 func NewAssemblyAIProvider() *WebSocketProvider {
-	return &WebSocketProvider{id: "assemblyai", name: "AssemblyAI Realtime", apiKeyEnv: "ASSEMBLYAI_API_KEY", endpoint: "wss://streaming.assemblyai.com/v3/ws", query: func(c SessionConfig) url.Values {
+	return &WebSocketProvider{id: "assemblyai", name: "AssemblyAI Realtime", apiKeyEnv: "ASSEMBLYAI_API_KEY", endpoint: "wss://streaming.assemblyai.com/v3/ws", commit: "ForceEndpoint", query: func(c SessionConfig) url.Values {
 		q := url.Values{}
 		if c.SampleRate > 0 {
 			q.Set("sample_rate", strconv.Itoa(c.SampleRate))
 		}
-		if c.Encoding != "" {
+		if c.Encoding == "pcm16" {
+			q.Set("encoding", "pcm_s16le")
+			q.Set("mode", "manual")
+		} else if c.Encoding != "" {
 			q.Set("encoding", c.Encoding)
 		}
 		return q
 	}, headers: func(k string) http.Header { h := http.Header{}; h.Set("Authorization", k); return h }}
 }
+func (p *WebSocketProvider) RelayAudioFormat() SessionConfig {
+	if p.commit == "" {
+		return SessionConfig{}
+	}
+	return SessionConfig{Encoding: "pcm16", SampleRate: 16000, Channels: 1}
+}
+
 func (p *WebSocketProvider) ID() string       { return p.id }
 func (p *WebSocketProvider) Name() string     { return p.name }
 func (p *WebSocketProvider) Configured() bool { return strings.TrimSpace(os.Getenv(p.apiKeyEnv)) != "" }
@@ -78,7 +92,7 @@ func (p *WebSocketProvider) CreateSession(ctx context.Context, cfg SessionConfig
 		return nil, err
 	}
 	sctx, cancel := context.WithCancel(ctx)
-	s := &wsSession{conn: conn, ctx: sctx, cancel: cancel, onTranscript: cfg.OnTranscript, done: make(chan struct{})}
+	s := &wsSession{conn: conn, ctx: sctx, cancel: cancel, onTranscript: cfg.OnTranscript, done: make(chan struct{}), commit: p.commit}
 	go s.readLoop()
 	return s, nil
 }
@@ -92,6 +106,7 @@ type wsSession struct {
 	once         sync.Once
 	mu           sync.Mutex
 	closed       bool
+	commit       string
 }
 
 func (s *wsSession) SendAudio(data []byte) error {
@@ -102,6 +117,14 @@ func (s *wsSession) SendAudio(data []byte) error {
 		return fmt.Errorf("session closed")
 	}
 	return s.conn.WriteMessage(websocket.BinaryMessage, data)
+}
+func (s *wsSession) CommitInput() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.commit == "" {
+		return fmt.Errorf("transcription commit unavailable")
+	}
+	return s.conn.WriteJSON(map[string]any{"type": s.commit})
 }
 func (s *wsSession) Close() error {
 	s.mu.Lock()
@@ -150,5 +173,5 @@ func parseTranscriptEvent(data []byte) (string, bool) {
 		}
 	}
 	txt := firstNonEmpty(stringValue(firstPresent(m, "transcript", "text", "partial", "final")))
-	return txt, boolDefault(firstPresent(m, "is_final", "isFinal", "final"), false)
+	return txt, boolDefault(firstPresent(m, "is_final", "isFinal", "end_of_turn", "final"), false)
 }

@@ -453,6 +453,8 @@ var exactMethodScopes = map[string]string{
 	MethodAttachRevoke:                protocol.MethodScopeOperatorAdmin,
 	MethodFSListDir:                   protocol.MethodScopeOperatorAdmin,
 	MethodWorktreesList:               protocol.MethodScopeOperatorRead,
+	MethodWorktreesStatus:             protocol.MethodScopeOperatorRead,
+	MethodWorktreesDiff:               protocol.MethodScopeOperatorRead,
 	MethodWorktreesBranches:           protocol.MethodScopeOperatorWrite,
 	MethodWorktreesCreate:             protocol.MethodScopeOperatorAdmin,
 	MethodWorktreesRemove:             protocol.MethodScopeOperatorAdmin,

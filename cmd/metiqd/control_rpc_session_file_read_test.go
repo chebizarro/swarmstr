@@ -98,11 +98,16 @@ func TestSessionFileTransportFencesAndRelease(t *testing.T) {
 	if _, err := owner.SetVisibility(base, "file-session", "shared", sessioncoord.Actor{Subject: "alice"}); err != nil {
 		t.Fatal(err)
 	}
-	out, err = call(methods.MethodSessionsFilesPreview, strings.TrimSuffix(valid, "}")+`,"html":"<p onclick='bad()'>safe</p>"}`)
+	previewParams := strings.TrimSuffix(valid, "}") + `,"html":"<p onclick='bad()'>safe</p>"}`
+	out, err = call(methods.MethodSessionsFilesPreview, previewParams)
 	if err != nil || out["status"] != "ready" {
 		t.Fatalf("preview %v %v", out, err)
 	}
 	preview := out["sandboxPath"].(string)
+	capture := desktopCaptureAt(t, os.Getenv("METIQ_DESKTOP_PHASE9_PREVIEW_CAPTURE"), strings.NewReplacer(preview, "/fixture/preview", out["previewId"].(string), "preview_fixture"))
+	if capture != nil {
+		capture.record(methods.MethodSessionsFilesPreview, json.RawMessage(previewParams), setupParams(t, out), nil)
+	}
 	if rr := redeem(preview); rr.Code != 200 || strings.Contains(rr.Body.String(), "onclick") || !strings.Contains(rr.Header().Get("Content-Security-Policy"), "sandbox") {
 		t.Fatalf("preview: %d %s", rr.Code, rr.Body.String())
 	}
@@ -112,6 +117,8 @@ func TestSessionFileTransportFencesAndRelease(t *testing.T) {
 	}
 	if r, err := call(methods.MethodSessionsFilesPreviewRelease, release); err != nil || r["released"] != true {
 		t.Fatalf("release: %v %v", r, err)
+	} else if capture != nil {
+		capture.record(methods.MethodSessionsFilesPreviewRelease, json.RawMessage(release), setupParams(t, r), nil)
 	}
 	if rr := redeem(preview); rr.Code != 404 {
 		t.Fatal("released preview was served")

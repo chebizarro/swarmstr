@@ -45,19 +45,23 @@ func (h controlRPCHandler) handleTerminalAttach(ctx context.Context, in nostrunt
 	if err != nil {
 		return nostruntime.ControlRPCResult{}, true, err
 	}
-	attached, ok := manager.Attach(connID, req.SessionID)
+	attached, ok := manager.AttachEncoded(connID, req.SessionID, req.Encoding)
 	if !ok {
 		return nostruntime.ControlRPCResult{}, true, fmt.Errorf("unknown terminal session %q", req.SessionID)
 	}
-	return nostruntime.ControlRPCResult{Result: map[string]any{
+	payload := map[string]any{
 		"sessionId": attached.SessionID,
 		"agentId":   attached.AgentID,
 		"shell":     attached.Shell,
 		"cwd":       attached.Cwd,
 		"confined":  false,
-		"buffer":    attached.Buffer,
-		"seq":       attached.Seq,
-	}}, true, nil
+	}
+	if req.Encoding == terminalpkg.EncodingBase64 {
+		payload["bufferBase64"], payload["offset"] = attached.BufferBase64, attached.Offset
+	} else {
+		payload["buffer"], payload["seq"] = attached.Buffer, attached.Seq
+	}
+	return nostruntime.ControlRPCResult{Result: payload}, true, nil
 }
 
 func (h controlRPCHandler) handleTerminalList(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, bool, error) {

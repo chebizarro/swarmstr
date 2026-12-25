@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf16"
+
+	"metiq/internal/gateway/terminal"
 )
 
 // Terminal method schemas. PTY grids are bounded so a hostile client cannot
@@ -29,9 +31,11 @@ const (
 // TerminalOpenRequest opens a shell session; the server picks the shell, cwd,
 // and confinement from the (optional) agent workspace.
 type TerminalOpenRequest struct {
-	AgentID string `json:"agent_id,omitempty"`
-	Cols    int    `json:"cols"`
-	Rows    int    `json:"rows"`
+	AgentID            string `json:"agent_id,omitempty"`
+	Encoding           string `json:"encoding,omitempty"`
+	DetachOnDisconnect bool   `json:"detachOnDisconnect,omitempty"`
+	Cols               int    `json:"cols"`
+	Rows               int    `json:"rows"`
 }
 
 // TerminalInputRequest writes client keystrokes to the session stdin.
@@ -57,6 +61,7 @@ type TerminalCloseRequest struct {
 // receiving output and gets terminal.exit with reason "detached".
 type TerminalAttachRequest struct {
 	SessionID string `json:"session_id"`
+	Encoding  string `json:"encoding,omitempty"`
 }
 
 // TerminalListRequest enumerates attachable sessions; it carries no fields.
@@ -83,6 +88,9 @@ func validTerminalDimension(v int) bool {
 
 func (r TerminalOpenRequest) Normalize() (TerminalOpenRequest, error) {
 	r.AgentID = strings.TrimSpace(r.AgentID)
+	if r.Encoding != "" && r.Encoding != terminal.EncodingBase64 {
+		return r, fmt.Errorf("invalid terminal.open params: unsupported encoding")
+	}
 	if !validTerminalDimension(r.Cols) || !validTerminalDimension(r.Rows) {
 		return r, fmt.Errorf("invalid terminal.open params: cols and rows must be between %d and %d", terminalDimensionMin, terminalDimensionMax)
 	}
@@ -117,6 +125,9 @@ func (r TerminalCloseRequest) Normalize() (TerminalCloseRequest, error) {
 }
 
 func (r TerminalAttachRequest) Normalize() (TerminalAttachRequest, error) {
+	if r.Encoding != "" && r.Encoding != terminal.EncodingBase64 {
+		return r, fmt.Errorf("invalid terminal.attach params: unsupported encoding")
+	}
 	r.SessionID = strings.TrimSpace(r.SessionID)
 	if r.SessionID == "" {
 		return r, fmt.Errorf("invalid terminal.attach params: sessionId is required")

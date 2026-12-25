@@ -1,0 +1,58 @@
+{"generation":1,"id":"rpc-001","method":"terminal.open","op":"expect","params":{"agentId":"main","cols":80,"rows":24},"side":"server"}
+{"generation":1,"id":"rpc-001","op":"reply","payload":{"agentId":"main","confined":false,"cwd":"/fixture/workspace","sessionId":"term_fixture","shell":"/bin/sh"},"side":"server"}
+{"generation":1,"id":"rpc-002","method":"terminal.resize","op":"expect","params":{"sessionId":"term_fixture","cols":100,"rows":30},"side":"server"}
+{"generation":1,"id":"rpc-002","op":"reply","payload":{"ok":true},"side":"server"}
+{"generation":1,"id":"rpc-003","method":"terminal.input","op":"expect","params":{"sessionId":"term_fixture","data":"printf 'phase9-%s' marker\n"},"side":"server"}
+{"generation":1,"id":"rpc-003","op":"reply","payload":{"ok":true},"side":"server"}
+{"event":"terminal.data","generation":1,"op":"push","payload":{"sessionId":"term_fixture","seq":27,"data":"printf 'phase9-%s' marker\r\n"},"side":"server"}
+{"event":"terminal.data","generation":1,"op":"push","payload":{"sessionId":"term_fixture","seq":44,"data":"\u001b[?1034hsh-3.2$ p"},"side":"server"}
+{"event":"terminal.data","generation":1,"op":"push","payload":{"sessionId":"term_fixture","seq":50,"data":"rintf "},"side":"server"}
+{"event":"terminal.data","generation":1,"op":"push","payload":{"sessionId":"term_fixture","seq":51,"data":"'"},"side":"server"}
+{"event":"terminal.data","generation":1,"op":"push","payload":{"sessionId":"term_fixture","seq":64,"data":"phase9-%s' ma"},"side":"server"}
+{"event":"terminal.data","generation":1,"op":"push","payload":{"sessionId":"term_fixture","seq":70,"data":"rker\r\n"},"side":"server"}
+{"event":"terminal.data","generation":1,"op":"push","payload":{"sessionId":"term_fixture","seq":91,"data":"phase9-markersh-3.2$ "},"side":"server"}
+{"generation":1,"id":"rpc-004","method":"terminal.list","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-004","op":"reply","payload":{"sessions":[{"sessionId":"term_fixture","agentId":"main","shell":"/bin/sh","cwd":"/fixture/workspace","confined":false,"attached":true,"owner":"conn","createdAtMs":1798170876122}]},"side":"server"}
+{"generation":1,"id":"rpc-005","method":"terminal.attach","op":"expect","params":{"sessionId":"term_fixture"},"side":"server"}
+{"generation":1,"id":"rpc-005","op":"reply","payload":{"agentId":"main","buffer":"printf 'phase9-%s' marker\r\n\u001b[?1034hsh-3.2$ printf 'phase9-%s' marker\r\nphase9-markersh-3.2$ ","confined":false,"cwd":"/fixture/workspace","seq":91,"sessionId":"term_fixture","shell":"/bin/sh"},"side":"server"}
+{"generation":1,"id":"rpc-006","method":"terminal.text","op":"expect","params":{"sessionId":"term_fixture"},"side":"server"}
+{"generation":1,"id":"rpc-006","op":"reply","payload":{"text":"printf 'phase9-%s' marker\nsh-3.2$ printf 'phase9-%s' marker\nphase9-markersh-3.2$ "},"side":"server"}
+{"generation":1,"id":"rpc-007","method":"terminal.upload","op":"expect","params":{"sessionId":"term_fixture","name":"note.txt","contentBase64":"aGVsbG8="},"side":"server"}
+{"generation":1,"id":"rpc-007","op":"reply","payload":{"path":"/private/fixture/workspace/note.txt","size":5},"side":"server"}
+{"generation":1,"id":"rpc-008","method":"terminal.close","op":"expect","params":{"sessionId":"term_fixture"},"side":"server"}
+{"generation":1,"id":"rpc-008","op":"reply","payload":{"ok":true},"side":"server"}
+{"generation":1,"id":"rpc-009","method":"worktrees.list","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-009","op":"reply","payload":{"worktrees":[]},"side":"server"}
+{"generation":1,"id":"rpc-010","method":"mcp.app.view","op":"expect","params":{"sessionKey":"sess","viewId":"view_fd4117977d3a27ae479e995a247ab206"},"side":"server"}
+{"generation":1,"id":"rpc-010","op":"reply","payload":{"expiresAtMs":1798172676117,"html":"\u003chtml\u003eapp\u003c/html\u003e","messageSupported":true,"toolInput":{"q":"x"},"toolResult":"rendered","uiResourceUri":"ui://srv/app","updateModelContextSupported":true},"side":"server"}
+{"event":"terminal.exit","generation":1,"op":"push","payload":{"sessionId":"term_fixture","signal":9,"reason":"closed"},"side":"server"}
+{"generation":1,"id":"rpc-011","method":"canvas.update","op":"expect","params":{"id":"fixture","content_type":"markdown","data":"# Fixture"},"side":"server"}
+{"generation":1,"id":"rpc-011","op":"reply","payload":{"canvas_id":"fixture","ok":true},"side":"server"}
+{"generation":1,"id":"rpc-012","method":"canvas.list","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-012","op":"reply","payload":{"canvases":[{"id":"fixture","content_type":"markdown","data":"","updated_at":"2026-12-24T19:54:36.139808-08:00"}],"count":1},"side":"server"}
+{"generation":1,"id":"rpc-013","method":"canvas.get","op":"expect","params":{"id":"fixture"},"side":"server"}
+{"generation":1,"id":"rpc-013","op":"reply","payload":{"canvas":{"id":"fixture","content_type":"markdown","data":"# Fixture","updated_at":"2026-12-24T19:54:36.139808-08:00"}},"side":"server"}
+{"generation":1,"id":"rpc-014","method":"canvas.delete","op":"expect","params":{"id":"fixture"},"side":"server"}
+{"generation":1,"id":"rpc-014","op":"reply","payload":{"canvas_id":"fixture","ok":true,"removed":true},"side":"server"}
+{"generation":1,"id":"rpc-015","method":"talk.catalog","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-015","op":"reply","payload":{"brains":[{"id":"metiq","name":"metiq agent runtime","ready":true}],"modes":["realtime","transcription","stt-tts"],"realtime":{"providers":[],"ready":false},"speech":{"active":"","providers":[],"ready":false},"transcription":{"providers":[],"ready":false},"transports":[{"id":"gateway-relay","owner":"server","ready":true},{"id":"managed-room","owner":"server","ready":false,"note":"managed-room adapter is not configured"},{"id":"webrtc","owner":"browser","ready":false,"note":"no realtimevoice provider advertises browser-session support"},{"id":"provider-websocket","owner":"browser","ready":false,"note":"no realtimevoice provider advertises browser-session support"}]},"side":"server"}
+{"generation":1,"id":"rpc-016","method":"talk.config","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-016","op":"reply","payload":{"config":{"talk":{"enabled":false,"hotword":["openclaw","metiq"],"mode":"disabled","sensitivity":0.5,"stt_provider":"openai-whisper","tts_provider":"openai","voice_model":"alloy"}}},"side":"server"}
+{"generation":1,"id":"rpc-017","method":"memory.search","op":"expect","params":{"query":"phase9","limit":5},"side":"server"}
+{"generation":1,"id":"rpc-017","op":"reply","payload":{"results":[{"memory_id":"fixture-fact","session_id":"session-a","text":"phase9 fixture","unix":1798170876,"type":"fact","source":"manual","origin_class":"untrusted","session_kind":"interactive","mem_status":"active"}]},"side":"server"}
+{"generation":1,"id":"rpc-018","method":"memory.get","op":"expect","params":{"agentId":"main","reference":{"providerId":"metiq","id":"fixture-fact"}},"side":"server"}
+{"generation":1,"id":"rpc-018","op":"reply","payload":{"agentId":"main","from":1,"lines":1,"providerId":"metiq","reference":{"providerId":"metiq","id":"fixture-fact","revision":"ccdbceb03e88beabfb98f3cbe1410533715a7eb8091fa8d6b0b3226d0bd12c64"},"status":"ok","text":"phase9 fixture","version":2},"side":"server"}
+{"generation":1,"id":"rpc-019","method":"memory.status","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-019","op":"reply","payload":{"agentId":"main","providerId":"metiq","status":"ready","version":2},"side":"server"}
+{"generation":1,"id":"rpc-020","method":"memory.intents.arm","op":"expect","params":{"agentId":"main","sessionKey":"session-a","sessionId":"session-a","id":"fixture","trigger":"fixture phrase","reminder":"fixture reminder","ttlSeconds":3600},"side":"server"}
+{"generation":1,"id":"rpc-020","op":"reply","payload":{"expiresAt":"2026-12-24T20:54:36.145976-08:00","fireCount":0,"id":"fixture","status":"armed"},"side":"server"}
+{"generation":1,"id":"rpc-021","method":"memory.intents.cancel","op":"expect","params":{"agentId":"main","sessionKey":"session-a","sessionId":"session-a","id":"fixture"},"side":"server"}
+{"generation":1,"id":"rpc-021","op":"reply","payload":{"expiresAt":"2026-12-24T20:54:36.145976-08:00","fireCount":0,"id":"fixture","status":"cancelled"},"side":"server"}
+{"generation":1,"id":"rpc-022","method":"memory.forget","op":"expect","params":{"agentId":"main","sessionKey":"session-a","sessionId":"session-a"},"side":"server"}
+{"generation":1,"id":"rpc-022","op":"reply","payload":{"receipt":{"id":"95187bd81299d16a","agentId":"main","sessionId":"session-a","owner":"phase9-fixture","startedAt":1798170876,"completedAt":1798170876,"sources":["local-indexes","managed-markdown","runtime-context","nostr-deletion-acknowledged"]},"status":"complete"},"side":"server"}
+{"generation":1,"id":"rpc-023","method":"sessions.files.list","op":"expect","params":{"sessionKey":"session-a"},"side":"server"}
+{"generation":1,"id":"rpc-023","op":"reply","payload":{"sessionKey":"session-a","root":"/private/fixture/session","files":[{"path":"note.txt","workspacePath":"note.txt","name":"note.txt","kind":"read","missing":false,"size":5,"updatedAtMs":1798170876108}],"browser":{"path":"","entries":[{"path":"note.txt","name":"note.txt","kind":"file","sessionKind":"read","size":5,"updatedAtMs":1798170876108}]}},"side":"server"}
+{"generation":1,"id":"rpc-024","method":"sessions.files.get","op":"expect","params":{"sessionKey":"session-a","path":"note.txt"},"side":"server"}
+{"generation":1,"id":"rpc-024","op":"reply","payload":{"sessionKey":"session-a","root":"/private/fixture/session","file":{"path":"note.txt","workspacePath":"note.txt","name":"note.txt","kind":"read","missing":false,"size":5,"updatedAtMs":1798170876108,"content":"hello","hash":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}},"side":"server"}
+{"generation":1,"id":"rpc-025","method":"sessions.files.reveal","op":"expect","params":{"key":"session-a"},"side":"server"}
+{"generation":1,"id":"rpc-025","op":"reply","payload":{"ok":true,"path":"/private/fixture/session"},"side":"server"}

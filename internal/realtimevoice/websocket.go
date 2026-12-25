@@ -5,12 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/gorilla/websocket"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+
+	"github.com/gorilla/websocket"
 
 	browserpkg "metiq/internal/browser"
 )
@@ -27,6 +28,17 @@ func NewOpenAIRealtimeProvider() *WebSocketProvider {
 func NewElevenLabsRealtimeProvider() *WebSocketProvider {
 	return &WebSocketProvider{id: "elevenlabs", name: "ElevenLabs Realtime", apiKeyEnv: "ELEVENLABS_API_KEY", endpointEnv: "ELEVENLABS_REALTIME_URL", defaultEndpoint: "wss://api.elevenlabs.io/v1/convai/conversation"}
 }
+
+// RelayAudioFormats declares the fixed, raw PCM format used by the OpenAI bridge.
+// ElevenLabs agent settings may select different formats; do not guess them.
+func (p *WebSocketProvider) RelayAudioFormats() (AudioFormat, AudioFormat) {
+	if !p.openAI {
+		return AudioFormat{}, AudioFormat{}
+	}
+	pcm := AudioFormat{Encoding: "pcm16", SampleRate: 24000, Channels: 1}
+	return pcm, pcm
+}
+
 func (p *WebSocketProvider) ID() string       { return p.id }
 func (p *WebSocketProvider) Name() string     { return p.name }
 func (p *WebSocketProvider) Configured() bool { return strings.TrimSpace(os.Getenv(p.apiKeyEnv)) != "" }
@@ -113,7 +125,7 @@ func (p *WebSocketProvider) CreateBridge(ctx context.Context, cfg BridgeConfig) 
 			q.Set("model", cfg.Model)
 		}
 		if q.Get("model") == "" {
-			q.Set("model", "gpt-4o-realtime-preview")
+			q.Set("model", "gpt-realtime")
 		}
 	} else if cfg.Model != "" {
 		q.Set("agent_id", cfg.Model)
@@ -121,19 +133,32 @@ func (p *WebSocketProvider) CreateBridge(ctx context.Context, cfg BridgeConfig) 
 	u.RawQuery = q.Encode()
 	h := http.Header{}
 	h.Set("Authorization", "Bearer "+key)
-	if p.openAI {
-		h.Set("OpenAI-Beta", "realtime=v1")
-	}
 	conn, _, err := websocket.DefaultDialer.DialContext(ctx, u.String(), h)
 	if err != nil {
 		return nil, err
 	}
 	bctx, cancel := context.WithCancel(ctx)
 	b := &wsBridge{conn: conn, ctx: bctx, cancel: cancel, onAudio: cfg.OnAudio, onTranscript: cfg.OnTranscript, done: make(chan struct{}), openAI: p.openAI}
-	go b.readLoop()
-	if cfg.SystemPrompt != "" {
+	if p.openAI {
+		pcm := map[string]any{"type": "audio/pcm", "rate": 24000}
+		output := map[string]any{"format": pcm}
+		if cfg.Voice != "" {
+			output["voice"] = cfg.Voice
+		}
+		session := map[string]any{"type": "realtime", "audio": map[string]any{
+			"input": map[string]any{"format": pcm, "turn_detection": nil}, "output": output,
+		}}
+		if cfg.SystemPrompt != "" {
+			session["instructions"] = cfg.SystemPrompt
+		}
+		if err := b.writeJSON(map[string]any{"type": "session.update", "session": session}); err != nil {
+			_ = b.Close()
+			return nil, err
+		}
+	} else if cfg.SystemPrompt != "" {
 		_ = b.SendText(cfg.SystemPrompt)
 	}
+	go b.readLoop()
 	return b, nil
 }
 
@@ -159,6 +184,19 @@ func (b *wsBridge) SendAudio(data []byte) error {
 	}
 	return b.writeJSON(map[string]any{"user_audio_chunk": base64.StdEncoding.EncodeToString(data)})
 }
+func (b *wsBridge) CommitInput() error {
+	if b.isClosed() {
+		return fmt.Errorf("bridge closed")
+	}
+	if !b.openAI {
+		return fmt.Errorf("explicit audio commit is not supported")
+	}
+	if err := b.writeJSON(map[string]any{"type": "input_audio_buffer.commit"}); err != nil {
+		return err
+	}
+	return b.writeJSON(map[string]any{"type": "response.create"})
+}
+
 func (b *wsBridge) SendText(text string) error {
 	if b.isClosed() {
 		return fmt.Errorf("bridge closed")
@@ -219,9 +257,9 @@ func (b *wsBridge) handleWSMessage(data []byte) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return
 	}
-	if audioB64 := firstNonEmpty(stringValue(m["audio"]), stringValue(m["audio_base64"]), stringValue(m["audioBase64"]), stringValue(m["delta"])); audioB64 != "" && (strings.Contains(stringValue(m["type"]), "audio") || m["audio"] != nil || m["audio_base64"] != nil) {
-		audio, _ := base64.StdEncoding.DecodeString(audioB64)
-		if b.onAudio != nil {
+	if audioB64 := firstNonEmpty(stringValue(m["audio"]), stringValue(m["audio_base64"]), stringValue(m["audioBase64"]), stringValue(m["delta"])); audioB64 != "" && (stringValue(m["type"]) == "response.output_audio.delta" || stringValue(m["type"]) == "response.audio.delta" || m["audio"] != nil || m["audio_base64"] != nil) {
+		audio, err := base64.StdEncoding.DecodeString(audioB64)
+		if err == nil && b.onAudio != nil {
 			b.onAudio(audio, firstNonEmpty(stringValue(m["format"]), "pcm16"))
 		}
 	}

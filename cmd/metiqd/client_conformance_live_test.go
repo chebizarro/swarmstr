@@ -294,6 +294,25 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	if c.Features().Protocol != 4 {
 		t.Fatal("native client did not negotiate v4")
 	}
+	if os.Getenv("METIQ_DESKTOP_PHASE9_MULTI_CONN") != "" {
+		token, err := os.ReadFile(vault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Reuse the same signer and paired credential with the first socket still open.
+		second := dial(metiqclient.Credentials{DeviceToken: string(token)}, grants, nil)
+		call(second, "sessions.list", map[string]any{})
+		call(c, "sessions.list", map[string]any{})
+		second.Close()
+		t.Log("two simultaneous operator sockets admitted for one paired device")
+	}
+	if os.Getenv("METIQ_DESKTOP_PHASE9_REVIEW") != "" {
+		for _, method := range []string{"worktrees.status", "worktrees.diff"} {
+			if !slices.Contains(c.Features().Methods, method) {
+				t.Fatalf("hello-ok omits %s", method)
+			}
+		}
+	}
 	got := c.Features().Scopes
 	if len(got) != len(grants) {
 		t.Fatalf("unexpected device grants %v", got)

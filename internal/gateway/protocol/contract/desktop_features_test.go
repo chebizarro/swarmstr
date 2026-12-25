@@ -32,6 +32,28 @@ func TestDesktopFeatureRegistryMatchesDescriptors(t *testing.T) {
 	}
 }
 
+func TestDesktopPhase9CaptureInventory(t *testing.T) {
+	dir := filepath.Join(repoRoot, desktopSchemaDir, "traces", "desktop-w9.1")
+	seen := map[string]bool{}
+	for _, name := range []string{"handlers.jsonl", "talk-handlers.jsonl", "worktree-handlers.jsonl", "mcp-handlers.jsonl", "board-handlers.jsonl", "preview-handlers.jsonl"} {
+		readCaptureSuccess(t, filepath.Join(dir, name), seen)
+	}
+	for _, method := range []string{
+		"terminal.open", "terminal.input", "terminal.resize", "terminal.attach", "terminal.list", "terminal.upload", "terminal.close",
+		"talk.config", "talk.catalog", "talk.speak", "talk.session.create", "talk.session.startTurn", "talk.session.appendAudio", "talk.session.endTurn", "talk.session.cancelOutput", "talk.session.close", "wake",
+		"worktrees.branches", "worktrees.create", "worktrees.list", "worktrees.remove", "worktrees.restore", "worktrees.gc",
+		"canvas.get", "canvas.list", "canvas.update", "canvas.delete",
+		"mcp.app.view", "mcp.app.listTools", "mcp.app.listResources", "mcp.app.listResourceTemplates", "mcp.app.readResource", "mcp.app.callTool", "mcp.app.updateModelContext",
+		"board.prompt.authorize", "board.data.read", "board.action", "board.event",
+		"memory.search", "memory.get", "memory.status", "memory.intents.arm", "memory.intents.cancel", "memory.forget",
+		"sessions.files.list", "sessions.files.get", "sessions.files.reveal", "sessions.files.preview", "sessions.files.preview.release",
+	} {
+		if !seen[method] {
+			t.Errorf("missing handler capture for %s", method)
+		}
+	}
+}
+
 func TestDesktopBaselineHasSuccessfulRPCs(t *testing.T) {
 	tables, err := loadTables(repoRoot)
 	if err != nil {

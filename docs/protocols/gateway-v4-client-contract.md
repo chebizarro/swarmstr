@@ -6,6 +6,61 @@ artifacts live in [schema/gateway-v4](schema/gateway-v4/). These rules are
 normative for clients. An observed server gap is not permission to invent a
 wire operation.
 
+## Native terminal byte stream
+
+`terminal.open` and `terminal.attach` accept `encoding: "base64"`. In this
+mode `terminal.data` contains `sessionId`, `dataBase64` and `offset`; the
+attach reply contains `bufferBase64` and `offset` instead of `buffer` and `seq`.
+Each offset is the **exclusive** byte position in the session stream. Subtract
+the decoded length to find the inclusive start. Decode each chunk separately;
+do not interpret it as UTF-8. Queue data events that arrive before the attach
+reply, apply the reply's replay first, and discard overlap by byte offset.
+An offset gap means bytes were lost (for example, replay ring truncation).
+Omitting encoding selects the unchanged string stream for that attachment.
+
+`terminal.open` may opt into `detachOnDisconnect: true`. The PTY retains its
+session slot and keeps buffering but has no event recipient. `terminal.list`
+reports `attached: false, owner: "detached"`; an admin may attach or close it.
+An attached PTY retains the previous takeover and ownership rules. There is
+no detach timeout. Shutdown and shell exit still terminate the session.
+
+## Talk relay
+
+`talk.catalog` lists the registered gateway-relay providers that declare a
+usable audio format. `configured` reports daemon setup, not a live provider
+health check. `talk.session.create` with `transport: "gateway-relay"` returns
+`inputAudio` and `outputAudio`, each with `encoding`, `sampleRateHz`, and
+`channels`. `pcm16` is signed little-endian PCM. Transcription-only transport
+returns `outputAudio: {encoding: "none", sampleRateHz: 0, channels: 0}`.
+Providers with no declared format are not offered; do not assume a default
+format. Managed-room results are unchanged.
+
+Start an explicit turn before streaming microphone input. `talk.session.endTurn`
+requests commit on the provider bridge; success means the bridge sent the
+request, not that transcription or playback has completed. Treat a provider
+transport failure as an interrupted turn rather than silently replaying audio.
+Use a dedicated connection; disconnect closes the talk session.
+
+## Managed worktree review
+
+`worktrees.status {id}` and `worktrees.diff {id, base?, paths?, cursor?}`
+require `operator.read` and use the same daemon-wide managed registry as
+`worktrees.list`. The `id` must name a live record. Neither operation accepts
+a directory. Status returns the branch, upstream (empty if none), ahead and
+behind counts, and porcelain v2 index/worktree states per file.
+
+Diff compares a commit (default `HEAD`) with the tracked working tree,
+including staged changes. Untracked files appear in status only. `paths`
+contains literal root-relative Git paths. Each reply returns the resolved
+commit as `base`, up to 32 file entries and at most 256 KiB of JSON payload;
+patch text is limited to 32 KiB per file. Binary entries have `binary: true`
+and no patch. `files[].truncated` means that file's patch is a preview, not
+an apply-ready patch. `cursor` indicates more files; repeat the call with the
+same `id` and `paths` and the resolved `base` to keep the comparison commit
+fixed. Pagination does not snapshot concurrent working-tree edits; refresh
+from the start when the tree changes. A repository with an oversized status
+or diff inventory fails instead of returning silently incomplete metadata.
+
 ## Handshake, trust, and framing
 
 A connection starts with `event(connect.challenge)` containing `nonce` and
@@ -272,9 +327,6 @@ conditional writes below, not automatic replay.
 | W3.4 | `tasks.update` requires `expected_revision` and editable state, checks dependencies and agent, and returns the updated task. `plans.get` returns the authorized plan and approval projection. |
 | W3.5 | `channels.status.changed` is a minimal invalidation gated like `channels.status`; re-read on push. On older daemons refresh on entry or by explicit action. |
 | W3.6 | With `control.enforce_user_roles` enabled, `hello-ok.auth` reports the intersection of the credential grant and role ceiling; a missing or malformed role denies. Admission rechecks requests and private events, and changes close affected sockets. Reauthenticate rather than reuse an old grant. |
-| W9.2 | Terminal open/attach with `encoding:"base64"` yields `dataBase64` and byte offsets with byte-exact replay; default string mode is unchanged. `detachOnDisconnect` leaves the session listed and attachable without a timer. |
-| W9.3 | `talk.catalog` lists registered providers; `talk.session.create` declares `inputAudio` and `outputAudio` descriptors. No descriptor means unavailable; relay `endTurn` commits provider input. |
-| W9.4 | `worktrees.status` and `worktrees.diff` read only from managed worktree records; replies are bounded and paged, with binary files reported rather than sent. |
 | W9.5 | `memory.list` pages stably under `memory.get` access checks; `memory.put` atomically supersedes with operator provenance; `canvas.deleted` is gated like `canvas.get`. |
 
 ## Native node invocation (gateway v4)

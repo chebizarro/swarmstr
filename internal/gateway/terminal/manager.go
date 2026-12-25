@@ -7,6 +7,7 @@
 package terminal
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -46,6 +47,16 @@ type DataEvent struct {
 	Data      string `json:"data"`
 }
 
+// EncodingBase64 opts into a byte-exact stream instead of the legacy UTF-16 sequence.
+const EncodingBase64 = "base64"
+
+// Base64DataEvent.Offset is the exclusive byte offset after DataBase64.
+type Base64DataEvent struct {
+	SessionID  string `json:"sessionId"`
+	Offset     int64  `json:"offset"`
+	DataBase64 string `json:"dataBase64"`
+}
+
 // ExitEvent is the payload for terminal.exit.
 type ExitEvent struct {
 	SessionID string `json:"sessionId"`
@@ -75,15 +86,17 @@ type Emitter interface {
 
 // OpenRequest describes one PTY session to spawn.
 type OpenRequest struct {
-	ConnID      string
-	AgentID     string
-	Shell       string
-	Args        []string
-	Cwd         string
-	Env         []string
-	IsolatedEnv bool // Do not inherit daemon credentials for a managed launch plan.
-	Cols        int
-	Rows        int
+	ConnID             string
+	AgentID            string
+	Shell              string
+	Args               []string
+	Cwd                string
+	Env                []string
+	Encoding           string
+	DetachOnDisconnect bool
+	IsolatedEnv        bool // Do not inherit daemon credentials for a managed launch plan.
+	Cols               int
+	Rows               int
 }
 
 // OpenResult reports the facts a client renders in its terminal header.
@@ -103,9 +116,7 @@ type SessionInfo struct {
 	Cwd       string `json:"cwd"`
 	Confined  bool   `json:"confined"`
 	Attached  bool   `json:"attached"`
-	// Owner is always "conn" today: every metiq session is connection-owned.
-	// The field mirrors the OpenClaw wire contract, where agent-owned sessions
-	// report "agent:<sessionKey>" instead.
+	// Owner is "conn" while attached and "detached" without an owner.
 	Owner       string `json:"owner"`
 	CreatedAtMs int64  `json:"createdAtMs"`
 }
@@ -123,7 +134,9 @@ type AttachResult struct {
 	Buffer string `json:"buffer"`
 	// Seq is the cumulative UTF-16 offset at the end of Buffer, so clients can
 	// reconcile the replay against subsequent terminal.data events.
-	Seq int64 `json:"seq"`
+	Seq          int64  `json:"seq"`
+	BufferBase64 string `json:"-"`
+	Offset       int64  `json:"-"`
 }
 
 // Options configures a Manager.
@@ -146,18 +159,21 @@ type Manager struct {
 }
 
 type session struct {
-	id        string
-	agentID   string
-	shell     string
-	cwd       string
-	connID    string
-	createdAt time.Time
+	id                 string
+	agentID            string
+	shell              string
+	cwd                string
+	connID             string
+	createdAt          time.Time
+	encoding           string
+	detachOnDisconnect bool
 
 	mu     sync.Mutex
 	ptmx   *os.File
 	cmd    *exec.Cmd
 	buffer []byte
 	seq    int64
+	offset int64
 	done   bool
 }
 
@@ -194,6 +210,9 @@ func (m *Manager) Open(req OpenRequest) (OpenResult, error) {
 	if strings.TrimSpace(req.ConnID) == "" {
 		return OpenResult{}, errors.New("terminal requires an authenticated connection")
 	}
+	if req.Encoding != "" && req.Encoding != EncodingBase64 {
+		return OpenResult{}, errors.New("unsupported terminal encoding")
+	}
 	shell := strings.TrimSpace(req.Shell)
 	if shell == "" {
 		shell = defaultShell()
@@ -226,12 +245,14 @@ func (m *Manager) Open(req OpenRequest) (OpenResult, error) {
 	// Reserve the slot before the (slow) spawn so a burst of opens cannot
 	// overshoot MaxSessions.
 	s := &session{
-		id:        id,
-		agentID:   strings.TrimSpace(req.AgentID),
-		shell:     shell,
-		cwd:       cwd,
-		connID:    req.ConnID,
-		createdAt: m.opts.Now(),
+		id:                 id,
+		agentID:            strings.TrimSpace(req.AgentID),
+		shell:              shell,
+		cwd:                cwd,
+		connID:             req.ConnID,
+		createdAt:          m.opts.Now(),
+		encoding:           req.Encoding,
+		detachOnDisconnect: req.DetachOnDisconnect,
 	}
 	m.sessions[id] = s
 	m.mu.Unlock()
@@ -288,35 +309,53 @@ func (m *Manager) pump(s *session) {
 		}
 		n, err := ptmx.Read(buf)
 		if n > 0 {
-			chunk := string(buf[:n])
-			s.mu.Lock()
-			s.buffer = append(s.buffer, buf[:n]...)
-			if over := len(s.buffer) - m.opts.BufferLimit; over > 0 {
-				s.buffer = s.buffer[over:]
-			}
-			s.seq += utf16Len(chunk)
-			seq := s.seq
-			connID := s.connID
-			done := s.done
-			s.mu.Unlock()
-			if !done && m.opts.Emitter != nil {
-				m.opts.Emitter.EmitTo(connID, EventData, DataEvent{SessionID: s.id, Seq: seq, Data: chunk})
-			}
+			m.appendOutput(s, buf[:n])
 		}
 		if err != nil {
 			// PTY read errors mark process end on both Linux (EIO) and macOS.
-			m.finish(s, ExitReasonProcessExit, "")
+			m.finish(s, ExitReasonProcessExit, "", "")
 			return
 		}
 	}
 }
 
-// finish reaps the process, emits terminal.exit once, and forgets the session.
-func (m *Manager) finish(s *session, reason, errText string) {
+func (m *Manager) appendOutput(s *session, raw []byte) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.done {
-		s.mu.Unlock()
 		return
+	}
+	s.buffer = append(s.buffer, raw...)
+	if over := len(s.buffer) - m.opts.BufferLimit; over > 0 {
+		s.buffer = s.buffer[over:]
+	}
+	chunk := string(raw)
+	s.seq += utf16Len(chunk)
+	s.offset += int64(len(raw))
+	if s.connID == "" || m.opts.Emitter == nil {
+		return
+	}
+	var payload any = DataEvent{SessionID: s.id, Seq: s.seq, Data: chunk}
+	if s.encoding == EncodingBase64 {
+		payload = Base64DataEvent{SessionID: s.id, Offset: s.offset, DataBase64: base64.StdEncoding.EncodeToString(raw)}
+	}
+	// The emitter is non-blocking. Queue under the ownership lock so a
+	// takeover cannot race output destined for the previous owner.
+	m.opts.Emitter.EmitTo(s.connID, EventData, payload)
+}
+
+// finish reaps the process, emits terminal.exit once, and forgets the session.
+// If an owner is supplied, check it atomically with the lifecycle transition.
+func (m *Manager) finish(s *session, reason, errText, owner string) bool {
+	s.mu.Lock()
+	if s.done || (owner != "" && s.connID != owner && !(reason == ExitReasonClosed && s.connID == "")) {
+		s.mu.Unlock()
+		return false
+	}
+	if reason == ExitReasonDisconnected && s.detachOnDisconnect {
+		s.connID = ""
+		s.mu.Unlock()
+		return true
 	}
 	s.done = true
 	ptmx := s.ptmx
@@ -348,25 +387,26 @@ func (m *Manager) finish(s *session, reason, errText string) {
 	delete(m.sessions, s.id)
 	m.mu.Unlock()
 
-	if m.opts.Emitter != nil {
+	if connID != "" && m.opts.Emitter != nil {
 		payload := ExitEvent{SessionID: s.id, ExitCode: exitCode, Signal: signalNum, Reason: reason}
 		if errText != "" {
 			payload.Error = errText
 		}
 		m.opts.Emitter.EmitTo(connID, EventExit, payload)
 	}
+	return true
 }
 
 // Write forwards client keystrokes to the session stdin. It reports false for
 // unknown sessions or callers that do not own the session.
 func (m *Manager) Write(connID, sessionID, data string) bool {
-	s := m.owned(connID, sessionID)
+	s := m.lookup(sessionID)
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
 	ptmx := s.ptmx
-	done := s.done
+	done := s.done || connID == "" || s.connID != connID
 	s.mu.Unlock()
 	if done || ptmx == nil {
 		return false
@@ -377,13 +417,13 @@ func (m *Manager) Write(connID, sessionID, data string) bool {
 
 // Resize adjusts the PTY grid.
 func (m *Manager) Resize(connID, sessionID string, cols, rows int) bool {
-	s := m.owned(connID, sessionID)
+	s := m.lookup(sessionID)
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
 	ptmx := s.ptmx
-	done := s.done
+	done := s.done || connID == "" || s.connID != connID
 	s.mu.Unlock()
 	if done || ptmx == nil {
 		return false
@@ -397,27 +437,23 @@ func (m *Manager) Resize(connID, sessionID string, cols, rows int) bool {
 
 // Close tears down one owned session and kills its process tree.
 func (m *Manager) Close(connID, sessionID string) bool {
-	s := m.owned(connID, sessionID)
-	if s == nil {
-		return false
-	}
-	m.finish(s, ExitReasonClosed, "")
-	return true
+	s := m.lookup(sessionID)
+	return connID != "" && s != nil && m.finish(s, ExitReasonClosed, "", connID)
 }
 
 // DropConnection tears down every session owned by connID (socket closed).
 func (m *Manager) DropConnection(connID string) {
-	for _, s := range m.ownedAll(connID) {
-		// Re-check ownership right before teardown: another connection can
-		// take the session over via Attach between the snapshot above and
-		// this kill, and a take-over must survive the old owner's disconnect.
-		s.mu.Lock()
-		stillOwned := s.connID == connID
-		s.mu.Unlock()
-		if !stillOwned {
-			continue
-		}
-		m.finish(s, ExitReasonDisconnected, "")
+	if connID == "" {
+		return
+	}
+	m.mu.Lock()
+	all := make([]*session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		all = append(all, s)
+	}
+	m.mu.Unlock()
+	for _, s := range all {
+		m.finish(s, ExitReasonDisconnected, "", connID)
 	}
 }
 
@@ -431,7 +467,7 @@ func (m *Manager) Shutdown() {
 	}
 	m.mu.Unlock()
 	for _, s := range all {
-		m.finish(s, ExitReasonClosed, "")
+		m.finish(s, ExitReasonClosed, "", "")
 	}
 }
 
@@ -443,14 +479,22 @@ func (m *Manager) List() []SessionInfo {
 	out := make([]SessionInfo, 0, len(m.sessions))
 	for _, s := range m.sessions {
 		s.mu.Lock()
+		if s.done {
+			s.mu.Unlock()
+			continue
+		}
+		owner := "conn"
+		if s.connID == "" {
+			owner = "detached"
+		}
 		out = append(out, SessionInfo{
 			SessionID:   s.id,
 			AgentID:     s.agentID,
 			Shell:       s.shell,
 			Cwd:         s.cwd,
 			Confined:    false,
-			Attached:    true,
-			Owner:       "conn",
+			Attached:    s.connID != "",
+			Owner:       owner,
 			CreatedAtMs: s.createdAt.UnixMilli(),
 		})
 		s.mu.Unlock()
@@ -470,7 +514,11 @@ func (m *Manager) List() []SessionInfo {
 // previous owner receives terminal.exit with reason "detached" and stops
 // receiving terminal.data, while the session stays alive server-side.
 func (m *Manager) Attach(connID, sessionID string) (AttachResult, bool) {
-	if strings.TrimSpace(connID) == "" {
+	return m.AttachEncoded(connID, sessionID, "")
+}
+
+func (m *Manager) AttachEncoded(connID, sessionID, encoding string) (AttachResult, bool) {
+	if strings.TrimSpace(connID) == "" || (encoding != "" && encoding != EncodingBase64) {
 		return AttachResult{}, false
 	}
 	m.mu.Lock()
@@ -486,6 +534,7 @@ func (m *Manager) Attach(connID, sessionID string) (AttachResult, bool) {
 	}
 	prevConnID := s.connID
 	s.connID = connID
+	s.encoding = encoding
 	// Snapshot buffer and seq under the same lock as the ownership swap so the
 	// replay boundary is exact: chunks emitted before the swap went to the old
 	// owner, chunks after it go to the new owner with seq > result.Seq.
@@ -494,10 +543,15 @@ func (m *Manager) Attach(connID, sessionID string) (AttachResult, bool) {
 		AgentID:   s.agentID,
 		Shell:     s.shell,
 		Cwd:       s.cwd,
-		Buffer:    string(s.buffer),
-		Seq:       s.seq,
 	}
-	s.mu.Unlock()
+	if encoding == EncodingBase64 {
+		result.BufferBase64 = base64.StdEncoding.EncodeToString(s.buffer)
+		result.Offset = s.offset
+	} else {
+		result.Buffer = string(s.buffer)
+		result.Seq = s.seq
+	}
+	defer s.mu.Unlock()
 	if prevConnID != "" && prevConnID != connID && m.opts.Emitter != nil {
 		m.opts.Emitter.EmitTo(prevConnID, EventExit, ExitEvent{SessionID: s.id, Reason: ExitReasonDetached})
 	}
@@ -526,13 +580,13 @@ func (m *Manager) Snapshot(sessionID string) (string, bool) {
 // staged there. It reports false for unknown sessions or callers that do not
 // own the session.
 func (m *Manager) SessionCwd(connID, sessionID string) (string, bool) {
-	s := m.owned(connID, sessionID)
+	s := m.lookup(sessionID)
 	if s == nil {
 		return "", false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.done {
+	if s.done || connID == "" || s.connID != connID {
 		return "", false
 	}
 	return s.cwd, true
@@ -545,26 +599,10 @@ func (m *Manager) Count() int {
 	return len(m.sessions)
 }
 
-func (m *Manager) owned(connID, sessionID string) *session {
+func (m *Manager) lookup(sessionID string) *session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s := m.sessions[sessionID]
-	if s == nil || s.connID != connID {
-		return nil
-	}
-	return s
-}
-
-func (m *Manager) ownedAll(connID string) []*session {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := []*session{}
-	for _, s := range m.sessions {
-		if s.connID == connID {
-			out = append(out, s)
-		}
-	}
-	return out
+	return m.sessions[sessionID]
 }
 
 func utf16Len(s string) int64 {

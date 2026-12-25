@@ -1,0 +1,25 @@
+{"generation":1,"id":"rpc-001","method":"talk.catalog","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-001","op":"reply","payload":{"brains":[{"id":"metiq","name":"metiq agent runtime","ready":true}],"modes":["realtime","transcription","stt-tts"],"realtime":{"providers":[],"ready":false},"speech":{"active":"openai","providers":[{"configured":false,"id":"elevenlabs","name":"ElevenLabs TTS","voices":["Rachel","Domi","Bella","Antoni","Elli","Josh","Arnold","Adam","Sam"]},{"configured":true,"id":"fixture","name":"Fixture","voices":["fixture"]},{"configured":false,"id":"google","name":"Google Cloud TTS","voices":["en-US-Neural2-A","en-US-Neural2-C","en-US-Neural2-D","en-US-Neural2-E","en-US-Neural2-F","en-US-Neural2-H","en-GB-Neural2-A","en-GB-Neural2-B"]},{"configured":false,"id":"kokoro","name":"Kokoro TTS (local)","voices":["af_sky","af_bella","af_sarah","af_nicole","am_adam","am_michael","bf_emma","bf_isabella","bm_george","bm_lewis"]},{"configured":false,"id":"openai","name":"OpenAI TTS","voices":["alloy","echo","fable","onyx","nova","shimmer"]}],"ready":true},"transcription":{"providers":[],"ready":false},"transports":[{"id":"gateway-relay","owner":"server","ready":true},{"id":"managed-room","owner":"server","ready":false,"note":"managed-room adapter is not configured"},{"id":"webrtc","owner":"browser","ready":false,"note":"no realtimevoice provider advertises browser-session support"},{"id":"provider-websocket","owner":"browser","ready":false,"note":"no realtimevoice provider advertises browser-session support"}]},"side":"server"}
+{"generation":1,"id":"rpc-002","method":"talk.config","op":"expect","params":{},"side":"server"}
+{"generation":1,"id":"rpc-002","op":"reply","payload":{"config":{"talk":{"enabled":false,"hotword":["openclaw","metiq"],"mode":"disabled","sensitivity":0.5,"stt_provider":"openai-whisper","tts_provider":"openai","voice_model":"alloy"}}},"side":"server"}
+{"generation":1,"id":"rpc-003","method":"wake","op":"expect","params":{"source":"voice","agentId":"main","text":"fixture wake"},"side":"server"}
+{"generation":1,"id":"rpc-003","op":"reply","payload":{"agentId":"main","agent_id":"main","last_heartbeat_ms":0,"last_run_ms":0,"last_wake_ms":1798170938725,"mode":"now","ok":true,"pending_wakes":1,"source":"voice","text":"fixture wake","wake_at_ms":1798170938725,"woken":true},"side":"server"}
+{"generation":1,"id":"rpc-004","method":"talk.speak","op":"expect","params":{"text":"Fixture","provider":"fixture","voice":"fixture"},"side":"server"}
+{"generation":1,"id":"rpc-004","op":"reply","payload":{"audioBase64":"Zml4dHVyZS1ieXRlcw==","audioPath":"/fixture/tts/metiq-tts-2303319363.wav","provider":"fixture","voice":"fixture","outputFormat":"wav","mimeType":"audio/wav"},"side":"server"}
+{"generation":1,"id":"rpc-005","method":"talk.session.create","op":"expect","params":{"sessionId":"fixture","mode":"realtime","transport":"gateway-relay","provider":"fixture"},"side":"server"}
+{"generation":1,"id":"rpc-005","op":"reply","payload":{"mode":"realtime","provider":"fixture","sessionId":"fixture","state":"idle","transport":"gateway-relay"},"side":"server"}
+{"generation":1,"id":"rpc-006","method":"talk.session.startTurn","op":"expect","params":{"sessionId":"fixture"},"side":"server"}
+{"generation":1,"id":"rpc-006","op":"reply","payload":{"sessionId":"fixture","state":"listening","turn":1},"side":"server"}
+{"event":"talk.session.state","generation":1,"op":"push","payload":{"sessionId":"fixture","state":"listening","turn":1},"side":"server"}
+{"generation":1,"id":"rpc-007","method":"talk.session.appendAudio","op":"expect","params":{"sessionId":"fixture","audioBase64":"AAA="},"side":"server"}
+{"generation":1,"id":"rpc-007","op":"reply","payload":{"bytes":2,"sessionId":"fixture"},"side":"server"}
+{"event":"talk.session.audio","generation":1,"op":"push","payload":{"audioBase64":"AAA=","format":"pcm16","sessionId":"fixture"},"side":"server"}
+{"event":"talk.session.transcript","generation":1,"op":"push","payload":{"role":"assistant","sessionId":"fixture","text":"fixture transcript"},"side":"server"}
+{"generation":1,"id":"rpc-008","method":"talk.session.endTurn","op":"expect","params":{"sessionId":"fixture"},"side":"server"}
+{"generation":1,"id":"rpc-008","op":"reply","payload":{"sessionId":"fixture","state":"processing","turn":1},"side":"server"}
+{"event":"talk.session.state","generation":1,"op":"push","payload":{"sessionId":"fixture","state":"processing","turn":1},"side":"server"}
+{"generation":1,"id":"rpc-009","method":"talk.session.cancelOutput","op":"expect","params":{"sessionId":"fixture"},"side":"server"}
+{"generation":1,"id":"rpc-009","op":"reply","payload":{"cancelled":true,"sessionId":"fixture"},"side":"server"}
+{"generation":1,"id":"rpc-010","method":"talk.session.close","op":"expect","params":{"sessionId":"fixture"},"side":"server"}
+{"generation":1,"id":"rpc-010","op":"reply","payload":{"closed":true,"sessionId":"fixture"},"side":"server"}
+{"event":"talk.session.closed","generation":1,"op":"push","payload":{"sessionId":"fixture"},"side":"server"}
