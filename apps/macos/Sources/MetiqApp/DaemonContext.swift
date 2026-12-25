@@ -50,6 +50,10 @@ extension GatewayConnection: OperatorConnection {}
     private var savedSessions: [Session]?
     private var historyQueries: [String: DesktopHistoryQuery] = [:]
     private(set) var mcpApps: [McpAppReference] = []
+    @ObservationIgnored weak var integration: OSIntegration?
+    private var activeRuns: [String: String] = [:]
+    var hasActiveRuns: Bool { !activeRuns.isEmpty }
+    @ObservationIgnored private var previousApprovals: Set<String>?
     private(set) var approvals: [Approval] = []
     private(set) var questions: [QuestionRequest] = []
     private(set) var connectionReads: [Read: JSONValue] = [:]
@@ -318,6 +322,7 @@ extension GatewayConnection: OperatorConnection {}
         if !interrupted { savedSessions = nil; historyQueries = [:]; outboxRows = []; durableComposer = false }
         else { historyQueries = historyQueries.mapValues { DesktopHistoryQuery(saved: $0.saved) } }
         sessions = savedSessions ?? []; sessionsSaved = savedSessions != nil
+        activeRuns.removeAll(); previousApprovals = nil
         approvals = []; questions = []; readErrors = [:]; connectionReads = [:]
         windows.values.forEach { $0.value?.connectionLost(interrupted: interrupted) }
     }
@@ -449,7 +454,15 @@ extension GatewayConnection: OperatorConnection {}
             let payload = try await connection.call(DesktopContract.Method.method_exec_approval_list.rawValue, params: .object([:]))
             guard let rows = payload?.array else { throw GatewayFailure.protocolViolation }
             let result = unique(rows.compactMap(Approval.init))
-            return { $0.approvals = result }
+            return {
+                $0.approvals = result
+                let ids = Set(result.map(\.id))
+                if let old = $0.previousApprovals, !ids.subtracting(old).isEmpty,
+                   let route = NotificationRoute(profile: $0.profile.id, section: .inbox) {
+                    $0.integration?.notify(route)
+                }
+                $0.previousApprovals = ids
+            }
         case .questions:
             let payload = try await connection.call(DesktopContract.Method.method_question_list.rawValue, params: .object([:]))
             guard let rows = payload?["questions"]?.array else { throw GatewayFailure.protocolViolation }
@@ -490,8 +503,15 @@ extension GatewayConnection: OperatorConnection {}
         case .event_plugin_approval_requested, .event_plugin_approval_resolved,
              .event_operator_input_requested, .event_operator_input_resolved: invalidateInbox()
         case .event_chat, .event_tool_start, .event_tool_progress, .event_tool_result, .event_tool_error, .event_thinking_delta:
-            if event.push.name == "chat", let chat = try? ChatEvent(event.push),
-               [.final, .error, .aborted].contains(chat.state) {
+            if let chat = try? ChatEvent(event.push), availability(.feature_history) == .available {
+                if [.final, .error, .aborted].contains(chat.state) {
+                    if activeRuns.removeValue(forKey: chat.runID) == chat.sessionKey, chat.state == .final,
+                       let route = NotificationRoute(profile: profile.id, section: .session, session: chat.sessionKey) {
+                        integration?.notify(route)
+                    }
+                } else if activeRuns.count < 128 { activeRuns[chat.runID] = chat.sessionKey }
+            }
+            if let chat = try? ChatEvent(event.push), [.final, .error, .aborted].contains(chat.state) {
                 refreshOutbox()
                 refresh(.sessions)
                 if windows.values.contains(where: { $0.value?.session == chat.sessionKey }) {

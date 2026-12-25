@@ -3,6 +3,7 @@ import MetiqKit
 
 struct MainWindow: View {
     let store: AppStore
+    var integration: OSIntegration? = nil
     @State private var workspace = WorkspaceState()
     @State private var setup = false
     @State private var chatFeatures = false
@@ -48,6 +49,19 @@ struct MainWindow: View {
         .onChange(of: store.profileID, initial: true) {
             // An existing window never follows another window's profile selection.
             if workspace.context == nil { workspace.bind(store.selectedContext) }
+        }
+        .onChange(of: integration?.revision, initial: true) {
+            if integration?.takeQuickEntry() == true {
+                guard workspace.allows(.feature_history) else { return }
+                workspace.navigate(.init(.route_chat))
+                if workspace.context?.explicitAgentRequired == true { agentPicker = true }
+                else { sessionKey = ""; openSession = workspace.fence }
+            } else if let route = integration?.takeRoute() {
+                if let destination = route.destination(in: store.contexts[route.profile]) {
+                    workspace.bind(store.contexts[route.profile])
+                    workspace.navigate(destination)
+                } else { workspace.navigate(.init(.route_overview)) }
+            }
         }
         .onDisappear { workspace.close() }
         .sheet(isPresented: $setup) { OnboardingSheet(app: store) }

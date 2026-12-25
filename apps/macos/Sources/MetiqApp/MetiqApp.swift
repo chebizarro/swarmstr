@@ -20,6 +20,7 @@ import OSLog
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     let store: AppStore?
+    let integration = OSIntegration()
     private var terminating = false
 
     override init() {
@@ -37,7 +38,18 @@ import OSLog
         super.init()
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) { store?.start() }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        integration.start()
+        store?.integration = integration
+        store?.start()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) { integration.refreshLogin() }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows visible: Bool) -> Bool {
+        if !visible, let open = integration.openWindow { open(); return false }
+        return true
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -65,30 +77,62 @@ struct DesktopApp: App {
 
     var body: some Scene {
         WindowGroup("Metiq", id: "main") {
-            if let store = delegate.store { MainWindow(store: store) }
+            if let store = delegate.store { MainWindow(store: store, integration: delegate.integration)
+                .onAppear { delegate.integration.openWindow = { [openWindow] in openWindow(id: "main") } } }
             else { ContentUnavailableView("Cannot Open Profiles", systemImage: "folder.badge.questionmark") }
         }
         .defaultSize(width: 960, height: 640)
         Settings {
-            if let store = delegate.store { ProfileSettings(store: store).frame(width: 530) }
+            if let store = delegate.store { ProfileSettings(store: store, integration: delegate.integration).frame(width: 530) }
         }
         #if METIQ_EXPERIMENTAL_RELAY_CHAT
         Window("Experimental Relay Chat", id: "relay-chat") {
             if let store = delegate.store { RelayChatWindow(identity: store.identity).id(store.profileID) }
         }
         #endif
-        MenuBarExtra("Metiq", systemImage: "bubble.left.and.bubble.right") {
-            if let store = delegate.store {
-                let connected = store.contexts.values.filter { $0.phase == .connected }.count
-                Text(store.contexts.count > 1 ? "\(connected) of \(store.contexts.count) daemons connected" : store.phase.rawValue)
-            } else { Text("Profiles Unavailable") }
-            Button("Open Workspace") { activate("main") }
-#if METIQ_EXPERIMENTAL_RELAY_CHAT
-            Button("Experimental Relay Chat…") { activate("relay-chat") }
-#endif
-            SettingsLink { Text("Settings…") }.keyboardShortcut(",")
+        MenuBarExtra(isInserted: .constant(OSIntegration.allows(.feature_status_item))) {
+            let context = delegate.store?.selectedContext
+            Text(DesktopIcon(context: context).rawValue)
+            Button("Open Metiq") { activate("main") }
+            if OSIntegration.allows(.feature_quick_entry) {
+                Button("Quick Entry") {
+                    activate("main")
+                    delegate.integration.openQuickEntry()
+                }.disabled(context?.availability(.feature_history) != .available)
+            }
+            if let context, context.availability(.feature_sessions) == .available,
+               context.availability(.feature_history) == .available, !context.sessions.isEmpty {
+                Menu("Recent Sessions") {
+                    ForEach(Array(context.sessions.prefix(5).enumerated()), id: \.offset) { index, session in
+                        Button("Session \(index + 1)") {
+                            if let route = NotificationRoute(profile: context.profile.id, section: .session, session: session.id) {
+                                delegate.integration.open(route)
+                            }
+                        }
+                    }
+                }
+            }
+            if let context, context.availability(.feature_approvals_read) == .available {
+                Button("Inbox (\(context.approvals.count))") {
+                    if let route = NotificationRoute(profile: context.profile.id, section: .inbox) {
+                        delegate.integration.open(route)
+                    }
+                }
+            }
+            if OSIntegration.allows(.feature_daemon_service) {
+                Button("Local Service: \(ServiceController.local.lastResult?.message ?? "Not Checked")") {
+                    Task { await ServiceController.local.call(.status) }
+                }.disabled(ServiceController.local.busy)
+            }
             Divider()
+            #if METIQ_EXPERIMENTAL_RELAY_CHAT
+            Button("Experimental Relay Chat…") { activate("relay-chat") }
+            #endif
+            SettingsLink { Text("Settings…") }.keyboardShortcut(",")
             Button("Quit Metiq") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        } label: {
+            let state = DesktopIcon(context: delegate.store?.selectedContext)
+            Label("Metiq: \(state.rawValue)", systemImage: state.symbol)
         }
     }
 
