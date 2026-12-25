@@ -313,10 +313,11 @@ static gboolean remember(MetiqRelayChat *c, const char *id) {
 
 static void run_event(Relay *r, NostrEvent *evt) {
     MetiqRelayChat *c = r->chat;
-    if (evt->kind != CHAT_WRAP || !chat_recipient(evt, c->self) || !chat_current(evt->created_at) ||
+    gint64 now = chat_now();
+    if (evt->kind != CHAT_WRAP || !chat_recipient(evt, c->self) || !chat_current(evt->created_at, now) ||
         !remember(c, evt->id)) return;
     char rumor_id[65];
-    g_autoptr(json_t) run = chat_unwrap_run(&c->signer, evt, c->self, c->daemon, c->session, rumor_id);
+    g_autoptr(json_t) run = chat_unwrap_run(&c->signer, evt, c->self, c->daemon, c->session, now, rumor_id);
     if (!run || !remember(c, rumor_id)) return;
     MetiqRelayRun snap = {
         .message_id = chat_str(json_object_get(run, "message_id")),

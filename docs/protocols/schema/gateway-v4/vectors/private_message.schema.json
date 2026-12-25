@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Private Nostr message interoperability vectors",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "now", "sender_secret", "recipient_secret", "cases"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "now": {"type": "integer", "minimum": 0},
+    "sender_secret": {"$ref": "#/$defs/hex32"},
+    "recipient_secret": {"$ref": "#/$defs/hex32"},
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "profile", "reject_at", "ephemeral_secret", "seal_nonce", "wrap_nonce", "rumor_json", "seal_json", "wrap"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "profile": {"enum": ["chat_input", "chat_run", "nip17"]},
+          "reject_at": {"enum": ["", "wrap_signature", "seal_signature", "seal_tags", "rumor_author", "rumor_recipient"]},
+          "ephemeral_secret": {"$ref": "#/$defs/hex32"},
+          "seal_nonce": {"$ref": "#/$defs/hex32"},
+          "wrap_nonce": {"$ref": "#/$defs/hex32"},
+          "rumor_json": {"type": "string", "minLength": 1},
+          "seal_json": {"type": "string", "minLength": 1},
+          "wrap": {"$ref": "#/$defs/wrap"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hex32": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "wrap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "pubkey", "created_at", "tags", "content", "sig"],
+      "properties": {
+        "kind": {"const": 1059},
+        "id": {"$ref": "#/$defs/hex32"},
+        "pubkey": {"$ref": "#/$defs/hex32"},
+        "created_at": {"type": "integer", "minimum": 0},
+        "tags": {
+          "type": "array", "minItems": 1, "maxItems": 1,
+          "items": {"type": "array", "minItems": 2, "prefixItems": [{"const": "p"}, {"$ref": "#/$defs/hex32"}], "items": false}
+        },
+        "content": {"type": "string", "minLength": 1},
+        "sig": {"type": "string", "pattern": "^[0-9a-f]{128}$"}
+      }
+    }
+  }
+}

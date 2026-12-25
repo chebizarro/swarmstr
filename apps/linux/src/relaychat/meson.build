@@ -22,6 +22,11 @@ test('relay chat wire and Go interoperability', find_program('go'),
   env: ['METIQ_RELAY_CHAT_FIXTURE=' + chat_fixture.full_path(), 'METIQ_SIGNER_FIXTURE=' + signer_fixture.full_path()],
   depends: [chat_fixture, signer_fixture], timeout: 180)
 
+message_vectors = executable('metiq-private-message-vectors', 'private-message-vectors.c',
+  dependencies: relay_chat_dep)
+test('shared NIP-59 and NIP-17 message vectors', message_vectors,
+  args: files('../../../../docs/protocols/schema/gateway-v4/vectors/private_message.json'))
+
 private_bus = find_program('dbus-run-session', required: false)
 if private_bus.found()
   signer_service_test = executable('metiq-signer-service-test', '../../tests/signer-service.c',

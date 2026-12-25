@@ -15,8 +15,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(json_t, json_decref)
 #define CHAT_MAX_FRAME (256 * 1024)
 
 static inline gint64 chat_now(void) { return g_get_real_time() / G_USEC_PER_SEC; }
-static inline gboolean chat_current(gint64 ts) {
-    gint64 now = chat_now();
+static inline gboolean chat_current(gint64 ts, gint64 now) {
     return ts >= now - CHAT_HISTORY && ts <= now + 300;
 }
 static inline const char *chat_str(const json_t *value) {
@@ -32,7 +31,7 @@ gboolean chat_sign(const MetiqRelaySigner *, NostrEvent *);
 json_t *chat_wrap_input(const MetiqRelaySigner *, const char *self, const char *daemon,
                         const char *session, const char *mid, const char *text, char id[65]);
 json_t *chat_unwrap_run(const MetiqRelaySigner *, const NostrEvent *, const char *self,
-                        const char *daemon, const char *session, char rumor_id[65]);
+                        const char *daemon, const char *session, gint64 now, char rumor_id[65]);
 gboolean chat_recipient(const NostrEvent *, const char *pubkey);
 
 /* Test-only entry point in the fixture build. Both HTTP and WS are confined
