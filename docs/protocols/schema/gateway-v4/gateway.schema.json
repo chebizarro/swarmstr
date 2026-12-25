@@ -1430,6 +1430,10 @@
         }
       ]
     },
+    "ChannelsStatusChanged": {
+      "type": "object",
+      "additionalProperties": false
+    },
     "Event": {
       "type": "object",
       "properties": {
@@ -1470,6 +1474,23 @@
         "event"
       ],
       "allOf": [
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "channels.status.changed"
+              }
+            }
+          },
+          "then": {
+            "required": ["payload"],
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/ChannelsStatusChanged"
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {

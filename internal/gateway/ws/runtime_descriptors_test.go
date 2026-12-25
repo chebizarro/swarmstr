@@ -170,6 +170,34 @@ func TestBuildMethodDescriptorsRequiresCompleteValidMetadata(t *testing.T) {
 	}
 }
 
+func TestChannelInvalidationMatchesStatusAdmission(t *testing.T) {
+	method := methods.MethodChannelsStatus
+	allowed := buildAllowedMethods([]string{method})
+	descriptors, err := buildMethodDescriptors(methods.MethodDescriptors([]string{method}), map[string]struct{}{method: {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runtime{allowedMethods: allowed, methodDescriptors: descriptors, clients: map[string]*client{}}
+	for _, tc := range []struct {
+		role, scope string
+		want        bool
+	}{
+		{"operator", protocol.MethodScopeOperatorRead, true},
+		{"operator", protocol.MethodScopeOperatorWrite, true},
+		{"operator", protocol.MethodScopeOperatorSessionsRead, false},
+		{"node", protocol.MethodScopeOperatorRead, false},
+	} {
+		c := &client{subscriptions: map[string]struct{}{}, eventQueue: make(chan any, 1), eventDone: make(chan struct{}),
+			principal: ControlPrincipal{Authenticated: true, Role: tc.role, ScopesEnforced: true, Scopes: []string{tc.scope}}}
+		c.addSubscriptions([]string{EventChannelsStatusChanged})
+		r.clients["test"] = c
+		r.Broadcast(EventChannelsStatusChanged, struct{}{})
+		if got := len(c.eventQueue) == 1; got != tc.want {
+			t.Errorf("%s %s: got event %v, want %v", tc.role, tc.scope, got, tc.want)
+		}
+	}
+}
+
 func TestPluginApprovalFanoutRequiresApprovalsScope(t *testing.T) {
 	events := []string{EventPluginApprovalRequested, EventPluginApprovalResolved}
 	r := &Runtime{clients: map[string]*client{}}

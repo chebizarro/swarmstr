@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -62,6 +63,47 @@ func registerTestChannelPlugin(t *testing.T, plugin sdk.ChannelPlugin) {
 		delete(pluginsByID, plugin.ID())
 		pluginOrder = slices.DeleteFunc(pluginOrder, func(id string) bool { return id == plugin.ID() })
 	})
+}
+
+type statusTestPlugin struct {
+	*lifecycleTestPlugin
+	fail bool
+}
+
+func (p *statusTestPlugin) Connect(ctx context.Context, id string, cfg map[string]any, receive func(sdk.InboundChannelMessage)) (sdk.ChannelHandle, error) {
+	if p.fail {
+		return nil, errors.New("provider health failure")
+	}
+	return p.lifecycleTestPlugin.Connect(ctx, id, cfg, receive)
+}
+
+func TestChannelHealthInvalidatesAfterTransition(t *testing.T) {
+	plugin := &statusTestPlugin{lifecycleTestPlugin: &lifecycleTestPlugin{id: strings.ToLower(t.Name())}, fail: true}
+	registerTestChannelPlugin(t, plugin)
+	ConfigureChannelAccounts(state.NostrChannelsConfig{"work": {Kind: plugin.ID(), Enabled: true}})
+	t.Cleanup(func() { ConfigureChannelAccounts(nil) })
+
+	var states []AccountState
+	var runtime *AccountRuntime
+	runtime = NewAccountRuntime(AccountRuntimeOptions{OnStatusChanged: func() {
+		states = append(states, runtime.List()[0].State)
+	}})
+	ctx := context.Background()
+	if _, err := runtime.Start(ctx, plugin.ID(), "work"); err == nil {
+		t.Fatal("failed connect succeeded")
+	}
+	if _, err := runtime.Start(ctx, plugin.ID(), "work"); err == nil {
+		t.Fatal("unchanged failed connect succeeded")
+	}
+	plugin.fail = false
+	for _, op := range []func(context.Context, string, string) (AccountSnapshot, error){runtime.Start, runtime.Start, runtime.Stop, runtime.Stop} {
+		if _, err := op(ctx, plugin.ID(), "work"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []AccountState{AccountFailed, AccountRunning, AccountStopped}; !slices.Equal(states, want) {
+		t.Fatalf("invalidations read states %v, want %v", states, want)
+	}
 }
 
 func TestAccountRuntimeOwnsIdempotentHandleLifecycle(t *testing.T) {

@@ -288,8 +288,12 @@ func (c *channelRuntimeState) Logout(channel string) (map[string]any, error) {
 		return nil, fmt.Errorf("unsupported channel %q", channel)
 	}
 	c.mu.Lock()
+	changed := !c.loggedOut
 	c.loggedOut = true
 	c.mu.Unlock()
+	if changed {
+		emitChannelStatusChanged()
+	}
 	return map[string]any{"channel": "nostr", "cleared": true, "loggedOut": true}, nil
 }
 

@@ -158,6 +158,14 @@ type hooksEventFirer interface {
 	Fire(eventName string, sessionKey string, ctx map[string]any) []error
 }
 
+func evaluateControlRPCAdmission(in nostruntime.ControlRPCInbound, method string, cfg state.ConfigDoc) policy.ControlDecision {
+	// Preserve legacy in-process dispatch without explicit auth metadata.
+	if in.Internal || (!in.Authenticated && strings.TrimSpace(in.FromPubKey) != "" && !cfg.Control.RequireAuth && in.EventID == "" && in.RequestID == "" && in.RelayURL == "") {
+		return policy.ControlDecision{Allowed: true, Authenticated: true}
+	}
+	return policy.EvaluateControlCall(in.FromPubKey, method, in.Authenticated, cfg)
+}
+
 type controlRPCHandler struct {
 	deps controlRPCDeps
 }
@@ -194,17 +202,7 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 		}
 	}
 	cfg := configState.Get()
-	internal := in.Internal
-	if !internal && !in.Authenticated && strings.TrimSpace(in.FromPubKey) != "" && !cfg.Control.RequireAuth && in.EventID == "" && in.RequestID == "" && in.RelayURL == "" {
-		// Backward-compatible path for in-process daemon/test dispatchers that
-		// predate explicit auth metadata. Real ingress paths now set either
-		// Authenticated (Nostr/admin/WS principal) or Internal explicitly.
-		internal = true
-	}
-	decision := policy.ControlDecision{Allowed: true, Authenticated: true}
-	if !internal {
-		decision = policy.EvaluateControlCall(in.FromPubKey, method, in.Authenticated, cfg)
-	}
+	decision := evaluateControlRPCAdmission(in, method, cfg)
 	if usageState != nil {
 		usageState.RecordControl()
 	}

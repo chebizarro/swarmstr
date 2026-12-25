@@ -7215,7 +7215,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		delete(channelRawHandles, snapshot.AccountID)
 		channelHandlesMu.Unlock()
 		log.Printf("extension channel stopped: %s (plugin=%s)", snapshot.AccountID, snapshot.Channel)
-	})
+	}, emitChannelStatusChanged)
 	log.Printf("channel extensions: %d available, %d configured accounts", len(availableKinds), len(channels.ConfiguredChannelAccounts()))
 	for _, startErr := range channelAccounts.StartAll(ctx) {
 		log.Printf("extension channel startup error: %v", startErr)
@@ -7309,6 +7309,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				}
 			},
 			EventAuthorizer: func(principal gatewayws.ControlPrincipal, event string, payload any) bool {
+				if event == gatewayws.EventChannelsStatusChanged {
+					in := gatewayControlRPCInbound(principal, gatewayprotocol.RequestFrame{Method: methods.MethodChannelsStatus})
+					return evaluateControlRPCAdmission(in, methods.MethodChannelsStatus, configState.Get()).Allowed
+				}
 				if sessionCoordinator == nil {
 					return true
 				}

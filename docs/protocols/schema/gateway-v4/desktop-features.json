@@ -12,9 +12,7 @@
     "plans.get",
     "tasks.update"
   ],
-  "plannedEvents": [
-    "channels.status.changed"
-  ],
+  "plannedEvents": [],
   "resultDefs": {
     "chat.abort": "ChatAbortResult",
     "chat.history": "HistoryResult",
@@ -54,7 +52,7 @@
     {"id": "board-read", "route": "tasks", "methods": ["board.get"], "events": ["board.changed"], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "capability-report", "route": "diagnostics", "methods": ["diagnostics.capabilities", "events.list"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "channels-control", "route": "connections", "methods": ["channels.join", "channels.leave", "channels.logout", "channels.start", "channels.stop"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
-    {"id": "channels-live-status", "route": "connections", "methods": ["channels.status"], "events": ["channels.status.changed"], "grantPredicate": "operator", "offlineMode": "online", "status": "planned", "minimumDaemonBuild": null, "platformExceptions": {}},
+    {"id": "channels-live-status", "route": "connections", "methods": ["channels.status", "events.subscribe"], "events": ["channels.status.changed"], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "channels-read", "route": "connections", "methods": ["channels.list", "channels.status"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "command-palette", "route": "overview", "methods": [], "events": [], "grantPredicate": "local", "offlineMode": "local", "status": "local", "minimumDaemonBuild": null, "platformExceptions": {}},
     {"id": "credentials", "route": "settings", "methods": ["secrets.store.delete", "secrets.store.list", "secrets.store.set"], "events": [], "grantPredicate": "operator", "offlineMode": "online", "status": "unqualified", "minimumDaemonBuild": null, "platformExceptions": {}},

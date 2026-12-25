@@ -62,10 +62,11 @@ type AccountLifecyclePlugin interface {
 
 // AccountRuntimeOptions configure the daemon-owned account runtime.
 type AccountRuntimeOptions struct {
-	Context   context.Context
-	OnMessage func(sdk.InboundChannelMessage)
-	OnStart   func(AccountSnapshot, AccountConnection)
-	OnStop    func(AccountSnapshot)
+	Context         context.Context
+	OnMessage       func(sdk.InboundChannelMessage)
+	OnStart         func(AccountSnapshot, AccountConnection)
+	OnStop          func(AccountSnapshot)
+	OnStatusChanged func()
 	// Secrets resolves secret references in account config before connect and
 	// backs the sdk.ChannelCredentialWriter installed on the connect ctx.
 	Secrets *secrets.Store
@@ -74,11 +75,12 @@ type AccountRuntimeOptions struct {
 // AccountRuntime owns real extension handles and serializes lifecycle changes
 // per configured account. It does not persist synthetic desired-state flags.
 type AccountRuntime struct {
-	ctx       context.Context
-	onMessage func(sdk.InboundChannelMessage)
-	onStart   func(AccountSnapshot, AccountConnection)
-	onStop    func(AccountSnapshot)
-	secrets   *secrets.Store
+	ctx             context.Context
+	onMessage       func(sdk.InboundChannelMessage)
+	onStart         func(AccountSnapshot, AccountConnection)
+	onStop          func(AccountSnapshot)
+	onStatusChanged func()
+	secrets         *secrets.Store
 
 	mu      sync.RWMutex
 	entries map[string]*accountRuntimeEntry
@@ -89,7 +91,7 @@ func NewAccountRuntime(opts AccountRuntimeOptions) *AccountRuntime {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	r := &AccountRuntime{ctx: ctx, onMessage: opts.OnMessage, onStart: opts.OnStart, onStop: opts.OnStop, secrets: opts.Secrets, entries: map[string]*accountRuntimeEntry{}}
+	r := &AccountRuntime{ctx: ctx, onMessage: opts.OnMessage, onStart: opts.OnStart, onStop: opts.OnStop, onStatusChanged: opts.OnStatusChanged, secrets: opts.Secrets, entries: map[string]*accountRuntimeEntry{}}
 	for _, account := range ConfiguredChannelAccounts() {
 		if _, ok := GetChannelPlugin(account.Provider); !ok {
 			continue
@@ -128,7 +130,7 @@ func (r *AccountRuntime) Start(ctx context.Context, provider, accountID string) 
 		return AccountSnapshot{}, err
 	}
 	entry.mu.Lock()
-	defer entry.mu.Unlock()
+	defer r.finishStatusMutation(entry, entry.snapshot)
 	if entry.connection.Handle != nil {
 		return entry.snapshot, nil
 	}
@@ -229,7 +231,7 @@ func (r *AccountRuntime) Stop(ctx context.Context, provider, accountID string) (
 		return AccountSnapshot{}, err
 	}
 	entry.mu.Lock()
-	defer entry.mu.Unlock()
+	defer r.finishStatusMutation(entry, entry.snapshot)
 	if entry.connection.Handle == nil {
 		entry.snapshot.State = AccountStopped
 		entry.snapshot.Running = false
@@ -270,6 +272,16 @@ func (r *AccountRuntime) Stop(ctx context.Context, provider, accountID string) (
 		r.onStop(entry.snapshot)
 	}
 	return entry.snapshot, nil
+}
+
+// Report observable lifecycle and health changes after releasing the account
+// lock, so a consumer can immediately re-read the authoritative status.
+func (r *AccountRuntime) finishStatusMutation(entry *accountRuntimeEntry, before AccountSnapshot) {
+	after := entry.snapshot
+	entry.mu.Unlock()
+	if r.onStatusChanged != nil && (before.State != after.State || before.LastError != after.LastError) {
+		r.onStatusChanged()
+	}
 }
 
 func (r *AccountRuntime) Get(provider, accountID string) (AccountConnection, bool) {
