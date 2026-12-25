@@ -27,11 +27,12 @@ actor FakeConnection: OperatorConnection {
     private var questions: [JSONValue] = []
     private let calls = AsyncStream<String>.makeStream()
 
-    init(approvals: [JSONValue] = [], version: String = "0.1.0-alpha.11", scopes: String = "operator.admin", historyMarker: String? = nil, sessionRows: [JSONValue] = []) throws {
+    init(approvals: [JSONValue] = [], version: String = "0.1.0-alpha.11", scopes: String = "operator.admin", historyMarker: String? = nil, sessionRows: [JSONValue] = [], toolEvents: Bool = false) throws {
+        let toolNames = toolEvents ? #", "tool.start", "tool.progress", "tool.result", "tool.error""# : ""
         self.sessionRows = sessionRows
         pending = approvals
         self.historyMarker = historyMarker
-        grant = try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: Data(#"{"type":"hello-ok","protocol":4,"server":{"connId":"fake","version":"\#(version)"},"auth":{"role":"operator","scopes":["\#(scopes)"]},"features":{"methods":["agent","sessions.list","events.subscribe","chat.history","exec.approval.list","exec.approval.resolve","question.get","question.list","question.resolve","chat.abort","tasks.list","tasks.get"],"events":["sessions.changed","task","chat","exec.approval.requested","exec.approval.resolved","question.requested","question.resolved"],"methodDescriptors":[{"name":"agent","scope":"operator.write"},{"name":"question.get","scope":"operator.questions"},{"name":"question.list","scope":"operator.questions"},{"name":"question.resolve","scope":"operator.questions"}]}}"#.utf8)))
+        grant = try GatewayGrant(hello: JSONDecoder().decode(Hello.self, from: Data(#"{"type":"hello-ok","protocol":4,"server":{"connId":"fake","version":"\#(version)"},"auth":{"role":"operator","scopes":["\#(scopes)"]},"features":{"methods":["agent","sessions.list","events.subscribe","chat.history","exec.approval.list","exec.approval.resolve","question.get","question.list","question.resolve","chat.abort","tasks.list","tasks.get"],"events":["sessions.changed","task","chat","exec.approval.requested","exec.approval.resolved","question.requested","question.resolved"\#(toolNames)],"methodDescriptors":[{"name":"agent","scope":"operator.write"},{"name":"question.get","scope":"operator.questions"},{"name":"question.list","scope":"operator.questions"},{"name":"question.resolve","scope":"operator.questions"}]}}"#.utf8)))
     }
 
     func subscribe(_ names: [String], buffer: Int) async throws -> AsyncThrowingStream<GatewayEvent, any Error> {
@@ -306,6 +307,36 @@ private actor RetryDial {
         #expect(await app.shutdown().isEmpty)
         #expect(await client.closed)
         #expect(await client.writes.isEmpty)
+    }
+
+    @Test func ToolCardsSeparateTurnsAndKeepTheFirstTerminal() async throws {
+        let client = try FakeConnection(toolEvents: true)
+        let (app, _, store) = try await makeStore(client)
+        store.navigate(WorkspaceDestination(session: "main"))
+        func event(_ name: String, turn: String = "turn-1", session: String = "main",
+                   generation: UUID? = nil, extra: [String: JSONValue] = [:]) -> GatewayEvent {
+            let payload = extra.merging(["session_id": .string(session), "turn_id": .string(turn),
+                                          "tool_call_id": .string("call"), "tool_name": .string("Example")]) { _, base in base }
+            return GatewayEvent(generation: generation ?? client.generation,
+                                push: GatewayPush(name: name, payload: .object(payload), sequence: nil, stateVersion: nil))
+        }
+        store.receive(event("tool.start", session: "other"))
+        store.receive(event("tool.start", generation: UUID()))
+        #expect(store.tools.isEmpty)
+        store.receive(event("tool.progress", extra: ["data": .object(["message": .string("Preparing")])]))
+        store.receive(event("tool.start"))
+        store.receive(event("tool.result", extra: ["result": .string("Result")]))
+        store.receive(event("tool.error", extra: ["error": .string("Late error")]))
+        store.receive(event("tool.error", turn: "turn-2", extra: ["error": .string("Failed")]))
+        let one = WorkspaceState.ToolKey(turn: "turn-1", call: "call")
+        let two = WorkspaceState.ToolKey(turn: "turn-2", call: "call")
+        #expect(store.toolOrder == [one, two])
+        #expect(store.tools[one]?.status == .finished)
+        #expect(store.tools[one]?.detail == "Result")
+        #expect(store.tools[two]?.status == .failed)
+        store.navigate(WorkspaceDestination(session: "other"))
+        #expect(store.tools.isEmpty && store.toolOrder.isEmpty)
+        #expect(await app.shutdown().isEmpty)
     }
 
     @Test func approvalsSurviveClientRestart() async throws {

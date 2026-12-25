@@ -61,7 +61,7 @@ static void smoke_paired(WorkspaceWindow *w)
 static gboolean smoke_send(gpointer data)
 {
     WorkspaceWindow *w = data;
-    select_session(w, "contract-live", NULL);
+    select_session(w, "contract-live", "main");
     gtk_editable_set_text(GTK_EDITABLE(UI(w, "message")), "Say contract ok");
     g_action_group_activate_action(G_ACTION_GROUP(w->desktop->app), "send", NULL);
     return G_SOURCE_REMOVE;
@@ -116,6 +116,21 @@ static gboolean smoke_close_dialog(GtkWidget *widget, GdkFrameClock *clock, gpoi
 
 static void smoke_start(WorkspaceWindow *w)
 {
+    // A prepend must preserve the model item the viewport already anchors to.
+    GtkListView *timeline = GTK_LIST_VIEW(UI(w, "chat_timeline"));
+    GListModel *items = G_LIST_MODEL(gtk_list_view_get_model(timeline));
+    g_autoptr(json_t) recent = json_pack("[{s:s,s:s}]", "role", "assistant", "text", "Current");
+    update_timeline(w, recent);
+    g_autoptr(GObject) anchor = g_list_model_get_item(items, 0);
+    g_assert_nonnull(anchor);
+    g_autoptr(json_t) older = json_pack("[{s:s,s:s},{s:s,s:s}]", "role", "user", "text", "Older",
+                                       "role", "assistant", "text", "Current");
+    update_timeline(w, older);
+    g_autoptr(GObject) same = g_list_model_get_item(items, 1);
+    g_assert_true(anchor == same);
+    update_timeline(w, NULL);
+    g_assert_cmpuint(g_list_model_get_n_items(items), ==, 0);
+
     const char *endpoint = g_getenv("METIQ_SMOKE_ENDPOINT"), *boot = g_getenv("METIQ_SMOKE_BOOTSTRAP");
     g_assert_nonnull(endpoint);
     g_assert_nonnull(boot);

@@ -227,26 +227,58 @@ struct Conversation: View {
     let session: String
     @State private var draft = ""
     @State private var editingQueued: String?
-    private var messageCount: Int { store.history?.messages.count ?? 0 }
+    @State private var followLatest = true
+    @State private var scrollPosition = ScrollPosition(idType: TimelineRowID.self, edge: .bottom)
+
+    private enum TimelineRowID: Hashable {
+        case entry(String, Int), legacy(Int), latest
+    }
+
+    private struct TimelineRow: Identifiable {
+        let id: TimelineRowID
+        let message: JSONValue
+    }
+
+    private var timelineRows: [TimelineRow] {
+        let messages = store.history?.messages ?? []
+        var counts: [String: Int] = [:]
+        return messages.enumerated().map { index, message in
+            let id: TimelineRowID
+            if let entry = message["entry_id"]?.string, !entry.isEmpty {
+                let occurrence = counts[entry, default: 0]
+                counts[entry] = occurrence + 1
+                id = .entry(entry, occurrence)
+            } else {
+                // Legacy pages have no entry identity. Number from the end so
+                // prepending a page does not reidentify the visible rows.
+                id = .legacy(index - messages.count)
+            }
+            return TimelineRow(id: id, message: message)
+        }
+    }
     private var lastSequences: [Int64] { store.previews.keys.sorted().compactMap { store.previews[$0]?.last?.sequence } }
 
     var body: some View {
         let fence = store.fence
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
+            ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if store.historySaved { Text("Saved / Offline").foregroundStyle(.secondary) }
-                        if store.hasOlder { Button("Load Older Messages") { store.loadOlder() }.disabled(store.readingHistory) }
+                        if store.hasOlder {
+                            Button("Load Older Messages") {
+                                followLatest = false
+                                store.loadOlder()
+                            }.disabled(store.readingHistory)
+                        }
                         if store.history == nil, store.readingHistory { ProgressView("Loading Conversation") }
                         if !store.allows(.feature_history) {
                             Label(store.context?.phase == .connected ? "History Unavailable" : (store.context?.phase.rawValue ?? "Disconnected"),
                                   systemImage: "exclamationmark.circle")
                         }
                         if let error = store.historyError { Text(error).foregroundStyle(.secondary) }
-                        ForEach(Array((store.history?.messages ?? []).enumerated()), id: \.offset) { _, message in
-                            if let text = messageText(message), message["role"]?.string != "tool" {
-                                MessageRow(title: message["role"]?.string?.capitalized ?? "Message", text: text)
+                        ForEach(timelineRows) { row in
+                            if let text = messageText(row.message), row.message["role"]?.string != "tool" {
+                                MessageRow(title: row.message["role"]?.string?.capitalized ?? "Message", text: text)
                             }
                         }
                         ForEach(store.previews.keys.sorted(), id: \.self) { id in
@@ -264,18 +296,43 @@ struct Conversation: View {
                         if let run = store.history?.projections["inFlightRun"], run.object != nil, store.previews.isEmpty {
                             Label("Run in progress on daemon", systemImage: "hourglass")
                         }
-                        ForEach(store.tools.keys.sorted(), id: \.self) { id in
-                            Label(store.tools[id] ?? "Tool", systemImage: "wrench.and.screwdriver")
+                        if store.allows(.feature_tool_activity) {
+                            ForEach(store.toolOrder, id: \.self) { id in
+                                if let tool = store.tools[id] {
+                                    DisclosureGroup {
+                                        Text(verbatim: tool.detail ?? tool.status.rawValue).textSelection(.enabled)
+                                    } label: {
+                                        Label("\(tool.name) — \(tool.status.rawValue)", systemImage: "wrench.and.screwdriver")
+                                    }
+                                }
+                            }
                         }
                         if let activity = store.history?.projections["activity"]?.array, !activity.isEmpty {
                             Label("\(activity.count) tool result(s) in history", systemImage: "wrench.and.screwdriver")
                         }
                         Inbox(store: store)
-                        Color.clear.frame(height: 1).id("latest")
-                    }.padding().frame(maxWidth: .infinity, alignment: .leading)
+                        Color.clear.frame(height: 1).id(TimelineRowID.latest)
+                    }
+                    .scrollTargetLayout()
+                    .padding().frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollPosition($scrollPosition, anchor: .top)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.height - geometry.visibleRect.maxY <= 24
+            } action: { _, nearEnd in
+                if scrollPosition.isPositionedByUser { followLatest = nearEnd }
+            }
+            .onChange(of: timelineRows.map(\.id)) {
+                if followLatest { scrollPosition.scrollTo(edge: .bottom) }
+            }
+            .onChange(of: lastSequences) {
+                if followLatest { scrollPosition.scrollTo(edge: .bottom) }
+            }
+            if !followLatest {
+                Button("Jump to Latest") {
+                    followLatest = true
+                    scrollPosition.scrollTo(edge: .bottom)
                 }
-                .onChange(of: messageCount) { proxy.scrollTo("latest", anchor: .bottom) }
-                .onChange(of: lastSequences) { proxy.scrollTo("latest", anchor: .bottom) }
             }
             Divider()
             if let context = store.context, store.usesOutbox {

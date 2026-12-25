@@ -40,7 +40,18 @@ struct WorkspaceDestination: Hashable {
     var hasOlder: Bool { historyQuery?.history.before != nil }
     func loadOlder() { if let session { context?.loadOlder(session) } }
     private(set) var previews: [String: ChatPreview] = [:]
-    private(set) var tools: [String: String] = [:]
+    struct ToolKey: Hashable {
+        let turn: String
+        let call: String
+    }
+    struct ToolActivity {
+        enum Status: String { case preparing = "Preparing", running = "Running", finished = "Finished", failed = "Failed" }
+        let name: String
+        let status: Status
+        let detail: String?
+    }
+    private(set) var tools: [ToolKey: ToolActivity] = [:]
+    private(set) var toolOrder: [ToolKey] = []
     var historyError: String? { historyQuery?.error }
     private(set) var notice: String?
     var readingHistory: Bool { historyQuery?.reading == true }
@@ -107,6 +118,7 @@ struct WorkspaceDestination: Hashable {
 
     func connectionLost(interrupted: Bool) {
         tools = [:]
+        toolOrder = []
         notice = nil
         sending = false
         if interrupted {
@@ -130,12 +142,33 @@ struct WorkspaceDestination: Hashable {
                 ?? ChatPreview(generation: event.generation)
             guard (try? preview.apply(event)) == true else { return }
             previews[chat.runID] = preview
-        case .event_tool_start, .event_tool_result:
+        case .event_tool_start, .event_tool_progress, .event_tool_result, .event_tool_error:
             let payload = event.push.payload
-            guard payload?["session_id"]?.string == session, let id = payload?["tool_call_id"]?.string,
-                  let name = payload?["tool_name"]?.string else { return }
-            let state = event.push.name == DesktopContract.Event.event_tool_start.rawValue ? "Running" : (payload?["error"] != nil ? "Failed" : "Finished")
-            tools[id] = "\(name) — \(state)"
+            guard context.availability(.feature_tool_activity) == .available,
+                  context.fence?.generation == event.generation,
+                  payload?["session_id"]?.string == session,
+                  let turn = payload?["turn_id"]?.string, !turn.isEmpty,
+                  let call = payload?["tool_call_id"]?.string, !call.isEmpty,
+                  let name = payload?["tool_name"]?.string, !name.isEmpty else { return }
+            let key = ToolKey(turn: turn, call: call)
+            let existing = tools[key]
+            guard existing?.status != .finished, existing?.status != .failed else { return }
+            let status: ToolActivity.Status
+            let detail: String?
+            switch DesktopContract.Event(rawValue: event.push.name) {
+            case .event_tool_start: status = .running; detail = existing?.detail
+            case .event_tool_progress:
+                status = existing?.status ?? .preparing
+                detail = payload?["data"]?["message"]?.string ?? existing?.detail
+            case .event_tool_result: status = .finished; detail = payload?["result"]?.string
+            case .event_tool_error: status = .failed; detail = payload?["error"]?.string
+            default: return
+            }
+            if existing == nil {
+                if toolOrder.count == 500 { tools.removeValue(forKey: toolOrder.removeFirst()) }
+                toolOrder.append(key)
+            }
+            tools[key] = ToolActivity(name: name, status: status, detail: detail.map { String($0.prefix(65_536)) })
         default: break
         }
     }
