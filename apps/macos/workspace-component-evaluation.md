@@ -28,3 +28,29 @@ artifact's details in a native sheet; it does not execute or render untrusted
 active content. Diagnostic status is readable as text, not color alone.
 No extracted, third-party, or web component is needed. Hands-on VoiceOver
 and keyboard qualification is not included in the automated projection tests.
+
+## W9.9 — Terminal (swarmstr-5v4ua.61)
+
+SwiftUI and AppKit do not ship a VT emulator. Use
+[SwiftTerm 1.21.0](https://github.com/migueldeicaza/SwiftTerm/releases/tag/v1.21.0)
+(MIT, 2026-12-01), pinned by SwiftPM. Its AppKit TerminalView accepts raw
+bytes, supplies keyboard/IME and resize callbacks and has a native
+accessibility service. It is an in-process library with no daemon
+credentials; the app ignores host-requested link openings and clipboard
+writes. Metiq uses the default CoreText renderer, not Metal rendering.
+A text view cannot handle screen modes or byte-split UTF-8, and Apple
+Terminal/iTerm2 are applications rather than supported embeddable
+remote-stream controls. No extraction or web content is needed.
+
+G9 manual checks (not inferred from automated coverage):
+
+| Check | Result |
+| --- | --- |
+| Wide characters and split byte stream in the visible widget | NOT RUN |
+| Resize and redraw after changing the window size | NOT RUN |
+| Full-screen terminal program | NOT RUN |
+| Keyboard navigation and VoiceOver | NOT RUN |
+
+Automated replay results test the byte-to-renderer seam, not the visible
+widget or assistive technologies. A source-built daemon receipt is recorded
+in the desktop feature manifest notes.

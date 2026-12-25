@@ -35,6 +35,7 @@ extension GatewayConnection: OperatorConnection {}
 
     let profile: NativeProfile
     let cache: DesktopStorageLifecycle?
+    let terminal: TerminalWorkspace
     private let connect: Dial
     private let delay: Delay
     private(set) var node = NodeCoordinator()
@@ -128,6 +129,7 @@ extension GatewayConnection: OperatorConnection {}
          cache: DesktopStorageLifecycle? = nil) {
         self.profile = profile
         self.cache = cache
+        self.terminal = TerminalWorkspace(profile: profile, dial: connect, delay: delay)
         self.delay = delay
         self.connect = connect
     }
@@ -282,6 +284,7 @@ extension GatewayConnection: OperatorConnection {}
         let running = driver
         driver = nil
         let drain = Task {
+            await terminal.stop()
             let failures = await node.shutdown()
             running?.cancel()
             retry?.cancel()
@@ -395,6 +398,13 @@ extension GatewayConnection: OperatorConnection {}
         let result = try await owner.call(action.method.rawValue, params: .object(action.params))
         guard self.fence == fence, !Task.isCancelled else { throw GatewayFailure.closed }
         return result
+    }
+
+    func workspaceAgents() async -> [String] {
+        guard let owner, let fence else { return [] }
+        let result = try? await owner.call(DesktopContract.Method.method_agents_list.rawValue, params: .object([:]))
+        guard self.fence == fence else { return [] }
+        return Set(result?["agents"]?.array?.compactMap { $0["id"]?.string } ?? []).sorted()
     }
 
     func surfaceCall(_ rpc: SurfaceRPC, params: [String: JSONValue], fence: Fence) async throws -> JSONValue {
