@@ -12,6 +12,11 @@ namespace Metiq.App;
 
 internal static class WebComponentEngineChecks
 {
+    private const string BoardFramePath = "/__metiq__/board/session/widget/index.html?bt=fixture";
+    private const string BoardFrameHeaders = "Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: " +
+        "default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; webrtc 'block'; " +
+        "frame-src 'none'; sandbox allow-scripts\r\n";
+
     internal static async Task RunAsync(string result, string traces)
     {
         var root = new Grid();
@@ -92,7 +97,6 @@ internal static class WebComponentEngineChecks
             await Check("BoardScriptedHostNetworkDenied", async () =>
             {
                 await using var denied = new HTTPFixture();
-                const string path = "/__metiq__/board/session/widget/index.html?bt=fixture";
                 string rendered = $$"""
                     <title>Checking board isolation</title><script>
                     const rtcDisabled = ['RTCPeerConnection','webkitRTCPeerConnection'].every(name => {
@@ -118,11 +122,8 @@ internal static class WebComponentEngineChecks
                     });
                     </script>
                     """;
-                const string headers = "Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: " +
-                    "default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; webrtc 'block'; " +
-                    "frame-src 'none'; sandbox allow-scripts\r\n";
-                await using var frame = new HTTPFixture(rendered, headers);
-                await using var host = await WebComponentHost.MakeBoardAsync(new Uri(frame.Origin, path), [],
+                await using var frame = new HTTPFixture(rendered, BoardFrameHeaders);
+                await using var host = await WebComponentHost.MakeBoardAsync(new Uri(frame.Origin, BoardFramePath), [],
                     _ => true, _ => Task.FromResult<JsonElement?>(null)) ?? throw new InvalidOperationException("Board unavailable");
                 var core = Attach(host).CoreWebView2;
                 var completed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -136,55 +137,23 @@ internal static class WebComponentEngineChecks
                     frame.Requests != 1 || denied.Requests != 0)
                     throw new InvalidOperationException($"Board isolation failed: {core.DocumentTitle}; requests: {frame.Requests}/{denied.Requests}");
             });
-            await Check("McpAppCannotStartTcpTurn", async () =>
+            await Check("McpAppCannotStartTcpTurn", () =>
+                CheckTcpTurn(html => RequireHost(html, lockRtc: true)));
+            await Check("BoardScriptedHostCannotStartTcpTurn", async () =>
             {
-                using var tcp = new TcpListener(IPAddress.Loopback, 0);
-                tcp.Start();
-                int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-                string fixture = $$"""
-                    <title>checking RTC</title><script>
-                    try {
-                        const pc = new RTCPeerConnection({iceTransportPolicy:'relay', iceServers:[{
-                            urls:'turn:127.0.0.1:{{port}}?transport=tcp', username:'fixture', credential:'fixture'
-                        }]});
-                        pc.createDataChannel('fixture');
-                        pc.setLocalDescription();
-                        document.title='rtc:enabled';
-                    } catch {
-                        const names=['RTCPeerConnection','webkitRTCPeerConnection'];
-                        document.title=names.every(n => typeof globalThis[n] === 'undefined' &&
-                            Object.getOwnPropertyDescriptor(globalThis,n)?.configurable === false) ? 'rtc:blocked' : 'rtc:unverified';
-                    }
-                    </script>
-                    """;
-                var host = await RequireHost(fixture, lockRtc: true);
-                var view = Attach(host);
-                var core = view.CoreWebView2;
-                using var browser = Process.GetProcessById(checked((int)core.BrowserProcessId));
-                string folder = host.UserDataFolder ?? throw new InvalidOperationException("No owned UDF");
-                // Open a process handle before closing so process identity cannot
-                // be confused with a recycled PID.
-                _ = browser.Handle;
-                string? result = null;
+                HTTPFixture? frame = null;
                 try
                 {
-                    if (!Directory.Exists(folder)) throw new InvalidOperationException("UDF was not created");
-                    result = await core.ExecuteScriptAsync("document.title");
-                    if (result != "\"rtc:blocked\"" || tcp.Pending())
-                        throw new InvalidOperationException($"RTC startup was not blocked: {result}");
-                }
-                finally
-                {
-                    root.Children.Remove(view);
-                    try { await host.DisposeAsync(); }
-                    catch (TimeoutException ex)
+                    await CheckTcpTurn(async html =>
                     {
-                        throw new InvalidOperationException($"BrowserProcessExited missing: pid={browser.Id}, " +
-                            $"osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, documentTitle={result}", ex);
-                    }
+                        frame = new HTTPFixture(html, BoardFrameHeaders);
+                        return await WebComponentHost.MakeBoardAsync(new Uri(frame.Origin, BoardFramePath), [],
+                            _ => true, _ => Task.FromResult<JsonElement?>(null))
+                            ?? throw new InvalidOperationException("Board unavailable");
+                    });
+                    if (frame?.Requests != 1) throw new InvalidOperationException($"Unexpected board loads: {frame?.Requests}");
                 }
-                if (!browser.HasExited || Directory.Exists(folder) || tcp.Pending())
-                    throw new InvalidOperationException($"Unexpected teardown: osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, tcpPending={tcp.Pending()}");
+                finally { if (frame is not null) await frame.DisposeAsync(); }
             });
             await Check("McpAppReadOnlyViewCannotCallTool", async () =>
             {
@@ -254,6 +223,65 @@ internal static class WebComponentEngineChecks
             File.Move(result + ".pending", result, true);
             window.Close();
             Application.Current.Exit();
+        }
+
+        async Task CheckTcpTurn(Func<string, Task<WebComponentHost>> createHost)
+        {
+            using var tcp = new TcpListener(IPAddress.Loopback, 0);
+            tcp.Start();
+            int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+            string fixture = $$"""
+                <title>checking RTC</title><script>
+                try {
+                    const pc = new RTCPeerConnection({iceTransportPolicy:'relay', iceServers:[{
+                        urls:'turn:127.0.0.1:{{port}}?transport=tcp', username:'fixture', credential:'fixture'
+                    }]});
+                    pc.createDataChannel('fixture');
+                    pc.setLocalDescription();
+                    document.title='rtc:enabled';
+                } catch {
+                    const names=['RTCPeerConnection','webkitRTCPeerConnection'];
+                    document.title=names.every(n => typeof globalThis[n] === 'undefined' &&
+                        Object.getOwnPropertyDescriptor(globalThis,n)?.configurable === false) ? 'rtc:blocked' : 'rtc:unverified';
+                }
+                </script>
+                """;
+            var host = await createHost(fixture);
+            var view = Attach(host);
+            var core = view.CoreWebView2;
+            using var browser = Process.GetProcessById(checked((int)core.BrowserProcessId));
+            string folder = host.UserDataFolder ?? throw new InvalidOperationException("No owned UDF");
+            // Open a process handle before closing so process identity cannot
+            // be confused with a recycled PID.
+            _ = browser.Handle;
+            string? result = null;
+            try
+            {
+                if (!Directory.Exists(folder)) throw new InvalidOperationException("UDF was not created");
+                var finished = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Observe()
+                {
+                    if (core.DocumentTitle.StartsWith("rtc:", StringComparison.Ordinal))
+                        finished.TrySetResult(core.DocumentTitle);
+                }
+                core.DocumentTitleChanged += (_, _) => Observe();
+                Observe();
+                result = await finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                if (result != "rtc:blocked" || tcp.Pending())
+                    throw new InvalidOperationException($"RTC startup was not blocked: {result}");
+            }
+            finally
+            {
+                root.Children.Remove(view);
+                try { await host.DisposeAsync(); }
+                catch (TimeoutException ex)
+                {
+                    throw new InvalidOperationException($"BrowserProcessExited missing: pid={browser.Id}, " +
+                        $"osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, documentTitle={result}", ex);
+                }
+            }
+            if (!browser.HasExited || Directory.Exists(folder) || tcp.Pending())
+                throw new InvalidOperationException($"Unexpected teardown: osExited={browser.HasExited}, udfExists={Directory.Exists(folder)}, tcpPending={tcp.Pending()}");
         }
 
         async Task Check(string name, Func<Task> check)
