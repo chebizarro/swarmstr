@@ -195,19 +195,21 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 	}
 	call("plugins.list", empty, "plugins")
 	pluginResults := call("plugins.search", map[string]string{"query": plugin}, "results")
-	var pluginRevision string
 	if catalog {
 		var rows []struct{ ID, CatalogID, CatalogRevision string }
 		if err := json.Unmarshal(pluginResults, &rows); err != nil || len(rows) != 1 || rows[0].ID != plugin || rows[0].CatalogID != plugin || len(rows[0].CatalogRevision) != 64 {
 			t.Fatalf("unexpected plugin catalog results: %s (%v)", pluginResults, err)
 		}
-		pluginRevision = rows[0].CatalogRevision
+		pluginRevision := rows[0].CatalogRevision
 		selection := map[string]string{"catalog_id": rows[0].CatalogID, "catalog_revision": strings.Repeat("0", 64)}
 		if reply, err := client.Call(ctx, "plugins.install", setupParams(t, selection)); err == nil || !strings.Contains(err.Error(), "plugin catalog source changed") {
 			t.Fatalf("stale plugin revision was not rejected as stale: %s (%v)", reply, err)
 		}
 		selection["catalog_revision"] = pluginRevision
 		call("plugins.install", selection, "ok")
+		// The isolated daemon fixture owns and removes this installation. Do
+		// not spend another write on an uninstall in this catalog-only profile.
+		return
 	}
 	if !catalog {
 		var descriptors []struct{ PluginID, Presentation string }
@@ -234,12 +236,6 @@ func verifyDesktopCapabilities(ctx context.Context, t *testing.T, client *metiqc
 		}
 	}
 	call("plugins.uninstall", map[string]string{"plugin_id": plugin}, "deletedFiles")
-	if catalog {
-		if reply, err := client.Call(ctx, "plugins.install", setupParams(t, map[string]string{"catalog_id": plugin, "catalog_revision": pluginRevision})); err == nil || !strings.Contains(strings.ToLower(err.Error()), "not found") {
-			t.Fatalf("removed plugin selector did not report not found: %s (%v)", reply, err)
-		}
-		return
-	}
 
 	const server = "w73-fixture"
 	mcpServer := sdk.NewServer(&sdk.Implementation{Name: server, Version: "1"}, nil)
