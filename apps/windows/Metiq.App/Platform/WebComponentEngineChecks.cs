@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.Web.WebView2.Core;
 
 namespace Metiq.App;
 
@@ -33,15 +34,24 @@ internal static class WebComponentEngineChecks
                 await using var host = await RequireHost("<title>locked</title>");
                 var view = Attach(host);
                 var core = view.CoreWebView2;
-                var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                string original = core.Source;
+                if (!original.EndsWith(".metiq.invalid/index", StringComparison.Ordinal))
+                    throw new InvalidOperationException($"Unexpected starting document: {original}");
+                ulong? rejected = null;
+                var completed = new TaskCompletionSource<CoreWebView2NavigationCompletedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
                 core.NavigationStarting += (_, e) =>
                 {
-                    if (e.Uri == "https://invalid.example/" && e.Cancel) blocked.TrySetResult();
+                    if (e.Uri == "https://invalid.example/" && e.Cancel) rejected = e.NavigationId;
+                };
+                core.NavigationCompleted += (_, e) =>
+                {
+                    if (e.NavigationId == rejected) completed.TrySetResult(e);
                 };
                 await core.ExecuteScriptAsync("location.assign('https://invalid.example/')");
-                await blocked.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                if (!core.Source.EndsWith(".metiq.invalid/index", StringComparison.Ordinal))
-                    throw new InvalidOperationException("Document navigated away");
+                var outcome = await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                if (outcome.IsSuccess || outcome.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled ||
+                    core.Source != original || await core.ExecuteScriptAsync("document.title") != "\"locked\"")
+                    throw new InvalidOperationException($"Unexpected navigation result: {outcome.WebErrorStatus}, source {core.Source}");
             });
             await Check("WebComponentNetworkDeniedByDefault", async () =>
             {
