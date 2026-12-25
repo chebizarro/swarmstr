@@ -29,6 +29,12 @@ typedef struct {
     char *id, *session, *body, *state;
 } MetiqOutboxRow;
 
+#define METIQ_OUTBOX_DUPLICATE_WARNING "The original may already have been sent. Sending this draft creates a new message and may duplicate it."
+typedef enum { METIQ_OUTBOX_EDIT, METIQ_OUTBOX_DISMISS, METIQ_OUTBOX_COPY } MetiqOutboxAction;
+int metiq_desktop_store_outbox_action(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
+    const char *session, const char *id, MetiqOutboxAction action, const char *text,
+    gint64 now, gboolean *applied, char **draft);
+
 int metiq_desktop_store_outbox_sessions(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
     GPtrArray **sessions);
 int metiq_desktop_store_outbox_transcript(MetiqDesktopStore *store, const MetiqCacheBinding *binding,

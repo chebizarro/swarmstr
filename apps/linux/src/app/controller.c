@@ -54,6 +54,7 @@ struct AppController {
     gboolean deciding[2], routine_running;
     gboolean outbox_running, outbox_dirty, outbox_reconcile, sessions_reconciled;
     gboolean storage_choice_pending, storage_choice;
+    GPtrArray *outbox_rows;
     json_t *profile, *hello, *messages;
     MetiqProfileStore *pairing_store; /* borrowed until the fenced pairing completes */
     Read reads[N_READS];
@@ -156,6 +157,7 @@ static void reset_wire(AppController *c, gboolean preserve_interrupted)
     c->fence.generation = 0;
     c->routine_running = FALSE;
     c->sessions_reconciled = FALSE;
+    g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
     if (!preserve_interrupted) {
         g_clear_pointer(&c->offline_device, g_free);
         g_clear_pointer(&c->offline_session, g_free);
@@ -304,7 +306,10 @@ typedef struct {
     AppFence fence;
     json_t *profile;
     GMainContext *main;
-    char *device, *session, *text;
+    char *device, *session, *text, *row_id, *draft;
+    MetiqOutboxAction action;
+    GPtrArray *rows;
+    gboolean applied;
     gboolean reconcile, purge, committed, authenticated;
 } OutboxJob;
 
@@ -325,6 +330,9 @@ static void outbox_job_free(gpointer data)
     g_free(job->device);
     g_free(job->session);
     g_free(job->text);
+    g_free(job->row_id);
+    g_free(job->draft);
+    g_clear_pointer(&job->rows, g_ptr_array_unref);
     g_free(job);
 }
 
@@ -392,13 +400,19 @@ static void outbox_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointer d
     int rc = metiq_storage_open(job->profile, job->device, job->authenticated, NULL, &store);
     MetiqCacheBinding binding = {app_string(job->profile, "id"), app_string(job->profile, "credential_ref"),
         job->device, "operator"};
-    if (!rc && job->text) {
+    if (!rc && job->row_id) {
+        rc = metiq_desktop_store_outbox_action(store, &binding, job->session, job->row_id,
+            job->action, job->text, g_get_real_time() / 1000, &job->applied, &job->draft);
+    } else if (!rc && job->text) {
         g_autofree char *id = NULL;
         g_autoptr(json_t) body = json_pack("{s:s,s:s}", "sessionKey", job->session, "text", job->text);
         g_autofree char *payload = body ? json_dumps(body, JSON_COMPACT) : NULL;
         rc = metiq_desktop_store_enqueue_text(store, &binding, job->session, FALSE, TRUE,
             g_get_real_time() / 1000, payload, &id);
         job->committed = rc == SQLITE_OK;
+    }
+    if (job->row_id || job->text) {
+        if (store) metiq_desktop_store_outbox_rows(store, &binding, &job->rows);
         metiq_desktop_store_close(&store);
         g_task_return_int(task, rc);
         return;
@@ -427,6 +441,7 @@ static void outbox_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointer d
         }
         if (!rc) rc = metiq_outbox_drain(store, &binding, idle, job->reconcile, outbox_rpc, job);
     }
+    if (store) metiq_desktop_store_outbox_rows(store, &binding, &job->rows);
     metiq_desktop_store_close(&store);
     g_task_return_int(task, rc);
 }
@@ -437,12 +452,21 @@ static void outbox_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoint
     OutboxJob *job = g_task_get_task_data(G_TASK(res));
     int rc = g_task_propagate_int(G_TASK(res), NULL);
     c->outbox_running = FALSE;
+    if (current(c, job->fence, FALSE)) {
+        g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
+        c->outbox_rows = g_steal_pointer(&job->rows);
+    }
+    if (job->row_id && current(c, job->fence, TRUE)) {
+        if (job->draft) change(c, APP_OUTBOX_COPY, job->draft);
+        if (rc || !job->applied) change(c, APP_NOTICE, rc ?
+            "Could not update the outbox message" : "This action no longer applies to the message");
+    }
     if (job->committed && current(c, job->fence, TRUE)) change(c, APP_OUTBOX_COMMITTED, job->text);
-    if (rc && !c->quitting) change(c, APP_NOTICE, job->committed ?
+    if (rc && !job->row_id && !c->quitting) change(c, APP_NOTICE, job->committed ?
         "Message saved, but delivery was not confirmed" : job->purge ?
         "Could not finish clearing offline storage" : "Could not update offline storage");
     if (!c->quitting) change(c, APP_CHAT, NULL);
-    if (c->outbox_dirty || job->committed) {
+    if (c->outbox_dirty || job->committed || (job->applied && job->action != METIQ_OUTBOX_COPY)) {
         gboolean reconcile = c->outbox_reconcile;
         c->outbox_dirty = c->outbox_reconcile = FALSE;
         start_outbox(c, NULL, reconcile, FALSE);
@@ -450,6 +474,16 @@ static void outbox_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoint
     c->pending--;
     delete_when_drained(c);
     finished(c);
+}
+
+static void run_outbox(AppController *c, OutboxJob *job)
+{
+    c->outbox_running = TRUE;
+    c->pending++;
+    g_autoptr(GTask) task = g_task_new(NULL, NULL, outbox_done, c);
+    g_task_set_task_data(task, job, outbox_job_free);
+    g_task_run_in_thread(task, outbox_worker);
+    change(c, APP_CHAT, NULL);
 }
 
 static void start_outbox(AppController *c, const char *text, gboolean reconcile, gboolean purge)
@@ -467,12 +501,34 @@ static void start_outbox(AppController *c, const char *text, gboolean reconcile,
     *job = (OutboxJob){.controller = c, .fence = c->fence, .profile = json_incref(c->profile),
         .main = g_main_context_ref_thread_default(), .device = g_strdup(device),
         .session = g_strdup(c->session), .text = g_strdup(text), .reconcile = reconcile, .purge = purge, .authenticated = !offline};
-    c->outbox_running = TRUE;
-    c->pending++;
-    g_autoptr(GTask) task = g_task_new(NULL, NULL, outbox_done, c);
-    g_task_set_task_data(task, job, outbox_job_free);
-    g_task_run_in_thread(task, outbox_worker);
-    change(c, APP_CHAT, NULL);
+    run_outbox(c, job);
+}
+
+const GPtrArray *app_controller_outbox_rows(AppController *c)
+{
+    return c && app_controller_offline_storage(c) ? c->outbox_rows : NULL;
+}
+
+gboolean app_controller_outbox_busy(AppController *c)
+{
+    return c && c->outbox_running;
+}
+
+void app_controller_outbox_action(AppController *c, const char *id, MetiqOutboxAction action, const char *text)
+{
+    if (!c || c->quitting || !c->session || !app_controller_offline_storage(c)) return;
+    if (c->outbox_running) {
+        change(c, APP_NOTICE, "Wait for the outbox operation to finish");
+        return;
+    }
+    const char *device = c->state == APP_READY && c->client ?
+        metiq_client_paired_device_id(c->client) : c->state == APP_RECONNECTING ? c->offline_device : NULL;
+    if (!device) return;
+    OutboxJob *job = g_new0(OutboxJob, 1);
+    *job = (OutboxJob){.controller = c, .fence = c->fence, .profile = json_incref(c->profile),
+        .main = g_main_context_ref_thread_default(), .device = g_strdup(device),
+        .session = g_strdup(c->session), .text = g_strdup(text), .row_id = g_strdup(id), .action = action};
+    run_outbox(c, job);
 }
 
 void app_controller_refresh_outbox(AppController *c)
