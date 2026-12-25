@@ -11,7 +11,6 @@ private actor SmokeCacheVault: DesktopCacheVault {
 
 private func smokeOutbox(_ connection: GatewayConnection, profile: NativeProfile,
                          session: String, device: String) async throws -> String {
-    _ = try await connection.call("sessions.create", params: .object(["key": .string(session)]))
     let history = try await connection.call("chat.history", params: .object(["sessionKey": .string(session)]))
     guard history?["cachePolicy"]?.string == "allowed" else { throw GatewayFailure.protocolViolation }
     let root = FileManager.default.temporaryDirectory.appending(path: "metiq-outbox-smoke-" + UUID().uuidString)
@@ -67,8 +66,16 @@ func runSmoke(_ args: [String]) async throws {
         let session = "contract-app"
         let run: String
         if testOutbox {
+            guard let shared = readBootstrapToken(args[1]) else { throw GatewayFailure.invalidRequest }
+            let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
+            let issuer = GatewayOptions(endpoint: try profiles.options(profile, vault: vault).endpoint,
+                client: ClientMetadata(id: "metiq-macos", version: "0.1.0", mode: "ui", deviceFamily: "Mac"),
+                scopes: ["operator.admin"], vault: MemoryDeviceVault(key: key)) { GatewayCredentials(token: shared) }
+            try await GatewayConnection.withConnection(issuer) { admin in
+                _ = try await admin.call("sessions.create", params: .object(["key": .string(session)]))
+            }
             run = try await smokeOutbox(connection, profile: profile, session: session,
-                                        device: gatewayDeviceID(try Curve25519.Signing.PrivateKey(rawRepresentation: seed).publicKey.rawRepresentation))
+                                        device: gatewayDeviceID(key.publicKey.rawRepresentation))
         } else {
             let accepted = try await connection.call("agent", params: .object([
                 "session_id": .string(session), "message": .string("Say contract ok"),
