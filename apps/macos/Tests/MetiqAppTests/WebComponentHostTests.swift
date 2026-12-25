@@ -1,3 +1,4 @@
+import MetiqKit
 import Network
 import WebKit
 import XCTest
@@ -54,6 +55,53 @@ final class WebComponentHostTests: XCTestCase {
         XCTAssertTrue(verbs.first == .initialize)
         XCTAssertFalse(verbs.contains { $0 != .initialize && $0 != .initialized })
         withExtendedLifetime(host) { }
+    }
+
+    @MainActor
+    func testMcpAppReadOnlyViewCannotCallTool() async throws {
+        let expiry = JSONValue.integer(Int64(Date.now.addingTimeInterval(60).timeIntervalSince1970 * 1000))
+        let reference = try XCTUnwrap(McpAppReference(.object([
+            "sessionKey": .string("session"), "viewId": .string("view"), "expiresAtMs": expiry
+        ])))
+        var methods: [DesktopContract.Method] = []
+        var now = Date.now
+        let bridge = try McpAppSession(app: reference, payload: .object([
+            "expiresAtMs": expiry, "messageSupported": .bool(false), "updateModelContextSupported": .bool(false),
+            "toolResultPayload": .object(["structuredContent": .object(["result": .string("clock")])])
+        ]), now: { now }, available: { _ in true }) { rpc, params in
+            methods.append(rpc.method)
+            XCTAssertEqual(params["sessionKey"], .string("session"))
+            XCTAssertEqual(params["viewId"], .string("view"))
+            XCTAssertEqual(params["uri"], .string("ui://clock/view"))
+            return .object(["contents": .array([])])
+        }
+        let initialize = try trace("mcp")[0]
+        let component = try await WebComponentHost.makeScripted(.mcp("""
+            <script>
+            const received = new Set();
+            const send = (id, method, params) => postMessage({jsonrpc:'2.0', id, method, params}, '*');
+            addEventListener('message', ({data}) => {
+                if (data.id === 1 && data.result?.protocolVersion === '2026-01-26')
+                    postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'}, '*');
+                if (data.method === 'ui/notifications/tool-result' && data.params.structuredContent.result === 'clock') {
+                    send(2, 'tools/call', {name:'write'});
+                    send(3, 'ui/update-model-context', {content:[{type:'text',text:'write'}]});
+                    send(4, 'resources/read', {uri:'ui://clock/view'});
+                }
+                if ((data.id === 2 || data.id === 3) && data.error?.message === 'View is read-only') received.add(data.id);
+                if (data.id === 4 && Array.isArray(data.result?.contents)) received.add(4);
+                if (received.size === 3) document.title = 'read-only verified';
+            });
+            postMessage(\(initialize), '*');
+            </script>
+            """), grantedOrigins: [], authorize: { _ in true }) { await bridge.dispatch($0) }
+        let host = try XCTUnwrap(component)
+        await waitForTitle("read-only verified", on: try XCTUnwrap(host.view as? WKWebView))
+        XCTAssertEqual(methods, [.method_mcp_app_readResource])
+        now = bridge.expiresAt
+        let denied = await bridge.dispatch(.init(verb: .readResource, id: 5, params: ["uri": "ui://clock/view"])) as? [String: Any]
+        XCTAssertNotNil(denied?["error"])
+        XCTAssertEqual(methods.count, 1)
     }
 
     @MainActor

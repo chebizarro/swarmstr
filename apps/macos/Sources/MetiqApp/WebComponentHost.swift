@@ -19,7 +19,7 @@ final class WebComponentHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     static func makeScripted(
         _ content: ScriptedContent, grantedOrigins: [URL],
         authorize: @escaping (DesktopContract.Feature) -> Bool,
-        handle: @escaping @MainActor (WebComponentBridge.Request) async throws -> [String: Any]?
+        handle: @escaping @MainActor (WebComponentBridge.Request) async throws -> Any?
     ) async throws -> WebComponentHost? {
         guard engineAvailable else { return nil }
         let document: URL
@@ -100,7 +100,9 @@ final class WebComponentHost: NSObject, WKNavigationDelegate, WKUIDelegate {
                     if (event.source !== window) return;
                     try {
                         const reply = await window.webkit.messageHandlers.metiqComponent.postMessage(event.data);
-                        if (reply !== null) window.postMessage(reply, '*');
+                        if (Array.isArray(reply)) {
+                            for (const notification of reply) window.postMessage(notification, '*');
+                        } else if (reply !== null) window.postMessage(reply, '*');
                     } catch { /* Rejected by the native bridge. */ }
                 });
                 """#, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))

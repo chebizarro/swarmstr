@@ -6,6 +6,10 @@ struct ChatControls: View {
     @State private var presented = false
 
     var body: some View {
+        if let context = store.context, let fence = store.fence, let session = store.session,
+           store.allows(.feature_mcp_app_read) {
+            McpAppsSurface(context: context, fence: fence.connection, session: session).id(fence)
+        }
         if store.allows(.feature_session_controls), let fence = store.fence, let session = store.session, let context = store.context {
             Button("Model and Thinking…") { presented = true }
                 .sheet(isPresented: $presented) {

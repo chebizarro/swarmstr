@@ -104,6 +104,9 @@ struct CapabilitiesSurface: View {
             plugins
             skills
             mcp
+            if let fence = context.fence, context.availability(.feature_mcp_app_read) == .available {
+                Section("MCP Apps") { McpAppsSurface(context: context, fence: fence).id(fence) }
+            }
         }
         .formStyle(.grouped)
         .onAppear { visible = true }

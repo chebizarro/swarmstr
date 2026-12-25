@@ -49,6 +49,7 @@ extension GatewayConnection: OperatorConnection {}
     private(set) var sessionsSaved = false
     private var savedSessions: [Session]?
     private var historyQueries: [String: DesktopHistoryQuery] = [:]
+    private(set) var mcpApps: [McpAppReference] = []
     private(set) var approvals: [Approval] = []
     private(set) var questions: [QuestionRequest] = []
     private(set) var connectionReads: [Read: JSONValue] = [:]
@@ -220,7 +221,7 @@ extension GatewayConnection: OperatorConnection {}
                     let features: [DesktopContract.Feature] = [
                         .feature_sessions, .feature_history, .feature_legacy_composer,
                         .feature_tool_activity, .feature_reasoning, .feature_approvals_read, .feature_questions_read,
-                        .feature_plugin_approvals, .feature_operator_input,
+                        .feature_plugin_approvals, .feature_operator_input, .feature_mcp_app_read,
                         .feature_channels_live_status, .feature_sender_pairing, .feature_device_management, .feature_node_management,
                         .feature_routine_read, .feature_daemon_health, .feature_typed_settings_read
                     ]
@@ -304,6 +305,7 @@ extension GatewayConnection: OperatorConnection {}
         sessionsReconciled = false
         restartPaused = false
         grant = nil
+        mcpApps = []
         outboxWork?.cancel()
         for task in work.values { task.cancel() }
         reading = []; dirty = []; readRevision = [:]; pendingWrites = []
@@ -467,6 +469,11 @@ extension GatewayConnection: OperatorConnection {}
         case .event_sessions_changed:
             refresh(.sessions)
             for session in Set(windows.values.compactMap { $0.value?.session }) { refreshHistory(session, invalidate: true) }
+        case .event_mcp_app_viewCreated:
+            if availability(.feature_mcp_app_read) == .available,
+               let app = event.push.payload.flatMap(McpAppReference.init), !mcpApps.contains(where: { $0.id == app.id }) {
+                mcpApps = Array((mcpApps.filter { $0.expiresAt > .now } + [app]).suffix(256))
+            }
         case .event_exec_approval_requested, .event_exec_approval_resolved: refresh(.approvals)
         case .event_question_requested, .event_question_resolved: refresh(.questions)
         case .event_plugin_approval_requested, .event_plugin_approval_resolved,

@@ -3,9 +3,9 @@ import Testing
 @testable import MetiqApp
 @testable import MetiqKit
 
-@Test @MainActor func capabilityGateDoesNotSendWithoutMethodOrScope() async throws {
-    let feature = DesktopContract.Feature.feature_skills_upload
-    let method = DesktopContract.Method.method_skills_upload_begin
+@Test(arguments: [DesktopContract.Feature.feature_skills_upload, .feature_mcp_app_interactive])
+@MainActor func capabilityGateDoesNotSendWithoutMethodOrScope(feature: DesktopContract.Feature) async throws {
+    let method: DesktopContract.Method = feature == .feature_skills_upload ? .method_skills_upload_begin : .method_mcp_app_callTool
     let methods = try #require(DesktopContract.features[feature]?.methods.map(\.rawValue))
     func grant(_ names: [String], _ scopes: [String]) throws -> GatewayGrant {
         let frame: [String: Any] = [
