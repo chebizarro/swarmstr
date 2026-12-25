@@ -222,6 +222,12 @@ internal sealed class CapabilitiesPage : IDisposable
             if (row.Text("serverName") is not { } name) continue;
             var flowState = row.Text("flowState");
             authorization.Children.Add(Text($"{name} · {flowState ?? row.Text("state") ?? "Unknown"}"));
+            if (row.Text("state") == "authorized" && flowState != "pending")
+            {
+                Action(authorization, "Refresh Credential", "mcp-oauth", "mcp.auth.refresh", () => new { server = name });
+                Action(authorization, "Clear Credential…", "mcp-oauth", "mcp.auth.clear", () => new { server = name },
+                    "This removes the daemon's saved credential for this server.");
+            }
             if (flowState == "pending" && row.Text("flowId") is { Length: > 0 } flowId)
                 Action(authorization, "Cancel Authorization", "mcp-oauth", "mcp.auth.cancel",
                     () => new { server = name, flowId });

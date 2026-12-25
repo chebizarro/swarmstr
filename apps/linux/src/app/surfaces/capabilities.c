@@ -316,6 +316,12 @@ static void rendered(SurfaceStatus status, const json_t *reply, gpointer data)
             g_autofree char *label = g_strdup_printf("%s — %s", name,
                 state ? state : app_string(item, "state") ? app_string(item, "state") : "Unknown");
             text(box, label);
+            if (!g_strcmp0(app_string(item, "state"), "authorized") && g_strcmp0(state, "pending")) {
+                action(p, box, "Refresh Credential", "mcp-oauth", "mcp.auth.refresh",
+                    json_pack("{s:s}", "server", name), NULL);
+                action(p, box, "Clear Credential…", "mcp-oauth", "mcp.auth.clear",
+                    json_pack("{s:s}", "server", name), "This removes the daemon's saved credential for this server.");
+            }
             if (flow && !g_strcmp0(state, "pending"))
                 action(p, box, "Cancel Authorization", "mcp-oauth", "mcp.auth.cancel",
                     json_pack("{s:s,s:s}", "server", name, "flowId", flow), NULL);

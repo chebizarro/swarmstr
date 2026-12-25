@@ -74,6 +74,7 @@ struct CapabilitiesSurface: View {
     let context: DaemonContext
     @State private var revision = 0
     @State private var running = false
+    @State private var visible = false
     @State private var feedback = ""
     @State private var pluginID = ""
     @State private var pluginPath = ""
@@ -105,6 +106,8 @@ struct CapabilitiesSurface: View {
             mcp
         }
         .formStyle(.grouped)
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
         .confirmationDialog(pending?.title ?? "", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }), titleVisibility: .visible) {
             if let pending { Button(pending.title, role: .destructive) { perform(pending) } }
@@ -246,6 +249,12 @@ struct CapabilitiesSurface: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     if let name = row["serverName"]?.string {
                         LabeledContent(name, value: row["flowState"]?.string ?? row["state"]?.string ?? "Unknown")
+                        if row["state"]?.string == "authorized" && row["flowState"]?.string != "pending" {
+                            button("Refresh Credential", .feature_mcp_oauth, .method_mcp_auth_refresh,
+                                   ["server": .string(name)])
+                            button("Clear Credential…", .feature_mcp_oauth, .method_mcp_auth_clear,
+                                   ["server": .string(name)], warning: "This removes the daemon's saved credential for this server.")
+                        }
                         if row["flowState"]?.string == "pending", let flow = row["flowId"]?.string {
                             button("Cancel Authorization", .feature_mcp_oauth, .method_mcp_auth_cancel,
                                    ["server": .string(name), "flowId": .string(flow)])
@@ -259,9 +268,11 @@ struct CapabilitiesSurface: View {
     private func authorize(_ server: String, expected: String) {
         let feature = DesktopContract.Feature.feature_mcp_oauth
         let method = DesktopContract.Method.method_mcp_auth_start
-        guard context.profile.transport == .local, allows(feature, method),
-              CapabilityData.authorizationURL(expected, expected: expected) != nil,
-              let fence = context.fence else { return }
+        guard context.profile.transport == .local, allows(feature, method), let fence = context.fence else { return }
+        guard CapabilityData.authorizationURL(expected, expected: expected) != nil else {
+            feedback = "The authorization descriptor does not contain a valid HTTPS origin."
+            return
+        }
         running = true
         feedback = ""
         context.launch {
@@ -278,6 +289,11 @@ struct CapabilitiesSurface: View {
                     return
                 }
                 guard context.fence == fence, !Task.isCancelled else { return }
+                guard visible else {
+                    _ = try? await context.surfaceCall(.init(feature, .method_mcp_auth_cancel),
+                        params: ["server": .string(server), "flowId": .string(flow)], fence: fence)
+                    return
+                }
                 openURL(url) { accepted in
                     guard context.fence == fence else { return }
                     feedback = accepted ? "Continue in the browser, then refresh authorization status." :
