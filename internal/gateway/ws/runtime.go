@@ -100,8 +100,9 @@ type RuntimeOptions struct {
 	// Returning false suppresses delivery of one event to one client without
 	// affecting other subscribers. It runs on the broadcast path and must be
 	// fast and non-blocking.
-	EventAuthorizer func(principal ControlPrincipal, event string, payload any) bool
-	HandleRequest   RequestHandler
+	EventAuthorizer    func(principal ControlPrincipal, event string, payload any) bool
+	OperatorRolePolicy OperatorRolePolicy
+	HandleRequest      RequestHandler
 	// AfterResponse runs after the response write attempt. Its boolean is true
 	// only for a successful handler result and successful write. This is a
 	// transport write barrier, not a peer acknowledgement.
@@ -170,12 +171,15 @@ type client struct {
 
 	writeMu sync.Mutex
 
-	eventQueue     chan any
-	eventDone      chan struct{}
-	closeOnce      sync.Once
-	disconnectOnce sync.Once
-	principal      ControlPrincipal
-	fipsPeerNpub   string
+	eventQueue          chan any
+	eventDone           chan struct{}
+	closeOnce           sync.Once
+	disconnectOnce      sync.Once
+	principal           ControlPrincipal
+	credentialPrincipal ControlPrincipal
+	roleGrant           RoleGrant
+	policyRevoked       atomic.Bool
+	fipsPeerNpub        string
 
 	authMu       sync.Mutex
 	unauthorized int
@@ -372,7 +376,7 @@ func (r *Runtime) EmitToConnection(connID, event string, payload any) bool {
 	r.mu.RLock()
 	c := r.clients[connID]
 	r.mu.RUnlock()
-	if c == nil {
+	if c == nil || !r.rolePolicyCurrent(c) {
 		return false
 	}
 	if r.opts.EventAuthorizer != nil && !r.opts.EventAuthorizer(c.principal, event, payload) {
@@ -413,7 +417,7 @@ func (r *Runtime) broadcastImmediate(event string, payload any) {
 
 	emit := func(name string, emitPayload any) {
 		for _, c := range clients {
-			if !c.isSubscribed(name) {
+			if !c.isSubscribed(name) || !r.rolePolicyCurrent(c) {
 				continue
 			}
 			if (name == EventPluginApprovalRequested || name == EventPluginApprovalResolved) &&
@@ -695,18 +699,38 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		_ = writeFrame(req.Context(), conn, map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": protocol.NewError(protocol.ErrorCodeInvalidRequest, "approved node pairing required", map[string]any{"code": "DEVICE_AUTH_NOT_PAIRED"})})
 		return
 	}
+	credential := principal
+	if decision.CredentialID != "" && hasDeviceIdentity(connect.Device) {
+		// NIP-98 must not replace the authenticated paired subject when
+		// enforcing a device's role ceiling.
+		credential.Method = "device-token"
+		credential.Subject = decision.Subject
+		credential.PubKey = strings.TrimSpace(connect.Device.ID)
+	}
+	grant, allowed := r.resolveRoleGrant(credential)
+	if !allowed {
+		_ = writeFrame(req.Context(), conn, map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": protocol.NewError(protocol.ErrorCodeInvalidRequest, "operator role denied", map[string]any{"code": "OPERATOR_ROLE_DENIED"})})
+		return
+	}
+	if grant.Role != "" {
+		principal = credential
+		principal.Scopes = grant.Scopes
+		principal.ScopesEnforced = true
+	}
 	connect.Auth = nil // Credentials are handshake-only.
 
 	c := &client{
-		id:              connID,
-		conn:            conn,
-		connected:       connect,
-		subscriptions:   map[string]struct{}{},
-		watchedSessions: map[string]struct{}{},
-		eventQueue:      make(chan any, r.eventBufferSize()),
-		eventDone:       make(chan struct{}),
-		principal:       principal,
-		fipsPeerNpub:    peer,
+		id:                  connID,
+		conn:                conn,
+		connected:           connect,
+		subscriptions:       map[string]struct{}{},
+		watchedSessions:     map[string]struct{}{},
+		eventQueue:          make(chan any, r.eventBufferSize()),
+		eventDone:           make(chan struct{}),
+		principal:           principal,
+		credentialPrincipal: credential,
+		roleGrant:           grant,
+		fipsPeerNpub:        peer,
 	}
 	go c.runEventWriter(r)
 	r.mu.Lock()
@@ -721,6 +745,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		r.broadcastPresence()
 	}()
 
+	if !r.rolePolicyCurrent(c) {
+		return
+	}
 	r.broadcastPresence()
 
 	hello := protocol.HelloOK{
@@ -791,6 +818,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		if !ok {
 			continue
 		}
+		if !r.rolePolicyCurrent(c) {
+			return
+		}
 		if binary != nil && reqFrame.Method != methods.MethodNodeArtifactUpload {
 			_ = conn.Close(websocket.StatusUnsupportedData, "invalid binary method")
 			return
@@ -848,6 +878,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 					var release sync.Once
 					free := func() { release.Do(func() { <-observation }) }
 					defer free()
+					if !r.rolePolicyCurrent(c) {
+						return
+					}
 					payload, shape := r.opts.HandleRequest(ctx, frame)
 					// Free the slot before the client can see the response, so
 					// an observation sent right after it is not refused as
@@ -1429,6 +1462,9 @@ func (c *client) runEventWriter(r *Runtime) {
 		case <-c.eventDone:
 			return
 		case frame := <-c.eventQueue:
+			if !r.rolePolicyCurrent(c) {
+				return
+			}
 			if err := c.writeFrame(context.Background(), r.writeTimeout(), frame); err != nil {
 				r.dropClient(c, "event write failed")
 				return
@@ -1691,12 +1727,7 @@ func defaultOperatorScopes() []string {
 }
 
 func scopeAllowed(required string, scopes []string) bool {
-	for _, scope := range scopes {
-		if scope == required || (required == protocol.MethodScopeOperatorRead && scope == protocol.MethodScopeOperatorWrite) || (required == protocol.MethodScopeOperatorSessionsRead && (scope == protocol.MethodScopeOperatorRead || scope == protocol.MethodScopeOperatorWrite)) {
-			return true
-		}
-	}
-	return false
+	return protocol.OperatorScopeAllows(required, scopes)
 }
 
 func nonEmpty(value, fallback string) string {

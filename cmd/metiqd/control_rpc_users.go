@@ -135,12 +135,20 @@ func (h controlRPCHandler) handleUsersRPC(ctx context.Context, in nostruntime.Co
 		if req, err = req.Normalize(); err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
-		if req.Role != nil && !configuredGatewayRole(cfg, *req.Role) {
+		runtimeConfigCommitMu.Lock()
+		defer runtimeConfigCommitMu.Unlock()
+		if h.deps.configState != nil {
+			cfg = h.deps.configState.Get()
+		}
+		if req.Role != nil && !userprofilespkg.ConfiguredRole(cfg, *req.Role) {
 			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("unknown gateway role %q", *req.Role)
 		}
 		profile, err := store.SetRole(req.ProfileID, req.Role)
 		if err != nil {
 			return usersProfileError(err, req.ProfileID)
+		}
+		if h.deps.configState != nil {
+			h.deps.configState.notifyOperatorPolicyChange()
 		}
 		return nostruntime.ControlRPCResult{Result: map[string]any{"profile": profile}}, true, nil
 
@@ -163,19 +171,6 @@ func (h controlRPCHandler) handleUsersRPC(ctx context.Context, in nostruntime.Co
 		return nostruntime.ControlRPCResult{Result: map[string]any{"profile": profile}}, true, nil
 	}
 	return nostruntime.ControlRPCResult{}, false, nil
-}
-
-func configuredGatewayRole(cfg state.ConfigDoc, role string) bool {
-	gateway, ok := cfg.Extra["gateway"].(map[string]any)
-	if !ok {
-		return false
-	}
-	roles, ok := gateway["roles"].(map[string]any)
-	if !ok {
-		return false
-	}
-	_, ok = roles[strings.TrimSpace(role)]
-	return ok
 }
 
 func usersProfileError(err error, id string) (nostruntime.ControlRPCResult, bool, error) {

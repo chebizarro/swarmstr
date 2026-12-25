@@ -132,9 +132,6 @@ func gatewayBootstrapRedeemer(cfg *runtimeConfigStore, docs *state.DocsRepositor
 		if deviceID == "" {
 			return "", errDeviceBootstrapRejected
 		}
-		if !cfg.deviceBootstrap.claim(*p.Auth.BootstrapToken, deviceID, p.Scopes) {
-			return "", errDeviceBootstrapRejected
-		}
 		token, err := randomToken()
 		if err != nil {
 			return "", err
@@ -142,6 +139,11 @@ func gatewayBootstrapRedeemer(cfg *runtimeConfigStore, docs *state.DocsRepositor
 		_, err = applyPairingConfigUpdate(ctx, docs, cfg, func(pairing map[string]any) (map[string]any, map[string]any, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
+			}
+			// Bootstrap creates a new subject without a role. Reject under
+			// the config commit lock before consuming the pairing code.
+			if cfg.Get().Control.EnforceUserRoles || !cfg.deviceBootstrap.claim(*p.Auth.BootstrapToken, deviceID, p.Scopes) {
+				return nil, nil, errDeviceBootstrapRejected
 			}
 			if pairedOperatorDevice(pairing, deviceID) != nil {
 				return nil, nil, errDeviceBootstrapRejected

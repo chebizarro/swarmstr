@@ -123,13 +123,11 @@ func toRecordSlice(raw any) []map[string]any {
 }
 
 func applyPairingConfigUpdate(ctx context.Context, docsRepo *state.DocsRepository, configState *runtimeConfigStore, mutator func(map[string]any) (map[string]any, map[string]any, error)) (map[string]any, error) {
+	runtimeConfigCommitMu.Lock()
+	defer runtimeConfigCommitMu.Unlock()
 	if controlServices != nil {
 		return controlServices.applyPairingConfigUpdate(ctx, docsRepo, configState, mutator)
 	}
-	// Fallback: use the package-level mutex when controlServices is nil
-	// (common in tests that call pairing helpers directly).
-	controlPairingConfigMu.Lock()
-	defer controlPairingConfigMu.Unlock()
 
 	cfg := configState.Get()
 	cfg.Extra = copyRecord(cfg.Extra)
@@ -226,8 +224,8 @@ func applyChannelPairingAllow(ctx context.Context, docsRepo *state.DocsRepositor
 	if docsRepo == nil || configState == nil {
 		return fmt.Errorf("channel pairing persistence is not configured")
 	}
-	controlPairingConfigMu.Lock()
-	defer controlPairingConfigMu.Unlock()
+	runtimeConfigCommitMu.Lock()
+	defer runtimeConfigCommitMu.Unlock()
 
 	resolved, err := channels.ResolveConfiguredChannelAccount(req.Channel, req.AccountID)
 	if err != nil {

@@ -462,13 +462,9 @@ func applySkillInstall(ctx context.Context, docsRepo *state.DocsRepository, conf
 	entry["updated_at"] = time.Now().Unix()
 	entries[key] = entry
 	next := configWithSkillEntries(cfg, entries)
-	if err := persistRuntimeConfigFile(next); err != nil {
+	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next, persistRuntimeConfigFile); err != nil {
 		return state.ConfigDoc{}, installResult, err
 	}
-	if _, err := docsRepo.PutConfig(ctx, next); err != nil {
-		return state.ConfigDoc{}, installResult, err
-	}
-	configState.Set(next)
 	skillspkg.InvalidateSkillCatalogCache()
 	return next, installResult, nil
 }
@@ -534,13 +530,9 @@ func applySkillUpdate(ctx context.Context, docsRepo *state.DocsRepository, confi
 	entry["updated_at"] = time.Now().Unix()
 	entries[skillKey] = entry
 	next := configWithSkillEntries(cfg, entries)
-	if err := persistRuntimeConfigFile(next); err != nil {
+	if _, err := commitPreparedRuntimeConfig(ctx, docsRepo, configState, cfg.Hash(), next, persistRuntimeConfigFile); err != nil {
 		return state.ConfigDoc{}, nil, err
 	}
-	if _, err := docsRepo.PutConfig(ctx, next); err != nil {
-		return state.ConfigDoc{}, nil, err
-	}
-	configState.Set(next)
 	skillspkg.InvalidateSkillCatalogCache()
 	entryCopy := map[string]any{}
 	for key, value := range entry {

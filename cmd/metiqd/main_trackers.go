@@ -64,12 +64,14 @@ func ensureControlCheckpoint(ctx context.Context, repo *state.DocsRepository) (s
 // ---------------------------------------------------------------------------
 
 type runtimeConfigStore struct {
-	deviceBootstrap deviceBootstrapCodes
-	mu              sync.RWMutex
-	cfg             state.ConfigDoc
-	managed         configpkg.ManagedSettings
-	onChange        func(state.ConfigDoc) // optional: called after each Set
-	changed         chan struct{}
+	deviceBootstrap        deviceBootstrapCodes
+	mu                     sync.RWMutex
+	cfg                    state.ConfigDoc
+	managed                configpkg.ManagedSettings
+	onChange               func(state.ConfigDoc) // optional: called after each Set
+	roleRecoveryPath       string                // the daemon's startup-selected local config path
+	onOperatorPolicyChange func()
+	changed                chan struct{}
 }
 
 func newRuntimeConfigStore(cfg state.ConfigDoc) *runtimeConfigStore {
@@ -101,9 +103,26 @@ func (s *runtimeConfigStore) Set(cfg state.ConfigDoc) {
 	}
 	onChange := s.onChange
 	s.mu.Unlock()
+	s.notifyOperatorPolicyChange()
 	if onChange != nil {
 		onChange(cfg)
 	}
+}
+
+func (s *runtimeConfigStore) notifyOperatorPolicyChange() {
+	s.mu.RLock()
+	notify := s.onOperatorPolicyChange
+	s.mu.RUnlock()
+	if notify != nil {
+		notify()
+	}
+}
+
+func (s *runtimeConfigStore) setOperatorPolicyChangeHook(notify func()) {
+	s.mu.Lock()
+	s.onOperatorPolicyChange = notify
+	s.mu.Unlock()
+	s.notifyOperatorPolicyChange()
 }
 
 // pairingSnapshot obtains the state and its next-change signal atomically.

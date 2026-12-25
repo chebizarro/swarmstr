@@ -51,6 +51,7 @@ var desktopConfigFields = []desktopConfigField{
 	{DesktopConfigField{Path: "agent.default_model", Label: "Default model", Group: "Models", Type: "string", Default: "", Restart: true, Editable: true}, func(c state.ConfigDoc) any { return c.Agent.DefaultModel }},
 	{DesktopConfigField{Path: "dm.policy", Label: "Direct message policy", Group: "DM Policy", Type: "enum", Default: policy.DMPolicyPairing, Enum: []string{policy.DMPolicyPairing, policy.DMPolicyAllowlist, policy.DMPolicyOpen, policy.DMPolicyDisabled}, Editable: true}, func(c state.ConfigDoc) any { return c.DM.Policy }},
 	{DesktopConfigField{Path: "dm.reply_scheme", Label: "Reply scheme", Group: "DM Policy", Type: "enum", Default: "auto", Enum: []string{"auto", "nip17", "nip04"}, Editable: true}, func(c state.ConfigDoc) any { return c.DM.ReplyScheme }},
+	{DesktopConfigField{Path: "control.enforce_user_roles", Label: "Enforce paired user roles", Group: "Runtime", Type: "bool", Default: false, Editable: true}, func(c state.ConfigDoc) any { return c.Control.EnforceUserRoles }},
 	{DesktopConfigField{Path: "storage.encrypt", Label: "Encrypt state", Group: "Runtime", Type: "bool", Default: true, Editable: true}, func(c state.ConfigDoc) any { return c.StorageEncryptEnabled() }},
 }
 
