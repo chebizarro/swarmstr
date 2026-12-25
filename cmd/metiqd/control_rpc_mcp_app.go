@@ -8,6 +8,7 @@ import (
 	"metiq/internal/autoreply"
 	"metiq/internal/gateway/mcpapp"
 	"metiq/internal/gateway/methods"
+	gatewayws "metiq/internal/gateway/ws"
 	mcppkg "metiq/internal/mcp"
 	nostruntime "metiq/internal/nostr/runtime"
 )
@@ -88,6 +89,7 @@ func (h controlRPCHandler) handleMcpAppView(ctx context.Context, in nostruntime.
 		"uiResourceUri":               view.UIResourceURI,
 		"toolInput":                   view.ToolInput,
 		"toolResult":                  view.ToolResult,
+		"toolResultPayload":           view.ToolResultPayload,
 		"expiresAtMs":                 view.ExpiresAt.UnixMilli(),
 		"messageSupported":            interactive,
 		"updateModelContextSupported": interactive,
@@ -206,11 +208,70 @@ func (h controlRPCHandler) handleMcpAppCallTool(ctx context.Context, in nostrunt
 	if !allowed {
 		return nostruntime.ControlRPCResult{}, true, fmt.Errorf("mcp app tool is not available on server %s: %s", view.ServerName, req.ToolName)
 	}
-	result, err := manager.CallTool(ctx, view.ServerName, req.ToolName, req.Arguments)
+	// Third-party tool annotations are not an authorization grant. Require
+	// a one-shot approval in the normal inbox for every app-originated call.
+	approvalCtx, cancel := context.WithDeadline(ctx, view.ExpiresAt)
+	defer cancel()
+	if err := h.approveMcpAppTool(approvalCtx, view, req); err != nil {
+		return nostruntime.ControlRPCResult{}, true, err
+	}
+	if _, err := h.resolveMcpAppView(req.SessionKey, req.ViewID); err != nil {
+		return nostruntime.ControlRPCResult{}, true, err
+	}
+	if err := approvalCtx.Err(); err != nil {
+		return nostruntime.ControlRPCResult{}, true, err
+	}
+	result, err := manager.CallTool(approvalCtx, view.ServerName, req.ToolName, req.Arguments)
 	if err != nil {
 		return nostruntime.ControlRPCResult{}, true, err
 	}
 	return nostruntime.ControlRPCResult{Result: result}, true, nil
+}
+
+func (h controlRPCHandler) approveMcpAppTool(ctx context.Context, view mcpapp.View, req methods.McpAppCallToolRequest) error {
+	approvals := h.deps.execApprovals
+	if approvals == nil {
+		return fmt.Errorf("mcp app tool approval is unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	timeoutMs := int(time.Until(view.ExpiresAt).Milliseconds())
+	if timeoutMs <= 0 {
+		return mcpapp.ErrViewExpired
+	}
+	record, err := approvals.RequestDurable(methods.ExecApprovalRequestRequest{
+		Command: fmt.Sprintf("MCP app tool %q on %q", req.ToolName, view.ServerName),
+		Args:    req.Arguments, SessionKey: &view.SessionKey, ApprovalMode: "allow_once",
+		AllowAlwaysReason: "MCP app calls require one-shot approval",
+		TimeoutMS:         timeoutMs,
+	})
+	if err != nil {
+		return err
+	}
+	emitControlWSEvent(gatewayws.EventExecApprovalRequested, gatewayws.ExecApprovalRequestedPayload{
+		TS: time.Now().UnixMilli(), ID: record.ID, Command: record.Command,
+		RequestedAt: record.Requested, ExpiresAt: record.ExpiresAt, TimeoutMS: record.TimeoutMS,
+		ApprovalMode: record.ApprovalMode, AllowAlwaysReason: record.AllowAlwaysReason,
+	})
+	decision, resolved, err := approvals.WaitForDecision(ctx, record.ID, record.TimeoutMS)
+	if !resolved {
+		if decision.Status != "resolved" {
+			decision, _, err = approvals.terminalizePending(record.ID, "MCP app view closed or expired")
+		}
+		if err == nil && decision.GrantScope == "system-expiry" {
+			emitControlWSEvent(gatewayws.EventExecApprovalResolved, gatewayws.ExecApprovalResolvedPayload{
+				TS: decision.ResolvedAt, ID: decision.ID, Decision: decision.Decision,
+			})
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if !resolved || decision.Decision != "approve" {
+		return fmt.Errorf("mcp app tool call was not approved")
+	}
+	return nil
 }
 
 func (h controlRPCHandler) handleMcpAppUpdateModelContext(_ context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, bool, error) {

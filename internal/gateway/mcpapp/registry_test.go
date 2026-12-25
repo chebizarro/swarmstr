@@ -16,9 +16,23 @@ func uiResult(uri, html string) *mcp.CallToolResult {
 	}}
 }
 
+func TestObserveDescriptorResource(t *testing.T) {
+	r := NewRegistry()
+	descriptor := &mcp.Tool{Meta: mcp.Meta{"ui": map[string]any{"resourceUri": "ui://clock/view"}}}
+	result := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "time"}}, StructuredContent: map[string]any{"result": "time"}}
+	view, ok := r.ObserveToolResult("sess", "clock", "show", "", nil, result, descriptor)
+	if !ok || view.UIResourceURI != "ui://clock/view" || view.HTML != "" || view.ToolResult != "time" || len(view.ToolResultPayload) == 0 {
+		t.Fatalf("descriptor-based view: %+v", view)
+	}
+	result.IsError = true
+	if _, ok := r.ObserveToolResult("sess", "clock", "show", "", nil, result, descriptor); ok {
+		t.Fatal("minted view for failed tool call")
+	}
+}
+
 func TestObserveToolResultMintsView(t *testing.T) {
 	r := NewRegistry()
-	view, minted := r.ObserveToolResult("sess", "srv", "show_chart", "call1", map[string]any{"x": 1}, uiResult("ui://srv/chart", "<html>app</html>"))
+	view, minted := r.ObserveToolResult("sess", "srv", "show_chart", "call1", map[string]any{"x": 1}, uiResult("ui://srv/chart", "<html>app</html>"), nil)
 	if !minted {
 		t.Fatal("expected view mint")
 	}
@@ -51,12 +65,12 @@ func TestObserveToolResultIgnoresNonAppResults(t *testing.T) {
 		"nil content": {Content: []mcp.Content{&mcp.EmbeddedResource{}}},
 	}
 	for label, result := range cases {
-		if _, minted := r.ObserveToolResult("sess", "srv", "tool", "", nil, result); minted {
+		if _, minted := r.ObserveToolResult("sess", "srv", "tool", "", nil, result, nil); minted {
 			t.Fatalf("%s: unexpected mint", label)
 		}
 	}
 	// Missing attribution never mints.
-	if _, minted := r.ObserveToolResult("", "srv", "tool", "", nil, uiResult("ui://x", "<p/>")); minted {
+	if _, minted := r.ObserveToolResult("", "srv", "tool", "", nil, uiResult("ui://x", "<p/>"), nil); minted {
 		t.Fatal("sessionless mint")
 	}
 }
@@ -66,7 +80,7 @@ func TestObserveToolResultResourceLinkLazyHTML(t *testing.T) {
 	result := &mcp.CallToolResult{Content: []mcp.Content{
 		&mcp.ResourceLink{URI: "ui://srv/app", MIMEType: "text/html"},
 	}}
-	view, minted := r.ObserveToolResult("sess", "srv", "tool", "", nil, result)
+	view, minted := r.ObserveToolResult("sess", "srv", "tool", "", nil, result, nil)
 	if !minted || view.HTML != "" {
 		t.Fatalf("expected lazy view: minted=%v %+v", minted, view)
 	}
@@ -81,7 +95,7 @@ func TestViewExpiry(t *testing.T) {
 	r := NewRegistry()
 	now := time.Now()
 	r.now = func() time.Time { return now }
-	view, _ := r.ObserveToolResult("sess", "srv", "tool", "", nil, uiResult("ui://x", "<p/>"))
+	view, _ := r.ObserveToolResult("sess", "srv", "tool", "", nil, uiResult("ui://x", "<p/>"), nil)
 	now = now.Add(ViewTTL - time.Second)
 	if _, err := r.Resolve("sess", view.ViewID); err != nil {
 		t.Fatalf("resolve within ttl: %v", err)
@@ -94,9 +108,9 @@ func TestViewExpiry(t *testing.T) {
 
 func TestRegistryEvictionCap(t *testing.T) {
 	r := NewRegistry()
-	first, _ := r.ObserveToolResult("sess", "srv", "tool", "", nil, uiResult("ui://0", "<p/>"))
+	first, _ := r.ObserveToolResult("sess", "srv", "tool", "", nil, uiResult("ui://0", "<p/>"), nil)
 	for i := 1; i <= MaxViews; i++ {
-		r.ObserveToolResult("sess", "srv", "tool", "", nil, uiResult(fmt.Sprintf("ui://%d", i), "<p/>"))
+		r.ObserveToolResult("sess", "srv", "tool", "", nil, uiResult(fmt.Sprintf("ui://%d", i), "<p/>"), nil)
 	}
 	if _, err := r.Resolve("sess", first.ViewID); err != ErrViewExpired {
 		t.Fatalf("expected oldest view evicted, got %v", err)
@@ -118,7 +132,7 @@ func TestRegistryConcurrency(t *testing.T) {
 		go func(n int) {
 			defer wg.Done()
 			for j := 0; j < 25; j++ {
-				view, minted := r.ObserveToolResult("sess", "srv", "tool", "", map[string]any{"n": n}, uiResult("ui://x", "<p/>"))
+				view, minted := r.ObserveToolResult("sess", "srv", "tool", "", map[string]any{"n": n}, uiResult("ui://x", "<p/>"), nil)
 				if minted {
 					select {
 					case ids <- view.ViewID:

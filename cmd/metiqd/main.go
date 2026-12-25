@@ -1483,12 +1483,12 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	memoryBootstrapper = &memorySessionBootstrapper{client: func() memoryBootstrapPromptClient { return mcpManager }}
 	// Mint MCP-App views from agent tool calls that return ui:// resources
 	// and announce them so clients can render via mcp.app.view.
-	mcppkg.ToolCallObserver = func(ctx context.Context, serverName, toolName string, args map[string]any, result *mcpsdk.CallToolResult) {
+	mcppkg.ToolCallObserver = func(ctx context.Context, serverName string, tool *mcpsdk.Tool, args map[string]any, result *mcpsdk.CallToolResult) {
 		sessionKey := agent.SessionIDFromContext(ctx)
 		if sessionKey == "" {
 			return
 		}
-		view, minted := controlMcpAppViews.ObserveToolResult(sessionKey, serverName, toolName, "", args, result)
+		view, minted := controlMcpAppViews.ObserveToolResult(sessionKey, serverName, tool.Name, "", args, result, tool)
 		if !minted {
 			return
 		}

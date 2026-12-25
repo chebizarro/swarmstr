@@ -1,9 +1,8 @@
 // Package mcpapp implements the process-local MCP-App view registry backing
 // the mcp.app.* gateway surface. A view is minted when an MCP tool call made
-// during an agent session returns content referencing an interactive ui://
-// resource (the MCP Apps / mcp-ui convention): either an embedded resource
-// carrying the app HTML inline, or a resource link that is fetched lazily on
-// first mcp.app.view. Views are ephemeral capability handles: they expire
+// during an agent session has an MCP Apps tool descriptor or result that
+// references a ui:// resource. An app document without inline HTML is fetched
+// lazily on first mcp.app.view. Views are ephemeral capability handles: they expire
 // after ViewTTL, never survive a daemon restart, and scope every mcp.app.*
 // operation to the originating server for the owning session.
 package mcpapp
@@ -11,7 +10,9 @@ package mcpapp
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +23,7 @@ import (
 const (
 	// ViewTTL bounds how long a minted view authorizes mcp.app.* operations.
 	// Metiq deviation: OpenClaw leases track the runtime lifecycle; Metiq
-	// uses a fixed TTL refreshed on successful resolution.
+	// uses a fixed TTL starting at mint.
 	ViewTTL = 30 * time.Minute
 	// MaxViews caps registry growth; the oldest views are evicted first.
 	MaxViews = 256
@@ -45,9 +46,10 @@ type View struct {
 	UIResourceURI string
 	// HTML is the app document. Empty until the embedded resource supplied
 	// it inline or the first mcp.app.view fetched it via resources/read.
-	HTML       string
-	ToolInput  map[string]any
-	ToolResult string
+	HTML              string
+	ToolInput         map[string]any
+	ToolResult        string
+	ToolResultPayload json.RawMessage
 	// ReadOnly views render but refuse every interactive operation.
 	ReadOnly  bool
 	ExpiresAt time.Time
@@ -86,6 +88,7 @@ func cloneArgs(args map[string]any) map[string]any {
 func cloneView(v *View) View {
 	out := *v
 	out.ToolInput = cloneArgs(v.ToolInput)
+	out.ToolResultPayload = append(json.RawMessage(nil), v.ToolResultPayload...)
 	return out
 }
 
@@ -118,8 +121,7 @@ func (r *Registry) Mint(v View) View {
 	r.evictLocked(now)
 	v.ViewID = newViewID()
 	v.ExpiresAt = now.Add(ViewTTL)
-	v.ToolInput = cloneArgs(v.ToolInput)
-	stored := v
+	stored := cloneView(&v)
 	r.views[v.ViewID] = &stored
 	r.order = append(r.order, v.ViewID)
 	return cloneView(&stored)
@@ -181,26 +183,42 @@ func textFromResult(result *mcp.CallToolResult) string {
 	return strings.Join(parts, "\n")
 }
 
-// ObserveToolResult mints a view when an MCP tool result references a ui://
-// resource. It returns the minted view and true, or false when the result
-// carries no app content or no session is attributable.
-func (r *Registry) ObserveToolResult(sessionKey, serverName, toolName, toolCallID string, args map[string]any, result *mcp.CallToolResult) (View, bool) {
-	if sessionKey == "" || serverName == "" || toolName == "" {
+// ObserveToolResult mints a view for a successful tool call with a ui://
+// resource. A tool descriptor's MCP Apps declaration takes precedence over
+// resource links and embeds in the result.
+func (r *Registry) ObserveToolResult(sessionKey, serverName, toolName, toolCallID string, args map[string]any, result *mcp.CallToolResult, descriptor *mcp.Tool) (View, bool) {
+	if sessionKey == "" || serverName == "" || toolName == "" || result == nil || result.IsError {
 		return View{}, false
 	}
 	uri, html, ok := uiResourceFromResult(result)
+	if descriptor != nil {
+		meta, _ := descriptor.Meta["ui"].(map[string]any)
+		declared, _ := meta["resourceUri"].(string)
+		parsed, err := url.Parse(declared)
+		if err == nil && parsed.Scheme == "ui" && parsed.Host != "" && parsed.User == nil && parsed.Fragment == "" {
+			if declared != uri {
+				html = ""
+			}
+			uri, ok = declared, true
+		}
+	}
 	if !ok {
 		return View{}, false
 	}
+	payload, err := json.Marshal(result)
+	if err != nil {
+		return View{}, false
+	}
 	view := r.Mint(View{
-		SessionKey:    sessionKey,
-		ServerName:    serverName,
-		ToolName:      toolName,
-		ToolCallID:    toolCallID,
-		UIResourceURI: uri,
-		HTML:          html,
-		ToolInput:     args,
-		ToolResult:    textFromResult(result),
+		SessionKey:        sessionKey,
+		ServerName:        serverName,
+		ToolName:          toolName,
+		ToolCallID:        toolCallID,
+		UIResourceURI:     uri,
+		HTML:              html,
+		ToolInput:         args,
+		ToolResult:        textFromResult(result),
+		ToolResultPayload: payload,
 	})
 	return view, true
 }
