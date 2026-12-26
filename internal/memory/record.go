@@ -51,10 +51,11 @@ const (
 type MemoryOriginClass string
 
 const (
-	MemoryOriginOwner     MemoryOriginClass = "owner"
-	MemoryOriginAgent     MemoryOriginClass = "agent"
-	MemoryOriginUntrusted MemoryOriginClass = "untrusted"
-	MemoryOriginSystem    MemoryOriginClass = "system"
+	MemoryOriginOwner         MemoryOriginClass = "owner"
+	MemoryOriginAgent         MemoryOriginClass = "agent"
+	MemoryOriginUntrusted     MemoryOriginClass = "untrusted"
+	MemoryOriginSystem        MemoryOriginClass = "system"
+	MemoryOriginDurableImport MemoryOriginClass = "durable_import"
 )
 
 // MemorySessionKind is a closed source-session classification.
@@ -326,7 +327,7 @@ func conservativeOriginForSource(source string) MemoryOriginClass {
 
 func IsMemoryOriginClassValid(origin MemoryOriginClass) bool {
 	switch origin {
-	case MemoryOriginOwner, MemoryOriginAgent, MemoryOriginUntrusted, MemoryOriginSystem:
+	case MemoryOriginOwner, MemoryOriginAgent, MemoryOriginUntrusted, MemoryOriginSystem, MemoryOriginDurableImport:
 		return true
 	default:
 		return false

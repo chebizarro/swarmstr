@@ -34,13 +34,15 @@ func (e *JSONGraphDurabilityError) Unwrap() error { return e.Err }
 // JSONGraph is a local authority, not the lexical JSON Index. Its file is
 // committed before a new immutable view becomes visible to readers.
 type JSONGraph struct {
-	path           string
-	writer         sync.Mutex // serializes commits and Close; readers never take it
-	lock           *os.File
-	current        atomic.Pointer[jsonGraphSnapshot]
-	projectionWake MaintenanceWakeup
-	replace        func(string, string) error // seam for faults at the commit boundary
-	projectionIOMu sync.Mutex                 // serializes projection upserts against hard erasure
+	path               string
+	writer             sync.Mutex // serializes commits and Close; readers never take it
+	lock               *os.File
+	current            atomic.Pointer[jsonGraphSnapshot]
+	projectionWake     MaintenanceWakeup
+	markdownWake       MaintenanceWakeup
+	durableWorkEnabled bool                       // guarded by writer
+	replace            func(string, string) error // seam for faults at the commit boundary
+	projectionIOMu     sync.Mutex                 // serializes projection upserts against hard erasure
 }
 
 var _ GraphStore = (*JSONGraph)(nil)
@@ -56,6 +58,11 @@ type jsonGraphDenial struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+type scopedGraphDenial struct {
+	PartitionKey string `json:"partition_key"`
+	jsonGraphDenial
+}
+
 type jsonGraphSnapshot struct {
 	SchemaVersion     int                           `json:"schema_version"`
 	Generation        uint64                        `json:"generation"`
@@ -68,6 +75,7 @@ type jsonGraphSnapshot struct {
 	Mentions          map[string]MemoryMention      `json:"mentions"`
 	Assignments       map[string]MentionAssignment  `json:"assignments"`
 	Decisions         map[string]EntityDecision     `json:"decisions"`
+	ScopedDenials     []scopedGraphDenial           `json:"scoped_denials,omitempty"`
 	Denials           []jsonGraphDenial             `json:"denials"`
 	ForgottenSessions []string                      `json:"forgotten_sessions"`
 	ErasureEdges      []graphErasureEdge            `json:"erasure_edges,omitempty"`
@@ -85,14 +93,15 @@ type jsonGraphSnapshot struct {
 	Migration             GraphMigrationReport       `json:"migration"`
 
 	// Derived from canonical collections, never serialized.
-	lineageIDs  []string
-	aliases     map[string][]EntityAlias
-	forgotten   map[string]bool
-	denials     map[[2]string]bool
-	erasedWork  map[string]bool
-	linkKeys    map[jsonLinkKey]string
-	mentionKeys map[jsonMentionKey]string
-	workKeys    map[[2]string]int
+	lineageIDs   []string
+	aliases      map[string][]EntityAlias
+	forgotten    map[string]bool
+	denials      map[[2]string]bool
+	scopedDenied map[[3]string]bool
+	erasedWork   map[string]bool
+	linkKeys     map[jsonLinkKey]string
+	mentionKeys  map[jsonMentionKey]string
+	workKeys     map[[2]string]int
 }
 
 func newJSONGraphSnapshot() *jsonGraphSnapshot {
@@ -119,10 +128,12 @@ func (s *jsonGraphSnapshot) copy() *jsonGraphSnapshot {
 	d.Assignments = maps.Clone(s.Assignments)
 	d.Decisions = maps.Clone(s.Decisions)
 	d.Denials = slices.Clone(s.Denials)
+	d.ScopedDenials = slices.Clone(s.ScopedDenials)
 	d.ErasureEdges = slices.Clone(s.ErasureEdges)
 	d.Work = slices.Clone(s.Work)
 	d.QuarantinedAssertions = slices.Clone(s.QuarantinedAssertions)
 	d.denials = maps.Clone(s.denials)
+	d.scopedDenied = maps.Clone(s.scopedDenied)
 	d.erasedWork = maps.Clone(s.erasedWork)
 	d.linkKeys = maps.Clone(s.linkKeys)
 	d.mentionKeys = maps.Clone(s.mentionKeys)
@@ -342,6 +353,11 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	current := g.current.Load()
+	durableChanged := g.durableWorkEnabled && current != nil && durableDataChanged(current, s)
+	if durableChanged {
+		enqueueDurableWork(s, time.Now())
+	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("encode JSON memory authority: %w", err)
@@ -376,6 +392,9 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot) error {
 	syncErr := syncAuthorityDirectory(filepath.Dir(g.path))
 	g.current.Store(checked)
 	g.projectionWake.Notify()
+	if durableChanged {
+		g.markdownWake.Notify()
+	}
 	if syncErr != nil {
 		return &JSONGraphDurabilityError{syncErr}
 	}

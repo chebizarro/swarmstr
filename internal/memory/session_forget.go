@@ -143,6 +143,21 @@ func WithSessionSourceWrite(store Store, session string, write func() error) err
 // WithRecordSourceWrite also fences a late Markdown writer after a record
 // forget, even when its source session has not been erased.
 func WithRecordSourceWrite(ctx context.Context, store Store, rec MemoryRecord, write func() error) error {
+	if h, ok := store.(*HybridIndex); ok && h.boundDurableMemory {
+		current, found, err := GetMemoryRecord(ctx, store, rec.ID)
+		if err != nil {
+			return err
+		}
+		if !found || current.DeletedAt != nil || current.SupersededBy != "" {
+			return ErrGraphNotFound
+		}
+		for _, root := range h.durableRoots {
+			if root.PartitionKey == current.PartitionKey {
+				return nil
+			}
+		}
+		return fmt.Errorf("no configured durable root for record partition: %w", ErrGraphForbidden)
+	}
 	return WithSessionSourceWrite(store, rec.Source.SessionID, func() error {
 		if authority := graphAuthority(store); authority != nil {
 			current, found, err := GetMemoryRecord(ctx, store, rec.ID)
@@ -476,6 +491,13 @@ func ForgetSession(ctx context.Context, store Store, req ForgetSessionRequest, p
 		}
 		entry = forgetEntry{ForgetReceipt: ForgetReceipt{ID: GenerateMemoryID(), SessionID: req.SessionID, AgentID: req.AgentID, Owner: req.Owner, StartedAt: time.Now().Unix()}}
 		entry.DurableRoots = managedForgetRoots(filepath.Dir(i.path), req.Workspaces, req.AgentID)
+		if h, ok := store.(*HybridIndex); ok {
+			for _, root := range h.durableRoots {
+				entry.DurableRoots = append(entry.DurableRoots, root.RootDir)
+			}
+			slices.Sort(entry.DurableRoots)
+			entry.DurableRoots = slices.Compact(entry.DurableRoots)
+		}
 		entry.Aliases = append(slices.Clone(req.Aliases), req.SessionID)
 		slices.Sort(entry.Aliases)
 		entry.Aliases = slices.Compact(entry.Aliases)

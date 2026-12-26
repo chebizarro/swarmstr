@@ -221,7 +221,8 @@ func (e *sqliteGraphExecutor) insertRecord(r MemoryRecord) error {
 		return ErrSessionForgotten
 	}
 	var denied bool
-	if err := e.row(`SELECT EXISTS(SELECT 1 FROM memory_graph_denials WHERE (kind='record' AND id=?) OR (kind='lineage' AND id=?))`, r.ID, r.LineageID).Scan(&denied); err != nil {
+	if err := e.row(`SELECT EXISTS(SELECT 1 FROM memory_graph_denials WHERE (kind='record' AND id=?1) OR (kind='lineage' AND id=?2)
+	UNION ALL SELECT 1 FROM memory_graph_scoped_denials WHERE partition_key=?3 AND ((kind='record' AND id=?1) OR (kind='lineage' AND id=?2) OR (kind='session' AND id=?4)))`, r.ID, r.LineageID, r.PartitionKey, r.Source.SessionID).Scan(&denied); err != nil {
 		return err
 	}
 	if denied {

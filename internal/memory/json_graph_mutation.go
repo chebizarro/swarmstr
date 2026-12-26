@@ -165,7 +165,7 @@ func (e *jsonGraphExecutor) putLink(v PutGraphLink) error {
 		}
 		return nil
 	}
-	if e.s.denials[[2]string{"assertion", l.LinkID}] {
+	if e.s.denials[[2]string{"assertion", l.LinkID}] || e.s.scopedDenied[[3]string{l.PartitionKey, "assertion", l.LinkID}] {
 		return ErrGraphNotFound
 	}
 	var before *GraphVisibility
@@ -383,10 +383,10 @@ func (e *jsonGraphExecutor) resolve(v ResolveGraphAssignments) error {
 func recordSecond(t time.Time) time.Time { return t.UTC().Truncate(time.Second) }
 
 func (e *jsonGraphExecutor) insertRecord(r MemoryRecord) error {
-	if e.s.forgotten[r.Source.SessionID] || e.s.denials[[2]string{"record", r.ID}] {
+	if e.s.forgotten[r.Source.SessionID] || e.s.denials[[2]string{"record", r.ID}] || e.s.scopedDenied[[3]string{r.PartitionKey, "session", r.Source.SessionID}] || e.s.scopedDenied[[3]string{r.PartitionKey, "record", r.ID}] {
 		return ErrSessionForgotten
 	}
-	if e.s.denials[[2]string{"lineage", r.LineageID}] {
+	if e.s.denials[[2]string{"lineage", r.LineageID}] || e.s.scopedDenied[[3]string{r.PartitionKey, "lineage", r.LineageID}] {
 		return ErrGraphNotFound
 	}
 	if _, ok := e.s.Records[r.ID]; ok {
@@ -402,7 +402,7 @@ func (e *jsonGraphExecutor) createRecord(r MemoryRecord) error {
 	if exists && old.PartitionKey != r.PartitionKey {
 		return ErrGraphNotFound
 	}
-	if e.s.forgotten[r.Source.SessionID] || e.s.denials[[2]string{"record", r.ID}] {
+	if e.s.forgotten[r.Source.SessionID] || e.s.denials[[2]string{"record", r.ID}] || e.s.scopedDenied[[3]string{r.PartitionKey, "session", r.Source.SessionID}] || e.s.scopedDenied[[3]string{r.PartitionKey, "record", r.ID}] {
 		return ErrSessionForgotten
 	}
 	r, err := graphRecordCreateTimes(r, old, exists, e.actor.Now)

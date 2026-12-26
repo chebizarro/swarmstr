@@ -16,6 +16,10 @@ func purgeDeniedGraphDependencies(ctx context.Context, tx *sql.Tx, now time.Time
 		`INSERT OR IGNORE INTO memory_graph_denials SELECT 'lineage',l.id,?1 FROM memory_lineages l JOIN forgotten_records f ON f.id=l.head_record_id`,
 		`INSERT OR IGNORE INTO memory_graph_denials SELECT 'assertion',v.link_id,?1 FROM memory_graph_link_revisions v JOIN memory_graph_evidence e ON e.object_kind='link' AND e.revision_id=v.revision_id JOIN forgotten_records f ON f.id=e.record_id`,
 		`INSERT OR IGNORE INTO memory_graph_denials SELECT 'assertion',link_id,?1 FROM memory_graph_links WHERE src_lineage_id IN (SELECT id FROM memory_graph_denials WHERE kind='lineage') OR dst_lineage_id IN (SELECT id FROM memory_graph_denials WHERE kind='lineage')`,
+		`INSERT OR IGNORE INTO memory_graph_scoped_denials SELECT r.partition_key,'record',r.id,?1 FROM memory_records r JOIN forgotten_records f ON f.id=r.id WHERE r.partition_key<>'' AND r.partition_key<>'mg1:["quarantine"]'`,
+		`INSERT OR IGNORE INTO memory_graph_scoped_denials SELECT r.partition_key,'session',f.session_id,?1 FROM memory_records r JOIN forgotten_sessions f ON f.session_id=r.source_session_id WHERE r.partition_key<>'' AND r.partition_key<>'mg1:["quarantine"]'`,
+		`INSERT OR IGNORE INTO memory_graph_scoped_denials SELECT l.partition_key,'lineage',l.id,?1 FROM memory_lineages l JOIN forgotten_records f ON f.id=l.head_record_id WHERE l.partition_key<>'mg1:["quarantine"]'`,
+		`INSERT OR IGNORE INTO memory_graph_scoped_denials SELECT l.partition_key,'assertion',l.link_id,?1 FROM memory_graph_links l JOIN memory_graph_denials d ON d.kind='assertion' AND d.id=l.link_id`,
 		`UPDATE memory_lineages SET head_record_id=NULL,retired_at=COALESCE(retired_at,?1),pinned=0,pinned_at=NULL,pinned_by=NULL WHERE head_record_id IN (SELECT id FROM forgotten_records)`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt, now.UnixMilli()); err != nil {

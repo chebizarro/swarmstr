@@ -45,10 +45,11 @@ const (
 
 // SQLiteBackend implements the Backend interface using SQLite with FTS5.
 type SQLiteBackend struct {
-	mu                sync.RWMutex
-	db                *sql.DB
-	path              string
-	maintenanceWakeup MaintenanceWakeup
+	boundDurableMemory bool // configured at daemon startup
+	mu                 sync.RWMutex
+	db                 *sql.DB
+	path               string
+	maintenanceWakeup  MaintenanceWakeup
 
 	// Cache for search results (similar to Index)
 	cache    map[string][]IndexedMemory

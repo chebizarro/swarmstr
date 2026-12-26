@@ -127,6 +127,9 @@ func (h *HybridIndex) finishRecordForgetWork(ctx context.Context, id string, ses
 		if err := purgeForgetProjection(ctx, h.backend, h.Index, []string{p.ID}, nil); err != nil {
 			return err
 		}
+		for _, root := range h.durableRoots {
+			p.Roots = append(p.Roots, root.RootDir)
+		}
 		if err := forgetRecordMarkdown(ctx, p); err != nil {
 			return err
 		}

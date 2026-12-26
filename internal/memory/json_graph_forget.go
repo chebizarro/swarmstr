@@ -171,6 +171,19 @@ func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 	if len(sessions) == 0 {
 		s.rememberLocalErasureEdges(ids)
 	}
+	remember := func(part, kind, id string) {
+		if !validGraphPartition(part) || part == QuarantinePartitionKey {
+			return
+		}
+		key := [3]string{part, kind, id}
+		if !s.scopedDenied[key] {
+			if s.scopedDenied == nil {
+				s.scopedDenied = map[[3]string]bool{}
+			}
+			s.scopedDenied[key] = true
+			s.ScopedDenials = append(s.ScopedDenials, scopedGraphDenial{part, jsonGraphDenial{kind, id, graphTime(e.actor.Now)}})
+		}
+	}
 	links := map[string]bool{}
 	keys := map[string]bool{}
 	for id := range sessions {
@@ -181,9 +194,16 @@ func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 		e.deny("record", id)
 		r, found := s.Records[id]
 		if found {
+			remember(r.PartitionKey, "record", id)
+			if sessions[r.Source.SessionID] {
+				for session := range sessions {
+					remember(r.PartitionKey, "session", session)
+				}
+			}
 			l := s.Lineages[r.LineageID]
 			if l.HeadRecordID == id {
 				e.deny("lineage", l.ID)
+				remember(l.PartitionKey, "lineage", l.ID)
 				keys[l.ID] = true
 				l.HeadRecordID = ""
 				l.RetiredAt = graphOptionalTime(&e.actor.Now)
@@ -260,6 +280,7 @@ func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 	for id, l := range s.Links {
 		if links[id] || s.denials[[2]string{"lineage", l.SrcLineageID}] || s.denials[[2]string{"lineage", l.DstLineageID}] {
 			e.deny("assertion", id)
+			remember(l.PartitionKey, "assertion", id)
 			keys[id] = true
 			delete(s.Links, id)
 		}

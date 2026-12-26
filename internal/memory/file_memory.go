@@ -226,7 +226,7 @@ func ScanFileMemoryTopics(workspaceDir string) (FileMemoryScanResult, error) {
 			}
 			return nil
 		}
-		if strings.EqualFold(name, FileMemoryEntrypointName) || strings.ToLower(filepath.Ext(name)) != ".md" {
+		if strings.EqualFold(name, FileMemoryEntrypointName) || strings.EqualFold(name, durableGraphFilename) || strings.ToLower(filepath.Ext(name)) != ".md" {
 			return nil
 		}
 		if !isContainedWithin(workspaceRoot, path) {

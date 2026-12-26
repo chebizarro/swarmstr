@@ -1119,6 +1119,8 @@ type HybridIndex struct {
 	legacyAuthorityLock io.Closer
 	mirrorMu            sync.Mutex // publish authoritative mutations to the lexical mirror in commit order
 	readOnly            bool
+	boundDurableMemory  bool // configured before daemon workers start
+	durableRoots        []DurableRootBinding
 	unavailableReason   string
 	semOnce             sync.Once
 	semCh               chan struct{}

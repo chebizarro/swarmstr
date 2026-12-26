@@ -15,10 +15,15 @@ type MaintenanceWakeup struct {
 	once       sync.Once
 	ch         chan struct{}
 	projection chan struct{} // independent consumer of the same commit signal
+	markdown   chan struct{}
 }
 
 func (w *MaintenanceWakeup) channel() chan struct{} {
-	w.once.Do(func() { w.ch = make(chan struct{}, 1); w.projection = make(chan struct{}, 1) })
+	w.once.Do(func() {
+		w.ch = make(chan struct{}, 1)
+		w.projection = make(chan struct{}, 1)
+		w.markdown = make(chan struct{}, 1)
+	})
 	return w.ch
 }
 
@@ -34,6 +39,10 @@ func (w *MaintenanceWakeup) Notify() {
 
 func (w *MaintenanceWakeup) notifyProjection() {
 	w.channel()
+	select {
+	case w.markdown <- struct{}{}:
+	default:
+	}
 	select {
 	case w.projection <- struct{}{}:
 	default:

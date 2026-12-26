@@ -83,7 +83,7 @@ func normalizeMemoryNostrNamespace(ns string) string {
 }
 
 func IsDurableMemorySyncEligible(rec MemoryRecord) bool {
-	if rec.PartitionKey == QuarantinePartitionKey {
+	if rec.PartitionKey == QuarantinePartitionKey || rec.OriginClass == MemoryOriginDurableImport || memoryMetadataBool(rec.Metadata, "durable_import") {
 		return false
 	}
 	if rec.DeletedAt != nil || strings.TrimSpace(rec.SupersededBy) != "" {
