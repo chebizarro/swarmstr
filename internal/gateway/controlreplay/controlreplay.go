@@ -24,7 +24,7 @@ func MethodPolicy(method string) Policy {
 		// This ledger performs owner-bound replay after current ACL checks.
 		// A transport replay cache would bypass those checks.
 		return None
-	case "memory.get", "memory.list", "memory.put", "memory.graph.get", "memory.link.put", "memory.link.remove", "memory.entity.resolve":
+	case "memory.get", "memory.list", "memory.put", "memory.graph.get", "memory.link.put", "memory.link.remove", "memory.entity.resolve", "memory.enrichment.retry":
 		// Private projections and expected-head edits always recheck access.
 		return None
 	case "board.get", "board.data.read":

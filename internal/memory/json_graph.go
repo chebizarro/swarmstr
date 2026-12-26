@@ -41,6 +41,8 @@ type JSONGraph struct {
 	current            atomic.Pointer[jsonGraphSnapshot]
 	projectionWake     MaintenanceWakeup
 	markdownWake       MaintenanceWakeup
+	enrichmentWake     MaintenanceWakeup
+	enrichmentEnabled  bool
 	durableWorkEnabled bool                       // guarded by writer
 	replace            func(string, string) error // seam for faults at the commit boundary
 	projectionIOMu     sync.Mutex                 // serializes projection upserts against hard erasure
@@ -375,6 +377,9 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot, receipts .
 	if durableChanged {
 		enqueueDurableWork(s, time.Now())
 	}
+	if g.enrichmentEnabled && current != nil {
+		enqueueJSONEnrichment(current, s)
+	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("encode JSON memory authority: %w", err)
@@ -414,6 +419,9 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot, receipts .
 	g.current.Store(checked)
 	g.writer.afterCommit(publish)
 	g.projectionWake.Notify()
+	if g.enrichmentEnabled {
+		g.enrichmentWake.Notify()
+	}
 	if durableChanged {
 		g.markdownWake.Notify()
 	}

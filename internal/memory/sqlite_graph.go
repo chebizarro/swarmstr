@@ -44,13 +44,30 @@ func (b *SQLiteBackend) GraphStatus(ctx context.Context) (GraphStatus, error) {
 	if version != sqliteSchemaVersion {
 		return GraphStatus{Authority: "unavailable", Reason: "migration_incomplete", SchemaVersion: version, MigrationState: "incomplete"}, nil
 	}
-	status := GraphStatus{Authority: "sqlite", Ready: true, SchemaVersion: version, MigrationState: "complete", SyncHealth: "not_implemented", EnrichmentHealth: "not_implemented"}
+	status := GraphStatus{Authority: "sqlite", Ready: true, SchemaVersion: version, MigrationState: "complete", SyncHealth: "not_implemented", EnrichmentHealth: "idle"}
 	status.MemoryGraphDiagnostics, err = b.inspectMemoryGraph(ctx)
 	if err != nil {
 		return GraphStatus{}, err
 	}
 	err = b.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memory_graph_work WHERE kind='projection'`).Scan(&status.ProjectionLag)
-	return status, err
+	if err != nil {
+		return status, err
+	}
+	rows, err := b.db.QueryContext(ctx, `SELECT COALESCE(last_error,'invalid_output'),COUNT(*) FROM memory_graph_work
+ WHERE kind='enrichment' AND json_extract(payload_json,'$.status')='invalid' GROUP BY last_error`)
+	if err != nil {
+		return status, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var reason string
+		var count int
+		if err = rows.Scan(&reason, &count); err != nil {
+			return status, err
+		}
+		addEnrichmentInvalid(&status, reason, count)
+	}
+	return status, rows.Err()
 }
 
 func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation, actor GraphActor) (GraphReceipt, error) {
@@ -571,5 +588,6 @@ func (e *sqliteGraphExecutor) commit() error {
 		return err
 	}
 	e.backend.mu.afterCommit(publish)
+	e.backend.maintenanceWakeup.notifyEnrichment()
 	return nil
 }

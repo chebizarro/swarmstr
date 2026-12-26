@@ -62,6 +62,7 @@ public enum DesktopContract {
         case feature_mcp_oauth = "mcp-oauth"
         case feature_mcp_read = "mcp-read"
         case feature_memory_browse = "memory-browse"
+        case feature_memory_enrichment_retry = "memory-enrichment-retry"
         case feature_memory_entity_resolve = "memory-entity-resolve"
         case feature_memory_forget = "memory-forget"
         case feature_memory_graph = "memory-graph"
@@ -223,6 +224,7 @@ public enum DesktopContract {
         case method_mcp_reconnect = "mcp.reconnect"
         case method_mcp_remove = "mcp.remove"
         case method_mcp_test = "mcp.test"
+        case method_memory_enrichment_retry = "memory.enrichment.retry"
         case method_memory_entity_resolve = "memory.entity.resolve"
         case method_memory_forget = "memory.forget"
         case method_memory_get = "memory.get"
@@ -495,6 +497,7 @@ public enum DesktopContract {
         .method_mcp_reconnect: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_remove: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_mcp_test: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_memory_enrichment_retry: .init(registration: "core", scope: "operator.admin", requestDef: "MemoryEnrichmentRetryParams", resultDef: "MemoryEnrichmentRetryResult", paramsRequired: true),
         .method_memory_entity_resolve: .init(registration: "core", scope: "operator.admin", requestDef: "MemoryEntityResolveParams", resultDef: "MemoryEntityResolveResult", paramsRequired: true),
         .method_memory_forget: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_memory_get: .init(registration: "core", scope: "operator.read", requestDef: "MemoryGetParams", resultDef: "MemoryGetResult", paramsRequired: true),
@@ -697,6 +700,8 @@ public enum DesktopContract {
         "MemoryChanged": "{\"type\":\"object\",\"additionalProperties\":false}",
         "MemoryEdgeProvenance": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"operator\",\"agent\",\"lineage\",\"reflection\",\"promotion\",\"curation\",\"model\",\"legacy\"]},\"actor\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"model\":{\"type\":\"string\"},\"evidence\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"maxItems\":32,\"uniqueItems\":true},\"evidence_count\":{\"type\":\"integer\",\"minimum\":0},\"evidence_truncated\":{\"type\":\"boolean\"}},\"required\":[\"kind\",\"actor\",\"evidence\",\"evidence_count\",\"evidence_truncated\"]}",
         "MemoryEditorReference": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"const\":\"metiq\"},\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"^[a-f0-9]{64}$\"}},\"required\":[\"providerId\",\"id\",\"revision\"]}",
+        "MemoryEnrichmentRetryParams": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"versionId\":{\"type\":\"string\",\"pattern\":\"^\\\\S(?:[^\\\\r\\\\n\\u2028\\u2029]*\\\\S)?$\",\"maxLength\":256},\"agentId\":{\"type\":\"string\",\"pattern\":\"^\\\\S(?:[^\\\\r\\\\n\\u2028\\u2029]*\\\\S)?$\",\"maxLength\":256}},\"required\":[\"versionId\"]}",
+        "MemoryEnrichmentRetryResult": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"requeued\":{\"type\":\"boolean\"}},\"required\":[\"requeued\"]}",
         "MemoryEntityResolveParams": "{\"oneOf\":[{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"merge\"},\"assignments\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryAssignmentSelector\"},\"minItems\":1,\"maxItems\":200},\"targetEntityId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"operation\",\"assignments\",\"targetEntityId\"]},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"split\"},\"assignments\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryAssignmentSelector\"},\"minItems\":1,\"maxItems\":200}},\"required\":[\"operation\",\"assignments\"]},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"undo\"},\"decisionId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"operation\",\"decisionId\"]}]}",
         "MemoryEntityResolveResult": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"decisionId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"changed\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"entityId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"decisionId\",\"changed\"]}",
         "MemoryGetParams": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"reference\":{\"$ref\":\"#/$defs/MemoryGetReference\"},\"from\":{\"type\":\"integer\",\"minimum\":1},\"lines\":{\"type\":\"integer\",\"minimum\":1},\"history\":{\"type\":\"boolean\"}},\"required\":[\"reference\"]}",
@@ -884,6 +889,9 @@ public enum DesktopContract {
             platformExceptions: [:]),
         .feature_memory_browse: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_memory_list, ], events: [], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
+        .feature_memory_enrichment_retry: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_memory_enrichment_retry, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
         .feature_memory_entity_resolve: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_memory_entity_resolve, ], events: [], allScopes: ["operator.admin", ],

@@ -16,6 +16,7 @@ type MaintenanceWakeup struct {
 	ch         chan struct{}
 	projection chan struct{} // independent consumer of the same commit signal
 	markdown   chan struct{}
+	enrichment chan struct{}
 }
 
 func (w *MaintenanceWakeup) channel() chan struct{} {
@@ -23,6 +24,7 @@ func (w *MaintenanceWakeup) channel() chan struct{} {
 		w.ch = make(chan struct{}, 1)
 		w.projection = make(chan struct{}, 1)
 		w.markdown = make(chan struct{}, 1)
+		w.enrichment = make(chan struct{}, 1)
 	})
 	return w.ch
 }
@@ -37,8 +39,16 @@ func (w *MaintenanceWakeup) Notify() {
 	w.notifyProjection()
 }
 
-func (w *MaintenanceWakeup) notifyProjection() {
+func (w *MaintenanceWakeup) notifyEnrichment() {
 	w.channel()
+	select {
+	case w.enrichment <- struct{}{}:
+	default:
+	}
+}
+
+func (w *MaintenanceWakeup) notifyProjection() {
+	w.notifyEnrichment()
 	select {
 	case w.markdown <- struct{}{}:
 	default:

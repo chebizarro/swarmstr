@@ -32,6 +32,7 @@ const (
 	MethodMemoryGraphGet         = "memory.graph.get"
 	MethodMemoryLinkPut          = "memory.link.put"
 	MethodMemoryLinkRemove       = "memory.link.remove"
+	MethodMemoryEnrichmentRetry  = "memory.enrichment.retry"
 	MethodMemoryEntityResolve    = "memory.entity.resolve"
 	MethodMemoryGet              = "memory.get"
 	MethodMemoryStatus           = "memory.status"

@@ -84,6 +84,18 @@
       "properties": {"mentionId": {"type": "string", "pattern": "\\S"}, "expectedRevision": {"type": "string", "pattern": "\\S"}},
       "required": ["mentionId", "expectedRevision"]
     },
+    "MemoryEnrichmentRetryParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"versionId": {"type": "string", "pattern": "^\\S(?:[^\\r\\n\u2028\u2029]*\\S)?$", "maxLength": 256}, "agentId": {"type": "string", "pattern": "^\\S(?:[^\\r\\n\u2028\u2029]*\\S)?$", "maxLength": 256}},
+      "required": ["versionId"]
+    },
+    "MemoryEnrichmentRetryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"requeued": {"type": "boolean"}},
+      "required": ["requeued"]
+    },
     "MemoryEntityResolveParams": {
       "oneOf": [{"type": "object", "additionalProperties": false, "properties": {"agentId": {"type": "string", "pattern": "\\S"}, "operation": {"const": "merge"}, "assignments": {"type": "array", "items": {"$ref": "#/$defs/MemoryAssignmentSelector"}, "minItems": 1, "maxItems": 200}, "targetEntityId": {"type": "string", "pattern": "\\S"}}, "required": ["operation", "assignments", "targetEntityId"]}, {"type": "object", "additionalProperties": false, "properties": {"agentId": {"type": "string", "pattern": "\\S"}, "operation": {"const": "split"}, "assignments": {"type": "array", "items": {"$ref": "#/$defs/MemoryAssignmentSelector"}, "minItems": 1, "maxItems": 200}}, "required": ["operation", "assignments"]}, {"type": "object", "additionalProperties": false, "properties": {"agentId": {"type": "string", "pattern": "\\S"}, "operation": {"const": "undo"}, "decisionId": {"type": "string", "pattern": "\\S"}}, "required": ["operation", "decisionId"]}]
     },
@@ -3461,6 +3473,10 @@
         {
           "if": {"properties": {"method": {"const": "memory.link.remove"}}},
           "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryLinkRemoveParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.enrichment.retry"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryEnrichmentRetryParams"}}}
         },
         {
           "if": {"properties": {"method": {"const": "memory.entity.resolve"}}},

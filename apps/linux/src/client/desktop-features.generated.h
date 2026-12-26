@@ -106,6 +106,7 @@
 #define METIQ_DESKTOP_METHOD_mcp_reconnect "mcp.reconnect"
 #define METIQ_DESKTOP_METHOD_mcp_remove "mcp.remove"
 #define METIQ_DESKTOP_METHOD_mcp_test "mcp.test"
+#define METIQ_DESKTOP_METHOD_memory_enrichment_retry "memory.enrichment.retry"
 #define METIQ_DESKTOP_METHOD_memory_entity_resolve "memory.entity.resolve"
 #define METIQ_DESKTOP_METHOD_memory_forget "memory.forget"
 #define METIQ_DESKTOP_METHOD_memory_get "memory.get"
@@ -311,6 +312,7 @@
 #define METIQ_DESKTOP_FEATURE_mcp_oauth "mcp-oauth"
 #define METIQ_DESKTOP_FEATURE_mcp_read "mcp-read"
 #define METIQ_DESKTOP_FEATURE_memory_browse "memory-browse"
+#define METIQ_DESKTOP_FEATURE_memory_enrichment_retry "memory-enrichment-retry"
 #define METIQ_DESKTOP_FEATURE_memory_entity_resolve "memory-entity-resolve"
 #define METIQ_DESKTOP_FEATURE_memory_forget "memory-forget"
 #define METIQ_DESKTOP_FEATURE_memory_graph "memory-graph"
@@ -506,6 +508,7 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_mcp_reconnect, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_remove, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_test, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_enrichment_retry, "core", "operator.admin", "MemoryEnrichmentRetryParams", "MemoryEnrichmentRetryResult", true },
     { METIQ_DESKTOP_METHOD_memory_entity_resolve, "core", "operator.admin", "MemoryEntityResolveParams", "MemoryEntityResolveResult", true },
     { METIQ_DESKTOP_METHOD_memory_forget, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_memory_get, "core", "operator.read", "MemoryGetParams", "MemoryGetResult", true },
@@ -710,6 +713,8 @@ static const MetiqDesktopSchemaDef metiq_desktop_schema_defs[] = {
     { "MemoryChanged", "{\"type\":\"object\",\"additionalProperties\":false}" },
     { "MemoryEdgeProvenance", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"operator\",\"agent\",\"lineage\",\"reflection\",\"promotion\",\"curation\",\"model\",\"legacy\"]},\"actor\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"model\":{\"type\":\"string\"},\"evidence\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"maxItems\":32,\"uniqueItems\":true},\"evidence_count\":{\"type\":\"integer\",\"minimum\":0},\"evidence_truncated\":{\"type\":\"boolean\"}},\"required\":[\"kind\",\"actor\",\"evidence\",\"evidence_count\",\"evidence_truncated\"]}" },
     { "MemoryEditorReference", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"const\":\"metiq\"},\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"^[a-f0-9]{64}$\"}},\"required\":[\"providerId\",\"id\",\"revision\"]}" },
+    { "MemoryEnrichmentRetryParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"versionId\":{\"type\":\"string\",\"pattern\":\"^\\\\S(?:[^\\\\r\\\\n\\u2028\\u2029]*\\\\S)?$\",\"maxLength\":256},\"agentId\":{\"type\":\"string\",\"pattern\":\"^\\\\S(?:[^\\\\r\\\\n\\u2028\\u2029]*\\\\S)?$\",\"maxLength\":256}},\"required\":[\"versionId\"]}" },
+    { "MemoryEnrichmentRetryResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"requeued\":{\"type\":\"boolean\"}},\"required\":[\"requeued\"]}" },
     { "MemoryEntityResolveParams", "{\"oneOf\":[{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"merge\"},\"assignments\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryAssignmentSelector\"},\"minItems\":1,\"maxItems\":200},\"targetEntityId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"operation\",\"assignments\",\"targetEntityId\"]},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"split\"},\"assignments\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryAssignmentSelector\"},\"minItems\":1,\"maxItems\":200}},\"required\":[\"operation\",\"assignments\"]},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"undo\"},\"decisionId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"operation\",\"decisionId\"]}]}" },
     { "MemoryEntityResolveResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"decisionId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"changed\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"entityId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"decisionId\",\"changed\"]}" },
     { "MemoryGetParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"reference\":{\"$ref\":\"#/$defs/MemoryGetReference\"},\"from\":{\"type\":\"integer\",\"minimum\":1},\"lines\":{\"type\":\"integer\",\"minimum\":1},\"history\":{\"type\":\"boolean\"}},\"required\":[\"reference\"]}" },
@@ -990,6 +995,11 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_METHOD_memory_list, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_enrichment_retry, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_memory_enrichment_retry, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.admin", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_memory_entity_resolve, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_memory_entity_resolve, NULL },

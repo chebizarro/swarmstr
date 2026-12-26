@@ -170,6 +170,9 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 	case methods.MethodMemoryGraphGet:
 		out, err := h.handleMemoryGraph(ctx, in)
 		return out, true, err
+	case methods.MethodMemoryEnrichmentRetry:
+		out, err := h.handleMemoryEnrichmentRetry(ctx, in)
+		return out, true, err
 	case methods.MethodMemoryLinkPut, methods.MethodMemoryLinkRemove, methods.MethodMemoryEntityResolve:
 		out, err := h.handleMemoryGraphMutation(ctx, in, method)
 		return out, true, err

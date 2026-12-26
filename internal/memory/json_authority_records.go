@@ -336,10 +336,16 @@ func (g *JSONGraph) jsonGraphStatus(ctx context.Context) (GraphStatus, error) {
 	if s == nil {
 		return GraphStatus{Authority: "unavailable", Reason: "closed"}, nil
 	}
-	status := GraphStatus{Authority: "json", Ready: true, SchemaVersion: s.SchemaVersion, MigrationState: "complete", SyncHealth: "not_implemented", EnrichmentHealth: "not_implemented"}
+	status := GraphStatus{Authority: "json", Ready: true, SchemaVersion: s.SchemaVersion, MigrationState: "complete", SyncHealth: "not_implemented", EnrichmentHealth: "idle"}
 	for _, w := range s.Work {
 		if w.Kind == GraphWorkProjection {
 			status.ProjectionLag++
+		}
+		if w.Kind == GraphWorkEnrichment {
+			j, err := decodeEnrichmentJob(w)
+			if err == nil && j.Status == enrichInvalid {
+				addEnrichmentInvalid(&status, w.LastError, 1)
+			}
 		}
 	}
 	d, err := s.graphDiagnostics(ctx)
