@@ -74,6 +74,7 @@ internal static class DesktopContract
         internal const string Feature_mcp_read = "mcp-read";
         internal const string Feature_memory_browse = "memory-browse";
         internal const string Feature_memory_forget = "memory-forget";
+        internal const string Feature_memory_live_refresh = "memory-live-refresh";
         internal const string Feature_memory_search = "memory-search";
         internal const string Feature_memory_standing_intents = "memory-standing-intents";
         internal const string Feature_memory_write = "memory-write";
@@ -366,6 +367,7 @@ internal static class DesktopContract
         internal const string Event_health = "health";
         internal const string Event_mcp_app_viewCreated = "mcp.app.viewCreated";
         internal const string Event_mcp_lifecycle = "mcp.lifecycle";
+        internal const string Event_memory_changed = "memory.changed";
         internal const string Event_node_pair_requested = "node.pair.requested";
         internal const string Event_node_pair_resolved = "node.pair.resolved";
         internal const string Event_node_presence = "node.presence";
@@ -626,6 +628,7 @@ internal static class DesktopContract
         [Event.Event_health] = new("core", null),
         [Event.Event_mcp_app_viewCreated] = new("core", null),
         [Event.Event_mcp_lifecycle] = new("core", null),
+        [Event.Event_memory_changed] = new("core", "MemoryChanged"),
         [Event.Event_node_pair_requested] = new("core", null),
         [Event.Event_node_pair_resolved] = new("core", null),
         [Event.Event_node_presence] = new("core", null),
@@ -688,6 +691,7 @@ internal static class DesktopContract
         ["EventsSubscribe"] = "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
         ["EventsUnsubscribe"] = "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
         ["HistoryResult"] = "{\"type\":\"object\",\"properties\":{\"kind\":{\"enum\":[\"full\",\"delta\"]},\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"cachePolicy\":{\"$ref\":\"#/$defs/ChatCachePolicy\"},\"messages\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"}}}},\"entries\":{\"type\":\"array\",\"items\":{}},\"deltaCursor\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"olderCursor\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":96},\"stateRevision\":{\"type\":\"object\",\"properties\":{}},\"pendingInputs\":{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{}}},\"required\":[\"items\"]},\"inFlightRun\":{\"type\":[\"object\",\"null\"]},\"activity\":{\"type\":\"array\",\"items\":{}}},\"required\":[\"kind\",\"messages\",\"deltaCursor\"]}",
+        ["MemoryChanged"] = "{\"type\":\"object\",\"additionalProperties\":false}",
         ["MemoryEditorReference"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"const\":\"metiq\"},\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"^[a-f0-9]{64}$\"}},\"required\":[\"providerId\",\"id\",\"revision\"]}",
         ["MemoryGetParams"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"reference\":{\"$ref\":\"#/$defs/MemoryGetReference\"},\"from\":{\"type\":\"integer\",\"minimum\":1},\"lines\":{\"type\":\"integer\",\"minimum\":1},\"history\":{\"type\":\"boolean\"}},\"required\":[\"reference\"]}",
         ["MemoryGetReference"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"fragment\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"providerId\",\"id\"]}",
@@ -870,6 +874,9 @@ internal static class DesktopContract
             NoExceptions),
         [Feature.Feature_memory_forget] = new(Route.Route_library, "operator", "online", "unqualified", null,
             List(Method.Method_memory_forget), List(), List("operator.admin"),
+            NoExceptions),
+        [Feature.Feature_memory_live_refresh] = new(Route.Route_library, "operator", "online", "unqualified", null,
+            List(Method.Method_events_subscribe, Method.Method_memory_list), List(Event.Event_memory_changed), List("operator.read"),
             NoExceptions),
         [Feature.Feature_memory_search] = new(Route.Route_library, "operator", "online", "unqualified", null,
             List(Method.Method_memory_get, Method.Method_memory_search, Method.Method_memory_status), List(), List("operator.read"),

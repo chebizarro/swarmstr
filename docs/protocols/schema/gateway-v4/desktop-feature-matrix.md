@@ -55,6 +55,7 @@ must all be present, and server authorization always wins.
 | capabilities | mcp-read | mcp.authStatus, mcp.get, mcp.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: loopback MCP fixture inventory, details and authorization status. |
 | library | memory-browse | memory.list |  | operator: operator.read | online | unqualified | **blocked** | Authority-gated. Use features.memoryHistory to discover the recent view on daemons that also advertise memory.list. |
 | library | memory-forget | memory.forget |  | operator: operator.admin | online | unqualified | **blocked** |  |
+| library | memory-live-refresh | events.subscribe, memory.list | memory.changed | operator: operator.read | online | unqualified | **blocked** | Requires advertised authority and private-memory admission. The value-free event invalidates a read; reconnect and reread rather than replaying events. |
 | library | memory-search | memory.get, memory.search, memory.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | library | memory-standing-intents | memory.intents.arm, memory.intents.cancel |  | operator: operator.write | online | unqualified | **blocked** |  |
 | library | memory-write | memory.put |  | operator: operator.admin | online | unqualified | **blocked** | Authority-gated. Daemons with features.memoryHistory return RecordDetail; the W9.5 fields remain unchanged. |

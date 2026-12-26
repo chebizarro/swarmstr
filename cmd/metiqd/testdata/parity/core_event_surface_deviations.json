@@ -1,6 +1,7 @@
 {
   "accepted_missing_events": [],
   "accepted_additional_events": [
+    "memory.changed",
     "agent.status",
     "agent.thinking",
     "channel.message",

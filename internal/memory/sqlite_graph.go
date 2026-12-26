@@ -66,7 +66,7 @@ func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation,
 	if err := e.apply(change, queue); err != nil {
 		return GraphReceipt{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := e.commit(); err != nil {
 		return GraphReceipt{}, err
 	}
 	if len(e.receipt.Changed) != 0 {
@@ -79,11 +79,12 @@ func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation,
 // The caller owns the transaction and store lock. MG1.3 can compose graph
 // writes with canonical record/FTS changes without opening another transaction.
 type sqliteGraphExecutor struct {
-	backend *SQLiteBackend
-	ctx     context.Context
-	tx      *sql.Tx
-	actor   GraphActor
-	receipt GraphReceipt
+	backend   *SQLiteBackend
+	ctx       context.Context
+	tx        *sql.Tx
+	actor     GraphActor
+	receipt   GraphReceipt
+	witnesses []graphAdmission
 }
 
 func (e *sqliteGraphExecutor) apply(change GraphChange, queue []GraphWork) error {
@@ -160,6 +161,16 @@ func graphMissing(err error) error {
 }
 func (e *sqliteGraphExecutor) changed(kind, id string, before, after *GraphVisibility) {
 	e.receipt.Changed = append(e.receipt.Changed, GraphObjectChange{kind, id, before, after})
+	if e.backend != nil && e.backend.graphCommits.enabled() {
+		if kind == "link" {
+			var denied bool
+			if err := e.row("SELECT EXISTS(SELECT 1 FROM memory_graph_denials WHERE kind='assertion' AND id=?)", id).Scan(&denied); err != nil || denied {
+				return
+			}
+		}
+		e.witnesses = captureAdmission(e.witnesses, kind, before, e.admissionLookup)
+		e.witnesses = captureAdmission(e.witnesses, kind, after, e.admissionLookup)
+	}
 }
 func (e *sqliteGraphExecutor) visibility(recordIDs ...string) *GraphVisibility {
 	return &GraphVisibility{PartitionKey: e.actor.PartitionKey, RecordIDs: recordIDs}
@@ -281,6 +292,8 @@ const selectGraphLinkRevision = `SELECT revision_id,link_id,coalesce(previous_re
 func (e *sqliteGraphExecutor) linkVisibility(l MemoryLink, r MemoryLinkRevision) *GraphVisibility {
 	v := e.visibility()
 	v.State = r.State
+	v.PartitionKey = l.PartitionKey
+	v.validFrom, v.validUntil = r.ValidFrom, r.ValidUntil
 	v.LineageIDs = []string{l.SrcLineageID, l.DstLineageID}
 	for _, ev := range r.Provenance.Evidence {
 		v.RecordIDs = append(v.RecordIDs, ev.RecordID)
@@ -511,4 +524,31 @@ func (b *SQLiteBackend) rememberSyncPublication(ctx context.Context, p syncPubli
 		return syncPublication{}, errors.New("conflicting immutable memory operation")
 	}
 	return stored, nil
+}
+
+func (e *sqliteGraphExecutor) admissionLookup(id string, lineage bool) (MemoryRecord, bool) {
+	if lineage {
+		if err := e.row("SELECT head_record_id FROM memory_lineages WHERE id=? AND retired_at IS NULL", id).Scan(&id); err != nil {
+			return MemoryRecord{}, false
+		}
+	}
+	r, ok, err := e.backend.readMemoryRecordWhere(e.ctx, e.tx, id, " AND NOT "+memoryRecordForgottenHistorySQL)
+	if err != nil || !ok {
+		return MemoryRecord{}, false
+	}
+	var current string
+	if err := e.row("SELECT head_record_id FROM memory_lineages WHERE id=? AND retired_at IS NULL", r.LineageID).Scan(&current); err != nil || current != r.ID {
+		return MemoryRecord{}, false
+	}
+	blocked, err := sqliteMemoryBlocked(e.tx, r.Source.SessionID, r.ID)
+	return r, err == nil && !blocked
+}
+
+func (e *sqliteGraphExecutor) commit() error {
+	publish := e.backend.graphCommits.stamp(e.witnesses)
+	if err := e.tx.Commit(); err != nil {
+		return err
+	}
+	publish()
+	return nil
 }

@@ -107,7 +107,7 @@ func (e *jsonGraphExecutor) visibility(ids ...string) *GraphVisibility {
 	return &GraphVisibility{PartitionKey: e.actor.PartitionKey, RecordIDs: ids}
 }
 func recordGraphVisibility(r MemoryRecord) *GraphVisibility {
-	return &GraphVisibility{PartitionKey: r.PartitionKey, LineageIDs: []string{r.LineageID}, RecordIDs: []string{r.ID}}
+	return &GraphVisibility{record: admissionFacts(r), PartitionKey: r.PartitionKey, LineageIDs: []string{r.LineageID}, RecordIDs: []string{r.ID}}
 }
 func (e *jsonGraphExecutor) record(id string, current bool) (MemoryRecord, error) {
 	r, ok := e.s.readRecord(id)
@@ -136,6 +136,8 @@ func (e *jsonGraphExecutor) evidence(p GraphProvenance, kind, id string, sourceI
 func (e *jsonGraphExecutor) linkVisibility(l MemoryLink, r MemoryLinkRevision) *GraphVisibility {
 	v := e.visibility()
 	v.State = r.State
+	v.PartitionKey = l.PartitionKey
+	v.validFrom, v.validUntil = r.ValidFrom, r.ValidUntil
 	v.LineageIDs = []string{l.SrcLineageID, l.DstLineageID}
 	for _, ev := range r.Provenance.Evidence {
 		v.RecordIDs = append(v.RecordIDs, ev.RecordID)
@@ -322,13 +324,13 @@ func (e *jsonGraphExecutor) putAssignment(v MentionAssignment, inDecision bool) 
 		before = e.visibility(m.RecordID)
 	}
 	e.changed("assignment", m.ID, before, e.visibility(m.RecordID))
-	if prior.EntityID != v.EntityID {
-		if prior.EntityID != "" {
-			e.changed("entity", prior.EntityID, e.visibility(m.RecordID), nil)
-		}
-		if v.EntityID != "" {
-			e.changed("entity", v.EntityID, nil, e.visibility(m.RecordID))
-		}
+	if prior.EntityID != "" {
+		entity := e.s.Entities[prior.EntityID]
+		e.changed("entity", prior.EntityID, entityAdmissionVisibility(entity.PartitionKey, m, prior, entity.Provenance), nil)
+	}
+	if v.EntityID != "" {
+		entity := e.s.Entities[v.EntityID]
+		e.changed("entity", v.EntityID, nil, entityAdmissionVisibility(entity.PartitionKey, m, v, entity.Provenance))
 	}
 	return nil
 }

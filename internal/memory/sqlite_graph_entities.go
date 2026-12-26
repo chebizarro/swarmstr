@@ -193,15 +193,22 @@ func (e *sqliteGraphExecutor) putAssignment(v MentionAssignment, inDecision bool
 		before = e.visibility(m.RecordID)
 	}
 	e.changed("assignment", m.ID, before, e.visibility(m.RecordID))
-	if old.EntityID != v.EntityID {
-		if old.EntityID != "" {
-			e.changed("entity", old.EntityID, e.visibility(m.RecordID), nil)
-		}
-		if v.EntityID != "" {
-			e.changed("entity", v.EntityID, nil, e.visibility(m.RecordID))
-		}
+	if old.EntityID != "" {
+		e.changed("entity", old.EntityID, e.entityAdmissionVisibility(m, old), nil)
+	}
+	if v.EntityID != "" {
+		e.changed("entity", v.EntityID, nil, e.entityAdmissionVisibility(m, v))
 	}
 	return nil
+}
+
+func (e *sqliteGraphExecutor) entityAdmissionVisibility(m MemoryMention, a MentionAssignment) *GraphVisibility {
+	var partition, body string
+	var provenance GraphProvenance
+	if err := e.row(`SELECT partition_key,provenance_json FROM memory_graph_entities WHERE id=?`, a.EntityID).Scan(&partition, &body); err != nil || json.Unmarshal([]byte(body), &provenance) != nil {
+		return nil
+	}
+	return entityAdmissionVisibility(partition, m, a, provenance)
 }
 
 func (e *sqliteGraphExecutor) putMentions(v PutGraphMentions) error {

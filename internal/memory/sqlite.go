@@ -45,6 +45,7 @@ const (
 
 // SQLiteBackend implements the Backend interface using SQLite with FTS5.
 type SQLiteBackend struct {
+	graphCommits       graphCommitSink
 	boundDurableMemory bool // configured at daemon startup
 	mu                 sync.RWMutex
 	db                 *sql.DB
@@ -529,7 +530,7 @@ func (b *SQLiteBackend) addBoundMemoryDocWithPin(ctx context.Context, doc state.
 	if err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := e.commit(); err != nil {
 		return err
 	}
 	if changed || len(e.receipt.Changed) != 0 {

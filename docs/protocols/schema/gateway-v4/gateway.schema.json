@@ -2223,6 +2223,7 @@
       "type": "object",
       "additionalProperties": false
     },
+    "MemoryChanged": {"type": "object", "additionalProperties": false},
     "Event": {
       "type": "object",
       "properties": {
@@ -2263,6 +2264,10 @@
         "event"
       ],
       "allOf": [
+        {
+          "if": {"properties": {"event": {"const": "memory.changed"}}},
+          "then": {"required": ["payload"], "properties": {"payload": {"$ref": "#/$defs/MemoryChanged"}}}
+        },
         {
           "if": {"properties": {"event": {"const": "canvas.deleted"}}},
           "then": {"required": ["payload"], "properties": {"payload": {"$ref": "#/$defs/CanvasDeleted"}}}

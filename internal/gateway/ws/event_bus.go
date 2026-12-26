@@ -37,6 +37,8 @@ const (
 	EventSessionPlacement = "session.placement"
 	// EventSessionsChanged invalidates session catalogs, including group changes.
 	EventSessionsChanged = "sessions.changed"
+	// EventMemoryChanged asks an admitted subscriber to reread memory.
+	EventMemoryChanged = "memory.changed"
 	// EventChannelsStatusChanged invalidates the channels.status projection.
 	EventChannelsStatusChanged = "channels.status.changed"
 	// EventSessionSharing reports session visibility and membership transitions.
@@ -191,6 +193,7 @@ var AllPushEvents = []string{
 	EventChatMessage,
 	EventSessionPlacement,
 	EventSessionsChanged,
+	EventMemoryChanged,
 	EventChannelsStatusChanged,
 	EventSessionSharing,
 	EventSessionSuggestion,

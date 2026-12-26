@@ -170,10 +170,23 @@ func (b *SQLiteBackend) purgeForgotten(ctx context.Context, e forgetEntry) error
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO forgotten_records SELECT dst FROM memory_graph_erasure_edges WHERE kind='session' AND src=?`, session); err != nil {
 			return err
 		}
+		exec := sqliteGraphExecutor{ctx: ctx, tx: tx, backend: b}
+		if b.graphCommits.enabled() {
+			rows, err := tx.QueryContext(ctx, memoryRecordSelectSQL("0.0")+` FROM memory_records r
+               WHERE r.id IN (SELECT id FROM forgotten_records) AND (r.superseded_by<>'' OR EXISTS(SELECT 1 FROM memory_lineages l WHERE l.id=r.lineage_id AND l.head_record_id=r.id AND l.retired_at IS NULL)) AND NOT `+memoryRecordForgottenHistorySQL)
+			if err != nil {
+				return err
+			}
+			records, _ := b.scanMemoryRecordRows(rows)
+			rows.Close()
+			for _, r := range records {
+				exec.changed("record", r.ID, recordGraphVisibility(r), nil)
+			}
+		}
 		if err := purgeSQLiteForgottenRows(ctx, tx, time.Now().UTC()); err != nil {
 			return err
 		}
-		if err := tx.Commit(); err != nil {
+		if err := exec.commit(); err != nil {
 			return err
 		}
 		b.clearCacheLocked()

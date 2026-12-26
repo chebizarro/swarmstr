@@ -63,6 +63,7 @@ public enum DesktopContract {
         case feature_mcp_read = "mcp-read"
         case feature_memory_browse = "memory-browse"
         case feature_memory_forget = "memory-forget"
+        case feature_memory_live_refresh = "memory-live-refresh"
         case feature_memory_search = "memory-search"
         case feature_memory_standing_intents = "memory-standing-intents"
         case feature_memory_write = "memory-write"
@@ -351,6 +352,7 @@ public enum DesktopContract {
         case event_health = "health"
         case event_mcp_app_viewCreated = "mcp.app.viewCreated"
         case event_mcp_lifecycle = "mcp.lifecycle"
+        case event_memory_changed = "memory.changed"
         case event_node_pair_requested = "node.pair.requested"
         case event_node_pair_resolved = "node.pair.resolved"
         case event_node_presence = "node.presence"
@@ -618,6 +620,7 @@ public enum DesktopContract {
         .event_health: .init(registration: "core", payloadDef: nil),
         .event_mcp_app_viewCreated: .init(registration: "core", payloadDef: nil),
         .event_mcp_lifecycle: .init(registration: "core", payloadDef: nil),
+        .event_memory_changed: .init(registration: "core", payloadDef: "MemoryChanged"),
         .event_node_pair_requested: .init(registration: "core", payloadDef: nil),
         .event_node_pair_resolved: .init(registration: "core", payloadDef: nil),
         .event_node_presence: .init(registration: "core", payloadDef: nil),
@@ -678,6 +681,7 @@ public enum DesktopContract {
         "EventsSubscribe": "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
         "EventsUnsubscribe": "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}",
         "HistoryResult": "{\"type\":\"object\",\"properties\":{\"kind\":{\"enum\":[\"full\",\"delta\"]},\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"cachePolicy\":{\"$ref\":\"#/$defs/ChatCachePolicy\"},\"messages\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"}}}},\"entries\":{\"type\":\"array\",\"items\":{}},\"deltaCursor\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"olderCursor\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":96},\"stateRevision\":{\"type\":\"object\",\"properties\":{}},\"pendingInputs\":{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{}}},\"required\":[\"items\"]},\"inFlightRun\":{\"type\":[\"object\",\"null\"]},\"activity\":{\"type\":\"array\",\"items\":{}}},\"required\":[\"kind\",\"messages\",\"deltaCursor\"]}",
+        "MemoryChanged": "{\"type\":\"object\",\"additionalProperties\":false}",
         "MemoryEditorReference": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"const\":\"metiq\"},\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"^[a-f0-9]{64}$\"}},\"required\":[\"providerId\",\"id\",\"revision\"]}",
         "MemoryGetParams": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"reference\":{\"$ref\":\"#/$defs/MemoryGetReference\"},\"from\":{\"type\":\"integer\",\"minimum\":1},\"lines\":{\"type\":\"integer\",\"minimum\":1},\"history\":{\"type\":\"boolean\"}},\"required\":[\"reference\"]}",
         "MemoryGetReference": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"fragment\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"providerId\",\"id\"]}",
@@ -858,6 +862,9 @@ public enum DesktopContract {
             platformExceptions: [:]),
         .feature_memory_forget: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_memory_forget, ], events: [], allScopes: ["operator.admin", ],
+            platformExceptions: [:]),
+        .feature_memory_live_refresh: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_events_subscribe, .method_memory_list, ], events: [.event_memory_changed, ], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_memory_search: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_memory_get, .method_memory_search, .method_memory_status, ], events: [], allScopes: ["operator.read", ],

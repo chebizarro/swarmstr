@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -306,7 +307,11 @@ func (s *Service) sessionAgentIDLocked(ctx context.Context, key string) string {
 	return "main"
 }
 
-func (s *Service) emitSharingLocked(ctx context.Context, key, action string, actor Actor, visibility, identityID string) {
+func (s *Service) emitSharingLocked(ctx context.Context, key, action string, actor Actor, visibility, identityID string, before, after sharingAdmission) {
+	if s.sharingAdmissionHook != nil {
+		s.sharingAdmissionHook(SharingAdmissionChange{SessionKey: key, before: before, after: after})
+	}
+
 	payload := SessionSharingEventPayload{
 		Action:     action,
 		SessionKey: key,
@@ -343,12 +348,13 @@ func (s *Service) SetVisibility(ctx context.Context, key, visibility string, act
 	if normalizeVisibility(doc.Visibility) == visibility {
 		return visibility, nil
 	}
+	before := s.sharingAdmissionLocked(ctx, key, doc)
 	stampOwner(&doc, actor)
 	doc.Visibility = visibility
 	if err := s.putSharingDocLocked(ctx, key, doc); err != nil {
 		return "", err
 	}
-	s.emitSharingLocked(ctx, key, "visibility", actor, visibility, "")
+	s.emitSharingLocked(ctx, key, "visibility", actor, visibility, "", before, s.sharingAdmissionLocked(ctx, key, doc))
 	return visibility, nil
 }
 
@@ -373,12 +379,13 @@ func (s *Service) AssignOwner(ctx context.Context, key, ownerType, ownerID strin
 	if doc.OwnerSubject == ownerID && strings.TrimSpace(doc.OwnerType) == ownerType {
 		return Identity{Type: ownerType, ID: ownerID}, nil
 	}
+	before := s.sharingAdmissionLocked(ctx, key, doc)
 	doc.OwnerType = ownerType
 	doc.OwnerSubject = ownerID
 	if err := s.putSharingDocLocked(ctx, key, doc); err != nil {
 		return Identity{}, err
 	}
-	s.emitSharingLocked(ctx, key, "owner", actor, "", ownerID)
+	s.emitSharingLocked(ctx, key, "owner", actor, "", ownerID, before, s.sharingAdmissionLocked(ctx, key, doc))
 	return Identity{Type: ownerType, ID: ownerID}, nil
 }
 
@@ -484,6 +491,7 @@ func (s *Service) AddMember(ctx context.Context, key, identityID string, actor A
 	if len(doc.Members) >= 200 {
 		return fmt.Errorf("at most 200 members are allowed")
 	}
+	before := s.sharingAdmissionLocked(ctx, key, doc)
 	stampOwner(&doc, actor)
 	doc.Members = append(doc.Members, state.SessionMemberEntry{
 		IdentityID: identityID,
@@ -493,7 +501,7 @@ func (s *Service) AddMember(ctx context.Context, key, identityID string, actor A
 	if err := s.putSharingDocLocked(ctx, key, doc); err != nil {
 		return err
 	}
-	s.emitSharingLocked(ctx, key, "member-added", actor, "", identityID)
+	s.emitSharingLocked(ctx, key, "member-added", actor, "", identityID, before, s.sharingAdmissionLocked(ctx, key, doc))
 	return nil
 }
 
@@ -516,7 +524,8 @@ func (s *Service) RemoveMember(ctx context.Context, key, identityID string, acto
 	if !doc.HasMember(identityID) {
 		return nil
 	}
-	kept := doc.Members[:0]
+	before := s.sharingAdmissionLocked(ctx, key, doc)
+	kept := make([]state.SessionMemberEntry, 0, len(doc.Members)-1)
 	for _, member := range doc.Members {
 		if member.IdentityID != identityID {
 			kept = append(kept, member)
@@ -527,7 +536,7 @@ func (s *Service) RemoveMember(ctx context.Context, key, identityID string, acto
 	if err := s.putSharingDocLocked(ctx, key, doc); err != nil {
 		return err
 	}
-	s.emitSharingLocked(ctx, key, "member-removed", actor, "", identityID)
+	s.emitSharingLocked(ctx, key, "member-removed", actor, "", identityID, before, s.sharingAdmissionLocked(ctx, key, doc))
 	return nil
 }
 
@@ -779,4 +788,34 @@ func (s *Service) WithSessionReadAccess(ctx context.Context, key string, actor A
 		}
 	}
 	return project()
+}
+
+// SharingAdmissionChange preserves both sides of the actual durable sharing
+// transition instead of asking a delayed listener to reconstruct the old ACL.
+type SharingAdmissionChange struct {
+	SessionKey    string
+	before, after sharingAdmission
+}
+type sharingAdmission struct {
+	doc   state.SessionSharingDoc
+	owner string
+}
+
+func (s *Service) SetSharingAdmissionHook(hook func(SharingAdmissionChange)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sharingAdmissionHook = hook
+}
+func (s *Service) sharingAdmissionLocked(ctx context.Context, key string, doc state.SessionSharingDoc) sharingAdmission {
+	if s.sharingAdmissionHook == nil {
+		return sharingAdmission{}
+	}
+	doc.Members = slices.Clone(doc.Members)
+	return sharingAdmission{doc, s.ownerSubjectLocked(ctx, key, doc)}
+}
+func (c SharingAdmissionChange) Affects(actor Actor) bool {
+	allowed := func(a sharingAdmission) bool {
+		return canMutateSession(sessionRole(a.doc, a.owner, actor), normalizeVisibility(a.doc.Visibility))
+	}
+	return allowed(c.before) != allowed(c.after)
 }

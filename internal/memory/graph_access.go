@@ -89,8 +89,12 @@ func ResolveRecordAgent(r MemoryRecord, agents []string, sessionAgent string) (s
 // Allows checks one hydrated version. Callers must also verify the authority
 // head and forget fences before delivery.
 func (a MemoryAccess) Allows(ctx context.Context, r MemoryRecord) bool {
+	return a.allowsAt(ctx, r, time.Now())
+}
+
+func (a MemoryAccess) allowsAt(ctx context.Context, r MemoryRecord, now time.Time) bool {
 	b := a.binding
-	if b == nil || b.AgentID == "" || ctx.Err() != nil || (b.Available != nil && !b.Available()) || !recordLifecycleAllows(r, time.Now(), b.History) {
+	if b == nil || b.AgentID == "" || ctx.Err() != nil || (b.Available != nil && !b.Available()) || !recordLifecycleAllows(r, now, b.History) {
 		return false
 	}
 	session := r.Source.SessionID

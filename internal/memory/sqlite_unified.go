@@ -290,6 +290,7 @@ func (b *SQLiteBackend) BackfillUnifiedFromChunks(ctx context.Context) (int, err
 	}
 	defer tx.Rollback()
 	added := 0
+	e := sqliteGraphExecutor{backend: b, tx: tx, ctx: ctx, actor: GraphActor{ID: "system:legacy-backfill", Now: time.Now().UTC()}}
 	for _, rec := range records {
 		var exists int
 		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM memory_records WHERE id = ?)`, rec.ID).Scan(&exists); err != nil {
@@ -299,13 +300,13 @@ func (b *SQLiteBackend) BackfillUnifiedFromChunks(ctx context.Context) (int, err
 			continue
 		}
 		rec.Metadata["legacy_write_actor"] = "system:legacy-backfill"
-		e := sqliteGraphExecutor{backend: b, tx: tx, ctx: ctx, actor: GraphActor{ID: "system:legacy-backfill", PartitionKey: rec.PartitionKey, Now: time.Now().UTC()}}
+		e.actor.PartitionKey = rec.PartitionKey
 		if err := e.createRecordLineage(&rec); err != nil {
 			return 0, fmt.Errorf("backfill record %q: %w", rec.ID, err)
 		}
 		added++
 	}
-	if err := tx.Commit(); err != nil {
+	if err := e.commit(); err != nil {
 		return 0, err
 	}
 	if added > 0 {
@@ -498,7 +499,7 @@ func (b *SQLiteBackend) UpdateMemoryRecord(ctx context.Context, id string, patch
 	if err != nil {
 		return MemoryRecord{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := e.commit(); err != nil {
 		return MemoryRecord{}, err
 	}
 	if len(e.receipt.Changed) != 0 {
@@ -567,13 +568,11 @@ func (b *SQLiteBackend) compactMemoryRecords(ctx context.Context, cfg Compaction
 	defer b.mu.Unlock()
 	var result CompactionResult
 	if !cfg.SkipExpireStale {
-		res, err := b.db.Exec(`UPDATE memory_records AS r SET valid_until = COALESCE(valid_until, ?), updated_at = CASE WHEN lineage_id='' THEN ? ELSE updated_at END WHERE `+memoryRecordPinSQL+` = 0 AND deleted_at IS NULL AND COALESCE(superseded_by, '') = '' AND type = ? AND updated_at < ?`, cutoff, cfg.Now.Unix(), MemoryRecordTypeEpisode, cutoff)
+		n, err := b.expireGraphEpisodes(cfg.Now, cutoff)
 		if err != nil {
 			return result, err
 		}
-		if n, nerr := res.RowsAffected(); nerr == nil {
-			result.Expired = int(n)
-		}
+		result.Expired = n
 	}
 
 	records, err := loadAllMemoryRecords(b.db, true)
@@ -1023,4 +1022,37 @@ func placeholders(n int) string {
 
 func normalizedTextHash(text string) string {
 	return contentHash(strings.ToLower(strings.Join(strings.Fields(text), " ")))
+}
+
+// expireGraphEpisodes snapshots admission before updating validity in the
+// same transaction, so an episode hidden by compaction also invalidates.
+func (b *SQLiteBackend) expireGraphEpisodes(now time.Time, cutoff int64) (int, error) {
+	ctx := context.Background()
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	e := sqliteGraphExecutor{backend: b, ctx: ctx, tx: tx}
+	const filter = memoryRecordPinSQL + ` = 0 AND deleted_at IS NULL AND COALESCE(superseded_by, '') = '' AND type = ? AND updated_at < ?`
+	if b.graphCommits.enabled() {
+		rows, err := tx.Query(memoryRecordSelectSQL("0.0")+` FROM memory_records r WHERE `+filter+` AND r.valid_until IS NULL AND r.lineage_id<>'' AND NOT `+memoryRecordForgottenHistorySQL+` AND NOT `+memoryRecordRetiredHeadSQL, MemoryRecordTypeEpisode, cutoff)
+		if err != nil {
+			return 0, err
+		}
+		old, _ := b.scanMemoryRecordRows(rows)
+		rows.Close()
+		for _, r := range old {
+			e.changed("lineage", r.LineageID, recordGraphVisibility(r), nil)
+		}
+	}
+	res, err := tx.Exec(`UPDATE memory_records AS r SET valid_until = COALESCE(valid_until, ?), updated_at = CASE WHEN lineage_id='' THEN ? ELSE updated_at END WHERE `+filter, cutoff, now.Unix(), MemoryRecordTypeEpisode, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	if err := e.commit(); err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }

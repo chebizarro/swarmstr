@@ -72,7 +72,13 @@ func normalizeNewGraphRecord(r MemoryRecord, actor GraphActor) (MemoryRecord, er
 }
 
 func (e *sqliteGraphExecutor) recordVisibility(r MemoryRecord) *GraphVisibility {
-	return &GraphVisibility{PartitionKey: r.PartitionKey, RecordIDs: []string{r.ID}, LineageIDs: []string{r.LineageID}}
+	// The canonical SQLite time columns are stored in seconds.
+	r.ValidFrom = r.ValidFrom.Truncate(time.Second)
+	if r.ValidUntil != nil {
+		t := r.ValidUntil.Truncate(time.Second)
+		r.ValidUntil = &t
+	}
+	return recordGraphVisibility(r)
 }
 
 func (e *sqliteGraphExecutor) loadRecord(id string) (MemoryRecord, error) {
@@ -414,6 +420,16 @@ func (e *sqliteGraphExecutor) forgetRecord(id, mode string) error {
 	if !found || r.PartitionKey != e.actor.PartitionKey || r.LineageID == "" {
 		return ErrGraphNotFound
 	}
+	var before *GraphVisibility
+	if e.backend.graphCommits.enabled() {
+		admitted, found, err := e.backend.readMemoryRecordWhere(e.ctx, e.tx, id, " AND NOT "+memoryRecordForgottenHistorySQL)
+		blocked, blockErr := sqliteMemoryBlocked(e.tx, r.Source.SessionID, r.ID)
+		if found && err == nil && blockErr == nil && !blocked {
+			before = e.recordVisibility(admitted)
+		}
+	} else {
+		before = e.recordVisibility(r)
+	}
 	if r.DeletedAt != nil && mode != "local_only" {
 		return nil
 	}
@@ -442,7 +458,7 @@ func (e *sqliteGraphExecutor) forgetRecord(id, mode string) error {
 	if err := bumpMemoryWriteCounters(e.tx, 1); err != nil {
 		return err
 	}
-	e.changed("record", id, e.recordVisibility(r), nil)
+	e.changed("record", id, before, nil)
 	return nil
 }
 

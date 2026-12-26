@@ -7346,6 +7346,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	if gatewayWSAddr != "" {
 		wsMethods := memoryEditorGatewayMethods(gatewayWSMethods(configState.Get()), memoryIndex)
 		memoryHistory := memory.MemoryEditorAuthority(memoryIndex) != nil
+		_, memoryReady := memory.MemoryAuthorityReadiness(memoryIndex)
+		memoryEvents := newControlRPCHandler(controlRPCDeps{
+			memoryIndex: memoryIndex, configState: configState, sessionStore: sessionStore,
+			sessionCoordinator: sessionCoordinator, userProfiles: userProfileLedger, services: controlServices,
+		})
 		memoryRecent := newMemoryRecentCache(time.Now)
 		if meetingArchive != nil {
 			wsMethods = methods.WithMeetingTranscriptMethods(wsMethods)
@@ -7354,15 +7359,22 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if wsPath == "" {
 			wsPath = "/ws"
 		}
+		var memoryFeed *memoryChangeFeed
+		if memoryReady {
+			memoryFeed = &memoryChangeFeed{wake: make(chan struct{}, 1)}
+			defer memoryEvents.bindMemoryChangeFeed(memoryFeed)()
+		}
+
 		wsRuntime, err = gatewayws.Start(ctx, gatewayws.RuntimeOptions{
-			Addr:              gatewayWSAddr,
-			Path:              wsPath,
-			Token:             gatewayWSToken,
-			Methods:           wsMethods,
-			Events:            gatewayws.AllPushEvents,
-			MethodDescriptors: wsDescriptors,
-			ChatHistoryDelta:  true,
-			MemoryHistory:     memoryHistory,
+			Addr:               gatewayWSAddr,
+			Path:               wsPath,
+			Token:              gatewayWSToken,
+			Methods:            wsMethods,
+			Events:             gatewayws.PushEvents(memoryReady),
+			MemorySubscription: memoryEvents.admitMemorySubscription,
+			MethodDescriptors:  wsDescriptors,
+			ChatHistoryDelta:   true,
+			MemoryHistory:      memoryHistory,
 			InternalMethodDescriptors: []gatewayprotocol.MethodDescriptor{
 				methods.MethodDescriptor(methods.MethodNodeRunnerInventoryUpdate),
 			},
@@ -7431,6 +7443,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if err != nil {
 			failureCode = "gateway_unavailable"
 			fatalf("start gateway ws runtime: %v", err)
+		}
+		if memoryReady {
+			defer memoryEvents.startMemoryChangeConsumer(ctx, wsRuntime, memoryFeed)()
 		}
 		configState.setOperatorPolicyChangeHook(wsRuntime.RecheckOperatorRoles)
 		log.Printf("gateway websocket listening on %s", wsRuntime.Addr())

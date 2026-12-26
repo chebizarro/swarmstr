@@ -270,7 +270,7 @@ func (b *SQLiteBackend) importLegacyMemoryRecord(ctx context.Context, record Mem
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := e.commit(); err != nil {
 		return err
 	}
 	b.clearCacheLocked()
