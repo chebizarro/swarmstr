@@ -9,80 +9,160 @@ import (
 	"time"
 )
 
-func TestDeterministicReflectionMergesNewEvidenceForIdenticalText(t *testing.T) {
-	b := newUnifiedTestSQLiteBackend(t)
+func runReflectionContract(t *testing.T, newStore graphContractConstructor) {
+	t.Run("reflection", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			run  func(*testing.T, graphContractFixture)
+		}{
+			{"merge exact source union", reflectionMergesNewEvidenceForIdenticalText},
+			{"atomic supersession and rollback", reflectionRollsBackAtCandidateStatus},
+			{"stale candidate generation", reflectionDoesNotPersistStaleEvidence},
+			{"stale apply evidence", reflectionRejectsStaleApply},
+			{"shared access", reflectionAccessContract},
+		} {
+			t.Run(tc.name, func(t *testing.T) { tc.run(t, newStore(t)) })
+		}
+	})
+}
+
+func writeContractReflectionRecord(t *testing.T, f graphContractFixture, ctx context.Context, rec MemoryRecord) {
+	t.Helper()
+	rec.OriginClass = MemoryOriginAgent
+	rec.SessionKind = MemorySessionInteractive
+	actor, _ := memoryWriteActor(ctx)
+	actor.SessionID = rec.Source.SessionID
+	if err := f.write(WithMemoryWriteActor(ctx, actor), rec); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkContractReflectionDerivation(t *testing.T, f graphContractFixture, result, source string) {
+	t.Helper()
+	id := StableMemoryRecordID("graph-derived-from", string(GraphSourceReflection), result, source)
+	revision, err := f.head(id)
+	p := revision.Provenance
+	if err != nil || revision.State != LinkActive || p.ActorID != "system:reflection" || p.SourceClass != GraphSourceReflection ||
+		!slices.Equal(p.Evidence, []GraphEvidence{{result, EvidenceSource}, {source, EvidenceTarget}}) {
+		t.Fatalf("wrong reflection derivation: %+v, %v", revision, err)
+	}
+}
+
+func failReflectionCommit(t *testing.T, f graphContractFixture) func() {
+	t.Helper()
+	switch b := f.GraphStore.(type) {
+	case *SQLiteBackend:
+		migrationExec(t, b, `CREATE TRIGGER fail_reflection_status BEFORE UPDATE ON memory_reflection_candidates WHEN NEW.status='superseded' BEGIN SELECT RAISE(ABORT,'forced reflection status failure'); END`)
+		return func() { migrationExec(t, b, `DROP TRIGGER fail_reflection_status`) }
+	case *JSONGraph:
+		replace := b.replace
+		b.replace = func(_, _ string) error { return errors.New("forced reflection snapshot failure") }
+		return func() { b.replace = replace }
+	default:
+		t.Fatal("missing rollback injection for authority")
+		return nil
+	}
+}
+
+func assertReflectionCounts(t *testing.T, f graphContractFixture, records, links, evidence int) {
+	t.Helper()
+	switch b := f.GraphStore.(type) {
+	case *SQLiteBackend:
+		assertWriterCounts(t, b, records, links, evidence)
+	case *JSONGraph:
+		s := b.current.Load()
+		if len(s.Records) != records || len(s.Links) != links || len(s.Evidence) != evidence {
+			t.Fatalf("record/link/evidence counts: got %d/%d/%d want %d/%d/%d", len(s.Records), len(s.Links), len(s.Evidence), records, links, evidence)
+		}
+	default:
+		t.Fatal("missing counts for authority")
+	}
+}
+
+func reflectionMergesNewEvidenceForIdenticalText(t *testing.T, f graphContractFixture) {
+	store := graphContractStore(t, f)
 	ctx := sqliteFixtureContext(t, MemoryRecordScopeUser, "")
 	now := time.Now().UTC()
 	var first, last MemoryRecord
 	for i, source := range []string{"SourceA", "sourceA"} {
-		mustWriteTrustedReflectionRecord(t, b, MemoryRecord{ID: source, Type: MemoryRecordTypeEpisode, Scope: MemoryRecordScopeUser, Subject: "editor", Text: "User prefers concise editor tips.", Source: MemorySource{Kind: MemorySourceKindTurn, SessionID: source}, CreatedAt: now, UpdatedAt: now})
-		result, err := b.MemoryReflect(ctx, MemoryReflectRequest{SessionID: source, Since: now.Add(-time.Hour)})
+		writeContractReflectionRecord(t, f, ctx, MemoryRecord{ID: source, Type: MemoryRecordTypeEpisode, Scope: MemoryRecordScopeUser, Subject: "editor", Text: "User prefers concise editor tips.", Source: MemorySource{Kind: MemorySourceKindTurn, SessionID: source}, CreatedAt: now, UpdatedAt: now})
+		result, err := MemoryReflect(ctx, store, MemoryReflectRequest{SessionID: source, Since: now.Add(-time.Hour)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		action := []string{ReflectionActionPromote, ReflectionActionMerge}[i]
 		candidate := findReflectionCandidate(t, result.Candidates, action, MemoryRecordTypePreference)
-		applied, err := b.MemoryApplyReflection(ctx, MemoryApplyReflectionRequest{CandidateID: candidate.ID})
+		applied, err := MemoryApplyReflection(ctx, store, MemoryApplyReflectionRequest{CandidateID: candidate.ID})
 		if err != nil || !applied.Applied || applied.Record == nil {
 			t.Fatalf("apply: %+v, %v", applied, err)
 		}
 		last = *applied.Record
-		checkDeterministicDerivation(t, b, last.ID, source, GraphSourceReflection, "system:reflection")
+		checkContractReflectionDerivation(t, f, last.ID, source)
 		if i == 0 {
 			first = last
 		}
 	}
-	old, ok, err := b.GetMemoryRecord(ctx, first.ID)
+	old, ok, err := f.read(ctx, first.ID)
 	if err != nil || !ok || first.ID == last.ID || old.SupersededBy != last.ID || last.LineageID != first.LineageID || old.Text != last.Text || !slices.Equal(reflectionSourceIDs(old), []string{"SourceA"}) || !slices.Equal(reflectionSourceIDs(last), []string{"SourceA", "sourceA"}) {
 		t.Fatalf("source union or immutable history lost: old=%+v, current=%+v, err=%v", old, last, err)
 	}
 }
 
-func TestDeterministicReflectionRollsBackAtCandidateStatus(t *testing.T) {
-	b := newUnifiedTestSQLiteBackend(t)
+func reflectionRollsBackAtCandidateStatus(t *testing.T, f graphContractFixture) {
+	store := graphContractStore(t, f)
 	ctx := sqliteFixtureContext(t, MemoryRecordScopeUser, "")
 	for _, r := range []MemoryRecord{
 		{ID: "Target", Type: MemoryRecordTypeDecision, Scope: MemoryRecordScopeUser, Subject: "deploy", Text: "Deployment decision: use blue-green."},
 		{ID: "Source", Type: MemoryRecordTypeEpisode, Scope: MemoryRecordScopeUser, Subject: "deploy", Text: "Correction: we decided to use canary deploys instead.", Source: MemorySource{Kind: MemorySourceKindTurn, SessionID: "correction"}},
 	} {
-		mustWriteTrustedReflectionRecord(t, b, r)
+		writeContractReflectionRecord(t, f, ctx, r)
 	}
-	result, err := b.MemoryReflect(ctx, MemoryReflectRequest{SessionID: "correction"})
+	result, err := MemoryReflect(ctx, store, MemoryReflectRequest{SessionID: "correction"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := findReflectionCandidate(t, result.Candidates, ReflectionActionSupersede, MemoryRecordTypeDecision)
-	migrationExec(t, b, `CREATE TRIGGER fail_reflection_status BEFORE UPDATE ON memory_reflection_candidates WHEN NEW.status='superseded' BEGIN SELECT RAISE(ABORT,'forced reflection status failure'); END`)
-	if _, err := b.MemoryApplyReflection(ctx, MemoryApplyReflectionRequest{CandidateID: c.ID}); err == nil {
+	restore := failReflectionCommit(t, f)
+	b := f.GraphStore.(reflectionAuthorityStore)
+	if _, err := MemoryApplyReflection(ctx, store, MemoryApplyReflectionRequest{CandidateID: c.ID}); err == nil {
 		t.Fatal("expected candidate status failure")
 	}
 	pending, ok, err := b.getReflectionCandidate(c.ID)
 	if err != nil || !ok || pending.Status != ReflectionCandidateStatusPending || pending.AppliedRecordID != "" || !pending.UpdatedAt.Equal(c.UpdatedAt) {
 		t.Fatalf("candidate changed after rollback: %+v, %v", pending, err)
 	}
-	old, ok, err := b.GetMemoryRecord(ctx, "Target")
+	old, ok, err := f.read(ctx, "Target")
 	if err != nil || !ok || old.SupersededBy != "" {
 		t.Fatalf("old version changed after rollback: %+v, %v", old, err)
 	}
-	assertWriterCounts(t, b, 2, 0, 0)
-	migrationExec(t, b, `DROP TRIGGER fail_reflection_status`)
-	applied, err := b.MemoryApplyReflection(ctx, MemoryApplyReflectionRequest{CandidateID: c.ID})
+	assertReflectionCounts(t, f, 6, 0, 0)
+	lineage, err := f.lineage(old.LineageID)
+	if err != nil || lineage.HeadRecordID != old.ID {
+		t.Fatalf("head changed: %+v, %v", lineage, err)
+	}
+	restore()
+	applied, err := MemoryApplyReflection(ctx, store, MemoryApplyReflectionRequest{CandidateID: c.ID})
 	if err != nil || !applied.Applied || applied.Record == nil {
 		t.Fatalf("supersession: %+v, %v", applied, err)
 	}
-	assertWriterCounts(t, b, 3, 2, 4)
-	checkDeterministicDerivation(t, b, applied.Record.ID, "Source", GraphSourceReflection, "system:reflection")
+	assertReflectionCounts(t, f, 7, 2, 4)
+	lineage, err = f.lineage(old.LineageID)
+	if err != nil || lineage.HeadRecordID != applied.Record.ID {
+		t.Fatalf("head did not advance: %+v, %v", lineage, err)
+	}
+	checkContractReflectionDerivation(t, f, applied.Record.ID, "Source")
 }
 
-func TestDeterministicReflectionDoesNotPersistStaleEvidence(t *testing.T) {
-	b := newUnifiedTestSQLiteBackend(t)
+func reflectionDoesNotPersistStaleEvidence(t *testing.T, f graphContractFixture) {
+	store := graphContractStore(t, f)
 	ctx := sqliteFixtureContext(t, MemoryRecordScopeUser, "")
-	mustWriteTrustedReflectionRecord(t, b, MemoryRecord{ID: "Source", Type: MemoryRecordTypeEpisode, Scope: MemoryRecordScopeUser, Text: "We decided to keep this private."})
-	if err := b.ensureReflectionSchema(); err != nil {
+	writeContractReflectionRecord(t, f, ctx, MemoryRecord{ID: "Source", Type: MemoryRecordTypeEpisode, Scope: MemoryRecordScopeUser, Text: "We decided to keep this private."})
+	b, err := reflectionAuthority(store)
+	if err != nil {
 		t.Fatal(err)
 	}
 	c := ReflectionCandidate{ID: "StaleCandidate", SourceIDs: []string{"Source"}, Text: "We decided to keep this private."}
-	if ok, err := b.ForgetMemoryRecord(ctx, "Source", "local_only"); err != nil || !ok {
+	if ok, err := ForgetMemoryRecord(ctx, store, "Source", "local_only"); err != nil || !ok {
 		t.Fatalf("forget: %v, %v", ok, err)
 	}
 	if _, err := b.upsertReflectionCandidate(ctx, c); !errors.Is(err, ErrGraphNotFound) {
@@ -90,6 +170,28 @@ func TestDeterministicReflectionDoesNotPersistStaleEvidence(t *testing.T) {
 	}
 	if _, ok, err := b.getReflectionCandidate(c.ID); err != nil || ok {
 		t.Fatalf("candidate persisted after source erasure: %v, %v", ok, err)
+	}
+}
+func reflectionRejectsStaleApply(t *testing.T, f graphContractFixture) {
+	ctx := sqliteFixtureContext(t, MemoryRecordScopeUser, "")
+	store := graphContractStore(t, f)
+	writeContractReflectionRecord(t, f, ctx, MemoryRecord{ID: "Source", Type: MemoryRecordTypeEpisode, Scope: MemoryRecordScopeUser, Text: "We decided to keep this private."})
+	result, err := MemoryReflect(ctx, store, MemoryReflectRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := findReflectionCandidate(t, result.Candidates, ReflectionActionPromote, MemoryRecordTypeDecision)
+	// Simulate a lifecycle change after admission but before the writer begins.
+	if _, err := store.UpdateMemoryRecord(ctx, "Source", map[string]any{"text": "We decided to share this."}); err != nil {
+		t.Fatal(err)
+	}
+	b := f.GraphStore.(reflectionAuthorityStore)
+	if _, err := b.applyBoundReflection(ctx, c, c.TargetIDs, ReflectionActionPromote, ""); !errors.Is(err, ErrGraphNotFound) {
+		t.Fatalf("stale apply was not rejected: %v", err)
+	}
+	pending, ok, err := b.getReflectionCandidate(c.ID)
+	if err != nil || !ok || pending.Status != ReflectionCandidateStatusPending || pending.AppliedRecordID != "" {
+		t.Fatalf("candidate changed: %+v, %v", pending, err)
 	}
 }
 

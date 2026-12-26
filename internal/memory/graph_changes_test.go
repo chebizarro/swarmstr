@@ -42,7 +42,7 @@ func TestGraphCommitObjectWitnesses(t *testing.T) {
 			a, b := create("public-demo", ""), create("private-demo", "private")
 			access := NewMemoryAccess(AccessBinding{PartitionBinding: binding, Operator: true, SessionAllows: func(_ context.Context, id string) bool { return id != "private" }})
 			admin := NewMemoryAccess(AccessBinding{PartitionBinding: binding, Operator: true, Admin: true})
-			store := forgetContractStore(t, s)
+			store := graphContractStore(t, s)
 			fingerprint := func() GraphChangeFingerprint {
 				t.Helper()
 				view, err := ReadGraphChangeView(ctx, store)

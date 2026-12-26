@@ -83,61 +83,81 @@ type MemoryApplyReflectionResult struct {
 	DurablePath string              `json:"durable_path,omitempty"`
 }
 
-type reflectionStoreKey struct{}
+type reflectionAuthorityStore interface {
+	MemoryRecordStore
+	fetchReflectionSources(context.Context, MemoryReflectRequest) ([]MemoryRecord, error)
+	findReflectionTargets(context.Context, ReflectionCandidate, string) []string
+	upsertReflectionCandidate(context.Context, ReflectionCandidate) (ReflectionCandidate, error)
+	getReflectionCandidate(string) (ReflectionCandidate, bool, error)
+	applyBoundReflection(context.Context, ReflectionCandidate, []string, string, string) (MemoryApplyReflectionResult, error)
+}
 
-func reflectionAuthority(store Store) any {
+func reflectionAuthority(store Store) (reflectionAuthorityStore, error) {
+	var source any = store
 	if hybrid, ok := store.(*HybridIndex); ok {
-		return hybrid.typedSource()
+		if hybrid.readOnly {
+			return nil, &GraphUnavailableError{"reflection"}
+		}
+		source = hybrid.typedSource()
 	}
-	return store
+	switch b := source.(type) {
+	case *SQLiteBackend:
+		return b, b.prepareReflection()
+	case *JSONGraph:
+		return b, nil
+	default:
+		return nil, &GraphUnavailableError{"reflection"}
+	}
 }
 
 func MemoryReflect(ctx context.Context, store Store, req MemoryReflectRequest) (MemoryReflectResult, error) {
-	ctx = context.WithValue(ctx, reflectionStoreKey{}, store)
-	if typed, ok := reflectionAuthority(store).(interface {
-		MemoryReflect(context.Context, MemoryReflectRequest) (MemoryReflectResult, error)
-	}); ok {
-		return typed.MemoryReflect(ctx, req)
-	}
-	return MemoryReflectResult{}, fmt.Errorf("memory_reflect: backend does not support reflection candidates")
-}
-
-func MemoryApplyReflection(ctx context.Context, store Store, req MemoryApplyReflectionRequest) (MemoryApplyReflectionResult, error) {
-	ctx = context.WithValue(ctx, reflectionStoreKey{}, store)
-	if typed, ok := reflectionAuthority(store).(interface {
-		MemoryApplyReflection(context.Context, MemoryApplyReflectionRequest) (MemoryApplyReflectionResult, error)
-	}); ok {
-		return typed.MemoryApplyReflection(ctx, req)
-	}
-	return MemoryApplyReflectionResult{}, fmt.Errorf("memory_apply_reflection: backend does not support reflection candidates")
-}
-
-func (b *SQLiteBackend) MemoryReflect(ctx context.Context, req MemoryReflectRequest) (MemoryReflectResult, error) {
-	start := time.Now()
-	if err := b.ensureUnifiedSchema(); err != nil {
-		recordMemoryTelemetry("reflection", start, map[string]any{"ok": false, "error": err.Error()})
-		return MemoryReflectResult{}, err
-	}
-	if err := b.ensureReflectionSchema(); err != nil {
-		recordMemoryTelemetry("reflection", start, map[string]any{"ok": false, "error": err.Error()})
-		return MemoryReflectResult{}, err
-	}
-	req = normalizeReflectRequest(req)
-	sources, err := b.fetchReflectionSources(req)
+	b, err := reflectionAuthority(store)
 	if err != nil {
 		return MemoryReflectResult{}, err
 	}
-	store := b.reflectionAccessStore(ctx)
+	return reflectMemory(ctx, store, b, req)
+}
+
+func MemoryApplyReflection(ctx context.Context, store Store, req MemoryApplyReflectionRequest) (MemoryApplyReflectionResult, error) {
+	b, err := reflectionAuthority(store)
+	if err != nil {
+		return MemoryApplyReflectionResult{}, err
+	}
+	return applyMemoryReflection(ctx, store, b, req)
+}
+
+func (b *SQLiteBackend) prepareReflection() error {
+	if err := b.ensureUnifiedSchema(); err != nil {
+		return err
+	}
+	return b.ensureReflectionSchema()
+}
+
+func (b *SQLiteBackend) MemoryReflect(ctx context.Context, req MemoryReflectRequest) (MemoryReflectResult, error) {
+	return MemoryReflect(ctx, b, req)
+}
+
+func (b *SQLiteBackend) MemoryApplyReflection(ctx context.Context, req MemoryApplyReflectionRequest) (MemoryApplyReflectionResult, error) {
+	return MemoryApplyReflection(ctx, b, req)
+}
+
+func reflectMemory(ctx context.Context, store Store, b reflectionAuthorityStore, req MemoryReflectRequest) (MemoryReflectResult, error) {
+	start := time.Now()
+	req = normalizeReflectRequest(req)
+	sources, err := b.fetchReflectionSources(ctx, req)
+	if err != nil {
+		return MemoryReflectResult{}, err
+	}
 	if access, restricted := MemoryAccessFromContext(ctx); restricted {
 		sources, _, err = admittedRankInputs(ctx, store, access, sources, make([]float64, len(sources)))
 		if err != nil {
 			return MemoryReflectResult{}, err
 		}
 	}
-	candidates := b.deriveReflectionCandidates(ctx, sources, req)
+	candidates := deriveReflectionCandidates(ctx, store, b, sources, req)
 	persisted := make([]ReflectionCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
-		if _, err := b.admitReflectionEvidence(ctx, candidate); err != nil {
+		if _, err := admitReflectionEvidence(ctx, store, candidate); err != nil {
 			continue
 		}
 		candidate, err = b.upsertReflectionCandidate(ctx, candidate)
@@ -147,7 +167,7 @@ func (b *SQLiteBackend) MemoryReflect(ctx context.Context, req MemoryReflectRequ
 		if err != nil {
 			return MemoryReflectResult{}, err
 		}
-		if _, err := b.admitReflectionEvidence(ctx, candidate); err == nil {
+		if _, err := admitReflectionEvidence(ctx, store, candidate); err == nil {
 			persisted = append(persisted, candidate)
 		}
 	}
@@ -156,16 +176,8 @@ func (b *SQLiteBackend) MemoryReflect(ctx context.Context, req MemoryReflectRequ
 	return result, nil
 }
 
-func (b *SQLiteBackend) MemoryApplyReflection(ctx context.Context, req MemoryApplyReflectionRequest) (MemoryApplyReflectionResult, error) {
+func applyMemoryReflection(ctx context.Context, store Store, b reflectionAuthorityStore, req MemoryApplyReflectionRequest) (MemoryApplyReflectionResult, error) {
 	start := time.Now()
-	if err := b.ensureUnifiedSchema(); err != nil {
-		recordMemoryTelemetry("promotion", start, map[string]any{"ok": false, "error": err.Error()})
-		return MemoryApplyReflectionResult{}, err
-	}
-	if err := b.ensureReflectionSchema(); err != nil {
-		recordMemoryTelemetry("promotion", start, map[string]any{"ok": false, "error": err.Error()})
-		return MemoryApplyReflectionResult{}, err
-	}
 	candidate, ok, err := b.getReflectionCandidate(req.CandidateID)
 	if err != nil {
 		return MemoryApplyReflectionResult{}, err
@@ -175,25 +187,23 @@ func (b *SQLiteBackend) MemoryApplyReflection(ctx context.Context, req MemoryApp
 		recordMemoryTelemetry("promotion", start, map[string]any{"ok": false, "error": err.Error()})
 		return MemoryApplyReflectionResult{}, err
 	}
-	if _, err := b.admitReflectionEvidence(ctx, candidate); err != nil {
+	if _, err := admitReflectionEvidence(ctx, store, candidate); err != nil {
 		return MemoryApplyReflectionResult{}, err
 	}
 	if access, restricted := MemoryAccessFromContext(ctx); restricted {
 		if len(candidate.SourceIDs) == 0 {
 			return MemoryApplyReflectionResult{}, ErrGraphNotFound
 		}
-		ctx, _, err = AdmitAgentMemoryTarget(ctx, b.reflectionAccessStore(ctx), access, candidate.SourceIDs[0])
+		ctx, _, err = AdmitAgentMemoryTarget(ctx, store, access, candidate.SourceIDs[0])
 		if err != nil {
 			return MemoryApplyReflectionResult{}, err
 		}
 	}
+	storedTargets := candidate.TargetIDs
 	if len(req.TargetIDs) > 0 {
 		candidate.TargetIDs = uniqueTrimmedStrings(req.TargetIDs)
 	}
-	if _, err := b.admitReflectionEvidence(ctx, candidate); err != nil {
-		return MemoryApplyReflectionResult{}, err
-	}
-	if err := b.checkReflectionCandidateWriteAccess(ctx, candidate); err != nil {
+	if _, err := admitReflectionEvidence(ctx, store, candidate); err != nil {
 		return MemoryApplyReflectionResult{}, err
 	}
 	action := normalizeReflectionAction(firstNonEmpty(req.Action, candidate.ProposedAction))
@@ -201,50 +211,52 @@ func (b *SQLiteBackend) MemoryApplyReflection(ctx context.Context, req MemoryApp
 		action = ReflectionActionPromote
 	}
 	if candidate.Status != ReflectionCandidateStatusPending {
+		actor, valid := memoryWriteActor(ctx)
+		if !valid {
+			return MemoryApplyReflectionResult{}, ErrGraphForbidden
+		}
+		for _, id := range append(append([]string(nil), candidate.SourceIDs...), candidate.TargetIDs...) {
+			r, found, err := b.GetMemoryRecord(ctx, id)
+			if err != nil {
+				return MemoryApplyReflectionResult{}, err
+			}
+			if !found || r.PartitionKey != actor.PartitionKey {
+				return MemoryApplyReflectionResult{}, ErrGraphNotFound
+			}
+		}
 		return MemoryApplyReflectionResult{Candidate: candidate, Action: candidate.ProposedAction, Applied: false}, nil
 	}
 	if req.Durable != nil {
 		candidate.Durable = *req.Durable
 	}
 
-	if action == ReflectionActionPromote || action == ReflectionActionSupersede || action == ReflectionActionMerge {
-		result, err := b.applyBoundReflection(ctx, candidate, action, req.DurableRoot)
-		if err != nil {
-			return MemoryApplyReflectionResult{}, err
-		}
-		r := result.Record
-		if !b.boundDurableMemory && (r.Pinned || isDurableMemory(*r)) {
-			root := firstNonEmpty(req.DurableRoot, durableRootFromRecordFile(r.Source.FilePath))
-			if root != "" {
-				projectErr := WithSessionSourceWrite(b, r.Source.SessionID, func() error {
-					var err error
-					result.DurablePath, err = WriteDurableMemoryFile(root, *r)
-					return err
-				})
-				if projectErr != nil {
-					log.Printf("memory reflection projection failed record_id=%s: %v", r.ID, projectErr)
-				}
-			}
-		}
-		return result, nil
-	}
-
-	switch action {
-	case ReflectionActionIgnore:
-		candidate.Status = ReflectionCandidateStatusIgnored
-		candidate.UpdatedAt = time.Now().UTC()
-		if err := b.updateReflectionCandidateStatus(candidate); err != nil {
-			recordMemoryTelemetry("promotion", start, map[string]any{"ok": false, "action": action, "error": err.Error()})
-			return MemoryApplyReflectionResult{}, err
-		}
-		out := MemoryApplyReflectionResult{Candidate: candidate, Action: action, Applied: true}
-		recordMemoryTelemetry("promotion", start, map[string]any{"ok": true, "action": action, "applied": out.Applied})
-		return out, nil
-	default:
-		err := fmt.Errorf("memory_apply_reflection: unsupported action %q", action)
+	result, err := b.applyBoundReflection(ctx, candidate, storedTargets, action, req.DurableRoot)
+	if err != nil {
 		recordMemoryTelemetry("promotion", start, map[string]any{"ok": false, "action": action, "error": err.Error()})
 		return MemoryApplyReflectionResult{}, err
 	}
+	if r := result.Record; r != nil && (r.Pinned || isDurableMemory(*r)) {
+		// Bound authorities enqueue Markdown work in the graph commit.
+		bound := false
+		switch s := store.(type) {
+		case *HybridIndex:
+			bound = s.boundDurableMemory
+		case *SQLiteBackend:
+			bound = s.boundDurableMemory
+		}
+		if root := firstNonEmpty(req.DurableRoot, durableRootFromRecordFile(r.Source.FilePath)); !bound && root != "" {
+			projectErr := WithRecordSourceWrite(ctx, store, *r, func() error {
+				var err error
+				result.DurablePath, err = WriteDurableMemoryFile(root, *r)
+				return err
+			})
+			if projectErr != nil {
+				log.Printf("memory reflection projection failed record_id=%s: %v", r.ID, projectErr)
+			}
+		}
+	}
+	recordMemoryTelemetry("promotion", start, map[string]any{"ok": true, "action": action, "applied": result.Applied})
+	return result, nil
 }
 
 func (b *SQLiteBackend) ensureReflectionSchema() error {
@@ -306,7 +318,7 @@ func normalizeReflectRequest(req MemoryReflectRequest) MemoryReflectRequest {
 	return req
 }
 
-func (b *SQLiteBackend) fetchReflectionSources(req MemoryReflectRequest) ([]MemoryRecord, error) {
+func (b *SQLiteBackend) fetchReflectionSources(ctx context.Context, req MemoryReflectRequest) ([]MemoryRecord, error) {
 	args := []any{req.Since.Unix()}
 	where := []string{
 		"NOT " + memoryRecordQuarantineSQL,
@@ -327,10 +339,10 @@ func (b *SQLiteBackend) fetchReflectionSources(req MemoryReflectRequest) ([]Memo
 		}
 	}
 	args = append(args, req.Limit)
-	rows, err := b.db.Query(memoryRecordSelectSQL("0.0")+`
+	rows, err := b.db.QueryContext(ctx, memoryRecordSelectSQL("0.0")+`
 		FROM memory_records r
 		WHERE `+strings.Join(where, " AND ")+`
-		ORDER BY r.updated_at DESC
+		ORDER BY r.updated_at DESC, r.id
 		LIMIT ?
 	`, args...)
 	if err != nil {
@@ -344,7 +356,7 @@ func (b *SQLiteBackend) fetchReflectionSources(req MemoryReflectRequest) ([]Memo
 	return records, nil
 }
 
-func (b *SQLiteBackend) deriveReflectionCandidates(ctx context.Context, sources []MemoryRecord, req MemoryReflectRequest) []ReflectionCandidate {
+func deriveReflectionCandidates(ctx context.Context, store Store, b reflectionAuthorityStore, sources []MemoryRecord, req MemoryReflectRequest) []ReflectionCandidate {
 	now := time.Now().UTC()
 	out := []ReflectionCandidate{}
 	seen := map[string]struct{}{}
@@ -363,7 +375,7 @@ func (b *SQLiteBackend) deriveReflectionCandidates(ctx context.Context, sources 
 		typeHint, reasons := classifyReflectionText(lower, rec)
 		if len(reasons) > 0 {
 			candidate := reflectionCandidateFromSource(rec, typeHint, reasons, now)
-			candidate = b.routeReflectionCandidate(ctx, candidate, rec.PartitionKey, strings.Contains(strings.Join(reasons, " "), "correction"))
+			candidate = routeReflectionCandidate(ctx, store, b, candidate, rec.PartitionKey, strings.Contains(strings.Join(reasons, " "), "correction"))
 			key := candidate.ProposedAction + "\x00" + candidate.Text + "\x00" + strings.Join(candidate.SourceIDs, ",")
 			if _, ok := seen[key]; !ok {
 				seen[key] = struct{}{}
@@ -388,7 +400,7 @@ func (b *SQLiteBackend) deriveReflectionCandidates(ctx context.Context, sources 
 			continue
 		}
 		candidate := reflectionCandidateFromGroup(group, []string{"repeated_pattern", fmt.Sprintf("%d related recent records mention this pattern", len(group))}, now)
-		candidate = b.routeReflectionCandidate(ctx, candidate, group[0].PartitionKey, false)
+		candidate = routeReflectionCandidate(ctx, store, b, candidate, group[0].PartitionKey, false)
 		key := candidate.ProposedAction + "\x00" + candidate.Text + "\x00" + strings.Join(candidate.SourceIDs, ",")
 		if _, ok := seen[key]; !ok {
 			seen[key] = struct{}{}
@@ -402,7 +414,7 @@ func (b *SQLiteBackend) deriveReflectionCandidates(ctx context.Context, sources 
 		candidate := reflectionCandidateFromGroup(group, []string{"recurring_tool_failure", fmt.Sprintf("%d recent tool records report similar failures", len(group))}, now)
 		candidate.Type = MemoryRecordTypeToolLesson
 		candidate.Tags = appendUniqueStrings(candidate.Tags, "tool_lesson", "reflection")
-		candidate = b.routeReflectionCandidate(ctx, candidate, group[0].PartitionKey, false)
+		candidate = routeReflectionCandidate(ctx, store, b, candidate, group[0].PartitionKey, false)
 		key := candidate.ProposedAction + "\x00" + candidate.Text + "\x00" + strings.Join(candidate.SourceIDs, ",")
 		if _, ok := seen[key]; !ok {
 			seen[key] = struct{}{}
@@ -468,7 +480,7 @@ func reflectionCandidateFromSource(rec MemoryRecord, memType string, reasons []s
 		Subject:         rec.Subject,
 		Text:            text,
 		Summary:         summarizeMemoryText(text, 180),
-		Tags:            appendUniqueStrings(rec.Tags, "reflection"),
+		Tags:            appendUniqueStrings(append([]string(nil), rec.Tags...), "reflection"),
 		Confidence:      confidence,
 		Salience:        0.86,
 		Reasons:         uniqueStrings(reasons),
@@ -498,7 +510,7 @@ func reflectionCandidateFromGroup(group []MemoryRecord, reasons []string, now ti
 		Subject:         latest.Subject,
 		Text:            text,
 		Summary:         summarizeMemoryText(text, 180),
-		Tags:            appendUniqueStrings(latest.Tags, "reflection"),
+		Tags:            appendUniqueStrings(append([]string(nil), latest.Tags...), "reflection"),
 		Confidence:      clampReflectionConfidence(0.78 + float64(len(group))*0.03),
 		Salience:        0.88,
 		Reasons:         uniqueStrings(reasons),
@@ -511,21 +523,21 @@ func reflectionCandidateFromGroup(group []MemoryRecord, reasons []string, now ti
 	}
 }
 
-func (b *SQLiteBackend) routeReflectionCandidate(ctx context.Context, candidate ReflectionCandidate, partition string, correction bool) ReflectionCandidate {
+func routeReflectionCandidate(ctx context.Context, store Store, b reflectionAuthorityStore, candidate ReflectionCandidate, partition string, correction bool) ReflectionCandidate {
 	candidate.Type = NormalizeMemoryRecordType(candidate.Type)
 	candidate.Scope = NormalizeMemoryRecordScope(candidate.Scope)
-	targets := b.findReflectionTargets(candidate, partition)
+	targets := b.findReflectionTargets(ctx, candidate, partition)
 	if access, restricted := MemoryAccessFromContext(ctx); restricted {
 		visible := targets[:0]
 		for _, id := range targets {
-			if _, ok, err := ReadAdmittedMemory(ctx, b.reflectionAccessStore(ctx), access, id); err == nil && ok {
+			if _, ok, err := ReadAdmittedMemory(ctx, store, access, id); err == nil && ok {
 				visible = append(visible, id)
 			}
 		}
 		targets = visible
 	}
 	candidate.TargetIDs = targets
-	if len(targets) > 0 && b.reflectionTextAlreadyRepresented(candidate, targets) {
+	if len(targets) > 0 && reflectionTextAlreadyRepresented(ctx, b, candidate, targets) {
 		candidate.ProposedAction = ReflectionActionIgnore
 		candidate.Reasons = appendUniqueStrings(candidate.Reasons, "already_represented")
 		candidate.Confidence = clampReflectionConfidence(candidate.Confidence - 0.08)
@@ -545,7 +557,7 @@ func (b *SQLiteBackend) routeReflectionCandidate(ctx context.Context, candidate 
 	return candidate
 }
 
-func (b *SQLiteBackend) findReflectionTargets(candidate ReflectionCandidate, partition string) []string {
+func (b *SQLiteBackend) findReflectionTargets(ctx context.Context, candidate ReflectionCandidate, partition string) []string {
 	args := []any{candidate.Type, candidate.Scope, partition}
 	where := []string{"deleted_at IS NULL", "NOT " + memoryRecordRetiredHeadSQL, "(superseded_by IS NULL OR superseded_by = '')", "type = ?", "scope = ?", "partition_key = ?", "id NOT IN (" + placeholders(maxInt(1, len(candidate.SourceIDs))) + ")"}
 	for _, id := range candidate.SourceIDs {
@@ -561,7 +573,7 @@ func (b *SQLiteBackend) findReflectionTargets(candidate ReflectionCandidate, par
 		where = append(where, "hash = ?")
 		args = append(args, normalizedTextHash(candidate.Text))
 	}
-	rows, err := b.db.Query(`SELECT id FROM memory_records r WHERE `+strings.Join(where, " AND ")+` ORDER BY `+memoryRecordPinSQL+` DESC, updated_at DESC LIMIT 5`, args...)
+	rows, err := b.db.QueryContext(ctx, `SELECT id FROM memory_records r WHERE `+strings.Join(where, " AND ")+` ORDER BY `+memoryRecordPinSQL+` DESC, updated_at DESC, id LIMIT 5`, args...)
 	if err != nil {
 		return nil
 	}
@@ -576,10 +588,10 @@ func (b *SQLiteBackend) findReflectionTargets(candidate ReflectionCandidate, par
 	return out
 }
 
-func (b *SQLiteBackend) reflectionTextAlreadyRepresented(candidate ReflectionCandidate, targets []string) bool {
+func reflectionTextAlreadyRepresented(ctx context.Context, b MemoryRecordStore, candidate ReflectionCandidate, targets []string) bool {
 	candidateHash := normalizedTextHash(candidate.Text)
 	for _, id := range targets {
-		rec, ok, err := b.GetMemoryRecord(context.Background(), id)
+		rec, ok, err := b.GetMemoryRecord(ctx, id)
 		if err != nil || !ok || normalizedTextHash(rec.Text) != candidateHash {
 			continue
 		}
@@ -666,17 +678,6 @@ func (b *SQLiteBackend) getReflectionCandidateLocked(id string) (ReflectionCandi
 	c.CreatedAt = time.Unix(createdAt, 0).UTC()
 	c.UpdatedAt = time.Unix(updatedAt, 0).UTC()
 	return c, nil
-}
-
-func (b *SQLiteBackend) updateReflectionCandidateStatus(candidate ReflectionCandidate) error {
-	candidate = normalizeReflectionCandidate(candidate)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return graphOneRow(b.db.Exec(`
-		UPDATE memory_reflection_candidates
-		SET status = ?, proposed_action = ?, target_ids = ?, durable = ?, pinned = ?, updated_at = ?, applied_record_id = ?, metadata = ?
-		WHERE id = ? AND status = ?
-	`, candidate.Status, candidate.ProposedAction, recordJSON(candidate.TargetIDs), boolInt(candidate.Durable), boolInt(candidate.Pinned), candidate.UpdatedAt.Unix(), candidate.AppliedRecordID, recordJSON(candidate.Metadata), candidate.ID, ReflectionCandidateStatusPending))
 }
 
 func reflectionSourceIDs(r MemoryRecord) []string {
@@ -883,17 +884,10 @@ func (b *SQLiteBackend) computeObservabilityStats(ctx context.Context) (Observab
 	return stats, nil
 }
 
-func (b *SQLiteBackend) reflectionAccessStore(ctx context.Context) Store {
-	if store, ok := ctx.Value(reflectionStoreKey{}).(Store); ok {
-		return store
-	}
-	return b
-}
-
-func (b *SQLiteBackend) admitReflectionEvidence(ctx context.Context, c ReflectionCandidate) (MemoryRecord, error) {
+func admitReflectionEvidence(ctx context.Context, store Store, c ReflectionCandidate) (MemoryRecord, error) {
 	access, restricted := MemoryAccessFromContext(ctx)
 	if !restricted {
 		return MemoryRecord{}, nil
 	}
-	return AdmitMemoryEvidence(ctx, b.reflectionAccessStore(ctx), access, c.SourceIDs, c.TargetIDs)
+	return AdmitMemoryEvidence(ctx, store, access, c.SourceIDs, c.TargetIDs)
 }

@@ -186,6 +186,12 @@ func (e *jsonGraphExecutor) deny(kind, id string) {
 
 func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 	s := e.s
+	for id, c := range s.Candidates {
+		erased := func(record string) bool { return ids[record] }
+		if sessions[c.SourceSessionID] || ids[c.AppliedRecordID] || slices.ContainsFunc(c.SourceIDs, erased) || slices.ContainsFunc(c.TargetIDs, erased) {
+			delete(s.Candidates, id)
+		}
+	}
 	if len(sessions) == 0 {
 		s.rememberLocalErasureEdges(ids)
 	}

@@ -28,14 +28,20 @@ func decodeJSONGraph(raw []byte) (*jsonGraphSnapshot, error) {
 	if err := json.Unmarshal(fields["schema_version"], &version); err != nil {
 		return nil, err
 	}
-	if version != jsonGraphSchemaVersion {
+	if version != 1 && version != jsonGraphSchemaVersion {
 		return nil, fmt.Errorf("unsupported JSON memory schema version %d", version)
+	}
+	// V1 has no candidate collection. Keep strict field validation for both
+	// versions and migrate in memory; the next commit writes the v2 envelope.
+	_, hasCandidates := fields["candidates"]
+	if version == 1 && hasCandidates {
+		return nil, invalidGraph("unknown JSON authority field candidates in schema v1")
 	}
 	// Null and missing collections are corrupt, not empty.
 	typ := reflect.TypeFor[jsonGraphSnapshot]()
 	for i := 0; i < typ.NumField(); i++ {
 		name, option, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
-		if name == "" {
+		if name == "" || (version == 1 && name == "candidates") {
 			continue
 		}
 		b, ok := fields[name]
@@ -49,6 +55,10 @@ func decodeJSONGraph(raw []byte) (*jsonGraphSnapshot, error) {
 	var s jsonGraphSnapshot
 	if err := decodeJSONGraphValue(raw, &s); err != nil {
 		return nil, err
+	}
+	if version == 1 {
+		s.SchemaVersion = jsonGraphSchemaVersion
+		s.Candidates = map[string]ReflectionCandidate{}
 	}
 	if err := s.validate(); err != nil {
 		return nil, err
@@ -92,6 +102,11 @@ func rejectDuplicateGraphKeys(d *json.Decoder) error {
 }
 
 func (s *jsonGraphSnapshot) validate() error {
+	for id, c := range s.Candidates {
+		if err := validateStoredReflectionCandidate(id, c); err != nil {
+			return err
+		}
+	}
 	if err := validateReplicaLedger(s); err != nil {
 		return err
 	}
