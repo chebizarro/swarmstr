@@ -383,6 +383,9 @@ func sqliteSyncPublishSnapshot(ctx context.Context, b *SQLiteBackend, tx *sql.Tx
 }
 
 func writeSyncPublicationDraft(ctx context.Context, tx *sql.Tx, space MemorySpace, old, next *jsonGraphSnapshot) error {
+	if err := dropSQLiteWorkRefs(ctx, tx, next.revokedWorkRefs); err != nil {
+		return err
+	}
 	if err := writeSQLiteSignerWork(ctx, tx, old.SyncSignerWork, next.SyncSignerWork); err != nil {
 		return err
 	}

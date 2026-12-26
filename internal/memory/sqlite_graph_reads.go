@@ -51,7 +51,7 @@ func (b *SQLiteBackend) graphDueWork(ctx context.Context, kind GraphWorkKind, no
 	if limit <= 0 {
 		return nil, invalidGraph("work read requires a positive limit")
 	}
-	rows, err := b.db.QueryContext(ctx, `SELECT work_key,payload_json,due_at,attempts,coalesce(last_error,'')
+	rows, err := b.db.QueryContext(ctx, `SELECT work_key,payload_json,due_at,attempts,coalesce(last_error,''),refs_json
  FROM memory_graph_work WHERE kind=? AND due_at<=? ORDER BY due_at,work_key LIMIT ?`, kind, now.UnixMilli(), limit)
 	if err != nil {
 		return nil, err
@@ -61,8 +61,12 @@ func (b *SQLiteBackend) graphDueWork(ctx context.Context, kind GraphWorkKind, no
 	for rows.Next() {
 		w := GraphWork{Kind: kind}
 		var payload string
+		var refs []byte
 		var ms int64
-		if err := rows.Scan(&w.Key, &payload, &ms, &w.Attempts, &w.LastError); err != nil {
+		if err := rows.Scan(&w.Key, &payload, &ms, &w.Attempts, &w.LastError, &refs); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(refs, &w.Refs); err != nil {
 			return nil, err
 		}
 		w.Payload = json.RawMessage(payload)

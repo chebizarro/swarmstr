@@ -253,6 +253,7 @@ type GraphWork struct {
 	Kind      GraphWorkKind   `json:"kind"`
 	Key       string          `json:"work_key"`
 	Payload   json.RawMessage `json:"payload"`
+	Refs      []GraphWorkRef  `json:"refs,omitempty"`
 	DueAt     time.Time       `json:"due_at"`
 	Attempts  int             `json:"attempts"`
 	LastError string          `json:"last_error,omitempty"`

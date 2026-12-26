@@ -476,6 +476,11 @@ func (r *syncReplica) refreshHead(wire string) {
 		}
 	}
 	if best.State == "revoked" || best.tombstone() {
+		refs := map[GraphWorkRef]bool{{"lineage", l.ID}: true}
+		if l.HeadRecordID != "" {
+			refs[GraphWorkRef{"record", l.HeadRecordID}] = true
+		}
+		r.graph.revokeWork(refs)
 		at := time.Unix(int64(best.Order.At), 0).UTC()
 		l.RetiredAt = &at
 		l.HeadRecordID = ""

@@ -190,8 +190,7 @@ func (e *sqliteGraphExecutor) apply(change GraphChange, queue []GraphWork) error
 	if change == nil || len(e.receipt.Changed) != 0 {
 		for _, w := range queue {
 			var blocked bool
-			if err := e.row(`WITH work_ids(id) AS (SELECT ?1 UNION SELECT atom FROM json_tree(?2) WHERE type='text' UNION SELECT key FROM json_tree(?2) WHERE typeof(key)='text')
-			SELECT EXISTS (SELECT 1 FROM work_ids i WHERE i.id IN (SELECT id FROM forgotten_records) OR i.id IN (SELECT session_id FROM forgotten_sessions) OR i.id IN (SELECT id FROM memory_graph_denials WHERE kind IN ('record','lineage','assertion')) OR i.id IN (SELECT src FROM memory_graph_erasure_edges WHERE kind='work') OR i.id IN (SELECT id FROM memory_records WHERE deleted_at IS NOT NULL))`, w.Key, string(w.Payload)).Scan(&blocked); err != nil {
+			if err := e.row(sqliteWorkBlocked, workRefsJSON(w.Refs)).Scan(&blocked); err != nil {
 				return err
 			}
 			if blocked {

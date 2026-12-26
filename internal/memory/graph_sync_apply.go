@@ -251,10 +251,11 @@ func (c *MemorySyncCodec) applyRemoteEvent(ctx context.Context, event nostr.Even
 		r.events[id] = e
 		if c.RemoteKeyHolder {
 			if !retry && e.State == "sealed" {
-				r.graph.SyncSignerWork = append(r.graph.SyncSignerWork, syncSignerWork{ID: id, Space: c.Space.key(), EventID: id, At: time.Now().UTC()})
+				r.graph.SyncSignerWork = append(r.graph.SyncSignerWork, syncSignerWork{ID: id, Space: c.Space.key(), EventID: id, At: time.Now().UTC(), Refs: []GraphWorkRef{{"sync_event", id}}})
 			} else if retry && e.State != "sealed" && e.State != "unverified" {
 				r.graph.SyncSignerWork = slices.DeleteFunc(r.graph.SyncSignerWork, func(w syncSignerWork) bool { return w.Space == c.Space.key() && w.EventID == id })
 			}
+			r.graph.indexSignerWork()
 		}
 		if e.State == "pending" {
 			if prior, ok := r.ops[item.ID]; ok {
@@ -392,6 +393,7 @@ func (r *syncReplica) redact(o syncStoredOperation) {
 	e := r.events[id]
 	e.State, e.Event = "applied", nil
 	r.events[id] = e
+	r.graph.revokeWork(map[GraphWorkRef]bool{{"sync_event", id}: true})
 	if o.HeadVersion == "" && o.Head != nil {
 		_, o.HeadVersion = o.Head.targets()
 	}

@@ -84,7 +84,7 @@ func enrichmentProvenanceEligible(r MemoryRecord) bool {
 }
 
 func newEnrichmentJob(r MemoryRecord, now time.Time) GraphWork {
-	w := GraphWork{Kind: GraphWorkEnrichment, Key: r.LineageID, DueAt: graphTime(now)}
+	w := GraphWork{Kind: GraphWorkEnrichment, Key: r.LineageID, Refs: []GraphWorkRef{{"lineage", r.LineageID}, {"record", r.ID}}, DueAt: graphTime(now)}
 	return withEnrichmentJob(w, enrichmentJob{Version: r.ID, Updated: r.UpdatedAt.UnixMilli()})
 }
 

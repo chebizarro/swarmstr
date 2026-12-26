@@ -29,7 +29,7 @@ func purgeDeniedGraphDependencies(ctx context.Context, tx *sql.Tx, now time.Time
 	for _, stmt := range []string{
 		`DELETE FROM memory_legacy_assertion_quarantine WHERE src_record_id IN (SELECT id FROM forgotten_records) OR dst_record_id IN (SELECT id FROM forgotten_records) OR EXISTS (SELECT 1 FROM json_tree(evidence_json) j JOIN forgotten_records f ON f.id=j.atom)`,
 		`CREATE TEMP TABLE graph_forget_keys (kind TEXT, id TEXT, PRIMARY KEY(kind,id)) WITHOUT ROWID`,
-		`INSERT OR IGNORE INTO graph_forget_keys SELECT 'record',id FROM forgotten_records UNION SELECT 'session',session_id FROM forgotten_sessions UNION SELECT kind,id FROM memory_graph_denials UNION SELECT object_kind,revision_id FROM memory_graph_evidence WHERE record_id IN (SELECT id FROM forgotten_records) UNION SELECT 'link',revision_id FROM memory_graph_link_revisions WHERE link_id IN (SELECT id FROM memory_graph_denials WHERE kind='assertion')`,
+		`INSERT OR IGNORE INTO graph_forget_keys SELECT 'record',id FROM forgotten_records UNION SELECT 'session',session_id FROM forgotten_sessions UNION SELECT kind,id FROM memory_graph_denials WHERE kind IN ('record','lineage','assertion') UNION SELECT CASE object_kind WHEN 'link' THEN 'link_revision' ELSE object_kind END,revision_id FROM memory_graph_evidence WHERE record_id IN (SELECT id FROM forgotten_records) UNION SELECT 'link_revision',revision_id FROM memory_graph_link_revisions WHERE link_id IN (SELECT id FROM memory_graph_denials WHERE kind='assertion') UNION SELECT 'mention',id FROM memory_graph_mentions WHERE record_id IN (SELECT id FROM forgotten_records)`,
 		`INSERT OR IGNORE INTO graph_forget_keys WITH RECURSIVE erased_assignment(id) AS (
 		 SELECT a.revision_id FROM memory_graph_assignments a JOIN memory_graph_mentions m ON m.id=a.mention_id
 		 WHERE m.record_id IN (SELECT id FROM forgotten_records) OR m.id IN (SELECT id FROM graph_forget_keys WHERE kind='mention') OR a.entity_id IN (SELECT id FROM graph_forget_keys WHERE kind='entity') OR a.revision_id IN (SELECT id FROM graph_forget_keys WHERE kind='assignment')
@@ -39,8 +39,14 @@ func purgeDeniedGraphDependencies(ctx context.Context, tx *sql.Tx, now time.Time
 		 SELECT d.id FROM memory_graph_decisions d WHERE d.id IN (SELECT id FROM graph_forget_keys WHERE kind='entity_decision') OR EXISTS (SELECT 1 FROM json_tree(d.changes_json) j JOIN graph_forget_keys k ON k.kind='assignment' AND k.id=j.atom)
 		 UNION SELECT d.id FROM memory_graph_decisions d JOIN erased_decision p ON d.inverse_of=p.id
 		) SELECT 'entity_decision',id FROM erased_decision`,
-		`INSERT OR IGNORE INTO memory_graph_erasure_edges SELECT 'work',id,id FROM graph_forget_keys WHERE kind IN ('link','mention','assignment','entity_decision','entity')`,
-		`DELETE FROM memory_graph_work WHERE NOT (kind='markdown' AND work_key GLOB 'forget-record:*') AND (work_key IN (SELECT id FROM graph_forget_keys) OR (kind='projection' AND (work_key IN (SELECT 'mg23:version:'||id FROM graph_forget_keys) OR work_key IN (SELECT 'mg23:retire:'||id FROM graph_forget_keys))) OR EXISTS (SELECT 1 FROM json_tree(payload_json) j JOIN graph_forget_keys k ON k.id=j.atom OR k.id=j.key))`,
+		`INSERT OR IGNORE INTO memory_graph_erasure_edges SELECT 'work',id,'ref:'||CASE kind WHEN 'assertion' THEN 'link' ELSE kind END FROM graph_forget_keys WHERE kind IN ('assertion','link_revision','mention','assignment','entity_decision','entity')`,
+		`DELETE FROM memory_graph_work WHERE (kind,work_key) IN (
+   SELECT w.kind,w.work_key FROM graph_forget_keys k CROSS JOIN memory_graph_work_refs w INDEXED BY memory_graph_work_refs_reverse
+   WHERE w.ref_kind=CASE k.kind WHEN 'assertion' THEN 'link' ELSE k.kind END AND w.ref_id=k.id
+   AND NOT(w.kind='markdown' AND w.work_key GLOB 'forget-record:*'))`,
+		`DELETE FROM memory_graph_sync_signer WHERE (space,id) IN (
+   SELECT w.space,w.id FROM graph_forget_keys k CROSS JOIN memory_graph_signer_refs w INDEXED BY memory_graph_signer_refs_reverse
+   WHERE w.ref_kind=CASE k.kind WHEN 'assertion' THEN 'link' ELSE k.kind END AND w.ref_id=k.id)`,
 		`DELETE FROM memory_graph_link_revisions WHERE link_id IN (SELECT l.link_id FROM memory_graph_links l WHERE l.src_lineage_id IN (SELECT id FROM memory_graph_denials WHERE kind='lineage') OR l.dst_lineage_id IN (SELECT id FROM memory_graph_denials WHERE kind='lineage') UNION SELECT v.link_id FROM memory_graph_link_revisions v JOIN memory_graph_evidence e ON e.object_kind='link' AND e.revision_id=v.revision_id JOIN forgotten_records f ON f.id=e.record_id)`,
 		`DELETE FROM memory_graph_links WHERE head_revision_id NOT IN (SELECT revision_id FROM memory_graph_link_revisions)`,
 		`DELETE FROM memory_graph_decisions WHERE id IN (SELECT id FROM graph_forget_keys WHERE kind='entity_decision')`,
@@ -214,7 +220,7 @@ func purgeSQLiteForgottenRows(ctx context.Context, tx *sql.Tx, now time.Time) er
       UNION SELECT hash FROM memory_records WHERE id IN (SELECT id FROM forgotten_records))`,
 		`DELETE FROM chunks WHERE id IN (SELECT id FROM forgotten_records)`,
 		`DELETE FROM memory_records WHERE id IN (SELECT id FROM forgotten_records)`,
-		`DELETE FROM memory_graph_work WHERE kind='projection' AND work_key IN (SELECT 'mg23:retire:'||id FROM forgotten_records)`, // Trigger from physical removal; the forget intent owns this cleanup.
+		`DELETE FROM memory_graph_work WHERE (kind,work_key) IN (SELECT w.kind,w.work_key FROM forgotten_records f CROSS JOIN memory_graph_work_refs w INDEXED BY memory_graph_work_refs_reverse WHERE w.ref_kind='record' AND w.ref_id=f.id AND w.kind='projection' AND w.work_key GLOB 'mg23:retire:*')`, // Trigger from physical removal; the forget intent owns this cleanup.
 		`DELETE FROM memory_lineages AS l WHERE l.id IN (SELECT id FROM memory_graph_denials WHERE kind='lineage') AND NOT EXISTS (SELECT 1 FROM memory_records r WHERE r.lineage_id=l.id)`,
 		`DELETE FROM memory_sources WHERE record_id IN (SELECT id FROM forgotten_records)`,
 		`DELETE FROM memory_embeddings WHERE record_id IN (SELECT id FROM forgotten_records)`,

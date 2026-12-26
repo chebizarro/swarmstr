@@ -44,28 +44,10 @@ func (b *SQLiteBackend) seedEnrichment(ctx context.Context) error {
  WHERE kind='enrichment' AND COALESCE(json_extract(payload_json,'$.status'),'')=''`); err != nil {
 		return err
 	}
-	const enqueue = `INSERT INTO memory_graph_work(kind,work_key,payload_json,due_at)
- SELECT 'enrichment',l.id,json_object('version',r.id,'updated',r.updated_at*1000),MAX(1,COALESCE(r.valid_from,0)*1000)`
-	const replace = ` ON CONFLICT(kind,work_key) DO UPDATE SET payload_json=excluded.payload_json,due_at=excluded.due_at,attempts=0,last_error=NULL
- WHERE json_extract(memory_graph_work.payload_json,'$.version')<>json_extract(excluded.payload_json,'$.version')`
-	for _, trigger := range []struct {
-		name, op, filter string
-		reset            bool
-	}{
-		{"mg51_record_insert", "INSERT ON memory_records", "r.id=NEW.id", false},
-		{"mg51_head_insert", "INSERT ON memory_lineages", "l.id=NEW.id", false},
-		{"mg51_head_update", "UPDATE OF head_record_id ON memory_lineages WHEN NEW.head_record_id IS NOT OLD.head_record_id", "l.id=NEW.id", true},
-	} {
-		reset := ""
-		if trigger.reset {
-			reset = `DELETE FROM memory_graph_work WHERE kind='enrichment' AND work_key=NEW.id; `
-		}
-		if _, err := tx.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS `+trigger.name+` AFTER `+trigger.op+` BEGIN `+
-			reset+enqueue+enrichmentSQLHeads+` AND `+trigger.filter+replace+`; END`); err != nil {
-			return err
-		}
+	if err := installSQLiteEnrichmentTriggers(ctx, tx); err != nil {
+		return err
 	}
-	if _, err := tx.ExecContext(ctx, enqueue+enrichmentSQLHeads+replace); err != nil {
+	if _, err := tx.ExecContext(ctx, sqliteEnrichmentEnqueue+enrichmentSQLHeads+sqliteEnrichmentReplace); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -556,4 +538,30 @@ func (g *JSONGraph) retryInvalidEnrichment(ctx context.Context, version string, 
 		return true
 	})
 	return changed, err
+}
+
+const sqliteEnrichmentEnqueue = `INSERT INTO memory_graph_work(kind,work_key,payload_json,due_at,refs_json)
+ SELECT 'enrichment',l.id,json_object('version',r.id,'updated',r.updated_at*1000),MAX(1,COALESCE(r.valid_from,0)*1000),json_array(json_object('kind','lineage','id',l.id),json_object('kind','record','id',r.id))`
+const sqliteEnrichmentReplace = ` ON CONFLICT(kind,work_key) DO UPDATE SET payload_json=excluded.payload_json,refs_json=excluded.refs_json,due_at=excluded.due_at,attempts=0,last_error=NULL
+ WHERE json_extract(memory_graph_work.payload_json,'$.version')<>json_extract(excluded.payload_json,'$.version')`
+
+func installSQLiteEnrichmentTriggers(ctx context.Context, tx *sql.Tx) error {
+	for _, trigger := range []struct {
+		name, op, filter string
+		reset            bool
+	}{
+		{"mg51_record_insert", "INSERT ON memory_records", "r.id=NEW.id", false},
+		{"mg51_head_insert", "INSERT ON memory_lineages", "l.id=NEW.id", false},
+		{"mg51_head_update", "UPDATE OF head_record_id ON memory_lineages WHEN NEW.head_record_id IS NOT OLD.head_record_id", "l.id=NEW.id", true},
+	} {
+		reset := ""
+		if trigger.reset {
+			reset = `DELETE FROM memory_graph_work WHERE kind='enrichment' AND work_key=NEW.id; `
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS `+trigger.name+` AFTER `+trigger.op+` BEGIN `+
+			reset+sqliteEnrichmentEnqueue+enrichmentSQLHeads+` AND `+trigger.filter+sqliteEnrichmentReplace+`; END`); err != nil {
+			return err
+		}
+	}
+	return nil
 }

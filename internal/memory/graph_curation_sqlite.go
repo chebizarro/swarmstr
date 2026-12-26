@@ -11,7 +11,8 @@ import (
 // Both the record and lineage seams matter: depending on the writer the
 // first record can precede or follow its head pointer. Old subjects must also
 // be queued on relabel or retirement. Triggers coalesce within the transaction
-// and across commits until the worker consumes the subject.
+// and across commits until the worker consumes the subject. The job rescans
+// admitted heads, not the triggering record; it must also run after erasure.
 func installCurationTriggers(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS memory_records_curation_subject ON memory_records(partition_key,subject,id)`); err != nil {
 		return err

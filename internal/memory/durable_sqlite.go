@@ -36,6 +36,7 @@ func scanDurableLineage(row graphRow) (MemoryLineage, error) {
 
 func (b *SQLiteBackend) durableSnapshot(ctx context.Context, tx *sql.Tx) (*jsonGraphSnapshot, error) {
 	s := newJSONGraphSnapshot()
+	s.sqliteDraft = true
 	s.denials = map[[2]string]bool{}
 	s.scopedDenied = map[[3]string]bool{}
 	s.forgotten = map[string]bool{}

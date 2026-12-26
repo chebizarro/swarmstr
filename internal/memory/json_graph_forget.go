@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -146,35 +145,6 @@ func (g *JSONGraph) purgeForgotten(ctx context.Context, entry forgetEntry) ([]st
 	return denied, nil
 }
 
-// Work has a bounded JSON payload. Match exact identifiers, not substrings
-// of arbitrary text, and do not retain a job for an erased revision.
-func workReferences(w GraphWork, blocked func(string) bool) bool {
-	if blocked(w.Key) || (isMemoryProjectionWork(w) && blocked(projectionWorkID(w.Key))) {
-		return true
-	}
-	var body any
-	if json.Unmarshal(w.Payload, &body) != nil {
-		return false
-	}
-	var contains func(any) bool
-	contains = func(v any) bool {
-		switch x := v.(type) {
-		case string:
-			return blocked(x)
-		case []any:
-			return slices.ContainsFunc(x, contains)
-		case map[string]any:
-			for k, v := range x {
-				if blocked(k) || contains(v) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return contains(body)
-}
-
 // A hard forget drops affected payloads and never promotes an older version.
 func (e *jsonGraphExecutor) deny(kind, id string) {
 	key := [2]string{kind, id}
@@ -209,12 +179,12 @@ func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 		}
 	}
 	links := map[string]bool{}
-	keys := map[string]bool{}
+	keys := map[GraphWorkRef]bool{}
 	for id := range sessions {
-		keys[id] = true
+		keys[GraphWorkRef{"session", id}] = true
 	}
 	for id := range ids {
-		keys[id] = true
+		keys[GraphWorkRef{"record", id}] = true
 		e.deny("record", id)
 		r, found := s.Records[id]
 		if found {
@@ -228,7 +198,7 @@ func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 			if l.HeadRecordID == id {
 				e.deny("lineage", l.ID)
 				remember(l.PartitionKey, "lineage", l.ID)
-				keys[l.ID] = true
+				keys[GraphWorkRef{"lineage", l.ID}] = true
 				l.HeadRecordID = ""
 				l.RetiredAt = graphOptionalTime(&e.actor.Now)
 				l.Pinned, l.PinnedAt, l.PinnedBy = false, nil, ""
@@ -249,11 +219,17 @@ func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 		v.Supersedes = slices.DeleteFunc(slices.Clone(v.Supersedes), func(id string) bool { return ids[id] })
 		s.Records[id] = v
 	}
+	for id, m := range s.Mentions {
+		if ids[m.RecordID] {
+			keys[GraphWorkRef{"mention", id}] = true
+			delete(s.Mentions, id)
+		}
+	}
 	for _, row := range s.Evidence {
 		if !ids[row.RecordID] {
 			continue
 		}
-		keys[row.RevisionID] = true
+		keys[evidenceWorkRef(row.ObjectKind, row.RevisionID)] = true
 		switch row.ObjectKind {
 		case "link":
 			links[s.LinkRevisions[row.RevisionID].LinkID] = true
@@ -269,7 +245,7 @@ func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 	}
 	for id, a := range s.Assignments {
 		if (a.EntityID != "" && s.Entities[a.EntityID].ID == "") || s.Mentions[a.MentionID].ID == "" {
-			keys[id] = true
+			keys[GraphWorkRef{"assignment", id}] = true
 			delete(s.Assignments, id)
 		}
 	}
@@ -277,7 +253,7 @@ func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 		pruned := false
 		for id, a := range s.Assignments {
 			if a.PreviousRevisionID != "" && s.Assignments[a.PreviousRevisionID].RevisionID == "" {
-				keys[id] = true
+				keys[GraphWorkRef{"assignment", id}] = true
 				delete(s.Assignments, id)
 				pruned = true
 			}
@@ -297,7 +273,7 @@ func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 			return s.Assignments[c.After.RevisionID].RevisionID == "" ||
 				(c.Before.RevisionID != "" && s.Assignments[c.Before.RevisionID].RevisionID == "")
 		}) {
-			keys[id] = true
+			keys[GraphWorkRef{"entity_decision", id}] = true
 			delete(s.Decisions, id)
 		}
 	}
@@ -305,13 +281,13 @@ func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 		if links[id] || s.denials[[2]string{"lineage", l.SrcLineageID}] || s.denials[[2]string{"lineage", l.DstLineageID}] {
 			e.deny("assertion", id)
 			remember(l.PartitionKey, "assertion", id)
-			keys[id] = true
+			keys[GraphWorkRef{"link", id}] = true
 			delete(s.Links, id)
 		}
 	}
 	for id, v := range s.LinkRevisions {
 		if s.Links[v.LinkID].LinkID == "" {
-			keys[id] = true
+			keys[GraphWorkRef{"link_revision", id}] = true
 			delete(s.LinkRevisions, id)
 		}
 	}
@@ -349,9 +325,9 @@ func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
 		}
 	}
 	workDenials := map[graphErasureEdge]bool{}
-	for id := range keys {
-		workDenials[graphErasureEdge{"work", id, id}] = true
-		s.erasedWork[id] = true
+	for ref := range keys {
+		workDenials[graphErasureEdge{"work", ref.ID, "ref:" + ref.Kind}] = true
+		s.erasedWork[ref] = true
 	}
 	s.rememberErasureEdges(workDenials)
 	s.dropErasedWork(keys)
@@ -388,15 +364,4 @@ func (s *jsonGraphSnapshot) rememberLocalErasureEdges(ids map[string]bool) {
 		}
 	}
 	s.rememberErasureEdges(edges)
-}
-
-func (s *jsonGraphSnapshot) dropErasedWork(keys map[string]bool) {
-	s.Work = slices.DeleteFunc(s.Work, func(w GraphWork) bool {
-		return !(w.Kind == GraphWorkMarkdown && strings.HasPrefix(w.Key, recordForgetPrefix)) && workReferences(w, func(id string) bool { return keys[id] })
-	})
-	// putWork can run in this same mutation; indices must refer to the new slice.
-	clear(s.workKeys)
-	for i, w := range s.Work {
-		s.workKeys[[2]string{string(w.Kind), w.Key}] = i
-	}
 }

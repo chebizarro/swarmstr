@@ -29,7 +29,7 @@ func recordForgetWork(ctx context.Context, authorityPath string, r MemoryRecord,
 	roots := managedForgetRoots(filepath.Dir(authorityPath), []string{scope.WorkspaceDir}, scope.AgentID)
 	p := recordForgetProjection{ID: r.ID, Path: r.Source.FilePath, Mode: mode, At: graphTime(now), Roots: roots}
 	raw, _ := json.Marshal(p)
-	return GraphWork{Kind: GraphWorkMarkdown, Key: recordForgetPrefix + r.ID, Payload: raw, DueAt: graphTime(now)}
+	return GraphWork{Kind: GraphWorkMarkdown, Key: recordForgetPrefix + r.ID, Payload: raw, Refs: []GraphWorkRef{{"record", r.ID}}, DueAt: graphTime(now)}
 }
 
 // Pending cleanup outlives removal of the typed record. Only the ID, the

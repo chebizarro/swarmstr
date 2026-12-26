@@ -28,11 +28,11 @@ func decodeJSONGraph(raw []byte) (*jsonGraphSnapshot, error) {
 	if err := json.Unmarshal(fields["schema_version"], &version); err != nil {
 		return nil, err
 	}
-	if version != 1 && version != jsonGraphSchemaVersion {
+	if version < 1 || version > jsonGraphSchemaVersion {
 		return nil, fmt.Errorf("unsupported JSON memory schema version %d", version)
 	}
 	// V1 has no candidate collection. Keep strict field validation for both
-	// versions and migrate in memory; the next commit writes the v2 envelope.
+	// versions and migrate in memory; the next commit writes the current envelope.
 	_, hasCandidates := fields["candidates"]
 	if version == 1 && hasCandidates {
 		return nil, invalidGraph("unknown JSON authority field candidates in schema v1")
@@ -57,8 +57,11 @@ func decodeJSONGraph(raw []byte) (*jsonGraphSnapshot, error) {
 		return nil, err
 	}
 	if version == 1 {
-		s.SchemaVersion = jsonGraphSchemaVersion
 		s.Candidates = map[string]ReflectionCandidate{}
+	}
+	if version < jsonGraphSchemaVersion {
+		s.migrateWorkRefs()
+		s.SchemaVersion = jsonGraphSchemaVersion
 	}
 	if err := s.validate(); err != nil {
 		return nil, err
@@ -129,14 +132,18 @@ func (s *jsonGraphSnapshot) validate() error {
 		s.forgotten[id] = true
 	}
 	edges := map[graphErasureEdge]bool{}
-	s.erasedWork = map[string]bool{}
+	s.erasedWork = map[GraphWorkRef]bool{}
 	for _, edge := range s.ErasureEdges {
 		if (edge.Kind != "record" && edge.Kind != "session" && edge.Kind != "work") || !validGraphDiskID(edge.From) || !validGraphDiskID(edge.To) || edges[edge] {
 			return invalidGraph("invalid erasure edge")
 		}
 		edges[edge] = true
 		if edge.Kind == "work" {
-			s.erasedWork[edge.From] = true
+			kind, _ := strings.CutPrefix(edge.To, "ref:")
+			if edge.To == edge.From {
+				kind = ""
+			}
+			s.erasedWork[GraphWorkRef{kind, edge.From}] = true
 		}
 	}
 	s.denials = map[[2]string]bool{}
@@ -333,6 +340,8 @@ func (s *jsonGraphSnapshot) validate() error {
 		}
 		s.workKeys[k] = i
 	}
+	s.indexWork()
+	s.indexSignerWork()
 	seenAssertion := map[string]bool{}
 	for _, a := range s.QuarantinedAssertions {
 		if !validGraphDiskID(a.ID) || seenAssertion[a.ID] || a.Src == "" || a.Dst == "" || a.Origin == "" || a.Reason == "" ||

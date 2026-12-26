@@ -331,6 +331,17 @@ func revokePublications(ctx context.Context, s *jsonGraphSnapshot, c *MemorySync
 		return false, nil
 	}
 
+	refs := map[GraphWorkRef]bool{}
+	for wire := range targets {
+		if o := objects[wire]; o.LocalID != "" {
+			refs[syncLocalWorkRef(o.Kind, o.LocalID)] = true
+			if o.Kind == "link" {
+				r.revokeLinkWork(refs, o.LocalID)
+			}
+		}
+		refs[GraphWorkRef{"replica_object", syncLocalID(c.Space.key(), "deny", wire)}] = true
+	}
+	s.revokeWork(refs)
 	d := syncDraft{s}
 	sign := !forget.localOnly && !forget.deferSigning
 	if sign {
