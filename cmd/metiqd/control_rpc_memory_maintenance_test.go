@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"metiq/internal/gateway/methods"
+	"metiq/internal/gateway/userprofiles"
 	"metiq/internal/memory"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
@@ -248,5 +251,66 @@ func TestMemoryMaintenance_UnownedMethodNotHandled(t *testing.T) {
 	_, handled, _ := memoryMaintCall(t, h, methods.MethodDoctorMemoryStatus, `{}`)
 	if handled {
 		t.Fatalf("doctor.memory.status must not be claimed by the maintenance handler")
+	}
+}
+
+func TestMemoryMaintenance_ApplyGraphAndDoctor(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "memory.sqlite")
+	backend, err := memory.OpenSQLiteBackendWithRecoveryOptions(path, memory.SQLiteRecoveryOptions{BackupEnabledSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	idx, err := memory.OpenIndex(filepath.Join(dir, "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memory.NewHybridIndex(idx, backend)
+	profiles := userprofiles.NewManager()
+	const resident = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+	if _, err := profiles.EnsureForIdentity(resident); err != nil {
+		t.Fatal(err)
+	}
+	cfg := state.ConfigDoc{}
+	cfg.Agents = append(cfg.Agents, state.AgentConfig{ID: "main"})
+	h := newControlRPCHandler(controlRPCDeps{memoryIndex: store, userProfiles: profiles, configState: newRuntimeConfigStore(cfg)})
+	// Stage v1 data under an open handle to exercise the RPC apply path,
+	// rather than the unconditional upgrade on SQLite open.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`DELETE FROM memory_graph_migration; UPDATE schema_version SET version=1;
+	INSERT INTO memory_records(id,type,scope,subject,text,keywords,created_at,updated_at,supersedes,superseded_by,origin_class) VALUES
+	('kept','fact','user','example','legacy river memory','["memory_scope:user","memory_agent:main"]',10,10,'["quarantined"]','','owner'),
+	('quarantined','fact','user','example','unbound legacy memory','[]',9,9,'[]','kept','owner')`); err != nil {
+		t.Fatal(err)
+	}
+	reply, handled, err := h.handleMemoryMaintenanceRPC(ctx, nostruntime.ControlRPCInbound{Params: json.RawMessage(`{}`)}, methods.MethodMigrationsMemoryApply, cfg)
+	if !handled || err != nil {
+		t.Fatalf("apply handled=%v err=%v", handled, err)
+	}
+	report := reply.Result.(map[string]any)["report"].(memory.MemoryMigrationApplyReport)
+	if report.After.CurrentVersion != 2 || report.After.Graph.QuarantinedAssertions["cross_partition"] != 1 {
+		t.Fatalf("unexpected apply report: %+v", report.After)
+	}
+	cards, err := memory.QueryMemoryRecords(ctx, store, memory.MemoryQuery{Query: "river"})
+	if err != nil || len(cards) != 1 || cards[0].ID != "kept" {
+		t.Fatalf("sole resident legacy recall: %v %v", cards, err)
+	}
+	res, err := handleControlRPCRequest(ctx, nostruntime.ControlRPCInbound{
+		FromPubKey: "caller",
+		Method:     methods.MethodDoctorMemoryStatus,
+		Params:     json.RawMessage(`{}`),
+	}, nil, nil, nil, nil, nil, nil, nil, nil, store, newRuntimeConfigStore(cfg), nil, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, ok := res.Result.(map[string]any)["graph"].(*memory.MemoryGraphDiagnostics)
+	if !ok || graph.QuarantinedAssertions["cross_partition"] != 1 || graph.QuarantinedRecords["scope_unbound"] != 1 || graph.Consistency.CrossPartitionLinks != 0 {
+		t.Fatalf("unexpected doctor payload: %#v", res.Result)
 	}
 }

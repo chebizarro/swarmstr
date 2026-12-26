@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,10 +18,11 @@ type LegacySessionBinding struct {
 // LegacyWriteBindings is a snapshot of trusted local state for an offline
 // import or repair. Missing evidence means quarantine, not the operator's ID.
 type LegacyWriteBindings struct {
-	AgentIDs     []string
-	Sessions     map[string]LegacySessionBinding
-	Workspaces   []LegacyWorkspaceBinding
-	WorkspaceIDs *WorkspaceIdentities
+	AgentIDs           []string
+	SoleResidentPubKey string // Verified from the local resident ledger, never the migration caller.
+	Sessions           map[string]LegacySessionBinding
+	Workspaces         []LegacyWorkspaceBinding
+	WorkspaceIDs       *WorkspaceIdentities
 }
 
 type legacyWriteBindingsKey struct{}
@@ -51,28 +53,20 @@ func legacyKeyword(keywords []string, prefix string) (string, bool) {
 }
 
 func (b LegacyWriteBindings) resolve(rec MemoryRecord) (scope, partition, session, reason string) {
+	return b.resolveLegacy(rec, b.workspaceResolver(true))
+}
+
+func (b LegacyWriteBindings) resolveLegacy(rec MemoryRecord, resolveWorkspace func(LegacyWorkspaceBinding) (string, error)) (scope, partition, session, reason string) {
 	scope, ok := legacyKeyword(rec.Keywords, memoryScopeKeywordPrefix)
 	if !ok {
 		return "", "", "", "scope_unbound"
 	}
 	scope = strings.ToLower(scope)
-	claim, ok := legacyKeyword(rec.Keywords, memoryScopeAgentKeyword)
-	if !ok {
-		return scope, "", "", "agent_unbound"
+	agentID, reason := b.matchLegacyAgent(rec.Keywords)
+	if reason != "" {
+		return scope, "", "", reason
 	}
-	agentID := ""
-	for _, candidate := range b.AgentIDs {
-		if !strings.EqualFold(claim, candidate) {
-			continue
-		}
-		if agentID != "" && agentID != candidate {
-			return scope, "", "", "agent_ambiguous"
-		}
-		agentID = candidate
-	}
-	if agentID == "" {
-		return scope, "", "", "agent_unmatched"
-	}
+
 	trusted, ok := b.Sessions[rec.Source.SessionID]
 	if ok && trusted.AgentID != agentID {
 		return scope, "", "", "session_agent_mismatch"
@@ -80,7 +74,11 @@ func (b LegacyWriteBindings) resolve(rec MemoryRecord) (scope, partition, sessio
 	if ok {
 		session = trusted.SessionID
 	}
-	binding := PartitionBinding{AgentID: agentID, OwnerPubKey: trusted.OwnerPubKey, SessionID: session}
+	owner := trusted.OwnerPubKey
+	if owner == "" {
+		owner = b.SoleResidentPubKey
+	}
+	binding := PartitionBinding{AgentID: agentID, OwnerPubKey: owner, SessionID: session}
 	switch scope {
 	case MemoryRecordScopeProject:
 		matched, why := BindLegacyWorkspace(rec.Keywords, b.Workspaces)
@@ -91,8 +89,15 @@ func (b LegacyWriteBindings) resolve(rec MemoryRecord) (scope, partition, sessio
 			return scope, "", session, "workspace_agent_mismatch"
 		}
 		binding.WorkspaceID = matched.ID
-		if binding.WorkspaceID == "" && b.WorkspaceIDs != nil && trusted.OwnerPubKey != "" {
-			binding.WorkspaceID, _ = b.WorkspaceIDs.Resolve(matched.Workspace)
+		if _, err := binding.Key(MemoryRecordScopeUser); err != nil {
+			return scope, "", session, "resident_unbound"
+		}
+		if binding.WorkspaceID == "" {
+			var err error
+			binding.WorkspaceID, err = resolveWorkspace(matched)
+			if err != nil || binding.WorkspaceID == "" {
+				return scope, "", session, "workspace_unavailable"
+			}
 		}
 	case MemoryRecordScopeLocal, MemoryRecordScopeSession:
 		if session == "" {
@@ -116,6 +121,58 @@ func (b LegacyWriteBindings) resolve(rec MemoryRecord) (scope, partition, sessio
 		return scope, "", session, "partition_unbound"
 	}
 	return scope, key, session, ""
+}
+
+func (b LegacyWriteBindings) matchLegacyAgent(keywords []string) (string, string) {
+	claim, ok := legacyKeyword(keywords, memoryScopeAgentKeyword)
+	if !ok {
+		return "", "agent_unbound"
+	}
+	agentID := ""
+	for _, candidate := range b.AgentIDs {
+		if !strings.EqualFold(claim, candidate) {
+			continue
+		}
+		if agentID != "" && agentID != candidate {
+			return "", "agent_ambiguous"
+		}
+		agentID = candidate
+	}
+	if agentID == "" {
+		return "", "agent_unmatched"
+	}
+	return agentID, ""
+}
+
+// Scope consumers still consult the legacy tags. Restore the exact spelling
+// of the identifiers we proved rather than carrying forward a case-folded
+// agent ID or path as though it were authoritative.
+func (b LegacyWriteBindings) canonicalMigrationKeywords(rec MemoryRecord) []string {
+	out := slices.DeleteFunc(slices.Clone(rec.Keywords), func(keyword string) bool {
+		word := strings.TrimSpace(keyword)
+		return strings.HasPrefix(word, memoryScopeKeywordPrefix) || strings.HasPrefix(word, memoryScopeAgentKeyword) || strings.HasPrefix(word, memoryScopeWorkspaceKeyword)
+	})
+	agentID, _ := b.matchLegacyAgent(rec.Keywords)
+	out = append(out, memoryScopeKeywordPrefix+rec.Scope, memoryScopeAgentKeyword+agentID)
+	if rec.Scope == MemoryRecordScopeProject {
+		slot, _ := BindLegacyWorkspace(rec.Keywords, b.Workspaces)
+		out = append(out, memoryScopeWorkspaceKeyword+strings.TrimSpace(slot.Workspace.Path))
+	}
+	return out
+}
+
+func (b LegacyWriteBindings) workspaceResolver(mint bool) func(LegacyWorkspaceBinding) (string, error) {
+	return func(match LegacyWorkspaceBinding) (string, error) {
+		if b.WorkspaceIDs == nil {
+			return "", nil
+		}
+		id, err := b.WorkspaceIDs.resolve(match.Workspace, mint)
+		if id == "" && err == nil && !mint {
+			// A synthetic ID is used only in the preview to group the slot.
+			id = StableMemoryRecordID("legacy-preview-workspace", match.Workspace.AgentID)
+		}
+		return id, err
+	}
 }
 
 func prepareLegacyRecord(ctx context.Context, rec MemoryRecord) (MemoryRecord, error) {

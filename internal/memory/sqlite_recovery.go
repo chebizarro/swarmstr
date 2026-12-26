@@ -27,15 +27,16 @@ const (
 // weekly backups are retained next to the SQLite database under
 // .metiq/memory-backups when the database lives in .metiq.
 type SQLiteRecoveryOptions struct {
-	BackupEnabled         bool
-	BackupEnabledSet      bool
-	BackupRetentionWeeks  int
-	BackupDir             string
-	RebuildDurableRoots   []string
-	RebuildSessionSources []SessionMemorySource
-	LegacyWriteBindings   LegacyWriteBindings
-	Now                   func() time.Time
-	Logf                  func(format string, args ...any)
+	BackupEnabled          bool
+	BackupEnabledSet       bool
+	BackupRetentionWeeks   int
+	BackupDir              string
+	RebuildDurableRoots    []string
+	RebuildSessionSources  []SessionMemorySource
+	LegacyWriteBindings    LegacyWriteBindings
+	LegacyWriteBindingsSet bool // Authorizes a populated v1 upgrade, even if no legacy ownership can be proven.
+	Now                    func() time.Time
+	Logf                   func(format string, args ...any)
 }
 
 // SQLiteRecoveryReport records the startup recovery path taken for the memory
@@ -278,7 +279,7 @@ func restoreLatestSQLiteBackup(path string, opts SQLiteRecoveryOptions) (string,
 }
 
 func rebuildSQLiteDatabaseFromFiles(ctx context.Context, path string, opts SQLiteRecoveryOptions) error {
-	b, err := openSQLiteBackendWithoutRecovery(path, opts.LegacyWriteBindings)
+	b, err := openSQLiteBackendWithoutRecovery(path, opts)
 	if err != nil {
 		return err
 	}

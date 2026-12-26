@@ -53,6 +53,10 @@ var ErrWorkspaceRebindRequired = errors.New("memory workspace path changed; expl
 // Resolve returns a slot's ID or mints it on first use. Directory identity is
 // used to compare aliases, not as a durable key (inode numbers can be reused).
 func (r *WorkspaceIdentities) Resolve(ws workspace.ConfiguredMemoryWorkspace) (string, error) {
+	return r.resolve(ws, true)
+}
+
+func (r *WorkspaceIdentities) resolve(ws workspace.ConfiguredMemoryWorkspace, mint bool) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	state, err := r.load()
@@ -68,6 +72,9 @@ func (r *WorkspaceIdentities) Resolve(ws workspace.ConfiguredMemoryWorkspace) (s
 			return "", fmt.Errorf("%w: slot %q (ID %s)", ErrWorkspaceRebindRequired, ws.AgentID, current.ID)
 		}
 		return current.ID, nil
+	}
+	if !mint {
+		return "", nil
 	}
 	id, err := uuid.NewRandom()
 	if err != nil {

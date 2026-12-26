@@ -47,8 +47,15 @@ func (h controlRPCHandler) memoryMaintenanceStore() (memory.Store, error) {
 	return h.deps.memoryIndex, nil
 }
 
+func (h controlRPCHandler) memoryMigrationContext(ctx context.Context, cfg state.ConfigDoc) context.Context {
+	var workspaceIDs *memory.WorkspaceIdentities
+	if h.deps.services != nil {
+		workspaceIDs = h.deps.services.memoryWorkspaces
+	}
+	return memory.WithLegacyWriteBindings(ctx, legacyMemoryBindings(cfg, h.deps.sessionStore, workspaceIDs, h.deps.userProfiles))
+}
+
 func (h controlRPCHandler) handleMemoryMaintenanceRPC(ctx context.Context, in nostruntime.ControlRPCInbound, method string, cfg state.ConfigDoc) (nostruntime.ControlRPCResult, bool, error) {
-	_ = cfg
 	switch method {
 	case methods.MethodMigrationsMemoryPlan:
 		if _, err := methods.DecodeMigrationsMemoryPlanParams(in.Params); err != nil {
@@ -58,6 +65,7 @@ func (h controlRPCHandler) handleMemoryMaintenanceRPC(ctx context.Context, in no
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
+		ctx = h.memoryMigrationContext(ctx, cfg)
 		plan, err := memory.PlanMemoryMigration(ctx, store)
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
@@ -76,11 +84,7 @@ func (h controlRPCHandler) handleMemoryMaintenanceRPC(ctx context.Context, in no
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
-		var workspaceIDs *memory.WorkspaceIdentities
-		if h.deps.services != nil {
-			workspaceIDs = h.deps.services.memoryWorkspaces
-		}
-		ctx = memory.WithLegacyWriteBindings(ctx, legacyMemoryBindings(cfg, h.deps.sessionStore, workspaceIDs))
+		ctx = h.memoryMigrationContext(ctx, cfg)
 		report, err := memory.ApplyMemoryMigration(ctx, store, memory.MemoryMigrationApplyOptions{
 			RebuildFTS: req.RebuildFTS,
 			Backfill:   req.Backfill,
