@@ -1621,6 +1621,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 		}
 		sqliteOpts.LegacyWriteBindings = legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs, userProfileLedger)
+		durableResident, _ := memoryExtra["durable_resident"].(string)
+		sqliteOpts.DurableRootBindings = daemonDurableMemoryRoots(sqliteOpts.LegacyWriteBindings, durableResident, userProfileLedger)
 		graphPath, _ := memoryExtra["graph_path"].(string)
 		selected, be, beErr := memory.OpenAuthorityStore(ctx, baseMemoryIndex, memoryBackendName, memoryBackendPath, strings.TrimSpace(graphPath), sqliteOpts)
 		memoryIndex = selected
@@ -1670,8 +1672,15 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 				}()
 			}
+			selected.UseBoundDurableMemory()
+			for _, root := range sqliteOpts.DurableRootBindings {
+				report, err := memory.IngestDurableGraph(ctx, selected, root)
+				log.Printf("memory: durable root import path=%q report=%+v err=%v", root.RootDir, report, err)
+			}
 			stopProjections := selected.StartProjectionWorker(ctx)
 			defer stopProjections()
+			stopMarkdown := selected.StartDurableGraphWorker(ctx, sqliteOpts.DurableRootBindings)
+			defer stopMarkdown()
 		}
 	}
 	defer func() {

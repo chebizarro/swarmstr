@@ -117,6 +117,10 @@ CREATE TABLE IF NOT EXISTS memory_graph_denials (
  kind TEXT NOT NULL CHECK(kind IN ('record','lineage','assertion','replica_object')), id TEXT NOT NULL, created_at INTEGER NOT NULL,
  PRIMARY KEY(kind,id)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS memory_graph_scoped_denials (
+	partition_key TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('record','lineage','assertion','session','replica_object')),
+	id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(partition_key,kind,id)
+) STRICT;
 CREATE TABLE IF NOT EXISTS memory_graph_sync_objects (
  space TEXT NOT NULL, kind TEXT NOT NULL, object_id TEXT NOT NULL, local_id TEXT, address TEXT,
  revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)), PRIMARY KEY(space,kind,object_id)

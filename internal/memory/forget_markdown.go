@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 func forgetMarkdown(ctx context.Context, e forgetEntry) error {
@@ -21,7 +19,7 @@ func forgetMarkdown(ctx context.Context, e forgetEntry) error {
 			return err
 		}
 	}
-	return walkForgetMarkdown(ctx, e.DurableRoots, func(path string, rec MemoryRecord) error {
+	return walkForgetMarkdown(ctx, e.DurableRoots, append(slices.Clone(e.IDs), e.ErasedIDs...), func(path string, rec MemoryRecord) error {
 		if slices.Contains(e.IDs, rec.ID) || slices.Contains(e.ErasedIDs, rec.ID) || (rec.Source.SessionID != "" && slices.Contains(e.Aliases, rec.Source.SessionID)) {
 			return removeSessionMemoryFile(path)
 		}
@@ -31,7 +29,7 @@ func forgetMarkdown(ctx context.Context, e forgetEntry) error {
 
 // Share the snapshot refresh mutex so neither removal nor the regenerated
 // entrypoint can race copying a forgotten topic to another managed surface.
-func walkForgetMarkdown(ctx context.Context, roots []string, update func(string, MemoryRecord) error) error {
+func walkForgetMarkdown(ctx context.Context, roots []string, erased []string, update func(string, MemoryRecord) error) error {
 	fileMemorySnapshotMu.Lock()
 	defer fileMemorySnapshotMu.Unlock()
 	for _, root := range roots {
@@ -44,6 +42,9 @@ func walkForgetMarkdown(ctx context.Context, roots []string, update func(string,
 		}
 		if resolved != root {
 			return errors.New("memory vault is not canonical")
+		}
+		if err := eraseDurableManifestVersions(root, erased); err != nil {
+			return err
 		}
 		for _, category := range durableMemoryDirs {
 			dir := filepath.Join(root, category)
@@ -87,7 +88,18 @@ func walkForgetMarkdown(ctx context.Context, roots []string, update func(string,
 			}
 		}
 		// Regenerate even on retry after unlink but before entrypoint update.
-		if err := GenerateMemoryEntrypoint(root); err != nil {
+		records, err := scanDurableMemoryRecords(root)
+		if err != nil {
+			return err
+		}
+		entry, err := renderMemoryEntrypoint(root, records)
+		if err != nil {
+			return err
+		}
+		if err = ValidateMemoryEntrypointContent(entry); err != nil {
+			return err
+		}
+		if err = writeDurableGraphEntrypoint(root, entry); err != nil {
 			return err
 		}
 	}
@@ -106,7 +118,11 @@ func forgetRecordMarkdown(ctx context.Context, p recordForgetProjection) error {
 		}
 	}
 	slices.Sort(roots)
-	return walkForgetMarkdown(ctx, slices.Compact(roots), func(path string, rec MemoryRecord) error {
+	var erased []string
+	if p.Mode == "local_only" {
+		erased = []string{p.ID}
+	}
+	return walkForgetMarkdown(ctx, slices.Compact(roots), erased, func(path string, rec MemoryRecord) error {
 		if rec.ID != p.ID {
 			return nil
 		}
@@ -121,18 +137,19 @@ func forgetRecordMarkdown(ctx context.Context, p recordForgetProjection) error {
 		if err != nil {
 			return err
 		}
-		var fields map[string]any
-		if err := yaml.Unmarshal(front, &fields); err != nil {
-			return err
-		}
-		fields["deleted_at"] = p.At.UTC().Format(time.RFC3339)
-		updated, err := yaml.Marshal(fields)
+		var fields durableMemoryFrontmatter
+		mapping, err := durableMapping(front)
 		if err != nil {
 			return err
 		}
-		content := append([]byte("---\n"), updated...)
-		content = append(content, "---\n"...)
-		content = append(content, body...)
+		if err = mapping.Decode(&fields); err != nil {
+			return err
+		}
+		fields.DeletedAt = p.At.UTC().Format(time.RFC3339Nano)
+		content, err := renderDurableTopic(path, fields, string(body))
+		if err != nil {
+			return err
+		}
 		return writeFileAtomic(path, content, 0600)
 	})
 }

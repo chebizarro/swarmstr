@@ -314,7 +314,8 @@ func (e *sqliteGraphExecutor) putLink(v PutGraphLink) error {
 		return err
 	}
 	var denied bool
-	if err := e.row(`SELECT EXISTS(SELECT 1 FROM memory_graph_denials WHERE kind='assertion' AND id=?)`, l.LinkID).Scan(&denied); err != nil {
+	if err := e.row(`SELECT EXISTS(SELECT 1 FROM memory_graph_denials WHERE kind='assertion' AND id=?1 UNION ALL
+	SELECT 1 FROM memory_graph_scoped_denials WHERE partition_key=?2 AND kind='assertion' AND id=?1)`, l.LinkID, l.PartitionKey).Scan(&denied); err != nil {
 		return err
 	}
 	if denied {

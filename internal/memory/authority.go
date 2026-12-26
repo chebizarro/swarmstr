@@ -37,6 +37,7 @@ func OpenAuthorityStore(ctx context.Context, index *Index, name, path, graphPath
 		return unavailableAuthorityStore(index, "backend_open_failed"), nil, err
 	}
 	h := NewHybridIndex(index, backend)
+	h.durableRoots = opts.DurableRootBindings
 	if err := RestoreSessionTombstones(h); err != nil {
 		return unavailableAuthorityStore(index, "tombstone_restore_failed"), backend, err
 	}

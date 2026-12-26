@@ -126,6 +126,19 @@ func (s *jsonGraphSnapshot) validate() error {
 		}
 		s.denials[k] = true
 	}
+	s.scopedDenied = map[[3]string]bool{}
+	for _, d := range s.ScopedDenials {
+		key := [3]string{d.PartitionKey, d.Kind, d.ID}
+		if !validGraphPartition(d.PartitionKey) || d.PartitionKey == QuarantinePartitionKey || !validGraphDiskID(d.ID) || s.scopedDenied[key] {
+			return invalidGraph("invalid scoped denial")
+		}
+		switch d.Kind {
+		case "record", "lineage", "assertion", "session", "replica_object":
+		default:
+			return invalidGraph("invalid scoped denial kind")
+		}
+		s.scopedDenied[key] = true
+	}
 	for id, l := range s.Lineages {
 		if !validGraphDiskID(id) || id != l.ID || !validGraphPartition(l.PartitionKey) || l.CreatedAt.IsZero() {
 			return invalidGraph("invalid lineage identity, partition or time")
@@ -145,7 +158,7 @@ func (s *jsonGraphSnapshot) validate() error {
 			r.CreatedAt.IsZero() || r.UpdatedAt.IsZero() || !(r.Confidence >= 0 && r.Confidence <= 1) || !(r.Salience >= 0 && r.Salience <= 1) ||
 			NormalizeMemoryRecordScope(r.Scope) != r.Scope || NormalizeMemoryRecordType(r.Type) != r.Type ||
 			(r.OriginClass != "" && !IsMemoryOriginClassValid(r.OriginClass)) || (r.SessionKind != "" && !IsMemorySessionKindValid(r.SessionKind)) ||
-			s.forgotten[r.Source.SessionID] || s.denials[[2]string{"record", r.ID}] {
+			s.forgotten[r.Source.SessionID] || s.denials[[2]string{"record", r.ID}] || s.scopedDenied[[3]string{r.PartitionKey, "record", r.ID}] || s.scopedDenied[[3]string{r.PartitionKey, "session", r.Source.SessionID}] {
 			return invalidGraph("invalid record or inconsistent record lineage")
 		}
 		if r.ValidUntil != nil && r.ValidUntil.Unix() <= r.ValidFrom.Unix() {
@@ -175,7 +188,7 @@ func (s *jsonGraphSnapshot) validate() error {
 			!l.Kind.Valid() || l.Kind == LinkMentions || l.PartitionKey == QuarantinePartitionKey || (l.Kind != LinkSupersedes && src.ID == dst.ID) ||
 			(l.Kind == LinkContradicts && l.SrcLineageID > l.DstLineageID) || src.ID == "" || dst.ID == "" ||
 			src.PartitionKey != l.PartitionKey || dst.PartitionKey != l.PartitionKey || s.linkKeys[key] != "" ||
-			s.LinkRevisions[l.HeadRevisionID].LinkID != id || s.denials[[2]string{"assertion", id}] {
+			s.LinkRevisions[l.HeadRevisionID].LinkID != id || s.denials[[2]string{"assertion", id}] || s.scopedDenied[[3]string{l.PartitionKey, "assertion", id}] {
 			return invalidGraph("invalid or duplicate link")
 		}
 		s.linkKeys[key] = id

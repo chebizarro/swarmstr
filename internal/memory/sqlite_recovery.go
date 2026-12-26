@@ -31,7 +31,8 @@ type SQLiteRecoveryOptions struct {
 	BackupEnabledSet       bool
 	BackupRetentionWeeks   int
 	BackupDir              string
-	RebuildDurableRoots    []string
+	RebuildDurableRoots    []string // Format-1 compatibility for unconfigured callers.
+	DurableRootBindings    []DurableRootBinding
 	RebuildSessionSources  []SessionMemorySource
 	LegacyWriteBindings    LegacyWriteBindings
 	LegacyWriteBindingsSet bool // Authorizes a populated v1 upgrade, even if no legacy ownership can be proven.
@@ -285,6 +286,14 @@ func rebuildSQLiteDatabaseFromFiles(ctx context.Context, path string, opts SQLit
 	}
 	defer b.Close()
 	total := 0
+	for _, root := range opts.DurableRootBindings {
+		report, err := IngestDurableGraph(ctx, b, root)
+		if err != nil {
+			return fmt.Errorf("recover durable root %s: %w", root.RootDir, err)
+		}
+		total += report.Records
+		opts.Logf("memory sqlite durable graph rebuild root=%q report=%+v", root.RootDir, report)
+	}
 	seenRoots := map[string]bool{}
 	for _, root := range opts.RebuildDurableRoots {
 		root = strings.TrimSpace(root)

@@ -213,7 +213,7 @@ func (b *SQLiteBackend) MemoryApplyReflection(ctx context.Context, req MemoryApp
 			return MemoryApplyReflectionResult{}, err
 		}
 		r := result.Record
-		if r.Pinned || isDurableMemory(*r) {
+		if !b.boundDurableMemory && (r.Pinned || isDurableMemory(*r)) {
 			root := firstNonEmpty(req.DurableRoot, durableRootFromRecordFile(r.Source.FilePath))
 			if root != "" {
 				projectErr := WithSessionSourceWrite(b, r.Source.SessionID, func() error {
