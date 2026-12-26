@@ -39,16 +39,31 @@ type GraphRecordFilter struct {
 	Limit          int
 }
 type GraphPage struct {
-	Records    []MemoryRecord
-	Links      []GraphLinkView
-	Entities   []MemoryEntity
-	Mentions   []MemoryMention
-	NextCursor string
-	Truncated  bool
+	Nodes     []GraphNodeView
+	Edges     []GraphLinkView
+	Truncated bool
+	Snapshot  *GraphReadSnapshot
 }
+
+type GraphNodeRef struct{ Kind, ID string }
+
+type GraphNodeView struct {
+	Ref             GraphNodeRef
+	Record          MemoryRecord
+	EntityType      EntityKind
+	Label           string
+	Detail          bool
+	supportRecord   string
+	supportEvidence []GraphEvidence
+}
+
 type GraphLinkView struct {
-	Link     MemoryLink
-	Revision MemoryLinkRevision
+	Source, Target    GraphNodeRef
+	Kind              LinkKind
+	Revision          MemoryLinkRevision
+	EvidenceIDs       []string
+	EvidenceCount     int
+	admissionEvidence []GraphEvidence
 }
 
 type GraphRecordPage struct {

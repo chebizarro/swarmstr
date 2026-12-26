@@ -33,7 +33,8 @@ type memoryRecentSnapshot struct {
 	entries   []memoryRecentEntry
 	view      [sha256.Size]byte
 	truncated bool
-	timer     *time.Timer // Owned by the cache mutex.
+	timer     *time.Timer          // Owned by the cache mutex.
+	graph     *memoryGraphSnapshot // Graph snapshots share the per-connection quota.
 }
 
 type memoryRecentCursor struct {
