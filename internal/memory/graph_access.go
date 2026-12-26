@@ -296,14 +296,6 @@ func listAdmittedRecords(ctx context.Context, store Store, editor MemoryEditorSt
 	return p, nil
 }
 
-// VisitRecentMemoryHeads visits admitted heads by descending update time, then
-// lineage ID. Returning false stops the scan. The caller checks the authority
-// generation around the scan before using it as a consistent snapshot.
-func VisitRecentMemoryHeads(ctx context.Context, store Store, filter GraphRecordFilter, access MemoryAccess, visit func(MemoryRecord) bool) error {
-	filter.recent = true
-	return visitMemoryHeads(ctx, store, MemoryEditorAuthority(store), filter, access, visit)
-}
-
 func matchesGraphRecordFilter(r MemoryRecord, filter GraphRecordFilter) bool {
 	return matchesFilter(r.Scope, filter.Scopes) && matchesFilter(r.Type, filter.Types) &&
 		!slices.ContainsFunc(filter.Tags, func(tag string) bool { return !slices.Contains(r.Tags, tag) })
@@ -325,15 +317,7 @@ func visitMemoryHeads(ctx context.Context, store Store, editor MemoryEditorStore
 			return err
 		}
 		for _, candidate := range rs {
-			filter.AfterLineageID, filter.afterUpdatedAt = candidate.LineageID, candidate.UpdatedAt
-			if filter.recent {
-				// The snapshot caller fences commits around collection and rechecks
-				// admission before sending any entry. No need to reload here.
-				if !MemoryEditorBlocked(store, candidate) && access.Allows(ctx, candidate) && !visit(candidate) {
-					return ctx.Err()
-				}
-				continue
-			}
+			filter.AfterLineageID = candidate.LineageID
 			r, ok, err := readAdmittedHead(ctx, store, editor, access, candidate.LineageID)
 			if err != nil {
 				return err

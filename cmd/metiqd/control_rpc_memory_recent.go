@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"slices"
@@ -23,15 +24,16 @@ const (
 
 type memoryRecentEntry struct {
 	lineage, version string
+	revision         [sha256.Size]byte
 }
 
 type memoryRecentSnapshot struct {
-	id         string
-	expires    time.Time
-	generation uint64
-	entries    []memoryRecentEntry
-	truncated  bool
-	timer      *time.Timer // Owned by the cache mutex.
+	id        string
+	expires   time.Time
+	entries   []memoryRecentEntry
+	view      [sha256.Size]byte
+	truncated bool
+	timer     *time.Timer // Owned by the cache mutex.
 }
 
 type memoryRecentCursor struct {
@@ -51,7 +53,7 @@ func newMemoryRecentCache(now func() time.Time) *memoryRecentCache {
 	return &memoryRecentCache{byConn: make(map[string][]*memoryRecentSnapshot), now: now}
 }
 
-func (c *memoryRecentCache) get(conn, id string, generation uint64) *memoryRecentSnapshot {
+func (c *memoryRecentCache) get(conn, id string) *memoryRecentSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
@@ -60,7 +62,7 @@ func (c *memoryRecentCache) get(conn, id string, generation uint64) *memoryRecen
 		return nil
 	}
 	entries = slices.DeleteFunc(entries, func(s *memoryRecentSnapshot) bool {
-		if generation != s.generation || !now.Before(s.expires) {
+		if !now.Before(s.expires) {
 			s.timer.Stop()
 			return true
 		}
@@ -73,6 +75,15 @@ func (c *memoryRecentCache) get(conn, id string, generation uint64) *memoryRecen
 		}
 	}
 	return nil
+}
+
+func (c *memoryRecentCache) remove(conn string, s *memoryRecentSnapshot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if entries, ok := c.byConn[conn]; ok {
+		c.byConn[conn] = slices.DeleteFunc(entries, func(entry *memoryRecentSnapshot) bool { return entry == s })
+		s.timer.Stop()
+	}
 }
 
 func (c *memoryRecentCache) put(ctx context.Context, conn string, s *memoryRecentSnapshot) {
@@ -107,15 +118,36 @@ func (c *memoryRecentCache) put(ctx context.Context, conn string, s *memoryRecen
 	c.byConn[conn] = append(entries, s)
 }
 
+func recentMemoryEntry(r memory.MemoryRecord) (memoryRecentEntry, error) {
+	// Include editor-visible changes that need not mint a version (e.g. pin).
+	raw, err := json.Marshal(memoryDetail(r))
+	return memoryRecentEntry{r.LineageID, r.ID, sha256.Sum256(raw)}, err
+}
+
 func collectRecentMemory(ctx context.Context, store memory.Store, filter memory.GraphRecordFilter, access memory.MemoryAccess, s *memoryRecentSnapshot) error {
-	return memory.VisitRecentMemoryHeads(ctx, store, filter, access, func(r memory.MemoryRecord) bool {
-		if len(s.entries) == memoryRecentEntries {
-			s.truncated = true
+	var encodeErr error
+	view := sha256.New()
+	err := memory.VisitRecentMemoryHeads(ctx, store, filter, access, func(r memory.MemoryRecord) bool {
+		var entry memoryRecentEntry
+		entry, encodeErr = recentMemoryEntry(r)
+		if encodeErr != nil {
 			return false
 		}
-		s.entries = append(s.entries, memoryRecentEntry{r.LineageID, r.ID})
+		// Fingerprint the visible tail without retaining it; visible changes
+		// past the paging cap still invalidate the snapshot.
+		_, _ = view.Write(entry.revision[:])
+		if len(s.entries) < memoryRecentEntries {
+			s.entries = append(s.entries, entry)
+		} else {
+			s.truncated = true
+		}
 		return true
 	})
+	if err != nil {
+		return err
+	}
+	copy(s.view[:], view.Sum(nil))
+	return encodeErr
 }
 
 func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, codec cipher.AEAD, binding []byte, token *string, limit int, filter memory.GraphRecordFilter, access memory.MemoryAccess) (nostruntime.ControlRPCResult, error) {
@@ -125,10 +157,6 @@ func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, co
 		return out, errMemoryEditorUnavailable
 	}
 	store := h.deps.memoryIndex
-	generation, err := memory.MemoryEditorGeneration(ctx, store)
-	if err != nil {
-		return out, errMemoryEditorUnavailable
-	}
 	var s *memoryRecentSnapshot
 	var offset int
 	if token != nil {
@@ -141,17 +169,26 @@ func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, co
 		if err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.Offset <= 0 {
 			return out, errMemoryCursorStale
 		}
-		s = cache.get(conn, cursor.Snapshot, generation)
+		s = cache.get(conn, cursor.Snapshot)
 		if s == nil || cursor.Offset >= len(s.entries) {
 			return out, errMemoryCursorStale
 		}
 		offset = cursor.Offset
 	} else {
-		cache.get(conn, "", generation)
-		s = &memoryRecentSnapshot{id: memory.NewMemoryRecordID(), generation: generation, expires: cache.now().Add(memoryRecentTTL)}
-		if err := collectRecentMemory(ctx, store, filter, access, s); err != nil {
-			return out, errMemoryEditorUnavailable
-		}
+		cache.get(conn, "")
+		s = &memoryRecentSnapshot{id: memory.NewMemoryRecordID(), expires: cache.now().Add(memoryRecentTTL)}
+	}
+	// Only the caller's admitted snapshot can make their cursor stale. In
+	// particular, store generation changes include commits they cannot see.
+	var current memoryRecentSnapshot
+	if err := collectRecentMemory(ctx, store, filter, access, &current); err != nil {
+		return out, errMemoryEditorUnavailable
+	}
+	if token == nil {
+		s.entries, s.truncated, s.view = current.entries, current.truncated, current.view
+	} else if current.view != s.view {
+		cache.remove(conn, s)
+		return out, errMemoryCursorStale
 	}
 
 	page := methods.MemoryListResult{Records: make([]methods.MemoryRecordSummary, 0, limit), Truncated: s.truncated}
@@ -166,8 +203,11 @@ func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, co
 		if err != nil {
 			return out, errMemoryEditorUnavailable
 		}
-		if !found || row.ID != entry.version {
-			return out, errMemoryCursorStale
+		if err := checkRecentMemoryEntry(row, found, entry); err != nil {
+			if token != nil && err == errMemoryCursorStale {
+				cache.remove(conn, s)
+			}
+			return out, err
 		}
 		if i != offset+len(page.Records) || len(page.Records) == limit {
 			continue
@@ -186,22 +226,20 @@ func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, co
 		page.Records = append(page.Records, summary)
 		bytesLeft -= len(encoded) + 1
 	}
-	// External session authorization is not covered by the store generation.
 	// Recheck the outgoing page after checks on the rest of the snapshot.
-	for _, summary := range page.Records {
+	for i, summary := range page.Records {
 		row, found, err := memory.ReadAdmittedHead(ctx, store, access, summary.LineageID)
 		if err != nil {
 			return out, errMemoryEditorUnavailable
 		}
-		if !found || row.ID != summary.ID {
-			return out, errMemoryCursorStale
+		if err := checkRecentMemoryEntry(row, found, s.entries[offset+i]); err != nil {
+			if token != nil && err == errMemoryCursorStale {
+				cache.remove(conn, s)
+			}
+			return out, err
 		}
 	}
-	current, err := memory.MemoryEditorGeneration(ctx, store)
-	if err != nil {
-		return out, errMemoryEditorUnavailable
-	}
-	if current != s.generation || !cache.now().Before(s.expires) {
+	if !cache.now().Before(s.expires) {
 		return out, errMemoryCursorStale
 	}
 	if next := offset + len(page.Records); next < len(s.entries) {
@@ -213,4 +251,18 @@ func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, co
 	}
 	out.Result = page
 	return out, ctx.Err()
+}
+
+func checkRecentMemoryEntry(row memory.MemoryRecord, found bool, want memoryRecentEntry) error {
+	if !found || row.ID != want.version {
+		return errMemoryCursorStale
+	}
+	entry, err := recentMemoryEntry(row)
+	if err != nil {
+		return errMemoryEditorUnavailable
+	}
+	if entry != want {
+		return errMemoryCursorStale
+	}
+	return nil
 }

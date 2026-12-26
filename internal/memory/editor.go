@@ -91,6 +91,14 @@ const editorHeadSQL = projectionHeadSQL + ` AND COALESCE(r.valid_from,0)<=?1 AND
 // MemoryEditorPage returns a bounded batch of current candidate heads. Close
 // the read before consulting authorization services; they may access storage.
 func (b *SQLiteBackend) MemoryEditorPage(ctx context.Context, filter GraphRecordFilter) ([]MemoryRecord, error) {
+	return b.memoryEditorPage(ctx, b.db, time.Now(), filter)
+}
+
+type editorQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func (b *SQLiteBackend) memoryEditorPage(ctx context.Context, db editorQuerier, now time.Time, filter GraphRecordFilter) ([]MemoryRecord, error) {
 	selector := func(values []string) string {
 		if len(values) == 0 {
 			return "[]"
@@ -104,10 +112,10 @@ func (b *SQLiteBackend) MemoryEditorPage(ctx context.Context, filter GraphRecord
 			(SELECT 1 FROM json_each(r.tags) stored WHERE stored.value=wanted.value))`
 	args := []any{filter.AfterLineageID, selector(filter.Scopes), selector(filter.Types), selector(filter.Tags), filter.Limit}
 	if filter.recent {
-		return b.memoryEditorHeads(ctx, selectors+` AND (?2='' OR r.updated_at<?7 OR (r.updated_at=?7 AND l.id>?2))
+		return b.queryMemoryEditorHeads(ctx, db, now, selectors+` AND (?2='' OR r.updated_at<?7 OR (r.updated_at=?7 AND l.id>?2))
 			ORDER BY r.updated_at DESC, l.id LIMIT ?6`, append(args, filter.afterUpdatedAt.Unix())...)
 	}
-	return b.memoryEditorHeads(ctx, selectors+` AND l.id>?2 ORDER BY l.id LIMIT ?6`, args...)
+	return b.queryMemoryEditorHeads(ctx, db, now, selectors+` AND l.id>?2 ORDER BY l.id LIMIT ?6`, args...)
 }
 
 func (b *SQLiteBackend) MemoryEditorHead(ctx context.Context, lineage string) (MemoryRecord, bool, error) {
@@ -119,13 +127,76 @@ func (b *SQLiteBackend) MemoryEditorHead(ctx context.Context, lineage string) (M
 }
 
 func (b *SQLiteBackend) memoryEditorHeads(ctx context.Context, suffix string, selectors ...any) ([]MemoryRecord, error) {
-	rows, err := b.db.QueryContext(ctx, memoryRecordSelectSQL("")+editorHeadSQL+suffix, append([]any{time.Now().Unix()}, selectors...)...)
+	return b.queryMemoryEditorHeads(ctx, b.db, time.Now(), suffix, selectors...)
+}
+
+func (b *SQLiteBackend) queryMemoryEditorHeads(ctx context.Context, db editorQuerier, now time.Time, suffix string, selectors ...any) ([]MemoryRecord, error) {
+	rows, err := db.QueryContext(ctx, memoryRecordSelectSQL("")+editorHeadSQL+suffix, append([]any{now.Unix()}, selectors...)...)
 	if err != nil {
 		return nil, fmt.Errorf("memory editor heads: %w", err)
 	}
 	defer rows.Close()
 	records, _ := b.scanMemoryRecordRows(rows)
 	return records, rows.Err()
+}
+
+// VisitRecentMemoryHeads visits admitted heads from one authority read view.
+// The SQLite read transaction is deferred (not IMMEDIATE) and WAL readers
+// do not hold the write lock across authorization. JSON pins an immutable view.
+func VisitRecentMemoryHeads(ctx context.Context, store Store, filter GraphRecordFilter, access MemoryAccess, visit func(MemoryRecord) bool) error {
+	access = access.ForHistory(false)
+	now := time.Now()
+	var page func(GraphRecordFilter) ([]MemoryRecord, error)
+	unavailable := &GraphUnavailableError{Operation: "VisitRecentMemoryHeads"}
+	switch a := graphAuthority(store).(type) {
+	case *SQLiteBackend:
+		if a == nil {
+			return unavailable
+		}
+		a.mu.Lock()
+		db, ready := a.db, a.authorityLock != nil
+		a.mu.Unlock()
+		if db == nil || !ready {
+			return unavailable
+		}
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		page = func(f GraphRecordFilter) ([]MemoryRecord, error) { return a.memoryEditorPage(ctx, tx, now, f) }
+	case *JSONGraph:
+		if a == nil {
+			return unavailable
+		}
+		s := a.current.Load()
+		if s == nil {
+			return os.ErrClosed
+		}
+		page = func(f GraphRecordFilter) ([]MemoryRecord, error) { return s.memoryEditorPage(ctx, now, f) }
+	default:
+		return unavailable
+	}
+	const batch = 128
+	filter.Limit, filter.recent = batch, true
+	for {
+		rows, err := page(filter)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			filter.AfterLineageID, filter.afterUpdatedAt = r.LineageID, r.UpdatedAt
+			if !MemoryEditorBlocked(store, r) && access.allowsAt(ctx, r, now) && !visit(r) {
+				return ctx.Err()
+			}
+		}
+		if len(rows) < batch {
+			return ctx.Err()
+		}
+	}
 }
 
 // MemoryEditorBlocked includes HybridIndex's in-flight forget fence, which
