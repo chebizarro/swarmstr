@@ -736,8 +736,8 @@ func (b *SQLiteBackend) upgradeSQLiteGraph(ctx context.Context) (GraphMigrationR
 			if !changed {
 				return report, ErrSessionForgotten
 			}
-		} else if _, err := tx.ExecContext(ctx, `UPDATE memory_records SET scope=?,partition_key=?,lineage_id=?,source_session_id=?,keywords=?,metadata=?,supersedes=?,superseded_by=? WHERE id=?`,
-			r.Scope, r.PartitionKey, r.LineageID, r.Source.SessionID, recordJSON(r.Keywords), recordJSON(r.Metadata), recordJSON(r.Supersedes), r.SupersededBy, id); err != nil {
+		} else if err := graphOneRow(tx.ExecContext(ctx, `UPDATE memory_records SET scope=?,partition_key=?,lineage_id=?,source_session_id=?,keywords=?,metadata=?,supersedes=?,superseded_by=? WHERE id=? AND partition_key='' AND lineage_id=''`,
+			r.Scope, r.PartitionKey, r.LineageID, r.Source.SessionID, recordJSON(r.Keywords), recordJSON(r.Metadata), recordJSON(r.Supersedes), r.SupersededBy, id)); err != nil {
 			return report, err
 		}
 		if r.PartitionKey != QuarantinePartitionKey {

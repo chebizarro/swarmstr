@@ -90,7 +90,7 @@ func (b LegacyWriteBindings) resolveLegacy(rec MemoryRecord, resolveWorkspace fu
 		}
 		binding.WorkspaceID = matched.ID
 		if _, err := binding.Key(MemoryRecordScopeUser); err != nil {
-			return scope, "", session, "resident_unbound"
+			return scope, "", session, "partition_unbound"
 		}
 		if binding.WorkspaceID == "" {
 			var err error

@@ -288,7 +288,7 @@ func TestGraphMigrationUntrustedResidentCannotMint(t *testing.T) {
 	legacyVersion(t, b, "unowned", "", nil, false, "memory_scope:project", "memory_agent:main", "memory_workspace:"+project)
 	migrationExec(t, b, `UPDATE memory_records SET metadata=? WHERE id='unowned'`, recordJSON(map[string]string{"owner": legacyOwner}))
 	report, err := b.MemoryMigrationApply(ctx, MemoryMigrationApplyOptions{})
-	if err != nil || report.After.Graph.QuarantinedRecords["resident_unbound"] != 1 {
+	if err != nil || report.After.Graph.QuarantinedRecords["partition_unbound"] != 1 {
 		t.Fatalf("unowned migration: %+v %v", report, err)
 	}
 	if _, err := os.Stat(filepath.Join(daemon, WorkspaceIdentityFilename)); !os.IsNotExist(err) {
