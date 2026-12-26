@@ -3433,6 +3433,52 @@
         }
       }
     },
+    "MemorySyncStatusParams": {"type": "object", "additionalProperties": false},
+    "MemorySyncRetryParams": {
+      "type": "object",
+      "properties": {"relay": {"type": "string", "minLength": 1}},
+      "additionalProperties": false
+    },
+    "MemorySyncRetryResult": {
+      "type": "object",
+      "properties": {"relays": {"type": "integer", "minimum": 0}},
+      "required": ["relays"],
+      "additionalProperties": false
+    },
+    "MemorySyncRelayStatus": {
+      "type": "object",
+      "properties": {
+        "url": {"type": "string"},
+        "connected": {"type": "boolean"},
+        "authenticated": {"type": "boolean"},
+        "negentropy": {"type": "boolean"},
+        "degraded": {"type": "boolean"},
+        "incomplete": {"type": "boolean"},
+        "reason": {"type": "string"}
+      },
+      "required": ["url", "connected", "authenticated", "negentropy", "degraded", "incomplete"],
+      "additionalProperties": false
+    },
+    "MemorySyncStatusResult": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "keyHolder": {"enum": ["none", "local", "remote"]},
+        "canDerive": {"type": "boolean"},
+        "signerReachable": {"type": "boolean"},
+        "agent": {"type": "string"},
+        "owner": {"type": "string"},
+        "relays": {"type": "array", "items": {"$ref": "#/$defs/MemorySyncRelayStatus"}},
+        "held": {"type": "integer", "minimum": 0},
+        "staged": {"type": "integer", "minimum": 0},
+        "sealed": {"type": "integer", "minimum": 0},
+        "unpublished": {"type": "integer", "minimum": 0},
+        "incomplete": {"type": "boolean"},
+        "reason": {"type": "string"}
+      },
+      "required": ["enabled", "keyHolder", "canDerive", "agent", "owner", "relays", "held", "staged", "sealed", "unpublished", "incomplete"],
+      "additionalProperties": false
+    },
     "Request": {
       "type": "object",
       "properties": {
@@ -3489,6 +3535,14 @@
         {
           "if": {"properties": {"method": {"const": "memory.put"}}},
           "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryPutParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.status"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncStatusParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.retry"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncRetryParams"}}}
         },
         {
           "if": {"properties": {"method": {"const": "config.desktopSetCredential"}}},

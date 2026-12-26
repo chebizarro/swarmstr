@@ -46,7 +46,8 @@ const (
 // SQLiteBackend implements the Backend interface using SQLite with FTS5.
 type SQLiteBackend struct {
 	graphCommits       graphCommitSink
-	boundDurableMemory bool // configured at daemon startup
+	syncPublisher      *syncPublishing // guarded by mu
+	boundDurableMemory bool            // configured at daemon startup
 	mu                 graphWriterLock
 	db                 *sql.DB
 	path               string

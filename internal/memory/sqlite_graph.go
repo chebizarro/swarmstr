@@ -583,11 +583,23 @@ func (e *sqliteGraphExecutor) admissionLookup(id string, lineage bool) (MemoryRe
 }
 
 func (e *sqliteGraphExecutor) commit() error {
+	publisher := e.backend.syncPublisher
+	var published bool
+	if publisher != nil {
+		var err error
+		published, err = publisher.sqliteCommit(e)
+		if err != nil {
+			return err
+		}
+	}
 	publish := e.backend.graphCommits.stamp(e.witnesses)
 	if err := e.tx.Commit(); err != nil {
 		return err
 	}
 	e.backend.mu.afterCommit(publish)
 	e.backend.maintenanceWakeup.notifyEnrichment()
+	if published {
+		e.backend.mu.afterCommit(publisher.wake)
+	}
 	return nil
 }

@@ -207,6 +207,8 @@ var exactMethodScopes = map[string]string{
 	MethodMemoryEntityResolve:                protocol.MethodScopeOperatorAdmin,
 	MethodMemoryGet:                          protocol.MethodScopeOperatorRead,
 	MethodMemoryStatus:                       protocol.MethodScopeOperatorRead,
+	MethodMemorySyncStatus:                   protocol.MethodScopeOperatorRead,
+	MethodMemorySyncRetry:                    protocol.MethodScopeOperatorAdmin,
 	MethodMemoryForget:                       protocol.MethodScopeOperatorAdmin,
 	MethodMemoryIntentArm:                    protocol.MethodScopeOperatorWrite,
 	MethodMemoryIntentCancel:                 protocol.MethodScopeOperatorWrite,
