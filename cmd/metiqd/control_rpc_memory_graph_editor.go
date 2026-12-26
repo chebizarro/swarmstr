@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,7 @@ func memoryGraphError(err error, cursor bool) error {
 		return nil
 	case errors.As(err, &conflict):
 		return &methods.PreconditionConflictError{Resource: conflict.Resource, ExpectedEvent: conflict.Expected, CurrentEvent: conflict.Current}
-	case cursor && (errors.Is(err, memory.ErrGraphReadChanged) || errors.Is(err, memory.ErrGraphResourceLimit)):
+	case cursor && errors.Is(err, memory.ErrGraphReadChanged):
 		return errMemoryCursorStale
 	case errors.Is(err, memory.ErrGraphResourceLimit):
 		return errMemoryResourceLimit
@@ -69,11 +70,28 @@ func graphWireEdge(e memory.GraphLinkView) methods.MemoryGraphEdge {
 }
 
 type memoryGraphSnapshot struct {
-	generation uint64
-	nodes      []methods.MemoryGraphNode
-	edges      []methods.MemoryGraphEdge
-	proof      *memory.GraphReadSnapshot
-	truncated  bool
+	view      [sha256.Size]byte
+	nodes     []methods.MemoryGraphNode
+	edges     []methods.MemoryGraphEdge
+	proof     *memory.GraphReadSnapshot
+	truncated bool
+}
+
+func snapshotMemoryGraph(page memory.GraphPage) (*memoryGraphSnapshot, error) {
+	g := &memoryGraphSnapshot{nodes: make([]methods.MemoryGraphNode, 0, len(page.Nodes)), edges: make([]methods.MemoryGraphEdge, 0, len(page.Edges)), proof: page.Snapshot, truncated: page.Truncated}
+	for _, n := range page.Nodes {
+		g.nodes = append(g.nodes, graphWireNode(n))
+	}
+	for _, e := range page.Edges {
+		g.edges = append(g.edges, graphWireEdge(e))
+	}
+	wire, err := json.Marshal(methods.MemoryGraphResult{Nodes: g.nodes, Edges: g.edges, Truncated: g.truncated})
+	if err != nil {
+		return nil, errMemoryEditorUnavailable
+	}
+	heads := page.Snapshot.HeadDigest()
+	g.view = sha256.Sum256(append(wire, heads[:]...))
+	return g, nil
 }
 
 func (h controlRPCHandler) handleMemoryGraph(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
@@ -132,10 +150,6 @@ func (h controlRPCHandler) handleMemoryGraph(ctx context.Context, in nostruntime
 	if err != nil {
 		return out, errMemoryEditorUnavailable
 	}
-	generation, err := memory.MemoryEditorGeneration(ctx, h.deps.memoryIndex)
-	if err != nil {
-		return out, errMemoryEditorUnavailable
-	}
 	var s *memoryRecentSnapshot
 	offset := 0
 	if req.Cursor != nil {
@@ -152,33 +166,37 @@ func (h controlRPCHandler) handleMemoryGraph(ctx context.Context, in nostruntime
 		if s == nil || s.graph == nil {
 			return out, errMemoryCursorStale
 		}
-		if s.graph.generation != generation {
-			cache.remove(conn, s)
-			return out, errMemoryCursorStale
-		}
 		offset = cur.Offset
 	} else {
 		cache.get(conn, "")
 		s = &memoryRecentSnapshot{id: memory.NewMemoryRecordID(), expires: cache.now().Add(memoryRecentTTL)}
 	}
 	access := h.gatewayMemoryAccess(ctx, p, agent)
-	if s.graph != nil {
-		if offset >= len(s.graph.nodes)+len(s.graph.edges) {
+	var page memory.GraphPage
+	if s.graph == nil {
+		page, err = memory.ReadMemoryGraphCursor(ctx, h.deps.memoryIndex, q, access, nil)
+	} else {
+		if offset >= len(s.graph.nodes)+len(s.graph.edges) || s.graph.proof.Expired(time.Now()) {
+			cache.remove(conn, s)
 			return out, errMemoryCursorStale
 		}
-	} else {
-		page, err := memory.ReadMemoryGraph(ctx, h.deps.memoryIndex, q, access)
-		if err != nil {
-			return out, memoryGraphError(err, false)
+		page, err = memory.ReadMemoryGraphCursor(ctx, h.deps.memoryIndex, q, access, s.graph.proof)
+	}
+	if err != nil {
+		if req.Cursor != nil && errors.Is(err, memory.ErrGraphReadChanged) {
+			cache.remove(conn, s)
 		}
-		g := &memoryGraphSnapshot{generation: generation, nodes: make([]methods.MemoryGraphNode, 0, len(page.Nodes)), edges: make([]methods.MemoryGraphEdge, 0, len(page.Edges)), proof: page.Snapshot, truncated: page.Truncated}
-		for _, node := range page.Nodes {
-			g.nodes = append(g.nodes, graphWireNode(node))
-		}
-		for _, edge := range page.Edges {
-			g.edges = append(g.edges, graphWireEdge(edge))
-		}
-		s.graph = g
+		return out, memoryGraphError(err, req.Cursor != nil)
+	}
+	current, err := snapshotMemoryGraph(page)
+	if err != nil {
+		return out, err
+	}
+	if s.graph == nil {
+		s.graph = current
+	} else if s.graph.view != current.view {
+		cache.remove(conn, s)
+		return out, errMemoryCursorStale
 	}
 	result, err := pageMemoryGraph(s.graph.nodes, s.graph.edges, s.graph.truncated, offset, memoryValue(req.Limit, 50), gatewayws.ResponsePayloadBudget(ctx), codec, binding, s.id)
 	if err != nil {
@@ -190,11 +208,7 @@ func (h controlRPCHandler) handleMemoryGraph(ctx context.Context, in nostruntime
 		}
 		return out, memoryGraphError(err, req.Cursor != nil)
 	}
-	current, err := memory.MemoryEditorGeneration(ctx, h.deps.memoryIndex)
-	if err != nil {
-		return out, errMemoryEditorUnavailable
-	}
-	if current != generation || !cache.now().Before(s.expires) || s.graph.proof.Expired(time.Now()) || !h.canReadPrivateMemory(p) {
+	if !cache.now().Before(s.expires) || s.graph.proof.Expired(time.Now()) || !h.canReadPrivateMemory(p) {
 		if req.Cursor != nil {
 			cache.remove(conn, s)
 		}

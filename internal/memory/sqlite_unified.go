@@ -429,14 +429,15 @@ func (b *SQLiteBackend) GetMemoryRecord(ctx context.Context, id string) (MemoryR
 }
 
 func (b *SQLiteBackend) recallRecord(ctx context.Context, id string) (MemoryRecord, bool, error) {
-	if b.db == nil {
+	db := b.graphEditorDB(ctx)
+	if db == nil {
 		return MemoryRecord{}, false, &GraphUnavailableError{"read record"}
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return MemoryRecord{}, false, nil
 	}
-	r, found, err := b.readMemoryRecordWhere(ctx, b.db, id, " AND NOT "+memoryRecordForgottenHistorySQL+" AND (r.deleted_at IS NOT NULL OR COALESCE(r.superseded_by,'')<>'' OR NOT "+memoryRecordRetiredHeadSQL+")")
+	r, found, err := b.readMemoryRecordWhere(ctx, db, id, " AND NOT "+memoryRecordForgottenHistorySQL+" AND (r.deleted_at IS NOT NULL OR COALESCE(r.superseded_by,'')<>'' OR NOT "+memoryRecordRetiredHeadSQL+")")
 	if r.PartitionKey == QuarantinePartitionKey || (r.PartitionKey == "" && r.Source.Kind == MemorySourceKindNostr && r.Source.NostrEventID != "") {
 		return MemoryRecord{}, false, nil
 	}

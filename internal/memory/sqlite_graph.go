@@ -12,11 +12,38 @@ import (
 
 var _ GraphStore = (*SQLiteBackend)(nil)
 
+type sqliteGraphEditorKey struct{}
+
+type sqliteGraphEditorQuerier interface {
+	editorQuerier
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (b *SQLiteBackend) graphEditorDB(ctx context.Context) sqliteGraphEditorQuerier {
+	if tx, ok := ctx.Value(sqliteGraphEditorKey{}).(*sql.Tx); ok {
+		return tx
+	}
+	if b.db == nil {
+		return nil
+	}
+	return b.db
+}
+
 func (b *SQLiteBackend) ReadGraph(ctx context.Context, q GraphQuery, a MemoryAccess) (GraphPage, error) {
-	if !b.authorityOpen() {
+	b.mu.RLock()
+	db, ready := b.db, b.authorityLock != nil
+	b.mu.RUnlock()
+	if db == nil || !ready {
 		return GraphPage{}, &GraphUnavailableError{"ReadGraph"}
 	}
-	return readEditorGraph(ctx, b, q, a)
+	// The read-only BEGIN pins a WAL view without taking the writer lock
+	// across the external admission callbacks.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return GraphPage{}, err
+	}
+	defer tx.Rollback()
+	return readEditorGraph(context.WithValue(ctx, sqliteGraphEditorKey{}, tx), b, q, a)
 }
 func (b *SQLiteBackend) ListRecords(ctx context.Context, filter GraphRecordFilter, access MemoryAccess) (GraphRecordPage, error) {
 	var editor MemoryEditorStore

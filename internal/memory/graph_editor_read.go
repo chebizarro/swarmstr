@@ -2,6 +2,8 @@ package memory
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -32,6 +34,15 @@ type graphEditorReader interface {
 	graphVersions(context.Context, string, string, int) ([]string, error)
 }
 type graphProjectionKey struct{}
+type graphCursorKey struct{}
+type graphEditorTimeKey struct{}
+
+func graphEditorTime(ctx context.Context) time.Time {
+	if now, ok := ctx.Value(graphEditorTimeKey{}).(time.Time); ok {
+		return now
+	}
+	return time.Now()
+}
 
 func ReadMemoryGraph(ctx context.Context, s Store, q GraphQuery, a MemoryAccess) (GraphPage, error) {
 	if _, ready := MemoryAuthorityReadiness(s); !ready {
@@ -40,18 +51,37 @@ func ReadMemoryGraph(ctx context.Context, s Store, q GraphQuery, a MemoryAccess)
 	return graphAuthority(s).ReadGraph(context.WithValue(ctx, graphProjectionKey{}, s), q, a)
 }
 
+// ReadMemoryGraphCursor pairs the bounded graph projection with a digest of
+// the selected caller's readable heads. A continuation supplies its original
+// proof so later session grants cannot add records to the frozen view.
+func ReadMemoryGraphCursor(ctx context.Context, s Store, q GraphQuery, a MemoryAccess, prior *GraphReadSnapshot) (GraphPage, error) {
+	return ReadMemoryGraph(context.WithValue(ctx, graphCursorKey{}, prior), s, q, a)
+}
+
 type graphProof struct {
 	id      string
 	history bool
 }
 
-// GraphReadSnapshot retains only admission identities and the earliest
-// lifecycle boundary, not record bodies. Revalidating it does not add newly
-// visible nodes, links or evidence to an already ordered snapshot.
-type GraphReadSnapshot struct {
-	records    []graphProof
-	validUntil time.Time
+type graphAliasProof struct{ mention, entity, assignment, label string }
+
+func proofOfAlias(m recallMention) graphAliasProof {
+	return graphAliasProof{m.mentionID, m.entity, m.assignment, m.label}
 }
+
+// GraphReadSnapshot retains admission and revision proofs, not record bodies.
+// Revalidating it does not add newly visible nodes, links or evidence.
+type GraphReadSnapshot struct {
+	records       []graphProof
+	details       map[graphProof][sha256.Size]byte
+	links         []MemoryLink
+	aliases       []graphAliasProof
+	sessionDenied map[[sha256.Size]byte]struct{}
+	headDigest    [sha256.Size]byte
+	validUntil    time.Time
+}
+
+func (s *GraphReadSnapshot) HeadDigest() [sha256.Size]byte { return s.headDigest }
 
 func (s *GraphReadSnapshot) Expired(now time.Time) bool {
 	return s != nil && !s.validUntil.IsZero() && !now.Before(s.validUntil)
@@ -72,6 +102,33 @@ func RevalidateMemoryGraph(ctx context.Context, store Store, s *GraphReadSnapsho
 			return err
 		}
 		if row.ID == "" {
+			return ErrGraphReadChanged
+		}
+		if want, ok := s.details[p]; ok {
+			got, err := graphCursorRecordDigest(row)
+			if err != nil {
+				return err
+			}
+			if got != want {
+				return ErrGraphReadChanged
+			}
+		}
+	}
+	for _, link := range s.links {
+		rev, ok, err := r.recallLink(ctx, link)
+		if err != nil {
+			return err
+		}
+		if !ok || rev.RevisionID != link.HeadRevisionID {
+			return ErrGraphReadChanged
+		}
+	}
+	for _, alias := range s.aliases {
+		mentions, err := r.recallMentions(ctx, mentionByID, alias.mention, "", 1)
+		if err != nil {
+			return err
+		}
+		if len(mentions) != 1 || proofOfAlias(mentions[0]) != alias {
 			return ErrGraphReadChanged
 		}
 	}
@@ -105,17 +162,50 @@ func readEditorGraph(ctx context.Context, r graphEditorReader, q GraphQuery, a M
 	if q.Depth < 1 || q.Depth > 3 || (q.IncludeProposed && (a.binding == nil || !a.binding.Operator || !a.binding.Admin)) {
 		return GraphPage{}, ErrGraphInvalid
 	}
-	gen, err := graphEditorGeneration(ctx, r)
-	if err != nil {
-		return GraphPage{}, err
+	now := time.Now()
+	ctx = context.WithValue(ctx, graphEditorTimeKey{}, now)
+	snapshot := &GraphReadSnapshot{details: make(map[graphProof][sha256.Size]byte)}
+	prior, cursor := ctx.Value(graphCursorKey{}).(*GraphReadSnapshot)
+	walkAccess := a
+	if cursor && a.binding != nil && a.binding.SessionAllows != nil {
+		binding := *a.binding
+		decisions := make(map[string]bool)
+		if prior == nil {
+			snapshot.sessionDenied = make(map[[sha256.Size]byte]struct{})
+		}
+		binding.SessionAllows = func(ctx context.Context, session string) bool {
+			if allow, ok := decisions[session]; ok {
+				return allow
+			}
+			key := sha256.Sum256([]byte(session))
+			if prior != nil {
+				if _, denied := prior.sessionDenied[key]; denied {
+					return false
+				}
+			}
+			allow := a.binding.SessionAllows(ctx, session)
+			decisions[session] = allow
+			if !allow && prior == nil {
+				snapshot.sessionDenied[key] = struct{}{}
+			}
+			return allow
+		}
+		walkAccess = NewMemoryAccess(binding)
 	}
-	w := editorWalk{ctx: ctx, r: r, q: q, a: a, now: time.Now(), records: map[graphProof]MemoryRecord{}, heads: map[string]string{}, entities: map[string]GraphNodeView{}, nodes: map[GraphNodeRef]bool{}, edges: map[graphEdgeKey]bool{}}
+	w := editorWalk{ctx: ctx, r: r, q: q, a: walkAccess, now: now, records: map[graphProof]MemoryRecord{}, heads: map[string]string{}, entities: map[string]GraphNodeView{}, nodes: map[GraphNodeRef]bool{}, edges: map[graphEdgeKey]bool{}}
 	if err := w.walk(); err != nil {
 		return GraphPage{}, err
 	}
-	// Access callbacks run without store locks. The generation fence discards
-	// mixed commit views, and this check catches time and authorization changes.
-	snapshot := &GraphReadSnapshot{}
+	if cursor {
+		digest, err := graphCursorHeadDigest(ctx, r, walkAccess)
+		if err != nil {
+			return GraphPage{}, err
+		}
+		snapshot.headDigest = digest
+	}
+	// The backend pins one committed view without a writer lock. Check time
+	// and external authorization again before projecting it, without cached grants.
+	w.a = a
 	needed := map[graphProof]bool{}
 	keep := func(id string, history bool) {
 		if id != "" {
@@ -129,11 +219,28 @@ func readEditorGraph(ctx context.Context, r graphEditorReader, q GraphQuery, a M
 	}
 	keep(w.rootProof.id, w.rootProof.history)
 	for _, v := range w.page.Nodes {
-		keep(v.Record.ID, v.Ref.Kind == "record")
+		history := v.Ref.Kind == "record"
+		keep(v.Record.ID, history)
+		if v.Record.ID != "" {
+			digest, err := graphCursorRecordDigest(v.Record)
+			if err != nil {
+				return GraphPage{}, err
+			}
+			snapshot.details[graphProof{v.Record.ID, history}] = digest
+		}
+		if v.supportAlias.mention != "" {
+			snapshot.aliases = append(snapshot.aliases, v.supportAlias)
+		}
 		keep(v.supportRecord, false)
 		keepEvidence(v.supportEvidence)
 	}
 	for _, e := range w.page.Edges {
+		if e.admissionLink.LinkID != "" {
+			snapshot.links = append(snapshot.links, e.admissionLink)
+		}
+		if e.admissionAlias.mention != "" {
+			snapshot.aliases = append(snapshot.aliases, e.admissionAlias)
+		}
 		keepEvidence(e.admissionEvidence)
 		if end := e.Revision.ValidUntil; end != nil && (snapshot.validUntil.IsZero() || end.Before(snapshot.validUntil)) {
 			snapshot.validUntil = *end
@@ -150,23 +257,57 @@ func readEditorGraph(ctx context.Context, r graphEditorReader, q GraphQuery, a M
 		}
 	}
 
-	after, err := graphEditorGeneration(ctx, r)
-	if err != nil {
-		return GraphPage{}, err
-	}
-	if after != gen || snapshot.Expired(time.Now()) {
+	if snapshot.Expired(time.Now()) {
 		return GraphPage{}, ErrGraphReadChanged
 	}
 	w.page.Snapshot = snapshot
 
 	for i := range w.page.Nodes {
 		w.page.Nodes[i].Record = RedactMemoryRecord(w.page.Nodes[i].Record)
-		w.page.Nodes[i].supportRecord, w.page.Nodes[i].supportEvidence = "", nil
+		w.page.Nodes[i].supportRecord, w.page.Nodes[i].supportEvidence, w.page.Nodes[i].supportAlias = "", nil, graphAliasProof{}
 	}
 	for i := range w.page.Edges {
-		w.page.Edges[i].admissionEvidence = nil
+		w.page.Edges[i].admissionEvidence, w.page.Edges[i].admissionLink, w.page.Edges[i].admissionAlias = nil, MemoryLink{}, graphAliasProof{}
 	}
 	return w.page, ctx.Err()
+}
+
+func graphCursorRecordDigest(v MemoryRecord) ([sha256.Size]byte, error) {
+	wire, err := json.Marshal([]any{v.ID, v.LineageID, v.Type, v.Scope, v.Subject, v.Text, v.Summary,
+		v.Tags, v.UpdatedAt, v.Pinned, v.Confidence, hasDurableMetadata(v), v.ValidFrom,
+		v.ValidUntil, v.OriginClass, v.Source.Kind, v.Taint})
+	return sha256.Sum256(wire), err
+}
+
+// Stream the readable head set in lineage order without retaining a second
+// set of records in the cursor. A readable new head changes the cursor epoch
+// even when its lineage is outside the selected root's bounded traversal.
+func graphCursorHeadDigest(ctx context.Context, r MemoryEditorStore, a MemoryAccess) ([sha256.Size]byte, error) {
+	var digest [sha256.Size]byte
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	p, _ := ctx.Value(graphProjectionKey{}).(Store)
+	filter := GraphRecordFilter{Limit: 128, headKeys: true}
+	a = a.ForHistory(false)
+	for {
+		rows, err := r.MemoryEditorPage(ctx, filter)
+		if err != nil {
+			return digest, err
+		}
+		for _, v := range rows {
+			filter.AfterLineageID = v.LineageID
+			if MemoryEditorBlocked(p, v) || !a.allowsBinding(ctx, v) {
+				continue
+			}
+			if err := enc.Encode([2]string{v.LineageID, v.ID}); err != nil {
+				return digest, err
+			}
+		}
+		if len(rows) < filter.Limit {
+			copy(digest[:], h.Sum(nil))
+			return digest, ctx.Err()
+		}
+	}
 }
 
 func (w *editorWalk) tick() error {
@@ -286,7 +427,7 @@ func (w *editorWalk) entity(id string) (GraphNodeView, error) {
 		r, _, _, err := w.mention(m)
 		// Current alias IDs order by mention ID (one normalized label per mention).
 		if r.ID != "" && (best.Ref.ID == "" || r.CreatedAt.Before(oldest) || (r.CreatedAt.Equal(oldest) && m.mentionID < alias)) {
-			best = GraphNodeView{Ref: GraphNodeRef{"entity", id}, EntityType: m.entityKind, Label: m.label, supportRecord: r.ID, supportEvidence: m.evidence}
+			best = GraphNodeView{Ref: GraphNodeRef{"entity", id}, EntityType: m.entityKind, Label: m.label, supportRecord: r.ID, supportEvidence: m.evidence, supportAlias: proofOfAlias(m)}
 			oldest, alias = r.CreatedAt, m.mentionID
 		}
 		return err == nil, err
@@ -374,7 +515,7 @@ func (w *editorWalk) link(l MemoryLink, r MemoryLinkRevision) (GraphLinkView, bo
 	originalEvidence := r.Provenance.Evidence
 	r.Provenance.Evidence = nil
 	r.Provenance.AssertionKey, r.Provenance.Provider, r.Provenance.ModelVersion = "", "", ""
-	return GraphLinkView{Source: GraphNodeRef{"lineage", l.SrcLineageID}, Target: GraphNodeRef{"lineage", l.DstLineageID}, Kind: l.Kind, Revision: r, EvidenceIDs: ids, EvidenceCount: n, admissionEvidence: originalEvidence}, true, nil
+	return GraphLinkView{Source: GraphNodeRef{"lineage", l.SrcLineageID}, Target: GraphNodeRef{"lineage", l.DstLineageID}, Kind: l.Kind, Revision: r, EvidenceIDs: ids, EvidenceCount: n, admissionEvidence: originalEvidence, admissionLink: l}, true, nil
 }
 func graphRecordNode(kind string, r MemoryRecord, detail bool) GraphNodeView {
 	id := r.LineageID
@@ -472,7 +613,7 @@ func (w *editorWalk) expand(v GraphNodeView, induced bool) error {
 				}
 				p := m.provenance
 				p.Evidence = nil
-				return join(other, GraphLinkView{Source: line.Ref, Target: entity.Ref, Kind: k, EvidenceIDs: ids, EvidenceCount: n, admissionEvidence: m.evidence, Revision: MemoryLinkRevision{LinkID: m.mentionID, RevisionID: m.assignment, State: LinkActive, Confidence: m.confidence, Provenance: p}})
+				return join(other, GraphLinkView{Source: line.Ref, Target: entity.Ref, Kind: k, EvidenceIDs: ids, EvidenceCount: n, admissionEvidence: m.evidence, admissionAlias: proofOfAlias(m), Revision: MemoryLinkRevision{LinkID: m.mentionID, RevisionID: m.assignment, State: LinkActive, Confidence: m.confidence, Provenance: p}})
 			}); err != nil {
 				return err
 			}
@@ -598,7 +739,7 @@ func (w *editorWalk) history() error {
 }
 
 func (b *SQLiteBackend) graphVersions(ctx context.Context, lineage, after string, limit int) ([]string, error) {
-	rows, err := b.db.QueryContext(ctx, `SELECT id FROM memory_records WHERE lineage_id=? AND id>? ORDER BY id LIMIT ?`, lineage, after, limit)
+	rows, err := b.graphEditorDB(ctx).QueryContext(ctx, `SELECT id FROM memory_records WHERE lineage_id=? AND id>? ORDER BY id LIMIT ?`, lineage, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -614,7 +755,7 @@ func (b *SQLiteBackend) graphVersions(ctx context.Context, lineage, after string
 	return out, rows.Err()
 }
 func (g *JSONGraph) graphVersions(ctx context.Context, lineage, after string, limit int) ([]string, error) {
-	s := g.current.Load()
+	s := g.graphEditorSnapshot(ctx)
 	if s == nil {
 		return nil, &GraphUnavailableError{"ReadGraph"}
 	}
