@@ -133,9 +133,14 @@ func (b *SQLiteBackend) syncTransaction(ctx context.Context, space MemorySpace, 
 			return err
 		}
 	}
+	var publish func()
+	if graph && b.graphCommits.enabled() {
+		publish = b.graphCommits.stamp(jsonCommitAdmissions(old, s, nil))
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	b.mu.afterCommit(publish)
 	if graph {
 		b.clearCacheLocked()
 		b.maintenanceWakeup.Notify()

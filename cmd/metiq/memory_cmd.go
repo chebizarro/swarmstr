@@ -82,6 +82,10 @@ Commands:
   enrich retry     Retry an invalid enrichment (--version-id ID)
   sync status      Report graph replication status from the daemon
   sync retry       Retry transient graph replication failures (--relay optional)
+  sync connect     Connect to a memory signer (--bunker optional)
+  sync disconnect  Leave replication; retain local memory
+  sync pair        Offer a local key copy (or --accept an invitation)
+  sync devices     List the key copies this daemon has offered
 
 Examples:
   metiq memory search --q "project configuration"
@@ -818,8 +822,13 @@ func runMemoryBackends(args []string) error {
 // ─── memory sync ──────────────────────────────────────────────────────────────
 
 func runMemorySync(args []string) error {
-	if len(args) != 0 && (args[0] == "status" || args[0] == "retry") {
-		return runMemoryGraphSync(args[0], args[1:])
+	if len(args) != 0 {
+		switch args[0] {
+		case "status", "retry":
+			return runMemoryGraphSync(args[0], args[1:])
+		case "connect", "disconnect", "pair", "devices":
+			return runMemorySyncPairing(args[0], args[1:])
+		}
 	}
 	// Keep the explicitly requested legacy outbox command separate from graph sync.
 	fs := flag.NewFlagSet("memory sync", flag.ContinueOnError)

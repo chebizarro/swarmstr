@@ -7354,7 +7354,15 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	if residents := userProfileLedger.List(); len(residents) == 1 {
 		memorySyncOwner, _ = nostrhex.PubKey(residents[0].ID)
 	}
-	memorySync := startDaemonMemorySync(ctx, memoryIndex, cfg, kr, pk, memorySyncOwner, configState, memoryWorkspaceIDs)
+	memoryPairVault, _ := secretsStore.OpenProtectedJSONNamespace(memoryPairingNamespace)
+	memoryPairing := &memoryPairing{
+		vault: memoryPairVault,
+		commit: func(op context.Context, build func(state.ConfigDoc) (state.ConfigDoc, error)) error {
+			_, err := commitRuntimeConfigMutation(op, docsRepo, configState, configMutationCommitRequest{BuildNext: build, SkipIfUnchanged: true, DeferRestart: true})
+			return err
+		},
+	}
+	memorySync := startDaemonMemorySync(ctx, memoryIndex, cfg, kr, pk, memorySyncOwner, configState, memoryWorkspaceIDs, memoryPairing)
 	defer memorySync.close()
 	memorySync.mu.RLock()
 	memorySyncAdvertised := memorySync.worker != nil
@@ -7366,6 +7374,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		wsMethods := memoryEditorGatewayMethods(gatewayWSMethods(configState.Get()), memoryIndex)
 		if memorySyncAdvertised {
 			wsMethods = methods.WithMemorySyncMethods(wsMethods)
+		}
+		pairingAdvertised := memoryPairing.ready()
+		if pairingAdvertised {
+			wsMethods = methods.WithMemoryPairingMethods(wsMethods)
 		}
 		memoryHistory := memory.MemoryEditorAuthority(memoryIndex) != nil
 		_, memoryReady := memory.MemoryAuthorityReadiness(memoryIndex)
@@ -7392,7 +7404,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			Path:               wsPath,
 			Token:              gatewayWSToken,
 			Methods:            wsMethods,
-			Events:             gatewayws.PushEvents(memoryReady),
+			Events:             gatewayws.PushEvents(memoryReady, pairingAdvertised),
 			MemorySubscription: memoryEvents.admitMemorySubscription,
 			MemoryView: func(p gatewayws.ControlPrincipal) (memory.GraphChangeFingerprint, error) {
 				return memoryEvents.memorySubscriptionView(ctx, p)

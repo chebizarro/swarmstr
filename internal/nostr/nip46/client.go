@@ -41,6 +41,8 @@ func signerDeclined(err error, method string) bool {
 type ClientOptions struct {
 	ClientKey    nostr.SecretKey
 	RemoteSigner nostr.PubKey
+	// VerifiedUser restores the previously authenticated user key of a persisted session.
+	VerifiedUser nostr.PubKey
 	Relays       []string
 	Transport    Transport
 	OnAuth       func(string)
@@ -88,22 +90,22 @@ func NewClient(parent context.Context, opts ClientOptions) (*Client, error) {
 		}
 		return nil, err
 	}
-	if opts.Transport == nil {
-		opts.Transport = NewPoolTransport(nil, opts.ClientKey)
-	}
 	conversation, err := nip44.GenerateConversationKey(opts.RemoteSigner, opts.ClientKey)
 	if err != nil {
 		return nil, fmt.Errorf("derive NIP-46 conversation key: %w", err)
 	}
+	if opts.Transport == nil {
+		opts.Transport = NewPoolTransport(nil, opts.ClientKey)
+	}
 	ctx, cancel := context.WithCancel(parent)
 	c := &Client{
-		clientKey: opts.ClientKey, clientPub: opts.ClientKey.Public(), remoteSigner: opts.RemoteSigner,
+		clientKey: opts.ClientKey, clientPub: opts.ClientKey.Public(), remoteSigner: opts.RemoteSigner, userPub: opts.VerifiedUser,
 		relays: relays, transport: opts.Transport, conversationKey: conversation,
 		onAuth: opts.OnAuth, onClosed: opts.OnClosed, ctx: ctx, cancel: cancel,
 		pending: map[string]chan Response{}, seen: map[nostr.ID]struct{}{}, now: time.Now,
 	}
 	if err := c.replaceSubscription(relays); err != nil {
-		cancel()
+		c.Close()
 		return nil, err
 	}
 	return c, nil
@@ -153,6 +155,12 @@ func ConnectBunker(ctx context.Context, clientKey nostr.SecretKey, rawURL string
 // Completion is driven by an authenticated EVENT; the caller controls lifetime
 // solely through ctx.
 func AcceptNostrConnect(ctx context.Context, clientKey nostr.SecretKey, rawURL string, transport Transport, onAuth func(string)) (*Client, error) {
+	return AcceptNostrConnectReady(ctx, clientKey, rawURL, transport, onAuth, nil)
+}
+
+// AcceptNostrConnectReady announces when an invitation can safely be shown.
+// See Subscription.Ready for transport readiness semantics.
+func AcceptNostrConnectReady(ctx context.Context, clientKey nostr.SecretKey, rawURL string, transport Transport, onAuth func(string), onReady func()) (*Client, error) {
 	token, err := ParseNostrConnectURL(rawURL)
 	if err != nil {
 		return nil, err
@@ -160,20 +168,34 @@ func AcceptNostrConnect(ctx context.Context, clientKey nostr.SecretKey, rawURL s
 	if token.ClientPubKey != clientKey.Public() {
 		return nil, fmt.Errorf("nostrconnect client pubkey does not match client key")
 	}
+	handedOff := false
 	if transport == nil {
-		transport = NewPoolTransport(nil, clientKey)
+		owned := NewPoolTransport(nil, clientKey)
+		transport = owned
+		defer func() {
+			if !handedOff {
+				owned.Pool.Close("NIP-46 invitation ended")
+			}
+		}()
 	}
 	subCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sub := transport.Subscribe(subCtx, token.Relays, nostr.Filter{Kinds: []nostr.Kind{Kind}, Tags: nostr.TagMap{"p": []string{token.ClientPubKey.Hex()}}, Since: nostr.Now()})
 	for {
 		select {
+		case _, ok := <-sub.Ready:
+			if ok && onReady != nil {
+				onReady()
+				onReady = nil
+			}
+			sub.Ready = nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case err, ok := <-sub.Closed:
-			if ok && err != nil {
-				continue
+		case _, ok := <-sub.Closed:
+			if !ok {
+				sub.Closed = nil
 			}
+
 		case event, ok := <-sub.Events:
 			if !ok {
 				return nil, fmt.Errorf("NIP-46 nostrconnect subscription ended before connection")
@@ -193,6 +215,10 @@ func AcceptNostrConnect(ctx context.Context, clientKey nostr.SecretKey, rawURL s
 			if json.Unmarshal([]byte(plain), &response) != nil || response.Error != "" || response.Result != token.Secret {
 				continue
 			}
+			if onReady != nil {
+				onReady()
+				onReady = nil
+			}
 			// The invitation context bounds acceptance, not the lifetime of the
 			// returned signer. Client.Close owns the long-lived subscription.
 			client, err := NewClient(context.WithoutCancel(ctx), ClientOptions{ClientKey: clientKey, RemoteSigner: event.PubKey, Relays: token.Relays, Transport: transport, OnAuth: onAuth})
@@ -207,6 +233,7 @@ func AcceptNostrConnect(ctx context.Context, clientKey nostr.SecretKey, rawURL s
 				client.Close()
 				return nil, err
 			}
+			handedOff = true
 			return client, nil
 		}
 	}
