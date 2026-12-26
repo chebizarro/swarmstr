@@ -232,11 +232,12 @@ type coreToolSection struct {
 }
 
 type coreToolDef struct {
-	ID          string
-	Label       string
-	Description string
-	SectionID   string
-	Profiles    []string
+	ID                 string
+	Label              string
+	Description        string
+	SectionID          string
+	Profiles           []string
+	RequiresRegistered bool
 }
 
 var coreToolSections = []coreToolSection{
@@ -260,6 +261,9 @@ var coreToolCatalog = []coreToolDef{
 	{ID: "memory_search", Label: "memory_search", Description: "Search memory index", SectionID: "memory", Profiles: []string{"coding"}},
 	{ID: "memory_store", Label: "memory_store", Description: "Store memory entries", SectionID: "memory", Profiles: []string{"coding"}},
 	{ID: "memory_delete", Label: "memory_delete", Description: "Delete memory entries", SectionID: "memory", Profiles: []string{"coding"}},
+	{ID: "memory_graph", Label: "memory_graph", Description: "Read visible memory graph entries", SectionID: "memory", Profiles: []string{"coding"}, RequiresRegistered: true},
+	{ID: "memory_link_put", Label: "memory_link_put", Description: "Create or revise an owned memory link", SectionID: "memory", Profiles: []string{"coding"}, RequiresRegistered: true},
+	{ID: "memory_link_remove", Label: "memory_link_remove", Description: "Remove an owned memory link", SectionID: "memory", Profiles: []string{"coding"}, RequiresRegistered: true},
 	{ID: "sessions_list", Label: "sessions_list", Description: "List sessions", SectionID: "sessions", Profiles: []string{"coding", "messaging"}},
 	{ID: "session_spawn", Label: "session_spawn", Description: "Spawn sub-agent session", SectionID: "sessions", Profiles: []string{"coding"}},
 	{ID: "subagents", Label: "subagents", Description: "Manage owned local subagent runs", SectionID: "sessions", Profiles: []string{"coding"}},
@@ -314,6 +318,14 @@ func buildToolCatalogGroups(cfg state.ConfigDoc, registry *agent.ToolRegistry, i
 		sectionTools[sectionID] = append(sectionTools[sectionID], entry)
 	}
 	for _, tool := range coreToolCatalog {
+		if tool.RequiresRegistered {
+			if registry == nil {
+				continue
+			}
+			if _, ok := registry.Descriptor(tool.ID); !ok {
+				continue
+			}
+		}
 		addCore(tool.SectionID, tool.ID, tool.Label, tool.Description, tool.Profiles)
 	}
 	for _, tool := range coreToolCatalog {

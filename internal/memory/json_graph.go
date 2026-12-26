@@ -167,6 +167,10 @@ func DefaultJSONGraphPath() (string, error) {
 // OpenJSONGraph opens the writer, or creates the authority from a complete
 // legacy snapshot. An existing envelope is never overwritten by import.
 func OpenJSONGraph(ctx context.Context, path string, legacy JSONGraphLegacySources) (*JSONGraph, error) {
+	return openJSONGraph(ctx, path, &legacy)
+}
+
+func openJSONGraph(ctx context.Context, path string, legacy *JSONGraphLegacySources) (*JSONGraph, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -195,10 +199,13 @@ func OpenJSONGraph(ctx context.Context, path string, legacy JSONGraphLegacySourc
 	raw, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		if legacy == nil {
+			return nil, err
+		}
 		if err := g.discardPreparedSnapshot(); err != nil {
 			return nil, err
 		}
-		snapshot, err := importJSONGraph(ctx, legacy)
+		snapshot, err := importJSONGraph(ctx, *legacy)
 		if err != nil {
 			return nil, err
 		}

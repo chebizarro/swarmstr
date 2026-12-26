@@ -159,7 +159,7 @@ func (e *jsonGraphExecutor) putLink(v PutGraphLink) error {
 			return ErrGraphConflict
 		}
 	}
-	if !e.actor.Admin && l.Producer != e.actor.ID {
+	if !canWriteGraphLink(e.actor, l, r) {
 		return ErrGraphForbidden
 	}
 	if replay, ok := e.s.LinkRevisions[r.RevisionID]; ok {
@@ -220,10 +220,10 @@ func (e *jsonGraphExecutor) removeLink(v RemoveGraphLink) error {
 	if !ok || l.PartitionKey != e.actor.PartitionKey {
 		return ErrGraphNotFound
 	}
-	if !e.actor.Admin && l.Producer != e.actor.ID {
+	head := e.s.LinkRevisions[l.HeadRevisionID]
+	if !canWriteGraphLink(e.actor, l, head) {
 		return ErrGraphForbidden
 	}
-	head := e.s.LinkRevisions[l.HeadRevisionID]
 	if head.State == LinkRemoved && v.ExpectedRevisionID == head.RevisionID && v.RevisionID == "" {
 		return nil
 	}

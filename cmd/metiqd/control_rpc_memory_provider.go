@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -19,7 +18,7 @@ import (
 	"metiq/internal/workspace"
 )
 
-const nativeMemoryProvider = "metiq"
+const nativeMemoryProvider = methods.NativeMemoryProvider
 
 func authenticatedGatewayOperator(ctx context.Context) (gatewayws.ControlPrincipal, error) {
 	p, ok := gatewayws.PrincipalFromContext(ctx)
@@ -91,7 +90,7 @@ func (h controlRPCHandler) handleMemoryProvider(ctx context.Context, in nostrunt
 	if err != nil || ctx.Err() != nil {
 		return nostruntime.ControlRPCResult{}, errMemoryEditorUnavailable
 	}
-	reference := memoryRecordReference(record)
+	reference := methods.MemoryRecordReference(record)
 	if !found || (req.Reference.Revision != "" && req.Reference.Revision != reference.Revision) {
 		return reply, ctx.Err()
 	}
@@ -155,10 +154,6 @@ func (h controlRPCHandler) resolveMemoryAgent(id string) (string, error) {
 		return "", fmt.Errorf("unknown agentId")
 	}
 	return id, nil
-}
-
-func memoryRecordReference(r memory.MemoryRecord) methods.MemoryReference {
-	return methods.MemoryReference{ProviderID: nativeMemoryProvider, ID: r.ID, Revision: fmt.Sprintf("%x", sha256.Sum256([]byte(r.Text)))}
 }
 
 func (h controlRPCHandler) memoryConfig() state.ConfigDoc {

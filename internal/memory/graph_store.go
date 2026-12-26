@@ -28,6 +28,7 @@ type GraphQuery struct {
 	LinkKinds                []LinkKind
 	Depth                    int
 	Records                  GraphRecordFilter
+	countOmissions           bool // Agent-only: account for admitted entries observed at a traversal cap.
 }
 type GraphRecordFilter struct {
 	Scopes         []string
@@ -40,10 +41,19 @@ type GraphRecordFilter struct {
 	Limit          int
 }
 type GraphPage struct {
-	Nodes     []GraphNodeView
-	Edges     []GraphLinkView
-	Truncated bool
-	Snapshot  *GraphReadSnapshot
+	Nodes             []GraphNodeView
+	Edges             []GraphLinkView
+	Truncated         bool
+	Snapshot          *GraphReadSnapshot
+	ObservedOmissions GraphOmittedCounts
+}
+
+// GraphOmittedCounts counts observed, admitted entries only. Traversal caps
+// can hide additional entries even when the observed counts are small.
+type GraphOmittedCounts struct {
+	Nodes    int `json:"nodes"`
+	Edges    int `json:"edges"`
+	Evidence int `json:"evidence"`
 }
 
 type GraphNodeRef struct{ Kind, ID string }

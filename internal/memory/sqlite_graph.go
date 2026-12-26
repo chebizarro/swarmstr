@@ -31,7 +31,7 @@ func (b *SQLiteBackend) graphEditorDB(ctx context.Context) sqliteGraphEditorQuer
 
 func (b *SQLiteBackend) ReadGraph(ctx context.Context, q GraphQuery, a MemoryAccess) (GraphPage, error) {
 	b.mu.RLock()
-	db, ready := b.db, b.authorityLock != nil
+	db, ready := b.db, b.authorityLock != nil || b.readOnly
 	b.mu.RUnlock()
 	if db == nil || !ready {
 		return GraphPage{}, &GraphUnavailableError{"ReadGraph"}
@@ -55,7 +55,7 @@ func (b *SQLiteBackend) ListRecords(ctx context.Context, filter GraphRecordFilte
 func (b *SQLiteBackend) authorityOpen() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.db != nil && b.authorityLock != nil
+	return b.db != nil && (b.authorityLock != nil || b.readOnly)
 }
 
 func (b *SQLiteBackend) GraphStatus(ctx context.Context) (GraphStatus, error) {
@@ -108,6 +108,11 @@ func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation,
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// Recovery can use an internal handle while its caller holds the writer
+	// lock. Standalone readers, in contrast, open SQLite in read-only mode.
+	if b.db == nil || b.readOnly {
+		return GraphReceipt{}, &GraphUnavailableError{"ApplyGraphMutation"}
+	}
 	if fence, guarded := ctx.Value(graphEditGenerationKey{}).(graphEditFence); guarded {
 		current, err := b.editorGenerationLocked(ctx)
 		if err != nil {
@@ -384,7 +389,7 @@ func (e *sqliteGraphExecutor) putLink(v PutGraphLink) error {
 			return ErrGraphConflict
 		}
 	}
-	if !e.actor.Admin && l.Producer != e.actor.ID {
+	if !canWriteGraphLink(e.actor, l, r) {
 		return ErrGraphForbidden
 	}
 	replay, err := scanGraphLinkRevision(e.row(selectGraphLinkRevision, r.RevisionID))
@@ -475,12 +480,12 @@ func (e *sqliteGraphExecutor) removeLink(v RemoveGraphLink) error {
 	if l.PartitionKey != e.actor.PartitionKey {
 		return ErrGraphNotFound
 	}
-	if !e.actor.Admin && l.Producer != e.actor.ID {
-		return ErrGraphForbidden
-	}
 	head, err := scanGraphLinkRevision(e.row(selectGraphLinkRevision, l.HeadRevisionID))
 	if err != nil {
 		return err
+	}
+	if !canWriteGraphLink(e.actor, l, head) {
+		return ErrGraphForbidden
 	}
 	if head.State == LinkRemoved && v.ExpectedRevisionID == head.RevisionID && v.RevisionID == "" {
 		return nil

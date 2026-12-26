@@ -953,6 +953,10 @@ func (b *SQLiteBackend) Save() error {
 // OpenSQLiteBackendReadOnly opens an existing graph schema without migration,
 // recovery, backups, or a writer lock. SQLite enforces read-only access.
 func OpenSQLiteBackendReadOnly(path string) (*SQLiteBackend, error) {
+	return openInitializedSQLiteAuthority(path, false)
+}
+
+func openInitializedSQLiteAuthority(path string, writable bool) (*SQLiteBackend, error) {
 	path, err := resolveSQLiteBackendPath(path)
 	if err != nil {
 		return nil, err
@@ -961,7 +965,28 @@ func OpenSQLiteBackendReadOnly(path string) (*SQLiteBackend, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", sqliteFileURI(path, url.Values{"mode": {"ro"}}))
+	params := url.Values{"mode": {"ro"}}
+	var lock *os.File
+	opened := false
+	if writable {
+		path, err = canonicalAuthorityPath(path)
+		if err != nil {
+			return nil, err
+		}
+		lock, err = lockMemoryAuthority(path)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if !opened {
+				_ = lock.Close()
+			}
+		}()
+		params.Set("mode", "rw")
+		params.Set("_txlock", "immediate")
+		params.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteBusyTimeoutMs))
+	}
+	db, err := sql.Open("sqlite", sqliteFileURI(path, params))
 	if err != nil {
 		return nil, err
 	}
@@ -973,7 +998,8 @@ func OpenSQLiteBackendReadOnly(path string) (*SQLiteBackend, error) {
 		}
 		return nil, fmt.Errorf("memory schema version %d: open with the writer to upgrade to version %d", version, sqliteSchemaVersion)
 	}
-	return &SQLiteBackend{db: db, path: path, readOnly: true, cache: make(map[string][]IndexedMemory), cacheCap: 256}, nil
+	opened = true
+	return &SQLiteBackend{db: db, path: path, readOnly: !writable, authorityLock: lock, cache: make(map[string][]IndexedMemory), cacheCap: 256}, nil
 }
 
 // Close closes the database connection. On clean shutdown it checkpoints WAL

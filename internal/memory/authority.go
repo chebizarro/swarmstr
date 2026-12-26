@@ -111,6 +111,38 @@ func OpenAuthorityStore(ctx context.Context, index *Index, name, path, graphPath
 	return h, backend, nil
 }
 
+// OpenStandaloneGraph opens the configured authority without creating,
+// migrating, recovering, or opening projection writers. Writes acquire the
+// same nonblocking lock as daemon startup before opening the database.
+func OpenStandaloneGraph(ctx context.Context, name, path, graphPath, indexPath string, writable bool) (Store, func() error, error) {
+	var g GraphStore
+	var closeGraph func() error
+	if name = strings.ToLower(strings.TrimSpace(name)); name == "" || name == "sqlite" {
+		b, err := openInitializedSQLiteAuthority(path, writable)
+		if err != nil {
+			return nil, nil, err
+		}
+		g, closeGraph = b, b.Close
+	} else {
+		var j *JSONGraph
+		var err error
+		if writable {
+			j, err = openJSONGraph(ctx, graphPath, nil)
+		} else {
+			j, err = OpenJSONGraphReadOnly(ctx, graphPath)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		g, closeGraph = j, j.Close
+	}
+	idx, err := OpenIndex(indexPath)
+	if err != nil {
+		return nil, nil, errors.Join(err, closeGraph())
+	}
+	return &HybridIndex{Index: idx, authority: g}, closeGraph, nil
+}
+
 func unavailableAuthorityStore(index *Index, reason string) *HybridIndex {
 	return &HybridIndex{Index: index, readOnly: true, unavailableReason: reason}
 }

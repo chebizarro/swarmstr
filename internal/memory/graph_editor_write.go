@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -45,10 +47,7 @@ type graphEditReader interface {
 	editDecision(context.Context, string) (EntityDecision, error)
 }
 
-func beginGraphEdit(ctx context.Context, s Store, a MemoryAccess, actor GraphActor) (*editorWalk, graphEditReader, uint64, error) {
-	if !actor.Admin || a.binding == nil || !a.binding.Operator || !a.binding.Admin {
-		return nil, nil, 0, ErrGraphForbidden
-	}
+func beginGraphEdit(ctx context.Context, s Store, a MemoryAccess) (*editorWalk, graphEditReader, uint64, error) {
 	r, ok := graphAuthority(s).(graphEditReader)
 	if _, ready := MemoryAuthorityReadiness(s); !ready || !ok {
 		return nil, nil, 0, &GraphUnavailableError{"graph edit"}
@@ -81,7 +80,42 @@ func (w *editorWalk) applyEdit(r graphEditReader, generation uint64, actor Graph
 	if err != nil {
 		return GraphReceipt{}, err
 	}
-	return r.ApplyGraphMutation(context.WithValue(w.ctx, graphEditGenerationKey{}, f), GraphMutation{Change: change}, actor)
+	ctx := context.WithValue(w.ctx, graphEditGenerationKey{}, f)
+	m := GraphMutation{Change: change}
+	if actor.Admin {
+		return r.ApplyGraphMutation(ctx, m, actor)
+	}
+	sessions := map[string]bool{}
+	if actor.SessionID != "" {
+		sessions[actor.SessionID] = true
+	}
+	for _, rec := range w.records {
+		if rec.Source.SessionID != "" {
+			sessions[rec.Source.SessionID] = true
+		}
+	}
+	if len(sessions) == 0 {
+		return r.ApplyGraphMutation(ctx, m, actor)
+	}
+	guard := w.a.binding.WithSessionWrites
+	if guard == nil {
+		return GraphReceipt{}, ErrGraphForbidden
+	}
+	var receipt GraphReceipt
+	var ran bool
+	err = guard(ctx, slices.Sorted(maps.Keys(sessions)), func() error {
+		ran = true
+		var err error
+		receipt, err = r.ApplyGraphMutation(ctx, m, actor)
+		return err
+	})
+	if !ran {
+		if ctx.Err() != nil {
+			return GraphReceipt{}, ctx.Err()
+		}
+		return GraphReceipt{}, ErrGraphNotFound
+	}
+	return receipt, err
 }
 
 func (w *editorWalk) editConflict(generation uint64, conflict *GraphEditConflict) error {
@@ -100,6 +134,23 @@ func (w *editorWalk) editConflict(generation uint64, conflict *GraphEditConflict
 }
 
 func EditMemoryLink(ctx context.Context, s Store, a MemoryAccess, actor GraphActor, q GraphLinkEdit) (GraphLinkView, error) {
+	if !actor.Admin || a.binding == nil || !a.binding.Operator || !a.binding.Admin {
+		return GraphLinkView{}, ErrGraphForbidden
+	}
+	return editLinkWithConflictInspection(ctx, s, a, actor, q)
+}
+
+// EditAgentMemoryLink uses only the daemon's agent access and write context.
+func EditAgentMemoryLink(ctx context.Context, s Store, q GraphLinkEdit) (GraphLinkView, error) {
+	a, _ := MemoryAccessFromContext(ctx)
+	actor, _ := ctx.Value(memoryWriteActorKey{}).(GraphActor)
+	if a.binding == nil || a.binding.Operator || a.binding.Prompt || actor.Admin || actor.AgentID != a.binding.AgentID || !isAgentLinkActor(actor) || actor.PartitionKey == "" || q.Review != "" {
+		return GraphLinkView{}, ErrGraphForbidden
+	}
+	return editLinkWithConflictInspection(ctx, s, a, actor, q)
+}
+
+func editLinkWithConflictInspection(ctx context.Context, s Store, a MemoryAccess, actor GraphActor, q GraphLinkEdit) (GraphLinkView, error) {
 	view, err := editMemoryLink(ctx, s, a, actor, q, false)
 	// A concurrent commit can invalidate the admitted view before the write
 	// begins. Read back an authorized conflict, without retrying the mutation.
@@ -110,7 +161,7 @@ func EditMemoryLink(ctx context.Context, s Store, a MemoryAccess, actor GraphAct
 }
 
 func editMemoryLink(ctx context.Context, s Store, a MemoryAccess, actor GraphActor, q GraphLinkEdit, inspectOnly bool) (GraphLinkView, error) {
-	w, r, gen, err := beginGraphEdit(ctx, s, a, actor)
+	w, r, gen, err := beginGraphEdit(ctx, s, a)
 	if err != nil {
 		return GraphLinkView{}, err
 	}
@@ -137,16 +188,23 @@ func editMemoryLink(ctx context.Context, s Store, a MemoryAccess, actor GraphAct
 			}
 			return GraphLinkView{}, ErrGraphNotFound
 		}
+		if !actor.Admin && (l.Producer != string(GraphSourceAgent) || !canWriteGraphLink(actor, l, v)) {
+			return GraphLinkView{}, ErrGraphNotFound
+		}
 	} else {
 		id := NewMemoryRecordID()
+		producer := GraphSourceOperator
+		if !actor.Admin {
+			producer = GraphSourceAgent
+		}
 		// An explicit assertion has a fresh identity even for the same pair.
 		// Local suppression retains the producer class and an opaque key.
 		// The MG6.4 codec maps endpoint/object IDs before deriving its wire key.
-		l = MemoryLink{LinkID: id, SrcLineageID: graphID(q.Source), DstLineageID: graphID(q.Target), Kind: q.Kind, Producer: string(GraphSourceOperator), AssertionKey: NewMemoryRecordID()}
+		l = MemoryLink{LinkID: id, SrcLineageID: graphID(q.Source), DstLineageID: graphID(q.Target), Kind: q.Kind, Producer: string(producer), AssertionKey: NewMemoryRecordID()}
 		if l.Kind == LinkContradicts && l.SrcLineageID > l.DstLineageID {
 			l.SrcLineageID, l.DstLineageID = l.DstLineageID, l.SrcLineageID
 		}
-		v = MemoryLinkRevision{LinkID: id, State: LinkActive, Confidence: 1, Provenance: GraphProvenance{SourceClass: GraphSourceOperator, ActorID: actor.ID}}
+		v = MemoryLinkRevision{LinkID: id, State: LinkActive, Confidence: 1, Provenance: GraphProvenance{SourceClass: producer, ActorID: actor.ID}}
 	}
 	src, err := w.head(l.SrcLineageID)
 	if err != nil {
@@ -163,6 +221,13 @@ func editMemoryLink(ctx context.Context, s Store, a MemoryAccess, actor GraphAct
 		return GraphLinkView{}, invalidGraph("cross-partition link")
 	}
 	l.PartitionKey = src.PartitionKey
+	if !actor.Admin && actor.PartitionKey != l.PartitionKey {
+		return GraphLinkView{}, ErrGraphNotFound
+	}
+	if !actor.Admin && q.ID == "" {
+		v.Taint.ExternalTool = src.Taint.ExternalTool || dst.Taint.ExternalTool
+		v.Taint.Network = src.Taint.Network || dst.Taint.Network
+	}
 	ids, n, visible, err := w.evidence(l.PartitionKey, v.Provenance.Evidence)
 	if err != nil {
 		return GraphLinkView{}, err
@@ -179,7 +244,9 @@ func editMemoryLink(ctx context.Context, s Store, a MemoryAccess, actor GraphAct
 	if inspectOnly {
 		return GraphLinkView{}, ErrGraphReadChanged
 	}
-	actor.PartitionKey = l.PartitionKey
+	if actor.Admin {
+		actor.PartitionKey = l.PartitionKey
+	}
 	actor.Now = time.Now().UTC()
 	result := func() GraphLinkView {
 		v.Provenance.Evidence = nil
@@ -227,6 +294,9 @@ func editMemoryLink(ctx context.Context, s Store, a MemoryAccess, actor GraphAct
 }
 
 func EditMemoryEntity(ctx context.Context, s Store, a MemoryAccess, actor GraphActor, q GraphEntityEdit) (EntityDecision, string, error) {
+	if !actor.Admin || a.binding == nil || !a.binding.Operator || !a.binding.Admin {
+		return EntityDecision{}, "", ErrGraphForbidden
+	}
 	d, id, err := editMemoryEntity(ctx, s, a, actor, q, false)
 	if errors.Is(err, ErrGraphReadChanged) {
 		return editMemoryEntity(ctx, s, a, actor, q, true)
@@ -235,7 +305,7 @@ func EditMemoryEntity(ctx context.Context, s Store, a MemoryAccess, actor GraphA
 }
 
 func editMemoryEntity(ctx context.Context, s Store, a MemoryAccess, actor GraphActor, q GraphEntityEdit, inspectOnly bool) (EntityDecision, string, error) {
-	w, r, gen, err := beginGraphEdit(ctx, s, a, actor)
+	w, r, gen, err := beginGraphEdit(ctx, s, a)
 	if err != nil {
 		return EntityDecision{}, "", err
 	}

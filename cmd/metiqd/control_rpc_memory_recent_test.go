@@ -293,10 +293,10 @@ func TestMemoryGetHistory(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("expired record setup: %v, %v", found, err)
 			}
-			if curr := get("main", expired.ID, memoryRecordReference(expired).Revision, false); curr["status"] != "not_found" {
+			if curr := get("main", expired.ID, methods.MemoryRecordReference(expired).Revision, false); curr["status"] != "not_found" {
 				t.Fatalf("default got expired record: %v", curr)
 			}
-			if prev := get("main", expired.ID, memoryRecordReference(expired).Revision, true); prev["status"] != "ok" || prev["text"] != "second line" {
+			if prev := get("main", expired.ID, methods.MemoryRecordReference(expired).Revision, true); prev["status"] != "ok" || prev["text"] != "second line" {
 				t.Fatalf("history did not resolve expired record: %v", prev)
 			}
 			stored, found, err := b.GetMemoryRecord(ctx, head.Record.ID)

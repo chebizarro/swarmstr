@@ -428,6 +428,34 @@ func TestSQLiteGraphStoreContract(t *testing.T) {
 }
 
 func runGraphStoreContract(t *testing.T, newStore graphContractConstructor) {
+	t.Run("agent explicit link ownership", func(t *testing.T) {
+		s := newStore(t)
+		ctx := t.Context()
+		a := GraphActor{ID: "agent:Writer", AgentID: "Writer", PartitionKey: graphFixturePartition, Now: graphFixtureTime}
+		other := GraphActor{ID: "agent:writer", AgentID: "writer", PartitionKey: graphFixturePartition, Now: graphFixtureTime}
+		put := graphTestLink()
+		put.Link.Producer = string(GraphSourceAgent)
+		put.Revision.Provenance.SourceClass, put.Revision.Provenance.ActorID = GraphSourceAgent, a.ID
+		apply := func(actor GraphActor, change GraphChange, want error) {
+			t.Helper()
+			if _, err := s.ApplyGraphMutation(ctx, GraphMutation{Change: change}, actor); !errors.Is(err, want) {
+				t.Fatalf("%T: %v, want %v", change, err, want)
+			}
+		}
+		apply(other, put, ErrGraphForbidden)
+		apply(a, put, nil)
+		l, err := s.GraphStore.(graphEditReader).editLink(ctx, put.Link.LinkID)
+		if err != nil || l.Producer != "agent" || l.AssertionKey != put.Link.AssertionKey {
+			t.Fatalf("stored assertion: %+v %v", l, err)
+		}
+		rm := RemoveGraphLink{LinkID: l.LinkID, ExpectedRevisionID: put.Revision.RevisionID, RevisionID: "removed", CreatedAt: graphFixtureTime.Add(time.Second)}
+		apply(other, rm, ErrGraphForbidden)
+		apply(a, rm, nil)
+		head, err := s.head(l.LinkID)
+		if err != nil || head.State != LinkRemoved || head.Provenance.ActorID != a.ID {
+			t.Fatalf("removed assertion: %+v %v", head, err)
+		}
+	})
 	t.Helper()
 	runGraphForgetContract(t, newStore)
 	t.Run("companion sync envelope and object mapping", func(t *testing.T) { runSyncEnvelopeContract(t, newStore(t).GraphStore.(SyncObjectStore)) })
