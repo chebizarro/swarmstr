@@ -20,6 +20,7 @@ func runReflectionContract(t *testing.T, newStore graphContractConstructor) {
 			{"stale candidate generation", reflectionDoesNotPersistStaleEvidence},
 			{"stale apply evidence", reflectionRejectsStaleApply},
 			{"shared access", reflectionAccessContract},
+			{"cross-session promotion", reflectionPromotesCrossSessionEvidence},
 		} {
 			t.Run(tc.name, func(t *testing.T) { tc.run(t, newStore(t)) })
 		}
@@ -105,6 +106,53 @@ func reflectionMergesNewEvidenceForIdenticalText(t *testing.T, f graphContractFi
 	old, ok, err := f.read(ctx, first.ID)
 	if err != nil || !ok || first.ID == last.ID || old.SupersededBy != last.ID || last.LineageID != first.LineageID || old.Text != last.Text || !slices.Equal(reflectionSourceIDs(old), []string{"SourceA"}) || !slices.Equal(reflectionSourceIDs(last), []string{"SourceA", "sourceA"}) {
 		t.Fatalf("source union or immutable history lost: old=%+v, current=%+v, err=%v", old, last, err)
+	}
+}
+
+func reflectionPromotesCrossSessionEvidence(t *testing.T, f graphContractFixture) {
+	store := graphContractStore(t, f)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	binding := PartitionBinding{OwnerPubKey: testResidentPubKey, AgentID: "fixture", WorkspaceID: "fixture-workspace"}
+	partition, err := binding.Key(MemoryRecordScopeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithMemoryWriteActor(context.Background(), GraphActor{ID: "system:test", AgentID: binding.AgentID, PartitionKey: partition, Now: now})
+	ids := []string{"session-a", "session-b"}
+	for _, id := range ids {
+		writeContractReflectionRecord(t, f, ctx, MemoryRecord{ID: id, Type: MemoryRecordTypeEpisode, Scope: MemoryRecordScopeProject,
+			Text: "Project input " + id, Source: MemorySource{Kind: MemorySourceKindTurn, SessionID: id}, CreatedAt: now, UpdatedAt: now})
+	}
+	if sqlite, ok := f.GraphStore.(*SQLiteBackend); ok {
+		if err := sqlite.ensureReflectionSchema(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	authority := f.GraphStore.(reflectionAuthorityStore)
+	c, err := authority.upsertReflectionCandidate(ctx, ReflectionCandidate{ID: "cross-session", SourceIDs: ids,
+		Text: "Project decision from both sessions", Type: MemoryRecordTypeDecision, Scope: MemoryRecordScopeProject,
+		ProposedAction: ReflectionActionPromote, CreatedAt: now, UpdatedAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := MemoryApplyReflectionRequest{CandidateID: c.ID}
+	access := NewMemoryAccess(AccessBinding{PartitionBinding: binding, SessionAllows: func(_ context.Context, id string) bool { return id == ids[0] }})
+	if _, err := MemoryApplyReflection(WithMemoryAccess(ctx, access), store, request); !errors.Is(err, ErrGraphNotFound) {
+		t.Fatalf("reflection accepted inaccessible source: %v", err)
+	}
+	assertReflectionCounts(t, f, 6, 0, 0)
+	access = NewMemoryAccess(AccessBinding{PartitionBinding: binding, SessionAllows: func(_ context.Context, id string) bool { return slices.Contains(ids, id) }})
+	result, err := MemoryApplyReflection(WithMemoryAccess(ctx, access), store, request)
+	if err != nil || !result.Applied || result.Record == nil || result.Record.PartitionKey != partition {
+		t.Fatalf("reflection promotion: %+v, %v", result, err)
+	}
+	assertReflectionCounts(t, f, 7, 2, 4)
+	for _, id := range ids {
+		checkContractReflectionDerivation(t, f, result.Record.ID, id)
+		source, found, err := f.read(ctx, id)
+		if err != nil || !found || source.Source.SessionID != id {
+			t.Fatalf("source %s lost its session: %+v, %v", id, source.Source, err)
+		}
 	}
 }
 
