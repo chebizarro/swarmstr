@@ -18,19 +18,20 @@ import (
 )
 
 type syncHistory struct {
-	r            *memorySyncRelay
-	relay        *relaypool.AuthenticatedRelay
-	info         *nostruntime.RelayInformation
-	mu           sync.Mutex
-	known        map[string]bool
-	gap          bool
-	negExchanges int
+	r               *memorySyncRelay
+	relay           *relaypool.AuthenticatedRelay
+	info            *nostruntime.RelayInformation
+	mu              sync.Mutex
+	known           map[string]bool
+	gap             bool
+	negExchanges    int
+	declined, freed bool
 }
 
 type syncHistoryResult struct {
-	next                                              time.Time
-	reason                                            string
-	incomplete, degraded, reconnect, stop, reconciled bool
+	next                                                     time.Time
+	reason                                                   string
+	incomplete, degraded, reconnect, stop, reconciled, again bool
 }
 
 func (h *syncHistory) markKnown(id string) {
@@ -46,6 +47,7 @@ func (h *syncHistory) has(id string) bool {
 func (h *syncHistory) reconcile(ctx context.Context, events []memory.SyncStoredEvent) (out syncHistoryResult) {
 	h.gap = false
 	h.negExchanges = 0
+	h.declined, h.freed = false, false
 	for _, f := range h.r.worker.codec.Filters(false) {
 		var err error
 		if h.info.Supports(77) {
@@ -62,6 +64,7 @@ func (h *syncHistory) reconcile(ctx context.Context, events []memory.SyncStoredE
 	}
 	out.reconciled = true
 	out.incomplete = h.gap
+	out.again = h.freed && !h.declined
 	if h.gap {
 		out.reason = "history_incomplete"
 	}
@@ -189,8 +192,13 @@ func syncHistoryFailure(err error) syncHistoryResult {
 func (h *syncHistory) receive(ctx context.Context, e nostr.Event) error {
 	h.markKnown(e.ID.Hex())
 	applied, err := h.r.worker.codec.ApplyRemoteEvent(ctx, e, time.Now())
-	if applied.Incomplete {
+	if applied.Disposition == "incomplete" {
+		h.declined = true
 		h.gap = true
+	}
+	if h.declined && err == nil && !applied.Incomplete {
+		h.freed = true
+		h.declined = false
 	}
 	return err
 }

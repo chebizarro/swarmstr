@@ -76,6 +76,9 @@ func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boo
 	offline := func(reason string) {
 		s.stopWorkerLocked()
 		s.status = methods.MemorySyncStatus{Agent: agent.Hex(), Owner: owner.Hex(), KeyHolder: "none", Relays: []methods.MemorySyncRelayStatus{}, Reason: reason}
+		if reason != "disabled" {
+			log.Printf("memory sync: %s", reason)
+		}
 	}
 	if err != nil {
 		offline("invalid_config")
@@ -124,7 +127,13 @@ func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boo
 			return
 		}
 	}
-	s.stopWorkerLocked()
+	// Stop sending to the previous set, but retain the transaction hook
+	// until the authority has installed the replacement under its write lock.
+	if s.worker != nil {
+		s.worker.close()
+		s.worker = nil
+	}
+	previousDetach := s.detach
 	holder, err := config.ResolveLocalMemoryKeyHolder(boot, agent)
 	if err != nil {
 		offline("local_key_holder_unavailable")
@@ -154,6 +163,9 @@ func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boo
 	// Cover the narrow interval before the publisher could signal this worker.
 	started.committed()
 	s.worker, s.detach = started, detach
+	if previousDetach != nil {
+		previousDetach()
+	}
 }
 
 func memorySyncGateway(s *memorySyncService, enabled bool, next ws.RequestHandler) ws.RequestHandler {

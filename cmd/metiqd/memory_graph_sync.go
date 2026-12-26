@@ -23,6 +23,7 @@ type memorySyncWorker struct {
 	status          methods.MemorySyncStatus
 	relays          map[string]*memorySyncRelay
 	deadlines       map[string]time.Time
+	presence        map[string]*syncHistory
 	deadlineChanged chan struct{}
 }
 
@@ -43,7 +44,7 @@ func startMemorySync(ctx context.Context, codec *memory.MemorySyncCodec, store m
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	w := &memorySyncWorker{codec: codec, store: store, pool: pool, cancel: cancel, relays: make(map[string]*memorySyncRelay), deadlines: make(map[string]time.Time), deadlineChanged: make(chan struct{}, 1), status: methods.MemorySyncStatus{
+	w := &memorySyncWorker{codec: codec, store: store, pool: pool, cancel: cancel, relays: make(map[string]*memorySyncRelay), deadlines: make(map[string]time.Time), presence: make(map[string]*syncHistory), deadlineChanged: make(chan struct{}, 1), status: methods.MemorySyncStatus{
 		Enabled: true, KeyHolder: "local", CanDerive: true, Agent: codec.Space.Agent.Hex(), Owner: codec.Space.Owner.Hex(), Reason: reason, Relays: make([]methods.MemorySyncRelayStatus, 0, len(urls)),
 	}}
 	for _, url := range urls {
@@ -83,6 +84,10 @@ func (w *memorySyncWorker) snapshot(ctx context.Context) (methods.MemorySyncStat
 	w.mu.Lock()
 	s := w.status
 	s.Relays = append([]methods.MemorySyncRelayStatus{}, s.Relays...)
+	presence := make(map[string]*syncHistory, len(w.presence))
+	for u, history := range w.presence {
+		presence[u] = history
+	}
 	w.mu.Unlock()
 	status, err := w.store.SyncReplicaStatus(ctx, w.codec.Space)
 	if err != nil {
@@ -107,10 +112,10 @@ func (w *memorySyncWorker) snapshot(ctx context.Context) (methods.MemorySyncStat
 	for _, r := range s.Relays {
 		s.Incomplete = s.Incomplete || r.Incomplete
 	}
-	acked := make(map[string]int)
+	acked := make(map[[2]string]bool)
 	for _, o := range outcomes {
-		if o.Accepted && w.relays[o.RelayURL] != nil {
-			acked[o.EventID]++
+		if o.Accepted {
+			acked[[2]string{o.RelayURL, o.EventID}] = true
 		}
 	}
 	for _, e := range held {
@@ -118,8 +123,14 @@ func (w *memorySyncWorker) snapshot(ctx context.Context) (methods.MemorySyncStat
 			continue
 		}
 		s.Held++
-		if acked[e.ID] < len(s.Relays) {
-			s.Unpublished++
+		for _, r := range s.Relays {
+			if history := presence[r.URL]; history != nil && history.has(e.ID) {
+				continue
+			}
+			if !acked[[2]string{r.URL, e.ID}] {
+				s.Unpublished++
+				break
+			}
 		}
 	}
 	return s, nil
@@ -149,14 +160,20 @@ func (r *memorySyncRelay) state(fn func(*methods.MemorySyncRelayStatus)) {
 
 func (r *memorySyncRelay) run(ctx context.Context) {
 	defer close(r.done)
+	attempts := 0
 	for ctx.Err() == nil {
 		info, err := nostruntime.RelayInfo(ctx, r.url)
 		if err != nil {
 			r.state(func(s *methods.MemorySyncRelayStatus) { s.Degraded, s.Reason = true, "nip11_unavailable" })
+			attempts++
+			r.setDue(syncRetryTime(attempts))
 			select {
 			case <-ctx.Done():
 				return
 			case <-r.retry:
+				r.setDue(time.Time{})
+				continue
+			case <-r.due:
 				continue
 			}
 		}
@@ -166,6 +183,7 @@ func (r *memorySyncRelay) run(ctx context.Context) {
 			})
 			return
 		}
+		attempts = 0
 		r.state(func(s *methods.MemorySyncRelayStatus) { s.Negentropy = info.Supports(77) })
 		if r.stream(ctx, info) {
 			return
@@ -207,6 +225,9 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 		reconcileAgain = false
 		r.setDue(time.Time{})
 		relay = nil
+		w.mu.Lock()
+		delete(w.presence, r.url)
+		w.mu.Unlock()
 	}
 	defer func() {
 		cancel()
@@ -256,6 +277,9 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 				relay = u.Relay
 				generation, stop = context.WithCancel(ctx)
 				history = &syncHistory{r: r, relay: relay, info: info, known: make(map[string]bool)}
+				w.mu.Lock()
+				w.presence[r.url] = history
+				w.mu.Unlock()
 				r.state(func(s *methods.MemorySyncRelayStatus) {
 					s.Connected, s.Authenticated = true, true
 					s.Degraded, s.Reason = false, ""
@@ -268,6 +292,14 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 				v, err := w.codec.ApplyRemoteEvent(ctx, *u.Event, time.Now())
 				if err != nil {
 					log.Printf("memory sync: apply live event: %v", err)
+					r.state(func(s *methods.MemorySyncRelayStatus) {
+						s.Incomplete, s.Degraded, s.Reason = true, true, "live_apply_failed"
+					})
+					if relay != nil {
+						relay.Reconnect()
+						halt()
+					}
+					continue
 				}
 				if v.Incomplete {
 					reconcileAgain = true
@@ -322,6 +354,9 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 				relay.Reconnect()
 				halt()
 				continue
+			}
+			if out.again && relay != nil {
+				snapshotHistory()
 			}
 			dirty = true
 		case out := <-work:

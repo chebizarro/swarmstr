@@ -505,3 +505,26 @@ Untagged builds and non-Linux platforms refuse this transport. Linux also
 refuses it if the TUN cannot be verified or the kernel rejects socket binding.
 The local sidecar and network administrator are trusted. Native clients and
 existing ordinary-WS CLI profiles are not implicitly opted into FIPS.
+
+### Memory replication status and retry
+
+The local-key graph replication worker conditionally advertises
+`memory.sync.status` (operator read) and `memory.sync.retry` (operator admin)
+on the v4 operator WebSocket. The status request takes an empty object. Its
+reply contains counts and per-relay connection, AUTH, negentropy, degradation
+and completeness state, never memory objects. Startup configuration that
+cannot start a worker is reported in daemon logs and does not advertise retry.
+
+`memory.sync.retry` takes an empty object or `{"relay":"wss://…"}` for one
+configured relay, and returns `{"relays":N}` for the number of workers
+signalled, not a delivery acknowledgement. It advances existing transient
+retry work, never an acknowledged event or a permanent rejection. Use
+`metiq memory sync status` or `metiq memory sync retry [--relay URL]` to call
+the daemon; neither command opens or changes the legacy outbox.
+
+The live filters do not use a timestamp cursor. Historical NEG ranges use
+bounds only for set reconciliation. If an inclusive fallback page is full
+and stops making progress, the relay is marked incomplete rather than
+claiming older history is complete. A one-second NEG range that is still
+over the relay limit, an unrepresentable zero-second slice, or exhaustion
+of the per-generation NEG exchange budget also reports incomplete.

@@ -40,12 +40,24 @@ func EnableGraphSyncPublishing(store Store, codec *MemorySyncCodec, wake func())
 		a.mu.Lock()
 		a.syncPublisher = p
 		a.mu.Unlock()
-		return replica, func() { a.mu.Lock(); a.syncPublisher = nil; a.mu.Unlock() }, nil
+		return replica, func() {
+			a.mu.Lock()
+			if a.syncPublisher == p {
+				a.syncPublisher = nil
+			}
+			a.mu.Unlock()
+		}, nil
 	case *JSONGraph:
 		a.writer.Lock()
 		a.syncPublisher = p
 		a.writer.Unlock()
-		return replica, func() { a.writer.Lock(); a.syncPublisher = nil; a.writer.Unlock() }, nil
+		return replica, func() {
+			a.writer.Lock()
+			if a.syncPublisher == p {
+				a.syncPublisher = nil
+			}
+			a.writer.Unlock()
+		}, nil
 	}
 	return nil, nil, &GraphUnavailableError{"memory replication authority"}
 }
@@ -193,26 +205,7 @@ func (p *syncPublishing) produce(ctx context.Context, s *jsonGraphSnapshot, rece
 			if in.Record.ID == "" || in.Lineage.HeadRecordID != in.Record.ID {
 				continue
 			}
-			_, exists, err := d.lookupSyncObject(ctx, SyncObjectRequest{Space: c.Space, Kind: "operation", LocalID: "version:" + in.Record.ID})
-			if err != nil {
-				return false, err
-			}
-			if !exists {
-				ev, err := c.BuildVersionLog(ctx, SyncLogInput{ID: "version:" + in.Record.ID, CreatedAt: now}, in, now)
-				if p.skipOversize(err) {
-					continue
-				}
-				if err != nil && !errors.Is(err, ErrSyncIneligible) {
-					return false, err
-				}
-				if err == nil {
-					more, err := d.putEvent(ctx, c, ev, now)
-					if err != nil {
-						return false, err
-					}
-					changed = changed || more
-				}
-			}
+
 			heads[in.Lineage.ID] = true
 		}
 	}
@@ -220,6 +213,26 @@ func (p *syncPublishing) produce(ctx context.Context, s *jsonGraphSnapshot, rece
 		in := syncRecordIn(s, s.Lineages[id].HeadRecordID, actor)
 		if in.Record.ID == "" {
 			continue
+		}
+		_, exists, err := d.lookupSyncObject(ctx, SyncObjectRequest{Space: c.Space, Kind: "operation", LocalID: "version:" + in.Record.ID})
+		if err != nil {
+			return false, err
+		}
+		if !exists {
+			ev, err := c.BuildVersionLog(ctx, SyncLogInput{ID: "version:" + in.Record.ID, CreatedAt: now}, in, now)
+			if p.skipOversize(err) {
+				continue
+			}
+			if err != nil && !errors.Is(err, ErrSyncIneligible) {
+				return false, err
+			}
+			if err == nil {
+				more, err := d.putEvent(ctx, c, ev, now)
+				if err != nil {
+					return false, err
+				}
+				changed = changed || more
+			}
 		}
 		prior, err := d.priorHead(ctx, c, id)
 		if err != nil {
