@@ -87,6 +87,7 @@ Made after the revised plan was read.
 | Should the codecs pin a draft revision (open question 3)? | **No.** NIP-AE and NIP-AB are tracked at the latest upstream draft; a draft change is handled as ordinary maintenance. |
 | What does the pairing source do when a second responder answers? | **Align with NIP-AB**: accept the first valid `offer` and ignore later ones; the six-digit code comparison still detects a man in the middle. Ignored offers are counted in pairing status. |
 | May a device that cannot derive apply a head whose address it cannot check? | **No, align with NIP-AE** head-selection rule 4: it stores the head as `unverified` and does not apply it; health names the missing method; held heads are verified and applied once `nip44_derive` answers. |
+| What happens at migration to a legacy `project` row whose path keyword matches exactly one configured workspace? | **Bind it** to the workspace ID minted for that path when the ID is first minted (`swarmstr-pus4r.32`); ambiguous or unmatched rows are quarantined and reported. Legacy rows on a multi-resident install without a trusted resident binding are still quarantined. |
 
 ## Requirements inherited from the desktop plan (DD9, W9.5, W10.1, G10)
 
