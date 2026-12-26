@@ -34,11 +34,12 @@ func (e *JSONGraphDurabilityError) Unwrap() error { return e.Err }
 // JSONGraph is a local authority, not the lexical JSON Index. Its file is
 // committed before a new immutable view becomes visible to readers.
 type JSONGraph struct {
-	path    string
-	writer  sync.Mutex // serializes commits and Close; readers never take it
-	lock    *os.File
-	current atomic.Pointer[jsonGraphSnapshot]
-	replace func(string, string) error // seam for faults at the commit boundary
+	path           string
+	writer         sync.Mutex // serializes commits and Close; readers never take it
+	lock           *os.File
+	current        atomic.Pointer[jsonGraphSnapshot]
+	projectionWake MaintenanceWakeup
+	replace        func(string, string) error // seam for faults at the commit boundary
 }
 
 var _ GraphStore = (*JSONGraph)(nil)
@@ -369,6 +370,7 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot) error {
 	// sync fails, and report the durability uncertainty to the writer.
 	syncErr := syncAuthorityDirectory(filepath.Dir(g.path))
 	g.current.Store(checked)
+	g.projectionWake.Notify()
 	if syncErr != nil {
 		return &JSONGraphDurabilityError{syncErr}
 	}

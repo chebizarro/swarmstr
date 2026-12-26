@@ -289,27 +289,30 @@ func (b *LanceDBBackend) Add(doc state.MemoryDoc) error {
 }
 
 func (b *LanceDBBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
+	if err := b.upsertDocument(ctx, doc); err != nil {
+		log.Printf("memory: local-vector upsert failed for %q: %v", doc.MemoryID, err)
+	}
+}
+
+func (b *LanceDBBackend) upsertDocument(ctx context.Context, doc state.MemoryDoc) error {
 	var err error
 	doc, err = NormalizeMemoryDocProvenance(doc)
 	if err != nil {
-		return
+		return err
 	}
 	if strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
-		return
+		return fmt.Errorf("local-vector memory backend: record ID and text are required")
 	}
 	vec, err := b.provider.Embed(ctx, doc.Text)
 	if err != nil {
-		log.Printf("memory: local-vector embed failed for %q: %v", doc.MemoryID, err)
-		return
+		return err
 	}
-	if err := b.store.Upsert(ctx, []lancedb.VectorDocument{{
+	return b.store.Upsert(ctx, []lancedb.VectorDocument{{
 		ID:       doc.MemoryID,
 		Text:     doc.Text,
 		Vector:   vec,
 		Metadata: memoryDocMetadata(doc),
-	}}); err != nil {
-		log.Printf("memory: local-vector upsert failed for %q: %v", doc.MemoryID, err)
-	}
+	}})
 }
 
 func (b *LanceDBBackend) Search(query string, limit int) []IndexedMemory {

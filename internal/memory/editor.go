@@ -27,14 +27,15 @@ func BindMemoryRecordAgent(r *MemoryRecord, agentID string) {
 	r.Keywords = append(extractKeywords(r.Text), memoryScopeAgentKeyword+agentID)
 }
 
-const editorHeadSQL = ` FROM memory_lineages l JOIN memory_records r
+const projectionHeadSQL = ` FROM memory_lineages l JOIN memory_records r
 	ON r.id=l.head_record_id AND r.lineage_id=l.id AND r.partition_key=l.partition_key
 	WHERE l.retired_at IS NULL AND r.deleted_at IS NULL AND COALESCE(r.superseded_by,'')=''
-	AND COALESCE(r.valid_from,0)<=?1 AND (COALESCE(r.valid_until,0)=0 OR r.valid_until>?1)
 	AND NOT ` + memoryRecordQuarantineSQL + `
 	AND NOT EXISTS (SELECT 1 FROM memory_graph_denials WHERE (kind='record' AND id=r.id) OR (kind='lineage' AND id=l.id))
 	AND NOT EXISTS (SELECT 1 FROM forgotten_records WHERE id=r.id)
 	AND NOT EXISTS (SELECT 1 FROM forgotten_sessions WHERE session_id=r.source_session_id)`
+
+const editorHeadSQL = projectionHeadSQL + ` AND COALESCE(r.valid_from,0)<=?1 AND (COALESCE(r.valid_until,0)=0 OR r.valid_until>?1)`
 
 // MemoryEditorPage returns a bounded batch of current candidate heads. Close
 // the read before consulting authorization services; they may access storage.
