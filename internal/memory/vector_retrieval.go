@@ -91,10 +91,10 @@ func (b *SQLiteBackend) ConfigureVectorRetrieval(cfg MemoryVectorRetrievalConfig
 		cfg.Enabled = false
 		provider = nil
 	}
-	b.mu.Lock()
+	b.vectorMu.Lock()
 	b.vectorCfg = cfg
 	b.vectorProvider = provider
-	b.mu.Unlock()
+	b.vectorMu.Unlock()
 	return nil
 }
 
@@ -116,10 +116,10 @@ func (b *SQLiteBackend) vectorRetrievalState() (MemoryVectorRetrievalConfig, Mem
 	if b == nil {
 		return MemoryVectorRetrievalConfig{}, nil, EmbeddingProvider{}, false
 	}
-	b.mu.RLock()
+	b.vectorMu.RLock()
 	cfg := b.vectorCfg
 	provider := b.vectorProvider
-	b.mu.RUnlock()
+	b.vectorMu.RUnlock()
 	cfg = normalizeMemoryVectorRetrievalConfig(cfg)
 	if !cfg.Enabled || provider == nil {
 		return cfg, nil, EmbeddingProvider{}, false
@@ -135,8 +135,8 @@ func (b *SQLiteBackend) MemoryVectorStats() MemoryVectorCounters {
 	if b == nil {
 		return MemoryVectorCounters{}
 	}
-	b.mu.RLock()
-	defer b.mu.RUnlock()
+	b.vectorMu.RLock()
+	defer b.vectorMu.RUnlock()
 	return b.vectorCounters
 }
 
@@ -144,9 +144,9 @@ func (b *SQLiteBackend) addVectorCounters(fn func(*MemoryVectorCounters)) {
 	if b == nil || fn == nil {
 		return
 	}
-	b.mu.Lock()
+	b.vectorMu.Lock()
 	fn(&b.vectorCounters)
-	b.mu.Unlock()
+	b.vectorMu.Unlock()
 }
 
 // StoreMemoryEmbedding records a vector for exactly one provider/model/version
@@ -335,6 +335,9 @@ func (b *SQLiteBackend) recordVectorQueryActivityAndScheduleIdleReindex() {
 func (b *SQLiteBackend) fetchMemoryVectorCandidates(ctx context.Context, q MemoryQuery, searchQuery string, limit int) ([]memoryVectorCandidate, error) {
 	cfg, provider, meta, ok := b.vectorRetrievalState()
 	if !ok {
+		if cfg.Enabled {
+			return nil, errRecallVectorUnavailable
+		}
 		return nil, nil
 	}
 	if strings.TrimSpace(searchQuery) == "" || limit <= 0 {
@@ -344,11 +347,11 @@ func (b *SQLiteBackend) fetchMemoryVectorCandidates(ctx context.Context, q Memor
 	queryVec, err := provider.Embed(ctx, searchQuery)
 	if err != nil || len(queryVec) == 0 {
 		b.addVectorCounters(func(c *MemoryVectorCounters) { c.Fallbacks++ })
-		return nil, nil
+		return nil, errRecallVectorUnavailable
 	}
 	args := []any{meta.Model, meta.Version}
 	where := unifiedMetadataWhere(q, &args)
-	rows, err := b.db.Query(`
+	rows, err := b.db.QueryContext(ctx, `
 		SELECT r.id, e.embedding, r.embedding_model, r.embedding_version
 		FROM memory_embeddings e JOIN memory_records r ON r.id = e.record_id
 		WHERE e.embedding_model = ? AND e.embedding_version = ? `+where, args...)
@@ -357,7 +360,7 @@ func (b *SQLiteBackend) fetchMemoryVectorCandidates(ctx context.Context, q Memor
 			return nil, nil
 		}
 		b.addVectorCounters(func(c *MemoryVectorCounters) { c.Fallbacks++ })
-		return nil, nil
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -388,12 +391,25 @@ func (b *SQLiteBackend) fetchMemoryVectorCandidates(ctx context.Context, q Memor
 			scoredRows = append(scoredRows, scored{id: id, similarity: sim})
 		}
 	}
-	sort.SliceStable(scoredRows, func(i, j int) bool { return scoredRows[i].similarity > scoredRows[j].similarity })
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	sort.Slice(scoredRows, func(i, j int) bool {
+		if scoredRows[i].similarity == scoredRows[j].similarity {
+			return scoredRows[i].id < scoredRows[j].id
+		}
+		return scoredRows[i].similarity > scoredRows[j].similarity
+	})
 	if len(scoredRows) > limit {
 		scoredRows = scoredRows[:limit]
 	}
 	out := make([]memoryVectorCandidate, 0, len(scoredRows))
 	for _, item := range scoredRows {
+		if q.Mode == MemoryQueryGraph {
+			out = append(out, memoryVectorCandidate{Record: MemoryRecord{ID: item.id}, Similarity: item.similarity})
+			continue
+		}
 		rec, ok, err := b.GetMemoryRecord(ctx, item.id)
 		if err != nil || !ok {
 			continue

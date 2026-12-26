@@ -508,6 +508,12 @@ func ExplainAdmittedMemory(ctx context.Context, store Store, q MemoryQuery) (Mem
 	if !ok {
 		return MemoryQueryExplanation{}, ErrGraphForbidden
 	}
+	if normalizeMemoryQuery(q).Mode == MemoryQueryGraph {
+		if graphAuthority(store) == nil {
+			return MemoryQueryExplanation{}, &GraphUnavailableError{"graph recall"}
+		}
+		return ExplainMemoryQuery(context.WithValue(ctx, admittedQueryStoreKey{}, store), store, q)
+	}
 	if _, ready := MemoryAuthorityReadiness(store); ready {
 		return ExplainMemoryQuery(context.WithValue(ctx, admittedQueryStoreKey{}, store), store, q)
 	}

@@ -424,6 +424,13 @@ func (b *SQLiteBackend) GetMemoryRecord(ctx context.Context, id string) (MemoryR
 	if err := b.ensureUnifiedSchema(); err != nil {
 		return MemoryRecord{}, false, err
 	}
+	return b.recallRecord(ctx, id)
+}
+
+func (b *SQLiteBackend) recallRecord(ctx context.Context, id string) (MemoryRecord, bool, error) {
+	if b.db == nil {
+		return MemoryRecord{}, false, &GraphUnavailableError{"read record"}
+	}
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return MemoryRecord{}, false, nil

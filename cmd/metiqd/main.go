@@ -5982,6 +5982,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		Relay: refresolve.NewRelayResolver(controlHub, nil),
 	}
 	controlServices = &daemonServices{
+		graphPromptRecallDisabled: !graphPromptRecallEnabled(configState.Get()),
 		relay: relayPolicyServices{
 			nip17Bus:            controlNIP17Bus,
 			nip04Bus:            controlNIP04Bus,

@@ -93,6 +93,7 @@ type jsonGraphSnapshot struct {
 	Migration             GraphMigrationReport       `json:"migration"`
 
 	// Derived from canonical collections, never serialized.
+	recall           jsonRecallIndex
 	lineageIDs       []string
 	recentLineageIDs []string
 	aliases          map[string][]EntityAlias

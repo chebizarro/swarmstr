@@ -10,18 +10,20 @@ import (
 )
 
 type MemoryQueryExplanation struct {
-	Query        string                    `json:"query"`
-	SearchQuery  string                    `json:"search_query"`
-	Mode         string                    `json:"mode"`
-	Intent       QueryIntent               `json:"intent"`
-	Filters      map[string]any            `json:"filters,omitempty"`
-	Weights      MemoryRankingWeights      `json:"weights"`
-	ResultCount  int                       `json:"result_count"`
-	TokenCost    int                       `json:"token_cost,omitempty"`
-	TokenBudget  int                       `json:"token_budget,omitempty"`
-	Results      []MemoryCard              `json:"results"`
-	Excluded     []MemoryQueryExclusion    `json:"excluded,omitempty"`
-	CandidateSet MemoryCandidateSetSummary `json:"candidate_set"`
+	graphPromptItems []IndexedMemory
+	Graph            *MemoryGraphRecallExplanation `json:"graph,omitempty"`
+	Query            string                        `json:"query"`
+	SearchQuery      string                        `json:"search_query"`
+	Mode             string                        `json:"mode"`
+	Intent           QueryIntent                   `json:"intent"`
+	Filters          map[string]any                `json:"filters,omitempty"`
+	Weights          MemoryRankingWeights          `json:"weights"`
+	ResultCount      int                           `json:"result_count"`
+	TokenCost        int                           `json:"token_cost,omitempty"`
+	TokenBudget      int                           `json:"token_budget,omitempty"`
+	Results          []MemoryCard                  `json:"results"`
+	Excluded         []MemoryQueryExclusion        `json:"excluded,omitempty"`
+	CandidateSet     MemoryCandidateSetSummary     `json:"candidate_set"`
 }
 
 type MemoryCandidateSetSummary struct {
@@ -103,6 +105,16 @@ type MemoryHealthRepairReport struct {
 }
 
 func (b *SQLiteBackend) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (MemoryQueryExplanation, error) {
+	if normalizeMemoryQuery(q).Mode == MemoryQueryGraph {
+		var vectors recallVectorSource
+		b.vectorMu.RLock()
+		enabled := b.vectorCfg.Enabled
+		b.vectorMu.RUnlock()
+		if enabled {
+			vectors = b.fetchMemoryVectorCandidates
+		}
+		return explainGraphRecall(ctx, b, q, vectors)
+	}
 	if err := b.ensureUnifiedSchema(); err != nil {
 		return MemoryQueryExplanation{}, err
 	}
@@ -120,12 +132,12 @@ func (b *SQLiteBackend) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (
 	if store, ok := ctx.Value(admittedQueryStoreKey{}).(Store); ok {
 		accessStore = store
 	}
-	records, ranks, fallback, err := b.fetchMemoryQueryCandidates(routed, ftsQuery, candidateLimit)
+	records, ranks, fallback, err := b.fetchMemoryQueryCandidates(ctx, routed, ftsQuery, candidateLimit)
 	if err != nil {
 		return MemoryQueryExplanation{}, err
 	}
 	if len(records) == 0 && ftsQuery != "" {
-		records, ranks, fallback, err = b.fetchMemoryLikeCandidates(routed, searchQuery, candidateLimit)
+		records, ranks, fallback, err = b.fetchMemoryLikeCandidates(ctx, routed, searchQuery, candidateLimit)
 		if err != nil {
 			return MemoryQueryExplanation{}, err
 		}
@@ -459,19 +471,22 @@ func ExplainMemoryQuery(ctx context.Context, store Store, q MemoryQuery) (Memory
 	}); ok {
 		return typed.ExplainMemoryQuery(ctx, q)
 	}
+	if normalizeMemoryQuery(q).Mode == MemoryQueryGraph {
+		return MemoryQueryExplanation{}, &GraphUnavailableError{"graph recall"}
+	}
 	q.IncludeDebug = true
 	q, intent := applyQueryIntentRouting(q)
 	cards := queryLegacyStore(ctx, store, q)
 	return MemoryQueryExplanation{Query: q.Query, SearchQuery: intent.SearchQuery, Mode: normalizeMemoryQuery(q).Mode, Intent: intent, Weights: DefaultMemoryRankingWeights(), ResultCount: len(cards), Results: cards, CandidateSet: MemoryCandidateSetSummary{Candidates: len(cards), ReturnedLimit: q.Limit}}, nil
 }
 
-func (b *SQLiteBackend) fetchMemoryQueryCandidates(q MemoryQuery, ftsQuery string, limit int) ([]MemoryRecord, []float64, string, error) {
+func (b *SQLiteBackend) fetchMemoryQueryCandidates(ctx context.Context, q MemoryQuery, ftsQuery string, limit int) ([]MemoryRecord, []float64, string, error) {
 	args := []any{}
 	where := unifiedMetadataWhere(q, &args)
 	if ftsQuery != "" && q.Mode != "recent" {
 		args = append([]any{ftsQuery}, args...)
 		args = append(args, limit)
-		rows, err := b.db.Query(memoryRecordSelectSQL("bm25(memory_fts)")+`
+		rows, err := b.db.QueryContext(ctx, memoryRecordSelectSQL("bm25(memory_fts)")+`
 			FROM memory_fts fts JOIN memory_records r ON r.id = fts.id
 			WHERE memory_fts MATCH ? `+where+`
 			ORDER BY rank, record_pinned DESC, r.updated_at DESC
@@ -481,10 +496,10 @@ func (b *SQLiteBackend) fetchMemoryQueryCandidates(q MemoryQuery, ftsQuery strin
 		}
 		defer rows.Close()
 		records, ranks := b.scanMemoryRecordRows(rows)
-		return records, ranks, "", nil
+		return records, ranks, "", rows.Err()
 	}
 	args = append(args, limit)
-	rows, err := b.db.Query(memoryRecordSelectSQL("0.0")+`
+	rows, err := b.db.QueryContext(ctx, memoryRecordSelectSQL("0.0")+`
 		FROM memory_records r
 		WHERE 1=1 `+where+`
 		ORDER BY record_pinned DESC, r.updated_at DESC
@@ -494,10 +509,10 @@ func (b *SQLiteBackend) fetchMemoryQueryCandidates(q MemoryQuery, ftsQuery strin
 	}
 	defer rows.Close()
 	records, ranks := b.scanMemoryRecordRows(rows)
-	return records, ranks, "recent_or_unscored", nil
+	return records, ranks, "recent_or_unscored", rows.Err()
 }
 
-func (b *SQLiteBackend) fetchMemoryLikeCandidates(q MemoryQuery, searchQuery string, limit int) ([]MemoryRecord, []float64, string, error) {
+func (b *SQLiteBackend) fetchMemoryLikeCandidates(ctx context.Context, q MemoryQuery, searchQuery string, limit int) ([]MemoryRecord, []float64, string, error) {
 	args := []any{}
 	where := unifiedMetadataWhere(q, &args)
 	for _, token := range tokenizeFTSQuery(searchQuery) {
@@ -506,7 +521,7 @@ func (b *SQLiteBackend) fetchMemoryLikeCandidates(q MemoryQuery, searchQuery str
 		args = append(args, pattern, pattern, pattern, pattern, pattern)
 	}
 	args = append(args, limit)
-	rows, err := b.db.Query(memoryRecordSelectSQL("0.0")+`
+	rows, err := b.db.QueryContext(ctx, memoryRecordSelectSQL("0.0")+`
 		FROM memory_records r
 		WHERE 1=1 `+where+`
 		ORDER BY record_pinned DESC, r.updated_at DESC
@@ -516,7 +531,7 @@ func (b *SQLiteBackend) fetchMemoryLikeCandidates(q MemoryQuery, searchQuery str
 	}
 	defer rows.Close()
 	records, ranks := b.scanMemoryRecordRows(rows)
-	return records, ranks, "like", nil
+	return records, ranks, "like", rows.Err()
 }
 
 func (b *SQLiteBackend) explainMemoryExclusions(q MemoryQuery, ftsQuery string, limit int) []MemoryQueryExclusion {

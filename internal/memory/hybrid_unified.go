@@ -57,6 +57,10 @@ func (h *HybridIndex) WriteMemoryRecord(ctx context.Context, rec MemoryRecord) e
 }
 
 func (h *HybridIndex) QueryMemoryRecords(ctx context.Context, q MemoryQuery) ([]MemoryCard, error) {
+	if normalizeMemoryQuery(q).Mode == MemoryQueryGraph {
+		explanation, err := h.ExplainMemoryQuery(ctx, q)
+		return explanation.Results, err
+	}
 	if h != nil {
 		if reader, ok := h.typedSource().(interface {
 			QueryMemoryRecords(context.Context, MemoryQuery) ([]MemoryCard, error)
@@ -198,6 +202,12 @@ func (h *HybridIndex) CompactMemoryRecords(ctx context.Context, cfg CompactionCo
 }
 
 func (h *HybridIndex) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (MemoryQueryExplanation, error) {
+	if normalizeMemoryQuery(q).Mode == MemoryQueryGraph {
+		if h == nil || h.authority == nil {
+			return MemoryQueryExplanation{}, &GraphUnavailableError{"graph recall"}
+		}
+		ctx = context.WithValue(ctx, admittedQueryStoreKey{}, Store(h))
+	}
 	if reader, ok := h.typedSource().(interface {
 		ExplainMemoryQuery(context.Context, MemoryQuery) (MemoryQueryExplanation, error)
 	}); ok {

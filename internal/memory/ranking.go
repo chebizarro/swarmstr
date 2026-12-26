@@ -18,6 +18,7 @@ type MemoryRankingWeights struct {
 }
 
 type MemoryRetrievalWhy struct {
+	Graph            *MemoryGraphPath   `json:"graph,omitempty"`
 	Intent           string             `json:"intent,omitempty"`
 	BM25Rank         float64            `json:"bm25_rank,omitempty"`
 	VectorRank       int                `json:"vector_rank,omitempty"`
@@ -91,7 +92,7 @@ func rankMemoryRecords(records []MemoryRecord, ranks []float64, q MemoryQuery, i
 			rank = ranks[i]
 		}
 		bm25 := BM25RankToScore(rank)
-		if q.Query == "" || q.Mode == "recent" {
+		if q.Query == "" || q.Mode == "recent" || (q.Mode == "graph" && i >= len(ranks)) {
 			bm25 = 0
 		}
 		recency := recencyScore(rec.UpdatedAt, now)
@@ -111,10 +112,9 @@ func rankMemoryRecords(records []MemoryRecord, ranks []float64, q MemoryQuery, i
 			"type_match":  roundScore(typeMatch * weights.TypeMatch),
 			"scope_match": roundScore(scopeMatch * weights.ScopeMatch),
 		}
-		score := 0.0
-		for _, v := range components {
-			score += v
-		}
+		// Fixed summation order keeps exact ties stable across authorities.
+		score := components["bm25"] + components["recency"] + components["salience"] + components["confidence"] +
+			components["pinned"] + components["durable"] + components["type_match"] + components["scope_match"]
 		why := MemoryRetrievalWhy{
 			Intent:       intent.Name,
 			BM25Rank:     rank,
@@ -129,6 +129,10 @@ func rankMemoryRecords(records []MemoryRecord, ranks []float64, q MemoryQuery, i
 	}
 	return out
 }
+
+func (m memoryRankedRecord) MMRID() string      { return m.Record.LineageID }
+func (m memoryRankedRecord) MMRScore() float64  { return m.Score }
+func (m memoryRankedRecord) MMRContent() string { return m.Record.Text }
 
 func isDurableMemory(rec MemoryRecord) bool {
 	if rec.Pinned || rec.Source.Kind == MemorySourceKindFile || strings.TrimSpace(rec.Source.FilePath) != "" {

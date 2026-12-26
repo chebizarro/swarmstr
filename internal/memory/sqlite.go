@@ -59,6 +59,7 @@ type SQLiteBackend struct {
 	// Optional vector retrieval is disabled by default. It is intentionally
 	// local-only and best-effort; BM25/FTS must continue to work if this is nil
 	// or an embedding provider fails.
+	vectorMu       sync.RWMutex
 	vectorCfg      MemoryVectorRetrievalConfig
 	vectorProvider MemoryEmbeddingProvider
 	vectorCounters MemoryVectorCounters

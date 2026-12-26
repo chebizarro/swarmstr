@@ -67,6 +67,10 @@ func (g *JSONGraph) QueryMemoryRecords(ctx context.Context, q MemoryQuery) ([]Me
 // Portable typed queries scan one committed snapshot. Projections never
 // supply results (including empty/error fallbacks).
 func (g *JSONGraph) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (MemoryQueryExplanation, error) {
+	if normalizeMemoryQuery(q).Mode == MemoryQueryGraph {
+		store, _ := ctx.Value(admittedQueryStoreKey{}).(*HybridIndex)
+		return explainGraphRecall(ctx, g, q, portableRecallVectors(store))
+	}
 	s := g.current.Load()
 	if s == nil {
 		return MemoryQueryExplanation{}, os.ErrClosed
@@ -77,47 +81,16 @@ func (g *JSONGraph) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (Memo
 	if search == "" {
 		search = routed.Query
 	}
-	tokens := tokenizeFTSQuery(search)
 	now := time.Now().UTC()
 	access, restricted := MemoryAccessFromContext(ctx)
 	access = access.ForHistory(routed.Mode == "audit")
 	accessStore, _ := ctx.Value(admittedQueryStoreKey{}).(Store)
-	var records []MemoryRecord
-	for id := range s.Records {
-		if err := ctx.Err(); err != nil {
-			return MemoryQueryExplanation{}, err
-		}
-		r, _ := s.readRecord(id)
-		if !s.recordReadable(r) || (routed.Mode != "audit" && !s.activeRecord(r, now)) ||
-			!matchesFilter(r.Scope, routed.Scopes) || !matchesFilter(r.Type, routed.Types) ||
-			(routed.SessionID != "" && (r.Scope == MemoryRecordScopeSession || r.Scope == MemoryRecordScopeLocal) && r.Source.SessionID != routed.SessionID) {
-			continue
-		}
-		if slices.ContainsFunc(routed.Tags, func(tag string) bool { return !slices.Contains(r.Tags, tag) && !slices.Contains(r.Keywords, tag) }) {
-			continue
-		}
-		if routed.Mode != "recent" && len(tokens) > 0 {
-			hay := strings.ToLower(r.Text + " " + r.Summary + " " + r.Subject + " " + strings.Join(r.Keywords, " ") + " " + strings.Join(r.Tags, " "))
-			if !slices.ContainsFunc(tokens, func(token string) bool { return strings.Contains(hay, token) }) {
-				continue
-			}
-		}
-		if restricted && (MemoryEditorBlocked(accessStore, r) || !access.Allows(ctx, r)) {
-			continue
-		}
-		records = append(records, r)
-	}
-	ranked := rankMemoryRecords(records, nil, routed, intent, now)
-	sort.Slice(ranked, func(i, j int) bool {
-		a, b := ranked[i], ranked[j]
-		if routed.Mode != "recent" && a.Score != b.Score {
-			return a.Score > b.Score
-		}
-		if !a.Record.UpdatedAt.Equal(b.Record.UpdatedAt) {
-			return a.Record.UpdatedAt.After(b.Record.UpdatedAt)
-		}
-		return a.Record.ID < b.Record.ID
+	ranked, err := s.lexicalRanks(ctx, routed, search, intent, now, func(r MemoryRecord) bool {
+		return !restricted || (!MemoryEditorBlocked(accessStore, r) && access.Allows(ctx, r))
 	})
+	if err != nil {
+		return MemoryQueryExplanation{}, err
+	}
 	cards := make([]MemoryCard, 0, min(len(ranked), routed.Limit))
 	for _, item := range ranked[:min(len(ranked), routed.Limit)] {
 		r := item.Record
@@ -146,7 +119,48 @@ func (g *JSONGraph) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (Memo
 	return MemoryQueryExplanation{Query: routed.Query, SearchQuery: search, Mode: routed.Mode, Intent: intent,
 		Filters: map[string]any{"scope": routed.Scopes, "types": routed.Types, "tags": routed.Tags},
 		Weights: normalizeRankingWeights(routed.RankingWeights), ResultCount: len(cards), TokenCost: tokenCost, TokenBudget: routed.TokenBudget, Results: cards,
-		CandidateSet: MemoryCandidateSetSummary{Candidates: len(records), ReturnedLimit: routed.Limit}}, ctx.Err()
+		CandidateSet: MemoryCandidateSetSummary{Candidates: len(ranked), ReturnedLimit: routed.Limit}}, ctx.Err()
+}
+
+func (s *jsonGraphSnapshot) lexicalRanks(ctx context.Context, routed MemoryQuery, search string, intent QueryIntent, now time.Time, admit func(MemoryRecord) bool) ([]memoryRankedRecord, error) {
+	tokens := tokenizeFTSQuery(search)
+	var records []MemoryRecord
+	for id := range s.Records {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		r, _ := s.readRecord(id)
+		if !s.recordReadable(r) || (routed.Mode != "audit" && !s.activeRecord(r, now)) ||
+			!matchesFilter(r.Scope, routed.Scopes) || !matchesFilter(r.Type, routed.Types) ||
+			(routed.SessionID != "" && (r.Scope == MemoryRecordScopeSession || r.Scope == MemoryRecordScopeLocal) && r.Source.SessionID != routed.SessionID) {
+			continue
+		}
+		if slices.ContainsFunc(routed.Tags, func(tag string) bool { return !slices.Contains(r.Tags, tag) && !slices.Contains(r.Keywords, tag) }) {
+			continue
+		}
+		if routed.Mode != "recent" && len(tokens) > 0 {
+			hay := strings.ToLower(r.Text + " " + r.Summary + " " + r.Subject + " " + strings.Join(r.Keywords, " ") + " " + strings.Join(r.Tags, " "))
+			if !slices.ContainsFunc(tokens, func(token string) bool { return strings.Contains(hay, token) }) {
+				continue
+			}
+		}
+		if !admit(r) {
+			continue
+		}
+		records = append(records, r)
+	}
+	ranked := rankMemoryRecords(records, nil, routed, intent, now)
+	sort.Slice(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		if routed.Mode != "recent" && a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		if !a.Record.UpdatedAt.Equal(b.Record.UpdatedAt) {
+			return a.Record.UpdatedAt.After(b.Record.UpdatedAt)
+		}
+		return a.Record.ID < b.Record.ID
+	})
+	return ranked, ctx.Err()
 }
 
 func (g *JSONGraph) MemoryStats(ctx context.Context) (MemoryStatsReport, error) {

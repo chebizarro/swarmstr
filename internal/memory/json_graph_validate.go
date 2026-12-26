@@ -327,6 +327,7 @@ func (s *jsonGraphSnapshot) validate() error {
 		}
 		seenAssertion[a.ID] = true
 	}
+	s.buildRecallIndex()
 	return nil
 }
 

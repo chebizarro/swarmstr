@@ -133,6 +133,8 @@ type MemoryQuery struct {
 	Types          []string              `json:"types,omitempty"`
 	Tags           []string              `json:"tags,omitempty"`
 	Mode           string                `json:"mode,omitempty"`
+	GraphDepth     int                   `json:"graph_depth,omitempty"`
+	MMR            *MMRConfig            `json:"-"`
 	Limit          int                   `json:"limit,omitempty"`
 	IncludeSources bool                  `json:"include_sources"`
 	IncludeDebug   bool                  `json:"include_debug,omitempty"`

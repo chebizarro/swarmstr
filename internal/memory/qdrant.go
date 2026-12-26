@@ -276,6 +276,7 @@ func (b *QdrantBackend) upsert(ctx context.Context, id string, vec []float32, pa
 type qdrantSearchResult struct {
 	Result []struct {
 		Payload map[string]any `json:"payload"`
+		Score   float64        `json:"score"`
 	} `json:"result"`
 }
 
@@ -426,6 +427,18 @@ func (b *QdrantBackend) runOperation(ctx context.Context, operation string, fn f
 }
 
 func (b *QdrantBackend) vectorSearch(ctx context.Context, vec []float32, limit int, filter map[string]any) ([]IndexedMemory, error) {
+	sr, err := b.vectorSearchResults(ctx, vec, limit, filter)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]IndexedMemory, 0, len(sr.Result))
+	for _, r := range sr.Result {
+		out = appendQdrantCandidate(out, r.Payload)
+	}
+	return out, nil
+}
+
+func (b *QdrantBackend) vectorSearchResults(ctx context.Context, vec []float32, limit int, filter map[string]any) (*qdrantSearchResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -457,11 +470,7 @@ func (b *QdrantBackend) vectorSearch(ctx context.Context, vec []float32, limit i
 	if err := json.NewDecoder(resp.Body).Decode(&sr); err != nil {
 		return nil, err
 	}
-	out := make([]IndexedMemory, 0, len(sr.Result))
-	for _, r := range sr.Result {
-		out = appendQdrantCandidate(out, r.Payload)
-	}
-	return out, nil
+	return &sr, nil
 }
 
 func appendQdrantCandidate(out []IndexedMemory, p map[string]any) []IndexedMemory {
