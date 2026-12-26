@@ -1,0 +1,479 @@
+package memory
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"math"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+var graphFixtureTime = time.Unix(1700000000, 0).UTC()
+
+const graphFixturePartition = `mg1:["local","GraphFixture"]`
+
+// The shared suite observes stored state through typed fixture reads. A JSON
+// constructor can seed its own record/lineage fixtures without a SQLite shim.
+type graphContractFixture struct {
+	GraphStore
+	head       func(string) (MemoryLinkRevision, error)
+	assignment func(string) (MentionAssignment, error)
+	aliases    func(string) ([]EntityAlias, error)
+	work       func() ([]GraphWork, error)
+}
+type graphContractConstructor func(*testing.T) graphContractFixture
+
+func sqliteGraphFixture(t *testing.T) (graphContractFixture, *SQLiteBackend) {
+	t.Helper()
+	b := newUnifiedTestSQLiteBackend(t)
+	for i, row := range [][3]string{{"R1", "L1", "Éditeur"}, {"R2", "L2", "Editeur"}, {"R3", "L3", "Third"}} {
+		_, err := b.db.Exec(`INSERT INTO memory_records(id,type,scope,text,created_at,updated_at,lineage_id,partition_key)
+   VALUES(?,'fact','local',?,?,?,?,?)`, row[0], row[2], graphFixtureTime.Unix()+int64(i), graphFixtureTime.Unix(), row[1], graphFixturePartition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = b.db.Exec(`INSERT INTO memory_lineages(id,partition_key,head_record_id,created_at) VALUES(?,?,?,?)`,
+			row[1], graphFixturePartition, row[0], graphFixtureTime.UnixMilli())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := b.db.Exec(`INSERT INTO memory_records(id,type,scope,text,created_at,updated_at,lineage_id,partition_key)
+	   VALUES('R0','fact','local','Older',?,?,'L1',?)`, graphFixtureTime.Unix()-1, graphFixtureTime.Unix()-1, graphFixturePartition); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	return graphContractFixture{
+		GraphStore: b,
+		head: func(id string) (MemoryLinkRevision, error) {
+			return scanGraphLinkRevision(b.db.QueryRowContext(ctx, `SELECT r.revision_id,r.link_id,coalesce(r.previous_revision_id,''),r.state,
+    r.confidence,r.created_at,r.valid_from,r.valid_until,r.provenance_json,r.taint
+    FROM memory_graph_links l JOIN memory_graph_link_revisions r ON l.head_revision_id=r.revision_id WHERE l.link_id=?`, id))
+		},
+		assignment: func(id string) (MentionAssignment, error) {
+			m, err := scanGraphMention(b.db.QueryRowContext(ctx, selectGraphMention, id))
+			if err != nil {
+				return MentionAssignment{}, err
+			}
+			return scanGraphAssignment(b.db.QueryRowContext(ctx, selectGraphAssignment, m.HeadAssignmentID))
+		},
+		aliases: func(id string) ([]EntityAlias, error) { return b.graphAliases(ctx, id) },
+		work:    func() ([]GraphWork, error) { return b.graphDueWork(ctx, GraphWorkProjection, graphFixtureTime, 20) },
+	}, b
+}
+
+func graphTestActor() GraphActor {
+	return GraphActor{ID: "Operator", PartitionKey: graphFixturePartition, Admin: true, Now: graphFixtureTime.Add(time.Hour)}
+}
+func graphTestProvenance() GraphProvenance {
+	return GraphProvenance{SourceClass: GraphSourceOperator, ActorID: graphTestActor().ID}
+}
+func graphTestLink() PutGraphLink {
+	p := graphTestProvenance()
+	p.Evidence = []GraphEvidence{{"R1", EvidenceSource}, {"R2", EvidenceTarget}}
+	return PutGraphLink{
+		Link:     MemoryLink{LinkID: "Link", Kind: LinkRelatedTo, PartitionKey: graphFixturePartition, SrcLineageID: "L1", DstLineageID: "L2", Producer: "Operator", AssertionKey: "Assertion"},
+		Revision: MemoryLinkRevision{RevisionID: "Rev1", LinkID: "Link", State: LinkActive, Confidence: 0.8, CreatedAt: graphFixtureTime, Provenance: p},
+	}
+}
+func graphTestWork(key string) GraphWork {
+	return GraphWork{Kind: GraphWorkProjection, Key: key, Payload: []byte(`{"rev":"Rev1","schema":1}`), DueAt: graphFixtureTime}
+}
+func applyGraphTest(t *testing.T, s GraphStore, change GraphChange, work ...GraphWork) GraphReceipt {
+	t.Helper()
+	got, err := s.ApplyGraphMutation(context.Background(), GraphMutation{change, work}, graphTestActor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+func wantGraphErr(t *testing.T, s GraphStore, change GraphChange, want error) {
+	t.Helper()
+	r, err := s.ApplyGraphMutation(context.Background(), GraphMutation{Change: change}, graphTestActor())
+	if !errors.Is(err, want) || len(r.Changed) != 0 {
+		t.Fatalf("receipt=%+v err=%v, want %v and no changes", r, err, want)
+	}
+}
+
+func TestSQLiteGraphStoreContract(t *testing.T) {
+	runGraphStoreContract(t, func(t *testing.T) graphContractFixture { f, _ := sqliteGraphFixture(t); return f })
+}
+
+func runGraphStoreContract(t *testing.T, newStore graphContractConstructor) {
+	t.Helper()
+	t.Run("immutable link history, terminal removal and work", func(t *testing.T) {
+		s := newStore(t)
+		create := graphTestLink()
+		create.Link.LinkID, create.Revision.LinkID = " Link ", " Link "
+		w := graphTestWork("Rev1")
+		if got := applyGraphTest(t, s, create, w); len(got.Changed) != 2 {
+			t.Fatalf("receipt: %+v", got)
+		}
+		if got := applyGraphTest(t, s, create, w); len(got.Changed) != 0 {
+			t.Fatalf("replay: %+v", got)
+		}
+		different := create
+		different.Revision.Confidence = 0.2
+		wantGraphErr(t, s, different, ErrGraphConflict)
+		next := create
+		next.Revision.RevisionID, next.Revision.PreviousRevisionID = "Rev2", "Rev1"
+		next.Revision.Confidence = 0.7
+		applyGraphTest(t, s, next)
+		if got := applyGraphTest(t, s, create, w); len(got.Changed) != 0 {
+			t.Fatalf("past replay: %+v", got)
+		}
+		stale := next
+		stale.Revision.RevisionID = "Stale"
+		wantGraphErr(t, s, stale, ErrGraphConflict)
+		remove := next
+		remove.Revision.RevisionID, remove.Revision.PreviousRevisionID = "Rev3", "Rev2"
+		remove.Revision.State = LinkRemoved
+		removeRequest := RemoveGraphLink{LinkID: "Link", ExpectedRevisionID: "Rev2", RevisionID: "Rev3", CreatedAt: graphFixtureTime}
+		applyGraphTest(t, s, removeRequest)
+		if got := applyGraphTest(t, s, removeRequest); len(got.Changed) != 0 {
+			t.Fatalf("remove request replay: %+v", got)
+		}
+		if got := applyGraphTest(t, s, RemoveGraphLink{LinkID: "Link", ExpectedRevisionID: "Rev3"}); len(got.Changed) != 0 {
+			t.Fatalf("remove retry with returned revision: %+v", got)
+		}
+		wantGraphErr(t, s, RemoveGraphLink{LinkID: "Link", ExpectedRevisionID: "Rev1"}, ErrGraphConflict)
+		if got := applyGraphTest(t, s, remove); len(got.Changed) != 0 {
+			t.Fatalf("terminal replay: %+v", got)
+		}
+		resurrect := remove
+		resurrect.Revision.RevisionID, resurrect.Revision.PreviousRevisionID = "Rev4", "Rev3"
+		resurrect.Revision.State = LinkActive
+		wantGraphErr(t, s, resurrect, ErrGraphConflict)
+		duplicate := graphTestLink()
+		duplicate.Link.LinkID, duplicate.Revision.LinkID, duplicate.Revision.RevisionID = "Other", "Other", "OtherRev"
+		wantGraphErr(t, s, duplicate, ErrGraphConflict)
+		head, err := s.head("Link")
+		if err != nil || head.RevisionID != "Rev3" || head.State != LinkRemoved {
+			t.Fatalf("head=%+v err=%v", head, err)
+		}
+		rows, err := s.work()
+		if err != nil || len(rows) != 1 || rows[0].Key != "Rev1" || !reflect.DeepEqual(rows[0].Payload, w.Payload) {
+			t.Fatalf("work=%+v err=%v", rows, err)
+		}
+	})
+	t.Run("validations", func(t *testing.T) {
+		s := newStore(t)
+		for _, mutate := range []func(*PutGraphLink){
+			func(x *PutGraphLink) { x.Revision.Confidence = math.NaN() },
+			func(x *PutGraphLink) { x.Revision.Confidence = math.Inf(1) },
+			func(x *PutGraphLink) { x.Link.Kind = LinkMentions },
+			func(x *PutGraphLink) { x.Link.DstLineageID = x.Link.SrcLineageID },
+			func(x *PutGraphLink) {
+				x.Revision.ValidFrom = &graphFixtureTime
+				x.Revision.ValidUntil = &graphFixtureTime
+			},
+		} {
+			v := graphTestLink()
+			mutate(&v)
+			wantGraphErr(t, s, v, ErrGraphInvalid)
+		}
+		v := graphTestLink()
+		v.Link.DstLineageID = "Unknown"
+		wantGraphErr(t, s, v, ErrGraphNotFound)
+		p := graphTestProvenance()
+		bad := PutGraphMentions{Mentions: []MemoryMention{{ID: "bad", RecordID: "R1", Kind: EntityTool, Label: "É", ByteStart: 1, ByteEnd: 2, Confidence: 1, Provenance: p}}}
+		wantGraphErr(t, s, bad, ErrGraphInvalid)
+	})
+	t.Run("same-lineage supersession requires distinct versions", func(t *testing.T) {
+		s := newStore(t)
+		v := graphTestLink()
+		v.Link.Kind, v.Link.DstLineageID = LinkSupersedes, v.Link.SrcLineageID
+		v.Revision.Provenance.Evidence = []GraphEvidence{{"R1", EvidenceSource}, {"R1", EvidenceTarget}}
+		wantGraphErr(t, s, v, ErrGraphInvalid)
+		v.Revision.Provenance.Evidence[1].RecordID = "R0"
+		applyGraphTest(t, s, v)
+	})
+	t.Run("mention assignments, split and undo", func(t *testing.T) {
+		s := newStore(t)
+		p := graphTestProvenance()
+		entity := MemoryEntity{ID: "E1", PartitionKey: graphFixturePartition, Kind: EntityTool, CreatedAt: graphFixtureTime, Provenance: p}
+		m1 := MemoryMention{ID: "M2", RecordID: "R1", Kind: EntityTool, Label: "Éditeur", ByteEnd: len("Éditeur"), Confidence: .93, Provenance: p}
+		m2 := MemoryMention{ID: "M1", RecordID: "R2", Kind: EntityTool, Label: "Editeur", ByteEnd: len("Editeur"), Confidence: .95, Provenance: p}
+		a := MentionAssignment{RevisionID: "A", MentionID: m1.ID, EntityID: entity.ID, CreatedAt: graphFixtureTime, Provenance: p}
+		a2 := a
+		a2.RevisionID, a2.MentionID = "A2", m2.ID
+		add := PutGraphMentions{Mentions: []MemoryMention{m1, m2}, Entity: &entity, Assignments: []MentionAssignment{a, a2}}
+		applyGraphTest(t, s, add)
+		if got := applyGraphTest(t, s, add); len(got.Changed) != 0 {
+			t.Fatalf("mention replay: %+v", got)
+		}
+		modified := a
+		modified.EntityID = ""
+		wantGraphErr(t, s, PutGraphMentions{Assignments: []MentionAssignment{modified}}, ErrGraphConflict)
+		checkAliases := func(id string, want ...string) {
+			t.Helper()
+			as, err := s.aliases(id)
+			if err != nil || len(as) != len(want) {
+				t.Fatalf("aliases=%+v want=%v err=%v", as, want, err)
+			}
+			for i, d := range want {
+				if as[i].DisplayLabel != d {
+					t.Fatalf("aliases=%+v want=%v", as, want)
+				}
+			}
+		}
+		checkAliases("E1", "Éditeur", "Editeur")
+		e2 := entity
+		e2.ID = "E2"
+		unrecorded := a
+		unrecorded.PreviousRevisionID, unrecorded.RevisionID, unrecorded.EntityID = a.RevisionID, "Unrecorded", e2.ID
+		wantGraphErr(t, s, PutGraphMentions{Entity: &e2, Assignments: []MentionAssignment{unrecorded}}, ErrGraphInvalid)
+		out := a
+		out.EntityID, out.PreviousRevisionID, out.RevisionID, out.DecisionID = "E2", "A", "B", "Split"
+		split := ResolveGraphAssignments{EntityDecision{"Split", graphFixturePartition, EntitySplit, "", graphFixtureTime, p,
+			[]MentionAssignmentChange{{a, out}}}, &e2}
+		applyGraphTest(t, s, split)
+		if got := applyGraphTest(t, s, split); len(got.Changed) != 0 {
+			t.Fatalf("decision replay: %+v", got)
+		}
+		checkAliases("E1", "Editeur")
+		checkAliases("E2", "Éditeur")
+		back := out
+		back.RevisionID, back.PreviousRevisionID, back.EntityID, back.DecisionID = "C", "B", "E1", "Undo"
+		back.CreatedAt = graphFixtureTime.Add(time.Hour)
+		undo := ResolveGraphAssignments{Decision: EntityDecision{"Undo", graphFixturePartition, EntityUndo, "Split", back.CreatedAt, p,
+			[]MentionAssignmentChange{{out, back}}}}
+		applyGraphTest(t, s, undo)
+		checkAliases("E1", "Éditeur", "Editeur")
+		checkAliases("E2")
+		stale := undo
+		stale.Decision.ID = "UndoAgain"
+		stale.Decision.Changes = []MentionAssignmentChange{{out, back}}
+		stale.Decision.Changes[0].After.DecisionID = "UndoAgain"
+		stale.Decision.Changes[0].After.RevisionID = "D"
+		wantGraphErr(t, s, stale, ErrGraphConflict)
+		assignment, err := s.assignment(m1.ID)
+		if err != nil || assignment.RevisionID != "C" {
+			t.Fatalf("assignment=%+v err=%v", assignment, err)
+		}
+	})
+	t.Run("concurrent compare and set", func(t *testing.T) {
+		s := newStore(t)
+		create := graphTestLink()
+		applyGraphTest(t, s, create)
+		ready := make(chan struct{})
+		results := make(chan error, 2)
+		var workers sync.WaitGroup
+		for _, id := range []string{"WinnerA", "WinnerB"} {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				v := create
+				v.Revision.RevisionID, v.Revision.PreviousRevisionID = id, "Rev1"
+				<-ready
+				_, err := s.ApplyGraphMutation(context.Background(), GraphMutation{Change: v}, graphTestActor())
+				results <- err
+			}()
+		}
+		close(ready)
+		workers.Wait()
+		close(results)
+		var ok, conflict int
+		for err := range results {
+			switch {
+			case err == nil:
+				ok++
+			case errors.Is(err, ErrGraphConflict):
+				conflict++
+			default:
+				t.Fatal(err)
+			}
+		}
+		if ok != 1 || conflict != 1 {
+			t.Fatalf("successes=%d conflicts=%d", ok, conflict)
+		}
+	})
+}
+
+func TestSQLiteGraphMutationAbortRollsBack(t *testing.T) {
+	s, b := sqliteGraphFixture(t)
+	create := graphTestLink()
+	applyGraphTest(t, s, create)
+	next := create
+	next.Revision.RevisionID, next.Revision.PreviousRevisionID = "Rev2", "Rev1"
+	if _, err := b.db.Exec(`CREATE TRIGGER graph_test_abort BEFORE INSERT ON memory_graph_work
+ BEGIN SELECT RAISE(ABORT,'injected graph fault'); END`); err != nil {
+		t.Fatal(err)
+	}
+	r, err := b.ApplyGraphMutation(context.Background(), GraphMutation{next, []GraphWork{graphTestWork("Rev2")}}, graphTestActor())
+	if err == nil || !strings.Contains(err.Error(), "injected graph fault") || len(r.Changed) != 0 {
+		t.Fatalf("receipt=%+v err=%v", r, err)
+	}
+	head, err := s.head("Link")
+	if err != nil || head.RevisionID != "Rev1" {
+		t.Fatalf("head=%+v err=%v", head, err)
+	}
+	for _, q := range []string{
+		`SELECT count(*) FROM memory_graph_link_revisions WHERE revision_id='Rev2'`,
+		`SELECT count(*) FROM memory_graph_evidence WHERE revision_id='Rev2'`,
+		`SELECT count(*) FROM memory_graph_work`,
+	} {
+		var count int
+		if err := b.db.QueryRow(q).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s: count=%d err=%v", q, count, err)
+		}
+	}
+	if _, err := b.db.Exec(`DROP TRIGGER graph_test_abort`); err != nil {
+		t.Fatal(err)
+	}
+	applyGraphTest(t, s, next, graphTestWork("Rev2"))
+}
+
+func TestSQLiteGraphDDLAndConnectionSettings(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "memory #1%.sqlite")
+	b, err := OpenSQLiteBackend(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if err := b.ensureGraphSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := b.db.QueryRow(`SELECT version FROM schema_version`).Scan(&version); err != nil || version != 1 {
+		t.Fatalf("version=%d err=%v", version, err)
+	}
+	c1, err := b.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	c2, err := b.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	for _, c := range []*sql.Conn{c1, c2} {
+		for pragma, want := range map[string]int{"busy_timeout": sqliteBusyTimeoutMs, "synchronous": 1} {
+			var got int
+			if err := c.QueryRowContext(ctx, "PRAGMA "+pragma).Scan(&got); err != nil || got != want {
+				t.Fatalf("%s=%d err=%v", pragma, got, err)
+			}
+		}
+	}
+	if _, err := c2.ExecContext(ctx, `PRAGMA busy_timeout=0`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := c1.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := c2.ExecContext(ctx, `INSERT INTO memory_graph_denials VALUES('record','R',0)`); err == nil || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("write before tx performed any statements: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO memory_lineages(id,partition_key,pinned,created_at) VALUES('L','P',2,0)`,
+		`INSERT INTO memory_graph_sync_operations(space,operation_id,event_id,object_kind,object_id,envelope_json,state,created_at)
+   VALUES('S','O','E','link','L','{}','wrong',0)`,
+		`INSERT INTO memory_graph_sync_events(space,event_id,event_kind,created_at,disposition,event_json) VALUES('S','E',1,0,'invalid','{}')`,
+		`INSERT INTO memory_graph_sync_outcomes(space,event_id,relay_url,accepted) VALUES('S','E','relay',2)`,
+	} {
+		if _, err := c1.ExecContext(ctx, q); err == nil || !strings.Contains(err.Error(), "constraint") {
+			t.Fatalf("expected constraint: %s: %v", q, err)
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO memory_graph_sync_operations(space,operation_id,event_id,object_kind,object_id,envelope_json,state,created_at)
+   VALUES('S','O','E','link','L','{}','pending',0)`,
+		`INSERT INTO memory_graph_sync_pending VALUES('S','missing','O')`,
+		`INSERT INTO memory_graph_sync_events(space,event_id,event_kind,created_at,disposition,event_json) VALUES('S','E',30174,0,'unverified','{}')`,
+	} {
+		if _, err := c1.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSQLiteGraphDeferredOperations(t *testing.T) {
+	b := newUnifiedTestSQLiteBackend(t)
+	ctx := context.Background()
+	for _, change := range []GraphChange{CreateGraphRecord{}, ReviseGraphRecord{}, ForgetGraphRecord{}, ApplyGraphImport{}} {
+		if _, err := b.ApplyGraphMutation(ctx, GraphMutation{Change: change}, graphTestActor()); !isGraphUnavailable(err) {
+			t.Fatalf("%T: expected typed unavailable, got %v", change, err)
+		}
+	}
+	_, readErr := b.ReadGraph(ctx, GraphQuery{}, MemoryAccess{})
+	_, listErr := b.ListRecords(ctx, GraphRecordFilter{}, MemoryAccess{})
+	_, statusErr := b.GraphStatus(ctx)
+	for _, err := range []error{readErr, listErr, statusErr} {
+		if !isGraphUnavailable(err) {
+			t.Fatalf("expected typed unavailable, got %v", err)
+		}
+	}
+}
+
+func isGraphUnavailable(err error) bool {
+	var unavailable *GraphUnavailableError
+	return errors.As(err, &unavailable)
+}
+
+func TestSQLiteGraphDecisionAbortRollsBack(t *testing.T) {
+	s, b := sqliteGraphFixture(t)
+	p := graphTestProvenance()
+	a := MentionAssignment{RevisionID: "A1", MentionID: "M1", EntityID: "E1", CreatedAt: graphFixtureTime, Provenance: p}
+	a2 := a
+	a2.RevisionID, a2.MentionID = "A2", "M2"
+	e := MemoryEntity{ID: "E1", PartitionKey: graphFixturePartition, Kind: EntityTool, CreatedAt: graphFixtureTime, Provenance: p}
+	applyGraphTest(t, s, PutGraphMentions{
+		Entity: &e,
+		Mentions: []MemoryMention{
+			{ID: "M1", RecordID: "R1", Kind: EntityTool, Label: "Éditeur", ByteEnd: len("Éditeur"), Confidence: 1, Provenance: p},
+			{ID: "M2", RecordID: "R2", Kind: EntityTool, Label: "Editeur", ByteEnd: len("Editeur"), Confidence: 1, Provenance: p},
+		},
+		Assignments: []MentionAssignment{a, a2},
+	})
+	e2 := e
+	e2.ID = "E2"
+	after1, after2 := a, a2
+	after1.RevisionID, after1.PreviousRevisionID, after1.EntityID, after1.DecisionID = "B1", "A1", "E2", "Split"
+	after2.RevisionID, after2.PreviousRevisionID, after2.EntityID, after2.DecisionID = "B2", "A2", "E2", "Split"
+	split := ResolveGraphAssignments{NewEntity: &e2, Decision: EntityDecision{
+		ID: "Split", PartitionKey: graphFixturePartition, Operation: EntitySplit, CreatedAt: graphFixtureTime, Provenance: p,
+		Changes: []MentionAssignmentChange{{a, after1}, {a2, after2}},
+	}}
+	if _, err := b.db.Exec(`CREATE TRIGGER graph_test_assignment_abort BEFORE INSERT ON memory_graph_assignments
+ WHEN new.revision_id='B2' BEGIN SELECT RAISE(ABORT,'injected assignment fault'); END`); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := b.ApplyGraphMutation(context.Background(), GraphMutation{Change: split}, graphTestActor())
+	if err == nil || !strings.Contains(err.Error(), "injected assignment fault") || len(receipt.Changed) != 0 {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	for _, prior := range []MentionAssignment{a, a2} {
+		head, err := s.assignment(prior.MentionID)
+		if err != nil || !reflect.DeepEqual(head, prior) {
+			t.Fatalf("head=%+v err=%v", head, err)
+		}
+	}
+	aliases, err := s.aliases("E1")
+	if err != nil || len(aliases) != 2 {
+		t.Fatalf("aliases=%+v err=%v", aliases, err)
+	}
+	for _, q := range []string{
+		`SELECT count(*) FROM memory_graph_entities WHERE id='E2'`,
+		`SELECT count(*) FROM memory_graph_decisions WHERE id='Split'`,
+		`SELECT count(*) FROM memory_graph_assignments WHERE revision_id IN ('B1','B2')`,
+		`SELECT count(*) FROM memory_graph_aliases WHERE entity_id='E2'`,
+		`SELECT count(*) FROM memory_graph_evidence WHERE revision_id IN ('B1','B2','Split')`,
+	} {
+		var count int
+		if err := b.db.QueryRow(q).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s: count=%d err=%v", q, count, err)
+		}
+	}
+}
