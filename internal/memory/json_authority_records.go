@@ -1,0 +1,293 @@
+package memory
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+func (g *JSONGraph) UpdateMemoryRecord(ctx context.Context, id string, patch map[string]any) (MemoryRecord, error) {
+	actor, ok := memoryWriteActor(ctx)
+	if !ok {
+		return MemoryRecord{}, ErrGraphForbidden
+	}
+	receipt, err := g.ApplyGraphMutation(ctx, GraphMutation{Change: ReviseGraphRecord{ExpectedRecordID: id, Patch: patch}}, actor)
+	if err != nil {
+		return MemoryRecord{}, err
+	}
+	for _, c := range receipt.Changed {
+		if c.Kind == "record" && c.Before == nil && c.After != nil {
+			id = c.ID
+			break
+		}
+	}
+	r, found, err := g.GetMemoryRecord(ctx, id)
+	if err == nil && !found {
+		err = ErrGraphNotFound
+	}
+	return r, err
+}
+func (g *JSONGraph) ForgetMemoryRecord(ctx context.Context, id, mode string) (bool, error) {
+	actor, ok := memoryWriteActor(ctx)
+	if !ok {
+		return false, ErrGraphForbidden
+	}
+	r, err := g.ApplyGraphMutation(ctx, GraphMutation{Change: ForgetGraphRecord{RecordID: id, Mode: mode}}, actor)
+	if errors.Is(err, ErrGraphNotFound) {
+		return false, nil
+	}
+	return len(r.Changed) != 0, err
+}
+
+func (s *jsonGraphSnapshot) activeRecord(r MemoryRecord, now time.Time) bool {
+	l, ok := s.Lineages[r.LineageID]
+	return ok && l.HeadRecordID == r.ID && l.RetiredAt == nil && r.DeletedAt == nil && r.SupersededBy == "" &&
+		(r.ValidFrom.IsZero() || !now.Before(r.ValidFrom)) &&
+		(r.ValidUntil == nil || r.ValidUntil.Unix() == 0 || now.Before(*r.ValidUntil))
+}
+func (s *jsonGraphSnapshot) recordReadable(r MemoryRecord) bool {
+	return r.PartitionKey != "" && r.PartitionKey != QuarantinePartitionKey && !s.forgotten[r.Source.SessionID] &&
+		!s.denials[[2]string{"record", r.ID}] && !s.denials[[2]string{"lineage", r.LineageID}]
+}
+
+func (g *JSONGraph) QueryMemoryRecords(ctx context.Context, q MemoryQuery) ([]MemoryCard, error) {
+	explanation, err := g.ExplainMemoryQuery(ctx, q)
+	return explanation.Results, err
+}
+
+// Portable typed queries scan one committed snapshot. Projections never
+// supply results (including empty/error fallbacks).
+func (g *JSONGraph) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (MemoryQueryExplanation, error) {
+	s := g.current.Load()
+	if s == nil {
+		return MemoryQueryExplanation{}, os.ErrClosed
+	}
+	routed, intent := applyQueryIntentRouting(q)
+	routed = normalizeMemoryQuery(routed)
+	search := strings.TrimSpace(intent.SearchQuery)
+	if search == "" {
+		search = routed.Query
+	}
+	tokens := tokenizeFTSQuery(search)
+	now := time.Now().UTC()
+	var records []MemoryRecord
+	for id := range s.Records {
+		if err := ctx.Err(); err != nil {
+			return MemoryQueryExplanation{}, err
+		}
+		r, _ := s.readRecord(id)
+		if !s.recordReadable(r) || (routed.Mode != "audit" && !s.activeRecord(r, now)) ||
+			!matchesFilter(r.Scope, routed.Scopes) || !matchesFilter(r.Type, routed.Types) ||
+			(routed.SessionID != "" && (r.Scope == MemoryRecordScopeSession || r.Scope == MemoryRecordScopeLocal) && r.Source.SessionID != routed.SessionID) {
+			continue
+		}
+		if slices.ContainsFunc(routed.Tags, func(tag string) bool { return !slices.Contains(r.Tags, tag) && !slices.Contains(r.Keywords, tag) }) {
+			continue
+		}
+		if routed.Mode != "recent" && len(tokens) > 0 {
+			hay := strings.ToLower(r.Text + " " + r.Summary + " " + r.Subject + " " + strings.Join(r.Keywords, " ") + " " + strings.Join(r.Tags, " "))
+			if !slices.ContainsFunc(tokens, func(token string) bool { return strings.Contains(hay, token) }) {
+				continue
+			}
+		}
+		records = append(records, r)
+	}
+	ranked := rankMemoryRecords(records, nil, routed, intent, now)
+	sort.Slice(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		if routed.Mode != "recent" && a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		if !a.Record.UpdatedAt.Equal(b.Record.UpdatedAt) {
+			return a.Record.UpdatedAt.After(b.Record.UpdatedAt)
+		}
+		return a.Record.ID < b.Record.ID
+	})
+	cards := make([]MemoryCard, 0, min(len(ranked), routed.Limit))
+	for _, item := range ranked[:min(len(ranked), routed.Limit)] {
+		r := item.Record
+		r.Tags = slices.Clone(r.Tags)
+		card := MemoryCardFromRecord(r, item.Score, routed.IncludeSources)
+		if routed.IncludeDebug {
+			why := item.Why
+			card.Why = &why
+		}
+		cards = append(cards, card)
+	}
+	tokenCost := EstimateMemoryCardsTokenCost(cards)
+	if routed.TokenBudget > 0 {
+		cards, tokenCost = trimCardsToTokenBudget(cards, routed.TokenBudget)
+	}
+	return MemoryQueryExplanation{Query: routed.Query, SearchQuery: search, Mode: routed.Mode, Intent: intent,
+		Filters: map[string]any{"scope": routed.Scopes, "types": routed.Types, "tags": routed.Tags},
+		Weights: normalizeRankingWeights(routed.RankingWeights), ResultCount: len(cards), TokenCost: tokenCost, TokenBudget: routed.TokenBudget, Results: cards,
+		CandidateSet: MemoryCandidateSetSummary{Candidates: len(records), ReturnedLimit: routed.Limit}}, ctx.Err()
+}
+
+func (g *JSONGraph) MemoryStats(ctx context.Context) (MemoryStatsReport, error) {
+	s := g.current.Load()
+	if s == nil {
+		return MemoryStatsReport{}, os.ErrClosed
+	}
+	result := MemoryStatsReport{Backend: "json", ByType: map[string]int{}, ByScope: map[string]int{}}
+	sessions := map[string]struct{}{}
+	now := time.Now().UTC()
+	for id := range s.Records {
+		if err := ctx.Err(); err != nil {
+			return MemoryStatsReport{}, err
+		}
+		r, _ := s.readRecord(id)
+		if !s.recordReadable(r) {
+			continue
+		}
+		result.TotalRecords++
+		result.ByType[r.Type]++
+		result.ByScope[r.Scope]++
+		if r.Source.SessionID != "" {
+			sessions[r.Source.SessionID] = struct{}{}
+		}
+		if s.activeRecord(r, now) {
+			result.ActiveRecords++
+		}
+		if r.DeletedAt != nil {
+			result.Deleted++
+		}
+		if r.SupersededBy != "" {
+			result.Superseded++
+		}
+		if r.ValidUntil != nil && r.ValidUntil.Unix() != 0 && !now.Before(*r.ValidUntil) {
+			result.Expired++
+		}
+		if r.Pinned {
+			result.Pinned++
+		}
+		if isDurableMemory(r) {
+			result.Durable++
+		}
+	}
+	result.Sessions = len(sessions)
+	return result, ctx.Err()
+}
+
+func (g *JSONGraph) MemoryEditorHead(ctx context.Context, lineage string) (MemoryRecord, bool, error) {
+	s := g.current.Load()
+	if s == nil {
+		return MemoryRecord{}, false, os.ErrClosed
+	}
+	r, ok := s.readRecord(s.Lineages[lineage].HeadRecordID)
+	if !ok || !s.recordReadable(r) || !s.activeRecord(r, time.Now()) {
+		return MemoryRecord{}, false, ctx.Err()
+	}
+	return copyJSONGraphRecord(r)
+}
+func (g *JSONGraph) MemoryEditorPage(ctx context.Context, after string, limit int, scopes, types, tags []string) ([]MemoryRecord, error) {
+	s := g.current.Load()
+	if s == nil {
+		return nil, os.ErrClosed
+	}
+	now := time.Now()
+	var results []MemoryRecord
+	// The portable store can scan its in-memory snapshot, but returns only the
+	// requested batch. Keep the ordered lineage index derived from the snapshot.
+	start, _ := slices.BinarySearch(s.lineageIDs, after)
+	for _, id := range s.lineageIDs[start:] {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if id <= after {
+			continue
+		}
+		r, ok := s.readRecord(s.Lineages[id].HeadRecordID)
+		if !ok || !s.recordReadable(r) || !s.activeRecord(r, now) || !matchesFilter(r.Scope, scopes) ||
+			!matchesFilter(r.Type, types) || slices.ContainsFunc(tags, func(tag string) bool { return !slices.Contains(r.Tags, tag) }) {
+			continue
+		}
+		r, _, err := copyJSONGraphRecord(r)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, r)
+		if len(results) == limit {
+			break
+		}
+	}
+	return results, ctx.Err()
+}
+
+func (s *jsonGraphSnapshot) graphDiagnostics(ctx context.Context) (*MemoryGraphDiagnostics, error) {
+	d := &MemoryGraphDiagnostics{QuarantinedRecords: map[string]int{}, QuarantinedAssertions: map[string]int{}}
+	for _, l := range s.Lineages {
+		r, ok := s.Records[l.HeadRecordID]
+		if (l.HeadRecordID == "" && l.RetiredAt == nil) || (l.HeadRecordID != "" && (!ok || r.LineageID != l.ID || r.PartitionKey != l.PartitionKey)) {
+			d.Consistency.DanglingHeads++
+		}
+	}
+	for _, r := range s.Records {
+		l, ok := s.Lineages[r.LineageID]
+		if r.PartitionKey == "" || !ok || l.PartitionKey != r.PartitionKey {
+			d.Consistency.UnboundVersions++
+		}
+		if r.PartitionKey == QuarantinePartitionKey || r.PartitionKey == "" {
+			reason, _ := r.Metadata["quarantine_reason"].(string)
+			if reason == "" {
+				reason = "unspecified"
+			}
+			d.QuarantinedRecords[reason]++
+		}
+	}
+	crossed := map[string]bool{}
+	for _, e := range s.Evidence {
+		r, ok := s.Records[e.RecordID]
+		if !ok {
+			d.Consistency.MissingVersions++
+			continue
+		}
+		if e.ObjectKind == "link" {
+			if l, ok := s.Links[s.LinkRevisions[e.RevisionID].LinkID]; ok && l.PartitionKey != r.PartitionKey {
+				crossed[l.LinkID] = true
+			}
+		}
+	}
+	for id, l := range s.Links {
+		src, srcOK := s.Lineages[l.SrcLineageID]
+		dst, dstOK := s.Lineages[l.DstLineageID]
+		if !srcOK || !dstOK || s.LinkRevisions[l.HeadRevisionID].LinkID != id {
+			d.Consistency.DanglingLinks++
+		}
+		if srcOK && dstOK && (src.PartitionKey != l.PartitionKey || dst.PartitionKey != l.PartitionKey || l.PartitionKey == QuarantinePartitionKey || crossed[id]) {
+			d.Consistency.CrossPartitionLinks++
+		}
+	}
+	for _, a := range s.QuarantinedAssertions {
+		d.QuarantinedAssertions[a.Reason]++
+	}
+	return d, ctx.Err()
+}
+
+func (g *JSONGraph) jsonGraphStatus(ctx context.Context) (GraphStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return GraphStatus{}, err
+	}
+	s := g.current.Load()
+	if s == nil {
+		return GraphStatus{Authority: "unavailable", Reason: "closed"}, nil
+	}
+	status := GraphStatus{Authority: "json", Ready: true, SchemaVersion: s.SchemaVersion, MigrationState: "complete", SyncHealth: "not_implemented", EnrichmentHealth: "not_implemented"}
+	for _, w := range s.Work {
+		if w.Kind == GraphWorkProjection {
+			status.ProjectionLag++
+		}
+	}
+	d, err := s.graphDiagnostics(ctx)
+	status.MemoryGraphDiagnostics = d
+	return status, err
+}
+
+func (s *jsonGraphSnapshot) indexLineageIDs() {
+	s.lineageIDs = slices.Sorted(maps.Keys(s.Lineages))
+}

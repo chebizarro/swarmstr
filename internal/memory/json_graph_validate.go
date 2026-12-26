@@ -49,6 +49,7 @@ func decodeJSONGraph(raw []byte) (*jsonGraphSnapshot, error) {
 	if err := s.validate(); err != nil {
 		return nil, err
 	}
+	s.indexLineageIDs()
 	return &s, nil
 }
 

@@ -62,6 +62,34 @@ type Backend interface {
 	Close() error
 }
 
+// LegacyMemorySnapshot is a complete, consistent export of the backend's
+// local records and lifecycle guards. Empty guard sets assert that none exist.
+type LegacyMemorySnapshot struct {
+	Records                          []IndexedMemory
+	ForgottenSessions, DeniedRecords []string
+}
+
+// LegacyMemoryExporter is optional. An implementation must return an error
+// instead of returning a partial export, including when guards are unavailable.
+type LegacyMemoryExporter interface {
+	ExportLegacyMemory(context.Context) (LegacyMemorySnapshot, error)
+}
+
+func (b *IndexBackend) ExportLegacyMemory(ctx context.Context) (LegacyMemorySnapshot, error) {
+	docs, sessions, records := b.idx.snapshotGraphImport()
+	return LegacyMemorySnapshot{docs, sessions, records}, ctx.Err()
+}
+
+func (b *LanceDBBackend) ExportLegacyMemory(ctx context.Context) (LegacyMemorySnapshot, error) {
+	// The local vector file holds no independent guards; v1 persists those
+	// in the lifecycle companion of the primary lexical index.
+	docs, err := b.store.All(ctx)
+	if err != nil {
+		return LegacyMemorySnapshot{}, err
+	}
+	return LegacyMemorySnapshot{Records: vectorDocsToIndexed(docs)}, nil
+}
+
 // BackendStatus reports the health of a single memory backend.
 //
 // Semantics:
@@ -599,14 +627,14 @@ type contextSessionSearcher interface {
 	SearchSessionWithContext(context.Context, string, string, int) []IndexedMemory
 }
 
-// AddPinnedDoc stores the legacy knowledge topic while giving SQLite an
+// AddPinnedDoc stores the legacy knowledge topic while giving the authority an
 // explicit initial lineage pin. The pin is not inferred from document tags.
 func AddPinnedDoc(ctx context.Context, store Store, doc state.MemoryDoc) error {
 	switch b := store.(type) {
 	case *SQLiteBackend:
 		return b.addBoundMemoryDocWithPin(ctx, doc, true)
 	case *HybridIndex:
-		if _, sqlite := b.backend.(*SQLiteBackend); sqlite {
+		if !b.legacyTyped() {
 			return b.addBoundMemoryDocWithPin(ctx, doc, true)
 		}
 	}
@@ -634,6 +662,11 @@ func AddDoc(ctx context.Context, store Store, doc state.MemoryDoc) error {
 }
 
 func addDocDirect(ctx context.Context, store Store, doc state.MemoryDoc) error {
+	if direct, ok := store.(interface {
+		AddWithContext(context.Context, state.MemoryDoc) error
+	}); ok {
+		return direct.AddWithContext(ctx, doc)
+	}
 	if hasMemoryWriteActor(ctx) {
 		if bound, ok := store.(interface {
 			addBoundMemoryDoc(context.Context, state.MemoryDoc) error

@@ -88,6 +88,14 @@ func (i *Index) blocked(session, id string) bool {
 }
 
 func SessionForgotten(store Store, session string) bool {
+	if h, ok := store.(*HybridIndex); ok {
+		if g, ok := h.authority.(*JSONGraph); ok {
+			if s := g.current.Load(); s == nil || s.forgotten[session] {
+				return true
+			}
+		}
+		return h.Index != nil && h.Index.blocked(session, "")
+	}
 	if owner := lifecycleIndex(store); owner != nil {
 		return owner.blocked(session, "")
 	}
@@ -103,12 +111,24 @@ func lifecycleIndex(store Store) *Index {
 	case *Index:
 		return s
 	case *HybridIndex:
-		return s.Index
+		if !s.readOnly {
+			return s.Index
+		}
 	}
 	return nil
 }
 
 func WithSessionSourceWrite(store Store, session string, write func() error) error {
+	if MemorySearchOnly(store) {
+		return &GraphUnavailableError{"WithSessionSourceWrite"}
+	}
+	if h, ok := store.(*HybridIndex); ok {
+		if g, ok := h.authority.(*JSONGraph); ok {
+			if s := g.current.Load(); s == nil || s.forgotten[session] {
+				return ErrSessionForgotten
+			}
+		}
+	}
 	if i := lifecycleIndex(store); i != nil {
 		return i.WithSessionSourceWrite(session, write)
 	}
@@ -300,6 +320,11 @@ func RestoreSessionTombstones(store Store) error {
 }
 
 func ForgetSession(ctx context.Context, store Store, req ForgetSessionRequest, projection ForgetProjection) (ForgetReceipt, error) {
+	if _, portable := graphAuthority(store).(*JSONGraph); portable {
+		// MG2.4 owns authoritative session erasure. Do not issue a receipt
+		// for erasing only legacy projections.
+		return ForgetReceipt{}, &GraphUnavailableError{"ForgetSession"}
+	}
 	i := lifecycleIndex(store)
 	if i == nil || projection == nil {
 		return ForgetReceipt{}, errors.New("coordinated forget unavailable")

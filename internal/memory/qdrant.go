@@ -1102,11 +1102,16 @@ func stringToUUID(s string) string {
 // Reads prefer the Backend (semantic), falling back to the JSON index.
 type HybridIndex struct {
 	*Index
-	backend     Backend
-	semOnce     sync.Once
-	semCh       chan struct{}
-	repairQueue *backendRepairQueue
-	repairMu    sync.Mutex
+	backend             Backend
+	authority           GraphStore
+	legacyAuthorityLock io.Closer
+	mirrorMu            sync.Mutex // publish authoritative mutations to the lexical mirror in commit order
+	readOnly            bool
+	unavailableReason   string
+	semOnce             sync.Once
+	semCh               chan struct{}
+	repairQueue         *backendRepairQueue
+	repairMu            sync.Mutex
 }
 
 func (h *HybridIndex) addBoundMemoryDoc(ctx context.Context, doc state.MemoryDoc) error {
@@ -1114,15 +1119,41 @@ func (h *HybridIndex) addBoundMemoryDoc(ctx context.Context, doc state.MemoryDoc
 }
 
 func (h *HybridIndex) addBoundMemoryDocWithPin(ctx context.Context, doc state.MemoryDoc, pinned bool) error {
+	if h.readOnly {
+		return &GraphUnavailableError{"AddDoc"}
+	}
 	doc, err := BindMemoryDocSource(ctx, doc)
 	if err != nil {
 		return err
 	}
-	backend, sqlite := h.backend.(*SQLiteBackend)
+	if g, portable := h.authority.(*JSONGraph); portable {
+		actor, ok := memoryWriteActor(ctx)
+		if !ok {
+			return ErrGraphForbidden
+		}
+		if doc.Unix == 0 {
+			doc.Unix = actor.Now.Unix()
+			if s := g.current.Load(); s != nil {
+				if prior, ok := s.Records[doc.MemoryID]; ok {
+					doc.Unix = prior.CreatedAt.Unix()
+				}
+			}
+		}
+		doc, err = NormalizeMemoryDocProvenance(doc)
+		if err != nil {
+			return err
+		}
+		rec := MemoryRecordFromDoc(doc)
+		rec.Pinned, rec.Scope = pinned, ""
+		return h.WriteMemoryRecord(ctx, rec)
+	}
+	backend, sqlite := h.authority.(*SQLiteBackend)
 	if !sqlite {
 		h.addLegacyMemoryDoc(ctx, doc)
 		return nil
 	}
+	h.mirrorMu.Lock()
+	defer h.mirrorMu.Unlock()
 	h.Index.ingestMu.RLock()
 	defer h.Index.ingestMu.RUnlock()
 	if h.Index.blocked(doc.SessionID, doc.MemoryID) {
@@ -1138,7 +1169,7 @@ func (h *HybridIndex) addBoundMemoryDocWithPin(ctx context.Context, doc state.Me
 }
 
 func (h *HybridIndex) AddWithContext(ctx context.Context, doc state.MemoryDoc) error {
-	if _, sqlite := h.backend.(*SQLiteBackend); sqlite || hasMemoryWriteActor(ctx) {
+	if !h.legacyTyped() || hasMemoryWriteActor(ctx) {
 		return h.addBoundMemoryDoc(ctx, doc)
 	}
 	h.addLegacyMemoryDoc(ctx, doc)
@@ -1166,38 +1197,55 @@ func (h *HybridIndex) addLegacyMemoryDoc(ctx context.Context, doc state.MemoryDo
 
 func (h *HybridIndex) SearchWithContext(ctx context.Context, query string, limit int) []IndexedMemory {
 	h.repairBackendParity(ctx, maxRepairOpsPerPass)
-	if ctxBackend, ok := h.backend.(interface {
-		SearchWithContext(context.Context, string, int) []IndexedMemory
-	}); ok {
-		results := ctxBackend.SearchWithContext(ctx, query, limit)
-		if len(results) > 0 {
-			return h.Index.visible(results)
-		}
-	} else {
-		results := h.backend.Search(query, limit)
-		if len(results) > 0 {
-			return h.Index.visible(results)
-		}
+	var results []IndexedMemory
+	if backend, ok := h.backend.(contextSearcher); ok {
+		results = backend.SearchWithContext(ctx, query, limit)
+	} else if h.backend != nil {
+		results = h.backend.Search(query, limit)
+	}
+	if _, portable := h.authority.(*JSONGraph); portable {
+		return mergePortableSearch(h.Index.Search(query, limit), h.Index.visible(results), limit)
+	}
+	if len(results) > 0 {
+		return h.Index.visible(results)
 	}
 	return filterSQLiteMirror(ctx, h, h.Index.Search(query, limit), func(m IndexedMemory) string { return m.MemoryID })
 }
 
 func (h *HybridIndex) SearchSessionWithContext(ctx context.Context, sessionID, query string, limit int) []IndexedMemory {
 	h.repairBackendParity(ctx, maxRepairOpsPerPass)
-	if ctxBackend, ok := h.backend.(interface {
-		SearchSessionWithContext(context.Context, string, string, int) []IndexedMemory
-	}); ok {
-		results := ctxBackend.SearchSessionWithContext(ctx, sessionID, query, limit)
-		if len(results) > 0 {
-			return h.Index.visible(results)
-		}
-	} else {
-		results := h.backend.SearchSession(sessionID, query, limit)
-		if len(results) > 0 {
-			return h.Index.visible(results)
-		}
+	var results []IndexedMemory
+	if backend, ok := h.backend.(contextSessionSearcher); ok {
+		results = backend.SearchSessionWithContext(ctx, sessionID, query, limit)
+	} else if h.backend != nil {
+		results = h.backend.SearchSession(sessionID, query, limit)
+	}
+	if _, portable := h.authority.(*JSONGraph); portable {
+		return mergePortableSearch(h.Index.SearchSession(sessionID, query, limit), h.Index.visible(results), limit)
+	}
+	if len(results) > 0 {
+		return h.Index.visible(results)
 	}
 	return filterSQLiteMirror(ctx, h, h.Index.SearchSession(sessionID, query, limit), func(m IndexedMemory) string { return m.MemoryID })
+}
+
+// Keep fresh lexical matches in legacy search even when the secondary
+// projection has results. MG2.3 owns canonical ID joins and rebuilds.
+func mergePortableSearch(lexical, secondary []IndexedMemory, limit int) []IndexedMemory {
+	if limit <= 0 {
+		limit = 10
+	}
+	var out []IndexedMemory
+	seen := make(map[string]bool, min(limit, len(lexical)+len(secondary)))
+	for i := 0; i < max(len(lexical), len(secondary)) && len(out) < limit; i++ {
+		for _, lane := range [2][]IndexedMemory{lexical, secondary} {
+			if i < len(lane) && len(out) < limit && !seen[lane[i].MemoryID] {
+				out = append(out, lane[i])
+				seen[lane[i].MemoryID] = true
+			}
+		}
+	}
+	return out
 }
 
 // NewHybridIndex creates a HybridIndex that writes to both stores.
@@ -1209,7 +1257,10 @@ func NewHybridIndex(idx *Index, backend Backend) *HybridIndex {
 		backend = &IndexBackend{idx: idx}
 	}
 	h := &HybridIndex{Index: idx, backend: backend}
-	if idx != nil && backend != nil {
+	if sqlite, ok := backend.(*SQLiteBackend); ok && sqlite != nil {
+		h.authority = sqlite
+	}
+	if idx != nil && backend != nil && h.authority == nil {
 		h.repairQueue = newBackendRepairQueue(idx.path)
 	}
 	return h
@@ -1266,6 +1317,9 @@ func (h *HybridIndex) Store(ctx context.Context, sessionID, text string, tags []
 }
 
 func (h *HybridIndex) Delete(id string) bool {
+	if !h.legacyTyped() {
+		return false // Use typed forget when there is an authority.
+	}
 	indexDeleted := h.Index.Delete(id)
 	backendDeleted := false
 	if h.backend != nil {
@@ -1305,6 +1359,12 @@ func (h *HybridIndex) ListByTopic(topic string, limit int) []IndexedMemory {
 }
 
 func (h *HybridIndex) Compact(maxEntries int) int {
+	if h.readOnly {
+		return 0
+	}
+	if _, portable := h.authority.(*JSONGraph); portable {
+		return h.Index.Compact(maxEntries)
+	}
 	if maxEntries < 0 {
 		maxEntries = 0
 	}
@@ -1441,6 +1501,13 @@ func (h *HybridIndex) ListByTaskID(taskID string, limit int) []IndexedMemory {
 	}
 	backend := h.backend.ListByTaskID(taskID, effectiveLimit)
 	return filterSQLiteMirror(context.Background(), h, mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit), func(m IndexedMemory) string { return m.MemoryID })
+}
+
+func (h *HybridIndex) Save() error {
+	if h.readOnly {
+		return &GraphUnavailableError{"Save"}
+	}
+	return h.Index.Save()
 }
 
 func (h *HybridIndex) Add(doc state.MemoryDoc) error {

@@ -7,27 +7,19 @@ import (
 	"time"
 )
 
-// MemoryEditorAuthority returns the initialized SQLite authority, never the
-// compatibility index, a retrieval cache, or a backend without atomic writes.
-func MemoryEditorAuthority(store Store) *SQLiteBackend {
-	var b *SQLiteBackend
-	switch s := store.(type) {
-	case *SQLiteBackend:
-		b = s
-	case *HybridIndex:
-		if s != nil {
-			b, _ = s.backend.(*SQLiteBackend)
-		}
+// MemoryEditorStore supplies the existing W9.5 operations without exposing
+// either authority's projection or the deferred graph query contract.
+type MemoryEditorStore interface {
+	MemoryEditorPage(context.Context, string, int, []string, []string, []string) ([]MemoryRecord, error)
+	MemoryEditorHead(context.Context, string) (MemoryRecord, bool, error)
+}
+
+func MemoryEditorAuthority(store Store) MemoryEditorStore {
+	if _, ready := MemoryAuthorityReadiness(store); !ready {
+		return nil
 	}
-	if b != nil {
-		b.mu.Lock()
-		open := b.db != nil
-		b.mu.Unlock()
-		if open {
-			return b
-		}
-	}
-	return nil
+	editor, _ := graphAuthority(store).(MemoryEditorStore)
+	return editor
 }
 
 // BindMemoryRecordAgent stamps the daemon-resolved namespace on a new record.

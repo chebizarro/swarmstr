@@ -409,12 +409,11 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 		if storeStatus != nil {
 			result["store"] = memoryStoreStatusPayload(*storeStatus)
 		}
-		graph, err := memory.InspectMemoryGraph(ctx, memoryIndex)
+		graph, err := memory.MemoryAuthorityStatus(ctx, memoryIndex)
 		if err != nil {
-			result["graph"] = map[string]any{"status": "unavailable"}
-		} else if graph != nil {
-			result["graph"] = graph
+			graph = memory.GraphStatus{Authority: "unavailable", Reason: "diagnostics_failed"}
 		}
+		result["graph"] = graph
 		return nostruntime.ControlRPCResult{Result: result}, nil
 	default:
 		return nostruntime.ControlRPCResult{}, fmt.Errorf("unknown method %q", method)

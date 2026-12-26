@@ -522,8 +522,11 @@ func TestSQLiteGraphDeferredOperations(t *testing.T) {
 	}
 	_, readErr := b.ReadGraph(ctx, GraphQuery{}, MemoryAccess{})
 	_, listErr := b.ListRecords(ctx, GraphRecordFilter{}, MemoryAccess{})
-	_, statusErr := b.GraphStatus(ctx)
-	for _, err := range []error{readErr, listErr, statusErr} {
+	status, err := b.GraphStatus(ctx)
+	if err != nil || !status.Ready || status.Authority != "sqlite" || status.SchemaVersion != 2 || status.MemoryGraphDiagnostics == nil {
+		t.Fatalf("GraphStatus: %+v, %v", status, err)
+	}
+	for _, err := range []error{readErr, listErr} {
 		if !isGraphUnavailable(err) {
 			t.Fatalf("expected typed unavailable, got %v", err)
 		}

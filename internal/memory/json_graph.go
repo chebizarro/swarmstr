@@ -82,6 +82,7 @@ type jsonGraphSnapshot struct {
 	Migration             GraphMigrationReport       `json:"migration"`
 
 	// Derived from canonical collections, never serialized.
+	lineageIDs  []string
 	aliases     map[string][]EntityAlias
 	forgotten   map[string]bool
 	denials     map[[2]string]bool
@@ -241,8 +242,8 @@ func (g *JSONGraph) ReadGraph(context.Context, GraphQuery, MemoryAccess) (GraphP
 func (g *JSONGraph) ListRecords(context.Context, GraphRecordFilter, MemoryAccess) (GraphRecordPage, error) {
 	return GraphRecordPage{}, &GraphUnavailableError{"ListRecords"}
 }
-func (g *JSONGraph) GraphStatus(context.Context) (GraphStatus, error) {
-	return GraphStatus{}, &GraphUnavailableError{"GraphStatus"}
+func (g *JSONGraph) GraphStatus(ctx context.Context) (GraphStatus, error) {
+	return g.jsonGraphStatus(ctx)
 }
 
 // GetMemoryRecord is the trusted exact-version storage read. As in SQLite,
@@ -257,9 +258,13 @@ func (g *JSONGraph) GetMemoryRecord(ctx context.Context, id string) (MemoryRecor
 	}
 	r, ok := s.readRecord(graphID(id))
 	l := s.Lineages[r.LineageID]
-	if !ok || r.PartitionKey == QuarantinePartitionKey || (l.HeadRecordID == r.ID && l.RetiredAt != nil && r.DeletedAt == nil && r.SupersededBy == "") {
+	if !ok || !s.recordReadable(r) || (l.HeadRecordID == r.ID && l.RetiredAt != nil && r.DeletedAt == nil && r.SupersededBy == "") {
 		return MemoryRecord{}, false, nil
 	}
+	return copyJSONGraphRecord(r)
+}
+
+func copyJSONGraphRecord(r MemoryRecord) (MemoryRecord, bool, error) {
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return MemoryRecord{}, false, err
