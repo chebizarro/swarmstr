@@ -22,13 +22,18 @@ func OpenAuthorityStore(ctx context.Context, index *Index, name, path, graphPath
 		if err == nil {
 			backend = sqlite
 		}
+	} else if name == "qdrant" && !HasSessionTombstones(index) {
+		// Retain a client even if Qdrant or the embedder is currently down.
+		// Startup work can then rebuild the remote projection when it returns.
+		var provider MemoryEmbeddingProvider
+		provider, err = configuredQdrantProvider(path)
+		if err == nil {
+			backend = newQdrantBackend(path, provider)
+		}
 	} else {
 		backend, err = OpenBackend(name, path)
 	}
-	// Qdrant contributes no local migration snapshot, so an offline remote
-	// projection need not prevent portable authority startup unless there
-	// are tombstones to restore. Other failed local opens cannot prove export.
-	if err != nil && (name != "qdrant" || HasSessionTombstones(index)) {
+	if err != nil {
 		return unavailableAuthorityStore(index, "backend_open_failed"), nil, err
 	}
 	h := NewHybridIndex(index, backend)

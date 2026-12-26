@@ -72,6 +72,11 @@ func (e *jsonGraphExecutor) apply(change GraphChange, queue []GraphWork) error {
 		return err
 	}
 	if change == nil || len(e.receipt.Changed) > 0 {
+		for _, c := range e.receipt.Changed {
+			if c.Kind == "record" {
+				e.s.enqueueProjection(projectionRecordKey(c.ID, c.After == nil), e.actor.Now)
+			}
+		}
 		for _, w := range queue {
 			key := [2]string{string(w.Kind), w.Key}
 			if n, ok := e.s.workKeys[key]; ok {

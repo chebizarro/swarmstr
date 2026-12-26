@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 )
 
 func (h *HybridIndex) typedSource() any {
@@ -41,8 +40,8 @@ func (h *HybridIndex) WriteMemoryRecord(ctx context.Context, rec MemoryRecord) e
 			if h.Index != nil {
 				if h.legacyTyped() {
 					h.Index.Add(rec.ToDoc())
-				} else if stored, found, err := writer.GetMemoryRecord(ctx, rec.ID); err == nil && found && stored.DeletedAt == nil && stored.SupersededBy == "" {
-					h.Index.Add(stored.ToDoc())
+				} else {
+					h.mirrorCommittedRecord(ctx, graphID(rec.ID))
 				}
 			}
 			return nil
@@ -74,27 +73,18 @@ func (h *HybridIndex) QueryMemoryRecords(ctx context.Context, q MemoryQuery) ([]
 	return nil, &GraphUnavailableError{"QueryMemoryRecords"}
 }
 
-// Legacy fallback may still contain a graph version whose head changed or
-// whose content was erased. Do not let fallback bypass SQLite lifecycle state.
-func filterSQLiteMirror[T any](ctx context.Context, h *HybridIndex, candidates []T, idOf func(T) string) []T {
-	b, ok := h.backend.(*SQLiteBackend)
-	if !ok {
-		return candidates
-	}
-	now := time.Now().Unix()
-	visible := make([]T, 0, len(candidates))
-	for _, c := range candidates {
-		id := idOf(c)
-		var allowed bool
-		err := b.db.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM forgotten_records WHERE id=?1)
-			AND NOT EXISTS(SELECT 1 FROM memory_records r LEFT JOIN memory_lineages l ON l.id=r.lineage_id AND l.partition_key=r.partition_key
-			 WHERE r.id=?1 AND (`+memoryRecordQuarantineSQL+` OR (r.lineage_id<>'' AND (l.head_record_id IS NOT r.id OR l.retired_at IS NOT NULL OR r.deleted_at IS NOT NULL
-			 OR r.valid_from>?2 OR (r.valid_until>0 AND r.valid_until<=?2)))))`, id, now).Scan(&allowed)
-		if err == nil && allowed {
-			visible = append(visible, c)
+// The inline mirror reduces the delay for callers of HybridIndex. Reads
+// still join against the authority; the portable worker covers direct writes.
+func (h *HybridIndex) mirrorCommittedRecord(ctx context.Context, id string) {
+	if r, ok := h.projectionRecords(ctx, []string{id})[id]; ok {
+		current := h.projectionRecords(ctx, r.Supersedes)
+		for _, old := range r.Supersedes {
+			if _, live := current[old]; !live {
+				h.Index.Delete(old)
+			}
 		}
+		h.Index.Add(r.ToDoc())
 	}
-	return visible
 }
 
 func (h *HybridIndex) GetMemoryRecord(ctx context.Context, id string) (MemoryRecord, bool, error) {
@@ -135,10 +125,14 @@ func (h *HybridIndex) UpdateMemoryRecord(ctx context.Context, id string, patch m
 		}
 		rec, err := writer.UpdateMemoryRecord(ctx, id, patch)
 		if err == nil && h.Index != nil {
-			if rec.LineageID != "" && rec.ID != graphID(id) {
-				h.Index.Delete(graphID(id))
+			if h.authority != nil {
+				if rec.ID != graphID(id) {
+					h.Index.Delete(graphID(id))
+				}
+				h.mirrorCommittedRecord(ctx, rec.ID)
+			} else {
+				h.Index.Add(rec.ToDoc())
 			}
-			h.Index.Add(rec.ToDoc())
 		}
 		return rec, err
 	}

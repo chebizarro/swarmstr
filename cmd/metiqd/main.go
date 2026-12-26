@@ -1670,6 +1670,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 				}()
 			}
+			stopProjections := selected.StartProjectionWorker(ctx)
+			defer stopProjections()
 		}
 	}
 	defer func() {

@@ -536,6 +536,8 @@ func (b *SQLiteBackend) CompactMemoryRecords(ctx context.Context, cfg Compaction
 // CompactMemoryRecords wrapper, or RepairMemoryHealth, which calls this directly
 // so it does not re-enter the non-reentrant maintenanceMu (swarmstr-r34j).
 func (b *SQLiteBackend) compactMemoryRecords(ctx context.Context, cfg CompactionConfig) (CompactionResult, error) {
+	// A sweep can commit individual retirements before returning a later error.
+	defer b.maintenanceWakeup.notifyProjection()
 	start := time.Now()
 	if err := b.ensureUnifiedSchema(); err != nil {
 		recordMemoryTelemetry("compaction", start, map[string]any{"ok": false, "error": err.Error()})

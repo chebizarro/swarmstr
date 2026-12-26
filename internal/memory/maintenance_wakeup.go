@@ -12,12 +12,13 @@ import (
 // MaintenanceWakeup is a coalescing notification, not a write counter. The
 // receiver always reads the store's durable state after waking.
 type MaintenanceWakeup struct {
-	once sync.Once
-	ch   chan struct{}
+	once       sync.Once
+	ch         chan struct{}
+	projection chan struct{} // independent consumer of the same commit signal
 }
 
 func (w *MaintenanceWakeup) channel() chan struct{} {
-	w.once.Do(func() { w.ch = make(chan struct{}, 1) })
+	w.once.Do(func() { w.ch = make(chan struct{}, 1); w.projection = make(chan struct{}, 1) })
 	return w.ch
 }
 
@@ -26,6 +27,15 @@ func (w *MaintenanceWakeup) Events() <-chan struct{} { return w.channel() }
 func (w *MaintenanceWakeup) Notify() {
 	select {
 	case w.channel() <- struct{}{}:
+	default:
+	}
+	w.notifyProjection()
+}
+
+func (w *MaintenanceWakeup) notifyProjection() {
+	w.channel()
+	select {
+	case w.projection <- struct{}{}:
 	default:
 	}
 }

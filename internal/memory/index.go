@@ -178,7 +178,42 @@ func (i *Index) Add(doc state.MemoryDoc) error {
 	if i.blockedLocked(doc.SessionID, doc.MemoryID) || strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
 		return nil
 	}
-	im := IndexedMemory{
+	im := indexedMemoryFromDoc(doc)
+	i.docs[im.MemoryID] = im
+	i.generation++
+	i.rebuildTokenMapLocked()
+	i.clearCacheLocked()
+	return nil
+}
+
+func (i *Index) projectionIDs() []string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	ids := make([]string, 0, len(i.docs))
+	for id := range i.docs {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// applyProjection publishes one batch and invalidates candidate caches once.
+func (i *Index) applyProjection(ids []string, live map[string]IndexedMemory) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for _, id := range ids {
+		if hit, ok := live[id]; ok && !i.blockedLocked(hit.SessionID, id) {
+			i.docs[id] = hit
+		} else {
+			delete(i.docs, id)
+		}
+	}
+	i.generation++
+	i.rebuildTokenMapLocked()
+	i.clearCacheLocked()
+}
+
+func indexedMemoryFromDoc(doc state.MemoryDoc) IndexedMemory {
+	return IndexedMemory{
 		MemoryID:          doc.MemoryID,
 		SessionID:         doc.SessionID,
 		Role:              doc.Role,
@@ -207,11 +242,6 @@ func (i *Index) Add(doc state.MemoryDoc) error {
 		InvalidatedBy:     doc.InvalidatedBy,
 		InvalidateReason:  doc.InvalidateReason,
 	}
-	i.docs[im.MemoryID] = im
-	i.generation++
-	i.rebuildTokenMapLocked()
-	i.clearCacheLocked()
-	return nil
 }
 
 func (i *Index) Search(query string, limit int) []IndexedMemory {
@@ -230,6 +260,7 @@ func (i *Index) Search(query string, limit int) []IndexedMemory {
 		return cloneMemories(cached)
 	}
 
+	generation := i.generation
 	scores := map[string]int{}
 	for _, tk := range tokens {
 		ids := i.byToken[tk]
@@ -258,9 +289,7 @@ func (i *Index) Search(query string, limit int) []IndexedMemory {
 		results = results[:limit]
 	}
 
-	i.mu.Lock()
-	i.setCachedLocked(cacheKey, results)
-	i.mu.Unlock()
+	i.cacheProjectionSearch(generation, cacheKey, results)
 	return cloneMemories(results)
 }
 
@@ -445,6 +474,7 @@ func (i *Index) SearchSession(sessionID, query string, limit int) []IndexedMemor
 		i.mu.RUnlock()
 		return cloneMemories(cached)
 	}
+	generation := i.generation
 	i.mu.RUnlock()
 
 	candidates := i.Search(query, limit*4)
@@ -460,9 +490,7 @@ func (i *Index) SearchSession(sessionID, query string, limit int) []IndexedMemor
 		seen[doc.MemoryID] = struct{}{}
 		out = append(out, doc)
 		if len(out) >= limit {
-			i.mu.Lock()
-			i.setCachedLocked(cacheKey, out)
-			i.mu.Unlock()
+			i.cacheProjectionSearch(generation, cacheKey, out)
 			return cloneMemories(out)
 		}
 	}
@@ -476,10 +504,16 @@ func (i *Index) SearchSession(sessionID, query string, limit int) []IndexedMemor
 			break
 		}
 	}
-	i.mu.Lock()
-	i.setCachedLocked(cacheKey, out)
-	i.mu.Unlock()
+	i.cacheProjectionSearch(generation, cacheKey, out)
 	return cloneMemories(out)
+}
+
+func (i *Index) cacheProjectionSearch(generation uint64, key string, hits []IndexedMemory) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.generation == generation {
+		i.setCachedLocked(key, hits)
+	}
 }
 
 func (i *Index) Save() error {

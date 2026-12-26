@@ -313,7 +313,11 @@ func TestPortableLegacySearchKeepsFreshLexicalResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.Close()
-	stale := IndexedMemory{MemoryID: "older", Text: "needle match"}
+	ctx := WithMemoryWriteActor(t.Context(), graphTestActor())
+	if err := g.WriteMemoryRecord(ctx, MemoryRecord{ID: "older", Text: "needle match"}); err != nil {
+		t.Fatal(err)
+	}
+	stale := IndexedMemory{MemoryID: "older", Text: "stale projection payload"}
 	h := NewHybridIndex(idx, &contextAwareBackendStub{searchResult: []IndexedMemory{stale}})
 	h.authority = g
 	h.repairQueue = nil
@@ -321,7 +325,7 @@ func TestPortableLegacySearchKeepsFreshLexicalResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := h.Search("needle", 2)
-	if len(got) != 2 || got[0].MemoryID != "fresh" || got[1].MemoryID != "older" {
+	if len(got) != 2 || got[0].MemoryID != "fresh" || got[1].MemoryID != "older" || got[1].Text != "needle match" {
 		t.Fatalf("legacy search: %+v", got)
 	}
 }
