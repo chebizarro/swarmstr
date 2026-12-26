@@ -94,6 +94,7 @@ type syncPendingDependency struct {
 type SyncReplicaStore interface {
 	SyncObjectStore
 	syncTransaction(context.Context, MemorySpace, func(*syncReplica) error) error
+	syncReceiveTransaction(context.Context, MemorySpace, func(*syncReplica) error) error
 	syncLookupEvent(context.Context, MemorySpace, string) (string, bool, error)
 	SyncEvents(context.Context, MemorySpace) ([]SyncStoredEvent, error)
 	SyncReplicaStatus(context.Context, MemorySpace) (SyncReplicaStatus, error)
@@ -157,7 +158,7 @@ func (c *MemorySyncCodec) SyncWorkspaceMapped(ctx context.Context, portableID st
 	if err != nil {
 		return err
 	}
-	return store.syncTransaction(ctx, c.Space, func(r *syncReplica) error {
+	return store.syncReceiveTransaction(ctx, c.Space, func(r *syncReplica) error {
 		r.bindings = bindings
 		return r.run(ctx, c, r.waiters("workspace:"+portableID))
 	})
@@ -181,6 +182,10 @@ func (c *MemorySyncCodec) applyRemoteEvent(ctx context.Context, event nostr.Even
 		return result, err
 	}
 	if seen && !(retry && (state == "sealed" || state == "unverified")) {
+		if b, ok := store.(*SQLiteBackend); ok {
+			full, err := b.syncStagingFull(ctx, c.Space)
+			return SyncApplyResult{state, full}, err
+		}
 		status, err := store.SyncReplicaStatus(ctx, c.Space)
 		return SyncApplyResult{state, status.Incomplete}, err
 	}
@@ -237,19 +242,28 @@ func (c *MemorySyncCodec) applyRemoteEvent(ctx context.Context, event nostr.Even
 			return result, err
 		}
 	}
-	err = store.syncTransaction(ctx, c.Space, func(r *syncReplica) error {
+	err = store.syncReceiveTransaction(ctx, c.Space, func(r *syncReplica) error {
+		if r.load != nil {
+			r.load.event(id)
+			r.load.operation(item.ID)
+		}
 		r.bindings = bindings
 		result = SyncApplyResult{Incomplete: r.full()}
 		if old, ok := r.events[id]; ok && !(retry && (old.State == "sealed" || old.State == "unverified")) {
 			result.Disposition = old.State
 			return nil
 		}
-		if r.full() && !r.canDrain(ctx, c, item, e.State) {
+		atLimit := r.full()
+		trial := atLimit && r.load != nil && !item.tombstone() && item.Op.Kind != "revoke" && e.State == "pending" && r.ops[item.ID].ID == ""
+		if atLimit && !trial && !r.canDrain(ctx, c, item, e.State) {
 			result.Disposition = "incomplete"
 			return nil
 		}
 		r.events[id] = e
 		if c.RemoteKeyHolder {
+			if r.load != nil {
+				r.load.signerWork(id)
+			}
 			if !retry && e.State == "sealed" {
 				r.graph.SyncSignerWork = append(r.graph.SyncSignerWork, syncSignerWork{ID: id, Space: c.Space.key(), EventID: id, At: time.Now().UTC(), Refs: []GraphWorkRef{{"sync_event", id}}})
 			} else if retry && e.State != "sealed" && e.State != "unverified" {
@@ -275,6 +289,10 @@ func (c *MemorySyncCodec) applyRemoteEvent(ctx context.Context, event nostr.Even
 				}
 			}
 		}
+		if trial && (len(r.pendingOps[item.ID]) != 0 || !r.load.drained()) {
+			result = SyncApplyResult{"incomplete", true}
+			return errSyncReceiveDeclined
+		}
 		result = SyncApplyResult{r.events[id].State, r.full()}
 		return nil
 	})
@@ -298,6 +316,8 @@ func mustSyncJSON(v any) []byte {
 }
 
 type syncReplica struct {
+	load           *sqliteSyncReceive
+	pendingBase    int // Unloaded pending operations in the SQLite receive transaction.
 	wakeExtra      []string
 	mentionAliases map[string]string
 	space          MemorySpace
@@ -340,7 +360,7 @@ func newSyncReplica(space MemorySpace, s *jsonGraphSnapshot) *syncReplica {
 	return r
 }
 
-func (r *syncReplica) full() bool { return len(r.pendingOps) >= syncPendingLimit }
+func (r *syncReplica) full() bool { return r.pendingBase+len(r.pendingOps) >= syncPendingLimit }
 
 func (r *syncReplica) status() SyncReplicaStatus {
 	s := SyncReplicaStatus{Pending: len(r.pendingOps), Incomplete: r.full()}
@@ -365,7 +385,12 @@ func (r *syncReplica) status() SyncReplicaStatus {
 	return s
 }
 
-func (r *syncReplica) waiters(key string) []string { return slices.Sorted(maps.Keys(r.pending[key])) }
+func (r *syncReplica) waiters(key string) []string {
+	if r.load != nil {
+		r.load.waiters(key)
+	}
+	return slices.Sorted(maps.Keys(r.pending[key]))
+}
 func (r *syncReplica) addPending(id, key string) {
 	if r.pending[key] == nil {
 		r.pending[key] = map[string]bool{}
@@ -410,6 +435,9 @@ func (r *syncReplica) mapped(kind, id string) string {
 	if id == "" {
 		return ""
 	}
+	if r.load != nil {
+		r.load.object(kind, id)
+	}
 	if kind == "mention" && r.mentionAliases[id] != "" {
 		return r.mentionAliases[id]
 	}
@@ -422,6 +450,9 @@ func (r *syncReplica) mapped(kind, id string) string {
 func (r *syncReplica) mapObject(kind, id, address, workspace string) error {
 	q := SyncObjectRequest{Space: r.space, Kind: kind, ObjectID: id, Address: address, WorkspaceID: workspace}
 	ref := SyncRef{kind, id}
+	if r.load != nil {
+		r.load.object(kind, id)
+	}
 	o, err := q.resolve(r.objects[ref])
 	if err == nil {
 		r.objects[ref] = o
@@ -430,10 +461,10 @@ func (r *syncReplica) mapObject(kind, id, address, workspace string) error {
 }
 
 func (r *syncReplica) denied(kind, id string) bool {
-	return r.graph.denials[[2]string{kind, id}]
+	return r.graph.denials[[2]string{kind, id}] || r.load != nil && r.load.denial("", kind, id)
 }
 func (r *syncReplica) scopedDenied(part, kind, id string) bool {
-	return r.denied(kind, id) || r.graph.scopedDenied[[3]string{part, kind, id}]
+	return r.denied(kind, id) || r.graph.scopedDenied[[3]string{part, kind, id}] || r.load != nil && r.load.denial(part, kind, id)
 }
 func (r *syncReplica) wireDenied(id string) bool {
 	return r.denied("replica_object", syncLocalID(r.space.key(), "deny", id))
@@ -446,6 +477,12 @@ func (r *syncReplica) run(ctx context.Context, c *MemorySyncCodec, queue []strin
 		}
 		id := queue[0]
 		queue = queue[1:]
+		if r.load != nil {
+			r.load.operation(id)
+			if err := r.load.err; err != nil {
+				return err
+			}
+		}
 		o, ok := r.ops[id]
 		if !ok || o.State != "" && o.State != "pending" {
 			continue

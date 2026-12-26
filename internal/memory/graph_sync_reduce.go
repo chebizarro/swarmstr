@@ -64,6 +64,9 @@ func (r *syncReplica) apply(c *MemorySyncCodec, o syncStoredOperation) ([]string
 		return nil, nil
 	}
 	if o.Head != nil && o.HeadLineage == "" {
+		if r.load != nil {
+			r.load.competitors("head", "")
+		}
 		for _, p := range r.ops {
 			if p.State == "applied" && p.Head != nil && p.HeadLineage == "" {
 				if !o.Order.laterThan(p.Order) {
@@ -105,6 +108,9 @@ func (r *syncReplica) apply(c *MemorySyncCodec, o syncStoredOperation) ([]string
 	}
 	missing := map[string]bool{}
 	for _, p := range o.Op.Predecessors {
+		if r.load != nil {
+			r.load.operation(p)
+		}
 		if v, ok := r.ops[p]; !ok || v.State == "" || v.State == "pending" {
 			missing["op:"+p] = true
 		}
@@ -150,6 +156,11 @@ func (r *syncReplica) apply(c *MemorySyncCodec, o syncStoredOperation) ([]string
 		return []string{h.Record.LineageID, h.Record.VersionID}, nil
 	}
 	id := r.mapped(o.Op.Kind, o.Op.ObjectID)
+	if r.load != nil {
+		if err := r.load.prepare(body, id); err != nil {
+			return nil, err
+		}
+	}
 	if r.scopedDenied(part, "assertion", id) {
 		return revoked()
 	}
@@ -215,6 +226,9 @@ func (r *syncReplica) apply(c *MemorySyncCodec, o syncStoredOperation) ([]string
 		// Keep one reverse mapping for outgoing use. Other wire UUIDs
 		// resolve through the persisted operation's canonical mention ID.
 		mapped := false
+		if r.load != nil {
+			r.load.readObjects(` AND kind='mention' AND local_id=? AND revoked=0`, m.ID)
+		}
 		for ref, v := range r.objects {
 			if ref.Kind == "mention" && !v.Revoked && v.LocalID == m.ID {
 				mapped = true
@@ -262,6 +276,9 @@ func (r *syncReplica) checkDependency(part, kind, wire string, missing map[strin
 	var bound string
 	switch kind {
 	case "lineage":
+		if r.load != nil {
+			r.load.lineage(id)
+		}
 		l := r.graph.Lineages[id]
 		if l.HeadRecordID != "" {
 			bound = l.PartitionKey
@@ -270,6 +287,9 @@ func (r *syncReplica) checkDependency(part, kind, wire string, missing map[strin
 			return ErrSyncIneligible
 		}
 	case "version":
+		if r.load != nil {
+			r.load.records("id", id)
+		}
 		rec := r.graph.Records[id]
 		bound = rec.PartitionKey
 		if rec.DeletedAt != nil || rec.Taint.ExternalTool || rec.Taint.Network || rec.RecalledContent ||
@@ -280,13 +300,22 @@ func (r *syncReplica) checkDependency(part, kind, wire string, missing map[strin
 			missing[wire] = true // Await a checked head/version carrying trusted eligibility.
 		}
 	case "mention":
+		if r.load != nil {
+			r.load.mention(id)
+		}
 		m := r.graph.Mentions[id]
+		if r.load != nil {
+			r.load.records("id", m.RecordID)
+		}
 		rec := r.graph.Records[m.RecordID]
 		if rec.DeletedAt != nil || r.scopedDenied(part, "record", m.RecordID) || r.scopedDenied(part, "lineage", rec.LineageID) {
 			return ErrSyncIneligible
 		}
 		bound = rec.PartitionKey
 	case "entity":
+		if r.load != nil {
+			r.load.entity(id)
+		}
 		bound = r.graph.Entities[id].PartitionKey
 	}
 	if bound == "" {
@@ -310,6 +339,9 @@ func syncProvenance(evidence []GraphEvidence) GraphProvenance {
 	return GraphProvenance{SourceClass: GraphSourceAgent, ActorID: "system:memory-sync", Evidence: slices.Compact(evidence)}
 }
 func (r *syncReplica) setEvidence(kind, id string, p GraphProvenance, source ...string) {
+	if r.load != nil {
+		r.load.evidence(kind, id)
+	}
 	r.graph.Evidence = slices.DeleteFunc(r.graph.Evidence, func(e jsonGraphEvidence) bool { return e.ObjectKind == kind && e.RevisionID == id })
 	for _, e := range graphEvidenceEntries(p, source...) {
 		r.graph.Evidence = append(r.graph.Evidence, jsonGraphEvidence{kind, id, e})
@@ -317,6 +349,9 @@ func (r *syncReplica) setEvidence(kind, id string, p GraphProvenance, source ...
 }
 
 func (r *syncReplica) choose(o syncStoredOperation, kind, id string, terminal bool) bool {
+	if r.load != nil {
+		r.load.competitors(kind, id)
+	}
 	for _, prior := range r.ops {
 		if prior.ID == o.ID || (prior.State != "applied" && !(kind == "head" && prior.State == "revoked")) {
 			continue
@@ -351,6 +386,9 @@ func (r *syncReplica) choose(o syncStoredOperation, kind, id string, terminal bo
 }
 
 func (r *syncReplica) latestPin(lineage string, head SyncEventOrder) (SyncLineagePin, *time.Time) {
+	if r.load != nil {
+		r.load.competitors("lineage", lineage)
+	}
 	best := SyncLineagePin{LineageID: lineage, Order: head}
 	var retired *time.Time
 	for _, o := range r.ops {
@@ -367,6 +405,10 @@ func (r *syncReplica) latestPin(lineage string, head SyncEventOrder) (SyncLineag
 }
 
 func (r *syncReplica) eligibleVersion(wire string, rec MemoryRecord) bool {
+	if r.load != nil {
+		r.load.versionHistory(wire)
+		r.load.lineage(rec.LineageID)
+	}
 	for _, o := range r.ops {
 		if o.State != "applied" && o.State != "conflict" {
 			continue
@@ -385,6 +427,10 @@ func (r *syncReplica) eligibleVersion(wire string, rec MemoryRecord) bool {
 
 func (r *syncReplica) importRecord(c *MemorySyncCodec, o syncStoredOperation, b SyncRecordBody, value *string, part string, head bool) bool {
 	line, ver := r.mapped("lineage", b.LineageID), r.mapped("version", b.VersionID)
+	if r.load != nil {
+		r.load.lineage(line)
+		r.load.records("id", ver)
+	}
 	l := r.graph.Lineages[line]
 	old := r.graph.Records[ver]
 	if l.ID != "" && l.PartitionKey != part || old.ID != "" && (old.PartitionKey != part || old.LineageID != line) {
@@ -452,8 +498,14 @@ func (r *syncReplica) importRecord(c *MemorySyncCodec, o syncStoredOperation, b 
 }
 
 func (r *syncReplica) locallyForgottenHead(l MemoryLineage) bool {
+	if r.load != nil {
+		r.load.records("id", l.HeadRecordID)
+	}
 	if l.HeadRecordID == "" || r.graph.Records[l.HeadRecordID].DeletedAt == nil {
 		return false
+	}
+	if r.load != nil {
+		r.load.readObjects(` AND kind='version' AND local_id=?`, l.HeadRecordID)
 	}
 	for ref, object := range r.objects {
 		if ref.Kind == "version" && object.LocalID == l.HeadRecordID && r.wireDenied(ref.ID) {
@@ -465,6 +517,10 @@ func (r *syncReplica) locallyForgottenHead(l MemoryLineage) bool {
 
 func (r *syncReplica) refreshHead(wire string) {
 	id := r.mapped("lineage", wire)
+	if r.load != nil {
+		r.load.lineage(id)
+		r.load.competitors("head", wire)
+	}
 	l := r.graph.Lineages[id]
 	if l.ID == "" || r.scopedDenied(l.PartitionKey, "lineage", id) || r.wireDenied(wire) || r.locallyForgottenHead(l) {
 		return
@@ -491,6 +547,9 @@ func (r *syncReplica) refreshHead(wire string) {
 		o := best
 		b := o.Head.Record
 		ver := r.mapped("version", b.VersionID)
+		if r.load != nil {
+			r.load.records("lineage_id", id)
+		}
 		pin, retired := r.latestPin(wire, o.Order)
 		l.Pinned = b.Eligibility.Pinned
 		l.PinnedAt, l.PinnedBy = nil, ""
@@ -527,11 +586,17 @@ func (r *syncReplica) refreshHead(wire string) {
 }
 
 func (r *syncReplica) validAssignment(id, mention, entity, decision string) bool {
+	if r.load != nil {
+		r.load.assignment(id)
+	}
 	a, ok := r.graph.Assignments[id]
 	return !ok || a.MentionID == mention && a.EntityID == entity && a.DecisionID == decision
 }
 
 func (r *syncReplica) assignmentOrder(id string) (SyncEventOrder, bool) {
+	if r.load != nil {
+		r.load.assignmentOps(id)
+	}
 	for _, o := range r.ops {
 		if o.State == "pending" || o.State == "revoked" {
 			continue
@@ -557,6 +622,9 @@ func (r *syncReplica) assignmentOrder(id string) (SyncEventOrder, bool) {
 }
 
 func (r *syncReplica) putAssignment(o syncStoredOperation, id string, m MemoryMention, entity, decision string, when time.Time) MentionAssignment {
+	if r.load != nil {
+		r.load.mentionAssignments(m.ID)
+	}
 	a, ok := r.graph.Assignments[id]
 	if !ok {
 		a = MentionAssignment{RevisionID: id, MentionID: m.ID, EntityID: entity, DecisionID: decision, CreatedAt: when, Provenance: syncProvenance(nil)}
@@ -609,6 +677,9 @@ func (r *syncReplica) applyDecision(o syncStoredOperation, v *SyncDecision, id, 
 		d.Changes = append(d.Changes, MentionAssignmentChange{After: a})
 		sources = append(sources, m.RecordID)
 	}
+	if r.load != nil {
+		r.load.decision(id)
+	}
 	if _, ok := r.graph.Decisions[id]; !ok {
 		r.graph.Decisions[id] = d
 		r.setEvidence("entity_decision", id, d.Provenance, sources...)
@@ -636,6 +707,10 @@ func (r *syncReplica) resolveAssignmentConflicts() {
 		}
 		state := "applied"
 		for _, id := range ids {
+			if r.load != nil {
+				r.load.assignment(id)
+				r.load.mention(r.graph.Assignments[id].MentionID)
+			}
 			if a := r.graph.Assignments[id]; r.graph.Mentions[a.MentionID].HeadAssignmentID != id {
 				state = "conflict"
 				break

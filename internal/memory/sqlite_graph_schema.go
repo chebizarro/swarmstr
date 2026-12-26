@@ -20,8 +20,17 @@ func (b *SQLiteBackend) ensureGraphSchema(ctx context.Context) error {
 			}
 		}
 	}
+	var hadSyncRefs bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='memory_graph_sync_operation_refs')`).Scan(&hadSyncRefs); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, graphSchema); err != nil {
 		return err
+	}
+	if !hadSyncRefs {
+		if err := backfillSQLiteSyncRefs(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := migrateSQLiteWorkRefs(ctx, tx); err != nil {
 		return err
@@ -109,6 +118,7 @@ CREATE TABLE IF NOT EXISTS memory_graph_assignments (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS memory_graph_assignments_mention ON memory_graph_assignments(mention_id,revision_id);
 CREATE INDEX IF NOT EXISTS memory_graph_assignments_entity ON memory_graph_assignments(entity_id,mention_id,revision_id);
+CREATE INDEX IF NOT EXISTS memory_graph_assignments_decision ON memory_graph_assignments(decision_id,revision_id);
 CREATE TABLE IF NOT EXISTS memory_graph_aliases (
  entity_id TEXT NOT NULL, mention_id TEXT NOT NULL, normalized_label TEXT NOT NULL, display_label TEXT NOT NULL,
  PRIMARY KEY(entity_id,mention_id,normalized_label)
@@ -158,11 +168,42 @@ CREATE TABLE IF NOT EXISTS memory_graph_sync_operations (
  state TEXT NOT NULL CHECK(state IN ('pending','applied','revoked','conflict')), created_at INTEGER NOT NULL,
  PRIMARY KEY(space,operation_id)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS memory_graph_sync_operations_event ON memory_graph_sync_operations(space,event_id);
 CREATE INDEX IF NOT EXISTS memory_graph_sync_operations_object ON memory_graph_sync_operations(space,object_kind,object_id,created_at,event_id);
+CREATE TABLE IF NOT EXISTS memory_graph_sync_operation_refs (
+ space TEXT NOT NULL, object_id TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY(space,object_id,operation_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS memory_graph_sync_refs_operation ON memory_graph_sync_operation_refs(space,operation_id);
+CREATE TRIGGER IF NOT EXISTS memory_graph_sync_operation_deleted AFTER DELETE ON memory_graph_sync_operations BEGIN
+ DELETE FROM memory_graph_sync_operation_refs WHERE space=OLD.space AND operation_id=OLD.operation_id;
+END;
+CREATE INDEX IF NOT EXISTS memory_graph_sync_objects_wire ON memory_graph_sync_objects(space,object_id);
 CREATE TABLE IF NOT EXISTS memory_graph_sync_pending (
  space TEXT NOT NULL, missing_object_id TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY(space,missing_object_id,operation_id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS memory_graph_sync_pending_operation ON memory_graph_sync_pending(space,operation_id);
+CREATE INDEX IF NOT EXISTS memory_graph_sync_head_lineage ON memory_graph_sync_operations(space,json_extract(envelope_json,'$.head_lineage')) WHERE json_extract(envelope_json,'$.head_lineage') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS memory_graph_sync_head_version ON memory_graph_sync_operations(space,json_extract(envelope_json,'$.head_version')) WHERE object_kind='head';
+CREATE INDEX IF NOT EXISTS memory_graph_sync_mention ON memory_graph_sync_operations(space,json_extract(envelope_json,'$.mention_local_id')) WHERE object_kind='mention';
+CREATE INDEX IF NOT EXISTS memory_graph_sync_object_reverse ON memory_graph_sync_objects(space,kind,local_id);
+CREATE INDEX IF NOT EXISTS memory_graph_sync_core_head ON memory_graph_sync_operations(space,state) WHERE object_kind='head' AND json_extract(envelope_json,'$.head_lineage') IS NULL;
+CREATE TABLE IF NOT EXISTS memory_graph_sync_staging (
+	space TEXT PRIMARY KEY NOT NULL, pending_count INTEGER NOT NULL CHECK(pending_count>=0)
+) STRICT;
+INSERT INTO memory_graph_sync_staging
+	SELECT space, COUNT(DISTINCT operation_id) FROM memory_graph_sync_pending
+	WHERE space NOT IN (SELECT space FROM memory_graph_sync_staging) GROUP BY space;
+CREATE TRIGGER IF NOT EXISTS memory_graph_sync_pending_added AFTER INSERT ON memory_graph_sync_pending
+	WHEN NOT EXISTS(SELECT 1 FROM memory_graph_sync_pending WHERE space=NEW.space AND operation_id=NEW.operation_id AND missing_object_id<>NEW.missing_object_id)
+	BEGIN
+	INSERT INTO memory_graph_sync_staging VALUES(NEW.space,1)
+	ON CONFLICT(space) DO UPDATE SET pending_count=pending_count+1;
+	END;
+CREATE TRIGGER IF NOT EXISTS memory_graph_sync_pending_removed AFTER DELETE ON memory_graph_sync_pending
+	WHEN NOT EXISTS(SELECT 1 FROM memory_graph_sync_pending WHERE space=OLD.space AND operation_id=OLD.operation_id)
+	BEGIN
+	UPDATE memory_graph_sync_staging SET pending_count=pending_count-1 WHERE space=OLD.space;
+	END;
 CREATE TABLE IF NOT EXISTS memory_graph_sync_events (
  space TEXT NOT NULL, event_id TEXT NOT NULL, event_kind INTEGER NOT NULL, created_at INTEGER NOT NULL,
  disposition TEXT NOT NULL CHECK(disposition IN ('sealed','unverified','applied','pending','replaced','invalid')),

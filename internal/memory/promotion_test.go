@@ -2,6 +2,7 @@ package memory
 
 import (
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -804,7 +805,10 @@ func BenchmarkFlush(b *testing.B) {
 func BenchmarkFindCandidates(b *testing.B) {
 	tmpDir := b.TempDir()
 	dbPath := filepath.Join(tmpDir, "bench.sqlite")
-	backend, _ := OpenSQLiteBackend(dbPath)
+	backend, err := OpenSQLiteBackend(dbPath)
+	if err != nil {
+		b.Fatal(err)
+	}
 	defer backend.Close()
 
 	cfg := DefaultPromotionConfig()
@@ -816,7 +820,7 @@ func BenchmarkFindCandidates(b *testing.B) {
 
 	// Add many tracked memories
 	for i := 0; i < 1000; i++ {
-		memID := "mem" + string(rune(i))
+		memID := "mem-" + strconv.Itoa(i)
 		addTestMemory(b, backend, memID, "Test memory content", "test")
 		manager.Tracker().TrackRecall(memID, "query1", 0.9)
 		manager.Tracker().TrackRecall(memID, "query2", 0.8)
