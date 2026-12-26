@@ -24,7 +24,9 @@ func WriteMemoryRecord(ctx context.Context, store Store, rec MemoryRecord) error
 	}); ok {
 		return typed.WriteMemoryRecord(ctx, rec)
 	}
-	AddDoc(ctx, store, rec.ToDoc())
+	if err := AddDoc(ctx, store, rec.ToDoc()); err != nil {
+		return err
+	}
 	return store.Save()
 }
 

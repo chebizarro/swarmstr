@@ -567,6 +567,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	if err != nil {
 		fatalf("resolve daemon home: %v", err)
 	}
+	memoryWorkspaceIDs := memory.NewWorkspaceIdentities(daemonservice.StateDir(homeDir))
 	if handoff != nil {
 		if err := useDesktopFileOwner(); err != nil {
 			fatalf("desktop setup file owner: %v", err)
@@ -1610,6 +1611,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				BackupRetentionWeeks:  backupRetentionWeeks,
 				RebuildDurableRoots:   rebuildRoots,
 				RebuildSessionSources: sessionSources,
+				LegacyWriteBindings:   legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs),
 				Logf:                  log.Printf,
 			}
 			sqliteMemoryBackend, beErr = memory.OpenSQLiteBackendWithRecoveryOptions(memoryBackendPath, sqliteOpts)
@@ -1633,9 +1635,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			if err := memory.RestoreSessionTombstones(memoryIndex); err != nil {
 				fatalf("restore memory tombstones: %v", err)
 			}
-			if migrator, ok := be.(interface{ MigrateFromJSONIndex(string) error }); ok {
+			if migrator, ok := be.(interface {
+				MigrateFromJSONIndexContext(context.Context, string) error
+			}); ok {
 				if jsonPath, pathErr := memory.DefaultIndexPath(); pathErr == nil {
-					if migErr := migrator.MigrateFromJSONIndex(jsonPath); migErr != nil {
+					if migErr := migrator.MigrateFromJSONIndexContext(memory.WithLegacyWriteBindings(ctx, legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs)), jsonPath); migErr != nil {
 						log.Printf("memory sqlite migration warning: %v", migErr)
 					}
 				}
@@ -4998,7 +5002,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}), scopeCtx)
 		if len(userMemoryDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				persistCtx, cancel := context.WithTimeout(context.Background(), cfgTimeouts.MemoryPersist(configState.Get().Timeouts))
+				persistCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), cfgTimeouts.MemoryPersist(configState.Get().Timeouts))
 				defer cancel()
 				persistMemories(persistCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(userMemoryDocs)
@@ -5229,7 +5233,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				// Distill structured episodic memory from the partial turn.
 				if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, partial.ToolTraces, partial.HistoryDelta, true), scopeCtx); len(turnStateDocs) > 0 {
 					go func(docs []state.MemoryDoc) {
-						pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+						pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 						defer cancel()
 						persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 					}(turnStateDocs)
@@ -5361,7 +5365,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		// Distill structured episodic memory from the completed turn.
 		if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, turnResult.ToolTraces, turnResult.HistoryDelta, false), scopeCtx); len(turnStateDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 				defer cancel()
 				persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(turnStateDocs)
@@ -5482,7 +5486,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}), scopeCtx)
 		if len(assistantMemoryDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				persistCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				persistCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 				defer cancel()
 				persistMemories(persistCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(assistantMemoryDocs)
@@ -6026,7 +6030,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		docsRepo:         docsRepo,
 		transcriptRepo:   transcriptRepo,
 		chatReceipts:     chatReceipts,
-		memoryWorkspaces: memory.NewWorkspaceIdentities(daemonservice.StateDir(homeDir)),
+		memoryWorkspaces: memoryWorkspaceIDs,
 		nostrRefResolver: nostrRefResolver,
 		tasks: taskRuntimeServices{
 			store:         taskStore,
@@ -6810,7 +6814,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				// Distill structured episodic memory from the partial channel turn.
 				if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, partial.ToolTraces, partial.HistoryDelta, true), scopeCtx); len(turnStateDocs) > 0 {
 					go func(docs []state.MemoryDoc) {
-						pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+						pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 						defer cancel()
 						persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 					}(turnStateDocs)
@@ -6844,7 +6848,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		// Distill structured episodic memory from the completed channel turn.
 		if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, turnResult.ToolTraces, turnResult.HistoryDelta, false), scopeCtx); len(turnStateDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 				defer cancel()
 				persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(turnStateDocs)

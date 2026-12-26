@@ -103,11 +103,11 @@ func TestIngestMemoryNostrEventVerifiesSignatureAndRecordsProvenance(t *testing.
 	if !res.Ingested || res.RecordID == "" || res.EventID != ev.ID.Hex() {
 		t.Fatalf("unexpected ingest result: %+v", res)
 	}
-	stored, ok, err := backend.GetMemoryRecord(context.Background(), res.RecordID)
+	stored, ok, err := backend.readMemoryRecord(context.Background(), backend.db, res.RecordID)
 	if err != nil || !ok {
 		t.Fatalf("expected stored record, ok=%v err=%v", ok, err)
 	}
-	if stored.Source.Kind != MemorySourceKindNostr || stored.Source.NostrEventID != ev.ID.Hex() {
+	if stored.PartitionKey != QuarantinePartitionKey || stored.Metadata["quarantine_reason"] != "legacy_sync_unbound" || stored.Source.Kind != MemorySourceKindNostr || stored.Source.NostrEventID != ev.ID.Hex() {
 		t.Fatalf("missing nostr source metadata: %+v", stored.Source)
 	}
 	relays, err := backend.MemoryNostrProvenance(context.Background(), "agent-a", ev.ID.Hex())
@@ -170,7 +170,7 @@ func TestIngestMemoryNostrEventSuppressesDuplicatesAndIsolatesNamespaces(t *test
 	}
 }
 
-func TestIngestSharedProjectMemoryUsesLWWAndStoresManualReviewCandidate(t *testing.T) {
+func TestIngestSharedProjectMemoryKeepsSignedEventsWithoutSelectingALiveWinner(t *testing.T) {
 	backend, _ := createTestSQLiteBackend(t)
 	defer backend.Close()
 	ctx := context.Background()
@@ -204,37 +204,61 @@ func TestIngestSharedProjectMemoryUsesLWWAndStoresManualReviewCandidate(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !first.Ingested || !second.Ingested || !second.Conflict || !second.ClockDriftWarning {
-		t.Fatalf("unexpected ingest results: first=%+v second=%+v", first, second)
+	if !first.Ingested || !second.Ingested || first.RecordID == second.RecordID || second.WinnerID != "" {
+		t.Fatalf("expected two quarantined event versions and no winner: first=%+v second=%+v", first, second)
 	}
-	stored, ok, err := backend.GetMemoryRecord(ctx, second.RecordID)
-	if err != nil || !ok {
-		t.Fatalf("expected LWW winner, ok=%v err=%v", ok, err)
+	for _, want := range []struct{ id, text string }{{first.RecordID, oldRec.Text}, {second.RecordID, newRec.Text}} {
+		stored, ok, err := backend.readMemoryRecord(ctx, backend.db, want.id)
+		if err != nil || !ok || stored.Text != want.text || stored.PartitionKey != QuarantinePartitionKey {
+			t.Fatalf("lost quarantined event body: %+v, found=%v, err=%v", stored, ok, err)
+		}
+		if _, ok, err := backend.GetMemoryRecord(ctx, want.id); ok || err != nil {
+			t.Fatalf("quarantine escaped exact read: ok=%v err=%v", ok, err)
+		}
 	}
-	if !strings.Contains(stored.Text, "green deploys") || stored.Metadata["clock_drift_warning"] != true {
-		t.Fatalf("winner did not use latest created_at or missing drift metadata: %#v", stored)
+	for _, mode := range []string{"default", "audit"} {
+		if got, err := backend.QueryMemoryRecords(ctx, MemoryQuery{Query: "deploys", Mode: mode}); err != nil || len(got) != 0 {
+			t.Fatalf("quarantine escaped %s recall: %+v %v", mode, got, err)
+		}
 	}
-	republish, err := BuildMemoryNostrEvent("project", stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if memoryNostrTagValue(republish, "record") != "shared-deploy" || memoryNostrTagValue(republish, "d") != "project:shared-deploy" {
-		t.Fatalf("republish lost canonical replaceable key: tags=%#v", republish.Tags)
-	}
-	loser, ok, err := backend.GetMemoryRecord(ctx, second.LoserID)
-	if err != nil || !ok {
-		t.Fatalf("expected losing conflict candidate, ok=%v err=%v", ok, err)
-	}
-	if loser.SupersededBy != stored.ID || loser.Metadata["review_status"] != "manual_review" {
-		t.Fatalf("loser not stored as manual-review supersession candidate: %#v", loser)
+	if got, err := backend.DurableMemoryNostrEvents(ctx, "project", 10); err != nil || len(got) != 0 {
+		t.Fatalf("quarantine escaped export: %+v %v", got, err)
 	}
 	health, err := backend.MemoryHealth(ctx)
+	if err != nil || health.IssueCounts["quarantined_records"] != 2 {
+		t.Fatalf("missing quarantine reporting: %+v %v", health, err)
+	}
+}
+
+func TestLegacyNostrReplayDoesNotExposePreUpgradeRecord(t *testing.T) {
+	b := newUnifiedTestSQLiteBackend(t)
+	ctx := context.Background()
+	ev, err := BuildMemoryNostrEvent("legacy", durableSyncRecord("old", MemoryRecordTypeDecision, map[string]any{"approved": true}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if health.IssueCounts["nostr_conflict_active"] == 0 || health.IssueCounts["nostr_clock_drift_warning"] == 0 {
-		t.Fatalf("expected active conflict and clock drift health signals, got %#v", health)
+	ev = signMemoryEvent(t, ev)
+	if _, err := b.db.Exec(`INSERT INTO memory_records(id,type,scope,text,source_kind,source_nostr_event_id,created_at,updated_at) VALUES('v1','decision','project','private old payload','nostr',?,?,?)`, ev.ID.Hex(), int64(ev.CreatedAt), int64(ev.CreatedAt)); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := b.db.Exec(`INSERT INTO memory_nostr_provenance(namespace,event_id,relay_url,pubkey,record_id,created_at,ingested_at) VALUES('legacy',?, 'wss://prior',?,'v1',?,?)`, ev.ID.Hex(), ev.PubKey.Hex(), int64(ev.CreatedAt), int64(ev.CreatedAt)); err != nil {
+		t.Fatal(err)
+	}
+	assertHidden := func() {
+		t.Helper()
+		if _, found, err := b.GetMemoryRecord(ctx, "v1"); found || err != nil {
+			t.Fatalf("unbound v1 exact read: found=%v err=%v", found, err)
+		}
+		if got, err := b.QueryMemoryRecords(ctx, MemoryQuery{Query: "private old payload", Mode: "audit"}); len(got) != 0 || err != nil {
+			t.Fatalf("unbound v1 recall: %+v err=%v", got, err)
+		}
+	}
+	assertHidden()
+	result, err := b.IngestMemoryNostrEvent(ctx, ev, MemoryNostrIngestOptions{Namespace: "legacy", RelayURL: "wss://replay"})
+	if err != nil || !result.Duplicate || result.RecordID != "v1" {
+		t.Fatalf("v1 replay: %+v err=%v", result, err)
+	}
+	assertHidden()
 }
 
 func TestIngestMemoryNostrEventRejectsMismatchedReplaceableTags(t *testing.T) {

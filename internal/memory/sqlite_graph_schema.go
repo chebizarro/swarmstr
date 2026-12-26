@@ -31,6 +31,10 @@ const graphProvenanceColumn = "provenance_json TEXT NOT NULL CHECK(json_valid(pr
 const graphSchema = `
 CREATE INDEX IF NOT EXISTS memory_records_graph_lineage ON memory_records(lineage_id,id);
 CREATE INDEX IF NOT EXISTS memory_records_graph_partition ON memory_records(partition_key,id);
+CREATE VIEW IF NOT EXISTS memory_recall_chunks AS
+	SELECT c.* FROM chunks c WHERE NOT EXISTS (
+	SELECT 1 FROM memory_records r WHERE r.id=c.id AND ` + memoryRecordQuarantineSQL + `
+	);
 CREATE TABLE IF NOT EXISTS memory_lineages (
  id TEXT PRIMARY KEY NOT NULL, partition_key TEXT NOT NULL CHECK(partition_key<>''), head_record_id TEXT,
  pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)), pinned_at INTEGER, pinned_by TEXT,

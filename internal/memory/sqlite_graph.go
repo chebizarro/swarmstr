@@ -26,8 +26,6 @@ func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation,
 		return GraphReceipt{}, err
 	}
 	switch m.Change.(type) {
-	case CreateGraphRecord, ReviseGraphRecord, ForgetGraphRecord:
-		return GraphReceipt{}, &GraphUnavailableError{"record mutation"}
 	case ApplyGraphImport:
 		return GraphReceipt{}, &GraphUnavailableError{"import mutation"}
 	}
@@ -59,7 +57,7 @@ func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation,
 		return GraphReceipt{}, err
 	}
 	defer tx.Rollback()
-	e := sqliteGraphExecutor{ctx: ctx, tx: tx, actor: actor}
+	e := sqliteGraphExecutor{ctx: ctx, tx: tx, actor: actor, backend: b}
 	if err := e.apply(change, queue); err != nil {
 		return GraphReceipt{}, err
 	}
@@ -68,6 +66,7 @@ func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation,
 	}
 	if len(e.receipt.Changed) != 0 {
 		b.clearCacheLocked()
+		b.maintenanceWakeup.Notify()
 	}
 	return e.receipt, nil
 }
@@ -75,6 +74,7 @@ func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation,
 // The caller owns the transaction and store lock. MG1.3 can compose graph
 // writes with canonical record/FTS changes without opening another transaction.
 type sqliteGraphExecutor struct {
+	backend *SQLiteBackend
 	ctx     context.Context
 	tx      *sql.Tx
 	actor   GraphActor
@@ -85,6 +85,12 @@ func (e *sqliteGraphExecutor) apply(change GraphChange, queue []GraphWork) error
 	var err error
 	switch v := change.(type) {
 	case nil:
+	case CreateGraphRecord:
+		err = e.createRecord(v.Record)
+	case ReviseGraphRecord:
+		_, err = e.reviseRecord(v.ExpectedRecordID, v.Patch)
+	case ForgetGraphRecord:
+		err = e.forgetRecord(v.RecordID, v.Mode)
 	case PutGraphLink:
 		err = e.putLink(v)
 	case RemoveGraphLink:

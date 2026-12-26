@@ -90,6 +90,25 @@ func normalizeGraphChange(c GraphChange, actor GraphActor) (GraphChange, error) 
 	switch v := c.(type) {
 	case nil:
 		return nil, nil
+	case CreateGraphRecord:
+		r, err := normalizeNewGraphRecord(v.Record, actor)
+		return CreateGraphRecord{Record: r}, err
+	case ReviseGraphRecord:
+		v.ExpectedRecordID = graphID(v.ExpectedRecordID)
+		if v.ExpectedRecordID == "" {
+			return nil, invalidGraph("expected record ID required")
+		}
+		return v, nil
+	case ForgetGraphRecord:
+		v.RecordID = graphID(v.RecordID)
+		v.Mode = strings.ToLower(strings.TrimSpace(v.Mode))
+		if v.Mode == "" {
+			v.Mode = "soft_delete"
+		}
+		if v.RecordID == "" || (v.Mode != "soft_delete" && v.Mode != "local_only") {
+			return nil, invalidGraph("forget record identity or mode")
+		}
+		return v, nil
 	case PutGraphLink:
 		l, r := &v.Link, &v.Revision
 		l.LinkID = graphID(l.LinkID)

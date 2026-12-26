@@ -2,8 +2,44 @@ package memory
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"time"
 )
+
+// purgeDeniedGraphDependencies runs behind the same denial fence as the
+// existing record purge; graph data cannot outlive its forgotten evidence.
+func purgeDeniedGraphDependencies(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	for _, stmt := range []string{
+		`INSERT OR IGNORE INTO memory_graph_denials SELECT 'record',r.id,?1 FROM memory_records r JOIN forgotten_records f ON f.id=r.id WHERE r.lineage_id<>''`,
+		`INSERT OR IGNORE INTO memory_graph_denials SELECT 'lineage',l.id,?1 FROM memory_lineages l JOIN forgotten_records f ON f.id=l.head_record_id`,
+		`INSERT OR IGNORE INTO memory_graph_denials SELECT 'assertion',v.link_id,?1 FROM memory_graph_link_revisions v JOIN memory_graph_evidence e ON e.object_kind='link' AND e.revision_id=v.revision_id JOIN forgotten_records f ON f.id=e.record_id`,
+		`UPDATE memory_lineages SET head_record_id=NULL,retired_at=COALESCE(retired_at,?1) WHERE head_record_id IN (SELECT id FROM forgotten_records)`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, now.UnixMilli()); err != nil {
+			return err
+		}
+	}
+	for _, stmt := range []string{
+		`DELETE FROM memory_graph_work WHERE work_key IN (SELECT id FROM forgotten_records UNION SELECT id FROM memory_graph_denials)`,
+		`DELETE FROM memory_graph_link_revisions WHERE link_id IN (SELECT id FROM memory_graph_denials WHERE kind='assertion')`,
+		`DELETE FROM memory_graph_links WHERE link_id IN (SELECT id FROM memory_graph_denials WHERE kind='assertion')`,
+		`DELETE FROM memory_graph_decisions WHERE id IN (SELECT revision_id FROM memory_graph_evidence e JOIN forgotten_records f ON f.id=e.record_id WHERE e.object_kind='entity_decision')`,
+		`DELETE FROM memory_graph_assignments WHERE mention_id IN (SELECT id FROM memory_graph_mentions WHERE record_id IN (SELECT id FROM forgotten_records))`,
+		`DELETE FROM memory_graph_aliases WHERE mention_id IN (SELECT id FROM memory_graph_mentions WHERE record_id IN (SELECT id FROM forgotten_records))`,
+		`DELETE FROM memory_graph_mentions WHERE record_id IN (SELECT id FROM forgotten_records)`,
+		`DELETE FROM memory_graph_evidence WHERE record_id IN (SELECT id FROM forgotten_records)
+		OR (object_kind='link' AND revision_id NOT IN (SELECT revision_id FROM memory_graph_link_revisions))
+		OR (object_kind='mention' AND revision_id NOT IN (SELECT id FROM memory_graph_mentions))
+		OR (object_kind='assignment' AND revision_id NOT IN (SELECT revision_id FROM memory_graph_assignments))
+		OR (object_kind='entity_decision' AND revision_id NOT IN (SELECT id FROM memory_graph_decisions))`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // SQL admission also protects direct SQL imports, repair and backfill, which do
 // not all go through the Store interface.
@@ -80,6 +116,23 @@ func (b *SQLiteBackend) purgeForgotten(ctx context.Context, e forgetEntry) error
       SELECT c.id FROM descendants d JOIN recall_tracking t ON t.memory_id=d.id
         JOIN chunks c ON c.id=t.promoted_to AND c.source='promotion'
     ) SELECT id FROM descendants`,
+			`INSERT OR IGNORE INTO forgotten_records WITH RECURSIVE descendants(id) AS (
+			 SELECT id FROM forgotten_records UNION
+			 SELECT src.record_id FROM descendants d
+			 JOIN memory_graph_evidence target ON target.record_id=d.id AND target.object_kind='link' AND target.role='target'
+			 JOIN memory_graph_link_revisions rev ON rev.revision_id=target.revision_id
+			JOIN memory_graph_links link ON link.link_id=rev.link_id AND (link.kind='derived_from' OR (link.kind='supersedes' AND link.src_lineage_id=link.dst_lineage_id))
+			 JOIN memory_graph_evidence src ON src.object_kind='link' AND src.revision_id=rev.revision_id AND src.role='source'
+			) SELECT id FROM descendants`,
+		} {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return err
+			}
+		}
+		if err := purgeDeniedGraphDependencies(ctx, tx, time.Now().UTC()); err != nil {
+			return err
+		}
+		for _, stmt := range []string{
 			`DELETE FROM embedding_cache WHERE hash IN (
       SELECT hash FROM chunks WHERE id IN (SELECT id FROM forgotten_records)
       UNION SELECT hash FROM memory_records WHERE id IN (SELECT id FROM forgotten_records))`,

@@ -500,6 +500,16 @@ func persistMemories(
 	docs []state.MemoryDoc,
 ) {
 	for _, doc := range docs {
+		bound, err := memory.BindMemoryDocSource(ctx, doc)
+		if err != nil {
+			log.Printf("persist memory binding failed memory_id=%s err=%v", doc.MemoryID, err)
+			continue
+		}
+		doc = bound
+		if err := memory.AddDoc(ctx, index, doc); err != nil {
+			log.Printf("persist memory index failed memory_id=%s err=%v", doc.MemoryID, err)
+			continue
+		}
 		if err := memory.WithSessionSourceWrite(index, doc.SessionID, func() error { _, err := repo.Put(ctx, doc); return err }); err != nil {
 			if err == memory.ErrSessionForgotten {
 				continue
@@ -507,7 +517,6 @@ func persistMemories(
 			log.Printf("persist memory failed memory_id=%s err=%v", doc.MemoryID, err)
 			continue
 		}
-		memory.AddDoc(ctx, index, doc)
 		if err := index.Save(); err != nil {
 			log.Printf("memory index save failed memory_id=%s err=%v", doc.MemoryID, err)
 		}

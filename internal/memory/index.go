@@ -166,17 +166,17 @@ func (i *Index) Delete(id string) bool {
 	return true
 }
 
-func (i *Index) Add(doc state.MemoryDoc) {
+func (i *Index) Add(doc state.MemoryDoc) error {
 	var err error
 	doc, err = NormalizeMemoryDocProvenance(doc)
 	if err != nil {
-		return
+		return err
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
 	if i.blockedLocked(doc.SessionID, doc.MemoryID) || strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
-		return
+		return nil
 	}
 	im := IndexedMemory{
 		MemoryID:          doc.MemoryID,
@@ -211,6 +211,7 @@ func (i *Index) Add(doc state.MemoryDoc) {
 	i.generation++
 	i.rebuildTokenMapLocked()
 	i.clearCacheLocked()
+	return nil
 }
 
 func (i *Index) Search(query string, limit int) []IndexedMemory {

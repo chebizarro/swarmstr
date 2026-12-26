@@ -33,6 +33,7 @@ type SQLiteRecoveryOptions struct {
 	BackupDir             string
 	RebuildDurableRoots   []string
 	RebuildSessionSources []SessionMemorySource
+	LegacyWriteBindings   LegacyWriteBindings
 	Now                   func() time.Time
 	Logf                  func(format string, args ...any)
 }
@@ -277,7 +278,7 @@ func restoreLatestSQLiteBackup(path string, opts SQLiteRecoveryOptions) (string,
 }
 
 func rebuildSQLiteDatabaseFromFiles(ctx context.Context, path string, opts SQLiteRecoveryOptions) error {
-	b, err := openSQLiteBackendWithoutRecovery(path)
+	b, err := openSQLiteBackendWithoutRecovery(path, opts.LegacyWriteBindings)
 	if err != nil {
 		return err
 	}
@@ -290,7 +291,7 @@ func rebuildSQLiteDatabaseFromFiles(ctx context.Context, path string, opts SQLit
 			continue
 		}
 		seenRoots[root] = true
-		count, err := IngestDurableMemoryFiles(ctx, b, root)
+		count, err := IngestDurableMemoryFiles(WithLegacyWriteBindings(ctx, opts.LegacyWriteBindings), b, root)
 		if err != nil {
 			opts.Logf("memory sqlite durable rebuild warning root=%q err=%v", root, err)
 			continue
@@ -299,7 +300,12 @@ func rebuildSQLiteDatabaseFromFiles(ctx context.Context, path string, opts SQLit
 	}
 
 	for _, source := range opts.RebuildSessionSources {
-		count, err := IngestSessionMemoryFiles(ctx, b, source.WorkspaceDir, source.SessionID)
+		partition, err := (PartitionBinding{SessionID: source.SessionID}).Key(MemoryRecordScopeSession)
+		if err != nil {
+			return err
+		}
+		writeCtx := WithMemoryWriteActor(ctx, GraphActor{ID: "system:session-recovery", PartitionKey: partition, SessionID: source.SessionID})
+		count, err := IngestSessionMemoryFiles(writeCtx, b, source.WorkspaceDir, source.SessionID)
 		if err != nil {
 			return err
 		}

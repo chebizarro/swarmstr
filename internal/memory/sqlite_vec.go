@@ -18,6 +18,7 @@
 package memory
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -535,9 +536,11 @@ func (b *VectorBackend) SearchHybridVector(query string, queryVec []float32, lim
 }
 
 // AddWithEmbedding adds a memory with its embedding for vector search.
-func (b *VectorBackend) AddWithEmbedding(mem IndexedMemory, embedding []float32) error {
+func (b *VectorBackend) AddWithEmbedding(ctx context.Context, mem IndexedMemory, embedding []float32) error {
 	// Add to base SQLite backend
-	b.SQLiteBackend.Add(memoryDocFromIndexed(mem))
+	if err := b.SQLiteBackend.AddWithContext(ctx, memoryDocFromIndexed(mem)); err != nil {
+		return err
+	}
 
 	// Add embedding to vector search
 	if b.cfg.Enabled && len(embedding) > 0 {
@@ -561,7 +564,7 @@ func (b *VectorBackend) fetchMemories(results []VectorResult) []IndexedMemory {
 			       confidence, source, reviewed_at, reviewed_by, expires_at,
 			mem_status, superseded_by, invalidated_at, invalidated_by, invalidate_reason,
 			origin_class, session_kind, external_tool_taint, network_taint, recalled_content
-			FROM chunks
+			FROM memory_recall_chunks
 			WHERE id = ?
 		`, r.MemoryID)
 		if err != nil {

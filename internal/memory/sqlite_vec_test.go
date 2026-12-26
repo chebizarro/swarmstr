@@ -590,14 +590,14 @@ func TestVectorBackend_Basic(t *testing.T) {
 		Text:     "First memory about cats",
 		Unix:     1000,
 	}
-	vb.AddWithEmbedding(mem1, []float32{1, 0, 0})
+	vb.AddWithEmbedding(sqliteFixtureContext(t, MemoryRecordScopeSession, ""), mem1, []float32{1, 0, 0})
 
 	mem2 := IndexedMemory{
 		MemoryID: "mem2",
 		Text:     "Second memory about dogs",
 		Unix:     2000,
 	}
-	vb.AddWithEmbedding(mem2, []float32{0, 1, 0})
+	vb.AddWithEmbedding(sqliteFixtureContext(t, MemoryRecordScopeSession, ""), mem2, []float32{0, 1, 0})
 
 	// Vector search
 	results := vb.SearchVector([]float32{1, 0, 0}, 2)
@@ -646,7 +646,7 @@ func TestVectorBackend_DisabledVector(t *testing.T) {
 		Text:     "Test memory",
 		Unix:     1000,
 	}
-	vb.AddWithEmbedding(mem, []float32{1, 0, 0})
+	vb.AddWithEmbedding(sqliteFixtureContext(t, MemoryRecordScopeSession, ""), mem, []float32{1, 0, 0})
 
 	// Vector search should return empty when disabled
 	results := vb.SearchVector([]float32{1, 0, 0}, 10)
@@ -926,7 +926,7 @@ func TestCleanupTempFiles(t *testing.T) {
 		t.Fatalf("NewVectorBackend: %v", err)
 	}
 
-	vb.AddWithEmbedding(IndexedMemory{
+	vb.AddWithEmbedding(sqliteFixtureContext(t, MemoryRecordScopeSession, ""), IndexedMemory{
 		MemoryID: "test",
 		Text:     "test",
 		Unix:     1000,

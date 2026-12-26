@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 func (h *HybridIndex) WriteMemoryRecord(ctx context.Context, rec MemoryRecord) error {
@@ -19,9 +20,17 @@ func (h *HybridIndex) WriteMemoryRecord(ctx context.Context, rec MemoryRecord) e
 	}
 	if backend, ok := h.backend.(MemoryRecordStore); ok {
 		if err := backend.WriteMemoryRecord(ctx, rec); err == nil {
-			h.Index.Add(rec.ToDoc())
+			if h.Index != nil {
+				if _, sqlite := h.backend.(*SQLiteBackend); sqlite && hasMemoryWriteActor(ctx) {
+					if stored, found, err := backend.GetMemoryRecord(ctx, rec.ID); err == nil && found && stored.DeletedAt == nil && stored.SupersededBy == "" {
+						h.Index.Add(stored.ToDoc())
+					}
+				} else {
+					h.Index.Add(rec.ToDoc())
+				}
+			}
 			return nil
-		} else if h.Index == nil || errors.Is(err, ErrSessionForgotten) {
+		} else if _, sqlite := h.backend.(*SQLiteBackend); sqlite || h.Index == nil || errors.Is(err, ErrSessionForgotten) || hasMemoryWriteActor(ctx) {
 			return err
 		}
 	}
@@ -45,7 +54,30 @@ func (h *HybridIndex) QueryMemoryRecords(ctx context.Context, q MemoryQuery) ([]
 			return nil, err
 		}
 	}
-	return queryLegacyStore(ctx, h.Index, q), nil
+	return filterSQLiteMirror(ctx, h, queryLegacyStore(ctx, h.Index, q), func(c MemoryCard) string { return c.ID }), nil
+}
+
+// Legacy fallback may still contain a graph version whose head changed or
+// whose content was erased. Do not let fallback bypass SQLite lifecycle state.
+func filterSQLiteMirror[T any](ctx context.Context, h *HybridIndex, candidates []T, idOf func(T) string) []T {
+	b, ok := h.backend.(*SQLiteBackend)
+	if !ok {
+		return candidates
+	}
+	now := time.Now().Unix()
+	visible := make([]T, 0, len(candidates))
+	for _, c := range candidates {
+		id := idOf(c)
+		var allowed bool
+		err := b.db.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM forgotten_records WHERE id=?1)
+			AND NOT EXISTS(SELECT 1 FROM memory_records r LEFT JOIN memory_lineages l ON l.id=r.lineage_id AND l.partition_key=r.partition_key
+			 WHERE r.id=?1 AND (`+memoryRecordQuarantineSQL+` OR (r.lineage_id<>'' AND (l.head_record_id IS NOT r.id OR l.retired_at IS NOT NULL OR r.deleted_at IS NOT NULL
+			 OR r.valid_from>?2 OR (r.valid_until>0 AND r.valid_until<=?2)))))`, id, now).Scan(&allowed)
+		if err == nil && allowed {
+			visible = append(visible, c)
+		}
+	}
+	return visible
 }
 
 func (h *HybridIndex) GetMemoryRecord(ctx context.Context, id string) (MemoryRecord, bool, error) {
@@ -71,6 +103,9 @@ func (h *HybridIndex) UpdateMemoryRecord(ctx context.Context, id string, patch m
 	if backend, ok := h.backend.(MemoryRecordStore); ok {
 		rec, err := backend.UpdateMemoryRecord(ctx, id, patch)
 		if err == nil && h.Index != nil {
+			if rec.LineageID != "" && rec.ID != graphID(id) {
+				h.Index.Delete(graphID(id))
+			}
 			h.Index.Add(rec.ToDoc())
 		}
 		return rec, err

@@ -21,8 +21,8 @@ func TestFTSLifecycleHealthyAtStartup(t *testing.T) {
 
 func TestFTSLifecycleRepairsMissingRowSelectively(t *testing.T) {
 	b := newTestSQLiteBackend(t)
-	b.Add(state.MemoryDoc{MemoryID: "one", SessionID: "s1", Text: "alpha memory"})
-	b.Add(state.MemoryDoc{MemoryID: "two", SessionID: "s2", Text: "beta memory"})
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{MemoryID: "one", SessionID: "s1", Text: "alpha memory"})
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{MemoryID: "two", SessionID: "s2", Text: "beta memory"})
 	if _, err := b.db.Exec(`DELETE FROM chunks_fts WHERE rowid = (SELECT rowid FROM chunks WHERE id = 'one')`); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestFTSLifecycleRepairsMissingRowSelectively(t *testing.T) {
 
 func TestSearchSelfHealsMissingFTSRowAtRuntime(t *testing.T) {
 	b := newTestSQLiteBackend(t)
-	b.Add(state.MemoryDoc{MemoryID: "live", SessionID: "s-live", Text: "runtime drift sentinel"})
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{MemoryID: "live", SessionID: "s-live", Text: "runtime drift sentinel"})
 	if _, err := b.db.Exec(`DELETE FROM chunks_fts WHERE rowid = (SELECT rowid FROM chunks WHERE id = 'live')`); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestSearchSelfHealsMissingFTSRowAtRuntime(t *testing.T) {
 
 func TestSearchSelfHealsDroppedFTSTableAtRuntime(t *testing.T) {
 	b := newTestSQLiteBackend(t)
-	b.Add(state.MemoryDoc{MemoryID: "live", SessionID: "s-live", Text: "runtime query failure sentinel"})
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{MemoryID: "live", SessionID: "s-live", Text: "runtime query failure sentinel"})
 	if _, err := b.db.Exec(`DROP TABLE chunks_fts`); err != nil {
 		t.Fatal(err)
 	}
@@ -85,9 +85,9 @@ func TestSearchSelfHealsDroppedFTSTableAtRuntime(t *testing.T) {
 
 func TestReindexFTSSessionTargetsTranscriptRows(t *testing.T) {
 	b := newTestSQLiteBackend(t)
-	b.Add(state.MemoryDoc{MemoryID: "s1-user", SessionID: "s1", Role: "user", Text: "transcript question"})
-	b.Add(state.MemoryDoc{MemoryID: "s1-assistant", SessionID: "s1", Role: "assistant", Text: "transcript answer"})
-	b.Add(state.MemoryDoc{MemoryID: "s2-user", SessionID: "s2", Role: "user", Text: "other session"})
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{MemoryID: "s1-user", SessionID: "s1", Role: "user", Text: "transcript question"})
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{MemoryID: "s1-assistant", SessionID: "s1", Role: "assistant", Text: "transcript answer"})
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{MemoryID: "s2-user", SessionID: "s2", Role: "user", Text: "other session"})
 
 	reindexed, err := b.ReindexFTSSession(context.Background(), "s1")
 	if err != nil {

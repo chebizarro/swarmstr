@@ -41,7 +41,7 @@ func writeVectorTestRecord(t *testing.T, b *SQLiteBackend, rec MemoryRecord) Mem
 	if rec.Confidence == 0 {
 		rec.Confidence = 0.8
 	}
-	if err := b.WriteMemoryRecord(context.Background(), rec); err != nil {
+	if err := b.WriteMemoryRecord(sqliteFixtureContext(t, rec.Scope, rec.Source.SessionID), rec); err != nil {
 		t.Fatalf("WriteMemoryRecord: %v", err)
 	}
 	return rec

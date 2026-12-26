@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -148,6 +149,9 @@ func (b *SQLiteBackend) MemoryApplyReflection(ctx context.Context, req MemoryApp
 		recordMemoryTelemetry("promotion", start, map[string]any{"ok": false, "error": err.Error()})
 		return MemoryApplyReflectionResult{}, err
 	}
+	if err := b.checkReflectionCandidateWriteAccess(ctx, candidate); err != nil {
+		return MemoryApplyReflectionResult{}, err
+	}
 	action := normalizeReflectionAction(firstNonEmpty(req.Action, candidate.ProposedAction))
 	if action == "" {
 		action = ReflectionActionPromote
@@ -176,6 +180,30 @@ func (b *SQLiteBackend) MemoryApplyReflection(ctx context.Context, req MemoryApp
 		candidate.Durable = *req.Durable
 	}
 
+	if action == ReflectionActionPromote || action == ReflectionActionSupersede || action == ReflectionActionMerge {
+		if result, handled, err := b.applyBoundReflection(ctx, candidate, action, req.DurableRoot); handled {
+			if err != nil {
+				_ = b.releaseReflectionCandidate(candidate.ID, err)
+				return MemoryApplyReflectionResult{}, err
+			}
+			r := result.Record
+			if r.Pinned || isDurableMemory(*r) {
+				root := firstNonEmpty(req.DurableRoot, durableRootFromRecordFile(r.Source.FilePath))
+				if root != "" {
+					projectErr := WithSessionSourceWrite(b, r.Source.SessionID, func() error {
+						var err error
+						result.DurablePath, err = WriteDurableMemoryFile(root, *r)
+						return err
+					})
+					if projectErr != nil {
+						log.Printf("memory reflection projection failed record_id=%s: %v", r.ID, projectErr)
+					}
+				}
+			}
+			return result, nil
+		}
+	}
+
 	switch action {
 	case ReflectionActionIgnore:
 		candidate.Status = ReflectionCandidateStatusIgnored
@@ -187,33 +215,9 @@ func (b *SQLiteBackend) MemoryApplyReflection(ctx context.Context, req MemoryApp
 		out := MemoryApplyReflectionResult{Candidate: candidate, Action: action, Applied: true}
 		recordMemoryTelemetry("promotion", start, map[string]any{"ok": true, "action": action, "applied": out.Applied})
 		return out, nil
-	case ReflectionActionMerge:
-		result, err := b.applyReflectionMerge(ctx, candidate, req.DurableRoot)
-		if err != nil {
-			_ = b.releaseReflectionCandidate(candidate.ID, err)
-			recordMemoryTelemetry("promotion", start, map[string]any{"ok": false, "action": action, "error": err.Error()})
-		} else {
-			recordMemoryTelemetry("promotion", start, map[string]any{"ok": true, "action": action, "applied": result.Applied})
-		}
-		return result, err
-	case ReflectionActionSupersede:
-		result, err := b.applyReflectionPromote(ctx, candidate, ReflectionCandidateStatusSuperseded, action, req.DurableRoot, true)
-		if err != nil {
-			_ = b.releaseReflectionCandidate(candidate.ID, err)
-			recordMemoryTelemetry("promotion", start, map[string]any{"ok": false, "action": action, "error": err.Error()})
-		} else {
-			recordMemoryTelemetry("promotion", start, map[string]any{"ok": true, "action": action, "applied": result.Applied})
-		}
-		return result, err
-	case ReflectionActionPromote:
-		result, err := b.applyReflectionPromote(ctx, candidate, ReflectionCandidateStatusPromoted, action, req.DurableRoot, false)
-		if err != nil {
-			_ = b.releaseReflectionCandidate(candidate.ID, err)
-			recordMemoryTelemetry("promotion", start, map[string]any{"ok": false, "action": action, "error": err.Error()})
-		} else {
-			recordMemoryTelemetry("promotion", start, map[string]any{"ok": true, "action": action, "applied": result.Applied})
-		}
-		return result, err
+	case ReflectionActionMerge, ReflectionActionSupersede, ReflectionActionPromote:
+		_ = b.releaseReflectionCandidate(candidate.ID, ErrGraphForbidden)
+		return MemoryApplyReflectionResult{}, ErrGraphForbidden
 	default:
 		err := fmt.Errorf("memory_apply_reflection: unsupported action %q", action)
 		_ = b.releaseReflectionCandidate(candidate.ID, err)
@@ -284,6 +288,7 @@ func normalizeReflectRequest(req MemoryReflectRequest) MemoryReflectRequest {
 func (b *SQLiteBackend) fetchReflectionSources(req MemoryReflectRequest) ([]MemoryRecord, error) {
 	args := []any{req.Since.Unix()}
 	where := []string{
+		"NOT " + memoryRecordQuarantineSQL,
 		"r.deleted_at IS NULL",
 		"(r.superseded_by IS NULL OR r.superseded_by = '')",
 		"r.updated_at >= ?",
@@ -336,7 +341,7 @@ func (b *SQLiteBackend) deriveReflectionCandidates(sources []MemoryRecord, req M
 		typeHint, reasons := classifyReflectionText(lower, rec)
 		if len(reasons) > 0 {
 			candidate := reflectionCandidateFromSource(rec, typeHint, reasons, now)
-			candidate = b.routeReflectionCandidate(candidate, strings.Contains(strings.Join(reasons, " "), "correction"))
+			candidate = b.routeReflectionCandidate(candidate, rec.PartitionKey, strings.Contains(strings.Join(reasons, " "), "correction"))
 			key := candidate.ProposedAction + "\x00" + candidate.Text + "\x00" + strings.Join(candidate.SourceIDs, ",")
 			if _, ok := seen[key]; !ok {
 				seen[key] = struct{}{}
@@ -344,13 +349,14 @@ func (b *SQLiteBackend) deriveReflectionCandidates(sources []MemoryRecord, req M
 			}
 		}
 		if rec.Subject != "" {
-			key := NormalizeMemoryRecordType(typeHint) + "\x00" + rec.Scope + "\x00" + rec.Subject
+			key := NormalizeMemoryRecordType(typeHint) + "\x00" + rec.Scope + "\x00" + rec.PartitionKey + "\x00" + rec.Subject
 			if key != "" {
 				byPattern[key] = append(byPattern[key], rec)
 			}
 		}
 		if isToolFailure(lower, rec) {
 			key := firstNonEmpty(rec.Subject, firstTag(rec.Tags), "tool-failure")
+			key = rec.PartitionKey + "\x00" + key
 			toolFailures[key] = append(toolFailures[key], rec)
 		}
 	}
@@ -360,7 +366,7 @@ func (b *SQLiteBackend) deriveReflectionCandidates(sources []MemoryRecord, req M
 			continue
 		}
 		candidate := reflectionCandidateFromGroup(group, []string{"repeated_pattern", fmt.Sprintf("%d related recent records mention this pattern", len(group))}, now)
-		candidate = b.routeReflectionCandidate(candidate, false)
+		candidate = b.routeReflectionCandidate(candidate, group[0].PartitionKey, false)
 		key := candidate.ProposedAction + "\x00" + candidate.Text + "\x00" + strings.Join(candidate.SourceIDs, ",")
 		if _, ok := seen[key]; !ok {
 			seen[key] = struct{}{}
@@ -374,7 +380,7 @@ func (b *SQLiteBackend) deriveReflectionCandidates(sources []MemoryRecord, req M
 		candidate := reflectionCandidateFromGroup(group, []string{"recurring_tool_failure", fmt.Sprintf("%d recent tool records report similar failures", len(group))}, now)
 		candidate.Type = MemoryRecordTypeToolLesson
 		candidate.Tags = appendUniqueStrings(candidate.Tags, "tool_lesson", "reflection")
-		candidate = b.routeReflectionCandidate(candidate, false)
+		candidate = b.routeReflectionCandidate(candidate, group[0].PartitionKey, false)
 		key := candidate.ProposedAction + "\x00" + candidate.Text + "\x00" + strings.Join(candidate.SourceIDs, ",")
 		if _, ok := seen[key]; !ok {
 			seen[key] = struct{}{}
@@ -483,10 +489,10 @@ func reflectionCandidateFromGroup(group []MemoryRecord, reasons []string, now ti
 	}
 }
 
-func (b *SQLiteBackend) routeReflectionCandidate(candidate ReflectionCandidate, correction bool) ReflectionCandidate {
+func (b *SQLiteBackend) routeReflectionCandidate(candidate ReflectionCandidate, partition string, correction bool) ReflectionCandidate {
 	candidate.Type = NormalizeMemoryRecordType(candidate.Type)
 	candidate.Scope = NormalizeMemoryRecordScope(candidate.Scope)
-	targets := b.findReflectionTargets(candidate)
+	targets := b.findReflectionTargets(candidate, partition)
 	candidate.TargetIDs = targets
 	if len(targets) > 0 && b.reflectionTextAlreadyRepresented(candidate, targets) {
 		candidate.ProposedAction = ReflectionActionIgnore
@@ -508,9 +514,9 @@ func (b *SQLiteBackend) routeReflectionCandidate(candidate ReflectionCandidate, 
 	return candidate
 }
 
-func (b *SQLiteBackend) findReflectionTargets(candidate ReflectionCandidate) []string {
-	args := []any{candidate.Type, candidate.Scope}
-	where := []string{"deleted_at IS NULL", "(superseded_by IS NULL OR superseded_by = '')", "type = ?", "scope = ?", "id NOT IN (" + placeholders(maxInt(1, len(candidate.SourceIDs))) + ")"}
+func (b *SQLiteBackend) findReflectionTargets(candidate ReflectionCandidate, partition string) []string {
+	args := []any{candidate.Type, candidate.Scope, partition}
+	where := []string{"deleted_at IS NULL", "(superseded_by IS NULL OR superseded_by = '')", "type = ?", "scope = ?", "partition_key = ?", "id NOT IN (" + placeholders(maxInt(1, len(candidate.SourceIDs))) + ")"}
 	for _, id := range candidate.SourceIDs {
 		args = append(args, id)
 	}
@@ -524,7 +530,7 @@ func (b *SQLiteBackend) findReflectionTargets(candidate ReflectionCandidate) []s
 		where = append(where, "hash = ?")
 		args = append(args, normalizedTextHash(candidate.Text))
 	}
-	rows, err := b.db.Query(`SELECT id FROM memory_records WHERE `+strings.Join(where, " AND ")+` ORDER BY pinned DESC, updated_at DESC LIMIT 5`, args...)
+	rows, err := b.db.Query(`SELECT id FROM memory_records r WHERE `+strings.Join(where, " AND ")+` ORDER BY `+memoryRecordPinSQL+` DESC, updated_at DESC LIMIT 5`, args...)
 	if err != nil {
 		return nil
 	}
@@ -644,132 +650,6 @@ func (b *SQLiteBackend) updateReflectionCandidateStatus(candidate ReflectionCand
 		WHERE id = ?
 	`, candidate.Status, candidate.ProposedAction, recordJSON(candidate.TargetIDs), boolInt(candidate.Durable), boolInt(candidate.Pinned), candidate.UpdatedAt.Unix(), candidate.AppliedRecordID, recordJSON(candidate.Metadata), candidate.ID)
 	return err
-}
-
-func (b *SQLiteBackend) applyReflectionPromote(ctx context.Context, candidate ReflectionCandidate, status string, action string, durableRoot string, supersede bool) (MemoryApplyReflectionResult, error) {
-	now := time.Now().UTC()
-	rec := MemoryRecord{
-		ID:          NewMemoryRecordID(),
-		Type:        candidate.Type,
-		Scope:       candidate.Scope,
-		Subject:     candidate.Subject,
-		Text:        candidate.Text,
-		Summary:     candidate.Summary,
-		Tags:        appendUniqueStrings(candidate.Tags, "reflection-approved"),
-		Confidence:  candidate.Confidence,
-		Salience:    candidate.Salience,
-		Source:      MemorySource{Kind: "reflection", Ref: candidate.ID, SessionID: candidate.SourceSessionID},
-		OriginClass: MemoryOriginAgent,
-		SessionKind: MemorySessionInteractive,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-		Pinned:      candidate.Pinned,
-		Metadata: map[string]any{
-			"durable":                 candidate.Durable,
-			"reflection_candidate_id": candidate.ID,
-			"reflection_source_ids":   append([]string(nil), candidate.SourceIDs...),
-			"reflection_reasons":      append([]string(nil), candidate.Reasons...),
-			"reflection_action":       action,
-		},
-	}
-	if supersede {
-		rec.Supersedes = append([]string(nil), candidate.TargetIDs...)
-	}
-	durablePath, err := writeReflectionDurableFile(durableRoot, &rec, candidate.Durable || candidate.Pinned)
-	if err != nil {
-		return MemoryApplyReflectionResult{}, err
-	}
-	if durablePath != "" {
-		rec.Source.Kind = MemorySourceKindFile
-		rec.Source.FilePath = durablePath
-		rec.Source.Ref = filepath.ToSlash(durablePath)
-	}
-	if err := b.WriteMemoryRecord(ctx, rec); err != nil {
-		return MemoryApplyReflectionResult{}, err
-	}
-	if supersede {
-		for _, targetID := range candidate.TargetIDs {
-			target, ok, err := b.GetMemoryRecord(ctx, targetID)
-			if err != nil || !ok {
-				continue
-			}
-			target.SupersededBy = rec.ID
-			target.UpdatedAt = now
-			if err := b.WriteMemoryRecord(ctx, target); err != nil {
-				return MemoryApplyReflectionResult{}, err
-			}
-		}
-	}
-	candidate.Status = status
-	candidate.ProposedAction = action
-	candidate.AppliedRecordID = rec.ID
-	candidate.UpdatedAt = now
-	if err := b.updateReflectionCandidateStatus(candidate); err != nil {
-		return MemoryApplyReflectionResult{}, err
-	}
-	return MemoryApplyReflectionResult{Candidate: candidate, Action: action, Applied: true, Record: &rec, DurablePath: durablePath}, nil
-}
-
-func (b *SQLiteBackend) applyReflectionMerge(ctx context.Context, candidate ReflectionCandidate, durableRoot string) (MemoryApplyReflectionResult, error) {
-	if len(candidate.TargetIDs) == 0 {
-		return MemoryApplyReflectionResult{}, fmt.Errorf("memory_apply_reflection: merge requires target_ids")
-	}
-	now := time.Now().UTC()
-	target, ok, err := b.GetMemoryRecord(ctx, candidate.TargetIDs[0])
-	if err != nil {
-		return MemoryApplyReflectionResult{}, err
-	}
-	if !ok {
-		return MemoryApplyReflectionResult{}, fmt.Errorf("memory_apply_reflection: merge target %q not found", candidate.TargetIDs[0])
-	}
-	if !IsMemoryPromotionEligible(target) {
-		return MemoryApplyReflectionResult{}, fmt.Errorf("memory_apply_reflection: merge target %q provenance is not promotion eligible", target.ID)
-	}
-	if !strings.Contains(strings.ToLower(target.Text), strings.ToLower(candidate.Text)) && normalizedTextHash(target.Text) != normalizedTextHash(candidate.Text) {
-		target.Text = strings.TrimSpace(target.Text) + "\n\nReflection note: " + strings.TrimSpace(candidate.Text)
-		target.Summary = summarizeMemoryText(target.Text, 220)
-	}
-	target.Tags = appendUniqueStrings(append(target.Tags, candidate.Tags...), "reflection-approved")
-	target.Confidence = maxFloat(target.Confidence, candidate.Confidence)
-	target.Salience = maxFloat(target.Salience, candidate.Salience)
-	target.UpdatedAt = now
-	if target.Metadata == nil {
-		target.Metadata = map[string]any{}
-	}
-	target.Metadata["durable"] = candidate.Durable || isDurableMemory(target)
-	target.Metadata["reflection_merged_candidate_id"] = candidate.ID
-	target.Metadata["reflection_source_ids"] = append([]string(nil), candidate.SourceIDs...)
-	if err := b.WriteMemoryRecord(ctx, target); err != nil {
-		return MemoryApplyReflectionResult{}, err
-	}
-	durablePath := ""
-	if root := firstNonEmpty(durableRoot, durableRootFromRecordFile(target.Source.FilePath)); root != "" {
-		durablePath, err = writeReflectionDurableFile(root, &target, candidate.Durable || target.Pinned || isDurableMemory(target))
-		if err != nil {
-			return MemoryApplyReflectionResult{}, err
-		}
-		if durablePath != "" {
-			target.Source.Kind = MemorySourceKindFile
-			target.Source.FilePath = durablePath
-			target.Source.Ref = filepath.ToSlash(durablePath)
-			_ = b.WriteMemoryRecord(ctx, target)
-		}
-	}
-	candidate.Status = ReflectionCandidateStatusMerged
-	candidate.ProposedAction = ReflectionActionMerge
-	candidate.AppliedRecordID = target.ID
-	candidate.UpdatedAt = now
-	if err := b.updateReflectionCandidateStatus(candidate); err != nil {
-		return MemoryApplyReflectionResult{}, err
-	}
-	return MemoryApplyReflectionResult{Candidate: candidate, Action: ReflectionActionMerge, Applied: true, Record: &target, DurablePath: durablePath}, nil
-}
-
-func writeReflectionDurableFile(root string, rec *MemoryRecord, durable bool) (string, error) {
-	if !durable || rec == nil || strings.TrimSpace(root) == "" {
-		return "", nil
-	}
-	return WriteDurableMemoryFile(root, *rec)
 }
 
 func normalizeReflectionCandidate(c ReflectionCandidate) ReflectionCandidate {

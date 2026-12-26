@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
+
+	"metiq/internal/store/state"
 )
 
 // GraphStore is the internal authority contract. Public callers never construct
@@ -74,8 +77,65 @@ var (
 // necessary but not a substitute for the external session/owner access gate.
 type GraphActor struct {
 	ID, PartitionKey string
+	SessionID        string // Trusted source session for daemon producers, if any.
 	Admin            bool
 	Now              time.Time
+}
+
+type memoryWriteActorKey struct{}
+
+// WithMemoryWriteActor attaches an already-admitted actor and partition to
+// legacy store calls whose signatures cannot carry an explicit GraphActor.
+// Only trusted daemon or internal producer code may construct this context.
+func WithMemoryWriteActor(ctx context.Context, actor GraphActor) context.Context {
+	return context.WithValue(ctx, memoryWriteActorKey{}, actor)
+}
+
+func hasMemoryWriteActor(ctx context.Context) bool {
+	_, ok := ctx.Value(memoryWriteActorKey{}).(GraphActor)
+	return ok
+}
+
+func memoryWriteActor(ctx context.Context) (GraphActor, bool) {
+	actor, ok := ctx.Value(memoryWriteActorKey{}).(GraphActor)
+	actor.ID = graphID(actor.ID)
+	if actor.Now.IsZero() {
+		actor.Now = time.Now().UTC()
+	}
+	return actor, ok && actor.ID != "" && actor.PartitionKey != "" && actor.PartitionKey != QuarantinePartitionKey
+}
+
+func graphActorSourceSession(actor GraphActor) (string, error) {
+	var parts []string
+	encoded, ok := strings.CutPrefix(actor.PartitionKey, "mg1:")
+	if !ok || json.Unmarshal([]byte(encoded), &parts) != nil || len(parts) < 2 {
+		return "", ErrGraphForbidden
+	}
+	if parts[0] == MemoryRecordScopeSession || parts[0] == MemoryRecordScopeLocal {
+		if len(parts) != 2 || parts[1] == "" || (actor.SessionID != "" && graphID(actor.SessionID) != parts[1]) {
+			return "", ErrGraphForbidden
+		}
+		return parts[1], nil
+	}
+	return graphID(actor.SessionID), nil
+}
+
+// BindMemoryDocSource gives every sink of a legacy document the same source
+// session. Without a daemon binding the v1 compatibility path is unchanged.
+func BindMemoryDocSource(ctx context.Context, doc state.MemoryDoc) (state.MemoryDoc, error) {
+	actor, ok := memoryWriteActor(ctx)
+	if !ok {
+		if hasMemoryWriteActor(ctx) {
+			return state.MemoryDoc{}, ErrGraphForbidden
+		}
+		return doc, nil
+	}
+	session, err := graphActorSourceSession(actor)
+	if err != nil {
+		return state.MemoryDoc{}, err
+	}
+	doc.SessionID = session
+	return doc, nil
 }
 
 type GraphMutation struct {
@@ -120,8 +180,7 @@ type ResolveGraphAssignments struct {
 
 func (ResolveGraphAssignments) graphChange() {}
 
-// These variants are reserved in the interface; their executor is landed by
-// MG1.3 (record writes) and MG6.4 (import). They must fail closed until then.
+// Record mutations operate within the trusted actor's partition.
 type CreateGraphRecord struct{ Record MemoryRecord }
 
 func (CreateGraphRecord) graphChange() {}

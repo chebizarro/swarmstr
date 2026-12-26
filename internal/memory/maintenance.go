@@ -35,16 +35,17 @@ type MemoryMigrationStep struct {
 // MemoryMigrationPlan reports the difference between the on-disk memory store
 // and the schema/index state the current binary expects.
 type MemoryMigrationPlan struct {
-	Backend        string                `json:"backend"`
-	Path           string                `json:"path,omitempty"`
-	CurrentVersion int                   `json:"current_version"`
-	TargetVersion  int                   `json:"target_version"`
-	SchemaPending  bool                  `json:"schema_pending"`
-	FTSDrift       int                   `json:"fts_drift"`
-	ReindexBacklog int                   `json:"reindex_backlog"`
-	LegacyChunks   int                   `json:"legacy_chunks"`
-	Steps          []MemoryMigrationStep `json:"steps"`
-	Dirty          bool                  `json:"dirty"`
+	Backend           string                `json:"backend"`
+	Path              string                `json:"path,omitempty"`
+	CurrentVersion    int                   `json:"current_version"`
+	TargetVersion     int                   `json:"target_version"`
+	SchemaPending     bool                  `json:"schema_pending"`
+	FTSDrift          int                   `json:"fts_drift"`
+	ReindexBacklog    int                   `json:"reindex_backlog"`
+	LegacyChunks      int                   `json:"legacy_chunks"`
+	QuarantineReasons map[string]int        `json:"quarantine_reasons,omitempty"`
+	Steps             []MemoryMigrationStep `json:"steps"`
+	Dirty             bool                  `json:"dirty"`
 }
 
 // MemoryMigrationApplyOptions controls migrations.memory.apply.
@@ -86,6 +87,7 @@ func (b *SQLiteBackend) MemoryMigrationPlan(ctx context.Context) (MemoryMigratio
 	var records, fts int
 	if hasRecords {
 		_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records`).Scan(&records)
+		plan.QuarantineReasons = b.quarantineReasons()
 	}
 	if hasRecords && hasFTS {
 		_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_fts`).Scan(&fts)

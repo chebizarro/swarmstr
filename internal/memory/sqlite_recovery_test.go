@@ -113,7 +113,7 @@ func TestSQLiteCorruptionQuarantineRestoresLatestBackupAndLogsStacktrace(t *test
 		t.Fatalf("open sqlite: %v", err)
 	}
 	rec := MemoryRecord{ID: "restore-me", Type: MemoryRecordTypeDecision, Scope: MemoryRecordScopeProject, Subject: "restore", Text: "restore this record from backup"}
-	if err := b.WriteMemoryRecord(context.Background(), rec); err != nil {
+	if err := b.WriteMemoryRecord(sqliteFixtureContext(t, rec.Scope, rec.Source.SessionID), rec); err != nil {
 		t.Fatalf("write record: %v", err)
 	}
 	now = now.AddDate(0, 0, 7)
@@ -184,7 +184,7 @@ func TestSQLiteCorruptionRebuildsFromMarkdownAndSessionSummariesWithoutBackup(t 
 		t.Fatalf("open after corruption: %v", err)
 	}
 	defer b.Close()
-	if _, found, err := b.GetMemoryRecord(context.Background(), "durable-rebuild"); err != nil || !found {
+	if record, found, err := b.readMemoryRecord(context.Background(), b.db, "durable-rebuild"); err != nil || !found || record.PartitionKey != QuarantinePartitionKey {
 		t.Fatalf("durable rebuild record found=%v err=%v", found, err)
 	}
 	var summaries int

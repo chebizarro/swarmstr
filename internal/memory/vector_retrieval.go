@@ -228,9 +228,9 @@ func (b *SQLiteBackend) ReindexMemoryEmbeddings(ctx context.Context, limit int) 
 	rows, err := b.db.Query(memoryRecordSelectSQL("0.0")+`
 		FROM memory_records r
 		LEFT JOIN memory_embeddings e ON e.record_id = r.id AND e.embedding_model = ? AND e.embedding_version = ?
-		WHERE r.deleted_at IS NULL AND e.record_id IS NULL
-		ORDER BY r.pinned DESC,
-			CASE WHEN (r.pinned != 0 OR COALESCE(r.source_file_path, '') != '' OR r.metadata LIKE '%"durable":true%') THEN 1 ELSE 0 END DESC,
+		WHERE r.deleted_at IS NULL AND NOT `+memoryRecordQuarantineSQL+` AND e.record_id IS NULL
+		ORDER BY record_pinned DESC,
+			CASE WHEN (`+memoryRecordPinSQL+` != 0 OR COALESCE(r.source_file_path, '') != '' OR r.metadata LIKE '%"durable":true%') THEN 1 ELSE 0 END DESC,
 			r.salience DESC,
 			r.updated_at DESC
 		LIMIT ?`, meta.Model, meta.Version, limit)

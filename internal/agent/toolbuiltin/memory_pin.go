@@ -72,7 +72,9 @@ func MemoryPinTool(idx memory.Store) agent.ToolFunc {
 		if label != "" {
 			doc.Keywords = append(doc.Keywords, label)
 		}
-		idx.Add(doc)
+		if err := memory.AddPinnedDoc(ctx, idx, doc); err != nil {
+			return "", err
+		}
 		if saveErr := idx.Save(); saveErr != nil {
 			log.Printf("memory_pin: index save failed: %v", saveErr)
 		}
