@@ -1,0 +1,84 @@
+{
+  "warning": "Public test keys; never use in production.",
+  "source": "https://github.com/block/buzz/blob/main/docs/nips/NIP-AE.md#reference-test-vectors",
+  "agent_secret_key": "0000000000000000000000000000000000000000000000000000000000000001",
+  "owner_secret_key": "0000000000000000000000000000000000000000000000000000000000000002",
+  "agent_public_key": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+  "owner_public_key": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+  "shared_x": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+  "conversation_key": "c41c775356fd92eadc63ff5a0dc1da211b268cbea22316767095b2871ea1412d",
+  "vectors": [
+    {
+      "slug": "core",
+      "d": "bdc233238ffe52e272b44cc233c8f33a2bc510b08be04495b225964283be4a90",
+      "request": {
+        "id": "derive-1",
+        "method": "nip44_derive",
+        "params": [
+          "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+          "agent-memory/v1/d-tag",
+          "core"
+        ]
+      },
+      "response": {
+        "id": "derive-1",
+        "result": "bdc233238ffe52e272b44cc233c8f33a2bc510b08be04495b225964283be4a90"
+      }
+    },
+    {
+      "slug": "mem/example",
+      "d": "72d4f9629106451505d7d341ea85bb3ebad4f654fcfd2aad100d5a35f8a85cba",
+      "request": {
+        "id": "derive-2",
+        "method": "nip44_derive",
+        "params": [
+          "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+          "agent-memory/v1/d-tag",
+          "mem/example"
+        ]
+      },
+      "response": {
+        "id": "derive-2",
+        "result": "72d4f9629106451505d7d341ea85bb3ebad4f654fcfd2aad100d5a35f8a85cba"
+      }
+    },
+    {
+      "slug": "mem/notes/2026-05-12",
+      "d": "31651571a312780cfdc1f0b706b682ac9f3f51a053e8dca76fe57710bae5a4d4",
+      "request": {
+        "id": "derive-3",
+        "method": "nip44_derive",
+        "params": [
+          "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+          "agent-memory/v1/d-tag",
+          "mem/notes/2026-05-12"
+        ]
+      },
+      "response": {
+        "id": "derive-3",
+        "result": "31651571a312780cfdc1f0b706b682ac9f3f51a053e8dca76fe57710bae5a4d4"
+      }
+    },
+    {
+      "slug": "mem/metiq/d2b72578-098b-4140-a545-e32db69f1647",
+      "d": "53e9e813ba8386c9686a7d2741d8f3f85bf3d4dc7192655f18f2fe66bd3d4c08",
+      "request": {
+        "id": "derive-4",
+        "method": "nip44_derive",
+        "params": [
+          "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+          "agent-memory/v1/d-tag",
+          "mem/metiq/d2b72578-098b-4140-a545-e32db69f1647"
+        ]
+      },
+      "response": {
+        "id": "derive-4",
+        "result": "53e9e813ba8386c9686a7d2741d8f3f85bf3d4dc7192655f18f2fe66bd3d4c08"
+      }
+    }
+  ],
+  "unknown_method_response": {
+    "id": "derive-1",
+    "error": "unsupported NIP-46 method"
+  }
+}

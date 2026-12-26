@@ -1,0 +1,95 @@
+{
+  "source_repo": "https://github.com/block/buzz",
+  "source_path": "docs/nips/NIP-AE.md",
+  "source_commit": "d7270330ee26aecb411b080976a5e69a88818b2f",
+  "events": [
+    {
+      "event": {
+        "id": "f4a594177b7aeea4fe99a09efbf74ae85f0126244f322135682c405888a38689",
+        "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "created_at": 1700000000,
+        "kind": 30174,
+        "tags": [
+          [
+            "d",
+            "72d4f9629106451505d7d341ea85bb3ebad4f654fcfd2aad100d5a35f8a85cba"
+          ],
+          [
+            "p",
+            "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+          ]
+        ],
+        "content": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABedgcxyfmpph68LBjCWZsTI5lb0Cbg8dIPVYVe/WVj/l4Yd8HGgzC8awyBi9bn9ClRdtd2IPsmont0jN/cajVSQhahTOwuNNwoJtZIg35aSsUzeCq4tQfd8E+fLoKomdPxjs=",
+        "sig": "0a4582f0bc5995b9a010afda5984f568055988ebbe4552b4e0ec6d11aeb2b303af940f3d84726a7edd1763badb284eb3aa8457664ceba85a90d6252ed4b494cb"
+      },
+      "plaintext": "{\"slug\":\"mem/example\",\"value\":\"hello, agent memory\"}",
+      "nonce": "0000000000000000000000000000000000000000000000000000000000000001"
+    },
+    {
+      "event": {
+        "id": "1a43298ea1fa9b73462a85b9f16f5f6bd2a7ab18b0b02424e5ec3f3b8a48e030",
+        "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "created_at": 1700000001,
+        "kind": 30174,
+        "tags": [
+          [
+            "d",
+            "31651571a312780cfdc1f0b706b682ac9f3f51a053e8dca76fe57710bae5a4d4"
+          ],
+          [
+            "p",
+            "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+          ]
+        ],
+        "content": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACG/JBPvdZxDwAxOG7bY3AW2q1slZqBjQC3NxfPVtfcR+TGjp2GKtjyXyqNwG08GK+00I1u1vUZ4cCjcun9A7ra92rleKKJ5w57pqgFspbv1vClUJY5487A/5phVDHkw6DhRCSMDpEMw5Tapj3Wm1ponAVr5PciPOrTxltEfTVdSKaPA==",
+        "sig": "dc9da456db1c89f070edc5f994786f270fc00e8ff19f33d5b0f6cea49421cd727fcd79bb288f3e3dbd5af9ca1ba67f9bd11b02a47c1e6c37cfd32665c17e4a24"
+      },
+      "plaintext": "{\"slug\":\"mem/notes/2026-05-12\",\"value\":\"meeting note: [[mem/example]]\"}",
+      "nonce": "0000000000000000000000000000000000000000000000000000000000000002"
+    },
+    {
+      "event": {
+        "id": "c8604bef05295856a67a88ec895e07b5b47a2febc23c82934734096a7b123b63",
+        "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "created_at": 1700000002,
+        "kind": 30174,
+        "tags": [
+          [
+            "d",
+            "72d4f9629106451505d7d341ea85bb3ebad4f654fcfd2aad100d5a35f8a85cba"
+          ],
+          [
+            "p",
+            "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+          ]
+        ],
+        "content": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADuau8i0Wu4+ULnp2qTfd+O23jJAapMRrKGGwabNVOlT9hSF8FViBHIS6f86/7xK4qGOin4IH8Wr/3cvHDcQGQd3IXQJr8LHgJkaYpQPdBO1bgqiFu8K3L/CLb1PgG1X7RQ8E=",
+        "sig": "c8d53859cf08b3a9a20a5b01c61d12fa2f082f462adb635420f05dc6f9bb662a174e729023854bf53e5e35fae8f6f4c9d604e8979a070e298cd77cfb7e6b6468"
+      },
+      "plaintext": "{\"slug\":\"mem/example\",\"value\":null}",
+      "nonce": "0000000000000000000000000000000000000000000000000000000000000003"
+    },
+    {
+      "event": {
+        "id": "980419c4d231266471242456c832d0c2eb1e6974468dc795f3ae327484129058",
+        "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "created_at": 1700000003,
+        "kind": 30174,
+        "tags": [
+          [
+            "d",
+            "bdc233238ffe52e272b44cc233c8f33a2bc510b08be04495b225964283be4a90"
+          ],
+          [
+            "p",
+            "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+          ]
+        ],
+        "content": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEeZHAFjhc8DAcKaVSSB7IoKG3nr+dX3LXlU7UIdOKayhIVPXvl4WuFmBSVxLO6yEV5vnLvzbo7rU0uPRYyAJLPNnifVTCw2EQZH70zOwTc/mVvaATHKzqcFo5VHrbpKNTzeNnz1Vds2yg2DXmdxaoWQA4YfnlLwZDOpyu9JP1uB1Yw==",
+        "sig": "ce113fff1205eadb38928b224a90247be1a00b0c3f8ab583d4a5f7274ddba51ebb5eb9d627d44664a78d2e870e61835cf61446cc812ecea139e8b7d41b8e238f"
+      },
+      "plaintext": "{\"slug\":\"core\",\"profile\":\"test agent. see [[mem/example]] and [[mem/notes/2026-05-12]].\"}",
+      "nonce": "0000000000000000000000000000000000000000000000000000000000000004"
+    }
+  ]
+}
