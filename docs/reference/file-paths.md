@@ -125,13 +125,23 @@ Memory is stored across multiple scopes and surfaces.
 | Path | Purpose | Scope | Notes |
 |------|---------|-------|-------|
 | `memory.sqlite` | Main memory database | Global (user-level) | See [Default Path](#1-runtime-state-paths) |
-| `memory-index.json` | Memory fast lookup index | Global | Synchronized with SQLite. |
+| `memory-index.json` | Lexical search projection | Global | Not a backup of the typed graph. |
+| `memory-graph.json` | Portable typed and graph authority | Global, for non-SQLite backends | Override with `extra.memory.graph_path`. Needed in addition to any vector projection. |
+| `memory-workspaces.json` | Local and portable workspace identity ledger | Global daemon state | Keep with the authority during migration; workspace paths alone do not identify a remote binding. |
+| `json-vector-memory.json` | Local vector data | Global, when selected | Projection for `local-vector` / `lancedb`; not the graph authority. |
 | `memory-backups/` | Database recovery backups | Global | Auto-created when database corruption is detected. |
 | `memory-evals/baselines/` | Memory evaluation baselines | Global | Used for memory system quality testing. |
 
 ### Memory File Surfaces
 
-Different memory "surfaces" write to different locations:
+Different memory surfaces write to different locations. For owner-scoped
+startup imports the daemon binds `~/.metiq/agent-memory/` to the resident,
+its `<agent-id>/` subdirectories to agents, and configured workspace roots
+to the corresponding project partitions. Managed roots can contain typed
+topic files and a `.metiq-graph.md` manifest; copy both when moving a
+durable export. A file cannot choose a different partition. Workspace
+prompt files and the team-file surface below are separate from these
+authority imports. See [memory migration](../concepts/memory.md#4-storage-backends).
 
 #### Agent Memory (Project-level)
 **Location**: `<workspace>/.metiq/agent-memory/<agent-id>/`
@@ -158,12 +168,11 @@ Pattern: `YYYY-MM-DD-<slug>.md`
 #### Team/Shared Memory
 **Location**: `<workspace>/.metiq/team-memory/`
 
-Shared memory synchronized across team members.
+Separate team-file memory surface. It does not enable team replication in the typed memory graph.
 
 | File | Purpose |
 |------|---------|
 | `shared-memory.md` | Collaborative memory document |
-| `sync-state.json` | Synchronization state tracking |
 
 ---
 
@@ -645,7 +654,7 @@ For users migrating from OpenClaw, this table maps the old directory structure t
 
 | OpenClaw Path | Metiq Path | Notes |
 |---------------|------------|-------|
-| `memory/main.sqlite` | `~/.metiq/memory.sqlite` | Direct equivalent. Same schema. |
+| `memory/main.sqlite` | `~/.metiq/memory.sqlite` | Both are SQLite, but not the same schema. Do not copy an OpenClaw database over the Metiq authority. |
 | _(implicit memory index)_ | `~/.metiq/memory-index.json` | New: Fast lookup index for memory queries. |
 | _(no direct equivalent)_ | `~/.metiq/memory-backups/` | New: Auto-recovery backups when corruption detected. |
 
@@ -778,9 +787,8 @@ Some OpenClaw files (delivery-queue, nostr bus state, pending devices) were pers
      ```
 
 5. **Migrate memory** (optional):
-   ```bash
-   cp ~/.openclaw/memory/main.sqlite ~/.metiq/memory.sqlite
-   ```
+   Use `metiq migrate --apply --migrate-memory-db ~/.openclaw` to import
+   legacy SQLite chunks. Do not copy the source DB over the Metiq authority.
 
 6. **Reorganize session memory files**:
    ```bash

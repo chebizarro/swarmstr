@@ -4879,5 +4879,87 @@
       "triage_group": "plugin-skill-security",
       "workstream": "WS-G"
     }
+  ],
+  "metiq_extensions": [
+    {
+      "method": "memory.enrichment.retry",
+      "disposition": "accepted-deviation",
+      "notes": "Admin requeue of invalid enrichment for an eligible current version."
+    },
+    {
+      "method": "memory.entity.resolve",
+      "disposition": "accepted-deviation",
+      "notes": "Admin merge, split or undo of admitted versioned mention assignments."
+    },
+    {
+      "method": "memory.graph.get",
+      "disposition": "accepted-deviation",
+      "notes": "Private bounded graph and version history with connection-local pagination."
+    },
+    {
+      "method": "memory.graph.link.evidence",
+      "disposition": "accepted-deviation",
+      "notes": "Private paged evidence for one admitted link beyond its graph preview."
+    },
+    {
+      "method": "memory.link.put",
+      "disposition": "accepted-deviation",
+      "notes": "Admin add, edit or review an assertion with optimistic revision checks on edits."
+    },
+    {
+      "method": "memory.link.remove",
+      "disposition": "accepted-deviation",
+      "notes": "Admin remove an assertion with an expected revision."
+    },
+    {
+      "method": "memory.list",
+      "disposition": "accepted-deviation",
+      "notes": "Private lineage or recent head browsing on a ready memory authority."
+    },
+    {
+      "method": "memory.put",
+      "disposition": "accepted-deviation",
+      "notes": "Admin atomic successor write or in-place lineage pin."
+    },
+    {
+      "method": "memory.sync.connect.start",
+      "disposition": "accepted-deviation",
+      "notes": "Admin NIP-46 memory signer connection; no agent key exported."
+    },
+    {
+      "method": "memory.sync.devices.list",
+      "disposition": "accepted-deviation",
+      "notes": "Admin local ledger of key copies, not signer sessions."
+    },
+    {
+      "method": "memory.sync.disconnect",
+      "disposition": "accepted-deviation",
+      "notes": "Admin stop sync and remove a named local memory credential."
+    },
+    {
+      "method": "memory.sync.pair.accept",
+      "disposition": "accepted-deviation",
+      "notes": "Admin accept a NIP-AB key copy invitation on this connection."
+    },
+    {
+      "method": "memory.sync.pair.confirm",
+      "disposition": "accepted-deviation",
+      "notes": "Admin confirmation of code match and transfer passphrase on the initiating connection."
+    },
+    {
+      "method": "memory.sync.pair.start",
+      "disposition": "accepted-deviation",
+      "notes": "Admin create a NIP-AB invitation from a local memory key holder."
+    },
+    {
+      "method": "memory.sync.retry",
+      "disposition": "accepted-deviation",
+      "notes": "Admin signal transient sync work; permanent rejections stay terminal."
+    },
+    {
+      "method": "memory.sync.status",
+      "disposition": "accepted-deviation",
+      "notes": "Read-only health and counters for the configured memory replication worker."
+    }
   ]
 }

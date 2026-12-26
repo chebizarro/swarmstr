@@ -265,67 +265,19 @@ If the agent only needs it _sometimes_, store it.
 
 ## 4. Storage Backends
 
-### JSON-FTS (default, zero config)
+| Configured backend | Typed record and graph authority | Search projections |
+| --- | --- | --- |
+| Unset or `sqlite` | `~/.metiq/memory.sqlite` (or `extra.memory.path`) | SQLite FTS and embeddings; separate JSON lexical index. |
+| `memory` / `json-fts` | Portable JSON graph (`~/.metiq/memory-graph.json`, or `extra.memory.graph_path`) | Local lexical index. |
+| `local-vector` / `lancedb` | Portable JSON graph | Local JSON vector index (not a LanceDB database) and lexical index. |
+| `qdrant` | Portable JSON graph | Qdrant vector points and local lexical index. Remote point UUIDs do not seed local record identities. |
+| Registered backend | Portable JSON graph only after a complete export with lifecycle guards establishes the authority | Without a safe export, a fresh install can retain legacy behavior without graph capabilities. An existing or unsafe-to-open authority is not replaced with a writable lexical index. |
 
-The built-in backend stores entries in `~/.metiq/memory-index.json` as a
-flat JSON file. Search uses an in-process inverted index with keyword
-tokenization.
+A lexical or vector projection cannot acknowledge a failed authority write. Back up the authority and lifecycle state, not just the search index. At upgrade, SQLite migrates its existing typed records and imports legacy JSON with lifecycle guards. On first initialization the portable store seeds from supported local sources and restores guards. Keep the old store and workspace identity ledger through migration. Already-imported versions do not become editable by replaying their legacy documents.
 
-- **Persistence:** atomic temp-file write + rename on every `Save()`
-- **Survives restarts:** ✅ (reads from disk on startup)
-- **No external dependencies**
+Legacy owner- and workspace-scoped rows bind only when trusted local configuration and identity make the attribution unambiguous; otherwise they are quarantined. A legacy assertion that crosses partitions is recorded separately and does not enter the graph. Check `doctor.memory.status` for authority, migration and quarantine diagnostics before enabling replication. Bound durable Markdown can round-trip a partition's records and graph metadata; importing it is not permission to write to another partition.
 
-Config (default — no config needed):
-
-```json
-{
-  "extra": {
-    "memory": {
-      "backend": "memory"
-    }
-  }
-}
-```
-
-### Qdrant + Ollama (semantic vector search)
-
-For semantic recall, configure a Qdrant vector database with Ollama
-embeddings (`nomic-embed-text`, 768-dim). Entries are embedded on write
-and searched by vector similarity.
-
-```json
-{
-  "extra": {
-    "memory": {
-      "backend": "qdrant",
-      "url": "http://localhost:6333",
-      "ollama_url": "http://localhost:11434",
-      "collection": "metiq_memory"
-    }
-  }
-}
-```
-
-- **Persistence:** Qdrant manages its own on-disk storage
-- **Survives restarts:** ✅
-- **Requires:** running Qdrant instance + Ollama with `nomic-embed-text`
-
-### Hybrid mode
-
-When Qdrant is configured, metiq automatically runs in **hybrid mode**:
-writes go to both the JSON-FTS index and Qdrant. Reads prefer Qdrant
-(semantic), falling back to JSON-FTS if Qdrant is degraded, unavailable,
-or returns no results.
-
-This means the JSON index file is always kept in sync as a fallback,
-even when Qdrant is the primary backend.
-
-Operationally, the runtime now tracks backend health as part of the memory
-surface:
-
-- Qdrant failures move the semantic backend into a degraded/backoff state
-- collection repair and retry are attempted before the backend is treated as unavailable
-- hybrid fallback is explicit rather than silent, so operators can tell when JSON-FTS is serving recall
+See the [schema](../MEMORY_SCHEMA.md), [configuration](../reference/CONFIGURATION_GUIDE.md#memory-graph-settings) and [file paths](../reference/file-paths.md#memory-file-surfaces).
 
 ### Operator health surface
 
@@ -344,15 +296,18 @@ Use this surface when diagnosing missing recall, Qdrant outages, stale session-m
 
 ## 5. Relay Storage
 
-Memory entries live **locally** — they are not stored on Nostr relays.
+Graph replication is **off by default**. Enable `extra.memory.graph_sync.enabled` only on devices and relays you intend to use. The daemon replicates one owner's eligible `user`, `agent` and `project` memories, not a shared team graph. Eligibility requires trusted interactive origin and a pin, approval or durable classification; it excludes episodes, transient or tainted/recalled data and local denials. Unknown portable project mappings can leave records staged rather than assigning them to an arbitrary local workspace.
 
-- The JSON-FTS index is a local file (`~/.metiq/memory-index.json`)
-- Qdrant is a local (or self-hosted) vector database
-- **Session transcripts** are stored on relays (encrypted), but the
-  _memory index_ is purely local
+NIP-AE heads and the kind-78 companion log are encrypted; the agent signs and the owner can read. The relay still sees the agent, owner tag and other [wire metadata](../MEMORY_SCHEMA.md#replication-wire-schema-opt-in). Replication requires NIP-42 AUTH and NIP-70 protected-event support, uses NIP-77 where available, and otherwise reconciles history with bounded EOSE-driven pages. Separate legacy turn-document state has its own envelope and clear tags; disabling graph sync does not disable that projection.
 
-If you need memory to survive across machines, back up the index file
-or point Qdrant at a shared instance.
+### Add or remove a device
+
+- **Signer connection (no agent key copied):** on the new device use `metiq memory sync connect --bunker URI`, or use `metiq memory sync connect` and give the generated `nostrconnect://` invitation to the signer. Follow any approval URL reported by the signer. The connection is stored as a memory-only key holder; the daemon's identity does not change. If the daemon already uses the appropriate signer at bootstrap, it can enable sync with that signer without a new memory-only grant. A signer without `nip44_derive` cannot publish; heads whose address cannot be checked stay unverified and unapplied.
+- **Encrypted key copy:** only a device with a local agent key can run `metiq memory sync pair`. On the new device use `metiq memory sync pair --accept URI` with the source's invitation. Compare the six-digit code on both devices, confirm only if it matches, and enter the same passphrase on each. The invitation carries no persistent agent key; the encrypted transfer carries a passphrase-wrapped copy that the recipient stores in its secret store. Treat invitations and passphrases as secrets. `metiq memory sync devices` lists the copies this source registered, not signer sessions.
+- **Move a local key to a signer:** import the **same** agent key into a signer you operate, using that signer's own secure import procedure. Authorize the [memory operations](../reference/CONFIGURATION_GUIDE.md#memory-graph-sync-over-a-bunker-signer), connect to that signer and verify the same agent and owner and healthy replication before retiring the old key material. Installing a memory-only grant switches the key holder for memory but does not remove a daemon's bootstrap key or migrate its other workloads. To stop holding that bootstrap key, migrate those workloads to a managed bootstrap signer before removing the local key. Metiq does not import keys into a signer, rotate a key, or erase existing copies for you.
+- **Remove access:** revoke a device's NIP-46 session at the signer. On the device, `metiq memory sync disconnect` stops sync and removes any named memory-only credential; a logout attempt can be unconfirmed, and the default daemon signer is not logged out. A removed device keeps previously synced local memory. A remote signer client never held the agent key; an independently retained key copy cannot be revoked and requires agent key rotation to exclude it from a new memory space. Relays and previous readers can retain copies. NIP-09 requests and Metiq's application revocations are not physical erasure.
+
+See the [gateway contract](../protocols/gateway-v4-client-contract.md#memory-graph-and-replication) for progress events and status. The gateway device pairing flow grants gateway access and does not move a memory key.
 
 ---
 
@@ -393,31 +348,9 @@ same policy:
 
 ## 8. Architecture Summary
 
-```
-┌─────────────────────────────────────────────────┐
-│  Agent Tools                                     │
-│  memory_pin  memory_store  memory_search         │
-│  memory_pinned  memory_delete                    │
-└──────────────────┬──────────────────────────────┘
-                   │
-           ┌───────▼───────┐
-           │  memory.Store  │  (interface)
-           └───────┬───────┘
-                   │
-        ┌──────────┼──────────┐
-        ▼          ▼          ▼
-   JSON-FTS    Qdrant    HybridIndex
-   (default)   (vector)  (both)
-        │          │          │
-        ▼          ▼          ▼
-   ~/.metiq/   localhost:   JSON-FTS
-   memory-     6333        + Qdrant
-   index.json
-```
+Agent tools and operator gateway methods share a typed authority and private-memory access checks for graph reads and mutations. `memory_graph` returns one bounded response with `truncated` and per-collection omitted counts; it never issues or accepts a cursor. Narrow the root, depth, kinds or filters and call again. Gateway list, graph and evidence reads have connection-local pagination.
 
-The `memory.Store` interface is satisfied by both `*Index` (JSON-FTS) and
-`*HybridIndex`. All tool implementations accept a `Store`, so they work
-identically regardless of backend.
+The graph recall lane is on by default in prompt recall (`graph_prompt_recall: false` disables automatic use, not explicit graph queries). Retrieved text and inferred links remain untrusted context, not tool authority. Deterministic curation records reviewable contradictions without consulting a model.
 
 ---
 
@@ -428,7 +361,7 @@ identically regardless of backend.
 - Use topics (`memory_store` `topic` param) to categorise entries for easier retrieval
 - The agent can search its own memories proactively during heartbeats
 - Memory survives session resets, compaction, and daemon restarts
-- Memory does **not** survive if you delete `~/.metiq/memory-index.json`
+- Preserve the typed authority and lifecycle guards; the JSON lexical index is not a backup of the graph.
 
 ### Graph model enrichment
 
