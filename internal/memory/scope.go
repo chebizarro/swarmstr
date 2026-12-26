@@ -18,7 +18,8 @@ const (
 type ScopedContext struct {
 	Scope        state.AgentMemoryScope
 	AgentID      string
-	WorkspaceDir string
+	WorkspaceDir string // Legacy scope keywords and workspace I/O only.
+	WorkspaceID  string // Daemon-resolved identity for project graph partitions.
 	SessionID    string
 }
 

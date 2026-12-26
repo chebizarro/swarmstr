@@ -24,6 +24,13 @@ type PartitionBinding struct {
 	SessionID   string
 }
 
+// PartitionBinding constructs the graph binding from trusted scope context and
+// a resident established by the mutation admission path. The legacy workspace
+// path is deliberately not a fallback.
+func (s ScopedContext) PartitionBinding(residentPubKey string) PartitionBinding {
+	return PartitionBinding{OwnerPubKey: residentPubKey, AgentID: s.AgentID, WorkspaceID: s.WorkspaceID, SessionID: s.SessionID}
+}
+
 // Key encodes the non-team scope and its identity components. This format is
 // persisted: mg1: followed by a compact Go JSON array of strings, with the
 // scope first. Team keys must go through TeamPartitionKey.

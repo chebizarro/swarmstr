@@ -55,6 +55,7 @@ type daemonServices struct {
 	docsRepo         *state.DocsRepository
 	transcriptRepo   *state.TranscriptRepository
 	chatReceipts     *chatsubmit.Store
+	memoryWorkspaces *memory.WorkspaceIdentities
 	nostrRefResolver *refresolve.Chained
 	tasks            taskRuntimeServices
 	pubKeyHex        string
