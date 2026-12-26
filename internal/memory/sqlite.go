@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -201,10 +202,20 @@ func openSQLiteBackendWithoutRecovery(path string) (*SQLiteBackend, error) {
 		return nil, fmt.Errorf("create directory %s: %w", dir, err)
 	}
 
-	// Open database with busy timeout
-	dsn := fmt.Sprintf("file:%s?_busy_timeout=%d&_journal_mode=WAL&_synchronous=NORMAL",
-		path, sqliteBusyTimeoutMs)
-	db, err := sql.Open("sqlite", dsn)
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve sqlite path: %w", err)
+	}
+	uriPath := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(uriPath, "/") {
+		// A Windows drive letter is part of the URI path, not its host.
+		uriPath = "/" + uriPath
+	}
+	dsn := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{
+		"_pragma": {fmt.Sprintf("busy_timeout(%d)", sqliteBusyTimeoutMs), "synchronous(NORMAL)"},
+		"_txlock": {"immediate"},
+	}.Encode()}
+	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
@@ -214,7 +225,7 @@ func openSQLiteBackendWithoutRecovery(path string) (*SQLiteBackend, error) {
 		db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000`); err != nil {
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("configure sqlite pragmas: %w", err)
 	}
@@ -235,6 +246,10 @@ func openSQLiteBackendWithoutRecovery(path string) (*SQLiteBackend, error) {
 	if err := backend.ensureUnifiedSchema(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init unified schema: %w", err)
+	}
+	if err := backend.ensureGraphSchema(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init graph schema: %w", err)
 	}
 	if err := backend.initForgetSchema(); err != nil {
 		db.Close()
