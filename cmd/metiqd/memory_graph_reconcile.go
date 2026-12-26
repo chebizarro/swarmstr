@@ -25,6 +25,7 @@ type syncHistory struct {
 	info            *nostruntime.RelayInformation
 	mu              sync.Mutex
 	known           map[string]bool
+	authRejected    map[string]bool // exhausted in this live REQ generation
 	gap             bool
 	negExchanges    int
 	declined, freed bool
@@ -32,7 +33,7 @@ type syncHistory struct {
 
 func newSyncGeneration(ctx context.Context, r *memorySyncRelay, relay *relaypool.AuthenticatedRelay, info *nostruntime.RelayInformation) *syncHistory {
 	ctx, cancel := context.WithCancel(ctx)
-	return &syncHistory{ctx: ctx, cancel: cancel, r: r, relay: relay, info: info, known: make(map[string]bool)}
+	return &syncHistory{ctx: ctx, cancel: cancel, r: r, relay: relay, info: info, known: make(map[string]bool), authRejected: make(map[string]bool)}
 }
 
 type syncHistoryResult struct {
@@ -107,7 +108,7 @@ func (h *syncHistory) publish(ctx context.Context, skip map[string]bool, force, 
 		if skip[item.ID] && !(force && prev.DueAt != nil) {
 			continue
 		}
-		if tried && !prev.Accepted && prev.DueAt == nil {
+		if tried && !prev.Accepted && prev.DueAt == nil && (syncRejectionReason(prev.Reason) != "auth-required" || h.authRejected[item.ID]) {
 			out.degraded = true
 			out.reason = syncRejectionReason(prev.Reason)
 			continue
@@ -141,8 +142,12 @@ func (h *syncHistory) publish(ctx context.Context, skip map[string]bool, force, 
 			prefix, _, _ := strings.Cut(ack.Reason, ":")
 			if !p.Accepted {
 				switch {
-				case permanentSyncReason(prefix): // No retry schedule.
-				case err != nil, prefix == "rate-limited", prefix == "error", prefix == "auth-required":
+				case permanentSyncReason(prefix):
+				case prefix == "auth-required" && err == nil:
+					// Publish retried once. Keep the rejection visible but do
+					// not retry until another live REQ generation is admitted.
+					h.authRejected[item.ID] = true
+				case err != nil, prefix == "rate-limited", prefix == "error":
 					at := syncRetryTime(p.Attempts)
 					p.DueAt = &at
 					out.arm(at)
@@ -191,6 +196,11 @@ func syncRetryTime(attempts int) time.Time {
 }
 
 func syncHistoryFailure(err error) syncHistoryResult {
+	if errors.Is(err, relaypool.ErrAuthGenerationChanged) {
+		// The live subscription owns re-authentication and restarts history
+		// on the new REQ's EOSE; the retired NEG exchange must not redial.
+		return syncHistoryResult{reason: "reauthenticating", incomplete: true}
+	}
 	var c *relaypool.RelayClosedError
 	if errors.As(err, &c) {
 		stop := permanentSyncReason(c.Prefix)
@@ -390,7 +400,7 @@ func syncFitsRelay(e nostr.Event, l nostruntime.RelayLimitation) bool {
 
 func syncRejectionReason(message string) string {
 	p, _, _ := strings.Cut(message, ":")
-	if permanentSyncReason(p) || p == "event_exceeds_relay_limits" {
+	if permanentSyncReason(p) || p == "auth-required" || p == "event_exceeds_relay_limits" {
 		return p
 	}
 	return "publish_rejected"

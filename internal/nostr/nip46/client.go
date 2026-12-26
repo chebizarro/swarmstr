@@ -180,7 +180,7 @@ func AcceptNostrConnectReady(ctx context.Context, clientKey nostr.SecretKey, raw
 	}
 	subCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sub := transport.Subscribe(subCtx, token.Relays, nostr.Filter{Kinds: []nostr.Kind{Kind}, Tags: nostr.TagMap{"p": []string{token.ClientPubKey.Hex()}}, Since: nostr.Now()})
+	sub := transport.Subscribe(subCtx, token.Relays, nostr.Filter{Kinds: []nostr.Kind{Kind}, Tags: nostr.TagMap{"p": []string{token.ClientPubKey.Hex()}}, LimitZero: true})
 	for {
 		select {
 		case _, ok := <-sub.Ready:
@@ -191,9 +191,11 @@ func AcceptNostrConnectReady(ctx context.Context, clientKey nostr.SecretKey, raw
 			sub.Ready = nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case _, ok := <-sub.Closed:
+		case err, ok := <-sub.Closed:
 			if !ok {
 				sub.Closed = nil
+			} else if err != nil {
+				log.Printf("NIP-46 invitation subscription closed: %v", err)
 			}
 
 		case event, ok := <-sub.Events:
@@ -247,7 +249,10 @@ func (c *Client) replaceSubscription(relays []string) error {
 	}
 	subCtx, subCancel := context.WithCancel(c.ctx)
 	log.Printf("NIP-46 listening for signer %s replies on %v", c.remoteSigner.Hex(), relays)
-	filter := nostr.Filter{Kinds: []nostr.Kind{Kind}, Authors: []nostr.PubKey{c.remoteSigner}, Tags: nostr.TagMap{"p": []string{c.clientPub.Hex()}}, Since: nostr.Now()}
+	// NIP-46 replies are ephemeral. Reopen live and let request correlation
+	// and timestamp validation reject stale replies, not the relay's since
+	// filter (which would also drop a valid response from a slower clock).
+	filter := nostr.Filter{Kinds: []nostr.Kind{Kind}, Authors: []nostr.PubKey{c.remoteSigner}, Tags: nostr.TagMap{"p": []string{c.clientPub.Hex()}}, LimitZero: true}
 	sub := c.transport.Subscribe(subCtx, relays, filter)
 	oldCancel := c.subCancel
 	ready := make(chan struct{})

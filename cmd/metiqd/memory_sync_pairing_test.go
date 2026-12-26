@@ -485,7 +485,9 @@ func pairTestSignerReply(t *testing.T, key nostr.SecretKey, peer nostr.PubKey, r
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := nostr.Event{Kind: nip46.Kind, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", peer.Hex()}}, Content: sealed}
+	// A signer can have a slower clock than the daemon without its reply
+	// being stale. The relay applies the actual REQ's timestamp filter.
+	e := nostr.Event{Kind: nip46.Kind, CreatedAt: nostr.Now() - 30, Tags: nostr.Tags{{"p", peer.Hex()}}, Content: sealed}
 	if err := e.Sign(key); err != nil {
 		t.Fatal(err)
 	}
@@ -590,8 +592,8 @@ func TestMemoryPairingSignerReconciles(t *testing.T) {
 			if err != nil || named.Agent != agent.Public() || !named.remote() || *named.Signer != remote.Public() || named.Secret == agent || !slices.Equal(named.RPCRelays, []string{signerRelay.url}) || target.service.pairing.defaultAgent != targetKey.Public() {
 				t.Fatal("incorrect protected signer connection")
 			}
-			if b.call(methods.MethodMemorySyncPairStart, map[string]any{}).OK {
-				t.Fatal("remote signer allowed key export")
+			if denied := b.call(methods.MethodMemorySyncPairStart, map[string]any{}); denied.OK || denied.Error == nil || denied.Error.Message != errMemoryPairLocal.Error() {
+				t.Fatalf("remote signer key export did not report local-key requirement: %+v", denied)
 			}
 			result := pairDecode[methods.MemorySyncStateResult](t, b.call(methods.MethodMemorySyncDisconnect, map[string]any{}))
 			if result.State != "disconnected" || syncWait(t, ctx, logout) != named.Secret.Public() {
