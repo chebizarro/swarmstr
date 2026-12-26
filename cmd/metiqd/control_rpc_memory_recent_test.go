@@ -11,8 +11,10 @@ import (
 
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
+	"metiq/internal/gateway/sessioncoord"
 	gatewayws "metiq/internal/gateway/ws"
 	"metiq/internal/memory"
+	"metiq/internal/store/state"
 )
 
 func seedEditorRecord(t *testing.T, b *memory.HybridIndex, owner, agent, id string, updated time.Time, expires *time.Time) {
@@ -102,6 +104,83 @@ func TestMemoryRecentSnapshot(t *testing.T) {
 	}
 }
 
+func TestMemoryRecentHiddenCommitsDoNotRefuseCursor(t *testing.T) {
+	for _, backend := range []string{"sqlite", "json-fts"} {
+		t.Run(backend, func(t *testing.T) {
+			h, store, admin := memoryEditorFixture(t, backend)
+			reader := admin
+			reader.Scopes = []string{protocol.MethodScopeOperatorRead}
+			cache := newMemoryRecentCache(time.Now)
+			ctx := gatewayws.ContextWithConnectionID(context.WithValue(t.Context(), memoryRecentCacheKey{}, cache), "privacy")
+			repo := state.NewDocsRepository(newTestStore(), "memory-recent-privacy")
+			const denied = "restricted-session"
+			if _, err := repo.PutSession(ctx, denied, state.SessionDoc{Version: 1, SessionID: denied}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.PutSessionSharing(ctx, denied, state.SessionSharingDoc{SessionID: denied, OwnerSubject: "different-owner", Visibility: sessioncoord.VisibilityDraft}); err != nil {
+				t.Fatal(err)
+			}
+			h.deps.sessionCoordinator = sessioncoord.New(repo, nil)
+			now := time.Now().Truncate(time.Second)
+			seedEditorRecord(t, store, reader.PubKey, "main", "older", now.Add(-time.Hour), nil)
+			seedEditorRecord(t, store, reader.PubKey, "main", "newer", now.Add(-time.Minute), nil)
+			const args = `{"agentId":"main","order":"recent","limit":1}`
+			first, err := memoryEditorCall(ctx, h, reader, methods.MethodMemoryList, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token := first.(methods.MemoryListResult).NextCursor
+			if token == "" {
+				t.Fatal("missing recent cursor")
+			}
+			next := fmt.Sprintf(`{"agentId":"main","order":"recent","limit":1,"cursor":%q}`, token)
+			checkContinues := func(label string) {
+				t.Helper()
+				r, err := memoryEditorCall(ctx, h, reader, methods.MethodMemoryList, next)
+				if err != nil {
+					t.Fatalf("%s refused the cursor: %v", label, err)
+				}
+				page := r.(methods.MemoryListResult)
+				if len(page.Records) != 1 || page.Records[0].ID != "older" || page.NextCursor != "" {
+					t.Fatalf("%s changed the visible page: %+v", label, page)
+				}
+			}
+			seedEditorRecord(t, store, reader.PubKey, "other", "hidden-partition", now, nil)
+			checkContinues("unreadable partition")
+			partition, err := (memory.PartitionBinding{OwnerPubKey: reader.PubKey, AgentID: "main"}).Key(memory.MemoryRecordScopeAgent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor := memory.GraphActor{ID: "agent:main", AgentID: "main", PartitionKey: partition, SessionID: denied}
+			if err := store.WriteMemoryRecord(memory.WithMemoryWriteActor(ctx, actor), memory.MemoryRecord{ID: "hidden-record", Text: "restricted", UpdatedAt: now}); err != nil {
+				t.Fatal(err)
+			}
+			stored, ok, err := store.GetMemoryRecord(ctx, "hidden-record")
+			if err != nil || !ok || stored.PartitionKey != partition || stored.Source.SessionID != denied {
+				t.Fatalf("restricted record fixture: found=%v record=%+v err=%v", ok, stored, err)
+			}
+			checkContinues("unreadable record in readable partition")
+
+			pinned, err := memoryEditorCall(ctx, h, admin, methods.MethodMemoryPut, `{"agentId":"main","id":"older","text":"first line\nsecond line","pinned":true}`)
+			if err != nil || pinned.(methods.MemoryPutResult).Record.ID != "older" || !pinned.(methods.MemoryPutResult).Record.Pinned {
+				t.Fatalf("pin fixture must change the record without minting a new ID: %+v, %v", pinned, err)
+			}
+			if _, err := memoryEditorCall(ctx, h, reader, methods.MethodMemoryList, next); !errors.Is(err, errMemoryCursorStale) {
+				t.Fatalf("visible pin should refuse cursor, got %v", err)
+			}
+			first, err = memoryEditorCall(ctx, h, reader, methods.MethodMemoryList, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next = fmt.Sprintf(`{"agentId":"main","order":"recent","limit":1,"cursor":%q}`, first.(methods.MemoryListResult).NextCursor)
+			seedEditorRecord(t, store, reader.PubKey, "main", "visible-mutation", now, nil)
+			if _, err := memoryEditorCall(ctx, h, reader, methods.MethodMemoryList, next); !errors.Is(err, errMemoryCursorStale) {
+				t.Fatalf("visible mutation should refuse cursor, got %v", err)
+			}
+		})
+	}
+}
+
 func TestMemoryRecentRechecksOutgoingGrant(t *testing.T) {
 	h, b, _ := memoryEditorFixture(t, "sqlite")
 	cache := newMemoryRecentCache(time.Now)
@@ -166,6 +245,11 @@ func TestMemoryRecentTruncatesVisibleLineages(t *testing.T) {
 	snapshots := cache.byConn["large"]
 	if len(snapshots) != 1 || len(snapshots[0].entries) != 2000 || slices.ContainsFunc(snapshots[0].entries, func(e memoryRecentEntry) bool { return e.version == "record-0000" }) {
 		t.Fatalf("snapshot did not keep exactly the newest 2000 visible lineages")
+	}
+	seedEditorRecord(t, b, admin.PubKey, "main", "new-visible-tail", start.Add(-time.Minute), nil)
+	next := fmt.Sprintf(`{"agentId":"main","order":"recent","cursor":%q}`, page.NextCursor)
+	if _, err := memoryEditorCall(ctx, h, admin, methods.MethodMemoryList, next); !errors.Is(err, errMemoryCursorStale) {
+		t.Fatalf("visible mutation past the paging cap should refuse cursor, got %v", err)
 	}
 }
 

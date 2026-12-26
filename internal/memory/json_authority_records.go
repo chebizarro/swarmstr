@@ -224,7 +224,10 @@ func (g *JSONGraph) MemoryEditorPage(ctx context.Context, filter GraphRecordFilt
 	if s == nil {
 		return nil, os.ErrClosed
 	}
-	now := time.Now()
+	return s.memoryEditorPage(ctx, time.Now(), filter)
+}
+
+func (s *jsonGraphSnapshot) memoryEditorPage(ctx context.Context, now time.Time, filter GraphRecordFilter) ([]MemoryRecord, error) {
 	var results []MemoryRecord
 	// The portable store can scan its in-memory snapshot, but returns only the
 	// requested batch. Keep the ordered lineage index derived from the snapshot.
