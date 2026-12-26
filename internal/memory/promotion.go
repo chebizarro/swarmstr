@@ -761,8 +761,11 @@ func (m *PromotionManager) promoteSummarizedGroup(topic, summary string, candida
 			return nil, err
 		}
 	}
-	doc.SessionID = next.Source.SessionID
-	if _, err := insertMemoryChunkWithExecutor(tx, doc); err != nil {
+	// Project the finalized record, including aggregate taint and its
+	// normalized origin, but retain the legacy chunk type and topic label.
+	projection := next.ToDoc()
+	projection.Type, projection.Topic = doc.Type, doc.Topic
+	if _, err := insertMemoryChunkWithExecutor(tx, projection); err != nil {
 		return nil, err
 	}
 	if err := e.commit(); err != nil {
