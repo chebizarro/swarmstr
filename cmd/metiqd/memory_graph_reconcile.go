@@ -18,6 +18,8 @@ import (
 )
 
 type syncHistory struct {
+	ctx             context.Context
+	cancel          context.CancelFunc
 	r               *memorySyncRelay
 	relay           *relaypool.AuthenticatedRelay
 	info            *nostruntime.RelayInformation
@@ -26,6 +28,11 @@ type syncHistory struct {
 	gap             bool
 	negExchanges    int
 	declined, freed bool
+}
+
+func newSyncGeneration(ctx context.Context, r *memorySyncRelay, relay *relaypool.AuthenticatedRelay, info *nostruntime.RelayInformation) *syncHistory {
+	ctx, cancel := context.WithCancel(ctx)
+	return &syncHistory{ctx: ctx, cancel: cancel, r: r, relay: relay, info: info, known: make(map[string]bool)}
 }
 
 type syncHistoryResult struct {
@@ -136,7 +143,7 @@ func (h *syncHistory) publish(ctx context.Context, skip map[string]bool, force, 
 					at := syncRetryTime(p.Attempts)
 					p.DueAt = &at
 					out.arm(at)
-					if err != nil {
+					if err != nil || prefix == "auth-required" {
 						out.reconnect = true
 					}
 					if p.Reason == "" {

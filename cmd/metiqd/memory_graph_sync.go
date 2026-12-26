@@ -199,19 +199,17 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 		cancel()
 		return true
 	}
-	var stop context.CancelFunc
 	var work, backfill <-chan syncHistoryResult
 	var initial map[string]bool
 	var reconcileAgain bool
-	var generation context.Context
 	var relay *relaypool.AuthenticatedRelay
 	var history *syncHistory
 	dirty, force := false, false
 
 	halt := func() {
-		if stop != nil {
-			stop()
-			stop = nil
+		if history != nil {
+			history.cancel()
+			history = nil
 		}
 		if work != nil {
 			<-work
@@ -234,14 +232,15 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 		halt()
 		for range updates {
 		}
+		r.state(func(s *methods.MemorySyncRelayStatus) { s.Connected, s.Authenticated = false, false })
 	}()
 	startPublish := func() {
 		result := make(chan syncHistoryResult, 1)
 		work = result
 		flush, ordinary := force, dirty
 		force, dirty = false, false
-		gen, h, skip := generation, history, initial
-		go func() { result <- h.publish(gen, skip, flush, ordinary) }()
+		h, skip := history, initial
+		go func() { result <- h.publish(h.ctx, skip, flush, ordinary) }()
 	}
 	startHistory := func(events []memory.SyncStoredEvent) {
 		initial = make(map[string]bool, len(events))
@@ -250,11 +249,11 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 		}
 		result := make(chan syncHistoryResult, 1)
 		backfill = result
-		gen, h := generation, history
-		go func() { result <- h.reconcile(gen, events) }()
+		h := history
+		go func() { result <- h.reconcile(h.ctx, events) }()
 	}
 	snapshotHistory := func() {
-		events, err := w.store.SyncEvents(generation, w.codec.Space)
+		events, err := w.store.SyncEvents(history.ctx, w.codec.Space)
 		if err != nil {
 			r.state(func(s *methods.MemorySyncRelayStatus) {
 				s.Incomplete, s.Degraded, s.Reason = true, true, "store_unavailable"
@@ -275,8 +274,7 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 			case relaypool.RelayRequested:
 				halt()
 				relay = u.Relay
-				generation, stop = context.WithCancel(ctx)
-				history = &syncHistory{r: r, relay: relay, info: info, known: make(map[string]bool)}
+				history = newSyncGeneration(ctx, r, relay, info)
 				w.mu.Lock()
 				w.presence[r.url] = history
 				w.mu.Unlock()
