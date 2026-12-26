@@ -977,6 +977,8 @@ does not. The tool returns one bounded response with `truncated` and
 observed omitted counts. Narrow the root, depth, link kinds or filters to
 read again, not by sending a cursor. This does not add a Phase 9 dependency.
 
+**Memory contract gate: MG-C passed 2026-12-26 at `1bb07e34`** (bead `swarmstr-pus4r.31`). The v4 schema, `traces/memory-graph.jsonl` and the contract fixtures, `memory.sync.*` included, are frozen at that commit; W10.2, W10.3 and W10.4 build against it. Evidence: the real-daemon contract tests, the §6 fixture-relay cases and race matrix, and the [gate audit](../reviews/metiq-memory-graph-nostr-protocol-audit-gate-2026-12-26.md). A later change to this contract must be carried into these rows.
+
 | ID | Goal | Done when | Key files | Deps | Size |
 |---|---|---|---|---|---|
 | W10.1 | Memory relation model: daemon plan and epic. | A plan under `docs/plans/`, produced with its own seam mapping and design critique, meets every DD9 requirement for the memory graph. It fixes the link types, direction and provenance; whether subjects and concept tags become nodes; storage and migration in every memory backend; how agents, curation and maintenance create links; the access rules; and the gateway methods and event. Its Beads epic exists, with a contract gate this plan can depend on. | `docs/plans/metiq-memory-graph-2026-12-24.md` (written 2026-12-24; the amendments it asked of this plan were applied the same day), `internal/memory/`, `internal/memory/record.go` | none | M |
