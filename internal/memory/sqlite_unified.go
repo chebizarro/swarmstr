@@ -457,7 +457,7 @@ const memoryRecordPinSQL = `COALESCE((SELECT l.pinned FROM memory_lineages l WHE
 // forgotten head must never make any predecessor available, even to history.
 const memoryRecordForgottenHistorySQL = `(EXISTS(SELECT 1 FROM memory_graph_denials d WHERE (d.kind='lineage' AND d.id=r.lineage_id) OR (d.kind='record' AND d.id=r.id)) OR EXISTS (SELECT 1 FROM memory_lineages l JOIN memory_records head ON head.id=l.head_record_id WHERE l.id=r.lineage_id AND head.id<>r.id AND l.retired_at IS NOT NULL AND head.deleted_at IS NOT NULL))`
 
-const memoryRecordRetiredHeadSQL = `EXISTS(SELECT 1 FROM memory_lineages l WHERE l.id=r.lineage_id AND l.head_record_id=r.id AND l.partition_key=r.partition_key AND l.retired_at IS NOT NULL)`
+const memoryRecordRetiredHeadSQL = `EXISTS(SELECT 1 FROM memory_lineages l WHERE l.id=r.lineage_id AND (l.head_record_id=r.id OR l.head_record_id IS NULL) AND l.partition_key=r.partition_key AND l.retired_at IS NOT NULL)`
 
 func (b *SQLiteBackend) readMemoryRecord(ctx context.Context, q recordQueryer, id string) (MemoryRecord, bool, error) {
 	return b.readMemoryRecordWhere(ctx, q, id, "")

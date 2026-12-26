@@ -9,6 +9,7 @@ import (
 	"errors"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"fiatjaf.com/nostr"
 	cascadia "git.sharegap.net/cascadia/cascadia-go"
@@ -66,14 +67,16 @@ type SyncAssignment struct {
 	EntityID  string        `json:"entity_id,omitempty"`
 }
 type SyncLink struct {
-	Partition       SyncPartition `json:"partition"`
-	Kind            LinkKind      `json:"kind"`
-	SourceLineageID string        `json:"source_lineage_id"`
-	TargetLineageID string        `json:"target_lineage_id"`
-	Evidence        []string      `json:"evidence_version_ids"`
-	Confidence      float64       `json:"confidence"`
-	State           LinkState     `json:"state"`
-	Class           string        `json:"class"` // reviewed, explicit, structural.
+	Partition       SyncPartition    `json:"partition"`
+	Kind            LinkKind         `json:"kind"`
+	SourceLineageID string           `json:"source_lineage_id"`
+	TargetLineageID string           `json:"target_lineage_id"`
+	Evidence        []string         `json:"evidence_version_ids"`
+	Confidence      float64          `json:"confidence"`
+	State           LinkState        `json:"state"`
+	Class           string           `json:"class"` // reviewed, explicit, structural.
+	Producer        GraphSourceClass `json:"producer,omitempty"`
+	AssertionKey    string           `json:"assertion_key,omitempty"`
 }
 type SyncDecisionChange struct {
 	AssignmentID string `json:"assignment_id"`
@@ -162,7 +165,8 @@ func (a *SyncAssignment) refs(f func(string, *string) error) error {
 func (l *SyncLink) kind() string           { return "link" }
 func (l *SyncLink) binding() SyncPartition { return l.Partition }
 func (l *SyncLink) valid() bool {
-	return l.Partition.valid() && l.Kind.Valid() && l.SourceLineageID != l.TargetLineageID && syncConfidence(l.Confidence) &&
+	return l.Partition.valid() && l.Kind.Valid() && l.Kind != LinkMentions && (l.SourceLineageID != l.TargetLineageID || l.Kind == LinkSupersedes) && syncConfidence(l.Confidence) &&
+		(l.Producer == "" && l.AssertionKey == "" || l.Producer.Valid() && (l.AssertionKey == "" || (len(l.AssertionKey) <= 256 && validGraphDiskID(l.AssertionKey)))) &&
 		(l.State == LinkActive || l.State == LinkRemoved) && slices.Contains([]string{"reviewed", "explicit", "structural"}, l.Class) &&
 		len(l.Evidence) > 0
 }
@@ -320,7 +324,27 @@ func (c *MemorySyncCodec) BuildGraphLog(ctx context.Context, op SyncLogInput, lo
 	if err != nil {
 		return nostr.Event{}, err
 	}
+	if link, ok := copy.(*SyncLink); ok && link.Producer != "" {
+		link.AssertionKey = portableLinkAssertionKey(link.Producer, link.Kind, link.SourceLineageID, link.TargetLineageID, m.ObjectID, link.Evidence)
+	}
 	return c.buildLog(ctx, op, m.ObjectID, copy, now)
+}
+
+func portableLinkAssertionKey(p GraphSourceClass, kind LinkKind, src, dst, link string, evidence []string) string {
+	if kind == LinkContradicts && src > dst {
+		src, dst = dst, src
+	}
+	parts := []string{"metiq-link/v1", string(p), string(kind), src, dst}
+	if p == GraphSourceOperator || p == GraphSourceAgent {
+		parts = append(parts, link) // Explicit assertions keep independent identity.
+	}
+	if syncProducerUsesEvidence(p) {
+		ids := slices.Clone(evidence)
+		slices.Sort(ids)
+		parts = append(parts, slices.Compact(ids)...)
+	}
+	digest := sha256.Sum256(mustSyncJSON(parts))
+	return hex.EncodeToString(digest[:])
 }
 
 func (c *MemorySyncCodec) buildLog(ctx context.Context, in SyncLogInput, objectID string, body syncLogBody, now time.Time) (nostr.Event, error) {
@@ -453,7 +477,7 @@ func (c *MemorySyncCodec) DecodeLog(ctx context.Context, e nostr.Event, now time
 		return result, err
 	}
 	// Use the same recursive duplicate-field rejection as the JSON authority.
-	if err := rejectDuplicateGraphKeys(json.NewDecoder(bytes.NewBufferString(plain))); err != nil || !json.Valid([]byte(plain)) {
+	if err := rejectDuplicateGraphKeys(json.NewDecoder(bytes.NewBufferString(plain))); err != nil || !utf8.ValidString(plain) || !json.Valid([]byte(plain)) {
 		return result, errors.New("invalid memory log JSON")
 	}
 	var op SyncOperation
@@ -475,6 +499,10 @@ func (c *MemorySyncCodec) DecodeLog(ctx context.Context, e nostr.Event, now time
 		return result, err
 	}
 	switch v := b.(type) {
+	case *SyncLink:
+		if (v.Producer == "") != (v.AssertionKey == "") {
+			return result, ErrSyncIneligible
+		}
 	case *SyncVersion:
 		if v.Record.VersionID != op.ObjectID {
 			return result, ErrSyncIneligible

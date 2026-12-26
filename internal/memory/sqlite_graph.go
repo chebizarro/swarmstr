@@ -374,6 +374,10 @@ func (e *sqliteGraphExecutor) putLink(v PutGraphLink) error {
 		return err
 	}
 	if linkErr != nil {
+		blocked, err := e.syncSuppressesLocalLink(l, r)
+		if err != nil || blocked {
+			return err
+		}
 		if err := e.insert(`INSERT INTO memory_graph_links(link_id,partition_key,kind,src_lineage_id,dst_lineage_id,producer,assertion_key,head_revision_id)
    VALUES(?,?,?,?,?,?,?,?)`, l.LinkID, l.PartitionKey, l.Kind, l.SrcLineageID, l.DstLineageID, l.Producer, l.AssertionKey, l.HeadRevisionID); err != nil {
 			return err
