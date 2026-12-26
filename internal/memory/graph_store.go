@@ -76,15 +76,16 @@ type GraphRecordPage struct {
 	Truncated  bool
 }
 type GraphStatus struct {
-	Authority         string         `json:"authority"`
-	Ready             bool           `json:"ready"`
-	Reason            string         `json:"reason,omitempty"`
-	SchemaVersion     int            `json:"schema_version,omitempty"`
-	MigrationState    string         `json:"migration_state,omitempty"`
-	ProjectionLag     int            `json:"projection_lag"`
-	SyncHealth        string         `json:"sync_health,omitempty"`
-	EnrichmentInvalid map[string]int `json:"enrichment_invalid,omitempty"`
-	EnrichmentHealth  string         `json:"enrichment_health,omitempty"`
+	Authority         string                   `json:"authority"`
+	Ready             bool                     `json:"ready"`
+	Reason            string                   `json:"reason,omitempty"`
+	SchemaVersion     int                      `json:"schema_version,omitempty"`
+	MigrationState    string                   `json:"migration_state,omitempty"`
+	ProjectionLag     int                      `json:"projection_lag"`
+	SyncHealth        string                   `json:"sync_health,omitempty"`
+	EnrichmentInvalid map[string]int           `json:"enrichment_invalid,omitempty"`
+	EnrichmentHealth  string                   `json:"enrichment_health,omitempty"`
+	Curation          GraphCurationDiagnostics `json:"curation,omitempty"`
 	*MemoryGraphDiagnostics
 }
 

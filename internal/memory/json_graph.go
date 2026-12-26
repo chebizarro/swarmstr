@@ -44,6 +44,7 @@ type JSONGraph struct {
 	markdownWake       MaintenanceWakeup
 	enrichmentWake     MaintenanceWakeup
 	enrichmentEnabled  bool
+	curationWake       MaintenanceWakeup
 	durableWorkEnabled bool                       // guarded by writer
 	replace            func(string, string) error // seam for faults at the commit boundary
 	projectionIOMu     sync.Mutex                 // serializes projection upserts against hard erasure
@@ -99,6 +100,8 @@ type jsonGraphSnapshot struct {
 	recall           jsonRecallIndex
 	lineageIDs       []string
 	recentLineageIDs []string
+	curationSubjects map[curationSubject][]string
+	curationRemovals map[[3]string]bool
 	aliases          map[string][]EntityAlias
 	forgotten        map[string]bool
 	denials          map[[2]string]bool
@@ -403,6 +406,7 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot, receipts .
 	if durableChanged {
 		enqueueDurableWork(s, time.Now())
 	}
+	curationChanged := current != nil && enqueueJSONCuration(current, s)
 	if g.enrichmentEnabled && current != nil {
 		enqueueJSONEnrichment(current, s)
 	}
@@ -445,6 +449,9 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot, receipts .
 	g.current.Store(checked)
 	g.writer.afterCommit(publish)
 	g.projectionWake.Notify()
+	if curationChanged {
+		g.curationWake.Notify()
+	}
 	if g.enrichmentEnabled {
 		g.enrichmentWake.Notify()
 	}

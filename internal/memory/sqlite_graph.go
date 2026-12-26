@@ -80,6 +80,10 @@ func (b *SQLiteBackend) GraphStatus(ctx context.Context) (GraphStatus, error) {
 	if err != nil {
 		return status, err
 	}
+	status.Curation, err = sqliteCurationDiagnostics(ctx, b.db)
+	if err != nil {
+		return status, err
+	}
 	rows, err := b.db.QueryContext(ctx, `SELECT COALESCE(last_error,'invalid_output'),COUNT(*) FROM memory_graph_work
  WHERE kind='enrichment' AND json_extract(payload_json,'$.status')='invalid' GROUP BY last_error`)
 	if err != nil {

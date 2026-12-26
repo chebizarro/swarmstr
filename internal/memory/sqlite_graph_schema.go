@@ -23,6 +23,9 @@ func (b *SQLiteBackend) ensureGraphSchema(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, graphSchema); err != nil {
 		return err
 	}
+	if err := installCurationTriggers(ctx, tx); err != nil {
+		return err
+	}
 	var hasWorkspace bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('memory_graph_sync_objects') WHERE name='workspace_id')`).Scan(&hasWorkspace); err != nil {
 		return err
