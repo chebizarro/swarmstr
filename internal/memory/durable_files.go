@@ -25,6 +25,7 @@ type durableMemoryFrontmatter struct {
 	Salience          float64  `yaml:"salience,omitempty"`
 	CreatedAt         string   `yaml:"created_at"`
 	UpdatedAt         string   `yaml:"updated_at"`
+	DeletedAt         string   `yaml:"deleted_at,omitempty"`
 	Supersedes        []string `yaml:"supersedes"`
 	Tags              []string `yaml:"tags"`
 	Pinned            bool     `yaml:"pinned,omitempty"`
@@ -211,6 +212,13 @@ func ParseDurableMemoryFile(path string) (MemoryRecord, bool, error) {
 		Supersedes:      fm.Supersedes,
 		Metadata:        map[string]any{"file_path": path},
 	}
+	if fm.DeletedAt != "" {
+		deleted := parseMemoryTime(fm.DeletedAt)
+		if deleted.IsZero() {
+			return MemoryRecord{}, false, fmt.Errorf("invalid durable memory deleted_at")
+		}
+		rec.DeletedAt = &deleted
+	}
 	if rec.Confidence == 0 {
 		rec.Confidence = 0.85
 	}
@@ -262,7 +270,7 @@ func IngestDurableMemoryFiles(ctx context.Context, store Store, rootDir string) 
 			return nil
 		}
 		rec, ok, parseErr := ParseDurableMemoryFile(path)
-		if parseErr != nil || !ok {
+		if parseErr != nil || !ok || rec.DeletedAt != nil {
 			return nil
 		}
 		if existing, found, _ := GetMemoryRecord(ctx, store, rec.ID); found {
@@ -361,7 +369,7 @@ func scanDurableMemoryRecords(rootDir string) ([]MemoryRecord, error) {
 			if err != nil {
 				return nil, fmt.Errorf("parse durable memory %s: %w", path, err)
 			}
-			if ok {
+			if ok && rec.DeletedAt == nil {
 				records = append(records, rec)
 			}
 		}

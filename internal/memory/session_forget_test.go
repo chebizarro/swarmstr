@@ -16,11 +16,16 @@ type forgetRelayFixture struct {
 	inventory, deletes int
 	fail               bool
 	at                 int64
+	sessions           []string
 }
 
 func (f *forgetRelayFixture) SessionMemoryAddresses(_ context.Context, sessions []string, _ int64) ([]string, error) {
 	f.inventory++
-	if !reflect.DeepEqual(sessions, []string{"physical", "session"}) {
+	want := f.sessions
+	if want == nil {
+		want = []string{"physical", "session"}
+	}
+	if !reflect.DeepEqual(sessions, want) {
 		return nil, errors.New("unexpected session alias inventory")
 	}
 	return []string{"metiq:mem:erase", "metiq:tx:session:message"}, nil

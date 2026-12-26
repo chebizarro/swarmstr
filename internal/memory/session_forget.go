@@ -31,14 +31,16 @@ type forgetEntry struct {
 	Files          []string
 	DurableRoots   []string
 	IDs            []string
+	ErasedIDs      []string `json:",omitempty"` // Authority denials to remove from local projections, not dependency seeds.
 	Addresses      []string
 	Inventoried    bool
 	DeletionCursor int
 }
 
 type lifecycleDisk struct {
-	Forgotten map[string]forgetEntry    `json:"forgotten,omitempty"`
-	Intents   map[string]StandingIntent `json:"intents,omitempty"`
+	Forgotten      map[string]forgetEntry    `json:"forgotten,omitempty"`
+	RetiredRecords map[string]bool           `json:"retired_records,omitempty"`
+	Intents        map[string]StandingIntent `json:"intents,omitempty"`
 }
 
 func (i *Index) loadLifecycle() error {
@@ -71,8 +73,11 @@ func (i *Index) saveLifecycleLocked() error {
 }
 
 func (i *Index) blockedLocked(session, id string) bool {
+	if i.lifecycle.RetiredRecords[id] {
+		return true
+	}
 	for _, entry := range i.lifecycle.Forgotten {
-		if (session != "" && slices.Contains(entry.Aliases, session)) || (id != "" && slices.Contains(entry.IDs, id)) {
+		if (session != "" && slices.Contains(entry.Aliases, session)) || (id != "" && (slices.Contains(entry.IDs, id) || slices.Contains(entry.ErasedIDs, id))) {
 			return true
 		}
 	}
@@ -135,6 +140,23 @@ func WithSessionSourceWrite(store Store, session string, write func() error) err
 	return write()
 }
 
+// WithRecordSourceWrite also fences a late Markdown writer after a record
+// forget, even when its source session has not been erased.
+func WithRecordSourceWrite(ctx context.Context, store Store, rec MemoryRecord, write func() error) error {
+	return WithSessionSourceWrite(store, rec.Source.SessionID, func() error {
+		if authority := graphAuthority(store); authority != nil {
+			current, found, err := GetMemoryRecord(ctx, store, rec.ID)
+			if err != nil {
+				return err
+			}
+			if !found || current.DeletedAt != nil || current.SupersededBy != "" {
+				return ErrGraphNotFound
+			}
+		}
+		return write()
+	})
+}
+
 // WithSessionSourceWrite fences native transcript, notes and relay projection
 // writes against publishing the tombstone. Do not nest.
 func (i *Index) WithSessionSourceWrite(session string, write func() error) error {
@@ -172,8 +194,13 @@ type ForgetSessionRequest struct {
 
 func forgetBackend(store Store) (Backend, error) {
 	if h, ok := store.(*HybridIndex); ok {
+		if h.backend == nil {
+			if _, portable := h.authority.(*JSONGraph); portable {
+				return nil, nil
+			}
+		}
 		switch h.backend.(type) {
-		case *SQLiteBackend, *IndexBackend, *LanceDBBackend:
+		case *SQLiteBackend, *IndexBackend, *LanceDBBackend, *QdrantBackend:
 			return h.backend, nil
 		default:
 			return nil, errors.New("configured memory backend does not support coordinated forget")
@@ -232,21 +259,68 @@ func projectionIDs(ctx context.Context, b Backend, i *Index, aliases []string) (
 	return ids, nil
 }
 
-func purgeLocal(ctx context.Context, store Store, b Backend, i *Index, e forgetEntry) error {
-	switch b := b.(type) {
-	case *SQLiteBackend:
-		if err := b.purgeForgotten(ctx, e); err != nil {
-			return err
+func purgeLocal(ctx context.Context, store Store, b Backend, i *Index, entry *forgetEntry) error {
+	e := *entry
+	if err := func() error {
+		if h, ok := store.(*HybridIndex); ok {
+			h.mirrorMu.Lock()
+			defer h.mirrorMu.Unlock()
 		}
+		i.sourceMu.Lock()
+		defer i.sourceMu.Unlock()
+		if g, ok := graphAuthority(store).(*JSONGraph); ok {
+			ids, err := g.purgeForgotten(ctx, e)
+			if err != nil {
+				return err
+			}
+			e.ErasedIDs = ids
+		}
+		if sqlite, ok := b.(*SQLiteBackend); ok {
+			if err := sqlite.purgeForgotten(ctx, e); err != nil {
+				return err
+			}
+			rows, err := sqlite.db.QueryContext(ctx, `SELECT dst FROM memory_graph_erasure_edges WHERE kind='session' AND src=? ORDER BY dst`, e.SessionID)
+			if err != nil {
+				return err
+			}
+			e.ErasedIDs = nil
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					rows.Close()
+					return err
+				}
+				e.ErasedIDs = append(e.ErasedIDs, id)
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return err
+			}
+		}
+		slices.Sort(e.ErasedIDs)
+		return i.installForgetMirror(e)
+	}(); err != nil {
+		return err
+	}
+	if g, ok := graphAuthority(store).(*JSONGraph); ok {
+		g.projectionIOMu.Lock()
+		defer g.projectionIOMu.Unlock()
+	}
+	switch b := b.(type) {
 	case *LanceDBBackend:
 		ids, err := projectionIDs(ctx, b, i, e.Aliases)
 		if err != nil {
 			return err
 		}
-		if ids = append(ids, e.IDs...); len(ids) > 0 {
+		if ids = append(append(ids, e.IDs...), e.ErasedIDs...); len(ids) > 0 {
 			if err := b.store.Delete(ctx, ids); err != nil {
 				return err
 			}
+		}
+	case *QdrantBackend:
+		if err := purgeForgetProjection(ctx, b, i, append(slices.Clone(e.IDs), e.ErasedIDs...), e.Aliases); err != nil {
+			return err
 		}
 	case *IndexBackend:
 		if b.idx != i {
@@ -267,7 +341,28 @@ func purgeLocal(ctx context.Context, store Store, b Backend, i *Index, e forgetE
 			}
 		}
 	}
-	return i.Save()
+	if err := i.Save(); err != nil {
+		return err
+	}
+	*entry = e
+	return nil
+}
+
+func (i *Index) retireRecordProjection(id string) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.lifecycle.RetiredRecords == nil {
+		i.lifecycle.RetiredRecords = map[string]bool{}
+	}
+	if i.lifecycle.RetiredRecords[id] {
+		return nil
+	}
+	i.lifecycle.RetiredRecords[id] = true
+	if err := i.saveLifecycleLocked(); err != nil {
+		delete(i.lifecycle.RetiredRecords, id)
+		return err
+	}
+	return nil
 }
 
 func (i *Index) installForgetMirror(entry forgetEntry) error {
@@ -291,6 +386,19 @@ func (i *Index) installForgetMirror(entry forgetEntry) error {
 	return nil
 }
 
+func finishSessionMarkdown(ctx context.Context, store Store, e forgetEntry) error {
+	if h, ok := store.(*HybridIndex); ok {
+		ids := map[string]bool{}
+		for _, id := range e.ErasedIDs {
+			ids[id] = true
+		}
+		if err := h.finishRecordForgetWork(ctx, "", ids); err != nil {
+			return err
+		}
+	}
+	return forgetMarkdown(ctx, e)
+}
+
 // RestoreSessionTombstones runs before opening the retrieval surface or
 // importing JSON. Reapply even completed tombstones after SQLite recovery.
 func HasSessionTombstones(i *Index) bool {
@@ -308,11 +416,11 @@ func RestoreSessionTombstones(store Store) error {
 	if err != nil {
 		return err
 	}
-	for _, e := range i.lifecycle.Forgotten {
-		if err := purgeLocal(context.Background(), store, b, i, e); err != nil {
+	for _, e := range maps.Clone(i.lifecycle.Forgotten) {
+		if err := purgeLocal(context.Background(), store, b, i, &e); err != nil {
 			return err
 		}
-		if err := forgetMarkdown(context.Background(), e); err != nil {
+		if err := finishSessionMarkdown(context.Background(), store, e); err != nil {
 			return err
 		}
 	}
@@ -320,11 +428,6 @@ func RestoreSessionTombstones(store Store) error {
 }
 
 func ForgetSession(ctx context.Context, store Store, req ForgetSessionRequest, projection ForgetProjection) (ForgetReceipt, error) {
-	if _, portable := graphAuthority(store).(*JSONGraph); portable {
-		// MG2.4 owns authoritative session erasure. Do not issue a receipt
-		// for erasing only legacy projections.
-		return ForgetReceipt{}, &GraphUnavailableError{"ForgetSession"}
-	}
 	i := lifecycleIndex(store)
 	if i == nil || projection == nil {
 		return ForgetReceipt{}, errors.New("coordinated forget unavailable")
@@ -457,11 +560,11 @@ func ForgetSession(ctx context.Context, store Store, req ForgetSessionRequest, p
 		}
 		return nil
 	}
-	if err := stage("local-indexes", func() error { return purgeLocal(ctx, store, b, i, entry) }); err != nil {
+	if err := stage("local-indexes", func() error { return purgeLocal(ctx, store, b, i, &entry) }); err != nil {
 		return entry.ForgetReceipt, err
 	}
 
-	if err := stage("managed-markdown", func() error { return forgetMarkdown(ctx, entry) }); err != nil {
+	if err := stage("managed-markdown", func() error { return finishSessionMarkdown(ctx, store, entry) }); err != nil {
 		return entry.ForgetReceipt, err
 	}
 	if req.ClearRuntime != nil {

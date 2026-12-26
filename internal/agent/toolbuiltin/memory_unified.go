@@ -492,7 +492,7 @@ func MemoryForgetTool(store memory.Store) agent.ToolFunc {
 		if err != nil {
 			return "", err
 		}
-		if ok && found && rec.Source.FilePath != "" && mode != "local_only" {
+		if _, graphReady := memory.MemoryAuthorityReadiness(store); !graphReady && ok && found && rec.Source.FilePath != "" && mode != "local_only" {
 			if renameErr := os.Rename(rec.Source.FilePath, rec.Source.FilePath+".tombstone"); renameErr != nil && !os.IsNotExist(renameErr) {
 				log.Printf("memory_forget: durable markdown tombstone failed id=%s err=%v", id, renameErr)
 			} else if root := durableRootFromFile(rec.Source.FilePath); root != "" {
@@ -530,7 +530,7 @@ func writeRecordToScopedMarkdown(store memory.Store, scopeCtx memory.ScopedConte
 
 func writeGuardedMemoryMarkdown(store memory.Store, root string, rec memory.MemoryRecord) (string, error) {
 	var path string
-	err := memory.WithSessionSourceWrite(store, rec.Source.SessionID, func() error {
+	err := memory.WithRecordSourceWrite(context.Background(), store, rec, func() error {
 		var err error
 		path, err = memory.WriteDurableMemoryFile(root, rec)
 		return err

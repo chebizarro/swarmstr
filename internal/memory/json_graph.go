@@ -40,6 +40,7 @@ type JSONGraph struct {
 	current        atomic.Pointer[jsonGraphSnapshot]
 	projectionWake MaintenanceWakeup
 	replace        func(string, string) error // seam for faults at the commit boundary
+	projectionIOMu sync.Mutex                 // serializes projection upserts against hard erasure
 }
 
 var _ GraphStore = (*JSONGraph)(nil)
@@ -69,6 +70,7 @@ type jsonGraphSnapshot struct {
 	Decisions         map[string]EntityDecision     `json:"decisions"`
 	Denials           []jsonGraphDenial             `json:"denials"`
 	ForgottenSessions []string                      `json:"forgotten_sessions"`
+	ErasureEdges      []graphErasureEdge            `json:"erasure_edges,omitempty"`
 	Work              []GraphWork                   `json:"work"`
 	// Sync operations are not admitted until the sync rows land. Reserve the
 	// expected collections in v1; do not open snapshots with unsupported state.
@@ -87,6 +89,7 @@ type jsonGraphSnapshot struct {
 	aliases     map[string][]EntityAlias
 	forgotten   map[string]bool
 	denials     map[[2]string]bool
+	erasedWork  map[string]bool
 	linkKeys    map[jsonLinkKey]string
 	mentionKeys map[jsonMentionKey]string
 	workKeys    map[[2]string]int
@@ -116,9 +119,11 @@ func (s *jsonGraphSnapshot) copy() *jsonGraphSnapshot {
 	d.Assignments = maps.Clone(s.Assignments)
 	d.Decisions = maps.Clone(s.Decisions)
 	d.Denials = slices.Clone(s.Denials)
+	d.ErasureEdges = slices.Clone(s.ErasureEdges)
 	d.Work = slices.Clone(s.Work)
 	d.QuarantinedAssertions = slices.Clone(s.QuarantinedAssertions)
 	d.denials = maps.Clone(s.denials)
+	d.erasedWork = maps.Clone(s.erasedWork)
 	d.linkKeys = maps.Clone(s.linkKeys)
 	d.mentionKeys = maps.Clone(s.mentionKeys)
 	d.workKeys = maps.Clone(s.workKeys)
@@ -303,7 +308,7 @@ func (g *JSONGraph) ApplyGraphMutation(ctx context.Context, m GraphMutation, act
 	if g.lock == nil {
 		return GraphReceipt{}, &GraphUnavailableError{"read-only authority"}
 	}
-	e := jsonGraphExecutor{s: s.copy(), actor: actor}
+	e := jsonGraphExecutor{ctx: ctx, path: g.path, s: s.copy(), actor: actor}
 	if err := e.apply(change, queue); err != nil {
 		return GraphReceipt{}, err
 	}
@@ -388,6 +393,32 @@ func decodeJSONGraphValue(raw []byte, v any) error {
 		return errors.New("trailing JSON graph data")
 	}
 	return nil
+}
+
+func (g *JSONGraph) graphVisibleLinkRevision(ctx context.Context, id string) (MemoryLinkRevision, error) {
+	if err := ctx.Err(); err != nil {
+		return MemoryLinkRevision{}, err
+	}
+	s := g.current.Load()
+	if s == nil {
+		return MemoryLinkRevision{}, os.ErrClosed
+	}
+	v, ok := s.LinkRevisions[id]
+	l := s.Links[v.LinkID]
+	if !ok || s.denials[[2]string{"assertion", l.LinkID}] || s.Lineages[l.SrcLineageID].RetiredAt != nil || s.Lineages[l.DstLineageID].RetiredAt != nil {
+		return MemoryLinkRevision{}, ErrGraphNotFound
+	}
+	for _, e := range s.Evidence {
+		if e.ObjectKind != "link" || s.LinkRevisions[e.RevisionID].LinkID != l.LinkID {
+			continue
+		}
+		r, ok := s.Records[e.RecordID]
+		if !ok || !s.recordReadable(r) || r.DeletedAt != nil || s.Lineages[r.LineageID].RetiredAt != nil {
+			return MemoryLinkRevision{}, ErrGraphNotFound
+		}
+	}
+	v.Provenance.Evidence = slices.Clone(v.Provenance.Evidence)
+	return v, nil
 }
 
 func (g *JSONGraph) graphAliases(ctx context.Context, id string) ([]EntityAlias, error) {

@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"math"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -21,10 +24,78 @@ type supersessionHealth struct {
 	Repairs        int
 }
 
+// Portable compaction retires eligible heads in one snapshot. It never edits
+// an immutable revision or touches the guard collections.
+func (g *JSONGraph) CompactMemoryRecords(ctx context.Context, cfg CompactionConfig) (CompactionResult, error) {
+	g.writer.Lock()
+	defer g.writer.Unlock()
+	s := g.current.Load()
+	if s == nil {
+		return CompactionResult{}, os.ErrClosed
+	}
+	if g.lock == nil {
+		return CompactionResult{}, &GraphUnavailableError{"read-only authority"}
+	}
+	if err := ctx.Err(); err != nil {
+		return CompactionResult{}, err
+	}
+	if cfg.Now.IsZero() {
+		cfg.Now = time.Now().UTC()
+	}
+	if cfg.EpisodeTTLDays <= 0 {
+		cfg.EpisodeTTLDays = 30
+	}
+	cutoff := cfg.Now.AddDate(0, 0, -cfg.EpisodeTTLDays)
+	next := s.copy()
+	var records []MemoryRecord
+	var result CompactionResult
+	retire := func(r MemoryRecord) {
+		l := next.Lineages[r.LineageID]
+		l.RetiredAt = graphOptionalTime(&cfg.Now)
+		next.Lineages[l.ID] = l
+	}
+	for id := range s.Records {
+		if err := ctx.Err(); err != nil {
+			return CompactionResult{}, err
+		}
+		r, _ := s.readRecord(id)
+		if !s.recordReadable(r) || !s.activeRecord(r, cfg.Now) {
+			continue
+		}
+		if !cfg.SkipExpireStale && !r.Pinned && r.Type == MemoryRecordTypeEpisode && r.UpdatedAt.Before(cutoff) {
+			retire(r)
+			result.Expired++
+		} else {
+			records = append(records, r)
+		}
+	}
+	if !cfg.SkipDedupe {
+		protected := pinnedDurableSupersessionTargets(records)
+		for _, cluster := range detectDuplicateClusters(records) {
+			for _, r := range cluster.Members {
+				if r.ID == cluster.KeepID || r.Pinned || isDurableRecord(r) || protected[r.ID] {
+					continue
+				}
+				retire(r)
+				result.Deduped++
+				result.Superseded++
+			}
+		}
+	}
+	if result.Expired+result.Deduped == 0 {
+		return result, nil
+	}
+	if s.Generation == math.MaxUint64 {
+		return CompactionResult{}, errors.New("JSON graph generation exhausted")
+	}
+	next.Generation++
+	return result, g.commit(ctx, next)
+}
+
 func loadAllMemoryRecords(db *sql.DB, candidatesOnly bool) ([]MemoryRecord, error) {
 	where := ""
 	if candidatesOnly {
-		where = " WHERE NOT " + memoryRecordRetiredHeadSQL + " AND NOT " + memoryRecordQuarantineSQL
+		where = " WHERE NOT " + memoryRecordRetiredHeadSQL + " AND NOT " + memoryRecordQuarantineSQL + " AND NOT " + memoryRecordForgottenHistorySQL
 	}
 	rows, err := db.Query(memoryRecordSelectSQL("0.0") + " FROM memory_records r" + where + " ORDER BY r.updated_at DESC")
 	if err != nil {

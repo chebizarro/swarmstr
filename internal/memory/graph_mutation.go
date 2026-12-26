@@ -310,6 +310,9 @@ func prepareGraphMutation(ctx context.Context, m GraphMutation, actor *GraphActo
 	}
 	queue := make([]GraphWork, len(m.Work))
 	for i, w := range m.Work {
+		if strings.HasPrefix(graphID(w.Key), recordForgetPrefix) {
+			return nil, nil, invalidGraph("reserved lifecycle work key")
+		}
 		queue[i], err = normalizeGraphWork(w)
 		if err != nil {
 			return nil, nil, err

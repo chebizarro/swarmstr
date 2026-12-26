@@ -5,12 +5,16 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"metiq/internal/store/state"
 )
 
 var graphFixtureTime = time.Unix(1700000000, 0).UTC()
@@ -117,12 +121,315 @@ func wantGraphErr(t *testing.T, s GraphStore, change GraphChange, want error) {
 	}
 }
 
+func forgetContractStore(t *testing.T, fixture graphContractFixture) *HybridIndex {
+	t.Helper()
+	idx, err := OpenIndex(filepath.Join(t.TempDir(), "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := fixture.GraphStore.(*SQLiteBackend); ok {
+		return NewHybridIndex(idx, b)
+	}
+	h := NewHybridIndex(idx, &IndexBackend{idx: idx})
+	h.authority = fixture.GraphStore
+	return h
+}
+
+func runGraphForgetContract(t *testing.T, newStore graphContractConstructor) {
+	for _, mode := range []string{"", "local_only"} {
+		name := mode
+		if name == "" {
+			name = "default"
+		}
+		t.Run("record forget "+name, func(t *testing.T) {
+			s := newStore(t)
+			h := forgetContractStore(t, s)
+			ctx := WithMemoryWriteActor(context.Background(), graphTestActor())
+			l := graphTestLink()
+			// Forget an evidence version that is NOT an endpoint's current head.
+			l.Revision.Provenance.Evidence[0].RecordID = "R0"
+			applyGraphTest(t, s, l)
+			read := s.GraphStore.(interface {
+				graphVisibleLinkRevision(context.Context, string) (MemoryLinkRevision, error)
+			})
+			if _, err := read.graphVisibleLinkRevision(ctx, "Rev1"); err != nil {
+				t.Fatal(err)
+			}
+			// Both the current assertion and its history must become invisible.
+			latest := l
+			latest.Link.HeadRevisionID = "Rev2"
+			latest.Revision.RevisionID, latest.Revision.PreviousRevisionID = "Rev2", "Rev1"
+			latest.Revision.CreatedAt = graphFixtureTime.Add(time.Minute)
+			applyGraphTest(t, s, latest)
+			if ok, err := h.ForgetMemoryRecord(ctx, "R0", mode); err != nil || !ok {
+				t.Fatalf("historical forget: %v %v", ok, err)
+			}
+			for _, revision := range []string{"Rev1", "Rev2"} {
+				if _, err := read.graphVisibleLinkRevision(ctx, revision); !errors.Is(err, ErrGraphNotFound) {
+					t.Fatalf("visible history %s: %v", revision, err)
+				}
+			}
+			if _, err := s.head("Link"); (err == nil) != (mode == "") {
+				t.Fatalf("link storage after %q: %v", mode, err)
+			}
+			rec, found, err := s.read(ctx, "R0")
+			if err != nil || found != (mode == "") || (found && rec.DeletedAt == nil) {
+				t.Fatalf("forgotten typed row: found=%v deleted=%v err=%v", found, rec.DeletedAt, err)
+			}
+			if _, found, err := MemoryEditorAuthority(h).MemoryEditorHead(ctx, "L1"); !found || err != nil {
+				t.Fatalf("older forget hid current head: %v %v", found, err)
+			}
+			if ok, err := h.ForgetMemoryRecord(ctx, "R1", mode); err != nil || !ok {
+				t.Fatalf("head forget: %v %v", ok, err)
+			}
+			if _, err := h.CompactMemoryRecords(ctx, CompactionConfig{Now: graphFixtureTime.Add(2 * time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+			if _, found, err := MemoryEditorAuthority(h).MemoryEditorHead(ctx, "L1"); found || err != nil {
+				t.Fatalf("forgotten lineage: %v %v", found, err)
+			}
+			if mode == "local_only" {
+				// A different session/partition cannot reuse the denied ID.
+				other := graphTestActor()
+				other.PartitionKey = `mg1:["local","other"]`
+				if err := s.write(WithMemoryWriteActor(ctx, other), MemoryRecord{ID: "R0", Text: "replay"}); !errors.Is(err, ErrSessionForgotten) {
+					t.Fatalf("compaction cleared record denial: %v", err)
+				}
+			}
+		})
+	}
+	t.Run("forgotten head hides intact predecessor", func(t *testing.T) {
+		for _, mode := range []string{"soft_delete", "local_only"} {
+			t.Run(mode, func(t *testing.T) {
+				s := newStore(t)
+				h := forgetContractStore(t, s)
+				ctx := WithMemoryWriteActor(context.Background(), graphTestActor())
+				if ok, err := h.ForgetMemoryRecord(ctx, "R1", mode); !ok || err != nil {
+					t.Fatalf("forget head: %v %v", ok, err)
+				}
+				if _, err := h.CompactMemoryRecords(ctx, CompactionConfig{Now: graphFixtureTime.Add(2 * time.Hour)}); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok, err := s.read(ctx, "R0"); ok || err != nil {
+					t.Fatalf("intact predecessor exposed: %v %v", ok, err)
+				}
+				if _, ok, err := MemoryEditorAuthority(h).MemoryEditorHead(ctx, "L1"); ok || err != nil {
+					t.Fatalf("forgotten head exposed: %v %v", ok, err)
+				}
+			})
+		}
+	})
+	t.Run("record Markdown cleanup retries after commit", func(t *testing.T) {
+		s := newStore(t)
+		h := forgetContractStore(t, s)
+		ctx := WithMemoryWriteActor(context.Background(), graphTestActor())
+		root := resolvedWorkspaceRoot(t.TempDir())
+		r := MemoryRecord{ID: "Durable", Text: "protected note", Scope: MemoryRecordScopeLocal, OriginClass: MemoryOriginOwner, SessionKind: MemorySessionInteractive}
+		// The portable writer accepts the same trusted file provenance as SQLite.
+		path, err := WriteDurableMemoryFile(root, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Source = MemorySource{Kind: MemorySourceKindFile, FilePath: path}
+		if err := h.WriteMemoryRecord(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		backup := path + ".fixture"
+		if err := os.Rename(path, backup); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(backup, path); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := h.ForgetMemoryRecord(ctx, r.ID, "soft_delete"); !ok || err == nil {
+			t.Fatalf("expected committed soft delete and pending cleanup: %v %v", ok, err)
+		}
+		if got, ok, err := s.read(ctx, r.ID); !ok || err != nil || got.DeletedAt == nil {
+			t.Fatalf("lost authority intent: %v %v", ok, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		path = filepath.Join(filepath.Dir(path), "moved-topic.md")
+		if err := os.Rename(backup, path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.ForgetMemoryRecord(ctx, r.ID, "soft_delete"); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, err := ParseDurableMemoryFile(path); !ok || err != nil || got.DeletedAt == nil {
+			t.Fatalf("missing durable deleted_at: %v %v", ok, err)
+		}
+		if ok, err := h.ForgetMemoryRecord(ctx, r.ID, "local_only"); !ok || err != nil {
+			t.Fatalf("hard cleanup: %v %v", ok, err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("hard-forgotten Markdown survived: %v", err)
+		}
+		reopened, err := OpenIndex(h.Index.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reopened.Add(state.MemoryDoc{MemoryID: r.ID, Text: r.Text}); err != nil {
+			t.Fatal(err)
+		}
+		if !reopened.blocked("", r.ID) || slices.Contains(reopened.projectionIDs(), r.ID) {
+			t.Fatal("reopened lexical guard accepted replay")
+		}
+	})
+	t.Run("session erasure follows evidence purged by local-only", func(t *testing.T) {
+		s := newStore(t)
+		h := forgetContractStore(t, s)
+		ctx := WithMemoryWriteActor(context.Background(), graphTestActor())
+		if err := s.write(ctx, MemoryRecord{ID: "Tracked", Text: "trusted source"}); err != nil {
+			t.Fatal(err)
+		}
+		r, ok, err := s.read(ctx, "Tracked")
+		if err != nil || !ok {
+			t.Fatalf("trusted source: %v %v", ok, err)
+		}
+		link := graphTestLink()
+		link.Link.Kind, link.Link.DstLineageID = LinkDerivedFrom, r.LineageID
+		link.Revision.Provenance.Evidence = []GraphEvidence{{"R1", EvidenceSource}, {"Tracked", EvidenceTarget}}
+		applyGraphTest(t, s, link)
+		// Simulate a crash after the hard-forget commit but before projection acknowledgement.
+		applyGraphTest(t, s, ForgetGraphRecord{RecordID: "Tracked", Mode: "local_only"})
+		if _, err := s.head("Link"); err == nil {
+			t.Fatal("local only retained the link payload")
+		}
+		if _, ok, err := s.read(ctx, "R1"); !ok || err != nil {
+			t.Fatalf("local-only erased derivative prematurely: %v %v", ok, err)
+		}
+		if _, err := ForgetSession(ctx, h, ForgetSessionRequest{AgentID: "main", Owner: "owner", SessionID: "GraphFixture"}, &forgetRelayFixture{sessions: []string{"GraphFixture"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := s.read(ctx, "R1"); ok || err != nil {
+			t.Fatalf("session erasure missed prior hard-forgotten source's derivative: %v %v", ok, err)
+		}
+		pending := s.GraphStore.(interface {
+			graphDueWork(context.Context, GraphWorkKind, time.Time, int) ([]GraphWork, error)
+		})
+		if jobs, err := pending.graphDueWork(ctx, GraphWorkMarkdown, time.Now(), 10); err != nil || len(jobs) != 0 {
+			t.Fatalf("unfinished record cleanup after completed session erasure: %+v %v", jobs, err)
+		}
+	})
+	t.Run("session erasure cleans dependencies and projections", func(t *testing.T) {
+		ctx := context.Background()
+		s := newStore(t)
+		h := forgetContractStore(t, s)
+		p := graphTestProvenance()
+		entity := MemoryEntity{ID: "E", PartitionKey: graphFixturePartition, Kind: EntityTool, CreatedAt: graphFixtureTime, Provenance: p}
+		applyGraphTest(t, s, PutGraphMentions{Entity: &entity,
+			Mentions: []MemoryMention{
+				{ID: "M1", RecordID: "R1", Kind: EntityTool, Label: "Éditeur", ByteEnd: len("Éditeur"), Confidence: 1, Provenance: p},
+				{ID: "M2", RecordID: "R2", Kind: EntityTool, Label: "Editeur", ByteEnd: len("Editeur"), Confidence: 1, Provenance: p},
+			}, Assignments: []MentionAssignment{
+				{RevisionID: "A1", MentionID: "M1", EntityID: "E", CreatedAt: graphFixtureTime, Provenance: p},
+				{RevisionID: "A2", MentionID: "M2", EntityID: "E", CreatedAt: graphFixtureTime, Provenance: p},
+			},
+		})
+		link := graphTestLink()
+		work := graphTestWork("opaque-job")
+		work.Payload = []byte(`{"nested":[{"record":"R1"}]}`)
+		applyGraphTest(t, s, link, work)
+		derived := graphTestLink()
+		derived.Link.LinkID, derived.Link.AssertionKey, derived.Link.Kind = "Derivative", "Derivative", LinkDerivedFrom
+		derived.Link.SrcLineageID, derived.Link.DstLineageID = "L3", "L1"
+		derived.Revision.LinkID, derived.Revision.RevisionID = "Derivative", "Derivation"
+		derived.Revision.Provenance.Evidence = []GraphEvidence{{"R3", EvidenceSource}, {"R1", EvidenceTarget}}
+		applyGraphTest(t, s, derived)
+		for _, doc := range []state.MemoryDoc{{MemoryID: "R1", SessionID: "GraphFixture", Text: "erasurefixture"}, {MemoryID: "R3", SessionID: "other", Text: "erasurefixture"}, {MemoryID: "R2", SessionID: "other", Text: "survivorfixture"}} {
+			if err := h.Index.Add(doc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		workspace := resolvedWorkspaceRoot(t.TempDir())
+		topic, err := WriteDurableMemoryFile(filepath.Join(workspace, projectAgentMemoryDirName, "main"), MemoryRecord{
+			ID: "R3", Text: "erasurefixture", Scope: MemoryRecordScopeProject, OriginClass: MemoryOriginOwner, SessionKind: MemorySessionInteractive,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := ForgetSession(ctx, h, ForgetSessionRequest{AgentID: "main", Owner: "owner", SessionID: "physical", Aliases: []string{"GraphFixture"}, Workspaces: []string{workspace}}, &forgetRelayFixture{sessions: []string{"GraphFixture", "physical"}})
+		if err != nil || receipt.CompletedAt == 0 {
+			t.Fatalf("erasure receipt: %+v %v", receipt, err)
+		}
+		if _, err := os.Stat(topic); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("derived Markdown survived: %v", err)
+		}
+		for _, id := range []string{"R0", "R1", "R3"} {
+			if _, found, err := s.read(ctx, id); found || err != nil {
+				t.Fatalf("erased version %s: %v %v", id, found, err)
+			}
+		}
+		for _, id := range []string{"Link", "Derivative"} {
+			if _, err := s.head(id); err == nil {
+				t.Fatalf("erased link %s survived", id)
+			}
+		}
+		if _, err := s.assignment("M1"); err == nil {
+			t.Fatal("erased mention assignment survived")
+		}
+		if aliases, err := s.aliases("E"); err != nil || len(aliases) != 1 || aliases[0].MentionID != "M2" {
+			t.Fatalf("aliases=%+v, %v", aliases, err)
+		}
+		if work, err := s.work(); err != nil || len(work) != 0 {
+			t.Fatalf("dependent work survived: %+v %v", work, err)
+		}
+		if _, err := s.ApplyGraphMutation(ctx, GraphMutation{Work: []GraphWork{graphTestWork("A1")}}, graphTestActor()); !errors.Is(err, ErrGraphNotFound) {
+			t.Fatalf("erased revision accepted delayed work: %v", err)
+		}
+		if status, err := s.GraphStatus(ctx); err != nil || status.MemoryGraphDiagnostics.Consistency.MissingVersions != 0 {
+			t.Fatalf("dangling evidence: %+v %v", status, err)
+		}
+		if _, err := h.CompactMemoryRecords(ctx, CompactionConfig{Now: graphFixtureTime.Add(2 * time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.write(WithMemoryWriteActor(ctx, graphTestActor()), MemoryRecord{ID: "NeverSeen", Text: "new replay"}); !errors.Is(err, ErrSessionForgotten) {
+			t.Fatalf("session guard lost: %v", err)
+		}
+		// Exercise MG2.3's actual startup backfill and work consumer, then
+		// reopen the lexical projection it wrote to disk.
+		now := time.Now().Add(time.Hour)
+		switch authority := s.GraphStore.(type) {
+		case *SQLiteBackend:
+			if err := authority.RebuildFTSIndex(); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.seedSQLiteProjectionWork(ctx, authority); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.drainSQLiteProjectionWork(ctx, authority, now); err != nil {
+				t.Fatal(err)
+			}
+		case *JSONGraph:
+			if err := h.seedProjectionWork(ctx, authority); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.drainProjectionWork(ctx, authority, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rebuilt, err := OpenIndex(h.Index.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hits := rebuilt.Search("erasurefixture", 10); len(hits) != 0 {
+			t.Fatalf("rebuilt forgotten projection: %+v", hits)
+		}
+		if hits := rebuilt.Search("Editeur", 10); len(hits) != 1 || hits[0].MemoryID != "R2" {
+			t.Fatalf("surviving projection: %+v", hits)
+		}
+	})
+}
+
 func TestSQLiteGraphStoreContract(t *testing.T) {
 	runGraphStoreContract(t, func(t *testing.T) graphContractFixture { f, _ := sqliteGraphFixture(t); return f })
 }
 
 func runGraphStoreContract(t *testing.T, newStore graphContractConstructor) {
 	t.Helper()
+	runGraphForgetContract(t, newStore)
 	t.Run("trusted record creation, immutable revisions and pin", func(t *testing.T) {
 		s := newStore(t)
 		ctx := context.Background()

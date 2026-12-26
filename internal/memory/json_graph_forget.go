@@ -1,29 +1,200 @@
 package memory
 
-import "slices"
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
 
-// Implement the existing phase-1 local_only record mutation, not session
-// erasure or external cleanup. A removal drops affected evidence payloads and
-// fences replay; it never advances a retired lineage to an older version.
-func (e *jsonGraphExecutor) purgeRecord(r MemoryRecord) {
-	s := e.s
-	deny := func(kind, id string) {
-		key := [2]string{kind, id}
-		if !s.denials[key] {
-			s.denials[key] = true
-			s.Denials = append(s.Denials, jsonGraphDenial{kind, id, graphTime(e.actor.Now)})
+// Opaque edges keep erasure transitive after local_only removes the source
+// row and assertion payload. They are never graph facts or sync payloads.
+type graphErasureEdge struct {
+	Kind string `json:"kind"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+func (s *jsonGraphSnapshot) rememberErasureEdges(edges map[graphErasureEdge]bool) {
+	for _, old := range s.ErasureEdges {
+		delete(edges, old)
+	}
+	fresh := make([]graphErasureEdge, 0, len(edges))
+	for edge := range edges {
+		if edge.From != "" && edge.To != "" {
+			fresh = append(fresh, edge)
 		}
 	}
-	deny("record", r.ID)
-	l := s.Lineages[r.LineageID]
-	if l.HeadRecordID == r.ID {
-		deny("lineage", l.ID)
-		l.HeadRecordID = ""
-		s.Lineages[l.ID] = l
+	slices.SortFunc(fresh, func(a, b graphErasureEdge) int {
+		if n := strings.Compare(a.Kind, b.Kind); n != 0 {
+			return n
+		}
+		if n := strings.Compare(a.From, b.From); n != 0 {
+			return n
+		}
+		return strings.Compare(a.To, b.To)
+	})
+	s.ErasureEdges = append(s.ErasureEdges, fresh...)
+}
+
+// Session guards and the dependency purge are committed as one snapshot.
+func (g *JSONGraph) purgeForgotten(ctx context.Context, entry forgetEntry) ([]string, error) {
+	g.writer.Lock()
+	defer g.writer.Unlock()
+	s := g.current.Load()
+	if s == nil {
+		return nil, os.ErrClosed
 	}
-	delete(s.Records, r.ID)
+	if g.lock == nil {
+		return nil, &GraphUnavailableError{"read-only authority"}
+	}
+	next := s.copy()
+	ids := map[string]bool{}
+	sessions := map[string]bool{}
+	for _, id := range entry.IDs {
+		if id != "" {
+			ids[id] = true
+		}
+	}
+	for _, alias := range entry.Aliases {
+		if alias == "" {
+			continue
+		}
+		sessions[alias] = true
+		if !s.forgotten[alias] {
+			next.ForgottenSessions = append(next.ForgottenSessions, alias)
+		}
+	}
+	for id, r := range s.Records {
+		if sessions[r.Source.SessionID] {
+			ids[id] = true
+		}
+	}
+	// Follow trusted evidence, including revisions of a derived record. The
+	// graph evidence is collected before deleting any of its payloads.
+	for {
+		count := len(ids)
+		for _, edge := range s.ErasureEdges {
+			if (edge.Kind == "session" && sessions[edge.From]) || (edge.Kind == "record" && ids[edge.From]) {
+				ids[edge.To] = true
+			}
+		}
+		lineages := map[string]bool{}
+		for id := range ids {
+			if r, ok := s.Records[id]; ok {
+				lineages[r.LineageID] = true
+			}
+		}
+		for id, r := range s.Records {
+			if lineages[r.LineageID] {
+				ids[id] = true
+			}
+		}
+		derived := map[string]bool{}
+		for _, row := range s.Evidence {
+			if row.ObjectKind == "link" && ids[row.RecordID] && row.Role != EvidenceSource && s.Links[s.LinkRevisions[row.RevisionID].LinkID].Kind == LinkDerivedFrom {
+				derived[row.RevisionID] = true
+			}
+		}
+		for _, row := range s.Evidence {
+			if row.ObjectKind == "link" && row.Role == EvidenceSource && derived[row.RevisionID] {
+				ids[row.RecordID] = true
+			}
+		}
+		if count == len(ids) {
+			break
+		}
+	}
+	e := jsonGraphExecutor{s: next, actor: GraphActor{Now: time.Now().UTC()}}
+	e.purgeRecords(ids, sessions)
+	members := map[graphErasureEdge]bool{}
+	var denied []string
+	for id := range ids {
+		members[graphErasureEdge{"session", entry.SessionID, id}] = true
+		denied = append(denied, id)
+	}
+	next.rememberErasureEdges(members)
+	if s.Generation == math.MaxUint64 {
+		return nil, errors.New("JSON graph generation exhausted")
+	}
+	next.Generation++
+	if err := g.commit(ctx, next); err != nil {
+		return nil, err
+	}
+	return denied, nil
+}
+
+// Work has a bounded JSON payload. Match exact identifiers, not substrings
+// of arbitrary text, and do not retain a job for an erased revision.
+func workReferences(w GraphWork, blocked func(string) bool) bool {
+	if blocked(w.Key) || (isMemoryProjectionWork(w) && blocked(projectionWorkID(w.Key))) {
+		return true
+	}
+	var body any
+	if json.Unmarshal(w.Payload, &body) != nil {
+		return false
+	}
+	var contains func(any) bool
+	contains = func(v any) bool {
+		switch x := v.(type) {
+		case string:
+			return blocked(x)
+		case []any:
+			return slices.ContainsFunc(x, contains)
+		case map[string]any:
+			for k, v := range x {
+				if blocked(k) || contains(v) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return contains(body)
+}
+
+// A hard forget drops affected payloads and never promotes an older version.
+func (e *jsonGraphExecutor) deny(kind, id string) {
+	key := [2]string{kind, id}
+	if !e.s.denials[key] {
+		e.s.denials[key] = true
+		e.s.Denials = append(e.s.Denials, jsonGraphDenial{kind, id, graphTime(e.actor.Now)})
+	}
+}
+
+func (e *jsonGraphExecutor) purgeRecords(ids, sessions map[string]bool) {
+	s := e.s
+	if len(sessions) == 0 {
+		s.rememberLocalErasureEdges(ids)
+	}
+	links := map[string]bool{}
+	keys := map[string]bool{}
+	for id := range sessions {
+		keys[id] = true
+	}
+	for id := range ids {
+		keys[id] = true
+		e.deny("record", id)
+		r, found := s.Records[id]
+		if found {
+			l := s.Lineages[r.LineageID]
+			if l.HeadRecordID == id {
+				e.deny("lineage", l.ID)
+				keys[l.ID] = true
+				l.HeadRecordID = ""
+				l.RetiredAt = graphOptionalTime(&e.actor.Now)
+				l.Pinned, l.PinnedAt, l.PinnedBy = false, nil, ""
+				s.Lineages[l.ID] = l
+			}
+			delete(s.Records, id)
+		}
+	}
 	for id, v := range s.Records {
-		if v.SupersededBy == r.ID {
+		if ids[v.SupersededBy] {
 			v.SupersededBy = ""
 			// A former version must not regain visibility if its lineage has no head.
 			if s.Lineages[v.LineageID].HeadRecordID != v.ID {
@@ -31,16 +202,17 @@ func (e *jsonGraphExecutor) purgeRecord(r MemoryRecord) {
 				v.DeletedAt = &t
 			}
 		}
-		v.Supersedes = slices.DeleteFunc(slices.Clone(v.Supersedes), func(id string) bool { return id == r.ID })
+		v.Supersedes = slices.DeleteFunc(slices.Clone(v.Supersedes), func(id string) bool { return ids[id] })
 		s.Records[id] = v
 	}
 	for _, row := range s.Evidence {
-		if row.RecordID != r.ID {
+		if !ids[row.RecordID] {
 			continue
 		}
+		keys[row.RevisionID] = true
 		switch row.ObjectKind {
 		case "link":
-			deny("assertion", s.LinkRevisions[row.RevisionID].LinkID)
+			links[s.LinkRevisions[row.RevisionID].LinkID] = true
 		case "mention":
 			delete(s.Mentions, row.RevisionID)
 		case "assignment":
@@ -53,7 +225,21 @@ func (e *jsonGraphExecutor) purgeRecord(r MemoryRecord) {
 	}
 	for id, a := range s.Assignments {
 		if (a.EntityID != "" && s.Entities[a.EntityID].ID == "") || s.Mentions[a.MentionID].ID == "" {
+			keys[id] = true
 			delete(s.Assignments, id)
+		}
+	}
+	for {
+		pruned := false
+		for id, a := range s.Assignments {
+			if a.PreviousRevisionID != "" && s.Assignments[a.PreviousRevisionID].RevisionID == "" {
+				keys[id] = true
+				delete(s.Assignments, id)
+				pruned = true
+			}
+		}
+		if !pruned {
+			break
 		}
 	}
 	for id, m := range s.Mentions {
@@ -67,16 +253,20 @@ func (e *jsonGraphExecutor) purgeRecord(r MemoryRecord) {
 			return s.Assignments[c.After.RevisionID].RevisionID == "" ||
 				(c.Before.RevisionID != "" && s.Assignments[c.Before.RevisionID].RevisionID == "")
 		}) {
+			keys[id] = true
 			delete(s.Decisions, id)
 		}
 	}
-	for id := range s.Links {
-		if s.denials[[2]string{"assertion", id}] {
+	for id, l := range s.Links {
+		if links[id] || s.denials[[2]string{"lineage", l.SrcLineageID}] || s.denials[[2]string{"lineage", l.DstLineageID}] {
+			e.deny("assertion", id)
+			keys[id] = true
 			delete(s.Links, id)
 		}
 	}
 	for id, v := range s.LinkRevisions {
 		if s.Links[v.LinkID].LinkID == "" {
+			keys[id] = true
 			delete(s.LinkRevisions, id)
 		}
 	}
@@ -95,10 +285,69 @@ func (e *jsonGraphExecutor) purgeRecord(r MemoryRecord) {
 		}
 		return true
 	})
-	s.QuarantinedAssertions = slices.DeleteFunc(s.QuarantinedAssertions, func(a jsonQuarantinedAssertion) bool { return a.Src == r.ID || a.Dst == r.ID })
-	s.LegacyConflicts = slices.DeleteFunc(slices.Clone(s.LegacyConflicts), func(c JSONLegacyConflict) bool { return c.RecordID == r.ID })
+	s.QuarantinedAssertions = slices.DeleteFunc(s.QuarantinedAssertions, func(a jsonQuarantinedAssertion) bool {
+		return ids[a.Src] || ids[a.Dst] || slices.ContainsFunc(a.Evidence, func(ev GraphEvidence) bool { return ids[ev.RecordID] })
+	})
+	s.LegacyConflicts = slices.DeleteFunc(slices.Clone(s.LegacyConflicts), func(c JSONLegacyConflict) bool { return ids[c.RecordID] })
+	for id, l := range s.Lineages {
+		if l.HeadRecordID == "" && s.denials[[2]string{"lineage", id}] {
+			retained := false
+			for _, rec := range s.Records {
+				if rec.LineageID == id {
+					retained = true
+					break
+				}
+			}
+			if !retained {
+				delete(s.Lineages, id)
+			}
+		}
+	}
+	workDenials := map[graphErasureEdge]bool{}
+	for id := range keys {
+		workDenials[graphErasureEdge{"work", id, id}] = true
+		s.erasedWork[id] = true
+	}
+	s.rememberErasureEdges(workDenials)
+	s.dropErasedWork(keys)
+}
+
+func (s *jsonGraphSnapshot) rememberLocalErasureEdges(ids map[string]bool) {
+	edges := map[graphErasureEdge]bool{}
+	for id := range ids {
+		if r, ok := s.Records[id]; ok {
+			edges[graphErasureEdge{"session", r.Source.SessionID, id}] = true
+			for _, sibling := range s.Records {
+				if sibling.LineageID == r.LineageID && sibling.ID != id {
+					edges[graphErasureEdge{"record", id, sibling.ID}] = true
+					edges[graphErasureEdge{"record", sibling.ID, id}] = true
+				}
+			}
+		}
+	}
+	// Keep both incoming and outgoing dependencies across an erased version.
+	sources := map[string][]string{}
+	for _, row := range s.Evidence {
+		if row.ObjectKind == "link" && row.Role == EvidenceSource && s.Links[s.LinkRevisions[row.RevisionID].LinkID].Kind == LinkDerivedFrom {
+			sources[row.RevisionID] = append(sources[row.RevisionID], row.RecordID)
+		}
+	}
+	for _, row := range s.Evidence {
+		if row.ObjectKind != "link" || row.Role == EvidenceSource {
+			continue
+		}
+		for _, to := range sources[row.RevisionID] {
+			if ids[row.RecordID] || ids[to] {
+				edges[graphErasureEdge{"record", row.RecordID, to}] = true
+			}
+		}
+	}
+	s.rememberErasureEdges(edges)
+}
+
+func (s *jsonGraphSnapshot) dropErasedWork(keys map[string]bool) {
 	s.Work = slices.DeleteFunc(s.Work, func(w GraphWork) bool {
-		return s.denials[[2]string{"record", w.Key}] || s.denials[[2]string{"lineage", w.Key}] || s.denials[[2]string{"assertion", w.Key}]
+		return !(w.Kind == GraphWorkMarkdown && strings.HasPrefix(w.Key, recordForgetPrefix)) && workReferences(w, func(id string) bool { return keys[id] })
 	})
 	// putWork can run in this same mutation; indices must refer to the new slice.
 	clear(s.workKeys)

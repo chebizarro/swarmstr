@@ -417,6 +417,13 @@ func (e *sqliteGraphExecutor) forgetRecord(id, mode string) error {
 		if err := e.exec(`DELETE FROM chunks WHERE id=?`, id); err != nil {
 			return err
 		}
+		if err := e.exec(`DELETE FROM memory_graph_work WHERE work_key=? OR EXISTS (SELECT 1 FROM json_tree(payload_json) WHERE atom=? OR key=?)`, id, id, id); err != nil {
+			return err
+		}
+	}
+	w := recordForgetWork(e.ctx, e.backend.path, r, mode, e.actor.Now)
+	if err := e.exec(`INSERT INTO memory_graph_work(kind,work_key,payload_json,due_at) VALUES(?,?,?,?) ON CONFLICT(kind,work_key) DO UPDATE SET payload_json=excluded.payload_json, due_at=excluded.due_at`, w.Kind, w.Key, string(w.Payload), w.DueAt.UnixMilli()); err != nil {
+		return err
 	}
 	if err := bumpMemoryWriteCounters(e.tx, 1); err != nil {
 		return err
@@ -426,26 +433,24 @@ func (e *sqliteGraphExecutor) forgetRecord(id, mode string) error {
 }
 
 func (e *sqliteGraphExecutor) purgeGraphRecord(r MemoryRecord) error {
+	// Retain no assertion data, only identity edges for later session erasure.
+	if err := e.exec(`INSERT OR IGNORE INTO memory_graph_erasure_edges
+	SELECT 'session',source_session_id,id FROM memory_records WHERE id=?1 AND source_session_id<>''
+	UNION SELECT 'session',session_id,record_id FROM memory_sources WHERE record_id=?1 AND session_id<>''
+	UNION SELECT 'session',session_id,id FROM chunks WHERE id=?1 AND session_id<>''
+	UNION SELECT 'record',?1,id FROM memory_records WHERE lineage_id=?2 AND id<>?1
+	UNION SELECT 'record',id,?1 FROM memory_records WHERE lineage_id=?2 AND id<>?1
+	UNION SELECT 'record',dep.record_id,derived.record_id FROM memory_graph_links l
+	JOIN memory_graph_link_revisions v ON v.link_id=l.link_id
+	JOIN memory_graph_evidence dep ON dep.object_kind='link' AND dep.revision_id=v.revision_id AND dep.role IN ('target','support')
+	JOIN memory_graph_evidence derived ON derived.object_kind='link' AND derived.revision_id=v.revision_id AND derived.role='source'
+	WHERE l.kind='derived_from' AND (dep.record_id=?1 OR derived.record_id=?1 OR EXISTS(SELECT 1 FROM memory_lineages head WHERE head.id=?2 AND head.head_record_id=?1 AND (head.id=l.src_lineage_id OR head.id=l.dst_lineage_id)))
+	UNION SELECT 'record',t.memory_id,c.id FROM recall_tracking t JOIN chunks c ON c.id=t.promoted_to AND c.source='promotion'
+	WHERE t.memory_id=?1 OR c.id=?1`, r.ID, r.LineageID); err != nil {
+		return err
+	}
 	if err := e.exec(`INSERT OR IGNORE INTO forgotten_records(id) VALUES(?)`, r.ID); err != nil {
 		return err
 	}
-	if err := purgeDeniedGraphDependencies(e.ctx, e.tx, e.actor.Now); err != nil {
-		return err
-	}
-	for _, stmt := range []string{
-		`DELETE FROM embedding_cache WHERE hash=(SELECT hash FROM memory_records WHERE id=?)`,
-		`DELETE FROM chunks WHERE id=?`,
-		`DELETE FROM memory_sources WHERE record_id=?`,
-		`DELETE FROM memory_embeddings WHERE record_id=?`,
-		`DELETE FROM memory_events_outbox WHERE record_id=?`,
-		`DELETE FROM memory_nostr_provenance WHERE record_id=?`,
-		`DELETE FROM recall_tracking WHERE memory_id=?`,
-		`DELETE FROM reindex_status WHERE record_id=?`,
-		`DELETE FROM memory_records WHERE id=?`,
-	} {
-		if err := e.exec(stmt, r.ID); err != nil {
-			return err
-		}
-	}
-	return nil
+	return purgeSQLiteForgottenRows(e.ctx, e.tx, e.actor.Now)
 }

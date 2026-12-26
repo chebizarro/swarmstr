@@ -213,6 +213,10 @@ func retryProjection(w GraphWork, now time.Time) GraphWork {
 }
 
 func (h *HybridIndex) applyProjectionWork(ctx context.Context, g *JSONGraph, w GraphWork) error {
+	// An upsert admitted before forget must finish before the corresponding
+	// projection deletion can be acknowledged.
+	g.projectionIOMu.Lock()
+	defer g.projectionIOMu.Unlock()
 	q, remote := h.backend.(*QdrantBackend)
 	if w.Key == projectionLegacyQdrant {
 		if !remote {

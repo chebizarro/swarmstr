@@ -500,6 +500,8 @@ Constraints:
 - Entity labels are recomputed from survivors.
 - Persist the forget intent before external cleanup. Do not report erasure as complete until mandatory projections are clean.
 - Compaction may retire, dedupe and repair derived indexes. It never clears an authoritative denial, rewrites history or resurrects a predecessor.
+- MG2.4 covers local lifecycle and preserves the legacy session relay cleanup. Published graph-object revocation is verified by MG6.6; no graph objects are published before phase 6. MG2.4 adds no revocation queue.
+- Hard erasure retains opaque IDs for session attribution, dependency reachability and work admission (`memory_graph_erasure_edges` in SQLite, `erasure_edges` in JSON). This lets a later session erase a derivative even when an earlier `local_only` forget already removed its source and link payload. Session receipts use the authority’s scoped erasure set, not the global denial list. `forget-record:` work contains only local cleanup metadata and is removed after the Markdown and search projections are clean.
 
 ### 3.4 Durable Markdown
 

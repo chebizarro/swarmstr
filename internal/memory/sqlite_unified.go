@@ -427,7 +427,7 @@ func (b *SQLiteBackend) GetMemoryRecord(ctx context.Context, id string) (MemoryR
 	if id == "" {
 		return MemoryRecord{}, false, nil
 	}
-	r, found, err := b.readMemoryRecordWhere(ctx, b.db, id, " AND (r.deleted_at IS NOT NULL OR COALESCE(r.superseded_by,'')<>'' OR NOT "+memoryRecordRetiredHeadSQL+")")
+	r, found, err := b.readMemoryRecordWhere(ctx, b.db, id, " AND NOT "+memoryRecordForgottenHistorySQL+" AND (r.deleted_at IS NOT NULL OR COALESCE(r.superseded_by,'')<>'' OR NOT "+memoryRecordRetiredHeadSQL+")")
 	if r.PartitionKey == QuarantinePartitionKey || (r.PartitionKey == "" && r.Source.Kind == MemorySourceKindNostr && r.Source.NostrEventID != "") {
 		return MemoryRecord{}, false, nil
 	}
@@ -443,6 +443,10 @@ type recordQueryer interface {
 const memoryRecordQuarantineSQL = `(r.partition_key='mg1:["quarantine"]' OR (r.partition_key='' AND COALESCE(r.source_kind,'')='nostr' AND COALESCE(r.source_nostr_event_id,'')<>''))`
 
 const memoryRecordPinSQL = `COALESCE((SELECT l.pinned FROM memory_lineages l WHERE l.id=r.lineage_id AND l.partition_key=r.partition_key AND l.head_record_id=r.id),r.pinned)`
+
+// The deleted version itself remains available to explicit audit, but a
+// forgotten head must never make any predecessor available, even to history.
+const memoryRecordForgottenHistorySQL = `(EXISTS(SELECT 1 FROM memory_graph_denials d WHERE (d.kind='lineage' AND d.id=r.lineage_id) OR (d.kind='record' AND d.id=r.id)) OR EXISTS (SELECT 1 FROM memory_lineages l JOIN memory_records head ON head.id=l.head_record_id WHERE l.id=r.lineage_id AND head.id<>r.id AND l.retired_at IS NOT NULL AND head.deleted_at IS NOT NULL))`
 
 const memoryRecordRetiredHeadSQL = `EXISTS(SELECT 1 FROM memory_lineages l WHERE l.id=r.lineage_id AND l.head_record_id=r.id AND l.partition_key=r.partition_key AND l.retired_at IS NOT NULL)`
 
@@ -834,7 +838,7 @@ func normalizeMemoryQuery(q MemoryQuery) MemoryQuery {
 }
 
 func unifiedMetadataWhere(q MemoryQuery, args *[]any) string {
-	parts := []string{"NOT " + memoryRecordQuarantineSQL}
+	parts := []string{"NOT " + memoryRecordQuarantineSQL, "NOT " + memoryRecordForgottenHistorySQL}
 	now := time.Now().UTC().Unix()
 	if q.Mode != "audit" {
 		parts = append(parts, "r.deleted_at IS NULL", "NOT "+memoryRecordRetiredHeadSQL)
