@@ -88,6 +88,7 @@ type TurnProvenance struct {
 type MemoryRecord struct {
 	ID               string            `json:"id"`
 	LineageID        string            `json:"lineage_id,omitempty"`
+	AgentID          string            `json:"agent_id,omitempty"`
 	PartitionKey     string            `json:"partition_key,omitempty"` // Set by the trusted mutation boundary.
 	Type             string            `json:"type"`
 	Scope            string            `json:"scope"`
@@ -196,6 +197,7 @@ func NewMemoryRecordID() string { return uuid.New().String() }
 func NormalizeMemoryRecord(r MemoryRecord) (MemoryRecord, error) {
 	r.ID = strings.TrimSpace(r.ID)
 	r.LineageID = strings.TrimSpace(r.LineageID)
+	r.AgentID = strings.TrimSpace(r.AgentID)
 	r.Source.SessionID = strings.TrimSpace(r.Source.SessionID)
 	r.Source.EventID = strings.TrimSpace(r.Source.EventID)
 	r.Source.NostrEventID = strings.TrimSpace(r.Source.NostrEventID)

@@ -52,6 +52,10 @@ var MemoryPinnedDef = agent.ToolDefinition{
 // MemoryPinTool returns an agent.ToolFunc for the "memory_pin" tool.
 func MemoryPinTool(idx memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
+		access, ok := memory.MemoryAccessFromContext(ctx)
+		if !ok {
+			return "", memory.ErrGraphForbidden
+		}
 		text := agent.ArgString(args, "text")
 		if text == "" {
 			return "", fmt.Errorf("memory_pin: text is required")
@@ -72,6 +76,14 @@ func MemoryPinTool(idx memory.Store) agent.ToolFunc {
 		if label != "" {
 			doc.Keywords = append(doc.Keywords, label)
 		}
+		scopeName := string(scope.Scope)
+		if scopeName == "" {
+			scopeName = memory.MemoryRecordScopeLocal
+		}
+		ctx, err := memory.AdmitAgentMemoryWrite(ctx, idx, access, scopeName, nil)
+		if err != nil {
+			return "", err
+		}
 		if err := memory.AddPinnedDoc(ctx, idx, doc); err != nil {
 			return "", err
 		}
@@ -87,7 +99,14 @@ func MemoryPinTool(idx memory.Store) agent.ToolFunc {
 // MemoryPinnedTool returns an agent.ToolFunc for the "memory_pinned" tool.
 func MemoryPinnedTool(idx memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, _ map[string]any) (string, error) {
-		entries := memory.FilterByScope(idx.ListByTopic(agentKnowledgeTopic, 200), memory.ScopedContextFromAgent(agent.MemoryScopeFromContext(ctx)))
+		access, ok := memory.MemoryAccessFromContext(ctx)
+		if !ok {
+			return "", memory.ErrGraphForbidden
+		}
+		entries, err := memory.AdmitMemoryHits(ctx, idx, access, idx.ListByTopic(agentKnowledgeTopic, 200))
+		if err != nil {
+			return "", err
+		}
 		type row struct {
 			ID   string `json:"id"`
 			Text string `json:"text"`

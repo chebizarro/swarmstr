@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"metiq/internal/config"
+	"reflect"
+	"slices"
 	"strings"
 
 	"metiq/internal/agent"
@@ -172,31 +175,65 @@ func contextWithMemoryScope(ctx context.Context, scope memory.ScopedContext) con
 		SessionID:    scope.SessionID,
 	})
 	if svc := controlServices; svc != nil {
-		h := newControlRPCHandler(controlRPCDeps{services: svc, sessionStore: svc.session.sessionStore, configState: svc.runtimeConfig, userProfiles: controlUserProfiles})
+		h := newControlRPCHandler(controlRPCDeps{services: svc, sessionStore: svc.session.sessionStore, configState: svc.runtimeConfig, userProfiles: controlUserProfiles, sessionCoordinator: svc.session.sessionCoordinator, memoryIndex: svc.session.memoryStore})
+		ctx = memory.WithMemoryAccess(ctx, h.agentMemoryAccess(ctx, scope))
 		ctx = memory.WithMemoryWriteActor(ctx, h.scopedMemoryWriteActor(ctx, scope))
 	}
 	return ctx
+}
+
+// The invoking operator can establish the resident, but the running model
+// remains the actor and never inherits the operator's admin override.
+func (h controlRPCHandler) agentMemoryAccess(ctx context.Context, scope memory.ScopedContext) memory.MemoryAccess {
+	cfg := h.memoryConfig()
+	teams, _ := config.MemoryTeamsFromConfig(cfg)
+	ids := heartbeatRunnerAgentIDs(cfg)
+	owner, _ := resolveMemoryMutationOwner(ctx, h.deps.userProfiles)
+	workspace := h.memoryWorkspaceID(cfg, scope.AgentID)
+	var session string
+	if h.deps.sessionStore != nil {
+		if s, ok := h.deps.sessionStore.Get(scope.SessionID); ok && (s.AgentID == "" || s.AgentID == scope.AgentID) {
+			session = s.SessionID
+		}
+	}
+	_, operatorErr := authenticatedGatewayOperator(ctx)
+	actor := sessionCollabActor(ctx)
+	actor.Admin = false
+	_, graph := memory.MemoryAuthorityReadiness(h.deps.memoryIndex)
+	return memory.NewMemoryAccess(memory.AccessBinding{
+		PartitionBinding: memory.PartitionBinding{OwnerPubKey: owner, AgentID: scope.AgentID, WorkspaceID: workspace, SessionID: session},
+		Agents:           ids, Teams: teams, AllowLegacy: !graph,
+		Available: func() bool {
+			current := h.memoryConfig()
+			ts, err := config.MemoryTeamsFromConfig(current)
+			currentOwner, _ := resolveMemoryMutationOwner(ctx, h.deps.userProfiles)
+			assigned := h.memorySessionAgent(session)
+			return err == nil && currentOwner == owner && reflect.DeepEqual(ts, teams) && slices.Equal(ids, heartbeatRunnerAgentIDs(current)) &&
+				slices.Contains(ids, scope.AgentID) && (assigned == "" || assigned == scope.AgentID) && workspace == h.memoryWorkspaceID(current, scope.AgentID)
+		},
+		SessionAgent: h.memorySessionAgent,
+		SessionAllows: func(ctx context.Context, source string) bool {
+			if operatorErr != nil {
+				return session != "" && source == session
+			}
+			return h.deps.sessionCoordinator.WithSessionWriteAccess(ctx, source, actor, func() error { return nil }) == nil
+		},
+	})
 }
 
 // scopedMemoryWriteActor consumes the runtime's scope, never the tool patch or
 // document fields. An unresolved partition is an explicit refusal, not a v1
 // fallback. A system or agent producer may not impersonate an operator.
 func (h controlRPCHandler) scopedMemoryWriteActor(ctx context.Context, scope memory.ScopedContext) memory.GraphActor {
-	actor := memory.GraphActor{ID: "system:turn-memory"}
+	actor := memory.GraphActor{ID: "system:turn-memory", AgentID: scope.AgentID}
 	if scope.AgentID != "" {
 		actor.ID = "agent:" + scope.AgentID
 	}
-	if operator, err := authenticatedGatewayOperator(ctx); err == nil {
-		identity := strings.TrimSpace(operator.Subject)
-		if identity == "" {
-			identity = strings.TrimSpace(operator.PubKey)
-		}
-		if identity != "" {
-			actor.ID = "operator:" + operator.Method + ":" + identity
-		}
-	}
 	if h.deps.sessionStore != nil {
 		if session, ok := h.deps.sessionStore.Get(scope.SessionID); ok {
+			if session.AgentID != "" && session.AgentID != scope.AgentID {
+				return actor
+			}
 			actor.SessionID = strings.TrimSpace(session.SessionID)
 		}
 	}

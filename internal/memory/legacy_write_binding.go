@@ -176,13 +176,16 @@ func (b LegacyWriteBindings) workspaceResolver(mint bool) func(LegacyWorkspaceBi
 }
 
 func prepareLegacyRecord(ctx context.Context, rec MemoryRecord) (MemoryRecord, error) {
-	scope, key, session, reason := legacyWriteBindings(ctx).resolve(rec)
+	bindings := legacyWriteBindings(ctx)
+	scope, key, session, reason := bindings.resolve(rec)
+	rec.AgentID = ""
 	// Only verified session aliases are used for partition authority. Preserve
 	// the original legacy attribution for erasure/migration when quarantined.
 	if reason != "" {
 		return prepareQuarantinedRecord(rec, reason)
 	}
 	rec.Scope, rec.PartitionKey, rec.LineageID, rec.Source.SessionID = scope, key, "", session
+	rec.AgentID, _ = bindings.matchLegacyAgent(rec.Keywords)
 	return NormalizeMemoryRecord(rec)
 }
 

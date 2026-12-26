@@ -2560,7 +2560,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if taskCtx := buildTaskStateContextBlock(sessionStore, sessionID); taskCtx != "" {
 			turnContext = joinPromptSections(turnContext, taskCtx)
 		}
-		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), sessionRouter.Get(sessionID)))
+		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), sessionRouter.Get(sessionID)), turnCtx)
 		var turnHistory []agent.ConversationMessage
 		if controlContextEngine != nil {
 			if assembled, asmErr := controlContextEngine.Assemble(turnCtx, sessionID, maxContextTokensForAgent(configState.Get(), sessionRouter.Get(sessionID))); asmErr == nil {
@@ -5039,7 +5039,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if taskCtx := buildTaskStateContextBlock(sessionStore, sessionID); taskCtx != "" {
 			turnContext = joinPromptSections(turnContext, taskCtx)
 		}
-		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID))
+		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID), turnCtx)
 		// Inject Nostr message metadata block (if available).
 		if meta.renderedBlock != "" {
 			turnContext = joinPromptSections(turnContext, meta.renderedBlock)
@@ -6683,7 +6683,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			turnContext = joinPromptSections(turnContext, taskCtx)
 		}
 		turnContext = joinPromptSections(buildExternalChannelMetadataContext(configState.Get(), chID, senderID, sessionID), turnContext)
-		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID))
+		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID), turnCtx)
 		var chTurnHistory []agent.ConversationMessage
 		if controlServices.session.contextEngine != nil {
 			if assembled, asmErr := controlServices.session.contextEngine.Assemble(turnCtx, sessionID, maxContextTokensForAgent(configState.Get(), activeAgentID)); asmErr == nil {

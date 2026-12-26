@@ -20,7 +20,7 @@ type GraphStore interface {
 }
 
 type MemoryAccess struct {
-	PartitionKey string
+	binding *AccessBinding
 }
 type GraphQuery struct {
 	RootKind, RootID         string
@@ -81,6 +81,7 @@ var (
 // necessary but not a substitute for the external session/owner access gate.
 type GraphActor struct {
 	ID, PartitionKey string
+	AgentID          string // Exact daemon-owned attribution for new versions.
 	SessionID        string // Trusted source session for daemon producers, if any.
 	Admin            bool
 	ManualOperator   bool // Record edits carry this admitted operator's manual provenance.

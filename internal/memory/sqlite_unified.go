@@ -245,6 +245,7 @@ func ensureMemoryRecordProvenanceColumns(db *sql.DB) error {
 		return err
 	}
 	alter := map[string]string{
+		"agent_id":            `ALTER TABLE memory_records ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''`,
 		"origin_class":        `ALTER TABLE memory_records ADD COLUMN origin_class TEXT NOT NULL DEFAULT 'untrusted'`,
 		"session_kind":        `ALTER TABLE memory_records ADD COLUMN session_kind TEXT NOT NULL DEFAULT 'interactive'`,
 		"external_tool_taint": `ALTER TABLE memory_records ADD COLUMN external_tool_taint INTEGER NOT NULL DEFAULT 0`,
@@ -336,12 +337,12 @@ func (b *SQLiteBackend) writeMemoryRecordWithExecutor(exec *sql.Tx, rec MemoryRe
 			origin_class, session_kind, external_tool_taint, network_taint, recalled_content,
 			created_at, updated_at, valid_from, valid_until, pinned,
 			supersedes, superseded_by, deleted_at, embedding_model,
-			embedding_version, metadata, hash, lineage_id, partition_key`
+			embedding_version, metadata, hash, lineage_id, partition_key, agent_id`
 	values := []any{rec.ID, rec.Type, rec.Scope, rec.Subject, rec.Text, rec.Summary, recordJSON(rec.Keywords), recordJSON(rec.Tags),
 		rec.Confidence, rec.Salience, rec.Source.Kind, rec.Source.Ref, rec.Source.SessionID, rec.Source.EventID, rec.Source.FilePath, rec.Source.NostrEventID,
 		string(rec.OriginClass), string(rec.SessionKind), boolInt(rec.Taint.ExternalTool), boolInt(rec.Taint.Network), boolInt(rec.RecalledContent),
 		rec.CreatedAt.Unix(), rec.UpdatedAt.Unix(), rec.ValidFrom.Unix(), nullableUnix(rec.ValidUntil), boolInt(rec.Pinned),
-		recordJSON(rec.Supersedes), rec.SupersededBy, nullableUnix(rec.DeletedAt), rec.EmbeddingModel, rec.EmbeddingVersion, recordJSON(rec.Metadata), contentHash(rec.Text), rec.LineageID, rec.PartitionKey}
+		recordJSON(rec.Supersedes), rec.SupersededBy, nullableUnix(rec.DeletedAt), rec.EmbeddingModel, rec.EmbeddingVersion, recordJSON(rec.Metadata), contentHash(rec.Text), rec.LineageID, rec.PartitionKey, rec.AgentID}
 	res, err := exec.Exec(`INSERT INTO memory_records (`+columns+`) VALUES (`+placeholders(len(values))+`)`, values...)
 	if err != nil {
 		return false, err
@@ -886,7 +887,7 @@ func (b *SQLiteBackend) scanMemoryRecordRows(rows *sql.Rows) ([]MemoryRecord, []
 		err := rows.Scan(&rec.ID, &rec.Type, &rec.Scope, &rec.Subject, &rec.Text, &rec.Summary, &keywords, &tags,
 			&rec.Confidence, &rec.Salience, &rec.Source.Kind, &rec.Source.Ref, &rec.Source.SessionID, &rec.Source.EventID, &rec.Source.FilePath, &rec.Source.NostrEventID,
 			&rec.OriginClass, &rec.SessionKind, &externalToolTaint, &networkTaint, &recalledContent,
-			&createdAt, &updatedAt, &validFrom, &validUntil, &pinned, &supersedes, &rec.SupersededBy, &deletedAt, &rec.EmbeddingModel, &rec.EmbeddingVersion, &metadata, &rec.LineageID, &rec.PartitionKey, &rank)
+			&createdAt, &updatedAt, &validFrom, &validUntil, &pinned, &supersedes, &rec.SupersededBy, &deletedAt, &rec.EmbeddingModel, &rec.EmbeddingVersion, &metadata, &rec.LineageID, &rec.PartitionKey, &rec.AgentID, &rank)
 		if err != nil {
 			continue
 		}
