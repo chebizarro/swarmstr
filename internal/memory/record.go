@@ -87,6 +87,8 @@ type TurnProvenance struct {
 // older persistence paths can coexist during migration.
 type MemoryRecord struct {
 	ID               string            `json:"id"`
+	LineageID        string            `json:"lineage_id,omitempty"`
+	PartitionKey     string            `json:"partition_key,omitempty"` // Set by the trusted mutation boundary.
 	Type             string            `json:"type"`
 	Scope            string            `json:"scope"`
 	Subject          string            `json:"subject"`
@@ -193,6 +195,10 @@ func NewMemoryRecordID() string { return uuid.New().String() }
 
 func NormalizeMemoryRecord(r MemoryRecord) (MemoryRecord, error) {
 	r.ID = strings.TrimSpace(r.ID)
+	r.LineageID = strings.TrimSpace(r.LineageID)
+	r.Source.SessionID = strings.TrimSpace(r.Source.SessionID)
+	r.Source.EventID = strings.TrimSpace(r.Source.EventID)
+	r.Source.NostrEventID = strings.TrimSpace(r.Source.NostrEventID)
 	if r.ID == "" {
 		r.ID = NewMemoryRecordID()
 	}
@@ -269,7 +275,8 @@ func NormalizeMemoryRecord(r MemoryRecord) (MemoryRecord, error) {
 		d := r.DeletedAt.UTC()
 		r.DeletedAt = &d
 	}
-	r.Supersedes = normalizeStringSlice(r.Supersedes)
+	r.Supersedes = normalizeIDs(r.Supersedes)
+	r.SupersededBy = strings.TrimSpace(r.SupersededBy)
 	if r.Metadata == nil {
 		r.Metadata = map[string]any{}
 	}
@@ -559,10 +566,18 @@ func recordJSON(v any) string {
 }
 
 func normalizeStringSlice(values []string) []string {
+	return normalizeUniqueStrings(values, func(s string) string { return strings.ToLower(strings.TrimSpace(s)) })
+}
+
+func normalizeIDs(values []string) []string {
+	return normalizeUniqueStrings(values, strings.TrimSpace)
+}
+
+func normalizeUniqueStrings(values []string, normalize func(string) string) []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0, len(values))
 	for _, v := range values {
-		v = strings.TrimSpace(strings.ToLower(v))
+		v = normalize(v)
 		if v == "" {
 			continue
 		}

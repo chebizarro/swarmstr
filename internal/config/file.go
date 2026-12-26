@@ -98,6 +98,9 @@ func LoadConfigRevision(path string) (state.ConfigDoc, Projection, error) {
 // externally edited or OpenClaw-compatible files use the existing strict mapper.
 func ParseConfigRevision(raw []byte, path string) (state.ConfigDoc, Projection, error) {
 	if native, ok := decodeConfigRevision(raw); ok {
+		if _, err := MemoryTeamsFromConfig(native.ConfigDoc); err != nil {
+			return state.ConfigDoc{}, Projection{}, err
+		}
 		return native.ConfigDoc, native.Projection, nil
 	}
 	var obj map[string]any
@@ -236,6 +239,9 @@ func writeConfigFileBytes(path string, data []byte, create func(string, string) 
 // empty string defaults to JSON5 parsing.
 func ParseConfigBytes(raw []byte, extHint string) (state.ConfigDoc, error) {
 	if native, ok := decodeConfigRevision(raw); ok {
+		if _, err := MemoryTeamsFromConfig(native.ConfigDoc); err != nil {
+			return state.ConfigDoc{}, err
+		}
 		return native.ConfigDoc, nil
 	}
 	extHint = strings.ToLower(strings.TrimSpace(extHint))
@@ -1053,6 +1059,9 @@ func parseRawConfigMap(raw map[string]any) (state.ConfigDoc, error) {
 	}
 	doc := mapRawToConfigDoc(raw)
 	if err := validateConcordChannelConfigs(doc.NostrChannels); err != nil {
+		return state.ConfigDoc{}, err
+	}
+	if _, err := MemoryTeamsFromConfig(doc); err != nil {
 		return state.ConfigDoc{}, err
 	}
 	return doc, nil
