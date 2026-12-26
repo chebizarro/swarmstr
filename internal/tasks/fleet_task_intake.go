@@ -22,6 +22,10 @@ func (b *FleetTaskBridge) RunIntake(ctx context.Context, opts FleetIntakeOptions
 	if b.arbiter == "" || opts.RunTurn == nil || opts.StateDir == "" {
 		return fmt.Errorf("fleet intake requires an arbiter, state directory and turn runner")
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	stopOnBridgeExit := context.AfterFunc(b.ctx, cancel)
+	defer stopOnBridgeExit()
+	defer cancel()
 	pk, err := b.keyer.GetPublicKey(ctx)
 	if err != nil {
 		return err
@@ -43,6 +47,7 @@ func (b *FleetTaskBridge) RunIntake(ctx context.Context, opts FleetIntakeOptions
 	done := make(chan struct{}, limit)
 	active := 0
 	defer func() {
+		cancel()
 		for active > 0 {
 			<-done
 			active--

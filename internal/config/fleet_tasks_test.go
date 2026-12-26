@@ -20,7 +20,9 @@ func TestFleetTasksConfigLoadAndValidate(t *testing.T) {
 			"collection_sources":[{"author":"` + pubkey + `","type":"queue","id":"fleet"}],
 			"relays":["wss://relay.example"],
 			"max_future_skew_seconds":120,
-			"claim_settlement_seconds":10
+			"claim_settlement_seconds":10,
+			"arbiter_pubkey":"` + pubkey + `",
+			"intake":{"enabled":true,"claim_unassigned":false,"max_concurrent":2}
 		}
 	}`
 	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
@@ -33,7 +35,9 @@ func TestFleetTasksConfigLoadAndValidate(t *testing.T) {
 	if !doc.FleetTasks.Enabled || len(doc.FleetTasks.TrustedPubKeys) != 1 ||
 		len(doc.FleetTasks.CollectionSources) != 1 ||
 		doc.FleetTasks.MaxFutureSkewSeconds != 120 ||
-		doc.FleetTasks.ClaimSettlementSeconds != 10 {
+		doc.FleetTasks.ClaimSettlementSeconds != 10 ||
+		doc.FleetTasks.ArbiterPubkey != pubkey || !doc.FleetTasks.Intake.Enabled ||
+		doc.FleetTasks.Intake.MaxConcurrent != 2 || doc.FleetTasks.Intake.ClaimUnassigned == nil || *doc.FleetTasks.Intake.ClaimUnassigned {
 		t.Fatalf("unexpected fleet config: %#v", doc.FleetTasks)
 	}
 	if errs := ValidateConfigDoc(doc); len(errs) != 0 {

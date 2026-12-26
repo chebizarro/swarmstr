@@ -1,10 +1,8 @@
 // Package toolbuiltin fleettasks.go — merge-aware fleet task lifecycle tool.
 //
-// fleet_tasks is the single agent surface for NIP-CAS-0006 peer-to-peer task
-// coordination (kind-30900 cascadia.task-state.v2 snapshots), mirroring the
-// openclaw-nostr nostr_fleet_tasks contract: one action-based tool whose
-// mutations are optimistic-concurrency checked against the current effective
-// event ID and always publish complete snapshots.
+// fleet_tasks reads kind-30900 task snapshots and sends mutations to the
+// configured Manifest arbiter. In peer mode it publishes complete snapshots
+// after checking the base revision.
 //
 // The live *tasks.FleetTaskBridge is injected via FleetTaskBridgeFunc so the
 // tool can be registered before the bridge starts (and degrade gracefully on
@@ -62,7 +60,7 @@ var FleetTasksDef = agent.ToolDefinition{
 		"Actions: list (all merged tasks), inspect (one task with claim resolution), create (new open task), claim (take an unclaimed task), " +
 		"checkpoint (progress note), block (mark blocked), handoff (lineage-preserving note; reassignment is forbidden), attempt_complete (arbiter only: record the merge commit and finish the execution attempt), close (finish with evidence). " +
 		"Every mutation except create requires base_event_id — the effective_event_id from a fresh list/inspect. If the task changed concurrently " +
-		"the call fails with a conflict; inspect and retry. After claim, inspect again to verify your claim won settlement before doing heavy work. " +
+		"inspect the current state before acting. Without an arbiter, verify claim settlement before doing heavy work. " +
 		"This is the ONLY surface for fleet task coordination — the local task_add/task_list queue is not visible to fleet peers.",
 	Parameters: agent.ToolParameters{
 		Type: "object",
@@ -78,7 +76,7 @@ var FleetTasksDef = agent.ToolDefinition{
 			},
 			"base_event_id": {
 				Type:        "string",
-				Description: "Current effective event id (64-char hex) from list/inspect. Required for claim, checkpoint, block, handoff, and close.",
+				Description: "Current effective event id (64-char hex) from list/inspect. Required for claim, checkpoint, block, handoff, attempt_complete, and close.",
 			},
 			"merge_commit": {
 				Type: "string", Description: "Full merge commit SHA (attempt_complete only).",
