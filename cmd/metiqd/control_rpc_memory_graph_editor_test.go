@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -551,6 +552,93 @@ func (f *graphDaemonFixture) sessionRecord(id, session, owner string) memory.Mem
 	}
 	return row
 }
+func TestMemoryGraphCursorIgnoresHiddenCommits(t *testing.T) {
+	graphBackends(t, func(t *testing.T, backend string) {
+		f := startGraphDaemon(t, backend, 0)
+		root, visible := f.record("cursor-root", "main"), f.record("cursor-visible", "main")
+		f.link("cursor-visible-edge", root, visible, nil)
+		c := f.dial("operator.read")
+		q := graphRoot(root.LineageID)
+		q["limit"] = 1
+		first := graphPayload[methods.MemoryGraphResult](t, c.call(methods.MethodMemoryGraphGet, q))
+		if len(first.Nodes) != 1 || first.NextCursor == "" {
+			t.Fatalf("missing cursor: %+v", first)
+		}
+		rest := func() []methods.MemoryGraphResult {
+			t.Helper()
+			var pages []methods.MemoryGraphResult
+			for next := first.NextCursor; next != ""; {
+				if len(pages) >= 4 {
+					t.Fatal("cursor did not terminate")
+				}
+				q["cursor"] = next
+				page := graphPayload[methods.MemoryGraphResult](t, c.call(methods.MethodMemoryGraphGet, q))
+				next, page.NextCursor = page.NextCursor, ""
+				pages = append(pages, page)
+			}
+			return pages
+		}
+		want := rest()
+		seedEditorRecord(t, f.store, f.owner, "other", "cursor-other-partition", time.Now(), nil)
+		if got := rest(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("unreadable partition changed cursor results: %+v", got)
+		}
+
+		hidden := f.record("cursor-hidden", "other") // Same user partition as root.
+		if hidden.PartitionKey != root.PartitionKey {
+			t.Fatal("fixture must share the readable user's partition")
+		}
+		if got := rest(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("unreadable record changed cursor results: %+v", got)
+		}
+		f.link("cursor-hidden-endpoint", root, hidden, nil)
+		f.link("cursor-hidden-evidence", root, visible, []memory.GraphEvidence{{RecordID: hidden.ID, Role: memory.EvidenceSupport}})
+		if got := rest(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("unreadable edges changed cursor results: %+v", got)
+		}
+
+		f.link("cursor-new-visible-edge", root, visible, nil)
+		q["cursor"] = first.NextCursor
+		graphErrorCode(t, c.call(methods.MethodMemoryGraphGet, q), "MEMORY_CURSOR_STALE")
+	})
+}
+
+func TestMemoryGraphRevalidatesVisibleRevisions(t *testing.T) {
+	graphBackends(t, func(t *testing.T, backend string) {
+		f := startGraphDaemon(t, backend, 0)
+		root, visible := f.record("proof-root", "main"), f.record("proof-visible", "main")
+		edge := f.link("proof-edge", root, visible, nil)
+		access := memory.NewMemoryAccess(memory.AccessBinding{Operator: true, PartitionBinding: memory.PartitionBinding{OwnerPubKey: f.owner, AgentID: "main"}})
+		read := func() *memory.GraphReadSnapshot {
+			t.Helper()
+			page, err := memory.ReadMemoryGraphCursor(f.ctx, f.store, memory.GraphQuery{RootKind: "lineage", RootID: root.LineageID}, access, nil)
+			if err != nil || len(page.Edges) != 1 {
+				t.Fatalf("graph snapshot: %+v, %v", page, err)
+			}
+			return page.Snapshot
+		}
+		stale := func(s *memory.GraphReadSnapshot) {
+			t.Helper()
+			if err := memory.RevalidateMemoryGraph(f.ctx, f.store, s, access); !errors.Is(err, memory.ErrGraphReadChanged) {
+				t.Fatalf("visible change after the pinned read: %v", err)
+			}
+		}
+		actor := memory.GraphActor{ID: "operator:fixture", AgentID: "main", Admin: true, PartitionKey: root.PartitionKey}
+		before := read()
+		if r, err := f.store.UpdateMemoryRecord(memory.WithMemoryWriteActor(f.ctx, actor), root.ID, map[string]any{"pinned": true}); err != nil || r.ID != root.ID || !r.Pinned {
+			t.Fatalf("pin fixture: %+v, %v", r, err)
+		}
+		stale(before)
+		before = read()
+		if _, err := f.authority.ApplyGraphMutation(f.ctx, memory.GraphMutation{Change: memory.RemoveGraphLink{
+			LinkID: edge.LinkID, ExpectedRevisionID: edge.RevisionID, RevisionID: "proof-edge-removed", CreatedAt: time.Now(),
+		}}, actor); err != nil {
+			t.Fatal(err)
+		}
+		stale(before)
+	})
+}
+
 func TestMemoryGraphCursorKeepsOriginalVisibleView(t *testing.T) {
 	f := startGraphDaemon(t, "sqlite", 0)
 	root, visible := f.record("root", "main"), f.record("visible", "main")
@@ -571,6 +659,9 @@ func TestMemoryGraphCursorKeepsOriginalVisibleView(t *testing.T) {
 		}
 	}
 	owner(f.owner)
+	// An unrelated hidden commit must not make a grant-only change to the
+	// frozen view observable as cursor refusal.
+	seedEditorRecord(t, f.store, f.owner, "other", "hidden-after-grant", time.Now(), nil)
 	var ids []string
 	for i, next := 0, first.NextCursor; next != ""; i++ {
 		if i > 8 {

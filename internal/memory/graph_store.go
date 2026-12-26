@@ -36,6 +36,7 @@ type GraphRecordFilter struct {
 	AfterLineageID string
 	afterUpdatedAt time.Time // Used only by the internal recent snapshot scan.
 	recent         bool
+	headKeys       bool // Internal cursor scan: identity and admission fields only.
 	Limit          int
 }
 type GraphPage struct {
@@ -55,6 +56,7 @@ type GraphNodeView struct {
 	Detail          bool
 	supportRecord   string
 	supportEvidence []GraphEvidence
+	supportAlias    graphAliasProof
 }
 
 type GraphLinkView struct {
@@ -64,6 +66,8 @@ type GraphLinkView struct {
 	EvidenceIDs       []string
 	EvidenceCount     int
 	admissionEvidence []GraphEvidence
+	admissionLink     MemoryLink
+	admissionAlias    graphAliasProof
 }
 
 type GraphRecordPage struct {

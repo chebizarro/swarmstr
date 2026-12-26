@@ -65,7 +65,7 @@ func (b *SQLiteBackend) recallLinks(ctx context.Context, id string, kind LinkKin
 	if incoming {
 		column = "dst_lineage_id"
 	}
-	rows, err := b.db.QueryContext(ctx, strings.TrimSuffix(selectGraphLink, "link_id=?")+column+"=? AND kind=? AND link_id>? ORDER BY link_id LIMIT ?", id, kind, after, limit)
+	rows, err := b.graphEditorDB(ctx).QueryContext(ctx, strings.TrimSuffix(selectGraphLink, "link_id=?")+column+"=? AND kind=? AND link_id>? ORDER BY link_id LIMIT ?", id, kind, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +81,7 @@ func (b *SQLiteBackend) recallLinks(ctx context.Context, id string, kind LinkKin
 	return out, rows.Err()
 }
 func (b *SQLiteBackend) recallLink(ctx context.Context, l MemoryLink) (MemoryLinkRevision, bool, error) {
-	r, err := scanGraphLinkRevision(b.db.QueryRowContext(ctx, selectGraphLinkRevision+` AND link_id IN (
+	r, err := scanGraphLinkRevision(b.graphEditorDB(ctx).QueryRowContext(ctx, selectGraphLinkRevision+` AND link_id IN (
   SELECT link_id FROM memory_graph_links WHERE link_id=? AND head_revision_id=?
   AND NOT EXISTS(SELECT 1 FROM memory_graph_denials WHERE kind='assertion' AND id=?))
   AND NOT EXISTS (
@@ -122,7 +122,7 @@ func (b *SQLiteBackend) recallMentions(ctx context.Context, by recallMentionSele
 	case mentionByID:
 		sqlText = cols + ` FROM memory_graph_mentions m ` + join + ` AND m.id=? AND m.id>? LIMIT ?`
 	}
-	rows, err := b.db.QueryContext(ctx, sqlText, args...)
+	rows, err := b.graphEditorDB(ctx).QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +219,7 @@ func (s *jsonGraphSnapshot) buildRecallIndex() {
 	s.recall = x
 }
 func (g *JSONGraph) recallLinks(ctx context.Context, id string, kind LinkKind, incoming bool, after string, limit int) ([]MemoryLink, error) {
-	s := g.current.Load()
+	s := g.graphEditorSnapshot(ctx)
 	if s == nil {
 		return nil, os.ErrClosed
 	}
@@ -232,7 +232,7 @@ func (g *JSONGraph) recallLinks(ctx context.Context, id string, kind LinkKind, i
 	return out, ctx.Err()
 }
 func (g *JSONGraph) recallLink(ctx context.Context, l MemoryLink) (MemoryLinkRevision, bool, error) {
-	s := g.current.Load()
+	s := g.graphEditorSnapshot(ctx)
 	if s == nil {
 		return MemoryLinkRevision{}, false, os.ErrClosed
 	}
@@ -240,7 +240,7 @@ func (g *JSONGraph) recallLink(ctx context.Context, l MemoryLink) (MemoryLinkRev
 	return r, ok && s.Links[l.LinkID] == l && !s.denials[[2]string{"assertion", l.LinkID}] && !s.recall.hiddenLinks[l.LinkID], ctx.Err()
 }
 func (g *JSONGraph) recallMentions(ctx context.Context, by recallMentionSelector, id, after string, limit int) ([]recallMention, error) {
-	s := g.current.Load()
+	s := g.graphEditorSnapshot(ctx)
 	if s == nil {
 		return nil, os.ErrClosed
 	}

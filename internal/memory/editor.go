@@ -25,13 +25,9 @@ func MemoryEditorAuthority(store Store) MemoryEditorStore {
 	return editor
 }
 
-// MemoryEditorGeneration is an internal fence, never a wire cursor field.
-// SQLite observes commits from a connection that never writes, so it catches
-// every commit, including older producers which bypass graph mutation helpers.
-func MemoryEditorGeneration(ctx context.Context, store Store) (uint64, error) {
-	return graphEditorGeneration(ctx, graphAuthority(store))
-}
-
+// graphEditorGeneration fences editor writes, never read cursor refusal.
+// SQLite observes commits from a dedicated connection, including writes by
+// producers which bypass graph mutation helpers.
 func graphEditorGeneration(ctx context.Context, g GraphStore) (uint64, error) {
 	switch a := g.(type) {
 	case *SQLiteBackend:
@@ -99,7 +95,7 @@ const editorHeadSQL = projectionHeadSQL + ` AND COALESCE(r.valid_from,0)<=?1 AND
 // MemoryEditorPage returns a bounded batch of current candidate heads. Close
 // the read before consulting authorization services; they may access storage.
 func (b *SQLiteBackend) MemoryEditorPage(ctx context.Context, filter GraphRecordFilter) ([]MemoryRecord, error) {
-	return b.memoryEditorPage(ctx, b.db, time.Now(), filter)
+	return b.memoryEditorPage(ctx, b.graphEditorDB(ctx), graphEditorTime(ctx), filter)
 }
 
 type editorQuerier interface {
@@ -107,6 +103,9 @@ type editorQuerier interface {
 }
 
 func (b *SQLiteBackend) memoryEditorPage(ctx context.Context, db editorQuerier, now time.Time, filter GraphRecordFilter) ([]MemoryRecord, error) {
+	if filter.headKeys {
+		return queryGraphHeadKeys(ctx, db, now, filter.AfterLineageID, filter.Limit)
+	}
 	selector := func(values []string) string {
 		if len(values) == 0 {
 			return "[]"
@@ -126,6 +125,26 @@ func (b *SQLiteBackend) memoryEditorPage(ctx context.Context, db editorQuerier, 
 	return b.queryMemoryEditorHeads(ctx, db, now, selectors+` AND l.id>?2 ORDER BY l.id LIMIT ?6`, args...)
 }
 
+func queryGraphHeadKeys(ctx context.Context, db editorQuerier, now time.Time, after string, limit int) ([]MemoryRecord, error) {
+	const fields = `SELECT r.id,l.id,r.partition_key,COALESCE(r.agent_id,''),r.scope,COALESCE(r.keywords,'[]'),COALESCE(r.source_session_id,'')`
+	rows, err := db.QueryContext(ctx, fields+editorHeadSQL+` AND l.id>?2 ORDER BY l.id LIMIT ?3`, now.Unix(), after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MemoryRecord
+	for rows.Next() {
+		var r MemoryRecord
+		var keywords string
+		if err := rows.Scan(&r.ID, &r.LineageID, &r.PartitionKey, &r.AgentID, &r.Scope, &keywords, &r.Source.SessionID); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(keywords), &r.Keywords) // Match the normal record reader.
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func (b *SQLiteBackend) MemoryEditorHead(ctx context.Context, lineage string) (MemoryRecord, bool, error) {
 	records, err := b.memoryEditorHeads(ctx, ` AND l.id=?2`, lineage)
 	if len(records) == 0 || err != nil {
@@ -135,7 +154,7 @@ func (b *SQLiteBackend) MemoryEditorHead(ctx context.Context, lineage string) (M
 }
 
 func (b *SQLiteBackend) memoryEditorHeads(ctx context.Context, suffix string, selectors ...any) ([]MemoryRecord, error) {
-	return b.queryMemoryEditorHeads(ctx, b.db, time.Now(), suffix, selectors...)
+	return b.queryMemoryEditorHeads(ctx, b.graphEditorDB(ctx), graphEditorTime(ctx), suffix, selectors...)
 }
 
 func (b *SQLiteBackend) queryMemoryEditorHeads(ctx context.Context, db editorQuerier, now time.Time, suffix string, selectors ...any) ([]MemoryRecord, error) {

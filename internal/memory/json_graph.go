@@ -262,11 +262,21 @@ func (g *JSONGraph) Close() error {
 	return err
 }
 
+type jsonGraphEditorKey struct{}
+
+func (g *JSONGraph) graphEditorSnapshot(ctx context.Context) *jsonGraphSnapshot {
+	if s, ok := ctx.Value(jsonGraphEditorKey{}).(*jsonGraphSnapshot); ok {
+		return s
+	}
+	return g.current.Load()
+}
+
 func (g *JSONGraph) ReadGraph(ctx context.Context, q GraphQuery, a MemoryAccess) (GraphPage, error) {
-	if g.current.Load() == nil {
+	s := g.current.Load()
+	if s == nil {
 		return GraphPage{}, &GraphUnavailableError{"ReadGraph"}
 	}
-	return readEditorGraph(ctx, g, q, a)
+	return readEditorGraph(context.WithValue(ctx, jsonGraphEditorKey{}, s), g, q, a)
 }
 func (g *JSONGraph) ListRecords(ctx context.Context, filter GraphRecordFilter, access MemoryAccess) (GraphRecordPage, error) {
 	return listAdmittedRecords(ctx, nil, g, filter, access)
@@ -281,7 +291,7 @@ func (g *JSONGraph) GetMemoryRecord(ctx context.Context, id string) (MemoryRecor
 	if err := ctx.Err(); err != nil {
 		return MemoryRecord{}, false, err
 	}
-	s := g.current.Load()
+	s := g.graphEditorSnapshot(ctx)
 	if s == nil {
 		return MemoryRecord{}, false, os.ErrClosed
 	}

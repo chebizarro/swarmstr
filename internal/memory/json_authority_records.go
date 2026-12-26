@@ -209,22 +209,22 @@ func (g *JSONGraph) MemoryStats(ctx context.Context) (MemoryStatsReport, error) 
 }
 
 func (g *JSONGraph) MemoryEditorHead(ctx context.Context, lineage string) (MemoryRecord, bool, error) {
-	s := g.current.Load()
+	s := g.graphEditorSnapshot(ctx)
 	if s == nil {
 		return MemoryRecord{}, false, os.ErrClosed
 	}
 	r, ok := s.readRecord(s.Lineages[lineage].HeadRecordID)
-	if !ok || !s.recordReadable(r) || !s.activeRecord(r, time.Now()) {
+	if !ok || !s.recordReadable(r) || !s.activeRecord(r, graphEditorTime(ctx)) {
 		return MemoryRecord{}, false, ctx.Err()
 	}
 	return copyJSONGraphRecord(r)
 }
 func (g *JSONGraph) MemoryEditorPage(ctx context.Context, filter GraphRecordFilter) ([]MemoryRecord, error) {
-	s := g.current.Load()
+	s := g.graphEditorSnapshot(ctx)
 	if s == nil {
 		return nil, os.ErrClosed
 	}
-	return s.memoryEditorPage(ctx, time.Now(), filter)
+	return s.memoryEditorPage(ctx, graphEditorTime(ctx), filter)
 }
 
 func (s *jsonGraphSnapshot) memoryEditorPage(ctx context.Context, now time.Time, filter GraphRecordFilter) ([]MemoryRecord, error) {
@@ -255,9 +255,15 @@ func (s *jsonGraphSnapshot) memoryEditorPage(ctx context.Context, now time.Time,
 		if !ok || !s.recordReadable(r) || !s.activeRecord(r, now) || !matchesGraphRecordFilter(r, filter) {
 			continue
 		}
-		r, _, err := copyJSONGraphRecord(r)
-		if err != nil {
-			return nil, err
+		if filter.headKeys {
+			r = MemoryRecord{ID: r.ID, LineageID: r.LineageID, PartitionKey: r.PartitionKey, AgentID: r.AgentID,
+				Scope: r.Scope, Keywords: slices.Clone(r.Keywords), Source: MemorySource{SessionID: r.Source.SessionID}}
+		} else {
+			var err error
+			r, _, err = copyJSONGraphRecord(r)
+			if err != nil {
+				return nil, err
+			}
 		}
 		results = append(results, r)
 		if len(results) == filter.Limit {
