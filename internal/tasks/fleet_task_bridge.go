@@ -25,6 +25,7 @@ type TaskStateSubscribeFunc func(context.Context, []string, nostr.Filter) (<-cha
 
 // FleetTaskBridgeOptions configures peer-to-peer task-state synchronization.
 type FleetTaskBridgeOptions struct {
+	ArbiterPubkey            string
 	Keyer                    nostr.Keyer
 	Pool                     *relaypool.Pool
 	Ledger                   *Ledger
@@ -57,8 +58,11 @@ type TaskCollectionSource struct {
 }
 
 // FleetTaskBridge connects the existing ledger/event emitter to NIP-CAS-0006.
-// It owns no daemon protocol and has no ContextVM dependency.
+// With an arbiter configured, task state is read-only except through arbiter commands.
 type FleetTaskBridge struct {
+	arbiter           string
+	arbiterCall       fleetArbiterCall
+	intakeWake        chan struct{}
 	keyer             nostr.Keyer
 	pool              *relaypool.Pool
 	ledger            *Ledger
@@ -129,6 +133,16 @@ func NewFleetTaskBridge(parent context.Context, opts FleetTaskBridgeOptions) (*F
 	if settlement <= 0 {
 		settlement = defaultClaimSettlement
 	}
+	arbiter := strings.ToLower(strings.TrimSpace(opts.ArbiterPubkey))
+	if arbiter != "" {
+		if _, trusted := normalizedPubkeySet(opts.TrustedTaskAuthors)[arbiter]; !trusted || opts.Pool == nil {
+			return nil, fmt.Errorf("fleet task bridge: arbiter must be trusted and requires a pool")
+		}
+		if _, err := nostrhex.PubKey(arbiter); err != nil {
+			return nil, err
+		}
+		opts.TrustedTaskAuthors = []string{arbiter}
+	}
 	collectionTrust := normalizedPubkeySet(opts.TrustedCollectionAuthors)
 	sources := make([]TaskCollectionSource, 0, len(opts.CollectionSources))
 	seenSources := map[string]struct{}{}
@@ -151,12 +165,14 @@ func NewFleetTaskBridge(parent context.Context, opts FleetTaskBridgeOptions) (*F
 	}
 	ctx, cancel := context.WithCancel(parent)
 	policy := TaskValidationPolicy{
+		ArbiterPubkey:            arbiter,
 		TrustedTaskAuthors:       append([]string(nil), opts.TrustedTaskAuthors...),
 		TrustedCollectionAuthors: append([]string(nil), opts.TrustedCollectionAuthors...),
 		MaxFutureSkew:            opts.MaxFutureSkew,
 		Now:                      now,
 	}
 	bridge := &FleetTaskBridge{
+		arbiter: arbiter, intakeWake: make(chan struct{}, 1),
 		keyer: opts.Keyer, pool: opts.Pool, ledger: opts.Ledger, emitter: opts.Emitter,
 		readRelays: readRelays, writeRelays: writeRelays,
 		publishTimeout: timeout, claimSettlement: settlement, collectionSources: sources,
@@ -165,13 +181,14 @@ func NewFleetTaskBridge(parent context.Context, opts FleetTaskBridgeOptions) (*F
 		logf:             logf, now: now, merger: NewTaskMerger(policy),
 		ctx: ctx, cancel: cancel, taskCh: make(chan string, 128), ready: make(chan struct{}),
 	}
+	bridge.arbiterCall = bridge.callArbiter
 	if bridge.publish == nil {
 		bridge.publish = bridge.publishWithPool
 	}
 	if bridge.subscribe == nil {
 		bridge.subscribe = bridge.subscribeWithPool
 	}
-	if opts.Emitter != nil {
+	if opts.Emitter != nil && arbiter == "" {
 		opts.Emitter.AddHandler(bridge.HandleLifecycleEvent)
 	}
 	bridge.wg.Add(2)
@@ -284,6 +301,9 @@ func (b *FleetTaskBridge) publishLedgerTask(ctx context.Context, taskID string) 
 // PublishTaskDocument publishes one full state and immediately feeds it through
 // the same validator/merge path used by relay delivery.
 func (b *FleetTaskBridge) PublishTaskDocument(ctx context.Context, doc TaskDocument, createdAt time.Time) (string, error) {
+	if b.arbiter != "" {
+		return "", fmt.Errorf("cannot publish peer task snapshots with a configured arbiter")
+	}
 	event, err := BuildTaskStateEvent(doc, createdAt)
 	if err != nil {
 		return "", err
@@ -412,6 +432,9 @@ func (b *FleetTaskBridge) subscribeLoop() {
 					select {
 					case <-subCtx.Done():
 						return
+					case <-sourceEOSE:
+						sourceEOSE = nil
+						eoseCh <- struct{}{}
 					case relayEvent, ok := <-sourceEvents:
 						if !ok {
 							select {
@@ -425,16 +448,6 @@ func (b *FleetTaskBridge) subscribeLoop() {
 						case <-subCtx.Done():
 							return
 						}
-					}
-				}
-			}()
-			go func() {
-				select {
-				case <-subCtx.Done():
-				case <-sourceEOSE:
-					select {
-					case eoseCh <- struct{}{}:
-					case <-subCtx.Done():
 					}
 				}
 			}()
@@ -502,6 +515,10 @@ func (b *FleetTaskBridge) ingestTask(event nostr.Event) error {
 	}
 	_, err = b.ledger.SaveTaskState(b.ctx, task, TaskSourceFleet, head.Event.ID.Hex())
 	if err == nil {
+		select {
+		case b.intakeWake <- struct{}{}:
+		default:
+		}
 		if b.onTaskTransition != nil {
 			b.onTaskTransition(head.Event.PubKey.Hex(), doc.ID, doc.Status, doc.Title)
 		}

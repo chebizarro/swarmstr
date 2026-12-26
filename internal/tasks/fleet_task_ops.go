@@ -316,6 +316,9 @@ func (b *FleetTaskBridge) ClaimFleetTask(ctx context.Context, taskID, baseEventI
 	if err != nil {
 		return FleetTaskView{}, err
 	}
+	if b.arbiter != "" {
+		return b.claimWithArbiter(ctx, head, assignee)
+	}
 	if head.Claim != nil {
 		return FleetTaskView{}, fmt.Errorf("fleet task %s already has a winning claim (origin %s, assignee %s); inspect for the current state",
 			taskID, head.Claim.EventID, head.Claim.Assignee)
@@ -356,10 +359,11 @@ const fleetTaskMaxSnapshotBytes = 96 * 1024
 
 // Fleet task successor operations.
 const (
-	FleetTaskOpCheckpoint = "checkpoint"
-	FleetTaskOpBlock      = "block"
-	FleetTaskOpHandoff    = "handoff"
-	FleetTaskOpClose      = "close"
+	FleetTaskOpCheckpoint      = "checkpoint"
+	FleetTaskOpBlock           = "block"
+	FleetTaskOpHandoff         = "handoff"
+	FleetTaskOpClose           = "close"
+	FleetTaskOpAttemptComplete = "attempt_complete"
 )
 
 // AdvanceFleetTaskInput describes one successor mutation.
@@ -370,6 +374,7 @@ type AdvanceFleetTaskInput struct {
 	Note        string
 	Evidence    []string
 	Assignee    string // handoff only
+	MergeCommit string // attempt_complete only
 }
 
 // materializeFleetTaskClaim enforces and carries the winning claim through a
@@ -439,6 +444,15 @@ func (b *FleetTaskBridge) AdvanceFleetTask(ctx context.Context, in AdvanceFleetT
 	}
 	b.mutationMu.Lock()
 	defer b.mutationMu.Unlock()
+	if b.arbiter != "" {
+		head, ok := b.merger.EffectiveTask(in.TaskID)
+		if !ok {
+			return FleetTaskView{}, fmt.Errorf("fleet task %s not found", in.TaskID)
+		}
+		// The arbiter checks the supplied revision, which may be newer
+		// than the local mirror immediately after a correlated ACK.
+		return b.advanceWithArbiter(ctx, head, in)
+	}
 	head, err := b.checkBase(in.TaskID, in.BaseEventID)
 	if err != nil {
 		return FleetTaskView{}, err

@@ -84,6 +84,10 @@ type TaskDependency struct {
 
 // ParseTaskDocument strictly decodes and normalizes one canonical v2 snapshot.
 func ParseTaskDocument(data []byte) (TaskDocument, error) {
+	return parseTaskDocument(data, false)
+}
+
+func parseTaskDocument(data []byte, arbiter bool) (TaskDocument, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return TaskDocument{}, err
@@ -92,7 +96,7 @@ func ParseTaskDocument(data []byte) (TaskDocument, error) {
 		return TaskDocument{}, fmt.Errorf("canonical task content must not contain _type")
 	}
 	for _, required := range []string{"schema_version", "id", "title", "status", "priority"} {
-		if _, ok := raw[required]; !ok {
+		if _, ok := raw[required]; !ok && !(arbiter && required == "priority") {
 			return TaskDocument{}, fmt.Errorf("task field %q is required", required)
 		}
 	}
@@ -103,6 +107,9 @@ func ParseTaskDocument(data []byte) (TaskDocument, error) {
 		}
 	}
 	var doc TaskDocument
+	if _, ok := raw["priority"]; arbiter && !ok {
+		doc.Priority = 2
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&doc); err != nil {

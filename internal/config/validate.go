@@ -119,6 +119,23 @@ func validateFleetTasks(cfg state.FleetTasksConfig) []error {
 			seen[key] = struct{}{}
 		}
 	}
+	arbiter := strings.ToLower(strings.TrimSpace(cfg.ArbiterPubkey))
+	if arbiter != "" {
+		validateKeys("fleet_tasks.arbiter_pubkey", []string{arbiter})
+		trusted := false
+		for _, key := range cfg.TrustedPubKeys {
+			trusted = trusted || strings.EqualFold(strings.TrimSpace(key), arbiter)
+		}
+		if !trusted {
+			errs = append(errs, fmt.Errorf("fleet_tasks.arbiter_pubkey must be in trusted_pubkeys"))
+		}
+	}
+	if cfg.Intake.Enabled && (!cfg.Enabled || arbiter == "") {
+		errs = append(errs, fmt.Errorf("fleet_tasks.intake requires enabled fleet_tasks and arbiter_pubkey"))
+	}
+	if cfg.Intake.MaxConcurrent < 0 {
+		errs = append(errs, fmt.Errorf("fleet_tasks.intake.max_concurrent cannot be negative"))
+	}
 	validateKeys("fleet_tasks.trusted_pubkeys", cfg.TrustedPubKeys)
 	validateKeys("fleet_tasks.trusted_collection_pubkeys", cfg.TrustedCollectionPubKeys)
 	trustedCollections := map[string]struct{}{}

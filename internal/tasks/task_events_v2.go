@@ -35,6 +35,7 @@ type TaskEventHead struct {
 
 // TaskValidationPolicy controls trust and clock-skew validation.
 type TaskValidationPolicy struct {
+	ArbiterPubkey            string
 	TrustedTaskAuthors       []string
 	TrustedCollectionAuthors []string
 	MaxFutureSkew            time.Duration
@@ -139,7 +140,8 @@ func ValidateTaskStateEvent(event nostr.Event, policy TaskValidationPolicy) (Tas
 	if value, err := requiredSingletonTag(event.Tags, "schema"); err != nil || value != TaskStateSchemaV2 {
 		return TaskEventHead{}, fmt.Errorf("invalid schema tag")
 	}
-	doc, err := ParseTaskDocument([]byte(event.Content))
+	arbiter := pubkey == policy.ArbiterPubkey
+	doc, err := parseTaskDocument([]byte(event.Content), arbiter)
 	if err != nil {
 		return TaskEventHead{}, fmt.Errorf("task content: %w", err)
 	}
@@ -149,8 +151,10 @@ func ValidateTaskStateEvent(event nostr.Event, policy TaskValidationPolicy) (Tas
 	if value, err := requiredSingletonTag(event.Tags, "status"); err != nil || value != doc.Status {
 		return TaskEventHead{}, fmt.Errorf("status tag disagrees with content")
 	}
-	if value, err := requiredSingletonTag(event.Tags, "priority"); err != nil || value != fmt.Sprintf("P%d", doc.Priority) {
-		return TaskEventHead{}, fmt.Errorf("priority tag disagrees with content")
+	if !arbiter || len(tagValues(event.Tags, "priority")) != 0 {
+		if value, err := requiredSingletonTag(event.Tags, "priority"); err != nil || value != fmt.Sprintf("P%d", doc.Priority) {
+			return TaskEventHead{}, fmt.Errorf("priority tag disagrees with content")
+		}
 	}
 	assignees := tagValues(event.Tags, "assignee")
 	if doc.Assignee == "" {
@@ -221,6 +225,10 @@ func ValidateTaskStateEvent(event nostr.Event, policy TaskValidationPolicy) (Tas
 				return TaskEventHead{}, fmt.Errorf("NIP-34 root metadata identity must be complete")
 			}
 		}
+	}
+	// A single writer adjudicates claims; its replaceable state needs no peer lineage.
+	if arbiter {
+		return TaskEventHead{Event: event, Task: doc}, nil
 	}
 	claim, initial, err := taskClaimOrigin(event, doc, policy.taskTrust())
 	if err != nil {

@@ -6018,6 +6018,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				})
 			}
 			fleetBridge, fleetErr := taskspkg.NewFleetTaskBridge(ctx, taskspkg.FleetTaskBridgeOptions{
+				ArbiterPubkey:            liveCfg.FleetTasks.ArbiterPubkey,
 				Keyer:                    controlServices.relay.keyer,
 				Pool:                     fleetPool,
 				Ledger:                   controlServices.tasks.ledger,
@@ -6047,6 +6048,26 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			} else {
 				controlServices.tasks.fleetTaskBridge = fleetBridge
 				defer fleetBridge.Stop()
+				if intake := liveCfg.FleetTasks.Intake; intake.Enabled {
+					intakeCtx, stopIntake := context.WithCancel(ctx)
+					done := make(chan struct{})
+					defer func() { stopIntake(); <-done }()
+					go func() {
+						defer close(done)
+						err := fleetBridge.RunIntake(intakeCtx, taskspkg.FleetIntakeOptions{
+							StateDir:        filepath.Join(daemonservice.StateDir(homeDir), "fleet-intake"),
+							ClaimUnassigned: intake.ClaimUnassigned == nil || *intake.ClaimUnassigned,
+							MaxConcurrent:   intake.MaxConcurrent,
+							RunTurn: func(ctx context.Context, view taskspkg.FleetTaskView, claimed bool) {
+								text := renderFleetIntakeTurn(view, claimed, pubKeyHex)
+								dmRunAgentTurnRef(ctx, "fleet-intake:"+view.Task.ID, liveCfg.FleetTasks.ArbiterPubkey, text, view.EffectiveEventID, time.Now().Unix(), nil, "", turnToolConstraints{}, inboundTurnMeta{})
+							},
+						})
+						if err != nil && intakeCtx.Err() == nil {
+							log.Printf("fleet intake stopped: %v", err)
+						}
+					}()
+				}
 				log.Printf("fleet task bridge active (kinds=30900,30000)")
 			}
 		}

@@ -1056,8 +1056,13 @@ func detectUnknownConfigKeys(raw map[string]any) []string {
 			errs = append(errs, detectUnknownMapKeys("fleet_tasks", value, []string{
 				"enabled", "trusted_pubkeys", "trusted_collection_pubkeys",
 				"collection_sources", "relays", "max_future_skew_seconds",
-				"claim_settlement_seconds",
+				"claim_settlement_seconds", "arbiter_pubkey", "intake",
 			})...)
+			if fleet, ok := value.(map[string]any); ok {
+				if intake, present := fleet["intake"]; present {
+					errs = append(errs, detectUnknownMapKeys("fleet_tasks.intake", intake, []string{"enabled", "claim_unassigned", "max_concurrent"})...)
+				}
+			}
 		case "fips":
 			errs = append(errs, detectUnknownMapKeys("fips", value, []string{"enabled", "control_socket", "ipv6_control_socket", "agent_port", "control_port", "transport_pref", "peers", "conn_timeout", "reach_cache_ttl", "gateway_enabled", "gateway_allowed_peers"})...)
 		case "grpc":

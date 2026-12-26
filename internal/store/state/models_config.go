@@ -35,6 +35,8 @@ type ConfigDoc struct {
 
 // FleetTasksConfig enables NIP-CAS-0006 peer-to-peer task state.
 type FleetTasksConfig struct {
+	ArbiterPubkey            string                      `json:"arbiter_pubkey,omitempty"`
+	Intake                   FleetTaskIntakeConfig       `json:"intake,omitempty"`
 	Enabled                  bool                        `json:"enabled,omitempty"`
 	TrustedPubKeys           []string                    `json:"trusted_pubkeys,omitempty"`
 	TrustedCollectionPubKeys []string                    `json:"trusted_collection_pubkeys,omitempty"`
@@ -42,6 +44,12 @@ type FleetTasksConfig struct {
 	Relays                   []string                    `json:"relays,omitempty"`
 	MaxFutureSkewSeconds     int64                       `json:"max_future_skew_seconds,omitempty"`
 	ClaimSettlementSeconds   int64                       `json:"claim_settlement_seconds,omitempty"`
+}
+
+type FleetTaskIntakeConfig struct {
+	Enabled         bool  `json:"enabled,omitempty"`
+	ClaimUnassigned *bool `json:"claim_unassigned,omitempty"`
+	MaxConcurrent   int   `json:"max_concurrent,omitempty"`
 }
 
 // FleetTaskCollectionSource scopes one NIP-51 kind-30000 subscription to an
