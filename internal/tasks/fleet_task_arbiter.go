@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +14,6 @@ import (
 	nostr "fiatjaf.com/nostr"
 	cascadia "git.sharegap.net/cascadia/cascadia-go"
 	"metiq/internal/nostr/nostrhex"
-
-	"metiq/internal/contextvm"
 )
 
 type fleetArbiterResult struct {
@@ -38,24 +37,10 @@ func (b *FleetTaskBridge) callArbiter(ctx context.Context, method string, params
 	var result fleetArbiterResult
 	ctx, cancel := context.WithTimeout(ctx, b.publishTimeout)
 	defer cancel()
-	// Correlation uses the signed request event ID in the response e-tag,
-	// in addition to the JSON-RPC ID.
-	id := fmt.Sprint(b.now().UnixNano())
-	raw, err := contextvm.SendRaw(ctx, b.pool, b.keyer, b.writeRelays, b.arbiter,
-		map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}, "none")
+	id := rand.Text()
+	response, err := b.exchangeArbiterGiftWrap(ctx, id, method, params)
 	if err != nil {
 		return result, err
-	}
-	var response struct {
-		ID     string                  `json:"id"`
-		Result fleetArbiterResult      `json:"result"`
-		Error  *contextvm.JSONRPCError `json:"error"`
-	}
-	if err := json.Unmarshal(raw, &response); err != nil {
-		return result, err
-	}
-	if response.ID != id {
-		return result, fmt.Errorf("fleet arbiter: mismatched response ID")
 	}
 	if response.Error != nil {
 		return result, &fleetArbiterRefusal{method, response.Error.Message}

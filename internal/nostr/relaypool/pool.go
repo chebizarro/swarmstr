@@ -468,6 +468,13 @@ func (p *Pool) SubscribeManyNotifyEOSE(ctx context.Context, urls []string, f nos
 	e, _, end := p.subscribeMany(ctx, urls, f, opts, false, false)
 	return e, end
 }
+
+// SubscribeManyNotifyEOSEAndClosed streams events and relay closures, with a
+// barrier once all relay subscriptions reach EOSE or finish.
+func (p *Pool) SubscribeManyNotifyEOSEAndClosed(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) (chan nostr.RelayEvent, chan RelayClosed, chan struct{}) {
+	return p.subscribeMany(ctx, urls, f, opts, false, true)
+}
+
 func (p *Pool) SubscribeManyNotifyClosed(ctx context.Context, urls []string, f nostr.Filter, opts nostr.SubscriptionOptions) (chan nostr.RelayEvent, chan RelayClosed) {
 	e, c, _ := p.subscribeMany(ctx, urls, f, opts, false, true)
 	return e, c
