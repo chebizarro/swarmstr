@@ -1,71 +1,22 @@
-# Metiq Memory Schema (Phase 4.1)
+# Metiq memory schema
 
-## Kind
+## Local authority
 
-- `30078` (`KindAppData`): NIP-78 application-specific data events with `type:memory` tag for parameterized memory documents.
+`MemoryRecord.ID` identifies an immutable content version; `LineageID` identifies the memory across edits. The lineage holds the current head and pin. An edit supplies the expected current version, creates a successor and changes the head atomically. Pin-only changes are in place. A record stores typed scope, partition, provenance, timestamps and validity alongside its text and retrieval fields. Scope is not permission: the authority binds owner, agent, workspace, session or team from trusted state.
 
-Each memory event uses a unique `d` tag value:
-- `metiq:mem:<memory-id>`
+Links identify assertions between lineages, not between the current text versions. Link revisions preserve assertion state and provenance; evidence names exact versions. Entities and their aliases come from versioned mentions, assignments and reversible resolution decisions. Hidden endpoints, evidence and entity labels are not part of a caller's graph view. Lineage history is distinct from inferred links. Local denials and erasure guards are not ordinary graph assertions.
 
-This preserves immutability/append behavior by generating unique `memory_id` values.
+SQLite is the default authority for records, versions, entities, links and lifecycle guards. Built-in non-SQLite configurations use the portable JSON graph snapshot as authority and keep lexical/vector stores as projections. A registered backend without a complete legacy export and guards cannot establish a graph authority. See [backend and migration policy](concepts/memory.md#4-storage-backends).
 
-## Envelope
+Managed durable Markdown contains typed frontmatter and a per-root `.metiq-graph.md` manifest with version digests, lineage and graph metadata, and denials in that root's closure. Import checks the daemon's configured partition binding, not the file's claims of ownership. It does not take sync eligibility from disk. Workspace prompt files and compiled wiki pages are separate surfaces.
 
-Memory payloads are wrapped in `events.Envelope`:
-- `type`: `memory_doc`
-- `payload`: JSON-encoded `MemoryDoc`
+## Replication wire schema (opt-in)
 
-## MemoryDoc shape
+- **Kind 30174 (NIP-AE):** addressable encrypted engram heads, including the agent profile's reserved `core` record. Memory heads use an opaque derived `d` address; clear tags are `d`, owner `p`, `alt`, and the NIP-70 protected marker `-`.
+- **Kind 78 (Metiq companion log):** regular encrypted operations for versions, pins, graph assertions, decisions and application revocations. The clear tags are the fixed log group `d`, owner `p`, `type`, `schema` and `-`; the group tag is not a replaceable object address. Object and evidence references use portable IDs inside ciphertext. Project bindings carry a portable workspace ID, not a local path or local workspace ID.
+- The agent signs and the owner can read the NIP-44 payload. Relays can still observe the author, owner tag, kinds, addresses, times and traffic sizes. A managed signer does the key operations; no agent key or memory conversation key is exported to the connecting device. See [replication and device removal](concepts/memory.md#5-relay-storage).
+- A receiver validates the envelope, verifies derived head addresses, and recomputes eligibility with local denials and the latest applicable pin. A NIP-09 request is not an application tombstone or proof of erasure.
 
-```json
-{
-  "version": 1,
-  "memory_id": "<unique-id>",
-  "type": "fact|preference|profile|task",
-  "session_id": "<peer/session>",
-  "role": "user|assistant|system",
-  "source_ref": "<event-id>",
-  "text": "memory text",
-  "keywords": ["keyword", "..."],
-  "topic": "topic",
-  "unix": 1700000000,
-  "meta": {}
-}
-```
+## Legacy turn projection (not graph sync)
 
-## Retrieval tags
-
-To optimize relay-side filtering, each memory document includes:
-
-- `type=memory` (KindAppData discriminator)
-- `t=memory` (record classification)
-- `session=<protected-session-hash>`
-- `role=<role>`
-- `topic=<normalized-topic>`
-- repeated `keyword=<normalized-keyword>` tags
-
-`session` tags are privacy-protected by hashing (`h:<sha256-prefix>`), not raw peer IDs.
-
-## Current extraction policy
-
-The initial extractor stores **explicit memory intents only**:
-
-- `remember: ...`
-- `remember ...`
-- `note: ...`
-- `store this: ...`
-
-This avoids over-indexing every conversational turn while schema stabilizes.
-
-## Local index (Phase 4.2)
-
-- Local inverted index path: `~/.metiq/memory-index.json`
-- Query command: `metiq memory-search --q "<terms>" [--limit N]`
-- Index sync checkpoint stored as state checkpoint:
-  - `metiq:checkpoint:memory_index`
-
-## Next steps
-
-- Add encryption for memory payloads (NIP-44 target)
-- Rebuild local index from Nostr memory stream on startup (incremental from checkpoint)
-- Add memory scoring/ranking tuned for prompt assembly
+`state.MemoryDoc` is a separate kind-30078 state projection with address `metiq:mem:<memory-id>` and envelope type `memory_doc`. The payload can include `version`, `memory_id`, `type`, `session_id`, `role`, `source_ref`, `text`, `keywords`, `topic`, `unix` and `meta`. The daemon uses its state envelope codec (NIP-44 self-encryption by default); relay filter tags are outside the envelope, including `type=memory`, `t=memory`, protected session hash, and applicable role/topic/keyword tags. Hashing the session tag does not hide the other tags. This projection and the local JSON lexical index are not alternative graph authorities or graph replication formats.

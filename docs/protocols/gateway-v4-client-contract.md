@@ -506,25 +506,44 @@ refuses it if the TUN cannot be verified or the kernel rejects socket binding.
 The local sidecar and network administrator are trusted. Native clients and
 existing ordinary-WS CLI profiles are not implicitly opted into FIPS.
 
-### Memory replication status and retry
+### Memory graph and replication
 
-The local-key graph replication worker conditionally advertises
-`memory.sync.status` (operator read) and `memory.sync.retry` (operator admin)
-on the v4 operator WebSocket. The status request takes an empty object. Its
-reply contains counts and per-relay connection, AUTH, negentropy, degradation
-and completeness state, never memory objects. Startup configuration that
-cannot start a worker is reported in daemon logs and does not advertise retry.
+Use the method list in the v4 hello, not a static assumption about the backend. Graph editor methods require an initialized SQLite or portable JSON authority; sync status/retry are advertised when the replication worker exists at gateway startup. Ceremony methods are separately conditional on pairing readiness, so they can be available before replication is enabled. All methods below use the operator WebSocket; `read` and `admin` denote `operator.read` and `operator.admin`. Scope does not bypass private-memory admission. Request objects are closed; see the [v4 JSON schema](schema/gateway-v4/gateway.schema.json) for exact fields and bounds.
 
-`memory.sync.retry` takes an empty object or `{"relay":"wss://…"}` for one
-configured relay, and returns `{"relays":N}` for the number of workers
-signalled, not a delivery acknowledgement. It advances existing transient
-retry work, never an acknowledged event or a permanent rejection. Use
-`metiq memory sync status` or `metiq memory sync retry [--relay URL]` to call
-the daemon; neither command opens or changes the legacy outbox.
+| Method | Scope | Request and result |
+|---|---|---|
+| `memory.list` | read | `{agentId?, scopes?, types?, tags?, order?, limit?, cursor?}` → `{records, nextCursor?, truncated?}`. Lists admitted head summaries. Default order is `lineage`; `recent` is newest first. |
+| `memory.put` | admin | `{agentId?, id?, text, type?, scope?, subject?, tags?, confidence?, pinned?, durable?}` → `{record, previousId?}`. The edit ID is the expected current version. A content edit returns a successor and previous ID; a pin-only change does not create a version or return `previousId`. Current daemons return record detail; the baseline W9.5 reply may contain only the summary. |
+| `memory.graph.get` | read | `{agentId?, root?, history?, depth?, scopes?, types?, tags?, linkTypes?, includeProposed?, limit?, cursor?}` → `{nodes, edges, truncated, nextCursor?}`. Root is `{kind,id}` (`record`, `lineage` or `entity`); depth is 1–3, default 1. `history: true` requires a record or lineage root and excludes neighbourhood filters and depth. Edges and evidence are filtered before paging. |
+| `memory.graph.link.evidence` | read | `{agentId?, linkId, includeProposed?, limit?, cursor?}` → `{items, nextCursor?}`, items `{version_id, record_id, role}`. Page this for the full admitted link evidence; do not extrapolate from the preview. |
+| `memory.link.put` | admin | Create with `{agentId?, sourceId, targetId, type, confidence?, validFrom?, validUntil?}`. Edit/review with `{agentId?, id, expectedRevision, confidence?, validFrom?, validUntil?, review?}` (`active` or `rejected`). Endpoints and type are not editable. Returns `{edge}`. |
+| `memory.link.remove` | admin | `{agentId?, id, expectedRevision}` → `{id, revision, removed}`. |
+| `memory.entity.resolve` | admin | `{agentId?, operation, assignments?, targetEntityId?, decisionId?}` → `{decisionId, changed, entityId?}`. Merge takes a target and assignments, split takes assignments, undo takes a decision ID. Each assignment is `{mentionId, expectedRevision}`. |
+| `memory.enrichment.retry` | admin | `{agentId?, versionId}` → `{requeued}`. Explicit retry of invalid work for an admitted current version, not a way to override disabled enrichment. |
 
-The live filters do not use a timestamp cursor. Historical NEG ranges use
-bounds only for set reconciliation. If an inclusive fallback page is full
-and stops making progress, the relay is marked incomplete rather than
-claiming older history is complete. A one-second NEG range that is still
-over the relay limit, an unrepresentable zero-second slice, or exhaustion
-of the per-generation NEG exchange budget also reports incomplete.
+The existing `memory.get` reads admitted text from a native `reference` (optional `from` and `lines`); `history: true` reads a specific historical version when the authority supports it. It does **not** enumerate the chain: use `memory.graph.get` with `history: true` for enumeration and record detail. Use the returned version reference for historical text, or resolve a current head from the lineage and use its reference for current text. A graph edge previews at most 32 visible evidence version IDs; `provenance.evidence_count` and `evidence_truncated` refer only to admitted evidence. Detail extends the summary with confidence, pin/durable state, validity, origin, source kind and taint indicator; it does not embed the record text.
+
+**Paging.** Treat `nextCursor` as opaque; omit it for a fresh read and stop when absent. Keep the method, caller, connection and selectors fixed; do not persist cursors across reconnect, restart, or visibility changes. Tokens expire after about one minute; recent, graph and evidence reads also depend on a bounded per-connection snapshot that can be evicted. Lineage-order paging uses a stateless token and can survive a head edit when the admitted lineage/filter membership is unchanged. Recent paging fences changes to its admitted view; graph/evidence continuations revalidate the admitted snapshot. Restart at the first page on staleness; `truncated` can indicate a traversal or snapshot cap even when there is no next page. Page limits are 1–200, and the encoded frame budget also applies. Agent `memory_graph` is a separate one-response tool: no cursor, with `truncated` and observed `omitted` counts for nodes, edges and evidence. Narrow the query instead of trying to continue an agent-tool cursor.
+
+**Errors.** Editor errors use `INVALID_REQUEST` with `details.code` such as `MEMORY_CURSOR_STALE`, `MEMORY_NOT_FOUND` (also used for invisible mutation targets), `MEMORY_FORBIDDEN` or `MEMORY_RESOURCE_LIMIT` (e.g. an entry cannot fit an empty frame). Invalid editor parameters can have no details. Optimistic conflicts return `INVALID_REQUEST` with `resource`, `expected_event`, `current_event`, `expected_version` and `current_version` in details; use the event fields for graph version/revision identifiers and re-read before editing. An unavailable authority uses `UNAVAILABLE`. Text reads can return `status: "not_found"` in a successful reply. Do not retry writes blindly after reconnect.
+
+**Invalidation.** Subscribe with `events.subscribe {events:["memory.changed"]}` on each connection that needs it. The daemon admits and filters the subscription against the caller's view and can end it on access revocation. `memory.changed` has payload `{}`, no IDs, counts or values; it may be coalesced. Discard cursors and re-read, including after reconnect. The event is not a mutation result or a history stream.
+
+#### Sync status and pairing
+
+| Method | Scope | Request and result |
+|---|---|---|
+| `memory.sync.status` | read | `{}` → `{enabled, keyHolder, canDerive, agent, owner, relays, held, staged, sealed, unpublished, incomplete, reason?, signerReachable?, signerLastReply?, signerNextResend?, unverified?, signer?}`. `keyHolder` is `none`, `local` or `remote`; wait counters and per-relay `{url, connected, authenticated, negentropy, degraded, incomplete, reason?}` are health data, not memory values. |
+| `memory.sync.retry` | admin | `{relay?}` → `{relays}` (workers signalled, not accepted events). Advances transient work, not acknowledged events or permanent rejection. |
+| `memory.sync.connect.start` | admin | `{signerUri?, label?, relays?}` → `{connectId, uri?, relays}`. Paste a `bunker://` signer URI or omit it for a generated `nostrconnect://` invitation. Only generated mode accepts a relay override. |
+| `memory.sync.disconnect` | admin | `{}` → `{state}` (`disconnected` or `disconnected_logout_unconfirmed`). Stops replication locally; does not delete memories or log out the default daemon signer. |
+| `memory.sync.pair.start` | admin | `{label?, relays?}` → `{pairingId, uri, expiresAt, relays}`. Requires a local agent key; render the returned `nostrpair://` invitation as a QR code. |
+| `memory.sync.pair.accept` | admin | `{uri, label?}` → `{pairingId, relays}`. Accepts the invitation on the destination device. |
+| `memory.sync.pair.confirm` | admin | `{pairingId, matches, passphrase}` → `{state}` (`transferring`, `failed` or `complete`). Confirm on both initiating connections after comparing codes. On mismatch send `matches: false` and an empty passphrase. An affirmative confirmation requires a nonempty passphrase. Never log or persist it. |
+| `memory.sync.devices.list` | admin | `{}` → `{devices:[{id,label,pairedAt}]}`. Lists key copies made by the daemon, not signer sessions. |
+
+Pairing parameter errors are `INVALID_REQUEST` with `details: {code:"invalid_params", field}` (no submitted values); invalid or absent generated ceremony relays can identify `relays`. An unavailable ceremony or an invalid operation state can return `UNAVAILABLE`. Place an event listener on the initiating connection before starting: events can arrive before the start reply. Correlate by `connectId` or `pairingId` against `memory.sync.pairing` payload `{id, kind, state, relays, code?, authUrl?, reason?, ignoredOffers?}`. Only that connection receives progress; do not poll or treat reconnect as resuming a ceremony. States are `waiting`, `authorize` (open `authUrl` for the operator), `compare` (six-digit string, preserve leading zeroes), `transferring`, `complete` and `failed`. The source uses the first valid offer and can report ignored later offers. Never log invitations or codes. Show a plain failure for `pairing_expired`, `pairing_denied` or `codes_do_not_match`; `transfer_outcome_unknown_check_target` means to check the destination before trying again. No automatic replay of ceremony requests after a connection loss.
+
+Generated invitations prefer an explicit request override, then `graph_sync.pairing_relays`, then up to the first three replication relays. The first two lists require one to three distinct `wss://` URLs; replication fallback and pasted invitations may use loopback `ws://`. A pasted bunker or accepted key-copy URI supplies its own list. Ceremony selection does not retarget replication. For generated signer connections the RPC relays are retained unless the signer negotiates replacements with `switch_relays`; key-copy ceremony relays are temporary. See [operator guidance](../concepts/memory.md#add-or-remove-a-device).
+
+The live relay filters do not use a timestamp cursor. Historical NEG ranges use bounds only for reconciliation. A full inclusive fallback page with no progress, a too-dense one-second NEG range, an unrepresentable zero-second slice, or exhaustion of the per-generation NEG budget reports incomplete rather than claiming history is complete. When the signer is unreachable, incoming events can remain sealed and work waiting on the signer is not a failed local commit. If derivation is unsupported, unverified heads are held without apply and the worker does not publish.

@@ -10,13 +10,17 @@ Reference: OpenClaw `6462ce248`, the same pin as the [behavioral gap matrix](beh
 | Standing intents and short-term promotion (`standing-intents-model.ts`, `short-term-promotion-memory-write.ts`) | `implemented` — conversation-scoped standing intents; native promotion retained | An identified write-scoped operator can arm/cancel a reminder for their authenticated Nostr DM conversation. Only a matching inbound DM from that sender, in that conversation and agent, can claim it. The default is 90 days, 24-hour cooldown and three fires, with at most three reminders per turn. Claims durably commit before the reminder is included as untrusted context; this is not tool execution or a delivery guarantee after a process crash. Existing promotion is independent. See [`TestStandingIntentScopeAndAtomicClaim`](../../internal/memory/session_forget_test.go). |
 | Context-engine compaction watchdog and compacted-turn replay (`compaction-safety-timeout.ts`, `compaction-replay.ts`, `compaction-recovery-lifecycle-error.ts`) | `accepted-deviation` | 1.7 uses [admission and revision-fenced checkpoints](../../cmd/metiqd/session_memory_compact_integration.go) and [bounded overflow recovery](../../internal/context/compaction_planner.go), not the upstream watchdog or provider-state replay contract. |
 
-## Native desktop gateway extensions (W9.5)
+## Native memory graph extensions (W9.5 and MG)
 
-- `memory.list` is a read-scoped, private projection of current SQLite lineage heads, in lineage ID order. Cursors expire and are bound to the gateway connection, caller and filters.
-- `memory.put` is an admin WebSocket mutation with manual operator provenance, an expected current version on edit and no cached replay response. Content edits create a successor; changing only the pin updates the lineage. New owner-attributed records require a trusted resident binding.
-- `canvas.deleted` sends only `{id}` on successful deletion, with the same gateway admission as `canvas.get`.
+These are Metiq-specific deviations, not claims of upstream method parity.
+The [gateway parity record](gateway-method-parity.json) lists the methods
+under `metiq_extensions` separately from the pinned OpenClaw inventory.
+See the [gateway contract](../protocols/gateway-v4-client-contract.md#memory-graph-and-replication).
 
-These are Metiq-specific parity deviations. Neither memory method is advertised without the initialized SQLite memory authority. Recent ordering, history and record detail are deferred to the memory graph work.
+- The native editor uses SQLite by default, or a portable JSON authority over supported non-SQLite projections. Startup migration binds trusted partitions, quarantines unbound rows and cross-partition assertions, and respects existing lifecycle guards. See [authority and migration](../concepts/memory.md#4-storage-backends).
+- W9.5 consumes the lineage-order list and atomic put baseline; the graph contract adds recent snapshots, history and detail, filtered evidence, typed link/entity edits and value-free `memory.changed`. Pin-only edits do not create a new version. `canvas.deleted` still sends only `{id}`, with admission like `canvas.get`.
+- Automatic graph prompt recall and model enrichment default on; opt out independently with `graph_prompt_recall: false` or `graph_model_enabled: false`. Deterministic curation has no separate off switch. `memory_graph` is one bounded tool response, not a gateway cursor session.
+- Sync is opt-in and single-owner. This is encrypted NIP-AE plus the native companion log, not upstream-compatible shared storage. The agent and owner tags and relay traffic remain observable. Prefer a managed signer; key copy is a separate NIP-AB ceremony. [Device setup and removal](../concepts/memory.md#add-or-remove-a-device) covers moving a local key into a signer and why disconnect cannot erase previously synced text or revoke an exported key copy. Cross-owner/team graph sync is not implemented.
 
 ## Operator contract
 
