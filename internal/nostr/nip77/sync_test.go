@@ -2,6 +2,13 @@ package nip77
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"iter"
 	"net/http/httptest"
 	"testing"
@@ -74,6 +81,42 @@ func TestSyncReconcilesAndTransfersEvents(t *testing.T) {
 	}
 	if !foundUploaded {
 		t.Fatal("local event was not uploaded")
+	}
+}
+
+func TestLegacySyncStartsWithNEGOpenAndPreservesRemoteError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		c, err := websocket.Accept(w, req, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.CloseNow()
+		var raw json.RawMessage
+		if err := wsjson.Read(ctx, c, &raw); err != nil {
+			t.Error(err)
+			return
+		}
+		frame, err := DecodeFrame(raw)
+		if err != nil || frame.Kind != FrameOpen || frame.ID != "legacy" {
+			t.Errorf("first legacy frame: %s (%v)", raw, err)
+			return
+		}
+		if err := wsjson.Write(ctx, c, []any{"NEG-ERR", frame.ID, "blocked: record limit", 23}); err != nil {
+			t.Error(err)
+			return
+		}
+		// Keep the connection alive until legacy Sync consumes the error.
+		_ = wsjson.Read(ctx, c, &raw)
+	}))
+	defer server.Close()
+	store := &testEventStore{events: map[nostr.ID]nostr.Event{}}
+	_, err := Sync(ctx, "ws"+server.URL[4:], nostr.Filter{Kinds: []nostr.Kind{78}}, store, nil, SyncOptions{SubscriptionID: "legacy"})
+	var limit *RemoteError
+	if !errors.As(err, &limit) || limit.MaxRecords == nil || *limit.MaxRecords != 23 {
+		t.Fatalf("expected legacy remote limit 23, got %v", err)
 	}
 }
 

@@ -219,9 +219,19 @@ func TestLiveSubscriptionHealthAcrossInternalReconnect(t *testing.T) {
 		}
 	}
 	require(SubscriptionConnected)
+	select {
+	case <-sub.EndOfStoredEvents:
+	case <-ctx.Done():
+		t.Fatal("legacy single-relay EOSE did not close")
+	}
 	close(drop)
 	require(SubscriptionDisconnected)
 	require(SubscriptionConnected)
+	select {
+	case <-sub.EndOfStoredEvents: // Still the original, one-shot signal.
+	default:
+		t.Fatal("legacy EOSE signal reset")
+	}
 	close(deny)
 	require(SubscriptionAuthFailed)
 	select {

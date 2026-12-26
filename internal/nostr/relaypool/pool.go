@@ -22,11 +22,24 @@ type Pool struct {
 	workers             sync.WaitGroup
 	endpoints           map[string]*endpoint
 	AuthRequiredHandler func(context.Context, *nostr.Event) error
+	requiredSigner      func(context.Context, *nostr.Event) error
 }
 
 func NewPool() *Pool {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Pool{ctx: ctx, cancel: cancel, endpoints: make(map[string]*endpoint)}
+}
+
+// NewAuthenticatedPool creates a dedicated single-identity pool. No socket is
+// published to any caller until its NIP-42 challenge receives a positive OK.
+func NewAuthenticatedPool(sign func(context.Context, *nostr.Event) error) (*Pool, error) {
+	if sign == nil {
+		return nil, errors.New("authenticated relay pool requires a signer")
+	}
+	p := NewPool()
+	p.requiredSigner = sign
+	p.AuthRequiredHandler = sign
+	return p, nil
 }
 
 // Close cancels all connection IO, AUTH, backoff and stream workers and
@@ -605,6 +618,136 @@ func (p *Pool) PublishRelay(ctx context.Context, url string, evt nostr.Event) Pu
 		log.Printf("relay %s publish: %v", result.RelayURL, result.Error)
 	}
 	return result
+}
+
+// RelayUpdateKind identifies an item on the ordered authenticated stream.
+type RelayUpdateKind uint8
+
+const (
+	RelayRequested RelayUpdateKind = iota + 1
+	RelayEvent
+	RelayEOSE
+	RelayTerminal
+	RelayDisconnected
+)
+
+// RelayUpdate identifies the REQ and socket generation that produced an item.
+// Closed is present for a terminal relay CLOSED; Err also covers transport
+// failures and failed AUTH. The next RelayRequested starts a new backfill.
+type RelayUpdate struct {
+	Kind      RelayUpdateKind
+	RequestID string
+	Relay     *AuthenticatedRelay
+	Event     *nostr.Event
+	Closed    *RelayClosedError
+	Err       error
+}
+
+// SubscribeAuthenticatedRelay runs one multi-filter REQ at a time. It reports
+// each REQ's EOSE in order, without advancing any filter or rewriting limit:0.
+// The caller must cancel ctx to unsubscribe if it stops draining updates.
+// Durable consumers still own deduplication across REQs (including retries).
+func (p *Pool) SubscribeAuthenticatedRelay(ctx context.Context, url string, filters ...nostr.Filter) (<-chan RelayUpdate, error) {
+	url = nostr.NormalizeURL(url)
+	if p.requiredSigner == nil || url == "" || len(filters) == 0 {
+		return nil, errors.New("authenticated subscription requires an authenticated pool, URL and filters")
+	}
+	filters = append([]nostr.Filter(nil), filters...)
+	updates := make(chan RelayUpdate)
+	if !p.start(func() {
+		defer close(updates)
+		ctx, done := p.operationContext(ctx)
+		defer done()
+		send := func(update RelayUpdate) bool {
+			select {
+			case updates <- update:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+		e := p.endpoint(url)
+		for ctx.Err() == nil {
+			c, err := e.acquire(ctx)
+			if err != nil {
+				if ctx.Err() != nil || !send(RelayUpdate{Kind: RelayDisconnected, Err: err}) {
+					return
+				}
+				continue
+			}
+			update := p.runAuthenticatedRequest(ctx, c, filters, send)
+			c.release()
+			if ctx.Err() != nil || update.Kind == 0 || !send(update) || update.Kind == RelayTerminal {
+				return
+			}
+		}
+	}) {
+		return nil, errPoolClosed
+	}
+	return updates, nil
+}
+
+func (p *Pool) runAuthenticatedRequest(ctx context.Context, c *connection, filters []nostr.Filter, send func(RelayUpdate) bool) RelayUpdate {
+	update := RelayUpdate{Relay: &AuthenticatedRelay{c: c}}
+	for retried := false; ; retried = true {
+		var seen relayEventWindow
+		previous := c.authSnapshot()
+		err := c.subscribeFilters(ctx, filters, func(id string) bool {
+			update.RequestID = id
+			update.Kind = RelayRequested
+			return send(update)
+		}, func(evt *nostr.Event) bool {
+			item := update
+			item.Kind = RelayEOSE
+			if evt != nil {
+				if !seen.accept(*evt) {
+					return true
+				}
+				item.Kind, item.Event = RelayEvent, evt
+			}
+			return send(item)
+		})
+		if err == nil || ctx.Err() != nil {
+			return RelayUpdate{}
+		}
+		update.Err = err
+		if errors.As(err, &update.Closed) {
+			if update.Closed.Prefix == "auth-required" && !retried {
+				if authErr := c.retryAuth(ctx, previous); authErr == nil {
+					update.Err, update.Closed = nil, nil
+					continue
+				} else {
+					update.Err = errors.Join(err, authErr)
+				}
+			}
+			update.Kind = RelayTerminal
+			return update
+		}
+		// Overflow is a gap, not a successful backfill. Retire this generation
+		// so the next REQ follows the normal backoff and reconciliation path.
+		if c.disconnected() || errors.Is(err, ErrSubscriptionOverflow) {
+			c.cancel()
+			update.Kind = RelayDisconnected
+		} else {
+			update.Kind = RelayTerminal
+		}
+		return update
+	}
+}
+
+// WithAuthenticatedRelay holds one authenticated socket for an operation. The
+// handle never reconnects; do not retain it past the callback.
+func (p *Pool) WithAuthenticatedRelay(ctx context.Context, url string, run func(*AuthenticatedRelay) error) error {
+	url = nostr.NormalizeURL(url)
+	if p.requiredSigner == nil || url == "" {
+		return errors.New("authenticated relay operation requires an authenticated pool and URL")
+	}
+	c, err := p.endpoint(url).acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.release()
+	return run(&AuthenticatedRelay{c: c})
 }
 
 // WatchRelaySnapshot uses the supplied filter unchanged on every REQ, including
