@@ -45,6 +45,7 @@ type JSONGraph struct {
 	enrichmentWake     MaintenanceWakeup
 	enrichmentEnabled  bool
 	curationWake       MaintenanceWakeup
+	curationDisabled   bool
 	durableWorkEnabled bool                       // guarded by writer
 	replace            func(string, string) error // seam for faults at the commit boundary
 	projectionIOMu     sync.Mutex                 // serializes projection upserts against hard erasure
@@ -178,10 +179,10 @@ func DefaultJSONGraphPath() (string, error) {
 // OpenJSONGraph opens the writer, or creates the authority from a complete
 // legacy snapshot. An existing envelope is never overwritten by import.
 func OpenJSONGraph(ctx context.Context, path string, legacy JSONGraphLegacySources) (*JSONGraph, error) {
-	return openJSONGraph(ctx, path, &legacy)
+	return openJSONGraph(ctx, path, &legacy, false)
 }
 
-func openJSONGraph(ctx context.Context, path string, legacy *JSONGraphLegacySources) (*JSONGraph, error) {
+func openJSONGraph(ctx context.Context, path string, legacy *JSONGraphLegacySources, curationDisabled bool) (*JSONGraph, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -200,7 +201,7 @@ func openJSONGraph(ctx context.Context, path string, legacy *JSONGraphLegacySour
 	if err != nil {
 		return nil, err
 	}
-	g := &JSONGraph{path: path, lock: lock, replace: replaceAuthoritySnapshot}
+	g := &JSONGraph{path: path, lock: lock, replace: replaceAuthoritySnapshot, curationDisabled: curationDisabled}
 	opened := false
 	defer func() {
 		if !opened {
@@ -435,7 +436,7 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot, receipts .
 	if durableChanged {
 		enqueueDurableWork(s, time.Now())
 	}
-	curationChanged := current != nil && enqueueJSONCuration(current, s)
+	curationChanged := !g.graphCurationDisabled() && current != nil && enqueueJSONCuration(current, s)
 	if g.enrichmentEnabled && current != nil {
 		enqueueJSONEnrichment(current, s)
 	}

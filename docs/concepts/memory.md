@@ -387,3 +387,12 @@ or record IDs. To retry an invalid current version, use
 credentials (add `--agent-id ID` when there are multiple agents). This does
 not override disabled enrichment or requeue transient failures whose automatic
 retry budget is exhausted. A newer head gets its own job.
+
+### Deterministic contradiction curation
+
+Curation proposes contradictions without calling a model. It is on by default
+and independent of model enrichment. Set `extra.memory.curation.enabled` to
+`false` and restart the daemon to stop queueing and running curation jobs.
+Existing proposals and pending jobs are kept. Set it back to `true` and restart
+to resume pending work; changes made while disabled do not create jobs.
+`doctor.memory.status` shows `graph.curation.disabled: true` when off.

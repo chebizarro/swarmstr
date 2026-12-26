@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -197,6 +198,112 @@ func TestCurationWorkSurvivesAuthorityReopen(t *testing.T) {
 			}
 			if added != 1 {
 				t.Fatalf("expected one same-partition, same-subject proposal, got %d", added)
+			}
+		})
+	}
+}
+
+func TestCurationDisabledPreservesPendingWork(t *testing.T) {
+	for _, name := range []string{"sqlite", "json-fts"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			idx, err := OpenIndex(filepath.Join(dir, "index.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			open := func(disabled bool) (*HybridIndex, func()) {
+				t.Helper()
+				h, backend, err := OpenAuthorityStore(ctx, idx, name, filepath.Join(dir, "memory.sqlite"), filepath.Join(dir, "graph.json"), SQLiteRecoveryOptions{
+					BackupEnabledSet: true, CurationDisabled: disabled,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return h, func() {
+					t.Helper()
+					if err := h.ClosePortableAuthority(); err != nil {
+						t.Fatal(err)
+					}
+					if err := backend.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			part, err := (PartitionBinding{OwnerPubKey: testResidentPubKey}).Key(MemoryRecordScopeUser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+			writePair := func(h *HybridIndex, subject string) {
+				t.Helper()
+				actor := GraphActor{ID: "agent:main", AgentID: "main", PartitionKey: part, Now: now}
+				for i, text := range []string{"enabling external backup service", "not enabling external backup service"} {
+					r := MemoryRecord{ID: fmt.Sprintf("%s-%d", subject, i), Subject: subject, Text: text, Scope: MemoryRecordScopeUser}
+					if _, err := h.authority.ApplyGraphMutation(ctx, GraphMutation{Change: CreateGraphRecord{r}}, actor); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			work := func(h *HybridIndex) []GraphWork {
+				t.Helper()
+				reader := h.authority.(interface {
+					graphDueWork(context.Context, GraphWorkKind, time.Time, int) ([]GraphWork, error)
+				})
+				jobs, err := reader.graphDueWork(ctx, GraphWorkCuration, now, 10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return jobs
+			}
+
+			h, closeStore := open(false)
+			writePair(h, "pending")
+			pending := work(h)
+			if len(pending) != 1 {
+				t.Fatalf("expected one pending subject, got %+v", pending)
+			}
+			closeStore()
+
+			h, closeStore = open(true)
+			stop := StartGraphCuration(ctx, h)
+			writePair(h, "disabled")
+			if ran, n, err := h.authority.(curationStore).curate(ctx, now, nil); err != nil || ran || n != 0 {
+				t.Fatalf("disabled curation: ran=%t proposals=%d err=%v", ran, n, err)
+			}
+			stop()
+			status, err := h.authority.GraphStatus(ctx)
+			if err != nil || !status.Curation.Disabled || status.Curation.Runs != 0 {
+				t.Fatalf("disabled curation diagnostics: %+v %v", status.Curation, err)
+			}
+			if got := work(h); !reflect.DeepEqual(got, pending) {
+				t.Fatalf("work changed while disabled: got %+v, want %+v", got, pending)
+			}
+			closeStore()
+
+			h, closeStore = open(false)
+			defer closeStore()
+			if got := work(h); !reflect.DeepEqual(got, pending) {
+				t.Fatalf("re-enabling changed pending work before the worker started: %+v", got)
+			}
+			notice := make(chan GraphCommit, 2)
+			defer ObserveGraphCommits(h, func() func(GraphCommit) { return func(c GraphCommit) { notice <- c } })()
+			workerCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			stop = StartGraphCuration(workerCtx, h)
+			defer stop()
+			select {
+			case <-notice:
+			case <-workerCtx.Done():
+				t.Fatal("re-enabled worker did not commit a proposal")
+			}
+			stop()
+			status, err = h.authority.GraphStatus(ctx)
+			if err != nil || status.Curation.Disabled || status.Curation.Runs != 1 {
+				t.Fatalf("re-enabled curation diagnostics: %+v %v", status.Curation, err)
+			}
+			if got := work(h); len(got) != 1 || got[0].Key != curationDiagnosticsKey {
+				t.Fatalf("expected no pending jobs after resume, got %+v", got)
 			}
 		})
 	}

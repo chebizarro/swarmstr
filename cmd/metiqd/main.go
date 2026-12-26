@@ -1624,6 +1624,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				Logf:                   log.Printf,
 			}
 		}
+		curationEnabled, curationErr := graphCurationConfig(memoryExtra)
+		if curationErr != nil {
+			log.Printf("memory graph curation disabled: %v", curationErr)
+		}
+		sqliteOpts.CurationDisabled = !curationEnabled
 		sqliteOpts.LegacyWriteBindings = legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs, userProfileLedger)
 		durableResident, _ := memoryExtra["durable_resident"].(string)
 		sqliteOpts.DurableRootBindings = daemonDurableMemoryRoots(sqliteOpts.LegacyWriteBindings, durableResident, userProfileLedger)

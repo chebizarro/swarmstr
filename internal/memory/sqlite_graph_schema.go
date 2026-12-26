@@ -36,7 +36,7 @@ func (b *SQLiteBackend) ensureGraphSchema(ctx context.Context) error {
 	if err := migrateSQLiteWorkRefs(ctx, tx); err != nil {
 		return err
 	}
-	if err := installCurationTriggers(ctx, tx); err != nil {
+	if err := configureCurationTriggers(ctx, tx, b.graphCurationDisabled()); err != nil {
 		return err
 	}
 	var hasWorkspace bool
