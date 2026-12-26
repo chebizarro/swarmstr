@@ -430,6 +430,7 @@ func TestSQLiteGraphStoreContract(t *testing.T) {
 func runGraphStoreContract(t *testing.T, newStore graphContractConstructor) {
 	t.Helper()
 	runGraphForgetContract(t, newStore)
+	t.Run("companion sync envelope and object mapping", func(t *testing.T) { runSyncEnvelopeContract(t, newStore(t).GraphStore.(SyncObjectStore)) })
 	t.Run("trusted record creation, immutable revisions and pin", func(t *testing.T) {
 		s := newStore(t)
 		ctx := context.Background()

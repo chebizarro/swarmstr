@@ -101,6 +101,9 @@ func ParseConfigRevision(raw []byte, path string) (state.ConfigDoc, Projection, 
 		if _, err := MemoryTeamsFromConfig(native.ConfigDoc); err != nil {
 			return state.ConfigDoc{}, Projection{}, err
 		}
+		if _, err := MemoryGraphSyncFromConfig(native.ConfigDoc); err != nil {
+			return state.ConfigDoc{}, Projection{}, err
+		}
 		return native.ConfigDoc, native.Projection, nil
 	}
 	var obj map[string]any
@@ -240,6 +243,9 @@ func writeConfigFileBytes(path string, data []byte, create func(string, string) 
 func ParseConfigBytes(raw []byte, extHint string) (state.ConfigDoc, error) {
 	if native, ok := decodeConfigRevision(raw); ok {
 		if _, err := MemoryTeamsFromConfig(native.ConfigDoc); err != nil {
+			return state.ConfigDoc{}, err
+		}
+		if _, err := MemoryGraphSyncFromConfig(native.ConfigDoc); err != nil {
 			return state.ConfigDoc{}, err
 		}
 		return native.ConfigDoc, nil
@@ -905,6 +911,9 @@ func parseAgentConfigList(list []any) state.AgentsConfig {
 		if v, ok := m["name"].(string); ok {
 			ac.Name = strings.TrimSpace(v)
 		}
+		if v, ok := m["memory_profile"].(string); ok {
+			ac.MemoryProfile = v
+		}
 		if v, ok := m["model"].(string); ok {
 			ac.Model = strings.TrimSpace(v)
 		}
@@ -1064,6 +1073,9 @@ func parseRawConfigMap(raw map[string]any) (state.ConfigDoc, error) {
 	if _, err := MemoryTeamsFromConfig(doc); err != nil {
 		return state.ConfigDoc{}, err
 	}
+	if _, err := MemoryGraphSyncFromConfig(doc); err != nil {
+		return state.ConfigDoc{}, err
+	}
 	return doc, nil
 }
 
@@ -1217,7 +1229,7 @@ func detectUnknownAgentsKeys(raw any) []string {
 	switch typed := raw.(type) {
 	case []any:
 		allowed := []string{
-			"id", "name", "model", "workspace", "workspace_dir", "workspaceDir", "agent_dir", "agentDir",
+			"id", "name", "memory_profile", "model", "workspace", "workspace_dir", "workspaceDir", "agent_dir", "agentDir",
 			"tool_profile", "toolProfile", "provider", "system_prompt", "systemPrompt",
 			"system_prompt_override", "systemPromptOverride", "memory_scope", "memoryScope",
 			"enabled_tools", "fallback_models", "fallbackModels", "light_model", "lightModel",

@@ -35,8 +35,10 @@ type workspaceIdentityState struct {
 }
 
 type workspaceIdentity struct {
-	ID   string `json:"id"`
-	Path string `json:"path"`
+	ID              string   `json:"id"`
+	Path            string   `json:"path"`
+	PortableID      string   `json:"portable_id,omitempty"`
+	PortableAliases []string `json:"portable_aliases,omitempty"`
 }
 
 type workspaceRebind struct {
@@ -206,6 +208,14 @@ func (r *WorkspaceIdentities) load() (workspaceIdentityState, error) {
 			return s, errors.New("invalid binding in memory workspace identity ledger")
 		}
 		ids[identity.ID] = true
+	}
+	for _, identity := range s.Slots {
+		for _, portable := range workspacePortableIDs(identity) {
+			if !syncUUID(portable) || ids[portable] {
+				return s, errors.New("invalid portable workspace identity")
+			}
+			ids[portable] = true
+		}
 	}
 	return s, nil
 }

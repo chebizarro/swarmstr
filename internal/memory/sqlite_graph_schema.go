@@ -23,6 +23,15 @@ func (b *SQLiteBackend) ensureGraphSchema(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, graphSchema); err != nil {
 		return err
 	}
+	var hasWorkspace bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('memory_graph_sync_objects') WHERE name='workspace_id')`).Scan(&hasWorkspace); err != nil {
+		return err
+	}
+	if !hasWorkspace {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE memory_graph_sync_objects ADD COLUMN workspace_id TEXT`); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -122,10 +131,15 @@ CREATE TABLE IF NOT EXISTS memory_graph_scoped_denials (
 	id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(partition_key,kind,id)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS memory_graph_sync_objects (
- space TEXT NOT NULL, kind TEXT NOT NULL, object_id TEXT NOT NULL, local_id TEXT, address TEXT,
+ space TEXT NOT NULL, kind TEXT NOT NULL, object_id TEXT NOT NULL, local_id TEXT, address TEXT, workspace_id TEXT,
  revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)), PRIMARY KEY(space,kind,object_id)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS memory_graph_sync_objects_local ON memory_graph_sync_objects(space,kind,local_id) WHERE local_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS memory_graph_sync_publications (
+ space TEXT NOT NULL, operation_id TEXT NOT NULL, digest TEXT NOT NULL,
+ event_json TEXT NOT NULL CHECK(json_valid(event_json) AND json_type(event_json)='object'),
+ PRIMARY KEY(space,operation_id)
+) STRICT;
 CREATE TABLE IF NOT EXISTS memory_graph_sync_operations (
  space TEXT NOT NULL, operation_id TEXT NOT NULL, event_id TEXT NOT NULL, object_kind TEXT NOT NULL, object_id TEXT NOT NULL,
  predecessors_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(predecessors_json) AND json_type(predecessors_json)='array'),

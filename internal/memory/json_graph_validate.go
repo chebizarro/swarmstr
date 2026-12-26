@@ -92,8 +92,19 @@ func rejectDuplicateGraphKeys(d *json.Decoder) error {
 }
 
 func (s *jsonGraphSnapshot) validate() error {
-	if len(s.SyncObjects)+len(s.SyncOperations)+len(s.SyncPending)+len(s.SyncEvents)+len(s.SyncOutcomes)+len(s.SyncDevices) != 0 {
+	if len(s.SyncOperations)+len(s.SyncPending)+len(s.SyncEvents)+len(s.SyncOutcomes)+len(s.SyncDevices) != 0 {
 		return invalidGraph("unsupported JSON sync state")
+	}
+	if !validateSyncObjects(s.SyncObjects) {
+		return invalidGraph("invalid sync object mapping")
+	}
+	publications := map[[2]string]bool{}
+	for _, p := range s.SyncPublications {
+		key := [2]string{p.Space, p.OperationID}
+		if publications[key] || !p.valid() {
+			return invalidGraph("invalid memory sync publication")
+		}
+		publications[key] = true
 	}
 	s.forgotten = map[string]bool{}
 	for _, id := range s.ForgottenSessions {
