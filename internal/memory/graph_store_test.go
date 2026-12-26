@@ -341,7 +341,7 @@ func TestSQLiteGraphDDLAndConnectionSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	var version int
-	if err := b.db.QueryRow(`SELECT version FROM schema_version`).Scan(&version); err != nil || version != 1 {
+	if err := b.db.QueryRow(`SELECT version FROM schema_version`).Scan(&version); err != nil || version != 2 {
 		t.Fatalf("version=%d err=%v", version, err)
 	}
 	c1, err := b.db.Conn(ctx)

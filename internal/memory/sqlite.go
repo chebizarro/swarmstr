@@ -37,7 +37,7 @@ import (
 const (
 	sqliteDefaultPath   = ".metiq/memory.sqlite"
 	sqliteBusyTimeoutMs = 5000
-	sqliteSchemaVersion = 1
+	sqliteSchemaVersion = 2
 	sqliteFTSTable      = "chunks_fts"
 	sqliteChunksTable   = "chunks"
 	sqliteMaxBatchSize  = 500
@@ -168,7 +168,7 @@ func OpenSQLiteBackendWithRecoveryOptions(path string, opts SQLiteRecoveryOption
 			return nil, recoverErr
 		}
 	}
-	backend, err := openSQLiteBackendWithoutRecovery(path, opts.LegacyWriteBindings)
+	backend, err := openSQLiteBackendWithoutRecovery(path, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +191,7 @@ func resolveSQLiteBackendPath(path string) (string, error) {
 	return path, nil
 }
 
-func openSQLiteBackendWithoutRecovery(path string, bindings LegacyWriteBindings) (*SQLiteBackend, error) {
+func openSQLiteBackendWithoutRecovery(path string, opts SQLiteRecoveryOptions) (*SQLiteBackend, error) {
 	path, err := resolveSQLiteBackendPath(path)
 	if err != nil {
 		return nil, err
@@ -236,7 +236,23 @@ func openSQLiteBackendWithoutRecovery(path string, bindings LegacyWriteBindings)
 		path:     path,
 		cache:    make(map[string][]IndexedMemory),
 		cacheCap: 256,
-		recovery: defaultSQLiteRecoveryOptions(),
+		recovery: opts,
+	}
+
+	ctx := context.Background()
+	version, err := sqliteGraphVersion(ctx, db)
+	if err != nil || version > sqliteSchemaVersion {
+		db.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("unsupported memory schema version %d", version)
+	}
+	if version < sqliteSchemaVersion {
+		if err := requireLegacyMigrationBindings(ctx, db, opts); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 
 	// Initialize schema
@@ -256,17 +272,19 @@ func openSQLiteBackendWithoutRecovery(path string, bindings LegacyWriteBindings)
 		db.Close()
 		return nil, err
 	}
-	if _, err := backend.BackfillUnifiedFromChunks(WithLegacyWriteBindings(context.Background(), bindings)); err != nil {
+	if _, err := backend.upgradeSQLiteGraph(ctx); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("backfill unified schema: %w", err)
+		return nil, fmt.Errorf("upgrade memory graph: %w", err)
 	}
-	if _, err := backend.EnsureFTSHealthy(context.Background()); err != nil {
+	if version == sqliteSchemaVersion {
+		if _, err := backend.BackfillUnifiedFromChunks(WithLegacyWriteBindings(ctx, opts.LegacyWriteBindings)); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("backfill unified schema: %w", err)
+		}
+	}
+	if _, err := backend.EnsureFTSHealthy(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize fts lifecycle: %w", err)
-	}
-	if err := backend.stampSchemaVersion(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("stamp schema version: %w", err)
 	}
 
 	return backend, nil
@@ -392,11 +410,6 @@ func (b *SQLiteBackend) initSchema() error {
 		return fmt.Errorf("ensure chunk provenance: %w", err)
 	}
 	return nil
-}
-
-func (b *SQLiteBackend) stampSchemaVersion() error {
-	_, err := b.db.Exec(`INSERT OR REPLACE INTO schema_version (version) VALUES (?)`, sqliteSchemaVersion)
-	return err
 }
 
 func ensureChunkProvenanceColumns(db *sql.DB) error {
@@ -1010,27 +1023,37 @@ func (b *SQLiteBackend) scanRows(rows *sql.Rows) ([]IndexedMemory, error) {
 func (b *SQLiteBackend) scanRowsNoRank(rows *sql.Rows) []IndexedMemory {
 	var results []IndexedMemory
 	for rows.Next() {
-		var m IndexedMemory
-		var keywords sql.NullString
-
-		err := rows.Scan(
-			&m.MemoryID, &m.SessionID, &m.Role, &m.Topic, &m.Text, &keywords, &m.Unix,
-			&m.Type, &m.GoalID, &m.TaskID, &m.RunID, &m.EpisodeKind,
-			&m.Confidence, &m.Source, &m.ReviewedAt, &m.ReviewedBy, &m.ExpiresAt,
-			&m.MemStatus, &m.SupersededBy, &m.InvalidatedAt, &m.InvalidatedBy, &m.InvalidateReason,
-			&m.OriginClass, &m.SessionKind, &m.ExternalToolTaint, &m.NetworkTaint, &m.RecalledContent,
-		)
+		m, err := scanChunkRow(rows)
 		if err != nil {
 			continue
 		}
-
-		if keywords.Valid {
-			_ = json.Unmarshal([]byte(keywords.String), &m.Keywords)
-		}
-
 		results = append(results, m)
 	}
 	return results
+}
+
+// scanChunkRow is also used by migration, which must not silently skip rows.
+func scanChunkRow(rows *sql.Rows) (IndexedMemory, error) {
+	var m IndexedMemory
+	var keywords sql.NullString
+
+	err := rows.Scan(
+		&m.MemoryID, &m.SessionID, &m.Role, &m.Topic, &m.Text, &keywords, &m.Unix,
+		&m.Type, &m.GoalID, &m.TaskID, &m.RunID, &m.EpisodeKind,
+		&m.Confidence, &m.Source, &m.ReviewedAt, &m.ReviewedBy, &m.ExpiresAt,
+		&m.MemStatus, &m.SupersededBy, &m.InvalidatedAt, &m.InvalidatedBy, &m.InvalidateReason,
+		&m.OriginClass, &m.SessionKind, &m.ExternalToolTaint, &m.NetworkTaint, &m.RecalledContent,
+	)
+	if err != nil {
+		return m, err
+	}
+
+	if keywords.Valid && strings.TrimSpace(keywords.String) != "" {
+		// Unparseable legacy tags prove no binding; retain the chunk.
+		_ = json.Unmarshal([]byte(keywords.String), &m.Keywords)
+	}
+
+	return m, nil
 }
 
 // setCacheLocked adds a result to the cache (must hold lock).

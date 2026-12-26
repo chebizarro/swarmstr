@@ -1537,6 +1537,12 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	}()
 
 	// Resolve memory backend from live config (Extra["memory"]["backend"]).
+	userProfileLedger, err := userprofilespkg.NewManagerAt(filepath.Join(filepath.Dir(configFilePath), "user-profile-ledger.json"))
+	if err != nil {
+		fatalf("load user profile ledger: %v", err)
+	}
+	controlUserProfiles = userProfileLedger
+
 	// SQLite is the preferred local retrieval/index layer; the JSON inverted
 	// index remains as a compatibility fallback inside HybridIndex.
 	{
@@ -1606,13 +1612,14 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				}
 			}
 			sqliteOpts := memory.SQLiteRecoveryOptions{
-				BackupEnabled:         backupEnabled,
-				BackupEnabledSet:      true,
-				BackupRetentionWeeks:  backupRetentionWeeks,
-				RebuildDurableRoots:   rebuildRoots,
-				RebuildSessionSources: sessionSources,
-				LegacyWriteBindings:   legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs),
-				Logf:                  log.Printf,
+				BackupEnabled:          backupEnabled,
+				BackupEnabledSet:       true,
+				BackupRetentionWeeks:   backupRetentionWeeks,
+				RebuildDurableRoots:    rebuildRoots,
+				RebuildSessionSources:  sessionSources,
+				LegacyWriteBindingsSet: true,
+				LegacyWriteBindings:    legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs, userProfileLedger),
+				Logf:                   log.Printf,
 			}
 			sqliteMemoryBackend, beErr = memory.OpenSQLiteBackendWithRecoveryOptions(memoryBackendPath, sqliteOpts)
 			if sqliteMemoryBackend != nil {
@@ -1639,7 +1646,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				MigrateFromJSONIndexContext(context.Context, string) error
 			}); ok {
 				if jsonPath, pathErr := memory.DefaultIndexPath(); pathErr == nil {
-					if migErr := migrator.MigrateFromJSONIndexContext(memory.WithLegacyWriteBindings(ctx, legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs)), jsonPath); migErr != nil {
+					if migErr := migrator.MigrateFromJSONIndexContext(memory.WithLegacyWriteBindings(ctx, legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs, userProfileLedger)), jsonPath); migErr != nil {
 						log.Printf("memory sqlite migration warning: %v", migErr)
 					}
 				}
@@ -2047,11 +2054,6 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		fatalf("load plugin approval ledger: %v", err)
 	}
 	controlPluginApprovals = pluginApprovalLedger
-	userProfileLedger, err := userprofilespkg.NewManagerAt(filepath.Join(filepath.Dir(configFilePath), "user-profile-ledger.json"))
-	if err != nil {
-		fatalf("load user profile ledger: %v", err)
-	}
-	controlUserProfiles = userProfileLedger
 	// Cooperative daemon suspend coordinator (swarmstr-ngrd). Durable suspension
 	// ledger under the managed dir; a suspension persisted by a prior process
 	// recovers gated (workers paused) until an explicit gateway.suspend.resume.

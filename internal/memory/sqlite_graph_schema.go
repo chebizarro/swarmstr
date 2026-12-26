@@ -28,13 +28,25 @@ func (b *SQLiteBackend) ensureGraphSchema(ctx context.Context) error {
 
 const graphEntityKinds = "('person','organization','project','tool','place','concept','other')"
 const graphProvenanceColumn = "provenance_json TEXT NOT NULL CHECK(json_valid(provenance_json) AND json_type(provenance_json)='object' AND coalesce(json_extract(provenance_json,'$.source_class') IN ('operator','agent','lineage','reflection','promotion','curation','model','legacy'),0))"
+const memoryRecallChunksView = `
+CREATE VIEW IF NOT EXISTS memory_recall_chunks AS
+	SELECT c.* FROM chunks c WHERE NOT EXISTS (
+	SELECT 1 FROM memory_records r WHERE r.id=c.id AND (` + memoryRecordQuarantineSQL + ` OR ` + memoryRecordRetiredHeadSQL + `)
+	);
+`
 const graphSchema = `
 CREATE INDEX IF NOT EXISTS memory_records_graph_lineage ON memory_records(lineage_id,id);
 CREATE INDEX IF NOT EXISTS memory_records_graph_partition ON memory_records(partition_key,id);
-CREATE VIEW IF NOT EXISTS memory_recall_chunks AS
-	SELECT c.* FROM chunks c WHERE NOT EXISTS (
-	SELECT 1 FROM memory_records r WHERE r.id=c.id AND ` + memoryRecordQuarantineSQL + `
-	);
+` + memoryRecallChunksView + `
+CREATE TABLE IF NOT EXISTS memory_legacy_assertion_quarantine (
+	id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, src_record_id TEXT NOT NULL, dst_record_id TEXT NOT NULL,
+	origin TEXT NOT NULL, evidence_json TEXT NOT NULL CHECK(json_valid(evidence_json)), reason TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS memory_legacy_assertion_src ON memory_legacy_assertion_quarantine(src_record_id);
+CREATE INDEX IF NOT EXISTS memory_legacy_assertion_dst ON memory_legacy_assertion_quarantine(dst_record_id);
+CREATE TABLE IF NOT EXISTS memory_graph_migration (
+	version INTEGER PRIMARY KEY, report_json TEXT NOT NULL CHECK(json_valid(report_json))
+) STRICT;
 CREATE TABLE IF NOT EXISTS memory_lineages (
  id TEXT PRIMARY KEY NOT NULL, partition_key TEXT NOT NULL CHECK(partition_key<>''), head_record_id TEXT,
  pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)), pinned_at INTEGER, pinned_by TEXT,

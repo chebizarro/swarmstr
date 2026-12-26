@@ -265,31 +265,15 @@ func (b *SQLiteBackend) BackfillUnifiedFromChunks(ctx context.Context) (int, err
 	if err := b.ensureUnifiedSchema(); err != nil {
 		return 0, err
 	}
-	rows, err := b.db.Query(`
-		SELECT id, session_id, role, topic, text, keywords, unix,
-		type, goal_id, task_id, run_id, episode_kind,
-		confidence, source, reviewed_at, reviewed_by, expires_at,
-		mem_status, superseded_by, invalidated_at, invalidated_by, invalidate_reason,
-		origin_class, session_kind, external_tool_taint, network_taint, recalled_content
-		FROM chunks
-		WHERE id NOT IN (SELECT id FROM memory_records)
-		ORDER BY unix ASC
-	`)
+	raw, err := missingChunkRecords(ctx, b.db, true)
 	if err != nil {
 		return 0, err
 	}
-	mems := b.scanRowsNoRank(rows)
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	records := make([]MemoryRecord, 0, len(mems))
-	for _, mem := range mems {
-		rec, err := prepareLegacyRecord(ctx, MemoryRecordFromIndexed(mem))
+	records := make([]MemoryRecord, 0, len(raw))
+	for _, rec := range raw {
+		rec, err := prepareLegacyRecord(ctx, rec)
 		if err != nil {
-			return 0, fmt.Errorf("normalize backfill record %q: %w", mem.MemoryID, err)
+			return 0, fmt.Errorf("normalize backfill record %q: %w", rec.ID, err)
 		}
 		records = append(records, rec)
 	}
@@ -440,7 +424,7 @@ func (b *SQLiteBackend) GetMemoryRecord(ctx context.Context, id string) (MemoryR
 	if id == "" {
 		return MemoryRecord{}, false, nil
 	}
-	r, found, err := b.readMemoryRecord(ctx, b.db, id)
+	r, found, err := b.readMemoryRecordWhere(ctx, b.db, id, " AND (r.deleted_at IS NOT NULL OR COALESCE(r.superseded_by,'')<>'' OR NOT "+memoryRecordRetiredHeadSQL+")")
 	if r.PartitionKey == QuarantinePartitionKey || (r.PartitionKey == "" && r.Source.Kind == MemorySourceKindNostr && r.Source.NostrEventID != "") {
 		return MemoryRecord{}, false, nil
 	}
@@ -457,8 +441,14 @@ const memoryRecordQuarantineSQL = `(r.partition_key='mg1:["quarantine"]' OR (r.p
 
 const memoryRecordPinSQL = `COALESCE((SELECT l.pinned FROM memory_lineages l WHERE l.id=r.lineage_id AND l.partition_key=r.partition_key AND l.head_record_id=r.id),r.pinned)`
 
+const memoryRecordRetiredHeadSQL = `EXISTS(SELECT 1 FROM memory_lineages l WHERE l.id=r.lineage_id AND l.head_record_id=r.id AND l.partition_key=r.partition_key AND l.retired_at IS NOT NULL)`
+
 func (b *SQLiteBackend) readMemoryRecord(ctx context.Context, q recordQueryer, id string) (MemoryRecord, bool, error) {
-	rows, err := q.QueryContext(ctx, memoryRecordSelectSQL("")+` FROM memory_records r WHERE r.id=?`, id)
+	return b.readMemoryRecordWhere(ctx, q, id, "")
+}
+
+func (b *SQLiteBackend) readMemoryRecordWhere(ctx context.Context, q recordQueryer, id, where string) (MemoryRecord, bool, error) {
+	rows, err := q.QueryContext(ctx, memoryRecordSelectSQL("")+` FROM memory_records r WHERE r.id=?`+where, id)
 	if err != nil {
 		return MemoryRecord{}, false, err
 	}
@@ -569,7 +559,7 @@ func (b *SQLiteBackend) compactMemoryRecords(ctx context.Context, cfg Compaction
 		}
 	}
 
-	records, err := loadAllMemoryRecords(b.db)
+	records, err := loadAllMemoryRecords(b.db, true)
 	if err != nil {
 		return result, err
 	}
@@ -605,7 +595,7 @@ func (b *SQLiteBackend) compactMemoryRecords(ctx context.Context, cfg Compaction
 		}
 	}
 
-	all, err := loadAllMemoryRecords(b.db)
+	all, err := loadAllMemoryRecords(b.db, false)
 	if err != nil {
 		return result, err
 	}
@@ -637,7 +627,7 @@ func (b *SQLiteBackend) compactMemoryRecords(ctx context.Context, cfg Compaction
 	}
 
 	if !cfg.SkipExpireStale {
-		latest, err := loadAllMemoryRecords(b.db)
+		latest, err := loadAllMemoryRecords(b.db, false)
 		if err != nil {
 			return result, err
 		}
@@ -842,7 +832,7 @@ func unifiedMetadataWhere(q MemoryQuery, args *[]any) string {
 	parts := []string{"NOT " + memoryRecordQuarantineSQL}
 	now := time.Now().UTC().Unix()
 	if q.Mode != "audit" {
-		parts = append(parts, "r.deleted_at IS NULL")
+		parts = append(parts, "r.deleted_at IS NULL", "NOT "+memoryRecordRetiredHeadSQL)
 		parts = append(parts, "(r.superseded_by IS NULL OR r.superseded_by = '')")
 		parts = append(parts, "(r.valid_until IS NULL OR r.valid_until = 0 OR r.valid_until > ?)")
 		*args = append(*args, now)

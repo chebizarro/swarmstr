@@ -21,10 +21,12 @@ type supersessionHealth struct {
 	Repairs        int
 }
 
-func loadAllMemoryRecords(db *sql.DB) ([]MemoryRecord, error) {
-	rows, err := db.Query(memoryRecordSelectSQL("0.0") + `
-		FROM memory_records r
-		ORDER BY r.updated_at DESC`)
+func loadAllMemoryRecords(db *sql.DB, candidatesOnly bool) ([]MemoryRecord, error) {
+	where := ""
+	if candidatesOnly {
+		where = " WHERE NOT " + memoryRecordRetiredHeadSQL + " AND NOT " + memoryRecordQuarantineSQL
+	}
+	rows, err := db.Query(memoryRecordSelectSQL("0.0") + " FROM memory_records r" + where + " ORDER BY r.updated_at DESC")
 	if err != nil {
 		return nil, err
 	}

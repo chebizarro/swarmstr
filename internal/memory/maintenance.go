@@ -44,6 +44,7 @@ type MemoryMigrationPlan struct {
 	ReindexBacklog    int                   `json:"reindex_backlog"`
 	LegacyChunks      int                   `json:"legacy_chunks"`
 	QuarantineReasons map[string]int        `json:"quarantine_reasons,omitempty"`
+	Graph             *GraphMigrationReport `json:"graph_migration,omitempty"`
 	Steps             []MemoryMigrationStep `json:"steps"`
 	Dirty             bool                  `json:"dirty"`
 }
@@ -76,9 +77,24 @@ func (b *SQLiteBackend) MemoryMigrationPlan(ctx context.Context) (MemoryMigratio
 		return MemoryMigrationPlan{}, err
 	}
 	plan := MemoryMigrationPlan{Backend: "sqlite", Path: b.path, TargetVersion: sqliteSchemaVersion}
-	if tableExists(b.db, "schema_version") {
-		_ = b.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&plan.CurrentVersion)
+	version, err := sqliteGraphVersion(ctx, b.db)
+	if err != nil {
+		return plan, err
 	}
+	plan.CurrentVersion = version
+	if version > sqliteSchemaVersion {
+		return plan, fmt.Errorf("unsupported memory schema version %d", version)
+	}
+	if version < sqliteSchemaVersion {
+		graph, err := b.previewGraphUpgrade(ctx)
+		if err != nil {
+			return plan, err
+		}
+		plan.Graph = &graph
+	} else if graph, err := loadGraphMigrationReport(ctx, b.db); err == nil {
+		plan.Graph = &graph
+	}
+
 	hasRecords := tableExists(b.db, "memory_records")
 	hasFTS := tableExists(b.db, "memory_fts")
 	hasEmbeddings := tableExists(b.db, "memory_embeddings")
@@ -130,7 +146,7 @@ func unifiedSchemaObjectsPresent(db *sql.DB) bool {
 			"memory_records", "memory_fts", "memory_sources", "memory_sync_state",
 			"memory_eval_cases", "memory_eval_runs", "memory_events_outbox",
 			"memory_embeddings", "memory_nostr_provenance", "reindex_status",
-			"memory_maintenance_state", "memory_health_scores",
+			"memory_maintenance_state", "memory_health_scores", "memory_graph_migration", "memory_legacy_assertion_quarantine",
 		},
 		"trigger": {"memory_records_ai", "memory_records_ad", "memory_records_au"},
 	}
@@ -176,88 +192,68 @@ func (b *SQLiteBackend) MemoryMigrationApply(ctx context.Context, opts MemoryMig
 	return report, nil
 }
 
-// memoryMigrationApply is the ungated core. For a non-dry run the caller holds
-// the maintenance gate. Ordering matters: data migration (backfill + FTS
-// rebuild) runs FIRST and schema_version is bumped LAST, and only when the data
-// migration succeeded, so CurrentVersion advances only on a fully-migrated store.
+// A real apply runs under the maintenance gate. FTS repair is separate
+// from the transactional graph upgrade.
 func (b *SQLiteBackend) memoryMigrationApply(ctx context.Context, opts MemoryMigrationApplyOptions) (MemoryMigrationApplyReport, error) {
 	before, err := b.MemoryMigrationPlan(ctx)
 	if err != nil {
 		return MemoryMigrationApplyReport{}, err
 	}
-	report := MemoryMigrationApplyReport{Before: before, DryRun: opts.DryRun}
-	if !opts.DryRun && before.SchemaPending {
-		if err := b.ensureUnifiedSchema(); err != nil {
+	report := MemoryMigrationApplyReport{Before: before, After: before, DryRun: opts.DryRun}
+	schema := MemoryMigrationStep{ID: "schema_upgrade", Kind: "schema", Description: fmt.Sprintf("ensure memory schema v%d", before.TargetVersion), Pending: before.SchemaPending}
+	backfill := MemoryMigrationStep{ID: "backfill_chunks", Kind: "backfill", Description: "backfill unified memory_records from legacy chunks", Pending: before.LegacyChunks > 0, Count: before.LegacyChunks}
+	fts := MemoryMigrationStep{ID: "fts_rebuild", Kind: "fts_rebuild", Description: "rebuild memory_fts index", Pending: before.FTSDrift > 0, Count: before.FTSDrift}
+	runBackfill, runFTS := backfill.Pending || opts.Backfill, fts.Pending || opts.RebuildFTS
+	if !opts.DryRun {
+		if before.SchemaPending {
+			if err := b.initSchema(); err != nil {
+				return report, err
+			}
+			if err := b.ensureUnifiedSchema(); err != nil {
+				return report, err
+			}
+			if err := b.ensureGraphSchema(ctx); err != nil {
+				return report, err
+			}
+			if err := b.initForgetSchema(); err != nil {
+				return report, err
+			}
+		}
+		if before.CurrentVersion < sqliteSchemaVersion {
+			graph, err := b.upgradeSQLiteGraph(ctx)
+			if err != nil {
+				return report, err
+			}
+			backfill.Count, backfill.Applied = graph.BackfilledChunks, runBackfill
+		} else if runBackfill {
+			n, err := b.BackfillUnifiedFromChunks(WithLegacyWriteBindings(ctx, b.migrationBindings(ctx)))
+			if err != nil {
+				return report, err
+			}
+			backfill.Count, backfill.Applied = n, true
+		}
+		schema.Applied = before.SchemaPending
+		if runFTS {
+			if _, err := b.db.ExecContext(ctx, `INSERT INTO memory_fts(memory_fts) VALUES('rebuild')`); err != nil {
+				return report, err
+			}
+			fts.Applied = true
+		}
+		report.After, err = b.MemoryMigrationPlan(ctx)
+		if err != nil {
 			return report, err
 		}
 	}
-
-	rebuildFTS := before.FTSDrift > 0 || opts.RebuildFTS
-	backfill := before.LegacyChunks > 0 || opts.Backfill
-
-	// dataOK gates the schema_version bump: it flips false if any data-migration
-	// step fails, so a partial migration never advances the recorded version.
-	dataOK := true
-
-	var backfillStep *MemoryMigrationStep
-	if backfill {
-		step := MemoryMigrationStep{ID: "backfill_chunks", Kind: "backfill", Description: "backfill unified memory_records from legacy chunks", Pending: true, Count: before.LegacyChunks}
-		if !opts.DryRun {
-			n, err := b.BackfillUnifiedFromChunks(ctx)
-			step.Count = n
-			if err != nil {
-				step.Detail = err.Error()
-				dataOK = false
-			} else {
-				step.Applied = true
-			}
-		}
-		backfillStep = &step
+	report.Actions = append(report.Actions, schema)
+	if runBackfill {
+		report.Actions = append(report.Actions, backfill)
 	}
-
-	var ftsStep *MemoryMigrationStep
-	if rebuildFTS {
-		step := MemoryMigrationStep{ID: "fts_rebuild", Kind: "fts_rebuild", Description: "rebuild memory_fts index", Pending: before.FTSDrift > 0, Count: before.FTSDrift}
-		if !opts.DryRun {
-			if !dataOK {
-				step.Detail = "skipped: prior data migration step failed"
-			} else if _, err := b.db.Exec(`INSERT INTO memory_fts(memory_fts) VALUES('rebuild')`); err != nil {
-				step.Detail = err.Error()
-				dataOK = false
-			} else {
-				step.Applied = true
-			}
-		}
-		ftsStep = &step
+	if runFTS {
+		report.Actions = append(report.Actions, fts)
 	}
-
-	// Schema version LAST, only after data migration + FTS rebuild succeeded.
-	schemaStep := MemoryMigrationStep{ID: "schema_upgrade", Kind: "schema", Description: fmt.Sprintf("ensure unified schema at v%d", before.TargetVersion), Pending: before.SchemaPending}
 	if !opts.DryRun {
-		if !dataOK {
-			schemaStep.Detail = "skipped schema_version bump: data migration/FTS rebuild failed"
-		} else if err := b.stampSchemaVersion(); err != nil {
-			schemaStep.Detail = err.Error()
-		} else {
-			schemaStep.Applied = true
-		}
+		recordMemoryTelemetry("migration_apply", time.Time{}, map[string]any{"ok": true, "actions": len(report.Actions), "fts_drift_before": before.FTSDrift, "fts_drift_after": report.After.FTSDrift, "legacy_before": before.LegacyChunks, "legacy_after": report.After.LegacyChunks})
 	}
-	// Report the schema action first for readability, then the data steps that
-	// actually ran before it.
-	report.Actions = append(report.Actions, schemaStep)
-	if backfillStep != nil {
-		report.Actions = append(report.Actions, *backfillStep)
-	}
-	if ftsStep != nil {
-		report.Actions = append(report.Actions, *ftsStep)
-	}
-
-	after, err := b.MemoryMigrationPlan(ctx)
-	if err != nil {
-		return MemoryMigrationApplyReport{}, err
-	}
-	report.After = after
-	recordMemoryTelemetry("migration_apply", time.Time{}, map[string]any{"ok": true, "dry_run": opts.DryRun, "actions": len(report.Actions), "fts_drift_before": before.FTSDrift, "fts_drift_after": after.FTSDrift, "legacy_before": before.LegacyChunks, "legacy_after": after.LegacyChunks})
 	return report, nil
 }
 

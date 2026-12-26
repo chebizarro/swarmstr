@@ -37,6 +37,11 @@ func TestSQLiteRecordMutationInventory(t *testing.T) {
 			`UPDATE memory_records SET deleted_at=? WHERE id=?`,
 			`DELETE FROM memory_records WHERE id=?`,
 		},
+		// The pre-v2 upgrade binds an existing v1 version without rewriting
+		// its text or timestamps. The transaction excludes canonical rows.
+		base + "sqlite_graph_migration.go": {
+			`UPDATE memory_records SET scope=?,partition_key=?,lineage_id=?,source_session_id=?,keywords=?,metadata=?,supersedes=?,superseded_by=? WHERE id=? AND partition_key='' AND lineage_id=''`,
+		},
 		base + "sqlite_forget.go":    {`DELETE FROM memory_records WHERE id IN (SELECT id FROM forgotten_records)`},
 		base + "vector_retrieval.go": {`UPDATE memory_records SET embedding_model = ?, embedding_version = ? WHERE id = ?`},
 	}

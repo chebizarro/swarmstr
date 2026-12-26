@@ -228,11 +228,25 @@ func (b *SQLiteBackend) MemoryHealth(ctx context.Context) (MemoryHealthReport, e
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records`).Scan(&report.RecordCount)
 	var ftsCount int
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_fts`).Scan(&ftsCount)
-	quarantineReasons := b.quarantineReasons()
-	report.Index["quarantine_reasons"] = quarantineReasons
-	for _, count := range quarantineReasons {
+	graph, err := b.inspectMemoryGraph(ctx)
+	if err != nil {
+		return report, err
+	}
+	report.Index["quarantine_reasons"] = graph.QuarantinedRecords
+	for _, count := range graph.QuarantinedRecords {
 		report.IssueCounts["quarantined_records"] += count
 	}
+	report.Index["quarantined_assertion_reasons"] = graph.QuarantinedAssertions
+	for _, count := range graph.QuarantinedAssertions {
+		report.IssueCounts["quarantined_assertions"] += count
+	}
+	c := graph.Consistency
+	report.Index["graph_consistency"] = c
+	report.IssueCounts["dangling_heads"] = c.DanglingHeads
+	report.IssueCounts["evidence_without_versions"] = c.MissingVersions
+	report.IssueCounts["cross_partition_links"] = c.CrossPartitionLinks
+	report.IssueCounts["unbound_versions"] = c.UnboundVersions
+	report.IssueCounts["dangling_links"] = c.DanglingLinks
 	report.Index["memory_records"] = report.RecordCount
 	report.Index["fts_records"] = ftsCount
 	if ftsCount != report.RecordCount {

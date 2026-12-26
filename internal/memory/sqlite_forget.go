@@ -21,6 +21,7 @@ func purgeDeniedGraphDependencies(ctx context.Context, tx *sql.Tx, now time.Time
 		}
 	}
 	for _, stmt := range []string{
+		`DELETE FROM memory_legacy_assertion_quarantine WHERE src_record_id IN (SELECT id FROM forgotten_records) OR dst_record_id IN (SELECT id FROM forgotten_records)`,
 		`DELETE FROM memory_graph_work WHERE work_key IN (SELECT id FROM forgotten_records UNION SELECT id FROM memory_graph_denials)`,
 		`DELETE FROM memory_graph_link_revisions WHERE link_id IN (SELECT id FROM memory_graph_denials WHERE kind='assertion')`,
 		`DELETE FROM memory_graph_links WHERE link_id IN (SELECT id FROM memory_graph_denials WHERE kind='assertion')`,

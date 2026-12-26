@@ -212,8 +212,16 @@ func (h controlRPCHandler) scopedMemoryWriteActor(ctx context.Context, scope mem
 // legacyMemoryBindings snapshots attribution the daemon can actually prove.
 // Session state has no historical resident or team binding; the current
 // operator is deliberately not used to fill that gap during repair.
-func legacyMemoryBindings(cfg state.ConfigDoc, sessions *state.SessionStore, ids *memory.WorkspaceIdentities) memory.LegacyWriteBindings {
+func legacyMemoryBindings(cfg state.ConfigDoc, sessions *state.SessionStore, ids *memory.WorkspaceIdentities, profiles *userprofiles.Manager) memory.LegacyWriteBindings {
 	out := memory.LegacyWriteBindings{Sessions: map[string]memory.LegacySessionBinding{}, WorkspaceIDs: ids}
+	if profiles != nil {
+		residents := profiles.List()
+		if len(residents) == 1 {
+			if pk, err := nostrhex.PubKey(residents[0].ID); err == nil {
+				out.SoleResidentPubKey = pk.Hex()
+			}
+		}
+	}
 	for _, ag := range cfg.Agents {
 		out.AgentIDs = append(out.AgentIDs, ag.ID)
 	}

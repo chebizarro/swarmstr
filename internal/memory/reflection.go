@@ -289,6 +289,7 @@ func (b *SQLiteBackend) fetchReflectionSources(req MemoryReflectRequest) ([]Memo
 	args := []any{req.Since.Unix()}
 	where := []string{
 		"NOT " + memoryRecordQuarantineSQL,
+		"NOT " + memoryRecordRetiredHeadSQL,
 		"r.deleted_at IS NULL",
 		"(r.superseded_by IS NULL OR r.superseded_by = '')",
 		"r.updated_at >= ?",
@@ -516,7 +517,7 @@ func (b *SQLiteBackend) routeReflectionCandidate(candidate ReflectionCandidate, 
 
 func (b *SQLiteBackend) findReflectionTargets(candidate ReflectionCandidate, partition string) []string {
 	args := []any{candidate.Type, candidate.Scope, partition}
-	where := []string{"deleted_at IS NULL", "(superseded_by IS NULL OR superseded_by = '')", "type = ?", "scope = ?", "partition_key = ?", "id NOT IN (" + placeholders(maxInt(1, len(candidate.SourceIDs))) + ")"}
+	where := []string{"deleted_at IS NULL", "NOT " + memoryRecordRetiredHeadSQL, "(superseded_by IS NULL OR superseded_by = '')", "type = ?", "scope = ?", "partition_key = ?", "id NOT IN (" + placeholders(maxInt(1, len(candidate.SourceIDs))) + ")"}
 	for _, id := range candidate.SourceIDs {
 		args = append(args, id)
 	}

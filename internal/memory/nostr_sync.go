@@ -174,7 +174,7 @@ func (b *SQLiteBackend) DurableMemoryNostrEvents(ctx context.Context, namespace 
 	}
 	rows, err := b.db.Query(memoryRecordSelectSQL("0.0")+`
 		FROM memory_records r
-		WHERE r.deleted_at IS NULL AND COALESCE(r.superseded_by, '') = '' AND NOT `+memoryRecordQuarantineSQL+`
+		WHERE r.deleted_at IS NULL AND COALESCE(r.superseded_by, '') = '' AND NOT `+memoryRecordQuarantineSQL+` AND NOT `+memoryRecordRetiredHeadSQL+`
 		ORDER BY record_pinned DESC, r.updated_at DESC
 		LIMIT ?`, limit)
 	if err != nil {
