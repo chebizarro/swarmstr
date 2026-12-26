@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -45,13 +46,9 @@ func Sync(ctx context.Context, relayURL string, filter nostr.Filter, source nost
 	if batch < 1 || batch > 500 {
 		return result, fmt.Errorf("NIP-77 transfer batch must be between 1 and 500")
 	}
-	subscriptionID := options.SubscriptionID
-	if subscriptionID == "" {
-		var random [8]byte
-		if _, err := rand.Read(random[:]); err != nil {
-			return result, fmt.Errorf("create NIP-77 subscription id: %w", err)
-		}
-		subscriptionID = hex.EncodeToString(random[:])
+	subscriptionID, err := syncID(options.SubscriptionID)
+	if err != nil {
+		return result, err
 	}
 
 	records := make([]Record, 0)
@@ -151,37 +148,24 @@ func Sync(ctx context.Context, relayURL string, filter nostr.Filter, source nost
 			if err != nil {
 				return result, err
 			}
-			if frame.ID != subscriptionID {
-				return result, protocolErrorf("unexpected subscription id %q", frame.ID)
+			if frame.ID == subscriptionID && (frame.Kind == FrameError || frame.Kind == FrameClose) {
+				closed = true
 			}
-			switch frame.Kind {
-			case FrameError:
-				closed = true
-				return result, &RemoteError{ID: frame.ID, Reason: frame.Reason, MaxRecords: frame.MaxRecords}
-			case FrameClose:
-				closed = true
-				return result, protocolErrorf("relay closed reconciliation before completion")
-			case FrameOpen:
-				return result, protocolErrorf("relay sent unexpected NEG-OPEN")
-			case FrameMsg:
-				step, err := session.Reconcile(frame.Message)
-				if err != nil {
+			next, err := reconcileFrame(session, &result, subscriptionID, frame)
+			if err != nil {
+				return result, err
+			}
+			if next == nil {
+				closeFrame, _ := CloseFrame(subscriptionID)
+				if err := writeFrame(relay, closeFrame); err != nil {
 					return result, err
 				}
-				result.LocalOnly = appendUnique(result.LocalOnly, step.LocalOnly...)
-				result.RemoteOnly = appendUnique(result.RemoteOnly, step.RemoteOnly...)
-				if step.Done {
-					closeFrame, _ := CloseFrame(subscriptionID)
-					if err := writeFrame(relay, closeFrame); err != nil {
-						return result, err
-					}
-					closed = true
-					goto transfer
-				}
-				message, _ := MessageFrame(subscriptionID, step.Next)
-				if err := writeFrame(relay, message); err != nil {
-					return result, err
-				}
+				closed = true
+				goto transfer
+			}
+			message, _ := MessageFrame(subscriptionID, next)
+			if err := writeFrame(relay, message); err != nil {
+				return result, err
 			}
 		}
 	}
@@ -208,6 +192,80 @@ transfer:
 		}
 	}
 	return result, nil
+}
+
+// Reconcile compares both sets on a caller-owned authenticated connection.
+// Records must be the local IDs and signed timestamps for filter. No events are
+// fetched or published here: callers validate and apply the differences using
+// their own eligibility policy, and may split ranges on a typed RemoteError.
+func Reconcile(ctx context.Context, relay *relaypool.AuthenticatedRelay, filter nostr.Filter, records []Record, options SyncOptions) (SyncResult, error) {
+	var result SyncResult
+	if relay == nil || !filterIsScoped(filter) {
+		return result, fmt.Errorf("NIP-77 reconciliation requires an authenticated relay and scoped filter")
+	}
+	id, err := syncID(options.SubscriptionID)
+	if err != nil {
+		return result, err
+	}
+	session, err := NewSession(records, SessionOptions{
+		Initiator: true, TrackLocalOnly: true, TrackRemoteOnly: true, FrameSizeLimit: options.FrameSizeLimit,
+	})
+	if err != nil {
+		return result, err
+	}
+	initial, err := session.Start()
+	if err != nil {
+		return result, err
+	}
+	err = relay.Negotiate(ctx, id, filter, initial, func(raw json.RawMessage) ([]byte, error) {
+		frame, err := DecodeFrame(raw)
+		if err != nil {
+			return nil, err
+		}
+		return reconcileFrame(session, &result, id, frame)
+	})
+	if err != nil {
+		return SyncResult{}, err // Partial differences do not describe the relay's set.
+	}
+	sortIDs(result.LocalOnly)
+	sortIDs(result.RemoteOnly)
+	return result, nil
+}
+
+func syncID(id string) (string, error) {
+	if id != "" {
+		return id, nil
+	}
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", fmt.Errorf("create NIP-77 subscription id: %w", err)
+	}
+	return hex.EncodeToString(random[:]), nil
+}
+
+func reconcileFrame(session *Session, result *SyncResult, id string, frame Frame) ([]byte, error) {
+	if frame.ID != id {
+		return nil, protocolErrorf("unexpected subscription id %q", frame.ID)
+	}
+	switch frame.Kind {
+	case FrameError:
+		return nil, &RemoteError{ID: frame.ID, Reason: frame.Reason, MaxRecords: frame.MaxRecords}
+	case FrameClose:
+		return nil, protocolErrorf("relay closed reconciliation before completion")
+	case FrameMsg:
+		step, err := session.Reconcile(frame.Message)
+		if err != nil {
+			return nil, err
+		}
+		result.LocalOnly = appendUnique(result.LocalOnly, step.LocalOnly...)
+		result.RemoteOnly = appendUnique(result.RemoteOnly, step.RemoteOnly...)
+		if step.Done {
+			return nil, nil
+		}
+		return step.Next, nil
+	default:
+		return nil, protocolErrorf("relay sent unexpected %s", frame.Kind)
+	}
 }
 
 func writeFrame(relay *nostr.Relay, frame Frame) error {

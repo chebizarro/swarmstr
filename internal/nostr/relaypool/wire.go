@@ -2,7 +2,9 @@ package relaypool
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -179,6 +181,147 @@ func (r *ProtectedRelay) read(ctx context.Context) (string, []json.RawMessage, e
 	return label, fields, err
 }
 
+// AuthenticatedRelay refers to exactly one NIP-42-authenticated socket in a
+// dedicated pool. Operations share the reader with live REQs and never redial.
+type AuthenticatedRelay struct{ c *connection }
+
+func (r *AuthenticatedRelay) URL() string           { return r.c.endpoint.url }
+func (r *AuthenticatedRelay) Done() <-chan struct{} { return r.c.done }
+
+// Publish returns the EVENT's OK, retrying only once after an auth-required OK.
+// Other rejections are left to the caller's relay policy.
+func (r *AuthenticatedRelay) Publish(ctx context.Context, evt nostr.Event) (nostr.OKEnvelope, error) {
+	run := func() (nostr.OKEnvelope, error) {
+		return r.c.exchange(ctx, evt.ID, nostr.EventEnvelope{Event: evt})
+	}
+	previous := r.c.authSnapshot()
+	ack, err := run()
+	if err == nil && !ack.OK && prefix(ack.Reason) == "auth-required" {
+		if err := r.c.retryAuth(ctx, previous); err != nil {
+			return ack, err
+		}
+		return run()
+	}
+	return ack, err
+}
+
+// Fetch reads one REQ on this socket until EOSE or until receive returns false.
+// A disconnect or terminal CLOSED is not an EOSE.
+func (r *AuthenticatedRelay) Fetch(ctx context.Context, filter nostr.Filter, receive func(nostr.Event) bool) error {
+	var seen relayEventWindow
+	previous := r.c.authSnapshot()
+	run := func() error {
+		return r.c.subscribe(ctx, filter, func(evt *nostr.Event) bool {
+			if evt == nil {
+				return false
+			}
+			return !seen.accept(*evt) || receive(*evt)
+		})
+	}
+	err := run()
+	var closed *RelayClosedError
+	if errors.As(err, &closed) && closed.Prefix == "auth-required" {
+		if authErr := r.c.retryAuth(ctx, previous); authErr != nil {
+			return errors.Join(err, authErr)
+		}
+		return run()
+	}
+	return err
+}
+
+// Bound transport deduplication on indefinitely live subscriptions. Consumers
+// still deduplicate durably when applying events, including across generations.
+type relayEventWindow struct {
+	recent, older map[nostr.ID]struct{}
+}
+
+func (w *relayEventWindow) accept(evt nostr.Event) bool {
+	if evt.CreatedAt < 0 || evt.CreatedAt > nostr.Now()+600 {
+		return false
+	}
+	if _, ok := w.recent[evt.ID]; ok {
+		return false
+	}
+	if _, ok := w.older[evt.ID]; ok {
+		return false
+	}
+	if w.recent == nil || len(w.recent) == subscriptionBuffer {
+		w.older, w.recent = w.recent, make(map[nostr.ID]struct{}, subscriptionBuffer)
+	}
+	w.recent[evt.ID] = struct{}{}
+	return true
+}
+
+// Negotiate runs one NIP-77 exchange on this socket. step decodes the relay
+// envelope and returns the next message, nil for completion, or a typed error.
+// The protocol codec lives in nip77; the connection only routes envelopes.
+func (r *AuthenticatedRelay) Negotiate(ctx context.Context, id string, filter nostr.Filter, initial []byte, step func(json.RawMessage) ([]byte, error)) (resultErr error) {
+	c := r.c
+	mailbox := &subMailbox{frames: make(chan subFrame, subscriptionBuffer)}
+	c.mu.Lock()
+	if c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return c.disconnectError()
+	}
+	if _, exists := c.neg[id]; exists {
+		c.mu.Unlock()
+		return fmt.Errorf("NIP-77 subscription %q already active", id)
+	}
+	c.neg[id] = mailbox
+	c.mu.Unlock()
+	closeFrame := [2]string{"NEG-CLOSE", id}
+	opened := false
+	defer func() {
+		c.mu.Lock()
+		// Stop routing frames but reserve the ID until cleanup finishes.
+		c.neg[id] = nil
+		closeSent := mailbox.closeSent
+		c.mu.Unlock()
+		if closeSent != nil {
+			select {
+			case <-closeSent:
+			case <-c.ctx.Done():
+			}
+		} else if opened {
+			cleanup, cancel := context.WithTimeout(c.ctx, ioWatchdog)
+			defer cancel()
+			if err := c.write(cleanup, closeFrame); resultErr == nil {
+				resultErr = err
+			}
+		}
+		c.mu.Lock()
+		delete(c.neg, id)
+		c.mu.Unlock()
+	}()
+	if err := c.writeApplication(ctx, []any{"NEG-OPEN", id, filter, hex.EncodeToString(initial)}); err != nil {
+		return err
+	}
+	opened = true
+	for {
+		frame, err := c.nextFrame(ctx, mailbox)
+		if err != nil {
+			return err
+		}
+		if frame.label == "NEG-ERR" || frame.label == "NEG-CLOSE" {
+			opened = false
+		}
+		raw, err := json.Marshal(frame.fields)
+		if err != nil {
+			return err
+		}
+		next, err := step(raw)
+		if err != nil {
+			return err
+		}
+		if next == nil {
+			return nil
+		}
+		if err := c.writeApplication(ctx, [3]string{"NEG-MSG", id, hex.EncodeToString(next)}); err != nil {
+			return err
+		}
+	}
+}
+
 func readFrame(ctx context.Context, conn *websocket.Conn) (string, []json.RawMessage, error) {
 	var fields []json.RawMessage
 	if err := wsjson.Read(ctx, conn, &fields); err != nil {
@@ -218,12 +361,20 @@ func readClosed(sub string, fields []json.RawMessage) error {
 	return c
 }
 
-func readMatchingEvent(fields []json.RawMessage, filter nostr.Filter) *nostr.Event {
+func readMatchingEvent(fields []json.RawMessage, filters ...nostr.Filter) *nostr.Event {
 	var evt nostr.Event
-	if len(fields) != 3 || json.Unmarshal(fields[2], &evt) != nil || !evt.CheckID() || !evt.VerifySignature() || !filter.Matches(evt) {
+	if len(fields) != 3 || json.Unmarshal(fields[2], &evt) != nil {
 		return nil
 	}
-	return &evt
+	for _, filter := range filters {
+		if filter.Matches(evt) {
+			if evt.CheckID() && evt.VerifySignature() {
+				return &evt
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 func readProtectedOK(fields []json.RawMessage) (nostr.OKEnvelope, error) {
