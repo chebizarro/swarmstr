@@ -14,6 +14,9 @@ func QueryMemoryRecords(ctx context.Context, store Store, q MemoryQuery) ([]Memo
 	}); ok {
 		return typed.QueryMemoryRecords(ctx, q)
 	}
+	if normalizeMemoryQuery(q).Mode == MemoryQueryGraph {
+		return nil, &GraphUnavailableError{"graph recall"}
+	}
 	return queryLegacyStore(ctx, store, q), nil
 }
 

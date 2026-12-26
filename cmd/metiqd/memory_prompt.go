@@ -349,6 +349,82 @@ func buildAgentRunTurn(ctx context.Context, req methods.AgentRequest, index memo
 	}
 }
 
+func graphPromptRecallEnabled(cfg state.ConfigDoc) bool {
+	extra, _ := cfg.Extra["memory"].(map[string]any)
+	enabled, configured := extra["graph_prompt_recall"].(bool)
+	return !configured || enabled
+}
+
+// Append whole, independently delimited untrusted blocks after existing recall
+// lanes; neither extra results nor their wrappers may exhaust the shared cap.
+func appendGraphPromptRecall(ctx context.Context, index memory.Store, scope memory.ScopedContext, sessionID, userText, base string, window, charCap int, indexed *indexedRecallResult) string {
+	started := time.Now()
+	if strings.TrimSpace(userText) == "" || strings.TrimSpace(sessionID) == "" {
+		return base
+	}
+	_, ok := memory.MemoryAccessFromContext(ctx)
+	if !ok {
+		return base
+	}
+	if charCap <= 0 {
+		charCap = window * 8 / 100 * 4
+	}
+	tokenCap := window * 8 / 100
+	remaining := tokenCap - memory.EstimateTokenCostText(base)
+	if remaining <= 0 || len(base) >= charCap {
+		return base
+	}
+	q := memory.MemoryQuery{Query: userText, Mode: memory.MemoryQueryGraph, SessionID: sessionID, ExplicitScopes: true, ExplicitTypes: true}
+	if scope.Enabled() {
+		q.Scopes = []string{string(scope.Scope), memory.MemoryRecordScopeSession}
+	}
+	items, err := memory.RecallGraphPrompt(ctx, index, q)
+	indexed.LatencyMS += time.Since(started).Milliseconds()
+	if err != nil {
+		return base
+	}
+	seen := map[string]bool{}
+	for _, hits := range [][]state.MemoryRecallIndexedHit{indexed.SessionHits, indexed.GlobalHits} {
+		for _, h := range hits {
+			seen[h.MemoryID] = true
+		}
+	}
+	heading := "### Related through the memory graph"
+	added := 0
+	for _, item := range items {
+		if added == baselineMemoryRecallLimit {
+			break
+		}
+		if seen[item.MemoryID] {
+			continue
+		}
+		current := item.SessionID == sessionID
+		if !current && (scope.Scope == state.AgentMemoryScopeLocal || len(indexed.GlobalHits) >= baselineCrossSessionRecallLimit) {
+			continue
+		}
+		block := formatMemoryRecallItem(item)
+		if block == "" {
+			continue
+		}
+		next := joinPromptSections(base, heading, block)
+		if len(next) > charCap || memory.EstimateTokenCostText(next) > tokenCap {
+			continue
+		}
+		base, heading = next, ""
+		added++
+		hit := state.MemoryRecallIndexedHit{MemoryID: item.MemoryID, Topic: item.Topic}
+		if current {
+			indexed.SessionHits = append(indexed.SessionHits, hit)
+		} else {
+			indexed.GlobalHits = append(indexed.GlobalHits, hit)
+		}
+		indexed.Injected = true
+		indexed.BlockRunes += utf8.RuneCountInString(block)
+		seen[item.MemoryID] = true
+	}
+	return base
+}
+
 func buildDynamicMemoryRecallContext(ctx context.Context, index memory.Store, scope memory.ScopedContext, sessionID, userText, workspaceDir string, sessionStore *state.SessionStore, contextWindowTokens int) (string, map[string]string, *state.MemoryRecallSample) {
 	if memory.SessionForgotten(index, sessionID) {
 		return "", nil, nil
@@ -402,6 +478,20 @@ func buildDynamicMemoryRecallContext(ctx context.Context, index memory.Store, sc
 				len(combined), len(enforced), budget.MemoryRecallMax)
 			combined = enforced
 		}
+	}
+	if controlServices == nil || !controlServices.graphPromptRecallDisabled {
+		window := contextWindowTokens
+		if window <= 0 && controlServices != nil && controlServices.runtimeConfig != nil {
+			window = maxContextTokensForAgent(controlServices.runtimeConfig.Get(), scope.AgentID)
+		}
+		if window <= 0 {
+			window = 8192
+		}
+		cap := 0
+		if budget != nil {
+			cap = budget.MemoryRecallMax
+		}
+		combined = appendGraphPromptRecall(ctx, index, scope, sessionID, userText, combined, window, cap, &indexedRecall)
 	}
 	sample := &state.MemoryRecallSample{
 		Strategy:             "deterministic",
