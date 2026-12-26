@@ -36,7 +36,7 @@ func (k *syncTestKeys) Sign(ctx context.Context, e *nostr.Event) error {
 	return k.MemoryKeyHolder.Sign(ctx, e)
 }
 
-func syncFixture(t *testing.T, store SyncObjectStore) (*MemorySyncCodec, *syncTestKeys, SyncRecordInput) {
+func syncFixture(t testing.TB, store SyncObjectStore) (*MemorySyncCodec, *syncTestKeys, SyncRecordInput) {
 	t.Helper()
 	agent, owner := nostr.SecretKey{31: 1}, nostr.SecretKey{31: 2}
 	keys := &syncTestKeys{MemoryKeyHolder: nipae.NewLocalKeyHolder(agent)}

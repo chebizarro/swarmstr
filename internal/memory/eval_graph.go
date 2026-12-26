@@ -111,12 +111,8 @@ func (f graphEvalFixture) access(ctx context.Context, prompt bool) context.Conte
 }
 
 func (f graphEvalFixture) record(ctx context.Context, id, text, session string) (MemoryRecord, error) {
-	actor := f.actor
-	actor.SessionID = session
-	_, err := f.ApplyGraphMutation(ctx, GraphMutation{Change: CreateGraphRecord{MemoryRecord{
-		ID: id, Text: text, Scope: MemoryRecordScopeUser, Type: MemoryRecordTypeFact,
-		OriginClass: MemoryOriginAgent, SessionKind: MemorySessionInteractive, Confidence: .9, Salience: .5,
-	}}}, actor)
+	m, actor := f.recordMutation(id, text, session)
+	_, err := f.ApplyGraphMutation(ctx, m, actor)
 	if err != nil {
 		return MemoryRecord{}, err
 	}
@@ -127,13 +123,26 @@ func (f graphEvalFixture) record(ctx context.Context, id, text, session string) 
 	return r, err
 }
 
+func (f graphEvalFixture) recordMutation(id, text, session string) (GraphMutation, GraphActor) {
+	actor := f.actor
+	actor.SessionID = session
+	return GraphMutation{Change: CreateGraphRecord{MemoryRecord{
+		ID: id, Text: text, Scope: MemoryRecordScopeUser, Type: MemoryRecordTypeFact,
+		OriginClass: MemoryOriginAgent, SessionKind: MemorySessionInteractive, Confidence: .9, Salience: .5,
+	}}}, actor
+}
+
 func (f graphEvalFixture) link(ctx context.Context, id string, a, b MemoryRecord, state LinkState) error {
-	_, err := f.ApplyGraphMutation(ctx, GraphMutation{Change: PutGraphLink{
+	_, err := f.ApplyGraphMutation(ctx, f.linkMutation(id, a, b, state), f.actor)
+	return err
+}
+
+func (f graphEvalFixture) linkMutation(id string, a, b MemoryRecord, state LinkState) GraphMutation {
+	return GraphMutation{Change: PutGraphLink{
 		Link: MemoryLink{LinkID: id, PartitionKey: f.actor.PartitionKey, Kind: LinkRelatedTo, SrcLineageID: a.LineageID, DstLineageID: b.LineageID, Producer: f.actor.ID, AssertionKey: id},
 		Revision: MemoryLinkRevision{RevisionID: id + "-rev", LinkID: id, State: state, Confidence: .8, CreatedAt: f.actor.Now,
 			Provenance: GraphProvenance{SourceClass: GraphSourceAgent, ActorID: f.actor.ID, Evidence: []GraphEvidence{{a.ID, EvidenceSource}, {b.ID, EvidenceTarget}}}},
-	}}, f.actor)
-	return err
+	}}
 }
 
 func runGraphRecallEval(ctx context.Context, root, backend string) (GraphEvalRecall, error) {
@@ -242,6 +251,25 @@ func (r graphEvalDeadlineReader) recallLinks(ctx context.Context, id string, kin
 	return r.graphRecallReader.recallLinks(ctx, id, kind, incoming, after, limit)
 }
 
+// seedGraphEvalHub shares the skewed topology between recall and receive fixtures.
+func seedGraphEvalHub(degree int, record func(id, text string) (MemoryRecord, error), link func(id string, hub, leaf MemoryRecord) error) error {
+	hub, err := record("hub", "cinnamon marker")
+	if err != nil {
+		return err
+	}
+	for i := 0; i < degree; i++ {
+		id := fmt.Sprintf("leaf-%05d", i)
+		leaf, err := record(id, "unrelated payload")
+		if err != nil {
+			return err
+		}
+		if err := link(id+"-edge", hub, leaf); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func runGraphLatencyEval(ctx context.Context, root, backend string, degree int) (GraphEvalLatency, error) {
 	r := GraphEvalLatency{Backend: backend, HubDegree: degree}
 	f, err := openGraphEvalFixture(ctx, root, backend, fmt.Sprintf("hub-%d", degree))
@@ -249,19 +277,12 @@ func runGraphLatencyEval(ctx context.Context, root, backend string, degree int) 
 		return r, err
 	}
 	defer f.Close()
-	hub, err := f.record(ctx, "hub", "cinnamon marker", "visible")
-	if err != nil {
+	if err := seedGraphEvalHub(degree, func(id, text string) (MemoryRecord, error) {
+		return f.record(ctx, id, text, "visible")
+	}, func(id string, hub, leaf MemoryRecord) error {
+		return f.link(ctx, id, hub, leaf, LinkActive)
+	}); err != nil {
 		return r, err
-	}
-	for i := 0; i < degree; i++ {
-		id := fmt.Sprintf("leaf-%05d", i)
-		leaf, err := f.record(ctx, id, "unrelated payload", "visible")
-		if err != nil {
-			return r, err
-		}
-		if err := f.link(ctx, id+"-edge", hub, leaf, LinkActive); err != nil {
-			return r, err
-		}
 	}
 	bound := f.access(ctx, false)
 	query := MemoryQuery{Query: "cinnamon", Mode: MemoryQueryGraph, Limit: 50}
