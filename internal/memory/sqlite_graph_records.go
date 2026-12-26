@@ -1,0 +1,363 @@
+package memory
+
+import (
+	"database/sql"
+	"encoding/json"
+	"math"
+	"strings"
+	"time"
+)
+
+func normalizeNewGraphRecord(r MemoryRecord, actor GraphActor) (MemoryRecord, error) {
+	if r.PartitionKey != "" && r.PartitionKey != actor.PartitionKey {
+		return MemoryRecord{}, ErrGraphForbidden
+	}
+	if r.LineageID != "" || r.SupersededBy != "" || r.DeletedAt != nil {
+		return MemoryRecord{}, invalidGraph("create cannot set lineage or retirement state")
+	}
+	var parts []string
+	key, ok := strings.CutPrefix(actor.PartitionKey, "mg1:")
+	if !ok || json.Unmarshal([]byte(key), &parts) != nil || len(parts) < 2 {
+		return MemoryRecord{}, ErrGraphForbidden
+	}
+	if r.Scope == "" {
+		r.Scope = parts[0]
+	}
+	if r.Scope != parts[0] {
+		return MemoryRecord{}, ErrGraphForbidden
+	}
+	session, err := graphActorSourceSession(actor)
+	if err != nil {
+		return MemoryRecord{}, err
+	}
+	r.Source.SessionID = session
+	r.PartitionKey = actor.PartitionKey
+	if math.IsNaN(r.Confidence) || math.IsInf(r.Confidence, 0) || r.Confidence < 0 || r.Confidence > 1 {
+		return MemoryRecord{}, invalidGraph("record confidence")
+	}
+	// Leave absent times absent until the transaction distinguishes a create
+	// from a replay. Other fields are normalized before taking the lock.
+	created, updated, valid := r.CreatedAt, r.UpdatedAt, r.ValidFrom
+	normalized, err := NormalizeMemoryRecord(r)
+	if err != nil {
+		return MemoryRecord{}, invalidGraph(err.Error())
+	}
+	normalized.CreatedAt, normalized.UpdatedAt, normalized.ValidFrom = created, updated, valid
+	return normalized, nil
+}
+
+func (e *sqliteGraphExecutor) recordVisibility(r MemoryRecord) *GraphVisibility {
+	return &GraphVisibility{PartitionKey: r.PartitionKey, RecordIDs: []string{r.ID}, LineageIDs: []string{r.LineageID}}
+}
+
+func (e *sqliteGraphExecutor) loadRecord(id string) (MemoryRecord, error) {
+	r, found, err := e.backend.readMemoryRecord(e.ctx, e.tx, id)
+	if err != nil {
+		return r, err
+	}
+	if !found || r.PartitionKey != e.actor.PartitionKey || r.LineageID == "" || r.DeletedAt != nil {
+		return MemoryRecord{}, ErrGraphNotFound
+	}
+	return r, nil
+}
+
+// createRecord resolves the optional legacy supersedes list under the write
+// lock. Only a single admitted current record can supply the edited lineage.
+func (e *sqliteGraphExecutor) createRecord(r MemoryRecord) error {
+	old, exists, err := e.backend.readMemoryRecord(e.ctx, e.tx, r.ID)
+	if err != nil {
+		return err
+	}
+	if exists && old.PartitionKey != r.PartitionKey {
+		return ErrGraphNotFound
+	}
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = e.actor.Now
+		if exists {
+			r.CreatedAt = old.CreatedAt
+		}
+	}
+	if r.UpdatedAt.IsZero() {
+		r.UpdatedAt = r.CreatedAt
+	}
+	if r.ValidFrom.IsZero() {
+		r.ValidFrom = r.CreatedAt
+	}
+	if r.ValidUntil != nil && r.ValidUntil.Unix() <= r.ValidFrom.Unix() {
+		return invalidGraph("record validity interval")
+	}
+	if exists {
+		if old.DeletedAt != nil {
+			return ErrGraphNotFound
+		}
+		// Pin and lifecycle pointers describe a lineage, not revision content.
+		old.Pinned, old.SupersededBy, old.LineageID = r.Pinned, "", ""
+		old.EmbeddingModel, old.EmbeddingVersion = r.EmbeddingModel, r.EmbeddingVersion
+		r.CreatedAt = r.CreatedAt.UTC().Truncate(time.Second)
+		r.UpdatedAt = r.UpdatedAt.UTC().Truncate(time.Second)
+		r.ValidFrom = r.ValidFrom.UTC().Truncate(time.Second)
+		if r.ValidUntil != nil {
+			v := r.ValidUntil.UTC().Truncate(time.Second)
+			r.ValidUntil = &v
+		}
+		if recordJSON(r) != recordJSON(old) {
+			return ErrGraphConflict
+		}
+		return nil
+	}
+	var targets []MemoryRecord
+	for _, id := range r.Supersedes {
+		if id == r.ID {
+			return invalidGraph("record cannot supersede itself")
+		}
+		target, err := e.loadRecord(id)
+		if err != nil {
+			return err
+		}
+		if _, err := e.record(id, false); err != nil {
+			return err
+		}
+		targets = append(targets, target)
+	}
+	var current []MemoryRecord
+	for _, target := range targets {
+		_, err := e.record(target.ID, true)
+		if err == nil && target.SupersededBy == "" {
+			current = append(current, target)
+		} else if err != nil && err != ErrGraphNotFound {
+			return err
+		}
+	}
+	if len(current) == 1 {
+		p := current[0]
+		r.LineageID = p.LineageID
+		// A legacy write that supplies a replacement body does not implicitly unpin.
+		r.Pinned = r.Pinned || p.Pinned
+		if err := e.advanceRecord(p, r); err != nil {
+			return err
+		}
+		for _, target := range targets {
+			if target.ID != p.ID {
+				if err := e.supersession(r, target); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	r.LineageID = NewMemoryRecordID()
+	var at, by any
+	if r.Pinned {
+		at, by = e.actor.Now.UnixMilli(), e.actor.ID
+	}
+	if err := e.insert(`INSERT INTO memory_lineages(id,partition_key,head_record_id,pinned,pinned_at,pinned_by,created_at) VALUES(?,?,?,?,?,?,?)`, r.LineageID, r.PartitionKey, r.ID, r.Pinned, at, by, e.actor.Now.UnixMilli()); err != nil {
+		return err
+	}
+	if err := e.insertRecord(r); err != nil {
+		return err
+	}
+	e.changed("lineage", r.LineageID, nil, e.recordVisibility(r))
+	for _, p := range targets {
+		if err := e.supersession(r, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *sqliteGraphExecutor) insertRecord(r MemoryRecord) error {
+	if blocked, err := sqliteMemoryBlocked(e.tx, r.Source.SessionID, r.ID); err != nil {
+		return err
+	} else if blocked {
+		return ErrSessionForgotten
+	}
+	var denied bool
+	if err := e.row(`SELECT EXISTS(SELECT 1 FROM memory_graph_denials WHERE (kind='record' AND id=?) OR (kind='lineage' AND id=?))`, r.ID, r.LineageID).Scan(&denied); err != nil {
+		return err
+	}
+	if denied {
+		return ErrGraphNotFound
+	}
+	changed, err := e.backend.writeMemoryRecordWithExecutor(e.tx, r)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return ErrGraphConflict
+	}
+	if err := bumpMemoryWriteCounters(e.tx, 1); err != nil {
+		return err
+	}
+	e.changed("record", r.ID, nil, e.recordVisibility(r))
+	return nil
+}
+
+func (e *sqliteGraphExecutor) reviseRecord(id string, patch map[string]any) (MemoryRecord, error) {
+	old, err := e.loadRecord(id)
+	if err != nil {
+		return MemoryRecord{}, err
+	}
+	if _, err := e.record(id, false); err != nil {
+		return MemoryRecord{}, err
+	}
+	var head sql.NullString
+	if err := e.row(`SELECT head_record_id FROM memory_lineages WHERE id=? AND partition_key=? AND retired_at IS NULL`, old.LineageID, old.PartitionKey).Scan(&head); err != nil {
+		return MemoryRecord{}, graphMissing(err)
+	}
+	if head.String != id || old.SupersededBy != "" {
+		return MemoryRecord{}, ErrGraphConflict
+	}
+	for key, value := range patch {
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "scope":
+			if scope, ok := value.(string); !ok || strings.ToLower(strings.TrimSpace(scope)) != old.Scope {
+				return MemoryRecord{}, invalidGraph("patch cannot change partition")
+			}
+		case "lineage_id", "partition_key", "source", "source_session_id", "owner", "agent_id", "workspace_id", "session_id":
+			return MemoryRecord{}, invalidGraph("patch cannot change partition or lineage")
+		case "confidence":
+			if f, ok := anyFloat(value); !ok || !(f >= 0 && f <= 1) {
+				return MemoryRecord{}, invalidGraph("record confidence")
+			}
+		}
+	}
+	next := old
+	applyRecordPatch(&next, patch)
+	pinned := next.Pinned
+	next.Pinned = old.Pinned
+	if next, err = NormalizeMemoryRecord(next); err != nil {
+		return MemoryRecord{}, invalidGraph(err.Error())
+	}
+	// Only revision content participates in the normalized no-op check.
+	versioned := next.Text != old.Text || next.Summary != old.Summary || next.Type != old.Type || next.Subject != old.Subject || next.Confidence != old.Confidence || recordJSON(next.Tags) != recordJSON(old.Tags)
+	if versioned {
+		next.ID = NewMemoryRecordID()
+		next.CreatedAt = e.actor.Now.UTC().Truncate(time.Second)
+		next.UpdatedAt = next.CreatedAt
+		next.Supersedes = []string{old.ID}
+		next.Pinned = pinned
+		if next.Text != old.Text {
+			next.EmbeddingModel, next.EmbeddingVersion = "", ""
+		}
+		if err := e.advanceRecord(old, next); err != nil {
+			return MemoryRecord{}, err
+		}
+	} else if pinned != old.Pinned {
+		if err := e.pinRecord(old.LineageID, pinned); err != nil {
+			return MemoryRecord{}, err
+		}
+		next = old
+		next.Pinned = pinned
+		e.changed("lineage", old.LineageID, e.recordVisibility(old), e.recordVisibility(next))
+		if err := bumpMemoryWriteCounters(e.tx, 1); err != nil {
+			return MemoryRecord{}, err
+		}
+	} else {
+		next = old
+	}
+	return next, nil
+}
+
+func (e *sqliteGraphExecutor) pinRecord(lineage string, pinned bool) error {
+	return graphOneRow(e.tx.ExecContext(e.ctx, `UPDATE memory_lineages SET pinned=?,pinned_at=?,pinned_by=? WHERE id=?`, pinned, e.actor.Now.UnixMilli(), e.actor.ID, lineage))
+}
+
+func (e *sqliteGraphExecutor) advanceRecord(old, next MemoryRecord) error {
+	if err := e.insertRecord(next); err != nil {
+		return err
+	}
+	if err := graphOneRow(e.tx.ExecContext(e.ctx, `UPDATE memory_lineages SET head_record_id=? WHERE id=? AND head_record_id=? AND retired_at IS NULL`, next.ID, old.LineageID, old.ID)); err != nil {
+		return err
+	}
+	if err := graphOneRow(e.tx.ExecContext(e.ctx, `UPDATE memory_records SET superseded_by=? WHERE id=? AND COALESCE(superseded_by,'')='' AND deleted_at IS NULL`, next.ID, old.ID)); err != nil {
+		return err
+	}
+	if err := e.exec(`DELETE FROM chunks WHERE id=?`, old.ID); err != nil {
+		return err
+	}
+	if next.Pinned != old.Pinned {
+		if err := e.pinRecord(old.LineageID, next.Pinned); err != nil {
+			return err
+		}
+	}
+	e.changed("record", old.ID, e.recordVisibility(old), nil)
+	e.changed("lineage", old.LineageID, e.recordVisibility(old), e.recordVisibility(next))
+	return e.supersession(next, old)
+}
+
+func (e *sqliteGraphExecutor) supersession(next, old MemoryRecord) error {
+	id := StableMemoryRecordID("graph-supersedes", next.ID, old.ID)
+	revision := StableMemoryRecordID("graph-supersedes-revision", id)
+	l := MemoryLink{LinkID: id, PartitionKey: next.PartitionKey, Kind: LinkSupersedes, SrcLineageID: next.LineageID, DstLineageID: old.LineageID, Producer: e.actor.ID, AssertionKey: id, HeadRevisionID: revision}
+	p := GraphProvenance{SourceClass: GraphSourceLineage, ActorID: e.actor.ID, AssertionKey: id, Evidence: []GraphEvidence{{next.ID, EvidenceSource}, {old.ID, EvidenceTarget}}}
+	r := MemoryLinkRevision{LinkID: id, RevisionID: revision, State: LinkActive, Confidence: 1, CreatedAt: graphTime(e.actor.Now), Provenance: p, Taint: MemoryTaint{ExternalTool: next.Taint.ExternalTool || old.Taint.ExternalTool, Network: next.Taint.Network || old.Taint.Network}}
+	return e.putLink(PutGraphLink{Link: l, Revision: r})
+}
+
+func (e *sqliteGraphExecutor) derivedFrom(result, source MemoryRecord, producer GraphSourceClass) error {
+	id := StableMemoryRecordID("graph-derived-from", string(producer), result.ID, source.ID)
+	revision := StableMemoryRecordID("graph-derived-from-revision", id)
+	return e.putLink(PutGraphLink{
+		Link: MemoryLink{LinkID: id, PartitionKey: result.PartitionKey, Kind: LinkDerivedFrom, SrcLineageID: result.LineageID, DstLineageID: source.LineageID, Producer: e.actor.ID, AssertionKey: id, HeadRevisionID: revision},
+		Revision: MemoryLinkRevision{LinkID: id, RevisionID: revision, State: LinkActive, Confidence: 1, CreatedAt: graphTime(e.actor.Now), Taint: result.Taint,
+			Provenance: GraphProvenance{SourceClass: producer, ActorID: e.actor.ID, AssertionKey: id, Evidence: []GraphEvidence{{result.ID, EvidenceSource}, {source.ID, EvidenceTarget}}}},
+	})
+}
+
+func (e *sqliteGraphExecutor) forgetRecord(id, mode string) error {
+	r, found, err := e.backend.readMemoryRecord(e.ctx, e.tx, id)
+	if err != nil {
+		return err
+	}
+	if !found || r.PartitionKey != e.actor.PartitionKey || r.LineageID == "" {
+		return ErrGraphNotFound
+	}
+	if r.DeletedAt != nil && mode != "local_only" {
+		return nil
+	}
+	if err := e.exec(`UPDATE memory_lineages SET retired_at=? WHERE id=? AND head_record_id=? AND retired_at IS NULL`, e.actor.Now.UnixMilli(), r.LineageID, r.ID); err != nil {
+		return err
+	}
+	if mode == "local_only" {
+		if err := e.purgeGraphRecord(r); err != nil {
+			return err
+		}
+	} else {
+		if err := e.exec(`UPDATE memory_records SET deleted_at=? WHERE id=?`, e.actor.Now.Unix(), id); err != nil {
+			return err
+		}
+		if err := e.exec(`DELETE FROM chunks WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	if err := bumpMemoryWriteCounters(e.tx, 1); err != nil {
+		return err
+	}
+	e.changed("record", id, e.recordVisibility(r), nil)
+	return nil
+}
+
+func (e *sqliteGraphExecutor) purgeGraphRecord(r MemoryRecord) error {
+	if err := e.exec(`INSERT OR IGNORE INTO forgotten_records(id) VALUES(?)`, r.ID); err != nil {
+		return err
+	}
+	if err := purgeDeniedGraphDependencies(e.ctx, e.tx, e.actor.Now); err != nil {
+		return err
+	}
+	for _, stmt := range []string{
+		`DELETE FROM embedding_cache WHERE hash=(SELECT hash FROM memory_records WHERE id=?)`,
+		`DELETE FROM chunks WHERE id=?`,
+		`DELETE FROM memory_sources WHERE record_id=?`,
+		`DELETE FROM memory_embeddings WHERE record_id=?`,
+		`DELETE FROM memory_events_outbox WHERE record_id=?`,
+		`DELETE FROM memory_nostr_provenance WHERE record_id=?`,
+		`DELETE FROM recall_tracking WHERE memory_id=?`,
+		`DELETE FROM reindex_status WHERE record_id=?`,
+		`DELETE FROM memory_records WHERE id=?`,
+	} {
+		if err := e.exec(stmt, r.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -14,6 +14,7 @@
 package memory
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -613,6 +614,19 @@ func (m *PromotionManager) promoteGroup(topic string, candidates []PromotionCand
 		return nil, nil
 	}
 
+	partition := ""
+	for i, c := range candidates {
+		var sourcePartition string
+		if err := m.db.QueryRow(`SELECT COALESCE((SELECT partition_key FROM memory_records WHERE id=?),'')`, c.Memory.MemoryID).Scan(&sourcePartition); err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			partition = sourcePartition
+		} else if partition != sourcePartition {
+			// Do not expose a mixed group to a summarizer or a flat file.
+			return nil, ErrGraphForbidden
+		}
+	}
 	if m.cfg.EnableSummary && m.summarizer != nil && len(candidates) > 1 {
 		memories := make([]IndexedMemory, len(candidates))
 		for i, c := range candidates {
@@ -624,7 +638,7 @@ func (m *PromotionManager) promoteGroup(topic string, candidates []PromotionCand
 			if err != nil {
 				return nil, err
 			}
-			if len(promotedIDs) > 0 {
+			if len(promotedIDs) > 0 && partition == "" {
 				if err := m.appendPromotionFile(topic, fmt.Sprintf("Consolidated %s", topic), summary, timestamp); err != nil {
 					return promotedIDs, err
 				}
@@ -637,7 +651,7 @@ func (m *PromotionManager) promoteGroup(topic string, candidates []PromotionCand
 	if err != nil {
 		return nil, err
 	}
-	if len(promotedCandidates) > 0 {
+	if len(promotedCandidates) > 0 && partition == "" {
 		body := formatPromotedMemoryFileBody(promotedCandidates)
 		if err := m.appendPromotionFile(topic, fmt.Sprintf("Promoted %s memories", topic), body, timestamp); err != nil {
 			return promotedIDs, err
@@ -675,11 +689,65 @@ func (m *PromotionManager) promoteSummarizedGroup(topic, summary string, candida
 	if len(promotedIDs) == 0 {
 		return nil, nil
 	}
-	if _, err := m.backend.insertMemoryDocWithExecutor(tx, memoryDocFromIndexed(consolidatedMem)); err != nil {
-		return nil, err
+	ctx := context.Background()
+	var sources []MemoryRecord
+	partition := ""
+	unbound := false
+	for _, id := range promotedIDs {
+		r, found, err := m.backend.readMemoryRecord(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if !found || r.PartitionKey == "" {
+			unbound = true
+			continue
+		}
+		if partition != "" && partition != r.PartitionKey {
+			return nil, ErrGraphForbidden
+		}
+		partition = r.PartitionKey
+		sources = append(sources, r)
 	}
-	if err := bumpMemoryWriteCounters(tx, 1); err != nil {
-		return nil, err
+	doc := memoryDocFromIndexed(consolidatedMem)
+	if partition == "" {
+		if _, err := m.backend.insertMemoryDocWithExecutor(tx, doc); err != nil {
+			return nil, err
+		}
+		if err := bumpMemoryWriteCounters(tx, 1); err != nil {
+			return nil, err
+		}
+	} else {
+		if unbound {
+			return nil, ErrGraphForbidden
+		}
+		actor := GraphActor{ID: "system:promotion", PartitionKey: partition, Now: time.Unix(timestamp, 0).UTC()}
+		e := sqliteGraphExecutor{backend: m.backend, ctx: ctx, tx: tx, actor: actor}
+		rec := MemoryRecordFromDoc(doc)
+		rec.Scope = sources[0].Scope
+		for _, source := range sources {
+			rec.Taint.ExternalTool = rec.Taint.ExternalTool || source.Taint.ExternalTool
+			rec.Taint.Network = rec.Taint.Network || source.Taint.Network
+		}
+		rec, err = normalizeNewGraphRecord(rec, actor)
+		if err != nil {
+			return nil, err
+		}
+		if err := e.createRecord(rec); err != nil {
+			return nil, err
+		}
+		next, err := e.loadRecord(rec.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, source := range sources {
+			if err := e.derivedFrom(next, source, GraphSourcePromotion); err != nil {
+				return nil, err
+			}
+		}
+		doc.SessionID = next.Source.SessionID
+		if _, err := insertMemoryChunkWithExecutor(tx, doc); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -716,7 +784,17 @@ func (m *PromotionManager) promoteIndividualGroup(topic string, candidates []Pro
 			if _, err := tx.Exec(`UPDATE chunks SET topic = ? WHERE id = ?`, promotedTopic, c.Memory.MemoryID); err != nil {
 				return nil, nil, err
 			}
-			if _, err := tx.Exec(`UPDATE memory_records SET subject = ? WHERE id = ?`, promotedTopic, c.Memory.MemoryID); err != nil {
+			ctx := context.Background()
+			rec, found, err := m.backend.readMemoryRecord(ctx, tx, c.Memory.MemoryID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if found && rec.PartitionKey != "" {
+				e := sqliteGraphExecutor{backend: m.backend, ctx: ctx, tx: tx, actor: GraphActor{ID: "system:promotion", PartitionKey: rec.PartitionKey, Now: time.Unix(timestamp, 0).UTC()}}
+				if _, err = e.reviseRecord(rec.ID, map[string]any{"subject": promotedTopic}); err != nil {
+					return nil, nil, err
+				}
+			} else if _, err := tx.Exec(`UPDATE memory_records SET subject = ? WHERE id = ?`, promotedTopic, c.Memory.MemoryID); err != nil {
 				return nil, nil, err
 			}
 		}

@@ -402,7 +402,7 @@ func TestSQLiteGraphDDLAndConnectionSettings(t *testing.T) {
 func TestSQLiteGraphDeferredOperations(t *testing.T) {
 	b := newUnifiedTestSQLiteBackend(t)
 	ctx := context.Background()
-	for _, change := range []GraphChange{CreateGraphRecord{}, ReviseGraphRecord{}, ForgetGraphRecord{}, ApplyGraphImport{}} {
+	for _, change := range []GraphChange{ApplyGraphImport{}} {
 		if _, err := b.ApplyGraphMutation(ctx, GraphMutation{Change: change}, graphTestActor()); !isGraphUnavailable(err) {
 			t.Fatalf("%T: expected typed unavailable, got %v", change, err)
 		}

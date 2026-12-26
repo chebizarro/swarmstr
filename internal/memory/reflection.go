@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -148,6 +149,9 @@ func (b *SQLiteBackend) MemoryApplyReflection(ctx context.Context, req MemoryApp
 		recordMemoryTelemetry("promotion", start, map[string]any{"ok": false, "error": err.Error()})
 		return MemoryApplyReflectionResult{}, err
 	}
+	if err := b.checkReflectionCandidateWriteAccess(ctx, candidate); err != nil {
+		return MemoryApplyReflectionResult{}, err
+	}
 	action := normalizeReflectionAction(firstNonEmpty(req.Action, candidate.ProposedAction))
 	if action == "" {
 		action = ReflectionActionPromote
@@ -174,6 +178,30 @@ func (b *SQLiteBackend) MemoryApplyReflection(ctx context.Context, req MemoryApp
 	}
 	if req.Durable != nil {
 		candidate.Durable = *req.Durable
+	}
+
+	if action == ReflectionActionPromote || action == ReflectionActionSupersede || action == ReflectionActionMerge {
+		if result, handled, err := b.applyBoundReflection(ctx, candidate, action); handled {
+			if err != nil {
+				_ = b.releaseReflectionCandidate(candidate.ID, err)
+				return MemoryApplyReflectionResult{}, err
+			}
+			r := result.Record
+			if r.Pinned || isDurableMemory(*r) {
+				root := firstNonEmpty(req.DurableRoot, durableRootFromRecordFile(r.Source.FilePath))
+				if root != "" {
+					projectErr := WithSessionSourceWrite(b, r.Source.SessionID, func() error {
+						var err error
+						result.DurablePath, err = WriteDurableMemoryFile(root, *r)
+						return err
+					})
+					if projectErr != nil {
+						log.Printf("memory reflection projection failed record_id=%s: %v", r.ID, projectErr)
+					}
+				}
+			}
+			return result, nil
+		}
 	}
 
 	switch action {
@@ -336,7 +364,7 @@ func (b *SQLiteBackend) deriveReflectionCandidates(sources []MemoryRecord, req M
 		typeHint, reasons := classifyReflectionText(lower, rec)
 		if len(reasons) > 0 {
 			candidate := reflectionCandidateFromSource(rec, typeHint, reasons, now)
-			candidate = b.routeReflectionCandidate(candidate, strings.Contains(strings.Join(reasons, " "), "correction"))
+			candidate = b.routeReflectionCandidate(candidate, rec.PartitionKey, strings.Contains(strings.Join(reasons, " "), "correction"))
 			key := candidate.ProposedAction + "\x00" + candidate.Text + "\x00" + strings.Join(candidate.SourceIDs, ",")
 			if _, ok := seen[key]; !ok {
 				seen[key] = struct{}{}
@@ -344,13 +372,14 @@ func (b *SQLiteBackend) deriveReflectionCandidates(sources []MemoryRecord, req M
 			}
 		}
 		if rec.Subject != "" {
-			key := NormalizeMemoryRecordType(typeHint) + "\x00" + rec.Scope + "\x00" + rec.Subject
+			key := NormalizeMemoryRecordType(typeHint) + "\x00" + rec.Scope + "\x00" + rec.PartitionKey + "\x00" + rec.Subject
 			if key != "" {
 				byPattern[key] = append(byPattern[key], rec)
 			}
 		}
 		if isToolFailure(lower, rec) {
 			key := firstNonEmpty(rec.Subject, firstTag(rec.Tags), "tool-failure")
+			key = rec.PartitionKey + "\x00" + key
 			toolFailures[key] = append(toolFailures[key], rec)
 		}
 	}
@@ -360,7 +389,7 @@ func (b *SQLiteBackend) deriveReflectionCandidates(sources []MemoryRecord, req M
 			continue
 		}
 		candidate := reflectionCandidateFromGroup(group, []string{"repeated_pattern", fmt.Sprintf("%d related recent records mention this pattern", len(group))}, now)
-		candidate = b.routeReflectionCandidate(candidate, false)
+		candidate = b.routeReflectionCandidate(candidate, group[0].PartitionKey, false)
 		key := candidate.ProposedAction + "\x00" + candidate.Text + "\x00" + strings.Join(candidate.SourceIDs, ",")
 		if _, ok := seen[key]; !ok {
 			seen[key] = struct{}{}
@@ -374,7 +403,7 @@ func (b *SQLiteBackend) deriveReflectionCandidates(sources []MemoryRecord, req M
 		candidate := reflectionCandidateFromGroup(group, []string{"recurring_tool_failure", fmt.Sprintf("%d recent tool records report similar failures", len(group))}, now)
 		candidate.Type = MemoryRecordTypeToolLesson
 		candidate.Tags = appendUniqueStrings(candidate.Tags, "tool_lesson", "reflection")
-		candidate = b.routeReflectionCandidate(candidate, false)
+		candidate = b.routeReflectionCandidate(candidate, group[0].PartitionKey, false)
 		key := candidate.ProposedAction + "\x00" + candidate.Text + "\x00" + strings.Join(candidate.SourceIDs, ",")
 		if _, ok := seen[key]; !ok {
 			seen[key] = struct{}{}
@@ -483,10 +512,10 @@ func reflectionCandidateFromGroup(group []MemoryRecord, reasons []string, now ti
 	}
 }
 
-func (b *SQLiteBackend) routeReflectionCandidate(candidate ReflectionCandidate, correction bool) ReflectionCandidate {
+func (b *SQLiteBackend) routeReflectionCandidate(candidate ReflectionCandidate, partition string, correction bool) ReflectionCandidate {
 	candidate.Type = NormalizeMemoryRecordType(candidate.Type)
 	candidate.Scope = NormalizeMemoryRecordScope(candidate.Scope)
-	targets := b.findReflectionTargets(candidate)
+	targets := b.findReflectionTargets(candidate, partition)
 	candidate.TargetIDs = targets
 	if len(targets) > 0 && b.reflectionTextAlreadyRepresented(candidate, targets) {
 		candidate.ProposedAction = ReflectionActionIgnore
@@ -508,9 +537,9 @@ func (b *SQLiteBackend) routeReflectionCandidate(candidate ReflectionCandidate, 
 	return candidate
 }
 
-func (b *SQLiteBackend) findReflectionTargets(candidate ReflectionCandidate) []string {
-	args := []any{candidate.Type, candidate.Scope}
-	where := []string{"deleted_at IS NULL", "(superseded_by IS NULL OR superseded_by = '')", "type = ?", "scope = ?", "id NOT IN (" + placeholders(maxInt(1, len(candidate.SourceIDs))) + ")"}
+func (b *SQLiteBackend) findReflectionTargets(candidate ReflectionCandidate, partition string) []string {
+	args := []any{candidate.Type, candidate.Scope, partition}
+	where := []string{"deleted_at IS NULL", "(superseded_by IS NULL OR superseded_by = '')", "type = ?", "scope = ?", "partition_key = ?", "id NOT IN (" + placeholders(maxInt(1, len(candidate.SourceIDs))) + ")"}
 	for _, id := range candidate.SourceIDs {
 		args = append(args, id)
 	}
@@ -524,7 +553,7 @@ func (b *SQLiteBackend) findReflectionTargets(candidate ReflectionCandidate) []s
 		where = append(where, "hash = ?")
 		args = append(args, normalizedTextHash(candidate.Text))
 	}
-	rows, err := b.db.Query(`SELECT id FROM memory_records WHERE `+strings.Join(where, " AND ")+` ORDER BY pinned DESC, updated_at DESC LIMIT 5`, args...)
+	rows, err := b.db.Query(`SELECT id FROM memory_records r WHERE `+strings.Join(where, " AND ")+` ORDER BY `+memoryRecordPinSQL+` DESC, updated_at DESC LIMIT 5`, args...)
 	if err != nil {
 		return nil
 	}

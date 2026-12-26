@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"sort"
@@ -34,7 +35,8 @@ func loadAllMemoryRecords(db *sql.DB) ([]MemoryRecord, error) {
 }
 
 func detectDuplicateClusters(records []MemoryRecord) []duplicateCluster {
-	groups := map[string][]MemoryRecord{}
+	type key struct{ partition, text string }
+	groups := map[key][]MemoryRecord{}
 	for _, rec := range records {
 		if rec.DeletedAt != nil || rec.SupersededBy != "" {
 			continue
@@ -43,7 +45,8 @@ func detectDuplicateClusters(records []MemoryRecord) []duplicateCluster {
 		if norm == "" {
 			continue
 		}
-		groups[norm] = append(groups[norm], rec)
+		group := key{rec.PartitionKey, norm}
+		groups[group] = append(groups[group], rec)
 	}
 	clusters := make([]duplicateCluster, 0)
 	for _, members := range groups {
@@ -54,6 +57,34 @@ func detectDuplicateClusters(records []MemoryRecord) []duplicateCluster {
 		clusters = append(clusters, duplicateCluster{KeepID: keep.ID, Members: members})
 	}
 	return clusters
+}
+
+// The caller holds the maintenance and write locks. A bound duplicate gets
+// a retirement with evidence, not a raw backlink to a row in another partition.
+func (b *SQLiteBackend) retireDuplicateGraphRecord(ctx context.Context, keeperID string, duplicate MemoryRecord, now time.Time) error {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	e := sqliteGraphExecutor{backend: b, ctx: ctx, tx: tx, actor: GraphActor{ID: "system:compaction", PartitionKey: duplicate.PartitionKey, Now: now}}
+	keeper, err := e.loadRecord(keeperID)
+	if err != nil {
+		return err
+	}
+	if err := e.supersession(keeper, duplicate); err != nil {
+		return err
+	}
+	if err := graphOneRow(tx.ExecContext(ctx, `UPDATE memory_lineages SET retired_at=? WHERE id=? AND head_record_id=? AND pinned=0 AND retired_at IS NULL`, now.UnixMilli(), duplicate.LineageID, duplicate.ID)); err != nil {
+		return err
+	}
+	if err := graphOneRow(tx.ExecContext(ctx, `UPDATE memory_records SET superseded_by=? WHERE id=? AND deleted_at IS NULL AND superseded_by=''`, keeper.ID, duplicate.ID)); err != nil {
+		return err
+	}
+	if err := e.exec(`DELETE FROM chunks WHERE id=?`, duplicate.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func chooseClusterKeeper(records []MemoryRecord) MemoryRecord {
@@ -102,7 +133,7 @@ func normalizeComparableText(text string) string {
 }
 
 func applyStaleFlag(db *sql.DB, rec MemoryRecord, now time.Time, reason string) (bool, error) {
-	if reason == "" || rec.Pinned || isDurableRecord(rec) {
+	if reason == "" || rec.PartitionKey != "" || rec.Pinned || isDurableRecord(rec) {
 		return false, nil
 	}
 	meta := cloneMetadata(rec.Metadata)
@@ -214,7 +245,7 @@ func repairSupersessionCycle(db *sql.DB, cycle []MemoryRecord, now time.Time) (i
 		if rec.ID != keeper.ID && !rec.Pinned && !isDurableRecord(rec) {
 			next = keeper.ID
 		}
-		res, err := db.Exec(`UPDATE memory_records SET superseded_by = ?, updated_at = ? WHERE id = ?`, next, now.Unix(), rec.ID)
+		res, err := db.Exec(`UPDATE memory_records SET superseded_by = ?, updated_at = ? WHERE id = ? AND lineage_id=''`, next, now.Unix(), rec.ID)
 		if err != nil {
 			warnings = append(warnings, "repair supersession cycle "+rec.ID+": "+err.Error())
 			continue

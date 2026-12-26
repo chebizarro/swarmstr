@@ -414,7 +414,7 @@ func (b *SQLiteBackend) fetchMemoryQueryCandidates(q MemoryQuery, ftsQuery strin
 		rows, err := b.db.Query(memoryRecordSelectSQL("bm25(memory_fts)")+`
 			FROM memory_fts fts JOIN memory_records r ON r.id = fts.id
 			WHERE memory_fts MATCH ? `+where+`
-			ORDER BY rank, r.pinned DESC, r.updated_at DESC
+			ORDER BY rank, record_pinned DESC, r.updated_at DESC
 			LIMIT ?`, args...)
 		if err != nil {
 			return nil, nil, "", err
@@ -427,7 +427,7 @@ func (b *SQLiteBackend) fetchMemoryQueryCandidates(q MemoryQuery, ftsQuery strin
 	rows, err := b.db.Query(memoryRecordSelectSQL("0.0")+`
 		FROM memory_records r
 		WHERE 1=1 `+where+`
-		ORDER BY r.pinned DESC, r.updated_at DESC
+		ORDER BY record_pinned DESC, r.updated_at DESC
 		LIMIT ?`, args...)
 	if err != nil {
 		return nil, nil, "", err
@@ -449,7 +449,7 @@ func (b *SQLiteBackend) fetchMemoryLikeCandidates(q MemoryQuery, searchQuery str
 	rows, err := b.db.Query(memoryRecordSelectSQL("0.0")+`
 		FROM memory_records r
 		WHERE 1=1 `+where+`
-		ORDER BY r.pinned DESC, r.updated_at DESC
+		ORDER BY record_pinned DESC, r.updated_at DESC
 		LIMIT ?`, args...)
 	if err != nil {
 		return nil, nil, "", err
@@ -520,13 +520,13 @@ func memoryRecordSelectSQL(rankExpr string) string {
 		rankExpr = "0.0"
 	}
 	return `
-		SELECT r.id, r.type, r.scope, r.subject, r.text, r.summary, r.keywords, r.tags,
-		       r.confidence, r.salience, r.source_kind, r.source_ref, r.source_session_id,
-		       r.source_event_id, r.source_file_path, r.source_nostr_event_id,
+		SELECT r.id, r.type, r.scope, COALESCE(r.subject,''), r.text, COALESCE(r.summary,''), r.keywords, r.tags,
+		       r.confidence, r.salience, COALESCE(r.source_kind,''), COALESCE(r.source_ref,''), COALESCE(r.source_session_id,''),
+		       COALESCE(r.source_event_id,''), COALESCE(r.source_file_path,''), COALESCE(r.source_nostr_event_id,''),
 		r.origin_class, r.session_kind, r.external_tool_taint, r.network_taint, r.recalled_content,
-		       r.created_at, r.updated_at, r.valid_from, r.valid_until, r.pinned,
-		       r.supersedes, r.superseded_by, r.deleted_at, r.embedding_model,
-		r.embedding_version, r.metadata, ` + rankExpr + ` AS rank`
+		r.created_at, r.updated_at, r.valid_from, r.valid_until, ` + memoryRecordPinSQL + ` AS record_pinned,
+		       r.supersedes, COALESCE(r.superseded_by,''), r.deleted_at, COALESCE(r.embedding_model,''),
+		COALESCE(r.embedding_version,''), r.metadata, r.lineage_id, r.partition_key, ` + rankExpr + ` AS rank`
 }
 
 func memoryCandidateLimit(limit int) int {

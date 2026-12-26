@@ -427,13 +427,21 @@ type sqliteReadWriter interface {
 
 // Add indexes a new memory document.
 func (b *SQLiteBackend) Add(doc state.MemoryDoc) {
+	b.AddWithContext(context.Background(), doc)
+}
+
+func (b *SQLiteBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
+	if hasMemoryWriteActor(ctx) {
+		_ = b.addBoundMemoryDoc(ctx, doc)
+		return
+	}
 	if b.ensureUnifiedSchema() != nil {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	tx, err := b.db.Begin()
+	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return
 	}
@@ -448,14 +456,98 @@ func (b *SQLiteBackend) Add(doc state.MemoryDoc) {
 	b.maintenanceWakeup.Notify()
 }
 
+func (b *SQLiteBackend) addBoundMemoryDoc(ctx context.Context, doc state.MemoryDoc) error {
+	actor, ok := memoryWriteActor(ctx)
+	if !ok {
+		return ErrGraphForbidden
+	}
+	doc, err := NormalizeMemoryDocProvenance(doc)
+	if err != nil {
+		return err
+	}
+	if graphID(doc.MemoryID) != doc.MemoryID || doc.MemoryID == "" {
+		return invalidGraph("invalid legacy record ID")
+	}
+	if err := b.ensureUnifiedSchema(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if doc.Unix == 0 {
+		if err := tx.QueryRowContext(ctx, `SELECT unix FROM chunks WHERE id=?`, doc.MemoryID).Scan(&doc.Unix); err == sql.ErrNoRows {
+			doc.Unix = actor.Now.Unix()
+		} else if err != nil {
+			return err
+		}
+	}
+	record := MemoryRecordFromDoc(doc)
+	record.Scope = "" // The trusted binding, not the legacy heuristic, supplies scope.
+	record, err = normalizeNewGraphRecord(record, actor)
+	if err != nil {
+		return err
+	}
+	e := sqliteGraphExecutor{ctx: ctx, tx: tx, actor: actor, backend: b}
+	if err := e.createRecord(record); err != nil {
+		return err
+	}
+	if len(e.receipt.Changed) == 0 {
+		// A replay cannot recreate a retired version's search entry.
+		return nil
+	}
+	doc.SessionID = record.Source.SessionID
+	changed, err := insertMemoryChunkWithExecutor(tx, doc)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if changed || len(e.receipt.Changed) != 0 {
+		b.clearCacheLocked()
+		b.maintenanceWakeup.Notify()
+	}
+	return nil
+}
+
 // insertMemoryDocWithExecutor writes both the legacy chunk and its unified
 // record/source projection through db or tx. Callers hold b.mu.
 func (b *SQLiteBackend) insertMemoryDocWithExecutor(exec sqliteReadWriter, doc state.MemoryDoc) (bool, error) {
-	var err error
-	doc, err = NormalizeMemoryDocProvenance(doc)
+	doc, err := NormalizeMemoryDocProvenance(doc)
 	if err != nil {
 		return false, err
 	}
+	if doc.Unix == 0 {
+		if err := exec.QueryRow(`SELECT unix FROM chunks WHERE id=?`, doc.MemoryID).Scan(&doc.Unix); err == sql.ErrNoRows {
+			doc.Unix = time.Now().Unix()
+		} else if err != nil {
+			return false, err
+		}
+	}
+	changed, err := insertMemoryChunkWithExecutor(exec, doc)
+	if err != nil {
+		return false, err
+	}
+	// A replay must not replace a unified record modified since the legacy
+	// chunk was originally ingested. Still restore a missing projection.
+	if !changed {
+		var exists bool
+		if err := exec.QueryRow(`SELECT EXISTS (SELECT 1 FROM memory_records WHERE id = ?)`, doc.MemoryID).Scan(&exists); err != nil {
+			return false, err
+		}
+		if exists {
+			return false, nil
+		}
+	}
+	_, err = b.writeMemoryRecordWithExecutor(exec, MemoryRecordFromDoc(doc))
+	return err == nil, err
+}
+
+func insertMemoryChunkWithExecutor(exec sqliteReadWriter, doc state.MemoryDoc) (bool, error) {
 	if strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
 		return false, fmt.Errorf("memory id and text are required")
 	}
@@ -469,14 +561,6 @@ func (b *SQLiteBackend) insertMemoryDocWithExecutor(exec sqliteReadWriter, doc s
 		keywords = string(data)
 	}
 	now := time.Now().Unix()
-	if doc.Unix == 0 {
-		err := exec.QueryRow(`SELECT unix FROM chunks WHERE id = ?`, doc.MemoryID).Scan(&doc.Unix)
-		if err == sql.ErrNoRows {
-			doc.Unix = now
-		} else if err != nil {
-			return false, err
-		}
-	}
 
 	var existingOrigin, existingSession string
 	var existingExternal, existingNetwork, existingRecalled int
@@ -514,27 +598,7 @@ func (b *SQLiteBackend) insertMemoryDocWithExecutor(exec sqliteReadWriter, doc s
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	// A replay must not replace a unified record modified since the legacy
-	// chunk was originally ingested. Still restore a missing projection.
-	if n == 0 {
-		var exists int
-		if err := exec.QueryRow(`SELECT EXISTS (SELECT 1 FROM memory_records WHERE id = ?)`, doc.MemoryID).Scan(&exists); err != nil {
-			return false, err
-		}
-		if exists != 0 {
-			return false, nil
-		}
-	}
-	_, err = b.writeMemoryRecordWithExecutor(exec, MemoryRecordFromDoc(doc))
-	return err == nil, err
-}
-
-func (b *SQLiteBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
-	_ = ctx
-	b.Add(doc)
+	return n != 0, err
 }
 
 // Search performs a full-text search using FTS5.

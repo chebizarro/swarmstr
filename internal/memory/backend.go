@@ -597,24 +597,40 @@ type contextSessionSearcher interface {
 	SearchSessionWithContext(context.Context, string, string, int) []IndexedMemory
 }
 
-func AddDoc(ctx context.Context, store Store, doc state.MemoryDoc) {
-	var err error
+func AddDoc(ctx context.Context, store Store, doc state.MemoryDoc) error {
+	doc, err := BindMemoryDocSource(ctx, doc)
+	if err != nil {
+		return err
+	}
 	doc, err = NormalizeMemoryDocProvenance(doc)
 	if err != nil {
-		return
+		return err
 	}
-	addDocDirect(ctx, store, doc)
+	if err := addDocDirect(ctx, store, doc); err != nil {
+		return err
+	}
 	for _, extracted := range extractModelMemoriesForStoredTurn(ctx, doc) {
-		addDocDirect(ctx, store, extracted)
+		if err := addDocDirect(ctx, store, extracted); err != nil {
+			log.Printf("derived memory write failed for source %s: %v", doc.MemoryID, err)
+		}
 	}
+	return nil
 }
 
-func addDocDirect(ctx context.Context, store Store, doc state.MemoryDoc) {
+func addDocDirect(ctx context.Context, store Store, doc state.MemoryDoc) error {
+	if hasMemoryWriteActor(ctx) {
+		if bound, ok := store.(interface {
+			addBoundMemoryDoc(context.Context, state.MemoryDoc) error
+		}); ok {
+			return bound.addBoundMemoryDoc(ctx, doc)
+		}
+	}
 	if ctxStore, ok := any(store).(contextAdder); ok {
 		ctxStore.AddWithContext(ctx, doc)
-		return
+		return nil
 	}
 	store.Add(doc)
+	return nil
 }
 
 func SearchDocs(ctx context.Context, store Store, query string, limit int) []IndexedMemory {

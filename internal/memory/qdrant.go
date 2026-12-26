@@ -1108,7 +1108,37 @@ type HybridIndex struct {
 	repairMu    sync.Mutex
 }
 
+func (h *HybridIndex) addBoundMemoryDoc(ctx context.Context, doc state.MemoryDoc) error {
+	doc, err := BindMemoryDocSource(ctx, doc)
+	if err != nil {
+		return err
+	}
+	backend, sqlite := h.backend.(*SQLiteBackend)
+	if !sqlite {
+		h.addLegacyMemoryDoc(ctx, doc)
+		return nil
+	}
+	h.Index.ingestMu.RLock()
+	defer h.Index.ingestMu.RUnlock()
+	if h.Index.blocked(doc.SessionID, doc.MemoryID) {
+		return ErrSessionForgotten
+	}
+	if err := backend.addBoundMemoryDoc(ctx, doc); err != nil {
+		return err
+	}
+	h.Index.Add(doc)
+	return nil
+}
+
 func (h *HybridIndex) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
+	if hasMemoryWriteActor(ctx) {
+		_ = h.addBoundMemoryDoc(ctx, doc)
+		return
+	}
+	h.addLegacyMemoryDoc(ctx, doc)
+}
+
+func (h *HybridIndex) addLegacyMemoryDoc(ctx context.Context, doc state.MemoryDoc) {
 	h.Index.ingestMu.RLock()
 	defer h.Index.ingestMu.RUnlock()
 	if h.Index.blocked(doc.SessionID, doc.MemoryID) {
@@ -1142,7 +1172,7 @@ func (h *HybridIndex) SearchWithContext(ctx context.Context, query string, limit
 			return h.Index.visible(results)
 		}
 	}
-	return h.Index.Search(query, limit)
+	return filterSQLiteMirror(ctx, h, h.Index.Search(query, limit), func(m IndexedMemory) string { return m.MemoryID })
 }
 
 func (h *HybridIndex) SearchSessionWithContext(ctx context.Context, sessionID, query string, limit int) []IndexedMemory {
@@ -1160,7 +1190,7 @@ func (h *HybridIndex) SearchSessionWithContext(ctx context.Context, sessionID, q
 			return h.Index.visible(results)
 		}
 	}
-	return h.Index.SearchSession(sessionID, query, limit)
+	return filterSQLiteMirror(ctx, h, h.Index.SearchSession(sessionID, query, limit), func(m IndexedMemory) string { return m.MemoryID })
 }
 
 // NewHybridIndex creates a HybridIndex that writes to both stores.

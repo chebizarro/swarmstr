@@ -119,7 +119,9 @@ func MemoryStoreTool(idx memory.Store) agent.ToolFunc {
 			SessionKind: string(memory.InferMemorySessionKind(sessionID)),
 		}
 		doc = memory.ApplyScope(doc, scope)
-		memory.AddDoc(ctx, idx, doc)
+		if err := memory.AddDoc(ctx, idx, doc); err != nil {
+			return "", err
+		}
 		if saveErr := idx.Save(); saveErr != nil {
 			log.Printf("memory_store: index save failed: %v", saveErr)
 		}

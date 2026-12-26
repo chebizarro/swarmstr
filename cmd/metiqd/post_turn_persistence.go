@@ -90,7 +90,7 @@ func persistPostTurn(svc postTurnPersistenceServices, p postTurnPersistenceParam
 		memoryDone = make(chan struct{})
 		go func(docs []state.MemoryDoc) {
 			defer close(memoryDone)
-			pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			pCtx, cancel := context.WithTimeout(context.WithoutCancel(contextWithMemoryScope(ctx, p.Scope)), 30*time.Second)
 			defer cancel()
 			persistMemories(pCtx, svc.docsRepo, svc.memoryRepo, svc.memoryIndex, svc.memoryTracker, docs)
 		}(turnStateDocs)

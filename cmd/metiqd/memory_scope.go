@@ -165,12 +165,48 @@ func contextWithMemoryScope(ctx context.Context, scope memory.ScopedContext) con
 	if !scope.Enabled() && scope.AgentID == "" {
 		return ctx
 	}
-	return agent.ContextWithMemoryScope(ctx, agent.MemoryScopeContext{
+	ctx = agent.ContextWithMemoryScope(ctx, agent.MemoryScopeContext{
 		Scope:        string(scope.Scope),
 		AgentID:      scope.AgentID,
 		WorkspaceDir: scope.WorkspaceDir,
 		SessionID:    scope.SessionID,
 	})
+	if svc := controlServices; svc != nil {
+		h := newControlRPCHandler(controlRPCDeps{services: svc, sessionStore: svc.session.sessionStore, configState: svc.runtimeConfig, userProfiles: controlUserProfiles})
+		ctx = memory.WithMemoryWriteActor(ctx, h.scopedMemoryWriteActor(ctx, scope))
+	}
+	return ctx
+}
+
+// scopedMemoryWriteActor consumes the runtime's scope, never the tool patch or
+// document fields. An unresolved partition is an explicit refusal, not a v1
+// fallback. A system or agent producer may not impersonate an operator.
+func (h controlRPCHandler) scopedMemoryWriteActor(ctx context.Context, scope memory.ScopedContext) memory.GraphActor {
+	actor := memory.GraphActor{ID: "system:turn-memory"}
+	if scope.AgentID != "" {
+		actor.ID = "agent:" + scope.AgentID
+	}
+	if operator, err := authenticatedGatewayOperator(ctx); err == nil {
+		identity := strings.TrimSpace(operator.Subject)
+		if identity == "" {
+			identity = strings.TrimSpace(operator.PubKey)
+		}
+		if identity != "" {
+			actor.ID = "operator:" + operator.Method + ":" + identity
+		}
+	}
+	if h.deps.sessionStore != nil {
+		if session, ok := h.deps.sessionStore.Get(scope.SessionID); ok {
+			actor.SessionID = strings.TrimSpace(session.SessionID)
+		}
+	}
+	switch scope.Scope {
+	case state.AgentMemoryScopeUser, state.AgentMemoryScopeProject:
+		actor.PartitionKey, _ = h.resolveOwnedMemoryMutationPartition(ctx, scope)
+	case state.AgentMemoryScopeLocal, "":
+		actor.PartitionKey, _ = (memory.PartitionBinding{SessionID: actor.SessionID}).Key(memory.MemoryRecordScopeLocal)
+	}
+	return actor
 }
 
 func scopedMemoryDocs(docs []state.MemoryDoc, scope memory.ScopedContext) []state.MemoryDoc {

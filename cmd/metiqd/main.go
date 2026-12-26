@@ -4998,7 +4998,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}), scopeCtx)
 		if len(userMemoryDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				persistCtx, cancel := context.WithTimeout(context.Background(), cfgTimeouts.MemoryPersist(configState.Get().Timeouts))
+				persistCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), cfgTimeouts.MemoryPersist(configState.Get().Timeouts))
 				defer cancel()
 				persistMemories(persistCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(userMemoryDocs)
@@ -5229,7 +5229,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				// Distill structured episodic memory from the partial turn.
 				if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, partial.ToolTraces, partial.HistoryDelta, true), scopeCtx); len(turnStateDocs) > 0 {
 					go func(docs []state.MemoryDoc) {
-						pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+						pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 						defer cancel()
 						persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 					}(turnStateDocs)
@@ -5361,7 +5361,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		// Distill structured episodic memory from the completed turn.
 		if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, turnResult.ToolTraces, turnResult.HistoryDelta, false), scopeCtx); len(turnStateDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 				defer cancel()
 				persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(turnStateDocs)
@@ -5482,7 +5482,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}), scopeCtx)
 		if len(assistantMemoryDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				persistCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				persistCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 				defer cancel()
 				persistMemories(persistCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(assistantMemoryDocs)
@@ -6810,7 +6810,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				// Distill structured episodic memory from the partial channel turn.
 				if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, partial.ToolTraces, partial.HistoryDelta, true), scopeCtx); len(turnStateDocs) > 0 {
 					go func(docs []state.MemoryDoc) {
-						pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+						pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 						defer cancel()
 						persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 					}(turnStateDocs)
@@ -6844,7 +6844,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		// Distill structured episodic memory from the completed channel turn.
 		if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, turnResult.ToolTraces, turnResult.HistoryDelta, false), scopeCtx); len(turnStateDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 				defer cancel()
 				persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(turnStateDocs)
