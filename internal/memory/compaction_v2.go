@@ -53,6 +53,7 @@ func (g *JSONGraph) CompactMemoryRecords(ctx context.Context, cfg CompactionConf
 		l := next.Lineages[r.LineageID]
 		l.RetiredAt = graphOptionalTime(&cfg.Now)
 		next.Lineages[l.ID] = l
+		next.enqueueProjection(projectionRecordKey(r.ID, true), cfg.Now)
 	}
 	for id := range s.Records {
 		if err := ctx.Err(); err != nil {
@@ -72,11 +73,18 @@ func (g *JSONGraph) CompactMemoryRecords(ctx context.Context, cfg CompactionConf
 	if !cfg.SkipDedupe {
 		protected := pinnedDurableSupersessionTargets(records)
 		for _, cluster := range detectDuplicateClusters(records) {
+			keeper := next.Records[cluster.KeepID]
+			e := jsonGraphExecutor{ctx: ctx, s: next, actor: compactionActor(keeper.PartitionKey, cfg.Now)}
 			for _, r := range cluster.Members {
 				if r.ID == cluster.KeepID || r.Pinned || isDurableRecord(r) || protected[r.ID] {
 					continue
 				}
+				if err := e.putLink(graphSupersession(keeper, r, e.actor)); err != nil {
+					return CompactionResult{}, err
+				}
 				retire(r)
+				r.SupersededBy = keeper.ID
+				next.Records[r.ID] = r
 				result.Deduped++
 				result.Superseded++
 			}
@@ -89,7 +97,14 @@ func (g *JSONGraph) CompactMemoryRecords(ctx context.Context, cfg CompactionConf
 		return CompactionResult{}, errors.New("JSON graph generation exhausted")
 	}
 	next.Generation++
-	return result, g.commit(ctx, next)
+	if err := g.commit(ctx, next); err != nil {
+		var uncertain *JSONGraphDurabilityError
+		if errors.As(err, &uncertain) {
+			return result, err
+		}
+		return CompactionResult{}, err
+	}
+	return result, nil
 }
 
 func loadAllMemoryRecords(db *sql.DB, candidatesOnly bool) ([]MemoryRecord, error) {
@@ -132,6 +147,10 @@ func detectDuplicateClusters(records []MemoryRecord) []duplicateCluster {
 	return clusters
 }
 
+func compactionActor(partition string, now time.Time) GraphActor {
+	return GraphActor{ID: "system:compaction", PartitionKey: partition, Now: now}
+}
+
 // The caller holds the maintenance and write locks. A bound duplicate gets
 // a retirement with evidence, not a raw backlink to a row in another partition.
 func (b *SQLiteBackend) retireDuplicateGraphRecord(ctx context.Context, keeperID string, duplicate MemoryRecord, now time.Time) error {
@@ -140,7 +159,7 @@ func (b *SQLiteBackend) retireDuplicateGraphRecord(ctx context.Context, keeperID
 		return err
 	}
 	defer tx.Rollback()
-	e := sqliteGraphExecutor{backend: b, ctx: ctx, tx: tx, actor: GraphActor{ID: "system:compaction", PartitionKey: duplicate.PartitionKey, Now: now}}
+	e := sqliteGraphExecutor{backend: b, ctx: ctx, tx: tx, actor: compactionActor(duplicate.PartitionKey, now)}
 	keeper, err := e.loadRecord(keeperID)
 	if err != nil {
 		return err

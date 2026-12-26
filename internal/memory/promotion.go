@@ -644,7 +644,7 @@ func (m *PromotionManager) promoteGroup(topic string, candidates []PromotionCand
 			partition = sourcePartition
 		} else if partition != sourcePartition {
 			// Do not expose a mixed group to a summarizer or a flat file.
-			return nil, ErrGraphForbidden
+			return nil, nil
 		}
 	}
 	if m.cfg.EnableSummary && m.summarizer != nil && len(candidates) > 1 {
@@ -702,9 +702,12 @@ func (m *PromotionManager) promoteSummarizedGroup(topic, summary string, candida
 		if err != nil {
 			return nil, err
 		}
-		if claimed {
-			promotedIDs = append(promotedIDs, c.Memory.MemoryID)
+		if !claimed {
+			// The summary was computed over the whole batch. Committing a
+			// subset would leave its other inputs without evidence or guards.
+			return nil, nil
 		}
+		promotedIDs = append(promotedIDs, c.Memory.MemoryID)
 	}
 	if len(promotedIDs) == 0 {
 		return nil, nil
@@ -718,12 +721,12 @@ func (m *PromotionManager) promoteSummarizedGroup(topic, summary string, candida
 		if err != nil {
 			return nil, err
 		}
-		if !found || r.PartitionKey == "" {
+		if !found || r.PartitionKey == "" || r.PartitionKey == QuarantinePartitionKey {
 			unbound = true
 			continue
 		}
 		if partition != "" && partition != r.PartitionKey {
-			return nil, ErrGraphForbidden
+			return nil, nil
 		}
 		partition = r.PartitionKey
 		sources = append(sources, r)

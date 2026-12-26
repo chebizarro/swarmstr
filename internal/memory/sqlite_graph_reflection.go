@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"strings"
-	"time"
 )
 
 func (b *SQLiteBackend) checkReflectionCandidateWriteAccess(ctx context.Context, c ReflectionCandidate) error {
@@ -23,56 +22,55 @@ func (b *SQLiteBackend) checkReflectionCandidateWriteAccess(ctx context.Context,
 	return nil
 }
 
-// applyBoundReflection resolves all inputs from one snapshot. The candidate
-// claim serializes reviewers, but is not itself an access or source binding.
-func (b *SQLiteBackend) applyBoundReflection(ctx context.Context, c ReflectionCandidate, action string, durableRoot string) (MemoryApplyReflectionResult, bool, error) {
+// loadReflectionEvidence rechecks lifecycle and partition under the writer's
+// transaction. Candidate generation has no writer binding yet, so only it
+// may infer a partition, and only from the first stored source.
+func (e *sqliteGraphExecutor) loadReflectionEvidence(c ReflectionCandidate) (map[string]MemoryRecord, error) {
+	if len(c.SourceIDs) == 0 {
+		return nil, ErrGraphNotFound
+	}
+	sources := make(map[string]MemoryRecord)
+	ids := uniqueTrimmedStrings(append(append([]string{}, c.SourceIDs...), c.TargetIDs...))
+	for _, id := range ids {
+		r, found, err := e.backend.readMemoryRecord(e.ctx, e.tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if !found || r.PartitionKey == "" || r.PartitionKey == QuarantinePartitionKey {
+			return nil, ErrGraphNotFound
+		}
+		if e.actor.PartitionKey == "" {
+			e.actor.PartitionKey = r.PartitionKey
+		}
+		if _, err := e.record(id, true); err != nil {
+			return nil, err
+		}
+		sources[id] = r
+	}
+	return sources, nil
+}
+
+// applyBoundReflection resolves inputs from the same transaction that commits
+// the record, links and pending-to-applied candidate transition.
+func (b *SQLiteBackend) applyBoundReflection(ctx context.Context, c ReflectionCandidate, action string, durableRoot string) (MemoryApplyReflectionResult, error) {
 	out := MemoryApplyReflectionResult{}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
-		return out, true, err
+		return out, err
 	}
 	defer tx.Rollback()
 	actor, valid := memoryWriteActor(ctx)
-	if hasMemoryWriteActor(ctx) && !valid {
-		return out, true, ErrGraphForbidden
-	}
 	if !valid {
-		actor = GraphActor{ID: "system:reflection", Now: time.Now().UTC()}
+		return out, ErrGraphForbidden
 	}
-	sources := make(map[string]MemoryRecord)
-	mixed := false
-	for _, id := range uniqueTrimmedStrings(append(append([]string{}, c.SourceIDs...), c.TargetIDs...)) {
-		src, found, err := b.readMemoryRecord(ctx, tx, id)
-		if err != nil {
-			return out, true, err
-		}
-		if !found || src.PartitionKey == "" {
-			mixed = true
-			continue
-		}
-		if !valid || src.PartitionKey != actor.PartitionKey {
-			return out, true, ErrGraphNotFound
-		}
-		sources[id] = src
-	}
-	if actor.PartitionKey == "" {
-		return out, false, nil
-	}
-	if mixed || len(c.SourceIDs) == 0 {
-		return out, true, ErrGraphNotFound
-	}
+	actor.ID = "system:reflection"
+	actor.Admin, actor.ManualOperator = false, false
 	e := sqliteGraphExecutor{backend: b, ctx: ctx, tx: tx, actor: actor}
-	for _, id := range c.SourceIDs {
-		if _, err := e.record(id, true); err != nil {
-			return out, true, err
-		}
-	}
-	for _, id := range c.TargetIDs {
-		if _, err := e.record(id, true); err != nil {
-			return out, true, err
-		}
+	sources, err := e.loadReflectionEvidence(c)
+	if err != nil {
+		return out, err
 	}
 	src := sources[c.SourceIDs[0]]
 	next := MemoryRecord{ID: NewMemoryRecordID(), Type: c.Type, Scope: src.Scope, Subject: c.Subject, Text: c.Text, Summary: c.Summary,
@@ -89,11 +87,11 @@ func (b *SQLiteBackend) applyBoundReflection(ctx context.Context, c ReflectionCa
 	var predecessor MemoryRecord
 	if action == ReflectionActionMerge {
 		if len(c.TargetIDs) == 0 {
-			return out, true, invalidGraph("reflection merge requires a target")
+			return out, invalidGraph("reflection merge requires a target")
 		}
 		predecessor = sources[c.TargetIDs[0]]
 		if !IsMemoryPromotionEligible(predecessor) {
-			return out, true, ErrGraphForbidden
+			return out, ErrGraphForbidden
 		}
 		next = predecessor
 		next.ID = NewMemoryRecordID()
@@ -113,18 +111,7 @@ func (b *SQLiteBackend) applyBoundReflection(ctx context.Context, c ReflectionCa
 		}
 		next.Metadata["durable"] = c.Durable || isDurableMemory(predecessor)
 		next.Metadata["reflection_merged_candidate_id"] = c.ID
-		var prior []string
-		switch saved := next.Metadata["reflection_source_ids"].(type) {
-		case []string:
-			prior = append(prior, saved...)
-		case []any:
-			for _, value := range saved {
-				if id, ok := value.(string); ok {
-					prior = append(prior, id)
-				}
-			}
-		}
-		next.Metadata["reflection_source_ids"] = uniqueTrimmedStrings(append(prior, c.SourceIDs...))
+		next.Metadata["reflection_source_ids"] = uniqueTrimmedStrings(append(reflectionSourceIDs(predecessor), c.SourceIDs...))
 		status = ReflectionCandidateStatusMerged
 	}
 	for _, source := range sources {
@@ -153,28 +140,28 @@ func (b *SQLiteBackend) applyBoundReflection(ctx context.Context, c ReflectionCa
 		}
 	}
 	if err != nil {
-		return out, true, err
+		return out, err
 	}
 	next, err = e.loadRecord(next.ID)
 	if err != nil {
-		return out, true, err
+		return out, err
 	}
 	for _, id := range c.SourceIDs {
 		source := sources[id]
 		if source.LineageID != next.LineageID {
 			if err := e.derivedFrom(next, source, GraphSourceReflection); err != nil {
-				return out, true, err
+				return out, err
 			}
 		}
 	}
 	c.Status, c.ProposedAction, c.AppliedRecordID, c.UpdatedAt = status, action, next.ID, actor.Now
-	if err := graphOneRow(tx.ExecContext(ctx, `UPDATE memory_reflection_candidates SET status=?,proposed_action=?,target_ids=?,durable=?,pinned=?,updated_at=?,applied_record_id=? WHERE id=? AND status=?`, status, action, recordJSON(c.TargetIDs), boolInt(c.Durable), boolInt(c.Pinned), actor.Now.Unix(), next.ID, c.ID, ReflectionCandidateStatusApplying)); err != nil {
-		return out, true, err
+	if err := graphOneRow(tx.ExecContext(ctx, `UPDATE memory_reflection_candidates SET status=?,proposed_action=?,target_ids=?,durable=?,pinned=?,updated_at=?,applied_record_id=? WHERE id=? AND status=?`, status, action, recordJSON(c.TargetIDs), boolInt(c.Durable), boolInt(c.Pinned), actor.Now.Unix(), next.ID, c.ID, ReflectionCandidateStatusPending)); err != nil {
+		return out, err
 	}
 	if err := tx.Commit(); err != nil {
-		return out, true, err
+		return out, err
 	}
 	b.clearCacheLocked()
 	b.maintenanceWakeup.Notify()
-	return MemoryApplyReflectionResult{Candidate: c, Action: action, Applied: true, Record: &next}, true, nil
+	return MemoryApplyReflectionResult{Candidate: c, Action: action, Applied: true, Record: &next}, nil
 }
