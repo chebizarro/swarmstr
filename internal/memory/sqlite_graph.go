@@ -14,8 +14,12 @@ var _ GraphStore = (*SQLiteBackend)(nil)
 func (b *SQLiteBackend) ReadGraph(context.Context, GraphQuery, MemoryAccess) (GraphPage, error) {
 	return GraphPage{}, &GraphUnavailableError{"ReadGraph"}
 }
-func (b *SQLiteBackend) ListRecords(context.Context, GraphRecordFilter, MemoryAccess) (GraphRecordPage, error) {
-	return GraphRecordPage{}, &GraphUnavailableError{"ListRecords"}
+func (b *SQLiteBackend) ListRecords(ctx context.Context, filter GraphRecordFilter, access MemoryAccess) (GraphRecordPage, error) {
+	var editor MemoryEditorStore
+	if b.authorityOpen() {
+		editor = b
+	}
+	return listAdmittedRecords(ctx, nil, editor, filter, access)
 }
 func (b *SQLiteBackend) authorityOpen() bool {
 	b.mu.Lock()

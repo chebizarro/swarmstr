@@ -14,6 +14,7 @@ type MemoryListRequest struct {
 	Scopes  []string `json:"scopes,omitempty"`
 	Types   []string `json:"types,omitempty"`
 	Tags    []string `json:"tags,omitempty"`
+	Order   *string  `json:"order,omitempty"`
 	Limit   *int     `json:"limit,omitempty"`
 	Cursor  *string  `json:"cursor,omitempty"`
 }
@@ -43,14 +44,27 @@ type MemoryRecordSummary struct {
 	Reference MemoryReference `json:"reference"`
 }
 
+type MemoryRecordDetail struct {
+	MemoryRecordSummary
+	Confidence float64    `json:"confidence"`
+	Pinned     bool       `json:"pinned"`
+	Durable    bool       `json:"durable"`
+	ValidFrom  *time.Time `json:"validFrom,omitempty"`
+	ValidUntil *time.Time `json:"validUntil,omitempty"`
+	Origin     string     `json:"origin"`
+	SourceKind string     `json:"sourceKind"`
+	Tainted    bool       `json:"tainted"`
+}
+
 type MemoryListResult struct {
 	Records    []MemoryRecordSummary `json:"records"`
 	NextCursor string                `json:"nextCursor,omitempty"`
+	Truncated  bool                  `json:"truncated,omitempty"`
 }
 
 type MemoryPutResult struct {
-	Record     MemoryRecordSummary `json:"record"`
-	PreviousID string              `json:"previousId,omitempty"`
+	Record     MemoryRecordDetail `json:"record"`
+	PreviousID string             `json:"previousId,omitempty"`
 }
 
 var memoryEditorTypes = []string{"preference", "decision", "constraint", "fact", "episode", "tool_lesson", "summary", "artifact_ref", "feedback", "reference"}
@@ -58,11 +72,14 @@ var memoryEditorScopes = []string{"user", "project", "local", "session", "agent"
 
 func DecodeMemoryListParams(raw json.RawMessage) (MemoryListRequest, error) {
 	var req MemoryListRequest
-	if err := decodeMemoryEditorParams(MethodMemoryList, raw, &req, "agentId", "scopes", "types", "tags", "limit", "cursor"); err != nil {
+	if err := decodeMemoryEditorParams(MethodMemoryList, raw, &req, "agentId", "scopes", "types", "tags", "order", "limit", "cursor"); err != nil {
 		return req, err
 	}
 	if blankMemorySelector(req.AgentID) || blankMemorySelector(req.Cursor) || (req.Limit != nil && (*req.Limit < 1 || *req.Limit > 200)) {
 		return req, fmt.Errorf("invalid memory.list selector or limit")
+	}
+	if req.Order != nil && *req.Order != "recent" && *req.Order != "lineage" {
+		return req, fmt.Errorf("invalid memory.list order")
 	}
 	if !validMemorySelectors(req.Scopes, memoryEditorScopes) || !validMemorySelectors(req.Types, memoryEditorTypes) || !validMemorySelectors(req.Tags, nil) {
 		return req, fmt.Errorf("invalid memory.list scopes, types or tags")

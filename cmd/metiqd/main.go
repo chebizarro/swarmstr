@@ -7344,6 +7344,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	wsPath := strings.TrimSpace(gatewayWSPath)
 	if gatewayWSAddr != "" {
 		wsMethods := memoryEditorGatewayMethods(gatewayWSMethods(configState.Get()), memoryIndex)
+		memoryHistory := memory.MemoryEditorAuthority(memoryIndex) != nil
+		memoryRecent := newMemoryRecentCache(time.Now)
 		if meetingArchive != nil {
 			wsMethods = methods.WithMeetingTranscriptMethods(wsMethods)
 		}
@@ -7359,6 +7361,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			Events:            gatewayws.AllPushEvents,
 			MethodDescriptors: wsDescriptors,
 			ChatHistoryDelta:  true,
+			MemoryHistory:     memoryHistory,
 			InternalMethodDescriptors: []gatewayprotocol.MethodDescriptor{
 				methods.MethodDescriptor(methods.MethodNodeRunnerInventoryUpdate),
 			},
@@ -7420,6 +7423,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				editoracp.OperatorPath:  editorACPHandler(ctx, gatewayWSToken, configState, docsRepo, controlToolRegistry, memoryIndex),
 			},
 			HandleRequest: nativeNodeGateway(nodeInvocations, configState, meetingTranscriptGateway(meetingArchive, gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
+				ctx = context.WithValue(ctx, memoryRecentCacheKey{}, memoryRecent)
 				return handleControlRPCRequest(ctx, in, bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)
 			}))),
 		})

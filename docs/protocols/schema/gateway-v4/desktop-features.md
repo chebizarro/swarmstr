@@ -48,6 +48,27 @@ byte. Commit the generated files with any source changes.
   W1.1's README records evidence and known gaps. The connect handshake is
   transport-level and not part of the dispatchable method table.
 
+### Memory graph record extensions
+
+A daemon with an initialized memory authority sets `hello-ok.features.memoryHistory`
+(the `memory.history` desktop feature). Ordinary `memory.get` is still advertised
+without it, but `history: true` then returns `UNAVAILABLE`. History uses the same
+exact record reference, revision check and line range as a normal read; it does
+not restore erased content or grant access to another partition.
+
+`memory.list` and `memory.put` still require a ready authority at startup. On a
+socket advertising these methods and `memoryHistory`, `memory.list` supports
+`order: "recent"` and `memory.put` adds the RecordDetail fields to its W9.5 record
+summary. Neither discovery nor a history flag replaces the operator grant. The
+manifest records this capability without qualifying a desktop UI build.
+
+Omitted `order` is equivalent to `"lineage"`. Page size is not a selector;
+changing it does not invalidate the cursor. Recent snapshots are newest first
+(ties by ascending lineage ID), expire after 60 seconds and are bounded to four
+per connection and 2,000 visible lineages each. A commit to the authority can
+conservatively invalidate a recent cursor even if it did not change a returned
+record. On `MEMORY_CURSOR_STALE`, discard the cursor and start a fresh read.
+
 To add a feature, reference registered WebSocket methods and push events, or
 explicitly list planned names and keep the feature blocked. Promote only when
 its daemon contract and build are qualified; registration is not qualification.

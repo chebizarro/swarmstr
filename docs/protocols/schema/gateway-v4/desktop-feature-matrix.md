@@ -53,11 +53,12 @@ must all be present, and server authorization always wins.
 | capabilities | mcp-edit | mcp.put, mcp.reconnect, mcp.remove, mcp.test | mcp.lifecycle | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: put, test, reconnect and remove against a loopback streamable HTTP MCP server. |
 | capabilities | mcp-oauth | mcp.auth.cancel, mcp.auth.clear, mcp.auth.refresh, mcp.auth.start, mcp.authStatus |  | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: daemon flow receipt, user cancellation, provider denial and callback completion against a fixture; local-daemon browser flows only. |
 | capabilities | mcp-read | mcp.authStatus, mcp.get, mcp.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: loopback MCP fixture inventory, details and authorization status. |
-| library | memory-browse | memory.list |  | operator: operator.read | online | unqualified | **blocked** |  |
+| library | memory-browse | memory.list |  | operator: operator.read | online | unqualified | **blocked** | Authority-gated. Use features.memoryHistory to discover the recent view on daemons that also advertise memory.list. |
 | library | memory-forget | memory.forget |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | library | memory-search | memory.get, memory.search, memory.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | library | memory-standing-intents | memory.intents.arm, memory.intents.cancel |  | operator: operator.write | online | unqualified | **blocked** |  |
-| library | memory-write | memory.put |  | operator: operator.admin | online | unqualified | **blocked** |  |
+| library | memory-write | memory.put |  | operator: operator.admin | online | unqualified | **blocked** | Authority-gated. Daemons with features.memoryHistory return RecordDetail; the W9.5 fields remain unchanged. |
+| library | memory.history | memory.get |  | operator: operator.read | online | unqualified | **blocked** | Requires hello-ok features.memoryHistory in addition to the method grant; ordinary memory.get does not depend on that flag. |
 | settings | model-actions | models.authLogout, models.probe |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
 | settings | model-catalog | models.authStatus, models.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | node-management | node.pair.approve, node.pair.list, node.pair.reject, node.pair.remove, node.rename | node.pair.requested, node.pair.resolved | operator: operator.pairing | online | qualified | v0.1.0-alpha.11 | W7.2: TestLiveGatewayClientConformance with METIQ_CONNECTIONS_PAIRING_LIVE=1 verifies live decisions on seeded pending nodes, rename, removal and rejected reconnect. Removal revokes the node credential; no standalone node token RPC. |

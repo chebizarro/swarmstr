@@ -240,51 +240,106 @@ func AdmitMemoryHits(ctx context.Context, store Store, access MemoryAccess, hits
 	return out, ctx.Err()
 }
 
+// ReadAdmittedHead resolves the current version at the lineage position and
+// rechecks it after authorization, without holding storage across callbacks.
+func ReadAdmittedHead(ctx context.Context, store Store, access MemoryAccess, lineage string) (MemoryRecord, bool, error) {
+	editor := MemoryEditorAuthority(store)
+	if editor == nil {
+		return MemoryRecord{}, false, &GraphUnavailableError{Operation: "ReadAdmittedHead"}
+	}
+	return readAdmittedHead(ctx, store, editor, access.ForHistory(false), lineage)
+}
+
+func readAdmittedHead(ctx context.Context, store Store, editor MemoryEditorStore, access MemoryAccess, lineage string) (MemoryRecord, bool, error) {
+	r, ok, err := editor.MemoryEditorHead(ctx, lineage)
+	if err != nil || !ok {
+		return MemoryRecord{}, false, err
+	}
+	return readAdmittedMemory(ctx, access, r.ID, func(context.Context, string) (MemoryRecord, bool, error) {
+		return r, true, nil
+	}, editor, func(r MemoryRecord) bool { return MemoryEditorBlocked(store, r) })
+}
+
 // ListAdmittedRecords reads bounded storage pages. A continuation is emitted
 // only when another visible record exists.
 func ListAdmittedRecords(ctx context.Context, store Store, filter GraphRecordFilter, access MemoryAccess) (GraphRecordPage, error) {
-	if h, ok := store.(*HybridIndex); ok {
-		return h.ListRecords(ctx, filter, access)
+	if g, ok := store.(interface {
+		ListRecords(context.Context, GraphRecordFilter, MemoryAccess) (GraphRecordPage, error)
+	}); ok {
+		return g.ListRecords(ctx, filter, access)
 	}
-	return listAdmittedRecords(ctx, store, filter, access)
+	return listAdmittedRecords(ctx, store, MemoryEditorAuthority(store), filter, access)
 }
 
-func listAdmittedRecords(ctx context.Context, store Store, filter GraphRecordFilter, access MemoryAccess) (GraphRecordPage, error) {
-	access = access.ForHistory(false)
+func listAdmittedRecords(ctx context.Context, store Store, editor MemoryEditorStore, filter GraphRecordFilter, access MemoryAccess) (GraphRecordPage, error) {
 	p := GraphRecordPage{Records: []MemoryRecord{}}
-	editor := MemoryEditorAuthority(store)
-	if editor == nil {
-		return p, &GraphUnavailableError{Operation: "ListRecords"}
-	}
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50
 	}
 	limit = min(limit, 200)
-	after := filter.AfterLineageID
+	err := visitMemoryHeads(ctx, store, editor, filter, access, func(r MemoryRecord) bool {
+		if len(p.Records) == limit {
+			p.NextCursor = p.Records[len(p.Records)-1].LineageID
+			return false
+		}
+		p.Records = append(p.Records, r)
+		return true
+	})
+	if err != nil {
+		return GraphRecordPage{}, err
+	}
+	return p, nil
+}
+
+// VisitRecentMemoryHeads visits admitted heads by descending update time, then
+// lineage ID. Returning false stops the scan. The caller checks the authority
+// generation around the scan before using it as a consistent snapshot.
+func VisitRecentMemoryHeads(ctx context.Context, store Store, filter GraphRecordFilter, access MemoryAccess, visit func(MemoryRecord) bool) error {
+	filter.recent = true
+	return visitMemoryHeads(ctx, store, MemoryEditorAuthority(store), filter, access, visit)
+}
+
+func matchesGraphRecordFilter(r MemoryRecord, filter GraphRecordFilter) bool {
+	return matchesFilter(r.Scope, filter.Scopes) && matchesFilter(r.Type, filter.Types) &&
+		!slices.ContainsFunc(filter.Tags, func(tag string) bool { return !slices.Contains(r.Tags, tag) })
+}
+
+func visitMemoryHeads(ctx context.Context, store Store, editor MemoryEditorStore, filter GraphRecordFilter, access MemoryAccess, visit func(MemoryRecord) bool) error {
+	access = access.ForHistory(false)
+	if editor == nil {
+		return &GraphUnavailableError{Operation: "ListRecords"}
+	}
+	if access.binding == nil || (access.binding.Available != nil && !access.binding.Available()) {
+		return ctx.Err()
+	}
 	const batch = 128
+	filter.Limit = batch
 	for {
-		rs, err := editor.MemoryEditorPage(ctx, after, batch, filter.Scopes, filter.Types, filter.Tags)
+		rs, err := editor.MemoryEditorPage(ctx, filter)
 		if err != nil {
-			return GraphRecordPage{}, err
+			return err
 		}
 		for _, candidate := range rs {
-			after = candidate.LineageID
-			r, ok, err := ReadAdmittedMemory(ctx, store, access, candidate.ID)
-			if err != nil {
-				return GraphRecordPage{}, err
-			}
-			if !ok || !matchesFilter(r.Scope, filter.Scopes) || !matchesFilter(r.Type, filter.Types) || slices.ContainsFunc(filter.Tags, func(tag string) bool { return !slices.Contains(r.Tags, tag) }) {
+			filter.AfterLineageID, filter.afterUpdatedAt = candidate.LineageID, candidate.UpdatedAt
+			if filter.recent {
+				// The snapshot caller fences commits around collection and rechecks
+				// admission before sending any entry. No need to reload here.
+				if !MemoryEditorBlocked(store, candidate) && access.Allows(ctx, candidate) && !visit(candidate) {
+					return ctx.Err()
+				}
 				continue
 			}
-			if len(p.Records) == limit {
-				p.NextCursor = p.Records[len(p.Records)-1].LineageID
-				return p, nil
+			r, ok, err := readAdmittedHead(ctx, store, editor, access, candidate.LineageID)
+			if err != nil {
+				return err
 			}
-			p.Records = append(p.Records, r)
+			if ok && matchesGraphRecordFilter(r, filter) && !visit(r) {
+				return ctx.Err()
+			}
 		}
 		if len(rs) < batch {
-			return p, ctx.Err()
+			return ctx.Err()
 		}
 	}
 }
@@ -438,7 +493,7 @@ func AdmitMemoryEvidence(ctx context.Context, store Store, access MemoryAccess, 
 // ListRecords exposes authorized list admission at the daemon's hybrid
 // boundary without changing either authority's graph traversal implementation.
 func (h *HybridIndex) ListRecords(ctx context.Context, filter GraphRecordFilter, access MemoryAccess) (GraphRecordPage, error) {
-	return listAdmittedRecords(ctx, h, filter, access)
+	return listAdmittedRecords(ctx, h, MemoryEditorAuthority(h), filter, access)
 }
 
 type admittedQueryStoreKey struct{}

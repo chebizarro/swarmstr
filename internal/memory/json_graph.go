@@ -93,15 +93,16 @@ type jsonGraphSnapshot struct {
 	Migration             GraphMigrationReport       `json:"migration"`
 
 	// Derived from canonical collections, never serialized.
-	lineageIDs   []string
-	aliases      map[string][]EntityAlias
-	forgotten    map[string]bool
-	denials      map[[2]string]bool
-	scopedDenied map[[3]string]bool
-	erasedWork   map[string]bool
-	linkKeys     map[jsonLinkKey]string
-	mentionKeys  map[jsonMentionKey]string
-	workKeys     map[[2]string]int
+	lineageIDs       []string
+	recentLineageIDs []string
+	aliases          map[string][]EntityAlias
+	forgotten        map[string]bool
+	denials          map[[2]string]bool
+	scopedDenied     map[[3]string]bool
+	erasedWork       map[string]bool
+	linkKeys         map[jsonLinkKey]string
+	mentionKeys      map[jsonMentionKey]string
+	workKeys         map[[2]string]int
 }
 
 func newJSONGraphSnapshot() *jsonGraphSnapshot {
@@ -256,8 +257,8 @@ func (g *JSONGraph) Close() error {
 func (g *JSONGraph) ReadGraph(context.Context, GraphQuery, MemoryAccess) (GraphPage, error) {
 	return GraphPage{}, &GraphUnavailableError{"ReadGraph"}
 }
-func (g *JSONGraph) ListRecords(context.Context, GraphRecordFilter, MemoryAccess) (GraphRecordPage, error) {
-	return GraphRecordPage{}, &GraphUnavailableError{"ListRecords"}
+func (g *JSONGraph) ListRecords(ctx context.Context, filter GraphRecordFilter, access MemoryAccess) (GraphRecordPage, error) {
+	return listAdmittedRecords(ctx, nil, g, filter, access)
 }
 func (g *JSONGraph) GraphStatus(ctx context.Context) (GraphStatus, error) {
 	return g.jsonGraphStatus(ctx)

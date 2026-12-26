@@ -31,7 +31,7 @@ var (
 	errMemoryEditorNotFound    = &memoryEditorError{"MEMORY_NOT_FOUND", "memory record not found"}
 	errMemoryCursorStale       = &memoryEditorError{"MEMORY_CURSOR_STALE", "memory cursor is stale"}
 	errMemoryResourceLimit     = &memoryEditorError{"MEMORY_RESOURCE_LIMIT", "memory response exceeds resource limit"}
-	errMemoryEditorUnavailable = errors.New("memory authority unavailable")
+	errMemoryEditorUnavailable = &memoryEditorError{"", "memory authority unavailable"}
 )
 
 // Lineage cursors are stateless: no per-client snapshot or full list is kept.
@@ -48,6 +48,10 @@ var memoryCursorCipher = sync.OnceValues(func() (cipher.AEAD, error) {
 	}
 	return cipher.NewGCMWithRandomNonce(block)
 })
+
+type invalidMemoryRequest struct{ error }
+
+func (e invalidMemoryRequest) Unwrap() error { return e.error }
 
 type memoryListCursor struct {
 	Lineages []string
@@ -89,22 +93,37 @@ func memorySummary(r memory.MemoryRecord) methods.MemoryRecordSummary {
 		Subject: clip(r.Subject, 256), Summary: clip(r.Summary, 512), Tags: tags, UpdatedAt: r.UpdatedAt, Reference: memoryRecordReference(r)}
 }
 
+func memoryDetail(r memory.MemoryRecord) methods.MemoryRecordDetail {
+	return methods.MemoryRecordDetail{
+		MemoryRecordSummary: memorySummary(r), Confidence: r.Confidence, Pinned: r.Pinned,
+		Durable: memory.MemoryRecordDurableFlag(r), ValidFrom: optionalMemoryTime(r.ValidFrom), ValidUntil: r.ValidUntil,
+		Origin: string(r.OriginClass), SourceKind: r.Source.Kind, Tainted: r.Taint.ExternalTool || r.Taint.Network,
+	}
+}
+
+func optionalMemoryTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
 func (h controlRPCHandler) handleMemoryList(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
 	var out nostruntime.ControlRPCResult
 	req, err := methods.DecodeMemoryListParams(in.Params)
 	if err != nil {
-		return out, err
+		return out, invalidMemoryRequest{err}
 	}
 	p, err := authenticatedGatewayOperator(ctx)
 	if err != nil {
 		return out, err
 	}
 	if !protocol.OperatorScopeAllows(protocol.MethodScopeOperatorRead, p.Scopes) {
-		return out, fmt.Errorf("invalid memory.list request: operator.read scope required")
+		return out, invalidMemoryRequest{fmt.Errorf("invalid memory.list request: operator.read scope required")}
 	}
 	agentID, err := h.resolveMemoryAgent(strings.TrimSpace(memoryValue(req.AgentID, "")))
 	if err != nil {
-		return out, err
+		return out, invalidMemoryRequest{err}
 	}
 	store := h.deps.memoryIndex
 	authority := memory.MemoryEditorAuthority(store)
@@ -121,15 +140,16 @@ func (h controlRPCHandler) handleMemoryList(ctx context.Context, in nostruntime.
 	}
 	connID, ok := gatewayws.ConnectionIDFromContext(ctx)
 	if !ok {
-		return out, fmt.Errorf("invalid memory.list request: gateway connection required")
+		return out, invalidMemoryRequest{fmt.Errorf("invalid memory.list request: gateway connection required")}
 	}
 	limit := memoryValue(req.Limit, 50)
 	scopes, types, tags := normalizedMemorySelectors(req.Scopes), normalizedMemorySelectors(req.Types), normalizedMemorySelectors(req.Tags)
 	binding, err := json.Marshal(struct {
-		Connection, Agent   string
-		Caller              gatewayws.ControlPrincipal
-		Scopes, Types, Tags []string
-	}{connID, agentID, p, scopes, types, tags})
+		Connection, Agent, Order, Credential string
+		SharedToken                          bool
+		Caller                               gatewayws.ControlPrincipal
+		Scopes, Types, Tags                  []string
+	}{connID, agentID, memoryValue(req.Order, "lineage"), p.DeviceCredentialID, p.SharedTokenAuthenticated, p, scopes, types, tags})
 	if err != nil {
 		return out, err
 	}
@@ -138,15 +158,12 @@ func (h controlRPCHandler) handleMemoryList(ctx context.Context, in nostruntime.
 		return out, errMemoryEditorUnavailable
 	}
 	access := h.gatewayMemoryAccess(ctx, p, agentID)
+	filter := memory.GraphRecordFilter{Scopes: scopes, Types: types, Tags: tags, Limit: 128}
+	if memoryValue(req.Order, "lineage") == "recent" {
+		return h.listRecentMemory(ctx, connID, codec, binding, req.Cursor, limit, filter, access)
+	}
 	admittedHead := func(lineage string) (memory.MemoryRecord, bool, error) {
-		r, found, err := authority.MemoryEditorHead(ctx, lineage)
-		if err != nil {
-			return memory.MemoryRecord{}, false, errMemoryEditorUnavailable
-		}
-		if !found {
-			return r, false, nil
-		}
-		return memory.ReadAdmittedMemory(ctx, store, access, r.ID)
+		return memory.ReadAdmittedHead(ctx, store, access, lineage)
 	}
 	var after string
 	if req.Cursor != nil {
@@ -170,13 +187,13 @@ func (h controlRPCHandler) handleMemoryList(ctx context.Context, in nostruntime.
 		}
 		after = cursor.Lineages[len(cursor.Lineages)-1]
 	}
-	const batchSize = 128
-	bytesLeft := gatewayws.PayloadLimitFromContext(ctx) - 1024 // Envelope and fixed cursor overhead.
+	bytesLeft := gatewayws.ResponsePayloadBudget(ctx) - 256 // List metadata and fixed cursor overhead.
 	more := false
 	lineages := make([]string, 0, limit)
 scan:
 	for {
-		batch, err := memory.ListAdmittedRecords(ctx, store, memory.GraphRecordFilter{Scopes: scopes, Types: types, Tags: tags, AfterLineageID: after, Limit: batchSize}, access)
+		filter.AfterLineageID = after
+		batch, err := memory.ListAdmittedRecords(ctx, store, filter, access)
 		if err != nil {
 			return out, errMemoryEditorUnavailable
 		}
@@ -246,7 +263,7 @@ func (h controlRPCHandler) handleMemoryPut(ctx context.Context, in nostruntime.C
 	var out nostruntime.ControlRPCResult
 	req, err := methods.DecodeMemoryPutParams(in.Params)
 	if err != nil {
-		return out, err
+		return out, invalidMemoryRequest{err}
 	}
 	p, err := authenticatedGatewayOperator(ctx)
 	if err != nil || !slices.Contains(p.Scopes, protocol.MethodScopeOperatorAdmin) {
@@ -265,7 +282,7 @@ func (h controlRPCHandler) handleMemoryPut(ctx context.Context, in nostruntime.C
 	actor := memory.GraphActor{ID: "operator:" + p.Method + ":" + identity, Admin: true, ManualOperator: true}
 	agentID, err := h.resolveMemoryAgent(strings.TrimSpace(memoryValue(req.AgentID, "")))
 	if err != nil {
-		return out, err
+		return out, invalidMemoryRequest{err}
 	}
 	actor.AgentID = agentID
 	store := h.deps.memoryIndex
@@ -291,23 +308,24 @@ func (h controlRPCHandler) handleMemoryPut(ctx context.Context, in nostruntime.C
 		if err != nil || !found {
 			return out, errMemoryEditorUnavailable
 		}
-		out.Result = methods.MemoryPutResult{Record: memorySummary(stored)}
+		out.Result = methods.MemoryPutResult{Record: memoryDetail(stored)}
 		return out, nil
 	}
 	expected := strings.TrimSpace(*req.ID)
-	old, found, err := writer.GetMemoryRecord(ctx, expected)
+	access := h.gatewayMemoryAccess(ctx, p, agentID)
+	old, found, err := memory.ReadAdmittedMemory(ctx, store, access.ForHistory(true), expected)
 	if err != nil {
 		return out, errMemoryEditorUnavailable
 	}
-	if !found || old.LineageID == "" || !h.memoryRecordAgentMatches(old, agentID) {
+	if !found || old.LineageID == "" {
 		return out, errMemoryEditorNotFound
 	}
 	checkHead := func() error {
-		head, found, err := authority.MemoryEditorHead(ctx, old.LineageID)
+		head, found, err := memory.ReadAdmittedHead(ctx, store, access, old.LineageID)
 		if err != nil {
 			return errMemoryEditorUnavailable
 		}
-		if !found || memory.MemoryEditorBlocked(store, head) || !h.canProjectMemoryRecord(ctx, p, agentID, head) {
+		if !found {
 			return errMemoryEditorNotFound
 		}
 		if head.ID != expected {
@@ -351,7 +369,7 @@ func (h controlRPCHandler) handleMemoryPut(ctx context.Context, in nostruntime.C
 	if err != nil {
 		return out, memoryEditorWriteError(err)
 	}
-	result := methods.MemoryPutResult{Record: memorySummary(updated)}
+	result := methods.MemoryPutResult{Record: memoryDetail(updated)}
 	if updated.ID != expected {
 		result.PreviousID = expected
 	}
@@ -362,7 +380,7 @@ func (h controlRPCHandler) handleMemoryPut(ctx context.Context, in nostruntime.C
 func memoryEditorWriteError(err error) error {
 	switch {
 	case errors.Is(err, memory.ErrGraphInvalid):
-		return err
+		return invalidMemoryRequest{err}
 	case errors.Is(err, memory.ErrGraphForbidden):
 		return errMemoryEditorForbidden
 	case errors.Is(err, memory.ErrGraphNotFound), errors.Is(err, memory.ErrSessionForgotten):

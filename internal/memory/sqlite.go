@@ -67,11 +67,13 @@ type SQLiteBackend struct {
 	vectorLastQueryAt      time.Time
 	vectorIdleReindexTimer *time.Timer
 
-	recovery       SQLiteRecoveryOptions
-	recoveryReport SQLiteRecoveryReport
-	authorityLock  *os.File
-	readOnly       bool
-	ftsHealth      FTSHealth
+	recovery                                 SQLiteRecoveryOptions
+	recoveryReport                           SQLiteRecoveryReport
+	authorityLock                            *os.File
+	editorGenerationStamp, editorDataVersion uint64
+	editorObserver                           *sql.Conn // Reserved, read-only use for PRAGMA data_version.
+	readOnly                                 bool
+	ftsHealth                                FTSHealth
 
 	// ── Lock order (swarmstr-s4wl / swarmstr-r34j) ──────────────────────────
 	//
@@ -981,6 +983,14 @@ func (b *SQLiteBackend) Close() error {
 	if b.db == nil {
 		return nil
 	}
+	var observerErr error
+	if b.editorObserver != nil {
+		// Drain idle pooled connections before switching out of WAL; an idle
+		// observer returned to the pool would still prevent exclusive mode.
+		b.db.SetMaxIdleConns(0)
+		observerErr = b.editorObserver.Close()
+		b.editorObserver = nil
+	}
 	var pragmaErr error
 	if !b.readOnly {
 		if _, err := b.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE`); err != nil {
@@ -994,7 +1004,7 @@ func (b *SQLiteBackend) Close() error {
 		lockErr = b.authorityLock.Close()
 		b.authorityLock = nil
 	}
-	return errors.Join(pragmaErr, closeErr, lockErr)
+	return errors.Join(observerErr, pragmaErr, closeErr, lockErr)
 }
 
 // MemoryStatus returns the backend status.

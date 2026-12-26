@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -44,7 +45,7 @@ func (h controlRPCHandler) canReadPrivateMemory(p gatewayws.ControlPrincipal) bo
 func (h controlRPCHandler) handleMemoryProvider(ctx context.Context, in nostruntime.ControlRPCInbound, method string) (nostruntime.ControlRPCResult, error) {
 	req, err := methods.DecodeMemoryProviderParams(method, in.Params)
 	if err != nil {
-		return nostruntime.ControlRPCResult{}, err
+		return nostruntime.ControlRPCResult{}, invalidMemoryRequest{err}
 	}
 	p, err := authenticatedGatewayOperator(ctx)
 	if err != nil {
@@ -52,7 +53,7 @@ func (h controlRPCHandler) handleMemoryProvider(ctx context.Context, in nostrunt
 	}
 	req.AgentID, err = h.resolveMemoryAgent(req.AgentID)
 	if err != nil {
-		return nostruntime.ControlRPCResult{}, err
+		return nostruntime.ControlRPCResult{}, invalidMemoryRequest{err}
 	}
 	result := map[string]any{"version": 2, "agentId": req.AgentID, "providerId": nativeMemoryProvider}
 	reply := nostruntime.ControlRPCResult{Result: result}
@@ -67,21 +68,28 @@ func (h controlRPCHandler) handleMemoryProvider(ctx context.Context, in nostrunt
 		return reply, ctx.Err()
 	}
 	if !protocol.OperatorScopeAllows(protocol.MethodScopeOperatorRead, p.Scopes) {
-		return nostruntime.ControlRPCResult{}, fmt.Errorf("invalid memory.get request: operator.read scope required")
+		return nostruntime.ControlRPCResult{}, invalidMemoryRequest{fmt.Errorf("invalid memory.get request: operator.read scope required")}
+	}
+	if req.History && (!gatewayws.MemoryHistoryEnabled(ctx) || memory.MemoryEditorAuthority(store) == nil) {
+		return nostruntime.ControlRPCResult{}, errMemoryEditorUnavailable
 	}
 	if !h.canReadPrivateMemory(p) {
+		if req.History {
+			result["status"] = "not_found"
+			return reply, nil
+		}
 		return nostruntime.ControlRPCResult{}, fmt.Errorf("private memory unavailable to this caller")
 	}
 	if store == nil {
-		return nostruntime.ControlRPCResult{}, fmt.Errorf("memory provider unavailable")
+		return nostruntime.ControlRPCResult{}, errMemoryEditorUnavailable
 	}
 	result["status"] = "not_found"
 	if req.Reference.ProviderID != nativeMemoryProvider || req.Reference.Fragment != "" {
 		return reply, nil
 	}
-	record, found, err := memory.ReadAdmittedMemory(ctx, store, h.gatewayMemoryAccess(ctx, p, req.AgentID), req.Reference.ID)
+	record, found, err := memory.ReadAdmittedMemory(ctx, store, h.gatewayMemoryAccess(ctx, p, req.AgentID).ForHistory(req.History), req.Reference.ID)
 	if err != nil || ctx.Err() != nil {
-		return nostruntime.ControlRPCResult{}, fmt.Errorf("memory provider read unavailable")
+		return nostruntime.ControlRPCResult{}, errMemoryEditorUnavailable
 	}
 	reference := memoryRecordReference(record)
 	if !found || (req.Reference.Revision != "" && req.Reference.Revision != reference.Revision) {
@@ -95,17 +103,40 @@ func (h controlRPCHandler) handleMemoryProvider(ctx context.Context, in nostrunt
 		end = start + min(req.Lines, end-start)
 	}
 	// Keep the response below the gateway frame limit even with JSON escaping.
-	const maxTextBytes = 512 * 1024
+	maxTextBytes := 512 * 1024
+	if req.History {
+		result["status"], result["reference"], result["text"] = "ok", reference, ""
+		result["from"], result["lines"] = from, end-start
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			return nostruntime.ControlRPCResult{}, errMemoryEditorUnavailable
+		}
+		maxTextBytes = gatewayws.ResponsePayloadBudget(ctx) - len(encoded) - 64 // nextFrom and truncated
+		if maxTextBytes < 0 {
+			return nostruntime.ControlRPCResult{}, errMemoryResourceLimit
+		}
+	}
 	for n, i := 0, start; i < end; i++ {
-		if len(lines[i])+1 > maxTextBytes-n {
+		cost := len(lines[i]) + 1
+		if req.History {
+			encoded, _ := json.Marshal(lines[i])
+			cost = len(encoded) - 2
+			if i > start {
+				cost += 2 // Escaped newline.
+			}
+		}
+		if cost > maxTextBytes-n {
 			if i == start {
-				return nostruntime.ControlRPCResult{}, fmt.Errorf("memory line exceeds response limit")
+				if !req.History {
+					return nostruntime.ControlRPCResult{}, fmt.Errorf("memory line exceeds response limit")
+				}
+				return nostruntime.ControlRPCResult{}, errMemoryResourceLimit
 			}
 			result["truncated"], result["nextFrom"] = true, i+1
 			end = i
 			break
 		}
-		n += len(lines[i]) + 1
+		n += cost
 	}
 	result["status"], result["reference"], result["text"] = "ok", reference, strings.Join(lines[start:end], "\n")
 	result["from"], result["lines"] = from, end-start

@@ -82,7 +82,7 @@ func testMemoryPutSupersedes(t *testing.T, name string) {
 	if err != nil || !found || initial.Scope != "agent" || initial.Type != "fact" || initial.Confidence != .75 || initial.Source.Kind != memory.MemorySourceKindManual || initial.Source.Ref != "operator:nip98:"+admin.PubKey {
 		t.Fatalf("create: %+v, %t, %v", initial, found, err)
 	}
-	if base.PreviousID != "" || base.Record.LineageID == "" {
+	if base.PreviousID != "" || base.Record.LineageID == "" || base.Record.Confidence != .75 || base.Record.Pinned || !base.Record.Durable || base.Record.Origin != string(memory.MemoryOriginOwner) || base.Record.SourceKind != memory.MemorySourceKindManual || base.Record.Tainted {
 		t.Fatalf("create result: %+v", base)
 	}
 	patch := fmt.Sprintf(`{"agentId":"other","id":%q,"text":"Second version","confidence":0}`, base.Record.ID)
@@ -103,7 +103,7 @@ func testMemoryPutSupersedes(t *testing.T, name string) {
 	}
 	pinned := call(fmt.Sprintf(`{"agentId":"other","id":%q,"text":"Second version","pinned":true}`, next.Record.ID))
 	head, found, err := backend.GetMemoryRecord(ctx, next.Record.ID)
-	if err != nil || !found || pinned.PreviousID != "" || pinned.Record.ID != next.Record.ID || !head.Pinned || head.Confidence != 0 || head.Metadata["durable"] != true ||
+	if err != nil || !found || pinned.PreviousID != "" || pinned.Record.ID != next.Record.ID || !pinned.Record.Pinned || !pinned.Record.Durable || !head.Pinned || head.Confidence != 0 || head.Metadata["durable"] != true ||
 		head.Source.Kind != memory.MemorySourceKindManual || head.Source.Ref != "operator:device-token:editor-device" || !slices.Equal(head.Supersedes, []string{old.ID}) {
 		t.Fatalf("pin/provenance: %+v %+v %t %v", pinned, head, found, err)
 	}
@@ -248,14 +248,21 @@ func TestMemoryEditorAdvertisementRequiresAuthority(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected SQLite open failure")
 	}
+	cfg := h.deps.configState.Get()
+	cfg.Extra = map[string]any{"extensions": map[string]any{"entries": map[string]any{"fixture": map[string]any{
+		"gatewayMethods": []string{methods.MethodMemoryList, methods.MethodMemoryPut, "fixture.extra"},
+	}}}}
+	if names := extensionGatewayMethods(cfg); !slices.Equal(names, []string{"fixture.extra"}) {
+		t.Fatalf("extensions must not advertise reserved memory editor names: %v", names)
+	}
 	for _, tc := range []struct {
 		store      memory.Store
 		advertised bool
 	}{{nil, false}, {failed, false}, {h.deps.memoryIndex, true}, {portable.deps.memoryIndex, true}} {
 		store := tc.store
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		names := memoryEditorGatewayMethods(gatewayWSMethods(h.deps.configState.Get()), store)
-		rt, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{Addr: "127.0.0.1:0", Token: "memory-editor-test", Methods: names, MethodDescriptors: methods.MethodDescriptors(names)})
+		names := memoryEditorGatewayMethods(gatewayWSMethods(cfg), store)
+		rt, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{Addr: "127.0.0.1:0", Token: "memory-editor-test", Methods: names, MethodDescriptors: methods.MethodDescriptors(names), MemoryHistory: memory.MemoryEditorAuthority(store) != nil})
 		if err != nil {
 			cancel()
 			t.Fatal(err)
@@ -269,6 +276,10 @@ func TestMemoryEditorAdvertisementRequiresAuthority(t *testing.T) {
 			cancel()
 			rt.Shutdown(context.Background())
 			t.Fatal(err)
+		}
+		features := c.Features()
+		if !slices.Contains(features.Methods, methods.MethodMemoryGet) || features.MemoryHistory != tc.advertised {
+			t.Errorf("wrong memory.get/history advertisement with %T: get=%v history=%v", store, slices.Contains(features.Methods, methods.MethodMemoryGet), features.MemoryHistory)
 		}
 		for _, name := range methods.WithMemoryEditorMethods(nil) {
 			if slices.Contains(c.Features().Methods, name) != tc.advertised {
