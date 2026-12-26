@@ -232,5 +232,5 @@ func decodeSupersedes(raw string) []string {
 	}
 	var out []string
 	_ = json.Unmarshal([]byte(raw), &out)
-	return normalizeStringSlice(out)
+	return normalizeIDs(out)
 }
