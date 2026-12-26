@@ -16,6 +16,9 @@ func TestMemoryGraphMethodContract(t *testing.T) {
 		case methods.MethodMemoryGraphGet:
 			_, err := methods.DecodeMemoryGraphParams(raw)
 			return err
+		case methods.MethodMemoryLinkEvidence:
+			_, err := methods.DecodeMemoryLinkEvidenceParams(raw)
+			return err
 		case methods.MethodMemoryLinkPut:
 			_, err := methods.DecodeMemoryLinkPutParams(raw)
 			return err
@@ -36,13 +39,14 @@ func TestMemoryGraphMethodContract(t *testing.T) {
 		good, bad []string
 	}{
 		{methods.MethodMemoryGraphGet, []string{`{}`, `{"root":{"kind":"record","id":"id"},"history":true,"cursor":"next","limit":1}`, `{"depth":3,"includeProposed":true,"linkTypes":["mentions"]}`}, []string{`{"root":null}`, `{"root":{"kind":"entity","id":"e"},"history":true}`, `{"root":{"kind":"record","id":"id"},"history":true,"tags":[]}`, `{"depth":4}`, `{"limit":201}`, `{"root":{"kind":"record","id":"id","sessionId":"private"}}`}},
+		{methods.MethodMemoryLinkEvidence, []string{`{"linkId":"link"}`, `{"agentId":"main","linkId":"link","includeProposed":true,"cursor":"next","limit":200}`}, []string{`{}`, `{"linkId":" "}`, `{"linkId":null}`, `{"linkId":"link","cursor":null}`, `{"linkId":"link","limit":0}`, `{"linkId":"link","limit":201}`, `{"linkId":"link","actor":"admin"}`}},
 		{methods.MethodMemoryLinkPut, []string{`{"sourceId":"a","targetId":"b","type":"related_to"}`, `{"id":"link","expectedRevision":"old","review":"active"}`}, []string{`{"sourceId":"a","targetId":"b","type":"mentions"}`, `{"id":"link","expectedRevision":null}`, `{"id":"link","expectedRevision":"old","sourceId":"source"}`, `{"sourceId":"a","targetId":"b","type":"supports","review":"active"}`}},
 		{methods.MethodMemoryLinkRemove, []string{`{"id":"link","expectedRevision":"old"}`}, []string{`{"id":"link"}`, `{"id":"link","expectedRevision":"old","force":true}`}},
 		{methods.MethodMemoryEnrichmentRetry, []string{`{"versionId":"version","agentId":"main"}`, `{"versionId":"version"}`}, []string{`{}`, `{"versionId":" "}`, `{"versionId":"line\nbreak"}`, `{"versionId":"version","force":true}`, `{"versionId":"version","agentId":null}`}},
 		{methods.MethodMemoryEntityResolve, []string{`{"operation":"undo","decisionId":"old"}`, `{"operation":"merge","targetEntityId":"e","assignments":[{"mentionId":"m","expectedRevision":"r"}]}`, `{"operation":"split","assignments":[{"mentionId":"m","expectedRevision":"r"}]}`}, []string{`{"operation":"undo","decisionId":"old","assignments":[]}`, `{"operation":"merge","assignments":[{"mentionId":"m","expectedRevision":"r"}]}`, `{"operation":"split","assignments":[{"mentionId":"m","expectedRevision":"r","kind":"person"}]}`, `{"operation":"split","assignments":[null]}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			admin := tc.name != methods.MethodMemoryGraphGet
+			admin := tc.name != methods.MethodMemoryGraphGet && tc.name != methods.MethodMemoryLinkEvidence
 			want := protocol.MethodScopeOperatorRead
 			if admin {
 				want = protocol.MethodScopeOperatorAdmin
@@ -74,6 +78,9 @@ func TestMemoryGraphMethodContract(t *testing.T) {
 	source, target := methods.MemoryGraphRef{Kind: "lineage", ID: "a"}, methods.MemoryGraphRef{Kind: "entity", ID: "e"}
 	edge := methods.MemoryGraphEdge{ID: "m", Revision: "r", Source: source, Target: target, Type: "mentions", State: "active", Confidence: 1, Provenance: methods.MemoryEdgeProvenance{Kind: "model", Actor: "system:fixture", Evidence: []string{"v"}, EvidenceCount: 1}}
 	accepts(t, loadSchema(t, "MemoryGraphResult"), methods.MemoryGraphResult{Nodes: []methods.MemoryGraphNode{{MemoryGraphRef: source}, {MemoryGraphRef: target}}, Edges: []methods.MemoryGraphEdge{edge}})
+	evidence := loadSchema(t, "MemoryLinkEvidenceResult")
+	accepts(t, evidence, methods.MemoryLinkEvidenceResult{Items: []methods.MemoryLinkEvidenceItem{}})
+	accepts(t, evidence, methods.MemoryLinkEvidenceResult{Items: []methods.MemoryLinkEvidenceItem{{VersionID: "v", RecordID: "v", Role: "support"}}, NextCursor: "next"})
 	accepts(t, loadSchema(t, "MemoryLinkPutResult"), methods.MemoryLinkPutResult{Edge: edge})
 	accepts(t, loadSchema(t, "MemoryLinkRemoveResult"), methods.MemoryLinkRemoveResult{ID: "link", Revision: "old", Removed: true})
 	accepts(t, loadSchema(t, "MemoryEnrichmentRetryResult"), methods.MemoryEnrichmentRetryResult{Requeued: true})

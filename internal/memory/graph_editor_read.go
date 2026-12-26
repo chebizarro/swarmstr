@@ -566,9 +566,13 @@ func (w *editorWalk) links(id string, kind LinkKind, both bool, visit func(Memor
 		}
 	}
 }
+func graphLinkRevisionVisible(r MemoryLinkRevision, includeProposed bool, now time.Time) bool {
+	return (r.State == LinkActive || (includeProposed && r.State == LinkProposed)) &&
+		(r.ValidFrom == nil || !now.Before(*r.ValidFrom)) && (r.ValidUntil == nil || now.Before(*r.ValidUntil))
+}
+
 func (w *editorWalk) link(l MemoryLink, r MemoryLinkRevision) (GraphLinkView, bool, error) {
-	if (r.State != LinkActive && !(w.q.IncludeProposed && r.State == LinkProposed)) ||
-		(r.ValidFrom != nil && w.now.Before(*r.ValidFrom)) || (r.ValidUntil != nil && !w.now.Before(*r.ValidUntil)) {
+	if !graphLinkRevisionVisible(r, w.q.IncludeProposed, w.now) {
 		return GraphLinkView{}, false, nil
 	}
 	ids, n, ok, err := w.evidence(l.PartitionKey, r.Provenance.Evidence)

@@ -58,6 +58,36 @@ type MemoryGraphResult struct {
 	NextCursor string            `json:"nextCursor,omitempty"`
 	Truncated  bool              `json:"truncated"`
 }
+type MemoryLinkEvidenceRequest struct {
+	AgentID         *string `json:"agentId,omitempty"`
+	LinkID          string  `json:"linkId"`
+	IncludeProposed *bool   `json:"includeProposed,omitempty"`
+	Limit           *int    `json:"limit,omitempty"`
+	Cursor          *string `json:"cursor,omitempty"`
+}
+type MemoryLinkEvidenceItem struct {
+	VersionID string `json:"version_id"`
+	RecordID  string `json:"record_id"`
+	Role      string `json:"role"`
+}
+type MemoryLinkEvidenceResult struct {
+	Items      []MemoryLinkEvidenceItem `json:"items"`
+	NextCursor string                   `json:"nextCursor,omitempty"`
+}
+
+func DecodeMemoryLinkEvidenceParams(raw json.RawMessage) (MemoryLinkEvidenceRequest, error) {
+	var req MemoryLinkEvidenceRequest
+	if err := decodeMemoryEditorParams(MethodMemoryLinkEvidence, raw, &req, "agentId", "linkId", "includeProposed", "limit", "cursor"); err != nil {
+		return req, err
+	}
+	req.LinkID = strings.TrimSpace(req.LinkID)
+	if req.LinkID == "" || blankMemorySelector(req.AgentID) || blankMemorySelector(req.Cursor) ||
+		(req.Limit != nil && (*req.Limit < 1 || *req.Limit > 200)) {
+		return req, fmt.Errorf("invalid memory link evidence selectors")
+	}
+	return req, nil
+}
+
 type MemoryLinkPutRequest struct {
 	AgentID          *string    `json:"agentId,omitempty"`
 	SourceID         *string    `json:"sourceId,omitempty"`

@@ -57,7 +57,7 @@ must all be present, and server authorization always wins.
 | library | memory-enrichment-retry | memory.enrichment.retry |  | operator: operator.admin | online | unqualified | **blocked** | Admin retry of an invalid current memory enrichment version; does not enable the provider. |
 | library | memory-entity-resolve | memory.entity.resolve |  | operator: operator.admin | online | unqualified | **blocked** | Admin merge, split and undo of mention assignments. Qualification is gated on MG-C. |
 | library | memory-forget | memory.forget |  | operator: operator.admin | online | unqualified | **blocked** |  |
-| library | memory-graph | memory.graph.get |  | operator: operator.read | online | unqualified | **blocked** | Bounded graph and lineage history. Requires a ready authority; qualification is gated on MG-C. |
+| library | memory-graph | memory.graph.get, memory.graph.link.evidence |  | operator: operator.read | online | unqualified | **blocked** | Bounded graph and lineage history. Requires a ready authority; qualification is gated on MG-C. |
 | library | memory-link-put | memory.link.put |  | operator: operator.admin | online | unqualified | **blocked** | Admin assertion creation and compare-and-set revisions. Qualification is gated on MG-C. |
 | library | memory-link-remove | memory.link.remove |  | operator: operator.admin | online | unqualified | **blocked** | Admin terminal link revisions. Qualification is gated on MG-C. |
 | library | memory-live-refresh | events.subscribe, memory.list | memory.changed | operator: operator.read | online | unqualified | **blocked** | Requires advertised authority and private-memory admission. The value-free event invalidates a read; reconnect and reread rather than replaying events. |
