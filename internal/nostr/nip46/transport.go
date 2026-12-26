@@ -44,7 +44,7 @@ func (t *PoolTransport) Subscribe(ctx context.Context, relays []string, filter n
 	out := make(chan nostr.Event)
 	errs := make(chan error, len(relays))
 	ready := make(chan struct{}, 1)
-	events, closed := t.Pool.SubscribeManyWithHealth(ctx, relays, filter, nostr.SubscriptionOptions{Label: "nip46-client"}, func(_ string, health relaypool.SubscriptionHealth) {
+	events, closed := t.Pool.SubscribeManyEphemeralWithHealth(ctx, relays, filter, nostr.SubscriptionOptions{Label: "nip46-client"}, func(_ string, health relaypool.SubscriptionHealth) {
 		if health == relaypool.SubscriptionConnected {
 			select {
 			case ready <- struct{}{}:

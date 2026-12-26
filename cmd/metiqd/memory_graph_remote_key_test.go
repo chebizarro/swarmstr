@@ -436,6 +436,10 @@ func TestMemorySyncRemoteSealedUnverifiedAndRefused(t *testing.T) {
 	if err != nil || missing.Unverified != 1 || missing.Sealed != 0 || missing.Signer != 1 || !holder.unsupported.Load() || holder.canDerive.Load() {
 		t.Fatalf("unsupported: %+v %v", missing, err)
 	}
+	healthWorker := &memorySyncWorker{store: store, codec: codec, remote: holder}
+	if health, err := healthWorker.snapshot(ctx); err != nil || health.Reason != "nip44_derive_unavailable" || health.CanDerive {
+		t.Fatalf("missing derivation not reported in health: %+v %v", health, err)
+	}
 
 	if err := codec.DrainSignerWork(ctx, nil, holder.canDerive.Load, holder.canPublish); err != nil {
 		t.Fatal(err)
@@ -491,7 +495,23 @@ func TestMemorySyncRemoteSealedUnverifiedAndRefused(t *testing.T) {
 		}
 	}
 	fixture.mode.Store(3)
-	if _, err := holder.Derive(ctx, owner, nipae.CoreSlug); err != memory.ErrSyncKeyUnavailable || !holder.refused.Load() {
-		t.Fatalf("revoked signer not refused: %v", err)
+	for _, attempt := range []struct {
+		name string
+		run  func() error
+	}{
+		{"derive", func() error { _, err := holder.Derive(ctx, owner, nipae.CoreSlug); return err }},
+		{"decrypt", func() error { _, err := holder.Decrypt(ctx, owner, events[0].Event.Content); return err }},
+		{"encrypt", func() error { _, err := holder.Encrypt(ctx, owner, "fixture"); return err }},
+		{"sign", func() error { event := *events[0].Event; return holder.Sign(ctx, &event) }},
+		{"relay AUTH", func() error {
+			return holder.Sign(ctx, &nostr.Event{Kind: nostr.KindClientAuthentication, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"relay", "wss://relay.example"}, {"challenge", "revoked"}}})
+		}},
+	} {
+		if err := attempt.run(); err != memory.ErrSyncKeyUnavailable {
+			t.Fatalf("revoked signer accepted %s: %v", attempt.name, err)
+		}
+	}
+	if health, err := healthWorker.snapshot(ctx); err != nil || health.Reason != "signer_refused" || health.CanDerive || holder.canPublish() {
+		t.Fatalf("revoked signer not refused: %+v %v", health, err)
 	}
 }

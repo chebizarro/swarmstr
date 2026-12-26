@@ -166,13 +166,35 @@ func TestReconcileRelayStateSharesAuthenticatedLiveSocket(t *testing.T) {
 					return err
 				}
 			}
-			renew, err := read("AUTH")
-			if err != nil {
-				return err
-			}
 			var renewal nostr.Event
-			if json.Unmarshal(renew[1], &renewal) != nil || renewal.Kind != nostr.KindClientAuthentication || !renewal.CheckID() || !renewal.VerifySignature() || renewal.ID == proof.ID {
-				return fmt.Errorf("invalid renewal AUTH: %s", renew)
+			var retired bool
+			for range 2 {
+				var f []json.RawMessage
+				if err := wsjson.Read(ctx, c, &f); err != nil {
+					return err
+				}
+				if len(f) != 2 {
+					return fmt.Errorf("unexpected renewal frame: %s", f)
+				}
+				switch string(f[0]) {
+				case `"AUTH"`:
+					if json.Unmarshal(f[1], &renewal) != nil || renewal.Kind != nostr.KindClientAuthentication || !renewal.CheckID() || !renewal.VerifySignature() || renewal.ID == proof.ID {
+						return fmt.Errorf("invalid renewal AUTH: %s", f)
+					}
+				case `"CLOSE"`:
+					if string(f[1]) != string(req[1]) {
+						return fmt.Errorf("wrong retired live request: %s", f)
+					}
+					retired = true
+				default:
+					return fmt.Errorf("application frame before replacement AUTH OK: %s", f)
+				}
+			}
+			if !retired || renewal.ID == (nostr.ID{}) {
+				return errors.New("old REQ retirement or replacement AUTH missing")
+			}
+			if err := wsjson.Write(ctx, c, []any{"EOSE", req[1]}); err != nil {
+				return err
 			}
 			if err := wsjson.Write(ctx, c, []any{"OK", renewal.ID, true, ""}); err != nil {
 				return err
@@ -182,6 +204,13 @@ func TestReconcileRelayStateSharesAuthenticatedLiveSocket(t *testing.T) {
 				return fmt.Errorf("wrong retried EVENT: %s (%v)", retry, err)
 			}
 			if err := wsjson.Write(ctx, c, []any{"OK", event.ID, true, "duplicate: already stored"}); err != nil {
+				return err
+			}
+			fresh, err := read("REQ")
+			if err != nil || len(fresh) != len(req) || string(fresh[1]) == string(req[1]) || string(fresh[2]) != string(req[2]) {
+				return fmt.Errorf("wrong replacement REQ: %s (%v)", fresh, err)
+			}
+			if err := wsjson.Write(ctx, c, []any{"EOSE", fresh[1]}); err != nil {
 				return err
 			}
 			fetch, err := read("REQ")
@@ -201,7 +230,7 @@ func TestReconcileRelayStateSharesAuthenticatedLiveSocket(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if string(closeReq[1]) != string(req[1]) {
+			if string(closeReq[1]) != string(fresh[1]) {
 				return fmt.Errorf("wrong CLOSE: %s", closeReq)
 			}
 			return nil
@@ -260,6 +289,29 @@ func TestReconcileRelayStateSharesAuthenticatedLiveSocket(t *testing.T) {
 	ack, err := relay.Publish(ctx, evt)
 	if err != nil || !ack.OK || ack.Reason != "duplicate: already stored" {
 		t.Fatalf("publish OK: %+v, %v", ack, err)
+	}
+	var oldRequest, newRequest string
+	for _, kind := range []relaypool.RelayUpdateKind{relaypool.RelayReauthenticating, relaypool.RelayRequested, relaypool.RelayEOSE} {
+		select {
+		case u := <-updates:
+			if u.Kind != kind {
+				t.Fatalf("expected renewal update %v, got %+v", kind, u)
+			}
+			switch kind {
+			case relaypool.RelayReauthenticating:
+				oldRequest = u.RequestID
+			case relaypool.RelayRequested:
+				newRequest = u.RequestID
+			case relaypool.RelayEOSE:
+				if u.RequestID == oldRequest || u.RequestID != newRequest {
+					t.Fatalf("EOSE did not belong to renewed REQ: %+v", u)
+				}
+			}
+		case err := <-complete:
+			t.Fatalf("fixture stopped during renewal: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
 	}
 	var fetched []nostr.ID
 	if err := relay.Fetch(ctx, nostr.Filter{IDs: []nostr.ID{evt.ID}}, func(event nostr.Event) bool {

@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:metiq:gateway:v4",
   "title": "Metiq gateway v4 native client wire contract",
+  "$comment": "MG-C memory graph and sync wire baseline: traces/memory-graph.jsonl. Keep released request, reply, and event shapes compatible; validate the baseline in TestFrozenMemoryGraphTraceSchema.",
   "oneOf": [
     {
       "$ref": "#/$defs/Request"

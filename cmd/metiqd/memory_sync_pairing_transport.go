@@ -67,7 +67,7 @@ func (t *memoryPairRelay) Subscribe(start context.Context, urls []string, _ bool
 		default:
 		}
 	}
-	events, closed := t.pool.SubscribeManyWithHealth(ctx, t.relays, filter, nostr.SubscriptionOptions{Label: "memory-key-copy"}, func(_ string, h relaypool.SubscriptionHealth) {
+	events, closed := t.pool.SubscribeManyEphemeralWithHealth(ctx, t.relays, filter, nostr.SubscriptionOptions{Label: "memory-key-copy"}, func(_ string, h relaypool.SubscriptionHealth) {
 		if h == relaypool.SubscriptionConnected {
 			signalReady()
 		}
@@ -75,7 +75,7 @@ func (t *memoryPairRelay) Subscribe(start context.Context, urls []string, _ bool
 	go func() {
 		defer close(t.done)
 		defer close(t.events)
-		for events != nil {
+		for events != nil || closed != nil {
 			select {
 			case e, ok := <-events:
 				if !ok {

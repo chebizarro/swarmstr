@@ -295,6 +295,8 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 		}
 		startHistory(events)
 	}
+	var liveRequest string
+	var liveEOSE bool
 	for {
 		select {
 		case <-ctx.Done():
@@ -306,6 +308,7 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 			switch u.Kind {
 			case relaypool.RelayRequested:
 				halt()
+				liveRequest, liveEOSE = u.RequestID, false
 				relay = u.Relay
 				history = newSyncGeneration(ctx, r, relay, info)
 				w.mu.Lock()
@@ -313,13 +316,17 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 				w.mu.Unlock()
 				r.state(func(s *methods.MemorySyncRelayStatus) {
 					s.Connected, s.Authenticated = true, true
-					s.Degraded, s.Reason = false, ""
-					if !s.Negentropy {
-						s.Reason = "nip77_unavailable"
-					}
+					s.Incomplete, s.Degraded, s.Reason = true, false, "awaiting_live_eose"
 				})
-				snapshotHistory()
+			case relaypool.RelayEOSE:
+				if history != nil && u.RequestID == liveRequest && !liveEOSE {
+					liveEOSE = true
+					snapshotHistory()
+				}
 			case relaypool.RelayEvent:
+				if history != nil {
+					history.markKnown(u.Event.ID.Hex())
+				}
 				v, err := w.receive(ctx, *u.Event)
 				if err != nil {
 					log.Printf("memory sync: apply live event: %v", err)
@@ -335,10 +342,16 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 				if v.Incomplete {
 					reconcileAgain = true
 					r.state(func(s *methods.MemorySyncRelayStatus) { s.Incomplete = true; s.Reason = "replica_incomplete" })
-				} else if reconcileAgain && backfill == nil && relay != nil {
+				} else if reconcileAgain && liveEOSE && backfill == nil && relay != nil {
 					reconcileAgain = false
 					snapshotHistory()
 				}
+			case relaypool.RelayReauthenticating:
+				halt()
+				r.state(func(s *methods.MemorySyncRelayStatus) {
+					s.Authenticated = false
+					s.Incomplete, s.Reason = true, "reauthenticating"
+				})
 			case relaypool.RelayDisconnected:
 				halt()
 				r.state(func(s *methods.MemorySyncRelayStatus) {

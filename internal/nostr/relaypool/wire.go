@@ -195,13 +195,13 @@ func (r *AuthenticatedRelay) Reconnect() { r.c.cancel() }
 // Publish returns the EVENT's OK, retrying only once after an auth-required OK.
 // Other rejections are left to the caller's relay policy.
 func (r *AuthenticatedRelay) Publish(ctx context.Context, evt nostr.Event) (nostr.OKEnvelope, error) {
+	var admitted <-chan struct{}
 	run := func() (nostr.OKEnvelope, error) {
-		return r.c.exchange(ctx, evt.ID, nostr.EventEnvelope{Event: evt})
+		return r.c.exchangeWithAdmission(ctx, evt.ID, nostr.EventEnvelope{Event: evt}, &admitted)
 	}
-	previous := r.c.authSnapshot()
 	ack, err := run()
 	if err == nil && !ack.OK && prefix(ack.Reason) == "auth-required" {
-		if err := r.c.retryAuth(ctx, previous); err != nil {
+		if err := r.c.retryAuth(ctx, admitted); err != nil {
 			return ack, err
 		}
 		return run()
@@ -213,9 +213,12 @@ func (r *AuthenticatedRelay) Publish(ctx context.Context, evt nostr.Event) (nost
 // A disconnect or terminal CLOSED is not an EOSE.
 func (r *AuthenticatedRelay) Fetch(ctx context.Context, filter nostr.Filter, receive func(nostr.Event) bool) error {
 	var seen relayEventWindow
-	previous := r.c.authSnapshot()
+	var admitted <-chan struct{}
 	run := func() error {
-		return r.c.subscribe(ctx, filter, func(evt *nostr.Event) bool {
+		return r.c.subscribeFilters(ctx, []nostr.Filter{filter}, func(_ string, generation <-chan struct{}) bool {
+			admitted = generation
+			return true
+		}, func(evt *nostr.Event) bool {
 			if evt == nil {
 				return false
 			}
@@ -223,9 +226,12 @@ func (r *AuthenticatedRelay) Fetch(ctx context.Context, filter nostr.Filter, rec
 		})
 	}
 	err := run()
+	if errors.Is(err, ErrAuthGenerationChanged) {
+		return run() // The replacement REQ waits for positive AUTH.
+	}
 	var closed *RelayClosedError
 	if errors.As(err, &closed) && closed.Prefix == "auth-required" {
-		if authErr := r.c.retryAuth(ctx, previous); authErr != nil {
+		if authErr := r.c.retryAuth(ctx, admitted); authErr != nil {
 			return errors.Join(err, authErr)
 		}
 		return run()
@@ -297,7 +303,7 @@ func (r *AuthenticatedRelay) Negotiate(ctx context.Context, id string, filter no
 		delete(c.neg, id)
 		c.mu.Unlock()
 	}()
-	if err := c.writeApplication(ctx, []any{"NEG-OPEN", id, filter, hex.EncodeToString(initial)}); err != nil {
+	if err := c.writeRequest(ctx, []any{"NEG-OPEN", id, filter, hex.EncodeToString(initial)}, &mailbox.authAdmission); err != nil {
 		return err
 	}
 	opened = true
@@ -320,7 +326,7 @@ func (r *AuthenticatedRelay) Negotiate(ctx context.Context, id string, filter no
 		if next == nil {
 			return nil
 		}
-		if err := c.writeApplication(ctx, [3]string{"NEG-MSG", id, hex.EncodeToString(next)}); err != nil {
+		if err := c.writeRequest(ctx, [3]string{"NEG-MSG", id, hex.EncodeToString(next)}, &mailbox.authAdmission); err != nil {
 			return err
 		}
 	}
