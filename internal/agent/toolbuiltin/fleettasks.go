@@ -58,7 +58,7 @@ var FleetTasksDef = agent.ToolDefinition{
 	Name: "fleet_tasks",
 	Description: "Coordinate fleet work via the configured Manifest arbiter, or via peer task-state events when no arbiter is configured. " +
 		"Actions: list (all merged tasks), inspect (one task with claim resolution), create (new open task), claim (take an unclaimed task), " +
-		"checkpoint (progress note), block (mark blocked), handoff (lineage-preserving note; reassignment is forbidden), attempt_complete (arbiter only: record the merge commit and finish the execution attempt), close (finish with evidence). " +
+		"checkpoint (progress note), block (mark blocked), handoff (lineage-preserving note; reassignment is forbidden), attempt_complete (arbiter only: record the merge commit and finish the execution attempt), close (finish with evidence; with an arbiter, commit:<full merge SHA> also completes your active attempt if one exists). " +
 		"Every mutation except create requires base_event_id — the effective_event_id from a fresh list/inspect. If the task changed concurrently " +
 		"inspect the current state before acting. Without an arbiter, verify claim settlement before doing heavy work. " +
 		"This is the ONLY surface for fleet task coordination — the local task_add/task_list queue is not visible to fleet peers.",

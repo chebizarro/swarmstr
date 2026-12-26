@@ -18,7 +18,8 @@ import (
 
 // Run only against the isolated rehearse-local board, with DISPATCHER=0.
 func TestManifestIntakeLive(t *testing.T) {
-	if os.Getenv("METIQ_INTAKE_LIVE") != "1" {
+	mode := os.Getenv("METIQ_INTAKE_LIVE")
+	if mode != "1" && mode != "bare" {
 		t.Skip("requires isolated Manifest staging")
 	}
 	home, err := os.UserHomeDir()
@@ -105,6 +106,16 @@ func TestManifestIntakeLive(t *testing.T) {
 				RunTurn: func(ctx context.Context, view FleetTaskView, claimed bool) {
 					id := view.Task.ID
 					var err error
+					if mode == "bare" && id == unassigned {
+						turns <- receipt{id, claimed, nil}
+						if !claimed || view.Task.Status != "in_progress" || view.Task.Assignee != local || len(view.Task.ExecutionAttempts) != 0 {
+							err = fmt.Errorf("expected confirmed bare claim without attempts: %+v", view.Task)
+						} else {
+							_, err = b.AdvanceFleetTask(ctx, AdvanceFleetTaskInput{Op: FleetTaskOpClose, TaskID: id, BaseEventID: view.EffectiveEventID, Note: "merged", Evidence: []string{"commit:" + merge}})
+						}
+						turns <- receipt{id + ":finished", claimed, err}
+						return
+					}
 					if id == complete {
 						view, err = b.ClaimFleetTask(ctx, id, view.EffectiveEventID, local)
 						turns <- receipt{id, claimed, err}
@@ -168,6 +179,20 @@ func TestManifestIntakeLive(t *testing.T) {
 			t.Fatalf("waiting for turn %s: %v", id, ctx.Err())
 		}
 	}
+	if mode == "bare" {
+		stop := start()
+		defer stop()
+		cli("operator", "create", "--json", "--task-id", unassigned, "--title", "Bare auto-claim close fixture")
+		wait(unassigned, true)
+		wait(unassigned+":finished", true)
+		view, raw := get(unassigned)
+		t.Logf("bare close referee: %s", raw)
+		if view.Task.Status != "closed" || view.Task.Assignee != local || len(view.Task.ExecutionAttempts) != 0 || !strings.Contains(string(raw), "commit:"+merge) {
+			t.Fatal("expected closed task assigned to agent-a with commit evidence and no attempts")
+		}
+		return
+	}
+
 	func() {
 		stop := start()
 		defer stop()

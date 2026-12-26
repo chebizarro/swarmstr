@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -115,11 +116,21 @@ func TestFleetTaskArbiterRouting(t *testing.T) {
 		{FleetTaskOpClose, "task/close", map[string]any{"close_reason": "note", "acceptance_evidence_ids": []string{"commit:" + merge}}},
 	} {
 		t.Run(tt.op, func(t *testing.T) {
-			called := false
+			calls := 0
 			b.arbiterCall = func(_ context.Context, method string, params map[string]any) (fleetArbiterResult, error) {
-				called = true
+				calls++
+				if tt.op == FleetTaskOpClose && calls == 1 {
+					want := map[string]any{"task_id": doc.ID, "base_event_id": event.ID.Hex(), "execution_attempt_id": "attempt", "attempt_status": "completed", "attempt_commits": []string{merge}}
+					if method != "task/update" || !reflect.DeepEqual(params, want) {
+						t.Fatalf("expected completion before close; got %s %+v", method, params)
+					}
+					return fleetArbiterResult{Task: doc, EventID: "completion-ack"}, nil
+				}
 				tt.want["task_id"] = doc.ID
 				tt.want["base_event_id"] = event.ID.Hex()
+				if tt.op == FleetTaskOpClose {
+					tt.want["base_event_id"] = "completion-ack"
+				}
 				if method != tt.method || !reflect.DeepEqual(params, tt.want) {
 					t.Fatalf("%s %+v, want %s %+v", method, params, tt.method, tt.want)
 				}
@@ -132,8 +143,12 @@ func TestFleetTaskArbiterRouting(t *testing.T) {
 			} else {
 				view, err = b.AdvanceFleetTask(ctx, AdvanceFleetTaskInput{Op: tt.op, TaskID: doc.ID, BaseEventID: event.ID.Hex(), Note: "note", MergeCommit: merge, Evidence: []string{"commit:" + merge}})
 			}
-			if err != nil || !called || view.EffectiveEventID != "ack" {
-				t.Fatalf("mutation: called=%t view=%+v err=%v", called, view, err)
+			wantCalls := 1
+			if tt.op == FleetTaskOpClose {
+				wantCalls = 2
+			}
+			if err != nil || calls != wantCalls || view.EffectiveEventID != "ack" {
+				t.Fatalf("mutation: calls=%d view=%+v err=%v", calls, view, err)
 			}
 		})
 	}
@@ -154,4 +169,71 @@ func testArbiterBridge(t *testing.T, ctx context.Context) (*FleetTaskBridge, nos
 	}
 	close(b.ready)
 	return b, signer
+}
+
+func TestOwnActiveAttempt(t *testing.T) {
+	task := TaskDocument{ExecutionAttempts: []json.RawMessage{
+		json.RawMessage(`{"id":"own","agent":"self","status":"running"}`),
+		json.RawMessage(`{"id":"old","agent":"self","status":"completed"}`),
+		json.RawMessage(`{"id":"foreign","agent":"other","status":"dispatched"}`),
+	}}
+	if got := ownActiveAttempt(task, "self"); got != "own" {
+		t.Fatalf("got attempt %q", got)
+	}
+	task.ExecutionAttempts = task.ExecutionAttempts[1:]
+	if got := ownActiveAttempt(task, "self"); got != "" {
+		t.Fatalf("should not complete %q", got)
+	}
+}
+
+func TestArbiterMutationRetriesOnlyShadowMismatch(t *testing.T) {
+	signer := testTaskSigner()
+	doc := baseTaskDoc("retry")
+	head := TaskEventHead{Task: doc, Event: signedTaskEvent(t, signer, doc, 100)}
+	fresh := TaskEventHead{Task: doc, Event: signedTaskEvent(t, signer, doc, 101)}
+	shadow := &fleetArbiterRefusal{"task/close", "V2 shadow mismatch between legacy callback and V3 projection: closed_at"}
+	conflict := &fleetArbiterRefusal{"task/close", "revision conflict"}
+	for _, tt := range []struct {
+		name                string
+		first, errorOnRetry error
+		calls               int
+	}{
+		{"success", nil, nil, 1},
+		{"shadow mismatch", shadow, nil, 2},
+		{"second mismatch", shadow, shadow, 2},
+		{"other refusal", conflict, nil, 1},
+		{"transport error", errors.New("V2 shadow mismatch"), nil, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls, reads := 0, 0
+			params := arbiterParams(head)
+			call := func(_ context.Context, method string, p map[string]any) (fleetArbiterResult, error) {
+				calls++
+				want := head.Event.ID.Hex()
+				err := tt.first
+				if calls == 2 {
+					want, err = fresh.Event.ID.Hex(), tt.errorOnRetry
+				}
+				if method != "task/close" || p["base_event_id"] != want {
+					t.Fatalf("unexpected request: %s %v", method, p)
+				}
+				return fleetArbiterResult{}, err
+			}
+			refresh := func(_ context.Context, id string) (TaskEventHead, error) {
+				reads++
+				if id != doc.ID {
+					t.Fatalf("refreshed wrong task: %s", id)
+				}
+				return fresh, nil
+			}
+			_, err := retryArbiterMutation(context.Background(), call, refresh, 0, head, "task/close", params)
+			wantErr := tt.first
+			if tt.calls == 2 {
+				wantErr = tt.errorOnRetry
+			}
+			if err != wantErr || calls != tt.calls || reads != tt.calls-1 || params["base_event_id"] != head.Event.ID.Hex() {
+				t.Fatalf("err=%v calls=%d reads=%d params=%v", err, calls, reads, params)
+			}
+		})
+	}
 }

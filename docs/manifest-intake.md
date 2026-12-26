@@ -28,9 +28,9 @@ The `fleet_tasks` tool uses ContextVM for claim, checkpoint, block,
 `attempt_complete`, and close. Peer snapshot writes (including create and
 handoff) are not available in this mode. A checkpoint or block uses
 `task/update`, as in the Manifest CLI. A confirmed auto-claim starts the
-turn; an unconfirmed claim does not. If the task has an execution attempt,
-complete it with the actual merge commit before closing with
-`commit:<merge-sha>` evidence.
+turn; an unconfirmed claim does not. With `commit:<merge-sha>` evidence, close
+completes the worker's own active execution attempt first, if one exists.
+Otherwise it closes directly.
 
 Intake records a local marker before it starts a turn. It does not
 automatically replay a turn interrupted by a crash, because it cannot know
@@ -39,5 +39,6 @@ and in the target repository before resuming it manually.
 
 The staging dual-write arbiter can reject back-to-back mutations with a
 `V2 shadow mismatch` when it advances the projection timestamp but the
-legacy callback uses wall-clock time. Intake surfaces the refusal; it
-does not automatically retry a mutation.
+legacy callback uses wall-clock time. On this specific refusal, Metiq waits
+1.5 seconds, fetches the latest signed revision, and retries that mutation
+once. Other errors are not retried.
