@@ -309,6 +309,60 @@ func TestCurationDisabledPreservesPendingWork(t *testing.T) {
 	}
 }
 
+func TestCurationSQLiteCloseDrainsIdleWALConnections(t *testing.T) {
+	f := setupRecall(t, "sqlite")
+	b := f.GraphStore.(*SQLiteBackend)
+	curationTestRecord(t, f, "a", "enabling external backup service")
+	curationTestRecord(t, f, "b", "not enabling external backup service")
+
+	deadline, cancelDeadline := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelDeadline()
+	ctx, cancel := context.WithCancel(deadline)
+	defer cancel()
+	// Reserve the already-used WAL connection so the worker opens a second
+	// one. Return it before shutdown: neither connection should be in use.
+	conn, err := b.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	h := &HybridIndex{authority: b}
+	committed := make(chan struct{})
+	defer ObserveGraphCommits(h, func() func(GraphCommit) {
+		return func(GraphCommit) {
+			cancel() // Stop after the commit, before opening another transaction.
+			close(committed)
+		}
+	})()
+	stop := StartGraphCuration(ctx, h)
+	defer stop()
+	select {
+	case <-committed:
+	case <-deadline.Done():
+		t.Fatal("curation worker did not commit a proposal")
+	}
+	stop()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if stats := b.db.Stats(); stats.InUse != 0 || stats.Idle != 2 {
+		t.Fatalf("want two idle WAL connections and no active work: %+v", stats)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reader, err := OpenSQLiteBackendReadOnly(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var mode string
+	if err := reader.db.QueryRowContext(t.Context(), "PRAGMA journal_mode").Scan(&mode); err != nil || mode != "delete" {
+		t.Fatalf("journal mode after shutdown = %q, %v; want delete", mode, err)
+	}
+}
+
 func TestCurationWorkerWakesOnSubjectCommit(t *testing.T) {
 	for _, name := range []string{"sqlite", "json"} {
 		t.Run(name, func(t *testing.T) {

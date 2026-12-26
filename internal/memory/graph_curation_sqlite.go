@@ -74,7 +74,15 @@ func (b *SQLiteBackend) curate(ctx context.Context, now time.Time, pair []string
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	tx, err := b.db.BeginTx(ctx, nil)
+	// database/sql can claim a canceled transaction for asynchronous
+	// rollback. In that case tx.Rollback returns ErrTxDone before the
+	// driver finishes; closing the reserved connection waits for it.
+	conn, err := b.db.Conn(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return false, 0, err
 	}
