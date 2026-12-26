@@ -47,7 +47,7 @@ const (
 type SQLiteBackend struct {
 	graphCommits       graphCommitSink
 	boundDurableMemory bool // configured at daemon startup
-	mu                 sync.RWMutex
+	mu                 graphWriterLock
 	db                 *sql.DB
 	path               string
 	maintenanceWakeup  MaintenanceWakeup

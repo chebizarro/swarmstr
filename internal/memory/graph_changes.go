@@ -50,6 +50,29 @@ func admissionFacts(r MemoryRecord) *MemoryRecord {
 		ValidFrom: r.ValidFrom, ValidUntil: r.ValidUntil, DeletedAt: r.DeletedAt, SupersededBy: r.SupersededBy}
 }
 
+// graphWriterLock queues successful commit hooks on the current writer.
+// Detach them before unlocking so a subsequent writer owns a fresh queue.
+// Hooks run with neither the transaction nor this writer lock held.
+type graphWriterLock struct {
+	sync.RWMutex
+	after []func()
+}
+
+func (m *graphWriterLock) afterCommit(publish func()) {
+	if publish != nil {
+		m.after = append(m.after, publish)
+	}
+}
+
+func (m *graphWriterLock) Unlock() {
+	after := m.after
+	m.after = nil
+	m.RWMutex.Unlock()
+	for _, publish := range after {
+		publish()
+	}
+}
+
 type graphCommitSink struct {
 	mu      sync.Mutex
 	prepare func() func(GraphCommit)
@@ -68,12 +91,12 @@ func (s *graphCommitSink) enabled() bool {
 }
 
 // stamp obtains the policy fence before the durable boundary, not when the
-// signal finally reaches the mailbox. A failed transaction never calls send.
+// hook runs after writer unlock. A failed transaction discards the hook.
 func (s *graphCommitSink) stamp(w []graphAdmission) func() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(w) == 0 || s.prepare == nil {
-		return func() {}
+		return nil
 	}
 	send := s.prepare()
 	commit := GraphCommit{At: time.Now(), witnesses: w}
@@ -82,7 +105,8 @@ func (s *graphCommitSink) stamp(w []graphAdmission) func() {
 
 // ObserveGraphCommits attaches a two-phase mailbox sink. prepare takes an
 // admission fence before the durable commit; its return value enqueues only
-// on success. Neither callback may reenter the authority or perform delivery.
+// on success, after writer unlock. prepare must not reenter the authority;
+// the returned hook only hands the receipt off, never delivers to subscribers.
 func ObserveGraphCommits(store Store, prepare func() func(GraphCommit)) func() {
 	var sink *graphCommitSink
 	switch a := graphAuthority(store).(type) {

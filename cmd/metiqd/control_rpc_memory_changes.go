@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"time"
 
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/sessioncoord"
@@ -40,12 +41,16 @@ type memoryChangeSignal struct {
 	configChanged                 <-chan struct{}
 }
 
-// Producers never call gateway or session/profile admission from the commit
-// stack. A one-slot wake channel coalesces wakes, not authorization witnesses.
+const memoryCommitMailboxLimit = 64
+
+// The commit mailbox retains only a bounded prefix per drain. Policy signals
+// are not commit receipts: they preserve the sharing and revocation fences.
 type memoryChangeFeed struct {
 	mu              sync.Mutex
 	wake            chan struct{}
 	pending         []memoryChangeSignal
+	commits         int
+	overflow        bool // this drain epoch includes dropped receipts
 	epoch, resident uint64
 	session         map[string]uint64
 }
@@ -65,19 +70,30 @@ func (f *memoryChangeFeed) enqueue(signal memoryChangeSignal) {
 		}
 	}
 
-	f.pending = append(f.pending, signal)
+	if signal.commit == nil {
+		f.pending = append(f.pending, signal)
+	} else if f.commits < memoryCommitMailboxLimit && !f.overflow {
+		f.commits++
+		f.pending = append(f.pending, signal)
+	} else {
+		f.overflow = true
+	}
+	f.notifyLocked()
+}
+
+func (f *memoryChangeFeed) notifyLocked() {
 	select {
 	case f.wake <- struct{}{}:
 	default:
 	}
 }
 
-func (f *memoryChangeFeed) drain() []memoryChangeSignal {
+func (f *memoryChangeFeed) drain() ([]memoryChangeSignal, bool, uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	batch := f.pending
-	f.pending = nil
-	return batch
+	batch, overflow, epoch := f.pending, f.overflow, f.epoch
+	f.pending, f.commits, f.overflow = nil, 0, false
+	return batch, overflow, epoch
 }
 
 func (f *memoryChangeFeed) commitPolicyCurrent(signal memoryChangeSignal, admin bool, session string) bool {
@@ -94,38 +110,133 @@ func (f *memoryChangeFeed) commitPolicyCurrent(signal memoryChangeSignal, admin 
 	return f.resident <= signal.epoch && f.session[session] <= signal.epoch
 }
 
-func (h controlRPCHandler) deliverMemoryChanges(ctx context.Context, rt *gatewayws.Runtime, f *memoryChangeFeed) {
-	for _, signal := range f.drain() {
-		rt.InvalidateMemory(func(p gatewayws.ControlPrincipal) (bool, bool) {
-			admin := slices.Contains(p.Scopes, protocol.MethodScopeOperatorAdmin)
-			if signal.commit != nil {
-				current := func(session string) bool { return f.commitPolicyCurrent(signal, admin, session) }
-				// Do not use a newer grant for a queued commit. Unrelated session
-				// transitions do not fence the witness.
-				return h.canReceiveMemoryCommit(ctx, p, *signal.commit, current), false
-			}
-			if admin {
-				return false, false
-			}
-			if signal.sharing != nil {
-				return h.admitMemorySubscription(p) && signal.sharing.Affects(sessioncoord.Actor{Subject: p.Subject}), false
-			}
-			if p.PubKey == "" {
-				return false, false
-			}
-			before, after := p.PubKey == signal.residentBefore, p.PubKey == signal.residentAfter
-			return before != after, before && !after
-		})
+func (h controlRPCHandler) memoryFingerprint(ctx context.Context, p gatewayws.ControlPrincipal, view memory.GraphChangeView) (memory.GraphChangeFingerprint, error) {
+	ctx = gatewayws.ContextWithControlPrincipal(ctx, p)
+	var access []memory.MemoryAccess
+	if h.admitMemorySubscription(p) {
+		for _, id := range heartbeatRunnerAgentIDs(h.memoryConfig()) {
+			access = append(access, h.gatewayMemoryAccess(ctx, p, id))
+		}
 	}
+	return view.Fingerprint(ctx, access)
+}
+
+func (h controlRPCHandler) memorySubscriptionView(ctx context.Context, p gatewayws.ControlPrincipal) (memory.GraphChangeFingerprint, error) {
+	view, err := memory.ReadGraphChangeView(ctx, h.deps.memoryIndex)
+	if err != nil {
+		return memory.GraphChangeFingerprint{}, err
+	}
+	return h.memoryFingerprint(ctx, p, view)
+}
+
+func (h controlRPCHandler) deliverMemoryChanges(ctx context.Context, rt *gatewayws.Runtime, f *memoryChangeFeed) (retry bool) {
+	batch, overflow, epoch := f.drain()
+	if len(batch) == 0 && !overflow {
+		return false
+	}
+	_, configChanged := h.deps.configState.pairingSnapshot()
+	load := sync.OnceValues(func() (memory.GraphChangeView, error) {
+		return memory.ReadGraphChangeView(ctx, h.deps.memoryIndex)
+	})
+	var policyRaced, unavailable bool
+	policyCurrent := func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		select {
+		case <-configChanged:
+			return false
+		default:
+			return f.epoch == epoch
+		}
+	}
+	view := func(p gatewayws.ControlPrincipal) (*memory.GraphChangeFingerprint, bool) {
+		if !policyCurrent() {
+			policyRaced = true
+			return nil, false
+		}
+		snapshot, err := load()
+		if err != nil {
+			unavailable = true
+			return nil, false
+		}
+		digest, err := h.memoryFingerprint(ctx, p, snapshot)
+		unavailable = unavailable || err != nil
+		if !policyCurrent() {
+			policyRaced = true
+			return nil, false
+		}
+		return &digest, err == nil
+	}
+	rt.InvalidateMemoryView(func(p gatewayws.ControlPrincipal) (notify, end bool) {
+		admin := slices.Contains(p.Scopes, protocol.MethodScopeOperatorAdmin)
+		for _, signal := range batch {
+			if signal.commit != nil {
+				if !notify {
+					current := func(session string) bool { return f.commitPolicyCurrent(signal, admin, session) }
+					notify = h.canReceiveMemoryCommit(ctx, p, *signal.commit, current)
+				}
+			} else if !admin && signal.sharing != nil {
+				notify = notify || h.admitMemorySubscription(p) && signal.sharing.Affects(sessioncoord.Actor{Subject: p.Subject})
+			} else if !admin && p.PubKey != "" {
+				before, after := p.PubKey == signal.residentBefore, p.PubKey == signal.residentAfter
+				if before && !after {
+					return true, true
+				}
+				notify = notify || before != after
+			}
+		}
+		return notify, false
+	}, view, func() bool {
+		current := policyCurrent()
+		policyRaced = policyRaced || !current
+		return current
+	}, overflow)
+	if policyRaced || unavailable {
+		f.mu.Lock()
+		f.overflow = true
+		if policyRaced {
+			f.notifyLocked()
+		}
+		f.mu.Unlock()
+	}
+	return unavailable
 }
 
 func (h controlRPCHandler) runMemoryChangeFeed(ctx context.Context, rt *gatewayws.Runtime, f *memoryChangeFeed) {
+	const minRetry = 100 * time.Millisecond
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	delay := minRetry
+	var retry <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-f.wake:
-			h.deliverMemoryChanges(ctx, rt, f)
+		case <-retry:
+		}
+		if h.deliverMemoryChanges(ctx, rt, f) {
+			// Retry failed snapshot I/O even if no new commits arrive. This
+			// timer only runs while recovery has failed, not while idle.
+			if timer == nil {
+				timer = time.NewTimer(delay)
+			} else {
+				timer.Reset(delay)
+			}
+			retry = timer.C
+			delay *= 2
+			if delay > 5*time.Second {
+				delay = 5 * time.Second
+			}
+		} else {
+			if timer != nil {
+				timer.Stop()
+			}
+			retry, delay = nil, minRetry
 		}
 	}
 }

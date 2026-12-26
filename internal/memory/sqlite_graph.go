@@ -570,6 +570,6 @@ func (e *sqliteGraphExecutor) commit() error {
 	if err := e.tx.Commit(); err != nil {
 		return err
 	}
-	publish()
+	e.backend.mu.afterCommit(publish)
 	return nil
 }

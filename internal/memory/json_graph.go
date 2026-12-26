@@ -36,7 +36,7 @@ func (e *JSONGraphDurabilityError) Unwrap() error { return e.Err }
 type JSONGraph struct {
 	graphCommits       graphCommitSink
 	path               string
-	writer             sync.Mutex // serializes commits and Close; readers never take it
+	writer             graphWriterLock // serializes commits and Close; readers never take it
 	lock               *os.File
 	current            atomic.Pointer[jsonGraphSnapshot]
 	projectionWake     MaintenanceWakeup
@@ -401,7 +401,7 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot, receipts .
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	publish := func() {}
+	var publish func()
 	if current != nil && g.graphCommits.enabled() {
 		publish = g.graphCommits.stamp(jsonCommitAdmissions(current, checked, receipts))
 	}
@@ -412,7 +412,7 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot, receipts .
 	// sync fails, and report the durability uncertainty to the writer.
 	syncErr := syncAuthorityDirectory(filepath.Dir(g.path))
 	g.current.Store(checked)
-	publish()
+	g.writer.afterCommit(publish)
 	g.projectionWake.Notify()
 	if durableChanged {
 		g.markdownWake.Notify()
