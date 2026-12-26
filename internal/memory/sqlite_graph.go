@@ -12,8 +12,11 @@ import (
 
 var _ GraphStore = (*SQLiteBackend)(nil)
 
-func (b *SQLiteBackend) ReadGraph(context.Context, GraphQuery, MemoryAccess) (GraphPage, error) {
-	return GraphPage{}, &GraphUnavailableError{"ReadGraph"}
+func (b *SQLiteBackend) ReadGraph(ctx context.Context, q GraphQuery, a MemoryAccess) (GraphPage, error) {
+	if !b.authorityOpen() {
+		return GraphPage{}, &GraphUnavailableError{"ReadGraph"}
+	}
+	return readEditorGraph(ctx, b, q, a)
 }
 func (b *SQLiteBackend) ListRecords(ctx context.Context, filter GraphRecordFilter, access MemoryAccess) (GraphRecordPage, error) {
 	var editor MemoryEditorStore
@@ -57,6 +60,20 @@ func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation,
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if fence, guarded := ctx.Value(graphEditGenerationKey{}).(graphEditFence); guarded {
+		current, err := b.editorGenerationLocked(ctx)
+		if err != nil {
+			return GraphReceipt{}, err
+		}
+		if current != fence.generation {
+			return GraphReceipt{}, ErrGraphReadChanged
+		}
+		actor.Now = time.Now().UTC()
+		if fence.expired(actor.Now) {
+			return GraphReceipt{}, ErrGraphNotFound
+		}
+	}
+
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return GraphReceipt{}, err

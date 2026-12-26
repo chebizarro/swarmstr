@@ -873,7 +873,10 @@ func TestSQLiteGraphDeferredOperations(t *testing.T) {
 			t.Fatalf("%T: expected typed unavailable, got %v", change, err)
 		}
 	}
-	_, readErr := b.ReadGraph(ctx, GraphQuery{}, MemoryAccess{})
+	page, readErr := b.ReadGraph(ctx, GraphQuery{}, MemoryAccess{})
+	if readErr != nil || len(page.Nodes) != 0 || len(page.Edges) != 0 || page.Truncated {
+		t.Fatalf("ready graph without read admission: %+v, %v", page, readErr)
+	}
 	list, listErr := b.ListRecords(ctx, GraphRecordFilter{}, MemoryAccess{})
 	if listErr != nil || len(list.Records) != 0 || list.NextCursor != "" {
 		t.Fatalf("list without authority to read: %+v, %v", list, listErr)
@@ -882,8 +885,11 @@ func TestSQLiteGraphDeferredOperations(t *testing.T) {
 	if err != nil || !status.Ready || status.Authority != "sqlite" || status.SchemaVersion != 2 || status.MemoryGraphDiagnostics == nil {
 		t.Fatalf("GraphStatus: %+v, %v", status, err)
 	}
-	if !isGraphUnavailable(readErr) {
-		t.Fatalf("expected ReadGraph to be typed unavailable, got %v", readErr)
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ReadGraph(ctx, GraphQuery{}, MemoryAccess{}); !isGraphUnavailable(err) {
+		t.Fatalf("closed graph: expected typed unavailable, got %v", err)
 	}
 }
 

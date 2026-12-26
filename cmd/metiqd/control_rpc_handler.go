@@ -223,7 +223,8 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 	}
 	// Native memory writes are authorized by gateway admin scope plus
 	// handler admission. The legacy Nostr admin ACL is for relay calls.
-	if method == methods.MethodMemoryPut {
+	switch method {
+	case methods.MethodMemoryPut, methods.MethodMemoryLinkPut, methods.MethodMemoryLinkRemove, methods.MethodMemoryEntityResolve:
 		if _, connected := gatewayws.ConnectionIDFromContext(ctx); connected {
 			decision = policy.ControlDecision{Allowed: true, Authenticated: in.Authenticated}
 		}

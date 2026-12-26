@@ -59,6 +59,9 @@ const (
 type recallMention struct {
 	key, mentionID, record, entity, partition string
 	confidence                                float64
+	label, assignment                         string
+	entityKind                                EntityKind
+	provenance                                GraphProvenance
 	evidence                                  []GraphEvidence
 }
 type recallVectorSource func(context.Context, MemoryQuery, string, int) ([]memoryVectorCandidate, error)

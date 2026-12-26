@@ -99,7 +99,7 @@ func (b *SQLiteBackend) recallLink(ctx context.Context, l MemoryLink) (MemoryLin
 	return r, err == nil, err
 }
 func (b *SQLiteBackend) recallMentions(ctx context.Context, by recallMentionSelector, id, after string, limit int) ([]recallMention, error) {
-	const cols = `SELECT m.id,m.record_id,m.confidence,m.provenance_json,a.provenance_json,e.id,e.partition_key,e.provenance_json `
+	const cols = `SELECT m.id,m.record_id,m.confidence,m.provenance_json,a.provenance_json,e.id,e.partition_key,e.provenance_json,m.label,a.revision_id,e.kind `
 	const join = ` JOIN memory_graph_assignments a ON a.revision_id=m.head_assignment_id AND a.mention_id=m.id
   JOIN memory_graph_entities e ON e.id=a.entity_id
   JOIN memory_records r ON r.id=m.record_id AND r.partition_key=e.partition_key
@@ -131,17 +131,20 @@ func (b *SQLiteBackend) recallMentions(ctx context.Context, by recallMentionSele
 	for rows.Next() {
 		var m recallMention
 		var mp, ap, ep string
-		if err := rows.Scan(&m.key, &m.record, &m.confidence, &mp, &ap, &m.entity, &m.partition, &ep); err != nil {
+		if err := rows.Scan(&m.key, &m.record, &m.confidence, &mp, &ap, &m.entity, &m.partition, &ep, &m.label, &m.assignment, &m.entityKind); err != nil {
 			return nil, err
 		}
 		m.mentionID = m.key
 		if by == mentionByLabel {
 			m.key = m.entity + "\x00" + m.key
 		}
-		for _, body := range []string{mp, ap, ep} {
+		for i, body := range []string{mp, ap, ep} {
 			var p GraphProvenance
 			if err := json.Unmarshal([]byte(body), &p); err != nil {
 				return nil, err
+			}
+			if i == 0 {
+				m.provenance = p
 			}
 			m.evidence = append(m.evidence, p.Evidence...)
 		}
@@ -156,6 +159,7 @@ type recallAdjacencyKey struct {
 	incoming bool
 }
 type jsonRecallIndex struct {
+	versions    map[string][]string
 	links       map[recallAdjacencyKey][]string
 	hiddenLinks map[string]bool
 	mentions    map[recallMentionSelector]map[string][]recallMention
@@ -163,6 +167,13 @@ type jsonRecallIndex struct {
 
 func (s *jsonGraphSnapshot) buildRecallIndex() {
 	x := jsonRecallIndex{hiddenLinks: make(map[string]bool), links: make(map[recallAdjacencyKey][]string), mentions: make(map[recallMentionSelector]map[string][]recallMention)}
+	x.versions = make(map[string][]string)
+	for id, r := range s.Records {
+		x.versions[r.LineageID] = append(x.versions[r.LineageID], id)
+	}
+	for _, ids := range x.versions {
+		slices.Sort(ids)
+	}
 	for _, e := range s.Evidence {
 		if e.ObjectKind != "link" {
 			continue
@@ -190,7 +201,7 @@ func (s *jsonGraphSnapshot) buildRecallIndex() {
 		if e.ID == "" || r.PartitionKey != e.PartitionKey || s.Lineages[r.LineageID].HeadRecordID != r.ID || s.Lineages[r.LineageID].RetiredAt != nil || r.DeletedAt != nil {
 			continue
 		}
-		row := recallMention{key: m.ID, mentionID: m.ID, record: r.ID, entity: e.ID, partition: e.PartitionKey, confidence: m.Confidence}
+		row := recallMention{key: m.ID, mentionID: m.ID, record: r.ID, entity: e.ID, partition: e.PartitionKey, confidence: m.Confidence, label: m.Label, assignment: a.RevisionID, entityKind: e.Kind, provenance: m.Provenance}
 		for _, p := range []GraphProvenance{m.Provenance, a.Provenance, e.Provenance} {
 			row.evidence = append(row.evidence, p.Evidence...)
 		}

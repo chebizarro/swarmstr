@@ -257,8 +257,11 @@ func (g *JSONGraph) Close() error {
 	return err
 }
 
-func (g *JSONGraph) ReadGraph(context.Context, GraphQuery, MemoryAccess) (GraphPage, error) {
-	return GraphPage{}, &GraphUnavailableError{"ReadGraph"}
+func (g *JSONGraph) ReadGraph(ctx context.Context, q GraphQuery, a MemoryAccess) (GraphPage, error) {
+	if g.current.Load() == nil {
+		return GraphPage{}, &GraphUnavailableError{"ReadGraph"}
+	}
+	return readEditorGraph(ctx, g, q, a)
 }
 func (g *JSONGraph) ListRecords(ctx context.Context, filter GraphRecordFilter, access MemoryAccess) (GraphRecordPage, error) {
 	return listAdmittedRecords(ctx, nil, g, filter, access)
@@ -320,6 +323,16 @@ func (g *JSONGraph) ApplyGraphMutation(ctx context.Context, m GraphMutation, act
 	if s == nil {
 		return GraphReceipt{}, os.ErrClosed
 	}
+	if fence, guarded := ctx.Value(graphEditGenerationKey{}).(graphEditFence); guarded {
+		if s.Generation != fence.generation {
+			return GraphReceipt{}, ErrGraphReadChanged
+		}
+		actor.Now = time.Now().UTC()
+		if fence.expired(actor.Now) {
+			return GraphReceipt{}, ErrGraphNotFound
+		}
+	}
+
 	if g.lock == nil {
 		return GraphReceipt{}, &GraphUnavailableError{"read-only authority"}
 	}

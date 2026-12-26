@@ -54,7 +54,11 @@ must all be present, and server authorization always wins.
 | capabilities | mcp-oauth | mcp.auth.cancel, mcp.auth.clear, mcp.auth.refresh, mcp.auth.start, mcp.authStatus |  | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: daemon flow receipt, user cancellation, provider denial and callback completion against a fixture; local-daemon browser flows only. |
 | capabilities | mcp-read | mcp.authStatus, mcp.get, mcp.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: loopback MCP fixture inventory, details and authorization status. |
 | library | memory-browse | memory.list |  | operator: operator.read | online | unqualified | **blocked** | Authority-gated. Use features.memoryHistory to discover the recent view on daemons that also advertise memory.list. |
+| library | memory-entity-resolve | memory.entity.resolve |  | operator: operator.admin | online | unqualified | **blocked** | Admin merge, split and undo of mention assignments. Qualification is gated on MG-C. |
 | library | memory-forget | memory.forget |  | operator: operator.admin | online | unqualified | **blocked** |  |
+| library | memory-graph | memory.graph.get |  | operator: operator.read | online | unqualified | **blocked** | Bounded graph and lineage history. Requires a ready authority; qualification is gated on MG-C. |
+| library | memory-link-put | memory.link.put |  | operator: operator.admin | online | unqualified | **blocked** | Admin assertion creation and compare-and-set revisions. Qualification is gated on MG-C. |
+| library | memory-link-remove | memory.link.remove |  | operator: operator.admin | online | unqualified | **blocked** | Admin terminal link revisions. Qualification is gated on MG-C. |
 | library | memory-live-refresh | events.subscribe, memory.list | memory.changed | operator: operator.read | online | unqualified | **blocked** | Requires advertised authority and private-memory admission. The value-free event invalidates a read; reconnect and reread rather than replaying events. |
 | library | memory-search | memory.get, memory.search, memory.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | library | memory-standing-intents | memory.intents.arm, memory.intents.cancel |  | operator: operator.write | online | unqualified | **blocked** |  |

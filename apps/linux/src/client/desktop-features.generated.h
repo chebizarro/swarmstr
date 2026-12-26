@@ -106,10 +106,14 @@
 #define METIQ_DESKTOP_METHOD_mcp_reconnect "mcp.reconnect"
 #define METIQ_DESKTOP_METHOD_mcp_remove "mcp.remove"
 #define METIQ_DESKTOP_METHOD_mcp_test "mcp.test"
+#define METIQ_DESKTOP_METHOD_memory_entity_resolve "memory.entity.resolve"
 #define METIQ_DESKTOP_METHOD_memory_forget "memory.forget"
 #define METIQ_DESKTOP_METHOD_memory_get "memory.get"
+#define METIQ_DESKTOP_METHOD_memory_graph_get "memory.graph.get"
 #define METIQ_DESKTOP_METHOD_memory_intents_arm "memory.intents.arm"
 #define METIQ_DESKTOP_METHOD_memory_intents_cancel "memory.intents.cancel"
+#define METIQ_DESKTOP_METHOD_memory_link_put "memory.link.put"
+#define METIQ_DESKTOP_METHOD_memory_link_remove "memory.link.remove"
 #define METIQ_DESKTOP_METHOD_memory_list "memory.list"
 #define METIQ_DESKTOP_METHOD_memory_put "memory.put"
 #define METIQ_DESKTOP_METHOD_memory_search "memory.search"
@@ -307,7 +311,11 @@
 #define METIQ_DESKTOP_FEATURE_mcp_oauth "mcp-oauth"
 #define METIQ_DESKTOP_FEATURE_mcp_read "mcp-read"
 #define METIQ_DESKTOP_FEATURE_memory_browse "memory-browse"
+#define METIQ_DESKTOP_FEATURE_memory_entity_resolve "memory-entity-resolve"
 #define METIQ_DESKTOP_FEATURE_memory_forget "memory-forget"
+#define METIQ_DESKTOP_FEATURE_memory_graph "memory-graph"
+#define METIQ_DESKTOP_FEATURE_memory_link_put "memory-link-put"
+#define METIQ_DESKTOP_FEATURE_memory_link_remove "memory-link-remove"
 #define METIQ_DESKTOP_FEATURE_memory_live_refresh "memory-live-refresh"
 #define METIQ_DESKTOP_FEATURE_memory_search "memory-search"
 #define METIQ_DESKTOP_FEATURE_memory_standing_intents "memory-standing-intents"
@@ -498,10 +506,14 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_mcp_reconnect, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_remove, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_mcp_test, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_entity_resolve, "core", "operator.admin", "MemoryEntityResolveParams", "MemoryEntityResolveResult", true },
     { METIQ_DESKTOP_METHOD_memory_forget, "core", "operator.admin", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_memory_get, "core", "operator.read", "MemoryGetParams", "MemoryGetResult", true },
+    { METIQ_DESKTOP_METHOD_memory_graph_get, "core", "operator.read", "MemoryGraphParams", "MemoryGraphResult", true },
     { METIQ_DESKTOP_METHOD_memory_intents_arm, "core", "operator.write", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_memory_intents_cancel, "core", "operator.write", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_link_put, "core", "operator.admin", "MemoryLinkPutParams", "MemoryLinkPutResult", true },
+    { METIQ_DESKTOP_METHOD_memory_link_remove, "core", "operator.admin", "MemoryLinkRemoveParams", "MemoryLinkRemoveResult", true },
     { METIQ_DESKTOP_METHOD_memory_list, "core", "operator.read", "MemoryListParams", "MemoryListResult", true },
     { METIQ_DESKTOP_METHOD_memory_put, "core", "operator.admin", "MemoryPutParams", "MemoryPutCompatibleResult", true },
     { METIQ_DESKTOP_METHOD_memory_search, "core", "operator.read", NULL, NULL, false },
@@ -694,11 +706,24 @@ static const MetiqDesktopSchemaDef metiq_desktop_schema_defs[] = {
     { "EventsSubscribe", "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}" },
     { "EventsUnsubscribe", "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}" },
     { "HistoryResult", "{\"type\":\"object\",\"properties\":{\"kind\":{\"enum\":[\"full\",\"delta\"]},\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"cachePolicy\":{\"$ref\":\"#/$defs/ChatCachePolicy\"},\"messages\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"}}}},\"entries\":{\"type\":\"array\",\"items\":{}},\"deltaCursor\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"olderCursor\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":96},\"stateRevision\":{\"type\":\"object\",\"properties\":{}},\"pendingInputs\":{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{}}},\"required\":[\"items\"]},\"inFlightRun\":{\"type\":[\"object\",\"null\"]},\"activity\":{\"type\":\"array\",\"items\":{}}},\"required\":[\"kind\",\"messages\",\"deltaCursor\"]}" },
+    { "MemoryAssignmentSelector", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"mentionId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"expectedRevision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"mentionId\",\"expectedRevision\"]}" },
     { "MemoryChanged", "{\"type\":\"object\",\"additionalProperties\":false}" },
+    { "MemoryEdgeProvenance", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"operator\",\"agent\",\"lineage\",\"reflection\",\"promotion\",\"curation\",\"model\",\"legacy\"]},\"actor\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"model\":{\"type\":\"string\"},\"evidence\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"maxItems\":32,\"uniqueItems\":true},\"evidence_count\":{\"type\":\"integer\",\"minimum\":0},\"evidence_truncated\":{\"type\":\"boolean\"}},\"required\":[\"kind\",\"actor\",\"evidence\",\"evidence_count\",\"evidence_truncated\"]}" },
     { "MemoryEditorReference", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"const\":\"metiq\"},\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"^[a-f0-9]{64}$\"}},\"required\":[\"providerId\",\"id\",\"revision\"]}" },
+    { "MemoryEntityResolveParams", "{\"oneOf\":[{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"merge\"},\"assignments\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryAssignmentSelector\"},\"minItems\":1,\"maxItems\":200},\"targetEntityId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"operation\",\"assignments\",\"targetEntityId\"]},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"split\"},\"assignments\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryAssignmentSelector\"},\"minItems\":1,\"maxItems\":200}},\"required\":[\"operation\",\"assignments\"]},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"undo\"},\"decisionId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"operation\",\"decisionId\"]}]}" },
+    { "MemoryEntityResolveResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"decisionId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"changed\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"entityId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"decisionId\",\"changed\"]}" },
     { "MemoryGetParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"reference\":{\"$ref\":\"#/$defs/MemoryGetReference\"},\"from\":{\"type\":\"integer\",\"minimum\":1},\"lines\":{\"type\":\"integer\",\"minimum\":1},\"history\":{\"type\":\"boolean\"}},\"required\":[\"reference\"]}" },
     { "MemoryGetReference", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"fragment\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"providerId\",\"id\"]}" },
     { "MemoryGetResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"version\":{\"const\":2},\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"providerId\":{\"const\":\"metiq\"},\"status\":{\"enum\":[\"ok\",\"not_found\"]},\"reference\":{\"$ref\":\"#/$defs/MemoryEditorReference\"},\"text\":{\"type\":\"string\"},\"from\":{\"type\":\"integer\",\"minimum\":1},\"lines\":{\"type\":\"integer\",\"minimum\":0},\"truncated\":{\"type\":\"boolean\"},\"nextFrom\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"version\",\"agentId\",\"providerId\",\"status\"],\"if\":{\"properties\":{\"status\":{\"const\":\"ok\"}}},\"then\":{\"required\":[\"reference\",\"text\",\"from\",\"lines\"]}}" },
+    { "MemoryGraphEdge", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"source\":{\"$ref\":\"#/$defs/MemoryGraphRef\"},\"target\":{\"$ref\":\"#/$defs/MemoryGraphRef\"},\"type\":{\"enum\":[\"related_to\",\"supports\",\"refines\",\"part_of\",\"caused_by\",\"contradicts\",\"supersedes\",\"derived_from\",\"mentions\"]},\"state\":{\"enum\":[\"active\",\"proposed\",\"rejected\",\"removed\"]},\"confidence\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"validFrom\":{\"type\":\"string\",\"format\":\"date-time\"},\"validUntil\":{\"type\":\"string\",\"format\":\"date-time\"},\"provenance\":{\"$ref\":\"#/$defs/MemoryEdgeProvenance\"}},\"required\":[\"id\",\"revision\",\"source\",\"target\",\"type\",\"state\",\"confidence\",\"provenance\"]}" },
+    { "MemoryGraphNode", "{\"oneOf\":[{\"$ref\":\"#/$defs/MemoryGraphRef\"},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"kind\":{\"const\":\"lineage\"},\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"record\":{\"anyOf\":[{\"$ref\":\"#/$defs/MemoryRecordSummary\"},{\"$ref\":\"#/$defs/MemoryRecordDetail\"}]}},\"required\":[\"kind\",\"id\",\"record\"]},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"kind\":{\"const\":\"record\"},\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"record\":{\"$ref\":\"#/$defs/MemoryRecordDetail\"},\"history\":{\"const\":true}},\"required\":[\"kind\",\"id\",\"record\",\"history\"]},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"kind\":{\"const\":\"entity\"},\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"entityType\":{\"enum\":[\"person\",\"organization\",\"project\",\"tool\",\"place\",\"concept\",\"other\"]},\"label\":{\"type\":\"string\"}},\"required\":[\"kind\",\"id\",\"entityType\",\"label\"]}]}" },
+    { "MemoryGraphParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"scopes\":{\"type\":\"array\",\"items\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]}},\"types\":{\"type\":\"array\",\"items\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]}},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"cursor\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"root\":{\"$ref\":\"#/$defs/MemoryGraphRef\"},\"history\":{\"type\":\"boolean\"},\"depth\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":3},\"linkTypes\":{\"type\":\"array\",\"items\":{\"enum\":[\"related_to\",\"supports\",\"refines\",\"part_of\",\"caused_by\",\"contradicts\",\"supersedes\",\"derived_from\",\"mentions\"]}},\"includeProposed\":{\"type\":\"boolean\"}},\"if\":{\"required\":[\"history\"],\"properties\":{\"history\":{\"const\":true}}},\"then\":{\"required\":[\"root\"],\"properties\":{\"root\":{\"properties\":{\"kind\":{\"enum\":[\"record\",\"lineage\"]}}}},\"not\":{\"anyOf\":[{\"required\":[\"depth\"]},{\"required\":[\"scopes\"]},{\"required\":[\"types\"]},{\"required\":[\"tags\"]},{\"required\":[\"linkTypes\"]},{\"required\":[\"includeProposed\"]}]}}}" },
+    { "MemoryGraphRef", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"record\",\"lineage\",\"entity\"]},\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"kind\",\"id\"]}" },
+    { "MemoryGraphResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"nodes\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryGraphNode\"}},\"edges\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryGraphEdge\"}},\"nextCursor\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"truncated\":{\"type\":\"boolean\"}},\"required\":[\"nodes\",\"edges\",\"truncated\"]}" },
+    { "MemoryLinkPutParams", "{\"oneOf\":[{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"confidence\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"validFrom\":{\"type\":\"string\",\"format\":\"date-time\"},\"validUntil\":{\"type\":\"string\",\"format\":\"date-time\"},\"sourceId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"targetId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"related_to\",\"supports\",\"refines\",\"part_of\",\"caused_by\",\"contradicts\"]}},\"required\":[\"sourceId\",\"targetId\",\"type\"]},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"confidence\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"validFrom\":{\"type\":\"string\",\"format\":\"date-time\"},\"validUntil\":{\"type\":\"string\",\"format\":\"date-time\"},\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"expectedRevision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"review\":{\"enum\":[\"active\",\"rejected\"]}},\"required\":[\"id\",\"expectedRevision\"]}]}" },
+    { "MemoryLinkPutResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"edge\":{\"$ref\":\"#/$defs/MemoryGraphEdge\"}},\"required\":[\"edge\"]}" },
+    { "MemoryLinkRemoveParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"expectedRevision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"id\",\"expectedRevision\"]}" },
+    { "MemoryLinkRemoveResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"removed\":{\"const\":true}},\"required\":[\"id\",\"revision\",\"removed\"]}" },
     { "MemoryListParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"scopes\":{\"type\":\"array\",\"items\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]}},\"types\":{\"type\":\"array\",\"items\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]}},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"order\":{\"enum\":[\"lineage\",\"recent\"]},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"cursor\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}}" },
     { "MemoryListResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"records\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryRecordSummary\"}},\"nextCursor\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"truncated\":{\"type\":\"boolean\"}},\"required\":[\"records\"]}" },
     { "MemoryPutCompatibleResult", "{\"oneOf\":[{\"$ref\":\"#/$defs/MemoryPutResult\"},{\"$ref\":\"#/$defs/MemoryPutLegacyResult\"}]}" },
@@ -966,8 +991,28 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_entity_resolve, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_memory_entity_resolve, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.admin", NULL },
+      NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_memory_forget, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_memory_forget, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.admin", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_graph, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_memory_graph_get, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.read", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_link_put, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_memory_link_put, NULL },
+      (const char *const[]){ NULL },
+      (const char *const[]){ "operator.admin", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_link_remove, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_memory_link_remove, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", NULL },
       NULL, NULL, NULL },

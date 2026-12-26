@@ -326,3 +326,28 @@ snapshot, lists recent sessions and opens a fixture session's history. It
 verifies that the daemon denies an approval read on a read-only connection.
 This is gateway qualification, not interactive OS notification or tray
 evidence. Native fixtures cover navigation payloads and read gates.
+
+### MG3.3 memory graph
+
+Discover `memory.graph.get`, `memory.link.put`, `memory.link.remove`, and
+`memory.entity.resolve` from `hello-ok.methods`. The four methods share the
+same startup authority gate as `memory.list` and `memory.put`, and are
+unqualified until the desktop's MG-C gate is complete.
+
+A current record root identifies its current lineage node; history identifies
+exact versions and within-lineage supersession edges. In the unrooted view,
+filters select current lineages and their supported entities; link-type filters
+select edges, not entity nodes. The traversal fan-out bound is per BFS frontier
+node, not a paging limit. Paging counts logical entries, not the additional
+`{kind,id}` endpoint stubs. Merge those stubs with full nodes by `(kind,id)`;
+do not replace a full node with a stub.
+
+Cursors bind graph selectors but allow a different page size, since that
+does not change the snapshot. A store mutation or loss of visibility for a
+retained entry invalidates it; newly visible entries wait for the next fresh
+read. Edge provenance shows
+up to 32 distinct authorized version IDs, ordered by ID, with
+`evidence_count` and `evidence_truncated`. No edge is returned if any required
+evidence is inaccessible. An entry that cannot fit in an otherwise empty
+response returns `MEMORY_RESOURCE_LIMIT` rather than a cursor that cannot
+advance. Full evidence enumeration is not part of this contract.

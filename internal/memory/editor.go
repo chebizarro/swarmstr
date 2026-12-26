@@ -29,7 +29,11 @@ func MemoryEditorAuthority(store Store) MemoryEditorStore {
 // SQLite observes commits from a connection that never writes, so it catches
 // every commit, including older producers which bypass graph mutation helpers.
 func MemoryEditorGeneration(ctx context.Context, store Store) (uint64, error) {
-	switch a := graphAuthority(store).(type) {
+	return graphEditorGeneration(ctx, graphAuthority(store))
+}
+
+func graphEditorGeneration(ctx context.Context, g GraphStore) (uint64, error) {
+	switch a := g.(type) {
 	case *SQLiteBackend:
 		return a.editorGeneration(ctx)
 	case *JSONGraph:
@@ -43,6 +47,10 @@ func MemoryEditorGeneration(ctx context.Context, store Store) (uint64, error) {
 func (b *SQLiteBackend) editorGeneration(ctx context.Context) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.editorGenerationLocked(ctx)
+}
+
+func (b *SQLiteBackend) editorGenerationLocked(ctx context.Context) (uint64, error) {
 	if b.db == nil {
 		return 0, os.ErrClosed
 	}
