@@ -83,14 +83,27 @@ func TestMemoryStoreTool_WithSessionID(t *testing.T) {
 }
 
 func TestMemoryStoreCompatToolStampsProvenance(t *testing.T) {
-	idx := newTestMemoryIndex(t)
+	idx, err := memory.OpenSQLiteBackend(filepath.Join(t.TempDir(), "memory.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+	trusted := memory.PartitionBinding{AgentID: "main", SessionID: "fixture"}
+	ctx := agent.ContextWithMemoryScope(t.Context(), agent.MemoryScopeContext{AgentID: "main", SessionID: "fixture"})
+	ctx = memory.WithMemoryAccess(ctx, memory.NewMemoryAccess(memory.AccessBinding{PartitionBinding: trusted, Agents: []string{"main"}}))
 	tool := MemoryStoreCompatTool(idx)
-	if _, err := tool(context.Background(), map[string]any{"text": "user prefers concise status updates", "topic": "user"}); err != nil {
+	raw, err := tool(ctx, map[string]any{"text": "user prefers concise status updates", "topic": "user"})
+	if err != nil {
 		t.Fatalf("memory_store compat: %v", err)
 	}
-	hits := idx.Search("concise", 5)
-	if len(hits) == 0 || !memory.IsMemoryInjectionEligible(hits[0]) {
-		t.Fatalf("compat memory should be recall eligible: %#v", hits)
+	var result memory.MemoryWriteResult
+	if err := json.Unmarshal([]byte(raw), &result); err != nil || !result.Stored {
+		t.Fatalf("memory_store compat: %s %v", raw, err)
+	}
+	access, _ := memory.MemoryAccessFromContext(ctx)
+	hits, err := memory.AdmitMemoryHits(ctx, idx, access.ForPrompt(), []memory.IndexedMemory{{MemoryID: result.ID}})
+	if err != nil || len(hits) != 1 || !memory.IsMemoryInjectionEligible(hits[0]) {
+		t.Fatalf("compat memory should be recall eligible: %#v %v", hits, err)
 	}
 }
 

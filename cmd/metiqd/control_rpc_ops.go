@@ -55,7 +55,6 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 	usageState := h.deps.usageState
 	logBuffer := h.deps.logBuffer
 	docsRepo := h.deps.docsRepo
-	memoryIndex := h.deps.memoryIndex
 	configState := h.deps.configState
 	startedAt := h.deps.startedAt
 	switch method {
@@ -175,15 +174,8 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 		out, err := h.handleMemoryProvider(ctx, in, method)
 		return out, true, err
 	case methods.MethodMemorySearch:
-		req, err := methods.DecodeMemorySearchParams(in.Params)
-		if err != nil {
-			return nostruntime.ControlRPCResult{}, true, err
-		}
-		req, err = req.Normalize()
-		if err != nil {
-			return nostruntime.ControlRPCResult{}, true, err
-		}
-		return nostruntime.ControlRPCResult{Result: methods.MemorySearchResponse{Results: memoryIndex.Search(req.Query, req.Limit)}}, true, nil
+		out, err := h.handleMemorySearch(ctx, in)
+		return out, true, err
 
 	case methods.MethodMemoryCompact:
 		var compactReq methods.MemoryCompactRequest

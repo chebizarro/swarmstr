@@ -305,7 +305,7 @@ func rebuildSQLiteDatabaseFromFiles(ctx context.Context, path string, opts SQLit
 		if err != nil {
 			return err
 		}
-		writeCtx := WithMemoryWriteActor(ctx, GraphActor{ID: "system:session-recovery", PartitionKey: partition, SessionID: source.SessionID})
+		writeCtx := WithMemoryWriteActor(ctx, GraphActor{ID: "system:session-recovery", AgentID: opts.LegacyWriteBindings.Sessions[source.SessionID].AgentID, PartitionKey: partition, SessionID: source.SessionID})
 		count, err := IngestSessionMemoryFiles(writeCtx, b, source.WorkspaceDir, source.SessionID)
 		if err != nil {
 			return err

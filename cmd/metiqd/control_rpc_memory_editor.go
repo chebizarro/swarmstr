@@ -137,15 +137,16 @@ func (h controlRPCHandler) handleMemoryList(ctx context.Context, in nostruntime.
 	if err != nil {
 		return out, errMemoryEditorUnavailable
 	}
-	visible := func(r memory.MemoryRecord) bool {
-		return !memory.MemoryEditorBlocked(store, r) && h.canProjectMemoryRecord(ctx, p, agentID, r)
-	}
+	access := h.gatewayMemoryAccess(ctx, p, agentID)
 	admittedHead := func(lineage string) (memory.MemoryRecord, bool, error) {
 		r, found, err := authority.MemoryEditorHead(ctx, lineage)
 		if err != nil {
 			return memory.MemoryRecord{}, false, errMemoryEditorUnavailable
 		}
-		return r, found && visible(r), nil
+		if !found {
+			return r, false, nil
+		}
+		return memory.ReadAdmittedMemory(ctx, store, access, r.ID)
 	}
 	var after string
 	if req.Cursor != nil {
@@ -175,15 +176,12 @@ func (h controlRPCHandler) handleMemoryList(ctx context.Context, in nostruntime.
 	lineages := make([]string, 0, limit)
 scan:
 	for {
-		batch, err := authority.MemoryEditorPage(ctx, after, batchSize, scopes, types, tags)
+		batch, err := memory.ListAdmittedRecords(ctx, store, memory.GraphRecordFilter{Scopes: scopes, Types: types, Tags: tags, AfterLineageID: after, Limit: batchSize}, access)
 		if err != nil {
 			return out, errMemoryEditorUnavailable
 		}
-		for _, r := range batch {
+		for _, r := range batch.Records {
 			after = r.LineageID
-			if !visible(r) {
-				continue
-			}
 			// Refresh the head after external admission. A concurrent edit must
 			// neither disclose the old body nor move the lineage in the order.
 			r, found, err := admittedHead(after)
@@ -214,7 +212,7 @@ scan:
 			page.Records = append(page.Records, summary)
 			lineages = append(lineages, r.LineageID)
 		}
-		if len(batch) < batchSize {
+		if batch.NextCursor == "" {
 			break
 		}
 	}
@@ -269,6 +267,7 @@ func (h controlRPCHandler) handleMemoryPut(ctx context.Context, in nostruntime.C
 	if err != nil {
 		return out, err
 	}
+	actor.AgentID = agentID
 	store := h.deps.memoryIndex
 	authority := memory.MemoryEditorAuthority(store)
 	if authority == nil {

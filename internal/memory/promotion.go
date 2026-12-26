@@ -733,11 +733,14 @@ func (m *PromotionManager) promoteSummarizedGroup(topic, summary string, candida
 		return nil, ErrGraphForbidden
 	}
 	{
-		actor := GraphActor{ID: "system:promotion", PartitionKey: partition, Now: time.Unix(timestamp, 0).UTC()}
+		actor := GraphActor{ID: "system:promotion", AgentID: sources[0].AgentID, SessionID: sources[0].Source.SessionID, PartitionKey: partition, Now: time.Unix(timestamp, 0).UTC()}
 		e := sqliteGraphExecutor{backend: m.backend, ctx: ctx, tx: tx, actor: actor}
 		rec := MemoryRecordFromDoc(doc)
 		rec.Scope = sources[0].Scope
 		for _, source := range sources {
+			if source.AgentID != actor.AgentID || source.Source.SessionID != actor.SessionID {
+				return nil, ErrGraphForbidden
+			}
 			rec.Taint.ExternalTool = rec.Taint.ExternalTool || source.Taint.ExternalTool
 			rec.Taint.Network = rec.Taint.Network || source.Taint.Network
 		}

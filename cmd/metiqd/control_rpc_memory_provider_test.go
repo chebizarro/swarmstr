@@ -30,7 +30,7 @@ func TestMemoryProviderExactReferenceAndAuthority(t *testing.T) {
 		}
 	}
 	h := newControlRPCHandler(controlRPCDeps{configState: newRuntimeConfigStore(cfg), memoryIndex: store, userProfiles: profiles})
-	ctx := gatewayws.ContextWithControlPrincipal(context.Background(), gatewayws.ControlPrincipal{Authenticated: true, Role: "operator", PubKey: "one", Scopes: []string{protocol.MethodScopeOperatorAdmin}})
+	ctx := gatewayws.ContextWithControlPrincipal(context.Background(), gatewayws.ControlPrincipal{Authenticated: true, Role: "operator", PubKey: "one", Scopes: []string{protocol.MethodScopeOperatorAdmin, protocol.MethodScopeOperatorRead}})
 	call := func(ctx context.Context, params string) (map[string]any, error) {
 		out, err := h.handleMemoryProvider(ctx, nostruntime.ControlRPCInbound{Params: json.RawMessage(params)}, methods.MethodMemoryGet)
 		if err != nil {

@@ -251,6 +251,16 @@ func ScanFileMemoryTopics(workspaceDir string) (FileMemoryScanResult, error) {
 }
 
 func BuildFileMemoryPrompt(workspaceDir string) string {
+	return buildFileMemoryPrompt(workspaceDir, nil)
+}
+
+// BuildAdmittedFileMemoryPrompt omits the generated durable index (an
+// untrusted aggregate projection) and checks topics before listing headers.
+func BuildAdmittedFileMemoryPrompt(workspaceDir string, allowsFile func(string, string) bool) string {
+	return buildFileMemoryPrompt(workspaceDir, allowsFile)
+}
+
+func buildFileMemoryPrompt(workspaceDir string, allowsFile func(string, string) bool) string {
 	workspaceDir = strings.TrimSpace(workspaceDir)
 	if workspaceDir == "" {
 		return ""
@@ -258,7 +268,20 @@ func BuildFileMemoryPrompt(workspaceDir string) string {
 	workspaceRoot := resolvedWorkspaceRoot(workspaceDir)
 	entrypointPath := filepath.Join(workspaceDir, FileMemoryEntrypointName)
 	entrypointContent, entrypointWarning := loadMemoryEntrypoint(workspaceRoot, entrypointPath)
+	if allowsFile != nil && strings.HasPrefix(entrypointContent, "# Memory Index\n\nDurable, human-editable memories.") {
+		entrypointContent = ""
+	}
+
 	scan, err := ScanFileMemoryTopics(workspaceDir)
+	if allowsFile != nil {
+		visible := scan.Topics[:0]
+		for _, topic := range scan.Topics {
+			if allowsFile(topic.Path, topic.ContentChecksum) {
+				visible = append(visible, topic)
+			}
+		}
+		scan.Topics = visible
+	}
 	scanWarning := ""
 	if err != nil {
 		scan = FileMemoryScanResult{}
@@ -568,7 +591,7 @@ func RetrieveRelevantFileMemories(workspaceDir, query string, previouslySurfaced
 	}
 	out := make([]RetrievedFileMemory, 0, len(candidates))
 	for _, candidate := range candidates {
-		content, truncated, ok := loadFileMemoryBodyExcerpt(workspaceDir, candidate.RelativePath, maxChars)
+		content, truncated, ok := loadFileMemoryBodyExcerpt(workspaceDir, candidate.RelativePath, candidate.ContentChecksum, maxChars)
 		if !ok {
 			continue
 		}
@@ -577,7 +600,7 @@ func RetrieveRelevantFileMemories(workspaceDir, query string, previouslySurfaced
 	return out, nil
 }
 
-func loadFileMemoryBodyExcerpt(workspaceDir, relativePath string, maxChars int) (string, bool, bool) {
+func loadFileMemoryBodyExcerpt(workspaceDir, relativePath, checksum string, maxChars int) (string, bool, bool) {
 	workspaceDir = strings.TrimSpace(workspaceDir)
 	relativePath = strings.TrimSpace(relativePath)
 	if workspaceDir == "" || relativePath == "" {
@@ -589,7 +612,7 @@ func loadFileMemoryBodyExcerpt(workspaceDir, relativePath string, maxChars int) 
 		return "", false, false
 	}
 	raw, err := readLimitedMemoryFile(path)
-	if err != nil {
+	if err != nil || fileMemoryContentChecksum(raw) != checksum {
 		return "", false, false
 	}
 	_, body, err := parseMemoryFrontmatter(raw)

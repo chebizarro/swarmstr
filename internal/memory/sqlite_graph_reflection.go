@@ -65,7 +65,7 @@ func (b *SQLiteBackend) applyBoundReflection(ctx context.Context, c ReflectionCa
 	}
 	e := sqliteGraphExecutor{backend: b, ctx: ctx, tx: tx, actor: actor}
 	for _, id := range c.SourceIDs {
-		if _, err := e.record(id, false); err != nil {
+		if _, err := e.record(id, true); err != nil {
 			return out, true, err
 		}
 	}
@@ -144,6 +144,9 @@ func (b *SQLiteBackend) applyBoundReflection(ctx context.Context, c ReflectionCa
 		// but their unrelated review session is not the source of the result.
 		inherited := actor
 		inherited.SessionID = src.Source.SessionID
+		if src.AgentID != "" {
+			inherited.AgentID = src.AgentID
+		}
 		next, err = normalizeNewGraphRecord(next, inherited)
 		if err == nil {
 			err = e.createRecord(next)

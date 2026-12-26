@@ -114,6 +114,12 @@ func (b *SQLiteBackend) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (
 	}
 	ftsQuery := buildFTSQuery(searchQuery)
 	candidateLimit := memoryCandidateLimit(routed.Limit)
+	access, restricted := MemoryAccessFromContext(ctx)
+	access = access.ForHistory(routed.Mode == "audit")
+	var accessStore Store = b
+	if store, ok := ctx.Value(admittedQueryStoreKey{}).(Store); ok {
+		accessStore = store
+	}
 	records, ranks, fallback, err := b.fetchMemoryQueryCandidates(routed, ftsQuery, candidateLimit)
 	if err != nil {
 		return MemoryQueryExplanation{}, err
@@ -137,6 +143,25 @@ func (b *SQLiteBackend) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (
 	}
 	vectorStatsAfter := b.MemoryVectorStats()
 	vectorFallback := vectorStatsAfter.Fallbacks > vectorStatsBefore.Fallbacks
+	if restricted {
+		records, ranks, err = admittedRankInputs(ctx, accessStore, access, records, ranks)
+		if err != nil {
+			return MemoryQueryExplanation{}, err
+		}
+		visible := vectors[:0]
+		for _, v := range vectors {
+			r, ok, err := ReadAdmittedMemory(ctx, accessStore, access, v.Record.ID)
+			if err != nil {
+				return MemoryQueryExplanation{}, err
+			}
+			if ok {
+				v.Record = r
+				visible = append(visible, v)
+			}
+		}
+		vectors = visible
+		vectorFallback, fallback = false, ""
+	}
 	ranked := mergeBM25VectorCandidates(records, ranks, vectors, routed, intent, vectorCfg, time.Now().UTC())
 	sort.SliceStable(ranked, func(i, j int) bool {
 		if ranked[i].Score != ranked[j].Score {
@@ -148,6 +173,16 @@ func (b *SQLiteBackend) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (
 	for i, item := range ranked {
 		if i >= routed.Limit {
 			break
+		}
+		if restricted {
+			fresh, ok, err := ReadAdmittedMemory(ctx, accessStore, access, item.Record.ID)
+			if err != nil {
+				return MemoryQueryExplanation{}, err
+			}
+			if !ok {
+				continue
+			}
+			item.Record = RedactMemoryRecord(fresh)
 		}
 		card := MemoryCardFromRecord(item.Record, item.Score, routed.IncludeSources)
 		if routed.IncludeDebug {
@@ -186,7 +221,7 @@ func (b *SQLiteBackend) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (
 			ReturnedLimit:    routed.Limit,
 		},
 	}
-	if routed.IncludeDebug {
+	if routed.IncludeDebug && !restricted {
 		explain.Excluded = b.explainMemoryExclusions(routed, ftsQuery, candidateLimit)
 	}
 	return explain, nil
@@ -551,7 +586,7 @@ func memoryRecordSelectSQL(rankExpr string) string {
 		r.origin_class, r.session_kind, r.external_tool_taint, r.network_taint, r.recalled_content,
 		r.created_at, r.updated_at, r.valid_from, r.valid_until, ` + memoryRecordPinSQL + ` AS record_pinned,
 		       r.supersedes, COALESCE(r.superseded_by,''), r.deleted_at, COALESCE(r.embedding_model,''),
-		COALESCE(r.embedding_version,''), r.metadata, r.lineage_id, r.partition_key, ` + rankExpr + ` AS rank`
+		COALESCE(r.embedding_version,''), r.metadata, r.lineage_id, r.partition_key, r.agent_id, ` + rankExpr + ` AS rank`
 }
 
 func memoryCandidateLimit(limit int) int {

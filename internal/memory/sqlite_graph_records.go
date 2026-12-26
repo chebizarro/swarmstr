@@ -42,6 +42,16 @@ func normalizeNewGraphRecord(r MemoryRecord, actor GraphActor) (MemoryRecord, er
 		return MemoryRecord{}, err
 	}
 	r.Source.SessionID = session
+	r.AgentID = graphID(actor.AgentID)
+	if agent, ok := strings.CutPrefix(actor.ID, "agent:"); ok && r.AgentID == "" {
+		r.AgentID = graphID(agent)
+	}
+	if r.AgentID == "" && parts[0] == MemoryRecordScopeAgent && len(parts) == 3 {
+		r.AgentID = parts[2]
+	}
+	if parts[0] == MemoryRecordScopeAgent && len(parts) == 3 && r.AgentID != parts[2] {
+		return MemoryRecord{}, ErrGraphForbidden
+	}
 	r.PartitionKey = actor.PartitionKey
 	if math.IsNaN(r.Confidence) || math.IsInf(r.Confidence, 0) || r.Confidence < 0 || r.Confidence > 1 {
 		return MemoryRecord{}, invalidGraph("record confidence")
@@ -325,6 +335,9 @@ func prepareGraphRecordRevision(old MemoryRecord, patch map[string]any, actor Gr
 	// Only revision content participates in the normalized no-op check.
 	versioned := next.Text != old.Text || next.Summary != old.Summary || next.Type != old.Type || next.Subject != old.Subject || next.Confidence != old.Confidence || !slices.Equal(next.Tags, old.Tags) || newDurable != oldDurable
 	if versioned {
+		if next.AgentID == "" {
+			next.AgentID = graphID(actor.AgentID)
+		}
 		if manual {
 			// Keep trusted session attribution and taint; only the new version's
 			// author/source class changes. The predecessor retains its provenance.

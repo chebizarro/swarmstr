@@ -145,13 +145,28 @@ func computeScaledRecallLimits(contextWindowTokens int) (memoryBlocks, snippetRu
 // assembleMemorySystemPrompt packages the stable, model-facing memory contract
 // into the static prompt lane. It adapts the canonical src memory prompt
 // packaging onto metiq's indexed backend without importing src's file layout.
-func assembleMemorySystemPrompt(index memory.Store, scope memory.ScopedContext, workspaceDir string) string {
+func assembleMemorySystemPrompt(index memory.Store, scope memory.ScopedContext, workspaceDir string, accessCtx ...context.Context) string {
 	fileMemorySurface := memory.ResolveFileMemorySurface(scope, workspaceDir)
+	var filePrompt string
+	if len(accessCtx) > 0 {
+		ctx := accessCtx[0]
+		if access, ok := memory.MemoryAccessFromContext(ctx); ok {
+			if access.AllowsFileSurface(ctx, scope) {
+				filePrompt = memory.BuildAdmittedFileMemoryPrompt(fileMemorySurface.RootDir, func(path, checksum string) bool {
+					return memory.AdmitsFileProjection(ctx, index, access, path, checksum)
+				})
+			}
+		} else if _, graph := memory.MemoryAuthorityReadiness(index); !graph && controlServices == nil {
+			filePrompt = memory.BuildFileMemoryPrompt(fileMemorySurface.RootDir)
+		}
+	} else if _, graph := memory.MemoryAuthorityReadiness(index); !graph && controlServices == nil {
+		filePrompt = memory.BuildFileMemoryPrompt(fileMemorySurface.RootDir)
+	}
 	return joinPromptSections(
 		buildMemoryMechanicsPrompt(),
 		buildMemoryScopePrompt(scope),
-		buildPinnedKnowledgePrompt(index, scope),
-		memory.BuildFileMemoryPrompt(fileMemorySurface.RootDir),
+		buildPinnedKnowledgePrompt(index, scope, accessCtx...),
+		filePrompt,
 		fileMemorySurface.SnapshotNotice,
 	)
 }
@@ -245,11 +260,15 @@ func buildMemoryScopePrompt(scope memory.ScopedContext) string {
 	}
 }
 
-func buildPinnedKnowledgePrompt(index memory.Store, scope memory.ScopedContext) string {
+func buildPinnedKnowledgePrompt(index memory.Store, scope memory.ScopedContext, accessCtx ...context.Context) string {
 	if index == nil {
 		return ""
 	}
-	pinned := memory.FilterMemoryInjectionEligible(memory.FilterByScope(index.ListByTopic(pinnedKnowledgeTopic, 50), scope))
+	ctx := context.Background()
+	if len(accessCtx) != 0 {
+		ctx = accessCtx[0]
+	}
+	pinned := admitPromptMemory(ctx, index, scope, index.ListByTopic(pinnedKnowledgeTopic, 50))
 	if len(pinned) == 0 {
 		return ""
 	}
@@ -321,7 +340,7 @@ func buildAgentRunTurn(ctx context.Context, req methods.AgentRequest, index memo
 			SessionID:          req.SessionID,
 			TurnID:             nextDeterministicRecallTurnID(),
 			UserText:           req.Message,
-			StaticSystemPrompt: assembleMemorySystemPrompt(index, scope, workspaceDir),
+			StaticSystemPrompt: assembleMemorySystemPrompt(index, scope, workspaceDir, ctx),
 			Context:            turnContext,
 		},
 		TurnCtx:            ctx, // Pass the context for use in ProcessTurn
@@ -352,8 +371,23 @@ func buildDynamicMemoryRecallContext(ctx context.Context, index memory.Store, sc
 	}
 
 	indexedRecall := buildIndexedMemoryRecallResult(ctx, index, scope, sessionID, userText, memoryBlocks)
-	sessionRecall := buildSessionMemoryRecallResult(scope, workspaceDir, sessionID, sessionStore, sessionMemRunes)
-	fileRecall := buildFileMemoryRecallResult(scope, workspaceDir, sessionID, userText, sessionStore)
+	var sessionRecall sessionMemoryRecallResult
+	var fileRecall fileRecallResult
+	if access, ok := memory.MemoryAccessFromContext(ctx); ok {
+		scoped := scope
+		if scoped.SessionID == "" {
+			scoped.SessionID = sessionID
+		}
+		if access.AllowsFileSurface(ctx, scoped) {
+			sessionRecall = buildSessionMemoryRecallResult(scoped, workspaceDir, sessionID, sessionStore, sessionMemRunes)
+			fileRecall = buildFileMemoryRecallResult(scoped, workspaceDir, sessionID, userText, sessionStore, func(path, checksum string) bool {
+				return memory.AdmitsFileProjection(ctx, index, access, path, checksum)
+			})
+		}
+	} else if _, graph := memory.MemoryAuthorityReadiness(index); !graph && controlServices == nil {
+		sessionRecall = buildSessionMemoryRecallResult(scope, workspaceDir, sessionID, sessionStore, sessionMemRunes)
+		fileRecall = buildFileMemoryRecallResult(scope, workspaceDir, sessionID, userText, sessionStore)
+	}
 
 	// Classify memory action hint based on user intent
 	hint := classifyMemoryActionHint(userText, len(indexedRecall.SessionHits), len(indexedRecall.GlobalHits))
@@ -572,7 +606,7 @@ type sessionMemoryRecallResult struct {
 	Injected      bool
 }
 
-func buildFileMemoryRecallResult(scope memory.ScopedContext, workspaceDir, sessionID, userText string, sessionStore *state.SessionStore) fileRecallResult {
+func buildFileMemoryRecallResult(scope memory.ScopedContext, workspaceDir, sessionID, userText string, sessionStore *state.SessionStore, allowsFile ...func(string, string) bool) fileRecallResult {
 	startedAt := time.Now()
 	fileMemorySurface := memory.ResolveFileMemorySurface(scope, workspaceDir)
 	rootDir := strings.TrimSpace(fileMemorySurface.RootDir)
@@ -589,6 +623,15 @@ func buildFileMemoryRecallResult(scope memory.ScopedContext, workspaceDir, sessi
 			LatencyMS:  time.Since(startedAt).Milliseconds(),
 			BlockRunes: utf8.RuneCountInString(prompt),
 		}
+	}
+	if len(allowsFile) > 0 {
+		admitted := items[:0]
+		for _, item := range items {
+			if allowsFile[0](filepath.Join(rootDir, "memory", item.Candidate.RelativePath), item.Candidate.ContentChecksum) {
+				admitted = append(admitted, item)
+			}
+		}
+		items = admitted
 	}
 	if len(items) == 0 {
 		return fileRecallResult{LatencyMS: time.Since(startedAt).Milliseconds()}
@@ -709,6 +752,23 @@ func fileMemorySurfaceStateKey(rootDir, relativePath string) string {
 	return strings.TrimSpace(rootDir) + "::" + strings.TrimSpace(relativePath)
 }
 
+func admitPromptMemory(ctx context.Context, index memory.Store, scope memory.ScopedContext, hits []memory.IndexedMemory) []memory.IndexedMemory {
+	access, ok := memory.MemoryAccessFromContext(ctx)
+	if !ok {
+		// Trusted standalone v1 prompt assembly has no graph authority or daemon
+		// sessions. A running daemon must never use that compatibility path.
+		if _, graph := memory.MemoryAuthorityReadiness(index); graph || controlServices != nil {
+			return nil
+		}
+		return memory.LegacyPromptHits(scope, hits)
+	}
+	admitted, err := memory.AdmitMemoryHits(ctx, index, access.ForPrompt(), hits)
+	if err != nil {
+		return nil
+	}
+	return admitted
+}
+
 func buildIndexedMemoryRecallResult(ctx context.Context, index memory.Store, scope memory.ScopedContext, sessionID string, userText string, limit int) indexedRecallResult {
 	startedAt := time.Now()
 	if index == nil || strings.TrimSpace(sessionID) == "" {
@@ -718,7 +778,7 @@ func buildIndexedMemoryRecallResult(ctx context.Context, index memory.Store, sco
 		limit = baselineMemoryRecallLimit
 	}
 
-	sessionItems := memory.FilterMemoryInjectionEligible(memory.FilterByScope(memory.SearchSessionDocs(ctx, index, sessionID, userText, limit), scope))
+	sessionItems := admitPromptMemory(ctx, index, scope, memory.SearchSessionDocs(ctx, index, sessionID, userText, limit))
 	seen := make(map[string]struct{}, len(sessionItems))
 	sessionHits := make([]state.MemoryRecallIndexedHit, 0, len(sessionItems))
 	for _, item := range sessionItems {
@@ -731,7 +791,7 @@ func buildIndexedMemoryRecallResult(ctx context.Context, index memory.Store, sco
 
 	globalItems := []memory.IndexedMemory(nil)
 	if scope.Scope != state.AgentMemoryScopeLocal {
-		globalItems = memory.FilterMemoryInjectionEligible(memory.FilterByScope(memory.SearchDocs(ctx, index, userText, limit), scope))
+		globalItems = admitPromptMemory(ctx, index, scope, memory.SearchDocs(ctx, index, userText, limit))
 	}
 	crossItems := make([]memory.IndexedMemory, 0, baselineCrossSessionRecallLimit)
 	globalHits := make([]state.MemoryRecallIndexedHit, 0, baselineCrossSessionRecallLimit)

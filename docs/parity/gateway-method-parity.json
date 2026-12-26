@@ -3046,7 +3046,7 @@
       "method": "memory.search",
       "status": "implemented",
       "metiq_method": "memory.search",
-      "notes": "",
+      "notes": "Metiq intentionally requires an authenticated gateway operator with read scope and private-memory admission. Optional agentId is required when several agents are configured. Legacy positional query/limit and Results shape remain.",
       "triage": "implement",
       "triage_group": "memory-health",
       "workstream": "WS-C"

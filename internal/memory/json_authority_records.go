@@ -79,6 +79,9 @@ func (g *JSONGraph) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (Memo
 	}
 	tokens := tokenizeFTSQuery(search)
 	now := time.Now().UTC()
+	access, restricted := MemoryAccessFromContext(ctx)
+	access = access.ForHistory(routed.Mode == "audit")
+	accessStore, _ := ctx.Value(admittedQueryStoreKey{}).(Store)
 	var records []MemoryRecord
 	for id := range s.Records {
 		if err := ctx.Err(); err != nil {
@@ -99,6 +102,9 @@ func (g *JSONGraph) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (Memo
 				continue
 			}
 		}
+		if restricted && (MemoryEditorBlocked(accessStore, r) || !access.Allows(ctx, r)) {
+			continue
+		}
 		records = append(records, r)
 	}
 	ranked := rankMemoryRecords(records, nil, routed, intent, now)
@@ -115,6 +121,16 @@ func (g *JSONGraph) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (Memo
 	cards := make([]MemoryCard, 0, min(len(ranked), routed.Limit))
 	for _, item := range ranked[:min(len(ranked), routed.Limit)] {
 		r := item.Record
+		if restricted {
+			latest, ok, err := readAdmittedMemory(ctx, access, r.ID, g.GetMemoryRecord, g, func(r MemoryRecord) bool { return MemoryEditorBlocked(accessStore, r) })
+			if err != nil {
+				return MemoryQueryExplanation{}, err
+			}
+			if !ok {
+				continue
+			}
+			r = RedactMemoryRecord(latest)
+		}
 		r.Tags = slices.Clone(r.Tags)
 		card := MemoryCardFromRecord(r, item.Score, routed.IncludeSources)
 		if routed.IncludeDebug {

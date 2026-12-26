@@ -413,6 +413,11 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 		if err != nil {
 			graph = memory.GraphStatus{Authority: "unavailable", Reason: "diagnostics_failed"}
 		}
+		if graph.Ready && graph.MemoryGraphDiagnostics != nil {
+			if n, countErr := memory.AmbiguousGraphAgentCount(ctx, memoryIndex, heartbeatRunnerAgentIDs(cfg)); countErr == nil && n > 0 {
+				graph.QuarantinedRecords["agent_ambiguous"] += n
+			}
+		}
 		result["graph"] = graph
 		return nostruntime.ControlRPCResult{Result: result}, nil
 	default:
