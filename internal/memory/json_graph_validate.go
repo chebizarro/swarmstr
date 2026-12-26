@@ -34,11 +34,15 @@ func decodeJSONGraph(raw []byte) (*jsonGraphSnapshot, error) {
 	// Null and missing collections are corrupt, not empty.
 	typ := reflect.TypeFor[jsonGraphSnapshot]()
 	for i := 0; i < typ.NumField(); i++ {
-		name := typ.Field(i).Tag.Get("json")
+		name, option, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
 		if name == "" {
 			continue
 		}
-		if b, ok := fields[name]; !ok || bytes.Equal(b, []byte("null")) {
+		b, ok := fields[name]
+		if !ok && option == "omitempty" {
+			continue
+		} // Compatible additive collections may be absent in older envelopes.
+		if !ok || bytes.Equal(b, []byte("null")) {
 			return nil, invalidGraph("missing JSON authority field " + name)
 		}
 	}
@@ -97,6 +101,17 @@ func (s *jsonGraphSnapshot) validate() error {
 			return invalidGraph("invalid or duplicate forgotten session")
 		}
 		s.forgotten[id] = true
+	}
+	edges := map[graphErasureEdge]bool{}
+	s.erasedWork = map[string]bool{}
+	for _, edge := range s.ErasureEdges {
+		if (edge.Kind != "record" && edge.Kind != "session" && edge.Kind != "work") || !validGraphDiskID(edge.From) || !validGraphDiskID(edge.To) || edges[edge] {
+			return invalidGraph("invalid erasure edge")
+		}
+		edges[edge] = true
+		if edge.Kind == "work" {
+			s.erasedWork[edge.From] = true
+		}
 	}
 	s.denials = map[[2]string]bool{}
 	for _, d := range s.Denials {
@@ -210,7 +225,11 @@ func (s *jsonGraphSnapshot) validate() error {
 			if a.MentionID != id {
 				return invalidGraph("invalid mention assignment head")
 			}
-			if a.EntityID != "" {
+			if a.EntityID != "" && r.DeletedAt == nil && s.Lineages[r.LineageID].RetiredAt == nil &&
+				!slices.ContainsFunc(a.Provenance.Evidence, func(e GraphEvidence) bool {
+					dep := s.Records[e.RecordID]
+					return dep.DeletedAt != nil || s.Lineages[dep.LineageID].RetiredAt != nil
+				}) {
 				s.aliases[a.EntityID] = append(s.aliases[a.EntityID], EntityAlias{a.EntityID, m.ID, m.NormalizedLabel, m.Label})
 			}
 		}

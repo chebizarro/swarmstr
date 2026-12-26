@@ -41,6 +41,9 @@ func OpenAuthorityStore(ctx context.Context, index *Index, name, path, graphPath
 		return unavailableAuthorityStore(index, "tombstone_restore_failed"), backend, err
 	}
 	if name == "sqlite" {
+		if err := h.finishRecordForget(ctx, ""); err != nil {
+			return unavailableAuthorityStore(index, "record_forget_restore_failed"), backend, err
+		}
 		return h, backend, nil
 	}
 	h.authority = nil // The configured backend is a projection, not the authority.
@@ -98,6 +101,12 @@ func OpenAuthorityStore(ctx context.Context, index *Index, name, path, graphPath
 	}
 	h.authority = graph
 	h.repairQueue = nil // Never replay v1 writes ahead of the authority.
+	if err := RestoreSessionTombstones(h); err != nil {
+		return unavailableAuthorityStore(index, "tombstone_restore_failed"), backend, errors.Join(err, graph.Close())
+	}
+	if err := h.finishRecordForget(ctx, ""); err != nil {
+		return unavailableAuthorityStore(index, "record_forget_restore_failed"), backend, errors.Join(err, graph.Close())
+	}
 	return h, backend, nil
 }
 

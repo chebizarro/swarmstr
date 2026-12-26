@@ -154,18 +154,30 @@ func (h *HybridIndex) UpdateMemoryRecord(ctx context.Context, id string, patch m
 }
 
 func (h *HybridIndex) ForgetMemoryRecord(ctx context.Context, id string, mode string) (bool, error) {
-	if h.authority != nil {
-		h.mirrorMu.Lock()
-		defer h.mirrorMu.Unlock()
-	}
 	if writer, ok := h.typedSource().(interface {
 		ForgetMemoryRecord(context.Context, string, string) (bool, error)
 	}); ok {
-		ok, err := writer.ForgetMemoryRecord(ctx, id, mode)
-		if err == nil && ok && h.Index != nil {
+		ok, err := func() (bool, error) {
+			if h.authority != nil {
+				h.mirrorMu.Lock()
+				defer h.mirrorMu.Unlock()
+				if h.Index != nil {
+					h.Index.sourceMu.Lock()
+					defer h.Index.sourceMu.Unlock()
+				}
+			}
+			return writer.ForgetMemoryRecord(ctx, id, mode)
+		}()
+		if err != nil {
+			return false, err
+		}
+		if h.authority != nil {
+			return ok, h.finishRecordForget(ctx, graphID(id))
+		}
+		if ok && h.Index != nil {
 			h.Index.Delete(id)
 		}
-		return ok, err
+		return ok, nil
 	}
 	if !h.legacyTyped() {
 		return false, &GraphUnavailableError{"ForgetMemoryRecord"}

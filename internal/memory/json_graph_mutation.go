@@ -30,6 +30,8 @@ func mentionKey(m MemoryMention) jsonMentionKey {
 }
 
 type jsonGraphExecutor struct {
+	ctx     context.Context
+	path    string
 	s       *jsonGraphSnapshot
 	actor   GraphActor
 	receipt GraphReceipt
@@ -78,6 +80,11 @@ func (e *jsonGraphExecutor) apply(change GraphChange, queue []GraphWork) error {
 			}
 		}
 		for _, w := range queue {
+			if workReferences(w, func(id string) bool {
+				return e.s.erasedWork[id] || e.s.forgotten[id] || e.s.denials[[2]string{"record", id}] || e.s.denials[[2]string{"lineage", id}] || e.s.denials[[2]string{"assertion", id}] || e.s.Records[id].DeletedAt != nil
+			}) {
+				return ErrGraphNotFound
+			}
 			key := [2]string{string(w.Kind), w.Key}
 			if n, ok := e.s.workKeys[key]; ok {
 				if !bytes.Equal(e.s.Work[n].Payload, w.Payload) {
@@ -512,14 +519,22 @@ func (e *jsonGraphExecutor) forgetRecord(id, mode string) error {
 		e.s.Lineages[l.ID] = l
 	}
 	if mode == "local_only" {
-		e.purgeRecord(r)
-		e.changed("record", id, recordGraphVisibility(r), nil)
-		return nil
+		e.purgeRecords(map[string]bool{id: true}, nil)
+	} else {
+		t := recordSecond(e.actor.Now)
+		stored := e.s.Records[id]
+		stored.DeletedAt = &t
+		e.s.Records[id] = stored
+		e.s.dropErasedWork(map[string]bool{id: true})
 	}
-	t := recordSecond(e.actor.Now)
-	stored := e.s.Records[id]
-	stored.DeletedAt = &t
-	e.s.Records[id] = stored
+	w := recordForgetWork(e.ctx, e.path, r, mode, e.actor.Now)
+	key := [2]string{string(w.Kind), w.Key}
+	if n, ok := e.s.workKeys[key]; ok {
+		e.s.Work[n] = w
+	} else {
+		e.s.workKeys[key] = len(e.s.Work)
+		e.s.Work = append(e.s.Work, w)
+	}
 	e.changed("record", id, recordGraphVisibility(r), nil)
 	return nil
 }

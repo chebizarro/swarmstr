@@ -51,6 +51,10 @@ func (s *jsonGraphSnapshot) activeRecord(r MemoryRecord, now time.Time) bool {
 		(r.ValidUntil == nil || r.ValidUntil.Unix() == 0 || now.Before(*r.ValidUntil))
 }
 func (s *jsonGraphSnapshot) recordReadable(r MemoryRecord) bool {
+	l := s.Lineages[r.LineageID]
+	if l.RetiredAt != nil && l.HeadRecordID != r.ID && s.Records[l.HeadRecordID].DeletedAt != nil {
+		return false
+	}
 	return r.PartitionKey != "" && r.PartitionKey != QuarantinePartitionKey && !s.forgotten[r.Source.SessionID] &&
 		!s.denials[[2]string{"record", r.ID}] && !s.denials[[2]string{"lineage", r.LineageID}]
 }

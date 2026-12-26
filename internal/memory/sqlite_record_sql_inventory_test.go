@@ -35,7 +35,6 @@ func TestSQLiteRecordMutationInventory(t *testing.T) {
 		base + "sqlite_graph_records.go": {
 			`UPDATE memory_records SET superseded_by=? WHERE id=? AND COALESCE(superseded_by,'')='' AND deleted_at IS NULL`,
 			`UPDATE memory_records SET deleted_at=? WHERE id=?`,
-			`DELETE FROM memory_records WHERE id=?`,
 		},
 		// The pre-v2 upgrade binds an existing v1 version without rewriting
 		// its text or timestamps. The transaction excludes canonical rows.

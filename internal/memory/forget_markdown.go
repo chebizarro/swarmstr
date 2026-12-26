@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func forgetMarkdown(ctx context.Context, e forgetEntry) error {
@@ -18,11 +21,20 @@ func forgetMarkdown(ctx context.Context, e forgetEntry) error {
 			return err
 		}
 	}
-	// The snapshot refresh path uses the same mutex, so it cannot copy a
-	// topic between its deletion and index regeneration.
+	return walkForgetMarkdown(ctx, e.DurableRoots, func(path string, rec MemoryRecord) error {
+		if slices.Contains(e.IDs, rec.ID) || slices.Contains(e.ErasedIDs, rec.ID) || (rec.Source.SessionID != "" && slices.Contains(e.Aliases, rec.Source.SessionID)) {
+			return removeSessionMemoryFile(path)
+		}
+		return nil
+	})
+}
+
+// Share the snapshot refresh mutex so neither removal nor the regenerated
+// entrypoint can race copying a forgotten topic to another managed surface.
+func walkForgetMarkdown(ctx context.Context, roots []string, update func(string, MemoryRecord) error) error {
 	fileMemorySnapshotMu.Lock()
 	defer fileMemorySnapshotMu.Unlock()
-	for _, root := range e.DurableRoots {
+	for _, root := range roots {
 		resolved, err := filepath.EvalSymlinks(root)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -67,8 +79,8 @@ func forgetMarkdown(ctx context.Context, e forgetEntry) error {
 				if err != nil {
 					return err
 				}
-				if ok && (slices.Contains(e.IDs, rec.ID) || (rec.Source.SessionID != "" && slices.Contains(e.Aliases, rec.Source.SessionID))) {
-					if err := removeSessionMemoryFile(path); err != nil {
+				if ok {
+					if err := update(path, rec); err != nil {
 						return err
 					}
 				}
@@ -80,6 +92,49 @@ func forgetMarkdown(ctx context.Context, e forgetEntry) error {
 		}
 	}
 	return nil
+}
+
+func forgetRecordMarkdown(ctx context.Context, p recordForgetProjection) error {
+	roots := slices.Clone(p.Roots)
+	if p.Path != "" {
+		path := filepath.Clean(p.Path)
+		dir := filepath.Dir(path)
+		// Source.FilePath may be a transcript. Only scan durable topic roots
+		// and only change an exact matching record ID.
+		if filepath.IsAbs(path) && slices.Contains(durableMemoryDirs, filepath.Base(dir)) && strings.HasSuffix(path, ".md") {
+			roots = append(roots, filepath.Dir(dir))
+		}
+	}
+	slices.Sort(roots)
+	return walkForgetMarkdown(ctx, slices.Compact(roots), func(path string, rec MemoryRecord) error {
+		if rec.ID != p.ID {
+			return nil
+		}
+		if p.Mode == "local_only" {
+			return removeSessionMemoryFile(path)
+		}
+		raw, err := readLimitedMemoryFile(path)
+		if err != nil {
+			return err
+		}
+		front, body, err := parseMemoryFrontmatter(raw)
+		if err != nil {
+			return err
+		}
+		var fields map[string]any
+		if err := yaml.Unmarshal(front, &fields); err != nil {
+			return err
+		}
+		fields["deleted_at"] = p.At.UTC().Format(time.RFC3339)
+		updated, err := yaml.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		content := append([]byte("---\n"), updated...)
+		content = append(content, "---\n"...)
+		content = append(content, body...)
+		return writeFileAtomic(path, content, 0600)
+	})
 }
 
 func managedForgetRoots(base string, roots []string, agent string) []string {
