@@ -661,9 +661,20 @@ func (m *PromotionManager) promoteGroup(topic string, candidates []PromotionCand
 		}
 	}
 	if m.cfg.EnableSummary && m.summarizer != nil && len(candidates) > 1 {
-		memories := make([]IndexedMemory, len(candidates))
-		for i, c := range candidates {
-			memories[i] = c.Memory
+		// Admit the entire batch before exposing any input to the summarizer.
+		// The commit rechecks admission under the write lock.
+		tx, err := m.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		_, sources, err := m.loadSummarySources(tx, candidates, timestamp)
+		_ = tx.Rollback()
+		if err != nil || len(sources) == 0 {
+			return nil, err
+		}
+		memories := make([]IndexedMemory, len(sources))
+		for i, source := range sources {
+			memories[i] = indexedMemoryFromDoc(source.ToDoc())
 		}
 		summary, err := m.summarizer(memories)
 		if err == nil && summary != "" {
@@ -709,9 +720,14 @@ func (m *PromotionManager) promoteSummarizedGroup(topic, summary string, candida
 	}
 	defer tx.Rollback()
 
+	e, sources, err := m.loadSummarySources(tx, candidates, timestamp)
+	if err != nil || len(sources) == 0 {
+		return nil, err
+	}
+
 	promotedIDs := make([]string, 0, len(candidates))
-	for _, c := range candidates {
-		claimed, err := markPromotedWithExecutor(tx, c.Memory.MemoryID, consolidatedID, timestamp)
+	for _, source := range sources {
+		claimed, err := markPromotedWithExecutor(tx, source.ID, consolidatedID, timestamp)
 		if err != nil {
 			return nil, err
 		}
@@ -720,74 +736,82 @@ func (m *PromotionManager) promoteSummarizedGroup(topic, summary string, candida
 			// subset would leave its other inputs without evidence or guards.
 			return nil, nil
 		}
-		promotedIDs = append(promotedIDs, c.Memory.MemoryID)
-	}
-	if len(promotedIDs) == 0 {
-		return nil, nil
-	}
-	ctx := context.Background()
-	var sources []MemoryRecord
-	partition := ""
-	unbound := false
-	for _, id := range promotedIDs {
-		r, found, err := m.backend.readMemoryRecord(ctx, tx, id)
-		if err != nil {
-			return nil, err
-		}
-		if !found || r.PartitionKey == "" || r.PartitionKey == QuarantinePartitionKey {
-			unbound = true
-			continue
-		}
-		if partition != "" && partition != r.PartitionKey {
-			return nil, nil
-		}
-		partition = r.PartitionKey
-		sources = append(sources, r)
+		promotedIDs = append(promotedIDs, source.ID)
 	}
 	doc := memoryDocFromIndexed(consolidatedMem)
-	if partition == "" || unbound {
-		return nil, ErrGraphForbidden
+	rec := MemoryRecordFromDoc(doc)
+	rec.Scope = sources[0].Scope
+	for _, source := range sources {
+		rec.Taint.ExternalTool = rec.Taint.ExternalTool || source.Taint.ExternalTool
+		rec.Taint.Network = rec.Taint.Network || source.Taint.Network
 	}
-	{
-		actor := GraphActor{ID: "system:promotion", AgentID: sources[0].AgentID, SessionID: sources[0].Source.SessionID, PartitionKey: partition, Now: time.Unix(timestamp, 0).UTC()}
-		e := sqliteGraphExecutor{backend: m.backend, ctx: ctx, tx: tx, actor: actor}
-		rec := MemoryRecordFromDoc(doc)
-		rec.Scope = sources[0].Scope
-		for _, source := range sources {
-			if source.AgentID != actor.AgentID || source.Source.SessionID != actor.SessionID {
-				return nil, ErrGraphForbidden
-			}
-			rec.Taint.ExternalTool = rec.Taint.ExternalTool || source.Taint.ExternalTool
-			rec.Taint.Network = rec.Taint.Network || source.Taint.Network
-		}
-		rec, err = normalizeNewGraphRecord(rec, actor)
-		if err != nil {
+	rec, err = normalizeNewGraphRecord(rec, e.actor)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.createRecord(rec); err != nil {
+		return nil, err
+	}
+	next, err := e.loadRecord(rec.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, source := range sources {
+		if err := e.derivedFrom(next, source, GraphSourcePromotion); err != nil {
 			return nil, err
 		}
-		if err := e.createRecord(rec); err != nil {
-			return nil, err
-		}
-		next, err := e.loadRecord(rec.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, source := range sources {
-			if err := e.derivedFrom(next, source, GraphSourcePromotion); err != nil {
-				return nil, err
-			}
-		}
-		doc.SessionID = next.Source.SessionID
-		if _, err := insertMemoryChunkWithExecutor(tx, doc); err != nil {
-			return nil, err
-		}
-		if err := e.commit(); err != nil {
-			return nil, err
-		}
+	}
+	doc.SessionID = next.Source.SessionID
+	if _, err := insertMemoryChunkWithExecutor(tx, doc); err != nil {
+		return nil, err
+	}
+	if err := e.commit(); err != nil {
+		return nil, err
 	}
 
 	m.backend.maintenanceWakeup.Notify()
 	m.backend.clearCacheLocked()
 	return promotedIDs, nil
+}
+
+// loadSummarySources resolves candidate IDs against one authority snapshot. A
+// mixed-partition batch is skipped, as it is at the outer batching boundary.
+func (m *PromotionManager) loadSummarySources(tx *sql.Tx, candidates []PromotionCandidate, timestamp int64) (sqliteGraphExecutor, []MemoryRecord, error) {
+	ctx := context.Background()
+	e := sqliteGraphExecutor{backend: m.backend, ctx: ctx, tx: tx,
+		actor: GraphActor{ID: "system:promotion", Now: time.Unix(timestamp, 0).UTC()}}
+	sources := make([]MemoryRecord, 0, len(candidates))
+	for _, c := range candidates {
+		r, found, err := m.backend.readMemoryRecord(ctx, tx, c.Memory.MemoryID)
+		if err != nil {
+			return e, nil, err
+		}
+		if !found || r.PartitionKey == "" || r.PartitionKey == QuarantinePartitionKey {
+			return e, nil, ErrGraphForbidden
+		}
+		if len(sources) == 0 {
+			e.actor.PartitionKey, e.actor.AgentID, e.actor.SessionID = r.PartitionKey, r.AgentID, r.Source.SessionID
+		} else if r.PartitionKey != e.actor.PartitionKey {
+			return e, nil, nil
+		}
+		sources = append(sources, r)
+	}
+	for _, r := range sources {
+		if !admittedProducerSource(e.actor, r) {
+			return e, nil, ErrGraphForbidden
+		}
+		if _, err := e.record(r.ID, true); err != nil {
+			return e, nil, err
+		}
+		blocked, err := sqliteMemoryBlocked(tx, r.Source.SessionID, r.ID)
+		if err != nil {
+			return e, nil, err
+		}
+		if blocked {
+			return e, nil, ErrGraphForbidden
+		}
+	}
+	return e, sources, nil
 }
 
 func (m *PromotionManager) promoteIndividualGroup(topic string, candidates []PromotionCandidate, timestamp int64) ([]string, []PromotionCandidate, error) {

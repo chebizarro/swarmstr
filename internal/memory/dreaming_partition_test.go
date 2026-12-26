@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,128 @@ func seedPartitionDreamSource(t *testing.T, b *SQLiteBackend, id, session, topic
 		(memory_id, recall_count, unique_queries, query_hashes, last_recall_unix, first_recall_unix, avg_score)
 		VALUES (?, 5, 3, '[]', ?, ?, 0.9)`, id, partitionDreamTime.Unix(), partitionDreamTime.Add(-time.Hour).Unix()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSummaryPromotionCrossSessionAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope             string
+		mixedPartition, allowed bool
+	}{
+		{name: "agent", scope: MemoryRecordScopeAgent, allowed: true},
+		{name: "project", scope: MemoryRecordScopeProject, allowed: true},
+		{name: "user", scope: MemoryRecordScopeUser, allowed: true},
+		{name: "team", scope: MemoryRecordScopeTeam, allowed: true},
+		{name: "session", scope: MemoryRecordScopeSession},
+		{name: "local", scope: MemoryRecordScopeLocal},
+		{name: "mixed partitions", scope: MemoryRecordScopeSession, mixedPartition: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := createTestSQLiteBackend(t)
+			t.Cleanup(func() { b.Close() })
+			cfg := DefaultPromotionConfig()
+			cfg.EnableSummary = true
+			m := NewPromotionManager(b, cfg)
+			m.now = func() time.Time { return partitionDreamTime }
+			ctx := context.Background()
+			sessions := map[string]string{"source-a": "session-a", "source-b": "session-b"}
+			var partition string
+			for _, id := range []string{"source-a", "source-b"} {
+				session := sessions[id]
+				// Valid writes cannot bind a source to another session's partition.
+				// Inject a mismatched persisted attribution to exercise that guard.
+				if !tc.allowed && !tc.mixedPartition {
+					session = "session-a"
+				}
+				binding := PartitionBinding{OwnerPubKey: testResidentPubKey, AgentID: "fixture", WorkspaceID: "fixture-workspace", SessionID: session}
+				var key string
+				var err error
+				if tc.scope == MemoryRecordScopeTeam {
+					key, err = encodePartitionKey(tc.scope, "fixture-team")
+				} else {
+					key, err = binding.Key(tc.scope)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				partition = key
+				actor := GraphActor{ID: "system:test", PartitionKey: key, AgentID: binding.AgentID, SessionID: session, Now: partitionDreamTime}
+				doc := memoryDocFromIndexed(IndexedMemory{MemoryID: id, SessionID: session, Topic: "topic", Text: "Source " + id,
+					Unix: partitionDreamTime.Unix(), Confidence: 0.9, OriginClass: string(MemoryOriginAgent), SessionKind: string(MemorySessionInteractive)})
+				if err := b.AddWithContext(WithMemoryWriteActor(ctx, actor), doc); err != nil {
+					t.Fatal(err)
+				}
+				if session != sessions[id] {
+					migrationExec(t, b, `UPDATE memory_records SET source_session_id=? WHERE id=?`, sessions[id], id)
+				}
+				migrationExec(t, b, `INSERT INTO recall_tracking
+					(memory_id, recall_count, unique_queries, query_hashes, last_recall_unix, first_recall_unix, avg_score)
+					VALUES (?, 5, 3, '[]', ?, ?, 0.9)`, id, partitionDreamTime.Unix(), partitionDreamTime.Unix())
+			}
+			calls := 0
+			m.SetSummarizer(func(memories []IndexedMemory) (string, error) {
+				calls++
+				if !tc.allowed || len(memories) != 2 || memories[0].SessionID == memories[1].SessionID {
+					t.Fatalf("unexpected summarizer input: %+v", memories)
+				}
+				return "Consolidated sources", nil
+			})
+			if !tc.allowed {
+				if err := b.WithMaintenanceLock(func() error {
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					candidates, err := m.FindCandidates()
+					if err != nil || len(candidates) != 2 {
+						t.Fatalf("fixture candidates: %v, %v", candidates, err)
+					}
+					wantErr := error(ErrGraphForbidden)
+					if tc.mixedPartition {
+						wantErr = nil
+					}
+					ids, err := m.promoteGroup("topic", candidates, partitionDreamTime.Unix())
+					if len(ids) != 0 || !errors.Is(err, wantErr) || calls != 0 {
+						t.Fatalf("refused batch reached summarizer or committed: %v, calls=%d, %v", ids, calls, err)
+					}
+					ids, err = m.promoteSummarizedGroup("topic", "Refused summary", candidates, partitionDreamTime.Unix())
+					if len(ids) != 0 || !errors.Is(err, wantErr) {
+						t.Fatalf("summary writer accepted refused batch: %v, %v", ids, err)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				assertWriterCounts(t, b, 2, 0, 0)
+				for id := range sessions {
+					r, err := m.Tracker().GetRecallRecord(id)
+					if err != nil || r.PromotedAt != 0 {
+						t.Fatalf("claim on refused %s: %+v, %v", id, r, err)
+					}
+				}
+				return
+			}
+			result, err := m.Promote()
+			if err != nil || result.Promoted != 2 || calls != 1 {
+				t.Fatalf("promotion: %+v, calls=%d, %v", result, calls, err)
+			}
+			assertWriterCounts(t, b, 3, 2, 4)
+			var target string
+			for id, session := range sessions {
+				r, err := m.Tracker().GetRecallRecord(id)
+				if err != nil || r.PromotedAt != partitionDreamTime.Unix() || r.PromotedTo == "" || (target != "" && r.PromotedTo != target) {
+					t.Fatalf("promotion claim for %s: %+v, %v", id, r, err)
+				}
+				target = r.PromotedTo
+				checkDeterministicDerivation(t, b, target, id, GraphSourcePromotion, "system:promotion")
+				source, found, err := b.GetMemoryRecord(ctx, id)
+				if err != nil || !found || source.Source.SessionID != session {
+					t.Fatalf("source %s lost its session: %+v, %v", id, source.Source, err)
+				}
+			}
+			summary, found, err := b.GetMemoryRecord(ctx, target)
+			if err != nil || !found || summary.PartitionKey != partition || summary.Scope != tc.scope {
+				t.Fatalf("summary not in source partition: %+v, %v", summary, err)
+			}
+		})
 	}
 }
 

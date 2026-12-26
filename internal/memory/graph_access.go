@@ -201,6 +201,31 @@ func (a MemoryAccess) allowsBinding(ctx context.Context, r MemoryRecord) bool {
 	return !b.Prompt || IsMemoryInjectionEligible(indexedMemoryFromDoc(r.ToDoc()))
 }
 
+// admittedProducerSource is the record gate for an autonomous writer working
+// within one stored partition, not a grant of access to a caller. Store writers
+// must additionally check the current head and forget fences.
+func admittedProducerSource(actor GraphActor, r MemoryRecord) bool {
+	if r.PartitionKey != actor.PartitionKey || r.AgentID != actor.AgentID || !recordLifecycleAllows(r, actor.Now, false) {
+		return false
+	}
+	parts := partitionParts(actor.PartitionKey)
+	if len(parts) < 2 || parts[0] != r.Scope {
+		return false
+	}
+	switch r.Scope {
+	case MemoryRecordScopeSession, MemoryRecordScopeLocal:
+		return len(parts) == 2 && r.Source.SessionID != "" && r.Source.SessionID == parts[1] && r.Source.SessionID == actor.SessionID
+	case MemoryRecordScopeAgent:
+		return len(parts) == 3 && r.AgentID == parts[2]
+	case MemoryRecordScopeProject:
+		return len(parts) == 3
+	case MemoryRecordScopeUser, MemoryRecordScopeTeam:
+		return len(parts) == 2
+	default:
+		return false
+	}
+}
+
 func partitionParts(key string) []string {
 	var parts []string
 	raw, ok := strings.CutPrefix(key, "mg1:")
