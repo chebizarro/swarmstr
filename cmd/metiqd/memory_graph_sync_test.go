@@ -306,7 +306,7 @@ func TestMemorySyncBacklogAfterPeerLive(t *testing.T) {
 	defer receiver.close()
 	peerForSource <- syncWait(t, ctx, ready)
 	var sourceWorker *memorySyncWorker
-	_, detach, err := memory.EnableGraphSyncPublishing(memory.NewHybridIndex(nil, source), send, func() {
+	_, detach, err := memory.EnableGraphSyncPublishing(ctx, memory.NewHybridIndex(nil, source), send, func() {
 		if sourceWorker != nil {
 			sourceWorker.committed()
 		}
@@ -474,7 +474,7 @@ func TestMemorySyncRetryKeepsPermanentOutcome(t *testing.T) {
 	defer cancel()
 	key, owner := nostr.Generate(), nostr.GetPublicKey(nostr.Generate())
 	source, codec, store, _ := syncTestStore(t, key, owner)
-	_, detach, err := memory.EnableGraphSyncPublishing(memory.NewHybridIndex(nil, source), codec, func() {})
+	_, detach, err := memory.EnableGraphSyncPublishing(ctx, memory.NewHybridIndex(nil, source), codec, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}

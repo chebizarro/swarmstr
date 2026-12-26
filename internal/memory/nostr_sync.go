@@ -226,6 +226,17 @@ func syncMetadataFlag(m map[string]any, k string) bool {
 	return false
 }
 
+func (in SyncRecordInput) eligibility() SyncEligibility {
+	r := in.Record
+	class := "ordinary"
+	if in.Durable {
+		class = "durable"
+	}
+	return SyncEligibility{Pinned: in.Lineage.Pinned, OperatorApproved: in.OperatorApproved, DurableClass: class,
+		SessionKind: r.SessionKind, Tainted: r.Taint.ExternalTool || r.Taint.Network, Recalled: r.RecalledContent,
+		Transient: r.Source.Kind == MemorySourceKindSessionSummary || syncMetadataFlag(r.Metadata, "transient") || syncMetadataFlag(r.Metadata, "raw_episode") || syncMetadataFlag(r.Metadata, "chatter")}
+}
+
 func (c *MemorySyncCodec) recordBody(ctx context.Context, in SyncRecordInput, current bool) (SyncRecordBody, error) {
 	r, l := in.Record, in.Lineage
 	var h SyncRecordBody
@@ -234,15 +245,9 @@ func (c *MemorySyncCodec) recordBody(ctx context.Context, in SyncRecordInput, cu
 		in.Local.Forgotten || in.Local.Denied || in.Local.Tombstoned {
 		return h, ErrSyncIneligible
 	}
-	class := "ordinary"
-	if in.Durable {
-		class = "durable"
-	}
 	h = SyncRecordBody{V: 1, Type: r.Type, Scope: r.Scope, Subject: r.Subject, Summary: r.Summary, Tags: append([]string{}, r.Tags...),
 		Confidence: r.Confidence, ValidFrom: syncTime(r.ValidFrom), ValidUntil: r.ValidUntil, Origin: r.OriginClass,
-		Partition: SyncPartition{Scope: r.Scope}, Eligibility: SyncEligibility{Pinned: l.Pinned, OperatorApproved: in.OperatorApproved, DurableClass: class,
-			SessionKind: r.SessionKind, Tainted: r.Taint.ExternalTool || r.Taint.Network, Recalled: r.RecalledContent,
-			Transient: r.Source.Kind == MemorySourceKindSessionSummary || syncMetadataFlag(r.Metadata, "transient") || syncMetadataFlag(r.Metadata, "raw_episode") || syncMetadataFlag(r.Metadata, "chatter")}}
+		Partition: SyncPartition{Scope: r.Scope}, Eligibility: in.eligibility()}
 	var err error
 	h.Partition, err = c.lineagePartition(ctx, l, r.Scope)
 	if err != nil {
@@ -359,6 +364,10 @@ func (c *MemorySyncCodec) sign(ctx context.Context, ev nostr.Event, plain []byte
 		return nostr.Event{}, errors.New("empty memory ciphertext from key holder")
 	}
 	ev.Content = cipher
+	return c.signSyncEvent(ctx, ev)
+}
+
+func (c *MemorySyncCodec) signSyncEvent(ctx context.Context, ev nostr.Event) (nostr.Event, error) {
 	expected := ev
 	expected.Tags = copySyncTags(ev.Tags)
 	if err := c.Keys.Sign(ctx, &ev); err != nil {
@@ -511,6 +520,9 @@ func (c *MemorySyncCodec) DecodeHead(ctx context.Context, e nostr.Event, now tim
 	b := candidate.Body()
 	h = SyncHead{Slug: b.Slug, Profile: b.Profile, Value: b.Value, Verified: candidate.Verified(), Order: SyncEventOrder{e.CreatedAt, e.ID}, Address: a.D}
 	if b.Slug != nipae.CoreSlug {
+		if b.Value == nil && len(b.Extra["metiq"]) == 0 && strings.HasPrefix(b.Slug, syncSlugPrefix) && syncUUID(strings.TrimPrefix(b.Slug, syncSlugPrefix)) {
+			return h, nil
+		}
 		var r SyncRecordBody
 		err := decodeSyncRecord(b.Extra["metiq"], &r)
 		if err != nil || b.Slug != syncSlugPrefix+r.LineageID {
@@ -521,8 +533,17 @@ func (c *MemorySyncCodec) DecodeHead(ctx context.Context, e nostr.Event, now tim
 	return h, nil
 }
 
-// EligibleHead is the receipt boundary after DecodeHead and before any map
-// insertion or apply. Tombstones are handled by the deferred revocation path.
+func (h SyncHead) targets() (lineage, version string) {
+	if h.Record != nil {
+		return h.Record.LineageID, h.Record.VersionID
+	}
+	if h.Slug != nipae.CoreSlug {
+		return strings.TrimPrefix(h.Slug, syncSlugPrefix), ""
+	}
+	return "", ""
+}
+
+// EligibleHead checks content-bearing heads; tombstones do not admit content.
 func (c *MemorySyncCodec) EligibleHead(h SyncHead, local SyncLocalState, pins ...SyncLineagePin) (string, error) {
 	if !h.Verified {
 		return "", ErrSyncUnverified

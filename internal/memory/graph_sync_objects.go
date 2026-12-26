@@ -66,7 +66,7 @@ func (q SyncObjectRequest) valid() bool {
 
 func (q SyncObjectRequest) matches(m SyncObject) bool {
 	return q.Space.key() == m.Space && q.Kind == m.Kind &&
-		(q.LocalID != "" && q.LocalID == m.LocalID || q.ObjectID != "" && q.ObjectID == m.ObjectID)
+		(q.LocalID != "" && !m.Revoked && q.LocalID == m.LocalID || q.ObjectID != "" && q.ObjectID == m.ObjectID)
 }
 
 func (q SyncObjectRequest) resolve(m SyncObject) (SyncObject, error) {
@@ -106,10 +106,13 @@ func validateSyncObjects(objects []SyncObject) bool {
 		parts := strings.Split(m.Space, ":")
 		w, l := [3]string{m.Space, m.Kind, m.ObjectID}, [3]string{m.Space, m.Kind, m.LocalID}
 		if len(parts) != 2 || !syncHex(parts[0]) || !syncHex(parts[1]) || !syncObjectKind(m.Kind) || !syncUUID(m.ObjectID) ||
-			!validGraphDiskID(m.LocalID) || m.WorkspaceID != "" && (m.Kind != "lineage" || !syncUUID(m.WorkspaceID)) || wire[w] || local[l] || m.Address != "" && (!syncHex(m.Address) || m.Kind != "lineage" && m.Kind != "core") {
+			!validGraphDiskID(m.LocalID) || m.WorkspaceID != "" && (m.Kind != "lineage" || !syncUUID(m.WorkspaceID)) || wire[w] || !m.Revoked && local[l] || m.Address != "" && (!syncHex(m.Address) || m.Kind != "lineage" && m.Kind != "core") {
 			return false
 		}
-		wire[w], local[l] = true, true
+		wire[w] = true
+		if !m.Revoked {
+			local[l] = true
+		}
 	}
 	return true
 }

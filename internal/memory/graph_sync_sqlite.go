@@ -7,6 +7,8 @@ import (
 	"os"
 	"reflect"
 	"time"
+
+	cascadia "git.sharegap.net/cascadia/cascadia-go"
 )
 
 func syncScanEvent(row graphRow) (v SyncStoredEvent, err error) {
@@ -141,6 +143,12 @@ func writeSQLiteSyncLedger(ctx context.Context, tx *sql.Tx, old, r *syncReplica)
 		var raw any
 		if v.Event != nil {
 			raw = string(mustSyncJSON(v.Event))
+		} else if v.Kind == cascadia.NIP78_APP_DATA_REGULAR && old.events[id].Event != nil {
+			// The operation ID remains in the ledger for dedupe; do not keep
+			// a second copy of the revoked ciphertext in the signing cache.
+			if err := e.exec(`DELETE FROM memory_graph_sync_publications WHERE space=? AND operation_id IN (SELECT operation_id FROM memory_graph_sync_operations WHERE space=? AND event_id=?)`, space, space, id); err != nil {
+				return err
+			}
 		}
 		if err := e.exec(`INSERT INTO memory_graph_sync_events VALUES(?,?,?,?,?,?) ON CONFLICT(space,event_id) DO UPDATE SET disposition=excluded.disposition,event_json=excluded.event_json`, space, id, v.Kind, v.At, v.State, raw); err != nil {
 			return err
@@ -188,12 +196,16 @@ func writeSQLiteSyncLedger(ctx context.Context, tx *sql.Tx, old, r *syncReplica)
 			}
 		}
 	}
-	for ref, v := range r.objects {
-		if old.objects[ref] == v {
-			continue
-		}
-		if err := e.exec(`INSERT INTO memory_graph_sync_objects(space,kind,object_id,local_id,address,workspace_id,revoked) VALUES(?,?,?,?,?,?,?) ON CONFLICT(space,kind,object_id) DO UPDATE SET address=excluded.address,workspace_id=excluded.workspace_id,revoked=excluded.revoked`, space, v.Kind, v.ObjectID, v.LocalID, graphNullID(v.Address), graphNullID(v.WorkspaceID), boolInt(v.Revoked)); err != nil {
-			return err
+	// Free the unique active local mapping before installing a fresh UUID
+	// for surviving evidence in the same transaction.
+	for _, revoked := range []bool{true, false} {
+		for ref, v := range r.objects {
+			if v.Revoked != revoked || old.objects[ref] == v {
+				continue
+			}
+			if err := e.exec(`INSERT INTO memory_graph_sync_objects(space,kind,object_id,local_id,address,workspace_id,revoked) VALUES(?,?,?,?,?,?,?) ON CONFLICT(space,kind,object_id) DO UPDATE SET address=excluded.address,workspace_id=excluded.workspace_id,revoked=excluded.revoked`, space, v.Kind, v.ObjectID, v.LocalID, graphNullID(v.Address), graphNullID(v.WorkspaceID), boolInt(v.Revoked)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

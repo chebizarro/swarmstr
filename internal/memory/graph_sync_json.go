@@ -56,6 +56,10 @@ func validateReplicaLedger(s *jsonGraphSnapshot) error {
 		}
 		switch o.State {
 		case "revoked":
+			if slices.ContainsFunc(o.ErasedRefs, func(id string) bool { return !syncUUID(id) }) ||
+				slices.ContainsFunc(o.DeferredRevokes, func(id string) bool { return !syncUUID(id) }) || o.HeadVersion != "" && !syncUUID(o.HeadVersion) {
+				return invalidGraph("invalid revoked sync references")
+			}
 			if o.Head != nil || len(o.Op.Body) != 0 && string(o.Op.Body) != "null" {
 				return invalidGraph("revoked sync operation retains body")
 			}
@@ -151,6 +155,10 @@ func (r *syncReplica) materialize() {
 	s.SyncOperations = replaceSyncSpace(s.SyncOperations, ops, key, func(v syncStoredOperation) string { return v.Space })
 	s.SyncPending = replaceSyncSpace(s.SyncPending, pending, key, func(v syncPendingDependency) string { return v.Space })
 	s.SyncObjects = replaceSyncSpace(s.SyncObjects, objects, key, func(v SyncObject) string { return v.Space })
+	s.SyncPublications = slices.DeleteFunc(s.SyncPublications, func(p syncPublication) bool {
+		e, held := r.events[p.Event.ID.Hex()]
+		return p.Space == key && held && e.Event == nil
+	})
 }
 func sortedSyncKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))

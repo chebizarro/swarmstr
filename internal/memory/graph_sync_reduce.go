@@ -14,7 +14,7 @@ func (r *syncReplica) canDrain(ctx context.Context, c *MemorySyncCodec, o syncSt
 	if state != "pending" {
 		return false
 	}
-	if o.Op.Kind == "revoke" {
+	if o.Op.Kind == "revoke" || o.tombstone() {
 		return true
 	}
 	if _, ok := r.ops[o.ID]; ok {
@@ -56,9 +56,16 @@ func (r *syncReplica) canDrain(ctx context.Context, c *MemorySyncCodec, o syncSt
 func (r *syncReplica) apply(c *MemorySyncCodec, o syncStoredOperation) ([]string, error) {
 	bad := func() ([]string, error) { r.finish(o, "invalid", nil); return nil, nil }
 	revoked := func() ([]string, error) { r.finish(o, "revoked", nil); return nil, nil }
-	if o.Head != nil && o.Head.Record == nil { // Core is not a graph node.
+	if o.tombstone() {
+		// A tombstone is a head-order fence, including on a fresh device.
+		// It carries no authority to create a local partition or record.
+		r.choose(o, "head", o.HeadLineage, false)
+		r.refreshHead(o.HeadLineage)
+		return nil, nil
+	}
+	if o.Head != nil && o.HeadLineage == "" {
 		for _, p := range r.ops {
-			if p.State == "applied" && p.Head != nil && p.Head.Record == nil {
+			if p.State == "applied" && p.Head != nil && p.HeadLineage == "" {
 				if !o.Order.laterThan(p.Order) {
 					r.finish(o, "conflict", nil)
 					return nil, nil
@@ -209,7 +216,7 @@ func (r *syncReplica) apply(c *MemorySyncCodec, o syncStoredOperation) ([]string
 		// resolve through the persisted operation's canonical mention ID.
 		mapped := false
 		for ref, v := range r.objects {
-			if ref.Kind == "mention" && v.LocalID == m.ID {
+			if ref.Kind == "mention" && !v.Revoked && v.LocalID == m.ID {
 				mapped = true
 				break
 			}
@@ -468,7 +475,7 @@ func (r *syncReplica) refreshHead(wire string) {
 			best = o
 		}
 	}
-	if best.State == "revoked" {
+	if best.State == "revoked" || best.tombstone() {
 		at := time.Unix(int64(best.Order.At), 0).UTC()
 		l.RetiredAt = &at
 		l.HeadRecordID = ""

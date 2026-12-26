@@ -67,8 +67,17 @@ type syncStoredOperation struct {
 	Head  *SyncHead      `json:"head,omitempty"`
 	// Keep the target and ordering fence after dropping a revoked body.
 	HeadLineage string `json:"head_lineage,omitempty"`
-	MentionID   string `json:"mention_local_id,omitempty"`
-	State       string `json:"state"`
+	HeadVersion string `json:"head_version,omitempty"`
+	// Keep only opaque dependency IDs after local erasure so a later session
+	// erase can still request deletion of the original log events.
+	ErasedRefs      []string `json:"erased_refs,omitempty"`
+	DeferredRevokes []string `json:"deferred_revokes,omitempty"`
+	MentionID       string   `json:"mention_local_id,omitempty"`
+	State           string   `json:"state"`
+}
+
+func (o syncStoredOperation) tombstone() bool {
+	return o.Head != nil && o.HeadLineage != "" && o.Head.Value == nil
 }
 
 type syncPendingDependency struct {
@@ -177,9 +186,7 @@ func (c *MemorySyncCodec) applyRemoteEvent(ctx context.Context, event nostr.Even
 			e.State = "unverified"
 		case decodeErr == nil:
 			item.Head = &h
-			if h.Record != nil {
-				item.HeadLineage = h.Record.LineageID
-			}
+			item.HeadLineage, item.HeadVersion = h.targets()
 			e.State = "pending"
 		}
 	case cascadia.NIP78_APP_DATA_REGULAR:
@@ -200,7 +207,7 @@ func (c *MemorySyncCodec) applyRemoteEvent(ctx context.Context, event nostr.Even
 		e.Event = &event
 	}
 	var bindings syncReceiveBindings
-	if e.State == "pending" {
+	if e.State == "pending" && !item.tombstone() {
 		bindings, err = c.receiveBindings()
 		if err != nil && item.Op.Kind != "revoke" {
 			return result, err
@@ -341,6 +348,22 @@ func (r *syncReplica) clearPending(id string) {
 	delete(r.pendingOps, id)
 }
 
+// Redaction keeps ordering, dedupe and opaque dependency identity, not
+// payload. Senders use it without applying the revoke to their local graph.
+func (r *syncReplica) redact(o syncStoredOperation) {
+	r.clearPending(o.ID)
+	id := o.Order.ID.Hex()
+	e := r.events[id]
+	e.State, e.Event = "applied", nil
+	r.events[id] = e
+	if o.HeadVersion == "" && o.Head != nil {
+		_, o.HeadVersion = o.Head.targets()
+	}
+	o.ErasedRefs = o.references()
+	o.Head, o.Op.Body, o.State = nil, nil, "revoked"
+	r.ops[o.ID] = o
+}
+
 func syncLocalID(space, kind, id string) string {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("metiq-memory:"+space+":"+kind+":"+id)).String()
 }
@@ -419,16 +442,19 @@ func (r *syncReplica) finish(o syncStoredOperation, state string, deps []string)
 		o.State = state
 		r.ops[o.ID] = o
 	case "revoked":
-		e.State = "applied"
-		e.Event = nil
-		o.Head = nil
-		o.Op.Body = nil
+		r.redact(o)
+		// Immutable dependent objects cannot arrive again with different
+		// evidence. Release waiters on the object as well as the operation.
+		switch o.Op.Kind {
+		case "mention", "version", "assignment", "entity_decision":
+			r.addReplicaDenial(syncLocalID(r.space.key(), "deny", o.Op.ObjectID), time.Unix(int64(o.Order.At), 0).UTC())
+			r.wakeExtra = append(r.wakeExtra, o.Op.ObjectID)
+		}
 		r.wakeExtra = append(r.wakeExtra, "op:"+o.ID)
-		o.State = state
-		r.ops[o.ID] = o
 		if o.HeadLineage != "" {
 			r.refreshHead(o.HeadLineage)
 		}
+		return
 	default:
 		o.State = state
 		r.ops[o.ID] = o
