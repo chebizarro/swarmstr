@@ -80,9 +80,9 @@ type jsonGraphSnapshot struct {
 	ForgottenSessions []string                      `json:"forgotten_sessions"`
 	ErasureEdges      []graphErasureEdge            `json:"erasure_edges,omitempty"`
 	Work              []GraphWork                   `json:"work"`
-	// Sync operations are not admitted until the sync rows land. Reserve the
-	// expected collections in v1; do not open snapshots with unsupported state.
-	SyncObjects           []json.RawMessage          `json:"sync_objects"`
+	// Only sync object mappings are supported until replica apply lands.
+	SyncPublications      []syncPublication          `json:"sync_publications,omitempty"`
+	SyncObjects           []SyncObject               `json:"sync_objects"`
 	SyncOperations        []json.RawMessage          `json:"sync_operations"`
 	SyncPending           []json.RawMessage          `json:"sync_pending"`
 	SyncEvents            []json.RawMessage          `json:"sync_events"`
@@ -111,7 +111,7 @@ func newJSONGraphSnapshot() *jsonGraphSnapshot {
 		Links: map[string]MemoryLink{}, LinkRevisions: map[string]MemoryLinkRevision{}, Evidence: []jsonGraphEvidence{},
 		Entities: map[string]MemoryEntity{}, Mentions: map[string]MemoryMention{}, Assignments: map[string]MentionAssignment{},
 		Decisions: map[string]EntityDecision{}, Denials: []jsonGraphDenial{}, ForgottenSessions: []string{}, Work: []GraphWork{},
-		SyncObjects: []json.RawMessage{}, SyncOperations: []json.RawMessage{}, SyncPending: []json.RawMessage{},
+		SyncObjects: []SyncObject{}, SyncOperations: []json.RawMessage{}, SyncPending: []json.RawMessage{},
 		SyncEvents: []json.RawMessage{}, SyncOutcomes: []json.RawMessage{}, SyncDevices: []json.RawMessage{},
 		QuarantinedAssertions: []jsonQuarantinedAssertion{}, LegacyConflicts: []JSONLegacyConflict{}, Migration: newGraphMigrationReport(),
 	}
@@ -132,6 +132,8 @@ func (s *jsonGraphSnapshot) copy() *jsonGraphSnapshot {
 	d.ScopedDenials = slices.Clone(s.ScopedDenials)
 	d.ErasureEdges = slices.Clone(s.ErasureEdges)
 	d.Work = slices.Clone(s.Work)
+	d.SyncObjects = slices.Clone(s.SyncObjects)
+	d.SyncPublications = slices.Clone(s.SyncPublications)
 	d.QuarantinedAssertions = slices.Clone(s.QuarantinedAssertions)
 	d.denials = maps.Clone(s.denials)
 	d.scopedDenied = maps.Clone(s.scopedDenied)
@@ -477,4 +479,112 @@ func (g *JSONGraph) graphDueWork(ctx context.Context, kind GraphWorkKind, now ti
 		return out[i].DueAt.Before(out[j].DueAt)
 	})
 	return out[:min(limit, len(out))], nil
+}
+
+func (g *JSONGraph) MapSyncObject(ctx context.Context, q SyncObjectRequest) (SyncObject, error) {
+	if !q.valid() {
+		return SyncObject{}, errors.New("invalid memory object mapping")
+	}
+	g.writer.Lock()
+	defer g.writer.Unlock()
+	if err := ctx.Err(); err != nil {
+		return SyncObject{}, err
+	}
+	s := g.current.Load()
+	if s == nil {
+		return SyncObject{}, os.ErrClosed
+	}
+	i := findSyncObject(q, s.SyncObjects)
+	var m SyncObject
+	if i >= 0 {
+		m = s.SyncObjects[i]
+	}
+	next, err := q.resolve(m)
+	if err != nil {
+		return SyncObject{}, err
+	}
+	if m == next {
+		return m, nil
+	}
+	if g.lock == nil {
+		return SyncObject{}, &GraphUnavailableError{"read-only authority"}
+	}
+	if s.Generation == math.MaxUint64 {
+		return SyncObject{}, errors.New("JSON graph generation exhausted")
+	}
+	draft := s.copy()
+	if i >= 0 {
+		draft.SyncObjects[i] = next
+	} else {
+		draft.SyncObjects = append(draft.SyncObjects, next)
+	}
+	draft.Generation++
+	if err := g.commit(ctx, draft); err != nil {
+		return SyncObject{}, err
+	}
+	return next, nil
+}
+
+func (g *JSONGraph) lookupSyncObject(ctx context.Context, q SyncObjectRequest) (SyncObject, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return SyncObject{}, false, err
+	}
+	s := g.current.Load()
+	if s == nil {
+		return SyncObject{}, false, os.ErrClosed
+	}
+	i := findSyncObject(q, s.SyncObjects)
+	if i < 0 {
+		return SyncObject{}, false, nil
+	}
+	return s.SyncObjects[i], true, nil
+}
+
+func (g *JSONGraph) lookupSyncPublication(ctx context.Context, space, id string) (syncPublication, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return syncPublication{}, false, err
+	}
+	s := g.current.Load()
+	if s == nil {
+		return syncPublication{}, false, os.ErrClosed
+	}
+	for _, p := range s.SyncPublications {
+		if p.Space == space && p.OperationID == id {
+			// Event tags are slices: never lend out the authoritative snapshot.
+			p.Event.Tags = copySyncTags(p.Event.Tags)
+			return p, true, nil
+		}
+	}
+	return syncPublication{}, false, nil
+}
+
+func (g *JSONGraph) rememberSyncPublication(ctx context.Context, p syncPublication) (syncPublication, error) {
+	g.writer.Lock()
+	defer g.writer.Unlock()
+	old, ok, err := g.lookupSyncPublication(ctx, p.Space, p.OperationID)
+	if err != nil {
+		return syncPublication{}, err
+	}
+	if ok {
+		if old.Digest != p.Digest {
+			return syncPublication{}, errors.New("conflicting immutable memory operation")
+		}
+		return old, nil
+	}
+	s := g.current.Load()
+	if g.lock == nil {
+		return syncPublication{}, &GraphUnavailableError{"read-only authority"}
+	}
+	if s.Generation == math.MaxUint64 {
+		return syncPublication{}, errors.New("JSON graph generation exhausted")
+	}
+	draft := s.copy()
+	p.Event.Tags = copySyncTags(p.Event.Tags)
+	draft.SyncPublications = append(draft.SyncPublications, p)
+	draft.Generation++
+	if err := g.commit(ctx, draft); err != nil {
+		return syncPublication{}, err
+	}
+	p, _, err = g.lookupSyncPublication(ctx, p.Space, p.OperationID)
+	return p, err
 }

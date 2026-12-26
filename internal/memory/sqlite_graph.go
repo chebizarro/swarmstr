@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"time"
 )
@@ -411,4 +412,103 @@ func (e *sqliteGraphExecutor) removeLink(v RemoveGraphLink) error {
 	r.PreviousRevisionID, r.RevisionID, r.CreatedAt, r.State = v.ExpectedRevisionID, v.RevisionID, v.CreatedAt, LinkRemoved
 	l.HeadRevisionID = r.RevisionID
 	return e.putLink(PutGraphLink{Link: l, Revision: r})
+}
+
+// MapSyncObject persists both directions before a caller publishes a reference.
+func (b *SQLiteBackend) MapSyncObject(ctx context.Context, q SyncObjectRequest) (SyncObject, error) {
+	if !q.valid() {
+		return SyncObject{}, fmt.Errorf("invalid memory object mapping")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return SyncObject{}, err
+	}
+	defer tx.Rollback()
+	query := `SELECT object_id,local_id,coalesce(address,''),coalesce(workspace_id,''),revoked FROM memory_graph_sync_objects WHERE space=? AND kind=? AND `
+	key := q.ObjectID
+	if q.LocalID != "" {
+		query += "local_id=?"
+		key = q.LocalID
+	} else {
+		query += "object_id=?"
+	}
+	m := SyncObject{Space: q.Space.key(), Kind: q.Kind}
+	err = tx.QueryRowContext(ctx, query, m.Space, m.Kind, key).Scan(&m.ObjectID, &m.LocalID, &m.Address, &m.WorkspaceID, &m.Revoked)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return SyncObject{}, err
+	}
+	next, err := q.resolve(m)
+	if err != nil {
+		return SyncObject{}, err
+	}
+	if m == next {
+		return m, nil
+	}
+	if m.ObjectID == "" {
+		_, err = tx.ExecContext(ctx, `INSERT INTO memory_graph_sync_objects(space,kind,object_id,local_id,address,workspace_id) VALUES (?,?,?,?,nullif(?,''),nullif(?,''))`, next.Space, next.Kind, next.ObjectID, next.LocalID, next.Address, next.WorkspaceID)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE memory_graph_sync_objects SET address=nullif(?,''),workspace_id=nullif(?,'') WHERE space=? AND kind=? AND object_id=?`, next.Address, next.WorkspaceID, next.Space, next.Kind, next.ObjectID)
+	}
+	if err != nil {
+		return SyncObject{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return SyncObject{}, err
+	}
+	return next, nil
+}
+
+func (b *SQLiteBackend) lookupSyncObject(ctx context.Context, q SyncObjectRequest) (SyncObject, bool, error) {
+	query := `SELECT object_id,local_id,coalesce(address,''),coalesce(workspace_id,''),revoked FROM memory_graph_sync_objects WHERE space=? AND kind=? AND `
+	key := q.ObjectID
+	if q.LocalID != "" {
+		query += "local_id=?"
+		key = q.LocalID
+	} else {
+		query += "object_id=?"
+	}
+	m := SyncObject{Space: q.Space.key(), Kind: q.Kind}
+	err := b.db.QueryRowContext(ctx, query, m.Space, m.Kind, key).Scan(&m.ObjectID, &m.LocalID, &m.Address, &m.WorkspaceID, &m.Revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SyncObject{}, false, nil
+	}
+	return m, err == nil, err
+}
+
+func (b *SQLiteBackend) lookupSyncPublication(ctx context.Context, space, id string) (syncPublication, bool, error) {
+	p := syncPublication{Space: space, OperationID: id}
+	var raw []byte
+	err := b.db.QueryRowContext(ctx, `SELECT digest,event_json FROM memory_graph_sync_publications WHERE space=? AND operation_id=?`, space, id).Scan(&p.Digest, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return syncPublication{}, false, nil
+	}
+	if err != nil {
+		return syncPublication{}, false, err
+	}
+	if err := json.Unmarshal(raw, &p.Event); err != nil || !p.valid() {
+		return syncPublication{}, false, errors.New("invalid stored memory publication")
+	}
+	return p, true, nil
+}
+
+func (b *SQLiteBackend) rememberSyncPublication(ctx context.Context, p syncPublication) (syncPublication, error) {
+	raw, err := json.Marshal(p.Event)
+	if err != nil {
+		return syncPublication{}, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, err := b.db.ExecContext(ctx, `INSERT INTO memory_graph_sync_publications(space,operation_id,digest,event_json) VALUES (?,?,?,?) ON CONFLICT(space,operation_id) DO NOTHING`, p.Space, p.OperationID, p.Digest, string(raw)); err != nil {
+		return syncPublication{}, err
+	}
+	stored, ok, err := b.lookupSyncPublication(ctx, p.Space, p.OperationID)
+	if err != nil {
+		return syncPublication{}, err
+	}
+	if !ok || stored.Digest != p.Digest {
+		return syncPublication{}, errors.New("conflicting immutable memory operation")
+	}
+	return stored, nil
 }

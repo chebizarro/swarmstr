@@ -39,6 +39,9 @@ func ValidateConfigDoc(doc state.ConfigDoc) []error {
 	if _, err := MemoryTeamsFromConfig(doc); err != nil {
 		errs = append(errs, err)
 	}
+	if _, err := MemoryGraphSyncFromConfig(doc); err != nil {
+		errs = append(errs, err)
+	}
 
 	return errs
 }
