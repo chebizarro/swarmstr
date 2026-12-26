@@ -340,7 +340,7 @@ Add `MemoryEntity`, `EntityAlias`, `MemoryMention` and `MentionAssignment` in `i
 
 **Entities.** Kinds: `person`, `organization`, `project`, `tool`, `place`, `concept`, `other`. An entity has an immutable ID, a kind, a partition and creation provenance.
 
-**Display label.** The canonical display is an evidence-backed alias: the oldest currently visible alias, ties broken by alias ID. If none is visible, show only the oldest visible mention's literal label. Never expose a hidden alias, and never expose an entity only because its ID exists.
+**Display label.** The canonical display is an evidence-backed alias: the oldest currently visible alias, ties broken by alias ID. An alias's age is the creation time of the record version that holds its evidence mention, and its ID is the pair `(mention_id, normalized_label)`; both derive from evidence, so reassignment and undo preserve alias age and both authorities order aliases identically. If none is visible, show only the oldest visible mention's literal label. Never expose a hidden alias, and never expose an entity only because its ID exists.
 
 **Mentions.** A mention has an ID, a record version ID, the exact original label, a UTF-8 byte range `[start,end)`, a kind, and extraction confidence and provenance. Mention IDs deduplicate by version, span and kind. Old versions keep their mentions for authorized history; only head mentions contribute to the current graph.
 
@@ -377,6 +377,8 @@ Add `MemoryEntity`, `EntityAlias`, `MemoryMention` and `MentionAssignment` in `i
 | `ListRecords(ctx, filter, access)` → page or error | Authorized current versions in a stable order. Exact record reads still use the existing internal store method plus the access gate. |
 | `ApplyGraphMutation(ctx, mutation, actor)` → receipt or error | A closed set of mutation variants: create, revise or forget a record; create, revise or remove a link; add mentions and assignments; resolve entity assignments; apply imported operations. Admission, compare-and-set, lifecycle changes and the enqueue of durable local work happen in one transaction. |
 | `GraphStatus(ctx)` → status or error | The actual authority (one of `sqlite`, `json`, `unavailable`), schema version, projection lag, migration state, and sync and enrichment health. No private object values appear in health. |
+
+The interface is declared whole in MG1.2, which implements the link, mention, assignment, decision and work variants and their storage reads. The record variants of `ApplyGraphMutation` land in MG1.3, the authorized `ReadGraph` and `ListRecords` in MG3.1 and MG3.3, and the full `GraphStatus` in MG2.2; until then those operations return a typed unavailable error and nothing advertises them.
 
 `GraphStatus` is surfaced through `memory.status` (authority and readiness only) and `doctor.memory.status` (full detail, including the consistency checks below).
 
