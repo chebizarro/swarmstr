@@ -40,9 +40,40 @@ static gboolean matches_type(const json_t *type, const json_t *v)
     return (!g_strcmp0(t, "object") && json_is_object(v)) ||
            (!g_strcmp0(t, "array") && json_is_array(v)) ||
            (!g_strcmp0(t, "integer") && json_is_integer(v)) ||
+           (!g_strcmp0(t, "number") && json_is_number(v)) ||
            (!g_strcmp0(t, "string") && json_is_string(v)) ||
            (!g_strcmp0(t, "boolean") && json_is_boolean(v)) ||
            (!g_strcmp0(t, "null") && json_is_null(v));
+}
+
+static gboolean matches_pattern(const char *pattern, const char *value)
+{
+    if (!pattern) return FALSE;
+    if (!value) return TRUE;
+    if (!strcmp(pattern, "\\S")) {
+        while (*value && go_space(g_utf8_get_char(value))) value = g_utf8_next_char(value);
+        return *value != 0;
+    }
+    if (!strcmp(pattern, "^\\S(?:[^\\r\\n\342\200\250\342\200\251]*\\S)?$")) {
+        if (!*value || go_space(g_utf8_get_char(value))) return FALSE;
+        gunichar last = 0;
+        for (const char *p = value; *p; p = g_utf8_next_char(p)) {
+            last = g_utf8_get_char(p);
+            if (last == '\r' || last == '\n' || last == 0x2028 || last == 0x2029)
+                return FALSE;
+        }
+        return !go_space(last);
+    }
+    /* Only fixed, compatible patterns from the checked-in memory and v4
+     * contract. Do not interpret an arbitrary regular expression. */
+    static const char *known[] = {
+        "^[0-9a-f]{64}$", "^[0-9]{6}$", "^wss://[^/#?]+", "^bunker://",
+        "^nostrpair://", "^nostrconnect://", "^https?://",
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(known); i++)
+        if (!strcmp(pattern, known[i]))
+            return g_regex_match_simple(pattern, value, G_REGEX_DOLLAR_ENDONLY, 0);
+    return FALSE;
 }
 
 /* Interpreter for the keywords in this one checked-in contract, not a general
@@ -106,11 +137,13 @@ static gboolean match(const json_t *defs, const json_t *s, const json_t *v, guin
                 const char *value = json_string_value(item);
                 if (!value || !g_hash_table_add(seen, (gpointer)value)) return FALSE;
             }
-        } else if (!strcmp(k, "minItems")) {
-            if (json_is_array(v) && json_array_size(v) < (size_t)json_integer_value(rule)) return FALSE;
+        } else if (!strcmp(k, "minItems") || !strcmp(k, "maxItems")) {
+            size_t n = json_array_size(v), bound = (size_t)json_integer_value(rule);
+            if (json_is_array(v) && ((!strcmp(k, "minItems") && n < bound) ||
+                                    (!strcmp(k, "maxItems") && n > bound))) return FALSE;
         } else if (!strcmp(k, "minimum") || !strcmp(k, "maximum")) {
             if (json_is_number(v)) {
-                json_int_t n = json_integer_value(v), bound = json_integer_value(rule);
+                double n = json_number_value(v), bound = json_number_value(rule);
                 if ((!strcmp(k, "minimum") && n < bound) ||
                     (!strcmp(k, "maximum") && n > bound)) return FALSE;
             }
@@ -122,23 +155,22 @@ static gboolean match(const json_t *defs, const json_t *s, const json_t *v, guin
                     return FALSE;
             }
         } else if (!strcmp(k, "pattern")) {
-            const char *pattern = json_string_value(rule), *p = json_string_value(v);
-            if (!g_strcmp0(pattern, "\\S")) {
-                if (p) {
-                    while (*p && go_space(g_utf8_get_char(p))) p = g_utf8_next_char(p);
-                    if (!*p) return FALSE;
-                }
-            } else if (!g_strcmp0(pattern, "^[0-9a-f]{64}$")) {
-                if (p && (strlen(p) != 64 || strspn(p, "0123456789abcdef") != 64)) return FALSE;
-            } else return FALSE;
+            if (!matches_pattern(json_string_value(rule), json_string_value(v))) return FALSE;
+        } else if (!strcmp(k, "format")) {
+            if (g_strcmp0(json_string_value(rule), "date-time")) return FALSE;
+            if (json_is_string(v)) {
+                g_autoptr(GDateTime) parsed = g_date_time_new_from_iso8601(json_string_value(v), NULL);
+                if (!parsed) return FALSE;
+            }
         } else if (!strcmp(k, "if")) {
-            if (match(defs, rule, v, depth + 1) &&
-                !match(defs, get(s, "then"), v, depth + 1)) return FALSE;
+            const char *chosen = match(defs, rule, v, depth + 1) ? "then" : "else";
+            const json_t *branch = get(s, chosen);
+            if (branch && !match(defs, branch, v, depth + 1)) return FALSE;
         } else if (!strcmp(k, "not")) {
             if (match(defs, rule, v, depth + 1)) return FALSE;
         } else if (!strcmp(k, "description")) {
             /* A schema annotation does not constrain the payload. */
-        } else if (strcmp(k, "then")) {
+        } else if (strcmp(k, "then") && strcmp(k, "else")) {
             return FALSE;
         }
     }
