@@ -66,6 +66,7 @@ import (
 	"metiq/internal/nostr/dvm"
 	"metiq/internal/nostr/nip38"
 	"metiq/internal/nostr/nip51"
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/refresolve"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/nostr/secure"
@@ -7345,7 +7346,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 	var memorySyncOwner nostr.PubKey
 	if residents := userProfileLedger.List(); len(residents) == 1 {
-		memorySyncOwner, _ = nostr.PubKeyFromHex(residents[0].ID)
+		memorySyncOwner, _ = nostrhex.PubKey(residents[0].ID)
 	}
 	memorySync := startDaemonMemorySync(ctx, memoryIndex, cfg, pk, memorySyncOwner, configState, memoryWorkspaceIDs)
 	defer memorySync.close()
