@@ -359,6 +359,7 @@ func (g *JSONGraph) jsonGraphStatus(ctx context.Context) (GraphStatus, error) {
 		return status, err
 	}
 	status.Curation = curation
+	status.Curation.Disabled = g.graphCurationDisabled()
 	d, err := s.graphDiagnostics(ctx)
 	status.MemoryGraphDiagnostics = d
 	return status, err

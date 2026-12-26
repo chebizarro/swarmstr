@@ -19,14 +19,16 @@ const curationProposalLimit = 20
 const curationDiagnosticsKey = "diagnostics"
 
 type GraphCurationDiagnostics struct {
-	Runs             int `json:"runs"`
-	TruncatedRuns    int `json:"truncated_runs"`
-	DroppedProposals int `json:"dropped_proposals"`
+	Disabled         bool `json:"disabled,omitempty"`
+	Runs             int  `json:"runs"`
+	TruncatedRuns    int  `json:"truncated_runs"`
+	DroppedProposals int  `json:"dropped_proposals"`
 }
 
 type curationSubject struct{ Partition, Subject string }
 
 type curationStore interface {
+	graphCurationDisabled() bool
 	curationWakeup() <-chan struct{}
 	// A nil pair drains one durable subject; an explicit pair does not consume queued work.
 	curate(context.Context, time.Time, []string) (ran bool, added int, err error)
@@ -34,7 +36,7 @@ type curationStore interface {
 
 func StartGraphCuration(ctx context.Context, store Store) func() {
 	s, ok := graphAuthority(store).(curationStore)
-	if !ok {
+	if !ok || s.graphCurationDisabled() {
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(ctx)

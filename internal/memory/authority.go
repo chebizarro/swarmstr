@@ -86,14 +86,14 @@ func OpenAuthorityStore(ctx context.Context, index *Index, name, path, graphPath
 		return compatibility(errors.New("backend cannot export complete legacy memory and guards"))
 	}
 	var exportErr error
-	graph, err := OpenJSONGraph(ctx, graphPath, JSONGraphLegacySources{
+	graph, err := openJSONGraph(ctx, graphPath, &JSONGraphLegacySources{
 		Index: index, Bindings: opts.LegacyWriteBindings,
 		export: func(ctx context.Context) (LegacyMemorySnapshot, error) {
 			var snapshot LegacyMemorySnapshot
 			snapshot, exportErr = export(ctx)
 			return snapshot, exportErr
 		},
-	})
+	}, opts.CurationDisabled)
 	if err != nil {
 		if exportErr != nil && ctx.Err() == nil && name != "memory" && name != "json-fts" && name != "local-vector" && name != "lancedb" {
 			return compatibility(err)
@@ -127,7 +127,7 @@ func OpenStandaloneGraph(ctx context.Context, name, path, graphPath, indexPath s
 		var j *JSONGraph
 		var err error
 		if writable {
-			j, err = openJSONGraph(ctx, graphPath, nil)
+			j, err = openJSONGraph(ctx, graphPath, nil, false)
 		} else {
 			j, err = OpenJSONGraphReadOnly(ctx, graphPath)
 		}

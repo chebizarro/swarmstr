@@ -1124,13 +1124,14 @@ These keys are under `extra.memory`. Configure them before starting the daemon; 
 | `graph_model_enabled` | `true` | Model enrichment requires a supported completion provider and a graph authority. Set `false` to disable this worker (not the legacy turn extractor or deterministic curation). |
 | `graph_model_calls_per_hour` | `24` | Per-daemon rolling limit, integer 1–120. Use `graph_model_enabled: false`, not zero, to turn enrichment off. |
 | `graph_prompt_recall` | `true` | Set `false` to omit the automatic graph lane. Explicit graph recall remains available where supported. |
+| `curation.enabled` | `true` | Set `false` to stop the daemon from queueing or running deterministic contradiction curation. Restart the daemon to apply a change. |
 | `teams` | Absent (deny all team membership) | Array of `{team_id, agents, operators}`. Use configured agent IDs and operator public keys. Omit or pass `[]` to deny team access; this does not enable cross-owner replication. |
 | `graph_sync.enabled` | `false` | Opt-in replication. Set `false` to disable it without erasing local memory. Pairing can turn it on. |
 | `graph_sync.relays` | Daemon's configured write relays, or saved memory relays for a named holder of a different agent key | Explicit replication override. Use `wss://` (plain `ws://` is loopback-only). `[]` disables replication without fallback. |
 | `graph_sync.key_holder` | Absent (daemon's own signer) | Optional secret-store name, not a key or URI. Connection or key-copy import installs a named holder. Use `memory.sync.disconnect` to remove the memory-only credential on this device; the default daemon signer is left alone. |
 | `graph_sync.pairing_relays` | Absent (fallback to replication relays) | Optional one to three distinct `wss://` ceremony relays. Omit to use fallback; an empty list is invalid. This does not choose replication relays. |
 
-Deterministic contradiction curation starts automatically on a supported graph authority. It queues reviewable same-partition proposals, uses no model, and has no independent configuration switch. Disabling enrichment or prompt recall does not disable curation.
+Deterministic contradiction curation starts automatically on a supported graph authority and uses no model. To turn it off, set `"curation": {"enabled": false}` under `extra.memory`. Existing proposals are unchanged and pending jobs are preserved. When re-enabled, the daemon resumes pending jobs; it does not backfill new jobs for changes made while disabled. `doctor.memory.status` reports `graph.curation.disabled: true`. The switch is independent of model enrichment and prompt recall.
 
 ### Memory graph sync over a bunker signer
 

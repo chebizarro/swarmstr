@@ -85,6 +85,7 @@ func (b *SQLiteBackend) GraphStatus(ctx context.Context) (GraphStatus, error) {
 		return status, err
 	}
 	status.Curation, err = sqliteCurationDiagnostics(ctx, b.db)
+	status.Curation.Disabled = b.graphCurationDisabled()
 	if err != nil {
 		return status, err
 	}

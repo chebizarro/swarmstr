@@ -82,9 +82,14 @@ func sameCurationTime(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
+func (g *JSONGraph) graphCurationDisabled() bool { return g.curationDisabled }
+
 func (g *JSONGraph) curationWakeup() <-chan struct{} { return g.curationWake.Events() }
 
 func (g *JSONGraph) curate(ctx context.Context, now time.Time, pair []string) (bool, int, error) {
+	if g.graphCurationDisabled() {
+		return false, 0, nil
+	}
 	g.writer.Lock()
 	defer g.writer.Unlock()
 	if err := ctx.Err(); err != nil {

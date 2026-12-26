@@ -13,7 +13,7 @@ import (
 // be queued on relabel or retirement. Triggers coalesce within the transaction
 // and across commits until the worker consumes the subject. The job rescans
 // admitted heads, not the triggering record; it must also run after erasure.
-func installCurationTriggers(ctx context.Context, tx *sql.Tx) error {
+func configureCurationTriggers(ctx context.Context, tx *sql.Tx, disabled bool) error {
 	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS memory_records_curation_subject ON memory_records(partition_key,subject,id)`); err != nil {
 		return err
 	}
@@ -34,12 +34,20 @@ func installCurationTriggers(ctx context.Context, tx *sql.Tx) error {
 		{"lineage_update", `AFTER UPDATE OF head_record_id,retired_at ON memory_lineages WHEN OLD.head_record_id IS NOT NEW.head_record_id OR OLD.retired_at IS NOT NEW.retired_at`, "r.id IN (OLD.head_record_id,NEW.head_record_id)"},
 		{"lineage_delete", "BEFORE DELETE ON memory_lineages", "r.id=OLD.head_record_id"},
 	} {
-		if _, err := tx.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS mg52_`+t.name+` `+t.event+` BEGIN `+enqueue+t.where+coalesce+` END`); err != nil {
+		statement := `CREATE TRIGGER IF NOT EXISTS mg52_` + t.name + ` ` + t.event + ` BEGIN ` + enqueue + t.where + coalesce + ` END`
+		if disabled {
+			// Existing authorities already have the enqueue triggers. Leave
+			// their durable work rows alone while disabling the producers.
+			statement = `DROP TRIGGER IF EXISTS mg52_` + t.name
+		}
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+func (b *SQLiteBackend) graphCurationDisabled() bool { return b.recovery.CurationDisabled }
 
 func (b *SQLiteBackend) curationWakeup() <-chan struct{} {
 	b.maintenanceWakeup.channel()
@@ -61,6 +69,9 @@ func sqliteCurationDiagnostics(ctx context.Context, q interface {
 }
 
 func (b *SQLiteBackend) curate(ctx context.Context, now time.Time, pair []string) (bool, int, error) {
+	if b.graphCurationDisabled() {
+		return false, 0, nil
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	tx, err := b.db.BeginTx(ctx, nil)

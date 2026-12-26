@@ -27,6 +27,7 @@ const (
 // weekly backups are retained next to the SQLite database under
 // .metiq/memory-backups when the database lives in .metiq.
 type SQLiteRecoveryOptions struct {
+	CurationDisabled       bool // Apply before migrations or recovery can write records.
 	BackupEnabled          bool
 	BackupEnabledSet       bool
 	BackupRetentionWeeks   int
