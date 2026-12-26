@@ -678,6 +678,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	if kErr != nil {
 		fatalf("resolve signer: %v", kErr)
 	}
+	if closeSigner, ok := kr.(interface{ Close() }); ok {
+		defer closeSigner.Close()
+	}
 	controlKeyer = kr
 	// Derive pubkey from the signer for identity tools and runtime wiring.
 	pkCtx, pkCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -7351,7 +7354,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	if residents := userProfileLedger.List(); len(residents) == 1 {
 		memorySyncOwner, _ = nostrhex.PubKey(residents[0].ID)
 	}
-	memorySync := startDaemonMemorySync(ctx, memoryIndex, cfg, pk, memorySyncOwner, configState, memoryWorkspaceIDs)
+	memorySync := startDaemonMemorySync(ctx, memoryIndex, cfg, kr, pk, memorySyncOwner, configState, memoryWorkspaceIDs)
 	defer memorySync.close()
 	memorySync.mu.RLock()
 	memorySyncAdvertised := memorySync.worker != nil

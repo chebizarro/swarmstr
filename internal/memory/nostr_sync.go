@@ -51,10 +51,11 @@ type MemorySyncCodec struct {
 	Workspaces           *WorkspaceIdentities
 	ConfiguredWorkspaces []workspace.ConfiguredMemoryWorkspace
 	// LocalAgentID is selected by daemon configuration for Space.Agent.
-	LocalAgentID string
-	canDerive    atomic.Bool
-	oversize     atomic.Bool
-	signLog      sync.Mutex
+	LocalAgentID    string
+	RemoteKeyHolder bool
+	canDerive       atomic.Bool
+	oversize        atomic.Bool
+	signLog         sync.Mutex
 }
 
 func (c *MemorySyncCodec) Filters(live bool) []nostr.Filter {
@@ -290,6 +291,13 @@ func (c *MemorySyncCodec) ResolveObject(ctx context.Context, kind, id string) (S
 	return c.Objects.MapSyncObject(ctx, SyncObjectRequest{Space: c.Space, Kind: kind, ObjectID: id})
 }
 
+func fitsSignerDecrypt(cipher string) bool {
+	// NIP-44 uses standard base64, so its ciphertext needs no JSON escapes.
+	// Account for the request ID, peer and method envelope independently.
+	const overhead = len(`{"id":"","method":"nip44_decrypt","params":["",""]}`) + 32 + 64
+	return len(cipher) <= nipae.MaxPlaintextBytes-overhead
+}
+
 // Decrypt responses quote the entire JSON string a second time. Reserve room
 // for the request ID as well as the response wrapper; enforce on both sides.
 func syncPlaintextLimit(plain []byte) error {
@@ -311,7 +319,7 @@ func syncPlaintextLimit(plain []byte) error {
 	if err != nil {
 		return err
 	}
-	if max(len(plain), len(wrapped), len(request)) > nipae.MaxPlaintextBytes {
+	if max(len(wrapped), len(request)) > nipae.MaxPlaintextBytes {
 		return nipae.ErrPlaintextTooLarge
 	}
 	return nil
@@ -355,6 +363,13 @@ func (c *MemorySyncCodec) sign(ctx context.Context, ev nostr.Event, plain []byte
 	}
 	if err := syncPlaintextLimit(plain); err != nil {
 		return nostr.Event{}, err
+	}
+	// New publications must fit remote readers and signers. Do not apply
+	// this tighter cap when decoding history authored before the limit.
+	// The next NIP-44 padding bucket (48 KiB) already exceeds the NIP-46
+	// limit when base64-encoded, even without the enclosing event.
+	if len(plain) > 40<<10 {
+		return nostr.Event{}, nipae.ErrPlaintextTooLarge
 	}
 	cipher, err := c.Keys.Encrypt(ctx, c.Space.Owner, string(plain))
 	if err != nil {
@@ -500,18 +515,26 @@ func (c *MemorySyncCodec) decrypt(ctx context.Context, cipher string) (string, e
 	return plain, syncPlaintextLimit([]byte(plain))
 }
 
-func (c *MemorySyncCodec) DecodeHead(ctx context.Context, e nostr.Event, now time.Time) (SyncHead, error) {
-	var h SyncHead
+func (c *MemorySyncCodec) validateSyncHead(v nipae.Validator, e nostr.Event, now time.Time) (nipae.Address, error) {
 	if !c.Space.valid() {
-		return h, ErrSyncIneligible
+		return nipae.Address{}, ErrSyncIneligible
 	}
-	v := nipae.Validator{Agent: c.Space.Agent, Owner: c.Space.Owner, Decrypt: c.decrypt, Derive: c.verifyAddress}
 	a, err := v.ValidateEnvelope(e, now)
 	if err != nil {
-		return h, err
+		return a, err
 	}
 	if !exactSyncTags(e.Tags, syncHeadTags(a.D, c.Space.Owner)) {
-		return h, errors.New("invalid memory head tags")
+		return a, errors.New("invalid memory head tags")
+	}
+	return a, nil
+}
+
+func (c *MemorySyncCodec) DecodeHead(ctx context.Context, e nostr.Event, now time.Time) (SyncHead, error) {
+	var h SyncHead
+	v := nipae.Validator{Agent: c.Space.Agent, Owner: c.Space.Owner, Decrypt: c.decrypt, Derive: c.verifyAddress}
+	a, err := c.validateSyncHead(v, e, now)
+	if err != nil {
+		return h, err
 	}
 	candidate, err := v.Validate(ctx, e, now)
 	if err != nil {

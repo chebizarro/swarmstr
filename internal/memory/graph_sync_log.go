@@ -466,10 +466,14 @@ type SyncLog struct {
 	Body      syncLogBody
 }
 
+func (c *MemorySyncCodec) validSyncLogEnvelope(e nostr.Event, now time.Time) bool {
+	return c.Space.valid() && e.Kind == cascadia.NIP78_APP_DATA_REGULAR && e.PubKey == c.Space.Agent &&
+		e.CreatedAt >= 0 && int64(e.CreatedAt) <= now.Add(10*time.Minute).Unix() && exactSyncTags(e.Tags, syncLogTags(c.Space.Owner)) && e.CheckID() && e.VerifySignature()
+}
+
 func (c *MemorySyncCodec) DecodeLog(ctx context.Context, e nostr.Event, now time.Time) (SyncLog, error) {
 	var result SyncLog
-	if !c.Space.valid() || e.Kind != cascadia.NIP78_APP_DATA_REGULAR || e.PubKey != c.Space.Agent ||
-		e.CreatedAt < 0 || int64(e.CreatedAt) > now.Add(10*time.Minute).Unix() || !exactSyncTags(e.Tags, syncLogTags(c.Space.Owner)) || !e.CheckID() || !e.VerifySignature() {
+	if !c.validSyncLogEnvelope(e, now) {
 		return result, errors.New("invalid memory log event envelope")
 	}
 	plain, err := c.decrypt(ctx, e.Content)

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"metiq/internal/nostr/nipae"
 	"metiq/internal/nostr/nostrhex"
 
 	nostr "fiatjaf.com/nostr"
@@ -62,10 +63,13 @@ type Client struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	subCancel       context.CancelFunc
+	subReady        <-chan struct{}
+	subDone         <-chan struct{}
 	pending         map[string]chan Response
 	seen            map[nostr.ID]struct{}
 	seenOrder       []nostr.ID
 	now             func() time.Time
+	recovery        *RequestRecovery
 }
 
 var _ nostr.Keyer = (*Client)(nil)
@@ -219,23 +223,49 @@ func (c *Client) replaceSubscription(relays []string) error {
 	filter := nostr.Filter{Kinds: []nostr.Kind{Kind}, Authors: []nostr.PubKey{c.remoteSigner}, Tags: nostr.TagMap{"p": []string{c.clientPub.Hex()}}, Since: nostr.Now()}
 	sub := c.transport.Subscribe(subCtx, relays, filter)
 	oldCancel := c.subCancel
+	ready := make(chan struct{})
+	if sub.Ready == nil {
+		close(ready)
+	}
+	done := make(chan struct{})
+	c.subReady, c.subDone = ready, done
 	c.subCancel = subCancel
 	c.relays = append([]string(nil), relays...)
 	c.mu.Unlock()
-	go c.consume(subCtx, sub)
+	go func() { defer close(done); c.consume(subCtx, sub, ready) }()
 	if oldCancel != nil {
 		oldCancel()
 	}
 	return nil
 }
 
-func (c *Client) consume(ctx context.Context, sub Subscription) {
+func (c *Client) consume(ctx context.Context, sub Subscription, ready chan struct{}) {
+	readyClosed := sub.Ready == nil
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case _, ok := <-sub.Ready:
+			if !ok {
+				sub.Ready = nil
+				continue
+			}
+			if !readyClosed {
+				close(ready)
+				readyClosed = true
+			}
+			c.mu.RLock()
+			r := c.recovery
+			c.mu.RUnlock()
+			if r != nil && ctx.Err() == nil {
+				r.reconnected()
+			}
 		case err, ok := <-sub.Closed:
-			if ok && err != nil {
+			if !ok {
+				sub.Closed = nil
+				continue
+			}
+			if err != nil {
 				log.Printf("NIP-46 reply subscription closed: %v", err)
 				if c.onClosed != nil {
 					c.onClosed(err)
@@ -384,13 +414,21 @@ func (c *Client) rpcOnce(ctx context.Context, method string, params []string) (s
 	if err != nil {
 		return "", err
 	}
-	content, err := nip44.Encrypt(payload, c.conversationKey)
-	if err != nil {
-		return "", fmt.Errorf("encrypt NIP-46 request: %w", err)
+	if len(payload) > MaxRequestBytes {
+		return "", nipae.ErrPlaintextTooLarge
 	}
-	event := nostr.Event{Kind: Kind, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", c.remoteSigner.Hex()}}, Content: content}
-	if err := event.Sign(c.clientKey); err != nil {
-		return "", fmt.Errorf("sign NIP-46 request: %w", err)
+	r, _ := ctx.Value(requestRecoveryKey{}).(*RequestRecovery)
+	c.mu.RLock()
+	gate := c.recovery
+	c.mu.RUnlock()
+	if r != nil && r != gate {
+		return "", errors.New("NIP-46 retry belongs to a different session")
+	}
+	if r != nil {
+		if err := r.acquire(ctx, c.ctx); err != nil {
+			return "", err
+		}
+		defer r.release()
 	}
 	responses := make(chan Response, 1)
 	c.mu.Lock()
@@ -399,25 +437,71 @@ func (c *Client) rpcOnce(ctx context.Context, method string, params []string) (s
 		return "", c.ctx.Err()
 	}
 	c.pending[id] = responses
-	relays := append([]string(nil), c.relays...)
+	clientKey, ready, done := c.clientKey, c.subReady, c.subDone
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
-	if err := c.transport.Publish(ctx, relays, event); err != nil {
-		log.Printf("NIP-46 %s request %s not published: %v", method, id, err)
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(c.ctx, cancel)
+	defer func() { stop(); cancel() }()
+	if r == nil {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-done:
+			return "", errors.New("NIP-46 response subscription ended")
+		case <-ready:
+		}
+	}
+	publish := func() error {
+		if r != nil {
+			c.mu.RLock()
+			ready, done := c.subReady, c.subDone
+			c.mu.RUnlock()
+			select {
+			case <-done:
+				if err := c.replaceSubscription(c.Relays()); err != nil {
+					return err
+				}
+				return errors.New("NIP-46 response subscription reopening")
+			default:
+			}
+			select {
+			case <-ready:
+			default:
+				return errors.New("NIP-46 response subscription not ready")
+			}
+		}
+		content, err := nip44.Encrypt(payload, c.conversationKey)
+		if err != nil {
+			return fmt.Errorf("encrypt NIP-46 request: %w", err)
+		}
+		event := nostr.Event{Kind: Kind, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", c.remoteSigner.Hex()}}, Content: content}
+		if err := event.Sign(clientKey); err != nil {
+			return fmt.Errorf("sign NIP-46 request: %w", err)
+		}
+		return c.transport.Publish(ctx, c.Relays(), event)
+	}
+	var response Response
+	if r != nil {
+		response, err = r.wait(ctx, publish, responses)
+	} else if err = publish(); err == nil {
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case response = <-responses:
+			if gate != nil {
+				gate.received()
+				gate.Resend()
+			}
+		}
+	}
+	if err != nil {
 		return "", err
 	}
-	log.Printf("NIP-46 %s request %s published in event %s to %v; waiting for the signer", method, id, event.ID.Hex(), relays)
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-c.ctx.Done():
-		return "", c.ctx.Err()
-	case response := <-responses:
-		if response.Error != "" {
-			return "", &RPCError{Method: method, Message: response.Error}
-		}
-		return response.Result, nil
+	if response.Error != "" {
+		return "", &RPCError{Method: method, Message: response.Error}
 	}
+	return response.Result, nil
 }
 
 func (c *Client) Ping(ctx context.Context) error {
@@ -512,6 +596,26 @@ func (c *Client) Encrypt(ctx context.Context, plaintext string, recipient nostr.
 func (c *Client) Decrypt(ctx context.Context, ciphertext string, sender nostr.PubKey) (string, error) {
 	return c.RPC(ctx, MethodNIP44Decrypt, []string{sender.Hex(), ciphertext})
 }
+
+// DeriveMemoryAddress requests the NIP-CAS-0012 address, never the key used to derive it.
+func (c *Client) DeriveMemoryAddress(ctx context.Context, owner nostr.PubKey, slug string) (string, error) {
+	if owner == nostr.ZeroPK || !nipae.ValidSlug(slug) {
+		return "", errors.New("invalid NIP-46 memory derivation input")
+	}
+	address, err := c.RPC(ctx, MethodNIP44Derive, []string{owner.Hex(), MemoryDeriveLabel, slug})
+	if err != nil {
+		var refusal *RPCError
+		if errors.As(err, &refusal) && refusal.Method == MethodNIP44Derive && refusal.Message == "unsupported NIP-46 method" {
+			return "", nipae.ErrDerivationUnavailable
+		}
+		return "", err
+	}
+	if raw, err := hex.DecodeString(address); err != nil || len(raw) != 32 || hex.EncodeToString(raw) != address {
+		return "", errors.New("invalid NIP-46 memory derivation result")
+	}
+	return address, nil
+}
+
 func (c *Client) EncryptNIP04(ctx context.Context, plaintext string, recipient nostr.PubKey) (string, error) {
 	return c.RPC(ctx, MethodNIP04Encrypt, []string{recipient.Hex(), plaintext})
 }
@@ -565,6 +669,9 @@ func (c *Client) Logout(ctx context.Context) error {
 }
 
 func (c *Client) Close() {
+	if c.cancel != nil {
+		c.cancel()
+	}
 	c.mu.Lock()
 	if c.subCancel != nil {
 		c.subCancel()
@@ -572,8 +679,8 @@ func (c *Client) Close() {
 	}
 	c.clientKey = nostr.SecretKey{}
 	c.mu.Unlock()
-	if c.cancel != nil {
-		c.cancel()
+	if t, ok := c.transport.(*PoolTransport); ok && t.owned {
+		t.Pool.Close("NIP-46 client closed")
 	}
 }
 

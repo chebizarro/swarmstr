@@ -38,7 +38,7 @@ func EnableGraphSyncPublishing(ctx context.Context, store Store, codec *MemorySy
 	switch a := replica.(type) {
 	case *SQLiteBackend:
 		a.mu.Lock()
-		if err := p.flushSQLiteRevocations(ctx, a); err != nil {
+		if err := p.initialSQLite(ctx, a); err != nil {
 			a.mu.Unlock()
 			return nil, nil, err
 		}
@@ -53,7 +53,7 @@ func EnableGraphSyncPublishing(ctx context.Context, store Store, codec *MemorySy
 		}, nil
 	case *JSONGraph:
 		a.writer.Lock()
-		if err := p.flushJSONRevocations(ctx, a); err != nil {
+		if err := p.initialJSON(ctx, a); err != nil {
 			a.writer.Unlock()
 			return nil, nil, err
 		}
@@ -130,7 +130,9 @@ func (d syncDraft) rememberSyncPublication(ctx context.Context, p syncPublicatio
 
 func (p *syncPublishing) codecFor(s *jsonGraphSnapshot) *MemorySyncCodec {
 	c := p.codec
-	return &MemorySyncCodec{Space: c.Space, Keys: c.Keys, Objects: syncDraft{s}, Workspaces: c.Workspaces, ConfiguredWorkspaces: c.ConfiguredWorkspaces, LocalAgentID: c.LocalAgentID}
+	draft := &MemorySyncCodec{Space: c.Space, Keys: c.Keys, Objects: syncDraft{s}, Workspaces: c.Workspaces, ConfiguredWorkspaces: c.ConfiguredWorkspaces, LocalAgentID: c.LocalAgentID}
+	draft.canDerive.Store(c.RemoteKeyHolder || c.canDerive.Load())
+	return draft
 }
 
 func (d syncDraft) putEvent(ctx context.Context, c *MemorySyncCodec, e nostr.Event, now time.Time) (bool, error) {
@@ -180,7 +182,7 @@ func (d syncDraft) priorHead(ctx context.Context, c *MemorySyncCodec, localID st
 	var best *nostr.Event
 	for _, item := range d.s.SyncEvents {
 		e := item.Event
-		if item.Space != c.Space.key() || e == nil || e.Kind != cascadia.NIPAE_AGENT_ENGRAM || !exactSyncTags(e.Tags, syncHeadTags(m.Address, c.Space.Owner)) {
+		if item.Space != c.Space.key() || e == nil || (item.State != "applied" && item.State != "replaced") || e.Kind != cascadia.NIPAE_AGENT_ENGRAM || !exactSyncTags(e.Tags, syncHeadTags(m.Address, c.Space.Owner)) {
 			continue
 		}
 		if best == nil || (SyncEventOrder{e.CreatedAt, e.ID}).laterThan(SyncEventOrder{best.CreatedAt, best.ID}) {
@@ -206,6 +208,27 @@ func syncDurableRecord(r MemoryRecord) bool {
 	return isDurableMemory(r)
 }
 
+func (p *syncPublishing) initialSQLite(ctx context.Context, a *SQLiteBackend) error {
+	if p.codec.RemoteKeyHolder {
+		return nil
+	}
+	return p.flushSQLiteRevocations(ctx, a)
+}
+
+func (p *syncPublishing) initialJSON(ctx context.Context, a *JSONGraph) error {
+	if p.codec.RemoteKeyHolder {
+		return nil
+	}
+	return p.flushJSONRevocations(ctx, a)
+}
+
+func (p *syncPublishing) commitWork(ctx context.Context, s *jsonGraphSnapshot, receipt GraphReceipt, actor GraphActor, forget syncForget) (bool, error) {
+	if p.codec.RemoteKeyHolder {
+		return p.stageSigner(ctx, s, receipt, actor, forget)
+	}
+	return p.produce(ctx, s, receipt, actor, forget)
+}
+
 func (p *syncPublishing) produce(ctx context.Context, s *jsonGraphSnapshot, receipt GraphReceipt, actor GraphActor, forget syncForget) (bool, error) {
 	d := syncDraft{s}
 	c := p.codecFor(s)
@@ -228,10 +251,32 @@ func (p *syncPublishing) produce(ctx context.Context, s *jsonGraphSnapshot, rece
 			heads[change.ID] = true
 		case "record":
 			in := syncRecordIn(s, change.ID, actor)
-			if in.Record.ID == "" || in.Lineage.HeadRecordID != in.Record.ID {
+			if in.Record.ID == "" {
 				continue
 			}
-
+			if in.Lineage.HeadRecordID != in.Record.ID {
+				if p.codec.RemoteKeyHolder {
+					opID := syncVersionOperationID(d, c, in.Record.ID)
+					_, exists, err := d.lookupSyncObject(ctx, SyncObjectRequest{Space: c.Space, Kind: "operation", LocalID: opID})
+					if err != nil {
+						return false, err
+					}
+					if !exists {
+						event, err := c.BuildVersionLog(ctx, SyncLogInput{ID: opID, CreatedAt: now}, in, now)
+						if !p.skipOversize(err) && !errors.Is(err, ErrSyncIneligible) {
+							if err != nil {
+								return false, err
+							}
+							more, err := d.putEvent(ctx, c, event, now)
+							if err != nil {
+								return false, err
+							}
+							changed = changed || more
+						}
+					}
+				}
+				continue
+			}
 			heads[in.Lineage.ID] = true
 		}
 	}
@@ -338,6 +383,9 @@ func sqliteSyncPublishSnapshot(ctx context.Context, b *SQLiteBackend, tx *sql.Tx
 }
 
 func writeSyncPublicationDraft(ctx context.Context, tx *sql.Tx, space MemorySpace, old, next *jsonGraphSnapshot) error {
+	if err := writeSQLiteSignerWork(ctx, tx, old.SyncSignerWork, next.SyncSignerWork); err != nil {
+		return err
+	}
 	if err := writeSQLiteSyncLedger(ctx, tx, newSyncReplica(space, old), newSyncReplica(space, next)); err != nil {
 		return err
 	}
@@ -371,31 +419,32 @@ func (p *syncPublishing) sqliteCommit(e *sqliteGraphExecutor) (bool, error) {
 		return false, err
 	}
 	next := s.copy()
-	changed, err := p.produce(e.ctx, next, e.receipt, e.actor, e.syncForget)
+	changed, err := p.commitWork(e.ctx, next, e.receipt, e.actor, e.syncForget)
 	if err != nil || !changed {
 		return changed, err
 	}
 	return true, writeSyncPublicationDraft(e.ctx, e.tx, space, s, next)
 }
 
-// RefreshSyncCore signs and commits the configured core, preserving the last
-// signed event for stable retries and addressable replacement ordering.
+func (p *syncPublishing) refreshCore(ctx context.Context, s *jsonGraphSnapshot, agent state.AgentConfig) (bool, error) {
+	d := syncDraft{s}
+	local := p.codecFor(s)
+	now := time.Now()
+	prior, err := d.priorHead(ctx, local, nipae.CoreSlug)
+	if err != nil {
+		return false, err
+	}
+	ev, err := local.RefreshCore(ctx, agent, now, prior)
+	if err != nil || ev == nil {
+		return false, err
+	}
+	return d.putEvent(ctx, local, *ev, now)
+}
+
+// RefreshSyncCore signs and commits the configured core.
 func (c *MemorySyncCodec) RefreshSyncCore(ctx context.Context, agent state.AgentConfig) error {
 	p := syncPublishing{codec: c}
-	refresh := func(s *jsonGraphSnapshot) (bool, error) {
-		d := syncDraft{s}
-		local := p.codecFor(s)
-		now := time.Now()
-		prior, err := d.priorHead(ctx, local, nipae.CoreSlug)
-		if err != nil {
-			return false, err
-		}
-		ev, err := local.RefreshCore(ctx, agent, now, prior)
-		if err != nil || ev == nil {
-			return false, err
-		}
-		return d.putEvent(ctx, local, *ev, now)
-	}
+	refresh := func(s *jsonGraphSnapshot) (bool, error) { return p.refreshCore(ctx, s, agent) }
 	switch a := c.Objects.(type) {
 	case *SQLiteBackend:
 		a.mu.Lock()
@@ -469,8 +518,19 @@ func (c *MemorySyncCodec) CanRepublishSyncEvent(ctx context.Context, e nostr.Eve
 		}
 		switch e.Kind {
 		case cascadia.NIPAE_AGENT_ENGRAM:
-			h, err := c.DecodeHead(ctx, e, now)
-			if err != nil || !h.Verified {
+			var h SyncHead
+			if c.RemoteKeyHolder {
+				if o := r.ops[e.ID.Hex()]; o.Head != nil && o.State == "applied" {
+					h = *o.Head
+				}
+			} else {
+				var err error
+				h, err = c.DecodeHead(ctx, e, now)
+				if err != nil {
+					return nil
+				}
+			}
+			if !h.Verified {
 				return nil
 			}
 			if h.Slug == nipae.CoreSlug {
@@ -487,8 +547,20 @@ func (c *MemorySyncCodec) CanRepublishSyncEvent(ctx context.Context, e nostr.Eve
 				ok = r.events[e.ID.Hex()].Event != nil && r.events[target].Kind == cascadia.NIP78_APP_DATA_REGULAR && r.events[target].Event == nil
 			}
 		case cascadia.NIP78_APP_DATA_REGULAR:
-			l, err := c.DecodeLog(ctx, e, now)
-			if err != nil {
+			var l SyncLog
+			var err error
+			if c.RemoteKeyHolder {
+				for _, o := range r.ops {
+					if o.Order.ID == e.ID && o.State == "applied" {
+						l.Operation = o.Op
+						l.Body, err = decodeSyncLogBody(o.Op.Kind, o.Op.Body)
+						break
+					}
+				}
+			} else {
+				l, err = c.DecodeLog(ctx, e, now)
+			}
+			if err != nil || l.Body == nil {
 				return nil
 			}
 			switch b := l.Body.(type) {

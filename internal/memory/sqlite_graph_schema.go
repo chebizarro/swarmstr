@@ -139,6 +139,10 @@ CREATE TABLE IF NOT EXISTS memory_graph_sync_objects (
 ) STRICT;
 DROP INDEX IF EXISTS memory_graph_sync_objects_local;
 CREATE UNIQUE INDEX IF NOT EXISTS memory_graph_sync_objects_active_local ON memory_graph_sync_objects(space,kind,local_id) WHERE local_id IS NOT NULL AND revoked=0;
+CREATE TABLE IF NOT EXISTS memory_graph_sync_signer (
+ space TEXT NOT NULL, id TEXT NOT NULL, queued_at INTEGER NOT NULL, work_json TEXT NOT NULL CHECK(json_valid(work_json)),
+ PRIMARY KEY(space,id)
+) STRICT;
 CREATE TABLE IF NOT EXISTS memory_graph_sync_publications (
  space TEXT NOT NULL, operation_id TEXT NOT NULL, digest TEXT NOT NULL,
  event_json TEXT NOT NULL CHECK(json_valid(event_json) AND json_type(event_json)='object'),

@@ -3,6 +3,7 @@ package contract_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
@@ -49,4 +50,7 @@ func TestMemorySyncSchemaAndPolicy(t *testing.T) {
 	}
 	accepts(t, loadSchema(t, "MemorySyncRetryResult"), map[string]int{"relays": 1})
 	accepts(t, loadSchema(t, "MemorySyncStatusResult"), methods.MemorySyncStatus{Enabled: true, KeyHolder: "local", CanDerive: true, Relays: []methods.MemorySyncRelayStatus{{URL: "ws://localhost:6000", Connected: true, Authenticated: true, Incomplete: true}}})
+	now, reachable := time.Now().UTC(), false
+	next := now.Add(time.Minute)
+	accepts(t, loadSchema(t, "MemorySyncStatusResult"), methods.MemorySyncStatus{Enabled: true, KeyHolder: "remote", SignerReachable: &reachable, SignerLastReply: &now, SignerNextResend: &next, Signer: 2, Unverified: 1, Sealed: 1, Reason: "signer_unreachable", Relays: []methods.MemorySyncRelayStatus{}})
 }
