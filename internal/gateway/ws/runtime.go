@@ -116,6 +116,8 @@ type RuntimeOptions struct {
 	StartupReady func() bool
 	// ChatHistoryDelta declares cursor support in the installed chat.history handler.
 	ChatHistoryDelta bool
+	// MemoryHistory declares an initialized authority for history at startup.
+	MemoryHistory bool
 	// StaticHandler, when non-nil, is mounted at "/" in the same HTTP server
 	// as the WebSocket endpoint.  It is called only when the request path
 	// does not match Path (the WS path).
@@ -779,6 +781,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			Events:            append([]string{}, r.opts.Events...),
 			MethodDescriptors: r.listMethodDescriptors(),
 			ChatHistoryDelta:  r.opts.ChatHistoryDelta && r.isMethodAllowed("chat.history"),
+			MemoryHistory:     r.opts.MemoryHistory && r.isMethodAllowed(methods.MethodMemoryGet),
 		},
 		Snapshot: r.snapshot(),
 		Auth: &protocol.HelloAuth{
@@ -887,6 +890,12 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			reqCtx = context.WithValue(reqCtx, nodeArtifactKey{}, binary)
 		}
 		method := strings.TrimSpace(reqFrame.Method)
+		switch method {
+		case methods.MethodMemoryGet, methods.MethodMemoryList, methods.MethodMemoryPut:
+			id, _ := json.Marshal(reqFrame.ID)
+			const envelope = `{"id":,"ok":true,"payload":,"type":"res"}`
+			reqCtx = context.WithValue(reqCtx, responsePayloadBudgetKey{}, int(r.opts.MaxPayloadSize)-len(envelope)-len(id))
+		}
 		var pending chan struct{}
 		busy := "an observation is already pending"
 		switch {
@@ -1129,12 +1138,30 @@ type ControlPrincipal struct {
 	SharedTokenAuthenticated bool   `json:"-"`
 }
 
+// MemoryHistoryEnabled checks the startup capability on a live socket. Direct
+// handler callers still have to pass the handler's authority and access checks.
+func MemoryHistoryEnabled(ctx context.Context) bool {
+	r, _ := ctx.Value(nodeRuntimeKey{}).(*Runtime)
+	return r == nil || r.opts.MemoryHistory
+}
+
 // PayloadLimitFromContext reports the request's runtime frame budget.
 func PayloadLimitFromContext(ctx context.Context) int {
 	if r, _ := ctx.Value(nodeRuntimeKey{}).(*Runtime); r != nil {
 		return int(r.opts.MaxPayloadSize)
 	}
 	return 1 << 20
+}
+
+type responsePayloadBudgetKey struct{}
+
+// ResponsePayloadBudget excludes the encoded response envelope and request ID
+// for handlers that paginate their response to the negotiated frame budget.
+func ResponsePayloadBudget(ctx context.Context) int {
+	if n, ok := ctx.Value(responsePayloadBudgetKey{}).(int); ok {
+		return n
+	}
+	return PayloadLimitFromContext(ctx) - 128
 }
 
 type controlPrincipalContextKey struct{}

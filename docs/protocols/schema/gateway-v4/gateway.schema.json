@@ -14,6 +14,48 @@
     }
   ],
   "$defs": {
+    "MemoryGetReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "providerId": {"type": "string", "pattern": "\\S"},
+        "id": {"type": "string", "pattern": "\\S"},
+        "revision": {"type": "string", "pattern": "\\S"},
+        "fragment": {"type": "string", "pattern": "\\S"}
+      },
+      "required": ["providerId", "id"]
+    },
+    "MemoryGetParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {"type": "string", "pattern": "\\S"},
+        "reference": {"$ref": "#/$defs/MemoryGetReference"},
+        "from": {"type": "integer", "minimum": 1},
+        "lines": {"type": "integer", "minimum": 1},
+        "history": {"type": "boolean"}
+      },
+      "required": ["reference"]
+    },
+    "MemoryGetResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {"const": 2},
+        "agentId": {"type": "string", "pattern": "\\S"},
+        "providerId": {"const": "metiq"},
+        "status": {"enum": ["ok", "not_found"]},
+        "reference": {"$ref": "#/$defs/MemoryEditorReference"},
+        "text": {"type": "string"},
+        "from": {"type": "integer", "minimum": 1},
+        "lines": {"type": "integer", "minimum": 0},
+        "truncated": {"type": "boolean"},
+        "nextFrom": {"type": "integer", "minimum": 1}
+      },
+      "required": ["version", "agentId", "providerId", "status"],
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {"required": ["reference", "text", "from", "lines"]}
+    },
     "MemoryListParams": {
       "type": "object",
       "additionalProperties": false,
@@ -61,6 +103,7 @@
             "pattern": "\\S"
           }
         },
+        "order": {"enum": ["lineage", "recent"]},
         "limit": {
           "type": "integer",
           "minimum": 1,
@@ -259,12 +302,36 @@
         "records"
       ]
     },
+    "MemoryRecordDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "\\S"},
+        "lineageId": {"type": "string", "pattern": "\\S"},
+        "type": {"enum": ["preference", "decision", "constraint", "fact", "episode", "tool_lesson", "summary", "artifact_ref", "feedback", "reference"]},
+        "scope": {"enum": ["user", "project", "local", "session", "agent", "team"]},
+        "subject": {"type": "string"},
+        "summary": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "updatedAt": {"type": "string", "format": "date-time"},
+        "reference": {"$ref": "#/$defs/MemoryEditorReference"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "pinned": {"type": "boolean"},
+        "durable": {"type": "boolean"},
+        "validFrom": {"type": "string", "format": "date-time"},
+        "validUntil": {"type": "string", "format": "date-time"},
+        "origin": {"type": "string"},
+        "sourceKind": {"type": "string"},
+        "tainted": {"type": "boolean"}
+      },
+      "required": ["id", "lineageId", "type", "scope", "subject", "summary", "tags", "updatedAt", "reference", "confidence", "pinned", "durable", "origin", "sourceKind", "tainted"]
+    },
     "MemoryPutResult": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "record": {
-          "$ref": "#/$defs/MemoryRecordSummary"
+          "$ref": "#/$defs/MemoryRecordDetail"
         },
         "previousId": {
           "type": "string",
@@ -274,6 +341,21 @@
       },
       "required": [
         "record"
+      ]
+    },
+    "MemoryPutLegacyResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "record": {"$ref": "#/$defs/MemoryRecordSummary"},
+        "previousId": {"type": "string", "pattern": "\\S"}
+      },
+      "required": ["record"]
+    },
+    "MemoryPutCompatibleResult": {
+      "oneOf": [
+        {"$ref": "#/$defs/MemoryPutResult"},
+        {"$ref": "#/$defs/MemoryPutLegacyResult"}
       ]
     },
     "CanvasDeleted": {
@@ -2567,6 +2649,9 @@
             },
             "chatHistoryDelta": {
               "type": "boolean"
+            },
+            "memoryHistory": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -3286,6 +3371,10 @@
       ],
       "additionalProperties": false,
       "allOf": [
+        {
+          "if": {"properties": {"method": {"const": "memory.get"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryGetParams"}}}
+        },
         {
           "if": {"properties": {"method": {"const": "memory.list"}}},
           "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryListParams"}}}

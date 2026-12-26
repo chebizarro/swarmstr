@@ -233,7 +233,14 @@ func mapGatewayWSError(err error) *gatewayprotocol.ErrorShape {
 	}
 	var memoryError *memoryEditorError
 	if errors.As(err, &memoryError) {
+		if memoryError.code == "" {
+			return gatewayprotocol.NewError(gatewayprotocol.ErrorCodeUnavailable, memoryError.message, nil)
+		}
 		return gatewayprotocol.NewError(gatewayprotocol.ErrorCodeInvalidRequest, memoryError.message, map[string]any{"code": memoryError.code})
+	}
+	var invalidMemory invalidMemoryRequest
+	if errors.As(err, &invalidMemory) {
+		return gatewayprotocol.NewError(gatewayprotocol.ErrorCodeInvalidRequest, invalidMemory.Error(), nil)
 	}
 	var conflict *methods.PreconditionConflictError
 	if errors.As(err, &conflict) {

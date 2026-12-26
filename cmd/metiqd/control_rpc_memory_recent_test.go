@@ -1,0 +1,264 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"metiq/internal/gateway/methods"
+	"metiq/internal/gateway/protocol"
+	gatewayws "metiq/internal/gateway/ws"
+	"metiq/internal/memory"
+)
+
+func seedEditorRecord(t *testing.T, b *memory.HybridIndex, owner, agent, id string, updated time.Time, expires *time.Time) {
+	t.Helper()
+	r := memory.MemoryRecord{ID: id, Scope: "agent", Text: "first line\nsecond line", CreatedAt: updated, UpdatedAt: updated, ValidUntil: expires}
+	key, err := (memory.PartitionBinding{OwnerPubKey: owner, AgentID: agent}).Key(r.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := memory.GraphActor{ID: "agent:" + agent, AgentID: agent, PartitionKey: key}
+	if err := b.WriteMemoryRecord(memory.WithMemoryWriteActor(t.Context(), actor), r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMemoryRecentSnapshot(t *testing.T) {
+	for _, name := range []string{"sqlite", "json-fts"} {
+		t.Run(name, func(t *testing.T) {
+			h, b, admin := memoryEditorFixture(t, name)
+			now := time.Now()
+			cache := newMemoryRecentCache(func() time.Time { return now })
+			ctx := gatewayws.ContextWithConnectionID(context.WithValue(t.Context(), memoryRecentCacheKey{}, cache), "recent")
+			oldTime, newTime := now.Add(-time.Hour), now.Add(-time.Minute)
+			seedEditorRecord(t, b, admin.PubKey, "main", "oldest", oldTime, nil)
+			seedEditorRecord(t, b, admin.PubKey, "main", "tied-1", newTime, nil)
+			seedEditorRecord(t, b, admin.PubKey, "main", "tied-2", newTime, nil)
+			seedEditorRecord(t, b, admin.PubKey, "other", "invisible", now, nil)
+			list := func(c context.Context, p gatewayws.ControlPrincipal, raw string) methods.MemoryListResult {
+				t.Helper()
+				r, err := memoryEditorCall(c, h, p, methods.MethodMemoryList, raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r.(methods.MemoryListResult)
+			}
+			stale := func(c context.Context, p gatewayws.ControlPrincipal, raw string) {
+				t.Helper()
+				if _, err := memoryEditorCall(c, h, p, methods.MethodMemoryList, raw); !errors.Is(err, errMemoryCursorStale) {
+					t.Fatalf("want stale cursor, got %v", err)
+				}
+			}
+			const firstArgs = `{"agentId":"main","order":"recent","limit":1}`
+			args := func(cursor string) string {
+				return fmt.Sprintf(`{"agentId":"main","order":"recent","cursor":%q,"limit":1}`, cursor)
+			}
+			first := list(ctx, admin, firstArgs)
+			if len(first.Records) != 1 || first.NextCursor == "" || first.Truncated {
+				t.Fatalf("first: %+v", first)
+			}
+			next := args(first.NextCursor)
+			stale(gatewayws.ContextWithConnectionID(ctx, "different"), admin, next)
+			otherCaller := admin
+			otherCaller.DeviceCredentialID = "different"
+			stale(ctx, otherCaller, next)
+			stale(ctx, admin, strings.Replace(next, `"recent"`, `"lineage"`, 1))
+			stale(ctx, admin, strings.Replace(next, `"main"`, `"other"`, 1))
+			second := list(ctx, admin, next)
+			third := list(ctx, admin, args(second.NextCursor))
+			if len(second.Records) != 1 || len(third.Records) != 1 || third.NextCursor != "" || third.Records[0].ID != "oldest" ||
+				first.Records[0].LineageID >= second.Records[0].LineageID || !first.Records[0].UpdatedAt.Equal(second.Records[0].UpdatedAt) ||
+				!first.Records[0].UpdatedAt.After(third.Records[0].UpdatedAt) {
+				t.Fatalf("recent order: first=%+v second=%+v third=%+v", first, second, third)
+			}
+			// Cursor stamps observe changes by other producers, not just RPCs.
+			seedEditorRecord(t, b, admin.PubKey, "main", "newest", now, nil)
+			stale(ctx, admin, next)
+			first = list(ctx, admin, firstArgs)
+			if len(first.Records) != 1 || first.Records[0].ID != "newest" {
+				t.Fatalf("new snapshot did not pick up mutation: %+v", first)
+			}
+			for i := 0; i < memoryRecentSnapshots; i++ {
+				second = list(ctx, admin, firstArgs)
+			}
+			stale(ctx, admin, args(first.NextCursor))
+			_ = list(ctx, admin, args(second.NextCursor))
+			now = now.Add(memoryRecentTTL)
+			stale(ctx, admin, args(second.NextCursor))
+
+			reader := admin
+			reader.Scopes = []string{protocol.MethodScopeOperatorRead}
+			first = list(ctx, reader, firstArgs)
+			if _, err := h.deps.userProfiles.EnsureForIdentity(strings.Repeat("b", 64)); err != nil {
+				t.Fatal(err)
+			}
+			stale(ctx, reader, args(first.NextCursor))
+		})
+	}
+}
+
+func TestMemoryRecentRechecksOutgoingGrant(t *testing.T) {
+	h, b, _ := memoryEditorFixture(t, "sqlite")
+	cache := newMemoryRecentCache(time.Now)
+	ctx := context.WithValue(t.Context(), memoryRecentCacheKey{}, cache)
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for i, session := range []string{"tail", "middle", "first"} {
+		key, err := (memory.PartitionBinding{SessionID: session}).Key("session")
+		if err != nil {
+			t.Fatal(err)
+		}
+		when := base.Add(time.Duration(i) * time.Second)
+		record := memory.MemoryRecord{ID: session, Scope: "session", CreatedAt: when, UpdatedAt: when, Text: session, Source: memory.MemorySource{SessionID: session}}
+		actor := memory.GraphActor{ID: "agent:main", AgentID: "main", SessionID: session, PartitionKey: key}
+		if err := b.WriteMemoryRecord(memory.WithMemoryWriteActor(ctx, actor), record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var revokeOnTail, middleRevoked bool
+	access := memory.NewMemoryAccess(memory.AccessBinding{PartitionBinding: memory.PartitionBinding{AgentID: "main"},
+		Operator: true, Agents: []string{"main"}, SessionAgent: func(string) string { return "main" },
+		SessionAllows: func(_ context.Context, id string) bool {
+			if id == "tail" && revokeOnTail {
+				middleRevoked = true
+			}
+			return id != "middle" || !middleRevoked
+		}})
+	codec, err := memoryCursorCipher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := []byte("bound to the test socket and caller")
+	first, err := h.listRecentMemory(ctx, "fixture", codec, key, nil, 1, memory.GraphRecordFilter{}, access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := first.Result.(methods.MemoryListResult)
+	if len(p.Records) != 1 || p.Records[0].ID != "first" || p.NextCursor == "" {
+		t.Fatalf("snapshot setup: %+v", p)
+	}
+	revokeOnTail = true
+	if _, err := h.listRecentMemory(ctx, "fixture", codec, key, &p.NextCursor, 1, memory.GraphRecordFilter{}, access); !middleRevoked || !errors.Is(err, errMemoryCursorStale) {
+		t.Fatalf("a later authorization check revoked the outgoing grant: revoked=%v err=%v", middleRevoked, err)
+	}
+}
+
+func TestMemoryRecentTruncatesVisibleLineages(t *testing.T) {
+	h, b, admin := memoryEditorFixture(t, "sqlite")
+	cache := newMemoryRecentCache(time.Now)
+	ctx := gatewayws.ContextWithConnectionID(context.WithValue(t.Context(), memoryRecentCacheKey{}, cache), "large")
+	start := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for i := 0; i <= memoryRecentEntries; i++ {
+		seedEditorRecord(t, b, admin.PubKey, "main", fmt.Sprintf("record-%04d", i), start.Add(time.Duration(i)*time.Second), nil)
+	}
+	out, err := memoryEditorCall(ctx, h, admin, methods.MethodMemoryList, `{"agentId":"main","order":"recent","limit":2}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := out.(methods.MemoryListResult)
+	if !page.Truncated || len(page.Records) != 2 || page.NextCursor == "" || page.Records[0].ID != "record-2000" || page.Records[1].ID != "record-1999" {
+		t.Fatalf("bounded recent page: %+v", page)
+	}
+	snapshots := cache.byConn["large"]
+	if len(snapshots) != 1 || len(snapshots[0].entries) != 2000 || slices.ContainsFunc(snapshots[0].entries, func(e memoryRecentEntry) bool { return e.version == "record-0000" }) {
+		t.Fatalf("snapshot did not keep exactly the newest 2000 visible lineages")
+	}
+}
+
+func TestMemoryGetHistory(t *testing.T) {
+	for _, name := range []string{"sqlite", "json-fts"} {
+		t.Run(name, func(t *testing.T) {
+			h, b, admin := memoryEditorFixture(t, name)
+			ctx := gatewayws.ContextWithConnectionID(t.Context(), "history")
+			put := func(raw string) methods.MemoryPutResult {
+				t.Helper()
+				r, err := memoryEditorCall(ctx, h, admin, methods.MethodMemoryPut, raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r.(methods.MemoryPutResult)
+			}
+			get := func(agent, id, rev string, history bool) map[string]any {
+				t.Helper()
+				r, err := memoryEditorCall(ctx, h, admin, methods.MethodMemoryGet, fmt.Sprintf(`{"agentId":%q,"reference":{"providerId":"metiq","id":%q,"revision":%q},"from":2,"lines":1,"history":%t}`, agent, id, rev, history))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r.(map[string]any)
+			}
+			old := put(`{"agentId":"main","text":"first line\nsecond line"}`)
+			head := put(fmt.Sprintf(`{"agentId":"main","id":%q,"text":"replacement"}`, old.Record.ID))
+			if r := get("main", old.Record.ID, old.Record.Reference.Revision, false); r["status"] != "not_found" {
+				t.Fatalf("default read returned superseded body: %v", r)
+			}
+			if r := get("main", old.Record.ID, old.Record.Reference.Revision, true); r["status"] != "ok" || r["text"] != "second line" {
+				t.Fatalf("history did not resolve the exact version and range: %v", r)
+			}
+			for _, r := range []map[string]any{get("other", old.Record.ID, old.Record.Reference.Revision, true), get("main", old.Record.ID, "stale", true)} {
+				if r["status"] != "not_found" {
+					t.Fatalf("history leaked invisible/mismatched reference: %v", r)
+				}
+			}
+			expiredAt := time.Now().Add(-time.Hour).Truncate(time.Second)
+			seedEditorRecord(t, b, admin.PubKey, "main", "expired", expiredAt.Add(-time.Hour), &expiredAt)
+			expired, found, err := b.GetMemoryRecord(ctx, "expired")
+			if err != nil || !found {
+				t.Fatalf("expired record setup: %v, %v", found, err)
+			}
+			if curr := get("main", expired.ID, memoryRecordReference(expired).Revision, false); curr["status"] != "not_found" {
+				t.Fatalf("default got expired record: %v", curr)
+			}
+			if prev := get("main", expired.ID, memoryRecordReference(expired).Revision, true); prev["status"] != "ok" || prev["text"] != "second line" {
+				t.Fatalf("history did not resolve expired record: %v", prev)
+			}
+			stored, found, err := b.GetMemoryRecord(ctx, head.Record.ID)
+			if err != nil || !found {
+				t.Fatalf("read head before forget: %v, %v", found, err)
+			}
+			actor := memory.GraphActor{ID: "operator:fixture", AgentID: "main", Admin: true, PartitionKey: stored.PartitionKey}
+			if found, err := b.ForgetMemoryRecord(memory.WithMemoryWriteActor(ctx, actor), head.Record.ID, "local_only"); err != nil || !found {
+				t.Fatalf("forget head: %v, %v", found, err)
+			}
+			if r := get("main", old.Record.ID, old.Record.Reference.Revision, true); r["status"] != "not_found" {
+				t.Fatalf("history resurrected forgotten lineage: %v", r)
+			}
+			h.deps.memoryIndex = nil
+			_, err = memoryEditorCall(ctx, h, admin, methods.MethodMemoryGet, `{"agentId":"main","reference":{"providerId":"metiq","id":"old"},"history":true}`)
+			if !errors.Is(err, errMemoryEditorUnavailable) || mapGatewayWSError(err).Code != protocol.ErrorCodeUnavailable {
+				t.Fatalf("history without authority: %v", err)
+			}
+		})
+	}
+}
+
+func TestMemoryEditorTypedWSErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err          error
+		code, detail string
+	}{
+		{invalidMemoryRequest{errors.New("forbidden text in malformed input")}, protocol.ErrorCodeInvalidRequest, ""},
+		{errMemoryEditorForbidden, protocol.ErrorCodeInvalidRequest, "MEMORY_FORBIDDEN"},
+		{errMemoryEditorNotFound, protocol.ErrorCodeInvalidRequest, "MEMORY_NOT_FOUND"},
+		{errMemoryCursorStale, protocol.ErrorCodeInvalidRequest, "MEMORY_CURSOR_STALE"},
+		{errMemoryResourceLimit, protocol.ErrorCodeInvalidRequest, "MEMORY_RESOURCE_LIMIT"},
+		{errMemoryEditorUnavailable, protocol.ErrorCodeUnavailable, ""},
+	} {
+		shape := mapGatewayWSError(fmt.Errorf("wrapped: %w", tc.err))
+		if shape.Code != tc.code {
+			t.Fatalf("%v: %+v", tc.err, shape)
+		}
+		details, _ := shape.Details.(map[string]any)
+		if tc.detail == "" && shape.Details != nil || tc.detail != "" && details["code"] != tc.detail {
+			t.Fatalf("%v: %+v", tc.err, shape)
+		}
+	}
+	shape := mapGatewayWSError(&methods.PreconditionConflictError{Resource: "memory.record", ExpectedEvent: "old", CurrentEvent: "new"})
+	details, _ := shape.Details.(map[string]any)
+	if shape.Code != protocol.ErrorCodeInvalidRequest || details["resource"] != "memory.record" || details["expected_event"] != "old" || details["current_event"] != "new" {
+		t.Fatalf("wrong expected-head conflict details: %+v", shape)
+	}
+}

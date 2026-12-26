@@ -819,6 +819,51 @@ func TestSQLiteGraphDDLAndConnectionSettings(t *testing.T) {
 	}
 }
 
+func TestGraphListRecordsContract(t *testing.T) {
+	for _, backend := range []string{"sqlite", "json"} {
+		t.Run(backend, func(t *testing.T) {
+			var fixture graphContractFixture
+			if backend == "sqlite" {
+				fixture, _ = sqliteGraphFixture(t)
+			} else {
+				fixture = jsonGraphContractFixture(t)
+			}
+			ctx := t.Context()
+			binding := PartitionBinding{OwnerPubKey: strings.Repeat("a", 64), AgentID: "main"}
+			key, err := binding.Key("agent")
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor := GraphActor{ID: "agent:main", AgentID: "main", PartitionKey: key}
+			for _, id := range []string{"new-a", "new-z", "filtered"} {
+				r := MemoryRecord{ID: id, Scope: "agent", Text: id, Tags: []string{"wanted"}}
+				if id == "filtered" {
+					r.Tags = []string{"other"}
+				}
+				if _, err := fixture.ApplyGraphMutation(ctx, GraphMutation{Change: CreateGraphRecord{Record: r}}, actor); err != nil {
+					t.Fatal(err)
+				}
+			}
+			access := NewMemoryAccess(AccessBinding{PartitionBinding: binding, Agents: []string{"main"}})
+			filter := GraphRecordFilter{Scopes: []string{"agent"}, Tags: []string{"wanted"}, Limit: 1}
+			first, err := fixture.ListRecords(ctx, filter, access)
+			if err != nil || len(first.Records) != 1 || first.NextCursor != first.Records[0].LineageID {
+				t.Fatalf("first: %+v, %v", first, err)
+			}
+			filter.AfterLineageID = first.NextCursor
+			next, err := fixture.ListRecords(ctx, filter, access)
+			if err != nil || len(next.Records) != 1 || next.NextCursor != "" || next.Records[0].LineageID <= first.NextCursor {
+				t.Fatalf("next: %+v, %v", next, err)
+			}
+			binding.OwnerPubKey = strings.Repeat("b", 64)
+			denied, err := fixture.ListRecords(ctx, GraphRecordFilter{}, NewMemoryAccess(AccessBinding{PartitionBinding: binding, Agents: []string{"main"}}))
+			if err != nil || len(denied.Records) != 0 || denied.NextCursor != "" {
+				t.Fatalf("denied owner: %+v, %v", denied, err)
+			}
+		})
+	}
+}
+
 func TestSQLiteGraphDeferredOperations(t *testing.T) {
 	b := newUnifiedTestSQLiteBackend(t)
 	ctx := context.Background()
@@ -828,15 +873,16 @@ func TestSQLiteGraphDeferredOperations(t *testing.T) {
 		}
 	}
 	_, readErr := b.ReadGraph(ctx, GraphQuery{}, MemoryAccess{})
-	_, listErr := b.ListRecords(ctx, GraphRecordFilter{}, MemoryAccess{})
+	list, listErr := b.ListRecords(ctx, GraphRecordFilter{}, MemoryAccess{})
+	if listErr != nil || len(list.Records) != 0 || list.NextCursor != "" {
+		t.Fatalf("list without authority to read: %+v, %v", list, listErr)
+	}
 	status, err := b.GraphStatus(ctx)
 	if err != nil || !status.Ready || status.Authority != "sqlite" || status.SchemaVersion != 2 || status.MemoryGraphDiagnostics == nil {
 		t.Fatalf("GraphStatus: %+v, %v", status, err)
 	}
-	for _, err := range []error{readErr, listErr} {
-		if !isGraphUnavailable(err) {
-			t.Fatalf("expected typed unavailable, got %v", err)
-		}
+	if !isGraphUnavailable(readErr) {
+		t.Fatalf("expected ReadGraph to be typed unavailable, got %v", readErr)
 	}
 }
 

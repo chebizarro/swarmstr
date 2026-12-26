@@ -34,6 +34,8 @@ type GraphRecordFilter struct {
 	Types          []string
 	Tags           []string
 	AfterLineageID string
+	afterUpdatedAt time.Time // Used only by the internal recent snapshot scan.
+	recent         bool
 	Limit          int
 }
 type GraphPage struct {

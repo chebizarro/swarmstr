@@ -205,7 +205,7 @@ func (g *JSONGraph) MemoryEditorHead(ctx context.Context, lineage string) (Memor
 	}
 	return copyJSONGraphRecord(r)
 }
-func (g *JSONGraph) MemoryEditorPage(ctx context.Context, after string, limit int, scopes, types, tags []string) ([]MemoryRecord, error) {
+func (g *JSONGraph) MemoryEditorPage(ctx context.Context, filter GraphRecordFilter) ([]MemoryRecord, error) {
 	s := g.current.Load()
 	if s == nil {
 		return nil, os.ErrClosed
@@ -214,17 +214,28 @@ func (g *JSONGraph) MemoryEditorPage(ctx context.Context, after string, limit in
 	var results []MemoryRecord
 	// The portable store can scan its in-memory snapshot, but returns only the
 	// requested batch. Keep the ordered lineage index derived from the snapshot.
-	start, _ := slices.BinarySearch(s.lineageIDs, after)
-	for _, id := range s.lineageIDs[start:] {
+	after := filter.AfterLineageID
+	ids := s.lineageIDs
+	var start int
+	if filter.recent {
+		ids = s.recentLineageIDs
+		if after != "" {
+			start, _ = slices.BinarySearchFunc(ids, after, func(id, anchor string) int {
+				return compareRecentMemory(id, s.editorUpdatedAt(id), anchor, filter.afterUpdatedAt)
+			})
+		}
+	} else {
+		start, _ = slices.BinarySearch(ids, after)
+	}
+	for _, id := range ids[start:] {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if id <= after {
+		if id == after {
 			continue
 		}
 		r, ok := s.readRecord(s.Lineages[id].HeadRecordID)
-		if !ok || !s.recordReadable(r) || !s.activeRecord(r, now) || !matchesFilter(r.Scope, scopes) ||
-			!matchesFilter(r.Type, types) || slices.ContainsFunc(tags, func(tag string) bool { return !slices.Contains(r.Tags, tag) }) {
+		if !ok || !s.recordReadable(r) || !s.activeRecord(r, now) || !matchesGraphRecordFilter(r, filter) {
 			continue
 		}
 		r, _, err := copyJSONGraphRecord(r)
@@ -232,11 +243,22 @@ func (g *JSONGraph) MemoryEditorPage(ctx context.Context, after string, limit in
 			return nil, err
 		}
 		results = append(results, r)
-		if len(results) == limit {
+		if len(results) == filter.Limit {
 			break
 		}
 	}
 	return results, ctx.Err()
+}
+
+func (s *jsonGraphSnapshot) editorUpdatedAt(lineage string) time.Time {
+	return s.Records[s.Lineages[lineage].HeadRecordID].UpdatedAt
+}
+
+func compareRecentMemory(aID string, aTime time.Time, bID string, bTime time.Time) int {
+	if d := bTime.Compare(aTime); d != 0 {
+		return d
+	}
+	return strings.Compare(aID, bID)
 }
 
 func (s *jsonGraphSnapshot) graphDiagnostics(ctx context.Context) (*MemoryGraphDiagnostics, error) {
@@ -310,4 +332,8 @@ func (g *JSONGraph) jsonGraphStatus(ctx context.Context) (GraphStatus, error) {
 
 func (s *jsonGraphSnapshot) indexLineageIDs() {
 	s.lineageIDs = slices.Sorted(maps.Keys(s.Lineages))
+	s.recentLineageIDs = slices.Clone(s.lineageIDs)
+	slices.SortFunc(s.recentLineageIDs, func(a, b string) int {
+		return compareRecentMemory(a, s.editorUpdatedAt(a), b, s.editorUpdatedAt(b))
+	})
 }
