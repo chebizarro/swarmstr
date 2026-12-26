@@ -21,10 +21,14 @@ const graphFixturePartition = `mg1:["local","GraphFixture"]`
 // constructor can seed its own record/lineage fixtures without a SQLite shim.
 type graphContractFixture struct {
 	GraphStore
-	head       func(string) (MemoryLinkRevision, error)
-	assignment func(string) (MentionAssignment, error)
-	aliases    func(string) ([]EntityAlias, error)
-	work       func() ([]GraphWork, error)
+	head             func(string) (MemoryLinkRevision, error)
+	assignment       func(string) (MentionAssignment, error)
+	aliases          func(string) ([]EntityAlias, error)
+	work             func() ([]GraphWork, error)
+	read             func(context.Context, string) (MemoryRecord, bool, error)
+	write            func(context.Context, MemoryRecord) error
+	lineage          func(string) (MemoryLineage, error)
+	assertQuarantine func(*testing.T)
 }
 type graphContractConstructor func(*testing.T) graphContractFixture
 
@@ -47,9 +51,22 @@ func sqliteGraphFixture(t *testing.T) (graphContractFixture, *SQLiteBackend) {
 	   VALUES('R0','fact','local','Older',?,?,'L1',?)`, graphFixtureTime.Unix()-1, graphFixtureTime.Unix()-1, graphFixturePartition); err != nil {
 		t.Fatal(err)
 	}
+	migrationExec(t, b, `INSERT INTO forgotten_sessions(session_id) VALUES('ForgottenAlias')`)
+	migrationExec(t, b, `INSERT INTO memory_graph_denials(kind,id,created_at) VALUES('record','BothDenied',0)`)
 	ctx := context.Background()
 	return graphContractFixture{
 		GraphStore: b,
+		read:       b.GetMemoryRecord,
+		write:      b.WriteMemoryRecord,
+		lineage: func(id string) (MemoryLineage, error) {
+			var l MemoryLineage
+			var pin, retired sql.NullInt64
+			var created int64
+			err := b.db.QueryRow(`SELECT id,partition_key,coalesce(head_record_id,''),pinned,pinned_at,coalesce(pinned_by,''),created_at,retired_at FROM memory_lineages WHERE id=?`, id).Scan(&l.ID, &l.PartitionKey, &l.HeadRecordID, &l.Pinned, &pin, &l.PinnedBy, &created, &retired)
+			l.PinnedAt, l.RetiredAt, l.CreatedAt = graphFromNullMS(pin), graphFromNullMS(retired), time.UnixMilli(created).UTC()
+			return l, err
+		},
+		assertQuarantine: assertSQLiteContractQuarantine,
 		head: func(id string) (MemoryLinkRevision, error) {
 			return scanGraphLinkRevision(b.db.QueryRowContext(ctx, `SELECT r.revision_id,r.link_id,coalesce(r.previous_revision_id,''),r.state,
     r.confidence,r.created_at,r.valid_from,r.valid_until,r.provenance_json,r.taint
@@ -106,6 +123,90 @@ func TestSQLiteGraphStoreContract(t *testing.T) {
 
 func runGraphStoreContract(t *testing.T, newStore graphContractConstructor) {
 	t.Helper()
+	t.Run("trusted record creation, immutable revisions and pin", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		actor := graphTestActor()
+		original := MemoryRecord{ID: "Record", Text: "original text", Source: MemorySource{SessionID: "untrusted claim"}}
+		if err := s.write(ctx, original); !errors.Is(err, ErrGraphForbidden) {
+			t.Fatalf("unbound write: %v", err)
+		}
+		if err := s.write(WithMemoryWriteActor(ctx, actor), original); err != nil {
+			t.Fatal(err)
+		}
+		if r := applyGraphTest(t, s, CreateGraphRecord{Record: original}); len(r.Changed) != 0 {
+			t.Fatal(r)
+		}
+		wantGraphErr(t, s, CreateGraphRecord{Record: MemoryRecord{ID: original.ID, Text: "different"}}, ErrGraphConflict)
+		get := func(id string) MemoryRecord {
+			t.Helper()
+			r, ok, err := s.read(ctx, id)
+			if !ok || err != nil {
+				t.Fatalf("read %s: %v %v", id, ok, err)
+			}
+			return r
+		}
+		before := get(original.ID)
+		if before.LineageID == "" || before.PartitionKey != actor.PartitionKey || before.Source.SessionID != "GraphFixture" {
+			t.Fatalf("untrusted binding: %+v", before)
+		}
+		for _, patch := range []map[string]any{{"scope": "user"}, {"partition_key": "other"}, {"session_id": "other"}} {
+			wantGraphErr(t, s, ReviseGraphRecord{ExpectedRecordID: before.ID, Patch: patch}, ErrGraphInvalid)
+		}
+		r := applyGraphTest(t, s, ReviseGraphRecord{ExpectedRecordID: before.ID, Patch: map[string]any{"pinned": true}})
+		l, err := s.lineage(before.LineageID)
+		if err != nil || l.HeadRecordID != before.ID || !l.Pinned || l.PinnedAt == nil || !l.PinnedAt.Equal(actor.Now) ||
+			l.PinnedBy != actor.ID || !get(before.ID).Pinned || len(r.Changed) != 1 || r.Changed[0].Kind != "lineage" {
+			t.Fatalf("pin created a version or lost attribution: %+v %+v %v", l, r, err)
+		}
+		if r := applyGraphTest(t, s, ReviseGraphRecord{ExpectedRecordID: before.ID, Patch: map[string]any{"pinned": true}}); len(r.Changed) != 0 {
+			t.Fatal(r)
+		}
+		head := before
+		for _, patch := range []map[string]any{{"text": "new content"}, {"tags": []string{"changed"}}, {"subject": "new subject"}, {"type": "decision"}, {"confidence": 0.81}} {
+			applyGraphTest(t, s, ReviseGraphRecord{ExpectedRecordID: head.ID, Patch: patch})
+			prior := get(head.ID)
+			if prior.SupersededBy == "" || prior.Text != head.Text || !prior.CreatedAt.Equal(head.CreatedAt) || !reflect.DeepEqual(prior.Tags, head.Tags) {
+				t.Fatalf("predecessor rewritten: %+v before %+v", prior, head)
+			}
+			head = get(prior.SupersededBy)
+			if !head.Pinned || head.LineageID != before.LineageID || head.PartitionKey != before.PartitionKey {
+				t.Fatalf("successor widened or lost pin: %+v", head)
+			}
+		}
+		wantGraphErr(t, s, ReviseGraphRecord{ExpectedRecordID: before.ID, Patch: map[string]any{"text": "stale"}}, ErrGraphConflict)
+		applyGraphTest(t, s, ForgetGraphRecord{RecordID: head.ID})
+		l, err = s.lineage(before.LineageID)
+		if err != nil || l.RetiredAt == nil || l.HeadRecordID != head.ID || get(head.ID).DeletedAt == nil {
+			t.Fatalf("soft delete advanced or failed to retire the selected head: %+v %v", l, err)
+		}
+		applyGraphTest(t, s, ForgetGraphRecord{RecordID: head.ID, Mode: "local_only"})
+		if _, ok, err := s.read(ctx, head.ID); ok || err != nil {
+			t.Fatalf("purged record found=%v err=%v", ok, err)
+		}
+		wantGraphErr(t, s, CreateGraphRecord{Record: MemoryRecord{ID: head.ID, Text: "replay"}}, ErrSessionForgotten)
+	})
+	t.Run("forgotten session guard precedes graph denials", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		actor := graphTestActor()
+		actor.PartitionKey = `mg1:["local","ForgottenAlias"]`
+		for _, id := range []string{"UnseenId", "BothDenied"} {
+			change := CreateGraphRecord{Record: MemoryRecord{ID: id, Text: "guarded", Source: MemorySource{SessionID: "Bypass"}}}
+			r, err := s.ApplyGraphMutation(ctx, GraphMutation{Change: change, Work: []GraphWork{graphTestWork(id)}}, actor)
+			if !errors.Is(err, ErrSessionForgotten) || len(r.Changed) != 0 {
+				t.Fatalf("%s: %+v %v", id, r, err)
+			}
+			if _, found, err := s.read(ctx, id); err != nil || found {
+				t.Fatalf("guarded row persisted: %v %v", found, err)
+			}
+		}
+		if work, err := s.work(); err != nil || len(work) != 0 {
+			t.Fatalf("guarded work persisted: %v %v", work, err)
+		}
+		applyGraphTest(t, s, CreateGraphRecord{Record: MemoryRecord{ID: "Good", Text: "ordinary", Source: MemorySource{SessionID: "ForgottenAlias"}}})
+	})
+	t.Run("legacy quarantine remains non-graph", func(t *testing.T) { newStore(t).assertQuarantine(t) })
 	t.Run("immutable link history, terminal removal and work", func(t *testing.T) {
 		s := newStore(t)
 		create := graphTestLink()
@@ -179,6 +280,18 @@ func runGraphStoreContract(t *testing.T, newStore graphContractConstructor) {
 		}
 		v := graphTestLink()
 		v.Link.DstLineageID = "Unknown"
+		wantGraphErr(t, s, v, ErrGraphNotFound)
+		other := graphTestActor()
+		other.PartitionKey = `mg1:["local","AnotherPartition"]`
+		ctx := context.Background()
+		if err := s.write(WithMemoryWriteActor(ctx, other), MemoryRecord{ID: "OtherPartitionRecord", Text: "private"}); err != nil {
+			t.Fatal(err)
+		}
+		cross, found, err := s.read(ctx, "OtherPartitionRecord")
+		if err != nil || !found {
+			t.Fatal(found, err)
+		}
+		v.Link.DstLineageID = cross.LineageID
 		wantGraphErr(t, s, v, ErrGraphNotFound)
 		p := graphTestProvenance()
 		bad := PutGraphMentions{Mentions: []MemoryMention{{ID: "bad", RecordID: "R1", Kind: EntityTool, Label: "É", ByteStart: 1, ByteEnd: 2, Confidence: 1, Provenance: p}}}

@@ -681,7 +681,7 @@ func memoryHealthScore(recordCount, totalIssues, issueTypes int) float64 {
 }
 
 func (b *SQLiteBackend) recordHealthScore(report MemoryHealthReport) {
-	if b == nil || b.db == nil {
+	if b == nil || b.db == nil || b.readOnly {
 		return
 	}
 	checkedAt, err := time.Parse(time.RFC3339, report.CheckedAt)

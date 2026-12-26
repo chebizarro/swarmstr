@@ -524,7 +524,11 @@ func runMemoryHealth(args []string) error {
 		backendPath = defaultMemorySQLitePath()
 	}
 	backendPath = expandPath(backendPath)
-	store, err := memory.OpenSQLiteBackend(backendPath)
+	openStore := memory.OpenSQLiteBackendReadOnly
+	if fixSafe || fixAll {
+		openStore = memory.OpenSQLiteBackend
+	}
+	store, err := openStore(backendPath)
 	if err != nil {
 		return fmt.Errorf("open sqlite backend: %w", err)
 	}
@@ -633,7 +637,7 @@ func runMemoryEval(args []string) error {
 		backendPath = filepath.Join(home, ".metiq", "memory.sqlite")
 	}
 	backendPath = expandPath(backendPath)
-	store, err := memory.OpenSQLiteBackend(backendPath)
+	store, err := memory.OpenSQLiteBackendReadOnly(backendPath)
 	if err != nil {
 		return fmt.Errorf("open sqlite backend: %w", err)
 	}
@@ -804,7 +808,11 @@ func runMemorySync(args []string) error {
 		backendPath = filepath.Join(home, ".metiq", "memory.sqlite")
 	}
 	backendPath = expandPath(backendPath)
-	store, err := memory.OpenSQLiteBackend(backendPath)
+	openStore := memory.OpenSQLiteBackendReadOnly
+	if forceRepublish {
+		openStore = memory.OpenSQLiteBackend
+	}
+	store, err := openStore(backendPath)
 	if err != nil {
 		return fmt.Errorf("open sqlite backend: %w", err)
 	}

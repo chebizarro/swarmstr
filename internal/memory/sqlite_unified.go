@@ -67,6 +67,9 @@ type MemoryEvalRun struct {
 }
 
 func (b *SQLiteBackend) ensureUnifiedSchema() error {
+	if b.readOnly {
+		return nil
+	}
 	if b == nil || b.db == nil {
 		return fmt.Errorf("sqlite backend is closed")
 	}

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"math"
+	"slices"
 	"strings"
 	"time"
 )
@@ -85,39 +86,17 @@ func (e *sqliteGraphExecutor) createRecord(r MemoryRecord) error {
 	if exists && old.PartitionKey != r.PartitionKey {
 		return ErrGraphNotFound
 	}
-	if r.CreatedAt.IsZero() {
-		r.CreatedAt = e.actor.Now
-		if exists {
-			r.CreatedAt = old.CreatedAt
-		}
+	if blocked, err := sqliteMemoryBlocked(e.tx, r.Source.SessionID, r.ID); err != nil {
+		return err
+	} else if blocked {
+		return ErrSessionForgotten
 	}
-	if r.UpdatedAt.IsZero() {
-		r.UpdatedAt = r.CreatedAt
-	}
-	if r.ValidFrom.IsZero() {
-		r.ValidFrom = r.CreatedAt
-	}
-	if r.ValidUntil != nil && r.ValidUntil.Unix() <= r.ValidFrom.Unix() {
-		return invalidGraph("record validity interval")
+	r, err = graphRecordCreateTimes(r, old, exists, e.actor.Now)
+	if err != nil {
+		return err
 	}
 	if exists {
-		if old.DeletedAt != nil {
-			return ErrGraphNotFound
-		}
-		// Pin and lifecycle pointers describe a lineage, not revision content.
-		old.Pinned, old.SupersededBy, old.LineageID = r.Pinned, "", ""
-		old.EmbeddingModel, old.EmbeddingVersion = r.EmbeddingModel, r.EmbeddingVersion
-		r.CreatedAt = r.CreatedAt.UTC().Truncate(time.Second)
-		r.UpdatedAt = r.UpdatedAt.UTC().Truncate(time.Second)
-		r.ValidFrom = r.ValidFrom.UTC().Truncate(time.Second)
-		if r.ValidUntil != nil {
-			v := r.ValidUntil.UTC().Truncate(time.Second)
-			r.ValidUntil = &v
-		}
-		if recordJSON(r) != recordJSON(old) {
-			return ErrGraphConflict
-		}
-		return nil
+		return checkGraphRecordReplay(r, old)
 	}
 	var targets []MemoryRecord
 	for _, id := range r.Supersedes {
@@ -166,6 +145,45 @@ func (e *sqliteGraphExecutor) createRecord(r MemoryRecord) error {
 		if err := e.supersession(r, p); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func graphRecordCreateTimes(r, old MemoryRecord, exists bool, now time.Time) (MemoryRecord, error) {
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+		if exists {
+			r.CreatedAt = old.CreatedAt
+		}
+	}
+	if r.UpdatedAt.IsZero() {
+		r.UpdatedAt = r.CreatedAt
+	}
+	if r.ValidFrom.IsZero() {
+		r.ValidFrom = r.CreatedAt
+	}
+	if r.ValidUntil != nil && r.ValidUntil.Unix() <= r.ValidFrom.Unix() {
+		return MemoryRecord{}, invalidGraph("record validity interval")
+	}
+	r.CreatedAt = recordSecond(r.CreatedAt)
+	r.UpdatedAt = recordSecond(r.UpdatedAt)
+	r.ValidFrom = recordSecond(r.ValidFrom)
+	if r.ValidUntil != nil {
+		v := recordSecond(*r.ValidUntil)
+		r.ValidUntil = &v
+	}
+	return r, nil
+}
+
+func checkGraphRecordReplay(r, old MemoryRecord) error {
+	if old.DeletedAt != nil {
+		return ErrGraphNotFound
+	}
+	// Pin and lifecycle pointers describe a lineage, not revision content.
+	old.Pinned, old.SupersededBy, old.LineageID = r.Pinned, "", ""
+	old.EmbeddingModel, old.EmbeddingVersion = r.EmbeddingModel, r.EmbeddingVersion
+	if recordJSON(r) != recordJSON(old) {
+		return ErrGraphConflict
 	}
 	return nil
 }
@@ -228,66 +246,11 @@ func (e *sqliteGraphExecutor) reviseRecord(id string, patch map[string]any) (Mem
 	if head.String != id || old.SupersededBy != "" {
 		return MemoryRecord{}, ErrGraphConflict
 	}
-	var explicitConfidence *float64
-	for key, value := range patch {
-		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "scope":
-			if scope, ok := value.(string); !ok || strings.ToLower(strings.TrimSpace(scope)) != old.Scope {
-				return MemoryRecord{}, invalidGraph("patch cannot change partition")
-			}
-		case "lineage_id", "partition_key", "source", "source_session_id", "owner", "agent_id", "workspace_id", "session_id":
-			return MemoryRecord{}, invalidGraph("patch cannot change partition or lineage")
-		case "confidence":
-			f, ok := anyFloat(value)
-			if !ok || !(f >= 0 && f <= 1) {
-				return MemoryRecord{}, invalidGraph("record confidence")
-			}
-			explicitConfidence = &f
-		}
+	next, versioned, pinned, err := prepareGraphRecordRevision(old, patch, e.actor)
+	if err != nil {
+		return MemoryRecord{}, err
 	}
-	next := old
-	applyRecordPatch(&next, patch)
-	manual := e.actor.ManualOperator && e.actor.Admin
-	oldDurable := hasDurableMetadata(old)
-	newDurable := oldDurable
-	if manual {
-		if d, ok := patch["durable"].(bool); ok && d != oldDurable {
-			newDurable = d
-			next.Metadata = cloneMetadata(old.Metadata)
-			if next.Metadata == nil {
-				next.Metadata = make(map[string]any)
-			}
-			next.Metadata["durable"] = d
-		}
-		if strings.TrimSpace(next.Text) != old.Text {
-			next.Summary = ""
-		}
-	}
-	pinned := next.Pinned
-	next.Pinned = old.Pinned
-	if next, err = NormalizeMemoryRecord(next); err != nil {
-		return MemoryRecord{}, invalidGraph(err.Error())
-	}
-	next.Confidence = old.Confidence
-	if explicitConfidence != nil {
-		next.Confidence = *explicitConfidence
-	}
-	// Only revision content participates in the normalized no-op check.
-	versioned := next.Text != old.Text || next.Summary != old.Summary || next.Type != old.Type || next.Subject != old.Subject || next.Confidence != old.Confidence || recordJSON(next.Tags) != recordJSON(old.Tags) || newDurable != oldDurable
 	if versioned {
-		if manual {
-			// Keep trusted session attribution and taint; only the new version's
-			// author/source class changes. The predecessor retains its provenance.
-			next.Source.Kind, next.Source.Ref = MemorySourceKindManual, e.actor.ID
-		}
-		next.ID = NewMemoryRecordID()
-		next.CreatedAt = e.actor.Now.UTC().Truncate(time.Second)
-		next.UpdatedAt = next.CreatedAt
-		next.Supersedes = []string{old.ID}
-		next.Pinned = pinned
-		if next.Text != old.Text {
-			next.EmbeddingModel, next.EmbeddingVersion = "", ""
-		}
 		if err := e.advanceRecord(old, next); err != nil {
 			return MemoryRecord{}, err
 		}
@@ -305,6 +268,78 @@ func (e *sqliteGraphExecutor) reviseRecord(id string, patch map[string]any) (Mem
 		next = old
 	}
 	return next, nil
+}
+
+func prepareGraphRecordRevision(old MemoryRecord, patch map[string]any, actor GraphActor) (MemoryRecord, bool, bool, error) {
+	var explicitConfidence *float64
+	for key, value := range patch {
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "scope":
+			if scope, ok := value.(string); !ok || strings.ToLower(strings.TrimSpace(scope)) != old.Scope {
+				return MemoryRecord{}, false, false, invalidGraph("patch cannot change partition")
+			}
+		case "lineage_id", "partition_key", "source", "source_session_id", "owner", "agent_id", "workspace_id", "session_id":
+			return MemoryRecord{}, false, false, invalidGraph("patch cannot change partition or lineage")
+		case "confidence":
+			f, ok := anyFloat(value)
+			if !ok || !(f >= 0 && f <= 1) {
+				return MemoryRecord{}, false, false, invalidGraph("record confidence")
+			}
+			explicitConfidence = &f
+		}
+	}
+	next := old
+	applyRecordPatch(&next, patch)
+	manual := actor.ManualOperator && actor.Admin
+	oldDurable := hasDurableMetadata(old)
+	newDurable := oldDurable
+	if manual {
+		if d, ok := patch["durable"].(bool); ok && d != oldDurable {
+			newDurable = d
+			next.Metadata = cloneMetadata(old.Metadata)
+			if next.Metadata == nil {
+				next.Metadata = make(map[string]any)
+			}
+			next.Metadata["durable"] = d
+		}
+		if strings.TrimSpace(next.Text) != old.Text {
+			next.Summary = ""
+		}
+	}
+	pinned := next.Pinned
+	next.Pinned = old.Pinned
+	// Do not turn an empty/lineage-only patch into a new version just
+	// because a legacy version predates defaults for otherwise untouched fields.
+	if next.Text == old.Text && next.Summary == old.Summary && next.Type == old.Type &&
+		next.Subject == old.Subject && next.Confidence == old.Confidence && slices.Equal(next.Tags, old.Tags) && newDurable == oldDurable {
+		return old, false, pinned, nil
+	}
+	next, err := NormalizeMemoryRecord(next)
+	if err != nil {
+		return MemoryRecord{}, false, false, invalidGraph(err.Error())
+	}
+	next.Confidence = old.Confidence
+	if explicitConfidence != nil {
+		next.Confidence = *explicitConfidence
+	}
+	// Only revision content participates in the normalized no-op check.
+	versioned := next.Text != old.Text || next.Summary != old.Summary || next.Type != old.Type || next.Subject != old.Subject || next.Confidence != old.Confidence || !slices.Equal(next.Tags, old.Tags) || newDurable != oldDurable
+	if versioned {
+		if manual {
+			// Keep trusted session attribution and taint; only the new version's
+			// author/source class changes. The predecessor retains its provenance.
+			next.Source.Kind, next.Source.Ref = MemorySourceKindManual, actor.ID
+		}
+		next.ID = NewMemoryRecordID()
+		next.CreatedAt = actor.Now.UTC().Truncate(time.Second)
+		next.UpdatedAt = next.CreatedAt
+		next.Supersedes = []string{old.ID}
+		next.Pinned = pinned
+		if next.Text != old.Text {
+			next.EmbeddingModel, next.EmbeddingVersion = "", ""
+		}
+	}
+	return next, versioned, pinned, nil
 }
 
 func (e *sqliteGraphExecutor) pinRecord(lineage string, pinned bool) error {
@@ -335,12 +370,16 @@ func (e *sqliteGraphExecutor) advanceRecord(old, next MemoryRecord) error {
 }
 
 func (e *sqliteGraphExecutor) supersession(next, old MemoryRecord) error {
+	return e.putLink(graphSupersession(next, old, e.actor))
+}
+
+func graphSupersession(next, old MemoryRecord, actor GraphActor) PutGraphLink {
 	id := StableMemoryRecordID("graph-supersedes", next.ID, old.ID)
 	revision := StableMemoryRecordID("graph-supersedes-revision", id)
-	l := MemoryLink{LinkID: id, PartitionKey: next.PartitionKey, Kind: LinkSupersedes, SrcLineageID: next.LineageID, DstLineageID: old.LineageID, Producer: e.actor.ID, AssertionKey: id, HeadRevisionID: revision}
-	p := GraphProvenance{SourceClass: GraphSourceLineage, ActorID: e.actor.ID, AssertionKey: id, Evidence: []GraphEvidence{{next.ID, EvidenceSource}, {old.ID, EvidenceTarget}}}
-	r := MemoryLinkRevision{LinkID: id, RevisionID: revision, State: LinkActive, Confidence: 1, CreatedAt: graphTime(e.actor.Now), Provenance: p, Taint: MemoryTaint{ExternalTool: next.Taint.ExternalTool || old.Taint.ExternalTool, Network: next.Taint.Network || old.Taint.Network}}
-	return e.putLink(PutGraphLink{Link: l, Revision: r})
+	l := MemoryLink{LinkID: id, PartitionKey: next.PartitionKey, Kind: LinkSupersedes, SrcLineageID: next.LineageID, DstLineageID: old.LineageID, Producer: actor.ID, AssertionKey: id, HeadRevisionID: revision}
+	p := GraphProvenance{SourceClass: GraphSourceLineage, ActorID: actor.ID, AssertionKey: id, Evidence: []GraphEvidence{{next.ID, EvidenceSource}, {old.ID, EvidenceTarget}}}
+	r := MemoryLinkRevision{LinkID: id, RevisionID: revision, State: LinkActive, Confidence: 1, CreatedAt: graphTime(actor.Now), Provenance: p, Taint: MemoryTaint{ExternalTool: next.Taint.ExternalTool || old.Taint.ExternalTool, Network: next.Taint.Network || old.Taint.Network}}
+	return PutGraphLink{Link: l, Revision: r}
 }
 
 func (e *sqliteGraphExecutor) derivedFrom(result, source MemoryRecord, producer GraphSourceClass) error {
