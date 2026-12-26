@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
@@ -35,39 +34,6 @@ func memoryGraphError(err error, cursor bool) error {
 		return memoryEditorWriteError(err)
 	}
 }
-func graphWireRef(r memory.GraphNodeRef) methods.MemoryGraphRef {
-	return methods.MemoryGraphRef{Kind: r.Kind, ID: r.ID}
-}
-func graphWireNode(n memory.GraphNodeView) methods.MemoryGraphNode {
-	v := methods.MemoryGraphNode{MemoryGraphRef: graphWireRef(n.Ref)}
-	if n.Ref.Kind == "entity" {
-		label := n.Label
-		if utf8.RuneCountInString(label) > 256 {
-			i := 0
-			for off := range label {
-				if i == 256 {
-					label = label[:off]
-					break
-				}
-				i++
-			}
-		}
-		v.EntityType, v.Label = string(n.EntityType), &label
-	} else {
-		v.History = n.Ref.Kind == "record"
-		if n.Detail {
-			v.Record = memoryDetail(n.Record)
-		} else {
-			v.Record = memorySummary(n.Record)
-		}
-	}
-	return v
-}
-func graphWireEdge(e memory.GraphLinkView) methods.MemoryGraphEdge {
-	r := e.Revision
-	return methods.MemoryGraphEdge{ID: r.LinkID, Revision: r.RevisionID, Source: graphWireRef(e.Source), Target: graphWireRef(e.Target), Type: string(e.Kind), State: string(r.State), Confidence: r.Confidence,
-		ValidFrom: r.ValidFrom, ValidUntil: r.ValidUntil, Provenance: methods.MemoryEdgeProvenance{Kind: string(r.Provenance.SourceClass), Actor: r.Provenance.ActorID, Model: r.Provenance.Model, Evidence: append([]string{}, e.EvidenceIDs...), EvidenceCount: e.EvidenceCount, EvidenceTruncated: e.EvidenceCount > len(e.EvidenceIDs)}}
-}
 
 type memoryGraphSnapshot struct {
 	view      [sha256.Size]byte
@@ -78,14 +44,9 @@ type memoryGraphSnapshot struct {
 }
 
 func snapshotMemoryGraph(page memory.GraphPage) (*memoryGraphSnapshot, error) {
-	g := &memoryGraphSnapshot{nodes: make([]methods.MemoryGraphNode, 0, len(page.Nodes)), edges: make([]methods.MemoryGraphEdge, 0, len(page.Edges)), proof: page.Snapshot, truncated: page.Truncated}
-	for _, n := range page.Nodes {
-		g.nodes = append(g.nodes, graphWireNode(n))
-	}
-	for _, e := range page.Edges {
-		g.edges = append(g.edges, graphWireEdge(e))
-	}
-	wire, err := json.Marshal(methods.MemoryGraphResult{Nodes: g.nodes, Edges: g.edges, Truncated: g.truncated})
+	wirePage := methods.ProjectMemoryGraph(page)
+	g := &memoryGraphSnapshot{nodes: wirePage.Nodes, edges: wirePage.Edges, proof: page.Snapshot, truncated: wirePage.Truncated}
+	wire, err := json.Marshal(wirePage)
 	if err != nil {
 		return nil, errMemoryEditorUnavailable
 	}
@@ -129,14 +90,7 @@ func (h controlRPCHandler) handleMemoryGraph(ctx context.Context, in nostruntime
 	if !ok || cache == nil {
 		return out, errMemoryEditorUnavailable
 	}
-	q := memory.GraphQuery{Depth: memoryValue(req.Depth, 1), History: memoryValue(req.History, false), IncludeProposed: memoryValue(req.IncludeProposed, false),
-		Records: memory.GraphRecordFilter{Scopes: normalizedMemorySelectors(req.Scopes), Types: normalizedMemorySelectors(req.Types), Tags: normalizedMemorySelectors(req.Tags)}}
-	if req.Root != nil {
-		q.RootKind, q.RootID = req.Root.Kind, req.Root.ID
-	}
-	for _, k := range normalizedMemorySelectors(req.LinkTypes) {
-		q.LinkKinds = append(q.LinkKinds, memory.LinkKind(k))
-	}
+	q := req.GraphQuery()
 	binding, err := json.Marshal(struct {
 		Method, Conn, Agent, Credential string
 		Shared                          bool
@@ -198,7 +152,7 @@ func (h controlRPCHandler) handleMemoryGraph(ctx context.Context, in nostruntime
 		cache.remove(conn, s)
 		return out, errMemoryCursorStale
 	}
-	result, err := pageMemoryGraph(s.graph.nodes, s.graph.edges, s.graph.truncated, offset, memoryValue(req.Limit, 50), gatewayws.ResponsePayloadBudget(ctx), codec, binding, s.id)
+	result, err := pageMemoryGraph(s.graph.nodes, s.graph.edges, s.graph.truncated, offset, memoryValue(req.Limit, methods.MemoryGraphDefaultLimit), gatewayws.ResponsePayloadBudget(ctx), codec, binding, s.id)
 	if err != nil {
 		return out, err
 	}
@@ -305,24 +259,21 @@ func (h controlRPCHandler) handleMemoryGraphMutation(ctx context.Context, in nos
 			return out, invalidMemoryRequest{err}
 		}
 		agentID = r.AgentID
-		link = memory.GraphLinkEdit{ID: memoryValue(r.ID, ""), ExpectedRevision: memoryValue(r.ExpectedRevision, ""), Source: memoryValue(r.SourceID, ""), Target: memoryValue(r.TargetID, ""), Kind: memory.LinkKind(memoryValue(r.Type, "")), Confidence: r.Confidence, ValidFrom: r.ValidFrom, ValidUntil: r.ValidUntil, Review: memory.LinkState(memoryValue(r.Review, ""))}
+		link = r.GraphEdit()
 	case methods.MethodMemoryLinkRemove:
 		r, err := methods.DecodeMemoryLinkRemoveParams(in.Params)
 		if err != nil {
 			return out, invalidMemoryRequest{err}
 		}
 		agentID = r.AgentID
-		link = memory.GraphLinkEdit{ID: r.ID, ExpectedRevision: r.ExpectedRevision, Remove: true}
+		link = r.GraphEdit()
 	case methods.MethodMemoryEntityResolve:
 		r, err := methods.DecodeMemoryEntityResolveParams(in.Params)
 		if err != nil {
 			return out, invalidMemoryRequest{err}
 		}
 		agentID = r.AgentID
-		entity = memory.GraphEntityEdit{Operation: memory.EntityDecisionOperation(r.Operation), Target: memoryValue(r.TargetEntityID, ""), Decision: memoryValue(r.DecisionID, "")}
-		for _, a := range r.Assignments {
-			entity.Assignments = append(entity.Assignments, memory.GraphAssignmentEdit{Mention: a.MentionID, ExpectedRevision: a.ExpectedRevision})
-		}
+		entity = r.GraphEdit()
 	}
 	if _, ok := gatewayws.ConnectionIDFromContext(ctx); !ok {
 		return out, errMemoryEditorForbidden
@@ -361,7 +312,7 @@ func (h controlRPCHandler) handleMemoryGraphMutation(ctx context.Context, in nos
 		if link.Remove {
 			out.Result = methods.MemoryLinkRemoveResult{ID: e.Revision.LinkID, Revision: e.Revision.RevisionID, Removed: true}
 		} else {
-			out.Result = methods.MemoryLinkPutResult{Edge: graphWireEdge(e)}
+			out.Result = methods.MemoryLinkPutResult{Edge: methods.ProjectMemoryGraphEdge(e)}
 		}
 	}
 	return out, nil

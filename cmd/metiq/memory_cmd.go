@@ -28,6 +28,8 @@ func runMemory(args []string) error {
 	switch args[0] {
 	case "search":
 		return runMemorySearchCmd(args[1:])
+	case "graph", "history", "link", "entity":
+		return runMemoryGraphCommand(args[0], args[1:])
 	case "import-openclaw", "import":
 		return runMemoryImportOpenClaw(args[1:])
 	case "stats":
@@ -53,7 +55,7 @@ func runMemory(args []string) error {
 	case "help", "--help", "-h":
 		return runMemoryHelp()
 	default:
-		return fmt.Errorf("unknown memory sub-command %q (search|import-openclaw|stats|compact|health|repair|eval|list|backends|curation|enrich|sync)", args[0])
+		return fmt.Errorf("unknown memory sub-command %q (search|graph|history|link|entity|import-openclaw|stats|compact|health|repair|eval|list|backends|curation|enrich|sync)", args[0])
 	}
 }
 
@@ -62,6 +64,12 @@ func runMemoryHelp() error {
 
 Commands:
   search           Search memories (--q <query> [--limit N])
+  graph            Read the memory graph [--root kind:ID] [--depth N]
+  history          Read version history (--root record:ID or lineage:ID)
+  link put         Create (--source-id ID --target-id ID --type TYPE) or revise (--id ID --expected-revision REV)
+  link remove      Remove a link (--id ID --expected-revision REV)
+  entity resolve   Resolve an entity (--operation merge|split|undo; see --help)
+                   Graph commands output JSON; use --remote for the daemon gateway
   import-openclaw  Import memories from OpenClaw SQLite database
   stats            Show memory backend statistics
   compact          Compact typed memory records (dedupe, expire stale, repair supersession)

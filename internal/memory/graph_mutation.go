@@ -324,6 +324,21 @@ func prepareGraphMutation(ctx context.Context, m GraphMutation, actor *GraphActo
 	return change, queue, nil
 }
 
+func isAgentLinkActor(actor GraphActor) bool {
+	return actor.AgentID != "" && actor.ID == "agent:"+actor.AgentID
+}
+
+func canWriteGraphLink(actor GraphActor, link MemoryLink, rev MemoryLinkRevision) bool {
+	if actor.Admin {
+		return true
+	}
+	if link.Producer == string(GraphSourceAgent) {
+		return isAgentLinkActor(actor) && link.Kind.Editable() && rev.Provenance.SourceClass == GraphSourceAgent &&
+			rev.Provenance.ActorID == actor.ID && (rev.State == LinkActive || rev.State == LinkRemoved)
+	}
+	return link.Producer == actor.ID
+}
+
 func validateGraphLinkAdvance(l MemoryLink, r, previous MemoryLinkRevision, actor GraphActor) error {
 	if previous.RevisionID != r.PreviousRevisionID {
 		return ErrGraphConflict

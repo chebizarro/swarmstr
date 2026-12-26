@@ -74,40 +74,6 @@ func memoryValue[T any](v *T, fallback T) T {
 	return fallback
 }
 
-func memorySummary(r memory.MemoryRecord) methods.MemoryRecordSummary {
-	clip := func(s string, maxRunes int) string {
-		n := 0
-		for i := range s {
-			if n == maxRunes {
-				return s[:i]
-			}
-			n++
-		}
-		return s
-	}
-	tags := make([]string, min(64, len(r.Tags)))
-	for i := range tags {
-		tags[i] = clip(r.Tags[i], 128)
-	}
-	return methods.MemoryRecordSummary{ID: r.ID, LineageID: r.LineageID, Type: r.Type, Scope: r.Scope,
-		Subject: clip(r.Subject, 256), Summary: clip(r.Summary, 512), Tags: tags, UpdatedAt: r.UpdatedAt, Reference: memoryRecordReference(r)}
-}
-
-func memoryDetail(r memory.MemoryRecord) methods.MemoryRecordDetail {
-	return methods.MemoryRecordDetail{
-		MemoryRecordSummary: memorySummary(r), Confidence: r.Confidence, Pinned: r.Pinned,
-		Durable: memory.MemoryRecordDurableFlag(r), ValidFrom: optionalMemoryTime(r.ValidFrom), ValidUntil: r.ValidUntil,
-		Origin: string(r.OriginClass), SourceKind: r.Source.Kind, Tainted: r.Taint.ExternalTool || r.Taint.Network,
-	}
-}
-
-func optionalMemoryTime(t time.Time) *time.Time {
-	if t.IsZero() {
-		return nil
-	}
-	return &t
-}
-
 func (h controlRPCHandler) handleMemoryList(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
 	var out nostruntime.ControlRPCResult
 	req, err := methods.DecodeMemoryListParams(in.Params)
@@ -211,7 +177,7 @@ scan:
 			if slices.ContainsFunc(tags, func(tag string) bool { return !slices.Contains(r.Tags, tag) }) {
 				continue
 			}
-			summary := memorySummary(r)
+			summary := methods.ProjectMemorySummary(r)
 			encoded, err := json.Marshal(summary)
 			if err != nil {
 				return out, err
@@ -308,7 +274,7 @@ func (h controlRPCHandler) handleMemoryPut(ctx context.Context, in nostruntime.C
 		if err != nil || !found {
 			return out, errMemoryEditorUnavailable
 		}
-		out.Result = methods.MemoryPutResult{Record: memoryDetail(stored)}
+		out.Result = methods.MemoryPutResult{Record: methods.ProjectMemoryDetail(stored)}
 		return out, nil
 	}
 	expected := strings.TrimSpace(*req.ID)
@@ -369,7 +335,7 @@ func (h controlRPCHandler) handleMemoryPut(ctx context.Context, in nostruntime.C
 	if err != nil {
 		return out, memoryEditorWriteError(err)
 	}
-	result := methods.MemoryPutResult{Record: memoryDetail(updated)}
+	result := methods.MemoryPutResult{Record: methods.ProjectMemoryDetail(updated)}
 	if updated.ID != expected {
 		result.PreviousID = expected
 	}

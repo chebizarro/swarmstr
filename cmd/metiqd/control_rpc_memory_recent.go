@@ -121,7 +121,7 @@ func (c *memoryRecentCache) put(ctx context.Context, conn string, s *memoryRecen
 
 func recentMemoryEntry(r memory.MemoryRecord) (memoryRecentEntry, error) {
 	// Include editor-visible changes that need not mint a version (e.g. pin).
-	raw, err := json.Marshal(memoryDetail(r))
+	raw, err := json.Marshal(methods.ProjectMemoryDetail(r))
 	return memoryRecentEntry{r.LineageID, r.ID, sha256.Sum256(raw)}, err
 }
 
@@ -213,7 +213,7 @@ func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, co
 		if i != offset+len(page.Records) || len(page.Records) == limit {
 			continue
 		}
-		summary := memorySummary(row)
+		summary := methods.ProjectMemorySummary(row)
 		encoded, err := json.Marshal(summary)
 		if err != nil {
 			return out, errMemoryEditorUnavailable

@@ -51,6 +51,24 @@ func ReadMemoryGraph(ctx context.Context, s Store, q GraphQuery, a MemoryAccess)
 	return graphAuthority(s).ReadGraph(context.WithValue(ctx, graphProjectionKey{}, s), q, a)
 }
 
+// ReadAgentMemoryGraph never grants the operator proposal view. There is no
+// connection-local cursor in an agent turn.
+func ReadAgentMemoryGraph(ctx context.Context, s Store, q GraphQuery) (GraphPage, error) {
+	a, _ := MemoryAccessFromContext(ctx)
+	if a.binding == nil || a.binding.Operator || a.binding.Prompt || q.IncludeProposed {
+		return GraphPage{}, ErrGraphForbidden
+	}
+	q.countOmissions = true
+	p, err := ReadMemoryGraph(ctx, s, q, a)
+	if err != nil {
+		return GraphPage{}, err
+	}
+	if err := RevalidateMemoryGraph(ctx, s, p.Snapshot, a); err != nil {
+		return GraphPage{}, err
+	}
+	return p, nil
+}
+
 // ReadMemoryGraphCursor pairs the bounded graph projection with a digest of
 // the selected caller's readable heads. A continuation supplies its original
 // proof so later session grants cannot add records to the frozen view.
@@ -140,19 +158,21 @@ type graphEdgeKey struct {
 	id   string
 }
 type editorWalk struct {
-	ctx       context.Context
-	r         graphEditorReader
-	a         MemoryAccess
-	q         GraphQuery
-	now       time.Time
-	count     int
-	rootProof graphProof
-	page      GraphPage
-	records   map[graphProof]MemoryRecord
-	heads     map[string]string
-	entities  map[string]GraphNodeView
-	nodes     map[GraphNodeRef]bool
-	edges     map[graphEdgeKey]bool
+	ctx          context.Context
+	r            graphEditorReader
+	a            MemoryAccess
+	q            GraphQuery
+	now          time.Time
+	count        int
+	rootProof    graphProof
+	page         GraphPage
+	records      map[graphProof]MemoryRecord
+	heads        map[string]string
+	entities     map[string]GraphNodeView
+	nodes        map[GraphNodeRef]bool
+	edges        map[graphEdgeKey]bool
+	omittedNodes map[GraphNodeRef]GraphNodeView
+	omittedEdges map[graphEdgeKey]GraphLinkView
 }
 
 func readEditorGraph(ctx context.Context, r graphEditorReader, q GraphQuery, a MemoryAccess) (GraphPage, error) {
@@ -218,13 +238,13 @@ func readEditorGraph(ctx context.Context, r graphEditorReader, q GraphQuery, a M
 		}
 	}
 	keep(w.rootProof.id, w.rootProof.history)
-	for _, v := range w.page.Nodes {
+	proveNode := func(v GraphNodeView) error {
 		history := v.Ref.Kind == "record"
 		keep(v.Record.ID, history)
 		if v.Record.ID != "" {
 			digest, err := graphCursorRecordDigest(v.Record)
 			if err != nil {
-				return GraphPage{}, err
+				return err
 			}
 			snapshot.details[graphProof{v.Record.ID, history}] = digest
 		}
@@ -233,8 +253,9 @@ func readEditorGraph(ctx context.Context, r graphEditorReader, q GraphQuery, a M
 		}
 		keep(v.supportRecord, false)
 		keepEvidence(v.supportEvidence)
+		return nil
 	}
-	for _, e := range w.page.Edges {
+	proveEdge := func(e GraphLinkView) {
 		if e.admissionLink.LinkID != "" {
 			snapshot.links = append(snapshot.links, e.admissionLink)
 		}
@@ -246,6 +267,25 @@ func readEditorGraph(ctx context.Context, r graphEditorReader, q GraphQuery, a M
 			snapshot.validUntil = *end
 		}
 	}
+	for _, v := range w.page.Nodes {
+		if err := proveNode(v); err != nil {
+			return GraphPage{}, err
+		}
+	}
+	for _, e := range w.page.Edges {
+		proveEdge(e)
+	}
+	for _, v := range w.omittedNodes {
+		if err := proveNode(v); err != nil {
+			return GraphPage{}, err
+		}
+	}
+	for _, e := range w.omittedEdges {
+		proveEdge(e)
+		w.page.ObservedOmissions.Evidence += e.EvidenceCount
+	}
+	w.page.ObservedOmissions.Nodes = len(w.omittedNodes)
+	w.page.ObservedOmissions.Edges = len(w.omittedEdges)
 	for proof := range needed {
 		r := w.records[proof]
 		if !w.allowed(r, proof.history) {
@@ -442,9 +482,10 @@ func (w *editorWalk) addNode(v GraphNodeView) bool {
 		return true
 	}
 	if len(w.page.Nodes) == editorNodes {
-		w.page.Truncated = true
+		w.omitNode(v)
 		return false
 	}
+	delete(w.omittedNodes, v.Ref)
 	w.nodes[v.Ref] = true
 	w.page.Nodes = append(w.page.Nodes, v)
 	return true
@@ -455,12 +496,34 @@ func (w *editorWalk) addEdge(e GraphLinkView) {
 		return
 	}
 	if len(w.page.Edges) == editorEdges {
-		w.page.Truncated = true
+		w.omitEdge(e)
 		return
 	}
+	delete(w.omittedEdges, k)
 	w.edges[k] = true
 	w.page.Edges = append(w.page.Edges, e)
 }
+func (w *editorWalk) omitNode(v GraphNodeView) {
+	w.page.Truncated = true
+	if w.q.countOmissions && !w.nodes[v.Ref] {
+		if w.omittedNodes == nil {
+			w.omittedNodes = map[GraphNodeRef]GraphNodeView{}
+		}
+		w.omittedNodes[v.Ref] = v
+	}
+}
+
+func (w *editorWalk) omitEdge(e GraphLinkView) {
+	w.page.Truncated = true
+	k := graphEdgeKey{e.Kind, e.Revision.LinkID}
+	if w.q.countOmissions && !w.edges[k] {
+		if w.omittedEdges == nil {
+			w.omittedEdges = map[graphEdgeKey]GraphLinkView{}
+		}
+		w.omittedEdges[k] = e
+	}
+}
+
 func (w *editorWalk) links(id string, kind LinkKind, both bool, visit func(MemoryLink) (bool, error)) error {
 	// Merge bounded keyset reads from the two adjacency indexes.
 	type stream struct {
@@ -573,13 +636,16 @@ func (w *editorWalk) expand(v GraphNodeView, induced bool) error {
 	capped := false
 	join := func(other GraphNodeView, e GraphLinkView) (bool, error) {
 		if !induced && !admitted[other.Ref] && len(admitted) == editorNeighbours {
-			w.page.Truncated = true
+			w.omitNode(other)
+			w.omitEdge(e)
 			capped = true
 			return false, nil
 		}
 		admitted[other.Ref] = true
 		if w.addNode(other) {
 			w.addEdge(e)
+		} else {
+			w.omitEdge(e)
 		}
 		return true, nil
 	}

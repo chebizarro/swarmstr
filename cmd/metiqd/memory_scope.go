@@ -218,6 +218,17 @@ func (h controlRPCHandler) agentMemoryAccess(ctx context.Context, scope memory.S
 			}
 			return h.deps.sessionCoordinator.WithSessionWriteAccess(ctx, source, actor, func() error { return nil }) == nil
 		},
+		WithSessionWrites: func(ctx context.Context, sources []string, commit func() error) error {
+			if operatorErr == nil {
+				return h.deps.sessionCoordinator.WithSessionsWriteAccess(ctx, sources, actor, commit)
+			}
+			for _, source := range sources {
+				if session == "" || source != session {
+					return memory.ErrGraphNotFound
+				}
+			}
+			return commit()
+		},
 	})
 }
 

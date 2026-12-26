@@ -76,6 +76,7 @@ var defaultToolGroups = map[string][]string{
 	"network":    {"group:web", "mcp:*"},
 	"mcp":        {"mcp:*", "mcp.*"},
 	"plugin":     {"plugin:*", "plugin.*"},
+	"memory":     {"memory_*"},
 }
 
 // Evaluate applies enabled matching rules and resolves conflicts as

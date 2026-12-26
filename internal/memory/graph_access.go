@@ -15,6 +15,7 @@ import (
 
 // AccessBinding is resolved at the daemon boundary, never from request fields.
 type AccessBinding struct {
+	standalone         bool
 	TeamOperatorPubKey string // Verified Nostr identity, not a device/proxy subject.
 	PartitionBinding
 	Agents                                        []string
@@ -23,9 +24,19 @@ type AccessBinding struct {
 	Available                                     func() bool
 	SessionAgent                                  func(string) string
 	SessionAllows                                 func(context.Context, string) bool
+	// WithSessionWrites must hold session admission across the supplied commit.
+	// The callback does not call back into session coordination.
+	WithSessionWrites func(context.Context, []string, func() error) error
 }
 
 func NewMemoryAccess(binding AccessBinding) MemoryAccess { return MemoryAccess{binding: &binding} }
+
+// NewStandaloneMemoryAccess is for the local CLI, which already has filesystem
+// access to the authority. Never use it for gateway or agent requests.
+func NewStandaloneMemoryAccess(agentID string, agents []string) MemoryAccess {
+	return NewMemoryAccess(AccessBinding{standalone: true, Operator: true, Admin: true,
+		PartitionBinding: PartitionBinding{AgentID: agentID}, Agents: agents})
+}
 
 type memoryAccessKey struct{}
 
@@ -98,7 +109,20 @@ func (a MemoryAccess) allowsAt(ctx context.Context, r MemoryRecord, now time.Tim
 
 func (a MemoryAccess) allowsBinding(ctx context.Context, r MemoryRecord) bool {
 	b := a.binding
-	if b == nil || b.AgentID == "" || ctx.Err() != nil || (b.Available != nil && !b.Available()) {
+	if b == nil || ctx.Err() != nil || (b.Available != nil && !b.Available()) {
+		return false
+	}
+	if b.standalone {
+		if r.PartitionKey == "" || r.LineageID == "" {
+			return false
+		}
+		if b.AgentID == "" {
+			return true
+		}
+		attributed, ok := ResolveRecordAgent(r, b.Agents, "")
+		return ok && attributed == b.AgentID
+	}
+	if b.AgentID == "" {
 		return false
 	}
 	session := r.Source.SessionID

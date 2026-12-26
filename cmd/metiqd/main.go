@@ -1692,6 +1692,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}
 	}()
 
+	registerMemoryGraphTools(tools, memoryIndex)
+
 	var contextEngineName string
 	// Initialise pluggable context engine from config (Extra["context_engine"]).
 	// The engine ingests and assembles conversation history for every agent session.
