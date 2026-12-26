@@ -19,6 +19,9 @@ func TestMemoryGraphMethodContract(t *testing.T) {
 		case methods.MethodMemoryLinkPut:
 			_, err := methods.DecodeMemoryLinkPutParams(raw)
 			return err
+		case methods.MethodMemoryEnrichmentRetry:
+			_, err := methods.DecodeMemoryEnrichmentRetryParams(raw)
+			return err
 		case methods.MethodMemoryLinkRemove:
 			_, err := methods.DecodeMemoryLinkRemoveParams(raw)
 			return err
@@ -35,6 +38,7 @@ func TestMemoryGraphMethodContract(t *testing.T) {
 		{methods.MethodMemoryGraphGet, []string{`{}`, `{"root":{"kind":"record","id":"id"},"history":true,"cursor":"next","limit":1}`, `{"depth":3,"includeProposed":true,"linkTypes":["mentions"]}`}, []string{`{"root":null}`, `{"root":{"kind":"entity","id":"e"},"history":true}`, `{"root":{"kind":"record","id":"id"},"history":true,"tags":[]}`, `{"depth":4}`, `{"limit":201}`, `{"root":{"kind":"record","id":"id","sessionId":"private"}}`}},
 		{methods.MethodMemoryLinkPut, []string{`{"sourceId":"a","targetId":"b","type":"related_to"}`, `{"id":"link","expectedRevision":"old","review":"active"}`}, []string{`{"sourceId":"a","targetId":"b","type":"mentions"}`, `{"id":"link","expectedRevision":null}`, `{"id":"link","expectedRevision":"old","sourceId":"source"}`, `{"sourceId":"a","targetId":"b","type":"supports","review":"active"}`}},
 		{methods.MethodMemoryLinkRemove, []string{`{"id":"link","expectedRevision":"old"}`}, []string{`{"id":"link"}`, `{"id":"link","expectedRevision":"old","force":true}`}},
+		{methods.MethodMemoryEnrichmentRetry, []string{`{"versionId":"version","agentId":"main"}`, `{"versionId":"version"}`}, []string{`{}`, `{"versionId":" "}`, `{"versionId":"line\nbreak"}`, `{"versionId":"version","force":true}`, `{"versionId":"version","agentId":null}`}},
 		{methods.MethodMemoryEntityResolve, []string{`{"operation":"undo","decisionId":"old"}`, `{"operation":"merge","targetEntityId":"e","assignments":[{"mentionId":"m","expectedRevision":"r"}]}`, `{"operation":"split","assignments":[{"mentionId":"m","expectedRevision":"r"}]}`}, []string{`{"operation":"undo","decisionId":"old","assignments":[]}`, `{"operation":"merge","assignments":[{"mentionId":"m","expectedRevision":"r"}]}`, `{"operation":"split","assignments":[{"mentionId":"m","expectedRevision":"r","kind":"person"}]}`, `{"operation":"split","assignments":[null]}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,5 +76,6 @@ func TestMemoryGraphMethodContract(t *testing.T) {
 	accepts(t, loadSchema(t, "MemoryGraphResult"), methods.MemoryGraphResult{Nodes: []methods.MemoryGraphNode{{MemoryGraphRef: source}, {MemoryGraphRef: target}}, Edges: []methods.MemoryGraphEdge{edge}})
 	accepts(t, loadSchema(t, "MemoryLinkPutResult"), methods.MemoryLinkPutResult{Edge: edge})
 	accepts(t, loadSchema(t, "MemoryLinkRemoveResult"), methods.MemoryLinkRemoveResult{ID: "link", Revision: "old", Removed: true})
+	accepts(t, loadSchema(t, "MemoryEnrichmentRetryResult"), methods.MemoryEnrichmentRetryResult{Requeued: true})
 	accepts(t, loadSchema(t, "MemoryEntityResolveResult"), methods.MemoryEntityResolveResult{DecisionID: "decision", Changed: 1})
 }

@@ -203,6 +203,7 @@ var exactMethodScopes = map[string]string{
 	MethodMemoryGraphGet:                     protocol.MethodScopeOperatorRead,
 	MethodMemoryLinkPut:                      protocol.MethodScopeOperatorAdmin,
 	MethodMemoryLinkRemove:                   protocol.MethodScopeOperatorAdmin,
+	MethodMemoryEnrichmentRetry:              protocol.MethodScopeOperatorAdmin,
 	MethodMemoryEntityResolve:                protocol.MethodScopeOperatorAdmin,
 	MethodMemoryGet:                          protocol.MethodScopeOperatorRead,
 	MethodMemoryStatus:                       protocol.MethodScopeOperatorRead,

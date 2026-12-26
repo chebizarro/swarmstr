@@ -73,6 +73,7 @@ internal static class DesktopContract
         internal const string Feature_mcp_oauth = "mcp-oauth";
         internal const string Feature_mcp_read = "mcp-read";
         internal const string Feature_memory_browse = "memory-browse";
+        internal const string Feature_memory_enrichment_retry = "memory-enrichment-retry";
         internal const string Feature_memory_entity_resolve = "memory-entity-resolve";
         internal const string Feature_memory_forget = "memory-forget";
         internal const string Feature_memory_graph = "memory-graph";
@@ -236,6 +237,7 @@ internal static class DesktopContract
         internal const string Method_mcp_reconnect = "mcp.reconnect";
         internal const string Method_mcp_remove = "mcp.remove";
         internal const string Method_mcp_test = "mcp.test";
+        internal const string Method_memory_enrichment_retry = "memory.enrichment.retry";
         internal const string Method_memory_entity_resolve = "memory.entity.resolve";
         internal const string Method_memory_forget = "memory.forget";
         internal const string Method_memory_get = "memory.get";
@@ -501,6 +503,7 @@ internal static class DesktopContract
         [Method.Method_mcp_reconnect] = new("core", "operator.admin", null, null, false),
         [Method.Method_mcp_remove] = new("core", "operator.admin", null, null, false),
         [Method.Method_mcp_test] = new("core", "operator.read", null, null, false),
+        [Method.Method_memory_enrichment_retry] = new("core", "operator.admin", "MemoryEnrichmentRetryParams", "MemoryEnrichmentRetryResult", true),
         [Method.Method_memory_entity_resolve] = new("core", "operator.admin", "MemoryEntityResolveParams", "MemoryEntityResolveResult", true),
         [Method.Method_memory_forget] = new("core", "operator.admin", null, null, false),
         [Method.Method_memory_get] = new("core", "operator.read", "MemoryGetParams", "MemoryGetResult", true),
@@ -707,6 +710,8 @@ internal static class DesktopContract
         ["MemoryChanged"] = "{\"type\":\"object\",\"additionalProperties\":false}",
         ["MemoryEdgeProvenance"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"operator\",\"agent\",\"lineage\",\"reflection\",\"promotion\",\"curation\",\"model\",\"legacy\"]},\"actor\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"model\":{\"type\":\"string\"},\"evidence\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"maxItems\":32,\"uniqueItems\":true},\"evidence_count\":{\"type\":\"integer\",\"minimum\":0},\"evidence_truncated\":{\"type\":\"boolean\"}},\"required\":[\"kind\",\"actor\",\"evidence\",\"evidence_count\",\"evidence_truncated\"]}",
         ["MemoryEditorReference"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"const\":\"metiq\"},\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"^[a-f0-9]{64}$\"}},\"required\":[\"providerId\",\"id\",\"revision\"]}",
+        ["MemoryEnrichmentRetryParams"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"versionId\":{\"type\":\"string\",\"pattern\":\"^\\\\S(?:[^\\\\r\\\\n\\u2028\\u2029]*\\\\S)?$\",\"maxLength\":256},\"agentId\":{\"type\":\"string\",\"pattern\":\"^\\\\S(?:[^\\\\r\\\\n\\u2028\\u2029]*\\\\S)?$\",\"maxLength\":256}},\"required\":[\"versionId\"]}",
+        ["MemoryEnrichmentRetryResult"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"requeued\":{\"type\":\"boolean\"}},\"required\":[\"requeued\"]}",
         ["MemoryEntityResolveParams"] = "{\"oneOf\":[{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"merge\"},\"assignments\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryAssignmentSelector\"},\"minItems\":1,\"maxItems\":200},\"targetEntityId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"operation\",\"assignments\",\"targetEntityId\"]},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"split\"},\"assignments\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryAssignmentSelector\"},\"minItems\":1,\"maxItems\":200}},\"required\":[\"operation\",\"assignments\"]},{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"operation\":{\"const\":\"undo\"},\"decisionId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"operation\",\"decisionId\"]}]}",
         ["MemoryEntityResolveResult"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"decisionId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"changed\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"entityId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"decisionId\",\"changed\"]}",
         ["MemoryGetParams"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"reference\":{\"$ref\":\"#/$defs/MemoryGetReference\"},\"from\":{\"type\":\"integer\",\"minimum\":1},\"lines\":{\"type\":\"integer\",\"minimum\":1},\"history\":{\"type\":\"boolean\"}},\"required\":[\"reference\"]}",
@@ -896,6 +901,9 @@ internal static class DesktopContract
             NoExceptions),
         [Feature.Feature_memory_browse] = new(Route.Route_library, "operator", "online", "unqualified", null,
             List(Method.Method_memory_list), List(), List("operator.read"),
+            NoExceptions),
+        [Feature.Feature_memory_enrichment_retry] = new(Route.Route_library, "operator", "online", "unqualified", null,
+            List(Method.Method_memory_enrichment_retry), List(), List("operator.admin"),
             NoExceptions),
         [Feature.Feature_memory_entity_resolve] = new(Route.Route_library, "operator", "online", "unqualified", null,
             List(Method.Method_memory_entity_resolve), List(), List("operator.admin"),

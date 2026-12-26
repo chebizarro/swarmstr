@@ -647,7 +647,7 @@ func IsSoulFactoryMethod(method string) bool {
 // IsMemoryEditorMethod identifies core methods reserved for a ready authority.
 func IsMemoryEditorMethod(name string) bool {
 	switch name {
-	case MethodMemoryList, MethodMemoryPut, MethodMemoryGraphGet, MethodMemoryLinkPut, MethodMemoryLinkRemove, MethodMemoryEntityResolve:
+	case MethodMemoryList, MethodMemoryPut, MethodMemoryGraphGet, MethodMemoryLinkPut, MethodMemoryLinkRemove, MethodMemoryEntityResolve, MethodMemoryEnrichmentRetry:
 		return true
 	default:
 		return false
@@ -657,7 +657,7 @@ func IsMemoryEditorMethod(name string) bool {
 // WithMemoryEditorMethods extends the WebSocket catalog once the memory
 // authority has initialized. Parity/contract tooling uses the full catalog.
 func WithMemoryEditorMethods(names []string) []string {
-	return append(names, MethodMemoryList, MethodMemoryPut, MethodMemoryGraphGet, MethodMemoryLinkPut, MethodMemoryLinkRemove, MethodMemoryEntityResolve)
+	return append(names, MethodMemoryList, MethodMemoryPut, MethodMemoryGraphGet, MethodMemoryLinkPut, MethodMemoryLinkRemove, MethodMemoryEntityResolve, MethodMemoryEnrichmentRetry)
 }
 
 func SupportedMethods() []string {

@@ -65,6 +65,7 @@
     "memory.forget",
     "memory.intents.arm",
     "memory.intents.cancel",
+    "memory.enrichment.retry",
     "memory.entity.resolve",
     "memory.graph.get",
     "memory.link.put",

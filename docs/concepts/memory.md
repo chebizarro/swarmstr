@@ -429,3 +429,28 @@ identically regardless of backend.
 - The agent can search its own memories proactively during heartbeats
 - Memory survives session resets, compaction, and daemon restarts
 - Memory does **not** survive if you delete `~/.metiq/memory-index.json`
+
+### Graph model enrichment
+
+The daemon uses one bounded worker on the SQLite or portable JSON authority.
+`extra.memory.graph_model_enabled` defaults to `true`; set it to `false` to
+prevent this worker from sending record text. It does not change the separate
+legacy turn extractor. The worker uses the configured default agent's primary
+completion adapter, without chat history, tool access, or fallback calls. If
+the adapter cannot enforce a single tool-free request with a token cap, the
+worker stays off. The per-daemon rolling hourly limit
+(`extra.memory.graph_model_calls_per_hour`) defaults to 24 and accepts 1–120.
+
+Only current, locally trusted interactive records qualify. Local and session
+scopes, tainted/recalled content, and remote sync imports do not qualify.
+Candidates use same-partition evidence; existing SQLite embeddings can extend
+the lexical candidate list without any new embedding request. An exact person
+name alone is never enough to attach a mention to an existing entity.
+Inferred links stay proposed until reviewed.
+
+`doctor.memory.status` reports invalid work counts by reason, without excerpts
+or record IDs. To retry an invalid current version, use
+`metiq memory enrich retry --version-id ID` against the daemon with admin
+credentials (add `--agent-id ID` when there are multiple agents). This does
+not override disabled enrichment or requeue transient failures whose automatic
+retry budget is exhausted. A newer head gets its own job.

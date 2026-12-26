@@ -3561,6 +3561,8 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		log.Printf("⚠️  %v — chats will fail until one is configured", agent.ErrNoProviderConfigured)
 	}
 
+	defer startMemoryGraphEnrichment(ctx, memoryIndex, configState.Get(), agentRegistry.Get("main"))()
+
 	// Pre-seed session→agent assignments from persisted session meta.
 	// Any session with meta["agent_id"] set is re-routed to that agent.
 	if existingSessions, sessErr := docsRepo.ListSessions(ctx, 5000); sessErr == nil {
