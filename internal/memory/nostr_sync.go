@@ -53,6 +53,7 @@ type MemorySyncCodec struct {
 	// LocalAgentID is selected by daemon configuration for Space.Agent.
 	LocalAgentID string
 	canDerive    atomic.Bool
+	oversize     atomic.Bool
 	signLog      sync.Mutex
 }
 

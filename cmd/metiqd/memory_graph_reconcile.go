@@ -18,12 +18,13 @@ import (
 )
 
 type syncHistory struct {
-	r     *memorySyncRelay
-	relay *relaypool.AuthenticatedRelay
-	info  *nostruntime.RelayInformation
-	mu    sync.Mutex
-	known map[string]bool
-	gap   bool
+	r            *memorySyncRelay
+	relay        *relaypool.AuthenticatedRelay
+	info         *nostruntime.RelayInformation
+	mu           sync.Mutex
+	known        map[string]bool
+	gap          bool
+	negExchanges int
 }
 
 type syncHistoryResult struct {
@@ -44,10 +45,12 @@ func (h *syncHistory) has(id string) bool {
 }
 func (h *syncHistory) reconcile(ctx context.Context, events []memory.SyncStoredEvent) (out syncHistoryResult) {
 	h.gap = false
+	h.negExchanges = 0
 	for _, f := range h.r.worker.codec.Filters(false) {
 		var err error
 		if h.info.Supports(77) {
-			err = h.neg(ctx, f, events, 0, nostr.Timestamp(time.Now().Add(10*time.Minute).Unix()))
+			f.Until = nostr.Timestamp(time.Now().Add(10 * time.Minute).Unix())
+			err = h.neg(ctx, f, events, 0, f.Until)
 		} else {
 			err = h.pages(ctx, f)
 		}
@@ -84,13 +87,16 @@ func (h *syncHistory) publish(ctx context.Context, skip map[string]bool, force, 
 		if ctx.Err() != nil {
 			return out
 		}
-		if item.Event == nil || skip[item.ID] || h.has(item.ID) {
+		if item.Event == nil || h.has(item.ID) {
 			continue
 		}
 		prev, tried := last[item.ID]
+		if skip[item.ID] && !(force && prev.DueAt != nil) {
+			continue
+		}
 		if tried && !prev.Accepted && prev.DueAt == nil {
 			out.degraded = true
-			out.reason = "publish_rejected"
+			out.reason = syncRejectionReason(prev.Reason)
 			continue
 		}
 		if !ordinary && !force {
@@ -115,7 +121,7 @@ func (h *syncHistory) publish(ctx context.Context, skip map[string]bool, force, 
 			p.Reason = "event_exceeds_relay_limits"
 		} else {
 			ack, err := h.relay.Publish(ctx, *item.Event)
-			if ctx.Err() != nil {
+			if ctx.Err() != nil && ack.EventID != item.Event.ID {
 				return out
 			}
 			p.Accepted, p.Reason = err == nil && ack.OK, ack.Reason
@@ -140,13 +146,15 @@ func (h *syncHistory) publish(ctx context.Context, skip map[string]bool, force, 
 				}
 			}
 		}
-		if err := w.store.RecordSyncOutcome(ctx, w.codec.Space, p); err != nil {
+		// An OK already read is authoritative even when the live REQ is
+		// closed immediately afterwards. Shutdown joins this local write.
+		if err := w.store.RecordSyncOutcome(context.WithoutCancel(ctx), w.codec.Space, p); err != nil {
 			return syncHistoryResult{reason: "store_unavailable", incomplete: true, degraded: true}
 		}
 		if p.Accepted {
 			h.markKnown(item.ID)
 		} else if p.DueAt == nil {
-			out.reason = "publish_rejected"
+			out.reason = syncRejectionReason(p.Reason)
 			out.degraded = true
 		} else {
 			out.reason = "publish_retry"
@@ -239,8 +247,17 @@ func (h *syncHistory) pages(ctx context.Context, f nostr.Filter) error {
 }
 
 func (h *syncHistory) neg(ctx context.Context, f nostr.Filter, events []memory.SyncStoredEvent, lo, hi nostr.Timestamp) error {
+	// A relay can keep rejecting even empty ranges. Bound subdivision so
+	// this generation cannot be monopolized by its record-limit responses.
+	if h.negExchanges >= 4096 {
+		h.gap = true
+		return nil
+	}
+	h.negExchanges++
 	records := make([]nip77.Record, 0)
+	recorded := make(map[string]bool, len(events))
 	for _, item := range events {
+		recorded[item.ID] = true
 		if item.Event != nil && f.Matches(*item.Event) {
 			records = append(records, nip77.Record{Timestamp: item.At, ID: item.Event.ID})
 		}
@@ -293,6 +310,12 @@ func (h *syncHistory) neg(ctx context.Context, f nostr.Filter, events []memory.S
 			h.markKnown(r.ID.Hex())
 		}
 	}
+	remote := diff.RemoteOnly[:0]
+	for _, id := range diff.RemoteOnly {
+		if !recorded[id.Hex()] {
+			remote = append(remote, id)
+		}
+	}
 	batch := 50
 	if l.MaxLimit > 0 {
 		batch = min(batch, l.MaxLimit)
@@ -300,14 +323,15 @@ func (h *syncHistory) neg(ctx context.Context, f nostr.Filter, events []memory.S
 	if l.MaxMessageLength > 0 {
 		batch = min(batch, max(1, (l.MaxMessageLength-100)/67))
 	}
-	for i := 0; i < len(diff.RemoteOnly); i += batch {
-		ids := diff.RemoteOnly[i:min(i+batch, len(diff.RemoteOnly))]
+	for i := 0; i < len(remote); i += batch {
+		ids := remote[i:min(i+batch, len(remote))]
 		unresolved := make(map[nostr.ID]bool, len(ids))
 		for _, id := range ids {
 			unresolved[id] = true
 		}
 		request := f
 		request.IDs = ids
+		request.Limit = len(ids)
 		var applyErr error
 		err := h.relay.Fetch(ctx, request, func(e nostr.Event) bool {
 			delete(unresolved, e.ID)
@@ -344,4 +368,12 @@ func syncFitsRelay(e nostr.Event, l nostruntime.RelayLimitation) bool {
 		return false
 	}
 	return true
+}
+
+func syncRejectionReason(message string) string {
+	p, _, _ := strings.Cut(message, ":")
+	if permanentSyncReason(p) || p == "event_exceeds_relay_limits" {
+		return p
+	}
+	return "publish_rejected"
 }

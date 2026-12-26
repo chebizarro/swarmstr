@@ -14,14 +14,16 @@ import (
 )
 
 type memorySyncWorker struct {
-	codec   *memory.MemorySyncCodec
-	store   memory.SyncReplicaStore
-	pool    *relaypool.Pool
-	cancel  context.CancelFunc
-	workers sync.WaitGroup
-	mu      sync.Mutex
-	status  methods.MemorySyncStatus
-	relays  map[string]*memorySyncRelay
+	codec           *memory.MemorySyncCodec
+	store           memory.SyncReplicaStore
+	pool            *relaypool.Pool
+	cancel          context.CancelFunc
+	workers         sync.WaitGroup
+	mu              sync.Mutex
+	status          methods.MemorySyncStatus
+	relays          map[string]*memorySyncRelay
+	deadlines       map[string]time.Time
+	deadlineChanged chan struct{}
 }
 
 type memorySyncRelay struct {
@@ -32,6 +34,7 @@ type memorySyncRelay struct {
 	retry         chan struct{}
 	done          chan struct{}
 	statusChanged chan struct{}
+	due           chan struct{}
 }
 
 func startMemorySync(ctx context.Context, codec *memory.MemorySyncCodec, store memory.SyncReplicaStore, urls []string, reason string) (*memorySyncWorker, error) {
@@ -40,17 +43,18 @@ func startMemorySync(ctx context.Context, codec *memory.MemorySyncCodec, store m
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	w := &memorySyncWorker{codec: codec, store: store, pool: pool, cancel: cancel, relays: make(map[string]*memorySyncRelay), status: methods.MemorySyncStatus{
+	w := &memorySyncWorker{codec: codec, store: store, pool: pool, cancel: cancel, relays: make(map[string]*memorySyncRelay), deadlines: make(map[string]time.Time), deadlineChanged: make(chan struct{}, 1), status: methods.MemorySyncStatus{
 		Enabled: true, KeyHolder: "local", CanDerive: true, Agent: codec.Space.Agent.Hex(), Owner: codec.Space.Owner.Hex(), Reason: reason, Relays: make([]methods.MemorySyncRelayStatus, 0, len(urls)),
 	}}
 	for _, url := range urls {
 		if w.relays[url] != nil {
 			continue
 		}
-		r := &memorySyncRelay{worker: w, url: url, index: len(w.status.Relays), wake: make(chan struct{}, 1), retry: make(chan struct{}, 1), done: make(chan struct{}), statusChanged: make(chan struct{}, 1)}
+		r := &memorySyncRelay{worker: w, url: url, index: len(w.status.Relays), wake: make(chan struct{}, 1), retry: make(chan struct{}, 1), done: make(chan struct{}), statusChanged: make(chan struct{}, 1), due: make(chan struct{}, 1)}
 		w.status.Relays = append(w.status.Relays, methods.MemorySyncRelayStatus{URL: url})
 		w.relays[url] = r
 	}
+	w.workers.Go(func() { w.runRetryClock(ctx) })
 	for _, r := range w.relays {
 		w.workers.Go(func() { r.run(ctx) })
 	}
@@ -94,6 +98,12 @@ func (w *memorySyncWorker) snapshot(ctx context.Context) (methods.MemorySyncStat
 	}
 	s.Staged, s.Sealed = status.Pending, status.Sealed
 	s.Incomplete = status.Incomplete
+	if w.codec.SyncOversizePublication() {
+		s.Incomplete = true
+		if s.Reason == "" {
+			s.Reason = "publication_exceeds_profile_limits"
+		}
+	}
 	for _, r := range s.Relays {
 		s.Incomplete = s.Incomplete || r.Incomplete
 	}
@@ -179,8 +189,7 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 	var relay *relaypool.AuthenticatedRelay
 	var history *syncHistory
 	dirty, force := false, false
-	var timer *time.Timer
-	var due <-chan time.Time
+
 	halt := func() {
 		if stop != nil {
 			stop()
@@ -196,11 +205,7 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 		}
 		initial = nil
 		reconcileAgain = false
-		if timer != nil {
-			timer.Stop()
-			timer = nil
-		}
-		due = nil
+		r.setDue(time.Time{})
 		relay = nil
 	}
 	defer func() {
@@ -299,8 +304,7 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 			dirty = true
 		case <-r.retry:
 			force = true
-		case <-due:
-			due, timer = nil, nil
+		case <-r.due:
 			dirty = true
 		case out := <-backfill:
 			backfill = nil
@@ -339,14 +343,7 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 			if out.stop {
 				return true
 			}
-			if timer != nil {
-				timer.Stop()
-			}
-			due, timer = nil, nil
-			if !out.next.IsZero() {
-				timer = time.NewTimer(time.Until(out.next))
-				due = timer.C
-			}
+			r.setDue(out.next)
 		}
 		if relay != nil && work == nil && (dirty || force) {
 			startPublish()
@@ -360,4 +357,52 @@ func permanentSyncReason(prefix string) bool {
 		return true
 	}
 	return false
+}
+
+// One wake-up timer for the entire dedicated pool. Due times are only the
+// last failure's metadata; the event set and each relay's actual contents
+// remain the source of work.
+func (r *memorySyncRelay) setDue(at time.Time) {
+	w := r.worker
+	w.mu.Lock()
+	if at.IsZero() {
+		delete(w.deadlines, r.url)
+	} else {
+		w.deadlines[r.url] = at
+	}
+	w.mu.Unlock()
+	syncWake(w.deadlineChanged)
+}
+
+func (w *memorySyncWorker) runRetryClock(ctx context.Context) {
+	for ctx.Err() == nil {
+		now := time.Now()
+		var next time.Time
+		w.mu.Lock()
+		for url, at := range w.deadlines {
+			if !at.After(now) {
+				delete(w.deadlines, url)
+				syncWake(w.relays[url].due)
+				continue
+			}
+			if next.IsZero() || at.Before(next) {
+				next = at
+			}
+		}
+		w.mu.Unlock()
+		var timer *time.Timer
+		var due <-chan time.Time
+		if !next.IsZero() {
+			timer = time.NewTimer(time.Until(next))
+			due = timer.C
+		}
+		select {
+		case <-ctx.Done():
+		case <-due:
+		case <-w.deadlineChanged:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+	}
 }

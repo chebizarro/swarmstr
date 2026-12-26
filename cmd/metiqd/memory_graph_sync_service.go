@@ -5,6 +5,7 @@ import (
 	"log"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"fiatjaf.com/nostr"
 	"metiq/internal/config"
@@ -94,7 +95,9 @@ func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boo
 	}
 	profile, ok := resolveAgentConfigByID(doc, "main")
 	if !ok {
-		if len(doc.Agents) == 1 {
+		if len(doc.Agents) == 0 {
+			profile = state.AgentConfig{ID: "main", Name: "main"}
+		} else if len(doc.Agents) == 1 {
 			profile = doc.Agents[0]
 		} else {
 			offline("agent_binding_required")
@@ -128,20 +131,12 @@ func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boo
 		return
 	}
 	c := &memory.MemorySyncCodec{Space: memory.MemorySpace{Agent: agent, Owner: owner}, Keys: holder, LocalAgentID: profile.ID, Workspaces: ids, ConfiguredWorkspaces: workspace.ConfiguredMemoryWorkspaces(doc)}
-	var w *memorySyncWorker
-	// A mutation may commit between binding the publisher and starting the
-	// workers. Every worker reconciles the durable ledger on its first REQ.
-	var ready sync.Mutex
-	ready.Lock()
+	var currentWorker atomic.Pointer[memorySyncWorker]
 	replica, detach, err := memory.EnableGraphSyncPublishing(store, c, func() {
-		ready.Lock()
-		defer ready.Unlock()
-		if w != nil {
+		if w := currentWorker.Load(); w != nil {
 			w.committed()
 		}
 	})
-	// Do not hold the callback lock while performing any authority operation.
-	ready.Unlock()
 	if err != nil {
 		offline("authority_unavailable")
 		return
@@ -155,9 +150,9 @@ func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boo
 		offline("worker_unavailable")
 		return
 	}
-	ready.Lock()
-	w = started
-	ready.Unlock()
+	currentWorker.Store(started)
+	// Cover the narrow interval before the publisher could signal this worker.
+	started.committed()
 	s.worker, s.detach = started, detach
 }
 

@@ -17,9 +17,13 @@ import (
 	"fiatjaf.com/nostr"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"metiq/internal/gateway/methods"
+	"metiq/internal/gateway/protocol"
+	"metiq/internal/gateway/ws"
 	"metiq/internal/memory"
 	"metiq/internal/nostr/nip77"
 	"metiq/internal/nostr/nipae"
+	"metiq/internal/store/state"
 )
 
 func syncTestStore(t *testing.T, key nostr.SecretKey, owner nostr.PubKey) (*memory.SQLiteBackend, *memory.MemorySyncCodec, memory.SyncReplicaStore, func()) {
@@ -386,8 +390,8 @@ func TestMemorySyncNegSplitsAndClosesDuringHistory(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if first.Filter.Since != 0 || first.Filter.Until != 0 {
-			return fmt.Errorf("initial reconciliation must not resume from a cursor")
+		if first.Filter.Since != 0 || first.Filter.Until <= 0 {
+			return fmt.Errorf("initial reconciliation must bound history without a resume cursor")
 		}
 		limit := uint64(1)
 		reject, err := nip77.ErrorFrame(first.ID, "blocked: too many records", &limit)
@@ -462,5 +466,304 @@ func TestMemorySyncNegSplitsAndClosesDuringHistory(t *testing.T) {
 	w.close()
 	if err := syncWait(t, ctx, result); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMemorySyncRetryKeepsPermanentOutcome(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	key, owner := nostr.Generate(), nostr.GetPublicKey(nostr.Generate())
+	source, codec, store, _ := syncTestStore(t, key, owner)
+	_, detach, err := memory.EnableGraphSyncPublishing(memory.NewHybridIndex(nil, source), codec, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer detach()
+	part, err := (memory.PartitionBinding{OwnerPubKey: owner.Hex(), AgentID: "main"}).Key("agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := memory.MemoryRecord{ID: "retry-fixture", Type: "fact", Scope: "agent", Text: "retry fixture", OriginClass: memory.MemoryOriginOwner, SessionKind: memory.MemorySessionInteractive, Pinned: true}
+	_, err = source.ApplyGraphMutation(ctx, memory.GraphMutation{Change: memory.CreateGraphRecord{Record: rec}}, memory.GraphActor{ID: "test", AgentID: "main", PartitionKey: part, Admin: true, ManualOperator: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := store.SyncEvents(ctx, codec.Space)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("missing backlog: %v %d", err, len(events))
+	}
+	transient, permanent := events[0].ID, events[1].ID
+	initialHistory := make(chan struct{})
+	retryCalled := make(chan struct{})
+	url, result := syncTestRelay(t, ctx, "[42,70]", codec.Space.Agent, func(c *websocket.Conn) error {
+		live, err := syncTestLive(ctx, c, codec)
+		if err != nil {
+			return err
+		}
+		for range 2 {
+			req, err := syncTestFrame(ctx, c, "REQ")
+			if err != nil {
+				return err
+			}
+			if err := wsjson.Write(ctx, c, []any{"EOSE", req[1]}); err != nil {
+				return err
+			}
+			if _, err := syncTestFrame(ctx, c, "CLOSE"); err != nil {
+				return err
+			}
+		}
+		close(initialHistory)
+		frame, err := syncTestFrame(ctx, c, "EVENT")
+		if err != nil {
+			return err
+		}
+		select {
+		case <-retryCalled:
+		default:
+			return fmt.Errorf("publication bypassed pending retry cooldown")
+		}
+		var evt nostr.Event
+		if err := json.Unmarshal(frame[1], &evt); err != nil {
+			return err
+		}
+		if evt.ID.Hex() != transient {
+			return fmt.Errorf("retry published a permanent rejection")
+		}
+		if err := wsjson.Write(ctx, c, []any{"OK", evt.ID, true, ""}); err != nil {
+			return err
+		}
+		return wsjson.Write(ctx, c, []any{"CLOSED", live, "restricted: fixture complete"})
+	})
+	due := time.Now().Add(time.Hour)
+	for _, o := range []memory.SyncRelayOutcome{
+		{RelayURL: url, EventID: permanent, Attempts: 1, Reason: "pow: refused"},
+		{RelayURL: url, EventID: transient, Attempts: 1, Reason: "rate-limited: fixture", DueAt: &due},
+	} {
+		if err := store.RecordSyncOutcome(ctx, codec.Space, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := startMemorySync(ctx, codec, store, []string{url}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	syncWait(t, ctx, initialHistory)
+	gateway := memorySyncGateway(&memorySyncService{worker: w}, true, nil)
+	reader := ws.ContextWithControlPrincipal(ctx, ws.ControlPrincipal{Authenticated: true, Role: "operator", Scopes: []string{protocol.MethodScopeOperatorRead}})
+	req := protocol.RequestFrame{Method: methods.MethodMemorySyncRetry, Params: json.RawMessage(fmt.Sprintf(`{"relay":%q}`, url))}
+	if _, failure := gateway(reader, req); failure == nil {
+		t.Fatal("reader could retry publications")
+	}
+	admin := ws.ContextWithControlPrincipal(ctx, ws.ControlPrincipal{Authenticated: true, Role: "operator", Scopes: []string{protocol.MethodScopeOperatorAdmin}})
+	close(retryCalled)
+	if _, failure := gateway(admin, req); failure != nil {
+		t.Fatalf("admin retry refused: %+v", failure)
+	}
+	if err := syncWait(t, ctx, result); err != nil {
+		t.Fatal(err)
+	}
+	syncWait(t, ctx, w.relays[url].done)
+	outcomes, err := store.SyncOutcomes(ctx, codec.Space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range outcomes {
+		if o.EventID == permanent && (o.Accepted || o.Attempts != 1 || o.Reason != "pow: refused") {
+			t.Fatalf("permanent outcome changed: %+v", o)
+		}
+		if o.EventID == transient && (!o.Accepted || o.Attempts != 2 || o.DueAt != nil) {
+			t.Fatalf("transient outcome not requeued: %+v", o)
+		}
+	}
+}
+
+func TestMemorySyncReconnectReconciles(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	key, owner := nostr.Generate(), nostr.GetPublicKey(nostr.Generate())
+	_, codec, store, bind := syncTestStore(t, key, owner)
+	bind()
+	var generations atomic.Int32
+	url, result := syncTestRelay(t, ctx, "[42,70]", codec.Space.Agent, func(c *websocket.Conn) error {
+		generation := generations.Add(1)
+		live, err := syncTestLive(ctx, c, codec)
+		if err != nil {
+			return err
+		}
+		for range 2 {
+			req, err := syncTestFrame(ctx, c, "REQ")
+			if err != nil {
+				return err
+			}
+			var f nostr.Filter
+			if err := json.Unmarshal(req[2], &f); err != nil {
+				return err
+			}
+			if f.Since != 0 {
+				return fmt.Errorf("reconnected history used a since cursor")
+			}
+			if err := wsjson.Write(ctx, c, []any{"EOSE", req[1]}); err != nil {
+				return err
+			}
+			if _, err := syncTestFrame(ctx, c, "CLOSE"); err != nil {
+				return err
+			}
+		}
+		if generation == 1 {
+			return wsjson.Write(ctx, c, []any{"CLOSED", live, "error: reconnect fixture"})
+		}
+		return wsjson.Write(ctx, c, []any{"CLOSED", live, "invalid: stop fixture"})
+	})
+	w, err := startMemorySync(ctx, codec, store, []string{url}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	for range 2 {
+		if err := syncWait(t, ctx, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncWait(t, ctx, w.relays[url].done)
+	if generations.Load() != 2 {
+		t.Fatalf("unexpected generations: %d", generations.Load())
+	}
+}
+
+func TestMemorySyncNegTransfersBothDirections(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	key, owner := nostr.Generate(), nostr.GetPublicKey(nostr.Generate())
+	_, codec, store, bind := syncTestStore(t, key, owner)
+	bind()
+	_, remote, _, bindRemote := syncTestStore(t, key, owner)
+	bindRemote()
+	if err := codec.RefreshSyncCore(ctx, state.AgentConfig{ID: "main", Name: "fixture core"}); err != nil {
+		t.Fatal(err)
+	}
+	local, err := store.SyncEvents(ctx, codec.Space)
+	if err != nil || len(local) != 1 {
+		t.Fatalf("local core ledger: %v %d", err, len(local))
+	}
+	partition, err := remote.ResolvePartition(memory.SyncPartition{Scope: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := memory.SyncRecordInput{
+		Record:  memory.MemoryRecord{ID: "v", LineageID: "l", PartitionKey: partition, Type: "fact", Scope: "agent", Text: "relay-only record", OriginClass: memory.MemoryOriginOwner, SessionKind: memory.MemorySessionInteractive},
+		Lineage: memory.MemoryLineage{ID: "l", HeadRecordID: "v", PartitionKey: partition, Pinned: true},
+	}
+	now := time.Now()
+	incoming, err := remote.BuildVersionLog(ctx, memory.SyncLogInput{ID: "version", CreatedAt: now}, in, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, result := syncTestRelay(t, ctx, "[42,70,77]", codec.Space.Agent, func(c *websocket.Conn) error {
+		live, err := syncTestLive(ctx, c, codec)
+		if err != nil {
+			return err
+		}
+		for range 2 {
+			fields, err := syncTestFrame(ctx, c, "NEG-OPEN")
+			if err != nil {
+				return err
+			}
+			raw, _ := json.Marshal(fields)
+			open, err := nip77.DecodeFrame(raw)
+			if err != nil {
+				return err
+			}
+			var records []nip77.Record
+			if open.Filter.Matches(incoming) {
+				records = append(records, nip77.Record{Timestamp: incoming.CreatedAt, ID: incoming.ID})
+			}
+			session, err := nip77.NewSession(records, nip77.SessionOptions{})
+			if err != nil {
+				return err
+			}
+			message := open.Message
+			for {
+				step, err := session.Reconcile(message)
+				if err != nil {
+					return err
+				}
+				reply, err := nip77.MessageFrame(open.ID, step.Next)
+				if err != nil {
+					return err
+				}
+				data, err := nip77.EncodeFrame(reply)
+				if err != nil {
+					return err
+				}
+				if err := c.Write(ctx, websocket.MessageText, data); err != nil {
+					return err
+				}
+				f, err := syncTestFrame(ctx, c, "")
+				if err != nil {
+					return err
+				}
+				if string(f[0]) == `"NEG-CLOSE"` {
+					break
+				}
+				raw, _ := json.Marshal(f)
+				neg, err := nip77.DecodeFrame(raw)
+				if err != nil {
+					return err
+				}
+				message = neg.Message
+			}
+			if len(records) != 0 {
+				f, err := syncTestFrame(ctx, c, "REQ")
+				if err != nil {
+					return err
+				}
+				var query nostr.Filter
+				if err := json.Unmarshal(f[2], &query); err != nil || len(query.IDs) != 1 || query.IDs[0] != incoming.ID || !query.Matches(incoming) {
+					return fmt.Errorf("remote-only fetch was not ID scoped")
+				}
+				if err := wsjson.Write(ctx, c, []any{"EVENT", f[1], incoming}); err != nil {
+					return err
+				}
+				if err := wsjson.Write(ctx, c, []any{"EOSE", f[1]}); err != nil {
+					return err
+				}
+				if _, err := syncTestFrame(ctx, c, "CLOSE"); err != nil {
+					return err
+				}
+			}
+		}
+		f, err := syncTestFrame(ctx, c, "EVENT")
+		if err != nil {
+			return err
+		}
+		var uploaded nostr.Event
+		if err := json.Unmarshal(f[1], &uploaded); err != nil || uploaded.ID.Hex() != local[0].ID {
+			return fmt.Errorf("local-only event was not uploaded")
+		}
+		if err := wsjson.Write(ctx, c, []any{"OK", uploaded.ID, true, ""}); err != nil {
+			return err
+		}
+		return wsjson.Write(ctx, c, []any{"CLOSED", live, "blocked: fixture complete"})
+	})
+	w, err := startMemorySync(ctx, codec, store, []string{url}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	if err := syncWait(t, ctx, result); err != nil {
+		t.Fatal(err)
+	}
+	syncWait(t, ctx, w.relays[url].done)
+	items, err := store.SyncEvents(ctx, codec.Space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(items, func(v memory.SyncStoredEvent) bool { return v.ID == incoming.ID.Hex() && v.State == "applied" }) {
+		t.Fatalf("remote-only event was not applied: %v", items)
+	}
+	outcomes, err := store.SyncOutcomes(ctx, codec.Space)
+	if err != nil || len(outcomes) != 1 || !outcomes[0].Accepted {
+		t.Fatalf("local-only EVENT was not acknowledged: %v, %+v", err, outcomes)
 	}
 }

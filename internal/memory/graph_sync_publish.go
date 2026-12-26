@@ -30,6 +30,9 @@ func EnableGraphSyncPublishing(store Store, codec *MemorySyncCodec, wake func())
 	if !ok {
 		return nil, nil, &GraphUnavailableError{"memory replication authority"}
 	}
+	if wake == nil {
+		wake = func() {}
+	}
 	codec.Objects = replica
 	p := &syncPublishing{codec: codec, wake: wake}
 	switch a := replica.(type) {
@@ -138,7 +141,7 @@ func (d syncDraft) putEvent(ctx context.Context, c *MemorySyncCodec, e nostr.Eve
 	return true, nil
 }
 
-func (d syncDraft) priorHead(ctx context.Context, c *MemorySyncCodec, localID string, now time.Time) (*nostr.Event, error) {
+func (d syncDraft) priorHead(ctx context.Context, c *MemorySyncCodec, localID string) (*nostr.Event, error) {
 	kind := "lineage"
 	if localID == nipae.CoreSlug {
 		kind = "core"
@@ -196,6 +199,9 @@ func (p *syncPublishing) produce(ctx context.Context, s *jsonGraphSnapshot, rece
 			}
 			if !exists {
 				ev, err := c.BuildVersionLog(ctx, SyncLogInput{ID: "version:" + in.Record.ID, CreatedAt: now}, in, now)
+				if p.skipOversize(err) {
+					continue
+				}
 				if err != nil && !errors.Is(err, ErrSyncIneligible) {
 					return false, err
 				}
@@ -215,7 +221,7 @@ func (p *syncPublishing) produce(ctx context.Context, s *jsonGraphSnapshot, rece
 		if in.Record.ID == "" {
 			continue
 		}
-		prior, err := d.priorHead(ctx, c, id, now)
+		prior, err := d.priorHead(ctx, c, id)
 		if err != nil {
 			return false, err
 		}
@@ -228,12 +234,34 @@ func (p *syncPublishing) produce(ctx context.Context, s *jsonGraphSnapshot, rece
 			if err != nil {
 				return false, err
 			}
-			if old.Record != nil && old.Record.VersionID == m.ObjectID && old.Record.Eligibility.Pinned == in.Lineage.Pinned {
-				continue
+			if old.Record != nil {
+				latest, _ := newSyncReplica(c.Space, s).latestPin(old.Record.LineageID, old.Order)
+				pinned := old.Record.Eligibility.Pinned
+				if latest.Order.laterThan(old.Order) {
+					pinned = latest.Pinned
+				}
+				if pinned != in.Lineage.Pinned {
+					at := time.Unix(max(now.Unix(), int64(latest.Order.At)+1), 0)
+					id := fmt.Sprintf("pin:%s:%s", in.Lineage.ID, latest.Order.ID.Hex())
+					ev, err := c.BuildLineageLog(ctx, SyncLogInput{ID: id, CreatedAt: at}, in, now, prior)
+					if err != nil && !errors.Is(err, ErrSyncIneligible) {
+						return false, err
+					}
+					if err == nil {
+						more, err := d.putEvent(ctx, c, ev, now)
+						if err != nil {
+							return false, err
+						}
+						changed = changed || more
+					}
+				}
+				if old.Record.VersionID == m.ObjectID && pinned == in.Lineage.Pinned {
+					continue
+				}
 			}
 		}
 		ev, err := c.BuildHead(ctx, in, now, prior)
-		if errors.Is(err, ErrSyncIneligible) {
+		if errors.Is(err, ErrSyncIneligible) || p.skipOversize(err) {
 			continue
 		}
 		if err != nil {
@@ -304,7 +332,7 @@ func (c *MemorySyncCodec) RefreshSyncCore(ctx context.Context, agent state.Agent
 		d := syncDraft{s}
 		local := p.codecFor(s)
 		now := time.Now()
-		prior, err := d.priorHead(ctx, local, nipae.CoreSlug, now)
+		prior, err := d.priorHead(ctx, local, nipae.CoreSlug)
 		if err != nil {
 			return false, err
 		}
@@ -489,7 +517,7 @@ func (p *syncPublishing) produceGraph(ctx context.Context, s *jsonGraphSnapshot,
 			return err
 		}
 		ev, err := c.BuildGraphLog(ctx, SyncLogInput{ID: opID, CreatedAt: now}, id, body, check, now)
-		if errors.Is(err, ErrSyncIneligible) || errors.Is(err, ErrSyncDependency) {
+		if errors.Is(err, ErrSyncIneligible) || errors.Is(err, ErrSyncDependency) || p.skipOversize(err) {
 			return nil
 		}
 		if err != nil {
@@ -587,3 +615,15 @@ func (p *syncPublishing) produceGraph(ctx context.Context, s *jsonGraphSnapshot,
 	}
 	return changed, nil
 }
+
+// Oversize publications cannot cross the signer/profile wire limit. Reuse
+// the local authority without truncating data or rolling back the mutation.
+func (p *syncPublishing) skipOversize(err error) bool {
+	if errors.Is(err, nipae.ErrPlaintextTooLarge) {
+		p.codec.oversize.Store(true)
+		return true
+	}
+	return false
+}
+
+func (c *MemorySyncCodec) SyncOversizePublication() bool { return c.oversize.Load() }

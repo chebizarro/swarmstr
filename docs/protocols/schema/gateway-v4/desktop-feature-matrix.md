@@ -63,6 +63,8 @@ must all be present, and server authorization always wins.
 | library | memory-live-refresh | events.subscribe, memory.list | memory.changed | operator: operator.read | online | unqualified | **blocked** | Requires advertised authority and private-memory admission. The value-free event invalidates a read; reconnect and reread rather than replaying events. |
 | library | memory-search | memory.get, memory.search, memory.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | library | memory-standing-intents | memory.intents.arm, memory.intents.cancel |  | operator: operator.write | online | unqualified | **blocked** |  |
+| library | memory-sync-retry | memory.sync.retry |  | operator: operator.admin | online | unqualified | **blocked** | Requires operator.admin. Request transient retry only. Permanent relay rejections are preserved. |
+| library | memory-sync-status | memory.sync.status |  | operator: operator.read | online | unqualified | **blocked** | Counts and per-relay replication health; requires an advertised local worker. |
 | library | memory-write | memory.put |  | operator: operator.admin | online | unqualified | **blocked** | Authority-gated. Daemons with features.memoryHistory return RecordDetail; the W9.5 fields remain unchanged. |
 | library | memory.history | memory.get |  | operator: operator.read | online | unqualified | **blocked** | Requires hello-ok features.memoryHistory in addition to the method grant; ordinary memory.get does not depend on that flag. |
 | settings | model-actions | models.authLogout, models.probe |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |

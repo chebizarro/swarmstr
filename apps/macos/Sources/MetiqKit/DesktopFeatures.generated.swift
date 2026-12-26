@@ -71,6 +71,8 @@ public enum DesktopContract {
         case feature_memory_live_refresh = "memory-live-refresh"
         case feature_memory_search = "memory-search"
         case feature_memory_standing_intents = "memory-standing-intents"
+        case feature_memory_sync_retry = "memory-sync-retry"
+        case feature_memory_sync_status = "memory-sync-status"
         case feature_memory_write = "memory-write"
         case feature_memory_history = "memory.history"
         case feature_model_actions = "model-actions"
@@ -237,6 +239,8 @@ public enum DesktopContract {
         case method_memory_put = "memory.put"
         case method_memory_search = "memory.search"
         case method_memory_status = "memory.status"
+        case method_memory_sync_retry = "memory.sync.retry"
+        case method_memory_sync_status = "memory.sync.status"
         case method_models_authLogout = "models.authLogout"
         case method_models_authStatus = "models.authStatus"
         case method_models_list = "models.list"
@@ -510,6 +514,8 @@ public enum DesktopContract {
         .method_memory_put: .init(registration: "core", scope: "operator.admin", requestDef: "MemoryPutParams", resultDef: "MemoryPutCompatibleResult", paramsRequired: true),
         .method_memory_search: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_memory_status: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
+        .method_memory_sync_retry: .init(registration: "core", scope: "operator.admin", requestDef: "MemorySyncRetryParams", resultDef: "MemorySyncRetryResult", paramsRequired: false),
+        .method_memory_sync_status: .init(registration: "core", scope: "operator.read", requestDef: "MemorySyncStatusParams", resultDef: "MemorySyncStatusResult", paramsRequired: false),
         .method_models_authLogout: .init(registration: "core", scope: "operator.admin", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_models_authStatus: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_models_list: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
@@ -724,6 +730,11 @@ public enum DesktopContract {
         "MemoryPutResult": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"record\":{\"$ref\":\"#/$defs/MemoryRecordDetail\"},\"previousId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"record\"]}",
         "MemoryRecordDetail": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"lineageId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]},\"scope\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]},\"subject\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"updatedAt\":{\"type\":\"string\",\"format\":\"date-time\"},\"reference\":{\"$ref\":\"#/$defs/MemoryEditorReference\"},\"confidence\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"pinned\":{\"type\":\"boolean\"},\"durable\":{\"type\":\"boolean\"},\"validFrom\":{\"type\":\"string\",\"format\":\"date-time\"},\"validUntil\":{\"type\":\"string\",\"format\":\"date-time\"},\"origin\":{\"type\":\"string\"},\"sourceKind\":{\"type\":\"string\"},\"tainted\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"lineageId\",\"type\",\"scope\",\"subject\",\"summary\",\"tags\",\"updatedAt\",\"reference\",\"confidence\",\"pinned\",\"durable\",\"origin\",\"sourceKind\",\"tainted\"]}",
         "MemoryRecordSummary": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"lineageId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]},\"scope\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]},\"subject\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"updatedAt\":{\"type\":\"string\",\"format\":\"date-time\"},\"reference\":{\"$ref\":\"#/$defs/MemoryEditorReference\"}},\"required\":[\"id\",\"lineageId\",\"type\",\"scope\",\"subject\",\"summary\",\"tags\",\"updatedAt\",\"reference\"]}",
+        "MemorySyncRelayStatus": "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"connected\":{\"type\":\"boolean\"},\"authenticated\":{\"type\":\"boolean\"},\"negentropy\":{\"type\":\"boolean\"},\"degraded\":{\"type\":\"boolean\"},\"incomplete\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"url\",\"connected\",\"authenticated\",\"negentropy\",\"degraded\",\"incomplete\"],\"additionalProperties\":false}",
+        "MemorySyncRetryParams": "{\"type\":\"object\",\"properties\":{\"relay\":{\"type\":\"string\",\"minLength\":1}},\"additionalProperties\":false}",
+        "MemorySyncRetryResult": "{\"type\":\"object\",\"properties\":{\"relays\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"relays\"],\"additionalProperties\":false}",
+        "MemorySyncStatusParams": "{\"type\":\"object\",\"additionalProperties\":false}",
+        "MemorySyncStatusResult": "{\"type\":\"object\",\"properties\":{\"enabled\":{\"type\":\"boolean\"},\"keyHolder\":{\"enum\":[\"none\",\"local\",\"remote\"]},\"canDerive\":{\"type\":\"boolean\"},\"signerReachable\":{\"type\":\"boolean\"},\"agent\":{\"type\":\"string\"},\"owner\":{\"type\":\"string\"},\"relays\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemorySyncRelayStatus\"}},\"held\":{\"type\":\"integer\",\"minimum\":0},\"staged\":{\"type\":\"integer\",\"minimum\":0},\"sealed\":{\"type\":\"integer\",\"minimum\":0},\"unpublished\":{\"type\":\"integer\",\"minimum\":0},\"incomplete\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"enabled\",\"keyHolder\",\"canDerive\",\"agent\",\"owner\",\"relays\",\"held\",\"staged\",\"sealed\",\"unpublished\",\"incomplete\"],\"additionalProperties\":false}",
         "OperatorInput": "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"mcp-elicitation\",\"skill-warning\"]},\"sessionKey\":{\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"server\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"},\"mode\":{\"enum\":[\"form\",\"url\"]},\"url\":{\"type\":\"string\"},\"schema\":{\"type\":\"object\"},\"message\":{\"type\":\"string\"},\"target\":{\"type\":\"string\"},\"operation\":{\"enum\":[\"ingest\",\"dependency\"]},\"digest\":{\"type\":\"string\"},\"expiresAtMs\":{\"type\":\"integer\"}},\"required\":[\"id\",\"kind\",\"message\",\"expiresAtMs\"],\"additionalProperties\":false,\"allOf\":[{\"if\":{\"properties\":{\"kind\":{\"const\":\"skill-warning\"}}},\"then\":{\"required\":[\"target\",\"operation\"]}},{\"if\":{\"properties\":{\"kind\":{\"const\":\"mcp-elicitation\"}}},\"then\":{\"required\":[\"sessionKey\",\"runId\",\"server\",\"tool\",\"mode\"]}},{\"if\":{\"required\":[\"mode\"],\"properties\":{\"mode\":{\"const\":\"url\"}}},\"then\":{\"required\":[\"url\"],\"not\":{\"required\":[\"schema\"]}}}]}",
         "OperatorInputListParams": "{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}",
         "OperatorInputListResult": "{\"type\":\"object\",\"properties\":{\"pending\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/OperatorInput\"}}},\"required\":[\"pending\"],\"additionalProperties\":false}",
@@ -916,6 +927,12 @@ public enum DesktopContract {
             platformExceptions: [:]),
         .feature_memory_standing_intents: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_memory_intents_arm, .method_memory_intents_cancel, ], events: [], allScopes: ["operator.write", ],
+            platformExceptions: [:]),
+        .feature_memory_sync_retry: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_memory_sync_retry, ], events: [], allScopes: ["operator.admin", ],
+            platformExceptions: [:]),
+        .feature_memory_sync_status: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_memory_sync_status, ], events: [], allScopes: ["operator.read", ],
             platformExceptions: [:]),
         .feature_memory_write: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_memory_put, ], events: [], allScopes: ["operator.admin", ],
