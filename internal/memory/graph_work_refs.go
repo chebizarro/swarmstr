@@ -348,6 +348,9 @@ func (r *syncReplica) revokeLinkWork(refs map[GraphWorkRef]bool, id string) {
 		return
 	}
 	refs[GraphWorkRef{"link", id}] = true
+	if r.load != nil {
+		r.load.linkWork(id, refs)
+	}
 	for rev, v := range r.graph.LinkRevisions {
 		if v.LinkID == id {
 			refs[GraphWorkRef{"link_revision", rev}] = true

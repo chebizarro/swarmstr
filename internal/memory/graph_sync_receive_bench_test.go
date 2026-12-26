@@ -18,19 +18,28 @@ const syncReceiveWakeups = 32
 // BenchmarkGraphSyncReceive measures one inbound event, not sender preparation,
 // fixture loading or relay I/O. Mutating samples start from fresh authorities.
 func BenchmarkGraphSyncReceive(b *testing.B) {
-	for _, backend := range []string{"sqlite", "json"} {
-		b.Run(backend+"/hub_10000", func(b *testing.B) {
-			for _, scenario := range []string{"reject_signature", "commit_head", "wake_32", "stage_9999", "revoke_hub"} {
+	for _, fixture := range []struct {
+		backend        string
+		degree, staged int
+		scenarios      []string
+	}{
+		{"sqlite", syncReceiveHubDegree, 9999, []string{"reject_signature", "commit_head", "wake_32", "stage_9999", "revoke_hub"}},
+		{"json", syncReceiveHubDegree, 9999, []string{"reject_signature", "commit_head", "wake_32", "stage_9999", "revoke_hub"}},
+		{"sqlite", 1000, 999, []string{"commit_head", "stage_999"}},
+	} {
+		backend := fixture.backend
+		b.Run(fmt.Sprintf("%s/hub_%d", backend, fixture.degree), func(b *testing.B) {
+			for _, scenario := range fixture.scenarios {
 				b.Run(scenario, func(b *testing.B) {
 					b.StopTimer()
 					b.ReportAllocs()
 					root := b.TempDir()
 					if scenario == "reject_signature" {
 						// Read-only: reuse the populated authority.
-						syncReceiveSample(b, root, backend, scenario, b.N)
+						syncReceiveSample(b, root, backend, scenario, b.N, fixture.degree, fixture.staged)
 					} else {
 						for range b.N {
-							syncReceiveSample(b, root, backend, scenario, 1)
+							syncReceiveSample(b, root, backend, scenario, 1, fixture.degree, fixture.staged)
 						}
 					}
 					b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "events/s")
@@ -40,7 +49,7 @@ func BenchmarkGraphSyncReceive(b *testing.B) {
 	}
 }
 
-func syncReceiveSample(b *testing.B, root, backend, scenario string, count int) {
+func syncReceiveSample(b *testing.B, root, backend, scenario string, count, degree, staged int) {
 	b.Helper()
 	ctx := context.Background()
 	now := time.Unix(1_800_000_000, 0).UTC()
@@ -89,20 +98,20 @@ func syncReceiveSample(b *testing.B, root, backend, scenario string, count int) 
 			}
 			waiters = append(waiters, e)
 		}
-	case "stage_9999":
+	case "stage_9999", "stage_999":
 		event = pin()
-		want = SyncApplyResult{Disposition: "pending", Incomplete: true}
-		wantPending = syncPendingLimit
+		wantPending = staged + 1
+		want = SyncApplyResult{Disposition: "pending", Incomplete: wantPending >= syncPendingLimit}
 	}
 
 	// Batch the shared eval hub in setup rather than committing a snapshot
 	// for each individual graph mutation, especially on JSON.
 	err = store.syncTransaction(ctx, recv.Space, func(r *syncReplica) error {
-		if err := seedSyncReceiveHub(ctx, f, r.graph); err != nil {
+		if err := seedSyncReceiveHub(ctx, f, r.graph, degree); err != nil {
 			return err
 		}
-		if scenario == "stage_9999" {
-			return seedSyncReceivePending(ctx, sender, r, now, syncPendingLimit-1)
+		if wantPending != 0 {
+			return seedSyncReceivePending(ctx, sender, r, now, staged)
 		}
 		return nil
 	})
@@ -173,7 +182,7 @@ func syncReceiveSample(b *testing.B, root, backend, scenario string, count int) 
 	}
 }
 
-func seedSyncReceiveHub(ctx context.Context, f graphEvalFixture, s *jsonGraphSnapshot) error {
+func seedSyncReceiveHub(ctx context.Context, f graphEvalFixture, s *jsonGraphSnapshot, degree int) error {
 	// Populate the executor's derived indexes (SQLite's durable snapshot
 	// does not need them until a graph write).
 	if err := s.validate(); err != nil {
@@ -196,15 +205,15 @@ func seedSyncReceiveHub(ctx context.Context, f graphEvalFixture, s *jsonGraphSna
 			return fmt.Errorf("unexpected hub fixture change %T", change)
 		}
 	}
-	err := seedGraphEvalHub(syncReceiveHubDegree, func(id, text string) (MemoryRecord, error) {
+	err := seedGraphEvalHub(degree, func(id, text string) (MemoryRecord, error) {
 		m, actor := f.recordMutation(id, text, "visible")
 		err := apply(m, actor)
 		return s.Records[id], err
 	}, func(id string, hub, leaf MemoryRecord) error {
 		return apply(f.linkMutation(id, hub, leaf, LinkActive), f.actor)
 	})
-	if err == nil && len(s.Links) != syncReceiveHubDegree {
-		return fmt.Errorf("hub fixture has %d links, want %d", len(s.Links), syncReceiveHubDegree)
+	if err == nil && len(s.Links) != degree {
+		return fmt.Errorf("hub fixture has %d links, want %d", len(s.Links), degree)
 	}
 	return err
 }

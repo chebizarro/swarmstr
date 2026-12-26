@@ -42,6 +42,9 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 	affected := map[string]bool{}
 	refs := map[GraphWorkRef]bool{}
 	denyAssignment := func(id string) {
+		if r.load != nil {
+			r.load.assignment(id)
+		}
 		if a, ok := r.graph.Assignments[id]; ok {
 			r.addReplicaDenial(syncLocalID(r.space.key(), "assignment-revision", id), at)
 			affected[a.MentionID] = true
@@ -52,6 +55,9 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 		denial := syncLocalID(r.space.key(), "deny", wire)
 		r.addReplicaDenial(denial, at)
 		refs[GraphWorkRef{"replica_object", denial}] = true
+		if r.load != nil {
+			r.load.readObjects(` AND object_id=?`, wire)
+		}
 		for ref, m := range r.objects {
 			if ref.ID != wire || m.Revoked {
 				continue
@@ -63,13 +69,28 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 			}
 			switch ref.Kind {
 			case "lineage":
+				if r.load != nil {
+					r.load.lineage(m.LocalID)
+				}
 				if l, ok := r.graph.Lineages[m.LocalID]; ok {
 					l.RetiredAt = &at
 					r.graph.Lineages[l.ID] = l
 				}
 			case "version":
+				if r.load != nil {
+					r.load.records("id", m.LocalID)
+				}
 				if rec, ok := r.graph.Records[m.LocalID]; ok {
-					maps.Copy(refs, r.graph.forgottenVersionWorkRefs(rec.ID))
+					if r.load == nil {
+						maps.Copy(refs, r.graph.forgottenVersionWorkRefs(rec.ID))
+					} else {
+						r.load.lineage(rec.LineageID)
+						if r.load.err == nil {
+							work, err := readSQLiteWorkRefSet(r.load.ctx, r.load.tx, sqliteForgottenVersionWorkRefs, rec.ID, rec.LineageID)
+							r.load.err = err
+							maps.Copy(refs, work)
+						}
+					}
 					rec.DeletedAt = &at
 					r.graph.Records[rec.ID] = rec
 					if l := r.graph.Lineages[rec.LineageID]; l.HeadRecordID == rec.ID {
@@ -83,6 +104,9 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 			case "assignment":
 				denyAssignment(m.LocalID)
 			case "entity", "entity_decision":
+				if r.load != nil {
+					r.load.assignmentsForObject(ref.Kind, m.LocalID)
+				}
 				for _, a := range r.graph.Assignments {
 					if a.EntityID == m.LocalID || a.DecisionID == m.LocalID {
 						denyAssignment(a.RevisionID)
@@ -101,7 +125,11 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 	}
 	queue := slices.Clone(v.ObjectIDs)
 	for i := 0; i < len(queue); i++ {
-		for _, id := range byRef[queue[i]] {
+		ids := byRef[queue[i]]
+		if r.load != nil {
+			ids = append(ids, r.load.referencing(queue[i])...)
+		}
+		for _, id := range ids {
 			p := r.ops[id]
 			if p.State == "revoked" {
 				continue
@@ -135,6 +163,9 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 }
 
 func (r *syncReplica) reselectAssignment(mention string) {
+	if r.load != nil {
+		r.load.mentionAssignments(mention)
+	}
 	m, ok := r.graph.Mentions[mention]
 	if !ok {
 		return

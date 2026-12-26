@@ -193,6 +193,14 @@ func writeSQLiteSyncLedger(ctx context.Context, tx *sql.Tx, old, r *syncReplica)
 			return err
 		}
 	}
+	for id, v := range r.ops {
+		prior := old.ops[id]
+		if prior.ID == "" || (prior.State != "revoked" && v.State == "revoked") || !reflect.DeepEqual(prior.ErasedRefs, v.ErasedRefs) {
+			if err := e.writeSyncOperationRefs(v); err != nil {
+				return err
+			}
+		}
+	}
 	for dep, ids := range old.pending {
 		for id := range ids {
 			if !r.pending[dep][id] {
@@ -226,7 +234,57 @@ func writeSQLiteSyncLedger(ctx context.Context, tx *sql.Tx, old, r *syncReplica)
 	return nil
 }
 
-func (b *SQLiteBackend) writeSyncGraph(ctx context.Context, tx *sql.Tx, old, s *jsonGraphSnapshot) error {
+func (e sqliteGraphExecutor) writeSyncOperationRefs(v syncStoredOperation) error {
+	if err := e.exec(`DELETE FROM memory_graph_sync_operation_refs WHERE space=? AND operation_id=?`, v.Space, v.ID); err != nil {
+		return err
+	}
+	if v.State != "revoked" {
+		for _, id := range v.references() {
+			if err := e.exec(`INSERT OR IGNORE INTO memory_graph_sync_operation_refs VALUES(?,?,?)`, v.Space, id, v.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func backfillSQLiteSyncRefs(ctx context.Context, tx *sql.Tx) error {
+	e := sqliteGraphExecutor{ctx: ctx, tx: tx}
+	var space, id string
+	for {
+		rows, err := tx.QueryContext(ctx, `SELECT envelope_json FROM memory_graph_sync_operations WHERE (space,operation_id)>(?,?) ORDER BY space,operation_id LIMIT 256`, space, id)
+		if err != nil {
+			return err
+		}
+		var batch []syncStoredOperation
+		for rows.Next() {
+			v, err := syncScanOperation(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, v)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		for _, v := range batch {
+			if v.Space == "" || v.ID == "" {
+				return invalidGraph("missing sync operation identity")
+			}
+			if err = e.writeSyncOperationRefs(v); err != nil {
+				return err
+			}
+			space, id = v.Space, v.ID
+		}
+	}
+}
+
+func (b *SQLiteBackend) writeSyncGraph(ctx context.Context, tx *sql.Tx, old, s *jsonGraphSnapshot, partial ...bool) error {
 	e := sqliteGraphExecutor{ctx: ctx, tx: tx}
 	d := newJSONGraphSnapshot()
 	for id, l := range s.Lineages {
@@ -323,6 +381,9 @@ func (b *SQLiteBackend) writeSyncGraph(ctx context.Context, tx *sql.Tx, old, s *
 	if err := b.writeDurableDelta(ctx, tx, d, d); err != nil {
 		return err
 	}
+	if len(partial) != 0 && partial[0] {
+		return e.refreshSyncAliases(old, s)
+	}
 	// Aliases are a derived index, not an independent graph authority.
 	if !reflect.DeepEqual(old.Mentions, s.Mentions) || !reflect.DeepEqual(old.Records, s.Records) || !reflect.DeepEqual(old.Lineages, s.Lineages) {
 		if err := e.exec(`DELETE FROM memory_graph_aliases`); err != nil {
@@ -361,7 +422,7 @@ func (b *SQLiteBackend) SyncReplicaStatus(ctx context.Context, space MemorySpace
 	}
 	var s SyncReplicaStatus
 	err := b.db.QueryRowContext(ctx, `SELECT
-	(SELECT COUNT(DISTINCT operation_id) FROM memory_graph_sync_pending WHERE space=?1),
+	coalesce((SELECT pending_count FROM memory_graph_sync_staging WHERE space=?1),0),
 	(SELECT COUNT(DISTINCT operation_id) FROM memory_graph_sync_pending WHERE space=?1 AND missing_object_id LIKE 'workspace:%'),
 	(SELECT COUNT(*) FROM memory_graph_sync_events WHERE space=?1 AND disposition='unverified'),
 	(SELECT COUNT(*) FROM memory_graph_sync_events WHERE space=?1 AND disposition='sealed'),

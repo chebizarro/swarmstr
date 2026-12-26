@@ -192,6 +192,10 @@ func sortedSyncKeys[V any](m map[string]V) []string {
 	return keys
 }
 
+func (g *JSONGraph) syncReceiveTransaction(ctx context.Context, space MemorySpace, fn func(*syncReplica) error) error {
+	return g.syncTransaction(ctx, space, fn)
+}
+
 func (g *JSONGraph) syncTransaction(ctx context.Context, space MemorySpace, fn func(*syncReplica) error) error {
 	g.writer.Lock()
 	defer g.writer.Unlock()
@@ -219,8 +223,48 @@ func (g *JSONGraph) syncTransaction(ctx context.Context, space MemorySpace, fn f
 }
 
 func syncLedgerUnchanged(old *jsonGraphSnapshot, r *syncReplica) bool {
-	prior := newSyncReplica(r.space, old)
-	return reflect.DeepEqual(prior.ops, r.ops) && reflect.DeepEqual(prior.events, r.events) && reflect.DeepEqual(prior.objects, r.objects) && reflect.DeepEqual(prior.pending, r.pending)
+	space := r.space.key()
+	events, ops, objects, pending := len(r.events), len(r.ops), len(r.objects), 0
+	for _, ids := range r.pending {
+		pending += len(ids)
+	}
+	for _, v := range old.SyncEvents {
+		if v.Space != space {
+			continue
+		}
+		if !reflect.DeepEqual(v, r.events[v.ID]) {
+			return false
+		}
+		events--
+	}
+	for _, v := range old.SyncOperations {
+		if v.Space != space {
+			continue
+		}
+		if !reflect.DeepEqual(v, r.ops[v.ID]) {
+			return false
+		}
+		ops--
+	}
+	for _, v := range old.SyncObjects {
+		if v.Space != space {
+			continue
+		}
+		if v != r.objects[SyncRef{v.Kind, v.ObjectID}] {
+			return false
+		}
+		objects--
+	}
+	for _, v := range old.SyncPending {
+		if v.Space != space {
+			continue
+		}
+		if !r.pending[v.Missing][v.ID] {
+			return false
+		}
+		pending--
+	}
+	return events == 0 && ops == 0 && objects == 0 && pending == 0
 }
 
 func (g *JSONGraph) SyncEvents(ctx context.Context, space MemorySpace) ([]SyncStoredEvent, error) {
