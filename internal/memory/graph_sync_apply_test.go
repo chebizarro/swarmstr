@@ -12,6 +12,7 @@ import (
 	cascadia "git.sharegap.net/cascadia/cascadia-go"
 	"github.com/google/uuid"
 
+	"metiq/internal/nostr/nipae"
 	"metiq/internal/workspace"
 )
 
@@ -546,6 +547,87 @@ func TestSyncReplicaRevokedHeadDoesNotFallBack(t *testing.T) {
 				l := r.graph.Lineages[r.mapped("lineage", h.Record.LineageID)]
 				if l.RetiredAt == nil || l.HeadRecordID != "" {
 					t.Fatalf("revoked head fell back: %+v", l)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+func TestSyncReplicaLateRevokedMentionDrainsAssignment(t *testing.T) {
+	eachSyncStore(t, func(t *testing.T, open func(*testing.T) SyncReplicaStore) {
+		ctx := t.Context()
+		c, _, _ := syncFixture(t, open(t))
+		now := time.Unix(1800000000, 0).UTC()
+		version, mention, assignment := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		part := SyncPartition{Scope: "agent"}
+		log := func(target string, body syncLogBody) nostr.Event {
+			t.Helper()
+			e, err := c.buildLog(ctx, SyncLogInput{ID: uuid.NewString(), CreatedAt: now}, target, body, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return e
+		}
+		m := log(mention, &SyncMention{Partition: part, VersionID: version, Kind: EntityTool, Label: "tool", ByteEnd: 4, Confidence: 1})
+		a := log(assignment, &SyncAssignment{Partition: part, MentionID: mention})
+		rev := log(version, &SyncRevoke{ObjectIDs: []string{version}})
+		for _, order := range [][]nostr.Event{{a, rev, m}, {rev, m, a}} {
+			peer := open(t)
+			recv, _, _ := syncFixture(t, peer)
+			for _, e := range order {
+				if _, err := recv.ApplyRemoteEvent(ctx, e, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := peer.syncTransaction(ctx, recv.Space, func(r *syncReplica) error {
+				if len(r.pendingOps) != 0 || !r.wireDenied(assignment) || r.events[a.ID.Hex()].Event != nil {
+					t.Fatal("assignment still held after its immutable dependency was revoked")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+func TestSyncTombstoneDoesNotNeedRevokeToFenceOldHeads(t *testing.T) {
+	eachSyncStore(t, func(t *testing.T, open func(*testing.T) SyncReplicaStore) {
+		ctx := t.Context()
+		now := time.Unix(1800000000, 0).UTC()
+		c, _, in := syncFixture(t, open(t))
+		first, err := c.BuildHead(ctx, in, now, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Record.ID, in.Record.Text, in.Lineage.HeadRecordID = "next", "next text", "next"
+		second, err := c.BuildHead(ctx, in, now, &first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := c.mapLocal(ctx, "lineage", in.Lineage.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tomb, err := c.buildEngram(ctx, m, nipae.Body{Slug: syncSlugPrefix + m.ObjectID}, now, &second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, events := range [][]nostr.Event{{first, second, tomb, first}, {tomb, second, first}} {
+			s := open(t)
+			recv, _, _ := syncFixture(t, s)
+			for _, e := range events {
+				if _, err := recv.ApplyRemoteEvent(ctx, e, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.syncTransaction(ctx, recv.Space, func(r *syncReplica) error {
+				l := r.graph.Lineages[r.mapped("lineage", m.ObjectID)]
+				if l.ID == "" || l.RetiredAt == nil || l.HeadRecordID != "" {
+					t.Fatalf("tombstoned lineage has a visible head: %+v", l)
 				}
 				return nil
 			}); err != nil {

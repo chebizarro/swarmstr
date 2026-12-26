@@ -137,7 +137,8 @@ CREATE TABLE IF NOT EXISTS memory_graph_sync_objects (
  space TEXT NOT NULL, kind TEXT NOT NULL, object_id TEXT NOT NULL, local_id TEXT, address TEXT, workspace_id TEXT,
  revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)), PRIMARY KEY(space,kind,object_id)
 ) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS memory_graph_sync_objects_local ON memory_graph_sync_objects(space,kind,local_id) WHERE local_id IS NOT NULL;
+DROP INDEX IF EXISTS memory_graph_sync_objects_local;
+CREATE UNIQUE INDEX IF NOT EXISTS memory_graph_sync_objects_active_local ON memory_graph_sync_objects(space,kind,local_id) WHERE local_id IS NOT NULL AND revoked=0;
 CREATE TABLE IF NOT EXISTS memory_graph_sync_publications (
  space TEXT NOT NULL, operation_id TEXT NOT NULL, digest TEXT NOT NULL,
  event_json TEXT NOT NULL CHECK(json_valid(event_json) AND json_type(event_json)='object'),

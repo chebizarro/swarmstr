@@ -8,8 +8,8 @@ import (
 )
 
 func (r *syncReplica) revokedOperation(o syncStoredOperation, b syncLogBody) bool {
-	if o.Head != nil && o.Head.Record != nil {
-		return r.wireDenied(o.Head.Record.VersionID) || r.wireDenied(o.Head.Record.LineageID)
+	if o.Head != nil {
+		return o.Head.Value != nil && o.Head.Record != nil && (r.wireDenied(o.Head.Record.VersionID) || r.wireDenied(o.Head.Record.LineageID))
 	}
 	if r.wireDenied(o.Op.ObjectID) {
 		return true
@@ -48,7 +48,7 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 	for _, wire := range v.ObjectIDs {
 		r.addReplicaDenial(syncLocalID(r.space.key(), "deny", wire), at)
 		for ref, m := range r.objects {
-			if ref.ID != wire {
+			if ref.ID != wire || m.Revoked {
 				continue
 			}
 			m.Revoked = true
@@ -81,21 +81,37 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 			}
 		}
 	}
+	byRef := map[string][]string{}
 	for _, p := range r.ops {
-		if p.ID == o.ID || p.Op.Kind == "revoke" {
-			continue
+		if p.State != "revoked" {
+			for _, id := range p.references() {
+				byRef[id] = append(byRef[id], p.ID)
+			}
 		}
-		body, _ := decodeSyncLogBody(p.Op.Kind, p.Op.Body)
-		if r.revokedOperation(p, body) {
-			switch v := body.(type) {
+	}
+	queue := slices.Clone(v.ObjectIDs)
+	for i := 0; i < len(queue); i++ {
+		for _, id := range byRef[queue[i]] {
+			p := r.ops[id]
+			if p.State == "revoked" {
+				continue
+			}
+			body, _ := decodeSyncLogBody(p.Op.Kind, p.Op.Body)
+			switch b := body.(type) {
+			case *SyncLink:
+				r.hideLink(r.mapped("link", p.Op.ObjectID))
 			case *SyncAssignment:
 				denyAssignment(r.mapped("assignment", p.Op.ObjectID))
 			case *SyncDecision:
-				for _, ch := range v.Changes {
+				for _, ch := range b.Changes {
 					denyAssignment(r.mapped("assignment", ch.AssignmentID))
 				}
 			}
+			wasDenied := r.wireDenied(p.Op.ObjectID)
 			r.finish(p, "revoked", nil)
+			if !wasDenied && r.wireDenied(p.Op.ObjectID) {
+				queue = append(queue, p.Op.ObjectID)
+			}
 		}
 	}
 	for id := range affected {
@@ -211,6 +227,9 @@ func localLinkDenials(space string, l MemoryLink, rev MemoryLinkRevision, object
 func syncLocalLinkObjects(objects []SyncObject) map[string]map[SyncRef]SyncObject {
 	spaces := map[string]map[SyncRef]SyncObject{}
 	for _, o := range objects {
+		if o.Revoked {
+			continue
+		}
 		if spaces[o.Space] == nil {
 			spaces[o.Space] = map[SyncRef]SyncObject{}
 		}
@@ -235,7 +254,7 @@ func (e *sqliteGraphExecutor) syncSuppressesLocalLink(l MemoryLink, rev MemoryLi
 	for _, evidence := range rev.Provenance.Evidence {
 		ids = append(ids, evidence.RecordID)
 	}
-	rows, err := syncReadRows(e.ctx, e.tx, recordJSON(ids), `SELECT space,kind,object_id,local_id FROM memory_graph_sync_objects WHERE local_id IN (SELECT value FROM json_each(?))`, func(row graphRow) (o SyncObject, err error) {
+	rows, err := syncReadRows(e.ctx, e.tx, recordJSON(ids), `SELECT space,kind,object_id,local_id FROM memory_graph_sync_objects WHERE revoked=0 AND local_id IN (SELECT value FROM json_each(?))`, func(row graphRow) (o SyncObject, err error) {
 		err = row.Scan(&o.Space, &o.Kind, &o.ObjectID, &o.LocalID)
 		return
 	})

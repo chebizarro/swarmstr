@@ -30,11 +30,12 @@ func mentionKey(m MemoryMention) jsonMentionKey {
 }
 
 type jsonGraphExecutor struct {
-	ctx     context.Context
-	path    string
-	s       *jsonGraphSnapshot
-	actor   GraphActor
-	receipt GraphReceipt
+	syncForget syncForget
+	ctx        context.Context
+	path       string
+	s          *jsonGraphSnapshot
+	actor      GraphActor
+	receipt    GraphReceipt
 }
 
 func (e *jsonGraphExecutor) apply(change GraphChange, queue []GraphWork) error {
@@ -523,6 +524,7 @@ func (e *jsonGraphExecutor) forgetRecord(id, mode string) error {
 		l.RetiredAt = graphOptionalTime(&e.actor.Now)
 		e.s.Lineages[l.ID] = l
 	}
+	e.syncForget = syncForget{records: map[string]bool{id: true}, localOnly: mode == "local_only"}
 	if mode == "local_only" {
 		e.purgeRecords(map[string]bool{id: true}, nil)
 	} else {

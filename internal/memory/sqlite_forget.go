@@ -170,7 +170,17 @@ func (b *SQLiteBackend) purgeForgotten(ctx context.Context, e forgetEntry) error
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO forgotten_records SELECT dst FROM memory_graph_erasure_edges WHERE kind='session' AND src=?`, session); err != nil {
 			return err
 		}
-		exec := sqliteGraphExecutor{ctx: ctx, tx: tx, backend: b}
+		exec := sqliteGraphExecutor{ctx: ctx, tx: tx, backend: b, actor: GraphActor{Now: time.Now().UTC()}}
+		{
+			ids, err := syncReadRows(ctx, tx, session, `SELECT dst FROM memory_graph_erasure_edges WHERE kind='session' AND src=?`, func(row graphRow) (id string, err error) { err = row.Scan(&id); return })
+			if err != nil {
+				return err
+			}
+			exec.syncForget.records = make(map[string]bool, len(ids))
+			for _, id := range ids {
+				exec.syncForget.records[id] = true
+			}
+		}
 		if b.graphCommits.enabled() {
 			rows, err := tx.QueryContext(ctx, memoryRecordSelectSQL("0.0")+` FROM memory_records r
                WHERE r.id IN (SELECT id FROM forgotten_records) AND (r.superseded_by<>'' OR EXISTS(SELECT 1 FROM memory_lineages l WHERE l.id=r.lineage_id AND l.head_record_id=r.id AND l.retired_at IS NULL)) AND NOT `+memoryRecordForgottenHistorySQL)
@@ -183,7 +193,7 @@ func (b *SQLiteBackend) purgeForgotten(ctx context.Context, e forgetEntry) error
 				exec.changed("record", r.ID, recordGraphVisibility(r), nil)
 			}
 		}
-		if err := purgeSQLiteForgottenRows(ctx, tx, time.Now().UTC()); err != nil {
+		if err := purgeSQLiteForgottenRows(ctx, tx, exec.actor.Now); err != nil {
 			return err
 		}
 		if err := exec.commit(); err != nil {

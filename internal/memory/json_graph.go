@@ -364,23 +364,26 @@ func (g *JSONGraph) ApplyGraphMutation(ctx context.Context, m GraphMutation, act
 		}
 		var published bool
 		if g.syncPublisher != nil {
-			published, err = g.syncPublisher.produce(ctx, e.s, e.receipt, e.actor)
+			published, err = g.syncPublisher.produce(ctx, e.s, e.receipt, e.actor, e.syncForget)
 			if err != nil {
 				return GraphReceipt{}, err
 			}
+		}
+		if err := stageDetachedJSONRevocations(ctx, e.s, g.syncPublisher, e.receipt, e.actor, e.syncForget); err != nil {
+			return GraphReceipt{}, err
 		}
 		e.s.Generation++
 		if err := g.commit(ctx, e.s, e.receipt); err != nil {
 			var uncertain *JSONGraphDurabilityError
 			if errors.As(err, &uncertain) {
-				if published {
+				if published && !e.syncForget.localOnly {
 					g.writer.afterCommit(g.syncPublisher.wake)
 				}
 				return e.receipt, err
 			}
 			return GraphReceipt{}, err
 		}
-		if published {
+		if published && !e.syncForget.localOnly {
 			g.writer.afterCommit(g.syncPublisher.wake)
 		}
 	}
@@ -553,6 +556,9 @@ func (g *JSONGraph) MapSyncObject(ctx context.Context, q SyncObjectRequest) (Syn
 	s := g.current.Load()
 	if s == nil {
 		return SyncObject{}, os.ErrClosed
+	}
+	if q.ObjectID != "" && s.denials[[2]string{"replica_object", syncLocalID(q.Space.key(), "deny", q.ObjectID)}] {
+		return SyncObject{}, ErrSyncIneligible
 	}
 	i := findSyncObject(q, s.SyncObjects)
 	var m SyncObject

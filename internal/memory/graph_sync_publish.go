@@ -25,7 +25,7 @@ type syncPublishing struct {
 // EnableGraphSyncPublishing binds the same authority for the transactional
 // sender and receiver. The callback only signals a commit; it must not read
 // the authority while its writer lock is held.
-func EnableGraphSyncPublishing(store Store, codec *MemorySyncCodec, wake func()) (SyncReplicaStore, func(), error) {
+func EnableGraphSyncPublishing(ctx context.Context, store Store, codec *MemorySyncCodec, wake func()) (SyncReplicaStore, func(), error) {
 	replica, ok := graphAuthority(store).(SyncReplicaStore)
 	if !ok {
 		return nil, nil, &GraphUnavailableError{"memory replication authority"}
@@ -38,6 +38,10 @@ func EnableGraphSyncPublishing(store Store, codec *MemorySyncCodec, wake func())
 	switch a := replica.(type) {
 	case *SQLiteBackend:
 		a.mu.Lock()
+		if err := p.flushSQLiteRevocations(ctx, a); err != nil {
+			a.mu.Unlock()
+			return nil, nil, err
+		}
 		a.syncPublisher = p
 		a.mu.Unlock()
 		return replica, func() {
@@ -49,6 +53,10 @@ func EnableGraphSyncPublishing(store Store, codec *MemorySyncCodec, wake func())
 		}, nil
 	case *JSONGraph:
 		a.writer.Lock()
+		if err := p.flushJSONRevocations(ctx, a); err != nil {
+			a.writer.Unlock()
+			return nil, nil, err
+		}
 		a.syncPublisher = p
 		a.writer.Unlock()
 		return replica, func() {
@@ -74,6 +82,9 @@ func (d syncDraft) lookupSyncObject(_ context.Context, q SyncObjectRequest) (Syn
 
 func (d syncDraft) MapSyncObject(ctx context.Context, q SyncObjectRequest) (SyncObject, error) {
 	if !q.valid() {
+		return SyncObject{}, ErrSyncIneligible
+	}
+	if q.ObjectID != "" && d.s.denials[[2]string{"replica_object", syncLocalID(q.Space.key(), "deny", q.ObjectID)}] {
 		return SyncObject{}, ErrSyncIneligible
 	}
 	i := findSyncObject(q, d.s.SyncObjects)
@@ -136,15 +147,19 @@ func (d syncDraft) putEvent(ctx context.Context, c *MemorySyncCodec, e nostr.Eve
 			return false, err
 		}
 		op.Head = &head
-		if head.Record != nil {
-			op.HeadLineage = head.Record.LineageID
-		}
+		op.HeadLineage, op.HeadVersion = head.targets()
 	case cascadia.NIP78_APP_DATA_REGULAR:
 		l, err := c.DecodeLog(ctx, e, now)
 		if err != nil {
 			return false, err
 		}
 		op.ID, op.Op = l.Operation.OperationID, l.Operation
+	case nostr.KindDeletion:
+		if _, ok := c.syncDeletionTarget(e); !ok {
+			return false, ErrSyncIneligible
+		}
+		d.s.SyncEvents = append(d.s.SyncEvents, SyncStoredEvent{Space: c.Space.key(), ID: e.ID.Hex(), Kind: e.Kind, At: e.CreatedAt, State: "applied", Event: &e})
+		return true, nil
 	default:
 		return false, ErrSyncIneligible
 	}
@@ -179,20 +194,31 @@ func syncRecordIn(s *jsonGraphSnapshot, id string, actor GraphActor) SyncRecordI
 	r := s.Records[id]
 	l := s.Lineages[r.LineageID]
 	return SyncRecordInput{Record: r, Lineage: l,
-		Durable: actor.Admin && actor.ManualOperator && isDurableMemory(r),
+		Durable: actor.Admin && actor.ManualOperator && syncDurableRecord(r),
 		Local:   SyncLocalState{Forgotten: s.forgotten[r.Source.SessionID], Denied: s.denials[[2]string{"record", id}] || s.denials[[2]string{"lineage", l.ID}] || s.scopedDenied[[3]string{l.PartitionKey, "record", id}] || s.scopedDenied[[3]string{l.PartitionKey, "lineage", l.ID}], Tombstoned: r.DeletedAt != nil || l.RetiredAt != nil},
 	}
 }
 
-func (p *syncPublishing) produce(ctx context.Context, s *jsonGraphSnapshot, receipt GraphReceipt, actor GraphActor) (bool, error) {
+func syncDurableRecord(r MemoryRecord) bool {
+	// Pin is an independent eligibility class. Counting it as durability
+	// would make a pinned-only publication survive an unpin.
+	r.Pinned = false
+	return isDurableMemory(r)
+}
+
+func (p *syncPublishing) produce(ctx context.Context, s *jsonGraphSnapshot, receipt GraphReceipt, actor GraphActor, forget syncForget) (bool, error) {
 	d := syncDraft{s}
 	c := p.codecFor(s)
 	now := actor.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
+	previousObjects := s.SyncObjects
+	changed, err := revokePublications(ctx, s, c, receipt, actor, now, forget)
+	if err != nil || forget.localOnly {
+		return changed, err
+	}
 	heads := map[string]bool{}
-	changed := false
 	for _, change := range receipt.Changed {
 		if change.After == nil {
 			continue
@@ -214,12 +240,12 @@ func (p *syncPublishing) produce(ctx context.Context, s *jsonGraphSnapshot, rece
 		if in.Record.ID == "" {
 			continue
 		}
-		_, exists, err := d.lookupSyncObject(ctx, SyncObjectRequest{Space: c.Space, Kind: "operation", LocalID: "version:" + in.Record.ID})
+		_, exists, err := d.lookupSyncObject(ctx, SyncObjectRequest{Space: c.Space, Kind: "operation", LocalID: syncVersionOperationID(d, c, in.Record.ID)})
 		if err != nil {
 			return false, err
 		}
 		if !exists {
-			ev, err := c.BuildVersionLog(ctx, SyncLogInput{ID: "version:" + in.Record.ID, CreatedAt: now}, in, now)
+			ev, err := c.BuildVersionLog(ctx, SyncLogInput{ID: syncVersionOperationID(d, c, in.Record.ID), CreatedAt: now}, in, now)
 			if p.skipOversize(err) {
 				continue
 			}
@@ -286,6 +312,9 @@ func (p *syncPublishing) produce(ctx context.Context, s *jsonGraphSnapshot, rece
 		}
 		changed = changed || more
 	}
+	if changed {
+		receipt.Changed = append(slices.Clone(receipt.Changed), syncSurvivingObjects(s, c.Space, previousObjects)...)
+	}
 	graphChanged, err := p.produceGraph(ctx, s, c, receipt, actor, now)
 	return changed || graphChanged, err
 }
@@ -312,8 +341,20 @@ func writeSyncPublicationDraft(ctx context.Context, tx *sql.Tx, space MemorySpac
 	if err := writeSQLiteSyncLedger(ctx, tx, newSyncReplica(space, old), newSyncReplica(space, next)); err != nil {
 		return err
 	}
-	for _, p := range next.SyncPublications[len(old.SyncPublications):] {
+	prior := make(map[string]bool, len(old.SyncPublications))
+	for _, p := range old.SyncPublications {
+		prior[p.OperationID] = true
+	}
+	for _, p := range next.SyncPublications {
+		if prior[p.OperationID] {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_graph_sync_publications(space,operation_id,digest,event_json) VALUES (?,?,?,?)`, p.Space, p.OperationID, p.Digest, string(mustSyncJSON(p.Event))); err != nil {
+			return err
+		}
+	}
+	for _, d := range next.Denials[len(old.Denials):] {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_graph_denials(kind,id,created_at) VALUES (?,?,?)`, d.Kind, d.ID, d.CreatedAt.UnixMilli()); err != nil {
 			return err
 		}
 	}
@@ -321,7 +362,7 @@ func writeSyncPublicationDraft(ctx context.Context, tx *sql.Tx, space MemorySpac
 }
 
 func (p *syncPublishing) sqliteCommit(e *sqliteGraphExecutor) (bool, error) {
-	if len(e.receipt.Changed) == 0 {
+	if len(e.receipt.Changed) == 0 && len(e.syncForget.records) == 0 {
 		return false, nil
 	}
 	space := p.codec.Space
@@ -330,7 +371,7 @@ func (p *syncPublishing) sqliteCommit(e *sqliteGraphExecutor) (bool, error) {
 		return false, err
 	}
 	next := s.copy()
-	changed, err := p.produce(e.ctx, next, e.receipt, e.actor)
+	changed, err := p.produce(e.ctx, next, e.receipt, e.actor, e.syncForget)
 	if err != nil || !changed {
 		return changed, err
 	}
@@ -424,9 +465,7 @@ func (c *MemorySyncCodec) CanRepublishSyncEvent(ctx context.Context, e nostr.Eve
 			if head && input.Lineage.HeadRecordID != version.LocalID {
 				return false
 			}
-			body := *b
-			body.Eligibility.Pinned = input.Lineage.Pinned
-			return EvaluateSyncEligibility(&body, SyncEventOrder{}, input.Local) == nil
+			return publishedRecordEligible(c, input, b)
 		}
 		switch e.Kind {
 		case cascadia.NIPAE_AGENT_ENGRAM:
@@ -438,7 +477,15 @@ func (c *MemorySyncCodec) CanRepublishSyncEvent(ctx context.Context, e nostr.Eve
 				ok = true
 				return nil
 			}
-			ok = h.Value != nil && record(h.Record, true)
+			if h.Value == nil {
+				ok = r.events[e.ID.Hex()].State == "applied" && r.events[e.ID.Hex()].Event != nil
+				return nil
+			}
+			ok = record(h.Record, true)
+		case nostr.KindDeletion:
+			if target, valid := c.syncDeletionTarget(e); valid {
+				ok = r.events[e.ID.Hex()].Event != nil && r.events[target].Kind == cascadia.NIP78_APP_DATA_REGULAR && r.events[target].Event == nil
+			}
 		case cascadia.NIP78_APP_DATA_REGULAR:
 			l, err := c.DecodeLog(ctx, e, now)
 			if err != nil {
@@ -473,8 +520,18 @@ func (p *syncPublishing) produceGraph(ctx context.Context, s *jsonGraphSnapshot,
 		if in.Record.PartitionKey != part {
 			return false
 		}
-		_, err := c.recordBody(ctx, in, false)
-		return err == nil
+		if publishedRecordEligible(c, in, nil) {
+			return true
+		}
+		m, _, _ := d.lookupSyncObject(ctx, SyncObjectRequest{Space: c.Space, Kind: "version", LocalID: id})
+		for _, o := range s.SyncOperations {
+			if o.Space == c.Space.key() && o.Op.Kind == "version" && o.Op.ObjectID == m.ObjectID {
+				if b, err := decodeSyncLogBody(o.Op.Kind, o.Op.Body); err == nil {
+					return publishedRecordEligible(c, in, &b.(*SyncVersion).Record)
+				}
+			}
+		}
+		return false
 	}
 	eligibleMention := func(id, part string) bool {
 		m := s.Mentions[id]
@@ -508,6 +565,13 @@ func (p *syncPublishing) produceGraph(ctx context.Context, s *jsonGraphSnapshot,
 		if !eligible {
 			return ErrSyncIneligible
 		}
+		if ref.Kind == "mention" || ref.Kind == "assignment" || ref.Kind == "entity_decision" {
+			for _, e := range s.Evidence {
+				if e.ObjectKind == ref.Kind && e.RevisionID == ref.ID && !eligibleRecord(e.RecordID, part) {
+					return ErrSyncIneligible
+				}
+			}
+		}
 		return nil
 	}
 	partition := func(key string) (SyncPartition, error) {
@@ -521,7 +585,7 @@ func (p *syncPublishing) produceGraph(ctx context.Context, s *jsonGraphSnapshot,
 	changed := false
 	emit := func(id, rev string, body syncLogBody) error {
 		// Structural mutations can mention a revision more than once in a receipt.
-		opID := body.kind() + ":" + rev
+		opID := body.kind() + ":" + rev + syncObjectLifetime(s, c.Space, body.kind(), id)
 		if seen[opID] {
 			return nil
 		}
@@ -569,7 +633,7 @@ func (p *syncPublishing) produceGraph(ctx context.Context, s *jsonGraphSnapshot,
 				}
 			}
 			slices.Sort(evidence)
-			err = emit(id, rev.RevisionID, &SyncLink{Partition: part, Kind: l.Kind, SourceLineageID: l.SrcLineageID, TargetLineageID: l.DstLineageID, Evidence: slices.Compact(evidence), Confidence: rev.Confidence, State: rev.State, Class: class, Producer: GraphSourceClass(l.Producer)})
+			err = emit(id, rev.RevisionID, &SyncLink{Partition: part, Kind: l.Kind, SourceLineageID: l.SrcLineageID, TargetLineageID: l.DstLineageID, Evidence: slices.Compact(evidence), Confidence: rev.Confidence, State: rev.State, Class: class, Producer: source})
 		case "entity":
 			e := s.Entities[id]
 			part, err := partition(e.PartitionKey)

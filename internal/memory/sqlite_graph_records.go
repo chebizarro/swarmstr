@@ -436,6 +436,7 @@ func (e *sqliteGraphExecutor) forgetRecord(id, mode string) error {
 	if err := e.exec(`UPDATE memory_lineages SET retired_at=? WHERE id=? AND head_record_id=? AND retired_at IS NULL`, e.actor.Now.UnixMilli(), r.LineageID, r.ID); err != nil {
 		return err
 	}
+	e.syncForget = syncForget{records: map[string]bool{id: true}, localOnly: mode == "local_only"}
 	if mode == "local_only" {
 		if err := e.purgeGraphRecord(r); err != nil {
 			return err

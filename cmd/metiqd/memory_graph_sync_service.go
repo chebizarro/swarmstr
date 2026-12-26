@@ -141,7 +141,7 @@ func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boo
 	}
 	c := &memory.MemorySyncCodec{Space: memory.MemorySpace{Agent: agent, Owner: owner}, Keys: holder, LocalAgentID: profile.ID, Workspaces: ids, ConfiguredWorkspaces: workspace.ConfiguredMemoryWorkspaces(doc)}
 	var currentWorker atomic.Pointer[memorySyncWorker]
-	replica, detach, err := memory.EnableGraphSyncPublishing(store, c, func() {
+	replica, detach, err := memory.EnableGraphSyncPublishing(ctx, store, c, func() {
 		if w := currentWorker.Load(); w != nil {
 			w.committed()
 		}

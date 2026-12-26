@@ -144,12 +144,13 @@ func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation,
 // The caller owns the transaction and store lock. MG1.3 can compose graph
 // writes with canonical record/FTS changes without opening another transaction.
 type sqliteGraphExecutor struct {
-	backend   *SQLiteBackend
-	ctx       context.Context
-	tx        *sql.Tx
-	actor     GraphActor
-	receipt   GraphReceipt
-	witnesses []graphAdmission
+	syncForget syncForget
+	backend    *SQLiteBackend
+	ctx        context.Context
+	tx         *sql.Tx
+	actor      GraphActor
+	receipt    GraphReceipt
+	witnesses  []graphAdmission
 }
 
 func (e *sqliteGraphExecutor) apply(change GraphChange, queue []GraphWork) error {
@@ -508,10 +509,19 @@ func (b *SQLiteBackend) MapSyncObject(ctx context.Context, q SyncObjectRequest) 
 		return SyncObject{}, err
 	}
 	defer tx.Rollback()
+	if q.ObjectID != "" {
+		var denied bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM memory_graph_denials WHERE kind='replica_object' AND id=?)`, syncLocalID(q.Space.key(), "deny", q.ObjectID)).Scan(&denied); err != nil {
+			return SyncObject{}, err
+		}
+		if denied {
+			return SyncObject{}, ErrSyncIneligible
+		}
+	}
 	query := `SELECT object_id,local_id,coalesce(address,''),coalesce(workspace_id,''),revoked FROM memory_graph_sync_objects WHERE space=? AND kind=? AND `
 	key := q.ObjectID
 	if q.LocalID != "" {
-		query += "local_id=?"
+		query += "local_id=? AND revoked=0"
 		key = q.LocalID
 	} else {
 		query += "object_id=?"
@@ -546,7 +556,7 @@ func (b *SQLiteBackend) lookupSyncObject(ctx context.Context, q SyncObjectReques
 	query := `SELECT object_id,local_id,coalesce(address,''),coalesce(workspace_id,''),revoked FROM memory_graph_sync_objects WHERE space=? AND kind=? AND `
 	key := q.ObjectID
 	if q.LocalID != "" {
-		query += "local_id=?"
+		query += "local_id=? AND revoked=0"
 		key = q.LocalID
 	} else {
 		query += "object_id=?"
@@ -623,13 +633,16 @@ func (e *sqliteGraphExecutor) commit() error {
 			return err
 		}
 	}
+	if err := e.stageDetachedRevocations(publisher); err != nil {
+		return err
+	}
 	publish := e.backend.graphCommits.stamp(e.witnesses)
 	if err := e.tx.Commit(); err != nil {
 		return err
 	}
 	e.backend.mu.afterCommit(publish)
 	e.backend.maintenanceWakeup.notifyEnrichment()
-	if published {
+	if published && !e.syncForget.localOnly {
 		e.backend.mu.afterCommit(publisher.wake)
 	}
 	return nil

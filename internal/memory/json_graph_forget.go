@@ -121,8 +121,26 @@ func (g *JSONGraph) purgeForgotten(ctx context.Context, entry forgetEntry) ([]st
 	if s.Generation == math.MaxUint64 {
 		return nil, errors.New("JSON graph generation exhausted")
 	}
+	p := g.syncPublisher
+	forget := syncForget{records: ids}
+	var published bool
+	if p != nil {
+		var err error
+		published, err = p.produce(ctx, next, GraphReceipt{}, e.actor, forget)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := stageDetachedJSONRevocations(ctx, next, p, GraphReceipt{}, e.actor, forget); err != nil {
+		return nil, err
+	}
 	next.Generation++
-	if err := g.commit(ctx, next); err != nil {
+	err := g.commit(ctx, next)
+	var uncertain *JSONGraphDurabilityError
+	if published && (err == nil || errors.As(err, &uncertain)) {
+		g.writer.afterCommit(p.wake)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return denied, nil
