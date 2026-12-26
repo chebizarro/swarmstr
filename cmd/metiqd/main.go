@@ -845,13 +845,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	if err != nil {
 		fatalf("open memory index: %v", err)
 	}
-	defer func() {
-		if err := baseMemoryIndex.Save(); err != nil {
-			log.Printf("memory index save on shutdown failed: %v", err)
-		}
-	}()
 	transcriptRepo.BindMemoryErasure(baseMemoryIndex.IsSessionForgotten, baseMemoryIndex.WithSessionSourceWrite)
-	sessionMemoryRuntime.memoryIndex = baseMemoryIndex
 	controlMemoryProjection = store
 	var memoryIndex memory.Store = baseMemoryIndex
 	var sqliteMemoryBackend *memory.SQLiteBackend
@@ -971,8 +965,15 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	}, toolbuiltin.MemoryDeleteDef)
 
 	// memory_pin / memory_pinned: long-term agent knowledge surfaced in every system prompt.
-	tools.RegisterWithDef("memory_pin", toolbuiltin.MemoryPinTool(memoryIndex), toolbuiltin.MemoryPinDef)
-	tools.RegisterWithDef("memory_pinned", toolbuiltin.MemoryPinnedTool(memoryIndex), toolbuiltin.MemoryPinnedDef)
+	tools.RegisterWithDef("memory_pin", func(ctx context.Context, args map[string]any) (string, error) {
+		return toolbuiltin.MemoryPinTool(memoryIndex)(ctx, args)
+	}, toolbuiltin.MemoryPinDef)
+	tools.RegisterWithDef("memory_pinned", func(ctx context.Context, args map[string]any) (string, error) {
+		if memory.MemorySearchOnly(memoryIndex) {
+			return "", &memory.GraphUnavailableError{Operation: "memory_pinned"}
+		}
+		return toolbuiltin.MemoryPinnedTool(memoryIndex)(ctx, args)
+	}, toolbuiltin.MemoryPinnedDef)
 
 	// read_pdf: extract text from a local PDF file via pdftotext.
 	// Allowed roots come from extra.tools.pdf.allowed_roots and default to
@@ -1543,8 +1544,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	}
 	controlUserProfiles = userProfileLedger
 
-	// SQLite is the preferred local retrieval/index layer; the JSON inverted
-	// index remains as a compatibility fallback inside HybridIndex.
+	// Open exactly one authority; the lexical index is not a write fallback.
 	{
 		memoryBackendName := "sqlite"
 		if mExtra, ok := configState.Get().Extra["memory"].(map[string]any); ok {
@@ -1566,8 +1566,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				memoryBackendPath = qdrantURL + "|" + ollamaURL + "|" + collection
 			}
 		}
-		var be memory.Backend
-		var beErr error
+		var sqliteOpts memory.SQLiteRecoveryOptions
 		if strings.EqualFold(memoryBackendName, "sqlite") {
 			backupEnabled := true
 			if v, ok := memoryExtra["backup_enabled"].(bool); ok {
@@ -1611,47 +1610,50 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 				}
 			}
-			sqliteOpts := memory.SQLiteRecoveryOptions{
+			sqliteOpts = memory.SQLiteRecoveryOptions{
 				BackupEnabled:          backupEnabled,
 				BackupEnabledSet:       true,
 				BackupRetentionWeeks:   backupRetentionWeeks,
 				RebuildDurableRoots:    rebuildRoots,
 				RebuildSessionSources:  sessionSources,
 				LegacyWriteBindingsSet: true,
-				LegacyWriteBindings:    legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs, userProfileLedger),
 				Logf:                   log.Printf,
 			}
-			sqliteMemoryBackend, beErr = memory.OpenSQLiteBackendWithRecoveryOptions(memoryBackendPath, sqliteOpts)
-			if sqliteMemoryBackend != nil {
-				setRecoveryStatusField("sqlite", sqliteMemoryBackend.RecoveryReport())
+		}
+		sqliteOpts.LegacyWriteBindings = legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs, userProfileLedger)
+		graphPath, _ := memoryExtra["graph_path"].(string)
+		selected, be, beErr := memory.OpenAuthorityStore(ctx, baseMemoryIndex, memoryBackendName, memoryBackendPath, strings.TrimSpace(graphPath), sqliteOpts)
+		memoryIndex = selected
+		sessionMemoryRuntime.memoryIndex = selected
+		sqliteMemoryBackend, _ = be.(*memory.SQLiteBackend)
+		if sqliteMemoryBackend != nil {
+			setRecoveryStatusField("sqlite", sqliteMemoryBackend.RecoveryReport())
+		}
+		defer func() {
+			if err := selected.ClosePortableAuthority(); err != nil {
+				log.Printf("memory authority shutdown: %v", err)
 			}
-			be = sqliteMemoryBackend
-		} else {
-			be, beErr = memory.OpenBackend(memoryBackendName, memoryBackendPath)
+		}()
+		if be != nil && (sqliteMemoryBackend == nil || beErr != nil) {
+			defer func() {
+				if err := be.Close(); err != nil {
+					log.Printf("memory backend shutdown: %v", err)
+				}
+			}()
 		}
 		if beErr != nil {
-			if memory.HasSessionTombstones(baseMemoryIndex) && !strings.EqualFold(memoryBackendName, "json-fts") {
-				fatalf("restore memory tombstones: configured backend unavailable: %v", beErr)
-			}
-			// Read fallback does not authorize a receipt that omits the configured backend.
+			sqliteMemoryBackend = nil
 			controlMemoryProjection = nil
-			log.Printf("memory backend %q not available (%v); using json-fts", memoryBackendName, beErr)
+			log.Printf("memory authority for %q unavailable: %v", memoryBackendName, beErr)
 		} else {
 			log.Printf("memory backend: %s path=%q", memoryBackendName, memoryBackendPath)
-			memoryIndex = memory.NewHybridIndex(baseMemoryIndex, be)
-			if err := memory.RestoreSessionTombstones(memoryIndex); err != nil {
-				fatalf("restore memory tombstones: %v", err)
-			}
-			if migrator, ok := be.(interface {
-				MigrateFromJSONIndexContext(context.Context, string) error
-			}); ok {
+
+			if sqliteMemoryBackend != nil {
 				if jsonPath, pathErr := memory.DefaultIndexPath(); pathErr == nil {
-					if migErr := migrator.MigrateFromJSONIndexContext(memory.WithLegacyWriteBindings(ctx, legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs, userProfileLedger)), jsonPath); migErr != nil {
+					if migErr := sqliteMemoryBackend.MigrateFromJSONIndexContext(memory.WithLegacyWriteBindings(ctx, sqliteOpts.LegacyWriteBindings), jsonPath); migErr != nil {
 						log.Printf("memory sqlite migration warning: %v", migErr)
 					}
 				}
-			}
-			if sqliteMemoryBackend != nil {
 				// Publish dream-diary outbox payloads encrypted to the node's own
 				// key (NIP-44 self), mirroring the encrypted memory outbox pattern
 				// (swarmstr-qc53.1).
@@ -1670,6 +1672,14 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 		}
 	}
+	defer func() {
+		if !memory.MemorySearchOnly(memoryIndex) {
+			if err := memoryIndex.Save(); err != nil {
+				log.Printf("memory index save on shutdown: %v", err)
+			}
+		}
+	}()
+
 	var contextEngineName string
 	// Initialise pluggable context engine from config (Extra["context_engine"]).
 	// The engine ingests and assembles conversation history for every agent session.

@@ -57,18 +57,13 @@ func (h controlRPCHandler) handleMemoryProvider(ctx context.Context, in nostrunt
 	reply := nostruntime.ControlRPCResult{Result: result}
 	store := h.deps.memoryIndex
 	if method == methods.MethodMemoryStatus {
-		if store == nil {
-			return nostruntime.ControlRPCResult{}, fmt.Errorf("memory provider unavailable")
+		authority, ready := memory.MemoryAuthorityReadiness(store)
+		result["authority"] = authority
+		result["status"] = "unavailable"
+		if ready {
+			result["status"] = "ready"
 		}
-		health, err := memory.MemoryHealth(ctx, store)
-		if err != nil || ctx.Err() != nil {
-			return nostruntime.ControlRPCResult{}, fmt.Errorf("memory provider health unavailable")
-		}
-		result["status"] = "ready"
-		if health.Status != "ok" {
-			result["status"] = "degraded"
-		}
-		return reply, nil
+		return reply, ctx.Err()
 	}
 	if !h.canReadPrivateMemory(p) {
 		return nostruntime.ControlRPCResult{}, fmt.Errorf("private memory unavailable to this caller")

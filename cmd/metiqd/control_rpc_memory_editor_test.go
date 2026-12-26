@@ -22,21 +22,26 @@ import (
 	"metiq/pkg/metiqclient"
 )
 
-func memoryEditorFixture(t *testing.T) (controlRPCHandler, *memory.SQLiteBackend, gatewayws.ControlPrincipal) {
+func memoryEditorFixture(t *testing.T, name string) (controlRPCHandler, *memory.HybridIndex, gatewayws.ControlPrincipal) {
 	t.Helper()
-	b, err := memory.OpenSQLiteBackend(filepath.Join(t.TempDir(), "memory.db"))
+	dir := t.TempDir()
+	idx, err := memory.OpenIndex(filepath.Join(dir, "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, backend, err := memory.OpenAuthorityStore(t.Context(), idx, name, filepath.Join(dir, "backend"), filepath.Join(dir, "graph.json"), memory.SQLiteRecoveryOptions{BackupEnabledSet: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := b.Close(); err != nil {
+		if err := store.ClosePortableAuthority(); err != nil {
+			t.Error(err)
+		}
+		if err := backend.Close(); err != nil {
 			t.Error(err)
 		}
 	})
-	idx, err := memory.OpenIndex(filepath.Join(t.TempDir(), "index.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+
 	owner := strings.Repeat("a", 64)
 	profiles := userprofiles.NewManager()
 	if _, err := profiles.EnsureForIdentity(owner); err != nil {
@@ -44,10 +49,10 @@ func memoryEditorFixture(t *testing.T) (controlRPCHandler, *memory.SQLiteBackend
 	}
 	cfg := minimalOpenCfg()
 	cfg.Agents = state.AgentsConfig{{ID: "main"}, {ID: "other"}}
-	h := newControlRPCHandler(controlRPCDeps{configState: newRuntimeConfigStore(cfg), userProfiles: profiles, memoryIndex: memory.NewHybridIndex(idx, b)})
+	h := newControlRPCHandler(controlRPCDeps{configState: newRuntimeConfigStore(cfg), userProfiles: profiles, memoryIndex: store})
 	p := gatewayws.ControlPrincipal{Authenticated: true, Role: "operator", Method: "nip98", Subject: owner, PubKey: owner, ScopesEnforced: true,
 		Scopes: []string{protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorAdmin}}
-	return h, b, p
+	return h, store, p
 }
 
 func memoryEditorCall(ctx context.Context, h controlRPCHandler, p gatewayws.ControlPrincipal, method, params string) (any, error) {
@@ -56,7 +61,13 @@ func memoryEditorCall(ctx context.Context, h controlRPCHandler, p gatewayws.Cont
 }
 
 func TestMemoryPutSupersedes(t *testing.T) {
-	h, backend, admin := memoryEditorFixture(t)
+	for _, backend := range []string{"sqlite", "json-fts"} {
+		t.Run(backend, func(t *testing.T) { testMemoryPutSupersedes(t, backend) })
+	}
+}
+
+func testMemoryPutSupersedes(t *testing.T, name string) {
+	h, backend, admin := memoryEditorFixture(t, name)
 	ctx := gatewayws.ContextWithConnectionID(t.Context(), "editor")
 	call := func(raw string) methods.MemoryPutResult {
 		t.Helper()
@@ -124,7 +135,13 @@ func TestMemoryPutSupersedes(t *testing.T) {
 }
 
 func TestMemoryListHonoursPrivateScope(t *testing.T) {
-	h, b, admin := memoryEditorFixture(t)
+	for _, backend := range []string{"sqlite", "json-fts"} {
+		t.Run(backend, func(t *testing.T) { testMemoryListHonoursPrivateScope(t, backend) })
+	}
+}
+
+func testMemoryListHonoursPrivateScope(t *testing.T, name string) {
+	h, b, admin := memoryEditorFixture(t, name)
 	ctx := gatewayws.ContextWithConnectionID(t.Context(), "browser")
 	reader := admin
 	reader.Scopes = []string{protocol.MethodScopeOperatorRead}
@@ -220,8 +237,22 @@ func TestMemoryListHonoursPrivateScope(t *testing.T) {
 }
 
 func TestMemoryEditorAdvertisementRequiresAuthority(t *testing.T) {
-	h, _, _ := memoryEditorFixture(t)
-	for _, store := range []memory.Store{nil, h.deps.memoryIndex} {
+	h, _, _ := memoryEditorFixture(t, "sqlite")
+	portable, _, _ := memoryEditorFixture(t, "json-fts")
+	dir := t.TempDir()
+	idx, err := memory.OpenIndex(filepath.Join(dir, "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, _, err := memory.OpenAuthorityStore(t.Context(), idx, "sqlite", dir, filepath.Join(dir, "graph.json"), memory.SQLiteRecoveryOptions{BackupEnabledSet: true})
+	if err == nil {
+		t.Fatal("expected SQLite open failure")
+	}
+	for _, tc := range []struct {
+		store      memory.Store
+		advertised bool
+	}{{nil, false}, {failed, false}, {h.deps.memoryIndex, true}, {portable.deps.memoryIndex, true}} {
+		store := tc.store
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		names := memoryEditorGatewayMethods(gatewayWSMethods(h.deps.configState.Get()), store)
 		rt, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{Addr: "127.0.0.1:0", Token: "memory-editor-test", Methods: names, MethodDescriptors: methods.MethodDescriptors(names)})
@@ -240,7 +271,7 @@ func TestMemoryEditorAdvertisementRequiresAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, name := range methods.WithMemoryEditorMethods(nil) {
-			if slices.Contains(c.Features().Methods, name) != (store != nil) {
+			if slices.Contains(c.Features().Methods, name) != tc.advertised {
 				t.Errorf("unexpected advertisement for %s with %T", name, store)
 			}
 		}
@@ -277,5 +308,21 @@ func TestCanvasDeleteEmitsEvent(t *testing.T) {
 	}
 	if !slices.Equal(events, []string{`canvas.deleted:{"id":"board"}`}) {
 		t.Fatalf("delete events: %v", events)
+	}
+}
+
+func TestMemoryAuthorityStatusPublicDoesNotExposeDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ backend, authority string }{{"sqlite", "sqlite"}, {"json-fts", "json"}} {
+		t.Run(tc.backend, func(t *testing.T) {
+			h, _, principal := memoryEditorFixture(t, tc.backend)
+			result, err := memoryEditorCall(t.Context(), h, principal, methods.MethodMemoryStatus, `{"agentId":"main"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			public := result.(map[string]any)
+			if public["authority"] != tc.authority || public["status"] != "ready" || len(public) != 5 {
+				t.Fatalf("public status: %+v", public)
+			}
+		})
 	}
 }

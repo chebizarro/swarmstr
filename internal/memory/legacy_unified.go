@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+// QueryMemoryRecords dispatches to the daemon's selected authority boundary
+// when present. Only standalone legacy stores use document emulation here.
 func QueryMemoryRecords(ctx context.Context, store Store, q MemoryQuery) ([]MemoryCard, error) {
 	if typed, ok := any(store).(interface {
 		QueryMemoryRecords(context.Context, MemoryQuery) ([]MemoryCard, error)
@@ -23,6 +25,12 @@ func WriteMemoryRecord(ctx context.Context, store Store, rec MemoryRecord) error
 		WriteMemoryRecord(context.Context, MemoryRecord) error
 	}); ok {
 		return typed.WriteMemoryRecord(ctx, rec)
+	}
+	// A trusted graph writer must not silently lose its binding when given
+	// a bare projection rather than the authority. Explicit v1 daemon
+	// compatibility is handled by HybridIndex, not this adapter.
+	if store == nil || hasMemoryWriteActor(ctx) {
+		return &GraphUnavailableError{"WriteMemoryRecord"}
 	}
 	if err := AddDoc(ctx, store, rec.ToDoc()); err != nil {
 		return err

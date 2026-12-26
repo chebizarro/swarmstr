@@ -55,11 +55,15 @@ type GraphRecordPage struct {
 	Truncated  bool
 }
 type GraphStatus struct {
-	Authority                    string
-	SchemaVersion                int
-	MigrationState               string
-	ProjectionLag                int
-	SyncHealth, EnrichmentHealth string
+	Authority        string `json:"authority"`
+	Ready            bool   `json:"ready"`
+	Reason           string `json:"reason,omitempty"`
+	SchemaVersion    int    `json:"schema_version,omitempty"`
+	MigrationState   string `json:"migration_state,omitempty"`
+	ProjectionLag    int    `json:"projection_lag"`
+	SyncHealth       string `json:"sync_health,omitempty"`
+	EnrichmentHealth string `json:"enrichment_health,omitempty"`
+	*MemoryGraphDiagnostics
 }
 
 type GraphUnavailableError struct{ Operation string }

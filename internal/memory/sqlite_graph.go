@@ -17,8 +17,32 @@ func (b *SQLiteBackend) ReadGraph(context.Context, GraphQuery, MemoryAccess) (Gr
 func (b *SQLiteBackend) ListRecords(context.Context, GraphRecordFilter, MemoryAccess) (GraphRecordPage, error) {
 	return GraphRecordPage{}, &GraphUnavailableError{"ListRecords"}
 }
-func (b *SQLiteBackend) GraphStatus(context.Context) (GraphStatus, error) {
-	return GraphStatus{}, &GraphUnavailableError{"GraphStatus"}
+func (b *SQLiteBackend) authorityOpen() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.db != nil && b.authorityLock != nil
+}
+
+func (b *SQLiteBackend) GraphStatus(ctx context.Context) (GraphStatus, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.db == nil {
+		return GraphStatus{Authority: "unavailable", Reason: "closed"}, nil
+	}
+	version, err := sqliteGraphVersion(ctx, b.db)
+	if err != nil {
+		return GraphStatus{}, err
+	}
+	if version != sqliteSchemaVersion {
+		return GraphStatus{Authority: "unavailable", Reason: "migration_incomplete", SchemaVersion: version, MigrationState: "incomplete"}, nil
+	}
+	status := GraphStatus{Authority: "sqlite", Ready: true, SchemaVersion: version, MigrationState: "complete", SyncHealth: "not_implemented", EnrichmentHealth: "not_implemented"}
+	status.MemoryGraphDiagnostics, err = b.inspectMemoryGraph(ctx)
+	if err != nil {
+		return GraphStatus{}, err
+	}
+	err = b.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memory_graph_work WHERE kind='projection'`).Scan(&status.ProjectionLag)
+	return status, err
 }
 
 func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation, actor GraphActor) (GraphReceipt, error) {

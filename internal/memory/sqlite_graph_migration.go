@@ -795,26 +795,12 @@ func (b *SQLiteBackend) upgradeSQLiteGraph(ctx context.Context) (GraphMigrationR
 	return report, nil
 }
 
-// MemoryGraphDiagnostics describes SQLite graph integrity without object IDs
+// MemoryGraphDiagnostics describes authority integrity without object IDs
 // or content and without running repair or writing health telemetry.
 type MemoryGraphDiagnostics struct {
 	Consistency           graphConsistency `json:"consistency"`
 	QuarantinedRecords    map[string]int   `json:"quarantined_records_by_reason"`
 	QuarantinedAssertions map[string]int   `json:"quarantined_assertions_by_reason"`
-}
-
-func InspectMemoryGraph(ctx context.Context, store Store) (*MemoryGraphDiagnostics, error) {
-	var source any = store
-	if hybrid, ok := store.(*HybridIndex); ok {
-		source = hybrid.backend
-	}
-	db, ok := source.(interface {
-		inspectMemoryGraph(context.Context) (*MemoryGraphDiagnostics, error)
-	})
-	if !ok {
-		return nil, nil
-	}
-	return db.inspectMemoryGraph(ctx)
 }
 
 func (b *SQLiteBackend) inspectMemoryGraph(ctx context.Context) (*MemoryGraphDiagnostics, error) {

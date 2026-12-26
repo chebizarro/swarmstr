@@ -19,6 +19,8 @@ type JSONGraphLegacySources struct {
 	LocalVectors *LanceDBBackend
 	Projections  map[string][]IndexedMemory
 	Bindings     LegacyWriteBindings
+	// export is called only when initializing a new authority, under its lock.
+	export func(context.Context) (LegacyMemorySnapshot, error)
 }
 
 type JSONLegacyConflict struct {
@@ -58,16 +60,6 @@ func importJSONGraph(ctx context.Context, legacy JSONGraphLegacySources) (*jsonG
 				denied[id] = true
 			}
 		}
-		for id := range forgotten {
-			if binding, ok := legacy.Bindings.Sessions[id]; ok && binding.SessionID != "" {
-				forgotten[binding.SessionID] = true
-			}
-		}
-		for id, binding := range legacy.Bindings.Sessions {
-			if forgotten[binding.SessionID] {
-				forgotten[id] = true
-			}
-		}
 		indexed[primary] = map[string]IndexedMemory{}
 		for _, d := range docs {
 			if err := addLegacyJSONDocument(indexed[primary], d); err != nil {
@@ -85,6 +77,37 @@ func importJSONGraph(ctx context.Context, legacy JSONGraphLegacySources) (*jsonG
 			if err := addLegacyJSONDocument(indexed[vector], d); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if legacy.export != nil {
+		snapshot, err := legacy.export(ctx)
+		if err != nil {
+			return nil, err
+		}
+		legacy.Projections = maps.Clone(legacy.Projections)
+		if legacy.Projections == nil {
+			legacy.Projections = map[string][]IndexedMemory{}
+		}
+		legacy.Projections["configured-backend"] = snapshot.Records
+		for _, id := range snapshot.ForgottenSessions {
+			if id = graphID(id); id != "" {
+				forgotten[id] = true
+			}
+		}
+		for _, id := range snapshot.DeniedRecords {
+			if id = graphID(id); id != "" {
+				denied[id] = true
+			}
+		}
+	}
+	for id := range forgotten {
+		if binding, ok := legacy.Bindings.Sessions[id]; ok && binding.SessionID != "" {
+			forgotten[binding.SessionID] = true
+		}
+	}
+	for id, binding := range legacy.Bindings.Sessions {
+		if forgotten[binding.SessionID] {
+			forgotten[id] = true
 		}
 	}
 	for name, docs := range legacy.Projections {

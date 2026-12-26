@@ -309,8 +309,8 @@ func TestMemoryMaintenance_ApplyGraphAndDoctor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	graph, ok := res.Result.(map[string]any)["graph"].(*memory.MemoryGraphDiagnostics)
-	if !ok || graph.QuarantinedAssertions["cross_partition"] != 1 || graph.QuarantinedRecords["scope_unbound"] != 1 || graph.Consistency.CrossPartitionLinks != 0 {
+	graph, ok := res.Result.(map[string]any)["graph"].(memory.GraphStatus)
+	if !ok || graph.Authority != "sqlite" || !graph.Ready || graph.SchemaVersion != 2 || graph.MemoryGraphDiagnostics == nil || graph.QuarantinedAssertions["cross_partition"] != 1 || graph.QuarantinedRecords["scope_unbound"] != 1 || graph.Consistency.CrossPartitionLinks != 0 {
 		t.Fatalf("unexpected doctor payload: %#v", res.Result)
 	}
 }
