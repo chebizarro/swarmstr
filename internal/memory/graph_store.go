@@ -228,10 +228,12 @@ type GraphWork struct {
 }
 
 type GraphVisibility struct {
-	PartitionKey string
-	RecordIDs    []string
-	LineageIDs   []string
-	State        LinkState
+	record                *MemoryRecord
+	validFrom, validUntil *time.Time
+	PartitionKey          string
+	RecordIDs             []string
+	LineageIDs            []string
+	State                 LinkState
 }
 type GraphObjectChange struct {
 	Kind, ID      string

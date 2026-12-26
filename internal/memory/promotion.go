@@ -767,10 +767,11 @@ func (m *PromotionManager) promoteSummarizedGroup(topic, summary string, candida
 		if _, err := insertMemoryChunkWithExecutor(tx, doc); err != nil {
 			return nil, err
 		}
+		if err := e.commit(); err != nil {
+			return nil, err
+		}
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
+
 	m.backend.maintenanceWakeup.Notify()
 	m.backend.clearCacheLocked()
 	return promotedIDs, nil
@@ -787,6 +788,7 @@ func (m *PromotionManager) promoteIndividualGroup(topic string, candidates []Pro
 
 	promotedIDs := make([]string, 0, len(candidates))
 	promotedCandidates := make([]PromotionCandidate, 0, len(candidates))
+	e := sqliteGraphExecutor{backend: m.backend, ctx: context.Background(), tx: tx, actor: GraphActor{ID: "system:promotion", Now: time.Unix(timestamp, 0).UTC()}}
 	for _, c := range candidates {
 		promotedTopic := topic
 		if promotedTopic == "" {
@@ -809,7 +811,7 @@ func (m *PromotionManager) promoteIndividualGroup(topic string, candidates []Pro
 				return nil, nil, err
 			}
 			if found && rec.PartitionKey != "" {
-				e := sqliteGraphExecutor{backend: m.backend, ctx: ctx, tx: tx, actor: GraphActor{ID: "system:promotion", PartitionKey: rec.PartitionKey, Now: time.Unix(timestamp, 0).UTC()}}
+				e.actor.PartitionKey = rec.PartitionKey
 				if _, err = e.reviseRecord(rec.ID, map[string]any{"subject": promotedTopic}); err != nil {
 					return nil, nil, err
 				}
@@ -820,7 +822,7 @@ func (m *PromotionManager) promoteIndividualGroup(topic string, candidates []Pro
 		promotedIDs = append(promotedIDs, c.Memory.MemoryID)
 		promotedCandidates = append(promotedCandidates, c)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := e.commit(); err != nil {
 		return nil, nil, err
 	}
 	if len(promotedIDs) > 0 {

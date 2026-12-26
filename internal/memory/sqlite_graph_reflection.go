@@ -158,7 +158,7 @@ func (b *SQLiteBackend) applyBoundReflection(ctx context.Context, c ReflectionCa
 	if err := graphOneRow(tx.ExecContext(ctx, `UPDATE memory_reflection_candidates SET status=?,proposed_action=?,target_ids=?,durable=?,pinned=?,updated_at=?,applied_record_id=? WHERE id=? AND status=?`, status, action, recordJSON(c.TargetIDs), boolInt(c.Durable), boolInt(c.Pinned), actor.Now.Unix(), next.ID, c.ID, ReflectionCandidateStatusPending)); err != nil {
 		return out, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := e.commit(); err != nil {
 		return out, err
 	}
 	b.clearCacheLocked()

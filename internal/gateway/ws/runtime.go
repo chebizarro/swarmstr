@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -100,6 +101,7 @@ type RuntimeOptions struct {
 	// Returning false suppresses delivery of one event to one client without
 	// affecting other subscribers. It runs on the broadcast path and must be
 	// fast and non-blocking.
+	MemorySubscription func(ControlPrincipal) bool
 	EventAuthorizer    func(principal ControlPrincipal, event string, payload any) bool
 	OperatorRolePolicy OperatorRolePolicy
 	HandleRequest      RequestHandler
@@ -161,6 +163,7 @@ type chatChunkCoalescer struct {
 
 type client struct {
 	attendedInput atomic.Bool
+	memoryPending atomic.Bool
 	id            string
 	conn          *websocket.Conn
 	connected     protocol.ConnectParams
@@ -256,6 +259,10 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 	if opts.DeltaCoalesceInterval < 0 {
 		opts.DeltaCoalesceInterval = 0
+	}
+
+	if opts.MemorySubscription == nil && slices.Contains(opts.Events, EventMemoryChanged) {
+		opts.Events = slices.DeleteFunc(slices.Clone(opts.Events), func(e string) bool { return e == EventMemoryChanged })
 	}
 
 	if err := validateExposure(opts.Addr, opts.Token); err != nil {
@@ -375,6 +382,9 @@ func (r *Runtime) Broadcast(event string, payload any) {
 // the owning connection via their opening method rather than events.subscribe.
 // It reports false when the connection is gone or its queue overflowed.
 func (r *Runtime) EmitToConnection(connID, event string, payload any) bool {
+	if event == EventMemoryChanged {
+		return false
+	}
 	r.mu.RLock()
 	c := r.clients[connID]
 	r.mu.RUnlock()
@@ -424,7 +434,7 @@ func (r *Runtime) canvasEventAllowed(c *client, event string) bool {
 }
 
 func (r *Runtime) broadcastImmediate(event string, payload any) {
-	if event == EventNodeInvokeRequest || event == EventNodeInvokeCancel {
+	if event == EventNodeInvokeRequest || event == EventNodeInvokeCancel || event == EventMemoryChanged {
 		return
 	}
 	r.mu.RLock()
@@ -987,7 +997,21 @@ func (r *Runtime) handleInternalRequest(c *client, req protocol.RequestFrame) (b
 				}
 			}
 		}
+		if slices.Contains(normalized, EventMemoryChanged) {
+			if r.opts.MemorySubscription == nil || !r.opts.MemorySubscription(c.principal) {
+				return true, nil, protocol.NewError(protocol.ErrorCodeInvalidRequest, "memory subscription not allowed", nil)
+			}
+			c.addSubscriptions([]string{EventMemoryChanged})
+			// A revocation that completed fanout before provisional
+			// registration must not leave the subscription installed.
+			if !r.opts.MemorySubscription(c.principal) {
+				c.removeSubscriptions([]string{EventMemoryChanged})
+				return true, nil, protocol.NewError(protocol.ErrorCodeInvalidRequest, "memory subscription not allowed", nil)
+			}
+			normalized = slices.DeleteFunc(normalized, func(event string) bool { return event == EventMemoryChanged })
+		}
 		c.addSubscriptions(normalized)
+
 		if containsSessionMessageEvent(normalized) {
 			c.setAllSessionMessages(true)
 		}
@@ -1526,6 +1550,10 @@ func (c *client) runEventWriter(r *Runtime) {
 		case <-c.eventDone:
 			return
 		case frame := <-c.eventQueue:
+			if m, ok := frame.(memoryInvalidationFrame); ok {
+				c.memoryPending.Store(false)
+				frame = m.event
+			}
 			if !r.rolePolicyCurrent(c) {
 				return
 			}

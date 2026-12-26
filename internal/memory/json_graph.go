@@ -34,6 +34,7 @@ func (e *JSONGraphDurabilityError) Unwrap() error { return e.Err }
 // JSONGraph is a local authority, not the lexical JSON Index. Its file is
 // committed before a new immutable view becomes visible to readers.
 type JSONGraph struct {
+	graphCommits       graphCommitSink
 	path               string
 	writer             sync.Mutex // serializes commits and Close; readers never take it
 	lock               *os.File
@@ -332,7 +333,7 @@ func (g *JSONGraph) ApplyGraphMutation(ctx context.Context, m GraphMutation, act
 			return GraphReceipt{}, errors.New("JSON graph generation exhausted")
 		}
 		e.s.Generation++
-		if err := g.commit(ctx, e.s); err != nil {
+		if err := g.commit(ctx, e.s, e.receipt); err != nil {
 			var uncertain *JSONGraphDurabilityError
 			if errors.As(err, &uncertain) {
 				return e.receipt, err
@@ -353,7 +354,7 @@ func (g *JSONGraph) discardPreparedSnapshot() error {
 	return nil
 }
 
-func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot) error {
+func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot, receipts ...GraphReceipt) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -388,6 +389,10 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	publish := func() {}
+	if current != nil && g.graphCommits.enabled() {
+		publish = g.graphCommits.stamp(jsonCommitAdmissions(current, checked, receipts))
+	}
 	if err := g.replace(name, g.path); err != nil {
 		return err
 	}
@@ -395,6 +400,7 @@ func (g *JSONGraph) commit(ctx context.Context, s *jsonGraphSnapshot) error {
 	// sync fails, and report the durability uncertainty to the writer.
 	syncErr := syncAuthorityDirectory(filepath.Dir(g.path))
 	g.current.Store(checked)
+	publish()
 	g.projectionWake.Notify()
 	if durableChanged {
 		g.markdownWake.Notify()

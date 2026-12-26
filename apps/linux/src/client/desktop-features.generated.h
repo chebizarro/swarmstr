@@ -237,6 +237,7 @@
 #define METIQ_DESKTOP_EVENT_health "health"
 #define METIQ_DESKTOP_EVENT_mcp_app_viewCreated "mcp.app.viewCreated"
 #define METIQ_DESKTOP_EVENT_mcp_lifecycle "mcp.lifecycle"
+#define METIQ_DESKTOP_EVENT_memory_changed "memory.changed"
 #define METIQ_DESKTOP_EVENT_node_pair_requested "node.pair.requested"
 #define METIQ_DESKTOP_EVENT_node_pair_resolved "node.pair.resolved"
 #define METIQ_DESKTOP_EVENT_node_presence "node.presence"
@@ -307,6 +308,7 @@
 #define METIQ_DESKTOP_FEATURE_mcp_read "mcp-read"
 #define METIQ_DESKTOP_FEATURE_memory_browse "memory-browse"
 #define METIQ_DESKTOP_FEATURE_memory_forget "memory-forget"
+#define METIQ_DESKTOP_FEATURE_memory_live_refresh "memory-live-refresh"
 #define METIQ_DESKTOP_FEATURE_memory_search "memory-search"
 #define METIQ_DESKTOP_FEATURE_memory_standing_intents "memory-standing-intents"
 #define METIQ_DESKTOP_FEATURE_memory_write "memory-write"
@@ -630,6 +632,7 @@ static const MetiqDesktopEventRule metiq_desktop_events[] = {
     { METIQ_DESKTOP_EVENT_health, "core", NULL },
     { METIQ_DESKTOP_EVENT_mcp_app_viewCreated, "core", NULL },
     { METIQ_DESKTOP_EVENT_mcp_lifecycle, "core", NULL },
+    { METIQ_DESKTOP_EVENT_memory_changed, "core", "MemoryChanged" },
     { METIQ_DESKTOP_EVENT_node_pair_requested, "core", NULL },
     { METIQ_DESKTOP_EVENT_node_pair_resolved, "core", NULL },
     { METIQ_DESKTOP_EVENT_node_presence, "core", NULL },
@@ -691,6 +694,7 @@ static const MetiqDesktopSchemaDef metiq_desktop_schema_defs[] = {
     { "EventsSubscribe", "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}" },
     { "EventsUnsubscribe", "{\"type\":\"object\",\"properties\":{\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}},\"required\":[\"events\"],\"additionalProperties\":false}" },
     { "HistoryResult", "{\"type\":\"object\",\"properties\":{\"kind\":{\"enum\":[\"full\",\"delta\"]},\"sessionKey\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"cachePolicy\":{\"$ref\":\"#/$defs/ChatCachePolicy\"},\"messages\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"clientMessageId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"}}}},\"entries\":{\"type\":\"array\",\"items\":{}},\"deltaCursor\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"olderCursor\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":96},\"stateRevision\":{\"type\":\"object\",\"properties\":{}},\"pendingInputs\":{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{}}},\"required\":[\"items\"]},\"inFlightRun\":{\"type\":[\"object\",\"null\"]},\"activity\":{\"type\":\"array\",\"items\":{}}},\"required\":[\"kind\",\"messages\",\"deltaCursor\"]}" },
+    { "MemoryChanged", "{\"type\":\"object\",\"additionalProperties\":false}" },
     { "MemoryEditorReference", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"const\":\"metiq\"},\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"^[a-f0-9]{64}$\"}},\"required\":[\"providerId\",\"id\",\"revision\"]}" },
     { "MemoryGetParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"reference\":{\"$ref\":\"#/$defs/MemoryGetReference\"},\"from\":{\"type\":\"integer\",\"minimum\":1},\"lines\":{\"type\":\"integer\",\"minimum\":1},\"history\":{\"type\":\"boolean\"}},\"required\":[\"reference\"]}" },
     { "MemoryGetReference", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"providerId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"fragment\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"providerId\",\"id\"]}" },
@@ -966,6 +970,11 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_METHOD_memory_forget, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.admin", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_live_refresh, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_events_subscribe, METIQ_DESKTOP_METHOD_memory_list, NULL },
+      (const char *const[]){ METIQ_DESKTOP_EVENT_memory_changed, NULL },
+      (const char *const[]){ "operator.read", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_memory_search, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_memory_get, METIQ_DESKTOP_METHOD_memory_search, METIQ_DESKTOP_METHOD_memory_status, NULL },

@@ -622,7 +622,7 @@ func (b *SQLiteBackend) upsertReflectionCandidate(ctx context.Context, candidate
 	if err != nil {
 		return ReflectionCandidate{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := e.commit(); err != nil {
 		return ReflectionCandidate{}, err
 	}
 	return b.getReflectionCandidateLocked(candidate.ID)

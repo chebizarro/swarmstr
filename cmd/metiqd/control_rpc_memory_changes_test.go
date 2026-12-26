@@ -1,0 +1,258 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+
+	"metiq/internal/gateway/protocol"
+	"metiq/internal/gateway/sessioncoord"
+	gatewayws "metiq/internal/gateway/ws"
+	"metiq/internal/memory"
+	"metiq/internal/store/state"
+)
+
+type memoryChangeFrame struct {
+	Type, ID, Event string
+	OK              bool
+	Payload         json.RawMessage
+}
+
+func memoryChangeSocket(t *testing.T, ctx context.Context, rt *gatewayws.Runtime, subject string, scopes []string, ready bool) (*websocket.Conn, func(id, method string, params any) memoryChangeFrame) {
+	t.Helper()
+	headers := http.Header{"X-Metiq-Trusted-Auth": {"true"}, "X-Metiq-Proxy-User": {subject}}
+	conn, _, err := websocket.Dial(ctx, "ws://"+rt.Addr()+"/ws", &websocket.DialOptions{HTTPHeader: headers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	var challenge struct{ Payload struct{ Nonce string } }
+	if err := wsjson.Read(ctx, conn, &challenge); err != nil {
+		t.Fatal(err)
+	}
+	request := func(id, method string, params any) memoryChangeFrame {
+		t.Helper()
+		if err := wsjson.Write(ctx, conn, map[string]any{"type": "req", "id": id, "method": method, "params": params}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var frame memoryChangeFrame
+			if err := wsjson.Read(ctx, conn, &frame); err != nil {
+				t.Fatal(err)
+			}
+			if frame.Event == gatewayws.EventMemoryChanged {
+				t.Fatalf("unexpected memory event during %s: %+v", method, frame)
+			}
+			if frame.ID == id {
+				return frame
+			}
+		}
+	}
+	hello := request("connect", "connect", map[string]any{
+		"minProtocol": 4, "maxProtocol": 4, "client": map[string]string{"id": "metiq-cli", "mode": "local", "version": "fixture", "platform": "test"},
+		"role": "operator", "scopes": scopes, "auth": map[string]string{"nonce": challenge.Payload.Nonce},
+	})
+	var body struct{ Features struct{ Events []string } }
+	if !hello.OK || json.Unmarshal(hello.Payload, &body) != nil || slices.Contains(body.Features.Events, gatewayws.EventMemoryChanged) != ready {
+		t.Fatalf("unexpected hello: %+v", hello)
+	}
+	return conn, request
+}
+
+func TestMemoryChangedVisibility(t *testing.T) {
+	for _, backend := range []string{"sqlite", "json-fts"} {
+		t.Run(backend, func(t *testing.T) {
+			h, store, admin := memoryEditorFixture(t, backend)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			repo := state.NewDocsRepository(newTestStore(), "memory-changed-fixture")
+			const denied = "restricted-session"
+			if _, err := repo.PutSession(ctx, denied, state.SessionDoc{Version: 1, SessionID: denied}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.PutSessionSharing(ctx, denied, state.SessionSharingDoc{SessionID: denied, OwnerSubject: "different-owner", Visibility: sessioncoord.VisibilityDraft}); err != nil {
+				t.Fatal(err)
+			}
+			h.deps.sessionCoordinator = sessioncoord.New(repo, nil)
+			rt, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{
+				Addr: "127.0.0.1:0", TrustedProxies: []string{"127.0.0.1"},
+				Events: gatewayws.PushEvents(true), MemorySubscription: h.admitMemorySubscription,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+			feed := &memoryChangeFeed{wake: make(chan struct{}, 1)}
+			defer h.bindMemoryChangeFeed(feed)()
+			read := []string{protocol.MethodScopeOperatorRead}
+			resident, call := memoryChangeSocket(t, ctx, rt, admin.Subject, read, true)
+			outsider, outsideCall := memoryChangeSocket(t, ctx, rt, strings.Repeat("b", 64), read, true)
+			boss, bossCall := memoryChangeSocket(t, ctx, rt, strings.Repeat("c", 64), admin.Scopes, true)
+			for _, c := range []func(string, string, any) memoryChangeFrame{call, outsideCall, bossCall} {
+				if !c("barrier-subscribe", gatewayws.MethodEventsSubscribe, map[string]any{"events": []string{gatewayws.EventHealth}}).OK {
+					t.Fatal("barrier subscribe failed")
+				}
+			}
+			subscribe := func(c func(string, string, any) memoryChangeFrame) bool {
+				return c("subscribe", gatewayws.MethodEventsSubscribe, map[string]any{"events": []string{gatewayws.EventMemoryChanged}}).OK
+			}
+			if !subscribe(call) || subscribe(outsideCall) || !subscribe(bossCall) {
+				t.Fatal("subscription admission mismatch")
+			}
+			// A same-queue barrier proves absence without sleeps or socket deadlines
+			// used as assertions. The fixture drives the real consumer synchronously.
+			expect := func(c *websocket.Conn, want int) {
+				t.Helper()
+				got := 0
+				for {
+					var frame memoryChangeFrame
+					if err := wsjson.Read(ctx, c, &frame); err != nil {
+						t.Fatal(err)
+					}
+					if frame.Event == gatewayws.EventHealth {
+						break
+					}
+					if frame.Event == gatewayws.EventMemoryChanged {
+						got++
+						if string(frame.Payload) != "{}" {
+							t.Fatalf("non-empty payload: %s", frame.Payload)
+						}
+					}
+				}
+				if got != want {
+					t.Fatalf("got %d memory events; want %d", got, want)
+				}
+			}
+			barrier := func(wantResident, wantAdmin int) {
+				t.Helper()
+				h.deliverMemoryChanges(ctx, rt, feed)
+				rt.Broadcast(gatewayws.EventHealth, struct{}{})
+				expect(resident, wantResident)
+				expect(outsider, 0)
+				expect(boss, wantAdmin)
+			}
+			partition, err := (memory.PartitionBinding{OwnerPubKey: admin.PubKey, AgentID: "main"}).Key(memory.MemoryRecordScopeAgent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			create := func(id, session string) {
+				t.Helper()
+				actor := memory.GraphActor{ID: "agent:main", AgentID: "main", PartitionKey: partition, SessionID: session}
+				err := store.WriteMemoryRecord(memory.WithMemoryWriteActor(ctx, actor), memory.MemoryRecord{ID: id, Text: "fixture " + id})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			create("permitted", "")
+			barrier(1, 1)
+			create("not-permitted", denied)
+			barrier(0, 1)
+			actor := memory.GraphActor{ID: "system:test", PartitionKey: partition, Admin: true}
+			if ok, err := store.ForgetMemoryRecord(memory.WithMemoryWriteActor(ctx, actor), "permitted", "local_only"); err != nil || !ok {
+				t.Fatalf("hide: %t %v", ok, err)
+			}
+			barrier(1, 1)
+
+			if _, err := h.deps.sessionCoordinator.SetVisibility(ctx, denied, sessioncoord.VisibilityShared, sessioncoord.Actor{Admin: true}); err != nil {
+				t.Fatal(err)
+			}
+			barrier(1, 0)
+			create("now-readable", denied)
+			barrier(1, 1)
+			if _, err := h.deps.userProfiles.EnsureForIdentity(strings.Repeat("b", 64)); err != nil {
+				t.Fatal(err)
+			}
+			barrier(1, 0)
+			if response := call("list", gatewayws.MethodEventsList, map[string]any{}); !response.OK || strings.Contains(string(response.Payload), gatewayws.EventMemoryChanged) {
+				t.Fatalf("revoked subscription: %+v", response)
+			}
+			create("after-revocation", "")
+			barrier(0, 1)
+		})
+	}
+}
+
+func TestMemoryChangedNotAdvertisedWithoutAuthority(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	rt, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{Addr: "127.0.0.1:0", TrustedProxies: []string{"127.0.0.1"}, Events: gatewayws.PushEvents(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+	_, call := memoryChangeSocket(t, ctx, rt, "operator", []string{protocol.MethodScopeOperatorRead}, false)
+	if call("subscribe", gatewayws.MethodEventsSubscribe, map[string]any{"events": []string{gatewayws.EventMemoryChanged}}).OK {
+		t.Fatal("subscribed to unavailable event")
+	}
+}
+
+func TestMemoryChangedLaterGrantCannotAuthorizeEarlierCommit(t *testing.T) {
+	h, store, admin := memoryEditorFixture(t, "sqlite")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const session = "private-before-grant"
+	repo := state.NewDocsRepository(newTestStore(), "memory-overtake-fixture")
+	if _, err := repo.PutSession(ctx, session, state.SessionDoc{Version: 1, SessionID: session}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.PutSessionSharing(ctx, session, state.SessionSharingDoc{SessionID: session, OwnerSubject: "different-owner", Visibility: sessioncoord.VisibilityDraft}); err != nil {
+		t.Fatal(err)
+	}
+	h.deps.sessionCoordinator = sessioncoord.New(repo, nil)
+	f := &memoryChangeFeed{wake: make(chan struct{}, 1)}
+	defer h.bindMemoryChangeFeed(f)()
+	durable := make(chan struct{})
+	release := make(chan struct{})
+	stop := memory.ObserveGraphCommits(store, func() func(memory.GraphCommit) {
+		publish := h.prepareMemoryCommit(f)
+		return func(commit memory.GraphCommit) {
+			close(durable)
+			select {
+			case <-release:
+				publish(commit)
+			case <-ctx.Done():
+			}
+		}
+	})
+	defer stop()
+	key, err := (memory.PartitionBinding{OwnerPubKey: admin.PubKey, AgentID: "main"}).Key(memory.MemoryRecordScopeAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error, 1)
+	go func() {
+		actor := memory.GraphActor{ID: "agent:main", AgentID: "main", PartitionKey: key, SessionID: session}
+		finished <- store.WriteMemoryRecord(memory.WithMemoryWriteActor(ctx, actor), memory.MemoryRecord{ID: "private", Text: "inaccessible at commit"})
+	}()
+	select {
+	case <-durable:
+	case err := <-finished:
+		t.Fatalf("commit did not reach the fence: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	_, err = h.deps.sessionCoordinator.SetVisibility(ctx, session, sessioncoord.VisibilityShared, sessioncoord.Actor{Admin: true})
+	close(release)
+	if got := <-finished; got != nil || err != nil {
+		t.Fatalf("commit: %v; sharing: %v", got, err)
+	}
+	signals := f.drain()
+	if len(signals) != 2 || signals[0].sharing == nil || signals[1].commit == nil {
+		t.Fatalf("unexpected signal order: %+v", signals)
+	}
+	admin.Scopes = []string{protocol.MethodScopeOperatorRead}
+	commit := signals[1]
+	if !h.canReceiveMemoryCommit(ctx, admin, *commit.commit, nil) {
+		t.Fatal("fixture did not grant current access")
+	}
+	if h.canReceiveMemoryCommit(ctx, admin, *commit.commit, func(session string) bool { return f.commitPolicyCurrent(commit, false, session) }) {
+		t.Fatal("a grant after commit authorized an earlier invalidation")
+	}
+}

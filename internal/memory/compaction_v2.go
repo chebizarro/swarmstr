@@ -176,7 +176,8 @@ func (b *SQLiteBackend) retireDuplicateGraphRecord(ctx context.Context, keeperID
 	if err := e.exec(`DELETE FROM chunks WHERE id=?`, duplicate.ID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	e.changed("record", duplicate.ID, e.recordVisibility(duplicate), nil)
+	return e.commit()
 }
 
 func chooseClusterKeeper(records []MemoryRecord) MemoryRecord {
