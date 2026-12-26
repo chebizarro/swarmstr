@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"metiq/internal/agent"
+	"metiq/internal/gateway/userprofiles"
 	"metiq/internal/memory"
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/store/state"
 	"metiq/internal/workspace"
 )
@@ -91,6 +94,68 @@ func resolveMemoryScopeContext(ctx context.Context, cfg state.ConfigDoc, docsRep
 		}
 	}
 	return resolved
+}
+
+// memoryOwnerBindingError refuses an authenticated owner-attributed mutation
+// without a trusted resident. Admin privileges are not an ownership grant.
+type memoryOwnerBindingError struct{}
+
+func (*memoryOwnerBindingError) Error() string {
+	return "forbidden: memory mutation requires a resident owner binding"
+}
+
+func resolveMemoryMutationOwner(ctx context.Context, profiles *userprofiles.Manager) (string, error) {
+	principal, err := authenticatedGatewayOperator(ctx)
+	if err != nil {
+		return "", err
+	}
+	if profiles != nil {
+		residents := profiles.List()
+		if len(residents) == 1 {
+			if pk, err := nostrhex.PubKey(residents[0].ID); err == nil {
+				return pk.Hex(), nil
+			}
+		} else if principal.Method == "nip98" {
+			// Gateway ControlPrincipal.PubKey is overloaded: device auth puts a
+			// device ID there and trusted-proxy auth puts the subject there.
+			// Only nip98 carries a verified Nostr pubkey.
+			if caller, err := nostrhex.PubKey(principal.PubKey); err == nil {
+				for _, profile := range residents {
+					if pk, err := nostrhex.PubKey(profile.ID); err == nil && pk.Hex() == caller.Hex() {
+						return pk.Hex(), nil
+					}
+				}
+			}
+		}
+	}
+	return "", &memoryOwnerBindingError{}
+}
+
+// resolveOwnedMemoryMutationPartition is the admission seam for new graph
+// writes in owner-attributed scopes. Scope must be resolved by the daemon (not
+// copied from a record). Legacy v1 writers do not persist graph partitions.
+func (h controlRPCHandler) resolveOwnedMemoryMutationPartition(ctx context.Context, scope memory.ScopedContext) (string, error) {
+	owner, err := resolveMemoryMutationOwner(ctx, h.deps.userProfiles)
+	if err != nil {
+		return "", err
+	}
+	switch string(scope.Scope) {
+	case memory.MemoryRecordScopeProject:
+		if scope.AgentID == "" || h.deps.configState == nil || h.deps.services == nil || h.deps.services.memoryWorkspaces == nil {
+			return "", errors.New("memory project mutation requires a configured workspace")
+		}
+		// Always resolve the workspace from trusted config for the active agent,
+		// not the legacy path tag or a caller-supplied identifier.
+		ws := workspace.ConfiguredMemoryWorkspaceForAgent(h.deps.configState.Get(), scope.AgentID)
+		scope.WorkspaceID, err = h.deps.services.memoryWorkspaces.Resolve(ws)
+		if err != nil {
+			return "", err
+		}
+	case memory.MemoryRecordScopeUser, memory.MemoryRecordScopeAgent:
+	default:
+		return "", errors.New("memory mutation scope is not owner-attributed")
+	}
+	return scope.PartitionBinding(owner).Key(string(scope.Scope))
 }
 
 func contextWithMemoryScope(ctx context.Context, scope memory.ScopedContext) context.Context {

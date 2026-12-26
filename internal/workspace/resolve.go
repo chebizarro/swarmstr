@@ -26,16 +26,25 @@ import (
 // agent within the provided config.  agentID may be empty, in which case it
 // is treated as "main".
 func ResolveWorkspaceDir(cfg state.ConfigDoc, agentID string) string {
-	if agentID == "" {
-		agentID = "main"
-	}
+	return ConfiguredMemoryWorkspaceForAgent(cfg, agentID).Path
+}
 
+// ConfiguredMemoryWorkspace identifies a workspace slot independently of its
+// current path. An empty AgentID denotes the shared workspace; an explicit
+// per-agent workspace has its own slot even if it points to the same directory.
+type ConfiguredMemoryWorkspace struct {
+	AgentID string
+	Path    string
+}
+
+func ConfiguredMemoryWorkspaceForAgent(cfg state.ConfigDoc, agentID string) ConfiguredMemoryWorkspace {
+	agentID = normalizeAgentID(agentID)
 	// 1. Per-agent workspace_dir (highest priority).
 	for _, ac := range cfg.Agents {
 		// normalizeAgentID handles blank IDs in config (treated as "main").
 		if normalizeAgentID(ac.ID) == agentID {
 			if ws := strings.TrimSpace(ac.WorkspaceDir); ws != "" {
-				return ws
+				return ConfiguredMemoryWorkspace{AgentID: agentID, Path: ws}
 			}
 			break
 		}
@@ -43,16 +52,34 @@ func ResolveWorkspaceDir(cfg state.ConfigDoc, agentID string) string {
 
 	// 2. Environment variable override (trumps config-file keys per 12-factor).
 	if ws := strings.TrimSpace(os.Getenv("METIQ_WORKSPACE")); ws != "" {
-		return ws
+		return ConfiguredMemoryWorkspace{Path: ws}
 	}
 
 	// 3–5. Legacy extra config keys (checked for backward compat).
 	if ws := extraWorkspaceDir(cfg.Extra); ws != "" {
-		return ws
+		return ConfiguredMemoryWorkspace{Path: ws}
 	}
 
 	// 6. Canonical fallback.
-	return defaultWorkspaceDir()
+	return ConfiguredMemoryWorkspace{Path: defaultWorkspaceDir()}
+}
+
+// ConfiguredMemoryWorkspaces returns one descriptor per configured slot. The
+// shared slot is included when an agent uses it or no agents are configured.
+func ConfiguredMemoryWorkspaces(cfg state.ConfigDoc) []ConfiguredMemoryWorkspace {
+	if len(cfg.Agents) == 0 {
+		return []ConfiguredMemoryWorkspace{ConfiguredMemoryWorkspaceForAgent(cfg, "main")}
+	}
+	var workspaces []ConfiguredMemoryWorkspace
+	seen := make(map[string]bool)
+	for _, ag := range cfg.Agents {
+		ws := ConfiguredMemoryWorkspaceForAgent(cfg, ag.ID)
+		if !seen[ws.AgentID] {
+			workspaces = append(workspaces, ws)
+			seen[ws.AgentID] = true
+		}
+	}
+	return workspaces
 }
 
 // extraWorkspaceDir checks the legacy extra config keys for a workspace dir.
