@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const jsonGraphSchemaVersion = 2
+const jsonGraphSchemaVersion = 3
 
 // JSONGraphDurabilityError means rename committed the visible snapshot, but
 // syncing its directory failed. The caller cannot assume either rollback or
@@ -109,10 +109,14 @@ type jsonGraphSnapshot struct {
 	forgotten        map[string]bool
 	denials          map[[2]string]bool
 	scopedDenied     map[[3]string]bool
-	erasedWork       map[string]bool
+	erasedWork       map[GraphWorkRef]bool
 	linkKeys         map[jsonLinkKey]string
 	mentionKeys      map[jsonMentionKey]string
 	workKeys         map[[2]string]int
+	workByRef        map[GraphWorkRef][]int
+	signerByRef      map[GraphWorkRef][]int
+	sqliteDraft      bool
+	revokedWorkRefs  map[GraphWorkRef]bool // Transaction-only SQL deletion set.
 }
 
 func newJSONGraphSnapshot() *jsonGraphSnapshot {
@@ -155,7 +159,8 @@ func (s *jsonGraphSnapshot) copy() *jsonGraphSnapshot {
 	d.erasedWork = maps.Clone(s.erasedWork)
 	d.linkKeys = maps.Clone(s.linkKeys)
 	d.mentionKeys = maps.Clone(s.mentionKeys)
-	d.workKeys = maps.Clone(s.workKeys)
+	d.indexWork()
+	d.indexSignerWork()
 	return &d
 }
 

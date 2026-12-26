@@ -111,6 +111,9 @@ func (b *SQLiteBackend) syncTransaction(ctx context.Context, space MemorySpace, 
 	if err := fn(r); err != nil {
 		return err
 	}
+	if err := dropSQLiteWorkRefs(ctx, tx, s.revokedWorkRefs); err != nil {
+		return err
+	}
 	graph := !reflect.DeepEqual(old, s)
 	if !graph && syncLedgerUnchanged(old, r) {
 		return nil

@@ -27,6 +27,7 @@ type syncSignerWork struct {
 	At            time.Time
 	Admin, Manual bool
 	Changes       []syncSignerChange
+	Refs          []GraphWorkRef `json:"refs,omitempty"`
 }
 
 func newSyncSignerWork(space MemorySpace, receipt GraphReceipt, actor GraphActor) syncSignerWork {
@@ -56,8 +57,11 @@ func (p *syncPublishing) stageSigner(ctx context.Context, s *jsonGraphSnapshot, 
 	if err != nil || forget.localOnly {
 		return changed, err
 	}
-	if len(receipt.Changed) != 0 || changed {
-		s.SyncSignerWork = append(s.SyncSignerWork, newSyncSignerWork(p.codec.Space, receipt, actor))
+	if len(receipt.Changed) != 0 && len(forget.records) == 0 {
+		w := newSyncSignerWork(p.codec.Space, receipt, actor)
+		w.Refs = w.dependencyRefs(s)
+		s.SyncSignerWork = append(s.SyncSignerWork, w)
+		s.indexSignerWork()
 		changed = true
 	}
 	return changed, nil
@@ -66,10 +70,13 @@ func (p *syncPublishing) stageSigner(ctx context.Context, s *jsonGraphSnapshot, 
 func readSQLiteSignerWork(ctx context.Context, tx interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, space MemorySpace) ([]syncSignerWork, error) {
-	return syncReadRows(ctx, tx, space.key(), `SELECT work_json FROM memory_graph_sync_signer WHERE space=? ORDER BY queued_at,id`, func(row graphRow) (w syncSignerWork, err error) {
-		var data []byte
-		if err = row.Scan(&data); err == nil {
+	return syncReadRows(ctx, tx, space.key(), `SELECT work_json,refs_json FROM memory_graph_sync_signer WHERE space=? ORDER BY queued_at,id`, func(row graphRow) (w syncSignerWork, err error) {
+		var data, refs []byte
+		if err = row.Scan(&data, &refs); err == nil {
 			err = json.Unmarshal(data, &w)
+		}
+		if err == nil {
+			err = json.Unmarshal(refs, &w.Refs)
 		}
 		return
 	})
@@ -85,7 +92,9 @@ func writeSQLiteSignerWork(ctx context.Context, tx *sql.Tx, old, next []syncSign
 	}
 	for _, w := range next {
 		if !slices.ContainsFunc(old, func(o syncSignerWork) bool { return o.ID == w.ID }) {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO memory_graph_sync_signer(space,id,queued_at,work_json) VALUES(?,?,?,?)`, w.Space, w.ID, w.At.UnixNano(), string(mustSyncJSON(w))); err != nil {
+			refs := workRefsJSON(w.Refs)
+			w.Refs = nil
+			if _, err := tx.ExecContext(ctx, `INSERT INTO memory_graph_sync_signer(space,id,queued_at,work_json,refs_json) VALUES(?,?,?,?,?)`, w.Space, w.ID, w.At.UnixNano(), string(mustSyncJSON(w)), refs); err != nil {
 				return err
 			}
 		}

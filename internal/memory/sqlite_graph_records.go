@@ -446,18 +446,23 @@ func (e *sqliteGraphExecutor) forgetRecord(id, mode string) error {
 			return err
 		}
 	} else {
+		refs, err := readSQLiteWorkRefSet(e.ctx, e.tx, sqliteForgottenVersionWorkRefs, id, r.LineageID)
+		if err != nil {
+			return err
+		}
+		if err := dropSQLiteWorkRefs(e.ctx, e.tx, refs); err != nil {
+			return err
+		}
 		if err := e.exec(`UPDATE memory_records SET deleted_at=? WHERE id=?`, e.actor.Now.Unix(), id); err != nil {
 			return err
 		}
 		if err := e.exec(`DELETE FROM chunks WHERE id=?`, id); err != nil {
 			return err
 		}
-		if err := e.exec(`DELETE FROM memory_graph_work WHERE work_key=? OR EXISTS (SELECT 1 FROM json_tree(payload_json) WHERE atom=? OR key=?)`, id, id, id); err != nil {
-			return err
-		}
+
 	}
 	w := recordForgetWork(e.ctx, e.backend.path, r, mode, e.actor.Now)
-	if err := e.exec(`INSERT INTO memory_graph_work(kind,work_key,payload_json,due_at) VALUES(?,?,?,?) ON CONFLICT(kind,work_key) DO UPDATE SET payload_json=excluded.payload_json, due_at=excluded.due_at`, w.Kind, w.Key, string(w.Payload), w.DueAt.UnixMilli()); err != nil {
+	if err := e.exec(`INSERT INTO memory_graph_work(kind,work_key,payload_json,due_at,refs_json) VALUES(?,?,?,?,?) ON CONFLICT(kind,work_key) DO UPDATE SET payload_json=excluded.payload_json, due_at=excluded.due_at, refs_json=excluded.refs_json`, w.Kind, w.Key, string(w.Payload), w.DueAt.UnixMilli(), workRefsJSON(w.Refs)); err != nil {
 		return err
 	}
 	if err := bumpMemoryWriteCounters(e.tx, 1); err != nil {

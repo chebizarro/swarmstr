@@ -331,6 +331,7 @@ func runGraphForgetContract(t *testing.T, newStore graphContractConstructor) {
 		link := graphTestLink()
 		work := graphTestWork("opaque-job")
 		work.Payload = []byte(`{"nested":[{"record":"R1"}]}`)
+		work.Refs = []GraphWorkRef{{"record", "R1"}}
 		applyGraphTest(t, s, link, work)
 		derived := graphTestLink()
 		derived.Link.LinkID, derived.Link.AssertionKey, derived.Link.Kind = "Derivative", "Derivative", LinkDerivedFrom
@@ -376,7 +377,7 @@ func runGraphForgetContract(t *testing.T, newStore graphContractConstructor) {
 		if work, err := s.work(); err != nil || len(work) != 0 {
 			t.Fatalf("dependent work survived: %+v %v", work, err)
 		}
-		if _, err := s.ApplyGraphMutation(ctx, GraphMutation{Work: []GraphWork{graphTestWork("A1")}}, graphTestActor()); !errors.Is(err, ErrGraphNotFound) {
+		if _, err := s.ApplyGraphMutation(ctx, GraphMutation{Work: []GraphWork{GraphWork{Kind: GraphWorkProjection, Key: "late", Payload: []byte(`{}`), Refs: []GraphWorkRef{{"assignment", "A1"}}, DueAt: graphFixtureTime}}}, graphTestActor()); !errors.Is(err, ErrGraphNotFound) {
 			t.Fatalf("erased revision accepted delayed work: %v", err)
 		}
 		if status, err := s.GraphStatus(ctx); err != nil || status.MemoryGraphDiagnostics.Consistency.MissingVersions != 0 {
@@ -428,6 +429,7 @@ func TestSQLiteGraphStoreContract(t *testing.T) {
 }
 
 func runGraphStoreContract(t *testing.T, newStore graphContractConstructor) {
+	runWorkRefForgetContract(t, newStore)
 	t.Run("agent explicit link ownership", func(t *testing.T) {
 		s := newStore(t)
 		ctx := t.Context()

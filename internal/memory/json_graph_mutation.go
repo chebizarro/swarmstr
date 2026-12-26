@@ -81,20 +81,17 @@ func (e *jsonGraphExecutor) apply(change GraphChange, queue []GraphWork) error {
 			}
 		}
 		for _, w := range queue {
-			if workReferences(w, func(id string) bool {
-				return e.s.erasedWork[id] || e.s.forgotten[id] || e.s.denials[[2]string{"record", id}] || e.s.denials[[2]string{"lineage", id}] || e.s.denials[[2]string{"assertion", id}] || e.s.Records[id].DeletedAt != nil
-			}) {
+			if slices.ContainsFunc(w.Refs, e.s.workBlocked) {
 				return ErrGraphNotFound
 			}
 			key := [2]string{string(w.Kind), w.Key}
 			if n, ok := e.s.workKeys[key]; ok {
-				if !bytes.Equal(e.s.Work[n].Payload, w.Payload) {
+				if !bytes.Equal(e.s.Work[n].Payload, w.Payload) || !slices.Equal(e.s.Work[n].Refs, w.Refs) {
 					return ErrGraphConflict
 				}
 				continue
 			}
-			e.s.workKeys[key] = len(e.s.Work)
-			e.s.Work = append(e.s.Work, w)
+			e.s.appendWork(w)
 			e.changed("work", w.Key, nil, nil)
 		}
 	}
@@ -532,15 +529,14 @@ func (e *jsonGraphExecutor) forgetRecord(id, mode string) error {
 		stored := e.s.Records[id]
 		stored.DeletedAt = &t
 		e.s.Records[id] = stored
-		e.s.dropErasedWork(map[string]bool{id: true})
+		e.s.dropErasedWork(e.s.forgottenVersionWorkRefs(id))
 	}
 	w := recordForgetWork(e.ctx, e.path, r, mode, e.actor.Now)
 	key := [2]string{string(w.Kind), w.Key}
 	if n, ok := e.s.workKeys[key]; ok {
 		e.s.Work[n] = w
 	} else {
-		e.s.workKeys[key] = len(e.s.Work)
-		e.s.Work = append(e.s.Work, w)
+		e.s.appendWork(w)
 	}
 	e.changed("record", id, recordGraphVisibility(r), nil)
 	return nil

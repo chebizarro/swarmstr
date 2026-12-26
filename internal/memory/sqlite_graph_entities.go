@@ -327,18 +327,18 @@ func (e *sqliteGraphExecutor) resolve(v ResolveGraphAssignments) error {
 }
 
 func (e *sqliteGraphExecutor) putWork(w GraphWork) error {
-	var body string
-	err := e.row(`SELECT payload_json FROM memory_graph_work WHERE kind=? AND work_key=?`, w.Kind, w.Key).Scan(&body)
+	var body, refs string
+	err := e.row(`SELECT payload_json,refs_json FROM memory_graph_work WHERE kind=? AND work_key=?`, w.Kind, w.Key).Scan(&body, &refs)
 	switch {
 	case err == nil:
-		if body != string(w.Payload) {
+		if body != string(w.Payload) || refs != workRefsJSON(w.Refs) {
 			return ErrGraphConflict
 		}
 		return nil
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
-	if err := e.insert(`INSERT INTO memory_graph_work(kind,work_key,payload_json,due_at) VALUES(?,?,?,?)`, w.Kind, w.Key, string(w.Payload), w.DueAt.UnixMilli()); err != nil {
+	if err := e.insert(`INSERT INTO memory_graph_work(kind,work_key,payload_json,due_at,refs_json) VALUES(?,?,?,?,?)`, w.Kind, w.Key, string(w.Payload), w.DueAt.UnixMilli(), workRefsJSON(w.Refs)); err != nil {
 		return err
 	}
 	e.changed("work", w.Key, nil, nil)

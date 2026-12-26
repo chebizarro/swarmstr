@@ -188,7 +188,7 @@ func TestJSONGraphLegacyImportOnceAndDisagreement(t *testing.T) {
 func TestJSONGraphRefusesCorruptAndFutureSchema(t *testing.T) {
 	for name, raw := range map[string]string{
 		"syntax":    `{"schema_version":1,`,
-		"future":    `{"schema_version":3}`,
+		"future":    `{"schema_version":4}`,
 		"null":      `null`,
 		"missing":   `{"schema_version":1,"generation":0}`,
 		"duplicate": `{"schema_version":1,"schema_version":2}`,
@@ -294,7 +294,7 @@ func TestJSONGraphMigratesV1ReflectionCollection(t *testing.T) {
 	}
 	got, err := decodeJSONGraph(raw)
 	if err != nil || got.Candidates["Pending"].Status != ReflectionCandidateStatusPending || got.Records["R1"].Text != old.Records["R1"].Text || got.Generation != old.Generation+1 {
-		t.Fatalf("v2 did not retain graph and candidate: %v", err)
+		t.Fatalf("current schema did not retain graph and candidate: %v", err)
 	}
 }
 

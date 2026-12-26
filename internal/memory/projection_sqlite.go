@@ -15,29 +15,16 @@ func (h *HybridIndex) seedSQLiteProjectionWork(ctx context.Context, b *SQLiteBac
 		return err
 	}
 	defer tx.Rollback()
-	// The work shares the committing transaction even when a legacy producer
-	// uses the executor directly. Do not queue text or copy visibility state.
-	for _, ddl := range []string{
-		`CREATE TRIGGER IF NOT EXISTS mg23_projection_insert AFTER INSERT ON memory_records BEGIN
-   INSERT OR IGNORE INTO memory_graph_work(kind,work_key,payload_json,due_at) VALUES ('projection','mg23:version:'||new.id,'{}',unixepoch()*1000);
-   END`,
-		`CREATE TRIGGER IF NOT EXISTS mg23_projection_retire AFTER UPDATE OF deleted_at,superseded_by ON memory_records
-   WHEN old.deleted_at IS NOT new.deleted_at OR old.superseded_by IS NOT new.superseded_by BEGIN
-   INSERT OR IGNORE INTO memory_graph_work(kind,work_key,payload_json,due_at) VALUES ('projection','mg23:retire:'||new.id,'{}',unixepoch()*1000);
-   END`,
-		`CREATE TRIGGER IF NOT EXISTS mg23_projection_delete AFTER DELETE ON memory_records BEGIN
-   INSERT OR IGNORE INTO memory_graph_work(kind,work_key,payload_json,due_at) VALUES ('projection','mg23:retire:'||old.id,'{}',unixepoch()*1000);
-   END`,
-		`INSERT OR IGNORE INTO memory_graph_work(kind,work_key,payload_json,due_at)
-   SELECT 'projection','mg23:version:'||id,'{}',unixepoch()*1000 FROM memory_records`,
-	} {
-		if _, err := tx.ExecContext(ctx, ddl); err != nil {
-			return err
-		}
+	if err := installSQLiteProjectionWorkTriggers(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_graph_work(kind,work_key,payload_json,due_at,refs_json)
+  SELECT 'projection','mg23:version:'||id,'{}',unixepoch()*1000,json_array(json_object('kind','record','id',id)) FROM memory_records`); err != nil {
+		return err
 	}
 	keys, _ := json.Marshal(h.Index.projectionIDs())
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_graph_work(kind,work_key,payload_json,due_at)
-  SELECT 'projection','mg23:retire:'||value,'{}',unixepoch()*1000 FROM json_each(?) WHERE NOT EXISTS(SELECT 1 FROM memory_records WHERE id=value)`, string(keys)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_graph_work(kind,work_key,payload_json,due_at,refs_json)
+  SELECT 'projection','mg23:retire:'||value,'{}',unixepoch()*1000,json_array(json_object('kind','record','id',value)) FROM json_each(?) WHERE NOT EXISTS(SELECT 1 FROM memory_records WHERE id=value)`, string(keys)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -114,4 +101,26 @@ func (h *HybridIndex) applySQLiteProjection(ctx context.Context, b *SQLiteBacken
 	}
 	h.Index.applyProjection(ids, live)
 	return h.Index.Save()
+}
+
+func installSQLiteProjectionWorkTriggers(ctx context.Context, tx *sql.Tx) error {
+	// The work shares the committing transaction even when a legacy producer
+	// uses the executor directly. Do not queue text or copy visibility state.
+	for _, ddl := range []string{
+		`CREATE TRIGGER IF NOT EXISTS mg23_projection_insert AFTER INSERT ON memory_records BEGIN
+   INSERT OR IGNORE INTO memory_graph_work(kind,work_key,payload_json,due_at,refs_json) VALUES ('projection','mg23:version:'||new.id,'{}',unixepoch()*1000,json_array(json_object('kind','record','id',new.id)));
+   END`,
+		`CREATE TRIGGER IF NOT EXISTS mg23_projection_retire AFTER UPDATE OF deleted_at,superseded_by ON memory_records
+   WHEN old.deleted_at IS NOT new.deleted_at OR old.superseded_by IS NOT new.superseded_by BEGIN
+   INSERT OR IGNORE INTO memory_graph_work(kind,work_key,payload_json,due_at,refs_json) VALUES ('projection','mg23:retire:'||new.id,'{}',unixepoch()*1000,json_array(json_object('kind','record','id',new.id)));
+   END`,
+		`CREATE TRIGGER IF NOT EXISTS mg23_projection_delete AFTER DELETE ON memory_records BEGIN
+   INSERT OR IGNORE INTO memory_graph_work(kind,work_key,payload_json,due_at,refs_json) VALUES ('projection','mg23:retire:'||old.id,'{}',unixepoch()*1000,json_array(json_object('kind','record','id',old.id)));
+   END`,
+	} {
+		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			return err
+		}
+	}
+	return nil
 }

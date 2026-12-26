@@ -147,8 +147,12 @@ func unifiedSchemaObjectsPresent(db *sql.DB) bool {
 			"memory_eval_cases", "memory_eval_runs", "memory_events_outbox",
 			"memory_embeddings", "memory_nostr_provenance", "reindex_status",
 			"memory_maintenance_state", "memory_health_scores", "memory_graph_migration", "memory_legacy_assertion_quarantine",
+			"memory_graph_work", "memory_graph_work_refs", "memory_graph_sync_signer", "memory_graph_signer_refs",
 		},
-		"trigger": {"memory_records_ai", "memory_records_ad", "memory_records_au"},
+		"index": {"memory_graph_work_due", "memory_graph_work_refs_reverse", "memory_graph_signer_refs_reverse"},
+		"trigger": {"memory_records_ai", "memory_records_ad", "memory_records_au",
+			"memory_graph_work_refs_insert", "memory_graph_work_refs_update", "memory_graph_work_refs_delete",
+			"memory_graph_signer_refs_insert", "memory_graph_signer_refs_update", "memory_graph_signer_refs_delete"},
 	}
 	for objectType, names := range required {
 		for _, name := range names {

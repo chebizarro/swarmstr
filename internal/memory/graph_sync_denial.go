@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -39,20 +40,27 @@ func (r *syncReplica) addReplicaDenial(id string, at time.Time) {
 func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 	at := time.Unix(int64(o.Order.At), 0).UTC()
 	affected := map[string]bool{}
+	refs := map[GraphWorkRef]bool{}
 	denyAssignment := func(id string) {
 		if a, ok := r.graph.Assignments[id]; ok {
 			r.addReplicaDenial(syncLocalID(r.space.key(), "assignment-revision", id), at)
 			affected[a.MentionID] = true
+			refs[GraphWorkRef{"assignment", id}] = true
 		}
 	}
 	for _, wire := range v.ObjectIDs {
-		r.addReplicaDenial(syncLocalID(r.space.key(), "deny", wire), at)
+		denial := syncLocalID(r.space.key(), "deny", wire)
+		r.addReplicaDenial(denial, at)
+		refs[GraphWorkRef{"replica_object", denial}] = true
 		for ref, m := range r.objects {
 			if ref.ID != wire || m.Revoked {
 				continue
 			}
 			m.Revoked = true
 			r.objects[ref] = m
+			if m.LocalID != "" {
+				refs[syncLocalWorkRef(ref.Kind, m.LocalID)] = true
+			}
 			switch ref.Kind {
 			case "lineage":
 				if l, ok := r.graph.Lineages[m.LocalID]; ok {
@@ -61,6 +69,7 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 				}
 			case "version":
 				if rec, ok := r.graph.Records[m.LocalID]; ok {
+					maps.Copy(refs, r.graph.forgottenVersionWorkRefs(rec.ID))
 					rec.DeletedAt = &at
 					r.graph.Records[rec.ID] = rec
 					if l := r.graph.Lineages[rec.LineageID]; l.HeadRecordID == rec.ID {
@@ -69,6 +78,7 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 					}
 				}
 			case "link":
+				r.revokeLinkWork(refs, m.LocalID)
 				r.hideLink(m.LocalID)
 			case "assignment":
 				denyAssignment(m.LocalID)
@@ -99,7 +109,9 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 			body, _ := decodeSyncLogBody(p.Op.Kind, p.Op.Body)
 			switch b := body.(type) {
 			case *SyncLink:
-				r.hideLink(r.mapped("link", p.Op.ObjectID))
+				local := r.mapped("link", p.Op.ObjectID)
+				r.revokeLinkWork(refs, local)
+				r.hideLink(local)
 			case *SyncAssignment:
 				denyAssignment(r.mapped("assignment", p.Op.ObjectID))
 			case *SyncDecision:
@@ -118,6 +130,7 @@ func (r *syncReplica) revoke(o syncStoredOperation, v *SyncRevoke) {
 		r.reselectAssignment(id)
 	}
 	r.resolveAssignmentConflicts()
+	r.graph.revokeWork(refs)
 	r.finish(o, "applied", nil)
 }
 

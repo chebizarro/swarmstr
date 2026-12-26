@@ -26,8 +26,11 @@ func (s *jsonGraphSnapshot) enqueueProjection(key string, now time.Time) {
 	if _, exists := s.workKeys[index]; exists {
 		return
 	}
-	s.workKeys[index] = len(s.Work)
-	s.Work = append(s.Work, GraphWork{Kind: GraphWorkProjection, Key: key, DueAt: graphTime(now), Payload: []byte(`{}`)})
+	w := GraphWork{Kind: GraphWorkProjection, Key: key, DueAt: graphTime(now), Payload: []byte(`{}`)}
+	if isMemoryProjectionWork(w) {
+		w.Refs = []GraphWorkRef{{"record", projectionWorkID(key)}}
+	}
+	s.appendWork(w)
 }
 
 // StartProjectionWorker is owned by the daemon. Stop and join it before

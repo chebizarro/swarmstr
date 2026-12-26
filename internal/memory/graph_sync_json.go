@@ -64,6 +64,11 @@ func validateReplicaLedger(s *jsonGraphSnapshot) error {
 				return invalidGraph("invalid sync signer event reference")
 			}
 		}
+		for _, ref := range work.Refs {
+			if !ref.valid() {
+				return invalidGraph("invalid sync signer work reference")
+			}
+		}
 		waitingSigner[k] = true
 	}
 	for _, o := range s.SyncOperations {

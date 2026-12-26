@@ -277,6 +277,12 @@ func normalizeGraphWork(w GraphWork) (GraphWork, error) {
 	if w.Key == "" || w.DueAt.IsZero() || w.Attempts != 0 || w.LastError != "" || !json.Valid(w.Payload) {
 		return w, invalidGraph("work identity, due time or payload")
 	}
+	w.Refs = sortWorkRefs(slices.Clone(w.Refs))
+	for _, ref := range w.Refs {
+		if !ref.valid() {
+			return w, invalidGraph("work reference")
+		}
+	}
 	w.DueAt = graphTime(w.DueAt)
 	d := json.NewDecoder(bytes.NewReader(w.Payload))
 	d.UseNumber()

@@ -23,6 +23,9 @@ func (b *SQLiteBackend) ensureGraphSchema(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, graphSchema); err != nil {
 		return err
 	}
+	if err := migrateSQLiteWorkRefs(ctx, tx); err != nil {
+		return err
+	}
 	if err := installCurationTriggers(ctx, tx); err != nil {
 		return err
 	}

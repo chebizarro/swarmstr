@@ -440,6 +440,8 @@ The interface is declared whole in MG1.2, which implements the link, mention, as
 
 Unresolved dependency state for an imported operation is persisted with the operation in the same transaction, and pending operations are indexed by the missing object.
 
+Follow-up `swarmstr-pus4r.33`: graph work and signer work carry typed object references. SQLite v2 adds reverse indexes over the reference kind and ID; the idempotent upgrade from open or memory migration apply derives references for existing work once. Portable envelope v3 persists the same references and builds its reverse lookup at open. Older envelopes remain readable and are upgraded on the next committed write. Both stores distinguish record IDs (which identify individual versions) from lineage, link and link revision IDs. Whole-store exports and curation subject scans operate on surviving state and are not tied to any single record. Explicit forget-cleanup work survives until the projections acknowledge it.
+
 Constraints:
 
 - Enforce enums, finite confidence, range ordering and uniqueness in both stores. In SQLite use `CHECK` constraints for stored scalars.
