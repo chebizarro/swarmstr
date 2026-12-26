@@ -147,11 +147,7 @@ func TestAuthoritySelection(t *testing.T) {
 				}
 				return
 			}
-			wantVersion := 1
-			if tc.want == "sqlite" {
-				wantVersion = 2
-			}
-			if status.SchemaVersion != wantVersion || status.MigrationState != "complete" || status.MemoryGraphDiagnostics == nil {
+			if status.SchemaVersion != 2 || status.MigrationState != "complete" || status.MemoryGraphDiagnostics == nil {
 				t.Fatalf("full status: %+v", status)
 			}
 			if tc.name == "mg22-complete" || slices.Contains([]string{"memory", "json-fts", "local-vector", "lancedb"}, tc.name) {

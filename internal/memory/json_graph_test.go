@@ -188,7 +188,7 @@ func TestJSONGraphLegacyImportOnceAndDisagreement(t *testing.T) {
 func TestJSONGraphRefusesCorruptAndFutureSchema(t *testing.T) {
 	for name, raw := range map[string]string{
 		"syntax":    `{"schema_version":1,`,
-		"future":    `{"schema_version":2}`,
+		"future":    `{"schema_version":3}`,
 		"null":      `null`,
 		"missing":   `{"schema_version":1,"generation":0}`,
 		"duplicate": `{"schema_version":1,"schema_version":2}`,
@@ -212,6 +212,89 @@ func TestJSONGraphRefusesCorruptAndFutureSchema(t *testing.T) {
 				lock.Close()
 			}
 		})
+	}
+}
+
+func TestJSONGraphMigratesV1ReflectionCollection(t *testing.T) {
+	f := jsonGraphContractFixture(t)
+	g := f.GraphStore.(*JSONGraph)
+	path := g.path
+	old := g.current.Load()
+	raw, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	delete(envelope, "candidates")
+	envelope["schema_version"] = json.RawMessage(`1`)
+	encode := func() []byte {
+		t.Helper()
+		data, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	v1 := encode()
+	envelope["unknown"] = json.RawMessage(`true`)
+	if _, err := decodeJSONGraph(encode()); err == nil {
+		t.Fatal("accepted unknown v1 field")
+	}
+	envelope["schema_version"] = json.RawMessage(`2`)
+	envelope["candidates"] = json.RawMessage(`{}`)
+	if _, err := decodeJSONGraph(encode()); err == nil {
+		t.Fatal("accepted unknown v2 field")
+	}
+	delete(envelope, "unknown")
+	envelope["candidates"] = json.RawMessage(`{"bad":{"id":"bad"}}`)
+	if _, err := decodeJSONGraph(encode()); err == nil {
+		t.Fatal("accepted corrupt candidate")
+	}
+	delete(envelope, "candidates")
+	if _, err := decodeJSONGraph(encode()); err == nil {
+		t.Fatal("accepted v2 without candidates")
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, v1, 0600); err != nil {
+		t.Fatal(err)
+	}
+	readonly, err := OpenJSONGraphReadOnly(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { readonly.Close() })
+	if r, ok, err := readonly.GetMemoryRecord(t.Context(), "R1"); err != nil || !ok || r.Text != old.Records["R1"].Text || len(readonly.current.Load().Candidates) != 0 {
+		t.Fatalf("incorrect v1 read: %+v, %v", r, err)
+	}
+	if unchanged, err := os.ReadFile(path); err != nil || !bytes.Equal(unchanged, v1) {
+		t.Fatalf("read-only open modified v1: %v", err)
+	}
+	writer, err := OpenJSONGraph(t.Context(), path, JSONGraphLegacySources{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { writer.Close() })
+	if _, err := writer.upsertReflectionCandidate(t.Context(), ReflectionCandidate{ID: "Pending", Text: "review", SourceIDs: []string{"R1"}}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var header struct {
+		SchemaVersion int `json:"schema_version"`
+	}
+	if err := json.Unmarshal(raw, &header); err != nil || header.SchemaVersion != jsonGraphSchemaVersion {
+		t.Fatalf("schema not upgraded on write: %+v, %v", header, err)
+	}
+	got, err := decodeJSONGraph(raw)
+	if err != nil || got.Candidates["Pending"].Status != ReflectionCandidateStatusPending || got.Records["R1"].Text != old.Records["R1"].Text || got.Generation != old.Generation+1 {
+		t.Fatalf("v2 did not retain graph and candidate: %v", err)
 	}
 }
 

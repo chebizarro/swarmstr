@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const jsonGraphSchemaVersion = 1
+const jsonGraphSchemaVersion = 2
 
 // JSONGraphDurabilityError means rename committed the visible snapshot, but
 // syncing its directory failed. The caller cannot assume either rollback or
@@ -96,6 +96,8 @@ type jsonGraphSnapshot struct {
 	LegacyConflicts       []JSONLegacyConflict          `json:"legacy_conflicts"`
 	Migration             GraphMigrationReport          `json:"migration"`
 
+	Candidates map[string]ReflectionCandidate `json:"candidates"`
+
 	// Derived from canonical collections, never serialized.
 	recall           jsonRecallIndex
 	lineageIDs       []string
@@ -115,7 +117,8 @@ type jsonGraphSnapshot struct {
 func newJSONGraphSnapshot() *jsonGraphSnapshot {
 	return &jsonGraphSnapshot{
 		SchemaVersion: jsonGraphSchemaVersion, Records: map[string]MemoryRecord{}, Lineages: map[string]MemoryLineage{},
-		Links: map[string]MemoryLink{}, LinkRevisions: map[string]MemoryLinkRevision{}, Evidence: []jsonGraphEvidence{},
+		Candidates: map[string]ReflectionCandidate{},
+		Links:      map[string]MemoryLink{}, LinkRevisions: map[string]MemoryLinkRevision{}, Evidence: []jsonGraphEvidence{},
 		Entities: map[string]MemoryEntity{}, Mentions: map[string]MemoryMention{}, Assignments: map[string]MentionAssignment{},
 		Decisions: map[string]EntityDecision{}, Denials: []jsonGraphDenial{}, ForgottenSessions: []string{}, Work: []GraphWork{},
 		SyncObjects: []SyncObject{}, SyncOperations: []syncStoredOperation{}, SyncPending: []syncPendingDependency{},
@@ -127,6 +130,7 @@ func newJSONGraphSnapshot() *jsonGraphSnapshot {
 func (s *jsonGraphSnapshot) copy() *jsonGraphSnapshot {
 	d := *s
 	d.Records = maps.Clone(s.Records)
+	d.Candidates = maps.Clone(s.Candidates)
 	d.Lineages = maps.Clone(s.Lineages)
 	d.Links = maps.Clone(s.Links)
 	d.LinkRevisions = maps.Clone(s.LinkRevisions)
@@ -366,33 +370,41 @@ func (g *JSONGraph) ApplyGraphMutation(ctx context.Context, m GraphMutation, act
 		return GraphReceipt{}, err
 	}
 	if len(e.receipt.Changed) != 0 {
-		if s.Generation == math.MaxUint64 {
-			return GraphReceipt{}, errors.New("JSON graph generation exhausted")
-		}
-		var published bool
-		if g.syncPublisher != nil {
-			published, err = g.syncPublisher.produce(ctx, e.s, e.receipt, e.actor, e.syncForget)
-			if err != nil {
-				return GraphReceipt{}, err
-			}
-		}
-		if err := stageDetachedJSONRevocations(ctx, e.s, g.syncPublisher, e.receipt, e.actor, e.syncForget); err != nil {
+		return g.commitGraphChanges(ctx, &e)
+	}
+	return e.receipt, nil
+}
+
+// commitGraphChanges commits an executor's private snapshot, including any
+// lifecycle changes staged alongside the graph mutation.
+func (g *JSONGraph) commitGraphChanges(ctx context.Context, e *jsonGraphExecutor) (GraphReceipt, error) {
+	if e.s.Generation == math.MaxUint64 {
+		return GraphReceipt{}, errors.New("JSON graph generation exhausted")
+	}
+	var err error
+	var published bool
+	if g.syncPublisher != nil {
+		published, err = g.syncPublisher.produce(ctx, e.s, e.receipt, e.actor, e.syncForget)
+		if err != nil {
 			return GraphReceipt{}, err
 		}
-		e.s.Generation++
-		if err := g.commit(ctx, e.s, e.receipt); err != nil {
-			var uncertain *JSONGraphDurabilityError
-			if errors.As(err, &uncertain) {
-				if published && !e.syncForget.localOnly {
-					g.writer.afterCommit(g.syncPublisher.wake)
-				}
-				return e.receipt, err
+	}
+	if err := stageDetachedJSONRevocations(ctx, e.s, g.syncPublisher, e.receipt, e.actor, e.syncForget); err != nil {
+		return GraphReceipt{}, err
+	}
+	e.s.Generation++
+	if err := g.commit(ctx, e.s, e.receipt); err != nil {
+		var uncertain *JSONGraphDurabilityError
+		if errors.As(err, &uncertain) {
+			if published && !e.syncForget.localOnly {
+				g.writer.afterCommit(g.syncPublisher.wake)
 			}
-			return GraphReceipt{}, err
+			return e.receipt, err
 		}
-		if published && !e.syncForget.localOnly {
-			g.writer.afterCommit(g.syncPublisher.wake)
-		}
+		return GraphReceipt{}, err
+	}
+	if published && !e.syncForget.localOnly {
+		g.writer.afterCommit(g.syncPublisher.wake)
 	}
 	return e.receipt, nil
 }

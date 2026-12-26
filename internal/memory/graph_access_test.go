@@ -82,8 +82,8 @@ func TestMemoryAccessHydratesAndRechecksHead(t *testing.T) {
 	}
 }
 
-func TestMemoryAccessReflectionEvidence(t *testing.T) {
-	db := newUnifiedTestSQLiteBackend(t)
+func reflectionAccessContract(t *testing.T, f graphContractFixture) {
+	store := graphContractStore(t, f)
 	part := PartitionBinding{OwnerPubKey: testResidentPubKey, AgentID: "Build"}
 	key, _ := part.Key(MemoryRecordScopeUser)
 	for _, r := range []struct{ id, agent, kind, text string }{
@@ -92,13 +92,13 @@ func TestMemoryAccessReflectionEvidence(t *testing.T) {
 		{"hidden-target", "build", MemoryRecordTypeDecision, "Different protected target."},
 	} {
 		ctx := WithMemoryWriteActor(t.Context(), GraphActor{ID: "agent:" + r.agent, AgentID: r.agent, PartitionKey: key})
-		if err := db.WriteMemoryRecord(ctx, MemoryRecord{ID: r.id, Scope: MemoryRecordScopeUser, Type: r.kind, Subject: "deploy", Text: r.text, OriginClass: MemoryOriginAgent, Confidence: .8, Salience: .7}); err != nil {
+		if err := f.write(ctx, MemoryRecord{ID: r.id, Scope: MemoryRecordScopeUser, Type: r.kind, Subject: "deploy", Text: r.text, OriginClass: MemoryOriginAgent, Confidence: .8, Salience: .7}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	access := NewMemoryAccess(AccessBinding{PartitionBinding: part, Agents: []string{"Build", "build"}})
 	ctx := WithMemoryAccess(t.Context(), access)
-	got, err := MemoryReflect(ctx, db, MemoryReflectRequest{})
+	got, err := MemoryReflect(ctx, store, MemoryReflectRequest{})
 	if err != nil || got.Inspected != 1 || len(got.Candidates) != 1 {
 		t.Fatalf("reflection listing: %+v %v", got, err)
 	}
@@ -106,10 +106,10 @@ func TestMemoryAccessReflectionEvidence(t *testing.T) {
 	if !slices.Equal(c.SourceIDs, []string{"visible"}) || len(c.TargetIDs) != 0 {
 		t.Fatalf("hidden evidence in candidate: %+v", c)
 	}
-	if _, err := MemoryApplyReflection(ctx, db, MemoryApplyReflectionRequest{CandidateID: c.ID, Action: ReflectionActionMerge, TargetIDs: []string{"hidden-target"}}); !errors.Is(err, ErrGraphNotFound) {
+	if _, err := MemoryApplyReflection(ctx, store, MemoryApplyReflectionRequest{CandidateID: c.ID, Action: ReflectionActionMerge, TargetIDs: []string{"hidden-target"}}); !errors.Is(err, ErrGraphNotFound) {
 		t.Fatalf("hidden override: %v", err)
 	}
-	applied, err := MemoryApplyReflection(ctx, db, MemoryApplyReflectionRequest{CandidateID: c.ID, Action: ReflectionActionPromote})
+	applied, err := MemoryApplyReflection(ctx, store, MemoryApplyReflectionRequest{CandidateID: c.ID, Action: ReflectionActionPromote})
 	if err != nil || !applied.Applied || applied.Record == nil || applied.Record.AgentID != "Build" {
 		t.Fatalf("visible evidence apply: %+v %v", applied, err)
 	}

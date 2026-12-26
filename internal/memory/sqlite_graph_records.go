@@ -403,13 +403,17 @@ func graphSupersession(next, old MemoryRecord, actor GraphActor) PutGraphLink {
 }
 
 func (e *sqliteGraphExecutor) derivedFrom(result, source MemoryRecord, producer GraphSourceClass) error {
+	return e.putLink(graphDerivation(result, source, producer, e.actor))
+}
+
+func graphDerivation(result, source MemoryRecord, producer GraphSourceClass, actor GraphActor) PutGraphLink {
 	id := StableMemoryRecordID("graph-derived-from", string(producer), result.ID, source.ID)
 	revision := StableMemoryRecordID("graph-derived-from-revision", id)
-	return e.putLink(PutGraphLink{
-		Link: MemoryLink{LinkID: id, PartitionKey: result.PartitionKey, Kind: LinkDerivedFrom, SrcLineageID: result.LineageID, DstLineageID: source.LineageID, Producer: e.actor.ID, AssertionKey: id, HeadRevisionID: revision},
-		Revision: MemoryLinkRevision{LinkID: id, RevisionID: revision, State: LinkActive, Confidence: 1, CreatedAt: graphTime(e.actor.Now), Taint: result.Taint,
-			Provenance: GraphProvenance{SourceClass: producer, ActorID: e.actor.ID, AssertionKey: id, Evidence: []GraphEvidence{{result.ID, EvidenceSource}, {source.ID, EvidenceTarget}}}},
-	})
+	return PutGraphLink{
+		Link: MemoryLink{LinkID: id, PartitionKey: result.PartitionKey, Kind: LinkDerivedFrom, SrcLineageID: result.LineageID, DstLineageID: source.LineageID, Producer: actor.ID, AssertionKey: id, HeadRevisionID: revision},
+		Revision: MemoryLinkRevision{LinkID: id, RevisionID: revision, State: LinkActive, Confidence: 1, CreatedAt: graphTime(actor.Now), Taint: result.Taint,
+			Provenance: GraphProvenance{SourceClass: producer, ActorID: actor.ID, AssertionKey: id, Evidence: []GraphEvidence{{result.ID, EvidenceSource}, {source.ID, EvidenceTarget}}}},
+	}
 }
 
 func (e *sqliteGraphExecutor) forgetRecord(id, mode string) error {

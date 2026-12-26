@@ -121,7 +121,7 @@ func wantGraphErr(t *testing.T, s GraphStore, change GraphChange, want error) {
 	}
 }
 
-func forgetContractStore(t *testing.T, fixture graphContractFixture) *HybridIndex {
+func graphContractStore(t *testing.T, fixture graphContractFixture) *HybridIndex {
 	t.Helper()
 	idx, err := OpenIndex(filepath.Join(t.TempDir(), "index.json"))
 	if err != nil {
@@ -143,7 +143,7 @@ func runGraphForgetContract(t *testing.T, newStore graphContractConstructor) {
 		}
 		t.Run("record forget "+name, func(t *testing.T) {
 			s := newStore(t)
-			h := forgetContractStore(t, s)
+			h := graphContractStore(t, s)
 			ctx := WithMemoryWriteActor(context.Background(), graphTestActor())
 			l := graphTestLink()
 			// Forget an evidence version that is NOT an endpoint's current head.
@@ -202,7 +202,7 @@ func runGraphForgetContract(t *testing.T, newStore graphContractConstructor) {
 		for _, mode := range []string{"soft_delete", "local_only"} {
 			t.Run(mode, func(t *testing.T) {
 				s := newStore(t)
-				h := forgetContractStore(t, s)
+				h := graphContractStore(t, s)
 				ctx := WithMemoryWriteActor(context.Background(), graphTestActor())
 				if ok, err := h.ForgetMemoryRecord(ctx, "R1", mode); !ok || err != nil {
 					t.Fatalf("forget head: %v %v", ok, err)
@@ -221,7 +221,7 @@ func runGraphForgetContract(t *testing.T, newStore graphContractConstructor) {
 	})
 	t.Run("record Markdown cleanup retries after commit", func(t *testing.T) {
 		s := newStore(t)
-		h := forgetContractStore(t, s)
+		h := graphContractStore(t, s)
 		ctx := WithMemoryWriteActor(context.Background(), graphTestActor())
 		root := resolvedWorkspaceRoot(t.TempDir())
 		r := MemoryRecord{ID: "Durable", Text: "protected note", Scope: MemoryRecordScopeLocal, OriginClass: MemoryOriginOwner, SessionKind: MemorySessionInteractive}
@@ -279,7 +279,7 @@ func runGraphForgetContract(t *testing.T, newStore graphContractConstructor) {
 	})
 	t.Run("session erasure follows evidence purged by local-only", func(t *testing.T) {
 		s := newStore(t)
-		h := forgetContractStore(t, s)
+		h := graphContractStore(t, s)
 		ctx := WithMemoryWriteActor(context.Background(), graphTestActor())
 		if err := s.write(ctx, MemoryRecord{ID: "Tracked", Text: "trusted source"}); err != nil {
 			t.Fatal(err)
@@ -316,7 +316,7 @@ func runGraphForgetContract(t *testing.T, newStore graphContractConstructor) {
 	t.Run("session erasure cleans dependencies and projections", func(t *testing.T) {
 		ctx := context.Background()
 		s := newStore(t)
-		h := forgetContractStore(t, s)
+		h := graphContractStore(t, s)
 		p := graphTestProvenance()
 		entity := MemoryEntity{ID: "E", PartitionKey: graphFixturePartition, Kind: EntityTool, CreatedAt: graphFixtureTime, Provenance: p}
 		applyGraphTest(t, s, PutGraphMentions{Entity: &entity,
@@ -458,6 +458,7 @@ func runGraphStoreContract(t *testing.T, newStore graphContractConstructor) {
 	})
 	t.Helper()
 	runGraphForgetContract(t, newStore)
+	runReflectionContract(t, newStore)
 	t.Run("companion sync envelope and object mapping", func(t *testing.T) { runSyncEnvelopeContract(t, newStore(t).GraphStore.(SyncObjectStore)) })
 	t.Run("trusted record creation, immutable revisions and pin", func(t *testing.T) {
 		s := newStore(t)
