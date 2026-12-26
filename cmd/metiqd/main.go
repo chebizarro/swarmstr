@@ -3562,6 +3562,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		log.Printf("⚠️  %v — chats will fail until one is configured", agent.ErrNoProviderConfigured)
 	}
 
+	defer memory.StartGraphCuration(ctx, memoryIndex)()
 	defer startMemoryGraphEnrichment(ctx, memoryIndex, configState.Get(), agentRegistry.Get("main"))()
 
 	// Pre-seed session→agent assignments from persisted session meta.

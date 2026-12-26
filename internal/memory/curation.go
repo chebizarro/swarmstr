@@ -595,64 +595,64 @@ type ContradictionResult struct {
 // This is a simplified keyword-based approach - a full implementation would use embeddings.
 func (m *CurationManager) DetectContradictions(topicID string) ([]ContradictionResult, error) {
 	m.mu.RLock()
+	defer m.mu.RUnlock()
 	topic, ok := m.topics[topicID]
-	m.mu.RUnlock()
-
 	if !ok {
 		return nil, fmt.Errorf("topic %q not found", topicID)
 	}
 
 	var contradictions []ContradictionResult
 
-	// Simple heuristic: look for negation patterns
-	negationPatterns := []string{"not ", "never ", "don't ", "doesn't ", "isn't ", "aren't ", "no "}
-
-	for i, c1 := range topic.Claims {
-		for j, c2 := range topic.Claims {
-			if i >= j {
-				continue
-			}
-
-			// Skip superseded claims
-			if c1.SupersededBy != "" || c2.SupersededBy != "" {
-				continue
-			}
-
-			// Check for negation patterns
-			text1 := strings.ToLower(c1.Text)
-			text2 := strings.ToLower(c2.Text)
-
-			for _, neg := range negationPatterns {
-				// If one claim contains a negation of something mentioned in the other
-				if strings.Contains(text1, neg) || strings.Contains(text2, neg) {
-					// Check for word overlap (very simple approach)
-					words1 := strings.Fields(text1)
-					words2 := strings.Fields(text2)
-
-					overlap := 0
-					for _, w1 := range words1 {
-						for _, w2 := range words2 {
-							if w1 == w2 && len(w1) > 3 {
-								overlap++
-							}
-						}
-					}
-
-					if overlap >= 3 {
-						contradictions = append(contradictions, ContradictionResult{
-							Claim1:   c1,
-							Claim2:   c2,
-							Reason:   "Potential negation conflict",
-							Severity: 0.5,
-						})
-						break
-					}
-				}
+	views := make([]curationClaimView, len(topic.Claims))
+	for i, c := range topic.Claims {
+		views[i] = viewCurationClaim(c)
+	}
+	for i, a := range views {
+		for _, b := range views[i+1:] {
+			if severity := contradictionSeverity(a, b); severity > 0 {
+				contradictions = append(contradictions, ContradictionResult{
+					Claim1: a.claim, Claim2: b.claim, Reason: "Potential negation conflict", Severity: severity,
+				})
 			}
 		}
 	}
-
 	return contradictions, nil
+}
+
+type curationClaimView struct {
+	claim   Claim
+	negated bool
+	words   map[string]int
+}
+
+func viewCurationClaim(c Claim) curationClaimView {
+	v := curationClaimView{claim: c, words: make(map[string]int)}
+	text := strings.ToLower(c.Text)
+	for _, marker := range [...]string{"not ", "never ", "don't ", "doesn't ", "isn't ", "aren't ", "no "} {
+		v.negated = v.negated || strings.Contains(text, marker)
+	}
+	for _, word := range strings.Fields(text) {
+		if len(word) > 3 && v.words[word] < 3 {
+			v.words[word]++
+		}
+	}
+	return v
+}
+
+// contradictionSeverity preserves the original negation and word-pair count.
+// Callers scope the claims before comparing them.
+func contradictionSeverity(a, b curationClaimView) float64 {
+	if a.claim.SupersededBy != "" || b.claim.SupersededBy != "" || !(a.negated || b.negated) {
+		return 0
+	}
+	var overlap int
+	for word, n := range a.words {
+		overlap += n * b.words[word]
+		if overlap >= 3 {
+			return 0.5
+		}
+	}
+	return 0
 }
 
 // ─── Persistence ─────────────────────────────────────────────────────────────

@@ -354,12 +354,18 @@ func (g *JSONGraph) jsonGraphStatus(ctx context.Context) (GraphStatus, error) {
 			}
 		}
 	}
+	curation, err := s.curationDiagnostics()
+	if err != nil {
+		return status, err
+	}
+	status.Curation = curation
 	d, err := s.graphDiagnostics(ctx)
 	status.MemoryGraphDiagnostics = d
 	return status, err
 }
 
 func (s *jsonGraphSnapshot) indexLineageIDs() {
+	s.indexCurationSubjects()
 	s.lineageIDs = slices.Sorted(maps.Keys(s.Lineages))
 	s.recentLineageIDs = slices.Clone(s.lineageIDs)
 	slices.SortFunc(s.recentLineageIDs, func(a, b string) int {

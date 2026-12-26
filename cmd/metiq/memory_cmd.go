@@ -44,6 +44,8 @@ func runMemory(args []string) error {
 		return runMemoryList(args[1:])
 	case "backends":
 		return runMemoryBackends(args[1:])
+	case "curation":
+		return runMemoryCuration(args[1:])
 	case "enrich":
 		return runMemoryEnrichment(args[1:])
 	case "sync":
@@ -51,7 +53,7 @@ func runMemory(args []string) error {
 	case "help", "--help", "-h":
 		return runMemoryHelp()
 	default:
-		return fmt.Errorf("unknown memory sub-command %q (search|import-openclaw|stats|compact|health|repair|eval|list|backends|enrich|sync)", args[0])
+		return fmt.Errorf("unknown memory sub-command %q (search|import-openclaw|stats|compact|health|repair|eval|list|backends|curation|enrich|sync)", args[0])
 	}
 }
 
@@ -68,6 +70,7 @@ Commands:
   eval             Run synthetic memory eval suite
   list             List recent memories
   backends         List available memory backends
+  curation import  Offline import of legacy contradiction reviews
   enrich retry     Retry an invalid enrichment (--version-id ID)
   sync status      Report graph replication status from the daemon
   sync retry       Retry transient graph replication failures (--relay optional)
