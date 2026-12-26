@@ -275,12 +275,13 @@ type REMHarnessOptions struct {
 
 // REMHarnessResult reports one harness run.
 type REMHarnessResult struct {
-	Phase      DreamingPhase `json:"phase"`
-	Applied    bool          `json:"applied"`
-	Candidates int           `json:"candidates"`
-	Promoted   int           `json:"promoted"`
-	Narrative  string        `json:"narrative"`
-	DurationMS int64         `json:"duration_ms"`
+	Phase      DreamingPhase         `json:"phase"`
+	Applied    bool                  `json:"applied"`
+	Candidates int                   `json:"candidates"`
+	Promoted   int                   `json:"promoted"`
+	Narrative  string                `json:"narrative"`
+	DurationMS int64                 `json:"duration_ms"`
+	Batches    []DreamingBatchResult `json:"batches,omitempty"`
 }
 
 // RunREMHarness exercises the memory consolidation ("dreaming") phase against
@@ -317,38 +318,14 @@ func (b *SQLiteBackend) RunREMHarness(ctx context.Context, opts REMHarnessOption
 				return err
 			}
 		}
-		originalMax := manager.cfg.MaxBatchSize
-		if limit > 0 && (manager.cfg.MaxBatchSize <= 0 || limit < manager.cfg.MaxBatchSize) {
-			manager.cfg.MaxBatchSize = limit
-		}
-		candidates, err := manager.FindCandidates()
-		manager.cfg.MaxBatchSize = originalMax
+		out, err := runDreamingPhase(manager, phase, limit, DreamingConfig{Narratives: true}, nil, opts.Apply)
 		if err != nil {
 			return err
 		}
-		candidates = filterDreamingCandidates(phase, candidates, limit)
-
-		result = REMHarnessResult{Phase: phase, Applied: opts.Apply, Candidates: len(candidates)}
-		if opts.Apply && len(candidates) > 0 {
-			byTopic := map[string][]PromotionCandidate{}
-			now := time.Now().UTC().Unix()
-			for _, candidate := range candidates {
-				topic := candidate.Memory.Topic
-				if topic == "" {
-					topic = manager.cfg.PromotedTopic
-				}
-				byTopic[topic] = append(byTopic[topic], candidate)
-			}
-			for topic, group := range byTopic {
-				// promoteGroup returns the IDs actually committed even on a
-				// file-mirror error, so count its length rather than dropping the
-				// group.
-				promotedIDs, _ := manager.promoteGroup(topic, group, now)
-				result.Promoted += len(promotedIDs)
-			}
+		result = REMHarnessResult{
+			Phase: phase, Applied: opts.Apply, Candidates: out.Candidates,
+			Promoted: out.Promoted, Narrative: out.Narrative, Batches: out.Batches,
 		}
-		// 0 => BuildDreamingNarrative applies its default cap (1200 chars).
-		result.Narrative = BuildDreamingNarrative(phase, candidates, result.Promoted, 0)
 		return nil
 	}
 

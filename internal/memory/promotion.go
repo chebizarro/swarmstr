@@ -369,6 +369,7 @@ type PromotionManager struct {
 	cfg     PromotionConfig
 	tracker *RecallTracker
 	mu      sync.Mutex
+	now     func() time.Time
 
 	// Optional callback for generating summaries
 	summarizer func(memories []IndexedMemory) (string, error)
@@ -381,6 +382,7 @@ func NewPromotionManager(backend *SQLiteBackend, cfg PromotionConfig) *Promotion
 		backend: backend,
 		cfg:     cfg,
 		tracker: NewRecallTracker(backend.db, cfg),
+		now:     time.Now,
 	}
 }
 
@@ -409,7 +411,7 @@ func (m *PromotionManager) FindCandidates() ([]PromotionCandidate, error) {
 		  AND rt.recall_count >= ?
 		  AND rt.unique_queries >= ?
 		  AND rt.avg_score >= ?
-		ORDER BY rt.recall_count DESC, rt.avg_score DESC
+		ORDER BY rt.recall_count DESC, rt.avg_score DESC, rt.memory_id ASC
 		LIMIT ?
 	`, m.cfg.MinRecallCount, m.cfg.MinUniqueQueries, m.cfg.MinScore, m.cfg.MaxBatchSize)
 
@@ -419,7 +421,7 @@ func (m *PromotionManager) FindCandidates() ([]PromotionCandidate, error) {
 	defer rows.Close()
 
 	var candidates []PromotionCandidate
-	now := time.Now().Unix()
+	now := m.now().Unix()
 	halfLifeSeconds := int64(m.cfg.RecencyHalfLife * 24 * 60 * 60)
 
 	for rows.Next() {
@@ -466,7 +468,7 @@ func (m *PromotionManager) FindCandidates() ([]PromotionCandidate, error) {
 	}
 
 	// Sort by promotion score descending
-	sort.Slice(candidates, func(i, j int) bool {
+	sort.SliceStable(candidates, func(i, j int) bool {
 		return candidates[i].Score > candidates[j].Score
 	})
 
@@ -566,44 +568,14 @@ func (m *PromotionManager) promoteSweep() (*PromotionResult, error) {
 
 	result.Candidates = len(candidates)
 
-	// Lexically identical topics can belong to unrelated partitions.
-	type batchKey struct{ topic, partition string }
-	batches := make(map[batchKey][]PromotionCandidate)
-	for _, c := range candidates {
-		topic := c.Memory.Topic
-		if topic == "" {
-			topic = m.cfg.PromotedTopic
-		}
-		partition, err := m.promotionPartition(c.Memory.MemoryID)
-		if err != nil {
-			result.Errors++
-			continue
-		}
-		if partition == "" || partition == QuarantinePartitionKey {
-			continue
-		}
-		key := batchKey{topic, partition}
-		batches[key] = append(batches[key], c)
-	}
-
-	// Keep result ordering stable across runs.
-	now := time.Now().Unix()
-	keys := make([]batchKey, 0, len(batches))
-	for key := range batches {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].topic != keys[j].topic {
-			return keys[i].topic < keys[j].topic
-		}
-		return keys[i].partition < keys[j].partition
-	})
-	for _, key := range keys {
-		group := batches[key]
+	batches, lookupErrors := m.promotionBatches(candidates, false)
+	result.Errors += lookupErrors
+	now := m.now().Unix()
+	for _, batch := range batches {
 		// promoteGroup returns the IDs it actually committed (each revalidated
 		// and claimed atomically), so a group-level file-write error still
 		// contributes its committed promotions.
-		promotedIDs, err := m.promoteGroup(key.topic, group, now)
+		promotedIDs, err := m.promoteGroup(batch.topic, batch.candidates, now)
 		result.Promoted += len(promotedIDs)
 		result.PromotedIDs = append(result.PromotedIDs, promotedIDs...)
 		if err != nil {
@@ -617,6 +589,47 @@ func (m *PromotionManager) promoteSweep() (*PromotionResult, error) {
 	result.DurationMs = (result.EndTime - result.StartTime) * 1000
 
 	return result, nil
+}
+
+type promotionBatch struct {
+	topic, partition string
+	candidates       []PromotionCandidate
+}
+
+// promotionBatches groups already-capped candidates using the authoritative
+// partition, not legacy topic/scope labels. Preserve candidate rank within each
+// batch and visit batches in topic/partition order.
+func (m *PromotionManager) promotionBatches(candidates []PromotionCandidate, allowUnbound bool) ([]promotionBatch, int) {
+	type key struct{ topic, partition string }
+	byKey := make(map[key][]PromotionCandidate)
+	lookupErrors := 0
+	for _, candidate := range candidates {
+		topic := candidate.Memory.Topic
+		if topic == "" {
+			topic = m.cfg.PromotedTopic
+		}
+		partition, err := m.promotionPartition(candidate.Memory.MemoryID)
+		if err != nil {
+			lookupErrors++
+			continue
+		}
+		if partition == QuarantinePartitionKey || (partition == "" && !allowUnbound) {
+			continue
+		}
+		k := key{topic, partition}
+		byKey[k] = append(byKey[k], candidate)
+	}
+	batches := make([]promotionBatch, 0, len(byKey))
+	for k, group := range byKey {
+		batches = append(batches, promotionBatch{topic: k.topic, partition: k.partition, candidates: group})
+	}
+	sort.Slice(batches, func(i, j int) bool {
+		if batches[i].topic != batches[j].topic {
+			return batches[i].topic < batches[j].topic
+		}
+		return batches[i].partition < batches[j].partition
+	})
+	return batches, lookupErrors
 }
 
 func (m *PromotionManager) promotionPartition(id string) (string, error) {
