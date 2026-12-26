@@ -85,6 +85,7 @@ Examples:
   metiq memory health --fix-safe --json
   metiq memory repair --supersession
   metiq memory eval --json
+	metiq memory eval --graph --json           # Offline graph fixtures and backend p95
   metiq memory sync status
   metiq memory sync retry`)
 	return nil
@@ -633,6 +634,8 @@ func runMemoryEval(args []string) error {
 	var traceCap int
 	var updateBaseline bool
 	var approveBaselineUpdate bool
+	var graph bool
+	fs.BoolVar(&graph, "graph", false, "run offline graph fixtures and backend latency measurements")
 	fs.StringVar(&backendPath, "path", "", "sqlite memory db path (default: ~/.metiq/memory.sqlite)")
 	fs.BoolVar(&jsonOut, "json", jsonFlagDefault(), "output as JSON")
 	fs.BoolVar(&enableTrace, "trace", false, "capture retrieval traces for this run")
@@ -641,6 +644,12 @@ func runMemoryEval(args []string) error {
 	fs.BoolVar(&approveBaselineUpdate, "approve-baseline-update", false, "required manual approval gate for --update-baseline")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if graph {
+		if backendPath != "" || enableTrace {
+			return fmt.Errorf("memory eval --graph uses isolated fixtures and does not accept --path or --trace")
+		}
+		return runGraphMemoryEval(jsonOut, updateBaseline, approveBaselineUpdate)
 	}
 	if backendPath == "" {
 		home, _ := os.UserHomeDir()
