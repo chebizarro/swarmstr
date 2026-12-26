@@ -212,12 +212,12 @@ const (
 )
 
 type GraphWork struct {
-	Kind      GraphWorkKind
-	Key       string
-	Payload   json.RawMessage
-	DueAt     time.Time
-	Attempts  int
-	LastError string
+	Kind      GraphWorkKind   `json:"kind"`
+	Key       string          `json:"work_key"`
+	Payload   json.RawMessage `json:"payload"`
+	DueAt     time.Time       `json:"due_at"`
+	Attempts  int             `json:"attempts"`
+	LastError string          `json:"last_error,omitempty"`
 }
 
 type GraphVisibility struct {

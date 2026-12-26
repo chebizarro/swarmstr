@@ -68,6 +68,8 @@ type SQLiteBackend struct {
 
 	recovery       SQLiteRecoveryOptions
 	recoveryReport SQLiteRecoveryReport
+	authorityLock  *os.File
+	readOnly       bool
 	ftsHealth      FTSHealth
 
 	// ── Lock order (swarmstr-s4wl / swarmstr-r34j) ──────────────────────────
@@ -156,6 +158,20 @@ func OpenSQLiteBackendWithRecoveryOptions(path string, opts SQLiteRecoveryOption
 	if err != nil {
 		return nil, err
 	}
+	path, err = canonicalAuthorityPath(path)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := lockMemoryAuthority(path)
+	if err != nil {
+		return nil, err
+	}
+	held := false
+	defer func() {
+		if !held {
+			_ = lock.Close()
+		}
+	}()
 	opts = normalizeSQLiteRecoveryOptions(path, opts)
 	report := SQLiteRecoveryReport{Path: path, IntegrityChecked: true, IntegrityOK: true}
 	if err := checkSQLiteIntegrity(path); err != nil {
@@ -172,6 +188,8 @@ func OpenSQLiteBackendWithRecoveryOptions(path string, opts SQLiteRecoveryOption
 	if err != nil {
 		return nil, err
 	}
+	backend.authorityLock = lock
+	held = true
 	backend.recovery = opts
 	backend.recoveryReport = report
 	if err := backend.backupIfDue(); err != nil {
@@ -191,6 +209,15 @@ func resolveSQLiteBackendPath(path string) (string, error) {
 	return path, nil
 }
 
+func sqliteFileURI(absPath string, params url.Values) string {
+	uriPath := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	return (&url.URL{Scheme: "file", Path: uriPath, RawQuery: params.Encode()}).String()
+}
+
+// The caller must hold the authority lock, including while rebuilding.
 func openSQLiteBackendWithoutRecovery(path string, opts SQLiteRecoveryOptions) (*SQLiteBackend, error) {
 	path, err := resolveSQLiteBackendPath(path)
 	if err != nil {
@@ -207,16 +234,12 @@ func openSQLiteBackendWithoutRecovery(path string, opts SQLiteRecoveryOptions) (
 	if err != nil {
 		return nil, fmt.Errorf("resolve sqlite path: %w", err)
 	}
-	uriPath := filepath.ToSlash(absPath)
-	if !strings.HasPrefix(uriPath, "/") {
-		// A Windows drive letter is part of the URI path, not its host.
-		uriPath = "/" + uriPath
-	}
-	dsn := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{
+	dsn := sqliteFileURI(absPath, url.Values{
 		"_pragma": {fmt.Sprintf("busy_timeout(%d)", sqliteBusyTimeoutMs), "synchronous(NORMAL)"},
 		"_txlock": {"immediate"},
-	}.Encode()}
-	db, err := sql.Open("sqlite", dsn.String())
+	})
+
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
@@ -225,10 +248,6 @@ func openSQLiteBackendWithoutRecovery(path string, opts SQLiteRecoveryOptions) (
 	if err := db.Ping(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
-	}
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("configure sqlite pragmas: %w", err)
 	}
 
 	backend := &SQLiteBackend{
@@ -253,6 +272,11 @@ func openSQLiteBackendWithoutRecovery(path string, opts SQLiteRecoveryOptions) (
 			db.Close()
 			return nil, err
 		}
+	}
+
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("configure sqlite pragmas: %w", err)
 	}
 
 	// Initialize schema
@@ -920,6 +944,32 @@ func (b *SQLiteBackend) Save() error {
 	return nil
 }
 
+// OpenSQLiteBackendReadOnly opens an existing graph schema without migration,
+// recovery, backups, or a writer lock. SQLite enforces read-only access.
+func OpenSQLiteBackendReadOnly(path string) (*SQLiteBackend, error) {
+	path, err := resolveSQLiteBackendPath(path)
+	if err != nil {
+		return nil, err
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", sqliteFileURI(path, url.Values{"mode": {"ro"}}))
+	if err != nil {
+		return nil, err
+	}
+	version, err := sqliteGraphVersion(context.Background(), db)
+	if err != nil || version != sqliteSchemaVersion {
+		_ = db.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("memory schema version %d: open with the writer to upgrade to version %d", version, sqliteSchemaVersion)
+	}
+	return &SQLiteBackend{db: db, path: path, readOnly: true, cache: make(map[string][]IndexedMemory), cacheCap: 256}, nil
+}
+
 // Close closes the database connection. On clean shutdown it checkpoints WAL
 // content and switches back to DELETE journaling where SQLite can do so safely;
 // normal operation re-enables WAL on the next OpenSQLiteBackend call.
@@ -930,13 +980,20 @@ func (b *SQLiteBackend) Close() error {
 	if b.db == nil {
 		return nil
 	}
-	_, pragmaErr := b.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE`)
+	var pragmaErr error
+	if !b.readOnly {
+		if _, err := b.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE`); err != nil {
+			pragmaErr = fmt.Errorf("sqlite clean shutdown pragmas: %w", err)
+		}
+	}
 	closeErr := b.db.Close()
 	b.db = nil
-	if pragmaErr != nil {
-		return fmt.Errorf("sqlite clean shutdown pragmas: %w", pragmaErr)
+	var lockErr error
+	if b.authorityLock != nil {
+		lockErr = b.authorityLock.Close()
+		b.authorityLock = nil
 	}
-	return closeErr
+	return errors.Join(pragmaErr, closeErr, lockErr)
 }
 
 // MemoryStatus returns the backend status.

@@ -68,6 +68,7 @@ func newGraphMigrationReport() GraphMigrationReport {
 type migrationRecord struct {
 	MemoryRecord
 	legacy, chunk, chunkHidden bool
+	provenanceUnbound          bool
 }
 
 type legacyAssertion struct {
@@ -257,28 +258,7 @@ func legacyGraphInputs(ctx context.Context, q migrationReader, bindings LegacyWr
 	for _, id := range slices.Sorted(maps.Keys(records)) {
 		r := records[id]
 		if r.legacy {
-			var scope, key, session, why string
-			// Legacy relay data did not arrive through a trusted local write context.
-			if r.Source.Kind == MemorySourceKindNostr && r.Source.NostrEventID != "" {
-				why = "legacy_sync_unbound"
-			} else {
-				scope, key, session, why = bindings.resolveLegacy(r.MemoryRecord, resolveWorkspace)
-			}
-			if why != "" {
-				r.PartitionKey = QuarantinePartitionKey
-				if r.Metadata == nil {
-					r.Metadata = map[string]any{}
-				}
-				r.Metadata["quarantine_reason"] = why
-				report.QuarantinedRecords[why]++
-			} else {
-				r.Scope, r.PartitionKey = scope, key
-				r.Keywords = bindings.canonicalMigrationKeywords(r.MemoryRecord)
-				if session != "" {
-					r.Source.SessionID = session
-				}
-				delete(r.Metadata, "quarantine_reason")
-			}
+			bindLegacyGraphRecord(r, bindings, resolveWorkspace, report)
 		}
 		for _, old := range r.Supersedes {
 			add(r.ID, old, GraphSourceLegacy, legacyForward)
@@ -330,6 +310,31 @@ func legacyGraphInputs(ctx context.Context, q migrationReader, bindings LegacyWr
 		return strings.Compare(string(a.class), string(b.class))
 	})
 	return records, list, nil
+}
+
+func bindLegacyGraphRecord(r *migrationRecord, bindings LegacyWriteBindings, resolveWorkspace func(LegacyWorkspaceBinding) (string, error), report *GraphMigrationReport) {
+	var scope, key, session, why string
+	// Legacy relay data did not arrive through a trusted local write context.
+	if r.provenanceUnbound || r.Source.Kind == MemorySourceKindNostr && r.Source.NostrEventID != "" {
+		why = "legacy_sync_unbound"
+	} else {
+		scope, key, session, why = bindings.resolveLegacy(r.MemoryRecord, resolveWorkspace)
+	}
+	if why != "" {
+		r.PartitionKey = QuarantinePartitionKey
+		if r.Metadata == nil {
+			r.Metadata = map[string]any{}
+		}
+		r.Metadata["quarantine_reason"] = why
+		report.QuarantinedRecords[why]++
+	} else {
+		r.Scope, r.PartitionKey = scope, key
+		r.Keywords = bindings.canonicalMigrationKeywords(r.MemoryRecord)
+		if session != "" {
+			r.Source.SessionID = session
+		}
+		delete(r.Metadata, "quarantine_reason")
+	}
 }
 
 type migrationLineage struct{ root, head *migrationRecord }
@@ -445,6 +450,21 @@ func legacyAssertionReason(a legacyAssertion, records map[string]*migrationRecor
 		return "self_link"
 	}
 	return ""
+}
+
+func stripQuarantinedLegacyAssertion(a legacyAssertion, records map[string]*migrationRecord) {
+	if dst := records[a.dst]; a.class == GraphSourceLegacy && dst != nil && dst.legacy && strings.TrimSpace(dst.SupersededBy) == a.src {
+		dst.SupersededBy = ""
+	}
+	if src := records[a.src]; src != nil && src.legacy {
+		switch a.class {
+		case GraphSourceLegacy:
+			src.Supersedes = slices.DeleteFunc(src.Supersedes, func(id string) bool { return strings.TrimSpace(id) == a.dst })
+		case GraphSourceReflection:
+			refs := migrationReflectionIDs(src.Metadata["reflection_source_ids"])
+			src.Metadata["reflection_source_ids"] = slices.DeleteFunc(refs, func(id string) bool { return strings.TrimSpace(id) == a.dst })
+		}
+	}
 }
 
 func saveLegacyAssertion(ctx context.Context, tx *sql.Tx, a legacyAssertion, records map[string]*migrationRecord, reason string) error {
@@ -710,18 +730,7 @@ func (b *SQLiteBackend) upgradeSQLiteGraph(ctx context.Context) (GraphMigrationR
 		if why == "" {
 			continue
 		}
-		if dst := records[a.dst]; a.class == GraphSourceLegacy && dst != nil && dst.legacy && strings.TrimSpace(dst.SupersededBy) == a.src {
-			dst.SupersededBy = ""
-		}
-		if src := records[a.src]; src != nil && src.legacy {
-			switch a.class {
-			case GraphSourceLegacy:
-				src.Supersedes = slices.DeleteFunc(src.Supersedes, func(id string) bool { return strings.TrimSpace(id) == a.dst })
-			case GraphSourceReflection:
-				refs := migrationReflectionIDs(src.Metadata["reflection_source_ids"])
-				src.Metadata["reflection_source_ids"] = slices.DeleteFunc(refs, func(id string) bool { return strings.TrimSpace(id) == a.dst })
-			}
-		}
+		stripQuarantinedLegacyAssertion(a, records)
 	}
 	for _, id := range slices.Sorted(maps.Keys(records)) {
 		r := records[id]

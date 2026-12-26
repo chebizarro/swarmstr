@@ -264,32 +264,11 @@ func (e *sqliteGraphExecutor) resolve(v ResolveGraphAssignments) error {
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
-	target := d.Changes[0].After.EntityID
-	if d.Operation != EntityUndo {
-		if target == "" || (v.NewEntity != nil && target != v.NewEntity.ID) {
-			return invalidGraph("decision target")
-		}
-		for _, change := range d.Changes {
-			if change.After.EntityID != target {
-				return invalidGraph("mixed decision targets")
-			}
-		}
-	} else {
-		old, err := scanGraphDecision(e.row(selectGraphDecision, d.InverseOf))
-		if err != nil {
-			return graphMissing(err)
-		}
-		if old.PartitionKey != d.PartitionKey {
-			return ErrGraphNotFound
-		}
-		if len(old.Changes) != len(d.Changes) {
-			return invalidGraph("undo must cover the decision batch")
-		}
-		for i, c := range d.Changes {
-			if !reflect.DeepEqual(c.Before, old.Changes[i].After) || c.After.EntityID != old.Changes[i].Before.EntityID {
-				return ErrGraphConflict
-			}
-		}
+	if err := validateGraphDecision(v, func(id string) (EntityDecision, error) {
+		old, err := scanGraphDecision(e.row(selectGraphDecision, id))
+		return old, graphMissing(err)
+	}); err != nil {
+		return err
 	}
 	if v.NewEntity != nil {
 		inserted, err := e.putEntity(*v.NewEntity)

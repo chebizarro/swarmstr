@@ -697,3 +697,15 @@ func (i *Index) GetMemoryRecord(ctx context.Context, id string) (MemoryRecord, b
 	}
 	return MemoryRecordFromIndexed(item), true, nil
 }
+
+// snapshotGraphImport takes records and their write guards at the same index
+// generation, including hidden rows that public listings would omit.
+func (i *Index) snapshotGraphImport() (docs []IndexedMemory, sessions, records []string) {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	for _, entry := range i.lifecycle.Forgotten {
+		sessions = append(sessions, entry.Aliases...)
+		records = append(records, entry.IDs...)
+	}
+	return snapshotDocs(i.docs), sessions, records
+}

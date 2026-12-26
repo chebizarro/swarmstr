@@ -2,6 +2,7 @@ package memory
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -180,7 +181,7 @@ func normalizeGraphChange(c GraphChange, actor GraphActor) (GraphChange, error) 
 				m.ByteStart < 0 || m.ByteEnd <= m.ByteStart || !(m.Confidence >= 0 && m.Confidence <= 1) || m.HeadAssignmentID != "" {
 				return nil, invalidGraph("mention identity, span, confidence or head")
 			}
-			m.NormalizedLabel = strings.Join(strings.Fields(cases.Fold().String(norm.NFKC.String(m.Label))), " ")
+			m.NormalizedLabel = graphNormalizeLabel(m.Label)
 			if m.NormalizedLabel == "" {
 				return nil, invalidGraph("empty normalized mention label")
 			}
@@ -286,4 +287,116 @@ func normalizeGraphWork(w GraphWork) (GraphWork, error) {
 	var err error
 	w.Payload, err = json.Marshal(payload)
 	return w, err
+}
+
+func prepareGraphMutation(ctx context.Context, m GraphMutation, actor *GraphActor) (GraphChange, []GraphWork, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	switch m.Change.(type) {
+	case ApplyGraphImport:
+		return nil, nil, &GraphUnavailableError{"import mutation"}
+	}
+	actor.ID = graphID(actor.ID)
+	if actor.ID == "" || actor.PartitionKey == "" || actor.PartitionKey == QuarantinePartitionKey {
+		return nil, nil, ErrGraphForbidden
+	}
+	if actor.Now.IsZero() {
+		actor.Now = time.Now()
+	}
+	change, err := normalizeGraphChange(m.Change, *actor)
+	if err != nil {
+		return nil, nil, err
+	}
+	queue := make([]GraphWork, len(m.Work))
+	for i, w := range m.Work {
+		queue[i], err = normalizeGraphWork(w)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if change == nil && len(queue) == 0 {
+		return nil, nil, invalidGraph("empty operation")
+	}
+	return change, queue, nil
+}
+
+func validateGraphLinkAdvance(l MemoryLink, r, previous MemoryLinkRevision, actor GraphActor) error {
+	if previous.RevisionID != r.PreviousRevisionID {
+		return ErrGraphConflict
+	}
+	if previous.State == LinkRemoved || l.Kind == LinkSupersedes || l.Kind == LinkDerivedFrom ||
+		!reflect.DeepEqual(previous.Provenance, r.Provenance) || taintBits(previous.Taint)&^taintBits(r.Taint) != 0 {
+		return ErrGraphConflict
+	}
+	if previous.State != r.State && r.State != LinkRemoved {
+		if previous.State != LinkProposed || (r.State != LinkActive && r.State != LinkRejected) {
+			return ErrGraphConflict
+		}
+		if !actor.Admin {
+			return ErrGraphForbidden
+		}
+	}
+	return nil
+}
+func validateGraphLinkEvidence(l MemoryLink, r MemoryLinkRevision, lookup func(string) (graphRecordRef, error)) error {
+	var sourceID, targetID string
+	var distinctVersions bool
+	for _, ev := range r.Provenance.Evidence {
+		ref, err := lookup(ev.RecordID)
+		if err != nil {
+			return err
+		}
+		if ref.taint&^taintBits(r.Taint) != 0 {
+			return invalidGraph("link taint omits evidence taint")
+		}
+		if ev.Role == EvidenceSource && ref.lineage == l.SrcLineageID {
+			sourceID = ev.RecordID
+			distinctVersions = distinctVersions || (targetID != "" && targetID != sourceID)
+		}
+		if ev.Role == EvidenceTarget && ref.lineage == l.DstLineageID {
+			targetID = ev.RecordID
+			distinctVersions = distinctVersions || (sourceID != "" && sourceID != targetID)
+		}
+	}
+	if (l.Kind == LinkDerivedFrom && targetID == "") || (l.Kind == LinkSupersedes && !distinctVersions) {
+		return invalidGraph("structural link requires exact endpoint evidence")
+	}
+	return nil
+}
+
+func validateGraphDecision(v ResolveGraphAssignments, lookup func(string) (EntityDecision, error)) error {
+	d := v.Decision
+	target := d.Changes[0].After.EntityID
+	if d.Operation != EntityUndo {
+		if target == "" || (v.NewEntity != nil && target != v.NewEntity.ID) {
+			return invalidGraph("decision target")
+		}
+		for _, change := range d.Changes {
+			if change.After.EntityID != target {
+				return invalidGraph("mixed decision targets")
+			}
+		}
+	} else {
+		old, err := lookup(d.InverseOf)
+		if err != nil {
+			return err
+		}
+		if old.PartitionKey != d.PartitionKey {
+			return ErrGraphNotFound
+		}
+		if len(old.Changes) != len(d.Changes) {
+			return invalidGraph("undo must cover the decision batch")
+		}
+		for i, c := range d.Changes {
+			if !reflect.DeepEqual(c.Before, old.Changes[i].After) || c.After.EntityID != old.Changes[i].Before.EntityID {
+				return ErrGraphConflict
+			}
+		}
+	}
+	return nil
+}
+
+func graphNormalizeLabel(s string) string {
+	return strings.Join(strings.Fields(cases.Fold().String(norm.NFKC.String(s))), " ")
 }

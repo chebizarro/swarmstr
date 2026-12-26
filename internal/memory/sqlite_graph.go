@@ -22,33 +22,9 @@ func (b *SQLiteBackend) GraphStatus(context.Context) (GraphStatus, error) {
 }
 
 func (b *SQLiteBackend) ApplyGraphMutation(ctx context.Context, m GraphMutation, actor GraphActor) (GraphReceipt, error) {
-	if err := ctx.Err(); err != nil {
-		return GraphReceipt{}, err
-	}
-	switch m.Change.(type) {
-	case ApplyGraphImport:
-		return GraphReceipt{}, &GraphUnavailableError{"import mutation"}
-	}
-	actor.ID = graphID(actor.ID)
-	if actor.ID == "" || actor.PartitionKey == "" || actor.PartitionKey == QuarantinePartitionKey {
-		return GraphReceipt{}, ErrGraphForbidden
-	}
-	if actor.Now.IsZero() {
-		actor.Now = time.Now()
-	}
-	change, err := normalizeGraphChange(m.Change, actor)
+	change, queue, err := prepareGraphMutation(ctx, m, &actor)
 	if err != nil {
 		return GraphReceipt{}, err
-	}
-	queue := make([]GraphWork, len(m.Work))
-	for i, w := range m.Work {
-		queue[i], err = normalizeGraphWork(w)
-		if err != nil {
-			return GraphReceipt{}, err
-		}
-	}
-	if change == nil && len(queue) == 0 {
-		return GraphReceipt{}, invalidGraph("empty operation")
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -206,18 +182,7 @@ func (e *sqliteGraphExecutor) record(id string, current bool) (graphRecordRef, e
 }
 
 func (e *sqliteGraphExecutor) evidence(p GraphProvenance, kind, id string, sourceIDs ...string) error {
-	evidence := make(map[GraphEvidence]struct{}, len(p.Evidence)+len(sourceIDs))
-	// Explicit entries are already normalized and sorted. Append implicit
-	// sources deterministically, without duplicating a provenance entry.
-	entries := append([]GraphEvidence(nil), p.Evidence...)
-	for _, id := range sourceIDs {
-		entries = append(entries, GraphEvidence{RecordID: id, Role: EvidenceSource})
-	}
-	for _, v := range entries {
-		if _, seen := evidence[v]; seen {
-			continue
-		}
-		evidence[v] = struct{}{}
+	for _, v := range graphEvidenceEntries(p, sourceIDs...) {
 		if _, err := e.record(v.RecordID, false); err != nil {
 			return err
 		}
@@ -227,6 +192,25 @@ func (e *sqliteGraphExecutor) evidence(p GraphProvenance, kind, id string, sourc
 		}
 	}
 	return nil
+}
+
+func graphEvidenceEntries(p GraphProvenance, sourceIDs ...string) []GraphEvidence {
+	evidence := make(map[GraphEvidence]struct{}, len(p.Evidence)+len(sourceIDs))
+	// Explicit entries are already normalized and sorted. Append implicit
+	// sources deterministically, without duplicating a provenance entry.
+	entries := append([]GraphEvidence(nil), p.Evidence...)
+	for _, id := range sourceIDs {
+		entries = append(entries, GraphEvidence{RecordID: id, Role: EvidenceSource})
+	}
+	var out []GraphEvidence
+	for _, v := range entries {
+		if _, seen := evidence[v]; seen {
+			continue
+		}
+		evidence[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
 }
 
 type graphRow interface{ Scan(...any) error }
@@ -312,17 +296,8 @@ func (e *sqliteGraphExecutor) putLink(v PutGraphLink) error {
 		if err != nil {
 			return err
 		}
-		if previous.State == LinkRemoved || l.Kind == LinkSupersedes || l.Kind == LinkDerivedFrom ||
-			!reflect.DeepEqual(previous.Provenance, r.Provenance) || taintBits(previous.Taint)&^taintBits(r.Taint) != 0 {
-			return ErrGraphConflict
-		}
-		if previous.State != r.State && r.State != LinkRemoved {
-			if previous.State != LinkProposed || (r.State != LinkActive && r.State != LinkRejected) {
-				return ErrGraphConflict
-			}
-			if !e.actor.Admin {
-				return ErrGraphForbidden
-			}
+		if err := validateGraphLinkAdvance(l, r, previous, e.actor); err != nil {
+			return err
 		}
 		before = e.linkVisibility(l, previous)
 	} else if r.PreviousRevisionID != "" || r.State == LinkRemoved || r.State == LinkRejected {
@@ -344,27 +319,8 @@ func (e *sqliteGraphExecutor) putLink(v PutGraphLink) error {
 			return ErrGraphNotFound
 		}
 	}
-	var sourceID, targetID string
-	var distinctVersions bool
-	for _, ev := range r.Provenance.Evidence {
-		ref, err := e.record(ev.RecordID, false)
-		if err != nil {
-			return err
-		}
-		if ref.taint&^taintBits(r.Taint) != 0 {
-			return invalidGraph("link taint omits evidence taint")
-		}
-		if ev.Role == EvidenceSource && ref.lineage == l.SrcLineageID {
-			sourceID = ev.RecordID
-			distinctVersions = distinctVersions || (targetID != "" && targetID != sourceID)
-		}
-		if ev.Role == EvidenceTarget && ref.lineage == l.DstLineageID {
-			targetID = ev.RecordID
-			distinctVersions = distinctVersions || (sourceID != "" && sourceID != targetID)
-		}
-	}
-	if (l.Kind == LinkDerivedFrom && targetID == "") || (l.Kind == LinkSupersedes && !distinctVersions) {
-		return invalidGraph("structural link requires exact endpoint evidence")
+	if err := validateGraphLinkEvidence(l, r, func(id string) (graphRecordRef, error) { return e.record(id, false) }); err != nil {
+		return err
 	}
 	if linkErr != nil {
 		if err := e.insert(`INSERT INTO memory_graph_links(link_id,partition_key,kind,src_lineage_id,dst_lineage_id,producer,assertion_key,head_revision_id)
