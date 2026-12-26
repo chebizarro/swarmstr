@@ -219,7 +219,9 @@ func generate(repoRoot, openclawRoot, rev string, gatewayOnly bool) ([]outputFil
 	if err := readJSON(filepath.Join(repoRoot, "docs/parity/gateway-triage.json"), &triage); err != nil {
 		return nil, err
 	}
-	if err := preserveGatewayNotes(filepath.Join(repoRoot, "docs/parity/gateway-method-parity.json"), &triage); err != nil {
+	gatewayPath := filepath.Join(repoRoot, "docs/parity/gateway-method-parity.json")
+	extensions, err := preserveGatewayMetadata(gatewayPath, &triage)
+	if err != nil {
 		return nil, err
 	}
 	var cliClasses cliClassifications
@@ -261,7 +263,7 @@ func generate(repoRoot, openclawRoot, rev string, gatewayOnly bool) ([]outputFil
 		AcceptedDeviations:        deviationDoc.AcceptedDeviations,
 	}
 
-	gatewayJSON, err := marshalJSON(gateway)
+	gatewayJSON, err := marshalGatewaySnapshot(gateway, extensions)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +272,7 @@ func generate(repoRoot, openclawRoot, rev string, gatewayOnly bool) ([]outputFil
 		return nil, err
 	}
 	files := []outputFile{
-		{Path: filepath.Join(repoRoot, "docs/parity/gateway-method-parity.json"), Data: gatewayJSON},
+		{Path: gatewayPath, Data: gatewayJSON},
 		{Path: filepath.Join(repoRoot, "cmd/metiqd/testdata/parity/core_method_surface_deviations.json"), Data: coreJSON},
 	}
 	if !gatewayOnly {
@@ -283,10 +285,13 @@ func generate(repoRoot, openclawRoot, rev string, gatewayOnly bool) ([]outputFil
 	return files, nil
 }
 
-func preserveGatewayNotes(path string, triage *triageConfig) error {
-	var previous gatewaySnapshot
+func preserveGatewayMetadata(path string, triage *triageConfig) (json.RawMessage, error) {
+	var previous struct {
+		Entries         []gatewayEntry  `json:"entries"`
+		MetiqExtensions json.RawMessage `json:"metiq_extensions"`
+	}
 	if err := readJSON(path, &previous); err != nil {
-		return fmt.Errorf("load existing gateway notes: %w", err)
+		return nil, fmt.Errorf("load existing gateway metadata: %w", err)
 	}
 	if triage.MethodNotes == nil {
 		triage.MethodNotes = map[string]string{}
@@ -302,7 +307,20 @@ func preserveGatewayNotes(path string, triage *triageConfig) error {
 			triage.MethodNotes[entry.Method] = entry.Notes
 		}
 	}
-	return nil
+	return previous.MetiqExtensions, nil
+}
+
+func marshalGatewaySnapshot(gateway gatewaySnapshot, extensions json.RawMessage) ([]byte, error) {
+	raw, err := marshalJSON(gateway)
+	if err != nil || len(extensions) == 0 {
+		return raw, err
+	}
+	// This curated section includes dispositions and notes the registry cannot
+	// supply. Insert its validated JSON value without reformatting it.
+	raw = bytes.TrimSuffix(raw, []byte("\n}\n"))
+	raw = append(raw, ",\n  \"metiq_extensions\": "...)
+	raw = append(raw, extensions...)
+	return append(raw, "\n}\n"...), nil
 }
 
 func buildGatewaySnapshot(descriptors []descriptor, source sourceMetadata, capturedAt string, triage triageConfig) (gatewaySnapshot, map[string]struct{}, error) {
