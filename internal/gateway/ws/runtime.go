@@ -907,7 +907,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		}
 		method := strings.TrimSpace(reqFrame.Method)
 		switch method {
-		case methods.MethodMemoryGet, methods.MethodMemoryList, methods.MethodMemoryPut, methods.MethodMemoryGraphGet, methods.MethodMemoryLinkPut:
+		case methods.MethodMemoryGet, methods.MethodMemoryList, methods.MethodMemoryPut, methods.MethodMemoryGraphGet, methods.MethodMemoryLinkEvidence, methods.MethodMemoryLinkPut:
 			id, _ := json.Marshal(reqFrame.ID)
 			const envelope = `{"id":,"ok":true,"payload":,"type":"res"}`
 			reqCtx = context.WithValue(reqCtx, responsePayloadBudgetKey{}, int(r.opts.MaxPayloadSize)-len(envelope)-len(id))

@@ -151,7 +151,7 @@ func IsSensitiveControlMethod(method string) bool {
 		return true
 	case "node.pair.approve", "node.pair.reject", "node.pair.remove", "device.pair.approve", "device.pair.reject", "device.pair.remove", "device.pair.rename", "device.token.rotate", "device.token.revoke", "node.rename", "node.canvas.capability.refresh", "node.invoke", "node.invoke.cancel", "node.artifact.upload", "node.invoke.progress", "node.event", "node.result", "node.invoke.result", "node.pending.enqueue", "node.pending.pull", "node.pending.ack", "node.pending.drain", "exec.approvals.node.set", "canvas.update", "canvas.delete":
 		return true
-	case "memory.search":
+	case "memory.search", "memory.graph.link.evidence":
 		return false // The gateway handler enforces operator.read and resident admission; this is not an admin-only control method.
 	case "board.get", "board.data.read", "board.widget.put", "board.widget.grant", "board.action":
 		return true

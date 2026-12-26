@@ -24,7 +24,7 @@ func (r *Runtime) beginMemoryRead(c *client, req protocol.RequestFrame) func(any
 	}
 	method := strings.TrimSpace(req.Method)
 	switch method {
-	case methods.MethodMemoryGet, methods.MethodMemoryList, methods.MethodMemorySearch, methods.MethodMemoryGraphGet:
+	case methods.MethodMemoryGet, methods.MethodMemoryList, methods.MethodMemorySearch, methods.MethodMemoryGraphGet, methods.MethodMemoryLinkEvidence:
 	default:
 		return func(any) {}
 	}
@@ -66,6 +66,10 @@ func (r *Runtime) beginMemoryRead(c *client, req protocol.RequestFrame) func(any
 						kind = "record"
 					}
 					add(kind, ref.ID, "")
+				}
+			case methods.MemoryLinkEvidenceResult:
+				for _, item := range value.Items {
+					add("record", item.VersionID, "")
 				}
 			case methods.MemoryGraphResult:
 				for _, n := range value.Nodes {

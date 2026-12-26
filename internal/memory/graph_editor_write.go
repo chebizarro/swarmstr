@@ -424,11 +424,11 @@ func editMemoryEntity(ctx context.Context, s Store, a MemoryAccess, actor GraphA
 }
 
 func (b *SQLiteBackend) editLink(ctx context.Context, id string) (MemoryLink, error) {
-	v, err := scanGraphLink(b.db.QueryRowContext(ctx, selectGraphLink, id))
+	v, err := scanGraphLink(b.graphEditorDB(ctx).QueryRowContext(ctx, selectGraphLink, id))
 	return v, graphMissing(err)
 }
 func (g *JSONGraph) editLink(ctx context.Context, id string) (MemoryLink, error) {
-	s := g.current.Load()
+	s := g.graphEditorSnapshot(ctx)
 	if s == nil {
 		return MemoryLink{}, &GraphUnavailableError{"graph link"}
 	}

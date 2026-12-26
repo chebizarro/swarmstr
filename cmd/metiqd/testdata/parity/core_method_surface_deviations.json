@@ -68,6 +68,7 @@
     "memory.enrichment.retry",
     "memory.entity.resolve",
     "memory.graph.get",
+    "memory.graph.link.evidence",
     "memory.link.put",
     "memory.link.remove",
     "memory.list",

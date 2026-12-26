@@ -329,8 +329,8 @@ evidence. Native fixtures cover navigation payloads and read gates.
 
 ### MG3.3 memory graph
 
-Discover `memory.graph.get`, `memory.link.put`, `memory.link.remove`, and
-`memory.entity.resolve` from `hello-ok.methods`. The four methods share the
+Discover `memory.graph.get`, `memory.graph.link.evidence`, `memory.link.put`,
+`memory.link.remove`, and `memory.entity.resolve` from `hello-ok.methods`. These methods share the
 same startup authority gate as `memory.list` and `memory.put`, and are
 unqualified until the desktop's MG-C gate is complete.
 
@@ -350,4 +350,17 @@ up to 32 distinct authorized version IDs, ordered by ID, with
 `evidence_count` and `evidence_truncated`. No edge is returned if any required
 evidence is inaccessible. An entry that cannot fit in an otherwise empty
 response returns `MEMORY_RESOURCE_LIMIT` rather than a cursor that cannot
-advance. Full evidence enumeration is not part of this contract.
+advance.
+
+For a stored link, call `memory.graph.link.evidence` with `{linkId, agentId?,
+includeProposed?, limit?, cursor?}`. It returns `{items, nextCursor?}`. Each
+item has `version_id`, `record_id` (the same immutable record version ID),
+and `role`. Rows are ordered by `(version_id, role)`: a version with multiple
+roles has one row per role, while `evidence_count` counts distinct versions.
+The default limit is 50 (1–200); the frame budget can shorten a page. The
+cursor starts at the first omitted row, shares the four-snapshot/60-second
+connection-local quota, and permits changing the page size. A changed link
+revision or endpoint, lost access, mismatched selector, or another connection
+generation makes a continuation stale. A missing or inaccessible link gives
+an empty initial page, with no cursor. Proposed links require the admin-only
+`includeProposed` option. Projected `mentions` edges are not stored links.

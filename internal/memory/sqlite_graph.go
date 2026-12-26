@@ -30,21 +30,25 @@ func (b *SQLiteBackend) graphEditorDB(ctx context.Context) sqliteGraphEditorQuer
 }
 
 func (b *SQLiteBackend) ReadGraph(ctx context.Context, q GraphQuery, a MemoryAccess) (GraphPage, error) {
-	b.mu.RLock()
-	db, ready := b.db, b.authorityLock != nil || b.readOnly
-	b.mu.RUnlock()
-	if db == nil || !ready {
-		return GraphPage{}, &GraphUnavailableError{"ReadGraph"}
-	}
-	// The read-only BEGIN pins a WAL view without taking the writer lock
-	// across the external admission callbacks.
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := b.beginGraphRead(ctx)
 	if err != nil {
 		return GraphPage{}, err
 	}
 	defer tx.Rollback()
 	return readEditorGraph(context.WithValue(ctx, sqliteGraphEditorKey{}, tx), b, q, a)
 }
+func (b *SQLiteBackend) beginGraphRead(ctx context.Context) (*sql.Tx, error) {
+	b.mu.RLock()
+	db, ready := b.db, b.authorityLock != nil || b.readOnly
+	b.mu.RUnlock()
+	if db == nil || !ready {
+		return nil, &GraphUnavailableError{"ReadGraph"}
+	}
+	// The read-only BEGIN pins a WAL view without taking the writer lock
+	// across the external admission callbacks.
+	return db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+}
+
 func (b *SQLiteBackend) ListRecords(ctx context.Context, filter GraphRecordFilter, access MemoryAccess) (GraphRecordPage, error) {
 	var editor MemoryEditorStore
 	if b.authorityOpen() {
