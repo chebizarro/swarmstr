@@ -1012,11 +1012,14 @@ func (b *SQLiteBackend) Close() error {
 	if b.db == nil {
 		return nil
 	}
+	if !b.readOnly {
+		// Switching out of WAL requires exclusive access. Even idle pool
+		// connections that used WAL prevent it. Drain them and keep the
+		// editor observer from returning to the pool when released below.
+		b.db.SetMaxIdleConns(0)
+	}
 	var observerErr error
 	if b.editorObserver != nil {
-		// Drain idle pooled connections before switching out of WAL; an idle
-		// observer returned to the pool would still prevent exclusive mode.
-		b.db.SetMaxIdleConns(0)
 		observerErr = b.editorObserver.Close()
 		b.editorObserver = nil
 	}
