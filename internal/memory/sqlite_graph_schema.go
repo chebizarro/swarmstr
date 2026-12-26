@@ -2,7 +2,8 @@ package memory
 
 import "context"
 
-// ensureGraphSchema applies additive DDL only. MG1.4 owns backfill and the v2 stamp.
+// ensureGraphSchema applies additive DDL and repairs legacy projection metadata.
+// MG1.4 owns the graph backfill and the v2 stamp.
 func (b *SQLiteBackend) ensureGraphSchema(ctx context.Context) error {
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -46,6 +47,20 @@ func (b *SQLiteBackend) ensureGraphSchema(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `ALTER TABLE memory_graph_sync_objects ADD COLUMN workspace_id TEXT`); err != nil {
 			return err
 		}
+	}
+	// Older promotions projected the pre-aggregation document. Repair the
+	// derived chunk in place; never clear taint already present on either copy.
+	if _, err := tx.ExecContext(ctx, `UPDATE chunks AS c SET
+    external_tool_taint = c.external_tool_taint OR r.external_tool_taint,
+    network_taint = c.network_taint OR r.network_taint,
+    origin_class = 'untrusted'
+  FROM memory_records AS r
+  WHERE c.type = 'consolidated' AND c.source = 'promotion'
+    AND r.id = c.id AND r.source_kind = 'promotion'
+    AND (r.external_tool_taint OR r.network_taint)
+    AND ((r.external_tool_taint AND NOT c.external_tool_taint)
+      OR (r.network_taint AND NOT c.network_taint) OR c.origin_class <> 'untrusted')`); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
