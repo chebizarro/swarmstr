@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"metiq/internal/nostr/nipae"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ type SyncReplicaStatus struct {
 	Pending          int  `json:"pending"`
 	UnboundWorkspace int  `json:"unbound_workspace"`
 	Unverified       int  `json:"unverified"`
+	Signer           int  `json:"signer"`
 	Sealed           int  `json:"sealed"`
 	Incomplete       bool `json:"incomplete"`
 }
@@ -123,6 +125,15 @@ func (c *MemorySyncCodec) RetryHeldSyncEvents(ctx context.Context, now time.Time
 	if err != nil {
 		return err
 	}
+	slices.SortFunc(events, func(a, b SyncStoredEvent) int {
+		if a.At != b.At {
+			if a.At < b.At {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
 	for _, e := range events {
 		if (e.State == "unverified" || e.State == "sealed") && e.Event != nil {
 			if _, err := c.applyRemoteEvent(ctx, *e.Event, now, true); err != nil {
@@ -178,6 +189,13 @@ func (c *MemorySyncCodec) applyRemoteEvent(ctx context.Context, event nostr.Even
 	e := SyncStoredEvent{Space: c.Space.key(), ID: id, Kind: event.Kind, At: event.CreatedAt, State: "invalid"}
 	switch event.Kind {
 	case cascadia.NIPAE_AGENT_ENGRAM:
+		if c.RemoteKeyHolder && !retry {
+			v := nipae.Validator{Agent: c.Space.Agent, Owner: c.Space.Owner}
+			if _, err := c.validateSyncHead(v, event, now); err == nil {
+				e.State = "sealed"
+			}
+			break
+		}
 		h, decodeErr := c.DecodeHead(ctx, event, now)
 		switch {
 		case errors.Is(decodeErr, ErrSyncKeyUnavailable):
@@ -190,6 +208,12 @@ func (c *MemorySyncCodec) applyRemoteEvent(ctx context.Context, event nostr.Even
 			e.State = "pending"
 		}
 	case cascadia.NIP78_APP_DATA_REGULAR:
+		if c.RemoteKeyHolder && !retry {
+			if c.validSyncLogEnvelope(event, now) {
+				e.State = "sealed"
+			}
+			break
+		}
 		l, decodeErr := c.DecodeLog(ctx, event, now)
 		switch {
 		case errors.Is(decodeErr, ErrSyncKeyUnavailable):
@@ -225,6 +249,13 @@ func (c *MemorySyncCodec) applyRemoteEvent(ctx context.Context, event nostr.Even
 			return nil
 		}
 		r.events[id] = e
+		if c.RemoteKeyHolder {
+			if !retry && e.State == "sealed" {
+				r.graph.SyncSignerWork = append(r.graph.SyncSignerWork, syncSignerWork{ID: id, Space: c.Space.key(), EventID: id, At: time.Now().UTC()})
+			} else if retry && e.State != "sealed" && e.State != "unverified" {
+				r.graph.SyncSignerWork = slices.DeleteFunc(r.graph.SyncSignerWork, func(w syncSignerWork) bool { return w.Space == c.Space.key() && w.EventID == id })
+			}
+		}
 		if e.State == "pending" {
 			if prior, ok := r.ops[item.ID]; ok {
 				// An operation UUID is immutable. A second signed envelope
@@ -315,6 +346,11 @@ func (r *syncReplica) status() SyncReplicaStatus {
 	for _, deps := range r.pendingOps {
 		if slices.ContainsFunc(deps, func(k string) bool { return strings.HasPrefix(k, "workspace:") }) {
 			s.UnboundWorkspace++
+		}
+	}
+	for _, w := range r.graph.SyncSignerWork {
+		if w.Space == r.space.key() && w.EventID == "" {
+			s.Signer++
 		}
 	}
 	for _, e := range r.events {

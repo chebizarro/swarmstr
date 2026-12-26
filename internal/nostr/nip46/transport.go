@@ -16,6 +16,7 @@ import (
 type Subscription struct {
 	Events <-chan nostr.Event
 	Closed <-chan error
+	Ready  <-chan struct{} // REQ has reached EOSE, including after a reconnect.
 }
 
 // Transport is the event-driven seam used by Client and deterministic tests.
@@ -25,20 +26,32 @@ type Transport interface {
 }
 
 // PoolTransport adapts a relaypool.Pool and verifies relay OK results.
-type PoolTransport struct{ Pool *relaypool.Pool }
+type PoolTransport struct {
+	Pool  *relaypool.Pool
+	owned bool
+}
 
 func NewPoolTransport(pool *relaypool.Pool, clientKey nostr.SecretKey) *PoolTransport {
-	if pool == nil {
+	owned := pool == nil
+	if owned {
 		pool = relaypool.NewPool()
 		pool.AuthRequiredHandler = func(_ context.Context, event *nostr.Event) error { return event.Sign(clientKey) }
 	}
-	return &PoolTransport{Pool: pool}
+	return &PoolTransport{Pool: pool, owned: owned}
 }
 
 func (t *PoolTransport) Subscribe(ctx context.Context, relays []string, filter nostr.Filter) Subscription {
 	out := make(chan nostr.Event)
 	errs := make(chan error, len(relays))
-	events, closed := t.Pool.SubscribeManyNotifyClosed(ctx, relays, filter, nostr.SubscriptionOptions{Label: "nip46-client"})
+	ready := make(chan struct{}, 1)
+	events, closed := t.Pool.SubscribeManyWithHealth(ctx, relays, filter, nostr.SubscriptionOptions{Label: "nip46-client"}, func(_ string, health relaypool.SubscriptionHealth) {
+		if health == relaypool.SubscriptionConnected {
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
+		}
+	})
 	go func() {
 		defer close(out)
 		defer close(errs)
@@ -76,7 +89,7 @@ func (t *PoolTransport) Subscribe(ctx context.Context, relays []string, filter n
 			}
 		}
 	}()
-	return Subscription{Events: out, Closed: errs}
+	return Subscription{Events: out, Closed: errs, Ready: ready}
 }
 
 func (t *PoolTransport) Publish(ctx context.Context, relays []string, event nostr.Event) error {

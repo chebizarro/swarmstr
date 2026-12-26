@@ -46,6 +46,10 @@ func sqliteSyncLedger(ctx context.Context, db interface {
 }, space MemorySpace, s *jsonGraphSnapshot) error {
 	key := space.key()
 	var err error
+	s.SyncSignerWork, err = readSQLiteSignerWork(ctx, db, space)
+	if err != nil {
+		return err
+	}
 	s.SyncEvents, err = syncReadRows(ctx, db, key, syncSelectEvents, syncScanEvent)
 	if err != nil {
 		return err
@@ -110,6 +114,9 @@ func (b *SQLiteBackend) syncTransaction(ctx context.Context, space MemorySpace, 
 	graph := !reflect.DeepEqual(old, s)
 	if !graph && syncLedgerUnchanged(old, r) {
 		return nil
+	}
+	if err := writeSQLiteSignerWork(ctx, tx, old.SyncSignerWork, s.SyncSignerWork); err != nil {
+		return err
 	}
 	if err := writeSQLiteSyncLedger(ctx, tx, newSyncReplica(space, old), r); err != nil {
 		return err
@@ -349,7 +356,8 @@ func (b *SQLiteBackend) SyncReplicaStatus(ctx context.Context, space MemorySpace
 	(SELECT COUNT(DISTINCT operation_id) FROM memory_graph_sync_pending WHERE space=?1),
 	(SELECT COUNT(DISTINCT operation_id) FROM memory_graph_sync_pending WHERE space=?1 AND missing_object_id LIKE 'workspace:%'),
 	(SELECT COUNT(*) FROM memory_graph_sync_events WHERE space=?1 AND disposition='unverified'),
-	(SELECT COUNT(*) FROM memory_graph_sync_events WHERE space=?1 AND disposition='sealed')`, space.key()).Scan(&s.Pending, &s.UnboundWorkspace, &s.Unverified, &s.Sealed)
+	(SELECT COUNT(*) FROM memory_graph_sync_events WHERE space=?1 AND disposition='sealed'),
+ (SELECT COUNT(*) FROM memory_graph_sync_signer WHERE space=?1 AND json_extract(work_json,'$.event_id') IS NULL)`, space.key()).Scan(&s.Pending, &s.UnboundWorkspace, &s.Unverified, &s.Sealed, &s.Signer)
 	s.Incomplete = s.Pending >= syncPendingLimit
 	return s, err
 }

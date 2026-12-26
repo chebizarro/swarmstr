@@ -85,6 +85,7 @@ type jsonGraphSnapshot struct {
 	ForgottenSessions     []string                      `json:"forgotten_sessions"`
 	ErasureEdges          []graphErasureEdge            `json:"erasure_edges,omitempty"`
 	Work                  []GraphWork                   `json:"work"`
+	SyncSignerWork        []syncSignerWork              `json:"sync_signer_work,omitempty"`
 	SyncPublications      []syncPublication             `json:"sync_publications,omitempty"`
 	SyncObjects           []SyncObject                  `json:"sync_objects"`
 	SyncOperations        []syncStoredOperation         `json:"sync_operations"`
@@ -143,6 +144,7 @@ func (s *jsonGraphSnapshot) copy() *jsonGraphSnapshot {
 	d.ScopedDenials = slices.Clone(s.ScopedDenials)
 	d.ErasureEdges = slices.Clone(s.ErasureEdges)
 	d.Work = slices.Clone(s.Work)
+	d.SyncSignerWork = slices.Clone(s.SyncSignerWork)
 	d.SyncObjects = slices.Clone(s.SyncObjects)
 	d.SyncPublications = slices.Clone(s.SyncPublications)
 	d.SyncEvents = slices.Clone(s.SyncEvents)
@@ -384,7 +386,7 @@ func (g *JSONGraph) commitGraphChanges(ctx context.Context, e *jsonGraphExecutor
 	var err error
 	var published bool
 	if g.syncPublisher != nil {
-		published, err = g.syncPublisher.produce(ctx, e.s, e.receipt, e.actor, e.syncForget)
+		published, err = g.syncPublisher.commitWork(ctx, e.s, e.receipt, e.actor, e.syncForget)
 		if err != nil {
 			return GraphReceipt{}, err
 		}

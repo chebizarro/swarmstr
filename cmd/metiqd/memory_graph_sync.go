@@ -7,14 +7,21 @@ import (
 	"sync"
 	"time"
 
+	"fiatjaf.com/nostr"
 	"metiq/internal/gateway/methods"
 	"metiq/internal/memory"
+	"metiq/internal/nostr/nipae"
 	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
+	"metiq/internal/store/state"
 )
 
 type memorySyncWorker struct {
 	codec           *memory.MemorySyncCodec
+	remote          *remoteMemoryKey
+	signerWake      chan struct{}
+	profile         state.AgentConfig
+	profileDirty    bool
 	store           memory.SyncReplicaStore
 	pool            *relaypool.Pool
 	cancel          context.CancelFunc
@@ -54,6 +61,11 @@ func startMemorySync(ctx context.Context, codec *memory.MemorySyncCodec, store m
 		r := &memorySyncRelay{worker: w, url: url, index: len(w.status.Relays), wake: make(chan struct{}, 1), retry: make(chan struct{}, 1), done: make(chan struct{}), statusChanged: make(chan struct{}, 1), due: make(chan struct{}, 1)}
 		w.status.Relays = append(w.status.Relays, methods.MemorySyncRelayStatus{URL: url})
 		w.relays[url] = r
+	}
+	if remote, ok := codec.Keys.(*remoteMemoryKey); ok {
+		w.remote, w.signerWake = remote, make(chan struct{}, 1)
+		w.status.KeyHolder, w.status.CanDerive = "remote", false
+		w.workers.Go(func() { w.runSigner(ctx) })
 	}
 	w.workers.Go(func() { w.runRetryClock(ctx) })
 	for _, r := range w.relays {
@@ -102,6 +114,25 @@ func (w *memorySyncWorker) snapshot(ctx context.Context) (methods.MemorySyncStat
 		return s, err
 	}
 	s.Staged, s.Sealed = status.Pending, status.Sealed
+	if w.remote != nil {
+		r := w.remote.recovery.Status()
+		s.CanDerive, s.SignerReachable = w.remote.canDerive.Load(), &r.Reachable
+		s.Unverified, s.Signer = status.Unverified, status.Signer
+		if !r.LastReply.IsZero() {
+			s.SignerLastReply = &r.LastReply
+		}
+		if !r.NextResend.IsZero() {
+			s.SignerNextResend = &r.NextResend
+		}
+		switch {
+		case w.remote.refused.Load() || w.remote.outboundRefused.Load():
+			s.Reason = "signer_refused"
+		case !r.Reachable:
+			s.Reason = "signer_unreachable"
+		case w.remote.unsupported.Load():
+			s.Reason = "nip44_derive_unavailable"
+		}
+	}
 	s.Incomplete = status.Incomplete
 	if w.codec.SyncOversizePublication() {
 		s.Incomplete = true
@@ -143,11 +174,13 @@ func (w *memorySyncWorker) retryTransient(url string) (int, error) {
 			return 0, errors.New("invalid memory relay selector")
 		}
 		syncWake(r.retry)
+		w.signerWork()
 		return 1, nil
 	}
 	for _, r := range w.relays {
 		syncWake(r.retry)
 	}
+	w.signerWork()
 	return len(w.relays), nil
 }
 
@@ -287,7 +320,7 @@ func (r *memorySyncRelay) stream(ctx context.Context, info *nostruntime.RelayInf
 				})
 				snapshotHistory()
 			case relaypool.RelayEvent:
-				v, err := w.codec.ApplyRemoteEvent(ctx, *u.Event, time.Now())
+				v, err := w.receive(ctx, *u.Event)
 				if err != nil {
 					log.Printf("memory sync: apply live event: %v", err)
 					r.state(func(s *methods.MemorySyncRelayStatus) {
@@ -436,6 +469,70 @@ func (w *memorySyncWorker) runRetryClock(ctx context.Context) {
 		}
 		if timer != nil {
 			timer.Stop()
+		}
+	}
+}
+
+// Newly committed local work or a new sealed event wakes processing. If a
+// request is already outstanding, the wake resends that request, not the new
+// work's request.
+func (w *memorySyncWorker) signerWork() {
+	if w.remote != nil {
+		w.remote.recovery.Resend()
+		syncWake(w.signerWake)
+	}
+}
+
+func (w *memorySyncWorker) receive(ctx context.Context, event nostr.Event) (memory.SyncApplyResult, error) {
+	result, err := w.codec.ApplyRemoteEvent(ctx, event, time.Now())
+	if err == nil && result.Disposition == "sealed" {
+		w.signerWork()
+	}
+	return result, err
+}
+
+func (w *memorySyncWorker) runSigner(ctx context.Context) {
+	for {
+		reconnect := false
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.signerWake:
+		case <-w.remote.recovery.Ready():
+			reconnect = true
+		}
+		w.mu.Lock()
+		profile, dirty := w.profile, w.profileDirty
+		w.mu.Unlock()
+		if profile.ID == "" {
+			continue
+		}
+		// Probe only on work/retry, never by polling a reachable but unsupported
+		// signer. A missing method must not prevent log decryption.
+		if reconnect || !w.remote.canDerive.Load() {
+			_, err := w.remote.Derive(ctx, w.codec.Space.Owner, nipae.CoreSlug)
+			if err != nil && !errors.Is(err, nipae.ErrDerivationUnavailable) {
+				continue
+			}
+		}
+		var update *state.AgentConfig
+		if dirty {
+			update = &profile
+		}
+		outboundWasRefused := w.remote.outboundRefused.Load()
+		err := w.codec.DrainSignerWork(ctx, update, w.remote.canDerive.Load, w.remote.canPublish)
+		if !outboundWasRefused && w.remote.outboundRefused.Load() {
+			syncWake(w.signerWake) // allow receive work to pass the refused send
+		}
+		if err == nil && w.remote.canPublish() {
+			w.mu.Lock()
+			if w.profile.ID == profile.ID && w.profile.Name == profile.Name && w.profile.MemoryProfile == profile.MemoryProfile {
+				w.profileDirty = false
+			}
+			w.mu.Unlock()
+			w.committed()
+		} else if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, memory.ErrSyncKeyUnavailable) && !errors.Is(err, memory.ErrSyncDependency) && !errors.Is(err, nipae.ErrDerivationUnavailable) {
+			log.Printf("memory sync: signer work could not be committed: %v", err)
 		}
 	}
 }

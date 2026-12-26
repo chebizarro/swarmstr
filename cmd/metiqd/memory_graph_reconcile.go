@@ -79,6 +79,9 @@ func (h *syncHistory) reconcile(ctx context.Context, events []memory.SyncStoredE
 }
 func (h *syncHistory) publish(ctx context.Context, skip map[string]bool, force, ordinary bool) (out syncHistoryResult) {
 	w := h.r.worker
+	if w.remote != nil && (!w.remote.canPublish() || w.remote.refused.Load()) {
+		return out
+	}
 	events, err := w.store.SyncEvents(ctx, w.codec.Space)
 	if err != nil {
 		return syncHistoryResult{reason: "store_unavailable", incomplete: true, degraded: true}
@@ -198,7 +201,7 @@ func syncHistoryFailure(err error) syncHistoryResult {
 
 func (h *syncHistory) receive(ctx context.Context, e nostr.Event) error {
 	h.markKnown(e.ID.Hex())
-	applied, err := h.r.worker.codec.ApplyRemoteEvent(ctx, e, time.Now())
+	applied, err := h.r.worker.receive(ctx, e)
 	if applied.Disposition == "incomplete" {
 		h.declined = true
 		h.gap = true

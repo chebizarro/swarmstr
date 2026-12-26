@@ -1114,6 +1114,31 @@ For Qdrant vector search:
 }
 ```
 
+### Memory graph sync over a bunker signer
+
+Enable `extra.memory.graph_sync.enabled` and set `extra.memory.graph_sync.relays`
+to memory relays if the agent's NIP-65 write relays are not suitable. Sync
+uses the daemon's existing signer by default, including a bootstrap
+`signer_url` of the form `bunker://…`. The remote signer must authorize
+NIP-44 encrypt/decrypt, signing memory heads, log events, deletions and
+relay AUTH, and `nip44_derive:agent-memory/v1/d-tag` to publish memory.
+Metiq does not host a signer or receive the agent's secret key or its
+memory conversation key in this mode.
+
+If derivation is unsupported, the replica retains heads as unverified and
+does not publish. If the signer stops answering, incoming events remain
+sealed and local writes still commit; sync status reports the last signer
+reply, the next resend, and waiting work. Reconnecting or using an
+authorized `memory.sync.retry` call can resume the outstanding request.
+
+The serialized head or log body must fit in **40 KiB before encryption**
+and in **65,535 bytes after wrapping as a NIP-46 request or reply**, including
+JSON escaping. This leaves room for NIP-44 padding, base64 and event
+metadata. Large records stay local and appear in sync health. There is
+no batching: initial sync needs a decrypt request for each new event and
+an address derivation for each previously unchecked head address. Its
+duration depends on the signer's per-call latency and the event count.
+
 ---
 
 ## Advanced Features

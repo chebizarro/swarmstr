@@ -48,6 +48,24 @@ func validateReplicaLedger(s *jsonGraphSnapshot) error {
 		}
 		events[k] = e
 	}
+	waitingSigner := map[[2]string]bool{}
+	for _, work := range s.SyncSignerWork {
+		k := [2]string{work.Space, work.ID}
+		if waitingSigner[k] || !validSyncSpaceKey(work.Space) || work.At.IsZero() {
+			return invalidGraph("invalid sync signer work")
+		}
+		if work.EventID == "" {
+			if !syncUUID(work.ID) {
+				return invalidGraph("invalid sync signer work id")
+			}
+		} else {
+			e := events[k]
+			if work.EventID != work.ID || (e.State != "sealed" && e.State != "unverified") {
+				return invalidGraph("invalid sync signer event reference")
+			}
+		}
+		waitingSigner[k] = true
+	}
 	for _, o := range s.SyncOperations {
 		k := [2]string{o.Space, o.ID}
 		e := events[[2]string{o.Space, o.Order.ID.Hex()}]

@@ -126,7 +126,7 @@ func (g *JSONGraph) purgeForgotten(ctx context.Context, entry forgetEntry) ([]st
 	var published bool
 	if p != nil {
 		var err error
-		published, err = p.produce(ctx, next, GraphReceipt{}, e.actor, forget)
+		published, err = p.commitWork(ctx, next, GraphReceipt{}, e.actor, forget)
 		if err != nil {
 			return nil, err
 		}

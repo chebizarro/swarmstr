@@ -13,6 +13,7 @@ import (
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/ws"
 	"metiq/internal/memory"
+	"metiq/internal/nostr/nip46"
 	"metiq/internal/store/state"
 	"metiq/internal/workspace"
 )
@@ -26,11 +27,11 @@ type memorySyncService struct {
 	done   chan struct{}
 }
 
-func startDaemonMemorySync(ctx context.Context, store memory.Store, boot config.BootstrapConfig, agent nostr.PubKey, owner nostr.PubKey, configState *runtimeConfigStore, ids *memory.WorkspaceIdentities) *memorySyncService {
+func startDaemonMemorySync(ctx context.Context, store memory.Store, boot config.BootstrapConfig, signer nostr.Keyer, agent nostr.PubKey, owner nostr.PubKey, configState *runtimeConfigStore, ids *memory.WorkspaceIdentities) *memorySyncService {
 	ctx, cancel := context.WithCancel(ctx)
 	s := &memorySyncService{cancel: cancel, done: make(chan struct{}), status: methods.MemorySyncStatus{KeyHolder: "none", Relays: []methods.MemorySyncRelayStatus{}, Reason: "disabled"}}
 	doc, changed := configState.pairingSnapshot()
-	s.refresh(ctx, store, boot, agent, owner, ids, doc)
+	s.refresh(ctx, store, boot, signer, agent, owner, ids, doc)
 	go func() {
 		defer close(s.done)
 		defer s.stopWorker()
@@ -40,7 +41,7 @@ func startDaemonMemorySync(ctx context.Context, store memory.Store, boot config.
 				return
 			case <-changed:
 				doc, changed = configState.pairingSnapshot()
-				s.refresh(ctx, store, boot, agent, owner, ids, doc)
+				s.refresh(ctx, store, boot, signer, agent, owner, ids, doc)
 			}
 		}
 	}()
@@ -65,7 +66,7 @@ func (s *memorySyncService) stopWorkerLocked() {
 	}
 }
 
-func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boot config.BootstrapConfig, agent, owner nostr.PubKey, ids *memory.WorkspaceIdentities, doc state.ConfigDoc) {
+func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boot config.BootstrapConfig, signer nostr.Keyer, agent, owner nostr.PubKey, ids *memory.WorkspaceIdentities, doc state.ConfigDoc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg, err := config.MemoryGraphSyncFromConfig(doc)
@@ -92,8 +93,8 @@ func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boo
 		offline("sole_resident_required")
 		return
 	}
-	if cfg.KeyHolder != "" || config.IsBunkerURL(boot) {
-		offline("local_key_holder_required")
+	if cfg.KeyHolder != "" {
+		offline("named_key_holder_unavailable")
 		return
 	}
 	profile, ok := resolveAgentConfigByID(doc, "main")
@@ -116,7 +117,12 @@ func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boo
 		}
 		w.mu.Unlock()
 		if slices.Equal(current, health.Relays) && w.codec.LocalAgentID == profile.ID && slices.Equal(w.codec.ConfiguredWorkspaces, workspace.ConfiguredMemoryWorkspaces(doc)) {
-			if err := w.codec.RefreshSyncCore(ctx, profile); err != nil {
+			if w.remote != nil {
+				w.mu.Lock()
+				w.profile, w.profileDirty = profile, true
+				w.mu.Unlock()
+				w.signerWork()
+			} else if err := w.codec.RefreshSyncCore(ctx, profile); err != nil {
 				log.Printf("memory sync: refresh core: %v", err)
 			} else {
 				w.committed()
@@ -134,24 +140,36 @@ func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boo
 		s.worker = nil
 	}
 	previousDetach := s.detach
-	holder, err := config.ResolveLocalMemoryKeyHolder(boot, agent)
-	if err != nil {
-		offline("local_key_holder_unavailable")
-		return
+	var holder memory.MemoryKeyHolder
+	client, remote := signer.(*nip46.Client)
+	if remote {
+		holder = &remoteMemoryKey{client: client, recovery: client.RequestRecovery()}
+	} else {
+		holder, err = config.ResolveLocalMemoryKeyHolder(boot, agent)
+		if err != nil {
+			offline("local_key_holder_unavailable")
+			return
+		}
 	}
-	c := &memory.MemorySyncCodec{Space: memory.MemorySpace{Agent: agent, Owner: owner}, Keys: holder, LocalAgentID: profile.ID, Workspaces: ids, ConfiguredWorkspaces: workspace.ConfiguredMemoryWorkspaces(doc)}
+	c := &memory.MemorySyncCodec{Space: memory.MemorySpace{Agent: agent, Owner: owner}, Keys: holder, RemoteKeyHolder: remote, LocalAgentID: profile.ID, Workspaces: ids, ConfiguredWorkspaces: workspace.ConfiguredMemoryWorkspaces(doc)}
 	var currentWorker atomic.Pointer[memorySyncWorker]
 	replica, detach, err := memory.EnableGraphSyncPublishing(ctx, store, c, func() {
 		if w := currentWorker.Load(); w != nil {
-			w.committed()
+			if w.remote != nil {
+				w.signerWork()
+			} else {
+				w.committed()
+			}
 		}
 	})
 	if err != nil {
 		offline("authority_unavailable")
 		return
 	}
-	if err := c.RefreshSyncCore(ctx, profile); err != nil {
-		log.Printf("memory sync: initialize core: %v", err)
+	if !remote {
+		if err := c.RefreshSyncCore(ctx, profile); err != nil {
+			log.Printf("memory sync: initialize core: %v", err)
+		}
 	}
 	started, err := startMemorySync(ctx, c, replica, health.Relays, health.Reason)
 	if err != nil {
@@ -161,7 +179,14 @@ func (s *memorySyncService) refresh(ctx context.Context, store memory.Store, boo
 	}
 	currentWorker.Store(started)
 	// Cover the narrow interval before the publisher could signal this worker.
-	started.committed()
+	if remote {
+		started.mu.Lock()
+		started.profile, started.profileDirty = profile, true
+		started.mu.Unlock()
+		started.signerWork()
+	} else {
+		started.committed()
+	}
 	s.worker, s.detach = started, detach
 	if previousDetach != nil {
 		previousDetach()
