@@ -25,6 +25,7 @@ import (
 
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
+	"metiq/internal/memory"
 	"metiq/internal/policy"
 )
 
@@ -102,6 +103,7 @@ type RuntimeOptions struct {
 	// affecting other subscribers. It runs on the broadcast path and must be
 	// fast and non-blocking.
 	MemorySubscription func(ControlPrincipal) bool
+	MemoryView         func(ControlPrincipal) (memory.GraphChangeFingerprint, error)
 	EventAuthorizer    func(principal ControlPrincipal, event string, payload any) bool
 	OperatorRolePolicy OperatorRolePolicy
 	HandleRequest      RequestHandler
@@ -141,9 +143,10 @@ type Runtime struct {
 	listener          net.Listener
 	cancelConnections context.CancelFunc
 
-	mu      sync.RWMutex
-	clients map[string]*client
-	seq     int64 // state-version counter (event delivery uses per-client seq)
+	mu           sync.RWMutex
+	clients      map[string]*client
+	seq          int64        // state-version counter (event delivery uses per-client seq)
+	memoryReadMu sync.RWMutex // orders memory replies against overflow recovery
 
 	rateMu            sync.Mutex
 	rateState         map[string]rateWindow
@@ -170,6 +173,9 @@ type client struct {
 
 	subMu              sync.RWMutex
 	subscriptions      map[string]struct{}
+	memoryView         *memory.GraphChangeFingerprint        // under subMu
+	memorySeen         map[memory.GraphChangeObject]struct{} // under subMu
+	memorySubRevision  uint64                                // under subMu
 	watchedSessions    map[string]struct{}
 	allSessionMessages bool
 	watchedSessionsSet bool
@@ -929,6 +935,8 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 					if !r.rolePolicyCurrent(c) {
 						return
 					}
+					finishMemoryRead := r.beginMemoryRead(c, frame)
+					defer finishMemoryRead(nil)
 					payload, shape := r.opts.HandleRequest(ctx, frame)
 					// Free the slot before the client can see the response, so
 					// an observation sent right after it is not refused as
@@ -944,6 +952,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 						response["payload"] = payload
 					}
 					writeErr := c.writeFrame(ctx, r.writeTimeout(), response)
+					if shape == nil && writeErr == nil {
+						finishMemoryRead(payload)
+					}
 					if r.opts.AfterResponse != nil {
 						r.opts.AfterResponse(ctx, frame, shape == nil && writeErr == nil)
 					}
@@ -953,8 +964,10 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			}
 			continue
 		}
+		finishMemoryRead := r.beginMemoryRead(c, reqFrame)
 		payload, shape := r.opts.HandleRequest(reqCtx, reqFrame)
 		if shape != nil {
+			finishMemoryRead(nil)
 			c.bumpUnauthorized(shape)
 			_ = c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": shape})
 			if r.opts.AfterResponse != nil {
@@ -968,6 +981,11 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		}
 		c.resetUnauthorized()
 		writeErr := c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": true, "payload": payload})
+		if writeErr == nil {
+			finishMemoryRead(payload)
+		} else {
+			finishMemoryRead(nil)
+		}
 		if r.opts.AfterResponse != nil {
 			r.opts.AfterResponse(reqCtx, reqFrame, writeErr == nil)
 		}
@@ -1001,7 +1019,23 @@ func (r *Runtime) handleInternalRequest(c *client, req protocol.RequestFrame) (b
 			if r.opts.MemorySubscription == nil || !r.opts.MemorySubscription(c.principal) {
 				return true, nil, protocol.NewError(protocol.ErrorCodeInvalidRequest, "memory subscription not allowed", nil)
 			}
-			c.addSubscriptions([]string{EventMemoryChanged})
+			if !c.isSubscribed(EventMemoryChanged) {
+				r.memoryReadMu.RLock()
+				defer r.memoryReadMu.RUnlock()
+				var view *memory.GraphChangeFingerprint
+				if r.opts.MemoryView != nil {
+					baseline, err := r.opts.MemoryView(c.principal)
+					if err != nil {
+						return true, nil, protocol.NewError(protocol.ErrorCodeUnavailable, "memory subscription unavailable", nil)
+					}
+					view = &baseline
+				}
+				c.subMu.Lock()
+				c.memorySubRevision++
+				c.memoryView = view
+				c.subscriptions[EventMemoryChanged] = struct{}{}
+				c.subMu.Unlock()
+			}
 			// A revocation that completed fanout before provisional
 			// registration must not leave the subscription installed.
 			if !r.opts.MemorySubscription(c.principal) {
@@ -2013,6 +2047,10 @@ func (c *client) removeSubscriptions(events []string) {
 	defer c.subMu.Unlock()
 	for _, event := range events {
 		delete(c.subscriptions, event)
+		if event == EventMemoryChanged {
+			c.memorySubRevision++
+			c.memoryView, c.memorySeen = nil, nil
+		}
 	}
 }
 

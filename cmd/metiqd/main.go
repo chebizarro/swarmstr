@@ -7372,9 +7372,12 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			Methods:            wsMethods,
 			Events:             gatewayws.PushEvents(memoryReady),
 			MemorySubscription: memoryEvents.admitMemorySubscription,
-			MethodDescriptors:  wsDescriptors,
-			ChatHistoryDelta:   true,
-			MemoryHistory:      memoryHistory,
+			MemoryView: func(p gatewayws.ControlPrincipal) (memory.GraphChangeFingerprint, error) {
+				return memoryEvents.memorySubscriptionView(ctx, p)
+			},
+			MethodDescriptors: wsDescriptors,
+			ChatHistoryDelta:  true,
+			MemoryHistory:     memoryHistory,
 			InternalMethodDescriptors: []gatewayprotocol.MethodDescriptor{
 				methods.MethodDescriptor(methods.MethodNodeRunnerInventoryUpdate),
 			},

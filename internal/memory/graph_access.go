@@ -93,8 +93,12 @@ func (a MemoryAccess) Allows(ctx context.Context, r MemoryRecord) bool {
 }
 
 func (a MemoryAccess) allowsAt(ctx context.Context, r MemoryRecord, now time.Time) bool {
+	return a.binding != nil && recordLifecycleAllows(r, now, a.binding.History) && a.allowsBinding(ctx, r)
+}
+
+func (a MemoryAccess) allowsBinding(ctx context.Context, r MemoryRecord) bool {
 	b := a.binding
-	if b == nil || b.AgentID == "" || ctx.Err() != nil || (b.Available != nil && !b.Available()) || !recordLifecycleAllows(r, now, b.History) {
+	if b == nil || b.AgentID == "" || ctx.Err() != nil || (b.Available != nil && !b.Available()) {
 		return false
 	}
 	session := r.Source.SessionID

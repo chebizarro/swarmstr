@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,10 +13,12 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/gateway/sessioncoord"
 	gatewayws "metiq/internal/gateway/ws"
 	"metiq/internal/memory"
+	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
 )
 
@@ -84,6 +87,14 @@ func TestMemoryChangedVisibility(t *testing.T) {
 			rt, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{
 				Addr: "127.0.0.1:0", TrustedProxies: []string{"127.0.0.1"},
 				Events: gatewayws.PushEvents(true), MemorySubscription: h.admitMemorySubscription,
+				MemoryView: func(p gatewayws.ControlPrincipal) (memory.GraphChangeFingerprint, error) {
+					return h.memorySubscriptionView(ctx, p)
+				},
+				Methods: []string{methods.MethodMemoryGet},
+				HandleRequest: func(ctx context.Context, request protocol.RequestFrame) (any, *protocol.ErrorShape) {
+					out, err := h.handleMemoryProvider(ctx, nostruntime.ControlRPCInbound{Params: request.Params}, request.Method)
+					return out.Result, mapGatewayWSError(err)
+				},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -142,22 +153,99 @@ func TestMemoryChangedVisibility(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			write := func(id, session string) error {
+				actor := memory.GraphActor{ID: "agent:main", AgentID: "main", PartitionKey: partition, SessionID: session}
+				return store.WriteMemoryRecord(memory.WithMemoryWriteActor(ctx, actor), memory.MemoryRecord{ID: id, Text: "fixture " + id})
+			}
 			create := func(id, session string) {
 				t.Helper()
-				actor := memory.GraphActor{ID: "agent:main", AgentID: "main", PartitionKey: partition, SessionID: session}
-				err := store.WriteMemoryRecord(memory.WithMemoryWriteActor(ctx, actor), memory.MemoryRecord{ID: id, Text: "fixture " + id})
-				if err != nil {
+				if err := write(id, session); err != nil {
 					t.Fatal(err)
+				}
+			}
+			withoutDraining := func(mutate func() error) {
+				t.Helper()
+				finished := make(chan error, 1)
+				go func() { finished <- mutate() }()
+				select {
+				case err := <-finished:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-ctx.Done():
+					// Unstick a blocked producer before fixture cleanup.
+					feed.drain()
+					t.Fatal("writer could not finish with a full mailbox")
 				}
 			}
 			create("permitted", "")
 			barrier(1, 1)
 			create("not-permitted", denied)
 			barrier(0, 1)
-			actor := memory.GraphActor{ID: "system:test", PartitionKey: partition, Admin: true}
-			if ok, err := store.ForgetMemoryRecord(memory.WithMemoryWriteActor(ctx, actor), "permitted", "local_only"); err != nil || !ok {
-				t.Fatalf("hide: %t %v", ok, err)
+
+			hiddenWriter := memory.GraphActor{ID: "agent:main", AgentID: "main", PartitionKey: partition, SessionID: denied}
+			hiddenCtx := memory.WithMemoryWriteActor(ctx, hiddenWriter)
+			pinned := false
+			fill := func() {
+				t.Helper()
+				pinned = !pinned
+				if _, err := store.UpdateMemoryRecord(hiddenCtx, "not-permitted", map[string]any{"pinned": pinned}); err != nil {
+					t.Fatal(err)
+				}
+				if len(feed.pending) != 1 || feed.pending[0].commit == nil {
+					t.Fatal("hidden pin did not publish a commit")
+				}
+				// Feed an identical visibility witness into each remaining slot.
+				// The overflow write itself still goes through the real authority.
+				hidden := feed.pending[0]
+				for i := 1; i < memoryCommitMailboxLimit; i++ {
+					feed.enqueue(hidden)
+				}
+				if feed.commits != memoryCommitMailboxLimit || len(feed.pending) != memoryCommitMailboxLimit || feed.overflow {
+					t.Fatalf("mailbox was not filled exactly: commits=%d pending=%d overflow=%v", feed.commits, len(feed.pending), feed.overflow)
+				}
 			}
+			checkOverflow := func() {
+				t.Helper()
+				if !feed.overflow || feed.commits != memoryCommitMailboxLimit || len(feed.pending) != memoryCommitMailboxLimit {
+					t.Fatalf("overflow retained an extra receipt: commits=%d pending=%d overflow=%v", feed.commits, len(feed.pending), feed.overflow)
+				}
+			}
+			fill()
+			withoutDraining(func() error { return write("dropped-private", denied) })
+			checkOverflow()
+			barrier(0, 1)
+
+			fill()
+			actor := memory.GraphActor{ID: "system:test", PartitionKey: partition, Admin: true}
+			withoutDraining(func() error {
+				ok, err := store.ForgetMemoryRecord(memory.WithMemoryWriteActor(ctx, actor), "permitted", "local_only")
+				if err != nil || !ok {
+					return fmt.Errorf("hide: %t %v", ok, err)
+				}
+				return nil
+			})
+			checkOverflow() // Only snapshot comparison can notify the prior reader.
+			barrier(1, 1)
+			barrier(0, 0)
+
+			// A transient visible record never appeared in the baseline. Its
+			// successful get still makes a subsequent dropped hide observable.
+			fill()
+			withoutDraining(func() error { return write("read-during-overflow", "") })
+			readTransient := call("read-transient", methods.MethodMemoryGet, map[string]any{"agentId": "main", "reference": map[string]string{"providerId": "metiq", "id": "read-during-overflow"}})
+			var readResult struct{ Status string }
+			if !readTransient.OK || json.Unmarshal(readTransient.Payload, &readResult) != nil || readResult.Status != "ok" {
+				t.Fatalf("overflow read fixture failed: %+v", readTransient)
+			}
+			withoutDraining(func() error {
+				ok, err := store.ForgetMemoryRecord(memory.WithMemoryWriteActor(ctx, actor), "read-during-overflow", "local_only")
+				if err != nil || !ok {
+					return fmt.Errorf("hide after read: %t %v", ok, err)
+				}
+				return nil
+			})
+			checkOverflow()
 			barrier(1, 1)
 
 			if _, err := h.deps.sessionCoordinator.SetVisibility(ctx, denied, sessioncoord.VisibilityShared, sessioncoord.Actor{Admin: true}); err != nil {
@@ -243,7 +331,10 @@ func TestMemoryChangedLaterGrantCannotAuthorizeEarlierCommit(t *testing.T) {
 	if got := <-finished; got != nil || err != nil {
 		t.Fatalf("commit: %v; sharing: %v", got, err)
 	}
-	signals := f.drain()
+	signals, overflow, _ := f.drain()
+	if overflow {
+		t.Fatal("unexpected overflow")
+	}
 	if len(signals) != 2 || signals[0].sharing == nil || signals[1].commit == nil {
 		t.Fatalf("unexpected signal order: %+v", signals)
 	}
