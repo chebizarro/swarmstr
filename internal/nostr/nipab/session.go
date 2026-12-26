@@ -227,7 +227,7 @@ func (s *Session) subscribe(ctx context.Context, t Transport) error {
 func (s *Session) signAuth(relay, challenge string) (nostr.Event, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	if s.key == nil || challenge == "" || !slices.Contains(s.relays, relay) {
+	if s.key == nil || challenge == "" || !slices.ContainsFunc(s.relays, func(invited string) bool { return nostr.NormalizeURL(invited) == nostr.NormalizeURL(relay) }) {
 		return nostr.Event{}, ErrState
 	}
 	e := nostr.Event{Kind: nostr.KindClientAuthentication, Tags: nostr.Tags{{"relay", relay}, {"challenge", challenge}}, CreatedAt: nostr.Timestamp(s.clock.Now().Unix())}
@@ -551,6 +551,12 @@ func (s *Session) Receive(ctx context.Context, e nostr.Event) error {
 // Confirm records the user's comparison. A source must supply prepare;
 // a target passes nil. A mismatch cannot produce or import a payload.
 func (s *Session) Confirm(ctx context.Context, matches bool, prepare PreparePayload) error {
+	return s.ConfirmTransfer(ctx, matches, prepare, nil)
+}
+
+// ConfirmTransfer lets the application durably record a source disclosure
+// after key encryption and SAS confirmation, before sending the payload.
+func (s *Session) ConfirmTransfer(ctx context.Context, matches bool, prepare PreparePayload, beforeSend func(context.Context) error) error {
 	if err := s.Expire(ctx); err != nil {
 		return err
 	}
@@ -608,6 +614,14 @@ func (s *Session) Confirm(ctx context.Context, matches bool, prepare PreparePayl
 			s.RelayFailed(err)
 		}
 		return err
+	}
+	if beforeSend != nil {
+		op, stop := s.operation(ctx)
+		err := beforeSend(op)
+		stop()
+		if err = s.expiryOr(ctx, err); err != nil {
+			return s.abort(ctx, "protocol_error", ErrPayload)
+		}
 	}
 	msg := payloadMessage(raw)
 	defer clear(msg)

@@ -13,9 +13,10 @@ import (
 )
 
 type MemoryGraphSyncConfig struct {
-	Enabled   bool     `json:"enabled"`
-	Relays    []string `json:"relays"`
-	KeyHolder string   `json:"key_holder"`
+	Enabled       bool     `json:"enabled"`
+	Relays        []string `json:"relays"`
+	KeyHolder     string   `json:"key_holder"`
+	PairingRelays []string `json:"pairing_relays,omitempty"`
 }
 
 // MemoryGraphSyncFromConfig reads the opt-in memory-space settings.
@@ -47,10 +48,32 @@ func MemoryGraphSyncFromConfig(doc state.ConfigDoc) (MemoryGraphSyncConfig, erro
 	if _, ok := fields["key_holder"]; ok && (strings.TrimSpace(cfg.KeyHolder) == "" || strings.TrimSpace(cfg.KeyHolder) != cfg.KeyHolder) {
 		return MemoryGraphSyncConfig{}, errors.New("memory.graph_sync.key_holder must name a secret")
 	}
+	if cfg.PairingRelays != nil && ValidateMemoryPairingRelays(cfg.PairingRelays) != nil {
+		return MemoryGraphSyncConfig{}, errors.New("memory.graph_sync.pairing_relays: expected one to three distinct wss URLs")
+	}
 	if _, err := cfg.Resolve(nil); err != nil {
 		return MemoryGraphSyncConfig{}, err
 	}
 	return cfg, nil
+}
+
+// ValidateMemoryPairingRelays validates explicit ceremony choices. Replication
+// has a separate policy, including its ws loopback allowance.
+func ValidateMemoryPairingRelays(relays []string) error {
+	invalid := errors.New("relays must contain one to three distinct wss URLs")
+	if len(relays) < 1 || len(relays) > 3 {
+		return invalid
+	}
+	seen := make(map[string]bool, len(relays))
+	for _, relay := range relays {
+		u, err := url.Parse(relay)
+		key := strings.TrimRight(relay, "/")
+		if err != nil || u.Scheme != "wss" || u.Hostname() == "" || u.User != nil || strings.Contains(relay, "#") || strings.TrimSpace(relay) != relay || seen[key] {
+			return invalid
+		}
+		seen[key] = true
+	}
+	return nil
 }
 
 type MemoryGraphRelayHealth struct {

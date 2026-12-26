@@ -98,10 +98,13 @@ func (r *Runtime) beginMemoryRead(c *client, req protocol.RequestFrame) func(any
 }
 
 // PushEvents is the ordered event capability set for a daemon run.
-func PushEvents(memoryReady bool) []string {
+func PushEvents(memoryReady bool, pairingReady ...bool) []string {
 	events := slices.Clone(AllPushEvents)
 	if !memoryReady {
 		events = slices.DeleteFunc(events, func(e string) bool { return e == EventMemoryChanged })
+	}
+	if len(pairingReady) == 0 || !pairingReady[0] {
+		events = slices.DeleteFunc(events, func(e string) bool { return e == EventMemorySyncPairing })
 	}
 	return events
 }

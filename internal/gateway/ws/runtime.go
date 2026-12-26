@@ -397,6 +397,9 @@ func (r *Runtime) EmitToConnection(connID, event string, payload any) bool {
 	if c == nil || !r.rolePolicyCurrent(c) || !r.canvasEventAllowed(c, event) {
 		return false
 	}
+	if event == EventMemorySyncPairing && (!slices.Contains(r.opts.Events, event) || r.admitMethod(c, c.principal, methods.MethodMemorySyncPairStart) != nil) {
+		return false
+	}
 	if r.opts.EventAuthorizer != nil && !r.opts.EventAuthorizer(c.principal, event, payload) {
 		return false
 	}
@@ -440,7 +443,7 @@ func (r *Runtime) canvasEventAllowed(c *client, event string) bool {
 }
 
 func (r *Runtime) broadcastImmediate(event string, payload any) {
-	if event == EventNodeInvokeRequest || event == EventNodeInvokeCancel || event == EventMemoryChanged {
+	if event == EventNodeInvokeRequest || event == EventNodeInvokeCancel || event == EventMemoryChanged || event == EventMemorySyncPairing {
 		return
 	}
 	r.mu.RLock()
@@ -828,6 +831,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 	}()
 	observation := make(chan struct{}, 1)
 	mcpAppCall := make(chan struct{}, 1)
+	memoryPairingCall := make(chan struct{}, 1)
 	for {
 		kind, data, err := conn.Read(connectionCtx)
 		if err != nil {
@@ -915,6 +919,8 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		var pending chan struct{}
 		busy := "an observation is already pending"
 		switch {
+		case methods.IsMemoryPairingMethod(method):
+			pending, busy = memoryPairingCall, "a memory pairing request is already pending"
 		case method == methods.MethodMcpAppCallTool:
 			// The same operator socket must be able to list and decide the
 			// approval while a tool call waits. Bound that work separately

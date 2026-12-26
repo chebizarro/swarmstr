@@ -159,7 +159,7 @@ func IsSensitiveControlMethod(method string) bool {
 		return true
 	case "channels.logout", "channels.join", "channels.leave", "channels.send":
 		return true
-	case "chat.send", "sessions.patch", "sessions.patchmany", "sessions.reset", "sessions.delete", "sessions.compact", "sessions.prune", "sessions.spawn", "chat.abort", "memory.compact", "memory.put", "memory.link.put", "memory.link.remove", "memory.entity.resolve", "memory.enrichment.retry", "memory.sync.retry":
+	case "chat.send", "sessions.patch", "sessions.patchmany", "sessions.reset", "sessions.delete", "sessions.compact", "sessions.prune", "sessions.spawn", "chat.abort", "memory.compact", "memory.put", "memory.link.put", "memory.link.remove", "memory.entity.resolve", "memory.enrichment.retry", "memory.sync.retry", "memory.sync.connect.start", "memory.sync.disconnect", "memory.sync.pair.start", "memory.sync.pair.accept", "memory.sync.pair.confirm", "memory.sync.devices.list":
 		return true
 	case "tasks.create", "tasks.cancel", "tasks.resume", "tasks.audit_export", "subagents.steer", "subagents.stop":
 		return true

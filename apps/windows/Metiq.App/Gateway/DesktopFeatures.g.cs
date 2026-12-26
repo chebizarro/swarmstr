@@ -82,6 +82,7 @@ internal static class DesktopContract
         internal const string Feature_memory_live_refresh = "memory-live-refresh";
         internal const string Feature_memory_search = "memory-search";
         internal const string Feature_memory_standing_intents = "memory-standing-intents";
+        internal const string Feature_memory_sync_pairing = "memory-sync-pairing";
         internal const string Feature_memory_sync_retry = "memory-sync-retry";
         internal const string Feature_memory_sync_status = "memory-sync-status";
         internal const string Feature_memory_write = "memory-write";
@@ -253,6 +254,12 @@ internal static class DesktopContract
         internal const string Method_memory_put = "memory.put";
         internal const string Method_memory_search = "memory.search";
         internal const string Method_memory_status = "memory.status";
+        internal const string Method_memory_sync_connect_start = "memory.sync.connect.start";
+        internal const string Method_memory_sync_devices_list = "memory.sync.devices.list";
+        internal const string Method_memory_sync_disconnect = "memory.sync.disconnect";
+        internal const string Method_memory_sync_pair_accept = "memory.sync.pair.accept";
+        internal const string Method_memory_sync_pair_confirm = "memory.sync.pair.confirm";
+        internal const string Method_memory_sync_pair_start = "memory.sync.pair.start";
         internal const string Method_memory_sync_retry = "memory.sync.retry";
         internal const string Method_memory_sync_status = "memory.sync.status";
         internal const string Method_models_authLogout = "models.authLogout";
@@ -383,6 +390,7 @@ internal static class DesktopContract
         internal const string Event_mcp_app_viewCreated = "mcp.app.viewCreated";
         internal const string Event_mcp_lifecycle = "mcp.lifecycle";
         internal const string Event_memory_changed = "memory.changed";
+        internal const string Event_memory_sync_pairing = "memory.sync.pairing";
         internal const string Event_node_pair_requested = "node.pair.requested";
         internal const string Event_node_pair_resolved = "node.pair.resolved";
         internal const string Event_node_presence = "node.presence";
@@ -522,6 +530,12 @@ internal static class DesktopContract
         [Method.Method_memory_put] = new("core", "operator.admin", "MemoryPutParams", "MemoryPutCompatibleResult", true),
         [Method.Method_memory_search] = new("core", "operator.read", null, null, false),
         [Method.Method_memory_status] = new("core", "operator.read", null, null, false),
+        [Method.Method_memory_sync_connect_start] = new("core", "operator.admin", "MemorySyncConnectStartParams", "MemorySyncConnectStartResult", false),
+        [Method.Method_memory_sync_devices_list] = new("core", "operator.admin", "MemorySyncDevicesListParams", "MemorySyncDevicesListResult", false),
+        [Method.Method_memory_sync_disconnect] = new("core", "operator.admin", "MemorySyncDisconnectParams", "MemorySyncDisconnectResult", false),
+        [Method.Method_memory_sync_pair_accept] = new("core", "operator.admin", "MemorySyncPairAcceptParams", "MemorySyncPairAcceptResult", true),
+        [Method.Method_memory_sync_pair_confirm] = new("core", "operator.admin", "MemorySyncPairConfirmParams", "MemorySyncPairConfirmResult", true),
+        [Method.Method_memory_sync_pair_start] = new("core", "operator.admin", "MemorySyncPairStartParams", "MemorySyncPairStartResult", false),
         [Method.Method_memory_sync_retry] = new("core", "operator.admin", "MemorySyncRetryParams", "MemorySyncRetryResult", false),
         [Method.Method_memory_sync_status] = new("core", "operator.read", "MemorySyncStatusParams", "MemorySyncStatusResult", false),
         [Method.Method_models_authLogout] = new("core", "operator.admin", null, null, false),
@@ -652,6 +666,7 @@ internal static class DesktopContract
         [Event.Event_mcp_app_viewCreated] = new("core", null),
         [Event.Event_mcp_lifecycle] = new("core", null),
         [Event.Event_memory_changed] = new("core", "MemoryChanged"),
+        [Event.Event_memory_sync_pairing] = new("core", "MemorySyncPairing"),
         [Event.Event_node_pair_requested] = new("core", null),
         [Event.Event_node_pair_resolved] = new("core", null),
         [Event.Event_node_presence] = new("core", null),
@@ -738,12 +753,26 @@ internal static class DesktopContract
         ["MemoryLinkRemoveResult"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"removed\":{\"const\":true}},\"required\":[\"id\",\"revision\",\"removed\"]}",
         ["MemoryListParams"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"scopes\":{\"type\":\"array\",\"items\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]}},\"types\":{\"type\":\"array\",\"items\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]}},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"order\":{\"enum\":[\"lineage\",\"recent\"]},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"cursor\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}}",
         ["MemoryListResult"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"records\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryRecordSummary\"}},\"nextCursor\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"truncated\":{\"type\":\"boolean\"}},\"required\":[\"records\"]}",
+        ["MemoryPairingExplicitRelays"] = "{\"type\":\"array\",\"items\":{\"type\":\"string\",\"pattern\":\"^wss://[^/#?]+\"},\"minItems\":1,\"maxItems\":3,\"uniqueItems\":true}",
         ["MemoryPutCompatibleResult"] = "{\"oneOf\":[{\"$ref\":\"#/$defs/MemoryPutResult\"},{\"$ref\":\"#/$defs/MemoryPutLegacyResult\"}]}",
         ["MemoryPutLegacyResult"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"record\":{\"$ref\":\"#/$defs/MemoryRecordSummary\"},\"previousId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"record\"]}",
         ["MemoryPutParams"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"text\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]},\"scope\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]},\"subject\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"confidence\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"pinned\":{\"type\":\"boolean\"},\"durable\":{\"type\":\"boolean\"}},\"required\":[\"text\"]}",
         ["MemoryPutResult"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"record\":{\"$ref\":\"#/$defs/MemoryRecordDetail\"},\"previousId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"record\"]}",
         ["MemoryRecordDetail"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"lineageId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]},\"scope\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]},\"subject\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"updatedAt\":{\"type\":\"string\",\"format\":\"date-time\"},\"reference\":{\"$ref\":\"#/$defs/MemoryEditorReference\"},\"confidence\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"pinned\":{\"type\":\"boolean\"},\"durable\":{\"type\":\"boolean\"},\"validFrom\":{\"type\":\"string\",\"format\":\"date-time\"},\"validUntil\":{\"type\":\"string\",\"format\":\"date-time\"},\"origin\":{\"type\":\"string\"},\"sourceKind\":{\"type\":\"string\"},\"tainted\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"lineageId\",\"type\",\"scope\",\"subject\",\"summary\",\"tags\",\"updatedAt\",\"reference\",\"confidence\",\"pinned\",\"durable\",\"origin\",\"sourceKind\",\"tainted\"]}",
         ["MemoryRecordSummary"] = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"lineageId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]},\"scope\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]},\"subject\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"updatedAt\":{\"type\":\"string\",\"format\":\"date-time\"},\"reference\":{\"$ref\":\"#/$defs/MemoryEditorReference\"}},\"required\":[\"id\",\"lineageId\",\"type\",\"scope\",\"subject\",\"summary\",\"tags\",\"updatedAt\",\"reference\"]}",
+        ["MemorySyncConnectStartParams"] = "{\"type\":\"object\",\"properties\":{\"signerUri\":{\"type\":\"string\",\"pattern\":\"^bunker://\",\"maxLength\":8192},\"label\":{\"type\":\"string\",\"maxLength\":256},\"relays\":{\"$ref\":\"#/$defs/MemoryPairingExplicitRelays\"}},\"additionalProperties\":false,\"not\":{\"required\":[\"signerUri\",\"relays\"]}}",
+        ["MemorySyncConnectStartResult"] = "{\"type\":\"object\",\"properties\":{\"connectId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"uri\":{\"type\":\"string\",\"pattern\":\"^nostrconnect://\"},\"relays\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"minItems\":1}},\"additionalProperties\":false,\"required\":[\"connectId\",\"relays\"]}",
+        ["MemorySyncDevicesListParams"] = "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",
+        ["MemorySyncDevicesListResult"] = "{\"type\":\"object\",\"properties\":{\"devices\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"label\":{\"type\":\"string\",\"maxLength\":256},\"pairedAt\":{\"type\":\"string\",\"format\":\"date-time\"}},\"additionalProperties\":false,\"required\":[\"id\",\"label\",\"pairedAt\"]}}},\"additionalProperties\":false,\"required\":[\"devices\"]}",
+        ["MemorySyncDisconnectParams"] = "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",
+        ["MemorySyncDisconnectResult"] = "{\"type\":\"object\",\"properties\":{\"state\":{\"enum\":[\"disconnected\",\"disconnected_logout_unconfirmed\"]}},\"additionalProperties\":false,\"required\":[\"state\"]}",
+        ["MemorySyncPairAcceptParams"] = "{\"type\":\"object\",\"properties\":{\"uri\":{\"type\":\"string\",\"pattern\":\"^nostrpair://\",\"maxLength\":2048},\"label\":{\"type\":\"string\",\"maxLength\":256}},\"additionalProperties\":false,\"required\":[\"uri\"]}",
+        ["MemorySyncPairAcceptResult"] = "{\"type\":\"object\",\"properties\":{\"pairingId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"relays\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"minItems\":1}},\"additionalProperties\":false,\"required\":[\"pairingId\",\"relays\"]}",
+        ["MemorySyncPairConfirmParams"] = "{\"type\":\"object\",\"properties\":{\"pairingId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"matches\":{\"type\":\"boolean\"},\"passphrase\":{\"type\":\"string\",\"maxLength\":1024}},\"additionalProperties\":false,\"required\":[\"pairingId\",\"matches\",\"passphrase\"],\"allOf\":[{\"if\":{\"properties\":{\"matches\":{\"const\":true}}},\"then\":{\"properties\":{\"passphrase\":{\"minLength\":1}}}}]}",
+        ["MemorySyncPairConfirmResult"] = "{\"type\":\"object\",\"properties\":{\"state\":{\"enum\":[\"transferring\",\"failed\",\"complete\"]}},\"additionalProperties\":false,\"required\":[\"state\"]}",
+        ["MemorySyncPairStartParams"] = "{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\",\"maxLength\":256},\"relays\":{\"$ref\":\"#/$defs/MemoryPairingExplicitRelays\"}},\"additionalProperties\":false}",
+        ["MemorySyncPairStartResult"] = "{\"type\":\"object\",\"properties\":{\"pairingId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"uri\":{\"type\":\"string\",\"pattern\":\"^nostrpair://\"},\"expiresAt\":{\"type\":\"string\",\"format\":\"date-time\"},\"relays\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"minItems\":1}},\"additionalProperties\":false,\"required\":[\"pairingId\",\"uri\",\"expiresAt\",\"relays\"]}",
+        ["MemorySyncPairing"] = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"kind\":{\"enum\":[\"connect\",\"pair\"]},\"state\":{\"enum\":[\"waiting\",\"authorize\",\"compare\",\"transferring\",\"complete\",\"failed\"]},\"relays\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"minItems\":1},\"code\":{\"type\":\"string\",\"pattern\":\"^[0-9]{6}$\"},\"authUrl\":{\"type\":\"string\",\"pattern\":\"^https?://\"},\"reason\":{\"type\":\"string\",\"minLength\":1},\"ignoredOffers\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":false,\"required\":[\"id\",\"kind\",\"state\",\"relays\"],\"allOf\":[{\"if\":{\"properties\":{\"state\":{\"const\":\"authorize\"}}},\"then\":{\"required\":[\"authUrl\"]},\"else\":{\"not\":{\"required\":[\"authUrl\"]}}},{\"if\":{\"properties\":{\"state\":{\"const\":\"compare\"}}},\"then\":{\"required\":[\"code\"]},\"else\":{\"not\":{\"required\":[\"code\"]}}},{\"if\":{\"properties\":{\"state\":{\"const\":\"failed\"}}},\"then\":{\"required\":[\"reason\"]},\"else\":{\"not\":{\"required\":[\"reason\"]}}}]}",
         ["MemorySyncRelayStatus"] = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"connected\":{\"type\":\"boolean\"},\"authenticated\":{\"type\":\"boolean\"},\"negentropy\":{\"type\":\"boolean\"},\"degraded\":{\"type\":\"boolean\"},\"incomplete\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"url\",\"connected\",\"authenticated\",\"negentropy\",\"degraded\",\"incomplete\"],\"additionalProperties\":false}",
         ["MemorySyncRetryParams"] = "{\"type\":\"object\",\"properties\":{\"relay\":{\"type\":\"string\",\"minLength\":1}},\"additionalProperties\":false}",
         ["MemorySyncRetryResult"] = "{\"type\":\"object\",\"properties\":{\"relays\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"relays\"],\"additionalProperties\":false}",
@@ -943,6 +972,9 @@ internal static class DesktopContract
             NoExceptions),
         [Feature.Feature_memory_standing_intents] = new(Route.Route_library, "operator", "online", "unqualified", null,
             List(Method.Method_memory_intents_arm, Method.Method_memory_intents_cancel), List(), List("operator.write"),
+            NoExceptions),
+        [Feature.Feature_memory_sync_pairing] = new(Route.Route_library, "operator", "online", "unqualified", null,
+            List(Method.Method_memory_sync_connect_start, Method.Method_memory_sync_disconnect, Method.Method_memory_sync_pair_start, Method.Method_memory_sync_pair_accept, Method.Method_memory_sync_pair_confirm, Method.Method_memory_sync_devices_list), List(Event.Event_memory_sync_pairing), List("operator.admin"),
             NoExceptions),
         [Feature.Feature_memory_sync_retry] = new(Route.Route_library, "operator", "online", "unqualified", null,
             List(Method.Method_memory_sync_retry), List(), List("operator.admin"),

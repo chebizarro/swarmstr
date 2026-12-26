@@ -65,7 +65,7 @@ var buildVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)
 // WS-owned builtins and optional adapter names are added to the core registry.
 // Match the daemon's exclusion of Nostr-envelope-only RPCs from WebSocket.
 func desktopMethodCatalog() (map[string]protocol.MethodDescriptor, map[string]bool) {
-	names := methods.WithMemorySyncMethods(methods.WithMemoryEditorMethods(methods.SupportedMethods()))
+	names := methods.WithMemoryPairingMethods(methods.WithMemorySyncMethods(methods.WithMemoryEditorMethods(methods.SupportedMethods())))
 	names = append(names, ws.MethodEventsList, ws.MethodEventsSubscribe, ws.MethodEventsUnsubscribe)
 	extension := map[string]bool{}
 	for _, m := range (&whatsappweb.Plugin{}).GatewayMethods() {

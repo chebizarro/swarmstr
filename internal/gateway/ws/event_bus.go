@@ -39,6 +39,8 @@ const (
 	EventSessionsChanged = "sessions.changed"
 	// EventMemoryChanged asks an admitted subscriber to reread memory.
 	EventMemoryChanged = "memory.changed"
+	// EventMemorySyncPairing is a connection-local interactive ceremony.
+	EventMemorySyncPairing = "memory.sync.pairing"
 	// EventChannelsStatusChanged invalidates the channels.status projection.
 	EventChannelsStatusChanged = "channels.status.changed"
 	// EventSessionSharing reports session visibility and membership transitions.
@@ -194,6 +196,7 @@ var AllPushEvents = []string{
 	EventSessionPlacement,
 	EventSessionsChanged,
 	EventMemoryChanged,
+	EventMemorySyncPairing,
 	EventChannelsStatusChanged,
 	EventSessionSharing,
 	EventSessionSuggestion,

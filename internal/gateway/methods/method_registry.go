@@ -670,6 +670,19 @@ func WithMemorySyncMethods(names []string) []string {
 	return append(names, MethodMemorySyncStatus, MethodMemorySyncRetry)
 }
 
+// Memory pairing is WebSocket-only; it never enters signed or HTTP dispatch.
+func IsMemoryPairingMethod(name string) bool {
+	switch name {
+	case MethodMemorySyncConnectStart, MethodMemorySyncDisconnect, MethodMemorySyncPairStart, MethodMemorySyncPairAccept, MethodMemorySyncPairConfirm, MethodMemorySyncDevicesList:
+		return true
+	default:
+		return false
+	}
+}
+func WithMemoryPairingMethods(names []string) []string {
+	return append(names, MethodMemorySyncConnectStart, MethodMemorySyncDisconnect, MethodMemorySyncPairStart, MethodMemorySyncPairAccept, MethodMemorySyncPairConfirm, MethodMemorySyncDevicesList)
+}
+
 func SupportedMethods() []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0)

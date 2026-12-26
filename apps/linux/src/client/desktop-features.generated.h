@@ -120,6 +120,12 @@
 #define METIQ_DESKTOP_METHOD_memory_put "memory.put"
 #define METIQ_DESKTOP_METHOD_memory_search "memory.search"
 #define METIQ_DESKTOP_METHOD_memory_status "memory.status"
+#define METIQ_DESKTOP_METHOD_memory_sync_connect_start "memory.sync.connect.start"
+#define METIQ_DESKTOP_METHOD_memory_sync_devices_list "memory.sync.devices.list"
+#define METIQ_DESKTOP_METHOD_memory_sync_disconnect "memory.sync.disconnect"
+#define METIQ_DESKTOP_METHOD_memory_sync_pair_accept "memory.sync.pair.accept"
+#define METIQ_DESKTOP_METHOD_memory_sync_pair_confirm "memory.sync.pair.confirm"
+#define METIQ_DESKTOP_METHOD_memory_sync_pair_start "memory.sync.pair.start"
 #define METIQ_DESKTOP_METHOD_memory_sync_retry "memory.sync.retry"
 #define METIQ_DESKTOP_METHOD_memory_sync_status "memory.sync.status"
 #define METIQ_DESKTOP_METHOD_models_authLogout "models.authLogout"
@@ -246,6 +252,7 @@
 #define METIQ_DESKTOP_EVENT_mcp_app_viewCreated "mcp.app.viewCreated"
 #define METIQ_DESKTOP_EVENT_mcp_lifecycle "mcp.lifecycle"
 #define METIQ_DESKTOP_EVENT_memory_changed "memory.changed"
+#define METIQ_DESKTOP_EVENT_memory_sync_pairing "memory.sync.pairing"
 #define METIQ_DESKTOP_EVENT_node_pair_requested "node.pair.requested"
 #define METIQ_DESKTOP_EVENT_node_pair_resolved "node.pair.resolved"
 #define METIQ_DESKTOP_EVENT_node_presence "node.presence"
@@ -324,6 +331,7 @@
 #define METIQ_DESKTOP_FEATURE_memory_live_refresh "memory-live-refresh"
 #define METIQ_DESKTOP_FEATURE_memory_search "memory-search"
 #define METIQ_DESKTOP_FEATURE_memory_standing_intents "memory-standing-intents"
+#define METIQ_DESKTOP_FEATURE_memory_sync_pairing "memory-sync-pairing"
 #define METIQ_DESKTOP_FEATURE_memory_sync_retry "memory-sync-retry"
 #define METIQ_DESKTOP_FEATURE_memory_sync_status "memory-sync-status"
 #define METIQ_DESKTOP_FEATURE_memory_write "memory-write"
@@ -527,6 +535,12 @@ static const MetiqDesktopMethodRule metiq_desktop_methods[] = {
     { METIQ_DESKTOP_METHOD_memory_put, "core", "operator.admin", "MemoryPutParams", "MemoryPutCompatibleResult", true },
     { METIQ_DESKTOP_METHOD_memory_search, "core", "operator.read", NULL, NULL, false },
     { METIQ_DESKTOP_METHOD_memory_status, "core", "operator.read", NULL, NULL, false },
+    { METIQ_DESKTOP_METHOD_memory_sync_connect_start, "core", "operator.admin", "MemorySyncConnectStartParams", "MemorySyncConnectStartResult", false },
+    { METIQ_DESKTOP_METHOD_memory_sync_devices_list, "core", "operator.admin", "MemorySyncDevicesListParams", "MemorySyncDevicesListResult", false },
+    { METIQ_DESKTOP_METHOD_memory_sync_disconnect, "core", "operator.admin", "MemorySyncDisconnectParams", "MemorySyncDisconnectResult", false },
+    { METIQ_DESKTOP_METHOD_memory_sync_pair_accept, "core", "operator.admin", "MemorySyncPairAcceptParams", "MemorySyncPairAcceptResult", true },
+    { METIQ_DESKTOP_METHOD_memory_sync_pair_confirm, "core", "operator.admin", "MemorySyncPairConfirmParams", "MemorySyncPairConfirmResult", true },
+    { METIQ_DESKTOP_METHOD_memory_sync_pair_start, "core", "operator.admin", "MemorySyncPairStartParams", "MemorySyncPairStartResult", false },
     { METIQ_DESKTOP_METHOD_memory_sync_retry, "core", "operator.admin", "MemorySyncRetryParams", "MemorySyncRetryResult", false },
     { METIQ_DESKTOP_METHOD_memory_sync_status, "core", "operator.read", "MemorySyncStatusParams", "MemorySyncStatusResult", false },
     { METIQ_DESKTOP_METHOD_models_authLogout, "core", "operator.admin", NULL, NULL, false },
@@ -656,6 +670,7 @@ static const MetiqDesktopEventRule metiq_desktop_events[] = {
     { METIQ_DESKTOP_EVENT_mcp_app_viewCreated, "core", NULL },
     { METIQ_DESKTOP_EVENT_mcp_lifecycle, "core", NULL },
     { METIQ_DESKTOP_EVENT_memory_changed, "core", "MemoryChanged" },
+    { METIQ_DESKTOP_EVENT_memory_sync_pairing, "core", "MemorySyncPairing" },
     { METIQ_DESKTOP_EVENT_node_pair_requested, "core", NULL },
     { METIQ_DESKTOP_EVENT_node_pair_resolved, "core", NULL },
     { METIQ_DESKTOP_EVENT_node_presence, "core", NULL },
@@ -741,12 +756,26 @@ static const MetiqDesktopSchemaDef metiq_desktop_schema_defs[] = {
     { "MemoryLinkRemoveResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"revision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"removed\":{\"const\":true}},\"required\":[\"id\",\"revision\",\"removed\"]}" },
     { "MemoryListParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"scopes\":{\"type\":\"array\",\"items\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]}},\"types\":{\"type\":\"array\",\"items\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]}},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"order\":{\"enum\":[\"lineage\",\"recent\"]},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"cursor\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}}}" },
     { "MemoryListResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"records\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/MemoryRecordSummary\"}},\"nextCursor\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"truncated\":{\"type\":\"boolean\"}},\"required\":[\"records\"]}" },
+    { "MemoryPairingExplicitRelays", "{\"type\":\"array\",\"items\":{\"type\":\"string\",\"pattern\":\"^wss://[^/#?]+\"},\"minItems\":1,\"maxItems\":3,\"uniqueItems\":true}" },
     { "MemoryPutCompatibleResult", "{\"oneOf\":[{\"$ref\":\"#/$defs/MemoryPutResult\"},{\"$ref\":\"#/$defs/MemoryPutLegacyResult\"}]}" },
     { "MemoryPutLegacyResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"record\":{\"$ref\":\"#/$defs/MemoryRecordSummary\"},\"previousId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"record\"]}" },
     { "MemoryPutParams", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"text\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]},\"scope\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]},\"subject\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"confidence\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"pinned\":{\"type\":\"boolean\"},\"durable\":{\"type\":\"boolean\"}},\"required\":[\"text\"]}" },
     { "MemoryPutResult", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"record\":{\"$ref\":\"#/$defs/MemoryRecordDetail\"},\"previousId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"record\"]}" },
     { "MemoryRecordDetail", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"lineageId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]},\"scope\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]},\"subject\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"updatedAt\":{\"type\":\"string\",\"format\":\"date-time\"},\"reference\":{\"$ref\":\"#/$defs/MemoryEditorReference\"},\"confidence\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"pinned\":{\"type\":\"boolean\"},\"durable\":{\"type\":\"boolean\"},\"validFrom\":{\"type\":\"string\",\"format\":\"date-time\"},\"validUntil\":{\"type\":\"string\",\"format\":\"date-time\"},\"origin\":{\"type\":\"string\"},\"sourceKind\":{\"type\":\"string\"},\"tainted\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"lineageId\",\"type\",\"scope\",\"subject\",\"summary\",\"tags\",\"updatedAt\",\"reference\",\"confidence\",\"pinned\",\"durable\",\"origin\",\"sourceKind\",\"tainted\"]}" },
     { "MemoryRecordSummary", "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"lineageId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]},\"scope\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]},\"subject\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"updatedAt\":{\"type\":\"string\",\"format\":\"date-time\"},\"reference\":{\"$ref\":\"#/$defs/MemoryEditorReference\"}},\"required\":[\"id\",\"lineageId\",\"type\",\"scope\",\"subject\",\"summary\",\"tags\",\"updatedAt\",\"reference\"]}" },
+    { "MemorySyncConnectStartParams", "{\"type\":\"object\",\"properties\":{\"signerUri\":{\"type\":\"string\",\"pattern\":\"^bunker://\",\"maxLength\":8192},\"label\":{\"type\":\"string\",\"maxLength\":256},\"relays\":{\"$ref\":\"#/$defs/MemoryPairingExplicitRelays\"}},\"additionalProperties\":false,\"not\":{\"required\":[\"signerUri\",\"relays\"]}}" },
+    { "MemorySyncConnectStartResult", "{\"type\":\"object\",\"properties\":{\"connectId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"uri\":{\"type\":\"string\",\"pattern\":\"^nostrconnect://\"},\"relays\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"minItems\":1}},\"additionalProperties\":false,\"required\":[\"connectId\",\"relays\"]}" },
+    { "MemorySyncDevicesListParams", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}" },
+    { "MemorySyncDevicesListResult", "{\"type\":\"object\",\"properties\":{\"devices\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"label\":{\"type\":\"string\",\"maxLength\":256},\"pairedAt\":{\"type\":\"string\",\"format\":\"date-time\"}},\"additionalProperties\":false,\"required\":[\"id\",\"label\",\"pairedAt\"]}}},\"additionalProperties\":false,\"required\":[\"devices\"]}" },
+    { "MemorySyncDisconnectParams", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}" },
+    { "MemorySyncDisconnectResult", "{\"type\":\"object\",\"properties\":{\"state\":{\"enum\":[\"disconnected\",\"disconnected_logout_unconfirmed\"]}},\"additionalProperties\":false,\"required\":[\"state\"]}" },
+    { "MemorySyncPairAcceptParams", "{\"type\":\"object\",\"properties\":{\"uri\":{\"type\":\"string\",\"pattern\":\"^nostrpair://\",\"maxLength\":2048},\"label\":{\"type\":\"string\",\"maxLength\":256}},\"additionalProperties\":false,\"required\":[\"uri\"]}" },
+    { "MemorySyncPairAcceptResult", "{\"type\":\"object\",\"properties\":{\"pairingId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"relays\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"minItems\":1}},\"additionalProperties\":false,\"required\":[\"pairingId\",\"relays\"]}" },
+    { "MemorySyncPairConfirmParams", "{\"type\":\"object\",\"properties\":{\"pairingId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"matches\":{\"type\":\"boolean\"},\"passphrase\":{\"type\":\"string\",\"maxLength\":1024}},\"additionalProperties\":false,\"required\":[\"pairingId\",\"matches\",\"passphrase\"],\"allOf\":[{\"if\":{\"properties\":{\"matches\":{\"const\":true}}},\"then\":{\"properties\":{\"passphrase\":{\"minLength\":1}}}}]}" },
+    { "MemorySyncPairConfirmResult", "{\"type\":\"object\",\"properties\":{\"state\":{\"enum\":[\"transferring\",\"failed\",\"complete\"]}},\"additionalProperties\":false,\"required\":[\"state\"]}" },
+    { "MemorySyncPairStartParams", "{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\",\"maxLength\":256},\"relays\":{\"$ref\":\"#/$defs/MemoryPairingExplicitRelays\"}},\"additionalProperties\":false}" },
+    { "MemorySyncPairStartResult", "{\"type\":\"object\",\"properties\":{\"pairingId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"uri\":{\"type\":\"string\",\"pattern\":\"^nostrpair://\"},\"expiresAt\":{\"type\":\"string\",\"format\":\"date-time\"},\"relays\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"minItems\":1}},\"additionalProperties\":false,\"required\":[\"pairingId\",\"uri\",\"expiresAt\",\"relays\"]}" },
+    { "MemorySyncPairing", "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"kind\":{\"enum\":[\"connect\",\"pair\"]},\"state\":{\"enum\":[\"waiting\",\"authorize\",\"compare\",\"transferring\",\"complete\",\"failed\"]},\"relays\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"minItems\":1},\"code\":{\"type\":\"string\",\"pattern\":\"^[0-9]{6}$\"},\"authUrl\":{\"type\":\"string\",\"pattern\":\"^https?://\"},\"reason\":{\"type\":\"string\",\"minLength\":1},\"ignoredOffers\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":false,\"required\":[\"id\",\"kind\",\"state\",\"relays\"],\"allOf\":[{\"if\":{\"properties\":{\"state\":{\"const\":\"authorize\"}}},\"then\":{\"required\":[\"authUrl\"]},\"else\":{\"not\":{\"required\":[\"authUrl\"]}}},{\"if\":{\"properties\":{\"state\":{\"const\":\"compare\"}}},\"then\":{\"required\":[\"code\"]},\"else\":{\"not\":{\"required\":[\"code\"]}}},{\"if\":{\"properties\":{\"state\":{\"const\":\"failed\"}}},\"then\":{\"required\":[\"reason\"]},\"else\":{\"not\":{\"required\":[\"reason\"]}}}]}" },
     { "MemorySyncRelayStatus", "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"connected\":{\"type\":\"boolean\"},\"authenticated\":{\"type\":\"boolean\"},\"negentropy\":{\"type\":\"boolean\"},\"degraded\":{\"type\":\"boolean\"},\"incomplete\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"url\",\"connected\",\"authenticated\",\"negentropy\",\"degraded\",\"incomplete\"],\"additionalProperties\":false}" },
     { "MemorySyncRetryParams", "{\"type\":\"object\",\"properties\":{\"relay\":{\"type\":\"string\",\"minLength\":1}},\"additionalProperties\":false}" },
     { "MemorySyncRetryResult", "{\"type\":\"object\",\"properties\":{\"relays\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"relays\"],\"additionalProperties\":false}" },
@@ -1055,6 +1084,11 @@ static const MetiqDesktopFeatureRule metiq_desktop_features[] = {
       (const char *const[]){ METIQ_DESKTOP_METHOD_memory_intents_arm, METIQ_DESKTOP_METHOD_memory_intents_cancel, NULL },
       (const char *const[]){ NULL },
       (const char *const[]){ "operator.write", NULL },
+      NULL, NULL, NULL },
+    { METIQ_DESKTOP_FEATURE_memory_sync_pairing, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
+      (const char *const[]){ METIQ_DESKTOP_METHOD_memory_sync_connect_start, METIQ_DESKTOP_METHOD_memory_sync_disconnect, METIQ_DESKTOP_METHOD_memory_sync_pair_start, METIQ_DESKTOP_METHOD_memory_sync_pair_accept, METIQ_DESKTOP_METHOD_memory_sync_pair_confirm, METIQ_DESKTOP_METHOD_memory_sync_devices_list, NULL },
+      (const char *const[]){ METIQ_DESKTOP_EVENT_memory_sync_pairing, NULL },
+      (const char *const[]){ "operator.admin", NULL },
       NULL, NULL, NULL },
     { METIQ_DESKTOP_FEATURE_memory_sync_retry, METIQ_DESKTOP_ROUTE_library, "operator", "online", "unqualified", NULL,
       (const char *const[]){ METIQ_DESKTOP_METHOD_memory_sync_retry, NULL },

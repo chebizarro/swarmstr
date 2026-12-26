@@ -2377,6 +2377,10 @@
       ],
       "allOf": [
         {
+          "if": {"properties": {"event": {"const": "memory.sync.pairing"}}},
+          "then": {"required": ["payload"], "properties": {"payload": {"$ref": "#/$defs/MemorySyncPairing"}}}
+        },
+        {
           "if": {"properties": {"event": {"const": "memory.changed"}}},
           "then": {"required": ["payload"], "properties": {"payload": {"$ref": "#/$defs/MemoryChanged"}}}
         },
@@ -3463,6 +3467,20 @@
         }
       }
     },
+    "MemoryPairingExplicitRelays": {"type": "array", "items": {"type": "string", "pattern": "^wss://[^/#?]+"}, "minItems": 1, "maxItems": 3, "uniqueItems": true},
+    "MemorySyncConnectStartParams": {"type": "object", "properties": {"signerUri": {"type": "string", "pattern": "^bunker://", "maxLength": 8192}, "label": {"type": "string", "maxLength": 256}, "relays": {"$ref": "#/$defs/MemoryPairingExplicitRelays"}}, "additionalProperties": false, "not": {"required": ["signerUri", "relays"]}},
+    "MemorySyncDisconnectParams": {"type": "object", "properties": {}, "additionalProperties": false},
+    "MemorySyncPairStartParams": {"type": "object", "properties": {"label": {"type": "string", "maxLength": 256}, "relays": {"$ref": "#/$defs/MemoryPairingExplicitRelays"}}, "additionalProperties": false},
+    "MemorySyncPairAcceptParams": {"type": "object", "properties": {"uri": {"type": "string", "pattern": "^nostrpair://", "maxLength": 2048}, "label": {"type": "string", "maxLength": 256}}, "additionalProperties": false, "required": ["uri"]},
+    "MemorySyncPairConfirmParams": {"type": "object", "properties": {"pairingId": {"type": "string", "minLength": 1, "maxLength": 128}, "matches": {"type": "boolean"}, "passphrase": {"type": "string", "maxLength": 1024}}, "additionalProperties": false, "required": ["pairingId", "matches", "passphrase"], "allOf": [{"if": {"properties": {"matches": {"const": true}}}, "then": {"properties": {"passphrase": {"minLength": 1}}}}]},
+    "MemorySyncDevicesListParams": {"type": "object", "properties": {}, "additionalProperties": false},
+    "MemorySyncConnectStartResult": {"type": "object", "properties": {"connectId": {"type": "string", "minLength": 1, "maxLength": 128}, "uri": {"type": "string", "pattern": "^nostrconnect://"}, "relays": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}}, "additionalProperties": false, "required": ["connectId", "relays"]},
+    "MemorySyncDisconnectResult": {"type": "object", "properties": {"state": {"enum": ["disconnected", "disconnected_logout_unconfirmed"]}}, "additionalProperties": false, "required": ["state"]},
+    "MemorySyncPairStartResult": {"type": "object", "properties": {"pairingId": {"type": "string", "minLength": 1, "maxLength": 128}, "uri": {"type": "string", "pattern": "^nostrpair://"}, "expiresAt": {"type": "string", "format": "date-time"}, "relays": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}}, "additionalProperties": false, "required": ["pairingId", "uri", "expiresAt", "relays"]},
+    "MemorySyncPairAcceptResult": {"type": "object", "properties": {"pairingId": {"type": "string", "minLength": 1, "maxLength": 128}, "relays": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}}, "additionalProperties": false, "required": ["pairingId", "relays"]},
+    "MemorySyncPairConfirmResult": {"type": "object", "properties": {"state": {"enum": ["transferring", "failed", "complete"]}}, "additionalProperties": false, "required": ["state"]},
+    "MemorySyncDevicesListResult": {"type": "object", "properties": {"devices": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 128}, "label": {"type": "string", "maxLength": 256}, "pairedAt": {"type": "string", "format": "date-time"}}, "additionalProperties": false, "required": ["id", "label", "pairedAt"]}}}, "additionalProperties": false, "required": ["devices"]},
+    "MemorySyncPairing": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 128}, "kind": {"enum": ["connect", "pair"]}, "state": {"enum": ["waiting", "authorize", "compare", "transferring", "complete", "failed"]}, "relays": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}, "code": {"type": "string", "pattern": "^[0-9]{6}$"}, "authUrl": {"type": "string", "pattern": "^https?://"}, "reason": {"type": "string", "minLength": 1}, "ignoredOffers": {"type": "integer", "minimum": 0}}, "additionalProperties": false, "required": ["id", "kind", "state", "relays"], "allOf": [{"if": {"properties": {"state": {"const": "authorize"}}}, "then": {"required": ["authUrl"]}, "else": {"not": {"required": ["authUrl"]}}}, {"if": {"properties": {"state": {"const": "compare"}}}, "then": {"required": ["code"]}, "else": {"not": {"required": ["code"]}}}, {"if": {"properties": {"state": {"const": "failed"}}}, "then": {"required": ["reason"]}, "else": {"not": {"required": ["reason"]}}}]},
     "MemorySyncStatusParams": {"type": "object", "additionalProperties": false},
     "MemorySyncRetryParams": {
       "type": "object",
@@ -3573,6 +3591,30 @@
         {
           "if": {"properties": {"method": {"const": "memory.put"}}},
           "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryPutParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.connect.start"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncConnectStartParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.disconnect"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncDisconnectParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.pair.start"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncPairStartParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.pair.accept"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemorySyncPairAcceptParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.pair.confirm"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemorySyncPairConfirmParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.devices.list"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncDevicesListParams"}}}
         },
         {
           "if": {"properties": {"method": {"const": "memory.sync.status"}}},

@@ -1116,6 +1116,14 @@ For Qdrant vector search:
 
 ### Memory graph sync over a bunker signer
 
+For a generated device invitation, `extra.memory.graph_sync.pairing_relays`
+optionally names one to three distinct `wss://` relay URLs. An explicit request
+relay list overrides this setting; otherwise Metiq uses the first three memory
+replication relays. A pasted bunker or pairing URI uses its own relay list.
+NIP-AB uses these endpoints only for the ceremony. NIP-46 keeps its negotiated
+RPC endpoints in the protected named key holder, independent of replication.
+Do not put credentials or passphrases in these URLs or in the configuration.
+
 Enable `extra.memory.graph_sync.enabled` and set `extra.memory.graph_sync.relays`
 to memory relays if the agent's NIP-65 write relays are not suitable. Sync
 uses the daemon's existing signer by default, including a bootstrap
