@@ -116,3 +116,53 @@ func (r *WorkspaceIdentities) MapPortableWorkspace(ws workspace.ConfiguredMemory
 	state.Slots[ws.AgentID] = slot
 	return r.save(state)
 }
+
+// syncReceiveBindings snapshots trusted workspace bindings before locking
+// the graph authority. A changed or missing configured path stays unbound;
+// only the explicit workspace-mapped notification retries that dependency.
+type syncReceiveBindings struct {
+	binding    PartitionBinding
+	workspaces map[string]string
+}
+
+func (c *MemorySyncCodec) receiveBindings() (syncReceiveBindings, error) {
+	b := syncReceiveBindings{binding: PartitionBinding{OwnerPubKey: c.Space.Owner.Hex(), AgentID: c.LocalAgentID}}
+	r := c.Workspaces
+	if r == nil || len(c.ConfiguredWorkspaces) == 0 {
+		return b, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	state, err := r.load()
+	if err != nil {
+		return b, err
+	}
+	b.workspaces = map[string]string{}
+	for _, ws := range c.ConfiguredWorkspaces {
+		slot, ok := state.Slots[ws.AgentID]
+		if !ok {
+			continue
+		}
+		path, info, err := r.workspacePath(ws.Path)
+		if err != nil || !matchesWorkspace(slot.Path, path, info) {
+			continue
+		}
+		for _, id := range workspacePortableIDs(slot) {
+			b.workspaces[id] = slot.ID
+		}
+	}
+	return b, nil
+}
+func (b syncReceiveBindings) partition(part SyncPartition) (string, error) {
+	if !part.valid() {
+		return "", ErrSyncIneligible
+	}
+	local := b.binding
+	if part.Scope == MemoryRecordScopeProject {
+		local.WorkspaceID = b.workspaces[part.WorkspaceID]
+		if local.WorkspaceID == "" {
+			return "", ErrUnboundWorkspace
+		}
+	}
+	return local.Key(part.Scope)
+}

@@ -92,8 +92,8 @@ func rejectDuplicateGraphKeys(d *json.Decoder) error {
 }
 
 func (s *jsonGraphSnapshot) validate() error {
-	if len(s.SyncOperations)+len(s.SyncPending)+len(s.SyncEvents)+len(s.SyncOutcomes)+len(s.SyncDevices) != 0 {
-		return invalidGraph("unsupported JSON sync state")
+	if err := validateReplicaLedger(s); err != nil {
+		return err
 	}
 	if !validateSyncObjects(s.SyncObjects) {
 		return invalidGraph("invalid sync object mapping")

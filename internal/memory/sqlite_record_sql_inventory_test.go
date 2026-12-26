@@ -27,6 +27,11 @@ func TestSQLiteRecordMutationInventory(t *testing.T) {
 			`UPDATE memory_records SET superseded_by = ?, updated_at = ? WHERE id = ? AND COALESCE(superseded_by, '') = '' AND deleted_at IS NULL`,
 			`UPDATE memory_records SET superseded_by = '', updated_at = ? WHERE id = ?`,
 		},
+		// Replica apply updates only lifecycle and winning-version provenance;
+		// immutable record text still enters through the shared insert.
+		base + "graph_sync_sqlite.go": {
+			`UPDATE memory_records SET superseded_by=?,deleted_at=?,created_at=?,updated_at=?,source_nostr_event_id=? WHERE id=?`,
+		},
 		base + "compaction_v2.go": {
 			`UPDATE memory_records SET superseded_by=? WHERE id=? AND deleted_at IS NULL AND superseded_by=''`,
 			`UPDATE memory_records SET metadata = ?, updated_at = ? WHERE id = ?`,

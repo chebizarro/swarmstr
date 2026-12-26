@@ -197,6 +197,9 @@ func (e *jsonGraphExecutor) putLink(v PutGraphLink) error {
 	}); err != nil {
 		return err
 	}
+	if !exists && e.s.syncSuppressesLocalLink(l, r) {
+		return nil
+	}
 	key := linkKey(l)
 	if other, ok := e.s.linkKeys[key]; ok && other != l.LinkID {
 		return ErrGraphConflict

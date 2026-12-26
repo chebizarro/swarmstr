@@ -65,33 +65,32 @@ type scopedGraphDenial struct {
 }
 
 type jsonGraphSnapshot struct {
-	SchemaVersion     int                           `json:"schema_version"`
-	Generation        uint64                        `json:"generation"`
-	Records           map[string]MemoryRecord       `json:"records"`
-	Lineages          map[string]MemoryLineage      `json:"lineages"`
-	Links             map[string]MemoryLink         `json:"links"`
-	LinkRevisions     map[string]MemoryLinkRevision `json:"link_revisions"`
-	Evidence          []jsonGraphEvidence           `json:"evidence"`
-	Entities          map[string]MemoryEntity       `json:"entities"`
-	Mentions          map[string]MemoryMention      `json:"mentions"`
-	Assignments       map[string]MentionAssignment  `json:"assignments"`
-	Decisions         map[string]EntityDecision     `json:"decisions"`
-	ScopedDenials     []scopedGraphDenial           `json:"scoped_denials,omitempty"`
-	Denials           []jsonGraphDenial             `json:"denials"`
-	ForgottenSessions []string                      `json:"forgotten_sessions"`
-	ErasureEdges      []graphErasureEdge            `json:"erasure_edges,omitempty"`
-	Work              []GraphWork                   `json:"work"`
-	// Only sync object mappings are supported until replica apply lands.
-	SyncPublications      []syncPublication          `json:"sync_publications,omitempty"`
-	SyncObjects           []SyncObject               `json:"sync_objects"`
-	SyncOperations        []json.RawMessage          `json:"sync_operations"`
-	SyncPending           []json.RawMessage          `json:"sync_pending"`
-	SyncEvents            []json.RawMessage          `json:"sync_events"`
-	SyncOutcomes          []json.RawMessage          `json:"sync_outcomes"`
-	SyncDevices           []json.RawMessage          `json:"sync_devices"`
-	QuarantinedAssertions []jsonQuarantinedAssertion `json:"quarantined_assertions"`
-	LegacyConflicts       []JSONLegacyConflict       `json:"legacy_conflicts"`
-	Migration             GraphMigrationReport       `json:"migration"`
+	SchemaVersion         int                           `json:"schema_version"`
+	Generation            uint64                        `json:"generation"`
+	Records               map[string]MemoryRecord       `json:"records"`
+	Lineages              map[string]MemoryLineage      `json:"lineages"`
+	Links                 map[string]MemoryLink         `json:"links"`
+	LinkRevisions         map[string]MemoryLinkRevision `json:"link_revisions"`
+	Evidence              []jsonGraphEvidence           `json:"evidence"`
+	Entities              map[string]MemoryEntity       `json:"entities"`
+	Mentions              map[string]MemoryMention      `json:"mentions"`
+	Assignments           map[string]MentionAssignment  `json:"assignments"`
+	Decisions             map[string]EntityDecision     `json:"decisions"`
+	ScopedDenials         []scopedGraphDenial           `json:"scoped_denials,omitempty"`
+	Denials               []jsonGraphDenial             `json:"denials"`
+	ForgottenSessions     []string                      `json:"forgotten_sessions"`
+	ErasureEdges          []graphErasureEdge            `json:"erasure_edges,omitempty"`
+	Work                  []GraphWork                   `json:"work"`
+	SyncPublications      []syncPublication             `json:"sync_publications,omitempty"`
+	SyncObjects           []SyncObject                  `json:"sync_objects"`
+	SyncOperations        []syncStoredOperation         `json:"sync_operations"`
+	SyncPending           []syncPendingDependency       `json:"sync_pending"`
+	SyncEvents            []SyncStoredEvent             `json:"sync_events"`
+	SyncOutcomes          []SyncRelayOutcome            `json:"sync_outcomes"`
+	SyncDevices           []SyncDevice                  `json:"sync_devices"`
+	QuarantinedAssertions []jsonQuarantinedAssertion    `json:"quarantined_assertions"`
+	LegacyConflicts       []JSONLegacyConflict          `json:"legacy_conflicts"`
+	Migration             GraphMigrationReport          `json:"migration"`
 
 	// Derived from canonical collections, never serialized.
 	recall           jsonRecallIndex
@@ -113,8 +112,8 @@ func newJSONGraphSnapshot() *jsonGraphSnapshot {
 		Links: map[string]MemoryLink{}, LinkRevisions: map[string]MemoryLinkRevision{}, Evidence: []jsonGraphEvidence{},
 		Entities: map[string]MemoryEntity{}, Mentions: map[string]MemoryMention{}, Assignments: map[string]MentionAssignment{},
 		Decisions: map[string]EntityDecision{}, Denials: []jsonGraphDenial{}, ForgottenSessions: []string{}, Work: []GraphWork{},
-		SyncObjects: []SyncObject{}, SyncOperations: []json.RawMessage{}, SyncPending: []json.RawMessage{},
-		SyncEvents: []json.RawMessage{}, SyncOutcomes: []json.RawMessage{}, SyncDevices: []json.RawMessage{},
+		SyncObjects: []SyncObject{}, SyncOperations: []syncStoredOperation{}, SyncPending: []syncPendingDependency{},
+		SyncEvents: []SyncStoredEvent{}, SyncOutcomes: []SyncRelayOutcome{}, SyncDevices: []SyncDevice{},
 		QuarantinedAssertions: []jsonQuarantinedAssertion{}, LegacyConflicts: []JSONLegacyConflict{}, Migration: newGraphMigrationReport(),
 	}
 }
