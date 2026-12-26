@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -220,6 +221,13 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 			}
 		}
 	}
+	// Native memory writes are authorized by gateway admin scope plus
+	// handler admission. The legacy Nostr admin ACL is for relay calls.
+	if method == methods.MethodMemoryPut {
+		if _, connected := gatewayws.ConnectionIDFromContext(ctx); connected {
+			decision = policy.ControlDecision{Allowed: true, Authenticated: in.Authenticated}
+		}
+	}
 	if wsDesktopRead {
 		decision = policy.ControlDecision{Allowed: true, Authenticated: true}
 	}
@@ -336,7 +344,12 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 
 	switch method {
 	case methods.MethodSupportedMethods:
-		return nostruntime.ControlRPCResult{Result: supportedMethods(cfg)}, nil
+		names := supportedMethods(cfg)
+		if _, connected := gatewayws.ConnectionIDFromContext(ctx); connected {
+			names = memoryEditorGatewayMethods(names, memoryIndex)
+			sort.Strings(names)
+		}
+		return nostruntime.ControlRPCResult{Result: names}, nil
 	case methods.MethodDiagnosticsDoctor:
 		return h.handleDoctorRPC(ctx, in, cfg)
 	case methods.MethodDiagnosticsCapabilities:

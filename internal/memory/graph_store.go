@@ -79,6 +79,7 @@ type GraphActor struct {
 	ID, PartitionKey string
 	SessionID        string // Trusted source session for daemon producers, if any.
 	Admin            bool
+	ManualOperator   bool // Record edits carry this admitted operator's manual provenance.
 	Now              time.Time
 }
 

@@ -644,6 +644,12 @@ func IsSoulFactoryMethod(method string) bool {
 	return false
 }
 
+// WithMemoryEditorMethods extends the WebSocket catalog once the SQLite
+// authority has initialized. Parity/contract tooling uses the full catalog.
+func WithMemoryEditorMethods(names []string) []string {
+	return append(names, MethodMemoryList, MethodMemoryPut)
+}
+
 func SupportedMethods() []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0)

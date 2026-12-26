@@ -17,6 +17,7 @@ import (
 	"metiq/internal/gateway/methods"
 	gatewayws "metiq/internal/gateway/ws"
 	mediapkg "metiq/internal/media"
+	"metiq/internal/memory"
 	pluginmanager "metiq/internal/plugins/manager"
 	"metiq/internal/store/state"
 	"metiq/internal/workspace"
@@ -83,6 +84,13 @@ func supportedMethods(cfg state.ConfigDoc) []string {
 	}
 	sort.Strings(base)
 	return base
+}
+
+func memoryEditorGatewayMethods(names []string, store memory.Store) []string {
+	if memory.MemoryEditorAuthority(store) != nil {
+		return methods.WithMemoryEditorMethods(names)
+	}
+	return names
 }
 
 func gatewayWSMethods(cfg state.ConfigDoc) []string {

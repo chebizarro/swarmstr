@@ -23,7 +23,7 @@ must all be present, and server authorization always wins.
 | tasks | board-native-data | board.data.read |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75n1 |  |
 | tasks | board-native-grant | board.widget.grant |  | operator: operator.approvals | online | qualified | v0.1.0-alpha.11.w75n1 |  |
 | tasks | board-read | board.get | board.changed | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75 |  |
-| library | canvas-delete-refresh | canvas.get | canvas.deleted | operator: operator.read | online | planned | **blocked** |  |
+| library | canvas-delete-refresh | canvas.get | canvas.deleted | operator: operator.read | online | unqualified | **blocked** |  |
 | library | canvas-read | canvas.get, canvas.list | canvas.update | operator: operator.read | online | unqualified | **blocked** |  |
 | diagnostics | capability-report | diagnostics.capabilities, events.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | channels-control | channels.join, channels.leave, channels.logout, channels.start, channels.stop |  | operator: operator.admin | online | unqualified | **blocked** | W7.2: current-tree live daemon lifecycle not verified. |
@@ -53,11 +53,11 @@ must all be present, and server authorization always wins.
 | capabilities | mcp-edit | mcp.put, mcp.reconnect, mcp.remove, mcp.test | mcp.lifecycle | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: put, test, reconnect and remove against a loopback streamable HTTP MCP server. |
 | capabilities | mcp-oauth | mcp.auth.cancel, mcp.auth.clear, mcp.auth.refresh, mcp.auth.start, mcp.authStatus |  | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: daemon flow receipt, user cancellation, provider denial and callback completion against a fixture; local-daemon browser flows only. |
 | capabilities | mcp-read | mcp.authStatus, mcp.get, mcp.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: loopback MCP fixture inventory, details and authorization status. |
-| library | memory-browse | memory.list |  | operator | online | planned | **blocked** |  |
+| library | memory-browse | memory.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | library | memory-forget | memory.forget |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | library | memory-search | memory.get, memory.search, memory.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | library | memory-standing-intents | memory.intents.arm, memory.intents.cancel |  | operator: operator.write | online | unqualified | **blocked** |  |
-| library | memory-write | memory.put |  | operator | online | planned | **blocked** |  |
+| library | memory-write | memory.put |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | settings | model-actions | models.authLogout, models.probe |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
 | settings | model-catalog | models.authStatus, models.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | node-management | node.pair.approve, node.pair.list, node.pair.reject, node.pair.remove, node.rename | node.pair.requested, node.pair.resolved | operator: operator.pairing | online | qualified | v0.1.0-alpha.11 | W7.2: TestLiveGatewayClientConformance with METIQ_CONNECTIONS_PAIRING_LIVE=1 verifies live decisions on seeded pending nodes, rename, removal and rejected reconnect. Removal revokes the node credential; no standalone node token RPC. |

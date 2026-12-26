@@ -14,6 +14,281 @@
     }
   ],
   "$defs": {
+    "MemoryListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "user",
+              "project",
+              "local",
+              "session",
+              "agent",
+              "team"
+            ]
+          }
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "preference",
+              "decision",
+              "constraint",
+              "fact",
+              "episode",
+              "tool_lesson",
+              "summary",
+              "artifact_ref",
+              "feedback",
+              "reference"
+            ]
+          }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "MemoryPutParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "type": {
+          "enum": [
+            "preference",
+            "decision",
+            "constraint",
+            "fact",
+            "episode",
+            "tool_lesson",
+            "summary",
+            "artifact_ref",
+            "feedback",
+            "reference"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "user",
+            "project",
+            "local",
+            "session",
+            "agent",
+            "team"
+          ]
+        },
+        "subject": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "durable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "MemoryEditorReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "providerId": {
+          "const": "metiq"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "providerId",
+        "id",
+        "revision"
+      ]
+    },
+    "MemoryRecordSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "lineageId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "type": {
+          "enum": [
+            "preference",
+            "decision",
+            "constraint",
+            "fact",
+            "episode",
+            "tool_lesson",
+            "summary",
+            "artifact_ref",
+            "feedback",
+            "reference"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "user",
+            "project",
+            "local",
+            "session",
+            "agent",
+            "team"
+          ]
+        },
+        "subject": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reference": {
+          "$ref": "#/$defs/MemoryEditorReference"
+        }
+      },
+      "required": [
+        "id",
+        "lineageId",
+        "type",
+        "scope",
+        "subject",
+        "summary",
+        "tags",
+        "updatedAt",
+        "reference"
+      ]
+    },
+    "MemoryListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemoryRecordSummary"
+          }
+        },
+        "nextCursor": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "records"
+      ]
+    },
+    "MemoryPutResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "$ref": "#/$defs/MemoryRecordSummary"
+        },
+        "previousId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "record"
+      ]
+    },
+    "CanvasDeleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
     "SubagentsListParams": {
       "type": "object",
       "additionalProperties": false,
@@ -1907,6 +2182,10 @@
       ],
       "allOf": [
         {
+          "if": {"properties": {"event": {"const": "canvas.deleted"}}},
+          "then": {"required": ["payload"], "properties": {"payload": {"$ref": "#/$defs/CanvasDeleted"}}}
+        },
+        {
           "if": {
             "properties": {
               "event": {
@@ -3007,6 +3286,14 @@
       ],
       "additionalProperties": false,
       "allOf": [
+        {
+          "if": {"properties": {"method": {"const": "memory.list"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryListParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.put"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryPutParams"}}}
+        },
         {
           "if": {"properties": {"method": {"const": "config.desktopSetCredential"}}},
           "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/DesktopSetCredentialParams"}}}

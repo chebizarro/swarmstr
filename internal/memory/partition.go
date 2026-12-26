@@ -83,3 +83,14 @@ func encodePartitionKey(scope string, identifiers ...string) (string, error) {
 	}
 	return "mg1:" + string(encoded), nil
 }
+
+// RecordTeamID extracts only the team selector from a stored partition. The
+// caller must still resolve the team key through configured membership.
+func RecordTeamID(r MemoryRecord) string {
+	raw, ok := strings.CutPrefix(r.PartitionKey, "mg1:")
+	var parts []string
+	if !ok || json.Unmarshal([]byte(raw), &parts) != nil || len(parts) != 2 || parts[0] != MemoryRecordScopeTeam {
+		return ""
+	}
+	return parts[1]
+}
