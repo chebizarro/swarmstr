@@ -121,7 +121,7 @@ func extensionGatewayMethods(cfg state.ConfigDoc) []string {
 	seen := map[string]struct{}{}
 	push := func(v string) {
 		v = strings.TrimSpace(v)
-		if v == "" || methods.IsMeetingTranscriptMethod(v) || methods.IsMemoryEditorMethod(v) {
+		if v == "" || methods.IsMeetingTranscriptMethod(v) || methods.IsMemoryEditorMethod(v) || methods.IsMemorySyncMethod(v) {
 			return
 		}
 		if _, ok := seen[v]; ok {

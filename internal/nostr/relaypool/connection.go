@@ -477,7 +477,9 @@ func (c *connection) exchange(ctx context.Context, id nostr.ID, frame any) (nost
 		// Concurrent callers publishing the very same event share its single OK.
 		// Don't let the first caller cancel a write that another still needs.
 		writeCtx := c.ctx
-		if _, auth := frame.(nostr.AuthEnvelope); auth {
+		if _, auth := frame.(nostr.AuthEnvelope); auth || c.endpoint.pool.requiredSigner != nil {
+			// A dedicated authenticated worker must be able to cancel
+			// waiting for a new challenge before its publication writes.
 			writeCtx = ctx
 		}
 		write := c.writeApplication

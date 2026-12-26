@@ -13,6 +13,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"metiq/internal/gateway/methods"
+	"metiq/internal/gateway/protocol"
 	"metiq/internal/memory"
 	"metiq/internal/migrate"
 )
@@ -67,7 +69,8 @@ Commands:
   list             List recent memories
   backends         List available memory backends
   enrich retry     Retry an invalid enrichment (--version-id ID)
-  sync             Inspect/reset durable memory sync outbox
+  sync status      Report graph replication status from the daemon
+  sync retry       Retry transient graph replication failures (--relay optional)
 
 Examples:
   metiq memory search --q "project configuration"
@@ -79,7 +82,8 @@ Examples:
   metiq memory health --fix-safe --json
   metiq memory repair --supersession
   metiq memory eval --json
-  metiq memory sync --force-republish`)
+  metiq memory sync status
+  metiq memory sync retry`)
 	return nil
 }
 
@@ -794,6 +798,10 @@ func runMemoryBackends(args []string) error {
 // ─── memory sync ──────────────────────────────────────────────────────────────
 
 func runMemorySync(args []string) error {
+	if len(args) != 0 && (args[0] == "status" || args[0] == "retry") {
+		return runMemoryGraphSync(args[0], args[1:])
+	}
+	// Keep the explicitly requested legacy outbox command separate from graph sync.
 	fs := flag.NewFlagSet("memory sync", flag.ContinueOnError)
 	var backendPath string
 	var forceRepublish bool
@@ -914,4 +922,60 @@ func formatBytes(bytes int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
+}
+
+func runMemoryGraphSync(action string, args []string) error {
+	fs := flag.NewFlagSet("memory sync "+action, flag.ContinueOnError)
+	endpoint := fs.String("url", "", "gateway WebSocket URL")
+	token := fs.String("token", "", "gateway token")
+	bootstrap := fs.String("bootstrap", "", "bootstrap config path")
+	jsonOut := fs.Bool("json", jsonFlagDefault(), "output JSON")
+	req := methods.MemorySyncRetryRequest{}
+	method, scope := methods.MethodMemorySyncStatus, protocol.MethodScopeOperatorRead
+	if action == "retry" {
+		fs.StringVar(&req.Relay, "relay", "", "retry one configured memory relay")
+		method, scope = methods.MethodMemorySyncRetry, protocol.MethodScopeOperatorAdmin
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected memory sync %s arguments", action)
+	}
+	url, cred, err := resolveGatewayWSURL(*endpoint, *token, *bootstrap)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result, err := gatewayWSCall(ctx, url, cred, method, req, scope)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		fmt.Println(string(result))
+		return nil
+	}
+	if action == "retry" {
+		var out struct {
+			Relays int `json:"relays"`
+		}
+		if err := json.Unmarshal(result, &out); err != nil {
+			return err
+		}
+		fmt.Printf("Requested transient retry for %d memory relay(s).\n", out.Relays)
+		return nil
+	}
+	var s methods.MemorySyncStatus
+	if err := json.Unmarshal(result, &s); err != nil {
+		return err
+	}
+	fmt.Printf("Memory sync enabled=%t holder=%s held=%d staged=%d sealed=%d unpublished=%d incomplete=%t\n", s.Enabled, s.KeyHolder, s.Held, s.Staged, s.Sealed, s.Unpublished, s.Incomplete)
+	if s.Reason != "" {
+		fmt.Println(s.Reason)
+	}
+	for _, r := range s.Relays {
+		fmt.Printf("%s connected=%t authenticated=%t negentropy=%t degraded=%t incomplete=%t %s\n", r.URL, r.Connected, r.Authenticated, r.Negentropy, r.Degraded, r.Incomplete, r.Reason)
+	}
+	return nil
 }

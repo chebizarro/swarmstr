@@ -66,6 +66,7 @@ import (
 	"metiq/internal/nostr/dvm"
 	"metiq/internal/nostr/nip38"
 	"metiq/internal/nostr/nip51"
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/refresolve"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/nostr/secure"
@@ -7343,10 +7344,23 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	controlServices.relay.controlBus = controlBus
 	defer controlBus.Close()
 
+	var memorySyncOwner nostr.PubKey
+	if residents := userProfileLedger.List(); len(residents) == 1 {
+		memorySyncOwner, _ = nostrhex.PubKey(residents[0].ID)
+	}
+	memorySync := startDaemonMemorySync(ctx, memoryIndex, cfg, pk, memorySyncOwner, configState, memoryWorkspaceIDs)
+	defer memorySync.close()
+	memorySync.mu.RLock()
+	memorySyncAdvertised := memorySync.worker != nil
+	memorySync.mu.RUnlock()
+
 	var wsRuntime *gatewayws.Runtime
 	wsPath := strings.TrimSpace(gatewayWSPath)
 	if gatewayWSAddr != "" {
 		wsMethods := memoryEditorGatewayMethods(gatewayWSMethods(configState.Get()), memoryIndex)
+		if memorySyncAdvertised {
+			wsMethods = methods.WithMemorySyncMethods(wsMethods)
+		}
 		memoryHistory := memory.MemoryEditorAuthority(memoryIndex) != nil
 		_, memoryReady := memory.MemoryAuthorityReadiness(memoryIndex)
 		memoryEvents := newControlRPCHandler(controlRPCDeps{
@@ -7440,10 +7454,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				boardpkg.HTTPPathPrefix: boardpkg.NewFrameHandler(controlBoardStore),
 				editoracp.OperatorPath:  editorACPHandler(ctx, gatewayWSToken, configState, docsRepo, controlToolRegistry, memoryIndex),
 			},
-			HandleRequest: nativeNodeGateway(nodeInvocations, configState, meetingTranscriptGateway(meetingArchive, gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
+			HandleRequest: nativeNodeGateway(nodeInvocations, configState, memorySyncGateway(memorySync, memorySyncAdvertised, meetingTranscriptGateway(meetingArchive, gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
 				ctx = context.WithValue(ctx, memoryRecentCacheKey{}, memoryRecent)
 				return handleControlRPCRequest(ctx, in, bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)
-			}))),
+			})))),
 		})
 		if err != nil {
 			failureCode = "gateway_unavailable"

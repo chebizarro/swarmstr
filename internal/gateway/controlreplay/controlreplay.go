@@ -27,6 +27,9 @@ func MethodPolicy(method string) Policy {
 	case "memory.get", "memory.list", "memory.put", "memory.graph.get", "memory.link.put", "memory.link.remove", "memory.entity.resolve", "memory.enrichment.retry":
 		// Private projections and expected-head edits always recheck access.
 		return None
+	case "memory.sync.status", "memory.sync.retry":
+		// Live WebSocket worker state; evaluate admission and transient work anew.
+		return None
 	case "board.get", "board.data.read":
 		// Ticket-bearing responses and ticket-scoped results must stay out of replay storage.
 		return None

@@ -35,6 +35,7 @@ func (e *JSONGraphDurabilityError) Unwrap() error { return e.Err }
 // committed before a new immutable view becomes visible to readers.
 type JSONGraph struct {
 	graphCommits       graphCommitSink
+	syncPublisher      *syncPublishing // guarded by writer
 	path               string
 	writer             graphWriterLock // serializes commits and Close; readers never take it
 	lock               *os.File
@@ -137,6 +138,8 @@ func (s *jsonGraphSnapshot) copy() *jsonGraphSnapshot {
 	d.Work = slices.Clone(s.Work)
 	d.SyncObjects = slices.Clone(s.SyncObjects)
 	d.SyncPublications = slices.Clone(s.SyncPublications)
+	d.SyncEvents = slices.Clone(s.SyncEvents)
+	d.SyncOperations = slices.Clone(s.SyncOperations)
 	d.QuarantinedAssertions = slices.Clone(s.QuarantinedAssertions)
 	d.denials = maps.Clone(s.denials)
 	d.scopedDenied = maps.Clone(s.scopedDenied)
@@ -346,13 +349,26 @@ func (g *JSONGraph) ApplyGraphMutation(ctx context.Context, m GraphMutation, act
 		if s.Generation == math.MaxUint64 {
 			return GraphReceipt{}, errors.New("JSON graph generation exhausted")
 		}
+		var published bool
+		if g.syncPublisher != nil {
+			published, err = g.syncPublisher.produce(ctx, e.s, e.receipt, e.actor)
+			if err != nil {
+				return GraphReceipt{}, err
+			}
+		}
 		e.s.Generation++
 		if err := g.commit(ctx, e.s, e.receipt); err != nil {
 			var uncertain *JSONGraphDurabilityError
 			if errors.As(err, &uncertain) {
+				if published {
+					g.writer.afterCommit(g.syncPublisher.wake)
+				}
 				return e.receipt, err
 			}
 			return GraphReceipt{}, err
+		}
+		if published {
+			g.writer.afterCommit(g.syncPublisher.wake)
 		}
 	}
 	return e.receipt, nil

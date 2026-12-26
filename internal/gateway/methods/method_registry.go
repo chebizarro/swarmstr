@@ -660,6 +660,16 @@ func WithMemoryEditorMethods(names []string) []string {
 	return append(names, MethodMemoryList, MethodMemoryPut, MethodMemoryGraphGet, MethodMemoryLinkPut, MethodMemoryLinkRemove, MethodMemoryEntityResolve, MethodMemoryEnrichmentRetry)
 }
 
+// IsMemorySyncMethod identifies WebSocket methods reserved for an initialized
+// local replication worker, not the signed Nostr or HTTP dispatch groups.
+func IsMemorySyncMethod(name string) bool {
+	return name == MethodMemorySyncStatus || name == MethodMemorySyncRetry
+}
+
+func WithMemorySyncMethods(names []string) []string {
+	return append(names, MethodMemorySyncStatus, MethodMemorySyncRetry)
+}
+
 func SupportedMethods() []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0)

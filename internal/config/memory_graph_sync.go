@@ -71,9 +71,15 @@ func (c MemoryGraphSyncConfig) Resolve(agentWriteRelays []string) (MemoryGraphRe
 	for _, relay := range relays {
 		u, err := url.Parse(relay)
 		if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.Contains(relay, "#") || (u.Scheme != "wss" && u.Scheme != "ws") {
+			if c.Relays == nil {
+				continue
+			}
 			return h, errors.New("memory.graph_sync: invalid relay URL")
 		}
 		if u.Scheme == "ws" && !strings.EqualFold(u.Hostname(), "localhost") && !net.ParseIP(u.Hostname()).IsLoopback() {
+			if c.Relays == nil {
+				continue
+			}
 			return h, errors.New("memory.graph_sync: ws relay must be loopback")
 		}
 		if !seen[relay] {

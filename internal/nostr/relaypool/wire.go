@@ -188,6 +188,10 @@ type AuthenticatedRelay struct{ c *connection }
 func (r *AuthenticatedRelay) URL() string           { return r.c.endpoint.url }
 func (r *AuthenticatedRelay) Done() <-chan struct{} { return r.c.done }
 
+// Reconnect retires this generation. The endpoint applies its normal backoff
+// before opening and authenticating a replacement.
+func (r *AuthenticatedRelay) Reconnect() { r.c.cancel() }
+
 // Publish returns the EVENT's OK, retrying only once after an auth-required OK.
 // Other rejections are left to the caller's relay policy.
 func (r *AuthenticatedRelay) Publish(ctx context.Context, evt nostr.Event) (nostr.OKEnvelope, error) {

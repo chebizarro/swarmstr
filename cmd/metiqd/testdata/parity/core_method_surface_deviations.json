@@ -72,6 +72,8 @@
     "memory.link.remove",
     "memory.list",
     "memory.put",
+    "memory.sync.retry",
+    "memory.sync.status",
     "node.canvas.capability.refresh",
     "node.pair.request",
     "node.pair.verify",
