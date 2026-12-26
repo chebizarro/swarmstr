@@ -705,17 +705,37 @@ func RunDreamingCycleWithDiary(ctx context.Context, manager *PromotionManager, d
 		}
 		entries = make([]DreamDiaryEntry, 0, len(res.Phases))
 		for _, phase := range res.Phases {
-			if phase.Candidates == 0 && phase.Promoted == 0 {
+			base := DreamDiaryEntry{
+				CreatedAt: now, Date: opts.Date, Phase: phase.Phase, Scope: opts.Scope,
+				Synthetic:  opts.Synthetic,
+				DurationMS: (phase.EndedUnix - phase.StartedUnix) * 1000,
+			}
+			// Synthetic entries have a single (scope, date, phase) slot.
+			// Preserve that dedupe key without combining partition content.
+			if opts.Synthetic && len(phase.partitions) > 1 {
+				base.CandidatesConsidered = phase.Candidates
+				base.Counts = map[string]int{"considered": phase.Candidates, "promoted": phase.Promoted, "batches": len(phase.Batches)}
+				base.Narrative = phase.Narrative
+				entries = append(entries, normalizeDreamDiaryEntry(base))
 				continue
 			}
-			entries = append(entries, normalizeDreamDiaryEntry(DreamDiaryEntry{
-				CreatedAt: now, Date: opts.Date, Phase: phase.Phase, Scope: opts.Scope,
-				CandidatesConsidered: phase.Candidates, CandidateIDs: phase.CandidateIDs,
-				PromotedRecordIDs: phase.PromotedIDs,
-				Counts:            map[string]int{"considered": phase.Candidates, "promoted": phase.Promoted},
-				Narrative:         phase.Narrative, Synthetic: opts.Synthetic,
-				DurationMS: (phase.EndedUnix - phase.StartedUnix) * 1000,
-			}))
+			for _, partition := range phase.partitions {
+				entry := base
+				if len(phase.partitions) > 1 {
+					// Live partition entries share the run timestamp, scope and
+					// phase. Distinguish their IDs before staging for replay.
+					entry.ID = StableMemoryRecordID("dream_diary_partition", opts.Scope, string(phase.Phase),
+						fmt.Sprintf("%d", now.UnixNano()), partition.key)
+				}
+				entry.CandidatesConsidered = len(partition.candidates)
+				for _, candidate := range partition.candidates {
+					entry.CandidateIDs = append(entry.CandidateIDs, candidate.Memory.MemoryID)
+				}
+				entry.PromotedRecordIDs = partition.promotedIDs
+				entry.Counts = map[string]int{"batches": partition.batches}
+				entry.Narrative = partition.narrative
+				entries = append(entries, normalizeDreamDiaryEntry(entry))
+			}
 		}
 		if journaled {
 			if err := journal.stageDreamDiaryRun(ctx, runID, entries); err != nil {
