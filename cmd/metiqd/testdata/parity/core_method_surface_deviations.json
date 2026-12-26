@@ -65,6 +65,8 @@
     "memory.forget",
     "memory.intents.arm",
     "memory.intents.cancel",
+    "memory.list",
+    "memory.put",
     "node.canvas.capability.refresh",
     "node.pair.request",
     "node.pair.verify",

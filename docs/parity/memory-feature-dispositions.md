@@ -10,6 +10,14 @@ Reference: OpenClaw `6462ce248`, the same pin as the [behavioral gap matrix](beh
 | Standing intents and short-term promotion (`standing-intents-model.ts`, `short-term-promotion-memory-write.ts`) | `implemented` — conversation-scoped standing intents; native promotion retained | An identified write-scoped operator can arm/cancel a reminder for their authenticated Nostr DM conversation. Only a matching inbound DM from that sender, in that conversation and agent, can claim it. The default is 90 days, 24-hour cooldown and three fires, with at most three reminders per turn. Claims durably commit before the reminder is included as untrusted context; this is not tool execution or a delivery guarantee after a process crash. Existing promotion is independent. See [`TestStandingIntentScopeAndAtomicClaim`](../../internal/memory/session_forget_test.go). |
 | Context-engine compaction watchdog and compacted-turn replay (`compaction-safety-timeout.ts`, `compaction-replay.ts`, `compaction-recovery-lifecycle-error.ts`) | `accepted-deviation` | 1.7 uses [admission and revision-fenced checkpoints](../../cmd/metiqd/session_memory_compact_integration.go) and [bounded overflow recovery](../../internal/context/compaction_planner.go), not the upstream watchdog or provider-state replay contract. |
 
+## Native desktop gateway extensions (W9.5)
+
+- `memory.list` is a read-scoped, private projection of current SQLite lineage heads, in lineage ID order. Cursors expire and are bound to the gateway connection, caller and filters.
+- `memory.put` is an admin WebSocket mutation with manual operator provenance, an expected current version on edit and no cached replay response. Content edits create a successor; changing only the pin updates the lineage. New owner-attributed records require a trusted resident binding.
+- `canvas.deleted` sends only `{id}` on successful deletion, with the same gateway admission as `canvas.get`.
+
+These are Metiq-specific parity deviations. Neither memory method is advertised without the initialized SQLite memory authority. Recent ordering, history and record detail are deferred to the memory graph work.
+
 ## Operator contract
 
 ```text

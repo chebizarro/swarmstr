@@ -4,11 +4,9 @@
   "priorBaseline": "v0.1.0-alpha.11",
   "plannedMethods": [
     "chat.submit",
-    "chat.submitStatus",
-    "memory.list",
-    "memory.put"
+    "chat.submitStatus"
   ],
-  "plannedEvents": ["canvas.deleted"],
+  "plannedEvents": [],
   "resultDefs": {
     "chat.abort": "ChatAbortResult",
     "chat.history": "HistoryResult",
@@ -19,6 +17,8 @@
     "config.desktopPatch": "DesktopConfigPatchResult",
     "config.desktopSchema": "DesktopConfigSchemaResult",
     "config.desktopSetCredential": "DesktopConfigPatchResult",
+    "memory.list": "MemoryListResult",
+    "memory.put": "MemoryPutResult",
     "plans.get": "PlansGetResult",
     "tasks.update": "TasksUpdateResult",
     "subagents.list": "SubagentsListResult",
@@ -51,14 +51,14 @@
   "features": [
     {"id":"board-frame","route":"tasks","methods":["board.action","board.data.read","board.event","board.prompt.authorize"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
     {"id":"canvas-read","route":"library","methods":["canvas.get","canvas.list"],"events":["canvas.update"],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
-    {"id":"canvas-delete-refresh","route":"library","methods":["canvas.get"],"events":["canvas.deleted"],"grantPredicate":"operator","offlineMode":"online","status":"planned","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"canvas-delete-refresh","route":"library","methods":["canvas.get"],"events":["canvas.deleted"],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
     {"id":"mcp-app-read","route":"capabilities","methods":["mcp.app.view","mcp.app.listTools","mcp.app.listResources","mcp.app.listResourceTemplates","mcp.app.readResource"],"events":["mcp.app.viewCreated"],"grantPredicate":"operator","offlineMode":"online","status":"qualified","minimumDaemonBuild":"v0.1.0-alpha.11.w98","platformExceptions":{},"note":"W9.8 descriptor discovery and reads verified on a standalone daemon; isolated HTML with no granted network origins. See platform WEB-COMPONENT-REVIEW.md."},
     {"id":"mcp-app-interactive","route":"capabilities","methods":["mcp.app.callTool","mcp.app.updateModelContext"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"qualified","minimumDaemonBuild":"v0.1.0-alpha.11.w98","platformExceptions":{},"note":"W9.8 verified daemon read-only denial and approval inbox round trip. Call tool requires one-shot approval."},
     {"id":"memory-search","route":"library","methods":["memory.get","memory.search","memory.status"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
     {"id":"memory-standing-intents","route":"library","methods":["memory.intents.arm","memory.intents.cancel"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
     {"id":"memory-forget","route":"library","methods":["memory.forget"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
-    {"id":"memory-browse","route":"library","methods":["memory.list"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"planned","minimumDaemonBuild":null,"platformExceptions":{}},
-    {"id":"memory-write","route":"library","methods":["memory.put"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"planned","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"memory-browse","route":"library","methods":["memory.list"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
+    {"id":"memory-write","route":"library","methods":["memory.put"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
     {"id":"session-files","route":"workspace","methods":["sessions.files.list","sessions.files.get","sessions.files.preview","sessions.files.preview.release"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},
     {"id":"session-touched-files","route":"chat","methods":["sessions.files.list","sessions.files.get"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"qualified","minimumDaemonBuild":"v0.1.0-alpha.11.w99.10","platformExceptions":{}},
     {"id":"session-files-reveal","route":"workspace","methods":["sessions.files.reveal"],"events":[],"grantPredicate":"operator","offlineMode":"online","status":"unqualified","minimumDaemonBuild":null,"platformExceptions":{}},

@@ -550,6 +550,9 @@ func (h controlRPCHandler) handleNodeRPC(ctx context.Context, in nostruntime.Con
 			return nostruntime.ControlRPCResult{}, true, fmt.Errorf("invalid params: %w", err)
 		}
 		removed := h.deps.canvasHost.DeleteCanvas(req.ID)
+		if removed {
+			emitControlWSEvent(gatewayws.EventCanvasDeleted, gatewayws.CanvasDeletedPayload{ID: req.ID})
+		}
 		return nostruntime.ControlRPCResult{Result: map[string]any{"ok": true, "removed": removed, "canvas_id": req.ID}}, true, nil
 	default:
 		return nostruntime.ControlRPCResult{}, false, nil

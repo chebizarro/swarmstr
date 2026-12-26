@@ -52,6 +52,10 @@ func normalizeNewGraphRecord(r MemoryRecord, actor GraphActor) (MemoryRecord, er
 	if err != nil {
 		return MemoryRecord{}, invalidGraph(err.Error())
 	}
+	if actor.ManualOperator && actor.Admin {
+		normalized.Confidence = r.Confidence // Zero is an explicit operator value.
+		normalized.Source.Kind, normalized.Source.Ref = MemorySourceKindManual, actor.ID
+	}
 	normalized.CreatedAt, normalized.UpdatedAt, normalized.ValidFrom = created, updated, valid
 	return normalized, nil
 }
@@ -243,6 +247,22 @@ func (e *sqliteGraphExecutor) reviseRecord(id string, patch map[string]any) (Mem
 	}
 	next := old
 	applyRecordPatch(&next, patch)
+	manual := e.actor.ManualOperator && e.actor.Admin
+	oldDurable := hasDurableMetadata(old)
+	newDurable := oldDurable
+	if manual {
+		if d, ok := patch["durable"].(bool); ok && d != oldDurable {
+			newDurable = d
+			next.Metadata = cloneMetadata(old.Metadata)
+			if next.Metadata == nil {
+				next.Metadata = make(map[string]any)
+			}
+			next.Metadata["durable"] = d
+		}
+		if strings.TrimSpace(next.Text) != old.Text {
+			next.Summary = ""
+		}
+	}
 	pinned := next.Pinned
 	next.Pinned = old.Pinned
 	if next, err = NormalizeMemoryRecord(next); err != nil {
@@ -253,8 +273,13 @@ func (e *sqliteGraphExecutor) reviseRecord(id string, patch map[string]any) (Mem
 		next.Confidence = *explicitConfidence
 	}
 	// Only revision content participates in the normalized no-op check.
-	versioned := next.Text != old.Text || next.Summary != old.Summary || next.Type != old.Type || next.Subject != old.Subject || next.Confidence != old.Confidence || recordJSON(next.Tags) != recordJSON(old.Tags)
+	versioned := next.Text != old.Text || next.Summary != old.Summary || next.Type != old.Type || next.Subject != old.Subject || next.Confidence != old.Confidence || recordJSON(next.Tags) != recordJSON(old.Tags) || newDurable != oldDurable
 	if versioned {
+		if manual {
+			// Keep trusted session attribution and taint; only the new version's
+			// author/source class changes. The predecessor retains its provenance.
+			next.Source.Kind, next.Source.Ref = MemorySourceKindManual, e.actor.ID
+		}
 		next.ID = NewMemoryRecordID()
 		next.CreatedAt = e.actor.Now.UTC().Truncate(time.Second)
 		next.UpdatedAt = next.CreatedAt

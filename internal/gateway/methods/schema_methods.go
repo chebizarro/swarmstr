@@ -27,6 +27,8 @@ const (
 	MethodUsageStatus            = "usage.status"
 	MethodUsageCost              = "usage.cost"
 	MethodMemorySearch           = "memory.search"
+	MethodMemoryList             = "memory.list"
+	MethodMemoryPut              = "memory.put"
 	MethodMemoryGet              = "memory.get"
 	MethodMemoryStatus           = "memory.status"
 	MethodMemoryForget           = "memory.forget"

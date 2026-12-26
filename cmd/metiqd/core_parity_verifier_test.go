@@ -117,7 +117,7 @@ func TestCoreParityVerifier_MethodSurface(t *testing.T) {
 	}
 
 	supported := map[string]struct{}{}
-	for _, method := range methods.WithMeetingTranscriptMethods(supportedMethods(state.ConfigDoc{})) {
+	for _, method := range methods.WithMemoryEditorMethods(methods.WithMeetingTranscriptMethods(supportedMethods(state.ConfigDoc{}))) {
 		supported[method] = struct{}{}
 	}
 

@@ -134,15 +134,18 @@ func isDurableMemory(rec MemoryRecord) bool {
 	if rec.Pinned || rec.Source.Kind == MemorySourceKindFile || strings.TrimSpace(rec.Source.FilePath) != "" {
 		return true
 	}
-	if rec.Metadata != nil {
-		if v, ok := rec.Metadata["durable"].(bool); ok {
-			return v
-		}
-		if s, ok := rec.Metadata["durable"].(string); ok {
-			return strings.EqualFold(strings.TrimSpace(s), "true")
-		}
+	return hasDurableMetadata(rec)
+}
+
+func hasDurableMetadata(rec MemoryRecord) bool {
+	switch v := rec.Metadata["durable"].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "true")
+	default:
+		return false
 	}
-	return false
 }
 
 func recencyScore(updatedAt time.Time, now time.Time) float64 {

@@ -56,6 +56,11 @@ func (r *WorkspaceIdentities) Resolve(ws workspace.ConfiguredMemoryWorkspace) (s
 	return r.resolve(ws, true)
 }
 
+// Lookup resolves an existing configured workspace binding without minting one.
+func (r *WorkspaceIdentities) Lookup(ws workspace.ConfiguredMemoryWorkspace) (string, error) {
+	return r.resolve(ws, false)
+}
+
 func (r *WorkspaceIdentities) resolve(ws workspace.ConfiguredMemoryWorkspace, mint bool) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

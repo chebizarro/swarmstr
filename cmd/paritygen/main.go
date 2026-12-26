@@ -323,7 +323,7 @@ func buildGatewaySnapshot(descriptors []descriptor, source sourceMetadata, captu
 		}
 	}
 
-	supported := stringSet(methods.WithMeetingTranscriptMethods(methods.SupportedMethods()))
+	supported := stringSet(methods.WithMemoryEditorMethods(methods.WithMeetingTranscriptMethods(methods.SupportedMethods())))
 	defined := make(map[string]bool, len(descriptors))
 	for _, descriptor := range descriptors {
 		defined[descriptor.Name] = true

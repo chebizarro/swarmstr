@@ -376,7 +376,7 @@ func (r *Runtime) EmitToConnection(connID, event string, payload any) bool {
 	r.mu.RLock()
 	c := r.clients[connID]
 	r.mu.RUnlock()
-	if c == nil || !r.rolePolicyCurrent(c) {
+	if c == nil || !r.rolePolicyCurrent(c) || !r.canvasEventAllowed(c, event) {
 		return false
 	}
 	if r.opts.EventAuthorizer != nil && !r.opts.EventAuthorizer(c.principal, event, payload) {
@@ -416,6 +416,11 @@ func (r *Runtime) IsConnectionActive(connID string) bool {
 	return ok
 }
 
+func (r *Runtime) canvasEventAllowed(c *client, event string) bool {
+	return event != EventCanvasDeleted || (r.isMethodAllowed(methods.MethodCanvasGet) &&
+		r.admitMethod(c, c.principal, methods.MethodCanvasGet) == nil)
+}
+
 func (r *Runtime) broadcastImmediate(event string, payload any) {
 	if event == EventNodeInvokeRequest || event == EventNodeInvokeCancel {
 		return
@@ -429,7 +434,7 @@ func (r *Runtime) broadcastImmediate(event string, payload any) {
 
 	emit := func(name string, emitPayload any) {
 		for _, c := range clients {
-			if !c.isSubscribed(name) || !r.rolePolicyCurrent(c) {
+			if !c.isSubscribed(name) || !r.rolePolicyCurrent(c) || !r.canvasEventAllowed(c, name) {
 				continue
 			}
 			if (name == EventPluginApprovalRequested || name == EventPluginApprovalResolved) &&
@@ -1122,6 +1127,14 @@ type ControlPrincipal struct {
 	ScopesEnforced           bool
 	DeviceCredentialID       string `json:"-"`
 	SharedTokenAuthenticated bool   `json:"-"`
+}
+
+// PayloadLimitFromContext reports the request's runtime frame budget.
+func PayloadLimitFromContext(ctx context.Context) int {
+	if r, _ := ctx.Value(nodeRuntimeKey{}).(*Runtime); r != nil {
+		return int(r.opts.MaxPayloadSize)
+	}
+	return 1 << 20
 }
 
 type controlPrincipalContextKey struct{}

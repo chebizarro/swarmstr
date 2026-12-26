@@ -7322,7 +7322,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	var wsRuntime *gatewayws.Runtime
 	wsPath := strings.TrimSpace(gatewayWSPath)
 	if gatewayWSAddr != "" {
-		wsMethods := gatewayWSMethods(configState.Get())
+		wsMethods := memoryEditorGatewayMethods(gatewayWSMethods(configState.Get()), memoryIndex)
 		if meetingArchive != nil {
 			wsMethods = methods.WithMeetingTranscriptMethods(wsMethods)
 		}
@@ -7380,6 +7380,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				if event == gatewayws.EventChannelsStatusChanged {
 					in := gatewayControlRPCInbound(principal, gatewayprotocol.RequestFrame{Method: methods.MethodChannelsStatus})
 					return evaluateControlRPCAdmission(in, methods.MethodChannelsStatus, configState.Get()).Allowed
+				}
+				if event == gatewayws.EventCanvasDeleted {
+					in := gatewayControlRPCInbound(principal, gatewayprotocol.RequestFrame{Method: methods.MethodCanvasGet})
+					return evaluateControlRPCAdmission(in, methods.MethodCanvasGet, configState.Get()).Allowed
 				}
 				if sessionCoordinator == nil {
 					return true

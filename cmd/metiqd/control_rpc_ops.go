@@ -165,6 +165,12 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 	case methods.MethodMemoryIntentArm, methods.MethodMemoryIntentCancel:
 		out, err := h.handleMemoryIntent(ctx, in, method, cfg)
 		return out, true, err
+	case methods.MethodMemoryList:
+		out, err := h.handleMemoryList(ctx, in)
+		return out, true, err
+	case methods.MethodMemoryPut:
+		out, err := h.handleMemoryPut(ctx, in)
+		return out, true, err
 	case methods.MethodMemoryGet, methods.MethodMemoryStatus:
 		out, err := h.handleMemoryProvider(ctx, in, method)
 		return out, true, err
