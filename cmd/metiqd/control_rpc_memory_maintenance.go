@@ -76,6 +76,11 @@ func (h controlRPCHandler) handleMemoryMaintenanceRPC(ctx context.Context, in no
 		if err != nil {
 			return nostruntime.ControlRPCResult{}, true, err
 		}
+		var workspaceIDs *memory.WorkspaceIdentities
+		if h.deps.services != nil {
+			workspaceIDs = h.deps.services.memoryWorkspaces
+		}
+		ctx = memory.WithLegacyWriteBindings(ctx, legacyMemoryBindings(cfg, h.deps.sessionStore, workspaceIDs))
 		report, err := memory.ApplyMemoryMigration(ctx, store, memory.MemoryMigrationApplyOptions{
 			RebuildFTS: req.RebuildFTS,
 			Backfill:   req.Backfill,

@@ -54,7 +54,7 @@ func TestMemoryApplyReflectionPromotesToTypedDurableMarkdown(t *testing.T) {
 	}
 	candidate := findReflectionCandidate(t, result.Candidates, ReflectionActionPromote, MemoryRecordTypePreference)
 
-	applied, err := b.MemoryApplyReflection(ctx, MemoryApplyReflectionRequest{CandidateID: candidate.ID, DurableRoot: root})
+	applied, err := b.MemoryApplyReflection(sqliteFixtureContext(t, MemoryRecordScopeUser, ""), MemoryApplyReflectionRequest{CandidateID: candidate.ID, DurableRoot: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,11 +91,11 @@ func TestMemoryApplyReflectionMergeSupersedeAndIgnore(t *testing.T) {
 		t.Fatal(err)
 	}
 	mergeCandidate := findReflectionCandidate(t, mergeResult.Candidates, ReflectionActionMerge, MemoryRecordTypePreference)
-	merged, err := b.MemoryApplyReflection(ctx, MemoryApplyReflectionRequest{CandidateID: mergeCandidate.ID})
+	merged, err := b.MemoryApplyReflection(sqliteFixtureContext(t, MemoryRecordScopeUser, ""), MemoryApplyReflectionRequest{CandidateID: mergeCandidate.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !merged.Applied || merged.Record == nil || merged.Record.ID != "pref-style" || !strings.Contains(merged.Record.Text, "Reflection note:") {
+	if !merged.Applied || merged.Record == nil || merged.Record.ID == "pref-style" || !strings.Contains(merged.Record.Text, "Reflection note:") {
 		t.Fatalf("unexpected merge apply: %#v", merged)
 	}
 
@@ -106,7 +106,7 @@ func TestMemoryApplyReflectionMergeSupersedeAndIgnore(t *testing.T) {
 		t.Fatal(err)
 	}
 	supersedeCandidate := findReflectionCandidate(t, supersedeResult.Candidates, ReflectionActionSupersede, MemoryRecordTypeDecision)
-	superseded, err := b.MemoryApplyReflection(ctx, MemoryApplyReflectionRequest{CandidateID: supersedeCandidate.ID})
+	superseded, err := b.MemoryApplyReflection(sqliteFixtureContext(t, MemoryRecordScopeProject, ""), MemoryApplyReflectionRequest{CandidateID: supersedeCandidate.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestMemoryApplyReflectionMergeSupersedeAndIgnore(t *testing.T) {
 		t.Fatal(err)
 	}
 	ignoreCandidate := findReflectionCandidate(t, ignoreResult.Candidates, ReflectionActionIgnore, MemoryRecordTypePreference)
-	ignored, err := b.MemoryApplyReflection(ctx, MemoryApplyReflectionRequest{CandidateID: ignoreCandidate.ID})
+	ignored, err := b.MemoryApplyReflection(sqliteFixtureContext(t, MemoryRecordScopeUser, ""), MemoryApplyReflectionRequest{CandidateID: ignoreCandidate.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

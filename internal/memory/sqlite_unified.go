@@ -287,7 +287,7 @@ func (b *SQLiteBackend) BackfillUnifiedFromChunks(ctx context.Context) (int, err
 	}
 	records := make([]MemoryRecord, 0, len(mems))
 	for _, mem := range mems {
-		rec, err := NormalizeMemoryRecord(MemoryRecordFromIndexed(mem))
+		rec, err := prepareLegacyRecord(ctx, MemoryRecordFromIndexed(mem))
 		if err != nil {
 			return 0, fmt.Errorf("normalize backfill record %q: %w", mem.MemoryID, err)
 		}
@@ -310,16 +310,12 @@ func (b *SQLiteBackend) BackfillUnifiedFromChunks(ctx context.Context) (int, err
 		if exists != 0 {
 			continue
 		}
-		changed, err := b.writeMemoryRecordWithExecutor(tx, rec)
-		if err != nil {
+		rec.Metadata["legacy_write_actor"] = "system:legacy-backfill"
+		e := sqliteGraphExecutor{backend: b, tx: tx, ctx: ctx, actor: GraphActor{ID: "system:legacy-backfill", PartitionKey: rec.PartitionKey, Now: time.Now().UTC()}}
+		if err := e.createRecordLineage(&rec); err != nil {
 			return 0, fmt.Errorf("backfill record %q: %w", rec.ID, err)
 		}
-		if changed {
-			added++
-		}
-	}
-	if err := bumpMemoryWriteCounters(tx, added); err != nil {
-		return 0, err
+		added++
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -332,70 +328,19 @@ func (b *SQLiteBackend) BackfillUnifiedFromChunks(ctx context.Context) (int, err
 }
 
 func (b *SQLiteBackend) WriteMemoryRecord(ctx context.Context, rec MemoryRecord) error {
-	if actor, ok := memoryWriteActor(ctx); ok {
-		_, err := b.ApplyGraphMutation(ctx, GraphMutation{Change: CreateGraphRecord{Record: rec}}, actor)
-		return err
-	}
-	if hasMemoryWriteActor(ctx) || rec.LineageID != "" || rec.PartitionKey != "" {
+	actor, ok := memoryWriteActor(ctx)
+	if !ok {
 		return ErrGraphForbidden
 	}
 	start := time.Now()
-	if err := b.ensureUnifiedSchema(); err != nil {
-		recordMemoryTelemetry("write", start, map[string]any{"ok": false, "error": err.Error()})
-		return err
-	}
-	rec, err := NormalizeMemoryRecord(rec)
-	if err != nil {
-		recordMemoryTelemetry("write", start, map[string]any{"ok": false, "error": err.Error()})
-		return err
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if blocked, err := sqliteMemoryBlocked(b.db, rec.Source.SessionID, rec.ID); err != nil {
-		return err
-	} else if blocked {
-		return ErrSessionForgotten
-	}
-	err = b.writeMemoryRecordLocked(ctx, rec)
+	_, err := b.ApplyGraphMutation(ctx, GraphMutation{Change: CreateGraphRecord{Record: rec}}, actor)
 	recordMemoryTelemetry("write", start, map[string]any{"ok": err == nil, "type": rec.Type, "scope": rec.Scope})
 	return err
 }
 
-func (b *SQLiteBackend) writeMemoryRecordLocked(ctx context.Context, rec MemoryRecord) error {
-	tx, err := b.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	changed, err := b.writeMemoryRecordWithExecutor(tx, rec)
-	if err != nil || !changed {
-		return err
-	}
-	if err := bumpMemoryWriteCounters(tx, 1); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	b.clearCacheLocked()
-	b.maintenanceWakeup.Notify()
-	return nil
-}
-
-func (b *SQLiteBackend) writeMemoryRecordWithExecutor(exec sqliteReadWriter, rec MemoryRecord) (bool, error) {
-	var existingOrigin, existingSession, existingLineage string
-	var existingExternal, existingNetwork, existingRecalled int
-	err := exec.QueryRow(`SELECT origin_class, session_kind, external_tool_taint, network_taint, recalled_content, lineage_id FROM memory_records WHERE id = ?`, rec.ID).
-		Scan(&existingOrigin, &existingSession, &existingExternal, &existingNetwork, &existingRecalled, &existingLineage)
-	if err != nil && err != sql.ErrNoRows {
-		return false, err
-	}
-	if err == nil && existingLineage != rec.LineageID {
-		return false, ErrGraphConflict
-	}
-	if err == nil && (existingOrigin != string(rec.OriginClass) || existingSession != string(rec.SessionKind) ||
-		existingExternal != boolInt(rec.Taint.ExternalTool) || existingNetwork != boolInt(rec.Taint.Network) || existingRecalled != boolInt(rec.RecalledContent)) {
-		return false, fmt.Errorf("memory record %q provenance is immutable", rec.ID)
+func (b *SQLiteBackend) writeMemoryRecordWithExecutor(exec *sql.Tx, rec MemoryRecord) (bool, error) {
+	if rec.LineageID == "" || rec.PartitionKey == "" {
+		return false, ErrGraphForbidden
 	}
 	const columns = `
 			id, type, scope, subject, text, summary, keywords, tags,
@@ -410,15 +355,7 @@ func (b *SQLiteBackend) writeMemoryRecordWithExecutor(exec sqliteReadWriter, rec
 		string(rec.OriginClass), string(rec.SessionKind), boolInt(rec.Taint.ExternalTool), boolInt(rec.Taint.Network), boolInt(rec.RecalledContent),
 		rec.CreatedAt.Unix(), rec.UpdatedAt.Unix(), rec.ValidFrom.Unix(), nullableUnix(rec.ValidUntil), boolInt(rec.Pinned),
 		recordJSON(rec.Supersedes), rec.SupersededBy, nullableUnix(rec.DeletedAt), rec.EmbeddingModel, rec.EmbeddingVersion, recordJSON(rec.Metadata), contentHash(rec.Text), rec.LineageID, rec.PartitionKey}
-	args := append(append([]any{}, values...), rec.ID)
-	args = append(args, values...)
-	params := placeholders(len(values))
-	insert := `INSERT OR REPLACE`
-	if rec.LineageID != "" {
-		insert = `INSERT`
-	}
-	res, err := exec.Exec(insert+` INTO memory_records (`+columns+`) SELECT `+params+
-		` WHERE NOT EXISTS (SELECT 1 FROM memory_records WHERE id = ? AND (`+columns+`) IS (`+params+`))`, args...)
+	res, err := exec.Exec(`INSERT INTO memory_records (`+columns+`) VALUES (`+placeholders(len(values))+`)`, values...)
 	if err != nil {
 		return false, err
 	}
@@ -426,7 +363,7 @@ func (b *SQLiteBackend) writeMemoryRecordWithExecutor(exec sqliteReadWriter, rec
 	if err != nil || changed == 0 {
 		return false, err
 	}
-	if _, err := exec.Exec(`INSERT OR REPLACE INTO memory_sources (record_id, source_kind, source_ref, session_id, event_id, file_path, nostr_event_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	if _, err := exec.Exec(`INSERT INTO memory_sources (record_id, source_kind, source_ref, session_id, event_id, file_path, nostr_event_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(record_id,source_kind,source_ref) DO UPDATE SET session_id=excluded.session_id,event_id=excluded.event_id,file_path=excluded.file_path,nostr_event_id=excluded.nostr_event_id,created_at=excluded.created_at`,
 		rec.ID, rec.Source.Kind, rec.Source.Ref, rec.Source.SessionID, rec.Source.EventID, rec.Source.FilePath, rec.Source.NostrEventID, rec.CreatedAt.Unix()); err != nil {
 		return false, err
 	}
@@ -503,12 +440,20 @@ func (b *SQLiteBackend) GetMemoryRecord(ctx context.Context, id string) (MemoryR
 	if id == "" {
 		return MemoryRecord{}, false, nil
 	}
-	return b.readMemoryRecord(ctx, b.db, id)
+	r, found, err := b.readMemoryRecord(ctx, b.db, id)
+	if r.PartitionKey == QuarantinePartitionKey || (r.PartitionKey == "" && r.Source.Kind == MemorySourceKindNostr && r.Source.NostrEventID != "") {
+		return MemoryRecord{}, false, nil
+	}
+	return r, found, err
 }
 
 type recordQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
+
+// Previously ingested v1 events lacked an authority binding too. Hide old
+// copies without rewriting their historical rows ahead of the v2 migration.
+const memoryRecordQuarantineSQL = `(r.partition_key='mg1:["quarantine"]' OR (r.partition_key='' AND COALESCE(r.source_kind,'')='nostr' AND COALESCE(r.source_nostr_event_id,'')<>''))`
 
 const memoryRecordPinSQL = `COALESCE((SELECT l.pinned FROM memory_lineages l WHERE l.id=r.lineage_id AND l.partition_key=r.partition_key AND l.head_record_id=r.id),r.pinned)`
 
@@ -559,61 +504,15 @@ func (b *SQLiteBackend) UpdateMemoryRecord(ctx context.Context, id string, patch
 }
 
 func (b *SQLiteBackend) ForgetMemoryRecord(ctx context.Context, id string, mode string) (bool, error) {
-	if actor, ok := memoryWriteActor(ctx); ok {
-		r, err := b.ApplyGraphMutation(ctx, GraphMutation{Change: ForgetGraphRecord{RecordID: id, Mode: mode}}, actor)
-		if err == ErrGraphNotFound {
-			return false, nil
-		}
-		return len(r.Changed) != 0, err
-	}
-	if hasMemoryWriteActor(ctx) {
+	actor, ok := memoryWriteActor(ctx)
+	if !ok {
 		return false, ErrGraphForbidden
 	}
-	rec, ok, err := b.GetMemoryRecord(ctx, id)
-	if err != nil || !ok {
-		return ok, err
+	r, err := b.ApplyGraphMutation(ctx, GraphMutation{Change: ForgetGraphRecord{RecordID: id, Mode: mode}}, actor)
+	if err == ErrGraphNotFound {
+		return false, nil
 	}
-	if rec.PartitionKey != "" {
-		return false, ErrGraphForbidden
-	}
-	now := time.Now().UTC()
-	mode = strings.TrimSpace(strings.ToLower(mode))
-	if mode == "" {
-		mode = "soft_delete"
-	}
-	if mode == "local_only" {
-		return b.Delete(id), nil
-	}
-	rec.DeletedAt = &now
-	rec.UpdatedAt = now
-	if rec.Metadata == nil {
-		rec.Metadata = map[string]any{}
-	}
-	rec.Metadata["forget_mode"] = mode
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	tx, err := b.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE memory_records SET deleted_at = ?, updated_at = ?, metadata = ? WHERE id = ? AND deleted_at IS NULL`, now.Unix(), now.Unix(), recordJSON(rec.Metadata), id)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil || n == 0 {
-		return false, err
-	}
-	if err := bumpMemoryWriteCounters(tx, 1); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	b.clearCacheLocked()
-	b.maintenanceWakeup.Notify()
-	return true, nil
+	return len(r.Changed) != 0, err
 }
 
 // CompactMemoryRecords runs a compaction sweep under the store maintenance gate
@@ -940,7 +839,7 @@ func normalizeMemoryQuery(q MemoryQuery) MemoryQuery {
 }
 
 func unifiedMetadataWhere(q MemoryQuery, args *[]any) string {
-	parts := []string{}
+	parts := []string{"NOT " + memoryRecordQuarantineSQL}
 	now := time.Now().UTC().Unix()
 	if q.Mode != "audit" {
 		parts = append(parts, "r.deleted_at IS NULL")

@@ -406,16 +406,18 @@ func MemoryWriteTool(store memory.Store) agent.ToolFunc {
 			Supersedes:  parseStringList(refs),
 			Metadata:    map[string]any{"salience_reason": decision.Reason, "durable": durable},
 		}
+		if (durable || pinned) && scopeCtx.Enabled() {
+			surface := memory.ResolveFileMemorySurface(scopeCtx, scopeCtx.WorkspaceDir)
+			if path, err := memory.PlannedDurableMemoryFilePath(surface.RootDir, rec); err == nil {
+				rec.Source.FilePath = path
+			}
+		}
 		if err := memory.WriteMemoryRecord(ctx, store, rec); err != nil {
 			return "", err
 		}
 		if durable || pinned {
-			if path, err := writeRecordToScopedMarkdown(store, scopeCtx, rec); err != nil {
+			if _, err := writeRecordToScopedMarkdown(store, scopeCtx, rec); err != nil {
 				log.Printf("memory_write: durable markdown write failed id=%s err=%v", rec.ID, err)
-			} else if path != "" {
-				rec.Source.FilePath = path
-				rec.Source.Kind = memory.MemorySourceKindFile
-				_ = memory.WriteMemoryRecord(ctx, store, rec)
 			}
 		}
 		out, _ := json.Marshal(memory.MemoryWriteResult{ID: rec.ID, Stored: true, Durable: durable, Pinned: pinned, Salience: decision})

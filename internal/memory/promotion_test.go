@@ -23,8 +23,8 @@ func createTestSQLiteBackend(t *testing.T) (*SQLiteBackend, string) {
 	return backend, dbPath
 }
 
-func addTestMemory(backend *SQLiteBackend, id, text, topic string) {
-	backend.Add(memoryDocFromIndexed(IndexedMemory{
+func addTestMemory(t testing.TB, backend *SQLiteBackend, id, text, topic string) {
+	addSQLiteFixtureDoc(t, backend, memoryDocFromIndexed(IndexedMemory{
 		MemoryID:    id,
 		Text:        text,
 		Topic:       topic,
@@ -115,9 +115,9 @@ func TestRecallTracker_TrackRecalls_Batch(t *testing.T) {
 	tracker := NewRecallTracker(backend.db, cfg)
 
 	// Add test memories
-	addTestMemory(backend, "mem1", "First memory", "test")
-	addTestMemory(backend, "mem2", "Second memory", "test")
-	addTestMemory(backend, "mem3", "Third memory", "test")
+	addTestMemory(t, backend, "mem1", "First memory", "test")
+	addTestMemory(t, backend, "mem2", "Second memory", "test")
+	addTestMemory(t, backend, "mem3", "Third memory", "test")
 
 	// Simulate search results
 	results := []IndexedMemory{
@@ -239,7 +239,7 @@ func TestPromotionManager_FindCandidates_BelowThreshold(t *testing.T) {
 	cfg.MinScore = 0.8
 
 	manager := NewPromotionManager(backend, cfg)
-	addTestMemory(backend, "mem1", "Test memory", "test")
+	addTestMemory(t, backend, "mem1", "Test memory", "test")
 
 	// Track some recalls, but not enough
 	tracker := manager.Tracker()
@@ -263,7 +263,7 @@ func TestPromotionManager_FindCandidates_AboveThreshold(t *testing.T) {
 	cfg.MinScore = 0.7
 
 	manager := NewPromotionManager(backend, cfg)
-	addTestMemory(backend, "mem1", "Frequently recalled memory", "test")
+	addTestMemory(t, backend, "mem1", "Frequently recalled memory", "test")
 
 	// Track enough recalls
 	tracker := manager.Tracker()
@@ -295,7 +295,7 @@ func TestPromotionManager_Promote(t *testing.T) {
 	cfg.MinScore = 0.5
 
 	manager := NewPromotionManager(backend, cfg)
-	addTestMemory(backend, "mem1", "Memory to promote", "original")
+	addTestMemory(t, backend, "mem1", "Memory to promote", "original")
 
 	// Track recalls
 	tracker := manager.Tracker()
@@ -336,7 +336,7 @@ func TestPromotionManager_Promote_AlreadyPromoted(t *testing.T) {
 	cfg.MinScore = 0.5
 
 	manager := NewPromotionManager(backend, cfg)
-	addTestMemory(backend, "mem1", "Already promoted", "test")
+	addTestMemory(t, backend, "mem1", "Already promoted", "test")
 
 	// Track and promote
 	tracker := manager.Tracker()
@@ -383,8 +383,8 @@ func TestPromotionManager_GetPromotionStats(t *testing.T) {
 	manager := NewPromotionManager(backend, cfg)
 
 	// Add and track memories
-	addTestMemory(backend, "mem1", "First memory", "test")
-	addTestMemory(backend, "mem2", "Second memory", "test")
+	addTestMemory(t, backend, "mem1", "First memory", "test")
+	addTestMemory(t, backend, "mem2", "Second memory", "test")
 
 	tracker := manager.Tracker()
 	tracker.TrackRecall("mem1", "query1", 0.9)
@@ -418,7 +418,7 @@ func TestPromotionManager_ResetPromotionStatus(t *testing.T) {
 	cfg.MinScore = 0.5
 
 	manager := NewPromotionManager(backend, cfg)
-	addTestMemory(backend, "mem1", "Test memory", "test")
+	addTestMemory(t, backend, "mem1", "Test memory", "test")
 
 	tracker := manager.Tracker()
 	tracker.TrackRecall("mem1", "query1", 0.9)
@@ -449,6 +449,34 @@ func TestPromotionManager_ResetPromotionStatus(t *testing.T) {
 
 // ── Summarizer Integration Tests ────────────────────────────────────────────
 
+func TestPromotionBatchesDoNotMixPartitions(t *testing.T) {
+	b, _ := createTestSQLiteBackend(t)
+	defer b.Close()
+	cfg := DefaultPromotionConfig()
+	cfg.EnableSummary = true
+	cfg.MinRecallCount, cfg.MinUniqueQueries, cfg.MinScore = 1, 1, 0.1
+	m := NewPromotionManager(b, cfg)
+	calls := 0
+	m.SetSummarizer(func(mems []IndexedMemory) (string, error) {
+		calls++
+		if len(mems) != 2 || mems[0].SessionID != mems[1].SessionID {
+			t.Fatalf("summary crossed partitions: %+v", mems)
+		}
+		return "isolated summary for " + mems[0].SessionID, nil
+	})
+	for _, session := range []string{"partition-a", "partition-b"} {
+		for _, suffix := range []string{"1", "2"} {
+			id := session + suffix
+			addSQLiteFixtureDoc(t, b, memoryDocFromIndexed(IndexedMemory{MemoryID: id, SessionID: session, Text: "remember " + id, Topic: "shared-topic", OriginClass: string(MemoryOriginAgent)}))
+			m.Tracker().TrackRecall(id, "topic query", 0.95)
+		}
+	}
+	result, err := m.Promote()
+	if err != nil || result.Promoted != 4 || calls != 2 {
+		t.Fatalf("expected two independent batches: %+v calls=%d err=%v", result, calls, err)
+	}
+}
+
 func TestPromotionManager_WithSummarizer(t *testing.T) {
 	backend, _ := createTestSQLiteBackend(t)
 	defer backend.Close()
@@ -469,8 +497,8 @@ func TestPromotionManager_WithSummarizer(t *testing.T) {
 	})
 
 	// Add multiple memories with same topic
-	addTestMemory(backend, "mem1", "First memory", "test-topic")
-	addTestMemory(backend, "mem2", "Second memory", "test-topic")
+	addTestMemory(t, backend, "mem1", "First memory", "test-topic")
+	addTestMemory(t, backend, "mem2", "Second memory", "test-topic")
 
 	tracker := manager.Tracker()
 	for _, id := range []string{"mem1", "mem2"} {
@@ -502,8 +530,8 @@ func TestPromotionManager_SummarizedGroupRollsBackAtomically(t *testing.T) {
 	manager := NewPromotionManager(backend, cfg)
 	manager.SetSummarizer(func([]IndexedMemory) (string, error) { return "atomic summary", nil })
 
-	addTestMemory(backend, "mem1", "First memory", "test-topic")
-	addTestMemory(backend, "mem2", "Second memory", "test-topic")
+	addTestMemory(t, backend, "mem1", "First memory", "test-topic")
+	addTestMemory(t, backend, "mem2", "Second memory", "test-topic")
 	for _, id := range []string{"mem1", "mem2"} {
 		manager.Tracker().TrackRecall(id, "query1", 0.9)
 		manager.Tracker().TrackRecall(id, "query2", 0.8)
@@ -548,8 +576,8 @@ func TestSearchWithTracking(t *testing.T) {
 	manager := NewPromotionManager(backend, cfg)
 
 	// Add searchable memories
-	addTestMemory(backend, "mem1", "The quick brown fox jumps", "animals")
-	addTestMemory(backend, "mem2", "A lazy dog sleeps", "animals")
+	addTestMemory(t, backend, "mem1", "The quick brown fox jumps", "animals")
+	addTestMemory(t, backend, "mem2", "A lazy dog sleeps", "animals")
 
 	// Search with tracking
 	results := SearchWithTracking(backend, manager, "quick fox", 10)
@@ -573,7 +601,7 @@ func TestSearchSessionWithTracking(t *testing.T) {
 	manager := NewPromotionManager(backend, cfg)
 
 	// Add session-specific memories
-	backend.Add(memoryDocFromIndexed(IndexedMemory{
+	addSQLiteFixtureDoc(t, backend, memoryDocFromIndexed(IndexedMemory{
 		MemoryID:  "mem1",
 		SessionID: "session-123",
 		Text:      "Session specific content here",
@@ -621,7 +649,7 @@ func TestPromotionJob_Run(t *testing.T) {
 	manager := NewPromotionManager(backend, cfg)
 	job := NewPromotionJob(manager, "0 3 * * *")
 
-	addTestMemory(backend, "mem1", "Test memory", "test")
+	addTestMemory(t, backend, "mem1", "Test memory", "test")
 	tracker := manager.Tracker()
 	tracker.TrackRecall("mem1", "query1", 0.9)
 	tracker.TrackRecall("mem1", "query2", 0.8)
@@ -789,7 +817,7 @@ func BenchmarkFindCandidates(b *testing.B) {
 	// Add many tracked memories
 	for i := 0; i < 1000; i++ {
 		memID := "mem" + string(rune(i))
-		addTestMemory(backend, memID, "Test memory content", "test")
+		addTestMemory(b, backend, memID, "Test memory content", "test")
 		manager.Tracker().TrackRecall(memID, "query1", 0.9)
 		manager.Tracker().TrackRecall(memID, "query2", 0.8)
 	}
@@ -863,8 +891,8 @@ func TestPromotionManager_RecencyDecay(t *testing.T) {
 	manager := NewPromotionManager(backend, cfg)
 
 	// Add memories with different recall times
-	addTestMemory(backend, "recent", "Recent memory", "test")
-	addTestMemory(backend, "old", "Old memory", "test")
+	addTestMemory(t, backend, "recent", "Recent memory", "test")
+	addTestMemory(t, backend, "old", "Old memory", "test")
 
 	// Manually insert recall records with different timestamps
 	now := time.Now().Unix()

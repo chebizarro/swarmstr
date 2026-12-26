@@ -8,6 +8,16 @@ import (
 	"time"
 )
 
+func prepareQuarantinedRecord(r MemoryRecord, reason string) (MemoryRecord, error) {
+	r.LineageID, r.PartitionKey = "", QuarantinePartitionKey
+	r.Metadata = cloneMetadata(r.Metadata)
+	if r.Metadata == nil {
+		r.Metadata = make(map[string]any)
+	}
+	r.Metadata["quarantine_reason"] = reason
+	return NormalizeMemoryRecord(r)
+}
+
 func normalizeNewGraphRecord(r MemoryRecord, actor GraphActor) (MemoryRecord, error) {
 	if r.PartitionKey != "" && r.PartitionKey != actor.PartitionKey {
 		return MemoryRecord{}, ErrGraphForbidden
@@ -145,6 +155,18 @@ func (e *sqliteGraphExecutor) createRecord(r MemoryRecord) error {
 		}
 		return nil
 	}
+	if err := e.createRecordLineage(&r); err != nil {
+		return err
+	}
+	for _, p := range targets {
+		if err := e.supersession(r, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *sqliteGraphExecutor) createRecordLineage(r *MemoryRecord) error {
 	r.LineageID = NewMemoryRecordID()
 	var at, by any
 	if r.Pinned {
@@ -153,15 +175,10 @@ func (e *sqliteGraphExecutor) createRecord(r MemoryRecord) error {
 	if err := e.insert(`INSERT INTO memory_lineages(id,partition_key,head_record_id,pinned,pinned_at,pinned_by,created_at) VALUES(?,?,?,?,?,?,?)`, r.LineageID, r.PartitionKey, r.ID, r.Pinned, at, by, e.actor.Now.UnixMilli()); err != nil {
 		return err
 	}
-	if err := e.insertRecord(r); err != nil {
+	if err := e.insertRecord(*r); err != nil {
 		return err
 	}
-	e.changed("lineage", r.LineageID, nil, e.recordVisibility(r))
-	for _, p := range targets {
-		if err := e.supersession(r, p); err != nil {
-			return err
-		}
-	}
+	e.changed("lineage", r.LineageID, nil, e.recordVisibility(*r))
 	return nil
 }
 
@@ -207,6 +224,7 @@ func (e *sqliteGraphExecutor) reviseRecord(id string, patch map[string]any) (Mem
 	if head.String != id || old.SupersededBy != "" {
 		return MemoryRecord{}, ErrGraphConflict
 	}
+	var explicitConfidence *float64
 	for key, value := range patch {
 		switch strings.ToLower(strings.TrimSpace(key)) {
 		case "scope":
@@ -216,9 +234,11 @@ func (e *sqliteGraphExecutor) reviseRecord(id string, patch map[string]any) (Mem
 		case "lineage_id", "partition_key", "source", "source_session_id", "owner", "agent_id", "workspace_id", "session_id":
 			return MemoryRecord{}, invalidGraph("patch cannot change partition or lineage")
 		case "confidence":
-			if f, ok := anyFloat(value); !ok || !(f >= 0 && f <= 1) {
+			f, ok := anyFloat(value)
+			if !ok || !(f >= 0 && f <= 1) {
 				return MemoryRecord{}, invalidGraph("record confidence")
 			}
+			explicitConfidence = &f
 		}
 	}
 	next := old
@@ -227,6 +247,10 @@ func (e *sqliteGraphExecutor) reviseRecord(id string, patch map[string]any) (Mem
 	next.Pinned = old.Pinned
 	if next, err = NormalizeMemoryRecord(next); err != nil {
 		return MemoryRecord{}, invalidGraph(err.Error())
+	}
+	next.Confidence = old.Confidence
+	if explicitConfidence != nil {
+		next.Confidence = *explicitConfidence
 	}
 	// Only revision content participates in the normalized no-op check.
 	versioned := next.Text != old.Text || next.Summary != old.Summary || next.Type != old.Type || next.Subject != old.Subject || next.Confidence != old.Confidence || recordJSON(next.Tags) != recordJSON(old.Tags)

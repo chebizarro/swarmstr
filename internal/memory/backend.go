@@ -29,7 +29,7 @@ import (
 // Backend is the interface all memory store implementations must satisfy.
 type Backend interface {
 	// Add indexes a new memory document.
-	Add(doc state.MemoryDoc)
+	Add(doc state.MemoryDoc) error
 	// Search performs a full-text search and returns up to limit results.
 	Search(query string, limit int) []IndexedMemory
 	// SearchSession performs a session-scoped full-text search.
@@ -48,7 +48,6 @@ type Backend interface {
 	Save() error
 	// Store adds a new memory entry with the given text and optional tags,
 	// returning the generated MemoryID.
-	Store(sessionID, text string, tags []string) string
 	// Delete removes the memory entry with the given ID.
 	// Returns true if it existed, false if not found.
 	Delete(id string) bool
@@ -168,7 +167,7 @@ type IndexBackend struct {
 	idx *Index
 }
 
-func (b *IndexBackend) Add(doc state.MemoryDoc) { b.idx.Add(doc) }
+func (b *IndexBackend) Add(doc state.MemoryDoc) error { return b.idx.Add(doc) }
 func (b *IndexBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
 	b.idx.Add(doc)
 }
@@ -256,7 +255,10 @@ func OpenLanceDBBackendWithProvider(path string, provider MemoryEmbeddingProvide
 	return &LanceDBBackend{store: store, provider: provider}, nil
 }
 
-func (b *LanceDBBackend) Add(doc state.MemoryDoc) { b.AddWithContext(context.Background(), doc) }
+func (b *LanceDBBackend) Add(doc state.MemoryDoc) error {
+	b.AddWithContext(context.Background(), doc)
+	return nil
+}
 
 func (b *LanceDBBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
 	var err error
@@ -597,6 +599,20 @@ type contextSessionSearcher interface {
 	SearchSessionWithContext(context.Context, string, string, int) []IndexedMemory
 }
 
+// AddPinnedDoc stores the legacy knowledge topic while giving SQLite an
+// explicit initial lineage pin. The pin is not inferred from document tags.
+func AddPinnedDoc(ctx context.Context, store Store, doc state.MemoryDoc) error {
+	switch b := store.(type) {
+	case *SQLiteBackend:
+		return b.addBoundMemoryDocWithPin(ctx, doc, true)
+	case *HybridIndex:
+		if _, sqlite := b.backend.(*SQLiteBackend); sqlite {
+			return b.addBoundMemoryDocWithPin(ctx, doc, true)
+		}
+	}
+	return addDocDirect(ctx, store, doc)
+}
+
 func AddDoc(ctx context.Context, store Store, doc state.MemoryDoc) error {
 	doc, err := BindMemoryDocSource(ctx, doc)
 	if err != nil {
@@ -629,8 +645,7 @@ func addDocDirect(ctx context.Context, store Store, doc state.MemoryDoc) error {
 		ctxStore.AddWithContext(ctx, doc)
 		return nil
 	}
-	store.Add(doc)
-	return nil
+	return store.Add(doc)
 }
 
 func SearchDocs(ctx context.Context, store Store, query string, limit int) []IndexedMemory {

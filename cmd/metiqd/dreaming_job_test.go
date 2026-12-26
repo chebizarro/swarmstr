@@ -62,7 +62,12 @@ func TestStartDreamingJob_WritesDiaryAndStops(t *testing.T) {
 
 	// Seed one promotable memory via the exported recall tracker.
 	now := time.Now().Unix()
-	be.Add(state.MemoryDoc{
+	partition, err := (memory.PartitionBinding{SessionID: "dreaming-fixture"}).Key(memory.MemoryRecordScopeSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCtx := memory.WithMemoryWriteActor(context.Background(), memory.GraphActor{ID: "system:test", PartitionKey: partition})
+	if err := be.AddWithContext(writeCtx, state.MemoryDoc{
 		MemoryID:    "m1",
 		Text:        "consolidate me",
 		Topic:       "alpha",
@@ -70,7 +75,9 @@ func TestStartDreamingJob_WritesDiaryAndStops(t *testing.T) {
 		Confidence:  0.9,
 		OriginClass: string(memory.MemoryOriginAgent),
 		SessionKind: string(memory.MemorySessionInteractive),
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	mgr := memory.NewPromotionManager(be, memory.DefaultPromotionConfig())
 	tr := mgr.Tracker()
 	tr.TrackRecall("m1", "query one", 0.9)

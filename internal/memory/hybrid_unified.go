@@ -30,7 +30,7 @@ func (h *HybridIndex) WriteMemoryRecord(ctx context.Context, rec MemoryRecord) e
 				}
 			}
 			return nil
-		} else if h.Index == nil || errors.Is(err, ErrSessionForgotten) || hasMemoryWriteActor(ctx) {
+		} else if _, sqlite := h.backend.(*SQLiteBackend); sqlite || h.Index == nil || errors.Is(err, ErrSessionForgotten) || hasMemoryWriteActor(ctx) {
 			return err
 		}
 	}
@@ -71,8 +71,8 @@ func filterSQLiteMirror[T any](ctx context.Context, h *HybridIndex, candidates [
 		var allowed bool
 		err := b.db.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM forgotten_records WHERE id=?1)
 			AND NOT EXISTS(SELECT 1 FROM memory_records r LEFT JOIN memory_lineages l ON l.id=r.lineage_id AND l.partition_key=r.partition_key
-			 WHERE r.id=?1 AND r.lineage_id<>'' AND (l.head_record_id IS NOT r.id OR l.retired_at IS NOT NULL OR r.deleted_at IS NOT NULL
-			 OR r.valid_from>?2 OR (r.valid_until>0 AND r.valid_until<=?2)))`, id, now).Scan(&allowed)
+			 WHERE r.id=?1 AND (`+memoryRecordQuarantineSQL+` OR (r.lineage_id<>'' AND (l.head_record_id IS NOT r.id OR l.retired_at IS NOT NULL OR r.deleted_at IS NOT NULL
+			 OR r.valid_from>?2 OR (r.valid_until>0 AND r.valid_until<=?2)))))`, id, now).Scan(&allowed)
 		if err == nil && allowed {
 			visible = append(visible, c)
 		}

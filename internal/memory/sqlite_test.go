@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,21 +26,21 @@ func TestSQLiteBackend_AddAndSearch(t *testing.T) {
 	b := newTestSQLiteBackend(t)
 
 	// Add some memories
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID:  "mem-1",
 		SessionID: "session-1",
 		Text:      "The quick brown fox jumps over the lazy dog",
 		Keywords:  []string{"fox", "dog"},
 		Unix:      time.Now().Unix(),
 	})
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID:  "mem-2",
 		SessionID: "session-1",
 		Text:      "Hello world, this is a test memory",
 		Keywords:  []string{"hello", "test"},
 		Unix:      time.Now().Unix(),
 	})
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID:  "mem-3",
 		SessionID: "session-2",
 		Text:      "Another memory about foxes in the wild",
@@ -73,7 +74,8 @@ func TestSQLiteBackend_AddAndSearch(t *testing.T) {
 func TestSQLiteBackend_Store(t *testing.T) {
 	b := newTestSQLiteBackend(t)
 
-	id := b.Store("test-session", "This is stored text", []string{"tag1", "tag2"})
+	id := GenerateMemoryID()
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{MemoryID: id, SessionID: "test-session", Text: "This is stored text", Keywords: []string{"tag1", "tag2"}})
 	if id == "" {
 		t.Error("Store returned empty ID")
 	}
@@ -90,7 +92,7 @@ func TestSQLiteBackend_Store(t *testing.T) {
 func TestSQLiteBackend_Delete(t *testing.T) {
 	b := newTestSQLiteBackend(t)
 
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID: "to-delete",
 		Text:     "This will be deleted",
 		Unix:     time.Now().Unix(),
@@ -118,19 +120,19 @@ func TestSQLiteBackend_ListSession(t *testing.T) {
 	b := newTestSQLiteBackend(t)
 
 	now := time.Now().Unix()
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID:  "mem-1",
 		SessionID: "session-a",
 		Text:      "First message",
 		Unix:      now - 100,
 	})
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID:  "mem-2",
 		SessionID: "session-a",
 		Text:      "Second message",
 		Unix:      now - 50,
 	})
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID:  "mem-3",
 		SessionID: "session-b",
 		Text:      "Different session",
@@ -151,19 +153,19 @@ func TestSQLiteBackend_ListSession(t *testing.T) {
 func TestSQLiteBackend_ListByTopic(t *testing.T) {
 	b := newTestSQLiteBackend(t)
 
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID: "mem-1",
 		Topic:    "golang",
 		Text:     "Go is a programming language",
 		Unix:     time.Now().Unix(),
 	})
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID: "mem-2",
 		Topic:    "python",
 		Text:     "Python is also a programming language",
 		Unix:     time.Now().Unix(),
 	})
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID: "mem-3",
 		Topic:    "golang",
 		Text:     "Go has great concurrency",
@@ -179,13 +181,13 @@ func TestSQLiteBackend_ListByTopic(t *testing.T) {
 func TestSQLiteBackend_ListByType(t *testing.T) {
 	b := newTestSQLiteBackend(t)
 
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID: "mem-1",
 		Type:     "episodic",
 		Text:     "An episodic memory",
 		Unix:     time.Now().Unix(),
 	})
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID: "mem-2",
 		Type:     "semantic",
 		Text:     "A semantic memory",
@@ -203,7 +205,7 @@ func TestSQLiteBackend_Compact(t *testing.T) {
 
 	now := time.Now().Unix()
 	for i := 0; i < 10; i++ {
-		b.Add(state.MemoryDoc{
+		addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 			MemoryID: GenerateMemoryID(),
 			Text:     "Test memory content",
 			Unix:     now + int64(i), // Newer ones have higher unix
@@ -244,13 +246,14 @@ func TestSQLiteBackend_MigrateFromJSONIndex(t *testing.T) {
 		t.Fatalf("MigrateFromJSONIndex: %v", err)
 	}
 
-	if count := b.Count(); count != 2 {
-		t.Errorf("Count after migration: got %d, want 2", count)
+	if count := b.Count(); count != 0 {
+		t.Errorf("unbound import became searchable: %d", count)
 	}
-
-	results := b.Search("migrated", 10)
-	if len(results) != 2 {
-		t.Errorf("Search 'migrated': got %d results, want 2", len(results))
+	for _, id := range []string{"json-1", "json-2"} {
+		r, found, err := b.readMemoryRecord(context.Background(), b.db, id)
+		if err != nil || !found || r.PartitionKey != QuarantinePartitionKey {
+			t.Fatalf("missing quarantined import %s: %+v %v", id, r, err)
+		}
 	}
 }
 
@@ -269,7 +272,7 @@ func TestSQLiteBackend_MemoryStatus(t *testing.T) {
 func TestSQLiteBackend_Stats(t *testing.T) {
 	b := newTestSQLiteBackend(t)
 
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID:  "mem-1",
 		SessionID: "session-1",
 		Text:      "Test memory",
@@ -308,7 +311,7 @@ func TestBuildFTSQuery(t *testing.T) {
 func TestSQLiteBackend_EpisodicFields(t *testing.T) {
 	b := newTestSQLiteBackend(t)
 
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID:    "episodic-1",
 		Text:        "Completed task X successfully",
 		Unix:        time.Now().Unix(),
@@ -346,7 +349,9 @@ func TestSQLiteBackend_InvalidationFields(t *testing.T) {
 	b := newTestSQLiteBackend(t)
 
 	now := time.Now().Unix()
-	b.Add(state.MemoryDoc{
+	doc := state.MemoryDoc{
+		SessionID:        "session",
+		Keywords:         []string{"memory_scope:session", "memory_agent:fixture"},
 		MemoryID:         "inv-1",
 		Text:             "This memory is superseded",
 		Unix:             now,
@@ -355,7 +360,11 @@ func TestSQLiteBackend_InvalidationFields(t *testing.T) {
 		InvalidatedAt:    now,
 		InvalidatedBy:    "user-123",
 		InvalidateReason: "outdated information",
-	})
+	}
+	ctx := WithLegacyWriteBindings(context.Background(), LegacyWriteBindings{AgentIDs: []string{"fixture"}, Sessions: map[string]LegacySessionBinding{"session": {SessionID: "session", AgentID: "fixture"}}})
+	if err := b.ImportLegacyMemoryDoc(ctx, doc); err != nil {
+		t.Fatal(err)
+	}
 
 	results := b.Search("superseded", 10)
 	if len(results) != 1 {
@@ -378,7 +387,7 @@ func TestSQLiteBackend_MetadataFields(t *testing.T) {
 	b := newTestSQLiteBackend(t)
 
 	now := time.Now().Unix()
-	b.Add(state.MemoryDoc{
+	addSQLiteFixtureDoc(t, b, state.MemoryDoc{
 		MemoryID:   "meta-1",
 		Text:       "Memory with metadata",
 		Unix:       now,

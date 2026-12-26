@@ -38,6 +38,40 @@ type durableMemoryFrontmatter struct {
 	Description       string   `yaml:"description,omitempty"`
 }
 
+func durableMemoryPath(rootDir string, rec MemoryRecord) string {
+	category := durableCategory(rec.Type)
+	dir := filepath.Join(rootDir, category)
+	fileName := normalizeSubject(firstNonEmpty(rec.Subject, rec.ID))
+	if fileName == "" || fileName == "general" {
+		fileName = rec.ID
+	}
+	shortID := rec.ID
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+	if !strings.Contains(fileName, shortID) {
+		fileName = fileName + "-" + shortID
+	}
+	return filepath.Join(dir, fileName+".md")
+}
+
+// PlannedDurableMemoryFilePath computes the projection path without touching
+// the filesystem or mutating an already committed revision.
+func PlannedDurableMemoryFilePath(root string, rec MemoryRecord) (string, error) {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return "", nil
+	}
+	rec, err := NormalizeMemoryRecord(rec)
+	if err != nil {
+		return "", err
+	}
+	if !IsMemoryPromotionEligible(rec) {
+		return "", fmt.Errorf("memory record %q provenance is not durable-promotion eligible", rec.ID)
+	}
+	return durableMemoryPath(root, rec), nil
+}
+
 func WriteDurableMemoryFile(rootDir string, rec MemoryRecord) (string, error) {
 	rootDir = strings.TrimSpace(rootDir)
 	if rootDir == "" {
@@ -50,23 +84,10 @@ func WriteDurableMemoryFile(rootDir string, rec MemoryRecord) (string, error) {
 	if !IsMemoryPromotionEligible(rec) {
 		return "", fmt.Errorf("memory record %q provenance is not durable-promotion eligible", rec.ID)
 	}
-	category := durableCategory(rec.Type)
-	dir := filepath.Join(rootDir, category)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	path := durableMemoryPath(rootDir, rec)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
-	fileName := normalizeSubject(firstNonEmpty(rec.Subject, rec.ID))
-	if fileName == "" || fileName == "general" {
-		fileName = rec.ID
-	}
-	shortID := rec.ID
-	if len(shortID) > 8 {
-		shortID = shortID[:8]
-	}
-	if !strings.Contains(fileName, shortID) {
-		fileName = fileName + "-" + shortID
-	}
-	path := filepath.Join(dir, fileName+".md")
 	fm := durableMemoryFrontmatter{
 		ID:                rec.ID,
 		Type:              rec.Type,
@@ -249,9 +270,19 @@ func IngestDurableMemoryFiles(ctx context.Context, store Store, rootDir string) 
 				return nil
 			}
 		}
-		if err := WriteMemoryRecord(ctx, store, rec); err == nil {
-			count++
+		var err error
+		if sqlite, ok := store.(*SQLiteBackend); ok && ctx.Value(legacyWriteBindingsKey{}) != nil {
+			err = sqlite.importLegacyMemoryRecord(ctx, rec, nil, "system:durable-recovery")
+		} else {
+			err = WriteMemoryRecord(ctx, store, rec)
 		}
+		if errors.Is(err, ErrSessionForgotten) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		count++
 		return nil
 	})
 	return count, err

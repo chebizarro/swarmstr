@@ -25,7 +25,7 @@ func (b *SQLiteBackend) checkReflectionCandidateWriteAccess(ctx context.Context,
 
 // applyBoundReflection resolves all inputs from one snapshot. The candidate
 // claim serializes reviewers, but is not itself an access or source binding.
-func (b *SQLiteBackend) applyBoundReflection(ctx context.Context, c ReflectionCandidate, action string) (MemoryApplyReflectionResult, bool, error) {
+func (b *SQLiteBackend) applyBoundReflection(ctx context.Context, c ReflectionCandidate, action string, durableRoot string) (MemoryApplyReflectionResult, bool, error) {
 	out := MemoryApplyReflectionResult{}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -130,6 +130,9 @@ func (b *SQLiteBackend) applyBoundReflection(ctx context.Context, c ReflectionCa
 	for _, source := range sources {
 		next.Taint.ExternalTool = next.Taint.ExternalTool || source.Taint.ExternalTool
 		next.Taint.Network = next.Taint.Network || source.Taint.Network
+	}
+	if root := firstNonEmpty(durableRoot, durableRootFromRecordFile(next.Source.FilePath)); root != "" && (next.Pinned || isDurableMemory(next)) {
+		next.Source.FilePath = durableMemoryPath(root, next)
 	}
 	if predecessor.ID != "" {
 		next, err = NormalizeMemoryRecord(next)

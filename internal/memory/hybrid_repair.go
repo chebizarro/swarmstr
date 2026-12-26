@@ -395,12 +395,21 @@ func (h *HybridIndex) repairBackendAdd(ctx context.Context, doc state.MemoryDoc)
 	if strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
 		return true
 	}
+	if sqlite, ok := h.backend.(*SQLiteBackend); ok {
+		if rec, found, err := sqlite.readMemoryRecord(ctx, sqlite.db, doc.MemoryID); err != nil {
+			return false
+		} else if found {
+			// An authority row is never overwritten by a projection repair.
+			return rec.ID == doc.MemoryID
+		}
+		return sqlite.importLegacyMemoryDoc(ctx, doc, "system:legacy-repair") == nil
+	}
 	if ctxBackend, ok := h.backend.(interface {
 		AddWithContext(context.Context, state.MemoryDoc)
 	}); ok {
 		ctxBackend.AddWithContext(ctx, doc)
-	} else {
-		h.backend.Add(doc)
+	} else if err := h.backend.Add(doc); err != nil {
+		return false
 	}
 	return !backendIsDegraded(h.backend)
 }

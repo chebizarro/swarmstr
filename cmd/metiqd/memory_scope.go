@@ -209,6 +209,42 @@ func (h controlRPCHandler) scopedMemoryWriteActor(ctx context.Context, scope mem
 	return actor
 }
 
+// legacyMemoryBindings snapshots attribution the daemon can actually prove.
+// Session state has no historical resident or team binding; the current
+// operator is deliberately not used to fill that gap during repair.
+func legacyMemoryBindings(cfg state.ConfigDoc, sessions *state.SessionStore, ids *memory.WorkspaceIdentities) memory.LegacyWriteBindings {
+	out := memory.LegacyWriteBindings{Sessions: map[string]memory.LegacySessionBinding{}, WorkspaceIDs: ids}
+	for _, ag := range cfg.Agents {
+		out.AgentIDs = append(out.AgentIDs, ag.ID)
+	}
+	for _, ws := range workspace.ConfiguredMemoryWorkspaces(cfg) {
+		out.Workspaces = append(out.Workspaces, memory.LegacyWorkspaceBinding{Workspace: ws})
+	}
+	if sessions != nil {
+		ambiguous := map[string]bool{}
+		add := func(key string, binding memory.LegacySessionBinding) {
+			if key == "" || ambiguous[key] {
+				return
+			}
+			if old, ok := out.Sessions[key]; ok && old != binding {
+				delete(out.Sessions, key)
+				ambiguous[key] = true
+				return
+			}
+			out.Sessions[key] = binding
+		}
+		for key, session := range sessions.List() {
+			if session.SessionID == "" || session.AgentID == "" {
+				continue
+			}
+			binding := memory.LegacySessionBinding{SessionID: session.SessionID, AgentID: session.AgentID}
+			add(key, binding)
+			add(session.SessionID, binding)
+		}
+	}
+	return out
+}
+
 func scopedMemoryDocs(docs []state.MemoryDoc, scope memory.ScopedContext) []state.MemoryDoc {
 	if len(docs) == 0 || !scope.Enabled() {
 		return docs

@@ -1,7 +1,7 @@
 package memory
 
 import (
-	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +87,7 @@ func TestExtractFromTurnProvenancePreventsRecallLoopAndPropagatesTaint(t *testin
 }
 
 func TestSQLiteMemoryProvenanceIsImmutable(t *testing.T) {
-	ctx := context.Background()
+	ctx := sqliteFixtureContext(t, MemoryRecordScopeLocal, "")
 	b := newUnifiedTestSQLiteBackend(t)
 	rec := MemoryRecord{
 		ID:          "immutable-provenance",
@@ -100,7 +100,7 @@ func TestSQLiteMemoryProvenanceIsImmutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec.OriginClass = MemoryOriginUntrusted
-	if err := b.WriteMemoryRecord(ctx, rec); err == nil || !strings.Contains(err.Error(), "immutable") {
+	if err := b.WriteMemoryRecord(ctx, rec); !errors.Is(err, ErrGraphConflict) {
 		t.Fatalf("expected immutable provenance error, got %v", err)
 	}
 	stored, ok, err := b.GetMemoryRecord(ctx, rec.ID)

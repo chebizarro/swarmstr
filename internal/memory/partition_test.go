@@ -85,7 +85,17 @@ func TestRecordIDsRemainOpaqueInSQLite(t *testing.T) {
 	if err != nil || normalized.LineageID != "Lineage:A" {
 		t.Fatalf("lineage ID lost: %q, %v", normalized.LineageID, err)
 	}
+	ctx = sqliteFixtureContext(t, MemoryRecordScopeLocal, "")
+	for _, id := range []string{"Old:A,B", "old:a,b"} {
+		if err := backend.WriteMemoryRecord(ctx, MemoryRecord{ID: id, Text: "old"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec.SupersededBy = ""
 	if err := backend.WriteMemoryRecord(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.WriteMemoryRecord(ctx, MemoryRecord{ID: "Next:A", Text: "next", Supersedes: []string{"Version:A"}}); err != nil {
 		t.Fatal(err)
 	}
 	got, found, err := backend.GetMemoryRecord(ctx, "Version:A")

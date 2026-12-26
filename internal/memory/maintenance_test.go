@@ -14,8 +14,8 @@ func TestMemoryMigrationPlanAndApply(t *testing.T) {
 	// unified memory_records table), then drop the unified rows so the chunks
 	// present as pending backfill work — exactly the legacy-store shape the
 	// migration plan is meant to detect.
-	addTestMemory(backend, "m1", "alpha bravo charlie", "topic-a")
-	addTestMemory(backend, "m2", "delta echo foxtrot", "topic-b")
+	addTestMemory(t, backend, "m1", "alpha bravo charlie", "topic-a")
+	addTestMemory(t, backend, "m2", "delta echo foxtrot", "topic-b")
 	if err := backend.ensureUnifiedSchema(); err != nil {
 		t.Fatalf("ensureUnifiedSchema: %v", err)
 	}
@@ -141,8 +141,8 @@ func TestInitSchemaDoesNotStampVersion(t *testing.T) {
 func TestBackfillUnifiedFromChunksRollsBackOnWriteFailure(t *testing.T) {
 	backend, _ := createTestSQLiteBackend(t)
 	defer backend.Close()
-	addTestMemory(backend, "m1", "alpha bravo charlie", "topic-a")
-	addTestMemory(backend, "m2", "delta echo foxtrot", "topic-b")
+	addTestMemory(t, backend, "m1", "alpha bravo charlie", "topic-a")
+	addTestMemory(t, backend, "m2", "delta echo foxtrot", "topic-b")
 	if _, err := backend.db.Exec(`DELETE FROM memory_records`); err != nil {
 		t.Fatalf("clear records: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestBackfillUnifiedFromChunksRollsBackOnWriteFailure(t *testing.T) {
 func TestMemoryMigrationApplyRebuildsFTS(t *testing.T) {
 	backend, _ := createTestSQLiteBackend(t)
 	ctx := context.Background()
-	addTestMemory(backend, "m1", "alpha bravo charlie", "topic-a")
+	addTestMemory(t, backend, "m1", "alpha bravo charlie", "topic-a")
 
 	report, err := backend.MemoryMigrationApply(ctx, MemoryMigrationApplyOptions{RebuildFTS: true})
 	if err != nil {
@@ -190,7 +190,7 @@ func TestRunREMHarnessDryRunAndApply(t *testing.T) {
 	backend, _ := createTestSQLiteBackend(t)
 	ctx := context.Background()
 
-	addTestMemory(backend, "hot-1", "recurring insight about deployments", "ops")
+	addTestMemory(t, backend, "hot-1", "recurring insight about deployments", "ops")
 	now := time.Now().Unix()
 	// Seed a recall record that clears DefaultPromotionConfig thresholds
 	// (recall>=3, unique>=2, score>=0.75) so the memory is a live promotion

@@ -200,16 +200,22 @@ func (b *SQLiteBackend) MemoryStats(ctx context.Context) (MemoryStatsReport, err
 	now := time.Now().UTC().Unix()
 	report := MemoryStatsReport{Backend: "sqlite", Path: b.path, ByType: map[string]int{}, ByScope: map[string]int{}}
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records`).Scan(&report.TotalRecords)
-	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE deleted_at IS NULL AND (superseded_by IS NULL OR superseded_by = '') AND (valid_until IS NULL OR valid_until = 0 OR valid_until > ?)`, now).Scan(&report.ActiveRecords)
+	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE partition_key<>? AND deleted_at IS NULL AND (superseded_by IS NULL OR superseded_by = '') AND (valid_until IS NULL OR valid_until = 0 OR valid_until > ?)`, QuarantinePartitionKey, now).Scan(&report.ActiveRecords)
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE deleted_at IS NOT NULL AND deleted_at > 0`).Scan(&report.Deleted)
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE superseded_by IS NOT NULL AND superseded_by != ''`).Scan(&report.Superseded)
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE valid_until IS NOT NULL AND valid_until > 0 AND valid_until <= ?`, now).Scan(&report.Expired)
-	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE pinned != 0`).Scan(&report.Pinned)
-	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE pinned != 0 OR COALESCE(source_file_path, '') != '' OR metadata LIKE '%"durable":true%'`).Scan(&report.Durable)
+	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records r WHERE `+memoryRecordPinSQL+` != 0 AND r.partition_key<>?`, QuarantinePartitionKey).Scan(&report.Pinned)
+	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records r WHERE r.partition_key<>? AND (`+memoryRecordPinSQL+` != 0 OR COALESCE(source_file_path, '') != '' OR metadata LIKE '%"durable":true%')`, QuarantinePartitionKey).Scan(&report.Durable)
 	_ = b.db.QueryRow(`SELECT COUNT(DISTINCT source_session_id) FROM memory_records WHERE COALESCE(source_session_id, '') != ''`).Scan(&report.Sessions)
 	fillGroupCounts(b.db, `SELECT type, COUNT(*) FROM memory_records GROUP BY type`, report.ByType)
 	fillGroupCounts(b.db, `SELECT scope, COUNT(*) FROM memory_records GROUP BY scope`, report.ByScope)
 	return report, nil
+}
+
+func (b *SQLiteBackend) quarantineReasons() map[string]int {
+	out := map[string]int{}
+	fillGroupCounts(b.db, `SELECT CASE WHEN r.partition_key='' THEN 'legacy_sync_unbound' ELSE COALESCE(json_extract(metadata,'$.quarantine_reason'),'unspecified') END, COUNT(*) FROM memory_records r WHERE `+memoryRecordQuarantineSQL+` GROUP BY 1`, out)
+	return out
 }
 
 func (b *SQLiteBackend) MemoryHealth(ctx context.Context) (MemoryHealthReport, error) {
@@ -222,6 +228,11 @@ func (b *SQLiteBackend) MemoryHealth(ctx context.Context) (MemoryHealthReport, e
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records`).Scan(&report.RecordCount)
 	var ftsCount int
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_fts`).Scan(&ftsCount)
+	quarantineReasons := b.quarantineReasons()
+	report.Index["quarantine_reasons"] = quarantineReasons
+	for _, count := range quarantineReasons {
+		report.IssueCounts["quarantined_records"] += count
+	}
 	report.Index["memory_records"] = report.RecordCount
 	report.Index["fts_records"] = ftsCount
 	if ftsCount != report.RecordCount {
@@ -230,7 +241,7 @@ func (b *SQLiteBackend) MemoryHealth(ctx context.Context) (MemoryHealthReport, e
 	}
 	countIssue(b.db, `SELECT COUNT(*) FROM memory_records WHERE deleted_at IS NULL AND (valid_until IS NOT NULL AND valid_until > 0 AND valid_until <= ?)`, `SELECT id FROM memory_records WHERE deleted_at IS NULL AND (valid_until IS NOT NULL AND valid_until > 0 AND valid_until <= ?) LIMIT 5`, []any{now}, &report, "expired_active")
 	countIssue(b.db, `SELECT COUNT(*) FROM memory_records r LEFT JOIN memory_records target ON target.id = r.superseded_by WHERE COALESCE(r.superseded_by, '') != '' AND target.id IS NULL`, `SELECT r.id FROM memory_records r LEFT JOIN memory_records target ON target.id = r.superseded_by WHERE COALESCE(r.superseded_by, '') != '' AND target.id IS NULL LIMIT 5`, nil, &report, "missing_supersession_target")
-	countIssue(b.db, `SELECT COUNT(*) FROM (SELECT hash FROM memory_records WHERE pinned = 0 AND deleted_at IS NULL AND COALESCE(superseded_by, '') = '' GROUP BY hash HAVING COUNT(*) > 1)`, `SELECT hash FROM memory_records WHERE pinned = 0 AND deleted_at IS NULL AND COALESCE(superseded_by, '') = '' GROUP BY hash HAVING COUNT(*) > 1 LIMIT 5`, nil, &report, "duplicate_hash")
+	countIssue(b.db, `SELECT COUNT(*) FROM (SELECT hash FROM memory_records r WHERE r.partition_key<>? AND `+memoryRecordPinSQL+` = 0 AND deleted_at IS NULL AND COALESCE(superseded_by, '') = '' GROUP BY partition_key,hash HAVING COUNT(*) > 1)`, `SELECT hash FROM memory_records r WHERE r.partition_key<>? AND `+memoryRecordPinSQL+` = 0 AND deleted_at IS NULL AND COALESCE(superseded_by, '') = '' GROUP BY partition_key,hash HAVING COUNT(*) > 1 LIMIT 5`, []any{QuarantinePartitionKey}, &report, "duplicate_hash")
 	countIssue(b.db, `SELECT COUNT(*) FROM memory_records WHERE metadata LIKE '%"stale":true%'`, `SELECT id FROM memory_records WHERE metadata LIKE '%"stale":true%' LIMIT 5`, nil, &report, "stale_flagged")
 	countIssue(b.db, `SELECT COUNT(*) FROM memory_records r JOIN memory_records t ON t.id = r.superseded_by WHERE COALESCE(r.superseded_by, '') != '' AND t.superseded_by = r.id`, `SELECT r.id FROM memory_records r JOIN memory_records t ON t.id = r.superseded_by WHERE COALESCE(r.superseded_by, '') != '' AND t.superseded_by = r.id LIMIT 5`, nil, &report, "supersession_cycle")
 	countIssue(b.db, `SELECT COUNT(*) FROM memory_records newer JOIN memory_records older ON instr(COALESCE(newer.supersedes,''), older.id) > 0 WHERE newer.deleted_at IS NULL AND COALESCE(newer.superseded_by,'') = '' AND older.deleted_at IS NULL AND COALESCE(older.superseded_by,'') = ''`, `SELECT older.id FROM memory_records newer JOIN memory_records older ON instr(COALESCE(newer.supersedes,''), older.id) > 0 WHERE newer.deleted_at IS NULL AND COALESCE(newer.superseded_by,'') = '' AND older.deleted_at IS NULL AND COALESCE(older.superseded_by,'') = '' LIMIT 5`, nil, &report, "supersession_conflict_active")
@@ -465,7 +476,7 @@ func (b *SQLiteBackend) explainMemoryExclusions(q MemoryQuery, ftsQuery string, 
 	}
 	rows, err := b.db.Query(memoryRecordSelectSQL("bm25(memory_fts)")+`
 		FROM memory_fts fts JOIN memory_records r ON r.id = fts.id
-		WHERE memory_fts MATCH ?
+		WHERE memory_fts MATCH ? AND NOT `+memoryRecordQuarantineSQL+`
 		ORDER BY rank, r.updated_at DESC
 		LIMIT ?`, ftsQuery, limit)
 	if err != nil {

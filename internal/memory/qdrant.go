@@ -557,8 +557,9 @@ func payloadToIndexedMemory(id string, p map[string]any) IndexedMemory {
 
 // -- Backend interface --
 
-func (b *QdrantBackend) Add(doc state.MemoryDoc) {
+func (b *QdrantBackend) Add(doc state.MemoryDoc) error {
 	b.AddWithContext(context.Background(), doc)
+	return nil
 }
 
 func (b *QdrantBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
@@ -1109,6 +1110,10 @@ type HybridIndex struct {
 }
 
 func (h *HybridIndex) addBoundMemoryDoc(ctx context.Context, doc state.MemoryDoc) error {
+	return h.addBoundMemoryDocWithPin(ctx, doc, false)
+}
+
+func (h *HybridIndex) addBoundMemoryDocWithPin(ctx context.Context, doc state.MemoryDoc, pinned bool) error {
 	doc, err := BindMemoryDocSource(ctx, doc)
 	if err != nil {
 		return err
@@ -1123,19 +1128,21 @@ func (h *HybridIndex) addBoundMemoryDoc(ctx context.Context, doc state.MemoryDoc
 	if h.Index.blocked(doc.SessionID, doc.MemoryID) {
 		return ErrSessionForgotten
 	}
-	if err := backend.addBoundMemoryDoc(ctx, doc); err != nil {
+	if err := backend.addBoundMemoryDocWithPin(ctx, doc, pinned); err != nil {
 		return err
 	}
-	h.Index.Add(doc)
+	if visible := filterSQLiteMirror(ctx, h, []state.MemoryDoc{doc}, func(m state.MemoryDoc) string { return m.MemoryID }); len(visible) != 0 {
+		h.Index.Add(doc)
+	}
 	return nil
 }
 
-func (h *HybridIndex) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
-	if hasMemoryWriteActor(ctx) {
-		_ = h.addBoundMemoryDoc(ctx, doc)
-		return
+func (h *HybridIndex) AddWithContext(ctx context.Context, doc state.MemoryDoc) error {
+	if _, sqlite := h.backend.(*SQLiteBackend); sqlite || hasMemoryWriteActor(ctx) {
+		return h.addBoundMemoryDoc(ctx, doc)
 	}
 	h.addLegacyMemoryDoc(ctx, doc)
+	return nil
 }
 
 func (h *HybridIndex) addLegacyMemoryDoc(ctx context.Context, doc state.MemoryDoc) {
@@ -1242,9 +1249,9 @@ func (h *HybridIndex) SearchSession(sessionID, query string, limit int) []Indexe
 	return h.SearchSessionWithContext(context.Background(), sessionID, query, limit)
 }
 
-func (h *HybridIndex) Store(sessionID, text string, tags []string) string {
+func (h *HybridIndex) Store(ctx context.Context, sessionID, text string, tags []string) (string, error) {
 	id := GenerateMemoryID()
-	h.AddWithContext(context.Background(), state.MemoryDoc{
+	if err := h.AddWithContext(ctx, state.MemoryDoc{
 		MemoryID:    id,
 		SessionID:   sessionID,
 		Text:        text,
@@ -1252,8 +1259,10 @@ func (h *HybridIndex) Store(sessionID, text string, tags []string) string {
 		Unix:        time.Now().Unix(),
 		OriginClass: string(MemoryOriginAgent),
 		SessionKind: string(InferMemorySessionKind(sessionID)),
-	})
-	return id
+	}); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func (h *HybridIndex) Delete(id string) bool {
@@ -1281,7 +1290,7 @@ func (h *HybridIndex) ListSession(sessionID string, limit int) []IndexedMemory {
 		return local
 	}
 	backend := h.backend.ListSession(sessionID, effectiveLimit)
-	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
+	return filterSQLiteMirror(context.Background(), h, mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit), func(m IndexedMemory) string { return m.MemoryID })
 }
 
 func (h *HybridIndex) ListByTopic(topic string, limit int) []IndexedMemory {
@@ -1292,7 +1301,7 @@ func (h *HybridIndex) ListByTopic(topic string, limit int) []IndexedMemory {
 		return local
 	}
 	backend := h.backend.ListByTopic(topic, effectiveLimit)
-	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
+	return filterSQLiteMirror(context.Background(), h, mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit), func(m IndexedMemory) string { return m.MemoryID })
 }
 
 func (h *HybridIndex) Compact(maxEntries int) int {
@@ -1420,7 +1429,7 @@ func (h *HybridIndex) ListByType(memType string, limit int) []IndexedMemory {
 		return local
 	}
 	backend := h.backend.ListByType(memType, effectiveLimit)
-	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
+	return filterSQLiteMirror(context.Background(), h, mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit), func(m IndexedMemory) string { return m.MemoryID })
 }
 
 func (h *HybridIndex) ListByTaskID(taskID string, limit int) []IndexedMemory {
@@ -1431,16 +1440,16 @@ func (h *HybridIndex) ListByTaskID(taskID string, limit int) []IndexedMemory {
 		return local
 	}
 	backend := h.backend.ListByTaskID(taskID, effectiveLimit)
-	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
+	return filterSQLiteMirror(context.Background(), h, mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit), func(m IndexedMemory) string { return m.MemoryID })
 }
 
-func (h *HybridIndex) Add(doc state.MemoryDoc) {
-	h.AddWithContext(context.Background(), doc)
+func (h *HybridIndex) Add(doc state.MemoryDoc) error {
+	return h.AddWithContext(context.Background(), doc)
 }
 
 // Store is the interface satisfied by both *Index and *HybridIndex.
 type Store interface {
-	Add(doc state.MemoryDoc)
+	Add(doc state.MemoryDoc) error
 	Search(query string, limit int) []IndexedMemory
 	SearchSession(sessionID, query string, limit int) []IndexedMemory
 	ListSession(sessionID string, limit int) []IndexedMemory
@@ -1457,6 +1466,5 @@ type Store interface {
 	// Returns the number of removed entries.
 	Compact(maxEntries int) int
 	Save() error
-	Store(sessionID, text string, tags []string) string
 	Delete(id string) bool
 }

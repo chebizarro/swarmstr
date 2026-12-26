@@ -33,7 +33,7 @@ type contextAwareBackendStub struct {
 	status              BackendStatus
 }
 
-func (b *contextAwareBackendStub) Add(doc state.MemoryDoc) {}
+func (b *contextAwareBackendStub) Add(doc state.MemoryDoc) error { return nil }
 func (b *contextAwareBackendStub) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
 	b.addCalled = true
 	b.addedDocs = append(b.addedDocs, doc)
@@ -138,7 +138,10 @@ func TestHybridIndexStoreDeleteListAndCompactMirrorBackend(t *testing.T) {
 	backend := &contextAwareBackendStub{deleteResult: true}
 	hybrid := NewHybridIndex(idx, backend)
 
-	storedID := hybrid.Store("sess-a", "remember backend parity", []string{"parity"})
+	storedID, err := hybrid.Store(context.Background(), "sess-a", "remember backend parity", []string{"parity"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if storedID == "" {
 		t.Fatal("expected Store to return generated id")
 	}

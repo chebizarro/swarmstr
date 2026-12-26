@@ -567,6 +567,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	if err != nil {
 		fatalf("resolve daemon home: %v", err)
 	}
+	memoryWorkspaceIDs := memory.NewWorkspaceIdentities(daemonservice.StateDir(homeDir))
 	if handoff != nil {
 		if err := useDesktopFileOwner(); err != nil {
 			fatalf("desktop setup file owner: %v", err)
@@ -1610,6 +1611,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				BackupRetentionWeeks:  backupRetentionWeeks,
 				RebuildDurableRoots:   rebuildRoots,
 				RebuildSessionSources: sessionSources,
+				LegacyWriteBindings:   legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs),
 				Logf:                  log.Printf,
 			}
 			sqliteMemoryBackend, beErr = memory.OpenSQLiteBackendWithRecoveryOptions(memoryBackendPath, sqliteOpts)
@@ -1633,9 +1635,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			if err := memory.RestoreSessionTombstones(memoryIndex); err != nil {
 				fatalf("restore memory tombstones: %v", err)
 			}
-			if migrator, ok := be.(interface{ MigrateFromJSONIndex(string) error }); ok {
+			if migrator, ok := be.(interface {
+				MigrateFromJSONIndexContext(context.Context, string) error
+			}); ok {
 				if jsonPath, pathErr := memory.DefaultIndexPath(); pathErr == nil {
-					if migErr := migrator.MigrateFromJSONIndex(jsonPath); migErr != nil {
+					if migErr := migrator.MigrateFromJSONIndexContext(memory.WithLegacyWriteBindings(ctx, legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs)), jsonPath); migErr != nil {
 						log.Printf("memory sqlite migration warning: %v", migErr)
 					}
 				}
@@ -6026,7 +6030,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		docsRepo:         docsRepo,
 		transcriptRepo:   transcriptRepo,
 		chatReceipts:     chatReceipts,
-		memoryWorkspaces: memory.NewWorkspaceIdentities(daemonservice.StateDir(homeDir)),
+		memoryWorkspaces: memoryWorkspaceIDs,
 		nostrRefResolver: nostrRefResolver,
 		tasks: taskRuntimeServices{
 			store:         taskStore,

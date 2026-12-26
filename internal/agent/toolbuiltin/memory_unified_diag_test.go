@@ -16,7 +16,11 @@ func TestMemoryDiagnosticToolsReturnStableJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = b.Close() })
-	if err := b.WriteMemoryRecord(ctx, memory.MemoryRecord{ID: "tool-pref", Type: memory.MemoryRecordTypePreference, Scope: memory.MemoryRecordScopeUser, Subject: "editor", Text: "User preference: editor is Vim.", Confidence: 0.9, Salience: 0.9}); err != nil {
+	binding, err := (memory.PartitionBinding{OwnerPubKey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"}).Key(memory.MemoryRecordScopeUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WriteMemoryRecord(memory.WithMemoryWriteActor(ctx, memory.GraphActor{ID: "system:test", PartitionKey: binding}), memory.MemoryRecord{ID: "tool-pref", Type: memory.MemoryRecordTypePreference, Scope: memory.MemoryRecordScopeUser, Subject: "editor", Text: "User preference: editor is Vim.", Confidence: 0.9, Salience: 0.9}); err != nil {
 		t.Fatal(err)
 	}
 

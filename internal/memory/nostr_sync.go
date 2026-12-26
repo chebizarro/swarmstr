@@ -83,6 +83,9 @@ func normalizeMemoryNostrNamespace(ns string) string {
 }
 
 func IsDurableMemorySyncEligible(rec MemoryRecord) bool {
+	if rec.PartitionKey == QuarantinePartitionKey {
+		return false
+	}
 	if rec.DeletedAt != nil || strings.TrimSpace(rec.SupersededBy) != "" {
 		return false
 	}
@@ -138,6 +141,7 @@ func BuildMemoryNostrEvent(namespace string, rec MemoryRecord) (nostr.Event, err
 	replaceableKey := memoryNostrOutboundRecordID(rec)
 	payloadRecord := rec
 	payloadRecord.ID = replaceableKey
+	payloadRecord.LineageID, payloadRecord.PartitionKey = "", "" // v1 carries no graph authority.
 	payload := MemoryNostrPayload{Version: MemoryNostrVersion, Namespace: namespace, Record: payloadRecord}
 	content, err := json.Marshal(payload)
 	if err != nil {
@@ -170,7 +174,7 @@ func (b *SQLiteBackend) DurableMemoryNostrEvents(ctx context.Context, namespace 
 	}
 	rows, err := b.db.Query(memoryRecordSelectSQL("0.0")+`
 		FROM memory_records r
-		WHERE r.deleted_at IS NULL AND COALESCE(r.superseded_by, '') = ''
+		WHERE r.deleted_at IS NULL AND COALESCE(r.superseded_by, '') = '' AND NOT `+memoryRecordQuarantineSQL+`
 		ORDER BY record_pinned DESC, r.updated_at DESC
 		LIMIT ?`, limit)
 	if err != nil {
@@ -254,75 +258,55 @@ func (b *SQLiteBackend) IngestMemoryNostrEvent(ctx context.Context, ev nostr.Eve
 	if !IsDurableMemorySyncEligible(payload.Record) {
 		return MemoryNostrIngestResult{}, fmt.Errorf("memory record %q is not durable-sync eligible", payload.Record.ID)
 	}
-	if err := b.ensureUnifiedSchema(); err != nil {
+	// Authentication proves who signed the v1 payload, not which local
+	// resident, workspace, or session may recall it. Keep opaque event
+	// revisions for inspection; never resolve a live head from them.
+	eventID := ev.ID.Hex()
+	recordID := StableMemoryRecordID("legacy-sync-quarantine", namespace, eventID)
+	rec := memoryNostrRecordWithSource(payload.Record, recordID, namespace, ev.PubKey.Hex(), eventID, relayURL, int64(ev.CreatedAt))
+	rec.Supersedes, rec.SupersededBy = nil, ""
+	rec.Pinned = false
+	rec.Taint.Network = true
+	rec.Source.SessionID = ""
+	rec, err := prepareQuarantinedRecord(rec, "legacy_sync_unbound")
+	if err != nil {
 		return MemoryNostrIngestResult{}, err
 	}
-	eventID := ev.ID.Hex()
-	var existingRecordID sql.NullString
-	_ = b.db.QueryRow(`SELECT record_id FROM memory_nostr_provenance WHERE namespace = ? AND event_id = ? LIMIT 1`, namespace, eventID).Scan(&existingRecordID)
-	sharedProject := memoryNostrSharedProjectNamespace(namespace, payload.Record)
-	stableID := memoryNostrStableRecordID(namespace, ev.PubKey.Hex(), payload.Record)
-	if existingRecordID.Valid && strings.TrimSpace(existingRecordID.String) != "" {
-		_, _ = b.db.Exec(`
-			INSERT OR IGNORE INTO memory_nostr_provenance (namespace, event_id, relay_url, pubkey, record_id, created_at, ingested_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, namespace, eventID, relayURL, ev.PubKey.Hex(), existingRecordID.String, int64(ev.CreatedAt), now.Unix())
-		return MemoryNostrIngestResult{Duplicate: true, RecordID: existingRecordID.String, EventID: eventID, RelayURL: relayURL}, nil
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return MemoryNostrIngestResult{}, err
 	}
-	rec := memoryNostrRecordWithSource(payload.Record, stableID, namespace, ev.PubKey.Hex(), eventID, relayURL, int64(ev.CreatedAt))
-	conflict := false
-	clockDriftWarning := false
-	loserID := ""
-	if sharedProject {
-		if existing, ok, err := b.GetMemoryRecord(ctx, stableID); err != nil {
+	defer tx.Rollback()
+	e := sqliteGraphExecutor{backend: b, tx: tx, ctx: ctx, actor: GraphActor{ID: "system:legacy-nostr-ingest", PartitionKey: QuarantinePartitionKey, Now: now}}
+	var exists bool
+	if err := e.row(`SELECT EXISTS(SELECT 1 FROM memory_nostr_provenance WHERE namespace=? AND event_id=?)`, namespace, eventID).Scan(&exists); err != nil {
+		return MemoryNostrIngestResult{}, err
+	}
+	if !exists {
+		if err := e.createRecordLineage(&rec); err != nil {
 			return MemoryNostrIngestResult{}, err
-		} else if ok && existing.Source.NostrEventID != "" && existing.Source.NostrEventID != eventID && existing.DeletedAt == nil {
-			existingCreated := memoryNostrCreatedAt(existing)
-			incomingCreated := time.Unix(int64(ev.CreatedAt), 0).UTC()
-			clockDrift := absDuration(incomingCreated.Sub(existingCreated)) > 5*time.Minute
-			if !incomingCreated.After(existingCreated) {
-				loser := memoryNostrRecordWithSource(payload.Record, memoryNostrConflictCandidateID(namespace, eventID, stableID), namespace, ev.PubKey.Hex(), eventID, relayURL, int64(ev.CreatedAt))
-				loser.SupersededBy = existing.ID
-				markMemoryNostrConflictMetadata(loser.Metadata, namespace, stableID, existing.ID, loser.ID, "loser", clockDrift, incomingCreated.Sub(existingCreated))
-				if existing.Metadata == nil {
-					existing.Metadata = map[string]any{}
-				}
-				markMemoryNostrConflictMetadata(existing.Metadata, namespace, stableID, existing.ID, loser.ID, "winner", clockDrift, incomingCreated.Sub(existingCreated))
-				if err := b.WriteMemoryRecord(ctx, existing); err != nil {
-					return MemoryNostrIngestResult{}, err
-				}
-				if err := b.storeMemoryNostrConflictCandidate(ctx, loser, existing, clockDrift); err != nil {
-					return MemoryNostrIngestResult{}, err
-				}
-				if err := b.insertMemoryNostrProvenance(namespace, eventID, relayURL, ev.PubKey.Hex(), loser.ID, int64(ev.CreatedAt), now.Unix()); err != nil {
-					return MemoryNostrIngestResult{}, err
-				}
-				return MemoryNostrIngestResult{Conflict: true, ClockDriftWarning: clockDrift, RecordID: existing.ID, EventID: eventID, RelayURL: relayURL, WinnerID: existing.ID, LoserID: loser.ID}, nil
-			}
-			loser := existing
-			loser.ID = memoryNostrConflictCandidateID(namespace, existing.Source.NostrEventID, stableID)
-			loser.SupersededBy = rec.ID
-			markMemoryNostrConflictMetadata(loser.Metadata, namespace, stableID, rec.ID, loser.ID, "loser", clockDrift, incomingCreated.Sub(existingCreated))
-			if rec.Metadata == nil {
-				rec.Metadata = map[string]any{}
-			}
-			markMemoryNostrConflictMetadata(rec.Metadata, namespace, stableID, rec.ID, loser.ID, "winner", clockDrift, incomingCreated.Sub(existingCreated))
-			rec.Supersedes = appendUniqueStrings(rec.Supersedes, loser.ID)
-			if err := b.storeMemoryNostrConflictCandidate(ctx, loser, rec, clockDrift); err != nil {
-				return MemoryNostrIngestResult{}, err
-			}
-			conflict = true
-			clockDriftWarning = clockDrift
-			loserID = loser.ID
+		}
+	} else {
+		// Older stores may already have accounted for the event in their
+		// provenance. Replay must not construct a second record for it.
+		if err := e.row(`SELECT record_id FROM memory_nostr_provenance WHERE namespace=? AND event_id=? ORDER BY relay_url LIMIT 1`, namespace, eventID).Scan(&recordID); err != nil {
+			return MemoryNostrIngestResult{}, err
 		}
 	}
-	if err := b.WriteMemoryRecord(ctx, rec); err != nil {
+	if err := e.exec(`INSERT OR IGNORE INTO memory_nostr_provenance(namespace,event_id,relay_url,pubkey,record_id,created_at,ingested_at) VALUES(?,?,?,?,?,?,?)`,
+		namespace, eventID, relayURL, ev.PubKey.Hex(), recordID, int64(ev.CreatedAt), now.Unix()); err != nil {
 		return MemoryNostrIngestResult{}, err
 	}
-	if err := b.insertMemoryNostrProvenance(namespace, eventID, relayURL, ev.PubKey.Hex(), rec.ID, int64(ev.CreatedAt), now.Unix()); err != nil {
+	if err := tx.Commit(); err != nil {
 		return MemoryNostrIngestResult{}, err
 	}
-	return MemoryNostrIngestResult{Ingested: true, Conflict: conflict, ClockDriftWarning: clockDriftWarning, RecordID: rec.ID, EventID: eventID, RelayURL: relayURL, WinnerID: rec.ID, LoserID: loserID}, nil
+	if !exists {
+		b.clearCacheLocked()
+		b.maintenanceWakeup.Notify()
+	}
+	return MemoryNostrIngestResult{Ingested: !exists, Duplicate: exists, RecordID: recordID, EventID: eventID, RelayURL: relayURL}, nil
 }
 
 func (b *SQLiteBackend) ReplayMemoryNostr(ctx context.Context, source MemoryNostrReplaySource, filter MemoryNostrReplayFilter) (MemoryNostrReplayResult, error) {
@@ -367,25 +351,6 @@ func (b *SQLiteBackend) ReplayMemoryNostr(ctx context.Context, source MemoryNost
 	return result, err
 }
 
-func memoryNostrSharedProjectNamespace(namespace string, rec MemoryRecord) bool {
-	if NormalizeMemoryRecordScope(rec.Scope) != MemoryRecordScopeProject {
-		return false
-	}
-	switch normalizeMemoryNostrNamespace(namespace) {
-	case "project", "shared", "shared-project", "project-shared":
-		return true
-	default:
-		return memoryMetadataBool(rec.Metadata, "shared_project")
-	}
-}
-
-func memoryNostrStableRecordID(namespace, pubkey string, rec MemoryRecord) string {
-	if memoryNostrSharedProjectNamespace(namespace, rec) {
-		return StableMemoryRecordID("nostr-shared-project", normalizeMemoryNostrNamespace(namespace), rec.ID)
-	}
-	return StableMemoryRecordID("nostr", normalizeMemoryNostrNamespace(namespace), pubkey, rec.ID)
-}
-
 func memoryNostrRecordWithSource(rec MemoryRecord, id, namespace, pubkey, eventID, relayURL string, createdAt int64) MemoryRecord {
 	remoteRecordID := strings.TrimSpace(rec.ID)
 	rec.ID = id
@@ -399,114 +364,8 @@ func memoryNostrRecordWithSource(rec MemoryRecord, id, namespace, pubkey, eventI
 	rec.Metadata["nostr_event_id"] = eventID
 	rec.Metadata["nostr_relays"] = []string{relayURL}
 	rec.Metadata["nostr_created_at"] = createdAt
-	if memoryNostrSharedProjectNamespace(namespace, rec) {
-		rec.Metadata["nostr_shared_project"] = true
-		rec.Metadata["nostr_conflict_key"] = normalizeMemoryNostrNamespace(namespace) + ":" + strings.TrimSpace(rec.ID)
-	}
+
 	return rec
-}
-
-func memoryNostrCreatedAt(rec MemoryRecord) time.Time {
-	if rec.Metadata != nil {
-		switch v := rec.Metadata["nostr_created_at"].(type) {
-		case float64:
-			if v > 0 {
-				return time.Unix(int64(v), 0).UTC()
-			}
-		case int64:
-			if v > 0 {
-				return time.Unix(v, 0).UTC()
-			}
-		case int:
-			if v > 0 {
-				return time.Unix(int64(v), 0).UTC()
-			}
-		case json.Number:
-			if n, err := v.Int64(); err == nil && n > 0 {
-				return time.Unix(n, 0).UTC()
-			}
-		}
-	}
-	if !rec.CreatedAt.IsZero() {
-		return rec.CreatedAt.UTC()
-	}
-	return time.Unix(0, 0).UTC()
-}
-
-func memoryNostrConflictCandidateID(namespace, eventID, stableID string) string {
-	return StableMemoryRecordID("nostr-conflict-candidate", normalizeMemoryNostrNamespace(namespace), eventID, stableID)
-}
-
-func markMemoryNostrConflictMetadata(meta map[string]any, namespace, conflictKey, winnerID, loserID, role string, clockDrift bool, drift time.Duration) {
-	if meta == nil {
-		return
-	}
-	meta["nostr_conflict"] = true
-	meta["nostr_conflict_namespace"] = normalizeMemoryNostrNamespace(namespace)
-	meta["nostr_conflict_key"] = conflictKey
-	meta["nostr_conflict_role"] = role
-	meta["nostr_conflict_winner_id"] = winnerID
-	meta["nostr_conflict_loser_id"] = loserID
-	meta["manual_review"] = true
-	meta["review_status"] = "manual_review"
-	meta["candidate_type"] = "supersession/reflection/manual-review"
-	meta["crdt_resolution"] = "deferred_phase_3"
-	if clockDrift {
-		meta["clock_drift_warning"] = true
-		meta["clock_drift_seconds"] = int(absDuration(drift).Seconds())
-	}
-}
-
-func (b *SQLiteBackend) storeMemoryNostrConflictCandidate(ctx context.Context, loser MemoryRecord, winner MemoryRecord, clockDrift bool) error {
-	if loser.Metadata == nil {
-		loser.Metadata = map[string]any{}
-	}
-	if err := b.WriteMemoryRecord(ctx, loser); err != nil {
-		return err
-	}
-	if err := b.ensureReflectionSchema(); err != nil {
-		return nil
-	}
-	reasons := []string{"nostr_shared_project_lww_conflict", "latest_created_at_wins", "crdt_resolution_deferred"}
-	if clockDrift {
-		reasons = append(reasons, "clock_drift_gt_5m")
-	}
-	now := time.Now().UTC()
-	candidate := ReflectionCandidate{
-		ID:             StableMemoryRecordID("nostr-reflection-conflict", loser.ID, winner.ID),
-		Status:         ReflectionCandidateStatusPending,
-		ProposedAction: ReflectionActionSupersede,
-		Type:           NormalizeMemoryRecordType(loser.Type),
-		Scope:          NormalizeMemoryRecordScope(loser.Scope),
-		Subject:        loser.Subject,
-		Text:           loser.Text,
-		Summary:        loser.Summary,
-		Tags:           appendUniqueStrings(loser.Tags, "nostr-conflict", "manual-review"),
-		Confidence:     loser.Confidence,
-		Salience:       loser.Salience,
-		Reasons:        reasons,
-		SourceIDs:      []string{loser.ID},
-		TargetIDs:      []string{winner.ID},
-		CreatedAt:      now,
-		UpdatedAt:      now,
-		Metadata: map[string]any{
-			"nostr_conflict":       true,
-			"losing_event_id":      loser.Source.NostrEventID,
-			"winning_record_id":    winner.ID,
-			"clock_drift_warning":  clockDrift,
-			"crdt_resolution_note": "deferred_phase_3",
-		},
-	}
-	_, _ = b.upsertReflectionCandidate(candidate)
-	recordMemoryTelemetry("nostr_conflict", time.Time{}, map[string]any{"namespace": loser.Source.Ref, "winner_id": winner.ID, "loser_id": loser.ID, "clock_drift_warning": clockDrift})
-	return nil
-}
-
-func absDuration(d time.Duration) time.Duration {
-	if d < 0 {
-		return -d
-	}
-	return d
 }
 
 func (b *SQLiteBackend) MemoryNostrProvenance(ctx context.Context, namespace, eventID string) ([]string, error) {
@@ -553,12 +412,4 @@ func memoryNostrOutboundRecordID(rec MemoryRecord) string {
 		}
 	}
 	return strings.TrimSpace(rec.ID)
-}
-
-func (b *SQLiteBackend) insertMemoryNostrProvenance(namespace, eventID, relayURL, pubkey, recordID string, createdAt, ingestedAt int64) error {
-	_, err := b.db.Exec(`
-		INSERT OR IGNORE INTO memory_nostr_provenance (namespace, event_id, relay_url, pubkey, record_id, created_at, ingested_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, namespace, eventID, relayURL, pubkey, recordID, createdAt, ingestedAt)
-	return err
 }
