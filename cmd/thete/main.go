@@ -52,8 +52,9 @@ type turnParams struct {
 		Git *gitSettings `json:"git"`
 	} `json:"tool_settings"`
 	Limits struct {
-		MaxSteps  int `json:"max_steps"`
-		TimeoutMS int `json:"timeout_ms"`
+		MaxSteps            int `json:"max_steps"`
+		TimeoutMS           int `json:"timeout_ms"`
+		ContextWindowTokens int `json:"context_window_tokens"`
 	} `json:"limits"`
 }
 type callReport struct {
@@ -215,6 +216,14 @@ func validID(id json.RawMessage) bool {
 	return false
 }
 
+// Bounds for limits.context_window_tokens. The lower bound leaves room for
+// instructions, tool definitions and one file; the upper bound only rejects
+// nonsense.
+const (
+	minContextWindowTokens = 2048
+	maxContextWindowTokens = 10_000_000
+)
+
 func (p *turnParams) valid(host hostPolicy) bool {
 	if p.Limits.MaxSteps == 0 {
 		p.Limits.MaxSteps = 8
@@ -223,6 +232,15 @@ func (p *turnParams) valid(host hostPolicy) bool {
 		p.Limits.TimeoutMS = 120000
 	}
 	if p.Limits.MaxSteps < 1 || p.Limits.MaxSteps > 100 || p.Limits.TimeoutMS < 1 || p.Limits.TimeoutMS > 3600000 {
+		return false
+	}
+	if p.Limits.ContextWindowTokens == 0 {
+		// The tool loop sizes its tool-result budget from this window. Left at
+		// zero it assumes about 1,000 characters for the whole conversation and
+		// blanks every tool result longer than a line.
+		p.Limits.ContextWindowTokens = agent.ResolveModelContext(p.Model).ContextWindowTokens
+	}
+	if p.Limits.ContextWindowTokens < minContextWindowTokens || p.Limits.ContextWindowTokens > maxContextWindowTokens {
 		return false
 	}
 	if strings.TrimSpace(p.Input) == "" || strings.TrimSpace(p.Model) == "" || p.Workspace == "" {
@@ -280,6 +298,7 @@ func runTurn(ctx context.Context, p turnParams, host hostPolicy, factory provide
 	}
 	r, err := runtime.ProcessTurn(agent.ContextWithToolPolicy(ctx, policy, ""), agent.Turn{
 		StaticSystemPrompt: p.Instructions, UserText: p.Input, ToolPolicy: policy,
+		ContextWindowTokens:  p.Limits.ContextWindowTokens,
 		MaxAgenticIterations: p.Limits.MaxSteps, StopAtAgenticIterationLimit: true, ToolEventSink: report.event,
 	})
 	res.Text = r.Text

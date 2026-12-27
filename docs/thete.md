@@ -31,7 +31,10 @@ already completed.
   (default 8, maximum 100); each round can contain multiple calls. The loop can
   sample once after the last allowed round to obtain final text but does not
   execute a further round. `limits.timeout_ms` defaults to 120000 and is
-  capped at 3600000.
+  capped at 3600000. `limits.context_window_tokens` is the model's context
+  window, which sizes how much tool output the loop keeps; it defaults to the
+  window Metiq knows for the model ID (200000 for an unknown ID), so set it for
+  a model served with a smaller window, such as a local one (minimum 2048).
   An optional `outcomes` list declares `{"name":"done","description":"Work is complete"}`
   entries with unique, non-blank names. A nonempty list enables the built-in
   `finish_turn(outcome, text)` tool regardless of `allowed_tools`. The model
@@ -98,8 +101,9 @@ from failures. Configure credentials outside the URL where possible.
 they reject traversal, Git metadata paths, symlinks and hard links.
 `git_status()` and `git_diff()` accept no model arguments.
 `git_commit(message)` stages all changes in the checkout before committing.
-`git_push()` and `test_run()` accept no model arguments. There is no shell
-or general-purpose network tool.
+`git_push()` and `test_run()` accept no model arguments. `test_run()` returns
+the test command's standard output and standard error to the model, whether
+the command passes or fails. There is no shell or general-purpose network tool.
 
 The driver must provide an exclusive workspace with trusted Git metadata and
 host-approved remotes; do not share the checkout with concurrent writers.

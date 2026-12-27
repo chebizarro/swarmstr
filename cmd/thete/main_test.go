@@ -23,7 +23,8 @@ func (s script) Chat(ctx context.Context, m []agent.LLMMessage, d []agent.ToolDe
 }
 func (s script) Generate(ctx context.Context, t agent.Turn) (agent.ProviderResult, error) {
 	r, err := agent.RunAgenticLoop(ctx, agent.AgenticLoopConfig{Provider: s, InitialMessages: []agent.LLMMessage{{Role: "user", Content: t.UserText}},
-		Tools: t.Tools, Executor: t.Executor, MaxIterations: t.MaxAgenticIterations, ForceText: !t.StopAtAgenticIterationLimit, ToolPolicy: t.ToolPolicy, ToolEventSink: t.ToolEventSink})
+		Tools: t.Tools, Executor: t.Executor, MaxIterations: t.MaxAgenticIterations, ForceText: !t.StopAtAgenticIterationLimit, ToolPolicy: t.ToolPolicy, ToolEventSink: t.ToolEventSink,
+		ContextWindowTokens: t.ContextWindowTokens})
 	if r == nil {
 		return agent.ProviderResult{}, err
 	}
@@ -564,5 +565,117 @@ func TestProtocolRejectsInvalidOutcomes(t *testing.T) {
 		if r := h.receive(); r.Error == nil || r.Error.Code != -32602 {
 			t.Fatalf("expected invalid params: %+v", r)
 		}
+	}
+}
+
+func toolResults(m []agent.LLMMessage) []string {
+	var out []string
+	for _, msg := range m {
+		if msg.Role == "tool" {
+			out = append(out, msg.Content)
+		}
+	}
+	return out
+}
+
+// A turn that names no context window must still hand tool results to the
+// model intact. With the window left at zero the loop blanked every result.
+func TestProtocolToolResultsReachModel(t *testing.T) {
+	body := strings.Repeat("package stats // a line of source the model must be able to read\n", 12)
+	for _, window := range []int{0, 8192} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "stats.go"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		var seen []string
+		h := pipes(t, hostPolicy{Tools: []string{"read_file"}}, func(_ context.Context, m []agent.LLMMessage, _ []agent.ToolDefinition) (*agent.LLMResponse, error) {
+			n++
+			if n <= 2 {
+				return requestTool(n, "read_file", map[string]any{"path": "stats.go"})
+			}
+			seen = toolResults(m)
+			return finish()
+		})
+		p := params(dir, "read_file")
+		p.Limits.ContextWindowTokens = window
+		h.send(1, "turn.run", p)
+		if r := h.result(1); r.Outcome != "completed" || len(r.Calls) != 2 {
+			t.Fatalf("window=%d: %+v", window, r)
+		}
+		if len(seen) != 2 || seen[0] != body || seen[1] != body {
+			t.Fatalf("window=%d: tool results did not reach the model: %q", window, seen)
+		}
+	}
+}
+
+func TestProtocolRejectsInvalidContextWindow(t *testing.T) {
+	h := pipes(t, hostPolicy{}, func(context.Context, []agent.LLMMessage, []agent.ToolDefinition) (*agent.LLMResponse, error) {
+		return finish()
+	})
+	p := params(t.TempDir())
+	for i, window := range []int{-1, 1, minContextWindowTokens - 1, maxContextWindowTokens + 1} {
+		p.Limits.ContextWindowTokens = window
+		h.send(i+1, "turn.run", p)
+		if r := h.receive(); r.Error == nil || r.Error.Code != -32602 {
+			t.Fatalf("window=%d: expected invalid params: %+v", window, r)
+		}
+	}
+}
+
+func TestProtocolTestRunReportsOutput(t *testing.T) {
+	for _, c := range []struct {
+		script  string
+		success bool
+		want    []string
+	}{
+		{"echo passed-line; echo warning-line >&2", true, []string{"passed-line", "warning-line"}},
+		{"echo failing-assertion; echo panic-trace >&2; exit 3", false, []string{"tests failed", "exit status 3", "failing-assertion", "panic-trace"}},
+	} {
+		n := 0
+		var seen []string
+		host := hostPolicy{Tools: []string{"test_run"}}
+		host.Settings.TestCommand = []string{"/bin/sh", "-c", c.script}
+		h := pipes(t, host, func(_ context.Context, m []agent.LLMMessage, _ []agent.ToolDefinition) (*agent.LLMResponse, error) {
+			n++
+			if n == 1 {
+				return requestTool(n, "test_run", nil)
+			}
+			seen = toolResults(m)
+			return finish()
+		})
+		h.send(1, "turn.run", params(t.TempDir(), "test_run"))
+		r := h.result(1)
+		if len(r.Calls) != 1 || r.Calls[0].Success != c.success || len(seen) != 1 {
+			t.Fatalf("%q: %+v results=%q", c.script, r, seen)
+		}
+		for _, want := range c.want {
+			if !strings.Contains(seen[0], want) {
+				t.Fatalf("%q: result %q lacks %q", c.script, seen[0], want)
+			}
+		}
+	}
+}
+
+func TestProtocolMissingPathsAreNamed(t *testing.T) {
+	n := 0
+	var seen []string
+	h := pipes(t, hostPolicy{Tools: []string{"read_file"}}, func(_ context.Context, m []agent.LLMMessage, _ []agent.ToolDefinition) (*agent.LLMResponse, error) {
+		n++
+		switch n {
+		case 1:
+			return requestTool(n, "read_file", map[string]any{"path": "absent.md"})
+		case 2:
+			return requestTool(n, "read_file", map[string]any{"path": "absent/spec.md"})
+		}
+		seen = toolResults(m)
+		return finish()
+	})
+	h.send(1, "turn.run", params(t.TempDir(), "read_file"))
+	if r := h.result(1); len(r.Calls) != 2 || r.Calls[0].Success || r.Calls[1].Success {
+		t.Fatalf("%+v", r)
+	}
+	if len(seen) != 2 || !strings.Contains(seen[0], "no such file in workspace") || !strings.Contains(seen[1], "no such directory in workspace") {
+		t.Fatalf("missing paths not named: %q", seen)
 	}
 }

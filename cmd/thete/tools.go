@@ -93,6 +93,10 @@ func (w *workspace) file(args map[string]any, write bool) (string, error) {
 	fd := int(base.Fd())
 	for _, part := range parts[:len(parts)-1] {
 		next, err := unix.Openat(fd, part, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_RDONLY, 0)
+		if errors.Is(err, unix.ENOENT) {
+			// Say so plainly: a model told only "could not open" keeps guessing names.
+			return "", errors.New("no such directory in workspace")
+		}
 		if err != nil {
 			return "", errors.New("could not open workspace directory")
 		}
@@ -104,6 +108,9 @@ func (w *workspace) file(args map[string]any, write bool) (string, error) {
 		flags = unix.O_WRONLY | unix.O_CREAT
 	}
 	target, err := unix.Openat(fd, parts[len(parts)-1], flags|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0600)
+	if errors.Is(err, unix.ENOENT) {
+		return "", errors.New("no such file in workspace")
+	}
 	if err != nil {
 		return "", errors.New("could not open workspace file")
 	}
@@ -229,7 +236,7 @@ func (w *workspace) tools(h hostPolicy, p turnParams) (*policy.ToolPolicy, *repo
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Dir = w.dir
 		cmd.Env = childEnv(w.dir)
-		return commandOutput(cmd)
+		return testOutput(cmd)
 	})
 	report := &reportingExecutor{ToolRegistry: registry, policy: ceiling, calls: []callReport{}}
 	if len(p.Outcomes) > 0 {
@@ -281,6 +288,34 @@ func (b *cappedOutput) Write(p []byte) (int, error) {
 func commandOutput(cmd *exec.Cmd) (string, error) {
 	var out cappedOutput
 	cmd.Stdout = &out
+	if err := runCommand(cmd); err != nil {
+		return "", fmt.Errorf("command failed: %w", err)
+	}
+	if out.truncated {
+		return "", errors.New("command output exceeded limit")
+	}
+	return strings.TrimSuffix(out.String(), "\n"), nil
+}
+
+// testOutput runs the host's test command and returns what it printed on
+// stdout and stderr, including when it fails: a model cannot fix a test whose
+// failure it cannot read. Git commands use commandOutput instead, whose
+// failures deliberately carry no transport output.
+func testOutput(cmd *exec.Cmd) (string, error) {
+	var out cappedOutput
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := runCommand(cmd)
+	text := strings.TrimSuffix(out.String(), "\n")
+	if out.truncated {
+		text += "\n[test output truncated]"
+	}
+	if err != nil {
+		return "", fmt.Errorf("tests failed: %w\n%s", err, text)
+	}
+	return text, nil
+}
+
+func runCommand(cmd *exec.Cmd) error {
 	// Stop children of a cancelled Git or test command as well as its leader.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -291,11 +326,5 @@ func commandOutput(cmd *exec.Cmd) (string, error) {
 		return err
 	}
 	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("command failed: %w", err)
-	}
-	if out.truncated {
-		return "", errors.New("command output exceeded limit")
-	}
-	return strings.TrimSuffix(out.String(), "\n"), nil
+	return cmd.Run()
 }
