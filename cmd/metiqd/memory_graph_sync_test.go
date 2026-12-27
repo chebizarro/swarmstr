@@ -143,14 +143,13 @@ func (previousSyncFixtureTransport) RoundTrip(*http.Request) (*http.Response, er
 }
 
 func TestMemorySyncInclusivePageReportsDenseSecond(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
 	key, owner := nostr.Generate(), nostr.GetPublicKey(nostr.Generate())
 	_, codec, store, bind := syncTestStore(t, key, owner)
 	bind()
 	const second nostr.Timestamp = 1790000000
-	// Sign 101 matching events in one second; the relay can expose only the
-	// same first 100 at its limit. Their invalid ciphertext must not reach apply.
+	const relayLimit = 8 // Deliberately below the worker's fallback limit of 100.
+	// Sign 101 matching events in one second. The relay exposes the same
+	// full page at its advertised limit; the remainder cannot be discovered.
 	events := make([]nostr.Event, 101)
 	for i := range events {
 		e := nostr.Event{Kind: codec.Filters(true)[0].Kinds[0], CreatedAt: second, Content: fmt.Sprint(i), Tags: nostr.Tags{{"p", owner.Hex()}, {"-"}}}
@@ -161,9 +160,11 @@ func TestMemorySyncInclusivePageReportsDenseSecond(t *testing.T) {
 	}
 	// Keep the live REQ open until history has closed and the worker has
 	// reported its outcome. Then require a live CLOSE on shutdown.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	historyDone := make(chan struct{})
 	release := make(chan struct{})
-	url, result := syncTestRelay(t, ctx, "[42,70]", codec.Space.Agent, func(c *websocket.Conn) error {
+	url, result := syncTestRelayWithLimit(t, ctx, "[42,70]", relayLimit, codec.Space.Agent, func(c *websocket.Conn) error {
 		live, err := syncTestLive(ctx, c, codec)
 		if err != nil {
 			return err
@@ -184,11 +185,11 @@ func TestMemorySyncInclusivePageReportsDenseSecond(t *testing.T) {
 			if err := json.Unmarshal(f[2], &filter); err != nil {
 				return err
 			}
-			if filter.Since != 0 || filter.Limit != 100 || (reads == 1 && filter.Until != second) {
+			if filter.Since != 0 || filter.Limit != relayLimit || (reads == 1 && filter.Until != second) {
 				return fmt.Errorf("unexpected history filter: %s", f[2])
 			}
 			if reads < 2 {
-				for _, e := range events[:100] {
+				for _, e := range events[:relayLimit] {
 					if err := wsjson.Write(ctx, c, []any{"EVENT", f[1], e}); err != nil {
 						return err
 					}
@@ -254,6 +255,15 @@ func TestMemorySyncInclusivePageReportsDenseSecond(t *testing.T) {
 	w.close()
 	if err := syncWait(t, ctx, result); err != nil {
 		t.Fatal(err)
+	}
+	stored, err := store.SyncEvents(ctx, codec.Space)
+	if err != nil || len(stored) != relayLimit {
+		t.Fatalf("deduplicated history: got %d stored IDs, want %d: %v", len(stored), relayLimit, err)
+	}
+	for _, e := range stored {
+		if e.State != "invalid" || e.Event != nil {
+			t.Fatalf("invalid ciphertext was retained: %s state=%s", e.ID, e.State)
+		}
 	}
 }
 
