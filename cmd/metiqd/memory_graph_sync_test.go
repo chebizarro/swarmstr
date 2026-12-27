@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -45,6 +46,8 @@ func syncTestRelay(t *testing.T, ctx context.Context, nips string, agent nostr.P
 	return syncTestRelayWithLimit(t, ctx, nips, 100, agent, serve)
 }
 
+var syncTestRelaySequence atomic.Uint64
+
 func syncTestRelayWithLimit(t *testing.T, ctx context.Context, nips string, limit int, agent nostr.PubKey, serve func(*websocket.Conn) error) (string, <-chan error) {
 	t.Helper()
 	result := make(chan error, 4)
@@ -79,7 +82,9 @@ func syncTestRelayWithLimit(t *testing.T, ctx context.Context, nips string, limi
 		}()
 	}))
 	t.Cleanup(server.Close)
-	return "ws" + strings.TrimPrefix(server.URL, "http"), result
+	// NIP-11 caches by full URL beyond this server's lifetime. A reused
+	// ephemeral port must not inherit a previous fixture's NIPs or limits.
+	return fmt.Sprintf("ws%s/memory-fixture/%d", strings.TrimPrefix(server.URL, "http"), syncTestRelaySequence.Add(1)), result
 }
 
 func syncTestFrame(ctx context.Context, c *websocket.Conn, label string) ([]json.RawMessage, error) {
@@ -130,6 +135,13 @@ func syncWait[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
 	}
 }
 
+type previousSyncFixtureTransport struct{}
+
+func (previousSyncFixtureTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+		`{"supported_nips":[42,70],"limitation":{"max_limit":2}}`))}, nil
+}
+
 func TestMemorySyncInclusivePageReportsDenseSecond(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -147,8 +159,8 @@ func TestMemorySyncInclusivePageReportsDenseSecond(t *testing.T) {
 		}
 		events[i] = e
 	}
-	// Blocked closes the live stream only after the two EOSEs are processed.
-	// The history outcome itself is asserted separately at the frame barrier.
+	// Keep the live REQ open until history has closed and the worker has
+	// reported its outcome. Then require a live CLOSE on shutdown.
 	historyDone := make(chan struct{})
 	release := make(chan struct{})
 	url, result := syncTestRelay(t, ctx, "[42,70]", codec.Space.Agent, func(c *websocket.Conn) error {
@@ -203,12 +215,25 @@ func TestMemorySyncInclusivePageReportsDenseSecond(t *testing.T) {
 		}
 		return nil
 	})
+	// Model a previous fixture with a different limit on the same port.
+	// Prime its host-only cache key without relying on kernel port reuse.
+	host, _, _ := strings.Cut(strings.TrimPrefix(url, "ws://"), "/")
+	oldClient := &http.Client{Transport: previousSyncFixtureTransport{}}
+	if _, err := nostruntime.RelayInfoWithClient(ctx, oldClient, "ws://"+host, time.Minute); err != nil {
+		t.Fatal(err)
+	}
 	w, err := startMemorySync(ctx, codec, store, []string{url}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer w.close()
-	syncWait(t, ctx, historyDone)
+	select {
+	case <-historyDone:
+	case err := <-result:
+		t.Fatalf("relay exited before the history barrier: %v", err)
+	case <-ctx.Done():
+		t.Fatalf("waiting for history CLOSE: %v", ctx.Err())
+	}
 	for {
 		status, err := w.snapshot(ctx)
 		if err != nil {
@@ -217,7 +242,13 @@ func TestMemorySyncInclusivePageReportsDenseSecond(t *testing.T) {
 		if status.Incomplete && status.Relays[0].Incomplete && status.Relays[0].Reason == "history_incomplete" {
 			break
 		}
-		syncWait(t, ctx, w.relays[url].statusChanged)
+		select {
+		case <-w.relays[url].statusChanged:
+		case err := <-result:
+			t.Fatalf("relay exited before reporting the history gap: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("waiting for history gap: %v (last relay status: %+v)", ctx.Err(), status.Relays[0])
+		}
 	}
 	close(release)
 	w.close()
