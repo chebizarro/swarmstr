@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.WebSockets;
@@ -421,21 +422,51 @@ public sealed class Gateway : IOperatorConnection
         throw new GatewayException("protocol");
     }
 
+    private static readonly ChannelWriter<string>? GraphTrace = StartGraphTrace();
+
+    private static ChannelWriter<string>? StartGraphTrace()
+    {
+        if (Environment.GetEnvironmentVariable("METIQ_MEMORY_GRAPH_TRACE") != "1") return null;
+        var diagnostics = Channel.CreateBounded<string>(new BoundedChannelOptions(32) { SingleReader = true });
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var line in diagnostics.Reader.ReadAllAsync().ConfigureAwait(false))
+                    await Console.Error.WriteLineAsync(line).ConfigureAwait(false);
+            }
+            catch (IOException) { diagnostics.Writer.TryComplete(); }
+        });
+        return diagnostics.Writer;
+    }
+
     private static async Task<JsonElement> ReceiveAsync(WebSocket socket, CancellationToken cancel)
     {
         using var stream = new MemoryStream();
         var bytes = new byte[8192];
         ValueWebSocketReceiveResult result;
+        var firstChunk = 0L;
+        var chunks = 0;
         do
         {
             result = await socket.ReceiveAsync(bytes.AsMemory(), cancel).ConfigureAwait(false);
+            if (GraphTrace is not null && chunks++ == 0) firstChunk = Stopwatch.GetTimestamp();
             if (result.MessageType == WebSocketMessageType.Close)
                 throw new GatewayException("closed");
             if (result.MessageType != WebSocketMessageType.Text) throw new GatewayException("protocol");
             if (stream.Length + result.Count > Limit) throw new GatewayException("read-limit");
             stream.Write(bytes, 0, result.Count);
         } while (!result.EndOfMessage);
+        var received = GraphTrace is not null ? Stopwatch.GetTimestamp() : 0;
         using var doc = JsonDocument.Parse(stream.GetBuffer().AsMemory(0, checked((int)stream.Length)));
-        return doc.RootElement.Clone();
+        var frame = doc.RootElement.Clone();
+        if (GraphTrace is { } trace)
+        {
+            var decode = Stopwatch.GetElapsedTime(received);
+            if (frame.ValueKind == JsonValueKind.Object && frame.TryGetProperty("payload", out var payload) &&
+                payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("nodes", out _) && payload.TryGetProperty("edges", out _))
+                trace.TryWrite(FormattableString.Invariant($"memory_graph_client bytes={stream.Length} chunks={chunks} receive_ms={Stopwatch.GetElapsedTime(firstChunk, received).TotalMilliseconds:F3} decode_ms={decode.TotalMilliseconds:F3}"));
+        }
+        return frame;
     }
 }

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"metiq/internal/observability/graphtrace"
 )
 
 var (
@@ -128,7 +130,9 @@ func RevalidateMemoryGraph(ctx context.Context, store Store, s *GraphReadSnapsho
 		for _, lineage := range s.lineages {
 			ids = append(ids, lineage)
 		}
+		end := graphtrace.Start(ctx, "storage")
 		rows, err := b.memoryEditorHeadBatch(ctx, ids)
+		end()
 		if err != nil {
 			return err
 		}
@@ -171,7 +175,9 @@ func RevalidateMemoryGraph(ctx context.Context, store Store, s *GraphReadSnapsho
 		// A live admission callback can commit a newer head while checking a
 		// different record. Recheck the admitted projection after all such
 		// callbacks, without consulting external policy again on stale rows.
+		end := graphtrace.Start(ctx, "storage")
 		latest, err := b.memoryEditorHeadBatch(ctx, ids)
+		end()
 		if err != nil {
 			return err
 		}
@@ -189,7 +195,9 @@ func RevalidateMemoryGraph(ctx context.Context, store Store, s *GraphReadSnapsho
 		for _, link := range s.links {
 			ids = append(ids, link.LinkID)
 		}
+		end := graphtrace.Start(ctx, "storage")
 		revisions, err := b.graphLinkHeadBatch(ctx, ids)
+		end()
 		if err != nil {
 			return err
 		}
@@ -405,13 +413,18 @@ func graphCursorHeadDigest(ctx context.Context, r MemoryEditorStore, a MemoryAcc
 	filter := GraphRecordFilter{Limit: 128, headKeys: true}
 	a = a.ForHistory(false)
 	for {
+		end := graphtrace.Start(ctx, "storage")
 		rows, err := r.MemoryEditorPage(ctx, filter)
+		end()
 		if err != nil {
 			return digest, err
 		}
 		for _, v := range rows {
 			filter.AfterLineageID = v.LineageID
-			if MemoryEditorBlocked(p, v) || !a.allowsBinding(ctx, v) {
+			end := graphtrace.Start(ctx, "visibility")
+			allowed := !MemoryEditorBlocked(p, v) && a.allowsBinding(ctx, v)
+			end()
+			if !allowed {
 				continue
 			}
 			if err := enc.Encode([2]string{v.LineageID, v.ID}); err != nil {
@@ -433,6 +446,7 @@ func (w *editorWalk) tick() error {
 	return w.ctx.Err()
 }
 func (w *editorWalk) allowed(r MemoryRecord, history bool) bool {
+	defer graphtrace.Start(w.ctx, "visibility")()
 	p, _ := w.ctx.Value(graphProjectionKey{}).(Store)
 	return r.LineageID != "" && !MemoryEditorBlocked(p, r) && w.a.ForHistory(history).Allows(w.ctx, r)
 }
@@ -830,7 +844,9 @@ func (w *editorWalk) loadInducedCandidates(b *SQLiteBackend) error {
 	if len(kinds) == 0 {
 		kinds = editorKinds
 	}
+	end := graphtrace.Start(w.ctx, "storage")
 	links, mentions, err := b.graphInducedCandidates(w.ctx, ids, versions, kinds, editorCandidates-w.count)
+	end()
 	if err != nil {
 		return err
 	}
@@ -853,7 +869,9 @@ func (w *editorWalk) loadInducedCandidates(b *SQLiteBackend) error {
 			slices.SortFunc(links, func(a, b MemoryLink) int { return strings.Compare(a.LinkID, b.LinkID) })
 		}
 	}
+	end = graphtrace.Start(w.ctx, "storage")
 	w.inducedRevisions, err = b.graphLinkHeadBatch(w.ctx, revisions)
+	end()
 	return err
 }
 
@@ -867,13 +885,16 @@ func (w *editorWalk) induced() error {
 		// Type matching is deliberately left to the existing Go predicate,
 		// including older stored values with noncanonical case or spacing.
 		var err error
+		end := graphtrace.Start(w.ctx, "storage")
 		filter.beforeLineageID, err = b.graphSelectorEnd(w.ctx)
+		end()
 		if err != nil {
 			return err
 		}
 	}
 	stoppedAtNodeLimit := false
 	err := scanRecallPages(w.ctx.Err, func(after string, n int) ([]MemoryRecord, error) {
+		defer graphtrace.Start(w.ctx, "storage")()
 		filter.AfterLineageID, filter.Limit = after, n
 		return w.r.MemoryEditorPage(w.ctx, filter)
 	}, func(r MemoryRecord) string { return r.LineageID }, func(r MemoryRecord) (bool, error) {

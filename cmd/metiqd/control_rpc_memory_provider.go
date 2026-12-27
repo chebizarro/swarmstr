@@ -14,6 +14,7 @@ import (
 	gatewayws "metiq/internal/gateway/ws"
 	"metiq/internal/memory"
 	nostruntime "metiq/internal/nostr/runtime"
+	"metiq/internal/observability/graphtrace"
 	"metiq/internal/store/state"
 	"metiq/internal/workspace"
 )
@@ -186,13 +187,37 @@ func (h controlRPCHandler) memoryWorkspaceID(cfg state.ConfigDoc, selected strin
 }
 
 func (h controlRPCHandler) gatewayMemoryAccess(ctx context.Context, p gatewayws.ControlPrincipal, selected string) memory.MemoryAccess {
+	access, _ := h.bindGatewayMemoryAccess(ctx, p, selected, h.memoryWorkspaceID, false)
+	return access
+}
+
+// bindGatewayMemoryAccess can pin filesystem workspace resolution for a single
+// graph response. The caller must run the returned fence before delivery. Other
+// admission checks (including session authorization) still run against live
+// state. Non-graph readers retain their per-record workspace check.
+func (h controlRPCHandler) bindGatewayMemoryAccess(ctx context.Context, p gatewayws.ControlPrincipal, selected string, workspaceLookup func(state.ConfigDoc, string) string, pinWorkspace bool) (memory.MemoryAccess, func() bool) {
 	cfg := h.memoryConfig()
 	teams, _ := config.MemoryTeamsFromConfig(cfg)
 	admin := slices.Contains(p.Scopes, protocol.MethodScopeOperatorAdmin)
 	actor := sessionCollabActor(ctx)
 	actor.Admin = false // An unenforced frame scope is not a session grant.
 	ids := heartbeatRunnerAgentIDs(cfg)
-	workspaceID := h.memoryWorkspaceID(cfg, selected)
+	lookup := func(cfg state.ConfigDoc) string {
+		defer graphtrace.Start(ctx, "workspace")()
+		return workspaceLookup(cfg, selected)
+	}
+	workspaceID := lookup(cfg)
+	configured := workspace.ConfiguredMemoryWorkspaceForAgent(cfg, selected)
+	available := func(current state.ConfigDoc) bool {
+		currentTeams, err := config.MemoryTeamsFromConfig(current)
+		return err == nil && reflect.DeepEqual(teams, currentTeams) && slices.Equal(ids, heartbeatRunnerAgentIDs(current)) &&
+			(!pinWorkspace || configured == workspace.ConfiguredMemoryWorkspaceForAgent(current, selected)) &&
+			p.Authenticated && p.Role == "operator" && h.canReadPrivateMemory(p)
+	}
+	workspaceCurrent := func() bool {
+		current := h.memoryConfig()
+		return available(current) && workspaceID == lookup(current) && available(h.memoryConfig())
+	}
 	var teamOperator string
 	if p.Method == "nip98" {
 		teamOperator = p.PubKey
@@ -202,17 +227,16 @@ func (h controlRPCHandler) gatewayMemoryAccess(ctx context.Context, p gatewayws.
 		PartitionBinding: memory.PartitionBinding{OwnerPubKey: p.PubKey, AgentID: selected, WorkspaceID: workspaceID},
 		Operator:         true, TeamOperatorPubKey: teamOperator, Admin: admin, Agents: ids, Teams: teams, AllowLegacy: !graph,
 		Available: func() bool {
-			current := h.memoryConfig()
-			currentTeams, err := config.MemoryTeamsFromConfig(current)
-			return err == nil && reflect.DeepEqual(teams, currentTeams) && slices.Equal(ids, heartbeatRunnerAgentIDs(current)) &&
-				workspaceID == h.memoryWorkspaceID(current, selected) && p.Authenticated && p.Role == "operator" &&
-				h.canReadPrivateMemory(p)
+			if pinWorkspace {
+				return available(h.memoryConfig())
+			}
+			return workspaceCurrent()
 		},
 		SessionAgent: h.memorySessionAgent,
 		SessionAllows: func(ctx context.Context, id string) bool {
 			return admin || h.deps.sessionCoordinator.WithSessionWriteAccess(ctx, id, actor, func() error { return nil }) == nil
 		},
-	})
+	}), workspaceCurrent
 }
 
 func (h controlRPCHandler) canProjectMemoryRecord(ctx context.Context, p gatewayws.ControlPrincipal, selected string, r memory.MemoryRecord) bool {
