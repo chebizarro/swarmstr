@@ -86,8 +86,24 @@ try {
     $installArgs = @('install-release', '--verified-dir', $Work, '--prefix', $Prefix, '--tag', $Tag)
     if ($NoOnboard -or $Desktop) { $installArgs += '--no-onboard' }
     if ($NoService) { $installArgs += '--no-service' }
-    & $helper @installArgs
-    if ($LASTEXITCODE -ne 0) { throw "Install transaction failed ($LASTEXITCODE)" }
+    # Run the verified helper in a short-lived host. When this host exits,
+    # its native-command handles are closed before we remove the helper image.
+    # Native invocation in both hosts preserves console input and output streams.
+    $previousInvocation = $env:METIQ_BOOTSTRAP_INVOCATION
+    try {
+        $env:METIQ_BOOTSTRAP_INVOCATION = ConvertTo-Json -Compress -InputObject @{ Path = $helper; Args = $installArgs }
+        & (Join-Path $PSHOME 'pwsh.exe') -NoLogo -NoProfile -OutputFormat Text -Command {
+            $ErrorActionPreference = 'Stop'
+            $invocation = ConvertFrom-Json -InputObject $env:METIQ_BOOTSTRAP_INVOCATION
+            Remove-Item Env:METIQ_BOOTSTRAP_INVOCATION
+            $helperArgs = @($invocation.Args)
+            & $invocation.Path @helperArgs
+            exit $LASTEXITCODE
+        }
+        if ($LASTEXITCODE -ne 0) { throw "Install transaction failed ($LASTEXITCODE)" }
+    } finally {
+        [Environment]::SetEnvironmentVariable('METIQ_BOOTSTRAP_INVOCATION', $previousInvocation)
+    }
 
     if ($Desktop) {
         $desktopAsset = "Metiq-$Tag-windows-$GoArch.msix"
