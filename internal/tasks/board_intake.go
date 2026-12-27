@@ -42,6 +42,7 @@ type BoardTurn struct {
 
 type BoardTurnResult struct {
 	Reply, Model, Outcome, MergeCommit string
+	TaskBranch, TaskCommit             string
 }
 
 type boardSession struct{ ctx context.Context }
@@ -409,10 +410,13 @@ func (b *boardIntake) record(ctx context.Context, owner nostr.PubKey, ref string
 	if err != nil {
 		return err
 	}
+	if result.TaskBranch != "" && result.TaskCommit != "" {
+		comment.Tags = append(comment.Tags, nostr.Tag{"branch", result.TaskBranch}, nostr.Tag{"commit", result.TaskCommit})
+	}
 	if err := b.publishOrdinary(ctx, comment); err != nil {
 		return fmt.Errorf("result comment: %w", err)
 	}
-	if !triage && result.Outcome == "reported" && boardMergeSHA.MatchString(result.MergeCommit) {
+	if !triage && result.TaskBranch == "" && result.Outcome == "reported" && boardMergeSHA.MatchString(result.MergeCommit) {
 		close, _ := board.NewStatus(nostr.Now(), nostr.KindStatusClosed, ref, "Verified merge reported by the task turn.", nostr.Tag{"t", "commit:" + result.MergeCommit})
 		b.mu.Lock()
 		members := board.RoleMembers(owner, b.lists)

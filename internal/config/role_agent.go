@@ -15,14 +15,18 @@ import (
 )
 
 type RoleAgentConfig struct {
-	Role         string                 `json:"role"`
-	Board        state.FleetBoardConfig `json:"board"`
-	SkillsDir    string                 `json:"skills_dir"`
-	StateDir     string                 `json:"state_dir"`
-	Workspace    string                 `json:"workspace,omitempty"`
-	BunkerFile   string                 `json:"bunker_file,omitempty"`
-	Model        string                 `json:"model"`
-	ModelBaseURL string                 `json:"model_base_url,omitempty"`
+	Role           string                 `json:"role"`
+	Board          state.FleetBoardConfig `json:"board"`
+	SkillsDir      string                 `json:"skills_dir"`
+	StateDir       string                 `json:"state_dir"`
+	Workspace      string                 `json:"workspace,omitempty"`
+	BunkerFile     string                 `json:"bunker_file,omitempty"`
+	ClientKeyFile  string                 `json:"client_key_file,omitempty"`
+	GitAuthorName  string                 `json:"git_author_name,omitempty"`
+	GitAuthorEmail string                 `json:"git_author_email,omitempty"`
+	GitRemote      string                 `json:"git_remote,omitempty"`
+	Model          string                 `json:"model"`
+	ModelBaseURL   string                 `json:"model_base_url,omitempty"`
 }
 
 func LoadRoleAgent(path string, rehearsal bool) (RoleAgentConfig, error) {
@@ -64,10 +68,16 @@ func (c RoleAgentConfig) Validate(rehearsal bool) error {
 	} else if c.Workspace != "" {
 		return errors.New("this role cannot configure a workspace")
 	}
+	if c.Role != "worker" && (c.GitAuthorName != "" || c.GitAuthorEmail != "" || c.GitRemote != "") {
+		return errors.New("Git profile fields are worker-only")
+	}
+	if c.ClientKeyFile != "" && (!filepath.IsAbs(c.ClientKeyFile) || filepath.Clean(c.ClientKeyFile) == filepath.Clean(c.BunkerFile)) {
+		return errors.New("client_key_file must be an absolute path distinct from bunker_file")
+	}
 	if rehearsal {
 		relay, _ := url.Parse(c.Board.Relay)
 		model, _ := url.Parse(c.ModelBaseURL)
-		if c.BunkerFile != "" || relay == nil || relay.Scheme != "ws" || relay.Hostname() != "127.0.0.1" ||
+		if c.BunkerFile != "" || c.ClientKeyFile != "" || relay == nil || relay.Scheme != "ws" || relay.Hostname() != "127.0.0.1" ||
 			relay.Port() == "" || relay.Port() == "10547" || model == nil || model.Scheme != "http" || model.Hostname() != "127.0.0.1" || c.Model != "http" {
 			return errors.New("role-agent rehearsal requires an explicit loopback board port and HTTP stub, with no bunker file")
 		}

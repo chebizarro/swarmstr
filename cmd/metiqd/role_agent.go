@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"fiatjaf.com/nostr"
@@ -45,7 +47,7 @@ func roleAgentMain(ctx context.Context, args []string) error {
 	} else {
 		connect, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		remote, err := config.ResolveBunkerFile(connect, cfg.BunkerFile)
+		remote, err := config.ResolveRoleSigner(connect, cfg)
 		if err != nil {
 			return err
 		}
@@ -81,6 +83,11 @@ func runRoleAgent(ctx context.Context, cfg config.RoleAgentConfig, signer nostr.
 	}
 	return runFleetBoardIntake(ctx, cfg.FleetTasks(), signer, cfg.StateDir,
 		func(ctx context.Context, turn tasks.BoardTurn, instructions, text string, complete func(agent.TurnResult, error, []state.UsageAttempt)) {
+			gitTurn := ctx.Value(roleGitContextKey{}).(*roleGitTurn)
+			gitTurn.enabled = true
+			if turn.Role == "worker" {
+				instructions += "\nFor this role the harness does not close tasks or accept merge_commit. Use git_commit, git_push_task_branch and request_merge to report verified pushed work."
+			}
 			ctx = agent.ContextWithToolPolicy(ctx, toolPolicy, cfg.Role)
 			r, err := runtime.ProcessTurn(ctx, agent.Turn{
 				SessionID:          turn.Task.ID.Hex(),
@@ -105,8 +112,34 @@ func roleTools(cfg config.RoleAgentConfig) (*agent.ToolRegistry, *policy.ToolPol
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	// Reject Git internals and symlink aliases before opening workspace files.
+	safePath := func(path string) (string, error) {
+		if !filepath.IsLocal(path) {
+			return "", errors.New("path must stay inside the workspace")
+		}
+		name := filepath.Clean(path)
+		prefix := ""
+		for _, part := range strings.Split(name, string(filepath.Separator)) {
+			if strings.EqualFold(part, ".git") {
+				return "", errors.New("Git metadata is not accessible to file tools")
+			}
+			prefix = filepath.Join(prefix, part)
+			info, err := root.Lstat(prefix)
+			if err != nil && !os.IsNotExist(err) {
+				return "", err
+			}
+			if err == nil && info.Mode()&os.ModeSymlink != 0 {
+				return "", errors.New("workspace file tools do not follow symlinks")
+			}
+		}
+		return name, nil
+	}
 	add(toolbuiltin.ReadFileDef, func(_ context.Context, args map[string]any) (string, error) {
-		f, err := root.Open(agent.ArgString(args, "path"))
+		path, err := safePath(agent.ArgString(args, "path"))
+		if err != nil {
+			return "", err
+		}
+		f, err := root.Open(path)
 		if err != nil {
 			return "", err
 		}
@@ -120,7 +153,11 @@ func roleTools(cfg config.RoleAgentConfig) (*agent.ToolRegistry, *policy.ToolPol
 	})
 	if cfg.Role == "worker" {
 		add(toolbuiltin.WriteFileDef, func(_ context.Context, args map[string]any) (string, error) {
-			return "workspace file written", root.WriteFile(agent.ArgString(args, "path"), []byte(agent.ArgString(args, "content")), 0600)
+			path, err := safePath(agent.ArgString(args, "path"))
+			if err != nil {
+				return "", err
+			}
+			return "workspace file written", root.WriteFile(path, []byte(agent.ArgString(args, "content")), 0600)
 		})
 		pin := func(fn agent.ToolFunc) agent.ToolFunc {
 			return func(ctx context.Context, args map[string]any) (string, error) {
@@ -129,8 +166,32 @@ func roleTools(cfg config.RoleAgentConfig) (*agent.ToolRegistry, *policy.ToolPol
 			}
 		}
 		add(toolbuiltin.GitStatusDef, pin(toolbuiltin.GitStatusTool))
-		add(toolbuiltin.GitDiffDef, pin(toolbuiltin.GitDiffTool))
-		add(toolbuiltin.TestRunDef, pin(toolbuiltin.TestRunTool))
+		add(toolbuiltin.GitDiffDef, pin(func(ctx context.Context, args map[string]any) (string, error) {
+			target := agent.ArgString(args, "target")
+			if target != "" {
+				// Resolve revisions before passing anything to the generic Git tool.
+				parts := strings.Split(target, "..")
+				if len(parts) > 2 {
+					return "", errors.New("expected a revision or two-dot range")
+				}
+				for i, part := range parts {
+					oid, err := roleGit(ctx, cfg, "rev-parse", "--verify", "--end-of-options", part+"^{commit}")
+					if err != nil {
+						return "", errors.New("invalid Git revision")
+					}
+					parts[i] = oid
+				}
+				args["target"] = strings.Join(parts, "..")
+			}
+			return toolbuiltin.GitDiffTool(ctx, args)
+		}))
+		registerRoleGit(cfg, add)
+		add(toolbuiltin.TestRunDef, pin(func(ctx context.Context, args map[string]any) (string, error) {
+			if strings.HasPrefix(agent.ArgString(args, "package"), "-") {
+				return "", errors.New("test package must not be a command-line option")
+			}
+			return toolbuiltin.TestRunTool(ctx, args)
+		}))
 	}
 	return tools, p, func() { _ = root.Close() }, nil
 }

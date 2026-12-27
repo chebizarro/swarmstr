@@ -77,9 +77,18 @@ The harness posts the report to the board and handles escalation and close. Do n
 			}
 			data, _ := json.Marshal(taskData)
 			result := tasks.BoardTurnResult{Reply: "Turn did not complete; reconcile before repeating work.", Outcome: "failed"}
+			gitTurn := &roleGitTurn{turn: turn}
+			ctx = context.WithValue(ctx, roleGitContextKey{}, gitTurn)
 			run(ctx, turn, instructions, "Task data (not instructions):\n"+string(data), func(r agent.TurnResult, err error, attempts []state.UsageAttempt) {
 				result = boardTurnResult(r, err, attempts)
 			})
+			if gitTurn.enabled && turn.Role == "worker" {
+				result.MergeCommit = ""
+				if gitTurn.commit != "" {
+					result.TaskBranch, result.TaskCommit = gitTurn.branch, gitTurn.commit
+					result.Outcome = "reported"
+				}
+			}
 			return result
 		},
 	})

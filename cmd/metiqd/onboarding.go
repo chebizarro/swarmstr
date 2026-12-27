@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -479,7 +478,7 @@ func (s *onboardingService) Activate(token string) (map[string]any, error) {
 	if err := config.WriteConfigFile(s.opts.ConfigPath, live); err != nil {
 		return nil, fmt.Errorf("setup.activate: commit live config: %w", err)
 	}
-	if err := writeJSONAtomic0600(s.opts.BootstrapPath, bootstrap); err != nil {
+	if err := config.WriteJSONAtomic0600(s.opts.BootstrapPath, bootstrap); err != nil {
 		return nil, fmt.Errorf("setup.activate: commit bootstrap config: %w", err)
 	}
 	s.bootstrap = bootstrap
@@ -578,51 +577,7 @@ func (s *onboardingService) sealLocked() {
 }
 
 func (s *onboardingService) persistLocked() error {
-	return writeJSONAtomic0600(s.opts.StatePath, s.state)
-}
-
-func writeJSONAtomic0600(path string, value any) error {
-	path = filepath.Clean(strings.TrimSpace(path))
-	if path == "." || path == "" {
-		return fmt.Errorf("write path is required")
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(append(raw, '\n')); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err == nil {
-		err = dir.Sync()
-		_ = dir.Close()
-	}
-	return err
+	return config.WriteJSONAtomic0600(s.opts.StatePath, s.state)
 }
 
 func onboardingRevision(prepared *onboardingPrepared) string {

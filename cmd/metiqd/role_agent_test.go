@@ -29,7 +29,7 @@ import (
 
 func TestRoleAgentToolPolicy(t *testing.T) {
 	for role, want := range map[string][]string{
-		"worker":   {"read_file", "write_file", "git_status", "git_diff", "test_run"},
+		"worker":   {"read_file", "write_file", "git_status", "git_diff", "test_run", "git_commit", "git_push_task_branch", "request_merge"},
 		"reviewer": {"read_file"}, "foreman": nil, "ops": nil, "clerk": nil,
 	} {
 		t.Run(role, func(t *testing.T) {
@@ -68,6 +68,8 @@ func TestRoleAgentBoardRelay(t *testing.T) {
 	if binary == "" {
 		t.Skip("set BOARD_RELAY_BINARY")
 	}
+	isolateRoleGit(t)
+	remote := newRoleGitRemote(t)
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -127,16 +129,39 @@ func TestRoleAgentBoardRelay(t *testing.T) {
 		}
 	}
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ Prompt string }
+		var body struct {
+			Prompt   string
+			Messages []struct {
+				Role    string
+				Content string
+			}
+		}
 		if json.NewDecoder(r.Body).Decode(&body) != nil {
 			w.WriteHeader(400)
 			return
 		}
-		answer := `{"report":"closed by worker","merge_commit":"` + strings.Repeat("ab", 20) + `"}`
+		answer := `{"report":"worker branch handed off","merge_commit":"` + strings.Repeat("ab", 20) + `"}`
 		if r.URL.Path == "/foreman" {
 			answer = `{"report":"foreman answer"}`
 		} else if strings.Contains(body.Prompt, "needs-triage") {
 			answer = `{"report":"worker escalation","escalate":true}`
+		} else {
+			calls := []agent.ToolCall{
+				{ID: "1", Name: "write_file", Args: map[string]any{"path": "result.txt", "content": "worker result"}},
+				{ID: "2", Name: "git_commit", Args: map[string]any{"message": "worker result"}},
+				{ID: "3", Name: "git_push_task_branch"},
+				{ID: "4", Name: "request_merge"},
+			}
+			n := 0
+			for _, m := range body.Messages {
+				if m.Role == "tool" {
+					n++
+				}
+			}
+			if n < len(calls) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"tool_calls": []agent.ToolCall{calls[n]}})
+				return
+			}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"text": answer})
 	}))
@@ -173,12 +198,16 @@ func TestRoleAgentBoardRelay(t *testing.T) {
 	defer func() { cancel(); wg.Wait() }()
 	errs := make(chan error, 3)
 	for i, sk := range []nostr.SecretKey{worker1, worker2, foreman} {
-		role, workspace := "worker", dir
+		role := "worker"
+		c := config.RoleAgentConfig{}
 		if i == 2 {
-			role, workspace = "foreman", ""
+			role = "foreman"
+		} else {
+			c = cloneRoleGit(t, remote)
 		}
-		c := config.RoleAgentConfig{Role: role, Board: state.FleetBoardConfig{Relay: relay, RelayPubkey: grant.Public().Hex(), Issuers: []string{owner.Public().Hex()}},
-			SkillsDir: dir, StateDir: filepath.Join(dir, fmt.Sprintf("agent%d", i)), Workspace: workspace, Model: "http", ModelBaseURL: stub.URL + "/" + role}
+		c.Role = role
+		c.Board = state.FleetBoardConfig{Relay: relay, RelayPubkey: grant.Public().Hex(), Issuers: []string{owner.Public().Hex()}}
+		c.SkillsDir, c.StateDir, c.Model, c.ModelBaseURL = dir, filepath.Join(dir, fmt.Sprintf("agent%d", i)), "http", stub.URL+"/"+role
 		data, _ := json.Marshal(c)
 		path := c.StateDir + ".json"
 		if err := os.WriteFile(path, data, 0600); err != nil {
@@ -213,21 +242,30 @@ func TestRoleAgentBoardRelay(t *testing.T) {
 	}
 	worker := func(pk nostr.PubKey) bool { return pk == worker1.Public() || pk == worker2.Public() }
 	ref := func(id string) string { return "30900:" + owner.Public().Hex() + ":" + id }
-	task, _ := board.NewTask(nostr.Now(), "close-it", "close it", []string{"role:worker"}, nil)
+	task, _ := board.NewTask(nostr.Now(), "land-it", "land it", []string{"role:worker"}, nil)
 	publish(task)
 	grants := map[nostr.ID]string{}
 	for {
 		e := next()
-		if board.IsGrant(e) && board.TagValue(e, "a") == ref("close-it") && board.Expiration(e) > e.CreatedAt {
+		if board.IsGrant(e) && board.TagValue(e, "a") == ref("land-it") && board.Expiration(e) > e.CreatedAt {
 			grants[e.ID] = board.TagValue(e, "p")
 		}
-		if e.Kind == nostr.KindStatusClosed && board.Reference(e) == ref("close-it") {
+		if e.Kind == nostr.KindStatusClosed && board.Reference(e) == ref("land-it") {
+			t.Fatal("role worker closed task")
+		}
+		if e.Kind == nostr.KindComment && board.Reference(e) == ref("land-it") {
+			if board.TagValue(e, "outcome") != "reported" || board.TagValue(e, "branch") != "task/land-it" || board.TagValue(e, "commit") == "" {
+				t.Fatalf("missing landing record: %v", e.Tags)
+			}
+			if board.TagValue(e, "commit") != fixtureGit(t, remote, "rev-parse", "refs/heads/task/land-it") {
+				t.Fatal("comment commit does not match remote")
+			}
 			if len(grants) != 1 || !worker(e.PubKey) {
-				t.Fatalf("grants=%d or wrong close author", len(grants))
+				t.Fatalf("grants=%d or wrong comment author", len(grants))
 			}
 			for _, holder := range grants {
 				if holder != e.PubKey.Hex() {
-					t.Fatal("close author is not the grant holder")
+					t.Fatal("comment author is not the grant holder")
 				}
 			}
 			break
@@ -240,6 +278,9 @@ func TestRoleAgentBoardRelay(t *testing.T) {
 		e := next()
 		if e.Kind == board.ClaimKind && e.PubKey == foreman.Public() {
 			t.Fatal("foreman claimed a task")
+		}
+		if e.Kind == nostr.KindStatusClosed && board.Reference(e) == ref("land-it") {
+			t.Fatal("role worker closed task")
 		}
 		if board.Reference(e) != ref("needs-triage") {
 			continue
@@ -254,4 +295,12 @@ func TestRoleAgentBoardRelay(t *testing.T) {
 			break
 		}
 	}
+	err := emit.FetchRelay(ctx, relay, nostr.Filter{Kinds: []nostr.Kind{nostr.KindStatusClosed}, Tags: nostr.TagMap{"a": {ref("land-it")}}}, func(nostr.Event) bool {
+		t.Error("task must stay open")
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 }
