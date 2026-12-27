@@ -1,4 +1,7 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Text;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -48,6 +51,36 @@ public sealed class FoundationTests
                 await Assert.ThrowsAsync<InvalidDataException>(() => Gateway.DialNetworkAsync(invalid,
                     () => throw new InvalidOperationException("FIPS must not read credentials"), CancellationToken.None));
         }
+    }
+
+    [Theory]
+    [InlineData(502, "transport")]
+    [InlineData(503, "transport")]
+    [InlineData(504, "transport")]
+    [InlineData(302, "trust")]
+    [InlineData(403, "protocol")]
+    [InlineData(404, "protocol")]
+    public async Task GatewayDistinguishesTemporaryProxyFailuresFromRejectedEndpoints(int code, string expected)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var endpoint = $"ws://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/ws";
+        async Task Answer()
+        {
+            using var peer = await listener.AcceptTcpClientAsync(deadline.Token);
+            using var stream = peer.GetStream();
+            using var reader = new StreamReader(stream, leaveOpen: true);
+            string? line;
+            do { line = await reader.ReadLineAsync(deadline.Token); } while (!string.IsNullOrEmpty(line));
+            var location = code == 302 ? "Location: /untrusted\r\n" : "";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {code} Fixture\r\n{location}Connection: close\r\nContent-Length: 0\r\n\r\n"), deadline.Token);
+        }
+        var response = Answer();
+        var error = await Assert.ThrowsAsync<GatewayException>(() => Gateway.DialNetworkAsync(
+            NativeProfile.Create(endpoint, false), () => throw new InvalidOperationException("credentials must not be read"), deadline.Token));
+        await response;
+        Assert.Equal(expected, error.Code);
     }
 
     [Fact]

@@ -498,14 +498,19 @@ internal sealed partial class Shell
         var conversationLayout = new Grid { RowSpacing = 8 };
         conversationLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         conversationLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        conversationLayout.Children.Add(new ScrollViewer { Content = conversation });
+        var conversationScroll = new ScrollViewer { Content = conversation };
+        AutomationProperties.SetName(conversationScroll, "Conversation messages");
+        conversationLayout.Children.Add(conversationScroll);
         conversationLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Grid.SetRow(responseInProgress, 1);
         conversationLayout.Children.Add(responseInProgress);
         Grid.SetRow(composer, 2);
         conversationLayout.Children.Add(composer);
         conversationTab.Content = conversationLayout;
-        changesTab.Content = new ScrollViewer { Content = changesPanel };
+        var changesScroll = new ScrollViewer { Content = changesPanel };
+        AutomationProperties.SetName(changesScroll, "Session changes");
+        changesTab.Content = changesScroll;
+        AutomationProperties.SetName(chatTabs, "Chat views");
         chatTabs.Items.Add(conversationTab);
         chatTabs.SelectionChanged += (_, _) => LoadSessionChanges();
         foreach (var control in new UIElement[] { detail, management, tenancyHost, connections.View, wakeSection, storageSection })
@@ -795,6 +800,7 @@ internal sealed partial class Shell
             displayedRoute = route;
             chatListRequested = false;
             heading.Text = route.ToString();
+            AutomationProperties.SetName(pageScroll, $"{route} content");
             pageScroll.ChangeView(null, 0, null, disableAnimation: true);
         }
         detail.Text = route switch

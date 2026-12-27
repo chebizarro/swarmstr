@@ -8,6 +8,12 @@ public sealed class MemorySyncCeremony
     public static bool Supported(IOperatorConnection connection) => connection.SupportsEvent(EventName) &&
         new[] { "pair.start", "pair.accept", "pair.confirm", "connect.start", "disconnect", "devices.list" }
             .All(method => connection.Allows("memory.sync." + method));
+    internal static bool SurfaceAvailable(IOperatorConnection connection) =>
+        connection.Allows("memory.sync.status") || Supported(connection);
+    // Pairing can be advertised before replication is configured. The daemon
+    // remains the authority for whether its current key is local and copyable.
+    internal static bool CanOfferKey(IOperatorConnection connection, bool local) =>
+        Supported(connection) && (local || !connection.Allows("memory.sync.status"));
     private readonly List<JsonElement> early = [];
     private readonly HashSet<Uri> opened = [];
     private string? kind, id;

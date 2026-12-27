@@ -144,6 +144,12 @@ public sealed class Gateway : IOperatorConnection
             if (badCertificate || e.InnerException is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } ||
                 e is WebSocketException && socket.HttpStatusCode is >= HttpStatusCode.MultipleChoices and < HttpStatusCode.BadRequest)
                 throw new GatewayException("trust");
+            // A trusted reverse proxy can briefly answer while its daemon is
+            // restarting. Keep the bound endpoint and let the existing backoff
+            // reconnect; never treat redirects or other HTTP failures as temporary.
+            if (e is WebSocketException && socket.HttpStatusCode is
+                HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout)
+                throw new GatewayException("transport");
             if (e is WebSocketException && socket.HttpStatusCode != 0)
                 throw new GatewayException("protocol");
             throw;

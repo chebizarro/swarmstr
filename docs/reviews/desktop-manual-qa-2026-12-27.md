@@ -173,6 +173,26 @@ Windows 11 ARM64; fresh, disposable standard-user RDP profiles, an unpackaged De
 
 Receipts are under `/tmp/swarmstr-beads/winqa/solo.f6GyP5/`. The run held the Windows lock across each separate interactive span. Per-span receipts and `cleanup-verified-current.log` confirm the disposable accounts, tasks, profiles (including the test CA), scoped RDP firewall rules, Windows build and Linux RDP scratch were removed. RDP is disabled and TermService is stopped; the operator's session was left signed in and disconnected. `go test ./...` passed on the final Go sources, and the post-rebase build, catalog five-run check and `git diff --check` exited `0` (`go-all-current.log`, `rebased-final-checks.log`). No push, merge, hosted workflow or Beads command was run in this follow-up.
 
+### Windows ARM64 graph and approval requalification
+
+The baseline Windows daemon logged the full `6457ba339d5fef8d2c239e22efdec02d4cefd6c7` revision; `2f390fef` is an ancestor. All tests used disposable standard-user RDP sessions and a local relay, model stub, and TLS fixture. The development WinUI app was unpackaged; these are not MSIX or x64 results.
+
+| Check | Result | Evidence |
+|---|---|---|
+| 5,000-record WinUI graph | **FAIL for the 500 ms target** | The revised app's open/filter measurements were **5,218 / 4,120 ms** to UIA. The paired requests took **3,285 / 2,001 ms** in the WSS proxy, while the direct Windows SQLite benchmark had p95 **87–108 / 51–52 ms**. The database benchmark does not qualify the live query path. WinUI now publishes virtualized lists and one combined edge path from an off-thread render snapshot. See [G10](../clients/desktop-gates/G10.md#windows-arm64-requalification-separate-sqlite-gateway-and-winui-costs) for definitions. |
+| Daemon executable binding and stale approval | **PASS** | The Windows binding test failed before the change on an absolute `.exe` without POSIX execute bits, then passed. The Windows path must name a canonical native executable explicitly; the binding still verifies file identity, arguments, CWD, and effective environment. A live fixture request appeared in Overview. Another client denied it, a stale decision was refused, and the native row disappeared. |
+| Edge OAuth cancel | **PASS** | The mock HTTPS consent endpoint recorded Edge. Windows **Cancel Authorization** removed the pending flow; an independent read reported `requires-authorization` and `cancelled`, with no credential. |
+| WSS held-stream reconnect | **PASS** | The provider positively observed the original held request and its disconnect. After the restarted daemon reconnected, a new native send got reply 201; the stub did not receive a replay of the original request. The corrected fixture proxy closes its client on upstream EOF, and WinUI retries only temporary gateway HTTP status failures. |
+
+| Provider and local Nostr channel | **PASS for the local fixture** | A disposable NIP-17 peer received relay OK, sent a sealed message over the local relay, and verified and decrypted the daemon's reply containing the model stub's output. No external provider or relay was used. |
+| Focusable UIA names | **PASS for mounted routes** | The window audit covered all ten top-level routes after observing each route's visible content marker. No visible, enabled, keyboard-focusable ControlView element lacked a UIA Name. This does not identify the one historical unnamed stop by itself or cover unopened dialogs. |
+| Graph keyboard and Narrator | **PARTIAL / NOT QUALIFIED** | Native scope, tag, node and relation focus were observed. Link type did not get verified foreground focus, and no graph-specific Narrator speech was captured. |
+| Native key copy | **BLOCKED** | The GTK path was not run. The two-Windows-profile fallback reached independent daemon connections on a common local relay, but the second profile's native Memory sync tab was unavailable; completion was not observed. |
+
+Native Windows ARM64 tests and the WinUI Debug build exited `0` (294 tests, no skips), including the 5,000-record view-model performance regression, the proxy-handshake classification tests, and pairing visibility before replication status. Host Go build, focused race tests, five runs of `TestAdvertisedMethodsDispatchWithScopes`, and the full Go suite all exited `0`.
+
+Raw timing and live task receipts are in `/tmp/swarmstr-beads/winqa/refine.SuTUcq/`. `cleanup-verified.log` confirms that the disposable Windows and Linux RDP resources and remote build directory were removed, Windows RDP was restored to stopped/denied, and the original console remained disconnected, not logged off.
+
 ## Checks and findings
 
 | Check | Result |

@@ -59,8 +59,12 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     };
     private static string FilterValue(ComboBox combo) => combo.SelectedIndex > 0 ? (string)combo.SelectedItem : "";
 
-    private static ScrollViewer Scroll(UIElement body) => new()
-        { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    private static ScrollViewer Scroll(UIElement body, string name)
+    {
+        var viewer = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        AutomationProperties.SetName(viewer, name);
+        return viewer;
+    }
 
     private static TextBlock Heading(string text, string style = "SubtitleTextBlockStyle")
     {
@@ -117,6 +121,7 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         AutomationProperties.SetName(loading, "Loading memory");
         AutomationProperties.SetName(results, "Memory records");
         AutomationProperties.SetName(versions, "Version history");
+        AutomationProperties.SetName(views, "Memory views");
         results.ItemTemplate = (DataTemplate)XamlReader.Load("""
             <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
                 <StackPanel Spacing="4" Padding="12,8">
@@ -226,7 +231,7 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         if (Allows(Method_sessions_list) && (Allows(Method_memory_intents_arm) || Allows(Method_memory_intents_cancel)))
             AddSessionActions();
         recordDetails.Children.Add(recordActions);
-        recordsTab = new PivotItem { Header = "Records", Content = TwoPane(master, Scroll(recordDetails), 0.7) };
+        recordsTab = new PivotItem { Header = "Records", Content = TwoPane(master, Scroll(recordDetails, "Memory record details"), 0.7) };
         views.Items.Add(recordsTab);
         AddGraph();
     }
@@ -246,7 +251,7 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     {
         viewing?.Cancel(); viewing?.Dispose(); viewing = null;
         confirmation?.Hide();
-        graphQuery = null; graphPending = false; graphRevision++; ClearGraph();
+        graphQuery = requestedGraph = null; graphPending = false; graphRevision++; ClearGraph();
         recent = true; refreshPending = false; revision++;
         ClearResults(); sessions.ItemsSource = null; notice.Text = ""; status.Text = "";
         if (searchBox is not null) searchBox.Text = "";
@@ -305,8 +310,8 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         {
             busy = false;
             loading.Visibility = Visibility.Collapsed;
-            RefreshRecent();
             RefreshGraph();
+            RefreshRecent();
         }
     }
 

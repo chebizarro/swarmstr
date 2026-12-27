@@ -113,10 +113,10 @@ internal sealed class ManagementPage : IDisposable
     private void AddMemoryTab()
     {
         var showMemory = MemoryBrowser.Controls.Any(method => MemoryBrowser.Allows(connection, method));
-        var showSync = context is not null && connection?.Allows("memory.sync.status") == true;
+        var showSync = context is not null && connection is not null && MemorySyncCeremony.SurfaceAvailable(connection);
         if (!showMemory && !showSync)
         {
-            LibraryContent = new ScrollViewer { Content = Content };
+            LibraryContent = LibraryScroll(Content, "Library content");
             return;
         }
         var artifacts = new StackPanel { Spacing = Content.Spacing };
@@ -126,7 +126,8 @@ internal sealed class ManagementPage : IDisposable
             artifacts.Children.Add(child);
         }
         var pivot = new Pivot();
-        pivot.Items.Add(new PivotItem { Header = "Artifacts", Content = new ScrollViewer { Content = artifacts } });
+        AutomationProperties.SetName(pivot, "Library views");
+        pivot.Items.Add(new PivotItem { Header = "Artifacts", Content = LibraryScroll(artifacts, "Library artifacts") });
         if (showMemory)
         {
             var browser = new MemoryPage(connection, lifetime.Token, () => !disposed && Matches(context, Route));
@@ -144,7 +145,7 @@ internal sealed class ManagementPage : IDisposable
         {
             var sync = new MemorySyncPage(context!, connection!, lifetime.Token, () => !disposed && Matches(context, Route), window);
             memorySync = sync;
-            var tab = new PivotItem { Header = "Memory sync", Content = new ScrollViewer { Content = sync.Content } };
+            var tab = new PivotItem { Header = "Memory sync", Content = LibraryScroll(sync.Content, "Memory sync details") };
             pivot.Items.Add(tab);
             pivot.SelectionChanged += async (_, _) =>
             {
@@ -153,6 +154,13 @@ internal sealed class ManagementPage : IDisposable
             };
         }
         LibraryContent = pivot;
+    }
+
+    private static ScrollViewer LibraryScroll(UIElement content, string name)
+    {
+        var view = new ScrollViewer { Content = content };
+        AutomationProperties.SetName(view, name);
+        return view;
     }
 
     private static TextBlock Text(string value) =>
