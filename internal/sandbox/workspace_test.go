@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -15,8 +16,8 @@ func TestDockerRunArgs_WorkspaceMountDefaults(t *testing.T) {
 	if mount == "" {
 		t.Fatalf("missing workspace mount in %#v", args)
 	}
-	if !strings.Contains(mount, "source="+dir) || !strings.Contains(mount, "target=/workspace") || !strings.HasSuffix(mount, ",rw") {
-		t.Fatalf("unexpected mount arg: %s", mount)
+	if want := "--mount=type=bind,source=" + filepath.Clean(dir) + ",target=/workspace,rw"; mount != want {
+		t.Fatalf("workspace mount = %q, want %q", mount, want)
 	}
 	if !contains(args, "--workdir=/workspace") {
 		t.Fatalf("missing default workspace workdir in %#v", args)

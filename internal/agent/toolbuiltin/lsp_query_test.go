@@ -372,8 +372,8 @@ func TestFindLSPProjectRoot_GoMod(t *testing.T) {
 	}
 
 	root := findLSPProjectRoot(file, "go")
-	if root != tmp {
-		t.Errorf("findLSPProjectRoot = %q, want %q", root, tmp)
+	if want := filepath.Clean(tmp); root != want {
+		t.Errorf("findLSPProjectRoot = %q, want %q", root, want)
 	}
 }
 
@@ -393,8 +393,8 @@ func TestFindLSPProjectRoot_PackageJSON(t *testing.T) {
 
 	root := findLSPProjectRoot(file, "typescript")
 	// tsconfig.json is checked first but doesn't exist; package.json is found.
-	if root != tmp {
-		t.Errorf("findLSPProjectRoot = %q, want %q", root, tmp)
+	if want := filepath.Clean(tmp); root != want {
+		t.Errorf("findLSPProjectRoot = %q, want %q", root, want)
 	}
 }
 
@@ -422,8 +422,8 @@ func TestFindLSPProjectRoot_UnknownLang(t *testing.T) {
 	os.WriteFile(file, []byte(""), 0644)
 
 	root := findLSPProjectRoot(file, "csv")
-	if root != tmp {
-		t.Errorf("findLSPProjectRoot = %q, want %q", root, tmp)
+	if want := filepath.Clean(tmp); root != want {
+		t.Errorf("findLSPProjectRoot = %q, want %q", root, want)
 	}
 }
 
