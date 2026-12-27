@@ -17,6 +17,7 @@ public sealed class GatewayException(string code) : Exception(code)
     internal string? RemoteMessage { get; init; }
     internal JsonElement? RemoteDetails { get; init; }
     public bool IsPermissionDenial { get; internal init; }
+    public bool RequiresDeviceAuthorization => RemoteDetails is { } details && details.String("code") == "CONTROL_ADMIN_ACL_REQUIRED";
 }
 
 public readonly record struct GatewayEvent(string Name, JsonElement Payload);
@@ -107,7 +108,7 @@ public sealed class Gateway : IOperatorConnection
             var value = vault.Read(profile, "operator") ?? throw new GatewayException("unpaired");
             try { return (new DeviceIdentity(value.Seed), "deviceToken", value.Token); }
             finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(value.Seed); }
-        }, cancel);
+        }, cancel, scopes: []); // Use the grants approved for this paired token.
 
     internal static async Task<Gateway> DialNetworkAsync(NativeProfile profile,
         Func<(DeviceIdentity Identity, string Field, string Secret)> credentials, CancellationToken cancel, string[]? scopes = null)

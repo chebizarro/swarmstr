@@ -131,6 +131,23 @@ Initial RDP setup failed when Task Scheduler could not resolve the relative acco
 
 Windows receipts are under `/tmp/swarmstr-beads/winqa/` (`rebased.f7XKD1/session4-ui.log`, `paired.tree`, `route-*.tree`, `build.log`, `go*.log`). The first RDP controller failed to move an active transcript during cleanup. A follow-up overlapped that session despite use of the shared `lockf` path; the follow-up was stopped. Independent cleanup verified that all QA tasks, disposable users and certificate-bearing profiles, firewall rules and Windows build/staging directories were absent, the original console session was active, and RDP was disabled with TermService stopped (`cleanup-verified.log`, exit `0`). The Linux RDP scratch was absent (`linux-cleanup.log`, exit `0`); the loopback daemons and tunnels were stopped and local builds and transient keys removed. The W8.5 signed MSIX run, x64 runtime, macOS UI, and Native GTK qualification were outside this Windows QA run.
 
+### Windows follow-up: loopback setup and management grants
+
+The first follow-up RDP span opened **Set Up Metiq** but hit a UIA driver error before setup. The second standard-user span opened **Set Up This Computer** and completed identity generation; **Prepare Configuration** stayed on Configuration and did not reach the provider check. The driver had omitted the synthetic provider key. A private Go wizard IPC fixture reproduced the rejection (`phase=configuration`, `code=request-failed`) with a blank key, then completed setup with the populated fixture (exit `0`). That is a harness diagnosis, not evidence of Windows pairing or daemon startup.
+
+Windows previously asked for a fixed scope list both at redemption and on reconnect. The pairing dialog now has an unchecked administrator opt-in, and reconnect uses the scopes approved by the daemon for the paired token. The daemon still independently enforces sensitive `device_id` ACLs. Settings distinguishes the daemon's structured `CONTROL_ADMIN_ACL_REQUIRED` rejection from missing scope and shows the paired fingerprint when available. No daemon authorization rule was changed.
+
+| Follow-up check | Result |
+|---|---|
+| Local **Set Up This Computer** | **BLOCKED** before provider verification in the interactive attempt. The corrected synthetic-credential attempt did not start: the W8.5 process still held the shared Windows lock after more than 26 minutes, and this run cancelled its own waiter without touching the holder. |
+| Local **Connect to a Daemon** / trusted WSS | **NOT RUN** in this follow-up. No additional Schannel, CA, hostname or setup-code verdict; the earlier unconfirmed WSS pairing remains unisolated. |
+| G6, G7, keyboard, Narrator speech and contrast legibility | **NOT RUN** in this follow-up. No live stack or qualifying app captures. |
+| ARM64 app and focused tests during implementation | Debug app build `0`; focused Windows tests `0` (6 passed) before the API-compatibility, frame-fragment and Settings-hint follow-ups. The first full Windows suite under SSH exited `1` (258 passed, 20 failed: 19 DPAPI access denials and one dependent sender cryptographic failure); no interactive full-suite result. |
+| Final pairing and Settings denial tests | Portable .NET 9 ARM64 on macOS, `0` (3 passed) after rebase to `1bc893fe`. This exercises WebSocket request scopes and diagnostic classification, not WinUI, DPAPI, or Schannel. |
+| Go gates | `go build ./...` and `go test -race ./cmd/metiqd`: `0 / 0`. `go test -count=5 -run '^TestAdvertisedMethodsDispatchWithScopes$' ./cmd/metiqd`: `0` on both bases; no reproduced deadline failure and no Go fix. |
+
+Receipts: `/tmp/swarmstr-beads/winqa/live.fIo20d/`. Both follow-up RDP attempts removed their disposable accounts, user profiles and scheduled tasks, restored the original console, and restored the disabled/stopped RDP baseline. A separate cleanup check verified the task's Windows build directory, users, profiles, firewall rules and tasks were absent. Task-owned Linux RDP scratch, local build artifacts and fixture keys were removed. The Windows VM lock was not bypassed for a subsequent interactive span. G5, G6 and G7 remain open.
+
 ## Checks and findings
 
 | Check | Result |

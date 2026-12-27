@@ -99,13 +99,15 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
         }
         catch (Exception error) when (error is GatewayException or InvalidOperationException or JsonException or OperationCanceledException or IOException or KeyNotFoundException or FormatException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
         {
-            if (Current) ShellStyle.Show(status, ErrorText(error), InfoBarSeverity.Error);
+            if (Current) ShellStyle.Show(status, ErrorText(error, connection?.PairedDeviceId), InfoBarSeverity.Error);
         }
         finally { busy = false; if (Current) Buttons(); }
     }
 
-    private static string ErrorText(Exception error) => error is GatewayException { IsPermissionDenial: true } or GatewayException { Code: "denied" }
-        ? "The daemon denied access." : "The operation failed or could not be confirmed.";
+    private static string ErrorText(Exception error, string? pairedDeviceId) => error is GatewayException gateway &&
+        SettingsContract.DeviceAuthorizationHint(gateway, pairedDeviceId) is { } hint ? hint :
+        error is GatewayException { IsPermissionDenial: true } or GatewayException { Code: "denied" }
+            ? "The daemon denied access." : "The operation failed or could not be confirmed.";
 
     private async Task<JsonElement> Call(SettingsOperation op, object? args = null)
     {
@@ -153,7 +155,7 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
         if (Allows(SettingsOperation.List))
         {
             try { await LoadSecretsAsync(); }
-            catch (GatewayException error) { if (Current) { credentialsLoaded = false; ShellStyle.Show(status, ErrorText(error), InfoBarSeverity.Error); } return; }
+            catch (GatewayException error) { if (Current) { credentialsLoaded = false; ShellStyle.Show(status, ErrorText(error, connection?.PairedDeviceId), InfoBarSeverity.Error); } return; }
         }
         ShellStyle.Show(status, removed.Length > 0 ? "Some fields are no longer editable. Those changes were removed." :
             schema.Length == 0 ? "No settings available." : Offline ? "Saved Settings / Offline. Edits are held for review." : "",
@@ -286,7 +288,7 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
             draft.Stale = true;
             RenderFields();
             await LoadAsync();
-            ShellStyle.Show(status, SettingsContract.ConfigConflict(error) ? "Settings changed on the daemon. Review the draft." : "Save not confirmed. " + ErrorText(error), InfoBarSeverity.Warning);
+            ShellStyle.Show(status, SettingsContract.ConfigConflict(error) ? "Settings changed on the daemon. Review the draft." : "Save not confirmed. " + ErrorText(error, connection?.PairedDeviceId), InfoBarSeverity.Warning);
             return;
         }
         draft.Changes.Clear();
@@ -339,7 +341,7 @@ internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : I
                 catch (GatewayException error)
                 {
                     await LoadAsync();
-                    ShellStyle.Show(status, "Association not confirmed. The stored credential can be cleared separately. " + ErrorText(error), InfoBarSeverity.Error);
+                    ShellStyle.Show(status, "Association not confirmed. The stored credential can be cleared separately. " + ErrorText(error, connection?.PairedDeviceId), InfoBarSeverity.Error);
                     return;
                 }
                 await LoadAsync();

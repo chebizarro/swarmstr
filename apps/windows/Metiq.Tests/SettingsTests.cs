@@ -8,6 +8,26 @@ namespace Metiq.Tests;
 public sealed class SettingsTests
 {
     [Fact]
+    public void DeviceAuthorizationHintRequiresStructuredSensitiveDenial()
+    {
+        string fingerprint = new('a', 64);
+        var missingScope = new GatewayException("FORBIDDEN")
+        {
+            RemoteMessage = "CONTROL_ADMIN_ACL_REQUIRED",
+            RemoteDetails = JsonSerializer.SerializeToElement(new { code = "METHOD_SCOPE_REQUIRED" })
+        };
+        Assert.Null(SettingsContract.DeviceAuthorizationHint(missingScope, fingerprint));
+
+        var sensitiveDenial = new GatewayException("FORBIDDEN")
+        {
+            RemoteDetails = JsonSerializer.SerializeToElement(new { code = "CONTROL_ADMIN_ACL_REQUIRED" })
+        };
+        Assert.Contains(fingerprint, SettingsContract.DeviceAuthorizationHint(sensitiveDenial, fingerprint));
+        Assert.Equal(SettingsContract.DeviceAuthorizationHint(sensitiveDenial, null),
+            SettingsContract.DeviceAuthorizationHint(sensitiveDenial, "not a device fingerprint"));
+    }
+
+    [Fact]
     public void ConfigEventDuringEdit()
     {
         var fields = SettingsSnapshot.Schema(JsonSerializer.SerializeToElement(new

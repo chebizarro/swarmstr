@@ -727,6 +727,9 @@ internal sealed partial class Shell
             fields.Children.Add(new TextBlock { Text = NativeProfile.FipsUnavailable, TextWrapping = TextWrapping.Wrap });
             fields.Children.Add(endpoint);
             fields.Children.Add(code);
+            var administrator = new CheckBox { Content = "Request administrator access" };
+            AutomationProperties.SetHelpText(administrator, "Requires a setup code that permits administrator access. The daemon can still require authorization for individual actions.");
+            fields.Children.Add(administrator);
             var cacheChoice = new ToggleSwitch { Header = "Allow Offline Storage", IsOn = false };
             fields.Children.Add(cacheChoice);
             fields.Children.Add(new TextBlock { Text = DesktopStorageLifecycle.Notice, TextWrapping = TextWrapping.Wrap });
@@ -743,7 +746,7 @@ internal sealed partial class Shell
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
             try
             {
-                await app.Pairing.RedeemAsync(binding, secret, timeout.Token);
+                await app.Pairing.RedeemAsync(binding, secret, timeout.Token, administrator: administrator.IsChecked == true);
                 await app.Storage(binding).SetEnabledAsync(cacheChoice.IsOn);
                 if (stopping) return;
                 RefreshPicker(binding.Id);

@@ -176,6 +176,70 @@ public sealed class FoundationTests
         Assert.Equal("paired-fixture-token", vault.Read(remote, "operator")!.Token);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AdministratorPairingIsOptInAndReconnectUsesApprovedScopes(bool administrator)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var cancel = deadline.Token;
+        string[] approved = administrator
+            ? ["operator.read", "operator.write", "operator.approvals", "operator.admin"]
+            : ["operator.read", "operator.write", "operator.approvals"];
+        var frames = new System.Collections.Concurrent.ConcurrentQueue<JsonElement>();
+        await using var server = await LoopbackServer.StartAsync(async context =>
+        {
+            using var socket = await context.WebSockets.AcceptWebSocketAsync();
+            await socket.SendAsync("""{"type":"event","event":"connect.challenge","payload":{"nonce":"fixture","ts":1}}"""u8.ToArray().AsMemory(),
+                WebSocketMessageType.Text, true, cancel);
+            var bytes = new byte[8192];
+            using var message = new MemoryStream();
+            ValueWebSocketReceiveResult request;
+            do
+            {
+                request = await socket.ReceiveAsync(bytes.AsMemory(), cancel);
+                if (request.MessageType != WebSocketMessageType.Text || message.Length + request.Count > bytes.Length) return;
+                message.Write(bytes.AsSpan(0, request.Count));
+            } while (!request.EndOfMessage);
+            using var doc = JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length));
+            var connect = doc.RootElement.GetProperty("params");
+            frames.Enqueue(connect.Clone());
+            bool pairing = connect.GetProperty("auth").TryGetProperty("bootstrapToken", out _);
+            var hello = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "res", id = "connect", ok = true,
+                payload = new
+                {
+                    type = "hello-ok", protocol = 4, server = new { connId = "fixture" },
+                    features = new { methods = Array.Empty<string>(), events = Array.Empty<string>() },
+                    auth = new { role = "operator", scopes = approved, deviceToken = pairing ? "fixture-issued" : null }
+                }
+            });
+            await socket.SendAsync(hello.AsMemory(), WebSocketMessageType.Text, true, cancel);
+            if ((await socket.ReceiveAsync(bytes.AsMemory(), cancel)).MessageType == WebSocketMessageType.Close)
+                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, cancel);
+        }, cancel);
+
+        var profile = NativeProfile.Create(server.Address.ToString(), false);
+        var vault = new RecordingVault();
+        var store = new ProfileStore();
+        await new Pairing(store, vault).RedeemAsync(profile, "fixture-code", cancel, administrator);
+        Assert.Equal(profile, store.Find(profile.Id));
+        await using (var connection = await Gateway.DialAsync(profile, vault, cancel))
+            Assert.Equal(approved, connection.Scopes);
+        Assert.Collection(frames,
+            frame =>
+            {
+                Assert.Equal("fixture-code", frame.GetProperty("auth").String("bootstrapToken"));
+                Assert.Equal(approved, frame.GetProperty("scopes").Strings());
+            },
+            frame =>
+            {
+                Assert.Equal("fixture-issued", frame.GetProperty("auth").String("deviceToken"));
+                Assert.Empty(frame.GetProperty("scopes").Strings());
+            });
+    }
+
     [Fact]
     public async Task VaultFailureDoesNotSaveProfile()
     {

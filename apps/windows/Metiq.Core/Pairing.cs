@@ -7,9 +7,15 @@ public sealed class Pairing(ProfileStore store, IDeviceVault vault)
     // Both remote and local profiles accept an explicitly issued code. There is
     // deliberately no local-file fallback in this operation (including forwards).
     public Task RedeemAsync(NativeProfile profile, string code, CancellationToken cancel) =>
+        RedeemAsync(profile, code, cancel, administrator: false);
+
+    public Task RedeemAsync(NativeProfile profile, string code, CancellationToken cancel, bool administrator) =>
         RedeemAsync(profile, code, async (identity, token, ct) =>
         {
-            await using var gateway = await Gateway.DialNetworkAsync(profile, () => (identity, "bootstrapToken", token), ct);
+            string[] scopes = administrator
+                ? ["operator.read", "operator.write", "operator.approvals", "operator.admin"]
+                : ["operator.read", "operator.write", "operator.approvals"];
+            await using var gateway = await Gateway.DialNetworkAsync(profile, () => (identity, "bootstrapToken", token), ct, scopes: scopes);
             return gateway.IssuedToken;
         }, cancel);
 
