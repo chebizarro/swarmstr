@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -239,17 +240,22 @@ func TestGraphRecallDegradation(t *testing.T) {
 func TestGraphRecallFanout(t *testing.T) {
 	for _, name := range []string{"sqlite", "json"} {
 		t.Run(name, func(t *testing.T) {
-			f := setupRecall(t, name)
-			root := f.record("seed", "cinnamon marker", "turn")
-			for i := 0; i < graphFanout+3; i++ {
-				id := fmt.Sprintf("hit-%02d", i)
-				r := f.record(id, "unrelated payload", "turn")
-				f.link(id, root, r, LinkActive, nil, MemoryTaint{})
-			}
-			e, err := f.explain(f.ctx(false, nil), MemoryQuery{Query: "cinnamon", Mode: MemoryQueryGraph, Limit: 50})
-			if err != nil || len(e.Results) != graphFanout+1 || !e.Graph.Truncated || hasCard(e.Results, "hit-16") {
-				t.Fatalf("fanout: %+v %v", e, err)
-			}
+			// Exercise the real authority and fanout cap without charging host
+			// scheduling and race-instrumented SQL to the recall time budget.
+			// Deadline and degradation behavior are exercised separately.
+			synctest.Test(t, func(t *testing.T) {
+				f := setupRecall(t, name)
+				root := f.record("seed", "cinnamon marker", "turn")
+				for i := 0; i < graphFanout+3; i++ {
+					id := fmt.Sprintf("hit-%02d", i)
+					r := f.record(id, "unrelated payload", "turn")
+					f.link(id, root, r, LinkActive, nil, MemoryTaint{})
+				}
+				e, err := f.explain(f.ctx(false, nil), MemoryQuery{Query: "cinnamon", Mode: MemoryQueryGraph, Limit: 50})
+				if err != nil || e.Graph == nil || e.Graph.DegradedReason != "" || len(e.Results) != graphFanout+1 || !e.Graph.Truncated || hasCard(e.Results, "hit-16") {
+					t.Fatalf("fanout: graph=%+v result=%+v err=%v", e.Graph, e, err)
+				}
+			})
 		})
 	}
 }

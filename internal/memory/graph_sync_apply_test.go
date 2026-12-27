@@ -294,6 +294,80 @@ func TestSyncReplicaHeldAndRevoked(t *testing.T) {
 	})
 }
 
+type stagingFixtureEntry struct {
+	Event SyncStoredEvent     `json:"event"`
+	Op    syncStoredOperation `json:"op"`
+}
+
+// Bulk-load the existing ledger representation. SQLite's normal writer
+// prepares a statement per event, operation, reference and dependency; this
+// test exercises the capacity boundary, not 9,999 calls to that writer.
+func seedSyncStagingFixture(ctx context.Context, store SyncReplicaStore, space MemorySpace, now time.Time) error {
+	entries := make([]stagingFixtureEntry, 0, syncPendingLimit-1)
+	key := space.key()
+	body := mustSyncJSON(&SyncLineage{Partition: SyncPartition{Scope: "agent"}})
+	for i := 1; i < syncPendingLimit; i++ {
+		opID, object := uuid.NewString(), uuid.NewString()
+		ev := nostr.Event{PubKey: space.Agent, Kind: cascadia.NIP78_APP_DATA_REGULAR, CreatedAt: nostr.Timestamp(now.Unix()), Content: opID}
+		ev.ID = ev.GetID()
+		entries = append(entries, stagingFixtureEntry{
+			Event: SyncStoredEvent{Space: key, ID: ev.ID.Hex(), Kind: ev.Kind, At: ev.CreatedAt, State: "pending", Event: &ev},
+			Op: syncStoredOperation{Space: key, ID: opID, Order: SyncEventOrder{ev.CreatedAt, ev.ID}, State: "pending",
+				Op: SyncOperation{V: 1, OperationID: opID, Kind: "lineage", ObjectID: object, CreatedAt: now.Unix(), Body: body}},
+		})
+	}
+	if b, ok := store.(*SQLiteBackend); ok {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		tx, err := b.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for batch := range slices.Chunk(entries, 256) {
+			raw := string(mustSyncJSON(batch))
+			// The normal pending triggers still derive the staging count.
+			for _, query := range []string{
+				`INSERT INTO memory_graph_sync_events(space,event_id,event_kind,created_at,disposition,event_json)
+				 SELECT ?1,value->>'$.event.event_id',value->>'$.event.event_kind',value->>'$.event.created_at','pending',value->'$.event.event' FROM json_each(?2)`,
+				`INSERT INTO memory_graph_sync_operations(space,operation_id,event_id,object_kind,object_id,predecessors_json,envelope_json,state,created_at)
+				 SELECT ?1,value->>'$.op.operation_id',value->>'$.event.event_id','lineage',value->>'$.op.operation.object_id','[]',value->'$.op','pending',(value->>'$.event.created_at')*1000 FROM json_each(?2)`,
+				`INSERT INTO memory_graph_sync_operation_refs(space,object_id,operation_id)
+				 SELECT ?1,value->>'$.op.operation.object_id',value->>'$.op.operation_id' FROM json_each(?2)`,
+				`INSERT INTO memory_graph_sync_pending(space,missing_object_id,operation_id)
+				 SELECT ?1,value->>'$.op.operation.object_id',value->>'$.op.operation_id' FROM json_each(?2)`,
+			} {
+				if _, err := tx.ExecContext(ctx, query, key, raw); err != nil {
+					return err
+				}
+			}
+		}
+		// Check a complete entry so a schema drift can't silently turn the
+		// capacity setup into dangling pending rows with a plausible count.
+		e := entries[0]
+		var coherent bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+		 SELECT 1 FROM memory_graph_sync_events e
+		 JOIN memory_graph_sync_operations o ON o.space=e.space AND o.event_id=e.event_id
+		 JOIN memory_graph_sync_operation_refs r ON r.space=o.space AND r.operation_id=o.operation_id AND r.object_id=o.object_id
+		 JOIN memory_graph_sync_pending p ON p.space=r.space AND p.operation_id=r.operation_id AND p.missing_object_id=r.object_id
+		 WHERE e.space=? AND e.event_id=? AND o.operation_id=? AND e.event_json=json(?) AND o.envelope_json=json(?))`,
+			key, e.Event.ID, e.Op.ID, string(mustSyncJSON(e.Event.Event)), string(mustSyncJSON(e.Op))).Scan(&coherent)
+		if err != nil || !coherent {
+			return fmt.Errorf("incoherent bulk staging fixture: coherent=%t err=%v", coherent, err)
+		}
+		return tx.Commit()
+	}
+	return store.syncTransaction(ctx, space, func(r *syncReplica) error {
+		for _, row := range entries {
+			r.events[row.Event.ID] = row.Event
+			r.ops[row.Op.ID] = row.Op
+			r.addPending(row.Op.ID, row.Op.Op.ObjectID)
+		}
+		return nil
+	})
+}
+
 func TestSyncReplicaStagingLimit(t *testing.T) {
 	eachSyncStore(t, func(t *testing.T, open func(*testing.T) SyncReplicaStore) {
 		ctx := context.Background()
@@ -321,23 +395,11 @@ func TestSyncReplicaStagingLimit(t *testing.T) {
 		if got, err := recv.ApplyRemoteEvent(ctx, pin, now); err != nil || got.Disposition != "pending" {
 			t.Fatalf("pin: %+v %v", got, err)
 		}
-		// Fill the already-tested durable pending representation in one
-		// transaction so capacity testing doesn't benchmark 10k fsyncs.
-		err = store.syncTransaction(ctx, recv.Space, func(r *syncReplica) error {
-			for i := 1; i < syncPendingLimit; i++ {
-				opID, obj := uuid.NewString(), uuid.NewString()
-				ev := nostr.Event{PubKey: recv.Space.Agent, Kind: cascadia.NIP78_APP_DATA_REGULAR, CreatedAt: nostr.Timestamp(now.Unix()), Content: opID}
-				ev.ID = ev.GetID()
-				e := SyncStoredEvent{Space: recv.Space.key(), ID: ev.ID.Hex(), Kind: ev.Kind, At: ev.CreatedAt, State: "pending", Event: &ev}
-				o := syncStoredOperation{Space: e.Space, ID: opID, Order: SyncEventOrder{e.At, ev.ID}, Op: SyncOperation{V: 1, OperationID: opID, Kind: "lineage", ObjectID: obj, CreatedAt: now.Unix(), Body: mustSyncJSON(&SyncLineage{Partition: SyncPartition{Scope: "agent"}})}, State: "pending"}
-				r.events[e.ID] = e
-				r.ops[o.ID] = o
-				r.addPending(o.ID, obj)
-			}
-			return nil
-		})
-		if err != nil {
+		if err := seedSyncStagingFixture(ctx, store, recv.Space, now); err != nil {
 			t.Fatal(err)
+		}
+		if status, err := store.SyncReplicaStatus(ctx, recv.Space); err != nil || status.Pending != syncPendingLimit || !status.Incomplete {
+			t.Fatalf("seeded capacity: %+v %v", status, err)
 		}
 		if got, err := recv.ApplyRemoteEvent(ctx, other, now); err != nil || got.Disposition != "incomplete" || !got.Incomplete {
 			t.Fatalf("unrelated at capacity: %+v %v", got, err)
