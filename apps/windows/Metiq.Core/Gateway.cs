@@ -107,7 +107,7 @@ public sealed class Gateway : IOperatorConnection
             var value = vault.Read(profile, "operator") ?? throw new GatewayException("unpaired");
             try { return (new DeviceIdentity(value.Seed), "deviceToken", value.Token); }
             finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(value.Seed); }
-        }, cancel);
+        }, cancel, scopes: []); // Use the grants approved for this paired token.
 
     internal static async Task<Gateway> DialNetworkAsync(NativeProfile profile,
         Func<(DeviceIdentity Identity, string Field, string Secret)> credentials, CancellationToken cancel, string[]? scopes = null)
