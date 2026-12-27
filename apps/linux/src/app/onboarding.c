@@ -9,6 +9,7 @@ typedef struct {
     AdwDialog *dialog;
     AdwNavigationView *navigation;
     GtkBox *body;
+    AdwPreferencesGroup *group;
     Desktop *desktop;
     MetiqVault *vault;
     MetiqOnboardingChoose choose;
@@ -17,7 +18,7 @@ typedef struct {
     GDataInputStream *output;
     GCancellable *cancel;
     char *phase, *endpoint, *binding, *notice, *backup;
-    GtkEditable *fields[6];
+    GtkEditable *fields[7];
     AdwComboRow *mode;
     gboolean busy, closed, autostart, authenticated, service_running, pairing_status;
 } Wizard;
@@ -124,6 +125,11 @@ static void worker(GTask *task, gpointer source, gpointer data, GCancellable *ca
     const char *action = app_string(request, "action");
     if (!g_strcmp0(action, "discover")) {
         close_pipe(w);
+        if (w->helper) g_subprocess_wait(w->helper, cancel, NULL);
+        if (g_cancellable_is_cancelled(cancel)) {
+            g_task_return_error_if_cancelled(task);
+            return;
+        }
         g_clear_object(&w->output);
         g_clear_object(&w->helper);
         g_autofree char *metadata = g_build_filename(g_get_user_config_dir(), "metiq-desktop", NULL);
@@ -201,10 +207,8 @@ static void received(GObject *source, GAsyncResult *result, gpointer data G_GNUC
     gboolean released = !g_strcmp0(app_string(request, "action"), "release");
     g_clear_pointer(&w->notice, g_free);
     if (!phase || !*phase) {
-        if (!g_strcmp0(w->phase, "discovering")) {
-            g_free(w->phase); w->phase = g_strdup("recoverableFailure");
-        }
-        w->notice = g_strdup("Setup could not proceed. Check the installed helpers and local daemon, then resume.");
+        g_free(w->phase); w->phase = g_strdup("recoverableFailure");
+        w->notice = g_strdup("This step could not be confirmed. Resume Setup to check what was saved.");
     } else {
         g_free(w->phase); w->phase = g_strdup(phase);
         const char *endpoint = app_string(reply, "endpoint");
@@ -253,7 +257,7 @@ static GtkEditable *entry(Wizard *w, const char *title, const char *initial, gbo
     GtkWidget *row = secret ? adw_password_entry_row_new() : adw_entry_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
     if (initial) gtk_editable_set_text(GTK_EDITABLE(row), initial);
-    gtk_box_append(w->body, row);
+    adw_preferences_group_add(w->group, row);
     return GTK_EDITABLE(row);
 }
 
@@ -297,10 +301,11 @@ static void clicked(GtkButton *button, Wizard *w)
             json_string(gtk_editable_get_text(w->fields[0])));
         gtk_editable_set_text(w->fields[0], "");
     } else if (!strcmp(action, "configure")) {
-        const char *v[6];
+        const char *v[7];
         for (guint i = 0; i < G_N_ELEMENTS(v); i++) v[i] = gtk_editable_get_text(w->fields[i]);
         params = json_pack("{s:o,s:o,s:s,s:{s:{s:s,s:s}}}", "read_relays", relays(v[0]), "write_relays", relays(v[1]),
             "workspace_dir", v[2], "providers", v[3], "model", v[4], "api_key", v[5]);
+        if (*v[6]) json_object_set_new(json_object_get(json_object_get(params, "providers"), v[3]), "base_url", json_string(v[6]));
         gtk_editable_set_text(w->fields[5], "");
     } else if (!strcmp(action, "verify")) params = json_pack("{s:b}", "consent", 1);
     submit(w, action, params);
@@ -321,6 +326,23 @@ static void autostart_changed(AdwSwitchRow *row, GParamSpec *spec G_GNUC_UNUSED,
     w->autostart = adw_switch_row_get_active(row);
 }
 
+static const char *page_title(const char *phase)
+{
+    const char *phases[] = {"discovering", "identity", "configuration", "verifying", "activating", "pairing", "service", "ready"};
+    const char *titles[] = {"Checking This Computer", "1 of 6 · Identity", "2 of 6 · Configuration", "3 of 6 · Provider Check",
+        "4 of 6 · Activation", "5 of 6 · Pairing", "6 of 6 · Service", "Setup Complete"};
+    for (guint i = 0; i < G_N_ELEMENTS(phases); i++)
+        if (!strcmp(phase, phases[i])) return titles[i];
+    return "Set Up Metiq";
+}
+
+static AdwPreferencesGroup *preferences(Wizard *w)
+{
+    GtkWidget *group = adw_preferences_group_new();
+    gtk_box_append(w->body, group);
+    return ADW_PREFERENCES_GROUP(group);
+}
+
 static void render(Wizard *w)
 {
     GtkWidget *toolbar = adw_toolbar_view_new();
@@ -334,7 +356,7 @@ static void render(Wizard *w)
     adw_clamp_set_child(ADW_CLAMP(clamp), body);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), clamp);
     adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), scroll);
-    AdwNavigationPage *page = adw_navigation_page_new(toolbar, "Set Up Metiq");
+    AdwNavigationPage *page = adw_navigation_page_new(toolbar, page_title(w->phase));
     AdwNavigationPage *pages[] = {page};
     adw_navigation_view_replace(w->navigation, pages, 1);
     if (w->notice) body_text(w, w->notice, FALSE);
@@ -347,6 +369,11 @@ static void render(Wizard *w)
         gtk_spinner_start(GTK_SPINNER(spinner));
         gtk_box_append(w->body, spinner);
     } else if (!strcmp(w->phase, "welcome") || !strcmp(w->phase, "recoverableFailure")) {
+        GtkWidget *status = adw_status_page_new();
+        adw_status_page_set_title(ADW_STATUS_PAGE(status), "Set Up Metiq");
+        adw_status_page_set_description(ADW_STATUS_PAGE(status), "Set up a local daemon or connect to one you already use.");
+        gtk_widget_add_css_class(status, "compact");
+        gtk_box_append(w->body, status);
         action(w, !strcmp(w->phase, "welcome") ? "_Set Up This Computer" : "_Resume Setup", "discover", TRUE);
         action(w, "_Connect to a Daemon", "manual", FALSE);
     } else if (!strcmp(w->phase, "existing")) {
@@ -358,17 +385,20 @@ static void render(Wizard *w)
         w->mode = ADW_COMBO_ROW(adw_combo_row_new());
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(w->mode), "Identity");
         adw_combo_row_set_model(w->mode, G_LIST_MODEL(choices));
-        gtk_box_append(w->body, GTK_WIDGET(w->mode));
+        w->group = preferences(w);
+        adw_preferences_group_add(w->group, GTK_WIDGET(w->mode));
         w->fields[0] = entry(w, "Private key or bunker URL", NULL, TRUE);
         action(w, "_Set Up Identity", "identity", TRUE);
     } else if (!strcmp(w->phase, "configuration")) {
         g_autofree char *workspace = g_build_filename(g_get_home_dir(), ".metiq", "workspace", NULL);
+        w->group = preferences(w);
         w->fields[0] = entry(w, "Read relays (comma separated)", NULL, FALSE);
         w->fields[1] = entry(w, "Write relays (comma separated)", NULL, FALSE);
         w->fields[2] = entry(w, "Workspace folder", workspace, FALSE);
         w->fields[3] = entry(w, "Provider", "openai", FALSE);
         w->fields[4] = entry(w, "Model", NULL, FALSE);
         w->fields[5] = entry(w, "Provider API key", NULL, TRUE);
+        w->fields[6] = entry(w, "Provider base URL (optional)", NULL, FALSE);
         action(w, "_Prepare Configuration", "configure", TRUE);
     } else if (!strcmp(w->phase, "verifying")) {
         body_text(w, "This check sends a small synthetic completion to the configured provider and may incur charges. It sends no user prompts or history.", FALSE);
@@ -386,7 +416,7 @@ static void render(Wizard *w)
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(login), "Start New Service at Login");
         adw_switch_row_set_active(login, w->autostart);
         g_signal_connect(login, "notify::active", G_CALLBACK(autostart_changed), w);
-        gtk_box_append(w->body, GTK_WIDGET(login));
+        adw_preferences_group_add(preferences(w), GTK_WIDGET(login));
         action(w, "_Resume Service Setup", "release", TRUE);
         action(w, "_Use Existing Daemon", "manual", FALSE);
     } else if (!strcmp(w->phase, "ready")) body_text(w, "The local Metiq service is running and the paired profile is ready.", FALSE);

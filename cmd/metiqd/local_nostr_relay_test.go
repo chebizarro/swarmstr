@@ -140,7 +140,7 @@ func (r *localNostrRelay) handleMessage(conn *websocket.Conn, payload []byte) er
 			return conn.WriteJSON([]any{"OK", evt.ID.Hex(), false, "invalid signature"})
 		}
 		if !r.storeEvent(evt) {
-			return conn.WriteJSON([]any{"OK", evt.ID.Hex(), false, "duplicate event"})
+			return conn.WriteJSON([]any{"OK", evt.ID.Hex(), true, "duplicate: already have this event"})
 		}
 		if err := conn.WriteJSON([]any{"OK", evt.ID.Hex(), true, ""}); err != nil {
 			return err

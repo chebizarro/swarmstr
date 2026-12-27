@@ -271,7 +271,7 @@ func (s *desktopOnboard) discover(ctx context.Context) error {
 	}
 	if f.Type == "failure" {
 		s.release()
-		if f.Code == "already_configured" || f.Code == "state_unavailable" {
+		if f.Code == "already_configured" {
 			s.phase = "existing"
 			return nil
 		}
@@ -593,6 +593,11 @@ func (s *desktopOnboard) handle(ctx context.Context, r desktopRequest) (reply de
 		return
 	case r.Action == "activate" && s.phase == "activating":
 		if s.activate(ctx) != nil {
+			// A missing activation receipt is not proof that setup is still unsealed.
+			if s.phase != "pairing" {
+				s.release()
+				s.phase = "recoverableFailure"
+			}
 			reply.Code = "activation"
 		}
 		return
@@ -642,6 +647,10 @@ func (s *desktopOnboard) handle(ctx context.Context, r desktopRequest) (reply de
 	}
 	reply.RecoveryKey = result.Nsec
 	if s.detect(ctx) != nil {
+		// The mutation may have committed. Resume from daemon state rather
+		// than offering the previous phase's action again.
+		s.release()
+		s.phase = "recoverableFailure"
 		reply.Code = "detect-failed"
 		return
 	}

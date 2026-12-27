@@ -34,9 +34,25 @@ func TestDesktopWizardProviderAndSealedRecovery(t *testing.T) {
 		}
 	}
 	var checks atomic.Int32
+	var holdCheck atomic.Bool
+	started, cancelled := make(chan struct{}), make(chan struct{})
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/chat/completions") {
 			http.Error(w, "unexpected call", 404)
+			return
+		}
+		if holdCheck.Load() {
+			// Consume the body so net/http can observe a peer disconnect while
+			// the fixture is blocked waiting to reply.
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				return
+			}
+			close(started)
+			select {
+			case <-r.Context().Done():
+				close(cancelled)
+			case <-ctx.Done():
+			}
 			return
 		}
 		checks.Add(1)
@@ -59,6 +75,7 @@ func TestDesktopWizardProviderAndSealedRecovery(t *testing.T) {
 	t.Setenv("METIQ_AGENT_HTTP_URL", "http://127.0.0.1:1")
 	meta := filepath.Join(f.home, "desktop")
 	type receipt struct{ Phase, Code, Binding, Endpoint, DeviceToken string }
+	var send func(string, map[string]any, string, string)
 	launch := func() (func(string, map[string]any, string, string) receipt, func()) {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, filepath.Join(bin, "metiq"), "desktop-onboard", meta)
@@ -89,11 +106,16 @@ func TestDesktopWizardProviderAndSealedRecovery(t *testing.T) {
 		}
 		t.Cleanup(wait)
 		enc, scan := json.NewEncoder(in), bufio.NewScanner(out)
-		return func(action string, params map[string]any, seed, token string) receipt {
+		sendRequest := func(action string, params map[string]any, seed, token string) {
 			t.Helper()
 			if e := enc.Encode(map[string]any{"action": action, "params": params, "seed": seed, "deviceToken": token, "serviceRunning": action == "authenticate"}); e != nil {
 				t.Fatal(e)
 			}
+		}
+		send = sendRequest
+		return func(action string, params map[string]any, seed, token string) receipt {
+			t.Helper()
+			sendRequest(action, params, seed, token)
 			var result receipt
 			if !scan.Scan() || json.Unmarshal(scan.Bytes(), &result) != nil || bytes.Contains(scan.Bytes(), []byte("setupToken")) {
 				t.Fatalf("no safe response to %s: %v", action, scan.Err())
@@ -109,6 +131,14 @@ func TestDesktopWizardProviderAndSealedRecovery(t *testing.T) {
 	}
 	call, stop := launch()
 	expect(call("discover", nil, "", ""), "identity", "")
+	// A second wizard cannot treat an occupied state lock as proof that
+	// setup is complete, or take ownership from a running wizard.
+	otherCall, otherStop := launch()
+	expect(otherCall("discover", nil, "", ""), "recoverableFailure", "discovery")
+	otherStop()
+	stop()
+	call, stop = launch()
+	expect(call("discover", nil, "", ""), "identity", "")
 	expect(call("identity", map[string]any{"mode": "generate"}, "", ""), "configuration", "")
 	stop()
 	call, stop = launch()
@@ -118,6 +148,22 @@ func TestDesktopWizardProviderAndSealedRecovery(t *testing.T) {
 		"providers": map[string]any{"lmstudio": map[string]string{"api_key": "fixture", "model": "lmstudio/fixture", "base_url": provider.URL + "/v1"}},
 	}, "", ""), "verifying", "")
 	stop()
+	call, stop = launch()
+	expect(call("discover", nil, "", ""), "verifying", "")
+	holdCheck.Store(true)
+	send("verify", map[string]any{"consent": true}, "", "")
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("provider check did not start")
+	}
+	stop()
+	select {
+	case <-cancelled:
+	case <-ctx.Done():
+		t.Fatal("closing the wizard did not cancel the provider request")
+	}
+	holdCheck.Store(false)
 	call, stop = launch()
 	expect(call("discover", nil, "", ""), "verifying", "")
 	expect(call("verify", map[string]any{"consent": true}, "", ""), "activating", "")
@@ -189,6 +235,25 @@ func TestDesktopWizardProviderAndSealedRecovery(t *testing.T) {
 	identity := bootstrapIdentityFromFixture(t, f.boot)
 	running := f.start(true, "--desktop-resume", identity)
 	running.receive("gateway")
+	expect(call("authenticate", nil, seed, got.DeviceToken), "ready", "")
+	stop()
+	meta = otherMeta
+	call, stop = launch()
+	existing := call("discover", nil, "", "")
+	expect(existing, "existing", "")
+	if existing.Endpoint != resumed.Endpoint || existing.Binding != "" {
+		t.Fatal("unmanaged discovery did not return only the local endpoint")
+	}
+	expect(call("activate", nil, "", ""), "existing", "invalid-transition")
+	expect(call("release", nil, "", ""), "existing", "invalid-transition")
+	stop()
+	after, err = os.ReadFile(f.boot)
+	if err != nil || !bytes.Equal(committed, after) {
+		t.Fatal("unmanaged discovery changed committed bootstrap")
+	}
+	meta = original
+	call, stop = launch()
+	expect(call("discover", nil, "", ""), "pairing", "")
 	expect(call("authenticate", nil, seed, got.DeviceToken), "ready", "")
 	stop()
 	running.stop()
