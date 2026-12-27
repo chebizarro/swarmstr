@@ -16,8 +16,8 @@ import (
 
 	"metiq/internal/agent/toolloop"
 	"metiq/internal/agent/toolrepair"
-	pluginhooks "metiq/internal/plugins/hooks"
-	"metiq/internal/policy"
+	"metiq/internal/agent/turnhooks"
+	policy "metiq/internal/policy/toolpolicy"
 	sessioncheckpoint "metiq/internal/session/checkpoint"
 )
 
@@ -80,7 +80,7 @@ type AgenticLoopConfig struct {
 	// Nil or zero-value config uses DefaultTimeBasedMCConfig.
 	TimeBasedMCConfig *TimeBasedMCConfig
 	// HookInvoker emits OpenClaw before_tool_call/after_tool_call hooks.
-	HookInvoker *pluginhooks.HookInvoker
+	HookInvoker turnhooks.Invoker
 	// ToolPolicy gates every tool call before execution. Nil preserves the
 	// profile/default behavior.
 	ToolPolicy *policy.ToolPolicy
@@ -1027,7 +1027,7 @@ func pruneContextBeforeLLM(messages []LLMMessage, logPrefix string, contextWindo
 // executeToolBatches partitions calls using canonical src-style scheduling:
 // consecutive concurrency-safe calls are grouped into parallel batches, while
 // all other calls run serially. Returned results preserve the original call order.
-func executeToolBatches(ctx context.Context, executor ToolExecutor, calls []ToolCall, sessionID, turnID string, sink ToolLifecycleSink, trace TraceContext, hooksOpt ...*pluginhooks.HookInvoker) []ToolExecResult {
+func executeToolBatches(ctx context.Context, executor ToolExecutor, calls []ToolCall, sessionID, turnID string, sink ToolLifecycleSink, trace TraceContext, hooksOpt ...turnhooks.Invoker) []ToolExecResult {
 	hooks := hookInvokerFromOptions(hooksOpt)
 	if sessionID == "" {
 		sessionID = SessionIDFromContext(ctx)
@@ -1095,7 +1095,7 @@ func emitSchedulerEvents(batch toolCallBatch, batchIndex, batchCount, concurrenc
 	}
 }
 
-func hookInvokerFromOptions(hooks []*pluginhooks.HookInvoker) *pluginhooks.HookInvoker {
+func hookInvokerFromOptions(hooks []turnhooks.Invoker) turnhooks.Invoker {
 	if len(hooks) == 0 {
 		return nil
 	}
@@ -1124,7 +1124,7 @@ func partitionToolCalls(executor ToolExecutor, calls []ToolCall) []toolCallBatch
 	return batches
 }
 
-func executeToolBatchParallel(ctx context.Context, executor ToolExecutor, calls []ToolCall, concurrencyLimit int, sessionID, turnID string, sink ToolLifecycleSink, trace TraceContext, hooksOpt ...*pluginhooks.HookInvoker) []ToolExecResult {
+func executeToolBatchParallel(ctx context.Context, executor ToolExecutor, calls []ToolCall, concurrencyLimit int, sessionID, turnID string, sink ToolLifecycleSink, trace TraceContext, hooksOpt ...turnhooks.Invoker) []ToolExecResult {
 	hooks := hookInvokerFromOptions(hooksOpt)
 	results := make([]ToolExecResult, len(calls))
 	var wg sync.WaitGroup
@@ -1143,7 +1143,7 @@ func executeToolBatchParallel(ctx context.Context, executor ToolExecutor, calls 
 	return results
 }
 
-func executeToolBatchSerial(ctx context.Context, executor ToolExecutor, calls []ToolCall, sessionID, turnID string, sink ToolLifecycleSink, trace TraceContext, hooksOpt ...*pluginhooks.HookInvoker) []ToolExecResult {
+func executeToolBatchSerial(ctx context.Context, executor ToolExecutor, calls []ToolCall, sessionID, turnID string, sink ToolLifecycleSink, trace TraceContext, hooksOpt ...turnhooks.Invoker) []ToolExecResult {
 	hooks := hookInvokerFromOptions(hooksOpt)
 	results := make([]ToolExecResult, len(calls))
 	for i, call := range calls {
@@ -1152,7 +1152,7 @@ func executeToolBatchSerial(ctx context.Context, executor ToolExecutor, calls []
 	return results
 }
 
-func executeSingleToolCall(ctx context.Context, executor ToolExecutor, call ToolCall, sessionID, turnID string, sink ToolLifecycleSink, trace TraceContext, hooksOpt ...*pluginhooks.HookInvoker) ToolExecResult {
+func executeSingleToolCall(ctx context.Context, executor ToolExecutor, call ToolCall, sessionID, turnID string, sink ToolLifecycleSink, trace TraceContext, hooksOpt ...turnhooks.Invoker) ToolExecResult {
 	hooks := hookInvokerFromOptions(hooksOpt)
 	result := ToolExecResult{ToolCallID: call.ID}
 	if err := ctx.Err(); err != nil {
@@ -1195,8 +1195,8 @@ func executeSingleToolCall(ctx context.Context, executor ToolExecutor, call Tool
 	if hooks != nil {
 		originalArgs := call.Args
 		safeCall := RedactToolCallForPersistence(executor, call)
-		beforeResult, hookErr := hooks.EmitBeforeToolCall(ctx, pluginhooks.BeforeToolCallEvent{
-			BaseEvent:  pluginhooks.BaseEvent{SessionID: sessionID, TurnID: turnID},
+		beforeResult, hookErr := hooks.EmitBeforeToolCall(ctx, turnhooks.BeforeToolCallEvent{
+			BaseEvent:  turnhooks.BaseEvent{SessionID: sessionID, TurnID: turnID},
 			ToolName:   call.Name,
 			ToolCallID: call.ID,
 			Args:       safeCall.Args,
@@ -1329,7 +1329,7 @@ func executeSingleToolCall(ctx context.Context, executor ToolExecutor, call Tool
 		if hooks != nil {
 			redactor := NewToolRedactor()
 			safeCall := RedactToolCallForPersistence(executor, call)
-			if _, hookErr := hooks.EmitAfterToolCall(ctx, pluginhooks.AfterToolCallEvent{BaseEvent: pluginhooks.BaseEvent{SessionID: sessionID, TurnID: turnID}, ToolName: call.Name, ToolCallID: call.ID, Args: safeCall.Args, Result: redactor.RedactString(value), Error: redactor.RedactString(errMsg), DurationMS: time.Since(startedAt).Milliseconds()}); hookErr != nil {
+			if hookErr := hooks.AfterToolCall(ctx, turnhooks.AfterToolCallEvent{BaseEvent: turnhooks.BaseEvent{SessionID: sessionID, TurnID: turnID}, ToolName: call.Name, ToolCallID: call.ID, Args: safeCall.Args, Result: redactor.RedactString(value), Error: redactor.RedactString(errMsg), DurationMS: time.Since(startedAt).Milliseconds()}); hookErr != nil {
 				log.Printf("after_tool_call hook error tool=%s session=%s err=%v", call.Name, sessionID, hookErr)
 			}
 		}
@@ -1360,7 +1360,7 @@ func executeSingleToolCall(ctx context.Context, executor ToolExecutor, call Tool
 	if hooks != nil {
 		redactor := NewToolRedactor()
 		safeCall := RedactToolCallForPersistence(executor, call)
-		if _, hookErr := hooks.EmitAfterToolCall(ctx, pluginhooks.AfterToolCallEvent{BaseEvent: pluginhooks.BaseEvent{SessionID: sessionID, TurnID: turnID}, ToolName: call.Name, ToolCallID: call.ID, Args: safeCall.Args, Result: redactor.RedactString(value), DurationMS: time.Since(startedAt).Milliseconds()}); hookErr != nil {
+		if hookErr := hooks.AfterToolCall(ctx, turnhooks.AfterToolCallEvent{BaseEvent: turnhooks.BaseEvent{SessionID: sessionID, TurnID: turnID}, ToolName: call.Name, ToolCallID: call.ID, Args: safeCall.Args, Result: redactor.RedactString(value), DurationMS: time.Since(startedAt).Milliseconds()}); hookErr != nil {
 			log.Printf("after_tool_call hook error tool=%s session=%s err=%v", call.Name, sessionID, hookErr)
 		}
 	}
@@ -1610,7 +1610,7 @@ func generateWithAgenticLoopOpts(ctx context.Context, provider ChatProvider, tur
 		LoopDetectionConfig:  loopDetectionConfig,
 		Options:              opts,
 		MaxIterations:        maxIter,
-		ForceText:            true,
+		ForceText:            !turn.StopAtAgenticIterationLimit,
 		LogPrefix:            logPrefix,
 		OnTextDelta:          onChunk,
 		SessionID:            turn.SessionID,

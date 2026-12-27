@@ -19,7 +19,7 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 
 	ctxengine "metiq/internal/context"
-	"metiq/internal/store/state"
+	"metiq/internal/modelconfig"
 )
 
 func init() {
@@ -45,8 +45,8 @@ type ProviderResult struct {
 	// Internal handoff from stream decoding to the owning tool loop.
 	opaqueBlocks []json.RawMessage
 	// Usage reports token consumption, populated by providers that support it.
-	Usage      ProviderUsage       `json:"usage,omitempty"`
-	Accounting *state.UsageAttempt `json:"-"`
+	Usage      ProviderUsage             `json:"usage,omitempty"`
+	Accounting *modelconfig.UsageAttempt `json:"-"`
 	// HistoryDelta carries the ordered tool-call/tool-result history from
 	// an agentic loop.  Propagated to TurnResult.HistoryDelta.
 	HistoryDelta []ConversationMessage `json:"-"`
@@ -1155,13 +1155,13 @@ type ProviderOverride struct {
 	APIKey       string
 	Model        string
 	SystemPrompt string // injected as system context for every turn
-	PromptCache  *state.ProviderPromptCacheConfig
+	PromptCache  *modelconfig.ProviderPromptCacheConfig
 	// KeyRing defers credential selection until each provider request. It is
 	// intentionally not serialized and supersedes APIKey when non-empty.
 	KeyRing *KeyRing
 }
 
-func resolvePromptCacheProfileValue(providerClass PromptCacheProviderClass, cfg *state.ProviderPromptCacheConfig) (PromptCacheProfile, error) {
+func resolvePromptCacheProfileValue(providerClass PromptCacheProviderClass, cfg *modelconfig.ProviderPromptCacheConfig) (PromptCacheProfile, error) {
 	return ResolvePromptCacheProfile(providerClass, cfg)
 }
 

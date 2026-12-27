@@ -12,7 +12,7 @@ import (
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/shared"
 
-	"metiq/internal/store/state"
+	"metiq/internal/modelconfig"
 )
 
 // ─── OpenAI ChatProvider ─────────────────────────────────────────────────────
@@ -208,7 +208,7 @@ func (p *OpenAIChatProviderChat) ChatStream(ctx context.Context, messages []LLMM
 	maxToolIndex := -1
 	var textBuf strings.Builder
 	var usage ProviderUsage
-	var accounting *state.UsageAttempt
+	var accounting *modelconfig.UsageAttempt
 	var actualModel string
 	finishReason := ""
 
@@ -466,13 +466,13 @@ func openAISDKMessages(messages []LLMMessage) []openai.ChatCompletionMessagePara
 	return sdkMsgs
 }
 
-func openAIUsageAccounting(model string, usage ProviderUsage, raw openai.CompletionUsage) *state.UsageAttempt {
+func openAIUsageAccounting(model string, usage ProviderUsage, raw openai.CompletionUsage) *modelconfig.UsageAttempt {
 	input := usage.InputTokens
 	// OpenAI prompt_tokens already includes cached prompt tokens.
 	if raw.JSON.PromptTokens.Valid() && raw.PromptTokensDetails.JSON.CachedTokens.Valid() && raw.PromptTokensDetails.CachedTokens <= input {
 		input -= raw.PromptTokensDetails.CachedTokens
 	}
-	return &state.UsageAttempt{
+	return &modelconfig.UsageAttempt{
 		Model:               model,
 		InputTokens:         reportedCount(input, raw.JSON.PromptTokens.Valid() || usage.InputTokens > 0),
 		OutputTokens:        reportedCount(usage.OutputTokens, raw.JSON.CompletionTokens.Valid() || usage.OutputTokens > 0),

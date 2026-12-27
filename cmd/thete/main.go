@@ -1,0 +1,302 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"metiq/internal/agent"
+)
+
+const version = "0.1.0"
+
+type gitSettings struct {
+	Branch      string `json:"branch"`
+	Remote      string `json:"remote"`
+	AuthorName  string `json:"author_name"`
+	AuthorEmail string `json:"author_email"`
+}
+type settings struct {
+	Git         gitSettings `json:"git"`
+	TestCommand []string    `json:"test_command,omitempty"`
+}
+type hostPolicy struct {
+	Tools    []string `json:"tools"`
+	Settings settings `json:"tool_settings"`
+}
+type turnParams struct {
+	Instructions string   `json:"instructions"`
+	Input        string   `json:"input"`
+	Workspace    string   `json:"workspace"`
+	Model        string   `json:"model"`
+	BaseURL      string   `json:"provider_base_url"`
+	Allowed      []string `json:"allowed_tools"`
+	Settings     struct {
+		Git *gitSettings `json:"git"`
+	} `json:"tool_settings"`
+	Limits struct {
+		MaxSteps  int `json:"max_steps"`
+		TimeoutMS int `json:"timeout_ms"`
+	} `json:"limits"`
+}
+type callReport struct {
+	Name       string            `json:"name"`
+	Arguments  map[string]string `json:"arguments"`
+	Success    bool              `json:"success"`
+	DurationMS int64             `json:"duration_ms"`
+}
+type result struct {
+	Text    string           `json:"text"`
+	Outcome string           `json:"outcome"`
+	Model   string           `json:"model"`
+	Usage   *agent.TurnUsage `json:"usage,omitempty"`
+	Calls   []callReport     `json:"tool_calls"`
+}
+type rpcRequest struct {
+	Version string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func decode(data []byte, dst any) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(dst); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("expected one JSON value")
+	}
+	return nil
+}
+
+type providerFactory func(turnParams) (agent.Provider, error)
+
+func modelProvider(p turnParams) (agent.Provider, error) {
+	// Limit the supported routes to explicit model IDs and environment credentials.
+	m := strings.ToLower(p.Model)
+	if p.BaseURL != "" && (strings.HasPrefix(m, "claude-") || strings.HasPrefix(m, "gemini-") || strings.Contains(strings.ToLower(p.BaseURL), "githubcopilot.com")) {
+		return nil, errors.New("unsupported provider override")
+	}
+	switch {
+	case strings.HasPrefix(m, "gpt-"), strings.HasPrefix(m, "o1-"), strings.HasPrefix(m, "o3-"), strings.HasPrefix(m, "o4-"),
+		strings.HasPrefix(m, "claude-"), strings.HasPrefix(m, "gemini-"):
+	default:
+		return nil, errors.New("unsupported model")
+	}
+	return agent.BuildProviderWithOverride(p.Model, agent.ProviderOverride{BaseURL: p.BaseURL})
+}
+
+func serve(in io.Reader, out io.Writer, host hostPolicy, provider providerFactory) error {
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(make([]byte, 4096), 2<<20)
+	encoder := json.NewEncoder(out)
+	var output, state sync.Mutex
+	var active context.CancelFunc
+	var workers sync.WaitGroup
+	var writeErr error
+	send := func(id json.RawMessage, value any, failure *rpcError) {
+		output.Lock()
+		defer output.Unlock()
+		if writeErr != nil {
+			return
+		}
+		msg := map[string]any{"jsonrpc": "2.0", "id": id}
+		if failure != nil {
+			msg["error"] = failure
+		} else {
+			msg["result"] = value
+		}
+		writeErr = encoder.Encode(msg)
+	}
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		var q rpcRequest
+		if !json.Valid(line) {
+			send(nil, nil, &rpcError{-32700, "Parse error"})
+			continue
+		}
+		if json.Unmarshal(line, &q) != nil || q.Version != "2.0" || q.Method == "" || !validID(q.ID) {
+			send(nil, nil, &rpcError{-32600, "Invalid request"})
+			continue
+		}
+		reply := func(value any, failure *rpcError) {
+			if q.ID != nil {
+				send(q.ID, value, failure)
+			}
+		}
+		switch q.Method {
+		case "initialize":
+			reply(map[string]any{"version": version, "tools": toolNames, "providers": []string{"openai", "anthropic", "gemini"}}, nil)
+		case "turn.cancel":
+			state.Lock()
+			running := active != nil
+			if running {
+				active()
+			}
+			state.Unlock()
+			reply(map[string]bool{"cancelled": running}, nil)
+		case "turn.run":
+			// A run needs an ID so the driver can observe its terminal outcome.
+			if q.ID == nil {
+				continue
+			}
+			var p turnParams
+			if decode(q.Params, &p) != nil || !p.valid(host) {
+				reply(nil, &rpcError{-32602, "Invalid turn parameters or tool settings"})
+				continue
+			}
+			state.Lock()
+			if active != nil {
+				state.Unlock()
+				reply(nil, &rpcError{-32001, "Turn already running"})
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(p.Limits.TimeoutMS)*time.Millisecond)
+			active = cancel
+			state.Unlock()
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				res := runTurn(ctx, p, host, provider)
+				state.Lock()
+				active = nil
+				cancel()
+				send(q.ID, res, nil)
+				state.Unlock()
+			}()
+		default:
+			reply(nil, &rpcError{-32601, "Method not found"})
+		}
+	}
+	state.Lock()
+	if active != nil {
+		active()
+	}
+	state.Unlock()
+	workers.Wait()
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	return writeErr
+}
+
+func validID(id json.RawMessage) bool {
+	if id == nil {
+		return true
+	}
+	switch id[0] {
+	case '"', 'n', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		return true
+	}
+	return false
+}
+
+func (p *turnParams) valid(host hostPolicy) bool {
+	if p.Limits.MaxSteps == 0 {
+		p.Limits.MaxSteps = 8
+	}
+	if p.Limits.TimeoutMS == 0 {
+		p.Limits.TimeoutMS = 120000
+	}
+	if p.Limits.MaxSteps < 1 || p.Limits.MaxSteps > 100 || p.Limits.TimeoutMS < 1 || p.Limits.TimeoutMS > 3600000 {
+		return false
+	}
+	if strings.TrimSpace(p.Input) == "" || strings.TrimSpace(p.Model) == "" || p.Workspace == "" {
+		return false
+	}
+	if p.Settings.Git != nil && *p.Settings.Git != host.Settings.Git {
+		return false
+	}
+	if p.BaseURL != "" {
+		u, err := url.Parse(p.BaseURL)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return false
+		}
+		if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
+			return false
+		}
+	}
+	return true
+}
+
+func runTurn(ctx context.Context, p turnParams, host hostPolicy, factory providerFactory) (res result) {
+	res = result{Outcome: "failed", Model: p.Model, Calls: []callReport{}}
+	defer func() {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			res.Outcome = "limit"
+		} else if ctx.Err() != nil {
+			res.Outcome = "cancelled"
+		}
+	}()
+	w, err := openWorkspace(p.Workspace)
+	if err != nil {
+		return
+	}
+	defer w.root.Close()
+	provider, err := factory(p)
+	if err != nil {
+		return
+	}
+	policy, report := w.tools(host, p)
+	runtime, err := agent.NewProviderRuntime(provider, report)
+	if err != nil {
+		return
+	}
+	r, err := runtime.ProcessTurn(agent.ContextWithToolPolicy(ctx, policy, ""), agent.Turn{
+		StaticSystemPrompt: p.Instructions, UserText: p.Input, ToolPolicy: policy,
+		MaxAgenticIterations: p.Limits.MaxSteps, StopAtAgenticIterationLimit: true, ToolEventSink: report.event,
+	})
+	res.Text = r.Text
+	res.Calls = report.calls
+	if r.Usage != (agent.TurnUsage{}) {
+		res.Usage = &r.Usage
+	}
+	if r.Accounting != nil && r.Accounting.Model != "" {
+		res.Model = r.Accounting.Model
+	}
+	if err == nil {
+		switch r.StopReason {
+		case agent.TurnStopReasonMaxIterations, agent.TurnStopReasonForcedSummary, agent.TurnStopReasonLoopBlocked:
+			res.Outcome = "limit"
+		default:
+			res.Outcome = "completed"
+		}
+	}
+	return
+}
+
+func main() {
+	// Core diagnostics can contain untrusted provider detail. Never emit them.
+	log.SetOutput(io.Discard)
+	filename := flag.String("policy", "", "host policy JSON file (omitted: deny all tools)")
+	flag.Parse()
+	var host hostPolicy
+	if *filename != "" {
+		data, err := os.ReadFile(*filename)
+		if err != nil || decode(data, &host) != nil || !host.valid() {
+			fmt.Fprintln(os.Stderr, "thete: invalid host policy")
+			os.Exit(2)
+		}
+	}
+	if serve(os.Stdin, os.Stdout, host, modelProvider) != nil {
+		fmt.Fprintln(os.Stderr, "thete: stdio failure")
+		os.Exit(1)
+	}
+}

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sync"
 
-	"metiq/internal/store/state"
+	"metiq/internal/modelconfig"
 )
 
 type usageRecorderKey struct{}
@@ -15,14 +15,14 @@ type usageRecorderKey struct{}
 type UsageRecorder struct {
 	mu       sync.Mutex
 	ordinal  int
-	attempts []state.UsageAttempt
+	attempts []modelconfig.UsageAttempt
 }
 
 func WithUsageRecorder(ctx context.Context, recorder *UsageRecorder) context.Context {
 	return context.WithValue(ctx, usageRecorderKey{}, recorder)
 }
 
-func (r *UsageRecorder) Attempts() []state.UsageAttempt {
+func (r *UsageRecorder) Attempts() []modelconfig.UsageAttempt {
 	if r == nil {
 		return nil
 	}
@@ -45,7 +45,7 @@ func (r *UsageRecorder) count() int {
 	return len(r.attempts)
 }
 
-func (r *UsageRecorder) record(usage TurnUsage, details *state.UsageAttempt, err error) {
+func (r *UsageRecorder) record(usage TurnUsage, details *modelconfig.UsageAttempt, err error) {
 	if r == nil {
 		return
 	}
@@ -53,7 +53,7 @@ func (r *UsageRecorder) record(usage TurnUsage, details *state.UsageAttempt, err
 	defer r.mu.Unlock()
 	ordinal := r.ordinal
 	r.ordinal++
-	attempt := state.UsageAttempt{}
+	attempt := modelconfig.UsageAttempt{}
 	if details != nil {
 		attempt = *details
 	} else {

@@ -11,7 +11,7 @@ import (
 
 	jsonschema "github.com/google/jsonschema-go/jsonschema"
 	"metiq/internal/agent/toolloop"
-	"metiq/internal/policy"
+	policy "metiq/internal/policy/toolpolicy"
 )
 
 // ─── Tool definition types ────────────────────────────────────────────────────

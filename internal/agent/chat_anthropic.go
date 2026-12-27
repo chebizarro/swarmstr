@@ -14,7 +14,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 
-	"metiq/internal/store/state"
+	"metiq/internal/modelconfig"
 )
 
 // ─── Anthropic ChatProvider (using official SDK) ─────────────────────────────
@@ -317,7 +317,7 @@ func (p *AnthropicChatProvider) StreamMessages(ctx context.Context, messages []L
 	var maxToolIndex int64 = -1
 	var textBuf strings.Builder
 	var usage ProviderUsage
-	var accounting state.UsageAttempt
+	var accounting modelconfig.UsageAttempt
 
 	var accumulated anthropic.Message
 	var originalBlocks []json.RawMessage
@@ -613,9 +613,9 @@ func buildAnthropicBetaHeader(opts ChatOptions) string {
 	return strings.Join(headers, ",")
 }
 
-func anthropicUsageAccounting(message anthropic.Message) state.UsageAttempt {
+func anthropicUsageAccounting(message anthropic.Message) modelconfig.UsageAttempt {
 	u := message.Usage
-	return state.UsageAttempt{
+	return modelconfig.UsageAttempt{
 		Model:               string(message.Model),
 		InputTokens:         reportedCount(u.InputTokens, u.JSON.InputTokens.Valid()),
 		OutputTokens:        reportedCount(u.OutputTokens, u.JSON.OutputTokens.Valid()),

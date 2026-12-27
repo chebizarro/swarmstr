@@ -6,7 +6,7 @@ import (
 	"log"
 	"strings"
 
-	"metiq/internal/store/state"
+	"metiq/internal/modelconfig"
 )
 
 // ─── Provider-level FallbackChain and ModelRouter wrappers ────────────────────
@@ -17,7 +17,7 @@ import (
 // BuildChatProviderForModel creates a ChatProvider for the given model string
 // and optional credentials. This is the bridge between model names and the
 // ChatProvider interface used by the agentic loop and FallbackChain.
-func BuildChatProviderForModel(model string, apiKey string, baseURL string, promptCache *state.ProviderPromptCacheConfig) (ChatProvider, error) {
+func BuildChatProviderForModel(model string, apiKey string, baseURL string, promptCache *modelconfig.ProviderPromptCacheConfig) (ChatProvider, error) {
 	norm := strings.ToLower(strings.TrimSpace(model))
 
 	switch {
@@ -124,7 +124,7 @@ func NewFallbackChainProvider(
 	primaryModel string,
 	primaryAPIKey string,
 	primaryBaseURL string,
-	primaryPromptCache *state.ProviderPromptCacheConfig,
+	primaryPromptCache *modelconfig.ProviderPromptCacheConfig,
 	fallbackModels []string,
 	overrides map[string]ProviderOverride,
 	systemPrompt string,
@@ -146,7 +146,7 @@ func NewFallbackChainProvider(
 			continue
 		}
 		var fbKey, fbBase string
-		var fbPromptCache *state.ProviderPromptCacheConfig
+		var fbPromptCache *modelconfig.ProviderPromptCacheConfig
 		if ov, ok := overrides[fbModel]; ok {
 			fbKey = ov.APIKey
 			fbBase = ov.BaseURL

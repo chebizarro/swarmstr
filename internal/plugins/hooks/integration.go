@@ -93,3 +93,27 @@ func (i *HookInvoker) EmitAgentTurnPrepare(ctx context.Context, event AgentTurnP
 	}
 	return out, err
 }
+
+func (i *HookInvoker) OnBeforeAgentStart(ctx context.Context, event BeforeAgentStartEvent) (bool, string, error) {
+	r, err := i.Emit(ctx, registry.HookBeforeAgentStart, event, EmitOptions{StopOnReject: true, HandlerTimeout: DefaultHookTimeout})
+	if r == nil {
+		return false, "", err
+	}
+	return r.Rejected, r.RejectReason, err
+}
+func (i *HookInvoker) AfterToolCall(ctx context.Context, event AfterToolCallEvent) error {
+	_, err := i.EmitAfterToolCall(ctx, event)
+	return err
+}
+func (i *HookInvoker) OnAgentEnd(ctx context.Context, event AgentEndEvent) error {
+	_, err := i.Emit(ctx, registry.HookAgentEnd, event, EmitOptions{HandlerTimeout: DefaultHookTimeout})
+	return err
+}
+func (i *HookInvoker) OnSessionStart(ctx context.Context, event SessionStartEvent) error {
+	_, err := i.Emit(ctx, registry.HookSessionStart, event, EmitOptions{HandlerTimeout: DefaultHookTimeout})
+	return err
+}
+func (i *HookInvoker) OnSessionEnd(ctx context.Context, event SessionEndEvent) error {
+	_, err := i.Emit(ctx, registry.HookSessionEnd, event, EmitOptions{HandlerTimeout: DefaultHookTimeout})
+	return err
+}

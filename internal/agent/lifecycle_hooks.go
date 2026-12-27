@@ -6,9 +6,8 @@ import (
 	"log"
 	"sync"
 
+	"metiq/internal/agent/turnhooks"
 	ctxengine "metiq/internal/context"
-	pluginhooks "metiq/internal/plugins/hooks"
-	pluginregistry "metiq/internal/plugins/registry"
 )
 
 type runtimeLifecycleState struct {
@@ -21,7 +20,7 @@ func newRuntimeLifecycleState() *runtimeLifecycleState {
 	return &runtimeLifecycleState{sessions: make(map[string]bool)}
 }
 
-func lifecycleBaseEvent(turn Turn) pluginhooks.BaseEvent {
+func lifecycleBaseEvent(turn Turn) turnhooks.BaseEvent {
 	trace := map[string]any{}
 	if turn.Trace.GoalID != "" {
 		trace["goal_id"] = turn.Trace.GoalID
@@ -44,22 +43,21 @@ func lifecycleBaseEvent(turn Turn) pluginhooks.BaseEvent {
 	if len(trace) == 0 {
 		trace = nil
 	}
-	return pluginhooks.BaseEvent{SessionID: turn.SessionID, TurnID: turn.TurnID, AgentID: turn.ToolPolicyAgentID, Trace: trace}
+	return turnhooks.BaseEvent{SessionID: turn.SessionID, TurnID: turn.TurnID, AgentID: turn.ToolPolicyAgentID, Trace: trace}
 }
 
 func emitBeforeAgentHook(ctx context.Context, turn Turn) error {
 	if turn.HookInvoker == nil {
 		return nil
 	}
-	result, err := turn.HookInvoker.Emit(ctx, pluginregistry.HookBeforeAgentStart, pluginhooks.BeforeAgentStartEvent{
+	rejected, reason, err := turn.HookInvoker.OnBeforeAgentStart(ctx, turnhooks.BeforeAgentStartEvent{
 		BaseEvent: lifecycleBaseEvent(turn),
 		UserText:  turn.UserText,
-	}, pluginhooks.EmitOptions{StopOnReject: true, HandlerTimeout: pluginhooks.DefaultHookTimeout})
+	})
 	if err != nil {
 		log.Printf("before_agent_start hook error session=%s turn=%s err=%v", turn.SessionID, turn.TurnID, err)
 	}
-	if result != nil && result.Rejected {
-		reason := result.RejectReason
+	if rejected {
 		if reason == "" {
 			reason = "rejected by hook"
 		}
@@ -72,7 +70,7 @@ func emitAgentEndHook(ctx context.Context, turn Turn, result TurnResult, turnErr
 	if turn.HookInvoker == nil {
 		return
 	}
-	event := pluginhooks.AgentEndEvent{
+	event := turnhooks.AgentEndEvent{
 		BaseEvent:  lifecycleBaseEvent(turn),
 		Outcome:    string(result.Outcome),
 		StopReason: string(result.StopReason),
@@ -88,7 +86,7 @@ func emitAgentEndHook(ctx context.Context, turn Turn, result TurnResult, turnErr
 			event.Outcome = "error"
 		}
 	}
-	if _, err := turn.HookInvoker.Emit(ctx, pluginregistry.HookAgentEnd, event, pluginhooks.EmitOptions{HandlerTimeout: pluginhooks.DefaultHookTimeout}); err != nil {
+	if err := turn.HookInvoker.OnAgentEnd(ctx, event); err != nil {
 		log.Printf("agent_end hook error session=%s turn=%s err=%v", turn.SessionID, turn.TurnID, err)
 	}
 }
@@ -105,10 +103,10 @@ func (r *ProviderRuntime) ensureSessionStarted(ctx context.Context, turn Turn) {
 	if r.lifecycle.sessions[turn.SessionID] {
 		return
 	}
-	_, err := turn.HookInvoker.Emit(ctx, pluginregistry.HookSessionStart, pluginhooks.SessionStartEvent{
+	err := turn.HookInvoker.OnSessionStart(ctx, turnhooks.SessionStartEvent{
 		SessionID: turn.SessionID,
 		AgentID:   turn.ToolPolicyAgentID,
-	}, pluginhooks.EmitOptions{HandlerTimeout: pluginhooks.DefaultHookTimeout})
+	})
 	if err != nil {
 		log.Printf("session_start hook error session=%s err=%v", turn.SessionID, err)
 	}
@@ -125,7 +123,7 @@ func (r *ProviderRuntime) ensureSessionStarted(ctx context.Context, turn Turn) {
 
 // EndSession emits session_end once for a session previously observed by this
 // runtime. Session owners call this at their natural close/reset boundary.
-func (r *ProviderRuntime) EndSession(ctx context.Context, sessionID, agentID, reason string, invoker *pluginhooks.HookInvoker) {
+func (r *ProviderRuntime) EndSession(ctx context.Context, sessionID, agentID, reason string, invoker turnhooks.Invoker) {
 	if r == nil || invoker == nil || sessionID == "" || r.lifecycle == nil {
 		return
 	}
@@ -136,7 +134,7 @@ func (r *ProviderRuntime) EndSession(ctx context.Context, sessionID, agentID, re
 	}
 	delete(r.lifecycle.sessions, sessionID)
 	r.lifecycle.mu.Unlock()
-	if _, err := invoker.Emit(ctx, pluginregistry.HookSessionEnd, pluginhooks.SessionEndEvent{SessionID: sessionID, AgentID: agentID, Reason: reason}, pluginhooks.EmitOptions{HandlerTimeout: pluginhooks.DefaultHookTimeout}); err != nil {
+	if err := invoker.OnSessionEnd(ctx, turnhooks.SessionEndEvent{SessionID: sessionID, AgentID: agentID, Reason: reason}); err != nil {
 		log.Printf("session_end hook error session=%s err=%v", sessionID, err)
 	}
 }

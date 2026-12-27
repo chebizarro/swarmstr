@@ -1,18 +1,16 @@
 package hooks
 
-import "metiq/internal/plugins/registry"
+import (
+	"metiq/internal/agent/turnhooks"
+	"metiq/internal/plugins/registry"
+)
 
 type EventEnvelope struct {
 	Event   registry.HookEvent `json:"event"`
 	Payload any                `json:"payload"`
 }
 
-type BaseEvent struct {
-	SessionID string         `json:"session_id,omitempty"`
-	TurnID    string         `json:"turn_id,omitempty"`
-	AgentID   string         `json:"agent_id,omitempty"`
-	Trace     map[string]any `json:"trace,omitempty"`
-}
+type BaseEvent = turnhooks.BaseEvent
 
 var AllHookEvents = []registry.HookEvent{
 	registry.HookBeforeAgentStart, registry.HookBeforeAgentReply, registry.HookBeforePromptBuild,
@@ -29,13 +27,7 @@ var AllHookEvents = []registry.HookEvent{
 	registry.HookAgentTurnPrepare, registry.HookHeartbeatPrompt,
 }
 
-type BeforeAgentStartEvent struct {
-	BaseEvent
-	UserText  string         `json:"user_text,omitempty"`
-	ChannelID string         `json:"channel_id,omitempty"`
-	SenderID  string         `json:"sender_id,omitempty"`
-	Metadata  map[string]any `json:"metadata,omitempty"`
-}
+type BeforeAgentStartEvent = turnhooks.BeforeAgentStartEvent
 type BeforeAgentStartResult struct {
 	Mutation map[string]any `json:"mutation,omitempty"`
 	Reject   bool           `json:"reject,omitempty"`
@@ -125,15 +117,7 @@ type ModelCallEndedEvent struct {
 	Error      string         `json:"error,omitempty"`
 	Metadata   map[string]any `json:"metadata,omitempty"`
 }
-type AgentEndEvent struct {
-	BaseEvent
-	Outcome    string         `json:"outcome,omitempty"`
-	StopReason string         `json:"stop_reason,omitempty"`
-	Text       string         `json:"text,omitempty"`
-	Error      string         `json:"error,omitempty"`
-	Usage      map[string]any `json:"usage,omitempty"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
-}
+type AgentEndEvent = turnhooks.AgentEndEvent
 type BeforeAgentFinalizeEvent struct {
 	BaseEvent
 	Text       string         `json:"text,omitempty"`
@@ -185,28 +169,9 @@ type BeforeResetResult struct {
 	Reject bool   `json:"reject,omitempty"`
 	Reason string `json:"reason,omitempty"`
 }
-type BeforeToolCallEvent struct {
-	BaseEvent
-	ToolName   string         `json:"tool_name"`
-	ToolCallID string         `json:"tool_call_id,omitempty"`
-	Args       map[string]any `json:"args,omitempty"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
-}
-type BeforeToolCallResult struct {
-	Approved        bool           `json:"approved"`
-	RejectionReason string         `json:"rejection_reason,omitempty"`
-	MutatedArgs     map[string]any `json:"mutated_args,omitempty"`
-}
-type AfterToolCallEvent struct {
-	BaseEvent
-	ToolName   string         `json:"tool_name"`
-	ToolCallID string         `json:"tool_call_id,omitempty"`
-	Args       map[string]any `json:"args,omitempty"`
-	Result     string         `json:"result,omitempty"`
-	Error      string         `json:"error,omitempty"`
-	DurationMS int64          `json:"duration_ms,omitempty"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
-}
+type BeforeToolCallEvent = turnhooks.BeforeToolCallEvent
+type BeforeToolCallResult = turnhooks.BeforeToolCallResult
+type AfterToolCallEvent = turnhooks.AfterToolCallEvent
 type ToolResultPersistEvent struct {
 	BaseEvent
 	ToolName   string         `json:"tool_name"`
@@ -311,20 +276,8 @@ type ReplyDispatchResult struct {
 	Reject   bool           `json:"reject,omitempty"`
 	Reason   string         `json:"reason,omitempty"`
 }
-type SessionStartEvent struct {
-	SessionID   string         `json:"session_id"`
-	ChannelID   string         `json:"channel_id,omitempty"`
-	AgentID     string         `json:"agent_id,omitempty"`
-	InitiatorID string         `json:"initiator_id,omitempty"`
-	Metadata    map[string]any `json:"metadata,omitempty"`
-}
-type SessionEndEvent struct {
-	SessionID string         `json:"session_id"`
-	ChannelID string         `json:"channel_id,omitempty"`
-	AgentID   string         `json:"agent_id,omitempty"`
-	Reason    string         `json:"reason,omitempty"`
-	Metadata  map[string]any `json:"metadata,omitempty"`
-}
+type SessionStartEvent = turnhooks.SessionStartEvent
+type SessionEndEvent = turnhooks.SessionEndEvent
 type SubagentSpawningEvent struct {
 	BaseEvent
 	ParentAgentID string         `json:"parent_agent_id,omitempty"`

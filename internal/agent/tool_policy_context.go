@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"metiq/internal/policy"
+	policy "metiq/internal/policy/toolpolicy"
 )
 
 type toolPolicyContextKey struct{}

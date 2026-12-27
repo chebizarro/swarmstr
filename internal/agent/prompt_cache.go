@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"metiq/internal/store/state"
+	"metiq/internal/modelconfig"
 )
 
 // PromptCacheBackend names provider/backend-specific prompt-cache behavior.
@@ -26,7 +26,7 @@ const (
 
 // PromptCacheProviderClass identifies the provider family whose cache policy is
 // being resolved. It is intentionally runtime-only; persisted config stays in
-// state.ProviderPromptCacheConfig.
+// modelconfig.ProviderPromptCacheConfig.
 type PromptCacheProviderClass string
 
 const (
@@ -58,7 +58,7 @@ type promptCacheProfileProvider interface {
 
 // ResolvePromptCacheProfile validates a provider-level prompt_cache block and
 // resolves it into the runtime policy for the given provider class.
-func ResolvePromptCacheProfile(providerClass PromptCacheProviderClass, cfg *state.ProviderPromptCacheConfig) (PromptCacheProfile, error) {
+func ResolvePromptCacheProfile(providerClass PromptCacheProviderClass, cfg *modelconfig.ProviderPromptCacheConfig) (PromptCacheProfile, error) {
 	profile := defaultPromptCacheProfile(providerClass)
 	if cfg == nil {
 		return profile, nil

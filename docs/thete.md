@@ -1,0 +1,89 @@
+# Thete
+
+Thete (provisional name) is a headless, single-turn stdio harness for Metiq's
+provider runtime. The driver supplies the system instructions, task input and
+workspace; it owns task selection, history, retries and result persistence.
+Thete does not sign or publish Nostr events and does not connect to a task
+board. There are no personas, bootstrap files, channels, private memory,
+plugins, gateway, admin API, web UI, cron or onboarding.
+
+Run `thete --policy /absolute/path/to/policy.json`. The transport is JSON-RPC
+2.0 with one JSON object per line (2 MiB maximum per request, no batches).
+Keep stdin open through the terminal response; EOF cancels an active turn.
+Use distinct request IDs. One turn can run at a time; a second gets
+`-32001`. Cancel is asynchronous: wait for the original run's result before
+reusing the process. Cancellation does not roll back file or Git operations
+already completed.
+
+## Methods
+
+- `initialize`: no parameters. Returns `version`, `tools` (all tools built
+  into the binary, not the deployment allowlist) and `providers` (adapter
+  families, not a credential-readiness check).
+- `turn.run`: requires `input`, `workspace`, `model` and a request ID.
+  Optional: `instructions`, `provider_base_url`, `allowed_tools`,
+  `tool_settings.git`, and `limits`. Empty or omitted `allowed_tools` allows
+  no tools. Explicit model IDs are required: `gpt-*`, `o1-*`, `o3-*`,
+  `o4-*`, `claude-*`, or `gemini-*`. The base URL override is supported
+  for OpenAI-compatible models only (HTTPS or HTTP loopback). Provider
+  credentials are read by Metiq from the environment; only a trusted driver
+  should control the endpoint. `limits.max_steps` bounds tool-loop rounds
+  (default 8, maximum 100); each round can contain multiple calls. The loop can
+  sample once after the last allowed round to obtain final text but does not
+  execute a further round. `limits.timeout_ms` defaults to 120000 and is
+  capped at 3600000.
+- `turn.cancel`: no parameters. Returns `cancelled` indicating whether
+  cancellation was requested for an active turn. A notification also works.
+
+The run result contains `text`, `outcome` (`completed`, `failed`,
+`cancelled`, `limit`), `model`, optional reported `usage`, and
+`tool_calls` with `name`, `arguments`, `success`, and `duration_ms`.
+Argument values are withheld, not selectively included. `completed` means
+the model finished, not that all tools succeeded. The driver must check
+tool receipts and verify any required workspace effects independently.
+
+Example exchange with a policy allowing `read_file`:
+
+```text
+-> {"jsonrpc":"2.0","id":1,"method":"initialize"}
+<- {"jsonrpc":"2.0","id":1,"result":{"version":"0.1.0","tools":["read_file","write_file","git_status","git_diff","test_run","git_commit","git_push"],"providers":["openai","anthropic","gemini"]}}
+-> {"jsonrpc":"2.0","id":2,"method":"turn.run","params":{"instructions":"Read note.txt; give its first line.","input":"Summarize the note.","workspace":"/work/checkout","model":"gpt-4o","allowed_tools":["read_file"],"limits":{"max_steps":2,"timeout_ms":20000}}}
+<- {"jsonrpc":"2.0","id":2,"result":{"text":"Release notes","outcome":"completed","model":"gpt-4o","usage":{"input_tokens":114,"output_tokens":11},"tool_calls":[{"name":"read_file","arguments":{"redacted":"[REDACTED]"},"success":true,"duration_ms":1}]}}
+```
+
+## Host policy and workspace
+
+```json
+{
+  "tools": ["read_file", "write_file", "git_status", "git_diff", "test_run", "git_commit", "git_push"],
+  "tool_settings": {
+    "git": {"branch":"work/task-42","remote":"origin","author_name":"Thete","author_email":"thete@example.invalid"},
+    "test_command": ["/opt/runner/bin/run-workspace-tests", "unit"]
+  }
+}
+```
+
+Omit the policy to deny every tool. The allowlist is intersected with the
+turn's list. To enable a Git write tool for a turn, the driver must also send
+`tool_settings.git` exactly matching the host's fixed Git settings. It must
+prepare the authorized checkout, named remote and local remote-HEAD mapping.
+The current build supports Git mutation against an absolute local bare
+repository only. Both the tracking default and the bare repository's actual
+HEAD must agree, and neither may be the authorized branch. Thete never creates
+or switches branches. It does not amend, force, push tags, rewrite Git config
+or run Git hooks. A push sends only the explicit authorized branch ref.
+
+`read_file(path)` and `write_file(path, content)` accept relative paths;
+they reject traversal, Git metadata paths, symlinks and hard links.
+`git_status()` and `git_diff()` accept no model arguments.
+`git_commit(message)` stages all changes in the checkout before committing.
+`git_push()` and `test_run()` accept no model arguments. There is no shell
+or general-purpose network tool.
+
+The driver must provide an exclusive workspace with trusted Git metadata and
+a trusted local bare remote; don't share either with concurrent writers.
+The process is not an OS sandbox. Tests execute workspace code, so enable
+`test_run` only with an operator-owned test runner and appropriate OS-level
+isolation (including network and filesystem restrictions for untrusted
+tests). Do not place private files in the workspace or grant the process access
+to other tenants' data.

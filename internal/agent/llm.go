@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"metiq/internal/store/state"
+	"metiq/internal/modelconfig"
 )
 
 // ─── Unified LLM types ───────────────────────────────────────────────────────
@@ -63,7 +63,7 @@ type LLMResponse struct {
 	Content      string     `json:"content"`
 	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
 	Usage        ProviderUsage
-	Accounting   *state.UsageAttempt `json:"-"`
+	Accounting   *modelconfig.UsageAttempt `json:"-"`
 	Outcome      TurnOutcome
 	StopReason   TurnStopReason
 

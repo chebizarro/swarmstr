@@ -10,11 +10,11 @@ import (
 	"time"
 
 	"metiq/internal/agent/toolrepair"
+	"metiq/internal/agent/turnhooks"
 	ctxengine "metiq/internal/context"
-	pluginhooks "metiq/internal/plugins/hooks"
-	"metiq/internal/policy"
+	"metiq/internal/modelconfig"
+	policy "metiq/internal/policy/toolpolicy"
 	sessioncheckpoint "metiq/internal/session/checkpoint"
-	"metiq/internal/store/state"
 )
 
 // ErrTurnInterrupted marks an intentional user interrupt of an active turn.
@@ -116,12 +116,14 @@ type Turn struct {
 	// MaxAgenticIterations overrides the model-tier default for the maximum
 	// number of tool→LLM round-trips.  0 means use the model-tier default.
 	MaxAgenticIterations int
+	// StopAtAgenticIterationLimit disables the extra forced-summary sampling pass.
+	StopAtAgenticIterationLimit bool
 	// LastAssistantTime is the timestamp of the most recent assistant message
 	// in the conversation. Passed through to the agentic loop for the
 	// time-based microcompact trigger. Zero means unknown/disabled.
 	LastAssistantTime time.Time
 	// HookInvoker emits OpenClaw before_tool_call/after_tool_call hooks.
-	HookInvoker *pluginhooks.HookInvoker
+	HookInvoker turnhooks.Invoker
 	// ToolPolicy gates every tool call before execution. Nil preserves the
 	// profile/default behavior.
 	ToolPolicy *policy.ToolPolicy
@@ -173,7 +175,7 @@ type TurnResult struct {
 	HistoryDelta []ConversationMessage
 	// Usage reports token consumption for the turn (if the provider supports it).
 	Usage      TurnUsage
-	Accounting *state.UsageAttempt `json:"-"`
+	Accounting *modelconfig.UsageAttempt `json:"-"`
 }
 
 // TurnUsage holds provider-reported token counts for a single turn.
