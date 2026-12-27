@@ -679,3 +679,56 @@ func TestProtocolMissingPathsAreNamed(t *testing.T) {
 		t.Fatalf("missing paths not named: %q", seen)
 	}
 }
+
+func TestModelProviderTakesAnyModel(t *testing.T) {
+	for _, env := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "MISTRAL_API_KEY"} {
+		t.Setenv(env, "test-credential")
+	}
+	for _, c := range []struct {
+		model, baseURL string
+		ok             bool
+	}{
+		{"gpt-4o", "", true},
+		{"claude-sonnet-4", "", true},
+		{"mistral-large-latest", "", true},
+		{"qwen3.8-27b", "http://192.168.40.110:8082/v1", true},
+		{"/models/qwen3.8-27b-gguf/Qwen3.8-27B-UD-Q4_K_M.gguf", "http://127.0.0.1:8082/v1", true},
+		{"some-hosted-model", "https://models.example.invalid/v1", false}, // remote endpoint, no credential
+		{"qwen3.8-27b", "", false}, // nothing says where to find it
+		{"echo", "", false},
+		{"http", "", false},
+		{"github-copilot", "", false},
+		{"copilot-cli/gpt-4.1", "", false},
+		{"gpt-4o", "https://api.githubcopilot.com", false},
+		{"claude-sonnet-4", "https://proxy.example.invalid/v1", false},
+	} {
+		provider, err := modelProvider(turnParams{Model: c.model, BaseURL: c.baseURL})
+		if (err == nil && provider != nil) != c.ok {
+			t.Errorf("model=%q base=%q: ok=%v err=%v", c.model, c.baseURL, err == nil, err)
+		}
+	}
+	if got := providerFamilies(); !slices.Contains(got, "openai") || !slices.Contains(got, "anthropic") || !slices.Contains(got, "ollama") {
+		t.Errorf("provider families: %v", got)
+	}
+}
+
+func TestBaseURLTransport(t *testing.T) {
+	for base, ok := range map[string]bool{
+		"https://models.example.invalid/v1": true,
+		"http://127.0.0.1:8082/v1":          true,
+		"http://localhost:8082/v1":          true,
+		"http://[::1]:8082/v1":              true,
+		"http://192.168.40.110:8082/v1":     true,
+		"http://10.0.0.5/v1":                true,
+		"http://8.8.8.8/v1":                 false,
+		"http://models.example.invalid/v1":  false,
+		"http://user@192.168.40.110/v1":     false,
+		"ftp://192.168.40.110/v1":           false,
+	} {
+		p := params(t.TempDir())
+		p.BaseURL = base
+		if got := p.valid(hostPolicy{}); got != ok {
+			t.Errorf("%s: valid=%v, want %v", base, got, ok)
+		}
+	}
+}

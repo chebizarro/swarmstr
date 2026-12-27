@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -96,19 +98,44 @@ func decode(data []byte, dst any) error {
 
 type providerFactory func(turnParams) (agent.Provider, error)
 
+// modelProvider routes any model ID Metiq can serve, hosted or local, with
+// credentials from the environment. A model ID Metiq does not recognise is
+// served from provider_base_url as an OpenAI-compatible endpoint.
 func modelProvider(p turnParams) (agent.Provider, error) {
-	// Limit the supported routes to explicit model IDs and environment credentials.
-	m := strings.ToLower(p.Model)
-	if p.BaseURL != "" && (strings.HasPrefix(m, "claude-") || strings.HasPrefix(m, "gemini-") || strings.Contains(strings.ToLower(p.BaseURL), "githubcopilot.com")) {
-		return nil, errors.New("unsupported provider override")
-	}
+	m := strings.ToLower(strings.TrimSpace(p.Model))
+	// Thete's tool policy must be the only tool surface. Refuse the routes that
+	// are not plain model APIs: the echo stub, the generic HTTP agent endpoint,
+	// and Copilot, which brings its own tools and stored OAuth state.
 	switch {
-	case strings.HasPrefix(m, "gpt-"), strings.HasPrefix(m, "o1-"), strings.HasPrefix(m, "o3-"), strings.HasPrefix(m, "o4-"),
-		strings.HasPrefix(m, "claude-"), strings.HasPrefix(m, "gemini-"):
-	default:
+	case m == "echo", m == "http", m == "http-default", m == "github-copilot", m == "copilot-cli", strings.HasPrefix(m, "copilot-cli/"),
+		strings.Contains(strings.ToLower(p.BaseURL), "githubcopilot.com"):
 		return nil, errors.New("unsupported model")
 	}
+	// These adapters have fixed endpoints and would silently ignore an override.
+	if p.BaseURL != "" && (m == "anthropic" || m == "gemini" || m == "cohere" ||
+		strings.HasPrefix(m, "claude-") || strings.HasPrefix(m, "gemini-") || strings.HasPrefix(m, "command-")) {
+		return nil, errors.New("unsupported provider override")
+	}
 	return agent.BuildProviderWithOverride(p.Model, agent.ProviderOverride{BaseURL: p.BaseURL})
+}
+
+// privateHost reports whether host is this machine or a private-network
+// address, the same test Metiq uses before it allows a keyless endpoint.
+func privateHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
+}
+
+func providerFamilies() []string {
+	var ids []string
+	for _, d := range agent.DefaultProviderRegistry().Descriptors() {
+		ids = append(ids, d.ID)
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 func serve(in io.Reader, out io.Writer, host hostPolicy, provider providerFactory) error {
@@ -151,7 +178,7 @@ func serve(in io.Reader, out io.Writer, host hostPolicy, provider providerFactor
 		}
 		switch q.Method {
 		case "initialize":
-			reply(map[string]any{"version": version, "tools": toolNames, "providers": []string{"openai", "anthropic", "gemini"}}, nil)
+			reply(map[string]any{"version": version, "tools": toolNames, "providers": providerFamilies()}, nil)
 		case "turn.cancel":
 			state.Lock()
 			running := active != nil
@@ -266,7 +293,9 @@ func (p *turnParams) valid(host hostPolicy) bool {
 		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return false
 		}
-		if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
+		// Plain HTTP only to this machine or a private-network address, where
+		// local model servers live; anything else must be HTTPS.
+		if u.Scheme != "https" && !(u.Scheme == "http" && privateHost(u.Hostname())) {
 			return false
 		}
 	}

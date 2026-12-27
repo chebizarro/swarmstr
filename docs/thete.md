@@ -23,11 +23,20 @@ already completed.
 - `turn.run`: requires `input`, `workspace`, `model` and a request ID.
   Optional: `instructions`, `provider_base_url`, `allowed_tools`,
   `tool_settings.git`, `outcomes`, and `limits`. Empty or omitted `allowed_tools`
-  allows no policy-controlled tools. Explicit model IDs are required: `gpt-*`, `o1-*`, `o3-*`,
-  `o4-*`, `claude-*`, or `gemini-*`. The base URL override is supported
-  for OpenAI-compatible models only (HTTPS or HTTP loopback). Provider
+  allows no policy-controlled tools. `model` is any model ID Metiq can route,
+  hosted or local: a hosted family by name (`gpt-*`, `claude-*`, `gemini-*`,
+  `mistral-*` ...), a registered provider prefix (`ollama/...`, `groq/...`,
+  `openrouter/...` ...), or any other ID together with `provider_base_url`,
+  which is then called as an OpenAI-compatible endpoint (for example a
+  llama-server or vLLM on the local network). The base URL must be HTTPS, or
+  plain HTTP to this machine or a private-network IP address; it is refused for
+  Anthropic, Gemini and Cohere models, whose endpoints are fixed. An unrecognised
+  model ID at a private address needs no credential; at any other address there
+  is none to send, so the turn fails. The echo stub, the generic HTTP agent endpoint
+  and Copilot are refused because they are not plain model APIs. Provider
   credentials are read by Metiq from the environment; only a trusted driver
-  should control the endpoint. `limits.max_steps` bounds tool-loop rounds
+  should control the endpoint, and over plain HTTP a hosted family's credential
+  would travel unencrypted, so give a local model its own ID. `limits.max_steps` bounds tool-loop rounds
   (default 8, maximum 100); each round can contain multiple calls. The loop can
   sample once after the last allowed round to obtain final text but does not
   execute a further round. `limits.timeout_ms` defaults to 120000 and is
