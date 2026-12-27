@@ -125,6 +125,7 @@ internal sealed class CapabilitiesPage : IDisposable
     }
 
     internal void Update() => mcpApps.Update();
+    internal bool CanRefresh => !disposed && connection is not null;
     public Task Refresh() => Run(Populate);
     private void AddCatalog(Panel panel, bool skills)
     {
@@ -168,9 +169,6 @@ internal sealed class CapabilitiesPage : IDisposable
     private async Task Populate()
     {
         var fresh = new StackPanel { Spacing = 12 };
-        Button refresh = new() { Content = "Refresh", IsEnabled = connection is not null };
-        refresh.Click += async (_, _) => await Refresh();
-        fresh.Children.Add(refresh);
 
         var plugins = Section(fresh, "Plugins");
         foreach (var p in await Read(plugins, "plugins-read", "plugins.list", "plugins"))
@@ -292,11 +290,8 @@ internal sealed class CapabilitiesPage : IDisposable
     private static StackPanel Section(Panel parent, string text)
     {
         var panel = new StackPanel { Spacing = 6 };
-        var title = Text(text);
-        title.FontSize = 17;
-        AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2);
-        panel.Children.Add(title);
-        parent.Children.Add(panel);
+        panel.Children.Add(ShellStyle.Heading(text));
+        parent.Children.Add(ShellStyle.Card(panel));
         return panel;
     }
 
@@ -305,8 +300,10 @@ internal sealed class CapabilitiesPage : IDisposable
         var availability = Capabilities.Availability(connection, feature, method);
         if (!Allowed(feature, method))
         {
-            panel.Children.Add(Text(availability == ManagementAvailability.Denied || denied.Contains(method)
-                ? "Permission denied." : "Unavailable on this daemon build."));
+            var unavailable = ShellStyle.Status();
+            ShellStyle.Show(unavailable, availability == ManagementAvailability.Denied || denied.Contains(method)
+                ? "Permission denied." : "This daemon does not expose this capability.");
+            panel.Children.Add(unavailable);
             return [];
         }
         try

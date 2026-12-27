@@ -51,7 +51,6 @@ internal sealed class TasksPage : IDisposable
         ShellStyle.Primary(open);
         search.Children.Add(open);
         Content.Children.Add(search);
-        Content.Children.Add(Button("Refresh", Invalidate));
         Content.Children.Add(rows);
         lookup.Visibility = open.Visibility = Visibility.Collapsed;
         tab.SelectionChanged += (_, _) => SelectTab();
@@ -104,6 +103,9 @@ internal sealed class TasksPage : IDisposable
     }
     private static IEnumerable<JsonElement> Items(JsonElement document, string field) =>
         document.At(field) is { ValueKind: JsonValueKind.Array } values ? values.EnumerateArray().ToArray() : [];
+    internal bool CanRefresh => Active;
+    internal void Refresh() => Invalidate();
+
     private void Invalidate()
     {
         if (!Active) return;
@@ -189,7 +191,12 @@ internal sealed class TasksPage : IDisposable
                         Detail(result, task, detail, id);
                     }
                 }
-                else result.Children.Add(Label("Task inventory is unavailable."));
+                else
+                {
+                    var unavailable = ShellStyle.Status();
+                    ShellStyle.Show(unavailable, "Task inventory is unavailable for this connection.");
+                    result.Children.Add(unavailable);
+                }
                 break;
             case 1:
                 if (plan.Length == 0) { result.Children.Add(Label("Open a plan by its ID.")); break; }

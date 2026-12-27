@@ -37,15 +37,16 @@ internal sealed class ConnectionsSurface
 
     private void AddLocalService()
     {
-        View.Children.Add(new TextBlock { Text = "Local Metiq Service", FontSize = 18 });
-        View.Children.Add(new TextBlock
+        var service = new StackPanel { Spacing = ShellStyle.SectionSpacing };
+        service.Children.Add(ShellStyle.Heading("Local Metiq service"));
+        service.Children.Add(new TextBlock
         {
             Text = "Manages the service for this OS account, not the selected connection. Uninstall keeps local data.",
             TextWrapping = TextWrapping.Wrap
         });
         var status = new TextBlock { Text = "Supervisor status: Not checked", TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
-        View.Children.Add(status);
+        service.Children.Add(status);
         var operations = Enum.GetValues<ServiceController.Operation>();
         var actions = new ComboBox
         {
@@ -79,8 +80,9 @@ internal sealed class ConnectionsSurface
                 UpdateRun();
             }
         };
-        View.Children.Add(actions);
-        View.Children.Add(run);
+        service.Children.Add(actions);
+        service.Children.Add(run);
+        View.Children.Add(ShellStyle.Card(service));
     }
 
     public void Show(DaemonContext? owner, bool visible)
@@ -109,9 +111,9 @@ internal sealed class ConnectionsSurface
         snapshot.TryObjectProperty(field, out var items) && items.ValueKind == JsonValueKind.Array
             ? items.EnumerateArray() : [];
 
-    private void Text(string value, bool heading = false) => rows.Children.Add(new TextBlock
+    private void Text(string value, bool heading = false) => rows.Children.Add(heading ? ShellStyle.Heading(value) : new TextBlock
     {
-        Text = value, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = !heading, FontSize = heading ? 18 : 14
+        Text = value, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
     });
 
     private void SnapshotStatus(string method)

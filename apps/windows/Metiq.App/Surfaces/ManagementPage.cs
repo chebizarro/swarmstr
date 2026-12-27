@@ -12,7 +12,14 @@ internal sealed class ManagementPage : IDisposable
         internal readonly StackPanel Root = new() { Spacing = 6 };
         internal readonly StackPanel Rows = new() { Spacing = 4 };
         internal readonly TextBlock Status = Text("");
-        internal readonly Button Refresh = new() { Content = "Refresh" };
+        internal readonly InfoBar Notice = ShellStyle.Status();
+        internal void ShowStatus(string value)
+        {
+            Status.Text = value;
+            Status.Visibility = value.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        internal Border? Card;
+        internal FrameworkElement View => Card is { } card ? card : Root;
         internal bool Pending, Dirty;
     }
 
@@ -26,6 +33,11 @@ internal sealed class ManagementPage : IDisposable
     private MemoryPage? memory;
     private MemorySyncPage? memorySync;
     private readonly Window window;
+    private readonly Grid dashboard = new() { ColumnSpacing = 12, RowSpacing = 12 };
+    private readonly TextBlock approvalSummary = Text("");
+    private StackPanel? approvalsCard;
+    private ContentControl? approvalView;
+    private WorkspacePage? workspacePage;
     private readonly Button save = new() { Content = "Save artifact…", IsEnabled = false };
     private readonly Button cancelSave = new() { Content = "Cancel download", Visibility = Visibility.Collapsed };
     private readonly TextBlock saveStatus = Text("");
@@ -45,7 +57,7 @@ internal sealed class ManagementPage : IDisposable
     private static IOperatorConnection? Ready(DaemonContext? owner) =>
         owner?.Status == "ready" ? owner.Connection : null;
 
-    internal ManagementPage(DaemonContext? context, Route route, Window window)
+    internal ManagementPage(DaemonContext? context, Route route, Window window, ContentControl? approvals = null)
     {
         this.context = context;
         this.window = window;
@@ -83,6 +95,14 @@ internal sealed class ManagementPage : IDisposable
                 Add(ManagementOperation.Health, "Daemon health");
                 Add(ManagementOperation.Status, "Daemon status");
                 Add(ManagementOperation.Usage, "Usage");
+                approvalView = approvals;
+                approvalsCard = new StackPanel { Spacing = 8, Children = { ShellStyle.Heading("Pending approvals"), approvalSummary } };
+                if (approvals is not null) approvalsCard.Children.Add(approvals);
+                dashboard.Children.Add(ShellStyle.Card(approvalsCard));
+                dashboard.SizeChanged += (_, args) => LayoutDashboard(args.NewSize.Width >= 500);
+                LayoutDashboard(false);
+                Content.Children.Add(dashboard);
+                UpdateApprovalSummary();
                 break;
             case Route.Diagnostics:
                 Add(ManagementOperation.Doctor, "Daemon checks");
@@ -142,34 +162,33 @@ internal sealed class ManagementPage : IDisposable
     {
         var panel = new Panel();
         panels.Add(operation, panel);
-        var heading = Text(title);
-        heading.FontSize = 17;
-        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
         AutomationProperties.SetLiveSetting(panel.Status, AutomationLiveSetting.Polite);
-        panel.Root.Children.Add(heading);
-        if (operation != ManagementOperation.Run)
-        {
-            AutomationProperties.SetName(panel.Refresh, $"Refresh {title}");
-            panel.Refresh.Click += async (_, _) => await LoadAsync(operation);
-            panel.Root.Children.Add(panel.Refresh);
-        }
+        panel.Root.Children.Add(ShellStyle.Heading(title));
+        panel.ShowStatus("");
+        panel.Root.Children.Add(panel.Notice);
         panel.Root.Children.Add(panel.Status);
         panel.Root.Children.Add(panel.Rows);
-        panel.Root.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        Content.Children.Add(panel.Root);
+        panel.Card = ShellStyle.Card(panel.Root);
+        panel.View.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        (Route == Route.Overview ? dashboard.Children : Content.Children).Add(panel.View);
     }
 
     internal void Start()
     {
         if (canvases is not null) _ = canvases.RefreshAsync();
-        if (Route == Route.Workspace) new WorkspacePage(Content, connection, lifetime.Token, () => !disposed && Matches(context, Route), context?.Profile.Endpoint).Start();
+        if (Route == Route.Workspace)
+        {
+            workspacePage = new WorkspacePage(Content, connection, lifetime.Token, () => !disposed && Matches(context, Route), context?.Profile.Endpoint);
+            workspacePage.Start();
+        }
         foreach (var (operation, panel) in panels)
-            if (panel.Root.Visibility == Visibility.Visible) _ = LoadAsync(operation);
+            if (panel.View.Visibility == Visibility.Visible) _ = LoadAsync(operation);
     }
 
     internal void Update()
     {
         if (!Matches(context, Route) || context is null) return;
+        if (Route == Route.Overview) UpdateApprovalSummary();
         if (memoryRevision != context.MemoryRevision)
         {
             memoryRevision = context.MemoryRevision;
@@ -194,6 +213,41 @@ internal sealed class ManagementPage : IDisposable
         }
     }
 
+    internal bool CanRefresh => connection is not null && (canvases is not null || workspacePage?.CanRefresh == true ||
+        panels.Keys.Any(op => op != ManagementOperation.Run && Management.Availability(connection, op) == ManagementAvailability.Available));
+
+    internal Task RefreshAsync()
+    {
+        var reads = panels.Where(entry => entry.Key is not (ManagementOperation.Run or ManagementOperation.Preview) &&
+                entry.Value.View.Visibility == Visibility.Visible).Select(entry => LoadAsync(entry.Key)).ToList();
+        if (canvases is not null) reads.Add(canvases.RefreshAsync());
+        if (workspacePage?.CanRefresh == true) reads.Add(workspacePage.RefreshAsync());
+        return Task.WhenAll(reads);
+    }
+
+    private void UpdateApprovalSummary()
+    {
+        approvalSummary.Text = "No current approval snapshot.";
+        approvalSummary.Visibility = approvalView?.Content is null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void LayoutDashboard(bool wide)
+    {
+        var columns = wide ? 2 : 1;
+        dashboard.RowDefinitions.Clear();
+        dashboard.ColumnDefinitions.Clear();
+        for (var i = 0; i < columns; i++) dashboard.ColumnDefinitions.Add(new ColumnDefinition());
+        for (var i = 0; i < dashboard.Children.Count; i++)
+        {
+            if (i % columns == 0) dashboard.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            if (dashboard.Children[i] is FrameworkElement card)
+            {
+                Grid.SetRow(card, i / columns);
+                Grid.SetColumn(card, i % columns);
+            }
+        }
+    }
+
     private void UpdateRun() => run.IsEnabled = !disposed && selected is not null &&
         panels.TryGetValue(ManagementOperation.Run, out var panel) && !panel.Pending &&
         Management.Availability(connection, ManagementOperation.Run) == ManagementAvailability.Available;
@@ -212,7 +266,7 @@ internal sealed class ManagementPage : IDisposable
         finally { confirmation = null; }
         if (!disposed && Matches(context, Route) && selected == id && decision == ContentDialogResult.Primary)
         {
-            panels[ManagementOperation.Run].Root.Visibility = Visibility.Visible;
+            panels[ManagementOperation.Run].View.Visibility = Visibility.Visible;
             await LoadAsync(ManagementOperation.Run);
         }
     }
@@ -225,11 +279,11 @@ internal sealed class ManagementPage : IDisposable
         UpdateSave();
         var op = Route == Route.Routines ? ManagementOperation.History : ManagementOperation.Artifact;
         panels[op].Rows.Children.Clear();
-        panels[op].Root.Visibility = Visibility.Visible;
+        panels[op].View.Visibility = Visibility.Visible;
         if (Route == Route.Library)
         {
             panels[ManagementOperation.Preview].Rows.Children.Clear();
-            panels[ManagementOperation.Preview].Root.Visibility = Visibility.Collapsed;
+            panels[ManagementOperation.Preview].View.Visibility = Visibility.Collapsed;
         }
         UpdateRun();
         await LoadAsync(op);
@@ -290,22 +344,22 @@ internal sealed class ManagementPage : IDisposable
     private async Task LoadAsync(ManagementOperation operation)
     {
         var panel = panels[operation];
-        if (disposed || !Matches(context, Route) || panel.Root.Visibility != Visibility.Visible) return;
+        if (disposed || !Matches(context, Route) || panel.View.Visibility != Visibility.Visible) return;
         if (panel.Pending) { if (operation != ManagementOperation.Run) panel.Dirty = true; return; }
         var id = operation is ManagementOperation.History or ManagementOperation.Run or
             ManagementOperation.Artifact or ManagementOperation.Preview ? selected : null;
         var grant = Management.Availability(connection, operation);
-        panel.Refresh.IsEnabled = grant == ManagementAvailability.Available;
         if (grant != ManagementAvailability.Available || connection is null)
         {
             panel.Rows.Children.Clear();
-            panel.Status.Text = grant == ManagementAvailability.Denied ? "Permission denied." :
-                connection is null ? "Connect to a daemon to continue." : "Unavailable on this daemon build.";
+            panel.ShowStatus("");
+            ShellStyle.Show(panel.Notice, grant == ManagementAvailability.Denied ? "Permission denied." :
+                connection is null ? "Connect to a daemon to continue." : "This daemon does not expose this feature.");
             return;
         }
         panel.Pending = true;
-        panel.Refresh.IsEnabled = false;
-        panel.Status.Text = "Loading…";
+        ShellStyle.Show(panel.Notice, "");
+        panel.ShowStatus("Loading…");
         UpdateRun();
         try
         {
@@ -316,7 +370,7 @@ internal sealed class ManagementPage : IDisposable
             RenderRows(operation, panel, result);
             if (operation == ManagementOperation.Artifact)
             {
-                panels[ManagementOperation.Preview].Root.Visibility = result.Previewable ? Visibility.Visible : Visibility.Collapsed;
+                panels[ManagementOperation.Preview].View.Visibility = result.Previewable ? Visibility.Visible : Visibility.Collapsed;
                 if (result.Previewable) await LoadAsync(ManagementOperation.Preview);
             }
         }
@@ -325,15 +379,15 @@ internal sealed class ManagementPage : IDisposable
         {
             if (disposed || !Matches(context, Route) || (id is not null && id != selected)) return;
             panel.Rows.Children.Clear();
-            panel.Status.Text = operation == ManagementOperation.Run && Management.ErrorText(error) != "The daemon denied access."
-                ? "Run not confirmed. Check history before trying again." : Management.ErrorText(error);
+            panel.ShowStatus("");
+            ShellStyle.Show(panel.Notice, operation == ManagementOperation.Run && Management.ErrorText(error) != "The daemon denied access."
+                ? "Run not confirmed. Check history before trying again." : Management.ErrorText(error), InfoBarSeverity.Warning);
         }
         finally
         {
             panel.Pending = false;
             if (!disposed && Matches(context, Route))
             {
-                panel.Refresh.IsEnabled = true;
                 UpdateRun();
                 if (panel.Dirty) { panel.Dirty = false; _ = LoadAsync(operation); }
                 if (operation == ManagementOperation.Run) _ = LoadAsync(ManagementOperation.History);
@@ -344,7 +398,7 @@ internal sealed class ManagementPage : IDisposable
     private void RenderRows(ManagementOperation operation, Panel panel, ManagementResult result)
     {
         panel.Rows.Children.Clear();
-        panel.Status.Text = result.Fields.Count == 0 ? "No results." : "";
+        panel.ShowStatus(result.Fields.Count == 0 ? "No results." : "");
         foreach (var row in result.Fields)
         {
             if (operation == ManagementOperation.Preview && result.Html)
@@ -352,27 +406,31 @@ internal sealed class ManagementPage : IDisposable
                 var id = selected;
                 panel.Rows.Children.Add(CanvasContent.StaticHtml(row.Text, () => !disposed && Matches(context, Route) && id == selected));
             }
-            else panel.Rows.Children.Add(Text($"{row.Id}: {row.Text}"));
-            if (operation is ManagementOperation.Jobs or ManagementOperation.Artifacts)
+            else if (operation is ManagementOperation.Jobs or ManagementOperation.Artifacts)
             {
-                var verb = operation == ManagementOperation.Jobs ? "History" : "Open";
-                var button = new Button { Content = verb };
-                AutomationProperties.SetName(button, $"{verb}: {row.Id}");
+                var verb = operation == ManagementOperation.Jobs ? "View run history" : "Open artifact";
+                var label = new TextBlock { Text = $"{row.Id}: {row.Text}", TextWrapping = TextWrapping.Wrap };
+                var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left };
+                AutomationProperties.SetName(button, $"{verb}: {row.Id}: {row.Text}");
+                ToolTipService.SetToolTip(button, verb);
                 button.Click += async (_, _) => await SelectAsync(row.Id);
                 panel.Rows.Children.Add(button);
             }
+            else panel.Rows.Children.Add(Text($"{row.Id}: {row.Text}"));
         }
         if (operation == ManagementOperation.Jobs && selected is not null && !result.Fields.Any(row => row.Id == selected))
         {
             selected = null;
-            panels[ManagementOperation.History].Root.Visibility = Visibility.Collapsed;
-            panels[ManagementOperation.Run].Root.Visibility = Visibility.Collapsed;
+            panels[ManagementOperation.History].View.Visibility = Visibility.Collapsed;
+            panels[ManagementOperation.Run].View.Visibility = Visibility.Collapsed;
         }
     }
 
     public void Dispose()
     {
         disposed = true;
+        if (approvalView is not null) approvalsCard?.Children.Remove(approvalView);
         memory?.Reset();
         memorySync?.Dispose();
         confirmation?.Hide();

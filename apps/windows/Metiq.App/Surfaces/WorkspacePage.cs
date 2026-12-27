@@ -19,19 +19,19 @@ internal sealed class WorkspacePage(StackPanel root, IOperatorConnection? connec
 
     internal void Start()
     {
-        root.Children.Add(Label("Terminal is unavailable on Windows. No native control has qualified."));
-        if (WorkspaceReview.CanManage(connection)) AddAdmin();
-        if (WorkspaceReview.Allows(connection, ReviewRead.List))
-        {
-            var refresh = new Button { Content = "Refresh managed worktrees" };
-            refresh.Click += async (_, _) => await LoadAsync();
-            root.Children.Add(refresh);
-        }
-        root.Children.Add(status);
-        root.Children.Add(rows);
+        var terminalNotice = ShellStyle.Status();
+        ShellStyle.Show(terminalNotice, "Terminal is unavailable on Windows. No native control has qualified.");
+        root.Children.Add(terminalNotice);
+        var worktrees = new StackPanel { Spacing = 12, Children = { ShellStyle.Heading("Managed worktrees"), status, rows } };
+        root.Children.Add(ShellStyle.Card(worktrees));
         root.Children.Add(review);
-        _ = LoadAsync();
+        if (WorkspaceReview.CanManage(connection)) AddAdmin();
+        if (CanRefresh) _ = LoadAsync();
+        else status.Text = "Worktree listing is unavailable for this connection.";
     }
+
+    internal bool CanRefresh => WorkspaceReview.Allows(connection, ReviewRead.List);
+    internal Task RefreshAsync() => LoadAsync();
 
     private void AddAdmin()
     {
@@ -56,8 +56,8 @@ internal sealed class WorkspacePage(StackPanel root, IOperatorConnection? connec
         var gc = new Button { Content = "Garbage collect…" };
         gc.Click += async (_, _) => await MutateAsync(WorktreeAction.GarbageCollect, new { }, "Garbage collect worktrees?",
             "Removed entries will no longer be available for restore.", "Garbage collect");
-        foreach (var control in new UIElement[] { Label("Worktree administration"), repo, name, baseRef, create, restore, restoreButton, gc, receipt })
-            root.Children.Add(control);
+        var admin = new StackPanel { Spacing = 12, Children = { repo, name, baseRef, create, restore, restoreButton, gc, receipt } };
+        root.Children.Add(ShellStyle.Section("Worktree administration", admin));
     }
 
     private async Task MutateAsync(WorktreeAction action, object args, string title, string description, string confirm, string? removedId = null)
