@@ -236,10 +236,16 @@ internal sealed partial class MemoryPage
             if (revision == graphRevision && cursor is null && current()) ClearGraph();
             throw;
         }
-        catch (System.Runtime.InteropServices.COMException)
+        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or ArgumentException or InvalidCastException)
         {
+            if (GatewayClient.GraphTraceEnabled) GatewayClient.TraceGraph($"memory_graph_visual_error type={e.GetType().Name} hresult={e.HResult:X8}");
             if (revision == graphRevision && current()) ClearGraph();
             throw new GatewayException("protocol");
+        }
+        catch (Exception e) when (GatewayClient.GraphTraceEnabled && e is not OperationCanceledException)
+        {
+            GatewayClient.TraceGraph($"memory_graph_unexpected_error type={e.GetType().Name} hresult={e.HResult:X8}");
+            throw;
         }
     }
 
@@ -365,6 +371,8 @@ internal sealed partial class MemoryPage
     private void RenderGraph(MemoryGraphView view, bool append)
     {
         var prior = graphView;
+        if (prior is null || !prior.DrawingSegments.AsSpan().SequenceEqual(view.DrawingSegments))
+            graphPath.Data = CreateGraphGeometry(view.DrawingSegments);
         var selected = append ? (graphNodes.SelectedItem as MemoryGraph.Node)?.Key : null;
         var relation = append ? (graphRelations.SelectedItem as MemoryGraphView.Relation)?.Edge.Id : null;
         graphView = view;
@@ -381,11 +389,6 @@ internal sealed partial class MemoryPage
         finally { restoringGraphSelection = false; }
         graphEmpty.Text = "No records in this graph.";
         graphEmpty.Visibility = view.Nodes.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        // Only invariant coordinates are serialized by MemoryGraphView. The Path
-        // element already in the diagram is kept; only its combined geometry changes.
-        if (prior is null || !StringComparer.Ordinal.Equals(prior.PathData, view.PathData))
-            graphPath.Data = view.PathData.Length == 0 ? null : ((PathShape)XamlReader.Load(
-                $"<Path xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" Data=\"{view.PathData}\" />")).Data;
         diagram.MinHeight = view.Height;
         if (prior is null || !prior.LinkTypes.SequenceEqual(view.LinkTypes))
         {
@@ -408,6 +411,21 @@ internal sealed partial class MemoryPage
         graphWarning.IsOpen = graph.Truncated;
         graphMore.Visibility = graph.Cursor is null ? Visibility.Collapsed : Visibility.Visible;
         graphSummary.Text = $"Graph: {view.Nodes.Length} nodes, {view.Relations.Length} relations.";
+    }
+
+    private static Geometry? CreateGraphGeometry(MemoryGraphView.Segment[] segments)
+    {
+        if (segments.Length == 0) return null;
+        // Layout and dash segmentation ran off-thread. Publish one aggregate
+        // native geometry, not a separate visual or UIA provider per segment.
+        var geometry = new PathGeometry();
+        foreach (var segment in segments)
+        {
+            var figure = new PathFigure { StartPoint = new Windows.Foundation.Point(segment.Start.X, segment.Start.Y), IsFilled = false };
+            figure.Segments.Add(new LineSegment { Point = new Windows.Foundation.Point(segment.End.X, segment.End.Y) });
+            geometry.Figures.Add(figure);
+        }
+        return geometry;
     }
 
     private void AddLinkControls()

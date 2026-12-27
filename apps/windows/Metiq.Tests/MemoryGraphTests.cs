@@ -51,7 +51,11 @@ public sealed class MemoryGraphTests
         Assert.Single(beforeView.Relations);
         Assert.Single(view.Nodes);
         Assert.Empty(view.Relations);
-        Assert.Empty(view.PathData);
+        Assert.Empty(view.DrawingSegments);
+        Assert.NotEmpty(beforeView.DrawingSegments);
+        var endpoints = beforeView.Locate(beforeView.Relations[0].Edge);
+        Assert.Equal(endpoints.Start, beforeView.DrawingSegments[0].Start);
+        Assert.Equal(endpoints.End, beforeView.DrawingSegments[^1].End);
     }
 
     [Fact]
@@ -75,7 +79,7 @@ public sealed class MemoryGraphTests
             samples[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             Assert.Equal(size, view.Nodes.Length);
             Assert.Equal(size - 1, view.Relations.Length);
-            Assert.NotEmpty(view.PathData);
+            Assert.True(view.DrawingSegments.Length >= view.Relations.Length);
         }
         Array.Sort(samples);
         Assert.True(samples[1] < 300, $"5,000-record projection median {samples[1]:F1} ms exceeded 300 ms");
