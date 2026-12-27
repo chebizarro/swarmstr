@@ -111,6 +111,10 @@ CREATE TABLE IF NOT EXISTS memory_graph_link_revisions (
  CHECK(valid_from IS NULL OR valid_until IS NULL OR valid_from<valid_until)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS memory_graph_link_revision_history ON memory_graph_link_revisions(link_id,created_at,revision_id);
+-- Additive v2 index: SQLite backfills existing revision provenance on creation.
+CREATE INDEX IF NOT EXISTS memory_graph_link_revision_suppression ON memory_graph_link_revisions(
+	json_extract(provenance_json,'$.source_class'),json_extract(provenance_json,'$.assertion_key'),link_id,revision_id
+) WHERE state<>'removed';
 CREATE TABLE IF NOT EXISTS memory_graph_evidence (
  object_kind TEXT NOT NULL, revision_id TEXT NOT NULL, record_id TEXT NOT NULL,
  role TEXT NOT NULL CHECK(role IN ('source','target','support')), PRIMARY KEY(object_kind,revision_id,record_id,role)
@@ -201,6 +205,7 @@ CREATE INDEX IF NOT EXISTS memory_graph_sync_head_lineage ON memory_graph_sync_o
 CREATE INDEX IF NOT EXISTS memory_graph_sync_head_version ON memory_graph_sync_operations(space,json_extract(envelope_json,'$.head_version')) WHERE object_kind='head';
 CREATE INDEX IF NOT EXISTS memory_graph_sync_mention ON memory_graph_sync_operations(space,json_extract(envelope_json,'$.mention_local_id')) WHERE object_kind='mention';
 CREATE INDEX IF NOT EXISTS memory_graph_sync_object_reverse ON memory_graph_sync_objects(space,kind,local_id);
+CREATE INDEX IF NOT EXISTS memory_graph_sync_object_local ON memory_graph_sync_objects(local_id);
 CREATE INDEX IF NOT EXISTS memory_graph_sync_core_head ON memory_graph_sync_operations(space,state) WHERE object_kind='head' AND json_extract(envelope_json,'$.head_lineage') IS NULL;
 CREATE TABLE IF NOT EXISTS memory_graph_sync_staging (
 	space TEXT PRIMARY KEY NOT NULL, pending_count INTEGER NOT NULL CHECK(pending_count>=0)

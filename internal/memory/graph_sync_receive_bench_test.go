@@ -23,8 +23,8 @@ func BenchmarkGraphSyncReceive(b *testing.B) {
 		degree, staged int
 		scenarios      []string
 	}{
-		{"sqlite", syncReceiveHubDegree, 9999, []string{"reject_signature", "commit_head", "wake_32", "stage_9999", "revoke_hub"}},
-		{"json", syncReceiveHubDegree, 9999, []string{"reject_signature", "commit_head", "wake_32", "stage_9999", "revoke_hub"}},
+		{"sqlite", syncReceiveHubDegree, 9999, []string{"reject_signature", "commit_head", "wake_32", "stage_9999", "revoke_hub", "suppress_link"}},
+		{"json", syncReceiveHubDegree, 9999, []string{"reject_signature", "commit_head", "wake_32", "stage_9999", "revoke_hub", "suppress_link"}},
 		{"sqlite", 1000, 999, []string{"commit_head", "stage_999"}},
 	} {
 		backend := fixture.backend
@@ -104,11 +104,22 @@ func syncReceiveSample(b *testing.B, root, backend, scenario string, count, degr
 		want = SyncApplyResult{Disposition: "pending", Incomplete: wantPending >= syncPendingLimit}
 	}
 
+	if scenario == "suppress_link" {
+		f.binding.OwnerPubKey = recv.Space.Owner.Hex()
+		f.actor.PartitionKey, err = f.binding.Key(MemoryRecordScopeUser)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+
 	// Batch the shared eval hub in setup rather than committing a snapshot
 	// for each individual graph mutation, especially on JSON.
 	err = store.syncTransaction(ctx, recv.Space, func(r *syncReplica) error {
 		if err := seedSyncReceiveHub(ctx, f, r.graph, degree); err != nil {
 			return err
+		}
+		if scenario == "suppress_link" {
+			seedSyncReceiveSuppression(r.graph)
 		}
 		if wantPending != 0 {
 			return seedSyncReceivePending(ctx, sender, r, now, staged)
@@ -132,6 +143,10 @@ func syncReceiveSample(b *testing.B, root, backend, scenario string, count, degr
 		if err != nil {
 			b.Fatal(err)
 		}
+	}
+
+	if scenario == "suppress_link" {
+		event = syncReceiveSuppressionEvent(b, ctx, f, recv, now, "remote-hub-edge", LinkRemoved)
 	}
 
 	b.StartTimer()
@@ -170,6 +185,18 @@ func syncReceiveSample(b *testing.B, root, backend, scenario string, count, degr
 			b.Fatalf("committed record: found=%t, %v", found, err)
 		}
 	}
+	if scenario == "suppress_link" {
+		if err := store.syncTransaction(ctx, recv.Space, func(r *syncReplica) error {
+			for id, want := range map[string]LinkState{"leaf-00000-edge": LinkRemoved, "leaf-00001-edge": LinkActive} {
+				if got := r.graph.LinkRevisions[r.graph.Links[id].HeadRevisionID].State; got != want {
+					b.Errorf("link %s: got %s, want %s", id, got, want)
+				}
+			}
+			return nil
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
 	if scenario == "revoke_hub" {
 		if err := store.syncTransaction(ctx, recv.Space, func(r *syncReplica) error {
 			if !r.wireDenied(revoked.ObjectID) || r.graph.Lineages[revoked.LocalID].RetiredAt == nil {
@@ -180,6 +207,41 @@ func syncReceiveSample(b *testing.B, root, backend, scenario string, count, degr
 			b.Fatal(err)
 		}
 	}
+}
+
+func seedSyncReceiveSuppression(s *jsonGraphSnapshot) {
+	for _, id := range []string{"hub", "leaf-00000"} {
+		lineage := s.Records[id].LineageID
+		l := s.Lineages[lineage]
+		l.Pinned = true
+		s.Lineages[lineage] = l
+	}
+	edge := s.Links["leaf-00000-edge"]
+	rev := s.LinkRevisions[edge.HeadRevisionID]
+	rev.Provenance.SourceClass = GraphSourceCuration
+	s.LinkRevisions[rev.RevisionID] = rev
+}
+
+func syncReceiveSuppressionEvent(t testing.TB, ctx context.Context, f graphEvalFixture, codec *MemorySyncCodec, now time.Time, id string, state LinkState) nostr.Event {
+	t.Helper()
+	var endpoints []MemoryRecord
+	for _, id := range []string{"hub", "leaf-00000"} {
+		r, ok, err := f.recallRecord(ctx, id)
+		if err != nil || !ok {
+			t.Fatalf("endpoint %s: found=%t, %v", id, ok, err)
+		}
+		endpoints = append(endpoints, r)
+	}
+	body := SyncLink{Partition: SyncPartition{Scope: "user"}, Kind: LinkRelatedTo,
+		SourceLineageID: endpoints[0].LineageID, TargetLineageID: endpoints[1].LineageID,
+		Evidence: []string{endpoints[0].ID, endpoints[1].ID}, Confidence: .8,
+		State: state, Class: "reviewed", Producer: GraphSourceCuration}
+	event, err := codec.BuildGraphLog(ctx, SyncLogInput{ID: id, CreatedAt: now}, id, &body,
+		func(context.Context, SyncRef, string) error { return nil }, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return event
 }
 
 func seedSyncReceiveHub(ctx context.Context, f graphEvalFixture, s *jsonGraphSnapshot, degree int) error {

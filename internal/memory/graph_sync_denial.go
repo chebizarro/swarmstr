@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"iter"
 	"maps"
 	"slices"
 	"time"
@@ -194,18 +195,51 @@ func suppressionID(space, partition string, producer GraphSourceClass, key strin
 func (r *syncReplica) linkSuppressed(part string, p GraphSourceClass, key string) bool {
 	return r.denied("replica_object", suppressionID(r.space.key(), part, p, key))
 }
-func (r *syncReplica) markSuppressed(part string, p GraphSourceClass, key string, at time.Time) {
+func (r *syncReplica) markSuppressed(part string, v *SyncLink, wireID string, at time.Time) {
+	p, key := v.Producer, v.AssertionKey
 	r.addReplicaDenial(suppressionID(r.space.key(), part, p, key), at)
+	if r.load != nil {
+		r.load.suppressionLinks(part, v, wireID)
+	}
+	var legacy []MemoryLink
 	for _, l := range r.graph.Links {
-		if l.PartitionKey != part {
+		rev := r.graph.LinkRevisions[l.HeadRevisionID]
+		if l.PartitionKey != part || rev.State == LinkRemoved || rev.Provenance.SourceClass != p {
 			continue
 		}
-		rev := r.graph.LinkRevisions[l.HeadRevisionID]
-		if rev.Provenance.SourceClass == p && (rev.Provenance.AssertionKey == key || r.localSuppressionKey(l, rev) == key) {
+		if rev.Provenance.AssertionKey == key {
+			r.hideLink(l.LinkID)
+			continue
+		}
+		if !syncHex(key) {
+			continue // Derived legacy keys are always lowercase SHA-256 hex.
+		}
+		if r.load != nil {
+			r.load.suppressionMappings(l, rev)
+		}
+		legacy = append(legacy, l)
+	}
+	if len(legacy) == 0 {
+		return
+	}
+	objects := collectLinkWireMappings(maps.Values(r.objects))[r.space.key()]
+	for _, l := range legacy {
+		if someLocalLinkKey(l, r.graph.LinkRevisions[l.HeadRevisionID], objects, func(k string) bool { return k == key }) {
 			r.hideLink(l.LinkID)
 		}
 	}
 }
+func (r *syncReplica) linkPreviouslySuppressed(l MemoryLink, rev MemoryLinkRevision) bool {
+	if r.load != nil {
+		r.load.suppressionMappings(l, rev)
+	}
+	objects := collectLinkWireMappings(maps.Values(r.objects))[r.space.key()]
+	return someLocalLinkKey(l, rev, objects, func(key string) bool {
+		// The caller already checked the incoming key.
+		return key != rev.Provenance.AssertionKey && r.linkSuppressed(l.PartitionKey, rev.Provenance.SourceClass, key)
+	})
+}
+
 func (r *syncReplica) hideLink(id string) {
 	l, ok := r.graph.Links[id]
 	if !ok {
@@ -224,70 +258,95 @@ func (r *syncReplica) hideLink(id string) {
 	r.graph.Links[id] = l
 }
 
-func (r *syncReplica) localSuppressionKey(l MemoryLink, v MemoryLinkRevision) string {
-	local := map[SyncRef]SyncObject{}
-	for _, o := range r.objects {
-		local[SyncRef{o.Kind, o.LocalID}] = o
-	}
-	return localLinkAssertionKey(l, v, local)
-}
+type linkWireMappings map[SyncRef][]SyncObject
 
-func localLinkAssertionKey(l MemoryLink, v MemoryLinkRevision, objects map[SyncRef]SyncObject) string {
-	wire := func(kind, id string) string { return objects[SyncRef{kind, id}].ObjectID }
-	src, dst := wire("lineage", l.SrcLineageID), wire("lineage", l.DstLineageID)
-	if src == "" || dst == "" {
-		return ""
-	}
-	var evidence []string
-	if syncProducerUsesEvidence(v.Provenance.SourceClass) {
-		for _, e := range v.Provenance.Evidence {
-			id := wire("version", e.RecordID)
-			if id == "" {
-				return ""
-			}
-			evidence = append(evidence, id)
-		}
-	}
-	link := wire("link", l.LinkID)
-	if (v.Provenance.SourceClass == GraphSourceAgent || v.Provenance.SourceClass == GraphSourceOperator) && link == "" {
-		return ""
-	}
-	return portableLinkAssertionKey(v.Provenance.SourceClass, l.Kind, src, dst, link, evidence)
-}
-
-// Local producers calculate the same key using existing wire mappings only.
-// A new explicit assertion has no wire link ID yet and is not suppressed.
-func localLinkDenials(space string, l MemoryLink, rev MemoryLinkRevision, objects map[SyncRef]SyncObject) []string {
-	var ids []string
-	if key := localLinkAssertionKey(l, rev, objects); key != "" {
-		ids = append(ids, suppressionID(space, l.PartitionKey, rev.Provenance.SourceClass, key))
-	}
-	if o := objects[SyncRef{"link", l.LinkID}]; o.ObjectID != "" {
-		ids = append(ids, syncLocalID(space, "deny", o.ObjectID))
-	}
-	return ids
-}
-
-func syncLocalLinkObjects(objects []SyncObject) map[string]map[SyncRef]SyncObject {
-	spaces := map[string]map[SyncRef]SyncObject{}
-	for _, o := range objects {
-		if o.Revoked {
+func collectLinkWireMappings(objects iter.Seq[SyncObject]) map[string]linkWireMappings {
+	spaces := map[string]linkWireMappings{}
+	for o := range objects {
+		if o.LocalID == "" {
 			continue
 		}
 		if spaces[o.Space] == nil {
-			spaces[o.Space] = map[SyncRef]SyncObject{}
+			spaces[o.Space] = linkWireMappings{}
 		}
-		spaces[o.Space][SyncRef{o.Kind, o.LocalID}] = o
+		ref := SyncRef{o.Kind, o.LocalID}
+		spaces[o.Space][ref] = append(spaces[o.Space][ref], o)
 	}
 	return spaces
 }
 
-func (s *jsonGraphSnapshot) syncSuppressesLocalLink(l MemoryLink, rev MemoryLinkRevision) bool {
-	for space, objects := range syncLocalLinkObjects(s.SyncObjects) {
-		for _, id := range localLinkDenials(space, l, rev, objects) {
-			if s.denials[[2]string{"replica_object", id}] {
+func localLinkKeyRefs(l MemoryLink, rev MemoryLinkRevision) []SyncRef {
+	refs := []SyncRef{{"lineage", l.SrcLineageID}, {"lineage", l.DstLineageID}}
+	switch p := rev.Provenance.SourceClass; {
+	case p == GraphSourceAgent || p == GraphSourceOperator:
+		refs = append(refs, SyncRef{"link", l.LinkID})
+	case syncProducerUsesEvidence(p):
+		for _, e := range rev.Provenance.Evidence {
+			refs = append(refs, SyncRef{"version", e.RecordID})
+		}
+	}
+	return refs
+}
+
+// Each endpoint can use any of its wire IDs. Revoked mappings take part in
+// the set just like current mappings: re-sharing does not undo a removal.
+func someLocalLinkKey(l MemoryLink, rev MemoryLinkRevision, objects linkWireMappings, matches func(string) bool) bool {
+	refs := localLinkKeyRefs(l, rev)
+	ids := make([]string, len(refs))
+	first := make(map[SyncRef]int, len(refs))
+	positions := make([]int, len(refs))
+	for i, ref := range refs {
+		if len(objects[ref]) == 0 {
+			return false
+		}
+		if j, ok := first[ref]; ok && i >= 2 {
+			// Multiple evidence roles for one version share its wire ID.
+			positions[i] = j
+		} else {
+			first[ref] = i
+			positions[i] = i
+		}
+	}
+	p := rev.Provenance.SourceClass
+	var visit func(int) bool
+	visit = func(i int) bool {
+		if i == len(refs) {
+			link, evidence := "", ids[2:]
+			if p == GraphSourceAgent || p == GraphSourceOperator {
+				link, evidence = ids[2], nil
+			}
+			return matches(portableLinkAssertionKey(p, l.Kind, ids[0], ids[1], link, evidence))
+		}
+		if j := positions[i]; j != i {
+			ids[i] = ids[j]
+			return visit(i + 1)
+		}
+		for _, o := range objects[refs[i]] {
+			ids[i] = o.ObjectID
+			if visit(i + 1) {
 				return true
 			}
+		}
+		return false
+	}
+	return visit(0)
+}
+
+func localLinkDenied(space string, l MemoryLink, rev MemoryLinkRevision, objects linkWireMappings, denied func(string) bool) bool {
+	for _, o := range objects[SyncRef{"link", l.LinkID}] {
+		if !o.Revoked && denied(syncLocalID(space, "deny", o.ObjectID)) {
+			return true
+		}
+	}
+	return someLocalLinkKey(l, rev, objects, func(key string) bool {
+		return denied(suppressionID(space, l.PartitionKey, rev.Provenance.SourceClass, key))
+	})
+}
+
+func (s *jsonGraphSnapshot) syncSuppressesLocalLink(l MemoryLink, rev MemoryLinkRevision) bool {
+	for space, objects := range collectLinkWireMappings(slices.Values(s.SyncObjects)) {
+		if localLinkDenied(space, l, rev, objects, func(id string) bool { return s.denials[[2]string{"replica_object", id}] }) {
+			return true
 		}
 	}
 	return false
@@ -298,22 +357,21 @@ func (e *sqliteGraphExecutor) syncSuppressesLocalLink(l MemoryLink, rev MemoryLi
 	for _, evidence := range rev.Provenance.Evidence {
 		ids = append(ids, evidence.RecordID)
 	}
-	rows, err := syncReadRows(e.ctx, e.tx, recordJSON(ids), `SELECT space,kind,object_id,local_id FROM memory_graph_sync_objects WHERE revoked=0 AND local_id IN (SELECT value FROM json_each(?))`, func(row graphRow) (o SyncObject, err error) {
-		err = row.Scan(&o.Space, &o.Kind, &o.ObjectID, &o.LocalID)
+	rows, err := syncReadRows(e.ctx, e.tx, recordJSON(ids), `SELECT space,kind,object_id,local_id,revoked FROM memory_graph_sync_objects WHERE local_id IN (SELECT value FROM json_each(?))`, func(row graphRow) (o SyncObject, err error) {
+		err = row.Scan(&o.Space, &o.Kind, &o.ObjectID, &o.LocalID, &o.Revoked)
 		return
 	})
 	if err != nil {
 		return false, err
 	}
-	for space, objects := range syncLocalLinkObjects(rows) {
-		for _, id := range localLinkDenials(space, l, rev, objects) {
+	for space, objects := range collectLinkWireMappings(slices.Values(rows)) {
+		blocked := localLinkDenied(space, l, rev, objects, func(id string) bool {
 			var denied bool
-			if err := e.row(`SELECT EXISTS(SELECT 1 FROM memory_graph_denials WHERE kind='replica_object' AND id=?)`, id).Scan(&denied); err != nil {
-				return false, err
-			}
-			if denied {
-				return true, nil
-			}
+			err = e.row(`SELECT EXISTS(SELECT 1 FROM memory_graph_denials WHERE kind='replica_object' AND id=?)`, id).Scan(&denied)
+			return denied || err != nil
+		})
+		if blocked {
+			return err == nil, err
 		}
 	}
 	return false, nil
