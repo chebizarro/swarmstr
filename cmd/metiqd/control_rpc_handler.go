@@ -25,6 +25,7 @@ import (
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/nodepending"
 	pluginapprovalpkg "metiq/internal/gateway/pluginapproval"
+	"metiq/internal/gateway/protocol"
 	questionspkg "metiq/internal/gateway/questions"
 	"metiq/internal/gateway/sessioncoord"
 	suspendpkg "metiq/internal/gateway/suspend"
@@ -167,6 +168,12 @@ func evaluateControlRPCAdmission(in nostruntime.ControlRPCInbound, method string
 	return policy.EvaluateControlCall(in.FromPubKey, method, in.Authenticated, cfg)
 }
 
+type pairedControlACLRequiredError struct{}
+
+func (*pairedControlACLRequiredError) Error() string {
+	return "forbidden: paired device is not authorized for this sensitive method"
+}
+
 type controlRPCHandler struct {
 	deps controlRPCDeps
 }
@@ -209,44 +216,42 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 	}
 	cfg := configState.Get()
 	decision := evaluateControlRPCAdmission(in, method, cfg)
-	// Desktop projection is an operator-read surface on the WebSocket. Its
-	// descriptor has already been admitted by the gateway; the legacy control
-	// admin ACL still applies to non-WebSocket reads and all desktop writes.
-	wsDesktopRead := false
-	if in.Authenticated {
-		principal, _ := gatewayws.PrincipalFromContext(ctx)
-		_, connected := gatewayws.ConnectionIDFromContext(ctx)
-		if connected && principal.Authenticated && principal.Role == "operator" {
-			if !in.Internal && principal.DeviceCredentialID != "" && !principal.SharedTokenAuthenticated &&
-				principal.ScopesEnforced && principal.Subject == in.FromPubKey {
-				if deviceDecision, matched := policy.EvaluatePairedDeviceControlCall(principal.Subject, method, cfg); matched {
-					decision = deviceDecision
-				}
-			}
-			switch method {
-			case methods.MethodConfigDesktopGet, methods.MethodConfigDesktopSchema:
-				wsDesktopRead = true
-			case methods.MethodUsersSelf, methods.MethodAgentsList:
-				// Paired device identities need not appear in the legacy Nostr admin ACL.
-				wsDesktopRead = principal.DeviceCredentialID != "" && principal.Subject == in.FromPubKey
-			}
+	principal, _ := gatewayws.PrincipalFromContext(ctx)
+	_, connected := gatewayws.ConnectionIDFromContext(ctx)
+	paired := connected && in.Authenticated && !in.Internal && principal.Authenticated && principal.Role == "operator" &&
+		principal.DeviceCredentialID != "" && !principal.SharedTokenAuthenticated && principal.ScopesEnforced &&
+		principal.Subject != "" && principal.Subject == in.FromPubKey
+	// chat.send is an ordinary operator.write call on an admitted paired
+	// socket. Keep its existing sensitive classification for legacy ingress.
+	pairedSensitive := policy.IsSensitiveControlMethod(method) && method != methods.MethodChatSend
+	if paired {
+		scope, admitted := gatewayws.AdmittedMethodScope(ctx, method)
+		if !admitted || (method == methods.MethodChatSend && scope != protocol.MethodScopeOperatorWrite) {
+			return nostruntime.ControlRPCResult{}, fmt.Errorf("forbidden: paired operator request lacks method scope admission")
 		}
-	}
-	// Native memory writes are authorized by gateway admin scope plus
-	// handler admission. The legacy Nostr admin ACL is for relay calls.
-	switch method {
-	case methods.MethodMemoryPut, methods.MethodMemoryRecordForget, methods.MethodMemoryLinkPut, methods.MethodMemoryLinkRemove, methods.MethodMemoryEntityResolve, methods.MethodMemoryEnrichmentRetry:
-		if _, connected := gatewayws.ConnectionIDFromContext(ctx); connected {
+		if !pairedSensitive {
+			decision = policy.ControlDecision{Allowed: true, Authenticated: true}
+		} else {
+			decision, _ = policy.EvaluatePairedDeviceControlCall(principal.Subject, method, cfg)
+		}
+	} else if connected {
+		// Preserve the pre-existing exceptions for non-paired WebSocket callers.
+		switch method {
+		case methods.MethodConfigDesktopGet, methods.MethodConfigDesktopSchema:
+			if in.Authenticated && principal.Authenticated && principal.Role == "operator" {
+				decision = policy.ControlDecision{Allowed: true, Authenticated: true}
+			}
+		case methods.MethodMemoryPut, methods.MethodMemoryRecordForget, methods.MethodMemoryLinkPut, methods.MethodMemoryLinkRemove, methods.MethodMemoryEntityResolve, methods.MethodMemoryEnrichmentRetry:
 			decision = policy.ControlDecision{Allowed: true, Authenticated: in.Authenticated}
 		}
-	}
-	if wsDesktopRead {
-		decision = policy.ControlDecision{Allowed: true, Authenticated: true}
 	}
 	if usageState != nil {
 		usageState.RecordControl()
 	}
 	if !decision.Allowed {
+		if paired && pairedSensitive {
+			return nostruntime.ControlRPCResult{}, &pairedControlACLRequiredError{}
+		}
 		reason := strings.TrimSpace(decision.Reason)
 		if reason == "" {
 			return nostruntime.ControlRPCResult{}, fmt.Errorf("forbidden")

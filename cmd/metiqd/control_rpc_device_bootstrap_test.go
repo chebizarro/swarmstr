@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
 	gatewayws "metiq/internal/gateway/ws"
+	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
 	"metiq/pkg/metiqclient"
 )
@@ -25,13 +27,18 @@ type bootstrapFixture struct {
 
 func newBootstrapFixture(t *testing.T) bootstrapFixture {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	t.Cleanup(cancel)
 	cfg := minimalOpenCfg()
 	cfg.Control.RequireAuth = true // the loopback bootstrap path does not need a pre-existing device ACL
+	return newBootstrapFixtureWithConfig(t, cfg, nil)
+}
+
+func newBootstrapFixtureWithConfig(t *testing.T, cfg state.ConfigDoc, dm nostruntime.DMTransport) bootstrapFixture {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
 	config := newRuntimeConfigStore(cfg)
 	docs := newParityDocs()
-	h := newControlRPCHandler(controlRPCDeps{docsRepo: docs, configState: config})
+	h := newControlRPCHandler(controlRPCDeps{docsRepo: docs, configState: config, dmBus: dm})
 	names := gatewayWSMethods(cfg)
 	r, err := gatewayws.Start(ctx, gatewayws.RuntimeOptions{
 		Addr: "127.0.0.1:0", Token: "shared-local-secret", Methods: names, MethodDescriptors: methods.MethodDescriptors(names),
@@ -97,6 +104,86 @@ func requireRejectedBootstrap(t *testing.T, c *metiqclient.Client, err error) {
 	var rejection *metiqclient.GatewayError
 	if !errors.As(err, &rejection) || rejection.Message != "bootstrap pairing rejected" {
 		t.Fatalf("expected a bootstrap denial, got %v", err)
+	}
+}
+
+func TestPairedGatewayChatWithDefaultControlACL(t *testing.T) {
+	owner := newMainTestKeyer(t)
+	pub, err := owner.GetPublicKey(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultRuntimeConfigDoc([]string{"ws://127.0.0.1:1"}, pub.Hex())
+	// No real DM or relay traffic in this authorization matrix.
+	f := newBootstrapFixtureWithConfig(t, cfg, stubDMTransport{})
+	openIssuer := func(signer catalogDeviceSigner) *metiqclient.Client {
+		t.Helper()
+		issuer, err := f.dial(signer, []string{protocol.MethodScopeOperatorAdmin, protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite}, metiqclient.Credentials{Token: "shared-local-secret"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { issuer.Close() })
+		return issuer
+	}
+	pair := func(seed byte, scopes ...string) (*metiqclient.Client, string) {
+		t.Helper()
+		signer := bootstrapFixtureSigner(seed)
+		issuer := openIssuer(signer)
+		code := f.issue(t, issuer, scopes...)
+		var token string
+		conn, err := f.dial(signer, scopes, metiqclient.Credentials{BootstrapToken: code}, func(_ context.Context, value string) error { token = value; return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		conn, err = f.dial(signer, scopes, metiqclient.Credentials{DeviceToken: token}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		key, err := signer.PublicKey(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn, protocol.DeviceIDFromRawPublicKey(key)
+	}
+	requireCode := func(err error, code string) {
+		t.Helper()
+		var gatewayErr *metiqclient.GatewayError
+		var details struct {
+			Code string `json:"code"`
+		}
+		if !errors.As(err, &gatewayErr) || json.Unmarshal(gatewayErr.Details, &details) != nil || details.Code != code {
+			t.Fatalf("expected %s, got %v", code, err)
+		}
+	}
+	chat := json.RawMessage(`{"to":"` + pub.Hex() + `","text":"fixture chat"}`)
+	reader, _ := pair(53, protocol.MethodScopeOperatorRead)
+	_, err = reader.Call(f.ctx, methods.MethodChatSend, chat)
+	requireCode(err, "METHOD_SCOPE_REQUIRED")
+
+	writer, deviceID := pair(54, protocol.MethodScopeOperatorRead, protocol.MethodScopeOperatorWrite)
+	if _, err := writer.Call(f.ctx, methods.MethodChatSend, chat); err != nil {
+		t.Fatalf("paired writer with default ACL: %v", err)
+	}
+	abort := json.RawMessage(`{"session_id":"fixture"}`)
+	_, err = writer.Call(f.ctx, methods.MethodChatAbort, abort)
+	requireCode(err, "CONTROL_ADMIN_ACL_REQUIRED")
+
+	cfg = f.config.Get()
+	cfg.Control.Admins = append(slices.Clone(cfg.Control.Admins), state.ControlAdmin{PubKey: deviceID, Methods: []string{methods.MethodChatAbort}})
+	f.config.Set(cfg)
+	_, err = writer.Call(f.ctx, methods.MethodChatAbort, abort)
+	requireCode(err, "CONTROL_ADMIN_ACL_REQUIRED")
+
+	cfg.Control.Admins = append(slices.Clone(cfg.Control.Admins), state.ControlAdmin{DeviceID: deviceID, Methods: []string{methods.MethodChatAbort}})
+	f.config.Set(cfg)
+	if _, err := writer.Call(f.ctx, methods.MethodChatAbort, abort); err != nil {
+		t.Fatalf("paired writer's explicit sensitive grant: %v", err)
+	}
+	shared := openIssuer(bootstrapFixtureSigner(55))
+	if _, err := shared.Call(f.ctx, methods.MethodChatSend, chat); err == nil || !strings.Contains(err.Error(), "caller is not an admin") {
+		t.Fatalf("shared token escaped legacy ACL: %v", err)
 	}
 }
 

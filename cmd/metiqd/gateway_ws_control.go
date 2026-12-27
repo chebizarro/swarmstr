@@ -18,6 +18,10 @@ func gatewayWSControlHandler(handle func(context.Context, nostruntime.ControlRPC
 		if errors.As(err, &pending) {
 			return nil, gatewayprotocol.NewError(gatewayprotocol.ErrorCodeInvalidRequest, err.Error(), map[string]any{"code": "PENDING_INPUT_NOT_RETIRED", "inputIds": []string{pending.inputID}})
 		}
+		var acl *pairedControlACLRequiredError
+		if errors.As(err, &acl) {
+			return nil, gatewayprotocol.NewError(gatewayprotocol.ErrorCodeInvalidRequest, err.Error(), map[string]any{"code": "CONTROL_ADMIN_ACL_REQUIRED"})
+		}
 		if err != nil {
 			return nil, mapGatewayWSError(err)
 		}

@@ -1,5 +1,27 @@
 # Metiq desktop manual QA — 2026-12-27
 
+## Round 3 — default first-run Chat on Linux
+
+A fresh Wayland app profile paired with a fresh source-built daemon configured
+from `defaultRuntimeConfigDoc`. The only fixture substitutions were the local
+relay and streaming model wiring; the required-auth owner-only Nostr ACL was
+unchanged. The app was relaunched with its saved device credential and rendered
+both provisional and terminal Chat output without adding a `device_id` entry,
+reloading the daemon, or re-pairing. Receipts: `/tmp/swarmstr-beads/qa/round3.NbulDM/`.
+
+The live gateway checks the advertised method descriptor and records the concrete
+scope admitted for that exact request before dispatch. Only an authenticated,
+scope-enforced paired operator can use this proof instead of the legacy ACL for
+ordinary control RPCs. Paired `chat.send` requires `operator.write`; relay and
+shared-token authorization retain the legacy restriction. Sensitive paired
+methods still need explicit authorization for the device fingerprint. Only a
+structured sensitive ACL denial produces GTK's fingerprint-authorization hint.
+The earlier round's manual ACL edit was part of diagnosis, not a first-run
+requirement. `gui-proof.log` records pairing and Chat exits 0. The final Go
+race suite exited 0 (`race-verified.log`), and the GTK controller and workspace
+suites exited 0 (`vm-focused-final.log`). The VM scratch and disposable vault
+were removed (`cleanup.log`).
+
 ## Round 2 — Linux VM, `f4ba5d8b` rebased onto `8a3ee2e0`
 
 Receipts: `/tmp/swarmstr-beads/qa/round2.BW0gPP/`. The native GTK app ran on GNOME Wayland with a private D-Bus, AT-SPI bus, HOME/XDG and disposable Secret Service. The source-built daemon used a private bootstrap, loopback gateway and local scripted provider/relay. The foreground fixture supervisor relaunched the daemon at the same endpoint when config reload scheduled a restart. The macOS and Windows GUI lanes were not run in round 2.

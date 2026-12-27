@@ -477,7 +477,7 @@ static void profile_commands_are_named(void)
     clear_fixture(&d);
 }
 
-static void denied_requests_explain_device_authorization(void)
+static void policy_close_does_not_suggest_acl_changes(void)
 {
     Desktop d = {0};
     Peer p = {0};
@@ -488,8 +488,8 @@ static void denied_requests_explain_device_authorization(void)
     soup_websocket_connection_close(p.socket, SOUP_WEBSOCKET_CLOSE_POLICY_VIOLATION, "repeated unauthorized requests");
     AWAIT(app_controller_state(c) == APP_DENIED);
     const char *title = adw_banner_get_title(ADW_BANNER(UI(w, "banner")));
-    g_assert_true(g_str_has_prefix(title, "Paired, but requests were denied."));
-    g_assert_nonnull(strstr(title, "Gateway Device Key"));
+    g_assert_cmpstr(title, ==, "The daemon closed the connection after repeated denied requests.");
+    g_assert_null(strstr(title, "Gateway Device Key"));
     g_assert_cmpstr(adw_banner_get_button_label(ADW_BANNER(UI(w, "banner"))), ==, "Reconnect");
     clear_fixture(&d);
     peer_clear(&p);
@@ -1847,7 +1847,7 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/ReviewPaneHasNoWriteAction", ReviewPaneHasNoWriteAction);
     g_test_add_func("/workspace/ReviewGates", review_gates);
     g_test_add_func("/workspace/ProfileCommandsAreNamed", profile_commands_are_named);
-    g_test_add_func("/workspace/DeniedRequestsExplainDeviceAuthorization", denied_requests_explain_device_authorization);
+    g_test_add_func("/workspace/PolicyCloseDoesNotSuggestACLChanges", policy_close_does_not_suggest_acl_changes);
     g_test_add_func("/workspace/MemoryRecentViewRefreshesOnChange", MemoryRecentViewRefreshesOnChange);
     g_test_add_func("/workspace/MemoryPinTogglesInPlace", MemoryPinTogglesInPlace);
     g_test_add_func("/workspace/MemoryGraphHidesEdgeToInvisibleRecord", MemoryGraphHidesEdgeToInvisibleRecord);

@@ -10,8 +10,8 @@ Use a dedicated test account or VM with a disposable Secret Service
 collection, not an operator's existing vault. Run a built daemon with an
 isolated HOME/XDG, `secret_backend: { "type": "none" }`, a private
 `0600` bootstrap file, a literal loopback WS listener, and only a local
-fixture relay and provider. The daemon's independent control ACL must admit
-the test device; pairing does not grant that ACL. Never use production keys,
+fixture relay and provider. Keep the default owner-only control ACL for the
+first-run Chat check. Never use production keys,
 tokens, providers, relays, or an operator's `~/.metiq`.
 
 Build with `meson setup apps/linux/build -Ddesktop=enabled apps/linux`,
@@ -25,29 +25,13 @@ build as in `linux-native`, install libqrencode, and add
 run. Do not connect to an existing local signer or a public relay.
 
 Pairing (via **Connect to a Daemon** or the setup helper) registers the device
-and issues a scoped credential. It does not grant the daemon's independent
-control ACL. If an existing daemon requires this ACL, open **Gateway Device
-Key** in Metiq's main menu and give the displayed public fingerprint to the
-daemon administrator. Add an entry to `control.admins` in the daemon's
-configuration; keep all other entries and use `device_id`, **not** `pubkey`.
-For the isolated chat fixture the entry is:
-
-```json
-{
-  "device_id": "<64-hex Gateway Device Key fingerprint>",
-  "methods": ["sessions.list", "chat.history", "agent", "chat.abort",
-              "chat.submit", "chat.submit.status", "exec.approval.list",
-              "question.list", "channels.list", "channels.status"]
-}
-```
-
-Reload the daemon configuration and check the daemon log for a successful
-reload. If it schedules a restart, let the supervisor relaunch it (or restart
-a foreground daemon at the same endpoint). Then choose **Reconnect** in Metiq,
-without re-pairing. This entry
-allows only the listed methods on the authenticated paired WebSocket. The
-credential's scopes and any user-role ceiling still apply. An auth failure
-before the connection opens is separate from a refusal after successful pairing.
+and issues a scoped credential. On the default daemon, select Chat and send
+without editing the ACL. For a sensitive operation denied by the control ACL,
+open **Gateway Device Key** and give the public fingerprint to the daemon
+administrator. The administrator can add a `control.admins` entry with
+`device_id` (not `pubkey`) and the exact sensitive methods to authorize, then
+reload or restart the daemon as required. The granted scopes and any user-role
+ceiling still apply; a sensitive denial does not require re-pairing.
 
 ## Scenarios
 
