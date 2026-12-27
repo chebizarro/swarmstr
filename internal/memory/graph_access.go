@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -16,6 +17,7 @@ import (
 // AccessBinding is resolved at the daemon boundary, never from request fields.
 type AccessBinding struct {
 	standalone         bool
+	graphPartitions    *graphPartitionMemo
 	TeamOperatorPubKey string // Verified Nostr identity, not a device/proxy subject.
 	PartitionBinding
 	Agents                                        []string
@@ -163,20 +165,13 @@ func (a MemoryAccess) allowsBinding(ctx context.Context, r MemoryRecord) bool {
 			if err != nil || key != r.PartitionKey {
 				return false
 			}
-		case MemoryRecordScopeUser, MemoryRecordScopeAgent, MemoryRecordScopeProject, MemoryRecordScopeSession, MemoryRecordScopeLocal:
-			if r.Scope == MemoryRecordScopeSession || r.Scope == MemoryRecordScopeLocal {
-				if b.Operator {
-					p.SessionID = session
-				}
-			} else if b.Operator && b.Admin {
-				parts := partitionParts(r.PartitionKey)
-				if len(parts) < 2 {
-					return false
-				}
-				p.OwnerPubKey = parts[1]
-				if r.Scope == MemoryRecordScopeProject && len(parts) == 3 {
-					p.WorkspaceID = parts[2]
-				}
+		case MemoryRecordScopeUser, MemoryRecordScopeAgent, MemoryRecordScopeProject:
+			if !b.matchesOwnedPartition(r.Scope, r.PartitionKey) {
+				return false
+			}
+		case MemoryRecordScopeSession, MemoryRecordScopeLocal:
+			if b.Operator {
+				p.SessionID = session
 			}
 			key, err := p.Key(r.Scope)
 			if err != nil || key != r.PartitionKey {
@@ -199,6 +194,52 @@ func (a MemoryAccess) allowsBinding(ctx context.Context, r MemoryRecord) bool {
 		return false
 	}
 	return !b.Prompt || IsMemoryInjectionEligible(indexedMemoryFromDoc(r.ToDoc()))
+}
+
+type graphPartitionMemo struct {
+	mu      sync.Mutex
+	matches map[[2]string]bool
+}
+
+// Only memoize the pure canonical partition comparison for this access binding.
+// Availability, source attribution, session membership and all other admission
+// checks still run against live policy on each check, including revalidation.
+func (a MemoryAccess) withGraphPartitionMemo() MemoryAccess {
+	if a.binding == nil {
+		return a
+	}
+	b := *a.binding
+	b.graphPartitions = &graphPartitionMemo{matches: make(map[[2]string]bool)}
+	return NewMemoryAccess(b)
+}
+
+func (b *AccessBinding) matchesOwnedPartition(scope, stored string) (matches bool) {
+	if memo := b.graphPartitions; memo != nil {
+		k := [2]string{scope, stored}
+		memo.mu.Lock()
+		defer memo.mu.Unlock()
+		if got, found := memo.matches[k]; found {
+			return got
+		}
+		// A graph scan can cover a store-wide view. Do not retain an unbounded
+		// map when every record belongs to a different partition.
+		if len(memo.matches) < editorNodes {
+			defer func() { memo.matches[k] = matches }()
+		}
+	}
+	p := b.PartitionBinding
+	if b.Operator && b.Admin {
+		parts := partitionParts(stored)
+		if len(parts) < 2 {
+			return false
+		}
+		p.OwnerPubKey = parts[1]
+		if scope == MemoryRecordScopeProject && len(parts) == 3 {
+			p.WorkspaceID = parts[2]
+		}
+	}
+	key, err := p.Key(scope)
+	return err == nil && key == stored
 }
 
 // admittedProducerSource is the record gate for an autonomous writer working

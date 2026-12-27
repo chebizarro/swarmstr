@@ -32,7 +32,7 @@ static const char * const surface_event_features[] = {
     METIQ_DESKTOP_FEATURE_plugin_approvals, METIQ_DESKTOP_FEATURE_operator_input,
     METIQ_DESKTOP_FEATURE_mcp_app_read, METIQ_DESKTOP_FEATURE_task_read, METIQ_DESKTOP_FEATURE_plan_read,
     METIQ_DESKTOP_FEATURE_board_read, METIQ_DESKTOP_FEATURE_task_suggestions, METIQ_DESKTOP_FEATURE_subagent_read,
-    METIQ_DESKTOP_FEATURE_canvas_read, METIQ_DESKTOP_FEATURE_canvas_delete_refresh, METIQ_DESKTOP_FEATURE_memory_live_refresh, NULL
+    METIQ_DESKTOP_FEATURE_canvas_read, METIQ_DESKTOP_FEATURE_canvas_delete_refresh, NULL
 };
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
@@ -86,7 +86,7 @@ typedef struct {
     AppController *app;
     AppFence fence;
     Operation op;
-    gboolean reopen;
+    gboolean reopen, memory_subscription;
     json_t *bootstrap, *request;
     AppReply callback;
     gpointer callback_data;
@@ -1440,6 +1440,8 @@ static void load_views(AppController *c)
         if (!c->reads[op].pending && !c->reads[op].value) read_model(c, op);
 }
 
+static void start_subscription(AppController *, gboolean);
+
 static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
 {
     Ticket *t = data;
@@ -1448,6 +1450,13 @@ static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
     g_autoptr(MetiqSubscription) sub = metiq_client_subscribe_finish(METIQ_CLIENT(source), res, &error);
     if (current(c, t->fence, FALSE) && source == G_OBJECT(c->client)) {
         if (!sub) {
+            if (t->memory_subscription && g_error_matches(error, METIQ_ERROR, METIQ_ERROR_SCOPE)) {
+                /* The gateway explicitly declined the optional memory event
+                   without installing the subscription. Keep normal live views. */
+                start_subscription(c, FALSE);
+                done(t);
+                return;
+            }
             if (!g_error_matches(error, METIQ_ERROR, METIQ_ERROR_TRANSPORT) &&
                 !g_error_matches(error, METIQ_ERROR, METIQ_ERROR_OVERFLOW)) {
                 reset_wire(c, FALSE);
@@ -1466,7 +1475,7 @@ static void subscribed(GObject *source, GAsyncResult *res, gpointer data)
     done(t);
 }
 
-static void start_subscription(AppController *c)
+static void start_subscription(AppController *c, gboolean try_memory)
 {
     const json_t *available = json_object_get(json_object_get(c->hello, "features"), "events");
     g_autoptr(GPtrArray) names = g_ptr_array_new_null_terminated(G_N_ELEMENTS(events), NULL, TRUE);
@@ -1481,6 +1490,9 @@ static void start_subscription(AppController *c)
         }
     if (app_controller_memory_sync_pairing_allowed(c))
         g_ptr_array_add(names, (gpointer)METIQ_DESKTOP_EVENT_memory_sync_pairing);
+    gboolean memory = try_memory && app_contains(available, METIQ_DESKTOP_EVENT_memory_changed) &&
+        app_controller_allows(c, METIQ_DESKTOP_METHOD_memory_list);
+    if (memory) g_ptr_array_add(names, (gpointer)METIQ_DESKTOP_EVENT_memory_changed);
     for (guint i = 0; surface_event_features[i]; i++) {
         const MetiqDesktopFeatureRule *rule = app_surface_feature(surface_event_features[i]);
         if (app_surface_gate(c, rule) == SURFACE_OK)
@@ -1497,8 +1509,10 @@ static void start_subscription(AppController *c)
         state(c, APP_DENIED, "Event subscription is not available for this device");
         return;
     }
+    Ticket *t = ticket(c, 0);
+    t->memory_subscription = memory;
     metiq_client_subscribe_async(c->client, c->fence.generation, (const char *const *)names->pdata, 32, c->connection,
-                                 subscribed, ticket(c, 0));
+                                 subscribed, t);
 }
 
 static void opened(GObject *source, GAsyncResult *res, gpointer data)
@@ -1555,7 +1569,7 @@ static void opened(GObject *source, GAsyncResult *res, gpointer data)
                 for (guint i = 0; requested_scopes[i]; i++) json_array_append_new(requested, json_string(requested_scopes[i]));
                 g_autoptr(json_t) params = json_pack("{s:O}", "scopes", requested);
                 call(c, ISSUE, params);
-            } else start_subscription(c);
+            } else start_subscription(c, TRUE);
         }
     }
     done(t);

@@ -17,6 +17,7 @@ typedef struct Peer {
     json_t *profile;
     char *history_id;
     guint subscriptions, session_reads, closes, connects, redemptions;
+    guint memory_mode, memory_requests;
     const char *key;
     gboolean tenancy;
     guint submissions;
@@ -90,6 +91,10 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
             json_array_append_new(names, json_string(methods[i]));
             json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", methods[i], "scope", "operator.read"));
         }
+        if (p->memory_mode) {
+            json_array_append_new(names, json_string("memory.list"));
+            json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", "memory.list", "scope", "operator.read"));
+        }
         if (p->tenancy) {
             json_array_append_new(names, json_string("agents.list"));
             json_array_append_new(names, json_string("agent"));
@@ -117,6 +122,8 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
             json_array_append_new(events, json_string("terminal.data"));
             json_array_append_new(events, json_string("terminal.exit"));
         }
+        if (p->memory_mode)
+            json_array_append_new(json_object_get(json_object_get(hello, "features"), "events"), json_string("memory.changed"));
         if (redeeming) json_object_set_new(json_object_get(hello, "auth"), "deviceToken", json_string("fixture-device-token"));
         respond(p, id, hello);
     } else if (!strcmp(method, "events.subscribe")) {
@@ -124,6 +131,14 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
         if (p->terminal_only || p->terminal)
             g_assert_cmpint(app_contains(json_object_get(params, "events"), "terminal.data"), ==, p->terminal_only);
         p->subscriptions++;
+        if (app_contains(json_object_get(params, "events"), "memory.changed")) {
+            p->memory_requests++;
+            if (p->memory_mode == 2) {
+                send_json(p, json_pack("{s:s,s:s,s:b,s:{s:s,s:s}}", "type", "res", "id", id, "ok", FALSE, "error",
+                    "code", "INVALID_REQUEST", "message", "memory subscription not allowed"));
+                return;
+            }
+        }
         respond(p, id, json_incref(params));
     } else if (p->terminal_only) {
         if (!strcmp(method, "agents.list")) {
@@ -258,6 +273,20 @@ static AppController *activate_peer(WorkspaceWindow *w, Peer *p)
     AppController *c = controller(w);
     AWAIT(app_controller_state(c) == APP_READY && app_controller_sessions(c));
     return c;
+}
+
+static void optional_memory_subscription(gconstpointer mode)
+{
+    Desktop d = {0};
+    WorkspaceWindow *w = open_fixture(&d);
+    Peer p = {.memory_mode = GPOINTER_TO_UINT(mode)};
+    peer_init(&p, "memory-events");
+    activate_peer(w, &p);
+    g_assert_cmpuint(p.memory_requests, ==, 1);
+    g_assert_cmpuint(p.subscriptions, ==, p.memory_mode == 2 ? 2 : 1);
+    g_assert_cmpuint(p.connects, ==, 1);
+    clear_fixture(&d);
+    peer_clear(&p);
 }
 
 static const char *first_session(AppController *c)
@@ -1213,6 +1242,46 @@ static void library_leaves_room_for_content(void)
     clear_fixture(&d);
 }
 
+static void pairing_catalog_peer(gpointer data G_GNUC_UNUSED, guint64 gen G_GNUC_UNUSED, const char *method,
+                                 json_t *params G_GNUC_UNUSED, GCancellable *cancel G_GNUC_UNUSED,
+                                 AppReply reply, gpointer ticket)
+{
+    g_assert_cmpstr(method, ==, METIQ_DESKTOP_METHOD_memory_sync_devices_list);
+    g_autoptr(json_t) result = json_pack("{s:b,s:{s:[]}}", "ok", TRUE, "payload", "devices");
+    reply(result, NULL, ticket);
+}
+
+static void library_pairing_without_sync_status(void)
+{
+    SettingsPeer state = {0};
+    AppController *c = app_controller_new_fake(pairing_catalog_peer, NULL, settings_changed, &state);
+    g_autoptr(GtkWidget) root = g_object_ref_sink(management_page(METIQ_DESKTOP_ROUTE_library));
+    g_autoptr(json_t) names = json_array(), descriptors = json_array();
+    const MetiqDesktopFeatureRule *rule = app_surface_feature(METIQ_DESKTOP_FEATURE_memory_sync_pairing);
+    for (guint i = 0; rule->methods[i]; i++) {
+        json_array_append_new(names, json_string(rule->methods[i]));
+        json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", rule->methods[i], "scope", "operator.admin"));
+    }
+    g_autoptr(json_t) hello = json_pack("{s:{s:s,s:[s]},s:{s:O,s:O,s:[s]}}", "auth", "role", "operator", "scopes", "operator.admin",
+        "features", "methods", names, "methodDescriptors", descriptors, "events", METIQ_DESKTOP_EVENT_memory_sync_pairing);
+    app_controller_fake_ready(c, 1, hello);
+    management_bind(root, c, APP_STATE);
+    GtkWidget *connect = settings_control(root, GTK_TYPE_BUTTON, "_Connect Signer");
+    g_assert_nonnull(connect);
+    GtkWidget *sync = connect;
+    while (sync && !g_object_get_data(G_OBJECT(sync), "memory-sync")) sync = gtk_widget_get_parent(sync);
+    g_assert_nonnull(sync);
+    GtkStack *stack = GTK_STACK(gtk_widget_get_parent(sync));
+    g_assert_true(gtk_widget_get_visible(sync));
+    g_assert_true(gtk_stack_page_get_visible(gtk_stack_get_page(stack, sync)));
+    gtk_stack_set_visible_child(stack, sync);
+    g_assert_true(gtk_widget_get_visible(connect));
+    management_bind(root, NULL, APP_STATE);
+    g_assert_false(gtk_stack_page_get_visible(gtk_stack_get_page(stack, sync)));
+    app_controller_quit(c);
+    app_controller_free(c);
+}
+
 static void feature_summary_agrees_with_page_gate(void)
 {
     const MetiqDesktopFeatureRule *rule = app_surface_feature(METIQ_DESKTOP_FEATURE_typed_settings_edit);
@@ -1939,6 +2008,9 @@ int main(int argc, char **argv)
     g_test_add_func("/settings/ConfigEventDuringEditWidgets", settings_event_during_edit);
     g_test_add_func("/workspace/FeatureSummaryAgreesWithPageGate", feature_summary_agrees_with_page_gate);
     g_test_add_func("/workspace/LibraryLeavesRoomForContent", library_leaves_room_for_content);
+    g_test_add_func("/workspace/MemorySyncPairingWithoutStatus", library_pairing_without_sync_status);
+    g_test_add_data_func("/workspace/AdmittedMemoryRefreshSubscription", GUINT_TO_POINTER(1), optional_memory_subscription);
+    g_test_add_data_func("/workspace/DeniedMemoryRefreshPreservesChat", GUINT_TO_POINTER(2), optional_memory_subscription);
     g_test_add_func("/workspace/RoleEditorSaveAndClear", role_editor_save_and_clear);
     g_test_add_func("/workspace/TerminalReplayGapIsMarked", terminal_replay_gap_is_marked);
     g_test_add_func("/workspace/TerminalFloodDoesNotDropChat", TerminalFloodDoesNotDropChat);

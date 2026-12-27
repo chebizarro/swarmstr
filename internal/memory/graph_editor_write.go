@@ -32,8 +32,9 @@ type GraphEntityEdit struct {
 type graphEditGenerationKey struct{}
 
 type graphEditFence struct {
-	generation uint64
-	validUntil time.Time
+	generation   uint64
+	validUntil   time.Time
+	newLinkHeads []MemoryRecord
 }
 
 func (f graphEditFence) expired(now time.Time) bool {
@@ -79,6 +80,16 @@ func (w *editorWalk) applyEdit(r graphEditReader, generation uint64, actor Graph
 	f, err := w.editFence(generation)
 	if err != nil {
 		return GraphReceipt{}, err
+	}
+	// A new assertion has no mutable link revision or evidence to prove.
+	// SQLite can check the two admitted heads under its writer transaction
+	// if an unrelated commit invalidates the coarse generation fence.
+	if v, ok := change.(PutGraphLink); ok && v.Revision.PreviousRevisionID == "" && len(v.Revision.Provenance.Evidence) == 0 && len(w.records) == 2 {
+		for proof, row := range w.records {
+			if !proof.history && row.ID != "" && (row.LineageID == v.Link.SrcLineageID || row.LineageID == v.Link.DstLineageID) {
+				f.newLinkHeads = append(f.newLinkHeads, row)
+			}
+		}
 	}
 	ctx := context.WithValue(w.ctx, graphEditGenerationKey{}, f)
 	m := GraphMutation{Change: change}

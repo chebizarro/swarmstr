@@ -382,8 +382,8 @@ static void library_memory_tab(Page *page)
     gtk_widget_set_visible(page->library_switcher, FALSE);
     gtk_stack_add_titled(GTK_STACK(page->library_tabs), page->memory, "memory", "Memory");
     page->memory_sync = memory_sync_page();
-    gtk_widget_set_visible(page->memory_sync, FALSE);
-    gtk_stack_add_titled(GTK_STACK(page->library_tabs), page->memory_sync, "memory-sync", "Memory Sync");
+    GtkStackPage *sync_page = gtk_stack_add_titled(GTK_STACK(page->library_tabs), page->memory_sync, "memory-sync", "Memory Sync");
+    gtk_stack_page_set_visible(sync_page, FALSE);
     g_signal_connect(page->library_tabs, "notify::visible-child", G_CALLBACK(library_tab_changed), page);
 }
 
@@ -457,9 +457,10 @@ void management_bind(GtkWidget *root, AppController *controller, AppChange chang
         page->controller = controller;
         if (page->memory) {
             gboolean available = memory_page_available(controller);
-            gboolean sync = controller && app_controller_allows(controller, METIQ_DESKTOP_METHOD_memory_sync_status);
+            gboolean sync = controller && (app_controller_allows(controller, METIQ_DESKTOP_METHOD_memory_sync_status) ||
+                                            app_controller_memory_sync_pairing_allowed(controller));
             gtk_widget_set_visible(page->memory, available);
-            gtk_widget_set_visible(page->memory_sync, sync);
+            gtk_stack_page_set_visible(gtk_stack_get_page(GTK_STACK(page->library_tabs), page->memory_sync), sync);
             gtk_widget_set_visible(page->library_switcher, available || sync);
             library_tab_changed(GTK_STACK(page->library_tabs), NULL, page);
         }
