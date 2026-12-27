@@ -49,6 +49,7 @@ const pendingName = "activation.json"
 type activation struct {
 	Old, Next string
 	Running   bool
+	Rollback  bool `json:",omitempty"`
 }
 
 func Asset(tag string) string {
@@ -183,6 +184,14 @@ func (o Options) verifyGeneration(dir string, r record) error {
 // InstallArchive consumes files already downloaded by a verified bootstrap
 // or Download. It still verifies them with the CLI's compiled-in pins.
 func (o Options) InstallArchive(ctx context.Context, src, tag string) error {
+	return o.installArchive(ctx, src, tag, false)
+}
+
+func (o Options) InstallPackagedArchive(ctx context.Context, src, tag string) error {
+	return o.installArchive(ctx, src, tag, true)
+}
+
+func (o Options) installArchive(ctx context.Context, src, tag string, packaged bool) error {
 	return o.install(ctx, record{Tag: tag}, func(dir string) error {
 		asset := Asset(tag)
 		for _, name := range []string{"manifest.json", "manifest.json.sig", asset} {
@@ -198,11 +207,17 @@ func (o Options) InstallArchive(ctx context.Context, src, tag string) error {
 			return err
 		}
 		return extractPair(filepath.Join(dir, asset), dir, runtime.GOOS)
-	})
+	}, packaged)
 }
 
-func (o Options) install(ctx context.Context, candidate record, stage func(string) error) error {
-	if !releasetrust.ValidTag(candidate.Tag) {
+// Rollback activates only the protected, locally retained and reverified pair.
+func (o Options) Rollback(ctx context.Context) error {
+	return o.install(ctx, record{}, nil, false)
+}
+
+func (o Options) install(ctx context.Context, candidate record, stage func(string) error, packaged bool) error {
+	rollback := stage == nil
+	if !rollback && !releasetrust.ValidTag(candidate.Tag) {
 		return errors.New("invalid release tag")
 	}
 	return o.locked(true, func() error {
@@ -222,9 +237,50 @@ func (o Options) install(ctx context.Context, candidate record, stage func(strin
 			if err = o.verifyGeneration(filepath.Join(o.root(), active), installed); err != nil {
 				return fmt.Errorf("active generation: %w", err)
 			}
+			if packaged && installed.Previous != "" {
+				previous, err := loadRecord(filepath.Join(o.root(), installed.Previous))
+				if err != nil {
+					return err
+				}
+				if candidate.Tag == previous.Tag {
+					// The user explicitly restored the older generation. Relaunching
+					// the same desktop bundle must not silently undo that choice.
+					return nil
+				}
+			}
 		}
-		if err := (releasetrust.Manifest{Tag: candidate.Tag}).CheckUpgrade(installed.Tag); err != nil {
-			if candidate.Team != "" && installed.Tag != "" {
+		if rollback {
+			if !installlayout.ValidGeneration(installed.Previous) || installed.Previous == active {
+				return errors.New("no previous generation retained")
+			}
+			src := filepath.Join(o.root(), installed.Previous)
+			candidate, err = loadRecord(src)
+			if err != nil {
+				return err
+			}
+			if err := (releasetrust.Manifest{Tag: candidate.Tag}).CheckLocalRollback(installed.Tag, candidate.Tag); err != nil {
+				return err
+			}
+			if err := o.verifyGeneration(src, candidate); err != nil {
+				return err
+			}
+			stage = func(dir string) error {
+				for _, name := range []string{"metiq", "metiqd"} {
+					if err := copyFile(binary(dir, name), binary(src, name), 0755); err != nil {
+						return err
+					}
+				}
+				if candidate.Team == "" {
+					for _, name := range []string{"manifest.json", "manifest.json.sig", Asset(candidate.Tag)} {
+						if err := copyFile(filepath.Join(dir, name), filepath.Join(src, name), 0600); err != nil {
+							return err
+						}
+					}
+				}
+				return o.verifyGeneration(dir, candidate)
+			}
+		} else if err := (releasetrust.Manifest{Tag: candidate.Tag}).CheckUpgrade(installed.Tag); err != nil {
+			if packaged && installed.Tag != "" {
 				// App older than CLI: keep the newer installed generation.
 				return nil
 			}
@@ -266,7 +322,7 @@ func (o Options) install(ctx context.Context, candidate record, stage func(strin
 				undoLaunchers()
 			}
 		}()
-		if err := o.activate(ctx, active, filepath.Base(dir), installed, candidate); err != nil {
+		if err := o.activate(ctx, active, filepath.Base(dir), installed, candidate, rollback); err != nil {
 			// Never delete a generation still referenced after a failed rollback.
 			current, readErr := installlayout.Active(o.Prefix)
 			_, pending := os.Lstat(filepath.Join(o.root(), pendingName))
@@ -326,7 +382,7 @@ func (o Options) service(ctx context.Context) (Service, error) {
 	return o.ResolveService(ctx, installlayout.Launcher(o.Prefix, "metiqd"))
 }
 
-func (o Options) activate(ctx context.Context, old, next string, oldRecord, nextRecord record) error {
+func (o Options) activate(ctx context.Context, old, next string, oldRecord, nextRecord record, rollback bool) error {
 	svc, err := o.service(ctx)
 	if err != nil {
 		return err
@@ -342,7 +398,7 @@ func (o Options) activate(ctx context.Context, old, next string, oldRecord, next
 		}
 		running = st.State == daemonservice.Running
 	}
-	pending := activation{Old: old, Next: next, Running: running}
+	pending := activation{Old: old, Next: next, Running: running, Rollback: rollback}
 	data, err := json.Marshal(pending)
 	if err != nil {
 		return err
@@ -435,7 +491,15 @@ func (o Options) restore(ctx context.Context, p activation, svc Service, old, ne
 		if err := o.verifyGeneration(filepath.Join(o.root(), p.Old), old); err != nil {
 			return fmt.Errorf("rollback verification: %w", err)
 		}
-		if err := (releasetrust.Manifest{Tag: old.Tag}).CheckLocalRollback(next.Tag, old.Tag); err != nil {
+		var err error
+		if p.Rollback {
+			// Failure while explicitly activating the retained older pair:
+			// restore the verified newer pair that was active before it.
+			err = (releasetrust.Manifest{Tag: old.Tag}).CheckUpgrade(next.Tag)
+		} else {
+			err = (releasetrust.Manifest{Tag: old.Tag}).CheckLocalRollback(next.Tag, old.Tag)
+		}
+		if err != nil {
 			return err
 		}
 	}

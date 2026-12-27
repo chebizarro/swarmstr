@@ -281,6 +281,27 @@ func TestUpgradeRollbackKeepsConfig(t *testing.T) {
 	if err := install("v1.0.1", v1); err == nil {
 		t.Fatal("accepted downgrade")
 	}
+	opts.Health = func(_ context.Context, _ Service, tag string) error {
+		svc.starts = append(svc.starts, tag)
+		if tag == "v1.0.1" {
+			return errors.New("retained pair picked up an incompatible live configuration")
+		}
+		return nil
+	}
+	if err := opts.Rollback(context.Background()); err == nil || !strings.Contains(err.Error(), "restored previous generation") {
+		t.Fatalf("failed rollback did not restore the newer running pair: %v", err)
+	}
+	opts.Health = nil
+	if err := opts.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rolledBack, err := installlayout.Active(opts.Prefix)
+	if err != nil || !svc.running {
+		t.Fatalf("rollback active=%q running=%v: %v", rolledBack, svc.running, err)
+	}
+	if got, err := loadRecord(filepath.Join(opts.root(), rolledBack)); err != nil || got.Tag != "v1.0.1" {
+		t.Fatalf("wrong retained generation activated: %+v: %v", got, err)
+	}
 	if err := os.WriteFile(filepath.Join(opts.Prefix, "bin", "user-added"), []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
 	}

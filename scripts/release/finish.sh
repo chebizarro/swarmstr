@@ -29,6 +29,7 @@ case $target in
       # Adapter signs these standalone executables, then the enclosing app,
       # preserving the helper signatures inside it.
       hook macos-sign "$stage/bin" "$stage/image/Metiq.app"
+      hook macos-notarize "$stage/image/Metiq.app"
     else
       echo "$target: Developer ID signing skipped (unsigned build)"
     fi

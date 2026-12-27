@@ -40,7 +40,7 @@ func (o Options) InstallBundle(ctx context.Context, tag string) error {
 			}
 		}
 		return verifyHelpers(dst, team, o.Identity)
-	})
+	}, true)
 }
 
 func verifyHelpers(dir, team string, identity releasetrust.Identity) error {

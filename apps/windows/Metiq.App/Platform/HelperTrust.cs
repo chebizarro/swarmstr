@@ -14,6 +14,9 @@ namespace Metiq.App;
 internal static class HelperTrust
 {
     internal static string Profile => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    internal static string LauncherDirectory => DevelopmentMode
+        ? Path.Combine(Profile, "AppData", "Local", "Metiq", "Helpers")
+        : Path.Combine(Profile, ".local", "bin");
     private static readonly Guid VerifyV2 = new("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
 
     internal static bool DevelopmentMode { get; } =
@@ -23,6 +26,84 @@ internal static class HelperTrust
         false;
 #endif
     internal static string WindowTitle => DevelopmentMode ? "Metiq — Development (Unsigned Helpers)" : "Metiq";
+
+    // Resolve the pair once. Launching the stable dispatcher after verifying
+    // active would re-read the pointer and could run a different generation.
+    internal static string? ActiveDirectory()
+    {
+        if (DevelopmentMode) return LauncherDirectory;
+        var root = Path.Combine(Profile, ".local", ".metiq-install");
+        var pointer = Path.Combine(root, "active");
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is not { } owner || !PathTrusted(pointer, Profile, owner)) return null;
+            using var stream = File.Open(pointer, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!AclTrusted(stream.GetAccessControl(), owner) || stream.Length is < 5 or > 32) return null;
+            var bytes = new byte[(int)stream.Length];
+            stream.ReadExactly(bytes);
+            var generation = System.Text.Encoding.ASCII.GetString(bytes);
+            return generation.StartsWith("gen-", StringComparison.Ordinal) &&
+                generation.AsSpan(4).IndexOfAnyExceptInRange('0', '9') < 0 ? Path.Combine(root, generation) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException) { return null; }
+    }
+
+    internal static bool HasVerifiedPair()
+    {
+        if (ActiveDirectory() is not { } dir) return false;
+        using var cli = OpenVerified(Path.Combine(dir, "metiq.exe"));
+        using var daemon = OpenVerified(Path.Combine(dir, "metiqd.exe"));
+        return cli is not null && daemon is not null;
+    }
+
+    internal static async Task<bool> EnsurePairAsync(Func<bool> verify, Func<Task<bool>>? install,
+        Action installing, CancellationToken cancel)
+    {
+        if (await Task.Run(verify, cancel)) return true;
+        cancel.ThrowIfCancellationRequested();
+        if (install is null) return false;
+        installing();
+        _ = await Task.Run(install, cancel);
+        cancel.ThrowIfCancellationRequested();
+        return await Task.Run(verify, cancel);
+    }
+
+    internal static async Task<bool> InstallPackagedPairAsync()
+    {
+        if (DevelopmentMode) return false;
+        try
+        {
+            // The package identity supplies a protected WindowsApps location.
+            // An unpackaged or unsigned development build cannot bootstrap.
+            uint length = 0;
+            if (GetCurrentPackagePath(ref length, null) != 122 || length is 0 or > 32768) return false;
+            var packagePath = new char[length];
+            if (GetCurrentPackagePath(ref length, packagePath) != 0 || length < 2) return false;
+            var root = new string(packagePath, 0, (int)length - 1);
+            var helper = Path.Combine(root, "helpers", "metiq.exe");
+            using var held = File.Open(helper, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!ReleaseSignerMatches(held, ReleaseManifest.PinnedWindowsSigners())) return false;
+            var start = new System.Diagnostics.ProcessStartInfo(helper)
+            {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root
+            };
+            start.Environment["USERPROFILE"] = Profile;
+            start.Environment["PATH"] = Environment.SystemDirectory;
+            start.ArgumentList.Add("desktop-install-helpers");
+            using var child = System.Diagnostics.Process.Start(start);
+            if (child is null) return false;
+            // The transactional install must reach its own completion barrier.
+            await child.WaitForExitAsync().ConfigureAwait(false);
+            return child.ExitCode == 0;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or
+            System.ComponentModel.Win32Exception or COMException or InvalidOperationException or JsonException or
+            CryptographicException or ArgumentException or KeyNotFoundException) { return false; }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetCurrentPackagePath(ref uint pathLength, [Out] char[]? path);
 
     // Trust a pinned signer from WinVerifyTrust's verified chain, not an
     // arbitrary certificate in the file or the signer of the running process.

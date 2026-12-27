@@ -49,10 +49,10 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
 
     private async Task LaunchAsync()
     {
-        var dir = Path.Combine(HelperTrust.Profile, "AppData", "Local", "Metiq", "Helpers");
-        var cli = Path.Combine(dir, "metiq.exe");
         helper = await Task.Run(() =>
         {
+            var dir = HelperTrust.ActiveDirectory() ?? throw new InvalidOperationException("Helpers not installed.");
+            var cli = Path.Combine(dir, "metiq.exe");
             using var trusted = HelperTrust.OpenVerified(cli);
             using var daemon = HelperTrust.OpenVerified(Path.Combine(dir, "metiqd.exe"));
             if (trusted is null || daemon is null) throw new InvalidOperationException("Helpers not verified.");
@@ -205,6 +205,7 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
         var heading = phase switch
         {
             "discovering" => "Checking This Computer",
+            "installing" => "Installing Verified Helpers",
             "identity" => "1 of 6 · Identity",
             "configuration" => "2 of 6 · Configuration",
             "verifying" => "3 of 6 · Provider Check",
@@ -238,6 +239,10 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
                         await helper.WaitForExitAsync(cancel.Token);
                         helper.Dispose(); helper = null;
                     }
+                    if (!await HelperTrust.EnsurePairAsync(HelperTrust.HasVerifiedPair,
+                        HelperTrust.DevelopmentMode ? null : HelperTrust.InstallPackagedPairAsync,
+                        () => { phase = "installing"; Render(); }, cancel.Token))
+                        throw new InvalidOperationException("Helpers not verified.");
                     await LaunchAsync(); Apply(await AskAsync("discover"));
                 });
                 Manual("Connect to a Daemon"); break;

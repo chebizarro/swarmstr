@@ -29,6 +29,9 @@ for pair in "CFBundleShortVersionString:$number" "CFBundleVersion:$number" \
   test "$(plutil -extract "${pair%%:*}" raw -o - "$plist")" = "${pair#*:}"
 done
 lipo "$contents/MacOS/MetiqApp" -verify_arch "$slice"
+test -f "$contents/Resources/Sparkle-LICENSE"
+lipo "$contents/Frameworks/Sparkle.framework/Versions/B/Sparkle" -verify_arch "$slice"
+otool -L "$contents/MacOS/MetiqApp" | grep -F '@executable_path/../Frameworks/Sparkle.framework/Versions/B/Sparkle'
 for bin in metiq metiqd; do
   test -x "$contents/Helpers/$bin"
   lipo "$contents/Helpers/$bin" -verify_arch "$slice"

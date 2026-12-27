@@ -75,6 +75,10 @@ def grasp_matrix(tag):
 
 def manifest(tag, commit, directory, complete=False, *, grasp=False, signed=False):
     expected = grasp_matrix(tag) if grasp else matrix(tag)
+    if signed:
+        for arch in ('amd64', 'arm64'):
+            expected[f'Metiq-{tag}-windows-{arch}.msix'] = ('windows', arch, 'desktop')
+            expected[f'Metiq-windows-{arch}.appinstaller'] = ('windows', arch, 'desktop')
     entries = []
     for path in sorted(directory.iterdir()):
         if not signed and path.name in {'SHA256SUMS', 'manifest.unsigned.json'}:

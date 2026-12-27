@@ -38,9 +38,9 @@ final class ServiceController {
     }
 
     private static let bundledHelper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/metiq")
+    private static let installedHelper = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin/metiq")
     static let local = ServiceController(
-        helper: HelperTrust.developmentMode ? bundledHelper :
-            URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin/metiq"),
+        helper: HelperTrust.developmentMode ? bundledHelper : installedHelper,
         installedLayout: !HelperTrust.developmentMode,
         verify: { HelperTrust.trusted($0) })
 
@@ -48,10 +48,30 @@ final class ServiceController {
 
     // Bundling the helpers does not register or start a daemon. The installer
     // only restarts a service that was already running from this prefix.
-    func prepareBundledHelpers() {
-        guard preparingHelpers == nil, !HelperTrust.developmentMode else { return }
+    func refreshInstalledHelpers() {
+        guard !HelperTrust.developmentMode else { return }
+        Task {
+            guard await Self.onboardingHelper() != nil else { return }
+            _ = await prepareBundledHelpers()
+        }
+    }
+
+    static func onboardingHelper() async -> URL? {
+        let bundled = bundledHelper, installed = installedHelper
+        return await Task.detached {
+            let executable = HelperTrust.developmentMode ? bundled :
+                HelperTrust.resolveLauncher(installed, paired: true)
+            guard let executable, HelperTrust.trusted(executable),
+                  HelperTrust.trusted(executable.deletingLastPathComponent().appendingPathComponent("metiqd")) else { return nil }
+            return executable
+        }.value
+    }
+
+    func prepareBundledHelpers() async -> Bool {
+        if let preparingHelpers { return await preparingHelpers.value }
+        guard !HelperTrust.developmentMode else { return false }
         let helper = Self.bundledHelper
-        preparingHelpers = Task.detached {
+        let install = Task.detached { () -> Bool in
             guard HelperTrust.trusted(helper) && HelperTrust.trusted(helper.deletingLastPathComponent().appendingPathComponent("metiqd")) else { return false }
             let child = Process()
             child.executableURL = helper
@@ -67,6 +87,9 @@ final class ServiceController {
                 do { try child.run() } catch { continuation.resume(returning: false) }
             }
         }
+        preparingHelpers = install
+        defer { preparingHelpers = nil }
+        return await install.value
     }
 
     private let helper: URL
