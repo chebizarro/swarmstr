@@ -103,7 +103,7 @@ static void confirm_role(AdwAlertDialog *dialog G_GNUC_UNUSED, const char *respo
     g_autofree char *role = g_strdup(gtk_editable_get_text(GTK_EDITABLE(r->entry)));
     if (!strcmp(response, "save") && !*g_strstrip(role)) return;
     g_autoptr(json_t) params = json_pack("{s:s,s:o}", "profileId", r->id,
-        !strcmp(response, "clear") ? json_null() : json_string(role));
+        "role", !strcmp(response, "clear") ? json_null() : json_string(role));
     p->busy = TRUE;
     note(p, "Saving role…");
     call(p, METIQ_DESKTOP_FEATURE_user_roles, METIQ_DESKTOP_METHOD_users_setRole, params, set_role_reply, request(p, r->id));
