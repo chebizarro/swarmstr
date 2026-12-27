@@ -32,9 +32,103 @@ public sealed class NostrTests
         finally { root.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData("\"seq\":1.0")]
+    [InlineData("\"seq\":1,\"seq\":1")]
+    [InlineData("\"seq\":9007199254740992")]
+    [InlineData("\"seq\":1,\"approval\":true")]
+    public void RunPayloadRejectsInvalidSequenceOrExtraFields(string fields)
+    {
+        var payload = "{\"v\":1,\"message_id\":\"msg\",\"session\":\"fixture\",\"run_id\":\"run\",\"state\":\"final\",\"text\":\"reply\"," + fields + "}";
+        Assert.NotNull(Record.Exception(() => RelayChatWire.Run(payload, "fixture")));
+    }
+
 #if METIQ_TEST_NOSTRC
-    // Public fixture keys only. These cases exercise the ABI's native crypto paths,
-    // not the missing NIP-46-backed relay-chat envelope admission policy.
+    [Fact]
+    public void InviteRestoresFromProtectedStorageAndRejectsModifiedRecord()
+    {
+        Facade.RequireAbi();
+        var root = Directory.CreateTempSubdirectory();
+        var endpoint = Marshal.StringToCoTaskMemUTF8("wss://localhost:49151/");
+        try
+        {
+            var vault = new SignerVault(root.FullName);
+            var rc = Facade.Invite(ref endpoint, 1, SignerBinding.Permissions, "Metiq Test", out var signer, out var uri);
+            string original;
+            using (signer)
+            {
+                try
+                {
+                    Facade.Check(rc);
+                    original = Marshal.PtrToStringUTF8(uri)!;
+                    vault.SaveInvite(signer);
+                }
+                finally { Facade.FreeSecretString(uri); }
+            }
+            // A fresh vault and handle, with no running relay or signer.
+            vault = new SignerVault(root.FullName);
+            Assert.Throws<InvalidOperationException>(() => vault.ImportInvite());
+            var restored = vault.ImportInvite(revealPending: true);
+            using (restored.Signer) Assert.Equal(original, restored.Uri);
+            var path = Path.Combine(root.FullName, "nostr-signer", "invite.dpapi");
+            byte[] tampered = [.. restored.Record];
+            tampered[^1] ^= 1;
+            File.WriteAllBytes(path, tampered);
+            Assert.Throws<System.Security.Cryptography.CryptographicException>(() => vault.ImportInvite(revealPending: true));
+            vault.Forget();
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(endpoint);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RemoteDecryptionAdmissionConsumesAllSharedVectors()
+    {
+        using var json = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "vectors", "private_message.json")));
+        var sk = json.RootElement.GetProperty("recipient_secret").GetString()!;
+        foreach (var row in json.RootElement.GetProperty("cases").EnumerateArray())
+        {
+            var wrap = row.GetProperty("wrap");
+            using var seal = JsonDocument.Parse(row.GetProperty("seal_json").GetString()!);
+            using var rumor = JsonDocument.Parse(row.GetProperty("rumor_json").GetString()!);
+            var kind = row.GetProperty("profile").GetString() switch { "chat_input" => 1450u, "chat_run" => 1451u, _ => 14u };
+            var recipient = wrap.GetProperty("tags")[0][1].GetString()!;
+            var author = seal.RootElement.GetProperty("pubkey").GetString()!;
+            int decrypts = 0;
+            string Decrypt(string peer, string cipher)
+            {
+                decrypts++;
+                var rc = Facade.Decrypt(sk, peer, cipher, out var plain, out var length);
+                try
+                {
+                    Facade.Check(rc);
+                    return Marshal.PtrToStringUTF8(plain, (int)length)!;
+                }
+                finally { Facade.FreeSecret(plain, length); }
+            }
+            (string Id, string Content) Read() => RelayChatWire.Open(wrap, recipient, author, kind, 1760000000, Decrypt);
+            var reject = row.GetProperty("reject_at").GetString();
+            if (reject is "")
+            {
+                var opened = Read();
+                Assert.Equal(rumor.RootElement.GetProperty("id").GetString(), opened.Id);
+                Assert.Equal(rumor.RootElement.GetProperty("content").GetString(), opened.Content);
+                Assert.Equal(2, decrypts);
+            }
+            else
+            {
+                var error = Record.Exception(() => Read());
+                Assert.True(error is InvalidDataException or InvalidOperationException, $"Unexpected result for {reject}: {error}");
+                Assert.Equal(reject switch { "wrap_signature" => 0, "seal_signature" or "seal_tags" => 1, _ => 2 }, decrypts);
+            }
+        }
+    }
+
+    // Public fixture keys only. Keep the original native crypto checks as well.
     [Fact]
     public void FacadeConsumesSharedPrivateMessageVectors()
     {

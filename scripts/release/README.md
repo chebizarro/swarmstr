@@ -36,7 +36,7 @@ identity, and executable version output under a scratch HOME. A dry run stamps
 `v0.0.0` and the current HEAD; it is a rehearsal and can include local edits.
 Linux packaging uses Ubuntu 24.04 (deb) and Fedora 43 (rpm) in CI. For a native
 Linux build set `RELEASE_NOSTRC_SOURCE` to an absolute clean checkout of
-`68fea1456c3e3beb22e8ad03aa5ab29afb4eace1` with its recursive submodules, and
+`00f57699da3ae067924b71dc1e54d30b29580eba` with its recursive submodules, and
 install the build dependencies listed in `release.yml` ahead of time. Set
 `RELEASE_LINUX_FORMAT=none` for a CLI-only build without native dependencies.
 The scripts do not install packages, change services, or publish artifacts.

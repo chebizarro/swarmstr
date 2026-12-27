@@ -4,9 +4,24 @@
 
 **Acceptance: incomplete; do not close W5.7 or G5.** The fallback evidence below supersedes the vector-availability and live-test gaps only where explicitly indicated. Original shortlist results are retained as historical evidence: at integration base `5894df1fa2c3acc3e809428d687c812c4edca577` the shared private-message file did not exist, neither live NIP-46 direction was tested, and no candidate was shipped, signed or notarized. Intra-library round trips were not parity.
 
-## Requalification at facade ABI 1 (2026-12-27)
+## Current pin: facade ABI 2
 
-The selected fallback remains **nostrc on both macOS and Windows**, pinned to `68fea1456c3e3beb22e8ad03aa5ab29afb4eace1` (upstream PR #73). The selection is not a shipping approval. The shortlist below is historical; the new pin does not qualify any rejected library or change the native C versus shipping-app evidence boundary.
+The selected fallback remains **nostrc on macOS and Windows**, now pinned to
+`00f57699da3ae067924b71dc1e54d30b29580eba`. Windows requires **exactly ABI 2**;
+ABI 1 cannot restore an invite or verify remote-decrypted seals and rumors.
+The new entry points are additive for existing consumers. Exported invite
+state is plaintext secret material at the ABI boundary, not a vault format:
+Windows protects it with current-user DPAPI before writing it and wipes the
+native export and temporary byte arrays. Windows uses the pinned `libnostr`
+exports for general signed NIP-01 event validation and canonical IDs, and the
+facade for NIP-46 custody, NIP-59 wrapping and seal/rumor verification.
+
+The experiment does not change the shipping manifest. ABI 1 results below
+are historical and do not qualify ABI 2, a signed package, or G5.
+
+## Historical requalification at facade ABI 1 (2026-12-27)
+
+This evidence was recorded at the prior ABI 1 pin (upstream PR #73). The selection is not a shipping approval. The shortlist below is historical; the pin change does not qualify any rejected library or change the native C versus shipping-app evidence boundary.
 
 | Acceptance criterion | Evidence at the new pin |
 |---|---|
