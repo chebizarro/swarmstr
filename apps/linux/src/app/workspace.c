@@ -1868,7 +1868,7 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
         if (settings) settings_pending_changed(g_object_get_data(G_OBJECT(settings), "settings-page"));
     }
     if (which == APP_STATE || which == APP_INBOX_CHANGED) inbox_extras_bind(UI(w, "inbox_extras"), c, which);
-    if (w->route && (which == APP_STATE || which == APP_ROUTINES_CHANGED || which == APP_HEALTH_CHANGED || which == APP_TASKS_CHANGED || which == APP_PENDING_EDITS || which == APP_CANVAS_CHANGED || which == APP_MEMORY_CHANGED)) {
+    if (w->route && (which == APP_STATE || which == APP_ROUTINES_CHANGED || which == APP_HEALTH_CHANGED || which == APP_TASKS_CHANGED || which == APP_PENDING_EDITS || which == APP_CANVAS_CHANGED || which == APP_MEMORY_CHANGED || which == APP_MEMORY_SYNC_PAIRING)) {
         GtkWidget *page = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), w->route);
         management_bind(g_object_get_data(G_OBJECT(page), "management"), c, which);
         tasks_page_bind(g_object_get_data(G_OBJECT(page), "tasks-page"), c, which);

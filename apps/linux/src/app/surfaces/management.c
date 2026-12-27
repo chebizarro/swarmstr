@@ -1,6 +1,7 @@
 #include "management.h"
 #include "canvas.h"
 #include "memory.h"
+#include "memory-sync.h"
 
 typedef struct {
     GtkWidget *box, *refresh, *rows, *notice;
@@ -10,7 +11,7 @@ typedef struct {
 typedef struct {
     GtkWidget *root, *run, *save, *cancel_save, *save_status;
     GCancellable *download;
-    GtkWidget *library_tabs, *library_switcher, *memory;
+    GtkWidget *library_tabs, *library_switcher, *memory, *memory_sync;
     const char *route;
     AppController *controller;
     AppFence fence;
@@ -352,6 +353,7 @@ static void page_free(gpointer data)
 static void library_tab_changed(GtkStack *stack, GParamSpec *unused G_GNUC_UNUSED, Page *page)
 {
     memory_page_bind(page->memory, page->controller, gtk_stack_get_visible_child(stack) == page->memory);
+    memory_sync_bind(page->memory_sync, page->controller, gtk_stack_get_visible_child(stack) == page->memory_sync);
 }
 
 static void library_memory_tab(Page *page)
@@ -374,6 +376,9 @@ static void library_memory_tab(Page *page)
     gtk_widget_set_visible(page->memory, FALSE);
     gtk_widget_set_visible(page->library_switcher, FALSE);
     gtk_stack_add_titled(GTK_STACK(page->library_tabs), page->memory, "memory", "Memory");
+    page->memory_sync = memory_sync_page();
+    gtk_widget_set_visible(page->memory_sync, FALSE);
+    gtk_stack_add_titled(GTK_STACK(page->library_tabs), page->memory_sync, "memory-sync", "Memory Sync");
     g_signal_connect(page->library_tabs, "notify::visible-child", G_CALLBACK(library_tab_changed), page);
 }
 
@@ -432,6 +437,10 @@ void management_bind(GtkWidget *root, AppController *controller, AppChange chang
 {
     if (!root) return;
     Page *page = g_object_get_data(G_OBJECT(root), "management-page");
+    if (change == APP_MEMORY_SYNC_PAIRING) {
+        if (controller && page->memory_sync) memory_sync_event(page->memory_sync, controller);
+        return;
+    }
     if (controller && app_controller_state(controller) != APP_READY) controller = NULL;
     GtkWidget *canvases = g_object_get_data(G_OBJECT(root), "canvases");
     if (canvases) canvas_library_bind(canvases, controller, change);
@@ -443,9 +452,10 @@ void management_bind(GtkWidget *root, AppController *controller, AppChange chang
         page->controller = controller;
         if (page->memory) {
             gboolean available = memory_page_available(controller);
-            if (!available) gtk_stack_set_visible_child_name(GTK_STACK(page->library_tabs), "artifacts");
+            gboolean sync = controller && app_controller_allows(controller, METIQ_DESKTOP_METHOD_memory_sync_status);
             gtk_widget_set_visible(page->memory, available);
-            gtk_widget_set_visible(page->library_switcher, available);
+            gtk_widget_set_visible(page->memory_sync, sync);
+            gtk_widget_set_visible(page->library_switcher, available || sync);
             library_tab_changed(GTK_STACK(page->library_tabs), NULL, page);
         }
         page->epoch++;

@@ -48,6 +48,7 @@ struct AppController {
     MetiqSubscription *subscription;
     GCancellable *connection, *selection;
     AppChanged changed;
+    const json_t *memory_sync_event;
     gpointer user;
     AppCall fake_call;
     gpointer fake;
@@ -1258,12 +1259,30 @@ static void invalidate(AppController *c, Operation op)
     if (!c->draining) read_model(c, op);
 }
 
+gboolean app_controller_memory_sync_pairing_allowed(AppController *c)
+{
+    const json_t *features = json_object_get(c->hello, "features");
+    const MetiqDesktopFeatureRule *rule = app_surface_feature(METIQ_DESKTOP_FEATURE_memory_sync_pairing);
+    if (!rule || !app_contains(json_object_get(features, "events"), METIQ_DESKTOP_EVENT_memory_sync_pairing)) return FALSE;
+    for (guint i = 0; rule->methods[i]; i++)
+        if (!app_controller_allows(c, rule->methods[i])) return FALSE;
+    return TRUE;
+}
+
+const json_t *app_controller_memory_sync_event(AppController *c) { return c->memory_sync_event; }
+
 void app_controller_event(AppController *c, guint64 generation, const json_t *event)
 {
     if (c->quitting || c->state != APP_READY || generation != c->fence.generation) return;
     const char *name = app_string(event, "event");
     const json_t *p = json_object_get(event, "payload");
     if (!name) return;
+    if (!strcmp(name, METIQ_DESKTOP_EVENT_memory_sync_pairing)) {
+        c->memory_sync_event = p;
+        change(c, APP_MEMORY_SYNC_PAIRING, NULL);
+        c->memory_sync_event = NULL;
+        return;
+    }
     if (!strcmp(name, METIQ_DESKTOP_EVENT_mcp_app_viewCreated)) {
         if (app_surface_gate(c, app_surface_feature(METIQ_DESKTOP_FEATURE_mcp_app_read)) != SURFACE_OK) return;
         const char *id = app_string(p, "viewId"), *session = app_string(p, "sessionKey");
@@ -1446,6 +1465,8 @@ static void start_subscription(AppController *c)
                 g_str_has_prefix(name, "node.pair.") ? "node-management" : NULL;
             if (!feature || app_controller_connection_feature(c, feature)) g_ptr_array_add(names, (gpointer)name);
         }
+    if (app_controller_memory_sync_pairing_allowed(c))
+        g_ptr_array_add(names, (gpointer)METIQ_DESKTOP_EVENT_memory_sync_pairing);
     for (guint i = 0; surface_event_features[i]; i++) {
         const MetiqDesktopFeatureRule *rule = app_surface_feature(surface_event_features[i]);
         if (app_surface_gate(c, rule) == SURFACE_OK)

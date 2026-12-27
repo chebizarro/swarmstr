@@ -365,6 +365,7 @@ public sealed partial class DaemonContext
     public JsonElement Approvals { get; private set; }
     public string Status { get; private set; } = "disconnected";
     public event Action? Changed;
+    public event Action<IOperatorConnection, JsonElement>? MemorySyncEvent;
     private readonly Dictionary<string, JsonElement> connectionRows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> connectionReadRevisions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> connectionErrors = new(StringComparer.Ordinal);
@@ -503,6 +504,8 @@ public sealed partial class DaemonContext
                 var showTools = Management.Availability(connection, DesktopContract.Method.Method_events_subscribe, ToolActivity) == ManagementAvailability.Available;
                 bool showMcpApps = Capabilities.Availability(connection, DesktopContract.Feature.Feature_mcp_app_read,
                     DesktopContract.Method.Method_mcp_app_view) == ManagementAvailability.Available;
+                if (MemorySyncCeremony.Supported(connection))
+                    events = events.Append(MemorySyncCeremony.EventName).Distinct().ToArray();
                 if (showMcpApps) events = events.Append(DesktopContract.Event.Event_mcp_app_viewCreated).Distinct().ToArray();
                 if (showTools) events = events.Concat(ToolActivity.Events).Distinct().ToArray();
                 var showReasoning = Management.Availability(connection, DesktopContract.Method.Method_events_subscribe, ReasoningActivity) == ManagementAvailability.Available;
@@ -531,6 +534,8 @@ public sealed partial class DaemonContext
                     var invalidated = new HashSet<string>();
                     while (connection.Events.TryRead(out var item))
                     {
+                        if (item.Name == MemorySyncCeremony.EventName && ReferenceEquals(Connection, connection))
+                            MemorySyncEvent?.Invoke(connection, item.Payload);
                         if (item.Name == "chat" && AllowsDesktopRead(DesktopContract.Feature.Feature_history) &&
                             item.Payload.String("runId") is { Length: > 0 } runId &&
                             item.Payload.String("sessionKey") is { Length: > 0 } runSession)

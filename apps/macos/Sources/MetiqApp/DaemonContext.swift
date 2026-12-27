@@ -59,6 +59,7 @@ extension GatewayConnection: OperatorConnection {}
     private(set) var questions: [QuestionRequest] = []
     private(set) var connectionReads: [Read: JSONValue] = [:]
     private(set) var reading: Set<Read> = []
+    let memorySync = MemorySyncCeremony()
     private(set) var configRevision = 0
     private(set) var inboxRevision = 0
     var configRestartPending = false
@@ -261,8 +262,9 @@ extension GatewayConnection: OperatorConnection {}
                         .feature_task_read, .feature_task_suggestions, .feature_board_read, .feature_plan_read, .feature_subagent_read,
                         .feature_canvas_read, .feature_canvas_delete_refresh, .feature_memory_live_refresh
                     ]
-                    let names = Set(features.filter { FeatureAvailability($0, grant: connection.grant) == .available }
+                    var names = Set(features.filter { FeatureAvailability($0, grant: connection.grant) == .available }
                         .flatMap { DesktopContract.features[$0]?.events ?? [] }.map(\.rawValue))
+                    if Self.syncPairingAllowed(connection.grant) { names.insert(DesktopContract.Event.event_memory_sync_pairing.rawValue) }
                     guard !names.isEmpty else { throw GatewayFailure.unsupported }
                     let stream = try await connection.subscribe(names.sorted(), buffer: 32)
                     try Task.checkCancellation()
@@ -338,6 +340,8 @@ extension GatewayConnection: OperatorConnection {}
     }
 
     private func invalidate(interrupted: Bool) {
+        memorySync.finish("Connection lost. Check the destination before trying again.")
+        memorySync.fence = nil
         sessionsReconciled = false
         restartPause = nil
         grant = nil
@@ -510,6 +514,8 @@ extension GatewayConnection: OperatorConnection {}
         let name = DesktopContract.Event(rawValue: event.push.name)
         if let read = ConnectionsContract.invalidatedRead(name) { refresh(read); return }
         switch name {
+        case .event_memory_sync_pairing:
+            if let fence, memorySync.fence == fence, let payload = event.push.payload { memorySync.receive(payload) }
         case .event_config_updated: configRevision += 1
         case .event_task:
             if event.push.payload?["kind"]?.string == "subagent" { subagentRevision += 1 }
@@ -613,6 +619,25 @@ extension GatewayConnection: OperatorConnection {}
         }
         guard self.fence == fence else { throw GatewayFailure.closed }
         return reply
+    }
+
+    private static func syncPairingAllowed(_ grant: GatewayGrant) -> Bool {
+        guard let rule = DesktopContract.features[.feature_memory_sync_pairing] else { return false }
+        return rule.events.allSatisfy { grant.events.contains($0.rawValue) } &&
+            rule.methods.allSatisfy { (try? grant.require($0.rawValue)) != nil }
+    }
+
+    var syncPairingAllowed: Bool { fence != nil && grant.map(Self.syncPairingAllowed) == true }
+
+    func syncAllows(_ method: DesktopContract.Method) -> Bool {
+        fence != nil && grant.map { (try? $0.require(method.rawValue)) != nil } == true
+    }
+
+    func syncCall(_ method: DesktopContract.Method, _ params: [String: JSONValue], fence: Fence) async throws -> JSONValue {
+        guard self.fence == fence, let owner, syncAllows(method) else { throw GatewayFailure.closed }
+        let result = try await owner.call(method.rawValue, params: .object(params))
+        guard self.fence == fence, let result else { throw GatewayFailure.closed }
+        return result
     }
 
     // These methods have independent hello grants and no release-build floor.

@@ -23,6 +23,7 @@ internal sealed class ManagementPage : IDisposable
     private readonly Button run = new() { Content = "Run now…", IsEnabled = false };
     private ContentDialog? confirmation;
     private MemoryPage? memory;
+    private MemorySyncPage? memorySync;
     private readonly Window window;
     private readonly Button save = new() { Content = "Save artifact…", IsEnabled = false };
     private readonly Button cancelSave = new() { Content = "Cancel download", Visibility = Visibility.Collapsed };
@@ -90,25 +91,42 @@ internal sealed class ManagementPage : IDisposable
 
     private void AddMemoryTab()
     {
-        if (!MemoryBrowser.Controls.Any(method => MemoryBrowser.Allows(connection, method))) return;
+        var showMemory = MemoryBrowser.Controls.Any(method => MemoryBrowser.Allows(connection, method));
+        var showSync = context is not null && connection?.Allows("memory.sync.status") == true;
+        if (!showMemory && !showSync) return;
         var artifacts = new StackPanel { Spacing = Content.Spacing };
         foreach (var child in Content.Children.ToArray())
         {
             Content.Children.Remove(child);
             artifacts.Children.Add(child);
         }
-        var browser = new MemoryPage(connection, lifetime.Token, () => !disposed && Matches(context, Route));
-        memory = browser;
-        browser.Start();
         var pivot = new Pivot();
-        var tab = new PivotItem { Header = "Memory", Content = browser.Content };
         pivot.Items.Add(new PivotItem { Header = "Artifacts", Content = artifacts });
-        pivot.Items.Add(tab);
-        pivot.SelectionChanged += (_, _) =>
+        if (showMemory)
         {
-            if (ReferenceEquals(pivot.SelectedItem, tab)) browser.Activate();
-            else browser.Reset();
-        };
+            var browser = new MemoryPage(connection, lifetime.Token, () => !disposed && Matches(context, Route));
+            memory = browser;
+            browser.Start();
+            var tab = new PivotItem { Header = "Memory", Content = browser.Content };
+            pivot.Items.Add(tab);
+            pivot.SelectionChanged += (_, _) =>
+            {
+                if (ReferenceEquals(pivot.SelectedItem, tab)) browser.Activate();
+                else browser.Reset();
+            };
+        }
+        if (showSync)
+        {
+            var sync = new MemorySyncPage(context!, connection!, lifetime.Token, () => !disposed && Matches(context, Route), window);
+            memorySync = sync;
+            var tab = new PivotItem { Header = "Memory sync", Content = sync.Content };
+            pivot.Items.Add(tab);
+            pivot.SelectionChanged += async (_, _) =>
+            {
+                if (ReferenceEquals(pivot.SelectedItem, tab)) await sync.Refresh();
+                else sync.ClearInputs();
+            };
+        }
         Content.Children.Add(pivot);
     }
 
@@ -351,6 +369,7 @@ internal sealed class ManagementPage : IDisposable
     {
         disposed = true;
         memory?.Reset();
+        memorySync?.Dispose();
         confirmation?.Hide();
         lifetime.Cancel();
         lifetime.Dispose();

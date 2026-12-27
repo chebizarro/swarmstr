@@ -64,6 +64,9 @@ struct DesktopLibrary: View {
     var body: some View {
         TabView {
             ArtifactLibrary(context: context).tabItem { Text("Artifacts") }
+            if let fence = context.fence, context.syncAllows(.method_memory_sync_status) {
+                MemorySyncView(context: context, fence: fence).id(fence).tabItem { Text("Memory Sync") }
+            }
             if let fence = context.fence, MemoryData.controls.contains(where: { context.memoryAllows($0) }) {
                 MemoryBrowser(context: context, fence: fence).id(fence).tabItem { Text("Memory") }
             }
