@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using System.Threading.Channels;
 using Xunit;
@@ -33,6 +35,50 @@ public sealed class MemoryGraphTests
         Assert.Equal(31, graph.Nodes.Count);
         Assert.Single(graph.VisibleEdges);
         Assert.Null(graph.Cursor);
+    }
+
+    [Fact]
+    public void ProjectionKeepsOnlyAdmittedRowsAndPreservesPreviousPage()
+    {
+        var before = new MemoryGraph().WithPage(Page([Node("a"), Node("b")], [Edge("b")], "page-two"));
+        var appended = before.WithPage(Page([Node("c")], []));
+        var filtered = new MemoryGraph().WithPage(Page([Node("a")], [Edge("b")]));
+        var beforeView = new MemoryGraphView(before, CancellationToken.None);
+        var view = new MemoryGraphView(filtered, CancellationToken.None);
+        Assert.Equal("page-two", before.Cursor);
+        Assert.Equal(2, beforeView.Nodes.Length);
+        Assert.Equal(3, appended.Nodes.Count);
+        Assert.Single(beforeView.Relations);
+        Assert.Single(view.Nodes);
+        Assert.Empty(view.Relations);
+        Assert.Empty(view.PathData);
+    }
+
+    [Fact]
+    public void ViewModelProjectsFiveThousandRecordsWithinBudget()
+    {
+        const int size = 5000;
+        var ids = Enumerable.Range(0, size).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToArray();
+        var edges = Enumerable.Range(1, size - 1).Select(i => (object)new
+        {
+            id = "link-" + ids[i], revision = "r1", type = "supports", source = Ref(ids[i - 1]), target = Ref(ids[i])
+        }).ToArray();
+        var page = Page(ids.Select(Node).ToArray(), edges);
+        static MemoryGraphView Project(JsonElement payload) =>
+            new(new MemoryGraph().WithPage(payload), CancellationToken.None);
+        _ = Project(page); // Exclude first-use JIT and serializer metadata from steady-state projection.
+        var samples = new double[3];
+        for (int i = 0; i < samples.Length; i++)
+        {
+            var start = Stopwatch.GetTimestamp();
+            var view = Project(page);
+            samples[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            Assert.Equal(size, view.Nodes.Length);
+            Assert.Equal(size - 1, view.Relations.Length);
+            Assert.NotEmpty(view.PathData);
+        }
+        Array.Sort(samples);
+        Assert.True(samples[1] < 300, $"5,000-record projection median {samples[1]:F1} ms exceeded 300 ms");
     }
 
     [Fact]

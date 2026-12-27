@@ -2,9 +2,12 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using PathShape = Microsoft.UI.Xaml.Shapes.Path;
 using static Metiq.App.Gateway.DesktopContract.Method;
 
 namespace Metiq.App;
@@ -14,7 +17,18 @@ internal sealed partial class MemoryPage
     private readonly StackPanel graphRows = new() { Spacing = 8 };
     private readonly StackPanel graphEvidence = new() { Spacing = 8 };
     private readonly StackPanel graphSelection = new() { Spacing = 8 };
-    private readonly Canvas diagram = new();
+    private readonly Grid diagram = new() { Width = MemoryGraphView.Width, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly ItemsRepeater graphLabels = new();
+    private readonly PathShape graphPath = new() { IsHitTestVisible = false, StrokeThickness = 1.5 };
+    private readonly Line selectedLine = new() { IsHitTestVisible = false, StrokeThickness = 3, Visibility = Visibility.Collapsed };
+    private readonly Border selectedMarker = new() { Width = 154, Height = 50, BorderThickness = new Thickness(3), Visibility = Visibility.Collapsed };
+    private readonly TextBlock graphSummary = Text("");
+    private readonly InfoBar graphWarning = Message(Text("Graph is truncated. Narrow the filters or focus a record."), InfoBarSeverity.Warning);
+    private readonly Button graphMore = new() { Content = "More graph results", Visibility = Visibility.Collapsed };
+    private readonly ComboBox graphSource = new() { Header = "Source record", DisplayMemberPath = "Name" };
+    private readonly ComboBox graphTarget = new() { Header = "Target record", DisplayMemberPath = "Name" };
+    private Expander? graphLinkEditor;
+    private MemoryGraphView? graphView;
     private readonly ScrollViewer graphViewport = new()
     {
         ZoomMode = ZoomMode.Enabled, MinZoomFactor = 0.75f, MaxZoomFactor = 2.5f,
@@ -23,15 +37,13 @@ internal sealed partial class MemoryPage
     };
     private readonly TextBlock graphEmpty = Text("Choose filters, then select Show graph.");
     private readonly StackPanel legend = new() { Orientation = Orientation.Horizontal, Spacing = 12 };
-    private readonly Dictionary<MemoryGraph.Ref, Button> graphMarkers = [];
-    private readonly List<(MemoryGraph.Edge Edge, Line Line)> graphLines = [];
     private readonly ListView graphNodes = new() { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 220 };
     private readonly ListView graphRelations = new() { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 220 };
     private readonly ComboBox graphType = Filter("Link type", MemoryGraph.Types);
     private readonly ComboBox graphScope = Filter("Graph scope", MemoryBrowser.Scopes);
     private readonly TextBox graphTag = new() { Header = "Graph tag" };
     private MemoryGraph graph = new();
-    private Dictionary<string, object>? graphQuery;
+    private Dictionary<string, object>? graphQuery, requestedGraph;
     private MemoryGraph.Edge? evidenceEdge;
     private string? evidenceCursor;
     private long graphRevision;
@@ -62,8 +74,9 @@ internal sealed partial class MemoryPage
         Command("Reset zoom", Symbol.Zoom, () => Zoom(0));
         Command("Zoom in", Symbol.ZoomIn, () => Zoom(.25f));
         canvas.Children.Add(tools);
+        SetupGraphDiagram();
         graphViewport.Content = diagram;
-        graphViewport.SizeChanged += (_, e) => SizeGraph(e.NewSize.Width, e.NewSize.Height);
+        AutomationProperties.SetName(graphViewport, "Graph diagram");
         Grid.SetRow(graphViewport, 1); canvas.Children.Add(graphViewport);
         graphEmpty.VerticalAlignment = VerticalAlignment.Center;
         graphEmpty.HorizontalAlignment = HorizontalAlignment.Center;
@@ -73,29 +86,44 @@ internal sealed partial class MemoryPage
         Grid.SetRow(key, 2); canvas.Children.Add(key);
         var inspector = new StackPanel { Spacing = 10 };
         var filters = new StackPanel { Spacing = 6 };
+        AutomationProperties.SetName(graphType, "Link type");
+        AutomationProperties.SetName(graphScope, "Graph scope");
+        AutomationProperties.SetName(graphTag, "Graph tag");
+        AutomationProperties.SetLiveSetting(graphSummary, AutomationLiveSetting.Polite);
+        inspector.Children.Add(graphSummary);
         filters.Children.Add(graphType); filters.Children.Add(graphScope); filters.Children.Add(graphTag);
         inspector.Children.Add(new Expander { Header = "Graph filters", Content = filters });
         inspector.Children.Add(graphSelection); inspector.Children.Add(graphEvidence);
-        AutomationProperties.SetName(graphNodes, "Graph nodes");
-        AutomationProperties.SetName(graphRelations, "Graph relations");
+        SetupGraphList(graphNodes, "Graph nodes", item => (item as MemoryGraph.Node)?.Name);
+        SetupGraphList(graphRelations, "Graph relations", item => (item as MemoryGraphView.Relation)?.Name);
         graphNodes.SelectionChanged += (_, e) =>
         {
-            if (restoringGraphSelection || graphNodes.SelectedItem is not ListViewItem { Tag: MemoryGraph.Node node }) return;
+            if (restoringGraphSelection || graphNodes.SelectedItem is not MemoryGraph.Node node) return;
             if (busy) { RestoreGraphSelection(graphNodes, e); return; }
             SelectGraphNode(node);
         };
         graphRelations.SelectionChanged += async (_, e) =>
         {
-            if (restoringGraphSelection || graphRelations.SelectedItem is not ListViewItem { Tag: MemoryGraph.Edge edge }) return;
+            if (restoringGraphSelection || graphRelations.SelectedItem is not MemoryGraphView.Relation relation) return;
             if (busy) { RestoreGraphSelection(graphRelations, e); return; }
             graphNodes.SelectedItem = null;
             graphSelection.Children.Clear();
-            await Run(token => InspectEdge(edge, token));
+            await Run(token => InspectEdge(relation.Edge, token));
         };
         inspector.Children.Add(Heading("Nodes")); inspector.Children.Add(graphNodes);
         inspector.Children.Add(Heading("Relations")); inspector.Children.Add(graphRelations);
+        if (Allows(Method_memory_link_put)) AddLinkControls();
+        graphWarning.IsOpen = false;
+        graphMore.Click += async (_, _) =>
+        {
+            if (graph.Cursor is { } cursor && graphQuery is { } query)
+                await Run(token => ReadGraph(query, cursor, token));
+        };
+        graphRows.Children.Add(graphWarning);
+        graphRows.Children.Add(graphMore);
         inspector.Children.Add(graphRows);
-        views.Items.Add(new PivotItem { Header = "Graph", Content = TwoPane(canvas, Scroll(inspector), 2) });
+        var scroll = Scroll(inspector, "Graph inspector");
+        views.Items.Add(new PivotItem { Header = "Graph", Content = TwoPane(canvas, scroll, 2) });
         ClearGraph();
     }
 
@@ -112,7 +140,12 @@ internal sealed partial class MemoryPage
         if (root is not null) query["root"] = root.Parameters;
         foreach (var (key, value) in new[] { ("scopes", FilterValue(graphScope)), ("tags", graphTag.Text.Trim()), ("linkTypes", FilterValue(graphType)) })
             if (value.Length != 0) query[key] = new[] { value };
-        return Run(token => ReadGraph(query, null, token));
+        // Keep the latest filter when the recently opened Records pane is
+        // still loading. Don't silently discard a Show graph action.
+        requestedGraph = query;
+        graphRevision++;
+        RefreshGraph();
+        return Task.CompletedTask;
     }
 
     private void ClearEvidence()
@@ -123,9 +156,16 @@ internal sealed partial class MemoryPage
 
     private void ClearGraph()
     {
-        graph = new(); graphRows.Children.Clear(); ClearEvidence();
-        graphSelection.Children.Clear(); graphNodes.Items.Clear(); graphRelations.Items.Clear();
-        diagram.Children.Clear(); graphMarkers.Clear(); graphLines.Clear(); legend.Children.Clear();
+        graph = new(); graphView = null; ClearEvidence();
+        graphSelection.Children.Clear();
+        graphNodes.ItemsSource = graphRelations.ItemsSource = graphLabels.ItemsSource = null;
+        graphSource.ItemsSource = graphTarget.ItemsSource = null;
+        graphPath.Data = null; diagram.MinHeight = 0; legend.Children.Clear();
+        graphWarning.IsOpen = false;
+        graphMore.Visibility = Visibility.Collapsed;
+        if (graphLinkEditor is not null) graphLinkEditor.Visibility = Visibility.Collapsed;
+        ShowGraphSelection();
+        graphSummary.Text = "";
         graphEmpty.Text = "Choose filters, then select Show graph.";
         graphEmpty.Visibility = Visibility.Visible;
     }
@@ -141,54 +181,122 @@ internal sealed partial class MemoryPage
 
     private void RefreshGraph()
     {
-        if (busy || !graphPending || graphQuery is not { } query || viewing is null || !current()) return;
+        if (busy || viewing is null || !current()) return;
+        var query = requestedGraph ?? (graphPending ? graphQuery : null);
+        if (query is null) return;
         graphPending = false;
+        requestedGraph = null;
         _ = Run(token => ReadGraph(query, null, token));
     }
 
     private async Task ReadGraph(Dictionary<string, object> query, string? cursor, CancellationToken token)
     {
         graphQuery = query;
-        if (cursor is null) ClearGraph();
+        if (cursor is null)
+        {
+            ClearEvidence(); graphSelection.Children.Clear();
+            graphMore.Visibility = Visibility.Collapsed;
+            graphSummary.Text = "Loading graph…";
+        }
         var revision = graphRevision;
+        var previous = cursor is null ? new MemoryGraph() : graph;
         Dictionary<string, object> request = new(query);
         if (cursor is not null) request["cursor"] = cursor;
-        JsonElement reply;
-        try { reply = await Call(Method_memory_graph_get, request, token); }
-        catch (GatewayException e) when (cursor is not null && MemoryBrowser.Stale(e))
+        try
+        {
+            var reply = await Call(Method_memory_graph_get, request, token);
+            if (revision != graphRevision || !current()) return;
+            var (updated, view) = await Task.Run(() =>
+            {
+                var next = previous.WithPage(reply);
+                return (next, new MemoryGraphView(next, token));
+            }, token);
+            token.ThrowIfCancellationRequested();
+            if (revision != graphRevision || !current()) return;
+            graph = updated;
+            RenderGraph(view, cursor is not null);
+        }
+        catch (GatewayException e) when (cursor is not null && revision == graphRevision && current() && MemoryBrowser.Stale(e))
         {
             await ReadGraph(query, null, token);
-            return;
         }
-        if (revision != graphRevision) return;
-        graph.Append(reply);
-        RenderGraph();
+        catch (GatewayException)
+        {
+            if (revision == graphRevision && cursor is null && current()) ClearGraph();
+            throw;
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            if (revision == graphRevision && current()) ClearGraph();
+            throw new GatewayException("protocol");
+        }
     }
 
-    private static Line LinkLine(string type, Brush brush)
+    private static void SetupGraphList(ListView list, string name, Func<object, string?> label)
     {
-        double[][] patterns = [[], [7, 4], [2, 3], [10, 3, 2, 3], [4, 3], [13, 5], [1, 4], [8, 2, 2, 2], [5, 2, 1, 2]];
+        AutomationProperties.SetName(list, name);
+        list.ItemTemplate = (DataTemplate)XamlReader.Load("""
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <TextBlock Text="{Binding Name}" TextWrapping="Wrap" />
+            </DataTemplate>
+            """);
+        list.ContainerContentChanging += (_, e) => AutomationProperties.SetName(e.ItemContainer,
+            e.InRecycleQueue || e.Item is null ? "" : label(e.Item) ?? "");
+    }
+
+    private void SetupGraphDiagram()
+    {
+        var brush = Text("").Foreground;
+        graphPath.Stroke = selectedLine.Stroke = selectedMarker.BorderBrush = brush;
+        graphLabels.Layout = new UniformGridLayout
+        {
+            MinItemWidth = MemoryGraphView.CellWidth, MinItemHeight = MemoryGraphView.CellHeight,
+            MaximumRowsOrColumns = MemoryGraphView.Columns, Orientation = Orientation.Horizontal
+        };
+        graphLabels.IsHitTestVisible = false;
+        graphLabels.ItemTemplate = (DataTemplate)XamlReader.Load("""
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <Grid>
+                    <Border Width="148" Height="44" BorderThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+                            BorderBrush="{ThemeResource TextFillColorPrimaryBrush}" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+                        <TextBlock Text="{Binding Name}" Margin="6,0" VerticalAlignment="Center" TextWrapping="Wrap"
+                                   MaxLines="2" TextTrimming="CharacterEllipsis" />
+                    </Border>
+                </Grid>
+            </DataTemplate>
+            """);
+        // The labels are presentation only. Keyboard and Narrator use the named,
+        // virtualized node and relation lists, rather than hundreds of canvas peers.
+        AutomationProperties.SetAccessibilityView(graphLabels, AccessibilityView.Raw);
+        diagram.Children.Add(graphPath);
+        diagram.Children.Add(selectedLine);
+        diagram.Children.Add(graphLabels);
+        var highlight = new Canvas { IsHitTestVisible = false };
+        highlight.Children.Add(selectedMarker);
+        diagram.Children.Add(highlight);
+        diagram.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        diagram.Tapped += (_, e) =>
+        {
+            if (busy || graphView is not { } view) return;
+            var point = e.GetPosition(diagram);
+            if (point.X < 0 || point.X >= MemoryGraphView.Width || point.Y < 0) return;
+            int column = (int)(point.X / MemoryGraphView.CellWidth), row = (int)(point.Y / MemoryGraphView.CellHeight);
+            int index = row * MemoryGraphView.Columns + column;
+            if (index >= view.Nodes.Length) return;
+            var center = MemoryGraphView.Center(index);
+            if (Math.Abs(point.X - center.X) <= 74 && Math.Abs(point.Y - center.Y) <= 22)
+            {
+                graphNodes.SelectedItem = view.Nodes[index];
+                graphNodes.ScrollIntoView(view.Nodes[index]);
+            }
+        };
+    }
+
+    private static DoubleCollection LinkDashes(string type)
+    {
         var dash = new DoubleCollection();
-        foreach (var length in patterns[Math.Max(0, Array.IndexOf(MemoryGraph.Types, type))]) dash.Add(length);
-        return new Line { Stroke = brush, StrokeThickness = 1.5, StrokeDashArray = dash, IsHitTestVisible = false };
-    }
-
-    private void SizeGraph(double width, double height)
-    {
-        const int columns = 3;
-        diagram.Width = Math.Max(510, width);
-        diagram.Height = Math.Max(height, ((graphMarkers.Count + columns - 1) / columns) * 94);
-        var points = graphMarkers.Keys.Select((key, i) => (key, X: diagram.Width * (i % columns + .5) / columns, Y: 47 + i / columns * 94))
-            .ToDictionary(point => point.key);
-        foreach (var (edge, line) in graphLines)
-        {
-            var a = points[edge.Source]; var b = points[edge.Target];
-            line.X1 = a.X; line.Y1 = a.Y; line.X2 = b.X; line.Y2 = b.Y;
-        }
-        foreach (var (key, marker) in graphMarkers)
-        {
-            Canvas.SetLeft(marker, points[key].X - 74); Canvas.SetTop(marker, points[key].Y - 22);
-        }
+        foreach (var length in MemoryGraphView.Pattern(type)) dash.Add(length);
+        return dash;
     }
 
     private void SelectGraphNode(MemoryGraph.Node node)
@@ -204,75 +312,81 @@ internal sealed partial class MemoryPage
 
     private void ShowGraphSelection(MemoryGraph.Ref? selected = null)
     {
-        foreach (var (key, marker) in graphMarkers) marker.BorderThickness = new Thickness(key == selected ? 3 : 1);
-        foreach (var (edge, line) in graphLines) line.StrokeThickness = evidenceEdge?.Id == edge.Id ? 3 : 1.5;
+        selectedMarker.Visibility = selectedLine.Visibility = Visibility.Collapsed;
+        if (graphView is not { } view) return;
+        if (selected is not null && Array.FindIndex(view.Nodes, node => node.Key == selected) is var index && index >= 0)
+        {
+            var center = MemoryGraphView.Center(index);
+            Canvas.SetLeft(selectedMarker, center.X - 77);
+            Canvas.SetTop(selectedMarker, center.Y - 25);
+            selectedMarker.Visibility = Visibility.Visible;
+        }
+        if (evidenceEdge is not { } edge || !graph.Nodes.ContainsKey(edge.Source) || !graph.Nodes.ContainsKey(edge.Target)) return;
+        var segment = view.Locate(edge);
+        selectedLine.X1 = segment.Start.X; selectedLine.Y1 = segment.Start.Y;
+        selectedLine.X2 = segment.End.X; selectedLine.Y2 = segment.End.Y;
+        selectedLine.StrokeDashArray = LinkDashes(edge.Type);
+        selectedLine.Visibility = Visibility.Visible;
     }
 
-    private void RenderGraph()
+    private void RenderGraph(MemoryGraphView view, bool append)
     {
-        var selected = (graphNodes.SelectedItem as ListViewItem)?.Tag as MemoryGraph.Node;
-        graphRows.Children.Clear(); graphNodes.Items.Clear(); graphRelations.Items.Clear();
-        diagram.Children.Clear(); graphMarkers.Clear(); graphLines.Clear(); legend.Children.Clear();
+        var prior = graphView;
+        var selected = append ? (graphNodes.SelectedItem as MemoryGraph.Node)?.Key : null;
+        var relation = append ? (graphRelations.SelectedItem as MemoryGraphView.Relation)?.Edge.Id : null;
+        graphView = view;
+        restoringGraphSelection = true;
+        try
+        {
+            if (prior is null || !prior.Nodes.SequenceEqual(view.Nodes))
+                graphNodes.ItemsSource = graphLabels.ItemsSource = view.Nodes;
+            if (prior is null || !prior.Relations.SequenceEqual(view.Relations))
+                graphRelations.ItemsSource = view.Relations;
+            graphNodes.SelectedItem = selected is null ? null : view.Nodes.FirstOrDefault(node => node.Key == selected);
+            graphRelations.SelectedItem = relation is null ? null : view.Relations.FirstOrDefault(row => row.Edge.Id == relation);
+        }
+        finally { restoringGraphSelection = false; }
         graphEmpty.Text = "No records in this graph.";
-        graphEmpty.Visibility = graph.Nodes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        var foreground = Text("").Foreground;
-        foreach (var edge in graph.VisibleEdges)
+        graphEmpty.Visibility = view.Nodes.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        // Only invariant coordinates are serialized by MemoryGraphView. The Path
+        // element already in the diagram is kept; only its combined geometry changes.
+        if (prior is null || !StringComparer.Ordinal.Equals(prior.PathData, view.PathData))
+            graphPath.Data = view.PathData.Length == 0 ? null : ((PathShape)XamlReader.Load(
+                $"<Path xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" Data=\"{view.PathData}\" />")).Data;
+        diagram.MinHeight = view.Height;
+        if (prior is null || !prior.LinkTypes.SequenceEqual(view.LinkTypes))
         {
-            var line = LinkLine(edge.Type, foreground);
-            diagram.Children.Add(line); graphLines.Add((edge, line));
-            var title = $"{graph.Nodes[edge.Source].Name} → {edge.Type} → {graph.Nodes[edge.Target].Name}";
-            var row = new ListViewItem { Content = Text(title), Tag = edge };
-            AutomationProperties.SetName(row, title);
-            graphRelations.Items.Add(row);
-        }
-        foreach (var type in graphLines.Select(x => x.Edge.Type).Distinct().Order())
-        {
-            var sample = LinkLine(type, foreground);
-            sample.Width = 32; sample.Height = 14; sample.X2 = 32; sample.Y1 = sample.Y2 = 7;
-            var entry = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-            entry.Children.Add(sample); entry.Children.Add(Text(type)); legend.Children.Add(entry);
-        }
-        foreach (var node in graph.Nodes.Values)
-        {
-            var row = new ListViewItem { Content = Text(node.Name), Tag = node };
-            AutomationProperties.SetName(row, node.Name);
-            graphNodes.Items.Add(row);
-            var title = Text(node.Name); title.MaxLines = 2; title.TextTrimming = TextTrimming.CharacterEllipsis;
-            var marker = new Button
+            legend.Children.Clear();
+            foreach (var type in view.LinkTypes)
             {
-                Width = 148, Height = 44, Content = title, BorderBrush = foreground,
-                Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorBaseBrush"]
-            };
-            AutomationProperties.SetName(marker, $"Select node {node.Name}");
-            marker.Click += (_, _) => graphNodes.SelectedItem = row;
-            diagram.Children.Add(marker); graphMarkers.Add(node.Key, marker);
-            if (selected?.Key == node.Key)
-            {
-                restoringGraphSelection = true;
-                graphNodes.SelectedItem = row;
-                restoringGraphSelection = false;
+                var sample = new Line { Stroke = graphPath.Stroke, StrokeThickness = 1.5, StrokeDashArray = LinkDashes(type),
+                    Width = 32, Height = 14, X2 = 32, Y1 = 7, Y2 = 7, IsHitTestVisible = false };
+                var entry = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                entry.Children.Add(sample); entry.Children.Add(Text(type)); legend.Children.Add(entry);
             }
         }
-        ShowGraphSelection(selected?.Key);
-        SizeGraph(graphViewport.ActualWidth, graphViewport.ActualHeight);
-        if (Allows(Method_memory_link_put)) AddLinkControls(graph.Nodes.Values.Where(n => n.Record is not null).ToArray());
-        if (graph.Truncated) graphRows.Children.Add(Message(Text("Graph is truncated. Narrow the filters or focus a record."), InfoBarSeverity.Warning));
-        if (graph.Cursor is { } cursor && graphQuery is { } query)
-            graphRows.Children.Add(Action("More graph results", () => Run(token => ReadGraph(query, cursor, token))));
+        ShowGraphSelection(selected);
+        if (graphLinkEditor is not null)
+        {
+            if (prior is null || !prior.Records.SequenceEqual(view.Records))
+                graphSource.ItemsSource = graphTarget.ItemsSource = view.Records;
+            graphLinkEditor.Visibility = view.Records.Length >= 2 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        graphWarning.IsOpen = graph.Truncated;
+        graphMore.Visibility = graph.Cursor is null ? Visibility.Collapsed : Visibility.Visible;
+        graphSummary.Text = $"Graph: {view.Nodes.Length} nodes, {view.Relations.Length} relations.";
     }
 
-    private void AddLinkControls(MemoryGraph.Node[] records)
+    private void AddLinkControls()
     {
-        if (records.Length < 2) return;
-        var src = new ComboBox { Header = "Source record", ItemsSource = records, DisplayMemberPath = "Name" };
-        var dst = new ComboBox { Header = "Target record", ItemsSource = records, DisplayMemberPath = "Name" };
         var kind = new ComboBox { Header = "New link type", ItemsSource = MemoryGraph.WritableTypes, SelectedIndex = 0 };
         var fields = new StackPanel { Spacing = 12 };
-        fields.Children.Add(src); fields.Children.Add(dst); fields.Children.Add(kind);
-        graphRows.Children.Add(new Expander { Header = "Add a link", Content = fields });
+        fields.Children.Add(graphSource); fields.Children.Add(graphTarget); fields.Children.Add(kind);
+        graphLinkEditor = new Expander { Header = "Add a link", Content = fields, Visibility = Visibility.Collapsed };
+        graphRows.Children.Add(graphLinkEditor);
         fields.Children.Add(Action("Add link", () => Run(token =>
         {
-            if (src.SelectedItem is not MemoryGraph.Node a || dst.SelectedItem is not MemoryGraph.Node b || a.Key == b.Key ||
+            if (graphSource.SelectedItem is not MemoryGraph.Node a || graphTarget.SelectedItem is not MemoryGraph.Node b || a.Key == b.Key ||
                 kind.SelectedItem is not string type)
             {
                 notice.Text = "Select two different records and a link type.";

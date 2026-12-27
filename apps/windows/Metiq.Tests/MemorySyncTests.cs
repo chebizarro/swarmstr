@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Threading.Channels;
 using Xunit;
 
 namespace Metiq.Tests;
@@ -7,6 +8,31 @@ public sealed class MemorySyncTests
 {
     private static JsonElement Frame(object value) => JsonSerializer.SerializeToElement(value);
     private static void UnexpectedApproval(Uri _) => throw new InvalidOperationException();
+
+    [Fact]
+    public void PairingIsAvailableBeforeReplicationStatusButRequiresItsGrantAndEvent()
+    {
+        var unconfigured = new SyncPeer(status: false, pairing: true, pairingEvent: true);
+        Assert.True(MemorySyncCeremony.SurfaceAvailable(unconfigured));
+        Assert.True(MemorySyncCeremony.CanOfferKey(unconfigured, local: false));
+        var configured = new SyncPeer(status: true, pairing: true, pairingEvent: true);
+        Assert.False(MemorySyncCeremony.CanOfferKey(configured, local: false));
+        Assert.True(MemorySyncCeremony.CanOfferKey(configured, local: true));
+        Assert.False(MemorySyncCeremony.SurfaceAvailable(new SyncPeer(false, true, false)));
+        Assert.False(MemorySyncCeremony.CanOfferKey(new SyncPeer(true, false, true), local: true));
+    }
+
+    private sealed class SyncPeer(bool status, bool pairing, bool pairingEvent) : IOperatorConnection
+    {
+        public bool Allows(string method) => method == "memory.sync.status" ? status : pairing;
+        public bool SupportsEvent(string name) => pairingEvent && name == MemorySyncCeremony.EventName;
+        public ManagementGrant ManagementGrant => throw new NotSupportedException();
+        public ChannelReader<GatewayEvent> Events => throw new NotSupportedException();
+        public Task<string> Completion => throw new NotSupportedException();
+        public Task<JsonElement> CallAsync(string method, object? arguments, CancellationToken token) => throw new NotSupportedException();
+        public Task SubscribeAsync(string[] events, CancellationToken token) => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 
     [Fact]
     public void MemoryPairingShowsCodeBeforeTransfer()

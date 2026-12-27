@@ -29,6 +29,17 @@ internal sealed class MemoryGraph
     internal string? Cursor { get; private set; }
     internal bool Truncated { get; private set; }
 
+    // Published instances are never changed by the page view. A cursor update
+    // copies the admitted state before merging the next page off the UI thread.
+    internal MemoryGraph WithPage(JsonElement page)
+    {
+        var next = new MemoryGraph { Truncated = Truncated };
+        foreach (var (key, node) in nodes) next.nodes.Add(key, node);
+        foreach (var (key, edge) in edges) next.edges.Add(key, edge);
+        next.Append(page);
+        return next;
+    }
+
     internal void Append(JsonElement page)
     {
         foreach (var row in MemoryBrowser.Rows(page, "nodes"))

@@ -137,27 +137,8 @@ internal sealed class MemorySyncPage : IDisposable
         if (!Current) return;
         try
         {
-            var data = await Call("status");
-            if (!Current) return;
-            local = data.String("keyHolder") == "local";
-            var enabled = data.TryGetProperty("enabled", out var on) && on.ValueKind == JsonValueKind.True;
-            var derive = data.TryGetProperty("canDerive", out var has) && has.ValueKind == JsonValueKind.True;
-            var lines = new List<string> { "Key holder: " + (data.String("keyHolder") ?? "unknown") };
-            if (!enabled || !derive) lines.Add(data.String("reason") ?? (enabled ? "This device is read-only." : "Memory sync is off."));
-            if (data.TryGetProperty("incomplete", out var incomplete) && incomplete.ValueKind == JsonValueKind.True)
-                lines.Add("Sync history is incomplete.");
-            foreach (var key in new[] { "held", "staged", "sealed", "unpublished", "unverified", "signer" })
-                if (data.TryGetProperty(key, out var count)) lines.Add(key + ": " + count);
-            var relayLines = new List<string>();
-            foreach (var relay in Rows(data, "relays"))
-            {
-                bool Flag(string key) => relay.TryGetProperty(key, out var flag) && flag.ValueKind == JsonValueKind.True;
-                relayLines.Add(string.Join(" · ", new[] { relay.String("url"), Flag("connected") ? "Connected" : "Offline",
-                    Flag("authenticated") ? "Authenticated" : "Not authenticated", Flag("negentropy") ? "Reconciliation available" : null,
-                    Flag("degraded") ? "Degraded" : null, Flag("incomplete") ? "Incomplete" : null, relay.String("reason") }.OfType<string>()));
-            }
-            status.Text = string.Join("\n", lines);
-            relayStatus.Text = string.Join("\n", relayLines);
+            if (Allows("status")) await RefreshStatus();
+            else { local = false; relayStatus.Text = ""; status.Text = "Replication status is unavailable."; }
         }
         catch (Exception) { if (Current) { local = false; relayStatus.Text = ""; status.Text = "Could not load memory sync status."; } }
         if (!Current) return;
@@ -174,13 +155,38 @@ internal sealed class MemorySyncPage : IDisposable
         catch (Exception) { if (Current) devices.Text = "Could not load key copies."; }
     }
 
+    private async Task RefreshStatus()
+    {
+        var data = await Call("status");
+        if (!Current) return;
+        local = data.String("keyHolder") == "local";
+        var enabled = data.TryGetProperty("enabled", out var on) && on.ValueKind == JsonValueKind.True;
+        var derive = data.TryGetProperty("canDerive", out var has) && has.ValueKind == JsonValueKind.True;
+        var lines = new List<string> { "Key holder: " + (data.String("keyHolder") ?? "unknown") };
+        if (!enabled || !derive) lines.Add(data.String("reason") ?? (enabled ? "This device is read-only." : "Memory sync is off."));
+        if (data.TryGetProperty("incomplete", out var incomplete) && incomplete.ValueKind == JsonValueKind.True)
+            lines.Add("Sync history is incomplete.");
+        foreach (var key in new[] { "held", "staged", "sealed", "unpublished", "unverified", "signer" })
+            if (data.TryGetProperty(key, out var count)) lines.Add(key + ": " + count);
+        var relayLines = new List<string>();
+        foreach (var relay in Rows(data, "relays"))
+        {
+            bool Flag(string key) => relay.TryGetProperty(key, out var flag) && flag.ValueKind == JsonValueKind.True;
+            relayLines.Add(string.Join(" · ", new[] { relay.String("url"), Flag("connected") ? "Connected" : "Offline",
+                Flag("authenticated") ? "Authenticated" : "Not authenticated", Flag("negentropy") ? "Reconciliation available" : null,
+                Flag("degraded") ? "Degraded" : null, Flag("incomplete") ? "Incomplete" : null, relay.String("reason") }.OfType<string>()));
+        }
+        status.Text = string.Join("\n", lines);
+        relayStatus.Text = string.Join("\n", relayLines);
+    }
+
     private async Task Start(string method, string? scheme = null, PasswordBox? input = null)
     {
         if (!Current || !Pairing || removing || !Allows(method)) return;
         var value = input?.Password.Trim();
         if (scheme is not null && !(value?.StartsWith(scheme, StringComparison.Ordinal) ?? false))
         { notice.Text = "Enter a " + scheme + " invitation."; return; }
-        if (method == "pair.start" && !local || !ceremony.Begin(method == "connect.start" ? "connect" : "pair")) return;
+        if (method == "pair.start" && !MemorySyncCeremony.CanOfferKey(connection, local) || !ceremony.Begin(method == "connect.start" ? "connect" : "pair")) return;
         object? parameters = method == "pair.accept" ? new { uri = value } : input is null ? null : new { signerUri = value };
         if (input is not null) input.Password = "";
         notice.Text = ""; Render();
@@ -240,7 +246,7 @@ internal sealed class MemorySyncPage : IDisposable
         signer.IsHitTestVisible = copy.IsHitTestVisible = !ceremony.Active && !removing;
         foreach (var panel in new[] { signer, copy })
             foreach (var child in panel.Children.OfType<Control>()) child.IsEnabled = !ceremony.Active && !removing;
-        startCopy.Visibility = Visible(local);
+        startCopy.Visibility = Visible(MemorySyncCeremony.CanOfferKey(connection, local));
         remove.IsEnabled = !ceremony.Active && !removing;
         progress.Text = ceremony.Message;
         stage.Text = ceremony.Active ? (ceremony.Code is null ? "Pairing progress" : compared ? "Enter passphrase" : "Compare codes") : "Pairing result";
