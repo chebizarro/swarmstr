@@ -213,12 +213,39 @@ func (g *JSONGraph) MemoryEditorHead(ctx context.Context, lineage string) (Memor
 	if s == nil {
 		return MemoryRecord{}, false, os.ErrClosed
 	}
+	return s.memoryEditorHead(ctx, graphEditorTime(ctx), lineage)
+}
+
+func (s *jsonGraphSnapshot) memoryEditorHead(ctx context.Context, now time.Time, lineage string) (MemoryRecord, bool, error) {
 	r, ok := s.readRecord(s.Lineages[lineage].HeadRecordID)
-	if !ok || !s.recordReadable(r) || !s.activeRecord(r, graphEditorTime(ctx)) {
+	if !ok || !s.recordReadable(r) || !s.activeRecord(r, now) {
 		return MemoryRecord{}, false, ctx.Err()
 	}
 	return copyJSONGraphRecord(r)
 }
+
+func (g *JSONGraph) memoryEditorHeadBatch(ctx context.Context, lineages []string) ([]MemoryRecord, error) {
+	s := g.graphEditorSnapshot(ctx)
+	if s == nil {
+		return nil, os.ErrClosed
+	}
+	now := graphEditorTime(ctx)
+	rows := make([]MemoryRecord, 0, len(lineages))
+	for _, id := range lineages {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		r, ok, err := s.memoryEditorHead(ctx, now, id)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			rows = append(rows, r)
+		}
+	}
+	return rows, ctx.Err()
+}
+
 func (g *JSONGraph) MemoryEditorPage(ctx context.Context, filter GraphRecordFilter) ([]MemoryRecord, error) {
 	s := g.graphEditorSnapshot(ctx)
 	if s == nil {

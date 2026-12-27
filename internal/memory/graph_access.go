@@ -272,13 +272,19 @@ func readAdmittedMemory(ctx context.Context, access MemoryAccess, id string, get
 	// The last external callback can itself overlap a concurrent retirement
 	// or forget. Close that window with a storage check, not another callback.
 	fresh, found, err := reload(r)
-	if err != nil || !found || !recordLifecycleAllows(fresh, time.Now(), access.binding.History) ||
-		fresh.Text != r.Text || fresh.AgentID != r.AgentID || fresh.Scope != r.Scope || fresh.PartitionKey != r.PartitionKey || fresh.Source != r.Source ||
-		fresh.OriginClass != r.OriginClass || fresh.SessionKind != r.SessionKind || fresh.Taint != r.Taint || fresh.RecalledContent != r.RecalledContent ||
-		!slices.Equal(fresh.Keywords, r.Keywords) {
+	if err != nil || !found || !recordLifecycleAllows(fresh, time.Now(), access.binding.History) || !sameMemoryAdmission(fresh, r) {
 		return MemoryRecord{}, false, err
 	}
 	return fresh, true, ctx.Err()
+}
+
+// sameMemoryAdmission compares the body and admission inputs after the last
+// external authorization callback. The caller separately checks lifecycle.
+func sameMemoryAdmission(fresh, r MemoryRecord) bool {
+	return fresh.ID == r.ID && fresh.Text == r.Text && fresh.AgentID == r.AgentID && fresh.Scope == r.Scope &&
+		fresh.PartitionKey == r.PartitionKey && fresh.Source == r.Source && fresh.OriginClass == r.OriginClass &&
+		fresh.SessionKind == r.SessionKind && fresh.Taint == r.Taint && fresh.RecalledContent == r.RecalledContent &&
+		slices.Equal(fresh.Keywords, r.Keywords)
 }
 
 // AdmitMemoryHits preserves ranking order but uses the authority's body and
@@ -315,6 +321,55 @@ func readAdmittedHead(ctx context.Context, store Store, editor MemoryEditorStore
 	return readAdmittedMemory(ctx, access, r.ID, func(context.Context, string) (MemoryRecord, bool, error) {
 		return r, true, nil
 	}, editor, func(r MemoryRecord) bool { return MemoryEditorBlocked(store, r) })
+}
+
+// ReadAdmittedHeads resolves current heads in bounded batches. Each admission
+// pass closes the storage read before calling external authorization, and the
+// final reload checks for changes made during those callbacks. Missing and
+// hidden lineages are both absent from the result.
+func ReadAdmittedHeads(ctx context.Context, store Store, access MemoryAccess, lineages []string) (map[string]MemoryRecord, error) {
+	reader, ok := MemoryEditorAuthority(store).(memoryEditorBatchReader)
+	if !ok {
+		return nil, &GraphUnavailableError{Operation: "ReadAdmittedHeads"}
+	}
+	access = access.ForHistory(false)
+	out := make(map[string]MemoryRecord, len(lineages))
+	for batch := range slices.Chunk(lineages, memoryEditorBatch) {
+		ids := batch
+		var admitted map[string]MemoryRecord
+		for pass := range 3 {
+			if len(ids) == 0 {
+				break
+			}
+			rows, err := reader.memoryEditorHeadBatch(ctx, ids)
+			if err != nil {
+				return nil, err
+			}
+			byID := make(map[string]MemoryRecord, len(rows))
+			for _, row := range rows {
+				byID[row.LineageID] = row
+			}
+			if pass < 2 {
+				next := make([]string, 0, len(rows))
+				for _, id := range ids {
+					r, ok := byID[id]
+					if !ok || (pass == 1 && r.ID != admitted[id].ID) || MemoryEditorBlocked(store, r) || !access.Allows(ctx, r) {
+						delete(byID, id)
+						continue
+					}
+					next = append(next, id)
+				}
+				ids, admitted = next, byID
+				continue
+			}
+			for _, r := range rows {
+				if sameMemoryAdmission(r, admitted[r.LineageID]) && recordLifecycleAllows(r, time.Now(), false) && !MemoryEditorBlocked(store, r) {
+					out[r.LineageID] = r
+				}
+			}
+		}
+	}
+	return out, ctx.Err()
 }
 
 // ListAdmittedRecords reads bounded storage pages. A continuation is emitted

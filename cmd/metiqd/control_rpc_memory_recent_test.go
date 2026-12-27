@@ -17,7 +17,7 @@ import (
 	"metiq/internal/store/state"
 )
 
-func seedEditorRecord(t *testing.T, b *memory.HybridIndex, owner, agent, id string, updated time.Time, expires *time.Time) {
+func seedEditorRecord(t *testing.T, b memory.MemoryRecordStore, owner, agent, id string, updated time.Time, expires *time.Time) {
 	t.Helper()
 	r := memory.MemoryRecord{ID: id, Scope: "agent", Text: "first line\nsecond line", CreatedAt: updated, UpdatedAt: updated, ValidUntil: expires}
 	key, err := (memory.PartitionBinding{OwnerPubKey: owner, AgentID: agent}).Key(r.Scope)
@@ -228,11 +228,14 @@ func TestMemoryRecentRechecksOutgoingGrant(t *testing.T) {
 
 func TestMemoryRecentTruncatesVisibleLineages(t *testing.T) {
 	h, b, admin := memoryEditorFixture(t, "sqlite")
+	// Recent reads only the authority. Seed it directly to avoid rebuilding
+	// the entire legacy search index on every fixture insert.
+	authority := memory.MemoryEditorAuthority(b).(*memory.SQLiteBackend)
 	cache := newMemoryRecentCache(time.Now)
 	ctx := gatewayws.ContextWithConnectionID(context.WithValue(t.Context(), memoryRecentCacheKey{}, cache), "large")
 	start := time.Now().Add(-time.Hour).Truncate(time.Second)
 	for i := 0; i <= memoryRecentEntries; i++ {
-		seedEditorRecord(t, b, admin.PubKey, "main", fmt.Sprintf("record-%04d", i), start.Add(time.Duration(i)*time.Second), nil)
+		seedEditorRecord(t, authority, admin.PubKey, "main", fmt.Sprintf("record-%04d", i), start.Add(time.Duration(i)*time.Second), nil)
 	}
 	out, err := memoryEditorCall(ctx, h, admin, methods.MethodMemoryList, `{"agentId":"main","order":"recent","limit":2}`)
 	if err != nil {
@@ -246,7 +249,7 @@ func TestMemoryRecentTruncatesVisibleLineages(t *testing.T) {
 	if len(snapshots) != 1 || len(snapshots[0].entries) != 2000 || slices.ContainsFunc(snapshots[0].entries, func(e memoryRecentEntry) bool { return e.version == "record-0000" }) {
 		t.Fatalf("snapshot did not keep exactly the newest 2000 visible lineages")
 	}
-	seedEditorRecord(t, b, admin.PubKey, "main", "new-visible-tail", start.Add(-time.Minute), nil)
+	seedEditorRecord(t, authority, admin.PubKey, "main", "new-visible-tail", start.Add(-time.Minute), nil)
 	next := fmt.Sprintf(`{"agentId":"main","order":"recent","cursor":%q}`, page.NextCursor)
 	if _, err := memoryEditorCall(ctx, h, admin, methods.MethodMemoryList, next); !errors.Is(err, errMemoryCursorStale) {
 		t.Fatalf("visible mutation past the paging cap should refuse cursor, got %v", err)

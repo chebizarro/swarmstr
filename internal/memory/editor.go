@@ -17,6 +17,12 @@ type MemoryEditorStore interface {
 	MemoryEditorHead(context.Context, string) (MemoryRecord, bool, error)
 }
 
+const memoryEditorBatch = 128
+
+type memoryEditorBatchReader interface {
+	memoryEditorHeadBatch(context.Context, []string) ([]MemoryRecord, error)
+}
+
 func MemoryEditorAuthority(store Store) MemoryEditorStore {
 	if _, ready := MemoryAuthorityReadiness(store); !ready {
 		return nil
@@ -153,6 +159,11 @@ func (b *SQLiteBackend) MemoryEditorHead(ctx context.Context, lineage string) (M
 	return records[0], true, nil
 }
 
+func (b *SQLiteBackend) memoryEditorHeadBatch(ctx context.Context, lineages []string) ([]MemoryRecord, error) {
+	ids, _ := json.Marshal(lineages) // A slice of strings always marshals.
+	return b.memoryEditorHeads(ctx, ` AND l.id IN (SELECT value FROM json_each(?2))`, string(ids))
+}
+
 func (b *SQLiteBackend) memoryEditorHeads(ctx context.Context, suffix string, selectors ...any) ([]MemoryRecord, error) {
 	return b.queryMemoryEditorHeads(ctx, b.graphEditorDB(ctx), graphEditorTime(ctx), suffix, selectors...)
 }
@@ -204,8 +215,7 @@ func VisitRecentMemoryHeads(ctx context.Context, store Store, filter GraphRecord
 	default:
 		return unavailable
 	}
-	const batch = 128
-	filter.Limit, filter.recent = batch, true
+	filter.Limit, filter.recent = memoryEditorBatch, true
 	for {
 		rows, err := page(filter)
 		if err != nil {
@@ -220,7 +230,7 @@ func VisitRecentMemoryHeads(ctx context.Context, store Store, filter GraphRecord
 				return ctx.Err()
 			}
 		}
-		if len(rows) < batch {
+		if len(rows) < memoryEditorBatch {
 			return ctx.Err()
 		}
 	}
