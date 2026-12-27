@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -455,5 +456,50 @@ healthCheck:
 	}
 	if comment.Content != "Verified result" || !strings.HasPrefix(board.TagValue(comment, "skill-revision"), "sha256:") || board.TagValue(closed, "t") != "commit:"+commit {
 		t.Fatal("wrong result or merge evidence")
+	}
+}
+
+func TestBoardCloseRevocationWaitsForAuthorityStatus(t *testing.T) {
+	owner, relay := boardTestKey(), boardTestKey()
+	ref := "30900:" + boardPK(owner).Hex() + ":race"
+	b := &boardIntake{
+		BoardIntakeOptions: BoardIntakeOptions{GrantAuthor: boardPK(relay)},
+		changed:            make(chan struct{}), events: map[nostr.ID]nostr.Event{},
+		grants: map[string]nostr.Event{}, pendingClose: map[string]bool{},
+	}
+	now := nostr.Now()
+	grant := nostr.Event{Kind: board.StateKind, CreatedAt: now, Tags: nostr.Tags{
+		{"domain", "manifest"}, {"schema", board.GrantSchema}, {"d", ref}, {"a", ref},
+		{"p", boardPK(owner).Hex()}, {"expiration", fmt.Sprint(now + 30)},
+	}}
+	sign := func(signer nostr.Signer, event *nostr.Event) {
+		t.Helper()
+		if err := signer.SignEvent(t.Context(), event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sign(relay, &grant)
+	b.ingest(grant, true, true)
+	if b.pendingClose[ref] {
+		t.Fatal("normal grant must remain eligible after natural expiry")
+	}
+	release := grant
+	release.CreatedAt++
+	release.Tags = slices.Clone(grant.Tags)
+	release.Tags[len(release.Tags)-1] = nostr.Tag{"expiration", fmt.Sprint(now)}
+	sign(relay, &release)
+	b.ingest(release, true, true)
+	if !b.pendingClose[ref] {
+		t.Fatal("revocation before status must defer claims")
+	}
+	closed, _ := board.NewStatus(now, nostr.KindStatusClosed, ref, "")
+	sign(owner, &closed)
+	b.ingest(closed, false, true)
+	if !b.pendingClose[ref] {
+		t.Fatal("copy must not release authority barrier")
+	}
+	b.ingest(closed, true, true)
+	if b.pendingClose[ref] {
+		t.Fatal("authority close must release barrier for a later reopen")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -46,14 +47,15 @@ type boardSession struct{ ctx context.Context }
 
 type boardIntake struct {
 	BoardIntakeOptions
-	key       nostr.PubKey
-	mu        sync.Mutex
-	changed   chan struct{}
-	events    map[nostr.ID]nostr.Event
-	lists     []nostr.Event
-	grants    map[string]nostr.Event // observed on the authority, never on copies
-	pool      *relaypool.Pool
-	authority *boardSession // non-nil only after all authority subscriptions reach EOSE
+	key          nostr.PubKey
+	mu           sync.Mutex
+	changed      chan struct{}
+	events       map[nostr.ID]nostr.Event
+	lists        []nostr.Event
+	grants       map[string]nostr.Event // observed on the authority, never on copies
+	pendingClose map[string]bool        // live close revocation awaiting its status on the authority
+	pool         *relaypool.Pool
+	authority    *boardSession // non-nil only after all authority subscriptions reach EOSE
 }
 
 func RunBoardIntake(ctx context.Context, opts BoardIntakeOptions) error {
@@ -85,7 +87,7 @@ func RunBoardIntake(ctx context.Context, opts BoardIntakeOptions) error {
 	if err = os.MkdirAll(opts.StateDir, 0700); err != nil {
 		return err
 	}
-	b := &boardIntake{BoardIntakeOptions: opts, key: key, changed: make(chan struct{}), events: make(map[nostr.ID]nostr.Event), grants: make(map[string]nostr.Event)}
+	b := &boardIntake{BoardIntakeOptions: opts, key: key, changed: make(chan struct{}), events: make(map[nostr.ID]nostr.Event), grants: make(map[string]nostr.Event), pendingClose: make(map[string]bool)}
 	b.pool = relaypool.NewPool()
 	b.pool.AuthRequiredHandler = b.sign
 	defer b.pool.Close("board intake stopped")
@@ -121,6 +123,7 @@ func RunBoardIntake(ctx context.Context, opts BoardIntakeOptions) error {
 		for ref, e := range b.grants {
 			grants[ref] = e
 		}
+		pendingClose := maps.Clone(b.pendingClose)
 		b.mu.Unlock()
 		var expiry nostr.Timestamp
 		now := nostr.Now()
@@ -194,7 +197,7 @@ func RunBoardIntake(ctx context.Context, opts BoardIntakeOptions) error {
 						if len(running) >= opts.MaxConcurrent {
 							break
 						}
-						if running[ref] {
+						if running[ref] || pendingClose[ref] {
 							continue
 						}
 						task := boardTaskHead(events, lists, ref, owner, opts.GrantAuthor)
@@ -491,7 +494,14 @@ func (b *boardIntake) followOnce(ctx context.Context, url string, ready func()) 
 	session := &boardSession{ctx}
 	authority := url == b.Relay
 	if authority {
-		defer func() { stop(); b.mu.Lock(); b.authority = nil; b.signal(); b.mu.Unlock() }()
+		defer func() {
+			stop()
+			b.mu.Lock()
+			b.authority = nil
+			clear(b.pendingClose)
+			b.signal()
+			b.mu.Unlock()
+		}()
 	}
 	roleIDs := []string{}
 	for _, role := range board.Roles() {
@@ -514,12 +524,12 @@ func (b *boardIntake) followOnce(ctx context.Context, url string, ready func()) 
 			if !ok {
 				return fmt.Errorf("board event stream closed")
 			}
-			b.ingest(e, authority)
+			b.ingest(e, authority, eose == nil)
 		case e, ok := <-lists.Events:
 			if !ok {
 				return fmt.Errorf("role stream closed")
 			}
-			b.ingest(e, authority)
+			b.ingest(e, authority, false)
 		case <-eose:
 			eose = nil
 		case <-listEOSE:
@@ -539,7 +549,7 @@ func (b *boardIntake) followOnce(ctx context.Context, url string, ready func()) 
 	}
 }
 
-func (b *boardIntake) ingest(e nostr.Event, authority bool) {
+func (b *boardIntake) ingest(e nostr.Event, authority, live bool) {
 	if e.CreatedAt > nostr.Now()+60 || !e.CheckID() || !e.VerifySignature() {
 		return
 	}
@@ -574,8 +584,19 @@ func (b *boardIntake) ingest(e nostr.Event, authority bool) {
 	if grant && authority {
 		if previous, ok := b.grants[ref]; !ok || nostr.IsOlder(previous, e) {
 			b.grants[ref] = e
+			// A close revokes its grant before broadcasting the status. A
+			// natural expiry, in contrast, leaves the original grant intact.
+			if live && board.Expiration(e) <= e.CreatedAt {
+				b.pendingClose[ref] = true
+			} else {
+				delete(b.pendingClose, ref)
+			}
 			changed = true
 		}
+	}
+	if authority && board.IsTerminal(e.Kind) && b.pendingClose[ref] {
+		delete(b.pendingClose, ref)
+		changed = true
 	}
 	if changed {
 		b.signal()
