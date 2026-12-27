@@ -41,14 +41,15 @@ The live runner uses a real built daemon with synthetic credentials, an isolated
 
 See [the DD8 evaluation and interactive checks](WORKSPACE-REVIEW.md).
 
-### Nostr signer (facade ABI 1)
+### Nostr signer (facade ABI 2)
 
 **Settings → Nostr signer** is independent of daemon settings. A bunker pair saves its
 transport key and URI in the current-user `nostr-signer/bunker.dpapi` slot, not
-in the gateway credential vault. Forget removes the local slot; it does not
-revoke authorization at the signer. An invite lasts only while settings is open:
-ABI 1 creates the transport key in native code and cannot persist or restore it.
-Relay chat remains unavailable. The gateway never loads the facade.
+in the gateway credential vault. A `nostrconnect://` invite is saved separately
+as `nostr-signer/invite.dpapi`. **Resume or check saved signer** resumes a pending
+invite or verifies a completed pairing, including after app restart. One binding
+is saved at a time. **Forget local signer** removes both slots; it does not revoke
+authorization at the signer. The gateway never loads the facade.
 
 For an unsigned development build, stage the architecture-matched DLL closure
 from the pinned nostrc source using
@@ -59,6 +60,20 @@ facade vector test in the test project. The script checks PE machine types;
 ARM64 and x64 stages must be built separately. Without a stage the app still
 builds, but signer operations report the native component unavailable. This is
 not a signed MSIX or a release dependency lock.
+
+For private qualification, add `-p:MetiqExperimentalRelayChat=true` to the
+unpackaged build. Grant the signer `sign_event:22242`, `sign_event:13`,
+`nip44_encrypt`, and `nip44_decrypt` in addition to identity lookup. Open
+**Settings → Nostr signer → Experimental relay chat** and enter the independently
+pinned daemon key, exact granted session, and 1–4 approved `wss` relays. Relay
+acceptance is not a verified reply. Incomplete turns are never resent on reconnect.
+This pane is not enabled in the shipping manifest or MSIX.
+
+To run a private loopback smoke, set `METIQ_RELAY_CHAT_QUALIFICATION_ROOT`
+to a fresh absolute scratch directory for the experimental app process. This
+uses a separate instance key, disables desktop-wide registrations and allows
+`ws` only on loopback for the invite and chat controls. Do not point it at a
+regular Metiq data directory.
 
 ### Encrypted desktop cache
 

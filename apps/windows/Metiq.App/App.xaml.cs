@@ -52,8 +52,20 @@ public partial class DesktopApp : Application
             return;
         }
 #endif
+        string? qualificationRoot = null;
+#if METIQ_EXPERIMENTAL_RELAY_CHAT
+        var configuredRoot = Environment.GetEnvironmentVariable("METIQ_RELAY_CHAT_QUALIFICATION_ROOT");
+        if (!string.IsNullOrEmpty(configuredRoot))
+        {
+            if (!Path.IsPathFullyQualified(configuredRoot)) { Exit(); return; }
+            qualificationRoot = Path.GetFullPath(configuredRoot);
+        }
+#endif
+        var instanceKey = "Metiq.Desktop.ProfileWriter";
+        if (qualificationRoot is not null)
+            instanceKey += "." + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(qualificationRoot.ToUpperInvariant())));
         var activation = Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().GetActivatedEventArgs();
-        var owner = Microsoft.Windows.AppLifecycle.AppInstance.FindOrRegisterForKey("Metiq.Desktop.ProfileWriter");
+        var owner = Microsoft.Windows.AppLifecycle.AppInstance.FindOrRegisterForKey(instanceKey);
         if (!owner.IsCurrent)
         {
             if (activation.Kind == Microsoft.Windows.AppLifecycle.ExtendedActivationKind.Protocol)
@@ -63,12 +75,12 @@ public partial class DesktopApp : Application
         }
         activationOwner = owner;
         owner.Activated += Redirected;
-        var protocolInput = ProtocolInput(activation);
-        instance = new Mutex(true, @"Local\Metiq.Desktop.ProfileWriter", out bool isOwner);
+        var protocolInput = qualificationRoot is null ? ProtocolInput(activation) : null;
+        instance = new Mutex(true, @"Local\" + instanceKey, out bool isOwner);
         if (!isOwner) { instance.Dispose(); Exit(); return; }
         try
         {
-            root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Metiq", "Desktop");
+            root = qualificationRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Metiq", "Desktop");
             profiles = new ProfileStore(root);
             vault = new DpapiVault(root);
             desktop = new DesktopRegistry(profile => new DaemonContext(profile,
@@ -78,6 +90,13 @@ public partial class DesktopApp : Application
             NetworkChange.NetworkAddressChanged += NetworkChanged;
             var shell = NewShell(protocolInput is null ? Profiles.Selected : null);
             statusShell = shell;
+            if (qualificationRoot is not null)
+            {
+                // Qualification instances must not register handlers, tray or hotkeys
+                // under the normal desktop app identity.
+                shell.Restore();
+                return;
+            }
             InitializeWakeWord();
             integration = new OSIntegration(queue, WinRT.Interop.WindowNative.GetWindowHandle(shell.Window),
                 shell.Restore, OpenNotification, TrayMenu, quickEntry: GlobalQuickEntry, talkToggle: GlobalTalkToggle,

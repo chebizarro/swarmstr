@@ -41,7 +41,7 @@ The desktop service verifier uses OpenSSL and libarchive (`libssl-dev` and
 Desktop memory sync uses libqrencode for QR rendering and ZBar (`libzbar-dev` on Ubuntu, `zbar-devel` on Fedora) for QR image import.
 
 Add `-Drelay_chat=enabled` with libqrencode and the static nostrc SDK from
-`linux-native` (pinned to `68fea1456c3e3beb22e8ad03aa5ab29afb4eace1`).
+`linux-native` (pinned to `00f57699da3ae067924b71dc1e54d30b29580eba`).
 The signer adapter consumes `nostr` and `nip46` through pkg-config. The UI
 links `grotto-panels-0` from a checksummed, offline Meson wrap of the same
 commit. No shared nostrc library or Grotto daemon is required at runtime

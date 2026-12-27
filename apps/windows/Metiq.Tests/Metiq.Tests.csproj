@@ -10,6 +10,8 @@
     <ProjectReference Include="../Metiq.Conformance/Metiq.Conformance.csproj" />
     <Compile Include="../Metiq.App/Platform/ServiceController.cs" Link="Platform/ServiceController.cs" />
     <Compile Include="../Metiq.App/Nostr/Facade.cs" Link="Nostr/Facade.cs" />
+    <Compile Include="../Metiq.App/Nostr/RelayChatWire.cs" Link="Nostr/RelayChatWire.cs" />
+    <Compile Include="../Metiq.App/Nostr/RelayChat.cs" Link="Nostr/RelayChat.cs" />
     <Compile Include="../Metiq.App/Nostr/SignerBinding.cs" Link="Nostr/SignerBinding.cs" />
     <Content Include="$(MetiqNostrcStage)/*.dll" Condition="'$(MetiqNostrcStage)' != ''"
              Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

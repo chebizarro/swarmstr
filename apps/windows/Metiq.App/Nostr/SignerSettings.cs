@@ -8,22 +8,28 @@ namespace Metiq.App.Nostr;
 internal sealed class SignerSettings : IDisposable
 {
     private readonly SignerVault vault;
+#if METIQ_EXPERIMENTAL_RELAY_CHAT
+    private readonly RelayChatSettings chat;
+    private readonly bool qualification = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("METIQ_RELAY_CHAT_QUALIFICATION_ROOT"));
+#endif
     private readonly CancellationTokenSource lifetime = new();
     private readonly PasswordBox bunker = new() { Header = "Bunker link", PasswordRevealMode = PasswordRevealMode.Hidden };
     private readonly TextBox relay = new() { Header = "Invite relay (wss://)" };
     private readonly TextBox invite = new() { Header = "Private signer invite — share only with your signer", IsReadOnly = true, Visibility = Visibility.Collapsed };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel actions = new() { Spacing = 8 };
-    private Facade.Signer? activeInvite;
     private bool disposed;
     internal FrameworkElement View { get; }
 
     internal SignerSettings(string root)
     {
         vault = new(root);
+#if METIQ_EXPERIMENTAL_RELAY_CHAT
+        chat = new(vault, qualification);
+#endif
         View = new Expander { Header = "Nostr signer", HorizontalAlignment = HorizontalAlignment.Stretch, Content = actions };
         actions.Children.Add(new TextBlock {
-            Text = "Pair a remote signer independently of your daemon account. A signer invite lasts only while this page is open.",
+            Text = "Pair a remote signer independently of your daemon account. Invites and pairings are saved for this Windows user.",
             TextWrapping = TextWrapping.Wrap
         });
         actions.Children.Add(bunker);
@@ -32,16 +38,22 @@ internal sealed class SignerSettings : IDisposable
             bunker.Password = "";
             return await Task.Run(() => SignerBinding.Pair(vault, uri, cancel), cancel);
         });
-        Add("Check saved signer", cancel => Task.Run<string?>(() => SignerBinding.Reconnect(vault, cancel), cancel));
+        Add("Resume or check saved signer", ResumeSigner);
         actions.Children.Add(relay);
         Add("Create signer invite", PairInvite);
         actions.Children.Add(invite);
         Add("Forget local signer", async cancel => {
-            CloseInvite();
+            invite.Text = "";
+#if METIQ_EXPERIMENTAL_RELAY_CHAT
+            await chat.StopAsync();
+#endif
             await Task.Run(vault.Forget, cancel);
             return null;
         });
         actions.Children.Add(status);
+#if METIQ_EXPERIMENTAL_RELAY_CHAT
+        actions.Children.Add(chat.View);
+#endif
     }
 
     private void Add(string label, Func<CancellationToken, Task<string?>> operation)
@@ -71,8 +83,7 @@ internal sealed class SignerSettings : IDisposable
 
     private async Task<string?> PairInvite(CancellationToken cancel)
     {
-        CloseInvite();
-        if (!Uri.TryCreate(relay.Text.Trim(), UriKind.Absolute, out var endpoint) || endpoint.Scheme != "wss" ||
+        if (!Uri.TryCreate(relay.Text.Trim(), UriKind.Absolute, out var endpoint) || !InviteEndpoint(endpoint) ||
             endpoint.UserInfo.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.Query.Length != 0)
             throw new ArgumentException("Expected a secure relay URL.");
 
@@ -82,47 +93,74 @@ internal sealed class SignerSettings : IDisposable
             try
             {
                 var rc = Facade.Invite(ref url, 1, SignerBinding.Permissions, "Metiq", out var signer, out var uri);
-                try { return (signer, uri: Facade.Take(rc, uri)); }
+                try
+                {
+                    Facade.Check(rc);
+                    var link = Marshal.PtrToStringUTF8(uri) ?? throw new InvalidDataException("Missing invite URI.");
+                    cancel.ThrowIfCancellationRequested();
+                    return (Signer: signer, Uri: link, Record: vault.SaveInvite(signer));
+                }
                 catch { signer.Dispose(); throw; }
+                finally { Facade.FreeSecretString(uri); }
             }
             finally { Marshal.FreeCoTaskMem(url); }
         }, cancel);
+        return await AwaitInvite(pending.Signer, pending.Uri, pending.Record, cancel);
+    }
+
+    private bool InviteEndpoint(Uri endpoint)
+    {
+#if METIQ_EXPERIMENTAL_RELAY_CHAT
+        if (qualification && endpoint.IsLoopback && endpoint.Scheme == "ws") return true;
+#endif
+        return endpoint.Scheme == "wss";
+    }
+
+    private async Task<string?> ResumeSigner(CancellationToken cancel)
+    {
+        if (!vault.HasInvite()) return await Task.Run(() => SignerBinding.Reconnect(vault, cancel), cancel);
+        var saved = await Task.Run(() => vault.ImportInvite(revealPending: true), cancel);
+        return await AwaitInvite(saved.Signer, saved.Uri, saved.Record, cancel);
+    }
+
+    private async Task<string> AwaitInvite(Facade.Signer signer, string? link, byte[] record, CancellationToken cancel)
+    {
         try
         {
             cancel.ThrowIfCancellationRequested();
             var pairing = Task.Run(() => {
-                _ = Facade.Take(Facade.Await(pending.signer, 120_000, out var peer), peer);
+                if (link is not null)
+                    _ = Facade.Take(Facade.Await(signer, 120_000, out var peer), peer);
                 cancel.ThrowIfCancellationRequested();
-                return SignerBinding.Identity(pending.signer);
+                var identity = SignerBinding.Identity(signer);
+                cancel.ThrowIfCancellationRequested();
+                if (link is not null) vault.SaveInvite(signer, record);
+                return identity;
             }, cancel);
-            invite.Text = pending.uri;
-            invite.Visibility = Visibility.Visible;
-            var identity = await pairing;
-            cancel.ThrowIfCancellationRequested();
-            activeInvite = pending.signer;
-            return identity;
+            if (link is not null)
+            {
+                invite.Text = link;
+                invite.Visibility = Visibility.Visible;
+            }
+            return await pairing;
         }
         finally
         {
-            if (activeInvite != pending.signer) await Task.Run(pending.signer.Dispose);
             invite.Text = "";
             invite.Visibility = Visibility.Collapsed;
+            await Task.Run(signer.Dispose);
         }
-    }
-
-    private void CloseInvite()
-    {
-        if (activeInvite is { } old) _ = Task.Run(old.Dispose);
-        activeInvite = null;
     }
 
     public void Dispose()
     {
         disposed = true;
+#if METIQ_EXPERIMENTAL_RELAY_CHAT
+        chat.Dispose();
+#endif
         lifetime.Cancel();
         lifetime.Dispose();
         bunker.Password = "";
         invite.Text = "";
-        CloseInvite();
     }
 }

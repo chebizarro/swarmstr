@@ -1,4 +1,4 @@
-/* Uses facade ABI 1 for every client operation. Direct core validation is
+/* Uses the facade for every client operation. Direct core validation is
  * used only as a test oracle for the returned signed event. */
 #include <nostr/facade.h>
 #include <nostr-event.h>
@@ -19,7 +19,7 @@ int main(int argc, char **argv)
     const int closed = !strcmp(mode, "bunker-closed");
     NfSigner *signer = NULL;
     char *result = NULL;
-    require(nf_abi_version() == 1, "facade ABI");
+    require(nf_abi_version() == NF_ABI_VERSION, "facade ABI");
     if (!strcmp(mode, "invite")) {
         require(nf_signer_invite(&input, 1, permissions, "Metiq fixture", &signer, &result) == NF_OK,
                 "create invite");
