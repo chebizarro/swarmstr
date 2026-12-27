@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -185,12 +186,18 @@ func sanitizedEffectiveEnvironment(overrides map[string]string) (map[string]stri
 		if !ok || key == "" {
 			continue
 		}
-		env[key] = value
+		env[environmentKey(key)] = value
 	}
+	seen := make(map[string]struct{}, len(overrides))
 	for key, value := range overrides {
 		if key == "" || strings.Contains(key, "=") || strings.IndexByte(key, 0) >= 0 || strings.IndexByte(value, 0) >= 0 {
 			return nil, fmt.Errorf("invalid environment override key %q", key)
 		}
+		key = environmentKey(key)
+		if _, duplicate := seen[key]; duplicate {
+			return nil, fmt.Errorf("duplicate environment override key %q", key)
+		}
+		seen[key] = struct{}{}
 		env[key] = value
 	}
 	// Values are never persisted; the complete normalized environment is bound
@@ -198,6 +205,13 @@ func sanitizedEffectiveEnvironment(overrides map[string]string) (map[string]stri
 	// digest so changing a credential cannot reuse an approval, while still
 	// keeping the credential itself out of the ledger and UI.
 	return env, nil
+}
+
+func environmentKey(key string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(key)
+	}
+	return key
 }
 
 func digestEnvironment(env map[string]string) string {
@@ -221,6 +235,9 @@ func digestEnvironment(env map[string]string) string {
 }
 
 func resolveExecutable(name, cwd string, env map[string]string) (string, error) {
+	if runtime.GOOS == "windows" {
+		return resolveWindowsExecutable(name)
+	}
 	if strings.ContainsRune(name, filepath.Separator) {
 		candidate := name
 		if !filepath.IsAbs(candidate) {
@@ -272,8 +289,14 @@ func captureFileIdentity(path string, requireExecutable bool) (FileIdentity, err
 	if !before.Mode().IsRegular() {
 		return FileIdentity{}, fmt.Errorf("%s is not a regular file", canonical)
 	}
-	if requireExecutable && before.Mode()&0111 == 0 {
-		return FileIdentity{}, fmt.Errorf("%s is not executable", canonical)
+	if requireExecutable {
+		executable := before.Mode()&0111 != 0
+		if runtime.GOOS == "windows" {
+			executable = windowsExecutableExtension(filepath.Ext(canonical))
+		}
+		if !executable {
+			return FileIdentity{}, fmt.Errorf("%s is not executable", canonical)
+		}
 	}
 	file, err := os.Open(canonical)
 	if err != nil {
