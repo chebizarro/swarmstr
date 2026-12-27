@@ -7,6 +7,7 @@
 #include <glib/gstdio.h>
 #include "../src/app/workspace.c"
 #include "surfaces/tasks.h"
+#include "surfaces/memory.h"
 
 typedef struct Peer {
     SoupServer *server;
@@ -1167,6 +1168,79 @@ static void ReviewPaneHasNoWriteAction(void)
     app_controller_free(c);
 }
 
+static void memory_peer(gpointer data, guint64 generation G_GNUC_UNUSED, const char *method,
+                        json_t *params, GCancellable *cancel G_GNUC_UNUSED, AppReply reply, gpointer request)
+{
+    guint *forgets = data;
+    g_autoptr(json_t) response = NULL;
+    if (!strcmp(method, "sessions.list")) {
+        response = json_loads("{\"ok\":true,\"payload\":{\"sessions\":[{\"agentId\":\"main\",\"sessionId\":\"session-1\","
+            "\"key\":\"agent:main:dm\",\"displayName\":\"Project Notes\"}]}}", 0, NULL);
+    } else if (!strcmp(method, "memory.forget")) {
+        ++*forgets;
+        g_assert_cmpuint(json_object_size(params), ==, 3);
+        g_assert_cmpstr(app_string(params, "agentId"), ==, "main");
+        g_assert_cmpstr(app_string(params, "sessionId"), ==, "session-1");
+        g_assert_cmpstr(app_string(params, "sessionKey"), ==, "agent:main:dm");
+        response = json_loads("{\"ok\":true,\"payload\":{\"status\":\"complete\"}}", 0, NULL);
+    } else response = json_loads("{\"ok\":true,\"payload\":{}}", 0, NULL);
+    reply(response, NULL, request);
+}
+
+static void MemoryForgetRequiresConfirmation(void)
+{
+    guint forgets = 0;
+    AppController *controller = app_controller_new_fake(memory_peer, &forgets, review_changed, NULL);
+    g_autoptr(json_t) hello = json_loads("{\"auth\":{\"role\":\"operator\",\"scopes\":[\"operator.admin\"]},"
+        "\"features\":{\"methods\":[\"sessions.list\",\"memory.forget\"],\"methodDescriptors\":["
+        "{\"name\":\"sessions.list\",\"scope\":\"operator.read\"},{\"name\":\"memory.forget\",\"scope\":\"operator.admin\"}]}}", 0, NULL);
+    app_controller_fake_ready(controller, 1, hello);
+    g_autoptr(AdwApplication) app = adw_application_new("org.metiq.MemoryFixture", G_APPLICATION_NON_UNIQUE);
+    g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
+    GtkWidget *window = adw_application_window_new(GTK_APPLICATION(app));
+    GtkWidget *page = memory_page();
+    adw_application_window_set_content(ADW_APPLICATION_WINDOW(window), page);
+    gtk_window_present(GTK_WINDOW(window));
+    memory_page_bind(page, controller, TRUE);
+    GtkWidget *load = find_button(page, "_Load Sessions"), *forget = find_button(page, "_Forget Session Memory…");
+    GtkWidget *picker = gtk_widget_get_next_sibling(gtk_widget_get_next_sibling(load));
+    g_assert_true(GTK_IS_DROP_DOWN(picker));
+    g_signal_emit_by_name(load, "clicked");
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(picker), 1);
+    g_signal_emit_by_name(forget, "clicked");
+    AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
+    g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
+    g_assert_nonnull(strstr(adw_alert_dialog_get_body(ADW_ALERT_DIALOG(dialog)), "Project Notes (agent:main:dm, session-1)"));
+    g_assert_cmpstr(adw_alert_dialog_get_default_response(ADW_ALERT_DIALOG(dialog)), ==, "cancel");
+    g_assert_cmpuint(forgets, ==, 0);
+    g_signal_emit_by_name(dialog, "response", "cancel");
+    adw_dialog_force_close(dialog);
+    g_assert_cmpuint(forgets, ==, 0);
+
+    g_signal_emit_by_name(forget, "clicked");
+    dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
+    g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
+    g_object_ref(dialog);
+    memory_page_bind(page, NULL, FALSE);
+    g_signal_emit_by_name(dialog, "response", "forget");
+    g_object_unref(dialog);
+    g_assert_cmpuint(forgets, ==, 0);
+
+    memory_page_bind(page, controller, TRUE);
+    g_assert_null(gtk_drop_down_get_model(GTK_DROP_DOWN(picker)));
+    g_signal_emit_by_name(load, "clicked");
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(picker), 1);
+    g_signal_emit_by_name(forget, "clicked");
+    dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
+    g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
+    g_signal_emit_by_name(dialog, "response", "forget");
+    g_assert_cmpuint(forgets, ==, 1);
+    memory_page_bind(page, NULL, FALSE);
+    gtk_window_destroy(GTK_WINDOW(window));
+    app_controller_quit(controller);
+    app_controller_free(controller);
+}
+
 static void wizard_manual(gpointer data, json_t *profile)
 {
     g_assert_null(profile);
@@ -1477,6 +1551,7 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/TerminalFloodDoesNotDropChat", TerminalFloodDoesNotDropChat);
     g_test_add_func("/workspace/ReviewPaneHasNoWriteAction", ReviewPaneHasNoWriteAction);
     g_test_add_func("/workspace/ReviewGates", review_gates);
+    g_test_add_func("/workspace/MemoryForgetRequiresConfirmation", MemoryForgetRequiresConfirmation);
     g_test_add_func("/workspace/FIPSStopsBeforeTransport", fips_stops_before_transport);
     g_test_add_func("/workspace/RemoteNeverReadsLocalBootstrap", remote_never_reads_local_bootstrap);
     g_test_add_func("/workspace/ProfileWSSRequiresValidTLS", profile_wss_requires_valid_tls);

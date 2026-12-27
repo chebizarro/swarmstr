@@ -22,6 +22,7 @@ internal sealed class ManagementPage : IDisposable
     private readonly Dictionary<ManagementOperation, Panel> panels = [];
     private readonly Button run = new() { Content = "Run now…", IsEnabled = false };
     private ContentDialog? confirmation;
+    private MemoryPage? memory;
     private readonly Window window;
     private readonly Button save = new() { Content = "Save artifact…", IsEnabled = false };
     private readonly Button cancelSave = new() { Content = "Cancel download", Visibility = Visibility.Collapsed };
@@ -73,6 +74,7 @@ internal sealed class ManagementPage : IDisposable
                 Content.Children.Add(actions);
                 Content.Children.Add(saveStatus);
                 Add(ManagementOperation.Preview, "Preview", false);
+                AddMemoryTab();
                 break;
             case Route.Overview:
                 Add(ManagementOperation.Health, "Daemon health");
@@ -83,6 +85,30 @@ internal sealed class ManagementPage : IDisposable
                 Add(ManagementOperation.Doctor, "Daemon checks");
                 break;
         }
+    }
+
+    private void AddMemoryTab()
+    {
+        if (!MemoryBrowser.Controls.Any(method => MemoryBrowser.Allows(connection, method))) return;
+        var artifacts = new StackPanel { Spacing = Content.Spacing };
+        foreach (var child in Content.Children.ToArray())
+        {
+            Content.Children.Remove(child);
+            artifacts.Children.Add(child);
+        }
+        var browser = new MemoryPage(connection, lifetime.Token, () => !disposed && Matches(context, Route));
+        memory = browser;
+        browser.Start();
+        var pivot = new Pivot();
+        var tab = new PivotItem { Header = "Memory", Content = browser.Content };
+        pivot.Items.Add(new PivotItem { Header = "Artifacts", Content = artifacts });
+        pivot.Items.Add(tab);
+        pivot.SelectionChanged += (_, _) =>
+        {
+            if (ReferenceEquals(pivot.SelectedItem, tab)) browser.Activate();
+            else browser.Reset();
+        };
+        Content.Children.Add(pivot);
     }
 
     private static TextBlock Text(string value) =>
@@ -318,6 +344,7 @@ internal sealed class ManagementPage : IDisposable
     public void Dispose()
     {
         disposed = true;
+        memory?.Reset();
         confirmation?.Hide();
         lifetime.Cancel();
         lifetime.Dispose();

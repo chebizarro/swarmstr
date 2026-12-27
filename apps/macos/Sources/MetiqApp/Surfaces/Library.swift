@@ -58,6 +58,19 @@ enum LibraryData {
     }
 }
 
+struct DesktopLibrary: View {
+    let context: DaemonContext
+
+    var body: some View {
+        TabView {
+            ArtifactLibrary(context: context).tabItem { Text("Artifacts") }
+            if let fence = context.fence, MemoryData.controls.contains(where: { context.memoryAllows($0) }) {
+                MemoryBrowser(context: context, fence: fence).id(fence).tabItem { Text("Memory") }
+            }
+        }
+    }
+}
+
 struct ArtifactLibrary: View {
     let context: DaemonContext
     @State private var selected: SurfaceRow?

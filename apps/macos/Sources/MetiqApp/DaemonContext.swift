@@ -613,6 +613,24 @@ extension GatewayConnection: OperatorConnection {}
         return reply
     }
 
+    // These methods have independent hello grants and no release-build floor.
+    func memoryAllows(_ method: DesktopContract.Method) -> Bool {
+        fence != nil && MemoryData.methods.contains(method) &&
+            grant.map { (try? $0.require(method.rawValue)) != nil } == true
+    }
+
+    func memoryCall(_ method: DesktopContract.Method, _ params: [String: JSONValue],
+                    fence: Fence) async throws -> JSONValue {
+        try Task.checkCancellation()
+        guard self.fence == fence, let owner else { throw GatewayFailure.closed }
+        guard memoryAllows(method) else { throw GatewayFailure.permissionDenied }
+        let reply = try await owner.call(method.rawValue, params: .object(params))
+        try Task.checkCancellation()
+        guard self.fence == fence else { throw GatewayFailure.closed }
+        guard let reply else { throw GatewayFailure.protocolViolation }
+        return reply
+    }
+
     func runRoutine(_ id: String, fence: Fence) async throws {
         let key = "cron/" + id
         guard self.fence == fence, pendingWrites.insert(key).inserted else { throw GatewayFailure.closed }
