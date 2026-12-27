@@ -8,7 +8,7 @@ static const char *const types[] = {"Any Type", "fact", "preference", "decision"
 
 typedef struct {
     GtkWidget *root, *notice, *health, *status_box, *browse, *search, *results, *detail, *editor, *add;
-    GtkWidget *history, *more_versions, *truncation, *empty, *empty_detail, *spinner, *record_split, *views;
+    GtkWidget *history, *version_rows, *detail_actions, *more_versions, *truncation, *empty, *empty_detail, *spinner, *record_split, *views;
     GtkWidget *graph_canvas, *graph_scroll, *graph_empty, *graph_legend, *graph_node_detail;
     guint graph_selected;
     double graph_zoom, graph_pan_x, graph_pan_y;
@@ -89,6 +89,30 @@ static GtkWidget *placeholder(const char *title, const char *icon, const char *d
     return w;
 }
 
+static GtkWidget *boxed_rows(GtkWidget *parent)
+{
+    GtkWidget *rows = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(rows), GTK_SELECTION_NONE);
+    gtk_widget_add_css_class(rows, "boxed-list");
+    gtk_box_append(GTK_BOX(parent), rows);
+    return rows;
+}
+
+static GtkWidget *row_button(GtkWidget *rows, const char *title, GCallback callback, Page *p)
+{
+    GtkWidget *row = gtk_list_box_row_new(), *w = gtk_button_new_with_label(title);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
+    gtk_widget_set_focusable(row, FALSE);
+    gtk_widget_add_css_class(w, "flat");
+    gtk_widget_set_halign(w, GTK_ALIGN_FILL);
+    gtk_label_set_xalign(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(w))), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(w))), PANGO_ELLIPSIZE_END);
+    g_signal_connect(w, "clicked", callback, p);
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), w);
+    gtk_list_box_append(GTK_LIST_BOX(rows), row);
+    return w;
+}
+
 static GtkWidget *toolbar(GtkWidget *parent)
 {
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -157,6 +181,7 @@ static void clear_text(Page *p)
     g_clear_pointer(&p->opened, json_decref);
     close_editor(p);
     clear(p->detail);
+    p->detail_actions = NULL;
 }
 
 static void clear_history(Page *p)
@@ -318,8 +343,11 @@ static void display_history(Page *p, const json_t *payload, const json_t *reques
 {
     gboolean more = json_object_get(request, "cursor") != NULL;
     if (!more) {
-        gtk_box_append(GTK_BOX(p->history), label("Version History"));
-        button(p->history, "Open _Current Version", G_CALLBACK(version_clicked), p);
+        GtkWidget *heading = label("Version History");
+        gtk_widget_add_css_class(heading, "heading");
+        gtk_box_append(GTK_BOX(p->history), heading);
+        p->version_rows = boxed_rows(p->history);
+        row_button(p->version_rows, "Open Current Version", G_CALLBACK(version_clicked), p);
     }
     json_t *rows = json_object_get(payload, "nodes"), *node;
     size_t i;
@@ -331,9 +359,7 @@ static void display_history(Page *p, const json_t *payload, const json_t *reques
         if (g_strcmp0(p->lineage, lineage) || !g_hash_table_add(p->versions, g_strdup(id))) continue;
         const char *subject = app_string(record, "subject");
         g_autofree char *title = g_strdup_printf("%s (%s)", subject && *subject ? subject : "Version", id);
-        GtkWidget *w = button(p->history, "Version", G_CALLBACK(version_clicked), p);
-        gtk_button_set_use_underline(GTK_BUTTON(w), FALSE);
-        gtk_button_set_label(GTK_BUTTON(w), title);
+        GtkWidget *w = row_button(p->version_rows, title, G_CALLBACK(version_clicked), p);
         g_object_set_data_full(G_OBJECT(w), "version", json_incref(record), (GDestroyNotify)json_decref);
     }
     g_free(p->history_cursor);
@@ -631,27 +657,32 @@ static void handle_reply(SurfaceStatus status, const json_t *payload, gpointer d
         const char *name = app_string(r->target, "subject");
         if (!name || !*name) name = id;
         gboolean historical = json_is_true(json_object_get(r->target, "historical"));
-        g_autofree char *heading = g_strdup_printf("%s: %s", historical ? "Historical Version" : "Current Record", name);
         p->opened = json_pack("{s:s,s:s}", "id", id, "name", name);
         gtk_widget_set_visible(p->empty_detail, FALSE);
         const char *agent = app_string(payload, "agentId");
         if (agent) json_object_set_new(p->opened, "agentId", json_string(agent));
         const char *revision = app_string(reference, "revision");
         if (revision) json_object_set_new(p->opened, "revision", json_string(revision));
-        gtk_box_append(GTK_BOX(p->detail), label(heading));
+        GtkWidget *title = label(name);
+        gtk_widget_add_css_class(title, "title-2");
+        gtk_box_append(GTK_BOX(p->detail), title);
+        GtkWidget *version_label = label(historical ? "Historical Version" : "Current Record");
+        gtk_widget_add_css_class(version_label, "dim-label");
+        gtk_box_append(GTK_BOX(p->detail), version_label);
         gtk_box_append(GTK_BOX(p->detail), label(text));
+        p->detail_actions = toolbar(p->detail);
         if (allows(p->controller, METHOD(memory_record_forget)))
-            button(p->detail, "_Forget Record…", G_CALLBACK(forget_clicked), p);
+            button(p->detail_actions, "_Forget Record…", G_CALLBACK(forget_clicked), p);
         if (json_is_true(json_object_get(payload, "truncated")) || json_object_get(payload, "nextFrom"))
             gtk_box_append(GTK_BOX(p->detail), label("Text is truncated; editing is unavailable."));
         else if (!historical && allows(p->controller, METHOD(memory_put))) {
             json_t *pinned = json_object_get(r->target, "pinned");
             if (json_is_boolean(pinned)) {
-                GtkWidget *w = button(p->detail, "_Pin", G_CALLBACK(pin_clicked), p);
+                GtkWidget *w = button(p->detail_actions, "_Pin", G_CALLBACK(pin_clicked), p);
                 g_object_set_data(G_OBJECT(w), "memory-pin", GINT_TO_POINTER(1));
                 set_pin(w, id, text, json_is_true(pinned));
             }
-            GtkWidget *edit_button = button(p->detail, "_Edit Text", G_CALLBACK(edit_clicked), p);
+            GtkWidget *edit_button = button(p->detail_actions, "_Edit Text", G_CALLBACK(edit_clicked), p);
             g_object_set_data_full(G_OBJECT(edit_button), "record", json_incref((json_t *)payload), (GDestroyNotify)json_decref);
         }
     } else if (!strcmp(r->method, METHOD(memory_status))) {
@@ -665,8 +696,10 @@ static void handle_reply(SurfaceStatus status, const json_t *payload, gpointer d
             const char *id = app_string(r->target, "id"), *text = app_string(r->target, "text");
             if (!g_strcmp0(app_string(record, "id"), id) && json_object_get(record, "pinned") == pinned &&
                 !json_object_get(payload, "previousId")) {
-                for (GtkWidget *w = gtk_widget_get_first_child(p->detail); w; w = gtk_widget_get_next_sibling(w))
-                    if (g_object_get_data(G_OBJECT(w), "memory-pin")) set_pin(w, id, text, json_is_true(pinned));
+                if (p->detail_actions) {
+                    for (GtkWidget *w = gtk_widget_get_first_child(p->detail_actions); w; w = gtk_widget_get_next_sibling(w))
+                        if (g_object_get_data(G_OBJECT(w), "memory-pin")) set_pin(w, id, text, json_is_true(pinned));
+                }
             } else set_notice(p, "Pin change was not confirmed. Reopen the record before trying again.");
         } else if (app_string(json_object_get(payload, "record"), "id")) {
             clear_results(p);
@@ -740,7 +773,11 @@ GtkWidget *memory_page(void)
     GtkWidget *switcher = gtk_stack_switcher_new();
     gtk_widget_set_halign(switcher, GTK_ALIGN_CENTER);
     gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(p->views));
-    gtk_box_append(GTK_BOX(p->root), switcher);
+    GtkWidget *header = adw_header_bar_new();
+    adw_header_bar_set_show_start_title_buttons(ADW_HEADER_BAR(header), FALSE);
+    adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(header), FALSE);
+    adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), switcher);
+    gtk_box_append(GTK_BOX(p->root), header);
     gtk_box_append(GTK_BOX(p->root), p->views);
     gtk_widget_set_vexpand(p->views, TRUE);
     p->record_split = adw_navigation_split_view_new();
@@ -791,7 +828,11 @@ GtkWidget *memory_page(void)
     p->history = box(inspector);
     p->more_versions = button(inspector, "More _Versions", G_CALLBACK(more_versions), p);
     graph_widgets(p);
-    p->add = button(inspector, "_Add Memory", G_CALLBACK(add_clicked), p);
+    p->add = gtk_button_new_from_icon_name("list-add-symbolic");
+    gtk_widget_set_tooltip_text(p->add, "Add memory");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(p->add), GTK_ACCESSIBLE_PROPERTY_LABEL, "Add memory", -1);
+    g_signal_connect(p->add, "clicked", G_CALLBACK(add_clicked), p);
+    adw_header_bar_pack_start(ADW_HEADER_BAR(header), p->add);
     p->editor = box(inspector);
     p->subject = entry(box(p->editor), "S_ubject");
     p->draft = gtk_text_view_new();

@@ -78,7 +78,7 @@ static void pairing(gconstpointer mode)
     GtkWidget *match = find(f.page, GTK_TYPE_BUTTON, "Codes _Match");
     GtkWidget *yes = find(f.page, GTK_TYPE_BUTTON, "_Confirm Key Copy");
     GtkWidget *no = find(f.page, GTK_TYPE_BUTTON, "Codes Do _Not Match");
-    GtkWidget *pass = find(gtk_widget_get_parent(yes), GTK_TYPE_PASSWORD_ENTRY, NULL);
+    GtkWidget *pass = find(gtk_widget_get_parent(gtk_widget_get_parent(yes)), GTK_TYPE_PASSWORD_ENTRY, NULL);
     g_assert_nonnull(pass);
     g_signal_emit_by_name(yes, "clicked");
     g_assert_cmpuint(f.confirms, ==, 0);

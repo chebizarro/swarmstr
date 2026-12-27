@@ -24,9 +24,9 @@ internal sealed class MemorySyncPage : IDisposable
     private readonly MemorySyncCeremony ceremony = new();
     private readonly TextBlock status = Text(""), devices = Text(""), progress = Text(""), notice = Text(""), code = Text("");
     private readonly PasswordBox bunker = new() { Header = "Bunker URI" }, invitation = new() { Header = "Key copy invitation" };
-    private readonly TextBlock uri = Text("");
+    private readonly Button copyUri;
     private readonly PasswordBox passphrase = new() { Header = "Passphrase" };
-    private readonly Image qr = new() { Width = 296, Height = 296, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly Image qr = new() { Width = 208, Height = 208, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly StackPanel signer = new() { Spacing = 8 }, copy = new() { Spacing = 8 }, compare = new() { Spacing = 8 };
     private readonly Button startCopy, remove, yes, codesMatch;
     private readonly RadioButtons pairingMethod = new() { Header = "1. Choose a pairing method", MaxColumns = 2 };
@@ -35,7 +35,7 @@ internal sealed class MemorySyncPage : IDisposable
     private bool local, removing, disposed, compared;
     private string? displayedCode;
     private string? rendered;
-    internal StackPanel Content { get; } = new() { Spacing = 8 };
+    internal StackPanel Content { get; } = new() { Spacing = 12, Padding = new Thickness(24), MaxWidth = 680 };
     private bool Current => !disposed && !lifetime.IsCancellationRequested && current();
     private bool Pairing => MemorySyncCeremony.Supported(connection);
     private bool Allows(string method) => connection.Allows(Prefix + method);
@@ -49,11 +49,13 @@ internal sealed class MemorySyncPage : IDisposable
         code.FontSize = 36;
         code.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         stage.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-        Content.Children.Add(Text("Memory sync status"));
-        Content.Children.Add(status);
+        Content.Children.Add(new TextBlock { Text = "Memory sync", Style = (Style)Application.Current.Resources["TitleTextBlockStyle"] });
+        var overview = new StackPanel { Spacing = 12 };
+        overview.Children.Add(status);
         relays.Content = relayStatus;
-        Content.Children.Add(relays);
-        Content.Children.Add(Button("Refresh status and key copies", Refresh));
+        overview.Children.Add(relays);
+        overview.Children.Add(Button("Refresh status and key copies", Refresh));
+        Content.Children.Add(new Expander { Header = "Sync status", Content = overview });
         pairingMethod.Items.Add("Connect a signer"); pairingMethod.Items.Add("Copy a key");
         pairingMethod.SelectedIndex = 0;
         Content.Children.Add(pairingMethod);
@@ -70,7 +72,17 @@ internal sealed class MemorySyncPage : IDisposable
         Content.Children.Add(stage);
         Content.Children.Add(progress);
         Content.Children.Add(qr);
-        Content.Children.Add(uri);
+        copyUri = Button("Copy invitation", () =>
+        {
+            if (Current && ceremony.Invitation is { } invitation)
+            {
+                var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                data.SetText(invitation);
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+            }
+            return Task.CompletedTask;
+        });
+        Content.Children.Add(copyUri);
         details.Content = pairingDetails;
         Content.Children.Add(details);
         compare.Children.Add(code);
@@ -84,12 +96,15 @@ internal sealed class MemorySyncPage : IDisposable
             }
             return Task.CompletedTask;
         });
-        compare.Children.Add(codesMatch);
-        passphrase.Header = "4. Enter passphrase";
+        passphrase.Header = "Passphrase";
         compare.Children.Add(passphrase);
+        var decisions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        decisions.Children.Add(Button("Codes do not match", () => Confirm(false)));
+        decisions.Children.Add(codesMatch);
         yes = Button("Confirm key copy", () => Confirm(true));
-        compare.Children.Add(yes);
-        compare.Children.Add(Button("Codes do not match", () => Confirm(false)));
+        yes.Style = codesMatch.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        decisions.Children.Add(yes);
+        compare.Children.Add(decisions);
         passphrase.PasswordChanged += (_, _) => yes.IsEnabled = passphrase.Password.Length > 0;
         Content.Children.Add(compare);
         if (Allows("devices.list")) { Content.Children.Add(Text("Key copies")); Content.Children.Add(devices); }
@@ -228,7 +243,7 @@ internal sealed class MemorySyncPage : IDisposable
         startCopy.Visibility = Visible(local);
         remove.IsEnabled = !ceremony.Active && !removing;
         progress.Text = ceremony.Message;
-        stage.Text = ceremony.Active ? (ceremony.Code is null ? "2. Pairing progress" : "3. Compare codes") : "Pairing result";
+        stage.Text = ceremony.Active ? (ceremony.Code is null ? "Pairing progress" : compared ? "Enter passphrase" : "Compare codes") : "Pairing result";
         stage.Visibility = progress.Visibility = Visible(progress.Text.Length > 0);
         pairingDetails.Text = string.Join("\n", ceremony.Relays.Concat(ceremony.IgnoredOffers > 0 ? [$"Ignored later offers: {ceremony.IgnoredOffers}"] : []));
         details.Visibility = Visible(pairingDetails.Text.Length > 0);
@@ -238,8 +253,9 @@ internal sealed class MemorySyncPage : IDisposable
         yes.Visibility = passphrase.Visibility = Visible(compared);
         code.Text = ceremony.Code ?? ""; yes.IsEnabled = compared && passphrase.Password.Length > 0;
         var next = ceremony.Invitation;
+        copyUri.Visibility = Visible(next is not null);
         if (rendered == next) { qr.Visibility = Visible(qr.Source is not null); return; }
-        rendered = next; qr.Source = null; uri.Text = next ?? "";
+        rendered = next; qr.Source = null;
         qr.Visibility = Visibility.Collapsed;
         if (next is not null) _ = DrawQr(next);
     }

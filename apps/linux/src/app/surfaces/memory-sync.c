@@ -6,9 +6,11 @@
 #define METHOD(name) METIQ_DESKTOP_METHOD_memory_sync_ ## name
 
 typedef struct {
-    GtkWidget *root, *status, *devices, *notice, *progress, *qr, *uri, *signer, *invite;
+    GtkWidget *root, *status, *devices, *notice, *progress, *qr, *signer, *invite;
     GtkWidget *signer_group, *pair_group, *copy, *compare, *code, *pass, *yes, *remove;
-    GtkWidget *methods, *method_switcher, *progress_page, *progress_group, *details, *details_text, *relay_details, *relay_text;
+    GtkWidget *methods, *method_switcher, *progress_page, *steps, *setup, *details, *details_text, *relay_details, *relay_text;
+    GtkWidget *device_group, *invitation_row, *done;
+    char *invitation_uri;
     GtkWidget *accept_code;
     gboolean compared;
     AppController *controller;
@@ -24,6 +26,7 @@ typedef struct {
 
 typedef struct { GWeakRef root; guint epoch, operation; const char *method; } Request;
 static void refresh(Page *);
+static void render(Page *, const char *);
 static void apply_event(Page *, const json_t *);
 static const char removal[] = "The device keeps memory already synced. Revoke signer access in the signer, especially if logout is unconfirmed. Key copies cannot be revoked; rotate the agent key to invalidate them.";
 
@@ -63,6 +66,34 @@ static GtkWidget *button(Page *p, GtkWidget *box, const char *title, GCallback c
     g_signal_connect(w, "clicked", callback, p);
     return w;
 }
+static GtkWidget *pref_group(GtkWidget *page, const char *title)
+{
+    GtkWidget *g = adw_preferences_group_new();
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g), title);
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(g));
+    return g;
+}
+
+static GtkWidget *action_row(GtkWidget *group, const char *title)
+{
+    GtkWidget *row = adw_action_row_new();
+    adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+    return row;
+}
+
+static void copy_invitation(GtkButton *unused G_GNUC_UNUSED, Page *p)
+{
+    if (p->active && p->invitation_uri)
+        gdk_clipboard_set_text(gtk_widget_get_clipboard(p->root), p->invitation_uri);
+}
+
+static void overview(GtkButton *unused G_GNUC_UNUSED, Page *p)
+{
+    if (!p->active) render(p, "");
+}
+
 static void render(Page *p, const char *message)
 {
     if (message) { g_free(p->message); p->message = g_strdup(message); }
@@ -75,10 +106,13 @@ static void render(Page *p, const char *message)
         label(p->details_text, detail->str);
         gtk_widget_set_visible(p->details, detail->len > 0);
         label(p->progress, p->message);
-        gtk_widget_set_visible(p->progress_group, p->message && *p->message);
+        gtk_stack_set_visible_child_name(GTK_STACK(p->steps), p->message && *p->message ? "pairing" : "overview");
         adw_status_page_set_title(ADW_STATUS_PAGE(p->progress_page), p->active ?
-            (p->shown && !p->answered ? "3. Compare Codes" : "2. Pairing Progress") : "Pairing Result");
+            (p->shown && !p->answered ? (p->compared ? "Enter Passphrase" : "Compare Codes") :
+             p->invitation_uri ? "Share Invitation" : "Pairing Progress") : "Pairing Result");
+        gtk_widget_set_visible(p->done, !p->active);
     }
+    gtk_widget_set_visible(p->setup, pairing(p) && !p->active);
     gtk_widget_set_visible(p->method_switcher, pairing(p) && !p->active);
     gtk_widget_set_visible(p->methods, pairing(p) && !p->active);
     gtk_widget_set_visible(p->copy, p->local);
@@ -87,7 +121,7 @@ static void render(Page *p, const char *message)
     gtk_widget_set_visible(p->remove, allows(p, METHOD(disconnect)));
     gtk_widget_set_sensitive(p->remove, !p->active && !p->removing);
     gtk_widget_set_visible(p->qr, gtk_picture_get_paintable(GTK_PICTURE(p->qr)) != NULL);
-    gtk_widget_set_visible(p->uri, *gtk_label_get_text(GTK_LABEL(p->uri)) != '\0');
+    gtk_widget_set_visible(p->invitation_row, p->active && p->invitation_uri != NULL);
     gtk_widget_set_visible(p->compare, p->shown && !p->answered);
     if (!p->shown || p->answered) {
         p->compared = FALSE;
@@ -101,7 +135,7 @@ static void render(Page *p, const char *message)
 static void clear_invitation(Page *p)
 {
     gtk_picture_set_paintable(GTK_PICTURE(p->qr), NULL);
-    label(p->uri, NULL);
+    g_clear_pointer(&p->invitation_uri, g_free);
 }
 static void finish(Page *p, const char *message)
 {
@@ -204,19 +238,26 @@ static void show_status(Page *p, const json_t *data)
             flag(relay, "degraded") ? " · Degraded" : "", flag(relay, "incomplete") ? " · Incomplete" : "",
             reason ? " · " : "", reason ? reason : "");
     }
-    label(p->status, info->str);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(p->status), info->str);
     label(p->relay_text, relay_info->str);
     gtk_widget_set_visible(p->relay_details, relay_info->len > 0);
 }
 static void show_devices(Page *p, const json_t *data)
 {
-    g_autoptr(GString) info = g_string_new("");
+    for (GtkWidget *row; (row = gtk_widget_get_first_child(p->devices));)
+        gtk_list_box_remove(GTK_LIST_BOX(p->devices), row);
     size_t i; json_t *row;
     json_array_foreach(json_object_get(data, "devices"), i, row) {
         const char *id = app_string(row, "id"), *name = app_string(row, "label"), *at = app_string(row, "pairedAt");
-        g_string_append_printf(info, "\n%s · %s · %s", name && *name ? name : "Device", id ? id : "", at ? at : "");
+        GtkWidget *device = adw_action_row_new();
+        adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(device), FALSE);
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(device), name && *name ? name : "Device");
+        g_autofree char *subtitle = g_strjoin(" · ", id ? id : "", at ? at : "", NULL);
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(device), subtitle);
+        gtk_list_box_append(GTK_LIST_BOX(p->devices), device);
     }
-    label(p->devices, info->len ? info->str + 1 : "No key copies recorded.");
+    adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(p->device_group),
+        json_array_size(json_object_get(data, "devices")) ? NULL : "No key copies recorded.");
 }
 static Page *resolve(Request *r, GObject **root)
 {
@@ -242,10 +283,13 @@ static void result(SurfaceStatus status, const json_t *data, gpointer user)
     if (!p) return;
     if (!strcmp(method, METHOD(status))) {
         if (status == SURFACE_OK) show_status(p, data);
-        else { p->local = FALSE; label(p->status, "Could not load memory sync status."); }
+        else { p->local = FALSE; adw_action_row_set_subtitle(ADW_ACTION_ROW(p->status), "Could not load memory sync status."); }
     } else if (!strcmp(method, METHOD(devices_list))) {
         if (status == SURFACE_OK) show_devices(p, data);
-        else label(p->devices, "Could not load key copies.");
+        else {
+            show_devices(p, NULL);
+            adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(p->device_group), "Could not load key copies.");
+        }
     } else if (!strcmp(method, METHOD(disconnect))) {
         p->removing = FALSE;
         label(p->notice, status != SURFACE_OK ? "Could not confirm removal. Check the signer and daemon status." :
@@ -266,7 +310,8 @@ static void result(SurfaceStatus status, const json_t *data, gpointer user)
         if (uri) {
             g_autoptr(GdkTexture) qr = connections_qr(uri);
             gtk_picture_set_paintable(GTK_PICTURE(p->qr), qr ? GDK_PAINTABLE(qr) : NULL);
-            label(p->uri, uri);
+            g_free(p->invitation_uri);
+            p->invitation_uri = g_strdup(uri);
         }
         set_relays(p, data);
         render(p, "Waiting for the other device…");
@@ -418,7 +463,7 @@ static void disconnect_clicked(GtkButton *unused G_GNUC_UNUSED, Page *p)
 static void free_page(gpointer data)
 {
     Page *p = data;
-    g_free(p->id); g_free(p->shown); g_free(p->message);
+    g_free(p->id); g_free(p->shown); g_free(p->message); g_free(p->invitation_uri);
     json_decref(p->early); json_decref(p->relays); g_hash_table_unref(p->opened);
     g_free(p);
 }
@@ -427,32 +472,50 @@ GtkWidget *memory_sync_page(void)
     Page *p = g_new0(Page, 1);
     p->early = json_array();
     p->opened = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    p->root = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(p->root), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    p->root = adw_toolbar_view_new();
     g_object_set_data_full(G_OBJECT(p->root), "memory-sync", p, free_page);
-    GtkWidget *clamp = adw_clamp_new(), *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 18);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(p->root), clamp);
-    adw_clamp_set_child(ADW_CLAMP(clamp), content);
-    GtkWidget *status = group(content, "Sync Status");
-    p->status = text(status, NULL);
-    button(p, status, "_Refresh Status and Key Copies", G_CALLBACK(refresh_clicked));
+    GtkWidget *header = adw_header_bar_new();
+    adw_header_bar_set_show_start_title_buttons(ADW_HEADER_BAR(header), FALSE);
+    adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(header), FALSE);
+    adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), adw_window_title_new("Memory Sync", NULL));
+    GtkWidget *refresh_icon = gtk_button_new_from_icon_name("view-refresh-symbolic");
+    gtk_widget_set_tooltip_text(refresh_icon, "Refresh status and key copies");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(refresh_icon), GTK_ACCESSIBLE_PROPERTY_LABEL, "Refresh status and key copies", -1);
+    g_signal_connect(refresh_icon, "clicked", G_CALLBACK(refresh_clicked), p);
+    adw_header_bar_pack_end(ADW_HEADER_BAR(header), refresh_icon);
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(p->root), header);
+    p->steps = gtk_stack_new();
+    gtk_stack_set_vhomogeneous(GTK_STACK(p->steps), FALSE);
+    gtk_stack_set_transition_type(GTK_STACK(p->steps), GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
+    GtkWidget *body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(p->root), body);
+    gtk_widget_set_vexpand(p->steps, TRUE);
+    gtk_box_append(GTK_BOX(body), p->steps);
+    GtkWidget *content = adw_preferences_page_new();
+    gtk_stack_add_named(GTK_STACK(p->steps), content, "overview");
+    GtkWidget *status = pref_group(content, "Sync Status");
+    p->status = action_row(status, "Memory Replication");
     p->relay_details = gtk_expander_new("Relay Details");
     GtkWidget *relay_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     p->relay_text = text(relay_box, NULL);
     gtk_expander_set_child(GTK_EXPANDER(p->relay_details), relay_box);
     gtk_widget_set_visible(p->relay_details, FALSE);
-    gtk_box_append(GTK_BOX(status), p->relay_details);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(status), p->relay_details);
+    GtkWidget *setup_group = pref_group(content, "Pair a Device");
+    p->setup = setup_group;
+    GtkWidget *setup = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(setup_group), setup);
     p->methods = gtk_stack_new();
     gtk_stack_set_vhomogeneous(GTK_STACK(p->methods), FALSE);
     p->method_switcher = gtk_stack_switcher_new();
     gtk_widget_set_halign(p->method_switcher, GTK_ALIGN_CENTER);
     gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(p->method_switcher), GTK_STACK(p->methods));
     gtk_accessible_update_property(GTK_ACCESSIBLE(p->method_switcher), GTK_ACCESSIBLE_PROPERTY_LABEL, "Choose a pairing method", -1);
-    gtk_box_append(GTK_BOX(content), p->method_switcher);
-    gtk_box_append(GTK_BOX(content), p->methods);
+    gtk_box_append(GTK_BOX(setup), p->method_switcher);
+    gtk_box_append(GTK_BOX(setup), p->methods);
     GtkWidget *signer_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_stack_add_titled(GTK_STACK(p->methods), signer_page, "signer", "Connect a Signer");
-    p->signer_group = group(signer_page, "1. Connect a Signer");
+    p->signer_group = group(signer_page, NULL);
     p->signer = gtk_password_entry_new();
     g_object_set(p->signer, "placeholder-text", "Bunker URI", NULL);
     gtk_accessible_update_property(GTK_ACCESSIBLE(p->signer), GTK_ACCESSIBLE_PROPERTY_LABEL, "Bunker URI", -1);
@@ -461,7 +524,7 @@ GtkWidget *memory_sync_page(void)
     start_button(p, p->signer_group, "Show _Signer QR Code", METHOD(connect_start), NULL, NULL, NULL);
     GtkWidget *copy_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_stack_add_titled(GTK_STACK(p->methods), copy_page, "copy", "Copy a Key");
-    p->pair_group = group(copy_page, "1. Copy a Key");
+    p->pair_group = group(copy_page, NULL);
     start_button(p, p->pair_group, "Show _Key Copy QR Code", METHOD(pair_start), NULL, NULL, &p->copy);
     p->invite = gtk_password_entry_new();
     g_object_set(p->invite, "placeholder-text", "Key Copy Invitation", NULL);
@@ -469,17 +532,41 @@ GtkWidget *memory_sync_page(void)
     gtk_box_append(GTK_BOX(p->pair_group), p->invite);
     button(p, p->pair_group, "Read QR _Image…", G_CALLBACK(scan));
     start_button(p, p->pair_group, "_Accept Key Copy", METHOD(pair_accept), "uri", p->invite, NULL);
-    GtkWidget *progress_box = p->progress_group = group(content, NULL);
+    GtkWidget *scroller = gtk_scrolled_window_new(), *clamp = adw_clamp_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_stack_add_named(GTK_STACK(p->steps), scroller, "pairing");
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), clamp);
+    GtkWidget *progress_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_set_margin_top(progress_box, 18);
+    gtk_widget_set_margin_bottom(progress_box, 18);
+    gtk_widget_set_margin_start(progress_box, 12);
+    gtk_widget_set_margin_end(progress_box, 12);
+    adw_clamp_set_child(ADW_CLAMP(clamp), progress_box);
     p->progress_page = adw_status_page_new();
     gtk_widget_add_css_class(p->progress_page, "compact");
     gtk_box_append(GTK_BOX(progress_box), p->progress_page);
     p->progress = text(progress_box, NULL);
+    gtk_label_set_xalign(GTK_LABEL(p->progress), 0.5);
     p->qr = gtk_picture_new();
     gtk_picture_set_alternative_text(GTK_PICTURE(p->qr), "Pairing invitation QR code");
     gtk_widget_set_size_request(p->qr, 228, 228);
     gtk_widget_set_halign(p->qr, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(progress_box), p->qr);
-    p->uri = text(progress_box, NULL);
+    GtkWidget *invite_list = gtk_list_box_new();
+    p->invitation_row = invite_list;
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(invite_list), GTK_SELECTION_NONE);
+    gtk_widget_add_css_class(invite_list, "boxed-list");
+    gtk_box_append(GTK_BOX(progress_box), invite_list);
+    GtkWidget *invite = adw_action_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(invite), "Pairing Invitation");
+    GtkWidget *copy_uri = gtk_button_new_from_icon_name("edit-copy-symbolic");
+    gtk_widget_set_valign(copy_uri, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(copy_uri, "Copy pairing invitation");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(copy_uri), GTK_ACCESSIBLE_PROPERTY_LABEL, "Copy pairing invitation", -1);
+    g_signal_connect(copy_uri, "clicked", G_CALLBACK(copy_invitation), p);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(invite), copy_uri);
+    adw_action_row_set_activatable_widget(ADW_ACTION_ROW(invite), copy_uri);
+    gtk_list_box_append(GTK_LIST_BOX(invite_list), invite);
     p->details = gtk_expander_new("Pairing Details");
     GtkWidget *details_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     p->details_text = text(details_box, NULL);
@@ -488,20 +575,36 @@ GtkWidget *memory_sync_page(void)
     p->compare = group(progress_box, NULL);
     p->code = text(p->compare, NULL);
     gtk_widget_add_css_class(p->code, "title-1");
-    p->accept_code = button(p, p->compare, "Codes _Match", G_CALLBACK(accept_code));
+    gtk_widget_add_css_class(p->code, "monospace");
+    gtk_label_set_xalign(GTK_LABEL(p->code), 0.5);
     p->pass = gtk_password_entry_new();
-    g_object_set(p->pass, "placeholder-text", "4. Enter Passphrase", NULL);
+    g_object_set(p->pass, "placeholder-text", "Passphrase", NULL);
     gtk_accessible_update_property(GTK_ACCESSIBLE(p->pass), GTK_ACCESSIBLE_PROPERTY_LABEL, "Passphrase", -1);
     gtk_box_append(GTK_BOX(p->compare), p->pass);
-    p->yes = button(p, p->compare, "_Confirm Key Copy", G_CALLBACK(confirm));
+    GtkWidget *decisions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_set_halign(decisions, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(p->compare), decisions);
+    GtkWidget *no = button(p, decisions, "Codes Do _Not Match", G_CALLBACK(confirm));
+    gtk_widget_add_css_class(no, "pill"); gtk_widget_add_css_class(no, "destructive-action");
+    p->accept_code = button(p, decisions, "Codes _Match", G_CALLBACK(accept_code));
+    gtk_widget_add_css_class(p->accept_code, "pill"); gtk_widget_add_css_class(p->accept_code, "suggested-action");
+    p->yes = button(p, decisions, "_Confirm Key Copy", G_CALLBACK(confirm));
+    gtk_widget_add_css_class(p->yes, "pill"); gtk_widget_add_css_class(p->yes, "suggested-action");
     gtk_widget_set_sensitive(p->yes, FALSE);
     g_signal_connect(p->pass, "changed", G_CALLBACK(pass_changed), p);
-    button(p, p->compare, "Codes Do _Not Match", G_CALLBACK(confirm));
-    p->devices = text(group(content, "Key Copies"), NULL);
-    GtkWidget *remove = group(content, "Removal");
-    text(remove, removal);
-    p->remove = button(p, remove, "_Disconnect Memory Sync…", G_CALLBACK(disconnect_clicked));
-    p->notice = text(content, NULL);
+    p->done = button(p, progress_box, "_Done", G_CALLBACK(overview));
+    gtk_widget_set_halign(p->done, GTK_ALIGN_CENTER);
+    p->device_group = pref_group(content, "Key Copies");
+    p->devices = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(p->devices), GTK_SELECTION_NONE);
+    gtk_widget_add_css_class(p->devices, "boxed-list");
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(p->device_group), p->devices);
+    GtkWidget *remove = pref_group(content, "Removal");
+    adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(remove), removal);
+    GtkWidget *remove_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(remove), remove_box);
+    p->remove = button(p, remove_box, "_Disconnect Memory Sync…", G_CALLBACK(disconnect_clicked));
+    p->notice = text(body, NULL);
     render(p, "");
     return p->root;
 }
@@ -514,7 +617,9 @@ void memory_sync_bind(GtkWidget *root, AppController *controller, gboolean visib
         p->local = p->removing = FALSE; p->ignored = 0;
         g_clear_pointer(&p->relays, json_decref);
         finish(p, "");
-        label(p->status, NULL); label(p->devices, NULL); label(p->notice, NULL);
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(p->status), "");
+        show_devices(p, NULL);
+        label(p->notice, NULL);
         label(p->relay_text, NULL); gtk_widget_set_visible(p->relay_details, FALSE);
         gtk_editable_set_text(GTK_EDITABLE(p->signer), ""); gtk_editable_set_text(GTK_EDITABLE(p->invite), "");
     }
