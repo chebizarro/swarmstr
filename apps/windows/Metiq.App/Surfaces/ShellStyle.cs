@@ -38,6 +38,18 @@ internal static class ShellStyle
         return section;
     }
 
+    internal static Border Card(UIElement content)
+    {
+        var card = (Border)Microsoft.UI.Xaml.Markup.XamlReader.Load("""
+            <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="16"/>
+            """);
+        card.Child = content;
+        return card;
+    }
+
     internal static InfoBar Status() => new() { IsClosable = false, Visibility = Visibility.Collapsed };
 
     internal static void Show(InfoBar bar, string message, InfoBarSeverity severity = InfoBarSeverity.Informational)

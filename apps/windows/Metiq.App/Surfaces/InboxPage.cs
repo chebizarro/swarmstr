@@ -25,6 +25,11 @@ internal sealed class InboxPage(DaemonContext context, IOperatorConnection conne
         Reload();
     }
 
+    internal void Refresh()
+    {
+        if (Matches(context) && read is null) Reload();
+    }
+
     private void Reload()
     {
         read?.Cancel();
@@ -39,24 +44,25 @@ internal sealed class InboxPage(DaemonContext context, IOperatorConnection conne
     {
         try
         {
+            var omitted = new List<string>();
             foreach (var kind in Enum.GetValues<InboxKind>())
             {
                 if (!Matches(context) || revision != expected || request.IsCancellationRequested) return;
                 var title = kind switch { InboxKind.Execution => "Execution approvals", InboxKind.Plugin => "Plugin approvals", InboxKind.Question => "Questions", _ => "Operator input" };
-                View.Children.Add(Text(title));
                 var access = DesktopInbox.ReadAvailability(connection, kind);
                 if (access != ManagementAvailability.Available)
                 {
-                    View.Children.Add(Text(access == ManagementAvailability.Denied ? "Permission denied" : "Unavailable on this daemon"));
+                    omitted.Add(title);
                     continue;
                 }
+                View.Children.Add(ShellStyle.Heading(title));
                 var note = Text("Loading…");
                 View.Children.Add(note);
                 try
                 {
                     var rows = await DesktopInbox.ReadAsync(connection, kind, request.Token);
                     if (!Matches(context) || revision != expected || request.IsCancellationRequested) return;
-                    note.Text = rows.Length == 0 ? "No pending requests" : "";
+                    note.Text = rows.Length switch { 0 => "No pending requests", 1 => "1 pending request", _ => $"{rows.Length} pending requests" };
                     foreach (var row in rows)
                     {
                         var button = new Button { Content = "Review request…", IsEnabled = DesktopInbox.WriteAvailability(connection, kind) == ManagementAvailability.Available };
@@ -66,6 +72,12 @@ internal sealed class InboxPage(DaemonContext context, IOperatorConnection conne
                     }
                 }
                 catch (GatewayException error) { if (Matches(context) && revision == expected) note.Text = Management.ErrorText(error); }
+            }
+            if (omitted.Count != 0 && Matches(context) && revision == expected)
+            {
+                var unavailable = ShellStyle.Status();
+                ShellStyle.Show(unavailable, $"Unavailable for this connection: {string.Join(", ", omitted)}.");
+                View.Children.Add(unavailable);
             }
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }

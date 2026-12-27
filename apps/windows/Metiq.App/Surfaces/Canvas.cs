@@ -16,12 +16,8 @@ internal sealed class CanvasLibrary(IOperatorConnection? owner, CancellationToke
 
     internal void Attach(StackPanel root)
     {
-        root.Children.Add(WorkspacePage.Label("Canvases"));
-        var refresh = new Button { Content = "Refresh canvases" };
-        refresh.Click += async (_, _) => await RefreshAsync();
-        root.Children.Add(refresh);
-        root.Children.Add(list);
-        root.Children.Add(document);
+        var content = new StackPanel { Spacing = 12, Children = { ShellStyle.Heading("Canvases"), list, document } };
+        root.Children.Add(ShellStyle.Card(content));
     }
 
     internal async Task RefreshAsync()

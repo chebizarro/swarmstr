@@ -59,49 +59,6 @@ internal sealed class TenancyPage : IDisposable
     private async Task Read()
     {
         items.Children.Clear();
-        if (destination.Section == Route.Chat)
-        {
-            if (!Allowed(Tenancy.Agents, "agents.list")) { items.Children.Add(Text("Agent catalog unavailable.")); return; }
-            var rows = Field(await Call(Tenancy.Agents, "agents.list", new { }), "agents");
-            if (!Current) return;
-            if (rows.ValueKind != JsonValueKind.Array) throw new GatewayException("protocol");
-            var agents = rows.EnumerateArray().Where(r => !string.IsNullOrEmpty(r.Text("agent_id")))
-                .Select(r => new Agent(r.Text("agent_id")!, r.Text("name"))).DistinctBy(r => r.Id).ToArray();
-            var combo = new ComboBox { Header = "Agent for new session" };
-            var filter = new TextBox { Header = "Filter agents" };
-            var create = new Button { Content = "Create session" };
-            bool filtering = false;
-            void Filter()
-            {
-                filtering = true;
-                var matches = agents.Where(a => a.Id.Contains(filter.Text, StringComparison.OrdinalIgnoreCase) ||
-                    a.ToString().Contains(filter.Text, StringComparison.OrdinalIgnoreCase)).ToArray();
-                combo.ItemsSource = matches;
-                combo.SelectedItem = matches.FirstOrDefault(a => a.Id == workspace.NewSessionAgent);
-                filtering = false;
-                create.IsEnabled = combo.SelectedItem is Agent && Allowed(Tenancy.Picker, "sessions.create");
-            }
-            combo.SelectionChanged += (_, _) =>
-            {
-                if (filtering || !Current) return;
-                workspace.NewSessionAgent = (combo.SelectedItem as Agent)?.Id;
-                create.IsEnabled = workspace.NewSessionAgent is not null && Allowed(Tenancy.Picker, "sessions.create");
-            };
-            filter.TextChanged += (_, _) => Filter();
-            create.Click += async (_, _) => await Run(async () =>
-            {
-                if (combo.SelectedItem is not Agent agent) return;
-                var key = Guid.NewGuid().ToString("D");
-                var result = await Call(Tenancy.Picker, "sessions.create", new { key, agentId = agent.Id });
-                if (!Current) return;
-                if (Field(result, "created").ValueKind != JsonValueKind.True || result.Text("key") != key) throw new GatewayException("protocol");
-                open(key, agent.Id);
-            });
-            Filter();
-            items.Children.Add(filter); items.Children.Add(combo); items.Children.Add(create);
-            if (!Allowed(Tenancy.Picker, "sessions.create")) items.Children.Add(Text("Creating sessions requires daemon administrator access."));
-            return;
-        }
         if (Allowed(Tenancy.Badge, "users.self"))
         {
             var self = Field(await Call(Tenancy.Badge, "users.self", new { }), "profile");
@@ -142,6 +99,59 @@ internal sealed class TenancyPage : IDisposable
                 if (Current) await Read();
             });
         }
+    }
+
+    internal bool CanCreateSession => Current && destination.Section == Route.Chat &&
+        Allowed(Tenancy.Agents, "agents.list") && Allowed(Tenancy.Picker, "sessions.create");
+
+    internal async Task<string?> NewSessionAsync(XamlRoot root, Func<bool> canShowDialog)
+    {
+        if (!CanCreateSession || busy || roleDialog is not null || !canShowDialog()) return null;
+        busy = true;
+        try
+        {
+            var rows = Field(await Call(Tenancy.Agents, "agents.list", new { }), "agents");
+            if (!CanCreateSession || !canShowDialog()) return null;
+            if (rows.ValueKind != JsonValueKind.Array) throw new GatewayException("protocol");
+            var agents = rows.EnumerateArray().Where(r => !string.IsNullOrEmpty(r.Text("agent_id")))
+                .Select(r => new Agent(r.Text("agent_id")!, r.Text("name"))).DistinctBy(r => r.Id).ToArray();
+            var choices = new ComboBox { Header = "Agent", ItemsSource = agents, HorizontalAlignment = HorizontalAlignment.Stretch };
+            choices.SelectedItem = agents.FirstOrDefault(agent => agent.Id == workspace.NewSessionAgent)
+                ?? (agents.Length == 1 ? agents[0] : null);
+            var filter = new TextBox { Header = "Filter agents", PlaceholderText = "Name or ID" };
+            var content = new StackPanel { Spacing = ShellStyle.SectionSpacing, Children = {
+                Text(agents.Length == 0 ? "No agents are available for this daemon." : "Choose the agent for this session."), filter, choices
+            } };
+            var dialog = new ContentDialog { Title = "New session", Content = content, XamlRoot = root,
+                PrimaryButtonText = "Create session", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary,
+                IsPrimaryButtonEnabled = choices.SelectedItem is Agent };
+            choices.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = choices.SelectedItem is Agent;
+            filter.TextChanged += (_, _) =>
+            {
+                var previous = choices.SelectedItem as Agent;
+                var query = filter.Text.Trim();
+                var matching = agents.Where(agent => agent.ToString().Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+                choices.ItemsSource = matching;
+                choices.SelectedItem = previous is not null && matching.Contains(previous) ? previous :
+                    matching.Length == 1 ? matching[0] : null;
+            };
+            roleDialog = dialog;
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary || !CanCreateSession || choices.SelectedItem is not Agent agent)
+                return null;
+            roleDialog = null;
+            var key = Guid.NewGuid().ToString("D");
+            var result = await Call(Tenancy.Picker, "sessions.create", new { key, agentId = agent.Id });
+            if (!Current) return null;
+            if (Field(result, "created").ValueKind != JsonValueKind.True || result.Text("key") != key)
+                throw new GatewayException("protocol");
+            workspace.NewSessionAgent = agent.Id;
+            open(key, agent.Id);
+            return null;
+        }
+        catch (GatewayException error) { return Current ? Management.ErrorText(error) : null; }
+        catch (System.Runtime.InteropServices.COMException) { return Current ? "Close the open dialog before creating a session." : null; }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return null; }
+        finally { roleDialog = null; busy = false; }
     }
 
     private sealed record Agent(string Id, string? Name)

@@ -241,9 +241,13 @@ internal sealed partial class Shell
     private readonly Grid workspaceBody = new();
     private readonly Expander wakeSection;
     private readonly Expander storageSection;
-    private readonly ComboBox picker = new() { Header = "Daemon profile", DisplayMemberPath = nameof(NativeProfile.Endpoint), MaxWidth = 340 };
-    private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly ComboBox picker = new() { PlaceholderText = "Select daemon", DisplayMemberPath = nameof(NativeProfile.Endpoint),
+        MaxWidth = 208, VerticalAlignment = VerticalAlignment.Center };
+    private readonly SymbolIcon connectionGlyph = new(Symbol.Remove) { VerticalAlignment = VerticalAlignment.Center };
     private readonly InfoBar shellNotice = ShellStyle.Status();
+    private readonly CommandBar pageCommands = new() { DefaultLabelPosition = CommandBarDefaultLabelPosition.Right, Visibility = Visibility.Collapsed };
+    private readonly AppBarButton refreshPage = new() { Icon = new SymbolIcon(Symbol.Refresh), Label = "Refresh" };
+    private bool refreshingPage;
     private readonly PendingEditsView pendingEdits = new();
     private readonly TextBlock heading = ShellStyle.Heading("", page: true);
     private readonly ContentControl management = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -260,7 +264,7 @@ internal sealed partial class Shell
     private TenancyPage? tenancyPage;
     private readonly ContentControl tenancyHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly ComboBox sessions = new() { Header = "Session", Visibility = Visibility.Collapsed, MaxWidth = 340 };
+    private readonly ListView sessions = new() { SelectionMode = ListViewSelectionMode.Single };
     private readonly Button older = new() { Content = "Load older messages", Visibility = Visibility.Collapsed };
     private readonly ListView transcript = new() { IsItemClickEnabled = false, SelectionMode = ListViewSelectionMode.Single, Visibility = Visibility.Collapsed, MaxHeight = 420 };
     private readonly ObservableCollection<TimelineRow> timelineRows = [];
@@ -279,7 +283,7 @@ internal sealed partial class Shell
     private readonly ConnectionsSurface connections;
     private readonly StackPanel outbox = new() { Spacing = 8 };
     private ContentDialog? outboxDialog;
-    private readonly TextBox draft = new() { Header = "Message", AcceptsReturn = true };
+    private readonly TextBox draft = new() { Header = "Message", AcceptsReturn = true, MaxHeight = 144 };
     private readonly Button send = new() { Content = "Send" };
     private readonly Pivot chatTabs = new() { Visibility = Visibility.Collapsed };
     private readonly PivotItem conversationTab = new() { Header = "Conversation" };
@@ -287,9 +291,10 @@ internal sealed partial class Shell
     private readonly StackPanel changesPanel = new() { Spacing = 8 };
     private (IOperatorConnection Owner, string Session, long Presentation)? changesBinding;
     private bool changesLoaded;
-    private readonly Button chatControls = new() { Content = "Model and thinking…", Visibility = Visibility.Collapsed };
-    private readonly Button attach = new() { Content = "Attach and send…", Visibility = Visibility.Collapsed };
-    private readonly Button steer = new() { Content = "Steer run", Visibility = Visibility.Collapsed };
+    private readonly AppBarButton chatControls = new() { Label = "Model and thinking…", Visibility = Visibility.Collapsed };
+    private readonly AppBarButton attach = new() { Label = "Attach and send…", Visibility = Visibility.Collapsed };
+    private readonly AppBarButton steer = new() { Label = "Steer run", Visibility = Visibility.Collapsed };
+    private readonly CommandBar composeCommands = new() { Visibility = Visibility.Collapsed };
     private readonly StackPanel composer = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     private readonly ToggleSwitch offline = new() { Header = "Allow Offline Storage" };
     private readonly StackPanel storageSettings = new() { Spacing = ShellStyle.SectionSpacing };
@@ -308,7 +313,13 @@ internal sealed partial class Shell
     {
         this.app = app;
         connections = new ConnectionsSurface(lifetime.Token);
-        var toolbar = new CommandBar { DefaultLabelPosition = CommandBarDefaultLabelPosition.Right };
+        var profiles = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
+            MinHeight = 48, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 8, 0),
+            Children = { connectionGlyph, picker } };
+        var toolbar = new CommandBar { DefaultLabelPosition = CommandBarDefaultLabelPosition.Right, Content = profiles };
+        pageCommands.PrimaryCommands.Add(refreshPage);
+        refreshPage.Click += async (_, _) => await RefreshPageAsync();
+        AutomationProperties.SetName(connectionGlyph, "Daemon connection status");
         Command("Add Daemon…", () => pairing is { IsCompleted: false } ? pairing : pairing = OnboardAsync(), primary: true);
         Command("New window", () => { app.Open((picker.SelectedItem as NativeProfile)?.Id); return Task.CompletedTask; });
         Command("Disconnect", DisconnectAsync);
@@ -374,13 +385,15 @@ internal sealed partial class Shell
             transcriptScroll = null;
         };
         latest.Click += (_, _) => { followLatest = true; JumpToLatest(); };
-        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        AutomationProperties.SetLiveSetting(connectionGlyph, AutomationLiveSetting.Polite);
         composer.Children.Add(draft);
         ShellStyle.Primary(send);
-        composer.Children.Add(send);
-        composer.Children.Add(steer);
-        composer.Children.Add(attach);
-        composer.Children.Add(chatControls);
+        composeCommands.SecondaryCommands.Add(steer);
+        composeCommands.SecondaryCommands.Add(attach);
+        composeCommands.SecondaryCommands.Add(chatControls);
+        AutomationProperties.SetName(composeCommands, "Message actions");
+        composer.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12,
+            Children = { send, composeCommands } });
         chatControls.Click += async (_, _) =>
         {
             if (sending || stopping || !workspace.CanEditChatControls) return;
@@ -496,7 +509,7 @@ internal sealed partial class Shell
             }
             finally { sending = false; Render(); }
         };
-        var panel = new StackPanel { Padding = new Thickness(ShellStyle.PagePadding), Spacing = ShellStyle.SectionSpacing };
+        var panel = new StackPanel { Padding = new Thickness(ShellStyle.PagePadding, 0, ShellStyle.PagePadding, ShellStyle.PagePadding), Spacing = ShellStyle.SectionSpacing };
         wakeSection = ShellStyle.Section("Wake word", wakePreferences, "Microphone and listening preferences");
         storageSection = ShellStyle.Section("Offline storage", storageSettings, "Encrypted snapshots and pending edits");
         older.Click += async (_, _) =>
@@ -506,14 +519,19 @@ internal sealed partial class Shell
             await workspace.LoadOlderAsync();
         };
         var conversation = new StackPanel { Spacing = 12 };
-        foreach (var control in new UIElement[] { older, transcript, latest, reasoningCard, toolCards, outbox, chatTalk, composer })
+        foreach (var control in new UIElement[] { older, timelineEmpty, transcript, latest, reasoningCard, toolCards, outbox, chatTalk })
             conversation.Children.Add(control);
-        conversationTab.Content = conversation;
-        changesTab.Content = changesPanel;
+        var conversationLayout = new Grid { RowSpacing = 8 };
+        conversationLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        conversationLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        conversationLayout.Children.Add(new ScrollViewer { Content = conversation });
+        Grid.SetRow(composer, 1);
+        conversationLayout.Children.Add(composer);
+        conversationTab.Content = conversationLayout;
+        changesTab.Content = new ScrollViewer { Content = changesPanel };
         chatTabs.Items.Add(conversationTab);
         chatTabs.SelectionChanged += (_, _) => LoadSessionChanges();
-        foreach (var control in new UIElement[] { heading, picker, status, shellNotice, wakeIndicator, pendingEdits.Content, detail,
-                     management, tenancyHost, inboxHost, sessions, chatTabs, connections.View, wakeSection, storageSection })
+        foreach (var control in new UIElement[] { detail, management, tenancyHost, connections.View, wakeSection, storageSection })
             panel.Children.Add(control);
         workspaceBody.RowDefinitions.Add(workspaceHeader);
         workspaceBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -522,11 +540,22 @@ internal sealed partial class Shell
         Grid.SetRow(libraryManagement, 1);
         libraryManagement.Margin = new Thickness(ShellStyle.PagePadding, 0, ShellStyle.PagePadding, ShellStyle.SectionSpacing);
         workspaceBody.Children.Add(libraryManagement);
+        var chat = BuildChatLayout();
+        Grid.SetRow(chat, 1);
+        workspaceBody.Children.Add(chat);
+        var header = new StackPanel { Spacing = ShellStyle.SectionSpacing,
+            Padding = new Thickness(ShellStyle.PagePadding, ShellStyle.SectionSpacing, ShellStyle.PagePadding, ShellStyle.SectionSpacing),
+            Children = { heading, pageCommands, wakeIndicator, pendingEdits.Content } };
+        var chrome = new StackPanel { Children = { toolbar, shellNotice } };
+        shellNotice.Margin = new Thickness(ShellStyle.PagePadding, 0, ShellStyle.PagePadding, 0);
         var body = new Grid();
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        body.Children.Add(toolbar);
-        Grid.SetRow(workspaceBody, 1);
+        body.Children.Add(chrome);
+        Grid.SetRow(header, 1);
+        body.Children.Add(header);
+        Grid.SetRow(workspaceBody, 2);
         body.Children.Add(workspaceBody);
         navigation.Content = body;
         foreach (var id in WorkspaceState.RouteIds)
@@ -555,13 +584,12 @@ internal sealed partial class Shell
         };
         sessions.SelectionChanged += async (_, _) =>
         {
-            if (updating || sessions.SelectedItem is not string session) return;
-            workspace.Navigate(workspace.Context, new(Route.Chat, session));
+            if (updating || sessions.SelectedItem is not ChatSession session) return;
+            chatListRequested = false;
+            workspace.Navigate(workspace.Context, new(Route.Chat, session.Key));
             presentationError = null;
-            try { await workspace.LoadHistoryAsync(lifetime.Token); }
-            catch (GatewayException) { }
-            catch (OperationCanceledException) when (stopping) { }
             Render();
+            await OpenHistory();
         };
         picker.SelectionChanged += (_, _) =>
         {
@@ -625,6 +653,7 @@ internal sealed partial class Shell
 
     private void Go(Destination destination)
     {
+        if (destination.Section == Route.Chat && destination.Resource is not null) chatListRequested = false;
         workspace.Navigate(Context, destination);
         updating = true;
         navigation.SelectedItem = navigation.MenuItems.OfType<NavigationViewItem>()
@@ -775,25 +804,27 @@ internal sealed partial class Shell
         }
         pendingEdits.Update(context);
         var ready = context?.Status == "ready";
-        status.Text = ready ? "Connected" : "";
-        status.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
-        ShellStyle.Show(shellNotice, presentationError ?? (ready ? "" : context?.Status ?? "No active daemon. Select a profile or pair a daemon."));
+        var connectionLabel = ready ? "Connected" : context?.Status ?? "No active daemon";
+        connectionGlyph.Symbol = ready ? Symbol.Accept : Symbol.Remove;
+        ToolTipService.SetToolTip(connectionGlyph, connectionLabel);
+        AutomationProperties.SetName(connectionGlyph, connectionLabel);
+        ShellStyle.Show(shellNotice, presentationError ?? (ready ? "" : connectionLabel));
         var route = workspace.Destination.Section;
         if (route != displayedRoute)
         {
             displayedRoute = route;
+            chatListRequested = false;
             heading.Text = route.ToString();
             pageScroll.ChangeView(null, 0, null, disableAnimation: true);
         }
         detail.Text = route switch
         {
-            Route.Overview => context?.Approvals is { ValueKind: JsonValueKind.Array } approvals
-                ? $"{approvals.GetArrayLength()} pending approvals" : "No current approval snapshot.",
-            Route.Chat => context?.Status == "ready" ? "Select a session to read its history." : "Session history requires an active connection.",
+            Route.Overview or Route.Chat => "",
             Route.Connections => "Pair, switch, or disconnect daemon profiles.",
             Route.Diagnostics => context is null ? "No active connection." : $"Gateway: {context.Status}",
             Route.Library when !app.WebEngineAvailable
                 => "HTML content is unavailable on this system.",
+            Route.Tasks when context is null => "Select a daemon in the shell to view its tasks.",
             Route.Routines or Route.Library or Route.Workspace or Route.Capabilities or Route.Settings or Route.Tasks => "",
             _ => "This workspace page is not yet available."
         };
@@ -823,14 +854,16 @@ internal sealed partial class Shell
                 ClearTenancy();
                 tenancyPage = new TenancyPage(context, owner, workspace, (key, agent) =>
                 {
+                    chatListRequested = false;
                     workspace.Navigate(context, new(Route.Chat, key), agent);
                     Render();
                     _ = ReloadCreatedSession(context);
                 });
-                tenancyHost.Content = route == Route.Settings
-                    ? ShellStyle.Section("Daemon account", tenancyPage.Content, "Identity, access and roles")
-                    : tenancyPage.Content;
-                _ = tenancyPage.Refresh();
+                if (route == Route.Settings)
+                {
+                    tenancyHost.Content = ShellStyle.Section("Daemon account", tenancyPage.Content, "Identity, access and roles");
+                    _ = tenancyPage.Refresh();
+                }
             }
         }
         else ClearTenancy();
@@ -871,7 +904,7 @@ internal sealed partial class Shell
             if (managementPage?.Matches(context, route) != true)
             {
                 ClearManagement();
-                managementPage = new ManagementPage(context, route, Window);
+                managementPage = new ManagementPage(context, route, Window, route == Route.Overview ? inboxHost : null);
                 if (route == Route.Library) libraryManagement.Content = managementPage.LibraryContent ?? managementPage.Content;
                 else management.Content = managementPage.Content;
                 managementPage.Start();
@@ -883,17 +916,17 @@ internal sealed partial class Shell
         tenancyHost.Visibility = tenancyHost.Content is null ? Visibility.Collapsed : Visibility.Visible;
         inboxHost.Visibility = inboxHost.Content is null ? Visibility.Collapsed : Visibility.Visible;
         var library = route == Route.Library;
+        var chat = route == Route.Chat;
         libraryManagement.Visibility = library ? Visibility.Visible : Visibility.Collapsed;
-        workspaceHeader.Height = library ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
-        workspaceBody.RowDefinitions[1].Height = library ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-        var showChat = route == Route.Chat && context is not null && (context.Connection is not null || context.SessionsSaved);
-        chatTabs.Visibility = route == Route.Chat ? Visibility.Visible : Visibility.Collapsed;
+        chatLayout.Visibility = chat ? Visibility.Visible : Visibility.Collapsed;
+        pageScroll.Visibility = !chat && (!library || detail.Text.Length != 0) ? Visibility.Visible : Visibility.Collapsed;
+        workspaceHeader.Height = library || chat ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
+        workspaceBody.RowDefinitions[1].Height = library || chat ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        var showChat = chat && context is not null && (context.Connection is not null || context.SessionsSaved);
+        UpdatePageCommands(route);
         BindSessionChanges(route == Route.Chat && context?.Status == "ready" ? context.Connection : null);
-        if (route == Route.Chat && (context?.SessionsSaved == true || workspace.HistorySaved)) detail.Text = "Saved / Offline";
         detail.Visibility = detail.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         older.Visibility = showChat && workspace.HasOlder ? Visibility.Visible : Visibility.Collapsed;
-        sessions.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
-        transcript.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
         chatTalk.Visibility = showChat && TalkRelay.Available(Context?.Connection) ? Visibility.Visible : Visibility.Collapsed;
         updating = true;
         RenderOutbox(context, route);
@@ -907,18 +940,22 @@ internal sealed partial class Shell
         attach.IsEnabled = !sending && !string.IsNullOrWhiteSpace(draft.Text);
         steer.Visibility = workspace.SteeringRun is not null ? Visibility.Visible : Visibility.Collapsed;
         steer.IsEnabled = !sending && !string.IsNullOrWhiteSpace(draft.Text);
+        composeCommands.Visibility = new[] { steer, attach, chatControls }.Any(action => action.Visibility == Visibility.Visible)
+            ? Visibility.Visible : Visibility.Collapsed;
         wakeSection.Visibility = route == Route.Settings ? Visibility.Visible : Visibility.Collapsed;
         RenderWake();
         storageSection.Visibility = route == Route.Settings && context?.Storage is not null ? Visibility.Visible : Visibility.Collapsed;
         offline.IsOn = context?.Storage?.Enabled ?? false;
-        sessions.ItemsSource = showChat && context!.Sessions.TryObjectProperty("sessions", out var rows) && rows.ValueKind == JsonValueKind.Array
-            ? rows.EnumerateArray().Select(row => row.Text("key")).OfType<string>().Distinct().ToArray() : Array.Empty<string>();
-        sessions.SelectedItem = workspace.Destination.Resource;
+        if (chat) UpdateChatLayout(showChat ? context : null);
         var history = workspace.History;
         var rowsForTimeline = showChat && (history.TryObjectProperty("messages", out var items) || history.TryObjectProperty("entries", out items)) &&
             items.ValueKind == JsonValueKind.Array ? items.EnumerateArray()
                 .Select(TimelineEntry).OfType<TimelineRow>().ToArray() : [];
         UpdateTimeline(rowsForTimeline);
+        var sessionSelected = showChat && workspace.Destination.Resource is not null;
+        timelineEmpty.Text = history.ValueKind == JsonValueKind.Object ? "No messages yet." : "No conversation history is available yet.";
+        timelineEmpty.Visibility = sessionSelected && rowsForTimeline.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        transcript.Visibility = sessionSelected && rowsForTimeline.Length != 0 ? Visibility.Visible : Visibility.Collapsed;
         var chatSession = showChat ? workspace.Destination.Resource : null;
         var reasoning = chatSession is not null ? context!.ReasoningFor(chatSession) : null;
         if (reasoning?.Run != reasoningRun || toolPresentation != workspace.PresentationRevision) reasoningCard.IsExpanded = false;
@@ -928,6 +965,36 @@ internal sealed partial class Shell
         RenderTools(chatSession is not null ? context!.ToolActivityFor(chatSession) : []);
         latest.Visibility = showChat && timelineRows.Count != 0 && !followLatest ? Visibility.Visible : Visibility.Collapsed;
         updating = false;
+    }
+
+    private void UpdatePageCommands(Route route)
+    {
+        var refreshable = route is Route.Overview or Route.Tasks or Route.Routines or Route.Library or
+            Route.Capabilities or Route.Diagnostics or Route.Workspace;
+        pageCommands.Visibility = refreshable ? Visibility.Visible : Visibility.Collapsed;
+        refreshPage.Label = route == Route.Overview ? "Refresh dashboard" : $"Refresh {route.ToString().ToLowerInvariant()}";
+        refreshPage.IsEnabled = !refreshingPage && (managementPage?.CanRefresh == true ||
+            capabilitiesPage?.CanRefresh == true || tasksPage?.CanRefresh == true || route == Route.Overview && inbox is not null);
+    }
+
+    private async Task RefreshPageAsync()
+    {
+        if (refreshingPage || !refreshPage.IsEnabled) return;
+        refreshingPage = true;
+        refreshPage.IsEnabled = false;
+        try
+        {
+            inbox?.Refresh();
+            if (managementPage is { } view) await view.RefreshAsync();
+            else if (capabilitiesPage is { } capabilities) await capabilities.Refresh();
+            else tasksPage?.Refresh();
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            refreshingPage = false;
+            if (!stopping) UpdatePageCommands(workspace.Destination.Section);
+        }
     }
 
     private void BindSessionChanges(IOperatorConnection? owner)
