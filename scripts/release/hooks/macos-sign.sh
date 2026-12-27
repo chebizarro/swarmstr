@@ -25,7 +25,7 @@ sign() {
   codesign --verify --strict "$target"
 }
 for name in metiq metiqd; do
-  sign "$bin/$name"
+  sign "$bin/$name" --identifier "org.metiq.desktop.helpers.$name"
   cp -- "$bin/$name" "$app/Contents/Helpers/$name"
 done
 sign "$app/Contents/Frameworks/libmetiq-wake.dylib"

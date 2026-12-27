@@ -56,6 +56,7 @@ import (
 	"metiq/internal/grasp"
 	hookspkg "metiq/internal/hooks"
 	"metiq/internal/imagegen"
+	"metiq/internal/installer"
 	mcppkg "metiq/internal/mcp"
 	"metiq/internal/sandbox"
 
@@ -8424,6 +8425,12 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			}
 		}
 	}()
+
+	if supervised {
+		if err := installer.MarkServiceReady(homeDir, version); err != nil {
+			log.Printf("service readiness receipt could not be published: %v", err)
+		}
+	}
 
 	fmt.Printf("metiqd running pubkey=%s relays=%d state_store=nostr dm_policy=%s admin=%s\n",
 		bus.PublicKey(), len(cfg.Relays), configState.Get().DM.Policy, adminAddr)

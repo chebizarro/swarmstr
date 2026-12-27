@@ -54,6 +54,9 @@ func MethodPolicy(method string) Policy {
 		// A repeated edit must compare the current revision; plan reads must
 		// refresh the current approval projection, not a cached response.
 		return None
+	case "update.hold":
+		// A policy write must pass current gateway admission; never replay an old result.
+		return None
 	case "diagnostics.doctor":
 		// This method is a fresh gateway-only observation, never a replay.
 		return None

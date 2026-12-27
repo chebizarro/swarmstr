@@ -53,7 +53,7 @@ func NewUserTask(home string) (Backend, error) {
 		return nil, err
 	}
 	if !taskPath(home) || !strings.EqualFold(profile, home) {
-		return nil, errors.New("user task requires the current Windows profile home")
+		return nil, ErrUserTaskHome
 	}
 	sid := user.User.Sid.String()
 	return &userTask{name: "Metiqd-" + sid, sid: sid, home: home, scheduler: runTaskScheduler}, nil
@@ -281,4 +281,9 @@ func (b *userTask) Status(ctx context.Context) (Status, error) {
 	default:
 		return Status{}, errors.New("unknown Windows user task state")
 	}
+}
+
+func (b *userTask) ownsLauncher(ctx context.Context, binary string) (bool, error) {
+	t, err := b.inspect(ctx)
+	return err == nil && t.XML != "" && strings.EqualFold(t.Binary, binary), err
 }

@@ -194,6 +194,11 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 	configState := h.deps.configState
 
 	method := strings.TrimSpace(in.Method)
+	if method == methods.MethodUpdateHold {
+		// Local policy belongs to the authenticated gateway operator, not
+		// the legacy relay-control admin ACL. The handler rejects other ingress.
+		return handleUpdateHoldRPC(ctx, in)
+	}
 	if isSetupMethod(method) {
 		return h.handleSetupRPC(ctx, in, method)
 	}

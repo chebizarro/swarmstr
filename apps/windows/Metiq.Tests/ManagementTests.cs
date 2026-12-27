@@ -7,6 +7,16 @@ namespace Metiq.Tests;
 
 public sealed class ManagementTests
 {
+    [Theory]
+    [InlineData("v0.9.0", ManagementAvailability.Unavailable)]
+    [InlineData("v1.1.0", ManagementAvailability.Available)]
+    public void InstallerVersionSkew(string daemonVersion, ManagementAvailability expected)
+    {
+        var rule = Management.Rule(ManagementOperation.Health) with { MinimumDaemonBuild = "v1.0.0" };
+        var connection = new Fake(new ManagementGrant(daemonVersion, "operator", rule.AllScopes, rule.Methods), rule.Events);
+        Assert.Equal(expected, Management.Availability(connection, "health", rule));
+    }
+
     // Phase-7 bindings; expand the method cases from the generated contract.
     public static IEnumerable<object[]> G7Methods() => new[] {
         "typed-settings-read", "typed-settings-edit", "credentials", "deferred-restart",

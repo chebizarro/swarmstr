@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"metiq/internal/security"
 	"os"
 	"sort"
+	"time"
+
+	"metiq/internal/gateway/methods"
+	"metiq/internal/gateway/protocol"
 )
 
 // ─── update ───────────────────────────────────────────────────────────────────
@@ -15,13 +20,41 @@ func runUpdate(args []string) error {
 		switch args[0] {
 		case "status":
 			return runUpdateStatus(args[1:])
+		case "hold":
+			return runUpdateHold(args[1:])
 		case "wizard":
 			return runUpdateCall("update.wizard", args[1:])
 		case "progress":
 			return runUpdateCall("update.progress", args[1:])
 		}
 	}
-	return runUpdateStatus(args)
+	return runInstaller("update", args)
+}
+
+func runUpdateHold(args []string) error {
+	fs := flag.NewFlagSet("update hold", flag.ContinueOnError)
+	var wsURL, token, bootstrap string
+	fs.StringVar(&wsURL, "ws-url", "", "gateway WebSocket URL")
+	fs.StringVar(&token, "token", "", "gateway token")
+	fs.StringVar(&bootstrap, "bootstrap", "", "bootstrap config path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || (fs.Arg(0) != "on" && fs.Arg(0) != "off") {
+		return fmt.Errorf("usage: metiq update hold [gateway options] on|off")
+	}
+	wsURL, token, err := resolveGatewayWSURL(wsURL, token, bootstrap)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	result, err := gatewayWSCall(ctx, wsURL, token, methods.MethodUpdateHold, map[string]bool{"held": fs.Arg(0) == "on"}, protocol.MethodScopeOperatorAdmin)
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(result))
+	return nil
 }
 
 func runUpdateStatus(args []string) error {
@@ -58,7 +91,7 @@ func runUpdateStatus(args []string) error {
 	printField("latest", latest)
 	if hasUpdate {
 		printWarn("⚡ Update available!")
-		printMuted("  Run: curl -fsSL https://raw.githubusercontent.com/metiq/metiq/main/scripts/install.sh | bash")
+		printMuted("  Run: metiq update")
 	} else {
 		printSuccess("✓ Up to date")
 	}

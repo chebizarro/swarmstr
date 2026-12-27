@@ -21,6 +21,7 @@ import (
 var version = "0.0.0-dev"
 
 func main() {
+	runInstallLauncher()
 	var bootstrapPath string
 	flag.StringVar(&bootstrapPath, "bootstrap", "", "path to bootstrap config JSON")
 	flag.BoolVar(&cliGlobalJSON, "json", jsonFlagDefault(), "output raw JSON where supported")

@@ -38,12 +38,10 @@ Installers refuse older versions at the destination and stop on an unknown
 installed version rather than guessing. Discovery via the GitHub API is not
 an install authorization. NIP-82 publication is not enabled.
 
-The 8.4 updater can use `internal/releasetrust` and Windows
-`ReleaseManifest.VerifyPinned` with `CheckUpgrade`. The explicit
-`CheckLocalRollback` hooks are only for 8.4 to call after user authorization,
-using a previously verified generation and its tag from protected local
-state, after reverifying retained bytes. There is no network downgrade flag
-or automatic activation/rollback implementation in this item.
+The 8.4 updater uses `internal/releasetrust` for the same pinned verification
+and downgrade policy. Rollback is local only: it uses a retained generation
+named in protected installation state, reverifies its bytes, and checks the
+local rollback policy. Network releases cannot request a downgrade.
 
 ## Owner provisioning
 
@@ -78,7 +76,44 @@ workflow rehearsals do not publish and do not use signing secrets. The
 release workflow signs and notarizes platform payloads first, then signs the
 manifest and creates one Sparkle feed per Mac architecture. The
 `sparkle:edSignature` signs the final DMG bytes, not the RSS text. Feeds and
-`SUPublicEDKey` are ready for the 8.4 Sparkle client integration; this item
-does not install or activate an updater. The signed candidate is reverified
+`SUPublicEDKey` are ready for the 8.4 Sparkle client integration; the app-feed consumer is separate from the CLI and helper generation updater. The signed candidate is reverified
 after artifact transfer; only a draft whose uploaded assets match all
 verified local bytes is promoted. Prereleases are never marked latest.
+
+## Per-user CLI installations and updates
+
+The bootstrap verifies the release manifest and the target archive before
+executing anything from it. The verified CLI verifies the same files with its
+compiled release pins and stages the two executables under the installation
+prefix. Both stable paths in `<prefix>/bin` select the same generation.
+Unix uses symlinks; Windows uses executable launchers and a single replaced
+pointer file, without requiring permission to create symlinks. The default
+prefix is `~/.local`. The installers do not elevate or edit PATH.
+
+Use `metiq update` on a managed installation. `--tag` selects an exact
+release; `--base-url` requires an exact tag and an HTTPS mirror. The mirror
+cannot replace pins. OS packages instead update through their package manager.
+`metiq update status` is advisory and does not install. An authenticated
+gateway admin can run `metiq update hold on` or `metiq update hold off` (add
+gateway flags before the value when needed). The `update.hold` request is
+`{"held": true}` or `{"held": false}`; its result reports the committed value.
+The per-user `.metiq/update.hold` policy affects every prefix for that OS
+user and is checked again at activation.
+
+A previously running service registered against the stable launcher is
+stopped before activation and restarted and checked afterwards. The installer
+reverifies the old generation before rolling back and does not change its
+state directory. Unattended installation creates no identity and leaves an
+unconfigured daemon stopped. Interactive CLI setup uses `metiq onboard`;
+Mac desktop setup uses the existing setup handoff. Existing unmanaged CLI
+files must be moved aside explicitly. Do not point a Windows SCM registration
+at the per-user launcher; the installer manages Windows per-user tasks, not
+machine-owned SCM registrations.
+
+`metiq uninstall` removes the managed generation paths and its matching
+service registration, leaving bootstrap, config, secrets, sessions, and
+unrelated files. On Windows invoke uninstall from an external copy of the
+verified CLI if the installed executable is locked. The per-prefix lock file
+stays in place to preserve serialization. A first-run Mac app verifies the
+bundle helpers, then requests self-install into the same per-user layout.
+A newer active generation is not replaced by an older app's helpers.

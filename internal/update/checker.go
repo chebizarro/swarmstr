@@ -146,10 +146,13 @@ func (c *Checker) fetchLatest(ctx context.Context) (string, error) {
 }
 
 // isNewer reports whether candidate is a strictly newer semver than base.
-// It strips a leading "v" prefix and compares [major, minor, patch] lexicographically
-// as integers. Non-numeric components are compared as strings (pre-release suffixes
-// make a version older than the same version without one, matching semver semantics).
+// The advisory result uses the installer's release ordering for release tags.
+// Keep the numeric fallback for development builds with nonrelease suffixes.
 func isNewer(candidate, base string) bool {
+	tag := func(v string) string { return "v" + strings.TrimPrefix(strings.TrimSpace(v), "v") }
+	if cmp, err := releasetrust.CompareTags(tag(candidate), tag(base)); err == nil {
+		return cmp > 0
+	}
 	cv := parseVer(candidate)
 	bv := parseVer(base)
 	for i := 0; i < 3; i++ {
