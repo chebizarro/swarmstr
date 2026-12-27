@@ -595,6 +595,7 @@ internal sealed partial class Shell
             if (stopping) return;
             args.Cancel = true;
             workspace.Hide();
+            pendingEdits.Update(null);
             ClearTenancy();
             ClearManagement();
             if (app.HasTray) Window.AppWindow.Hide();

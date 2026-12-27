@@ -70,6 +70,8 @@ struct AppController {
     gboolean storage_choice_pending, storage_choice;
     GPtrArray *outbox_rows;
     json_t *profile, *hello, *messages, *saved_sessions, *mcp_apps, *pending_rows;
+    gboolean pending_rows_online, pending_review_prompted;
+    guint64 offline_edit_epoch;
     DesktopHistory history;
     GQueue cache_jobs;
     gboolean cache_running, restoring_history, sessions_saved, history_saved;
@@ -192,12 +194,14 @@ static void reset_wire(AppController *c, gboolean preserve_interrupted)
     gboolean interrupted = app_controller_busy(c);
     c->fence.owner++;
     c->fence.generation = 0;
+    c->pending_rows_online = c->pending_review_prompted = FALSE;
     c->routine_running = FALSE;
     c->restart_barrier.paused = c->restart_barrier.confirmed = FALSE;
     c->sessions_reconciled = c->sessions_saved = FALSE;
     g_clear_pointer(&c->saved_sessions, json_decref);
     g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
     if (!preserve_interrupted) {
+        c->offline_edit_epoch++;
         g_clear_pointer(&c->offline_device, g_free);
         g_clear_pointer(&c->offline_session, g_free);
     }
@@ -460,6 +464,7 @@ typedef struct {
     gpointer user;
     AppEditAction action;
     gboolean online, restart_pending, config_applied, task_applied;
+    guint64 offline_epoch;
 } TaskEditJob;
 
 static void task_edit_free(gpointer data)
@@ -541,13 +546,19 @@ static void task_edit_done(GObject *source G_GNUC_UNUSED, GAsyncResult *result, 
     AppController *c = data;
     TaskEditJob *job = g_task_get_task_data(G_TASK(result));
     int rc = g_task_propagate_int(G_TASK(result), NULL);
-    gboolean active = current(c, job->binding->fence, FALSE) && app_controller_offline_storage(c);
+    // Dial attempts advance the wire generation while a cached editor is open.
+    // Offline jobs belong to the surviving profile/device, not to the dial.
+    gboolean active = app_controller_offline_storage(c) && (job->online ?
+        current(c, job->binding->fence, FALSE) && c->state == APP_READY :
+        !c->quitting && c->state != APP_READY && job->offline_epoch == c->offline_edit_epoch &&
+        !g_strcmp0(job->binding->device, c->offline_device));
     SurfaceStatus status = !active ? SURFACE_STALE : rc ? SURFACE_FAILED : SURFACE_OK;
     c->cache_running = FALSE;
     if (active && job->rows) {
         if (job->online && !c->offline_device) c->offline_device = g_strdup(job->binding->device);
         g_clear_pointer(&c->pending_rows, json_decref);
         c->pending_rows = g_steal_pointer(&job->rows);
+        c->pending_rows_online = job->online;
         change(c, APP_PENDING_EDITS, NULL);
     }
     if (active && job->restart_pending) app_controller_mark_restart_pending(c);
@@ -583,13 +594,23 @@ void app_controller_save_task(AppController *c, json_t *task, json_t *changes, S
 
 const json_t *app_controller_pending_rows(AppController *c)
 {
-    return app_controller_offline_storage(c) ? c->pending_rows : NULL;
+    return app_controller_offline_storage(c) && (c->state != APP_READY || c->pending_rows_online) ? c->pending_rows : NULL;
+}
+
+gboolean app_controller_claim_pending_review(AppController *c)
+{
+    if (c->state != APP_READY || c->pending_review_prompted || !json_array_size(app_controller_pending_rows(c)))
+        return FALSE;
+    c->pending_review_prompted = TRUE;
+    return TRUE;
 }
 
 gboolean app_controller_offline_editor(AppController *c)
 {
     return c && c->state != APP_READY && c->offline_device && app_controller_offline_storage(c);
 }
+
+guint64 app_controller_offline_edit_epoch(AppController *c) { return c->offline_edit_epoch; }
 
 void app_controller_edit(AppController *c, AppEditAction action, json_t *args, SurfaceReply reply, gpointer user)
 {
@@ -603,7 +624,8 @@ void app_controller_edit(AppController *c, AppEditAction action, json_t *args, S
     *owner = (OutboxJob){.controller = c, .fence = c->fence, .profile = json_incref(c->profile),
         .main = g_main_context_ref_thread_default(), .device = g_strdup(device)};
     TaskEditJob *job = g_new0(TaskEditJob, 1);
-    *job = (TaskEditJob){.binding = owner, .args = args ? json_deep_copy(args) : NULL, .reply = reply, .user = user, .action = action, .online = online};
+    *job = (TaskEditJob){.binding = owner, .args = args ? json_deep_copy(args) : NULL, .reply = reply, .user = user, .action = action, .online = online,
+        .offline_epoch = c->offline_edit_epoch};
     c->pending++;
     g_autoptr(GTask) pending = g_task_new(NULL, NULL, task_edit_done, c);
     g_task_set_task_data(pending, job, task_edit_free);
@@ -1554,6 +1576,8 @@ static void opened(GObject *source, GAsyncResult *res, gpointer data)
                 cache_job(c, CACHE_PURGE, NULL, NULL, NULL);
                 clear_selection(c);
                 g_clear_pointer(&c->offline_device, g_free);
+                g_clear_pointer(&c->pending_rows, json_decref);
+                c->offline_edit_epoch++;
                 g_clear_pointer(&c->offline_session, g_free);
                 g_clear_pointer(&c->outbox_rows, g_ptr_array_unref);
                 g_clear_pointer(&c->saved_sessions, json_decref);

@@ -59,12 +59,15 @@ struct PendingEditPrompt: View {
     }
 
     private func load() async {
-        guard context.fence == fence, let edits = context.pendingEdits else { rows = []; return }
+        guard context.fence == fence, let edits = context.pendingEditsForReview else { rows = []; visible = false; return }
         do {
             let saved = try await edits.reviewOnConnect(now: nowMS(), rpc: rpc)
             guard !Task.isCancelled, context.fence == fence else { return }
             rows = saved; selected = []
-        } catch { self.error = true }
+            if context.claimPendingReview(fence: fence, hasRows: !saved.isEmpty) { visible = true }
+        } catch {
+            if !Task.isCancelled, context.fence == fence { self.error = true }
+        }
     }
 
     private func apply(_ proposed: [DesktopPendingEdits.Edit]) {
@@ -80,7 +83,7 @@ struct PendingEditPrompt: View {
     }
 
     private func run(_ action: @escaping @MainActor (DesktopPendingEdits) async throws -> Void) {
-        guard !busy, context.fence == fence, let edits = context.pendingEdits else { return }
+        guard !busy, context.fence == fence, let edits = context.pendingEditsForReview else { return }
         busy = true; error = false
         actionTask = Task {
             defer { busy = false; context.pendingEditRevision += 1 }

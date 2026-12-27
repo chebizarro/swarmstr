@@ -1,10 +1,13 @@
 /* Exercise the workspace callbacks and actual loopback clients. The fixture
- * withholds replies at deliberate wire barriers; no Secret Service or daemon
- * profile directory is used. */
+ * withholds replies at deliberate wire barriers. The storage scenario runs
+ * separately against a private Secret Service and XDG profile. */
 #define _XOPEN_SOURCE 700
 #include <libsoup/soup.h>
 #include <unistd.h>
 #include <glib/gstdio.h>
+#include <libsecret/secret.h>
+#include <sqlite3.h>
+#include "desktop-storage-lifecycle.h"
 #include "../src/app/workspace.c"
 #include "surfaces/tasks.h"
 #include "surfaces/memory.h"
@@ -15,8 +18,10 @@ typedef struct Peer {
     struct Peer *terminal;
     gboolean terminal_only, terminal_open;
     json_t *profile;
-    char *history_id;
-    guint subscriptions, session_reads, closes, connects, redemptions;
+    char *history_id, *subscribe_id;
+    gboolean hold_subscription, pending_edit_fixture;
+    json_t *subscribe_params;
+    guint subscriptions, session_reads, closes, connects, redemptions, task_reads;
     guint memory_mode, memory_requests;
     const char *key;
     gboolean tenancy;
@@ -91,6 +96,10 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
             json_array_append_new(names, json_string(methods[i]));
             json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", methods[i], "scope", "operator.read"));
         }
+        if (p->pending_edit_fixture) {
+            json_array_append_new(names, json_string("tasks.list"));
+            json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", "tasks.list", "scope", "operator.read"));
+        }
         if (p->memory_mode) {
             json_array_append_new(names, json_string("memory.list"));
             json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", "memory.list", "scope", "operator.read"));
@@ -112,7 +121,7 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
         }
         json_t *hello = json_pack("{s:s,s:i,s:{s:s,s:s},s:{s:[s,s,s],s:O,s:O},s:{s:s,s:[s,s]},"
             "s:{s:n,s:n,s:{s:i,s:i},s:i},s:{s:i,s:i,s:i}}",
-            "type", "hello-ok", "protocol", 4, "server", "connId", "fixture", "version", p->terminal_only ? "v0.1.0-alpha.11.w99" : p->tenancy ? "v0.1.0-alpha.11.w74" : "fixture",
+            "type", "hello-ok", "protocol", 4, "server", "connId", "fixture", "version", p->terminal_only ? "v0.1.0-alpha.11.w99" : p->pending_edit_fixture ? "v0.1.0-alpha.11.w76" : p->tenancy ? "v0.1.0-alpha.11.w74" : "fixture",
             "features", "events", "chat", "sessions.changed", "task", "methods", names, "methodDescriptors", descriptors,
             "auth", "role", "operator", "scopes", "operator.write", "operator.admin",
             "snapshot", "presence", "health", "stateVersion", "presence", 0, "health", 0, "uptimeMs", 0,
@@ -127,7 +136,7 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
         if (redeeming) json_object_set_new(json_object_get(hello, "auth"), "deviceToken", json_string("fixture-device-token"));
         respond(p, id, hello);
     } else if (!strcmp(method, "events.subscribe")) {
-        const json_t *params = json_object_get(req, "params");
+        json_t *params = json_object_get(req, "params");
         if (p->terminal_only || p->terminal)
             g_assert_cmpint(app_contains(json_object_get(params, "events"), "terminal.data"), ==, p->terminal_only);
         p->subscriptions++;
@@ -139,7 +148,14 @@ static void request(SoupWebsocketConnection *socket G_GNUC_UNUSED, gint type, GB
                 return;
             }
         }
-        respond(p, id, json_incref(params));
+        if (p->hold_subscription) {
+            p->subscribe_id = g_strdup(id);
+            p->subscribe_params = json_incref(params);
+        } else respond(p, id, json_incref(params));
+    } else if (!strcmp(method, "tasks.get") && p->pending_edit_fixture) {
+        g_assert_cmpstr(app_string(json_object_get(req, "params"), "task_id"), ==, "fixture-task");
+        p->task_reads++;
+        respond(p, id, json_pack("{s:{s:s,s:i,s:s}}", "task", "task_id", "fixture-task", "revision", 1, "title", "Before"));
     } else if (p->terminal_only) {
         if (!strcmp(method, "agents.list")) {
             respond(p, id, json_pack("{s:[]}", "agents"));
@@ -211,6 +227,8 @@ static void peer_clear(Peer *p)
     g_clear_object(&p->server);
     json_decref(p->profile);
     g_free(p->history_id);
+    g_free(p->subscribe_id);
+    json_decref(p->subscribe_params);
 }
 
 static gchar *fixture_load(gpointer data G_GNUC_UNUSED, const gchar *profile G_GNUC_UNUSED,
@@ -479,6 +497,74 @@ static void reconnect_resumes_after_network_event(void)
     g_signal_emit_by_name(g_network_monitor_get_default(), "network-changed", TRUE);
     g_assert_cmpint(app_controller_state(c), ==, APP_DISCONNECTED);
     clear_fixture(&d);
+    peer_clear(&p);
+}
+
+static void staged(SurfaceStatus status, const json_t *result, gpointer data)
+{
+    g_assert_cmpint(status, ==, SURFACE_OK);
+    g_assert_true(json_is_true(json_object_get(result, "pending")));
+    *(gboolean *)data = TRUE;
+}
+
+static void pending_review_after_automatic_reconnect(void)
+{
+    g_assert_cmpstr(g_getenv("METIQ_PRIVATE_SIGNER_TEST"), ==, "1");
+    g_autoptr(GError) error = NULL;
+    g_autoptr(SecretService) service = secret_service_get_sync(SECRET_SERVICE_OPEN_SESSION, NULL, &error);
+    g_assert_no_error(error);
+    g_autoptr(SecretCollection) collection = secret_collection_for_alias_sync(service,
+        SECRET_COLLECTION_SESSION, 0, NULL, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(collection);
+    g_assert_true(secret_service_set_alias_sync(service, SECRET_COLLECTION_DEFAULT, collection, NULL, &error));
+    g_assert_no_error(error);
+
+    Desktop d = {0};
+    WorkspaceWindow *w = open_fixture(&d);
+    GtkWidget *window = GTK_WIDGET(w->window);
+    Peer p = {.pending_edit_fixture = TRUE};
+    peer_init(&p, "pending-edit-fixture");
+    g_assert_true(metiq_storage_set_choice(p.profile, TRUE));
+    AppController *c = activate_peer(w, &p);
+    AWAIT(app_controller_pending_rows(c));
+    g_assert_null(g_object_get_data(G_OBJECT(window), "pending-review-dialog"));
+
+    p.hold_subscription = TRUE;
+    soup_websocket_connection_close(p.socket, SOUP_WEBSOCKET_CLOSE_GOING_AWAY, "fixture link lost");
+    AWAIT(app_controller_state(c) == APP_RECONNECTING);
+    g_signal_emit_by_name(g_network_monitor_get_default(), "network-changed", TRUE);
+    AWAIT(p.subscribe_id);
+    g_assert_true(app_controller_offline_editor(c));
+    g_autoptr(json_t) args = json_pack("{s:s,s:i,s:{s:s},s:{s:s}}", "task_id", "fixture-task", "base", 1,
+        "originals", "title", "Before", "changes", "title", "Draft");
+    gboolean saved = FALSE;
+    app_controller_edit(c, EDIT_STAGE, args, staged, &saved);
+    AWAIT(saved);
+    g_assert_null(g_object_get_data(G_OBJECT(window), "pending-review-dialog"));
+
+    p.hold_subscription = FALSE;
+    respond(&p, p.subscribe_id, g_steal_pointer(&p.subscribe_params));
+    AdwAlertDialog *dialog = NULL;
+    AWAIT((dialog = g_object_get_data(G_OBJECT(window), "pending-review-dialog")));
+    g_assert_cmpuint(p.subscriptions, ==, 2);
+    g_assert_cmpuint(p.task_reads, ==, 1);
+    g_assert_cmpstr(adw_alert_dialog_get_heading(dialog), ==, "Review Pending Edits");
+    g_assert_cmpstr(app_string(json_array_get(app_controller_pending_rows(c), 0), "state"), ==, "draft");
+    pending_edit_close(window);
+    // A duplicate rows notification from this connection must not reopen the dialog.
+    change(c, APP_PENDING_EDITS, NULL, w);
+    g_assert_null(g_object_get_data(G_OBJECT(window), "pending-review-dialog"));
+
+    soup_websocket_connection_close(p.socket, SOUP_WEBSOCKET_CLOSE_GOING_AWAY, "fixture link lost again");
+    AWAIT(app_controller_state(c) == APP_RECONNECTING);
+    g_signal_emit_by_name(g_network_monitor_get_default(), "network-changed", TRUE);
+    AWAIT(g_object_get_data(G_OBJECT(window), "pending-review-dialog"));
+    g_assert_cmpuint(p.subscriptions, ==, 3);
+    g_assert_cmpuint(p.task_reads, ==, 2);
+    g_assert_cmpstr(app_string(json_array_get(app_controller_pending_rows(c), 0), "state"), ==, "draft");
+    clear_fixture(&d);
+    g_assert_cmpint(metiq_storage_purge(p.profile, NULL), ==, SQLITE_OK);
     peer_clear(&p);
 }
 
@@ -1998,6 +2084,8 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/FinishedSteeringKeepsDraft", finished_steering_keeps_draft);
     if (!gtk_init_check()) return 77;
     adw_init();
+    if (g_strcmp0(g_getenv("METIQ_PRIVATE_SIGNER_TEST"), "1") == 0)
+        g_test_add_func("/workspace/PendingReviewAfterAutomaticReconnect", pending_review_after_automatic_reconnect);
     g_test_add_func("/workspace/NativeBoardReadsAndDispatchesOnGrant", native_board_reads_and_dispatches_on_grant);
     g_test_add_func("/workspace/NativeOnboardingWelcome", onboarding_welcome);
     g_test_add_func("/workspace/MultiDaemonLateReplyFence", multi_daemon_late_reply_fence);

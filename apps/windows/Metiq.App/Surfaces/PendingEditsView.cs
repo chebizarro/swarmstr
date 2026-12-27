@@ -21,6 +21,7 @@ internal sealed class PendingEditsView : IDisposable
     {
         Content.Children.Add(review); Content.Children.Add(notice);
         review.Click += (_, _) => _ = ShowAsync();
+        Content.Loaded += (_, _) => _ = ShowAsync(automatic: true);
     }
 
     internal void Update(DaemonContext? next)
@@ -47,6 +48,7 @@ internal sealed class PendingEditsView : IDisposable
             rows = saved;
             review.Content = $"Review Pending Edits ({rows.Count})…";
             review.Visibility = rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            _ = ShowAsync(automatic: true);
         }
         catch (Exception error) when (Expected(error))
         { if (Current(c, connection, gen)) notice.Text = "Pending edits could not be loaded."; }
@@ -61,10 +63,12 @@ internal sealed class PendingEditsView : IDisposable
         c.PendingEditsChanged();
     }
 
-    private async Task ShowAsync()
+    private async Task ShowAsync(bool automatic = false)
     {
-        if (owner is not { } connection || context is not { } c || dialog is not null || Content.XamlRoot is not { } root) return;
+        if (owner is not { } connection || context is not { } c || dialog is not null || rows.Count == 0 ||
+            !Content.IsLoaded || Content.XamlRoot is not { } root) return;
         var gen = generation;
+        if (!Current(c, connection, gen) || (automatic && !c.ClaimPendingReview(connection, gen, hasRows: true))) return;
         var saved = rows;
         var panel = new StackPanel { Spacing = 8 };
         panel.Children.Add(Label("Nothing is submitted until Apply is chosen."));
@@ -129,8 +133,15 @@ internal sealed class PendingEditsView : IDisposable
                 if (Current(c, connection, gen)) c.PendingEditApplied(row.Target, outcome);
             }
         }
+        catch (System.Runtime.InteropServices.COMException) when (automatic && !refresh)
+        { /* Another dialog can own the XamlRoot; leave the review button available. */ }
         catch (Exception error) when (Expected(error)) { if (Current(c, connection, gen)) notice.Text = "Apply was not confirmed."; }
-        finally { if (dialog == prompt) dialog = null; if (refresh && Current(c, connection, gen)) c.PendingEditsChanged(); }
+        finally
+        {
+            if (dialog == prompt) dialog = null;
+            if (refresh && Current(c, connection, gen)) c.PendingEditsChanged();
+            if (!Current(c, connection, gen)) _ = ShowAsync(automatic: true);
+        }
     }
 
     private async Task ResolveAsync(DaemonContext c, IOperatorConnection connection, long gen, XamlRoot root, DesktopPendingEdits.Edit row)

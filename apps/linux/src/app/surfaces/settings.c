@@ -45,7 +45,7 @@ typedef struct {
     GtkWidget *page, *status, *form, *merge, *save, *restart, *credentials, *names, *name, *secret;
     AppController *controller;
     AppFence fence;
-    guint64 epoch;
+    guint64 epoch, offline_epoch;
     gboolean busy, invalidated, stale, loaded, credentials_loaded, online, restart_preparing;
     const char *notice;   /* static, sanitized completion text */
     SettingsDraft model;
@@ -274,7 +274,7 @@ static void pending_closed(AdwDialog *dialog, GtkWidget *parent)
 
 void pending_edit_close(GtkWidget *parent)
 {
-    AdwDialog *dialog = g_object_get_data(G_OBJECT(parent), "pending-review-dialog");
+    AdwDialog *dialog = g_object_steal_data(G_OBJECT(parent), "pending-review-dialog");
     if (dialog) adw_dialog_force_close(dialog);
 }
 
@@ -877,9 +877,12 @@ void settings_bind(GtkWidget *page, AppController *c, gboolean invalidated)
     Settings *s = g_object_get_data(G_OBJECT(page), "settings");
     AppFence fence = c ? app_controller_fence(c) : (AppFence){0};
     gboolean online = c && app_controller_state(c) == APP_READY;
-    if (s->controller != c || s->online != online || s->fence.owner != fence.owner || s->fence.generation != fence.generation) {
+    guint64 offline_epoch = c ? app_controller_offline_edit_epoch(c) : 0;
+    gboolean changed = online ? s->fence.owner != fence.owner || s->fence.generation != fence.generation :
+        s->offline_epoch != offline_epoch;
+    if (s->controller != c || s->online != online || changed) {
         cancel_restart(s);
-        s->controller = c; s->online = online; s->fence = fence; s->epoch++;
+        s->controller = c; s->online = online; s->fence = fence; s->offline_epoch = offline_epoch; s->epoch++;
         s->busy = s->stale = s->loaded = s->invalidated = s->credentials_loaded = FALSE;
         s->notice = NULL;
         settings_draft_clear(&s->model);

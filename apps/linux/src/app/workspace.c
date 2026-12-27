@@ -1445,6 +1445,7 @@ static void bind_profile(WorkspaceWindow *w, json_t *row, json_t *auth, gboolean
     DaemonContext *next = daemon_contexts_get(w->desktop->contexts, row, &created);
     if (!next) { toast(w, "The daemon profile could not be activated"); return; }
     if (next != w->context || force || auth) {
+        pending_edit_close(GTK_WIDGET(w->window));
         terminal_workspace_stop(w->terminal);
         w->epoch++;
         AppController *previous = controller(w);
@@ -1904,10 +1905,13 @@ static void change(AppController *c, AppChange which, const char *detail, gpoint
         app_os_update(w->desktop->os, c, app_string(w->profile, "id"), which,
                       gtk_window_is_active(w->window), detail != NULL && which == APP_APPROVALS);
     if (which == APP_STATE) wake_refresh(w);
-    if (which == APP_STATE) pending_edit_close(GTK_WIDGET(w->window));
     if (which == APP_STATE || which == APP_PENDING_EDITS) {
+        GtkWidget *window = GTK_WIDGET(w->window);
+        gboolean ready = c && app_controller_state(c) == APP_READY;
+        if (!ready) pending_edit_close(window);
         adw_banner_set_revealed(ADW_BANNER(UI(w, "pending_edits_banner")),
-            c && app_controller_state(c) == APP_READY && json_array_size(app_controller_pending_rows(c)) != 0);
+            ready && json_array_size(app_controller_pending_rows(c)) != 0);
+        if (ready && app_controller_claim_pending_review(c)) pending_edit_prompt(window, c);
     }
     if (which == APP_PENDING_EDITS) {
         GtkWidget *settings = gtk_stack_get_child_by_name(GTK_STACK(UI(w, "workspace_pages")), METIQ_DESKTOP_ROUTE_settings);

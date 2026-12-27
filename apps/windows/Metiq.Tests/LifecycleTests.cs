@@ -291,6 +291,46 @@ public sealed class LifecycleTests
     }
 
     [Fact]
+    public async Task PendingReviewIsClaimedOncePerReadyConnection()
+    {
+        using var deadline = Deadline();
+        var first = new FakeConnection();
+        var second = new FakeConnection { Subscribed = Barrier(), SubscriptionAck = Barrier() };
+        var firstReady = Barrier();
+        var secondReady = Barrier();
+        var backoffEntered = Barrier();
+        int dials = 0;
+        var context = new DaemonContext(Profile(), (_, _) => Task.FromResult<IOperatorConnection>(++dials == 1 ? first : second),
+            (_, cancel) => { backoffEntered.TrySetResult(); return Barrier().Task.WaitAsync(cancel); });
+        context.Changed += () =>
+        {
+            if (context.Status == "ready" && context.Connection != null)
+                (context.Connection == first ? firstReady : secondReady).TrySetResult();
+        };
+        try
+        {
+            context.Start();
+            await firstReady.Task.WaitAsync(deadline.Token);
+            var old = context.Generation;
+            Assert.False(context.ClaimPendingReview(first, old, hasRows: false));
+            Assert.True(context.ClaimPendingReview(first, old, hasRows: true));
+            Assert.False(context.ClaimPendingReview(first, old, hasRows: true));
+            first.Lose();
+            await backoffEntered.Task.WaitAsync(deadline.Token);
+            Assert.False(context.ClaimPendingReview(first, old, hasRows: true));
+            context.NetworkChanged();
+            await second.Subscribed.Task.WaitAsync(deadline.Token);
+            Assert.False(context.ClaimPendingReview(second, context.Generation, hasRows: true));
+            second.SubscriptionAck.SetResult();
+            await secondReady.Task.WaitAsync(deadline.Token);
+            Assert.False(context.ClaimPendingReview(first, old, hasRows: true));
+            Assert.True(context.ClaimPendingReview(second, context.Generation, hasRows: true));
+            Assert.False(context.ClaimPendingReview(second, context.Generation, hasRows: true));
+        }
+        finally { await context.StopAsync().WaitAsync(deadline.Token); }
+    }
+
+    [Fact]
     public async Task PaletteDestinationsNeverWrite()
     {
         var releaseClose = Barrier();

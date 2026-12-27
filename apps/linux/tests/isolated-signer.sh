@@ -11,10 +11,23 @@ mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STA
 # private runtime directory while the EXIT trap is removing it.
 export GIO_USE_VFS=local
 export METIQ_PRIVATE_SIGNER_TEST=1
-if [ "$3" = dbus ]; then
-    # A private, activation-free bus (including on Darwin's launchd-based D-Bus).
-    cat > "$scratch/bus.conf" <<'EOF'
+bus=$1
+fixture=$2
+mode=$3
+shift 3
+if [ "$mode" = dbus ] || [ "$mode" = workspace ]; then
+    # The GTK fixture needs Secret Service, but must not start host portals.
+    services=
+    if [ "$mode" = workspace ]; then
+        mkdir "$scratch/services"
+        keyring=$(command -v gnome-keyring-daemon)
+        printf '[D-BUS Service]\nName=org.freedesktop.secrets\nExec=%s --start --foreground --components=secrets\n' "$keyring" \
+            > "$scratch/services/org.freedesktop.secrets.service"
+        services="<servicedir>$scratch/services</servicedir>"
+    fi
+    cat > "$scratch/bus.conf" <<EOF
 <busconfig>
+  $services
   <type>session</type>
   <listen>unix:tmpdir=/tmp</listen>
   <auth>EXTERNAL</auth>
@@ -25,8 +38,8 @@ if [ "$3" = dbus ]; then
   </policy>
 </busconfig>
 EOF
-    "$1" --config-file="$scratch/bus.conf" -- "$2" "$3"
+    "$bus" --config-file="$scratch/bus.conf" -- "$fixture" "$mode" "$@"
 else
     # The private Linux bus activates only the Secret Service used by this fixture.
-    "$1" -- "$2" "$3"
+    "$bus" -- "$fixture" "$mode" "$@"
 fi
