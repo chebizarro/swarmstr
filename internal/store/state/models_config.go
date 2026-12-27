@@ -311,8 +311,9 @@ type ControlPolicy struct {
 }
 
 type ControlAdmin struct {
-	PubKey  string   `json:"pubkey"`
-	Methods []string `json:"methods,omitempty"`
+	PubKey   string   `json:"pubkey,omitempty"`
+	DeviceID string   `json:"device_id,omitempty"`
+	Methods  []string `json:"methods,omitempty"`
 }
 
 // ── Typed config sections ──────────────────────────────────────────────────────

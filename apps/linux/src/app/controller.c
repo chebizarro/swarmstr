@@ -955,6 +955,8 @@ static void error_state(AppController *c, const GError *e)
             "Unlock the credential vault or pair this profile again");
     else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_TRUST))
         state(c, APP_FAILED, "Gateway transport could not be trusted. Check its address and certificate.");
+    else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_REQUESTS_DENIED))
+        state(c, APP_DENIED, "Paired, but requests were denied. Ask the daemon administrator to authorize the fingerprint under Gateway Device Key, then reconnect.");
     else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_SCOPE) ||
              g_error_matches(e, METIQ_ERROR, METIQ_ERROR_AUTH))
         state(c, APP_DENIED, "The daemon did not grant access");
@@ -1564,7 +1566,9 @@ static void closed(MetiqClient *client, guint64 generation, GError *error, AppCo
         state(c, APP_RECONNECTING, "Connection lost. Reconnecting…");
         restore_then_open(c); /* Client owns the backoff source. */
     } else {
-        if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_AUTH)) cache_job(c, CACHE_PURGE, NULL, NULL, NULL);
+        if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_AUTH) ||
+            g_error_matches(error, METIQ_ERROR, METIQ_ERROR_REQUESTS_DENIED))
+            cache_job(c, CACHE_PURGE, NULL, NULL, NULL);
         error_state(c, error);
     }
 }

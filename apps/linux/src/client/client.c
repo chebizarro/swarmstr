@@ -647,7 +647,11 @@ static void socket_closed(SoupWebsocketConnection *ws, MetiqClient *self)
     if (self->ws != ws) return;
     guint code = soup_websocket_connection_get_close_code(ws);
     if (code == SOUP_WEBSOCKET_CLOSE_TOO_BIG) fail(self, METIQ_ERROR_LIMIT, "read-limit");
-    else if (code == SOUP_WEBSOCKET_CLOSE_POLICY_VIOLATION) fail(self, METIQ_ERROR_AUTH, "gateway policy closed socket");
+    else if (code == SOUP_WEBSOCKET_CLOSE_POLICY_VIOLATION) {
+        if (!g_strcmp0(soup_websocket_connection_get_close_data(ws), "repeated unauthorized requests"))
+            fail(self, METIQ_ERROR_REQUESTS_DENIED, "gateway denied requests on the paired connection");
+        else fail(self, METIQ_ERROR_AUTH, "gateway policy closed socket");
+    }
     else if (code == SOUP_WEBSOCKET_CLOSE_PROTOCOL_ERROR || code == SOUP_WEBSOCKET_CLOSE_BAD_DATA ||
              code == SOUP_WEBSOCKET_CLOSE_UNSUPPORTED_DATA)
         fail(self, METIQ_ERROR_PROTOCOL, "WebSocket protocol failure");

@@ -748,7 +748,7 @@ func validateSoulFactoryParams(method string, raw json.RawMessage) *soulFactoryE
 func soulFactoryControllerTrusted(controller, method string, cfg state.ConfigDoc) bool {
 	controller = strings.ToLower(strings.TrimSpace(controller))
 	for _, admin := range cfg.Control.Admins {
-		if strings.ToLower(strings.TrimSpace(admin.PubKey)) != controller {
+		if pubkey := strings.ToLower(strings.TrimSpace(admin.PubKey)); pubkey == "" || pubkey != controller {
 			continue
 		}
 		if len(admin.Methods) == 0 {

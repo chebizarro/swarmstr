@@ -1362,23 +1362,48 @@ static void factory_bind(GtkSignalListItemFactory *f G_GNUC_UNUSED, GtkListItem 
                        gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item))));
 }
 
+static void profile_menu_button(GtkBox *box, GtkPopover *popover, const char *title,
+                                const char *action, const char *target)
+{
+    GtkWidget *button = gtk_button_new_with_label(title);
+    gtk_widget_add_css_class(button, "flat");
+    GtkLabel *text = GTK_LABEL(gtk_button_get_child(GTK_BUTTON(button)));
+    gtk_label_set_xalign(text, 0);
+    gtk_label_set_max_width_chars(text, 38);
+    gtk_label_set_ellipsize(text, PANGO_ELLIPSIZE_END);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, title, -1);
+    if (target) gtk_actionable_set_action_target(GTK_ACTIONABLE(button), "s", target);
+    gtk_actionable_set_action_name(GTK_ACTIONABLE(button), action);
+    g_signal_connect_object(button, "clicked", G_CALLBACK(gtk_popover_popdown), popover, G_CONNECT_SWAPPED);
+    gtk_box_append(box, button);
+}
+
 static void profile_menu(WorkspaceWindow *w)
 {
-    g_autoptr(GMenu) menu = g_menu_new();
-    for (guint i = 0; i < w->desktop->rows->len; i++) {
-        json_t *row = w->desktop->rows->pdata[i];
-        g_autoptr(GMenuItem) item = g_menu_item_new(app_string(row, "endpoint"), NULL);
-        g_menu_item_set_action_and_target(item, "app.profile", "s", app_string(row, "id"));
-        g_menu_append_item(menu, item);
+    // GTK 4.14 exposes the model-menu rows without accessible names.
+    GtkPopover *popover = GTK_POPOVER(gtk_popover_new());
+    GtkBox *box = GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0));
+    gtk_popover_set_child(popover, GTK_WIDGET(box));
+    if (w->desktop->rows->len) {
+        GtkWidget *scroll = gtk_scrolled_window_new();
+        GtkBox *profiles = GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0));
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 120);
+        gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), GTK_WIDGET(profiles));
+        for (guint i = 0; i < w->desktop->rows->len; i++) {
+            json_t *row = w->desktop->rows->pdata[i];
+            profile_menu_button(profiles, popover, app_string(row, "endpoint"), "app.profile", app_string(row, "id"));
+        }
+        gtk_box_append(box, scroll);
+        gtk_box_append(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
     }
-    g_autoptr(GMenu) commands = g_menu_new();
-    g_menu_append(commands, "Add Daemon…", "app.add");
-    g_menu_append(commands, "Pair Selected Daemon…", "app.pair");
-    g_menu_append(commands, "Reconnect", "app.reconnect");
-    g_menu_append(commands, "Refresh Outbox", "app.refresh-outbox");
-    g_menu_append(commands, "Disconnect", "app.disconnect");
-    g_menu_append_section(menu, NULL, G_MENU_MODEL(commands));
-    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(UI(w, "profiles")), G_MENU_MODEL(menu));
+    profile_menu_button(box, popover, "Add Daemon…", "app.add", NULL);
+    profile_menu_button(box, popover, "Pair Selected Daemon…", "app.pair", NULL);
+    profile_menu_button(box, popover, "Reconnect", "app.reconnect", NULL);
+    profile_menu_button(box, popover, "Refresh Outbox", "app.refresh-outbox", NULL);
+    profile_menu_button(box, popover, "Disconnect", "app.disconnect", NULL);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(UI(w, "profiles")), GTK_WIDGET(popover));
 }
 
 static gboolean listed_profile(WorkspaceWindow *w, const json_t *row)

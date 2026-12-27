@@ -217,6 +217,12 @@ func (h controlRPCHandler) Handle(ctx context.Context, in nostruntime.ControlRPC
 		principal, _ := gatewayws.PrincipalFromContext(ctx)
 		_, connected := gatewayws.ConnectionIDFromContext(ctx)
 		if connected && principal.Authenticated && principal.Role == "operator" {
+			if !in.Internal && principal.DeviceCredentialID != "" && !principal.SharedTokenAuthenticated &&
+				principal.ScopesEnforced && principal.Subject == in.FromPubKey {
+				if deviceDecision, matched := policy.EvaluatePairedDeviceControlCall(principal.Subject, method, cfg); matched {
+					decision = deviceDecision
+				}
+			}
 			switch method {
 			case methods.MethodConfigDesktopGet, methods.MethodConfigDesktopSchema:
 				wsDesktopRead = true

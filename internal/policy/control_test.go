@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,41 @@ func TestAuthenticateControlCall_RejectsPayloadMismatch(t *testing.T) {
 	}
 	if auth.Reason == "" {
 		t.Fatal("expected rejection reason")
+	}
+}
+
+func TestPairedDeviceControlAdminIsNotANostrAdmin(t *testing.T) {
+	// A SHA-256 fingerprint does not need to be a valid secp256k1 x-coordinate.
+	const id = "0b75d3e09918120d30a3810f9ccb8f2f445e0c9080656f660659940c53e3c954"
+	admin := state.ControlAdmin{DeviceID: id, Methods: []string{"chat.history"}}
+	cfg := state.ConfigDoc{Control: state.ControlPolicy{RequireAuth: true, Admins: []state.ControlAdmin{admin}}}
+	if err := validateControlPolicy(cfg.Control); err != nil {
+		t.Fatal(err)
+	}
+	if decision, matched := EvaluatePairedDeviceControlCall(id, "chat.history", cfg); !matched || !decision.Allowed {
+		t.Fatalf("paired method denied: %+v", decision)
+	}
+	if decision, matched := EvaluatePairedDeviceControlCall(id, "agent", cfg); !matched || decision.Allowed {
+		t.Fatalf("unlisted paired method: %+v", decision)
+	}
+	if decision := EvaluateControlCall(id, "chat.history", true, cfg); decision.Allowed {
+		t.Fatal("paired-device entry granted authority on the legacy control path")
+	}
+	duplicate := admin
+	duplicate.DeviceID = strings.ToUpper(id)
+	cfg.Control.Admins = []state.ControlAdmin{admin, duplicate}
+	if err := validateControlPolicy(cfg.Control); err == nil {
+		t.Fatal("accepted duplicate paired device selectors")
+	}
+	for _, invalid := range []state.ControlAdmin{
+		{DeviceID: id},
+		{DeviceID: "bogus", Methods: admin.Methods},
+		{DeviceID: id, PubKey: id, Methods: admin.Methods},
+	} {
+		cfg.Control.Admins = []state.ControlAdmin{invalid}
+		if err := validateControlPolicy(cfg.Control); err == nil {
+			t.Fatalf("accepted invalid paired selector: %+v", invalid)
+		}
 	}
 }
 

@@ -24,6 +24,31 @@ build as in `linux-native`, install libqrencode, and add
 `-Drelay_chat=enabled`. Keep the private bus and home in place for the entire
 run. Do not connect to an existing local signer or a public relay.
 
+Pairing (via **Connect to a Daemon** or the setup helper) registers the device
+and issues a scoped credential. It does not grant the daemon's independent
+control ACL. If an existing daemon requires this ACL, open **Gateway Device
+Key** in Metiq's main menu and give the displayed public fingerprint to the
+daemon administrator. Add an entry to `control.admins` in the daemon's
+configuration; keep all other entries and use `device_id`, **not** `pubkey`.
+For the isolated chat fixture the entry is:
+
+```json
+{
+  "device_id": "<64-hex Gateway Device Key fingerprint>",
+  "methods": ["sessions.list", "chat.history", "agent", "chat.abort",
+              "chat.submit", "chat.submit.status", "exec.approval.list",
+              "question.list", "channels.list", "channels.status"]
+}
+```
+
+Reload the daemon configuration and check the daemon log for a successful
+reload. If it schedules a restart, let the supervisor relaunch it (or restart
+a foreground daemon at the same endpoint). Then choose **Reconnect** in Metiq,
+without re-pairing. This entry
+allows only the listed methods on the authenticated paired WebSocket. The
+credential's scopes and any user-role ceiling still apply. An auth failure
+before the connection opens is separate from a refusal after successful pairing.
+
 ## Scenarios
 
 | Area | Exercise | Expected |

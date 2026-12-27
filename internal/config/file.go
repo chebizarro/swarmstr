@@ -450,6 +450,9 @@ func mapRawToConfigDoc(raw map[string]any) state.ConfigDoc {
 				if v, ok := adminMap["pubkey"].(string); ok {
 					admin.PubKey = strings.TrimSpace(v)
 				}
+				if v, ok := adminMap["device_id"].(string); ok {
+					admin.DeviceID = strings.TrimSpace(v)
+				}
 				admin.Methods = toStringSlice(adminMap["methods"])
 				control.Admins = append(control.Admins, admin)
 			}
