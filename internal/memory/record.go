@@ -51,10 +51,11 @@ const (
 type MemoryOriginClass string
 
 const (
-	MemoryOriginOwner     MemoryOriginClass = "owner"
-	MemoryOriginAgent     MemoryOriginClass = "agent"
-	MemoryOriginUntrusted MemoryOriginClass = "untrusted"
-	MemoryOriginSystem    MemoryOriginClass = "system"
+	MemoryOriginOwner         MemoryOriginClass = "owner"
+	MemoryOriginAgent         MemoryOriginClass = "agent"
+	MemoryOriginUntrusted     MemoryOriginClass = "untrusted"
+	MemoryOriginSystem        MemoryOriginClass = "system"
+	MemoryOriginDurableImport MemoryOriginClass = "durable_import"
 )
 
 // MemorySessionKind is a closed source-session classification.
@@ -87,6 +88,9 @@ type TurnProvenance struct {
 // older persistence paths can coexist during migration.
 type MemoryRecord struct {
 	ID               string            `json:"id"`
+	LineageID        string            `json:"lineage_id,omitempty"`
+	AgentID          string            `json:"agent_id,omitempty"`
+	PartitionKey     string            `json:"partition_key,omitempty"` // Set by the trusted mutation boundary.
 	Type             string            `json:"type"`
 	Scope            string            `json:"scope"`
 	Subject          string            `json:"subject"`
@@ -129,6 +133,8 @@ type MemoryQuery struct {
 	Types          []string              `json:"types,omitempty"`
 	Tags           []string              `json:"tags,omitempty"`
 	Mode           string                `json:"mode,omitempty"`
+	GraphDepth     int                   `json:"graph_depth,omitempty"`
+	MMR            *MMRConfig            `json:"-"`
 	Limit          int                   `json:"limit,omitempty"`
 	IncludeSources bool                  `json:"include_sources"`
 	IncludeDebug   bool                  `json:"include_debug,omitempty"`
@@ -193,6 +199,11 @@ func NewMemoryRecordID() string { return uuid.New().String() }
 
 func NormalizeMemoryRecord(r MemoryRecord) (MemoryRecord, error) {
 	r.ID = strings.TrimSpace(r.ID)
+	r.LineageID = strings.TrimSpace(r.LineageID)
+	r.AgentID = strings.TrimSpace(r.AgentID)
+	r.Source.SessionID = strings.TrimSpace(r.Source.SessionID)
+	r.Source.EventID = strings.TrimSpace(r.Source.EventID)
+	r.Source.NostrEventID = strings.TrimSpace(r.Source.NostrEventID)
 	if r.ID == "" {
 		r.ID = NewMemoryRecordID()
 	}
@@ -269,7 +280,8 @@ func NormalizeMemoryRecord(r MemoryRecord) (MemoryRecord, error) {
 		d := r.DeletedAt.UTC()
 		r.DeletedAt = &d
 	}
-	r.Supersedes = normalizeStringSlice(r.Supersedes)
+	r.Supersedes = normalizeIDs(r.Supersedes)
+	r.SupersededBy = strings.TrimSpace(r.SupersededBy)
 	if r.Metadata == nil {
 		r.Metadata = map[string]any{}
 	}
@@ -317,7 +329,7 @@ func conservativeOriginForSource(source string) MemoryOriginClass {
 
 func IsMemoryOriginClassValid(origin MemoryOriginClass) bool {
 	switch origin {
-	case MemoryOriginOwner, MemoryOriginAgent, MemoryOriginUntrusted, MemoryOriginSystem:
+	case MemoryOriginOwner, MemoryOriginAgent, MemoryOriginUntrusted, MemoryOriginSystem, MemoryOriginDurableImport:
 		return true
 	default:
 		return false
@@ -559,10 +571,18 @@ func recordJSON(v any) string {
 }
 
 func normalizeStringSlice(values []string) []string {
+	return normalizeUniqueStrings(values, func(s string) string { return strings.ToLower(strings.TrimSpace(s)) })
+}
+
+func normalizeIDs(values []string) []string {
+	return normalizeUniqueStrings(values, strings.TrimSpace)
+}
+
+func normalizeUniqueStrings(values []string, normalize func(string) string) []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0, len(values))
 	for _, v := range values {
-		v = strings.TrimSpace(strings.ToLower(v))
+		v = normalize(v)
 		if v == "" {
 			continue
 		}

@@ -24,6 +24,15 @@ func MethodPolicy(method string) Policy {
 		// This ledger performs owner-bound replay after current ACL checks.
 		// A transport replay cache would bypass those checks.
 		return None
+	case "memory.get", "memory.list", "memory.put", "memory.graph.get", "memory.graph.link.evidence", "memory.link.put", "memory.link.remove", "memory.entity.resolve", "memory.enrichment.retry":
+		// Private projections and expected-head edits always recheck access.
+		return None
+	case "memory.sync.connect.start", "memory.sync.disconnect", "memory.sync.pair.start", "memory.sync.pair.accept", "memory.sync.pair.confirm", "memory.sync.devices.list":
+		// Connection-scoped consent and credentials never enter replay storage.
+		return None
+	case "memory.sync.status", "memory.sync.retry":
+		// Live WebSocket worker state; evaluate admission and transient work anew.
+		return None
 	case "board.get", "board.data.read":
 		// Ticket-bearing responses and ticket-scoped results must stay out of replay storage.
 		return None

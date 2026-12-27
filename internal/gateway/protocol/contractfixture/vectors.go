@@ -20,6 +20,9 @@ func Read(name string) ([]byte, error) {
 	return os.ReadFile(filepath.Join(filepath.Dir(file), "../../../../docs/protocols/schema/gateway-v4", name))
 }
 
+// MemoryGraphTrace returns the frozen v4 memory graph and sync dialogue.
+func MemoryGraphTrace() ([]byte, error) { return Read("traces/memory-graph.jsonl") }
+
 func DeviceVectors() ([]SigningVector, error) {
 	raw, err := Read("vectors/device_auth_v3.json")
 	if err != nil {

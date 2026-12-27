@@ -8,6 +8,7 @@ import (
 
 	nostr "fiatjaf.com/nostr"
 	"metiq/internal/nostr/nip77"
+	"metiq/internal/nostr/relaypool"
 )
 
 const NIP77 = 77
@@ -32,14 +33,33 @@ func RelaySupportsNIP77WithClient(ctx context.Context, client *http.Client, rela
 	return info.Supports(NIP77), nil
 }
 
-// SyncRelayState gates NIP-77 negotiation on the relay's NIP-11 declaration.
-func SyncRelayState(ctx context.Context, relayURL string, filter nostr.Filter, source nostr.Querier, target nostr.Publisher, options nip77.SyncOptions) (nip77.SyncResult, error) {
-	supported, err := RelaySupportsNIP77(ctx, relayURL)
-	if err != nil {
+// ReconcileRelayState uses the authenticated generation held by the caller's
+// subscription or relay lease. NIP-11 gating does not open a second websocket.
+func ReconcileRelayState(ctx context.Context, relay *relaypool.AuthenticatedRelay, filter nostr.Filter, records []nip77.Record, options nip77.SyncOptions) (nip77.SyncResult, error) {
+	if relay == nil {
+		return nip77.SyncResult{}, errors.New("NIP-77 reconciliation requires an authenticated relay")
+	}
+	if err := requireNIP77(ctx, relay.URL()); err != nil {
 		return nip77.SyncResult{}, err
 	}
-	if !supported {
-		return nip77.SyncResult{}, ErrNIP77Unsupported
+	return nip77.Reconcile(ctx, relay, filter, records, options)
+}
+
+// SyncRelayState gates NIP-77 negotiation on the relay's NIP-11 declaration.
+func SyncRelayState(ctx context.Context, relayURL string, filter nostr.Filter, source nostr.Querier, target nostr.Publisher, options nip77.SyncOptions) (nip77.SyncResult, error) {
+	if err := requireNIP77(ctx, relayURL); err != nil {
+		return nip77.SyncResult{}, err
 	}
 	return nip77.Sync(ctx, relayURL, filter, source, target, options)
+}
+
+func requireNIP77(ctx context.Context, relayURL string) error {
+	supported, err := RelaySupportsNIP77(ctx, relayURL)
+	if err != nil {
+		return err
+	}
+	if !supported {
+		return ErrNIP77Unsupported
+	}
+	return nil
 }

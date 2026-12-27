@@ -12,9 +12,12 @@ import (
 
 func TestDebouncer_SingleMessage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
 		var got []string
 
 		d := NewDebouncer(50*time.Millisecond, func(key string, msgs []string) {
+			mu.Lock()
+			defer mu.Unlock()
 			got = append(got, msgs...)
 		})
 
@@ -22,6 +25,8 @@ func TestDebouncer_SingleMessage(t *testing.T) {
 		<-time.After(50 * time.Millisecond)
 		synctest.Wait()
 
+		mu.Lock()
+		defer mu.Unlock()
 		if len(got) != 1 || got[0] != "hello" {
 			t.Fatalf("expected [hello], got %v", got)
 		}
@@ -30,9 +35,17 @@ func TestDebouncer_SingleMessage(t *testing.T) {
 
 func TestDebouncer_Coalesces(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
 		var calls [][]string
+		snapshot := func() [][]string {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([][]string(nil), calls...)
+		}
 
 		d := NewDebouncer(80*time.Millisecond, func(key string, msgs []string) {
+			mu.Lock()
+			defer mu.Unlock()
 			calls = append(calls, msgs)
 		})
 
@@ -46,27 +59,31 @@ func TestDebouncer_Coalesces(t *testing.T) {
 		// The original deadline must not flush after later submissions reset it.
 		<-time.After(40 * time.Millisecond)
 		synctest.Wait()
-		if len(calls) != 0 {
-			t.Fatalf("flushed at the original deadline: %v", calls)
+		if got := snapshot(); len(got) != 0 {
+			t.Fatalf("flushed at the original deadline: %v", got)
 		}
 
 		<-time.After(40 * time.Millisecond)
 		synctest.Wait()
 
-		if len(calls) != 1 {
-			t.Fatalf("expected 1 flush call, got %d", len(calls))
+		got := snapshot()
+		if len(got) != 1 {
+			t.Fatalf("expected 1 flush call, got %d", len(got))
 		}
-		if len(calls[0]) != 3 {
-			t.Fatalf("expected 3 messages in flush, got %v", calls[0])
+		if len(got[0]) != 3 {
+			t.Fatalf("expected 3 messages in flush, got %v", got[0])
 		}
 	})
 }
 
 func TestDebouncer_IndependentKeys(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
 		flushed := map[string][]string{}
 
 		d := NewDebouncer(50*time.Millisecond, func(key string, msgs []string) {
+			mu.Lock()
+			defer mu.Unlock()
 			flushed[key] = msgs
 		})
 
@@ -76,6 +93,8 @@ func TestDebouncer_IndependentKeys(t *testing.T) {
 		<-time.After(50 * time.Millisecond)
 		synctest.Wait()
 
+		mu.Lock()
+		defer mu.Unlock()
 		if len(flushed["ch:alice"]) != 1 {
 			t.Fatalf("alice: expected 1 message, got %v", flushed["ch:alice"])
 		}

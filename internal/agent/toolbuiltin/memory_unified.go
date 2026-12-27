@@ -3,6 +3,7 @@ package toolbuiltin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -25,7 +26,8 @@ var MemoryQueryDef = agent.ToolDefinition{
 			"scope":           map[string]any{"description": "Optional scope or scopes: user, project, local, session, agent, team."},
 			"types":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional memory types to include."},
 			"tags":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional required tags."},
-			"mode":            map[string]any{"type": "string", "enum": []any{"fast", "semantic", "deep", "recent", "audit"}, "description": "Query mode. MVP uses FTS5 for fast/deep/semantic and recent ordering for recent."},
+			"mode":            map[string]any{"type": "string", "enum": []any{"fast", "semantic", "deep", "recent", "audit", "graph"}, "description": "Query mode. MVP uses FTS5 for fast/deep/semantic and recent ordering for recent."},
+			"graph_depth":     map[string]any{"type": "integer", "minimum": 1, "maximum": 2, "description": "Expansion depth for graph mode. Default 1."},
 			"limit":           map[string]any{"type": "integer", "description": "Max results, default 8, max 50."},
 			"token_budget":    map[string]any{"type": "integer", "description": "Optional soft token budget for returned memory text+summaries."},
 			"include_sources": map[string]any{"type": "boolean", "description": "Include source/provenance in results. Default true."},
@@ -67,7 +69,8 @@ var MemoryExplainQueryDef = agent.ToolDefinition{
 			"scope":           map[string]any{"description": "Optional scope or scopes: user, project, local, session, agent, team."},
 			"types":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional memory types to include."},
 			"tags":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional required tags."},
-			"mode":            map[string]any{"type": "string", "enum": []any{"fast", "semantic", "deep", "recent", "audit"}},
+			"mode":            map[string]any{"type": "string", "enum": []any{"fast", "semantic", "deep", "recent", "audit", "graph"}},
+			"graph_depth":     map[string]any{"type": "integer", "minimum": 1, "maximum": 2, "description": "Expansion depth for graph mode. Default 1."},
 			"limit":           map[string]any{"type": "integer", "description": "Max results, default 8, max 50."},
 			"include_sources": map[string]any{"type": "boolean"},
 			"ranking_weights": map[string]any{"type": "object"},
@@ -83,11 +86,10 @@ var MemoryReflectDef = agent.ToolDefinition{
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]any{
-			"session_id": map[string]any{"type": "string", "description": "Optional source session to inspect. Defaults to the current session when available."},
-			"scope":      map[string]any{"description": "Optional scope or scopes to inspect: user, project, local, session, agent, team."},
-			"since":      map[string]any{"type": "string", "description": "Optional RFC3339 timestamp or duration like 24h/7d. Defaults to 7d."},
-			"limit":      map[string]any{"type": "integer", "description": "Max recent records/candidates, default 50, max 200."},
-			"mode":       map[string]any{"type": "string", "enum": []any{"review", "strict", "broad"}, "description": "Heuristic mode label for review workflows. Default review."},
+			"scope": map[string]any{"description": "Optional scope or scopes to inspect: user, project, local, session, agent, team."},
+			"since": map[string]any{"type": "string", "description": "Optional RFC3339 timestamp or duration like 24h/7d. Defaults to 7d."},
+			"limit": map[string]any{"type": "integer", "description": "Max recent records/candidates, default 50, max 200."},
+			"mode":  map[string]any{"type": "string", "enum": []any{"review", "strict", "broad"}, "description": "Heuristic mode label for review workflows. Default review."},
 		},
 	},
 }
@@ -123,7 +125,6 @@ var MemoryWriteDef = agent.ToolDefinition{
 			"confidence": map[string]any{"type": "number", "description": "0.0-1.0 confidence."},
 			"pinned":     map[string]any{"type": "boolean"},
 			"durable":    map[string]any{"type": "boolean", "description": "If true, also write/update markdown."},
-			"source":     map[string]any{"type": "object"},
 			"supersedes": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		},
 		"required": []any{"text"},
@@ -150,6 +151,10 @@ var MemoryForgetDef = agent.ToolDefinition{
 
 func MemoryQueryTool(store memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
+		_, admitted := memory.MemoryAccessFromContext(ctx)
+		if !admitted {
+			return "", memory.ErrGraphForbidden
+		}
 		scopeCtx := memory.ScopedContextFromAgent(agent.MemoryScopeFromContext(ctx))
 		q := memory.MemoryQuery{
 			Query:          agent.ArgString(args, "query"),
@@ -157,6 +162,7 @@ func MemoryQueryTool(store memory.Store) agent.ToolFunc {
 			Types:          parseStringList(args["types"]),
 			Tags:           parseStringList(args["tags"]),
 			Mode:           agent.ArgString(args, "mode"),
+			GraphDepth:     agent.ArgInt(args, "graph_depth", 0),
 			Limit:          agent.ArgInt(args, "limit", 8),
 			TokenBudget:    agent.ArgInt(args, "token_budget", 0),
 			IncludeSources: true,
@@ -177,7 +183,7 @@ func MemoryQueryTool(store memory.Store) agent.ToolFunc {
 			return "", fmt.Errorf("memory_query: query is required")
 		}
 		ingestKnownMemorySurfaces(ctx, store)
-		cards, err := memory.QueryMemoryRecords(ctx, store, q)
+		cards, err := memory.QueryAdmittedMemory(ctx, store, q)
 		if err != nil {
 			return "", err
 		}
@@ -188,9 +194,13 @@ func MemoryQueryTool(store memory.Store) agent.ToolFunc {
 
 func MemoryStatsTool(store memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
+		access, admitted := memory.MemoryAccessFromContext(ctx)
+		if !admitted {
+			return "", memory.ErrGraphForbidden
+		}
 		_ = args
 		ingestKnownMemorySurfaces(ctx, store)
-		report, err := memory.MemoryStats(ctx, store)
+		report, _, err := memory.AdmittedMemoryDiagnostics(ctx, store, access)
 		if err != nil {
 			return "", err
 		}
@@ -201,9 +211,13 @@ func MemoryStatsTool(store memory.Store) agent.ToolFunc {
 
 func MemoryHealthTool(store memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
+		access, admitted := memory.MemoryAccessFromContext(ctx)
+		if !admitted {
+			return "", memory.ErrGraphForbidden
+		}
 		_ = args
 		ingestKnownMemorySurfaces(ctx, store)
-		report, err := memory.MemoryHealth(ctx, store)
+		_, report, err := memory.AdmittedMemoryDiagnostics(ctx, store, access)
 		if err != nil {
 			return "", err
 		}
@@ -214,6 +228,10 @@ func MemoryHealthTool(store memory.Store) agent.ToolFunc {
 
 func MemoryExplainQueryTool(store memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
+		_, admitted := memory.MemoryAccessFromContext(ctx)
+		if !admitted {
+			return "", memory.ErrGraphForbidden
+		}
 		scopeCtx := memory.ScopedContextFromAgent(agent.MemoryScopeFromContext(ctx))
 		q := memory.MemoryQuery{
 			Query:          agent.ArgString(args, "query"),
@@ -221,6 +239,7 @@ func MemoryExplainQueryTool(store memory.Store) agent.ToolFunc {
 			Types:          parseStringList(args["types"]),
 			Tags:           parseStringList(args["tags"]),
 			Mode:           agent.ArgString(args, "mode"),
+			GraphDepth:     agent.ArgInt(args, "graph_depth", 0),
 			Limit:          agent.ArgInt(args, "limit", 8),
 			IncludeSources: true,
 			IncludeDebug:   true,
@@ -240,7 +259,7 @@ func MemoryExplainQueryTool(store memory.Store) agent.ToolFunc {
 			return "", fmt.Errorf("memory_explain_query: query is required")
 		}
 		ingestKnownMemorySurfaces(ctx, store)
-		explain, err := memory.ExplainMemoryQuery(ctx, store, q)
+		explain, err := memory.ExplainAdmittedMemory(ctx, store, q)
 		if err != nil {
 			return "", err
 		}
@@ -251,9 +270,13 @@ func MemoryExplainQueryTool(store memory.Store) agent.ToolFunc {
 
 func MemoryReflectTool(store memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
+		_, admitted := memory.MemoryAccessFromContext(ctx)
+		if !admitted {
+			return "", memory.ErrGraphForbidden
+		}
 		scopeCtx := memory.ScopedContextFromAgent(agent.MemoryScopeFromContext(ctx))
 		req := memory.MemoryReflectRequest{
-			SessionID: firstNonEmpty(agent.ArgString(args, "session_id"), scopeCtx.SessionID),
+			SessionID: scopeCtx.SessionID,
 			Scopes:    parseStringList(args["scope"]),
 			Since:     parseReflectionSince(agent.ArgString(args, "since")),
 			Limit:     agent.ArgInt(args, "limit", 50),
@@ -274,6 +297,10 @@ func MemoryReflectTool(store memory.Store) agent.ToolFunc {
 
 func MemoryApplyReflectionTool(store memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
+		_, admitted := memory.MemoryAccessFromContext(ctx)
+		if !admitted {
+			return "", memory.ErrGraphForbidden
+		}
 		candidateID := agent.ArgString(args, "candidate_id")
 		if strings.TrimSpace(candidateID) == "" {
 			return "", fmt.Errorf("memory_apply_reflection: candidate_id is required")
@@ -297,6 +324,11 @@ func MemoryApplyReflectionTool(store memory.Store) agent.ToolFunc {
 		if err != nil {
 			return "", err
 		}
+		if result.Record != nil {
+			r := memory.RedactMemoryRecord(*result.Record)
+			result.Record = &r
+		}
+		result.DurablePath = ""
 		b, _ := json.Marshal(result)
 		return string(b), nil
 	}
@@ -333,6 +365,10 @@ func MemorySearchCompatTool(store memory.Store) agent.ToolFunc {
 
 func MemoryWriteTool(store memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
+		access, admitted := memory.MemoryAccessFromContext(ctx)
+		if !admitted {
+			return "", memory.ErrGraphForbidden
+		}
 		text := strings.TrimSpace(agent.ArgString(args, "text"))
 		if text == "" {
 			return "", fmt.Errorf("memory_write: text is required")
@@ -377,12 +413,14 @@ func MemoryWriteTool(store memory.Store) agent.ToolFunc {
 			confidence = v
 		}
 		src := memory.MemorySource{Kind: memory.MemorySourceKindManual, SessionID: scopeCtx.SessionID}
-		if raw, ok := args["source"].(map[string]any); ok {
-			src = sourceFromMap(raw, src)
-		}
+
 		subject := agent.ArgString(args, "subject")
 		if subject == "" {
 			subject = topic
+		}
+		refs := args["supersedes"]
+		if id, ok := refs.(string); ok {
+			refs = []string{id} // An opaque ID can itself contain commas.
 		}
 		rec := memory.MemoryRecord{
 			ID:          memory.NewMemoryRecordID(),
@@ -399,19 +437,26 @@ func MemoryWriteTool(store memory.Store) agent.ToolFunc {
 			CreatedAt:   time.Now().UTC(),
 			UpdatedAt:   time.Now().UTC(),
 			Pinned:      pinned,
-			Supersedes:  parseStringList(args["supersedes"]),
+			Supersedes:  parseStringList(refs),
 			Metadata:    map[string]any{"salience_reason": decision.Reason, "durable": durable},
+		}
+		if (durable || pinned) && scopeCtx.Enabled() {
+			surface := memory.ResolveFileMemorySurface(scopeCtx, scopeCtx.WorkspaceDir)
+			if path, err := memory.PlannedDurableMemoryFilePath(surface.RootDir, rec); err == nil {
+				rec.Source.FilePath = path
+			}
+		}
+		var err error
+		ctx, err = memory.AdmitAgentMemoryWrite(ctx, store, access, rec.Scope, rec.Supersedes)
+		if err != nil {
+			return "", err
 		}
 		if err := memory.WriteMemoryRecord(ctx, store, rec); err != nil {
 			return "", err
 		}
 		if durable || pinned {
-			if path, err := writeRecordToScopedMarkdown(store, scopeCtx, rec); err != nil {
+			if _, err := writeRecordToScopedMarkdown(store, scopeCtx, rec); err != nil {
 				log.Printf("memory_write: durable markdown write failed id=%s err=%v", rec.ID, err)
-			} else if path != "" {
-				rec.Source.FilePath = path
-				rec.Source.Kind = memory.MemorySourceKindFile
-				_ = memory.WriteMemoryRecord(ctx, store, rec)
 			}
 		}
 		out, _ := json.Marshal(memory.MemoryWriteResult{ID: rec.ID, Stored: true, Durable: durable, Pinned: pinned, Salience: decision})
@@ -431,24 +476,32 @@ func MemoryStoreCompatTool(store memory.Store) agent.ToolFunc {
 
 func MemoryGetTool(store memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
+		access, admitted := memory.MemoryAccessFromContext(ctx)
+		if !admitted {
+			return "", memory.ErrGraphForbidden
+		}
 		id := agent.ArgString(args, "id")
 		if id == "" {
 			return "", fmt.Errorf("memory_get: id is required")
 		}
-		rec, ok, err := memory.GetMemoryRecord(ctx, store, id)
+		rec, ok, err := memory.ReadAdmittedMemory(ctx, store, access, id)
 		if err != nil {
 			return "", err
 		}
 		if !ok {
 			return "", fmt.Errorf("memory_get: record %q not found", id)
 		}
-		b, _ := json.Marshal(rec)
+		b, _ := json.Marshal(memory.RedactMemoryRecord(rec))
 		return string(b), nil
 	}
 }
 
 func MemoryUpdateTool(store memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
+		access, admitted := memory.MemoryAccessFromContext(ctx)
+		if !admitted {
+			return "", memory.ErrGraphForbidden
+		}
 		id := agent.ArgString(args, "id")
 		patch, _ := args["patch"].(map[string]any)
 		if id == "" || patch == nil {
@@ -460,6 +513,10 @@ func MemoryUpdateTool(store memory.Store) agent.ToolFunc {
 		if !ok {
 			return "", fmt.Errorf("memory_update: backend does not support typed updates")
 		}
+		ctx, _, err := memory.AdmitAgentMemoryTarget(ctx, store, access, id)
+		if err != nil {
+			return "", err
+		}
 		rec, err := typed.UpdateMemoryRecord(ctx, id, patch)
 		if err != nil {
 			return "", err
@@ -469,24 +526,35 @@ func MemoryUpdateTool(store memory.Store) agent.ToolFunc {
 				log.Printf("memory_update: durable markdown update failed id=%s err=%v", rec.ID, fileErr)
 			}
 		}
-		b, _ := json.Marshal(rec)
+		b, _ := json.Marshal(memory.RedactMemoryRecord(rec))
 		return string(b), nil
 	}
 }
 
 func MemoryForgetTool(store memory.Store) agent.ToolFunc {
 	return func(ctx context.Context, args map[string]any) (string, error) {
+		access, admitted := memory.MemoryAccessFromContext(ctx)
+		if !admitted {
+			return "", memory.ErrGraphForbidden
+		}
 		id := agent.ArgString(args, "id")
 		if id == "" {
 			return "", fmt.Errorf("memory_forget: id is required")
 		}
 		mode := agent.ArgString(args, "mode")
-		rec, found, _ := memory.GetMemoryRecord(ctx, store, id)
+		ctx, rec, err := memory.AdmitAgentForget(ctx, store, access, id)
+		if errors.Is(err, memory.ErrGraphNotFound) {
+			b, _ := json.Marshal(map[string]any{"id": id, "forgotten": false, "mode": firstNonEmpty(mode, "soft_delete")})
+			return string(b), nil
+		}
+		if err != nil {
+			return "", err
+		}
 		ok, err := memory.ForgetMemoryRecord(ctx, store, id, mode)
 		if err != nil {
 			return "", err
 		}
-		if ok && found && rec.Source.FilePath != "" && mode != "local_only" {
+		if _, graphReady := memory.MemoryAuthorityReadiness(store); !graphReady && ok && rec.Source.FilePath != "" && mode != "local_only" {
 			if renameErr := os.Rename(rec.Source.FilePath, rec.Source.FilePath+".tombstone"); renameErr != nil && !os.IsNotExist(renameErr) {
 				log.Printf("memory_forget: durable markdown tombstone failed id=%s err=%v", id, renameErr)
 			} else if root := durableRootFromFile(rec.Source.FilePath); root != "" {
@@ -524,7 +592,7 @@ func writeRecordToScopedMarkdown(store memory.Store, scopeCtx memory.ScopedConte
 
 func writeGuardedMemoryMarkdown(store memory.Store, root string, rec memory.MemoryRecord) (string, error) {
 	var path string
-	err := memory.WithSessionSourceWrite(store, rec.Source.SessionID, func() error {
+	err := memory.WithRecordSourceWrite(context.Background(), store, rec, func() error {
 		var err error
 		path, err = memory.WriteDurableMemoryFile(root, rec)
 		return err
@@ -586,29 +654,6 @@ func durableRootFromFile(path string) string {
 		return ""
 	}
 	return root
-}
-
-func sourceFromMap(raw map[string]any, fallback memory.MemorySource) memory.MemorySource {
-	src := fallback
-	if s, ok := raw["kind"].(string); ok && s != "" {
-		src.Kind = s
-	}
-	if s, ok := raw["ref"].(string); ok {
-		src.Ref = s
-	}
-	if s, ok := raw["session_id"].(string); ok {
-		src.SessionID = s
-	}
-	if s, ok := raw["event_id"].(string); ok {
-		src.EventID = s
-	}
-	if s, ok := raw["file_path"].(string); ok {
-		src.FilePath = s
-	}
-	if s, ok := raw["nostr_event_id"].(string); ok {
-		src.NostrEventID = s
-	}
-	return src
 }
 
 func argPresent(args map[string]any, key string) bool {

@@ -19,7 +19,9 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -35,7 +37,7 @@ import (
 const (
 	sqliteDefaultPath   = ".metiq/memory.sqlite"
 	sqliteBusyTimeoutMs = 5000
-	sqliteSchemaVersion = 1
+	sqliteSchemaVersion = 2
 	sqliteFTSTable      = "chunks_fts"
 	sqliteChunksTable   = "chunks"
 	sqliteMaxBatchSize  = 500
@@ -43,10 +45,13 @@ const (
 
 // SQLiteBackend implements the Backend interface using SQLite with FTS5.
 type SQLiteBackend struct {
-	mu                sync.RWMutex
-	db                *sql.DB
-	path              string
-	maintenanceWakeup MaintenanceWakeup
+	graphCommits       graphCommitSink
+	syncPublisher      *syncPublishing // guarded by mu
+	boundDurableMemory bool            // configured at daemon startup
+	mu                 graphWriterLock
+	db                 *sql.DB
+	path               string
+	maintenanceWakeup  MaintenanceWakeup
 
 	// Cache for search results (similar to Index)
 	cache    map[string][]IndexedMemory
@@ -56,6 +61,7 @@ type SQLiteBackend struct {
 	// Optional vector retrieval is disabled by default. It is intentionally
 	// local-only and best-effort; BM25/FTS must continue to work if this is nil
 	// or an embedding provider fails.
+	vectorMu       sync.RWMutex
 	vectorCfg      MemoryVectorRetrievalConfig
 	vectorProvider MemoryEmbeddingProvider
 	vectorCounters MemoryVectorCounters
@@ -64,9 +70,13 @@ type SQLiteBackend struct {
 	vectorLastQueryAt      time.Time
 	vectorIdleReindexTimer *time.Timer
 
-	recovery       SQLiteRecoveryOptions
-	recoveryReport SQLiteRecoveryReport
-	ftsHealth      FTSHealth
+	recovery                                 SQLiteRecoveryOptions
+	recoveryReport                           SQLiteRecoveryReport
+	authorityLock                            *os.File
+	editorGenerationStamp, editorDataVersion uint64
+	editorObserver                           *sql.Conn // Reserved, read-only use for PRAGMA data_version.
+	readOnly                                 bool
+	ftsHealth                                FTSHealth
 
 	// ── Lock order (swarmstr-s4wl / swarmstr-r34j) ──────────────────────────
 	//
@@ -154,6 +164,20 @@ func OpenSQLiteBackendWithRecoveryOptions(path string, opts SQLiteRecoveryOption
 	if err != nil {
 		return nil, err
 	}
+	path, err = canonicalAuthorityPath(path)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := lockMemoryAuthority(path)
+	if err != nil {
+		return nil, err
+	}
+	held := false
+	defer func() {
+		if !held {
+			_ = lock.Close()
+		}
+	}()
 	opts = normalizeSQLiteRecoveryOptions(path, opts)
 	report := SQLiteRecoveryReport{Path: path, IntegrityChecked: true, IntegrityOK: true}
 	if err := checkSQLiteIntegrity(path); err != nil {
@@ -166,10 +190,12 @@ func OpenSQLiteBackendWithRecoveryOptions(path string, opts SQLiteRecoveryOption
 			return nil, recoverErr
 		}
 	}
-	backend, err := openSQLiteBackendWithoutRecovery(path)
+	backend, err := openSQLiteBackendWithoutRecovery(path, opts)
 	if err != nil {
 		return nil, err
 	}
+	backend.authorityLock = lock
+	held = true
 	backend.recovery = opts
 	backend.recoveryReport = report
 	if err := backend.backupIfDue(); err != nil {
@@ -189,7 +215,16 @@ func resolveSQLiteBackendPath(path string) (string, error) {
 	return path, nil
 }
 
-func openSQLiteBackendWithoutRecovery(path string) (*SQLiteBackend, error) {
+func sqliteFileURI(absPath string, params url.Values) string {
+	uriPath := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	return (&url.URL{Scheme: "file", Path: uriPath, RawQuery: params.Encode()}).String()
+}
+
+// The caller must hold the authority lock, including while rebuilding.
+func openSQLiteBackendWithoutRecovery(path string, opts SQLiteRecoveryOptions) (*SQLiteBackend, error) {
 	path, err := resolveSQLiteBackendPath(path)
 	if err != nil {
 		return nil, err
@@ -201,9 +236,15 @@ func openSQLiteBackendWithoutRecovery(path string) (*SQLiteBackend, error) {
 		return nil, fmt.Errorf("create directory %s: %w", dir, err)
 	}
 
-	// Open database with busy timeout
-	dsn := fmt.Sprintf("file:%s?_busy_timeout=%d&_journal_mode=WAL&_synchronous=NORMAL",
-		path, sqliteBusyTimeoutMs)
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve sqlite path: %w", err)
+	}
+	dsn := sqliteFileURI(absPath, url.Values{
+		"_pragma": {fmt.Sprintf("busy_timeout(%d)", sqliteBusyTimeoutMs), "synchronous(NORMAL)"},
+		"_txlock": {"immediate"},
+	})
+
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
@@ -214,17 +255,34 @@ func openSQLiteBackendWithoutRecovery(path string) (*SQLiteBackend, error) {
 		db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000`); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("configure sqlite pragmas: %w", err)
-	}
 
 	backend := &SQLiteBackend{
 		db:       db,
 		path:     path,
 		cache:    make(map[string][]IndexedMemory),
 		cacheCap: 256,
-		recovery: defaultSQLiteRecoveryOptions(),
+		recovery: opts,
+	}
+
+	ctx := context.Background()
+	version, err := sqliteGraphVersion(ctx, db)
+	if err != nil || version > sqliteSchemaVersion {
+		db.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("unsupported memory schema version %d", version)
+	}
+	if version < sqliteSchemaVersion {
+		if err := requireLegacyMigrationBindings(ctx, db, opts); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("configure sqlite pragmas: %w", err)
 	}
 
 	// Initialize schema
@@ -236,21 +294,27 @@ func openSQLiteBackendWithoutRecovery(path string) (*SQLiteBackend, error) {
 		db.Close()
 		return nil, fmt.Errorf("init unified schema: %w", err)
 	}
+	if err := backend.ensureGraphSchema(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init graph schema: %w", err)
+	}
 	if err := backend.initForgetSchema(); err != nil {
 		db.Close()
 		return nil, err
 	}
-	if _, err := backend.BackfillUnifiedFromChunks(context.Background()); err != nil {
+	if _, err := backend.upgradeSQLiteGraph(ctx); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("backfill unified schema: %w", err)
+		return nil, fmt.Errorf("upgrade memory graph: %w", err)
 	}
-	if _, err := backend.EnsureFTSHealthy(context.Background()); err != nil {
+	if version == sqliteSchemaVersion {
+		if _, err := backend.BackfillUnifiedFromChunks(WithLegacyWriteBindings(ctx, opts.LegacyWriteBindings)); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("backfill unified schema: %w", err)
+		}
+	}
+	if _, err := backend.EnsureFTSHealthy(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize fts lifecycle: %w", err)
-	}
-	if err := backend.stampSchemaVersion(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("stamp schema version: %w", err)
 	}
 
 	return backend, nil
@@ -378,11 +442,6 @@ func (b *SQLiteBackend) initSchema() error {
 	return nil
 }
 
-func (b *SQLiteBackend) stampSchemaVersion() error {
-	_, err := b.db.Exec(`INSERT OR REPLACE INTO schema_version (version) VALUES (?)`, sqliteSchemaVersion)
-	return err
-}
-
 func ensureChunkProvenanceColumns(db *sql.DB) error {
 	columns, err := sqliteTableColumns(db, "chunks")
 	if err != nil {
@@ -411,36 +470,78 @@ type sqliteReadWriter interface {
 }
 
 // Add indexes a new memory document.
-func (b *SQLiteBackend) Add(doc state.MemoryDoc) {
-	if b.ensureUnifiedSchema() != nil {
-		return
+func (b *SQLiteBackend) Add(state.MemoryDoc) error {
+	return ErrGraphForbidden
+}
+
+func (b *SQLiteBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc) error {
+	return b.addBoundMemoryDoc(ctx, doc)
+}
+
+func (b *SQLiteBackend) addBoundMemoryDoc(ctx context.Context, doc state.MemoryDoc) error {
+	return b.addBoundMemoryDocWithPin(ctx, doc, false)
+}
+
+func (b *SQLiteBackend) addBoundMemoryDocWithPin(ctx context.Context, doc state.MemoryDoc, pinned bool) error {
+	actor, ok := memoryWriteActor(ctx)
+	if !ok {
+		return ErrGraphForbidden
+	}
+	doc, err := NormalizeMemoryDocProvenance(doc)
+	if err != nil {
+		return err
+	}
+	if graphID(doc.MemoryID) != doc.MemoryID || doc.MemoryID == "" {
+		return invalidGraph("invalid legacy record ID")
+	}
+	if err := b.ensureUnifiedSchema(); err != nil {
+		return err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-
-	tx, err := b.db.Begin()
+	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
-		return
+		return err
 	}
 	defer tx.Rollback()
-	if changed, err := b.insertMemoryDocWithExecutor(tx, doc); err != nil || !changed {
-		return
+	if doc.Unix == 0 {
+		if err := tx.QueryRowContext(ctx, `SELECT unix FROM chunks WHERE id=?`, doc.MemoryID).Scan(&doc.Unix); err == sql.ErrNoRows {
+			doc.Unix = actor.Now.Unix()
+		} else if err != nil {
+			return err
+		}
 	}
-	if err := bumpMemoryWriteCounters(tx, 1); err != nil || tx.Commit() != nil {
-		return
+	record := MemoryRecordFromDoc(doc)
+	record.Pinned = pinned
+	record.Scope = "" // The trusted binding, not the legacy heuristic, supplies scope.
+	record, err = normalizeNewGraphRecord(record, actor)
+	if err != nil {
+		return err
 	}
-	b.clearCacheLocked()
-	b.maintenanceWakeup.Notify()
+	e := sqliteGraphExecutor{ctx: ctx, tx: tx, actor: actor, backend: b}
+	if err := e.createRecord(record); err != nil {
+		return err
+	}
+	if len(e.receipt.Changed) == 0 {
+		// A replay cannot recreate a retired version's search entry.
+		return nil
+	}
+	doc.SessionID = record.Source.SessionID
+	changed, err := insertMemoryChunkWithExecutor(tx, doc)
+	if err != nil {
+		return err
+	}
+	if err := e.commit(); err != nil {
+		return err
+	}
+	if changed || len(e.receipt.Changed) != 0 {
+		b.clearCacheLocked()
+		b.maintenanceWakeup.Notify()
+	}
+	return nil
 }
 
-// insertMemoryDocWithExecutor writes both the legacy chunk and its unified
-// record/source projection through db or tx. Callers hold b.mu.
-func (b *SQLiteBackend) insertMemoryDocWithExecutor(exec sqliteReadWriter, doc state.MemoryDoc) (bool, error) {
-	var err error
-	doc, err = NormalizeMemoryDocProvenance(doc)
-	if err != nil {
-		return false, err
-	}
+func insertMemoryChunkWithExecutor(exec sqliteReadWriter, doc state.MemoryDoc) (bool, error) {
 	if strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
 		return false, fmt.Errorf("memory id and text are required")
 	}
@@ -454,14 +555,6 @@ func (b *SQLiteBackend) insertMemoryDocWithExecutor(exec sqliteReadWriter, doc s
 		keywords = string(data)
 	}
 	now := time.Now().Unix()
-	if doc.Unix == 0 {
-		err := exec.QueryRow(`SELECT unix FROM chunks WHERE id = ?`, doc.MemoryID).Scan(&doc.Unix)
-		if err == sql.ErrNoRows {
-			doc.Unix = now
-		} else if err != nil {
-			return false, err
-		}
-	}
 
 	var existingOrigin, existingSession string
 	var existingExternal, existingNetwork, existingRecalled int
@@ -499,27 +592,7 @@ func (b *SQLiteBackend) insertMemoryDocWithExecutor(exec sqliteReadWriter, doc s
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	// A replay must not replace a unified record modified since the legacy
-	// chunk was originally ingested. Still restore a missing projection.
-	if n == 0 {
-		var exists int
-		if err := exec.QueryRow(`SELECT EXISTS (SELECT 1 FROM memory_records WHERE id = ?)`, doc.MemoryID).Scan(&exists); err != nil {
-			return false, err
-		}
-		if exists != 0 {
-			return false, nil
-		}
-	}
-	_, err = b.writeMemoryRecordWithExecutor(exec, MemoryRecordFromDoc(doc))
-	return err == nil, err
-}
-
-func (b *SQLiteBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
-	_ = ctx
-	b.Add(doc)
+	return n != 0, err
 }
 
 // Search performs a full-text search using FTS5.
@@ -654,7 +727,7 @@ func (b *SQLiteBackend) searchFTS(ctx context.Context, ftsQuery, sessionID strin
 			       c.origin_class, c.session_kind, c.external_tool_taint, c.network_taint, c.recalled_content,
 			       bm25(chunks_fts) AS rank
 			FROM chunks_fts fts
-			JOIN chunks c ON c.id = fts.id
+			JOIN memory_recall_chunks c ON c.id = fts.id
 			WHERE chunks_fts MATCH ? AND c.session_id = ?
 			ORDER BY rank
 			LIMIT ?
@@ -668,7 +741,7 @@ func (b *SQLiteBackend) searchFTS(ctx context.Context, ftsQuery, sessionID strin
 			       c.origin_class, c.session_kind, c.external_tool_taint, c.network_taint, c.recalled_content,
 			       bm25(chunks_fts) AS rank
 			FROM chunks_fts fts
-			JOIN chunks c ON c.id = fts.id
+			JOIN memory_recall_chunks c ON c.id = fts.id
 			WHERE chunks_fts MATCH ?
 			ORDER BY rank
 			LIMIT ?
@@ -698,7 +771,7 @@ func (b *SQLiteBackend) ListSession(sessionID string, limit int) []IndexedMemory
 		       confidence, source, reviewed_at, reviewed_by, expires_at,
 		       mem_status, superseded_by, invalidated_at, invalidated_by, invalidate_reason,
 		       origin_class, session_kind, external_tool_taint, network_taint, recalled_content
-		FROM chunks
+		FROM memory_recall_chunks
 		WHERE session_id = ?
 		ORDER BY unix DESC
 		LIMIT ?
@@ -723,7 +796,7 @@ func (b *SQLiteBackend) ListByTopic(topic string, limit int) []IndexedMemory {
 		       confidence, source, reviewed_at, reviewed_by, expires_at,
 		       mem_status, superseded_by, invalidated_at, invalidated_by, invalidate_reason,
 		       origin_class, session_kind, external_tool_taint, network_taint, recalled_content
-		FROM chunks
+		FROM memory_recall_chunks
 		WHERE topic = ?
 		ORDER BY unix DESC
 		LIMIT ?
@@ -748,7 +821,7 @@ func (b *SQLiteBackend) ListByType(memType string, limit int) []IndexedMemory {
 		       confidence, source, reviewed_at, reviewed_by, expires_at,
 		       mem_status, superseded_by, invalidated_at, invalidated_by, invalidate_reason,
 		       origin_class, session_kind, external_tool_taint, network_taint, recalled_content
-		FROM chunks
+		FROM memory_recall_chunks
 		WHERE type = ?
 		ORDER BY unix DESC
 		LIMIT ?
@@ -773,7 +846,7 @@ func (b *SQLiteBackend) ListByTaskID(taskID string, limit int) []IndexedMemory {
 		       confidence, source, reviewed_at, reviewed_by, expires_at,
 		       mem_status, superseded_by, invalidated_at, invalidated_by, invalidate_reason,
 		       origin_class, session_kind, external_tool_taint, network_taint, recalled_content
-		FROM chunks
+		FROM memory_recall_chunks
 		WHERE task_id = ?
 		ORDER BY unix DESC
 		LIMIT ?
@@ -789,7 +862,7 @@ func (b *SQLiteBackend) ListByTaskID(taskID string, limit int) []IndexedMemory {
 // Count returns the total number of memory entries.
 func (b *SQLiteBackend) Count() int {
 	var count int
-	err := b.db.QueryRow(`SELECT COUNT(*) FROM chunks`).Scan(&count)
+	err := b.db.QueryRow(`SELECT COUNT(*) FROM memory_recall_chunks`).Scan(&count)
 	if err != nil {
 		return 0
 	}
@@ -799,7 +872,7 @@ func (b *SQLiteBackend) Count() int {
 // SessionCount returns the number of distinct session IDs.
 func (b *SQLiteBackend) SessionCount() int {
 	var count int
-	err := b.db.QueryRow(`SELECT COUNT(DISTINCT session_id) FROM chunks WHERE session_id != ''`).Scan(&count)
+	err := b.db.QueryRow(`SELECT COUNT(DISTINCT session_id) FROM memory_recall_chunks WHERE session_id != ''`).Scan(&count)
 	if err != nil {
 		return 0
 	}
@@ -841,21 +914,6 @@ func (b *SQLiteBackend) compact(maxEntries int) int {
 	return toRemove
 }
 
-// Store adds a new memory entry and returns the generated ID.
-func (b *SQLiteBackend) Store(sessionID, text string, tags []string) string {
-	id := GenerateMemoryID()
-	b.Add(state.MemoryDoc{
-		MemoryID:    id,
-		SessionID:   sessionID,
-		Text:        text,
-		Keywords:    append([]string(nil), tags...),
-		Unix:        time.Now().Unix(),
-		OriginClass: string(MemoryOriginAgent),
-		SessionKind: string(InferMemorySessionKind(sessionID)),
-	})
-	return id
-}
-
 // Delete removes the memory entry with the given ID.
 func (b *SQLiteBackend) Delete(id string) bool {
 	if b.ensureUnifiedSchema() != nil {
@@ -892,6 +950,58 @@ func (b *SQLiteBackend) Save() error {
 	return nil
 }
 
+// OpenSQLiteBackendReadOnly opens an existing graph schema without migration,
+// recovery, backups, or a writer lock. SQLite enforces read-only access.
+func OpenSQLiteBackendReadOnly(path string) (*SQLiteBackend, error) {
+	return openInitializedSQLiteAuthority(path, false)
+}
+
+func openInitializedSQLiteAuthority(path string, writable bool) (*SQLiteBackend, error) {
+	path, err := resolveSQLiteBackendPath(path)
+	if err != nil {
+		return nil, err
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	params := url.Values{"mode": {"ro"}}
+	var lock *os.File
+	opened := false
+	if writable {
+		path, err = canonicalAuthorityPath(path)
+		if err != nil {
+			return nil, err
+		}
+		lock, err = lockMemoryAuthority(path)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if !opened {
+				_ = lock.Close()
+			}
+		}()
+		params.Set("mode", "rw")
+		params.Set("_txlock", "immediate")
+		params.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteBusyTimeoutMs))
+	}
+	db, err := sql.Open("sqlite", sqliteFileURI(path, params))
+	if err != nil {
+		return nil, err
+	}
+	version, err := sqliteGraphVersion(context.Background(), db)
+	if err != nil || version != sqliteSchemaVersion {
+		_ = db.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("memory schema version %d: open with the writer to upgrade to version %d", version, sqliteSchemaVersion)
+	}
+	opened = true
+	return &SQLiteBackend{db: db, path: path, readOnly: !writable, authorityLock: lock, cache: make(map[string][]IndexedMemory), cacheCap: 256}, nil
+}
+
 // Close closes the database connection. On clean shutdown it checkpoints WAL
 // content and switches back to DELETE journaling where SQLite can do so safely;
 // normal operation re-enables WAL on the next OpenSQLiteBackend call.
@@ -902,13 +1012,31 @@ func (b *SQLiteBackend) Close() error {
 	if b.db == nil {
 		return nil
 	}
-	_, pragmaErr := b.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE`)
+	if !b.readOnly {
+		// Switching out of WAL requires exclusive access. Even idle pool
+		// connections that used WAL prevent it. Drain them and keep the
+		// editor observer from returning to the pool when released below.
+		b.db.SetMaxIdleConns(0)
+	}
+	var observerErr error
+	if b.editorObserver != nil {
+		observerErr = b.editorObserver.Close()
+		b.editorObserver = nil
+	}
+	var pragmaErr error
+	if !b.readOnly {
+		if _, err := b.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE`); err != nil {
+			pragmaErr = fmt.Errorf("sqlite clean shutdown pragmas: %w", err)
+		}
+	}
 	closeErr := b.db.Close()
 	b.db = nil
-	if pragmaErr != nil {
-		return fmt.Errorf("sqlite clean shutdown pragmas: %w", pragmaErr)
+	var lockErr error
+	if b.authorityLock != nil {
+		lockErr = b.authorityLock.Close()
+		b.authorityLock = nil
 	}
-	return closeErr
+	return errors.Join(observerErr, pragmaErr, closeErr, lockErr)
 }
 
 // MemoryStatus returns the backend status.
@@ -995,27 +1123,37 @@ func (b *SQLiteBackend) scanRows(rows *sql.Rows) ([]IndexedMemory, error) {
 func (b *SQLiteBackend) scanRowsNoRank(rows *sql.Rows) []IndexedMemory {
 	var results []IndexedMemory
 	for rows.Next() {
-		var m IndexedMemory
-		var keywords sql.NullString
-
-		err := rows.Scan(
-			&m.MemoryID, &m.SessionID, &m.Role, &m.Topic, &m.Text, &keywords, &m.Unix,
-			&m.Type, &m.GoalID, &m.TaskID, &m.RunID, &m.EpisodeKind,
-			&m.Confidence, &m.Source, &m.ReviewedAt, &m.ReviewedBy, &m.ExpiresAt,
-			&m.MemStatus, &m.SupersededBy, &m.InvalidatedAt, &m.InvalidatedBy, &m.InvalidateReason,
-			&m.OriginClass, &m.SessionKind, &m.ExternalToolTaint, &m.NetworkTaint, &m.RecalledContent,
-		)
+		m, err := scanChunkRow(rows)
 		if err != nil {
 			continue
 		}
-
-		if keywords.Valid {
-			_ = json.Unmarshal([]byte(keywords.String), &m.Keywords)
-		}
-
 		results = append(results, m)
 	}
 	return results
+}
+
+// scanChunkRow is also used by migration, which must not silently skip rows.
+func scanChunkRow(rows *sql.Rows) (IndexedMemory, error) {
+	var m IndexedMemory
+	var keywords sql.NullString
+
+	err := rows.Scan(
+		&m.MemoryID, &m.SessionID, &m.Role, &m.Topic, &m.Text, &keywords, &m.Unix,
+		&m.Type, &m.GoalID, &m.TaskID, &m.RunID, &m.EpisodeKind,
+		&m.Confidence, &m.Source, &m.ReviewedAt, &m.ReviewedBy, &m.ExpiresAt,
+		&m.MemStatus, &m.SupersededBy, &m.InvalidatedAt, &m.InvalidatedBy, &m.InvalidateReason,
+		&m.OriginClass, &m.SessionKind, &m.ExternalToolTaint, &m.NetworkTaint, &m.RecalledContent,
+	)
+	if err != nil {
+		return m, err
+	}
+
+	if keywords.Valid && strings.TrimSpace(keywords.String) != "" {
+		// Unparseable legacy tags prove no binding; retain the chunk.
+		_ = json.Unmarshal([]byte(keywords.String), &m.Keywords)
+	}
+
+	return m, nil
 }
 
 // setCacheLocked adds a result to the cache (must hold lock).
@@ -1125,12 +1263,16 @@ func contentHash(text string) string {
 
 // MigrateFromJSONIndex imports memories from an existing JSON index file.
 func (b *SQLiteBackend) MigrateFromJSONIndex(jsonPath string) error {
+	return b.MigrateFromJSONIndexContext(context.Background(), jsonPath)
+}
+
+func (b *SQLiteBackend) MigrateFromJSONIndexContext(ctx context.Context, jsonPath string) error {
 	return b.WithMaintenanceLock(func() error {
-		return b.migrateFromJSONIndex(jsonPath)
+		return b.migrateFromJSONIndex(ctx, jsonPath)
 	})
 }
 
-func (b *SQLiteBackend) migrateFromJSONIndex(jsonPath string) error {
+func (b *SQLiteBackend) migrateFromJSONIndex(ctx context.Context, jsonPath string) error {
 	data, err := os.ReadFile(jsonPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1155,63 +1297,26 @@ func (b *SQLiteBackend) migrateFromJSONIndex(jsonPath string) error {
 		return disk.Docs[i].Unix < disk.Docs[j].Unix
 	})
 
-	// Import in batches
-	tx, err := b.db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	stmt, err := tx.Prepare(`
-		INSERT OR IGNORE INTO chunks (
-			id, session_id, role, topic, text, keywords, unix,
-			type, goal_id, task_id, run_id, episode_kind,
-			confidence, source, reviewed_at, reviewed_by, expires_at,
-			mem_status, superseded_by, invalidated_at, invalidated_by, invalidate_reason,
-			hash, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`)
-	if err != nil {
-		return fmt.Errorf("prepare stmt: %w", err)
-	}
-	defer stmt.Close()
-
-	now := time.Now().Unix()
-	imported := 0
-
+	var problems []error
 	for _, doc := range disk.Docs {
 		if strings.TrimSpace(doc.MemoryID) == "" || strings.TrimSpace(doc.Text) == "" {
 			continue
 		}
-
-		keywords := ""
-		if len(doc.Keywords) > 0 {
-			if data, err := json.Marshal(doc.Keywords); err == nil {
-				keywords = string(data)
-			}
+		// A legacy mirror may already project an authoritative record. It
+		// is not another revision of that record and cannot stop the repair
+		// of the remaining mirror-only IDs.
+		var exists bool
+		if err := b.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM memory_records WHERE id=?)`, graphID(doc.MemoryID)).Scan(&exists); err != nil {
+			return errors.Join(append(problems, err)...)
 		}
-
-		hash := contentHash(doc.Text)
-
-		_, err := stmt.Exec(
-			doc.MemoryID, doc.SessionID, doc.Role, doc.Topic, doc.Text, keywords, doc.Unix,
-			doc.Type, doc.GoalID, doc.TaskID, doc.RunID, doc.EpisodeKind,
-			doc.Confidence, doc.Source, doc.ReviewedAt, doc.ReviewedBy, doc.ExpiresAt,
-			doc.MemStatus, doc.SupersededBy, doc.InvalidatedAt, doc.InvalidatedBy, doc.InvalidateReason,
-			hash, now,
-		)
-		if err != nil {
-			continue // Skip failed entries
+		if exists {
+			continue
 		}
-		imported++
+		if err := b.importLegacyMemoryDoc(ctx, memoryDocFromIndexed(doc), "system:legacy-json-import"); err != nil {
+			problems = append(problems, fmt.Errorf("import JSON memory %q: %w", doc.MemoryID, err))
+		}
 	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit tx: %w", err)
-	}
-	_, _ = b.BackfillUnifiedFromChunks(context.Background())
-
-	return nil
+	return errors.Join(problems...)
 }
 
 // MigrateFromOpenClaw imports memories from an OpenClaw SQLite database.
@@ -1262,27 +1367,6 @@ func (b *SQLiteBackend) migrateFromOpenClaw(srcPath string) (int, error) {
 	}
 	defer rows.Close()
 
-	// Begin transaction for bulk insert
-	tx, err := b.db.Begin()
-	if err != nil {
-		return 0, fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	stmt, err := tx.Prepare(`
-		INSERT OR IGNORE INTO chunks (
-			id, session_id, role, topic, text, keywords, unix,
-			type, goal_id, task_id, run_id, episode_kind,
-			confidence, source, reviewed_at, reviewed_by, expires_at,
-			mem_status, superseded_by, invalidated_at, invalidated_by, invalidate_reason,
-			embedding, hash, model, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`)
-	if err != nil {
-		return 0, fmt.Errorf("prepare stmt: %w", err)
-	}
-	defer stmt.Close()
-
 	imported := 0
 	now := time.Now().Unix()
 
@@ -1324,63 +1408,15 @@ func (b *SQLiteBackend) migrateFromOpenClaw(srcPath string) (int, error) {
 			unix = updated_at.Int64
 		}
 
-		// Use existing hash or generate new one
-		hashValue := ""
-		if hash.Valid {
-			hashValue = hash.String
-		} else {
-			hashValue = contentHash(text)
-		}
-
-		_, err := stmt.Exec(
-			id,                  // id
-			"openclaw-migrated", // session_id (marker for migrated content)
-			"",                  // role
-			topic,               // topic (from path)
-			text,                // text
-			"",                  // keywords (empty, OpenClaw doesn't have this)
-			unix,                // unix
-			"migrated",          // type
-			"",                  // goal_id
-			"",                  // task_id
-			"",                  // run_id
-			"",                  // episode_kind
-			0.5,                 // confidence (default)
-			srcValue,            // source
-			nil,                 // reviewed_at
-			nil,                 // reviewed_by
-			nil,                 // expires_at
-			"active",            // mem_status
-			nil,                 // superseded_by
-			nil,                 // invalidated_at
-			nil,                 // invalidated_by
-			nil,                 // invalidate_reason
-			embedding.String,    // embedding (may be empty)
-			hashValue,           // hash
-			model.String,        // model
-			now,                 // updated_at
-		)
-		if err != nil {
-			continue // Skip failed entries
+		doc := state.MemoryDoc{MemoryID: id, Topic: topic, Text: text, Unix: unix, Type: "migrated", Confidence: 0.5, Source: srcValue}
+		if err := b.importLegacyMemoryDoc(context.Background(), doc, "system:legacy-openclaw-import"); err != nil {
+			return imported, err
 		}
 		imported++
 	}
 
 	if err := rows.Err(); err != nil {
 		return imported, fmt.Errorf("iterate rows: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit tx: %w", err)
-	}
-
-	// Rebuild FTS index after bulk import
-	if imported > 0 {
-		_, _ = b.BackfillUnifiedFromChunks(context.Background())
-		b.mu.Lock()
-		b.clearCacheLocked()
-		b.mu.Unlock()
-		_ = b.rebuildFTSIndex()
 	}
 
 	return imported, nil

@@ -34,13 +34,25 @@ const (
 
 func init() {
 	RegisterBackend("qdrant", func(path string) (Backend, error) {
-		_, ollamaURL, _ := parseQdrantPath(path)
-		provider, err := NewOllamaEmbeddingProvider(map[string]any{"url": ollamaURL, "model": embedModel})
+		provider, err := configuredQdrantProvider(path)
 		if err != nil {
 			return nil, err
 		}
 		return OpenQdrantBackendWithProvider(path, provider)
 	})
+}
+
+func configuredQdrantProvider(path string) (MemoryEmbeddingProvider, error) {
+	_, ollamaURL, _ := parseQdrantPath(path)
+	return NewOllamaEmbeddingProvider(map[string]any{"url": ollamaURL, "model": embedModel})
+}
+
+func newQdrantBackend(path string, provider MemoryEmbeddingProvider) *QdrantBackend {
+	qdrantURL, ollamaURL, collection := parseQdrantPath(path)
+	return &QdrantBackend{
+		qdrantURL: strings.TrimRight(qdrantURL, "/"), ollamaURL: strings.TrimRight(ollamaURL, "/"),
+		collection: collection, client: &http.Client{Timeout: 30 * time.Second}, provider: provider,
+	}
 }
 
 // OpenQdrantBackendWithProvider opens Qdrant with the shared memory embedding
@@ -49,7 +61,6 @@ func OpenQdrantBackendWithProvider(path string, provider MemoryEmbeddingProvider
 	if provider == nil {
 		return nil, errors.New("qdrant: embedding provider is required")
 	}
-	qdrantURL, ollamaURL, collection := parseQdrantPath(path)
 	probe, err := provider.Embed(context.Background(), "memory host dimension probe")
 	if err != nil {
 		return nil, fmt.Errorf("qdrant: probe embedding provider: %w", err)
@@ -57,16 +68,10 @@ func OpenQdrantBackendWithProvider(path string, provider MemoryEmbeddingProvider
 	if len(probe) == 0 {
 		return nil, errors.New("qdrant: embedding provider returned an empty probe vector")
 	}
-	b := &QdrantBackend{
-		qdrantURL:  strings.TrimRight(qdrantURL, "/"),
-		ollamaURL:  strings.TrimRight(ollamaURL, "/"),
-		collection: collection,
-		client:     &http.Client{Timeout: 30 * time.Second},
-		provider:   provider,
-		vectorDims: len(probe),
-	}
+	b := newQdrantBackend(path, provider)
+	b.vectorDims = len(probe)
 	if err := b.ensureCollection(); err != nil {
-		return nil, fmt.Errorf("qdrant: ensure collection %q: %w", collection, err)
+		return nil, fmt.Errorf("qdrant: ensure collection %q: %w", b.collection, err)
 	}
 	return b, nil
 }
@@ -203,9 +208,20 @@ func (b *QdrantBackend) ensureCollectionWithContext(ctx context.Context) error {
 		raw, _ := io.ReadAll(resp.Body)
 		return &qdrantHTTPError{Operation: "ensure collection lookup", StatusCode: resp.StatusCode, Body: string(raw)}
 	}
+	dims := b.embeddingDimensions()
+	if b.vectorDims == 0 && b.provider != nil {
+		probe, err := b.embed(ctx, "memory host dimension probe")
+		if err != nil {
+			return err
+		}
+		if len(probe) == 0 {
+			return errors.New("qdrant: embedding provider returned an empty probe vector")
+		}
+		dims = len(probe)
+	}
 	body, _ := json.Marshal(map[string]any{
 		"vectors": map[string]any{
-			"size":     b.embeddingDimensions(),
+			"size":     dims,
 			"distance": "Cosine",
 		},
 		"on_disk_payload": true,
@@ -240,7 +256,7 @@ func (b *QdrantBackend) upsert(ctx context.Context, id string, vec []float32, pa
 		},
 	})
 	req, err := newQdrantJSONRequest(ctx, http.MethodPut,
-		fmt.Sprintf("%s/collections/%s/points", b.qdrantURL, b.collection),
+		fmt.Sprintf("%s/collections/%s/points?wait=true", b.qdrantURL, b.collection),
 		bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -252,34 +268,16 @@ func (b *QdrantBackend) upsert(ctx context.Context, id string, vec []float32, pa
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("upsert status %d: %s", resp.StatusCode, raw)
+		return &qdrantHTTPError{Operation: "upsert", StatusCode: resp.StatusCode, Body: string(raw)}
 	}
 	return nil
 }
 
 type qdrantSearchResult struct {
 	Result []struct {
-		ID      json.RawMessage `json:"id"` // may be string UUID or numeric integer
-		Score   float64         `json:"score"`
-		Payload map[string]any  `json:"payload"`
+		Payload map[string]any `json:"payload"`
+		Score   float64        `json:"score"`
 	} `json:"result"`
-}
-
-// qdrantIDToString coerces a Qdrant point ID (which may be a JSON string or
-// a JSON number) to a plain Go string so callers don't need to branch.
-func qdrantIDToString(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	// JSON string — strip quotes.
-	if raw[0] == '"' {
-		var s string
-		if err := json.Unmarshal(raw, &s); err == nil {
-			return s
-		}
-	}
-	// JSON number — return the decimal representation as-is.
-	return string(raw)
 }
 
 const (
@@ -429,6 +427,18 @@ func (b *QdrantBackend) runOperation(ctx context.Context, operation string, fn f
 }
 
 func (b *QdrantBackend) vectorSearch(ctx context.Context, vec []float32, limit int, filter map[string]any) ([]IndexedMemory, error) {
+	sr, err := b.vectorSearchResults(ctx, vec, limit, filter)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]IndexedMemory, 0, len(sr.Result))
+	for _, r := range sr.Result {
+		out = appendQdrantCandidate(out, r.Payload)
+	}
+	return out, nil
+}
+
+func (b *QdrantBackend) vectorSearchResults(ctx context.Context, vec []float32, limit int, filter map[string]any) (*qdrantSearchResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -460,12 +470,15 @@ func (b *QdrantBackend) vectorSearch(ctx context.Context, vec []float32, limit i
 	if err := json.NewDecoder(resp.Body).Decode(&sr); err != nil {
 		return nil, err
 	}
-	out := make([]IndexedMemory, 0, len(sr.Result))
-	for _, r := range sr.Result {
-		m := payloadToIndexedMemory(qdrantIDToString(r.ID), r.Payload)
-		out = append(out, m)
+	return &sr, nil
+}
+
+func appendQdrantCandidate(out []IndexedMemory, p map[string]any) []IndexedMemory {
+	id, _ := p["record_id"].(string)
+	if id == "" || id != graphID(id) {
+		return out // The point UUID does not identify an authoritative version.
 	}
-	return out, nil
+	return append(out, payloadToIndexedMemory(id, p))
 }
 
 func payloadToIndexedMemory(id string, p map[string]any) IndexedMemory {
@@ -557,32 +570,36 @@ func payloadToIndexedMemory(id string, p map[string]any) IndexedMemory {
 
 // -- Backend interface --
 
-func (b *QdrantBackend) Add(doc state.MemoryDoc) {
-	b.AddWithContext(context.Background(), doc)
+func (b *QdrantBackend) Add(doc state.MemoryDoc) error {
+	return b.upsertDocument(context.Background(), doc)
 }
 
 func (b *QdrantBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
+	if err := b.upsertDocument(ctx, doc); err != nil {
+		log.Printf("qdrant: add failed: %v", err)
+	}
+}
+
+func (b *QdrantBackend) upsertDocument(ctx context.Context, doc state.MemoryDoc) error {
 	var err error
 	doc, err = NormalizeMemoryDocProvenance(doc)
 	if err != nil {
-		return
+		return err
 	}
 	text := strings.TrimSpace(doc.Text)
 	if text == "" {
-		return
+		return errors.New("qdrant: empty document")
 	}
 	if err := b.ensureReady(ctx); err != nil {
-		log.Printf("qdrant: add skipped (fallback active): %v", err)
-		return
+		return err
 	}
 	vec, err := b.embed(ctx, text)
 	if err != nil {
 		b.recordFailure(qdrantFailureDomainEmbedding, "embed add", err)
-		log.Printf("qdrant: embed failed: %v", err)
-		return
+		return err
 	}
 	b.recordSuccess(qdrantFailureDomainEmbedding)
-	id := doc.MemoryID
+	id := graphID(doc.MemoryID)
 	if id == "" {
 		id = randomID()
 	}
@@ -591,6 +608,7 @@ func (b *QdrantBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc)
 		unix = time.Now().Unix()
 	}
 	payload := map[string]any{
+		"record_id":           id,
 		"text":                text,
 		"session_id":          doc.SessionID,
 		"role":                doc.Role,
@@ -652,9 +670,7 @@ func (b *QdrantBackend) AddWithContext(ctx context.Context, doc state.MemoryDoc)
 	if doc.InvalidateReason != "" {
 		payload["invalidate_reason"] = doc.InvalidateReason
 	}
-	if err := b.runOperation(ctx, "upsert", func() error { return b.upsert(ctx, id, vec, payload) }); err != nil {
-		log.Printf("qdrant: upsert failed: %v", err)
-	}
+	return b.runOperation(ctx, "upsert", func() error { return b.upsert(ctx, id, vec, payload) })
 }
 
 func (b *QdrantBackend) Store(sessionID, text string, tags []string) string {
@@ -672,6 +688,7 @@ func (b *QdrantBackend) Store(sessionID, text string, tags []string) string {
 	}
 	b.recordSuccess(qdrantFailureDomainEmbedding)
 	payload := map[string]any{
+		"record_id":    id,
 		"text":         text,
 		"session_id":   sessionID,
 		"unix":         time.Now().Unix(),
@@ -807,7 +824,7 @@ func (b *QdrantBackend) ListSession(sessionID string, limit int) []IndexedMemory
 		}
 		out = make([]IndexedMemory, 0, len(sr.Result.Points))
 		for _, p := range sr.Result.Points {
-			out = append(out, payloadToIndexedMemory(qdrantIDToString(p.ID), p.Payload))
+			out = appendQdrantCandidate(out, p.Payload)
 		}
 		return nil
 	}); err != nil {
@@ -937,7 +954,7 @@ func (b *QdrantBackend) ListByTopic(topic string, limit int) []IndexedMemory {
 		}
 		out = make([]IndexedMemory, 0, len(sr.Result.Points))
 		for _, p := range sr.Result.Points {
-			out = append(out, payloadToIndexedMemory(qdrantIDToString(p.ID), p.Payload))
+			out = appendQdrantCandidate(out, p.Payload)
 		}
 		return nil
 	}); err != nil {
@@ -1006,7 +1023,7 @@ func (b *QdrantBackend) scrollByField(field, value string, limit int, opName str
 		}
 		out = make([]IndexedMemory, 0, len(sr.Result.Points))
 		for _, p := range sr.Result.Points {
-			out = append(out, payloadToIndexedMemory(qdrantIDToString(p.ID), p.Payload))
+			out = appendQdrantCandidate(out, p.Payload)
 		}
 		return nil
 	}); err != nil {
@@ -1038,12 +1055,21 @@ func (b *QdrantBackend) Delete(id string) bool {
 	if !exists {
 		return false
 	}
-	body, _ := json.Marshal(map[string]any{
-		"points": []string{stringToUUID(id)},
-	})
-	if err := b.runOperation(ctx, "delete", func() error {
+	if err := b.deletePoints(ctx, map[string]any{"points": []string{stringToUUID(id)}}); err != nil {
+		log.Printf("qdrant: delete failed: %v", err)
+		return false
+	}
+	return true
+}
+
+func (b *QdrantBackend) deletePoints(ctx context.Context, selector map[string]any) error {
+	body, err := json.Marshal(selector)
+	if err != nil {
+		return err
+	}
+	return b.runOperation(ctx, "delete", func() error {
 		req, err := newQdrantJSONRequest(ctx, http.MethodPost,
-			fmt.Sprintf("%s/collections/%s/points/delete", b.qdrantURL, b.collection),
+			fmt.Sprintf("%s/collections/%s/points/delete?wait=true", b.qdrantURL, b.collection),
 			bytes.NewReader(body))
 		if err != nil {
 			return err
@@ -1058,11 +1084,7 @@ func (b *QdrantBackend) Delete(id string) bool {
 			return &qdrantHTTPError{Operation: "delete", StatusCode: resp.StatusCode, Body: string(raw)}
 		}
 		return nil
-	}); err != nil {
-		log.Printf("qdrant: delete failed: %v", err)
-		return false
-	}
-	return true
+	})
 }
 
 func (b *QdrantBackend) Close() error { return nil }
@@ -1101,14 +1123,81 @@ func stringToUUID(s string) string {
 // Reads prefer the Backend (semantic), falling back to the JSON index.
 type HybridIndex struct {
 	*Index
-	backend     Backend
-	semOnce     sync.Once
-	semCh       chan struct{}
-	repairQueue *backendRepairQueue
-	repairMu    sync.Mutex
+	backend             Backend
+	authority           GraphStore
+	legacyAuthorityLock io.Closer
+	mirrorMu            sync.Mutex // publish authoritative mutations to the lexical mirror in commit order
+	readOnly            bool
+	boundDurableMemory  bool // configured before daemon workers start
+	durableRoots        []DurableRootBinding
+	unavailableReason   string
+	semOnce             sync.Once
+	semCh               chan struct{}
+	repairQueue         *backendRepairQueue
+	repairMu            sync.Mutex
 }
 
-func (h *HybridIndex) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
+func (h *HybridIndex) addBoundMemoryDoc(ctx context.Context, doc state.MemoryDoc) error {
+	return h.addBoundMemoryDocWithPin(ctx, doc, false)
+}
+
+func (h *HybridIndex) addBoundMemoryDocWithPin(ctx context.Context, doc state.MemoryDoc, pinned bool) error {
+	if h.readOnly {
+		return &GraphUnavailableError{"AddDoc"}
+	}
+	doc, err := BindMemoryDocSource(ctx, doc)
+	if err != nil {
+		return err
+	}
+	if g, portable := h.authority.(*JSONGraph); portable {
+		actor, ok := memoryWriteActor(ctx)
+		if !ok {
+			return ErrGraphForbidden
+		}
+		if doc.Unix == 0 {
+			doc.Unix = actor.Now.Unix()
+			if s := g.current.Load(); s != nil {
+				if prior, ok := s.Records[doc.MemoryID]; ok {
+					doc.Unix = prior.CreatedAt.Unix()
+				}
+			}
+		}
+		doc, err = NormalizeMemoryDocProvenance(doc)
+		if err != nil {
+			return err
+		}
+		rec := MemoryRecordFromDoc(doc)
+		rec.Pinned, rec.Scope = pinned, ""
+		return h.WriteMemoryRecord(ctx, rec)
+	}
+	backend, sqlite := h.authority.(*SQLiteBackend)
+	if !sqlite {
+		h.addLegacyMemoryDoc(ctx, doc)
+		return nil
+	}
+	h.mirrorMu.Lock()
+	defer h.mirrorMu.Unlock()
+	h.Index.ingestMu.RLock()
+	defer h.Index.ingestMu.RUnlock()
+	if h.Index.blocked(doc.SessionID, doc.MemoryID) {
+		return ErrSessionForgotten
+	}
+	if err := backend.addBoundMemoryDocWithPin(ctx, doc, pinned); err != nil {
+		return err
+	}
+	h.mirrorCommittedRecord(ctx, graphID(doc.MemoryID))
+	return nil
+}
+
+func (h *HybridIndex) AddWithContext(ctx context.Context, doc state.MemoryDoc) error {
+	if !h.legacyTyped() || hasMemoryWriteActor(ctx) {
+		return h.addBoundMemoryDoc(ctx, doc)
+	}
+	h.addLegacyMemoryDoc(ctx, doc)
+	return nil
+}
+
+func (h *HybridIndex) addLegacyMemoryDoc(ctx context.Context, doc state.MemoryDoc) {
 	h.Index.ingestMu.RLock()
 	defer h.Index.ingestMu.RUnlock()
 	if h.Index.blocked(doc.SessionID, doc.MemoryID) {
@@ -1128,39 +1217,48 @@ func (h *HybridIndex) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
 }
 
 func (h *HybridIndex) SearchWithContext(ctx context.Context, query string, limit int) []IndexedMemory {
-	h.repairBackendParity(ctx, maxRepairOpsPerPass)
-	if ctxBackend, ok := h.backend.(interface {
-		SearchWithContext(context.Context, string, int) []IndexedMemory
-	}); ok {
-		results := ctxBackend.SearchWithContext(ctx, query, limit)
-		if len(results) > 0 {
-			return h.Index.visible(results)
-		}
-	} else {
-		results := h.backend.Search(query, limit)
-		if len(results) > 0 {
-			return h.Index.visible(results)
-		}
+	if h.authority == nil {
+		h.repairBackendParity(ctx, maxRepairOpsPerPass)
 	}
-	return h.Index.Search(query, limit)
+	var results []IndexedMemory
+	if backend, ok := h.backend.(contextSearcher); ok {
+		results = backend.SearchWithContext(ctx, query, limit)
+	} else if h.backend != nil {
+		results = h.backend.Search(query, limit)
+	}
+	return h.joinSearch(ctx, results, h.Index.Search(query, limit), limit, nil)
 }
 
 func (h *HybridIndex) SearchSessionWithContext(ctx context.Context, sessionID, query string, limit int) []IndexedMemory {
-	h.repairBackendParity(ctx, maxRepairOpsPerPass)
-	if ctxBackend, ok := h.backend.(interface {
-		SearchSessionWithContext(context.Context, string, string, int) []IndexedMemory
-	}); ok {
-		results := ctxBackend.SearchSessionWithContext(ctx, sessionID, query, limit)
-		if len(results) > 0 {
-			return h.Index.visible(results)
-		}
-	} else {
-		results := h.backend.SearchSession(sessionID, query, limit)
-		if len(results) > 0 {
-			return h.Index.visible(results)
+	if h.authority == nil {
+		h.repairBackendParity(ctx, maxRepairOpsPerPass)
+	}
+	var results []IndexedMemory
+	if backend, ok := h.backend.(contextSessionSearcher); ok {
+		results = backend.SearchSessionWithContext(ctx, sessionID, query, limit)
+	} else if h.backend != nil {
+		results = h.backend.SearchSession(sessionID, query, limit)
+	}
+	return h.joinSearch(ctx, results, h.Index.SearchSession(sessionID, query, limit), limit,
+		func(m IndexedMemory) bool { return m.SessionID == sessionID })
+}
+
+// Keep fresh lexical matches even when the secondary projection has results.
+func mergePortableSearch(lexical, secondary []IndexedMemory, limit int) []IndexedMemory {
+	if limit <= 0 {
+		limit = 10
+	}
+	var out []IndexedMemory
+	seen := make(map[string]bool, min(limit, len(lexical)+len(secondary)))
+	for i := 0; i < max(len(lexical), len(secondary)) && len(out) < limit; i++ {
+		for _, lane := range [2][]IndexedMemory{lexical, secondary} {
+			if i < len(lane) && len(out) < limit && !seen[lane[i].MemoryID] {
+				out = append(out, lane[i])
+				seen[lane[i].MemoryID] = true
+			}
 		}
 	}
-	return h.Index.SearchSession(sessionID, query, limit)
+	return out
 }
 
 // NewHybridIndex creates a HybridIndex that writes to both stores.
@@ -1172,7 +1270,10 @@ func NewHybridIndex(idx *Index, backend Backend) *HybridIndex {
 		backend = &IndexBackend{idx: idx}
 	}
 	h := &HybridIndex{Index: idx, backend: backend}
-	if idx != nil && backend != nil {
+	if sqlite, ok := backend.(*SQLiteBackend); ok && sqlite != nil {
+		h.authority = sqlite
+	}
+	if idx != nil && backend != nil && h.authority == nil {
 		h.repairQueue = newBackendRepairQueue(idx.path)
 	}
 	return h
@@ -1212,9 +1313,9 @@ func (h *HybridIndex) SearchSession(sessionID, query string, limit int) []Indexe
 	return h.SearchSessionWithContext(context.Background(), sessionID, query, limit)
 }
 
-func (h *HybridIndex) Store(sessionID, text string, tags []string) string {
+func (h *HybridIndex) Store(ctx context.Context, sessionID, text string, tags []string) (string, error) {
 	id := GenerateMemoryID()
-	h.AddWithContext(context.Background(), state.MemoryDoc{
+	if err := h.AddWithContext(ctx, state.MemoryDoc{
 		MemoryID:    id,
 		SessionID:   sessionID,
 		Text:        text,
@@ -1222,11 +1323,16 @@ func (h *HybridIndex) Store(sessionID, text string, tags []string) string {
 		Unix:        time.Now().Unix(),
 		OriginClass: string(MemoryOriginAgent),
 		SessionKind: string(InferMemorySessionKind(sessionID)),
-	})
-	return id
+	}); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func (h *HybridIndex) Delete(id string) bool {
+	if !h.legacyTyped() {
+		return false // Use typed forget when there is an authority.
+	}
 	indexDeleted := h.Index.Delete(id)
 	backendDeleted := false
 	if h.backend != nil {
@@ -1247,25 +1353,31 @@ func (h *HybridIndex) ListSession(sessionID string, limit int) []IndexedMemory {
 	h.repairBackendParity(context.Background(), maxRepairOpsPerPass)
 	effectiveLimit := hybridListLimit(limit, 20)
 	local := h.Index.ListSession(sessionID, effectiveLimit)
-	if h.backend == nil {
-		return local
+	var backend []IndexedMemory
+	if h.backend != nil {
+		backend = h.backend.ListSession(sessionID, effectiveLimit)
 	}
-	backend := h.backend.ListSession(sessionID, effectiveLimit)
-	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
+	return h.joinList(backend, local, effectiveLimit, func(m IndexedMemory) bool { return m.SessionID == sessionID })
 }
 
 func (h *HybridIndex) ListByTopic(topic string, limit int) []IndexedMemory {
 	h.repairBackendParity(context.Background(), maxRepairOpsPerPass)
 	effectiveLimit := hybridListLimit(limit, 100)
 	local := h.Index.ListByTopic(topic, effectiveLimit)
-	if h.backend == nil {
-		return local
+	var backend []IndexedMemory
+	if h.backend != nil {
+		backend = h.backend.ListByTopic(topic, effectiveLimit)
 	}
-	backend := h.backend.ListByTopic(topic, effectiveLimit)
-	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
+	return h.joinList(backend, local, effectiveLimit, func(m IndexedMemory) bool { return strings.EqualFold(m.Topic, strings.TrimSpace(topic)) })
 }
 
 func (h *HybridIndex) Compact(maxEntries int) int {
+	if h.readOnly {
+		return 0
+	}
+	if h.authority != nil {
+		return h.Index.Compact(maxEntries)
+	}
 	if maxEntries < 0 {
 		maxEntries = 0
 	}
@@ -1386,31 +1498,38 @@ func (h *HybridIndex) ListByType(memType string, limit int) []IndexedMemory {
 	h.repairBackendParity(context.Background(), maxRepairOpsPerPass)
 	effectiveLimit := hybridListLimit(limit, 100)
 	local := h.Index.ListByType(memType, effectiveLimit)
-	if h.backend == nil {
-		return local
+	var backend []IndexedMemory
+	if h.backend != nil {
+		backend = h.backend.ListByType(memType, effectiveLimit)
 	}
-	backend := h.backend.ListByType(memType, effectiveLimit)
-	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
+	return h.joinList(backend, local, effectiveLimit, func(m IndexedMemory) bool { return strings.EqualFold(m.Type, strings.TrimSpace(memType)) })
 }
 
 func (h *HybridIndex) ListByTaskID(taskID string, limit int) []IndexedMemory {
 	h.repairBackendParity(context.Background(), maxRepairOpsPerPass)
 	effectiveLimit := hybridListLimit(limit, 100)
 	local := h.Index.ListByTaskID(taskID, effectiveLimit)
-	if h.backend == nil {
-		return local
+	var backend []IndexedMemory
+	if h.backend != nil {
+		backend = h.backend.ListByTaskID(taskID, effectiveLimit)
 	}
-	backend := h.backend.ListByTaskID(taskID, effectiveLimit)
-	return mergeHybridExactList(h.Index.visible(backend), local, effectiveLimit)
+	return h.joinList(backend, local, effectiveLimit, func(m IndexedMemory) bool { return m.TaskID == strings.TrimSpace(taskID) })
 }
 
-func (h *HybridIndex) Add(doc state.MemoryDoc) {
-	h.AddWithContext(context.Background(), doc)
+func (h *HybridIndex) Save() error {
+	if h.readOnly {
+		return &GraphUnavailableError{"Save"}
+	}
+	return h.Index.Save()
+}
+
+func (h *HybridIndex) Add(doc state.MemoryDoc) error {
+	return h.AddWithContext(context.Background(), doc)
 }
 
 // Store is the interface satisfied by both *Index and *HybridIndex.
 type Store interface {
-	Add(doc state.MemoryDoc)
+	Add(doc state.MemoryDoc) error
 	Search(query string, limit int) []IndexedMemory
 	SearchSession(sessionID, query string, limit int) []IndexedMemory
 	ListSession(sessionID string, limit int) []IndexedMemory
@@ -1427,6 +1546,5 @@ type Store interface {
 	// Returns the number of removed entries.
 	Compact(maxEntries int) int
 	Save() error
-	Store(sessionID, text string, tags []string) string
 	Delete(id string) bool
 }

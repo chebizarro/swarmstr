@@ -46,6 +46,12 @@ func geminiResponseFormatGenerationConfig(format *ResponseFormatConfig) map[stri
 
 func geminiGenerationConfig(model string, opts ChatOptions) (map[string]any, error) {
 	cfg := geminiResponseFormatGenerationConfig(opts.ResponseFormat)
+	if opts.setupProbe && opts.MaxTokens > 0 {
+		if cfg == nil {
+			cfg = make(map[string]any)
+		}
+		cfg["maxOutputTokens"] = opts.MaxTokens
+	}
 	r, err := resolveReasoning("gemini", model, opts)
 	if err != nil {
 		return nil, err

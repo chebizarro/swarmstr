@@ -116,12 +116,19 @@ func (e *endpoint) connect(a *dialAttempt, delay time.Duration) {
 	}
 	ctx, cancel := context.WithTimeout(e.pool.ctx, ioWatchdog)
 	wire, err := dial(ctx, e.url)
+	if err == nil && e.pool.requiredSigner != nil {
+		err = wire.authenticate(ctx, e.url, e.pool.requiredSigner)
+		if err != nil {
+			wire.Close()
+			err = fmt.Errorf("authenticate: %w", err)
+		}
+	}
 	cancel()
 	e.mu.Lock()
 	e.dialing = nil
 	if err != nil {
 		a.err = fmt.Errorf("connect relay %s: %w", e.url, err)
-		e.scheduleRetry()
+		e.scheduleRetry(time.Now())
 		close(a.done)
 		e.mu.Unlock()
 		return
@@ -129,8 +136,14 @@ func (e *endpoint) connect(a *dialAttempt, delay time.Duration) {
 	ctx, cancel = context.WithCancel(e.pool.ctx)
 	c := &connection{endpoint: e, socket: wire.conn, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		writeSlot: make(chan struct{}, 1), pending: make(map[nostr.ID]*pendingOK),
-		subs: make(map[string]*subMailbox), challengeChanged: make(chan struct{}),
+		subs: make(map[string]*subMailbox), neg: make(map[string]*subMailbox),
+		challenge: wire.challenge, challengeChanged: make(chan struct{}),
 		auth: make(map[string]*authAttempt)}
+	if e.pool.requiredSigner != nil {
+		ready := make(chan struct{})
+		close(ready)
+		c.auth[c.challenge] = &authAttempt{done: ready, cancel: func() {}}
+	}
 	c.armIdle()
 	e.conn = c
 	a.conn = c
@@ -153,6 +166,7 @@ func (e *endpoint) connect(a *dialAttempt, delay time.Duration) {
 	}
 	clear(c.pending)
 	clear(c.subs)
+	clear(c.neg)
 	c.mu.Unlock()
 
 	e.mu.Lock()
@@ -166,7 +180,7 @@ func (e *endpoint) connect(a *dialAttempt, delay time.Duration) {
 		if time.Since(connectedAt) >= reconnectMax {
 			e.failures = 0
 		}
-		e.scheduleRetry()
+		e.scheduleRetry(time.Now())
 	}
 	close(c.done)
 	e.mu.Unlock()
@@ -174,10 +188,10 @@ func (e *endpoint) connect(a *dialAttempt, delay time.Duration) {
 
 // Called with endpoint.mu held. Full jitter within the upper half of each
 // exponential interval avoids synchronized reconnects and zero-delay loops.
-func (e *endpoint) scheduleRetry() {
+func (e *endpoint) scheduleRetry(now time.Time) {
 	ceiling := min(reconnectMax, reconnectMin<<min(e.failures, 8))
 	e.failures = min(e.failures+1, 8)
-	e.retryAt = time.Now().Add(ceiling/2 + rand.N(ceiling/2))
+	e.retryAt = now.Add(ceiling/2 + rand.N(ceiling/2))
 }
 
 type connection struct {
@@ -193,6 +207,7 @@ type connection struct {
 	mu               sync.Mutex
 	pending          map[nostr.ID]*pendingOK
 	subs             map[string]*subMailbox
+	neg              map[string]*subMailbox
 	challenge        string
 	challengeChanged chan struct{}
 	auth             map[string]*authAttempt
@@ -242,10 +257,11 @@ func (c *connection) armIdle() {
 }
 
 type pendingOK struct {
-	done    chan struct{}
-	ack     nostr.OKEnvelope
-	err     error
-	waiters int // guarded by connection.mu
+	admission authAdmission // AUTH generation in which the shared EVENT was sent
+	done      chan struct{}
+	ack       nostr.OKEnvelope
+	err       error
+	waiters   int // guarded by connection.mu
 }
 
 type authAttempt struct {
@@ -263,7 +279,12 @@ type subFrame struct {
 // Mailbox accounting and overflow retirement are protected by connection.mu.
 // Closing frames is the overflow signal: the consumer sees it only after
 // receiving every frame that fit in the mailbox.
+type authAdmission struct {
+	authGeneration <-chan struct{} // dedicated pools only; set when the request is written
+}
+
 type subMailbox struct {
+	authAdmission
 	frames      chan subFrame
 	queuedBytes int
 	closeSent   chan struct{} // non-nil once the overflow CLOSE has been queued
@@ -273,7 +294,9 @@ type subMailbox struct {
 // could buffer before it completed its backfill.
 var ErrSubscriptionOverflow = errors.New("subscription receive buffer full")
 
-func (c *connection) overflow(id string, target *subMailbox) {
+var ErrAuthGenerationChanged = errors.New("subscription AUTH generation changed")
+
+func (c *connection) overflow(cleanupFrame any, target *subMailbox) {
 	target.closeSent = make(chan struct{})
 	close(target.frames)
 	// The reader never waits for socket writes. Use the same serialized writer
@@ -282,7 +305,7 @@ func (c *connection) overflow(id string, target *subMailbox) {
 		defer close(target.closeSent)
 		cleanup, cancel := context.WithTimeout(c.ctx, ioWatchdog)
 		defer cancel()
-		_ = c.write(cleanup, nostr.CloseEnvelope(id))
+		_ = c.write(cleanup, cleanupFrame)
 	}) {
 		close(target.closeSent)
 	}
@@ -317,12 +340,12 @@ func (c *connection) readLoop() error {
 				if attempt := c.auth[c.challenge]; attempt != nil {
 					attempt.cancel()
 				}
+				clear(c.auth)
 				c.challenge = challenge
-				close(c.challengeChanged)
-				c.challengeChanged = make(chan struct{})
+				c.advanceAuthGeneration()
 			}
 			c.mu.Unlock()
-		case "EVENT", "EOSE", "CLOSED":
+		case "EVENT", "EOSE", "CLOSED", "NEG-OPEN", "NEG-MSG", "NEG-CLOSE", "NEG-ERR":
 			var id string
 			if len(fields) < 2 || json.Unmarshal(fields[1], &id) != nil {
 				continue
@@ -332,9 +355,16 @@ func (c *connection) readLoop() error {
 				size += len(field)
 			}
 			c.mu.Lock()
-			if target := c.subs[id]; target != nil && target.closeSent == nil {
+			target := c.subs[id]
+			var cleanup any = nostr.CloseEnvelope(id)
+			if len(label) >= 4 && label[:4] == "NEG-" {
+				target = c.neg[id]
+				cleanup = [2]string{"NEG-CLOSE", id}
+			}
+			if target != nil && target.closeSent == nil &&
+				(c.endpoint.pool.requiredSigner == nil || target.authGeneration == c.challengeChanged) {
 				if target.queuedBytes+size > maxQueuedFrameBytes || len(target.frames) == cap(target.frames) {
-					c.overflow(id, target)
+					c.overflow(cleanup, target)
 				} else {
 					target.frames <- subFrame{label, fields, size}
 					target.queuedBytes += size
@@ -346,14 +376,49 @@ func (c *connection) readLoop() error {
 }
 
 func (c *connection) write(ctx context.Context, frame any) error {
+	return c.writeFrame(ctx, frame, false, nil)
+}
+
+func (c *connection) writeRequest(ctx context.Context, frame any, admission *authAdmission) error {
+	return c.writeFrame(ctx, frame, c.endpoint.pool.requiredSigner != nil, admission)
+}
+
+func (c *connection) writeFrame(ctx context.Context, frame any, requireAuth bool, admission *authAdmission) error {
 	// A canceled caller waiting for the writer must not close the shared
 	// socket. Only socket IO uses the connection-scoped failure watchdog.
-	select {
-	case c.writeSlot <- struct{}{}:
-	case <-c.ctx.Done():
-		return c.disconnectError()
-	case <-ctx.Done():
-		return ctx.Err()
+	for {
+		if requireAuth {
+			if err := c.authenticate(ctx, c.endpoint.pool.requiredSigner); err != nil {
+				return err
+			}
+		}
+		select {
+		case c.writeSlot <- struct{}{}:
+		case <-c.ctx.Done():
+			return c.disconnectError()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if !requireAuth {
+			break
+		}
+		c.mu.Lock()
+		if admission != nil && admission.authGeneration != nil && admission.authGeneration != c.challengeChanged {
+			c.mu.Unlock()
+			<-c.writeSlot
+			return ErrAuthGenerationChanged
+		}
+		ready := c.authReadyLocked()
+		if ready && admission != nil {
+			admission.authGeneration = c.challengeChanged
+		}
+		c.mu.Unlock()
+		if ready {
+			break
+		}
+		// A new AUTH challenge arrived while waiting for the writer. Release
+		// the slot before authenticating; the AUTH itself uses this writer.
+		<-c.writeSlot
 	}
 	defer func() { <-c.writeSlot }()
 	if c.ctx.Err() != nil {
@@ -371,12 +436,48 @@ func (c *connection) write(ctx context.Context, frame any) error {
 	return nil
 }
 
+func (c *connection) authReadyLocked() bool {
+	if attempt := c.auth[c.challenge]; attempt != nil {
+		select {
+		case <-attempt.done:
+			return attempt.err == nil
+		default:
+		}
+	}
+	return false
+}
+
+// Retry an explicit auth-required rejection, without invalidating a newer
+// exchange already started by another operation on the same connection.
+func (c *connection) retryAuth(ctx context.Context, admitted <-chan struct{}) error {
+	c.mu.Lock()
+	if admitted == c.challengeChanged {
+		delete(c.auth, c.challenge)
+		if c.endpoint.pool.requiredSigner != nil {
+			c.advanceAuthGeneration()
+		}
+	}
+	c.mu.Unlock()
+	return c.authenticate(ctx, c.endpoint.pool.requiredSigner)
+}
+
+// advanceAuthGeneration is called with c.mu held. A REQ or NEG exchange
+// admitted under the previous AUTH cannot complete under its replacement.
+func (c *connection) advanceAuthGeneration() {
+	close(c.challengeChanged)
+	c.challengeChanged = make(chan struct{})
+}
+
 func (c *connection) disconnectError() error {
 	<-c.done
 	return c.err
 }
 
 func (c *connection) exchange(ctx context.Context, id nostr.ID, frame any) (nostr.OKEnvelope, error) {
+	return c.exchangeWithAdmission(ctx, id, frame, nil)
+}
+
+func (c *connection) exchangeWithAdmission(ctx context.Context, id nostr.ID, frame any, admitted *<-chan struct{}) (nostr.OKEnvelope, error) {
 	if err := ctx.Err(); err != nil {
 		return nostr.OKEnvelope{}, err
 	}
@@ -395,6 +496,9 @@ func (c *connection) exchange(ctx context.Context, id nostr.ID, frame any) (nost
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
+		if admitted != nil {
+			*admitted = p.admission.authGeneration
+		}
 		p.waiters--
 		if p.waiters == 0 && c.pending[id] == p {
 			delete(c.pending, id)
@@ -405,10 +509,18 @@ func (c *connection) exchange(ctx context.Context, id nostr.ID, frame any) (nost
 		// Concurrent callers publishing the very same event share its single OK.
 		// Don't let the first caller cancel a write that another still needs.
 		writeCtx := c.ctx
-		if _, auth := frame.(nostr.AuthEnvelope); auth {
+		if _, auth := frame.(nostr.AuthEnvelope); auth || c.endpoint.pool.requiredSigner != nil {
+			// A dedicated authenticated worker must be able to cancel
+			// waiting for a new challenge before its publication writes.
 			writeCtx = ctx
 		}
-		if err := c.write(writeCtx, frame); err != nil {
+		var err error
+		if _, auth := frame.(nostr.AuthEnvelope); auth {
+			err = c.write(writeCtx, frame)
+		} else {
+			err = c.writeRequest(writeCtx, frame, &p.admission)
+		}
+		if err != nil {
 			c.mu.Lock()
 			if c.pending[id] == p {
 				delete(c.pending, id)
@@ -503,6 +615,10 @@ func (c *connection) signChallenge(ctx context.Context, challenge string, a *aut
 }
 
 func (c *connection) subscribe(ctx context.Context, f nostr.Filter, receive func(*nostr.Event) bool) error {
+	return c.subscribeFilters(ctx, []nostr.Filter{f}, nil, receive)
+}
+
+func (c *connection) subscribeFilters(ctx context.Context, filters []nostr.Filter, requested func(string, <-chan struct{}) bool, receive func(*nostr.Event) bool) error {
 	id := fmt.Sprintf("sub:%d", c.nextID.Add(1))
 	mailbox := &subMailbox{frames: make(chan subFrame, subscriptionBuffer)}
 	c.mu.Lock()
@@ -533,10 +649,13 @@ func (c *connection) subscribe(ctx context.Context, f nostr.Filter, receive func
 			_ = c.write(cleanup, nostr.CloseEnvelope(id))
 		}
 	}()
-	if err := c.write(ctx, nostr.ReqEnvelope{SubscriptionID: id, Filters: []nostr.Filter{f}}); err != nil {
+	if err := c.writeRequest(ctx, nostr.ReqEnvelope{SubscriptionID: id, Filters: filters}, &mailbox.authAdmission); err != nil {
 		return err
 	}
 	sendClose = true
+	if requested != nil && !requested(id, mailbox.authGeneration) {
+		return nil
+	}
 	var eose bool
 	for {
 		frame, err := c.nextFrame(ctx, mailbox)
@@ -556,7 +675,7 @@ func (c *connection) subscribe(ctx context.Context, f nostr.Filter, receive func
 			}
 			eose = true
 		case "EVENT":
-			if evt := readMatchingEvent(frame.fields, f); evt != nil && !receive(evt) {
+			if evt := readMatchingEvent(frame.fields, filters...); evt != nil && !receive(evt) {
 				return nil
 			}
 		}
@@ -570,6 +689,8 @@ func (c *connection) nextFrame(ctx context.Context, mailbox *subMailbox) (subFra
 	select {
 	case frame, ok := <-mailbox.frames:
 		return c.takeFrame(mailbox, frame, ok)
+	case <-mailbox.authGeneration:
+		return subFrame{}, ErrAuthGenerationChanged
 	case <-ctx.Done():
 		return subFrame{}, ctx.Err()
 	case <-c.done:
@@ -588,8 +709,11 @@ func (c *connection) takeFrame(mailbox *subMailbox, frame subFrame, ok bool) (su
 		return subFrame{}, ErrSubscriptionOverflow
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	mailbox.queuedBytes -= frame.size
-	c.mu.Unlock()
+	if mailbox.authGeneration != nil && mailbox.authGeneration != c.challengeChanged {
+		return subFrame{}, ErrAuthGenerationChanged
+	}
 	return frame, nil
 }
 

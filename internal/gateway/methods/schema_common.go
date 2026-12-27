@@ -100,8 +100,9 @@ type SubHealthInfo struct {
 }
 
 type MemorySearchRequest struct {
-	Query string `json:"query"`
-	Limit int    `json:"limit,omitempty"`
+	AgentID string `json:"agentId,omitempty"`
+	Query   string `json:"query"`
+	Limit   int    `json:"limit,omitempty"`
 }
 
 type MemorySearchResponse struct {
@@ -140,6 +141,7 @@ type CanvasDeleteRequest struct {
 }
 
 func (r MemorySearchRequest) Normalize() (MemorySearchRequest, error) {
+	r.AgentID = strings.TrimSpace(r.AgentID)
 	r.Query = strings.TrimSpace(r.Query)
 	if r.Query == "" {
 		return r, fmt.Errorf("query is required")
@@ -178,5 +180,7 @@ func DecodeMemorySearchParams(params json.RawMessage) (MemorySearchRequest, erro
 		}
 		return req, nil
 	}
-	return decodeMethodParams[MemorySearchRequest](params)
+	var req MemorySearchRequest
+	err := decodeMemoryEditorParams(MethodMemorySearch, params, &req, "query", "limit", "agentId")
+	return req, err
 }

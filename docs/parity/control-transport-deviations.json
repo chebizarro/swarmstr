@@ -13,6 +13,11 @@
       "reason": "Nostr control uses signed request/result events, requester pubkeys, req correlation IDs, and relay routing outside the JSON method payload."
     },
     {
+      "id": "memory-sync.websocket-only",
+      "scope": "memory.sync.status/retry",
+      "reason": "Live replication health and transient-only retry require the authenticated operator WebSocket. Retry requires admin; neither method uses response replay or is admitted by HTTP /call or Nostr control."
+    },
+    {
       "id": "subagents.websocket-only",
       "scope": "subagents.list/steer/stop",
       "reason": "These live session-scoped operations require the authenticated v4 operator connection and use no response replay. HTTP /call and Nostr control do not admit them."

@@ -151,13 +151,15 @@ func IsSensitiveControlMethod(method string) bool {
 		return true
 	case "node.pair.approve", "node.pair.reject", "node.pair.remove", "device.pair.approve", "device.pair.reject", "device.pair.remove", "device.pair.rename", "device.token.rotate", "device.token.revoke", "node.rename", "node.canvas.capability.refresh", "node.invoke", "node.invoke.cancel", "node.artifact.upload", "node.invoke.progress", "node.event", "node.result", "node.invoke.result", "node.pending.enqueue", "node.pending.pull", "node.pending.ack", "node.pending.drain", "exec.approvals.node.set", "canvas.update", "canvas.delete":
 		return true
+	case "memory.search", "memory.graph.link.evidence":
+		return false // The gateway handler enforces operator.read and resident admission; this is not an admin-only control method.
 	case "board.get", "board.data.read", "board.widget.put", "board.widget.grant", "board.action":
 		return true
 	case "plugins.install", "plugins.uninstall", "plugins.update":
 		return true
 	case "channels.logout", "channels.join", "channels.leave", "channels.send":
 		return true
-	case "chat.send", "sessions.patch", "sessions.patchmany", "sessions.reset", "sessions.delete", "sessions.compact", "sessions.prune", "sessions.spawn", "chat.abort", "memory.compact":
+	case "chat.send", "sessions.patch", "sessions.patchmany", "sessions.reset", "sessions.delete", "sessions.compact", "sessions.prune", "sessions.spawn", "chat.abort", "memory.compact", "memory.put", "memory.link.put", "memory.link.remove", "memory.entity.resolve", "memory.enrichment.retry", "memory.sync.retry", "memory.sync.connect.start", "memory.sync.disconnect", "memory.sync.pair.start", "memory.sync.pair.accept", "memory.sync.pair.confirm", "memory.sync.devices.list":
 		return true
 	case "tasks.create", "tasks.cancel", "tasks.resume", "tasks.audit_export", "subagents.steer", "subagents.stop":
 		return true

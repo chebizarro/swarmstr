@@ -33,6 +33,7 @@ type Service struct {
 
 	// Collaboration state.
 	nowFn                func() time.Time
+	sharingAdmissionHook func(SharingAdmissionChange)
 	sharingCache         map[string]state.SessionSharingDoc
 	suggestionCache      map[string]state.SessionSuggestionsDoc
 	suggestionInflight   map[string]struct{}

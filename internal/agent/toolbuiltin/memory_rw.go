@@ -119,7 +119,9 @@ func MemoryStoreTool(idx memory.Store) agent.ToolFunc {
 			SessionKind: string(memory.InferMemorySessionKind(sessionID)),
 		}
 		doc = memory.ApplyScope(doc, scope)
-		memory.AddDoc(ctx, idx, doc)
+		if err := memory.AddDoc(ctx, idx, doc); err != nil {
+			return "", err
+		}
 		if saveErr := idx.Save(); saveErr != nil {
 			log.Printf("memory_store: index save failed: %v", saveErr)
 		}
@@ -134,12 +136,16 @@ func MemoryStoreTool(idx memory.Store) agent.ToolFunc {
 // Tool parameters:
 //   - id (string, required) – MemoryID returned by memory_store
 func MemoryDeleteTool(idx memory.Store) agent.ToolFunc {
-	return func(_ context.Context, args map[string]any) (string, error) {
+	return func(ctx context.Context, args map[string]any) (string, error) {
 		id := agent.ArgString(args, "id")
 		if id == "" {
 			return "", fmt.Errorf("memory_delete: id is required")
 		}
-		if !idx.Delete(id) {
+		deleted, err := memory.ForgetMemoryRecord(ctx, idx, id, "local_only")
+		if err != nil {
+			return "", err
+		}
+		if !deleted {
 			return "", fmt.Errorf("memory_delete: entry %q not found", id)
 		}
 		if saveErr := idx.Save(); saveErr != nil {

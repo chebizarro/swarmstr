@@ -55,7 +55,6 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 	usageState := h.deps.usageState
 	logBuffer := h.deps.logBuffer
 	docsRepo := h.deps.docsRepo
-	memoryIndex := h.deps.memoryIndex
 	configState := h.deps.configState
 	startedAt := h.deps.startedAt
 	switch method {
@@ -165,19 +164,30 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 	case methods.MethodMemoryIntentArm, methods.MethodMemoryIntentCancel:
 		out, err := h.handleMemoryIntent(ctx, in, method, cfg)
 		return out, true, err
+	case methods.MethodMemoryList:
+		out, err := h.handleMemoryList(ctx, in)
+		return out, true, err
+	case methods.MethodMemoryLinkEvidence:
+		out, err := h.handleMemoryLinkEvidence(ctx, in)
+		return out, true, err
+	case methods.MethodMemoryGraphGet:
+		out, err := h.handleMemoryGraph(ctx, in)
+		return out, true, err
+	case methods.MethodMemoryEnrichmentRetry:
+		out, err := h.handleMemoryEnrichmentRetry(ctx, in)
+		return out, true, err
+	case methods.MethodMemoryLinkPut, methods.MethodMemoryLinkRemove, methods.MethodMemoryEntityResolve:
+		out, err := h.handleMemoryGraphMutation(ctx, in, method)
+		return out, true, err
+	case methods.MethodMemoryPut:
+		out, err := h.handleMemoryPut(ctx, in)
+		return out, true, err
 	case methods.MethodMemoryGet, methods.MethodMemoryStatus:
 		out, err := h.handleMemoryProvider(ctx, in, method)
 		return out, true, err
 	case methods.MethodMemorySearch:
-		req, err := methods.DecodeMemorySearchParams(in.Params)
-		if err != nil {
-			return nostruntime.ControlRPCResult{}, true, err
-		}
-		req, err = req.Normalize()
-		if err != nil {
-			return nostruntime.ControlRPCResult{}, true, err
-		}
-		return nostruntime.ControlRPCResult{Result: methods.MemorySearchResponse{Results: memoryIndex.Search(req.Query, req.Limit)}}, true, nil
+		out, err := h.handleMemorySearch(ctx, in)
+		return out, true, err
 
 	case methods.MethodMemoryCompact:
 		var compactReq methods.MemoryCompactRequest

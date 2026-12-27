@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
+	"metiq/internal/memory"
 	"metiq/internal/policy"
 )
 
@@ -100,6 +102,8 @@ type RuntimeOptions struct {
 	// Returning false suppresses delivery of one event to one client without
 	// affecting other subscribers. It runs on the broadcast path and must be
 	// fast and non-blocking.
+	MemorySubscription func(ControlPrincipal) bool
+	MemoryView         func(ControlPrincipal) (memory.GraphChangeFingerprint, error)
 	EventAuthorizer    func(principal ControlPrincipal, event string, payload any) bool
 	OperatorRolePolicy OperatorRolePolicy
 	HandleRequest      RequestHandler
@@ -116,6 +120,8 @@ type RuntimeOptions struct {
 	StartupReady func() bool
 	// ChatHistoryDelta declares cursor support in the installed chat.history handler.
 	ChatHistoryDelta bool
+	// MemoryHistory declares an initialized authority for history at startup.
+	MemoryHistory bool
 	// StaticHandler, when non-nil, is mounted at "/" in the same HTTP server
 	// as the WebSocket endpoint.  It is called only when the request path
 	// does not match Path (the WS path).
@@ -137,9 +143,10 @@ type Runtime struct {
 	listener          net.Listener
 	cancelConnections context.CancelFunc
 
-	mu      sync.RWMutex
-	clients map[string]*client
-	seq     int64 // state-version counter (event delivery uses per-client seq)
+	mu           sync.RWMutex
+	clients      map[string]*client
+	seq          int64        // state-version counter (event delivery uses per-client seq)
+	memoryReadMu sync.RWMutex // orders memory replies against overflow recovery
 
 	rateMu            sync.Mutex
 	rateState         map[string]rateWindow
@@ -159,12 +166,16 @@ type chatChunkCoalescer struct {
 
 type client struct {
 	attendedInput atomic.Bool
+	memoryPending atomic.Bool
 	id            string
 	conn          *websocket.Conn
 	connected     protocol.ConnectParams
 
 	subMu              sync.RWMutex
 	subscriptions      map[string]struct{}
+	memoryView         *memory.GraphChangeFingerprint        // under subMu
+	memorySeen         map[memory.GraphChangeObject]struct{} // under subMu
+	memorySubRevision  uint64                                // under subMu
 	watchedSessions    map[string]struct{}
 	allSessionMessages bool
 	watchedSessionsSet bool
@@ -254,6 +265,10 @@ func Start(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 	if opts.DeltaCoalesceInterval < 0 {
 		opts.DeltaCoalesceInterval = 0
+	}
+
+	if opts.MemorySubscription == nil && slices.Contains(opts.Events, EventMemoryChanged) {
+		opts.Events = slices.DeleteFunc(slices.Clone(opts.Events), func(e string) bool { return e == EventMemoryChanged })
 	}
 
 	if err := validateExposure(opts.Addr, opts.Token); err != nil {
@@ -373,10 +388,16 @@ func (r *Runtime) Broadcast(event string, payload any) {
 // the owning connection via their opening method rather than events.subscribe.
 // It reports false when the connection is gone or its queue overflowed.
 func (r *Runtime) EmitToConnection(connID, event string, payload any) bool {
+	if event == EventMemoryChanged {
+		return false
+	}
 	r.mu.RLock()
 	c := r.clients[connID]
 	r.mu.RUnlock()
-	if c == nil || !r.rolePolicyCurrent(c) {
+	if c == nil || !r.rolePolicyCurrent(c) || !r.canvasEventAllowed(c, event) {
+		return false
+	}
+	if event == EventMemorySyncPairing && (!slices.Contains(r.opts.Events, event) || r.admitMethod(c, c.principal, methods.MethodMemorySyncPairStart) != nil) {
 		return false
 	}
 	if r.opts.EventAuthorizer != nil && !r.opts.EventAuthorizer(c.principal, event, payload) {
@@ -416,8 +437,13 @@ func (r *Runtime) IsConnectionActive(connID string) bool {
 	return ok
 }
 
+func (r *Runtime) canvasEventAllowed(c *client, event string) bool {
+	return event != EventCanvasDeleted || (r.isMethodAllowed(methods.MethodCanvasGet) &&
+		r.admitMethod(c, c.principal, methods.MethodCanvasGet) == nil)
+}
+
 func (r *Runtime) broadcastImmediate(event string, payload any) {
-	if event == EventNodeInvokeRequest || event == EventNodeInvokeCancel {
+	if event == EventNodeInvokeRequest || event == EventNodeInvokeCancel || event == EventMemoryChanged || event == EventMemorySyncPairing {
 		return
 	}
 	r.mu.RLock()
@@ -429,7 +455,7 @@ func (r *Runtime) broadcastImmediate(event string, payload any) {
 
 	emit := func(name string, emitPayload any) {
 		for _, c := range clients {
-			if !c.isSubscribed(name) || !r.rolePolicyCurrent(c) {
+			if !c.isSubscribed(name) || !r.rolePolicyCurrent(c) || !r.canvasEventAllowed(c, name) {
 				continue
 			}
 			if (name == EventPluginApprovalRequested || name == EventPluginApprovalResolved) &&
@@ -774,6 +800,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			Events:            append([]string{}, r.opts.Events...),
 			MethodDescriptors: r.listMethodDescriptors(),
 			ChatHistoryDelta:  r.opts.ChatHistoryDelta && r.isMethodAllowed("chat.history"),
+			MemoryHistory:     r.opts.MemoryHistory && r.isMethodAllowed(methods.MethodMemoryGet),
 		},
 		Snapshot: r.snapshot(),
 		Auth: &protocol.HelloAuth{
@@ -804,6 +831,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 	}()
 	observation := make(chan struct{}, 1)
 	mcpAppCall := make(chan struct{}, 1)
+	memoryPairingCall := make(chan struct{}, 1)
 	for {
 		kind, data, err := conn.Read(connectionCtx)
 		if err != nil {
@@ -882,9 +910,17 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			reqCtx = context.WithValue(reqCtx, nodeArtifactKey{}, binary)
 		}
 		method := strings.TrimSpace(reqFrame.Method)
+		switch method {
+		case methods.MethodMemoryGet, methods.MethodMemoryList, methods.MethodMemoryPut, methods.MethodMemoryGraphGet, methods.MethodMemoryLinkEvidence, methods.MethodMemoryLinkPut:
+			id, _ := json.Marshal(reqFrame.ID)
+			const envelope = `{"id":,"ok":true,"payload":,"type":"res"}`
+			reqCtx = context.WithValue(reqCtx, responsePayloadBudgetKey{}, int(r.opts.MaxPayloadSize)-len(envelope)-len(id))
+		}
 		var pending chan struct{}
 		busy := "an observation is already pending"
 		switch {
+		case methods.IsMemoryPairingMethod(method):
+			pending, busy = memoryPairingCall, "a memory pairing request is already pending"
 		case method == methods.MethodMcpAppCallTool:
 			// The same operator socket must be able to list and decide the
 			// approval while a tool call waits. Bound that work separately
@@ -905,6 +941,8 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 					if !r.rolePolicyCurrent(c) {
 						return
 					}
+					finishMemoryRead := r.beginMemoryRead(c, frame)
+					defer finishMemoryRead(nil)
 					payload, shape := r.opts.HandleRequest(ctx, frame)
 					// Free the slot before the client can see the response, so
 					// an observation sent right after it is not refused as
@@ -920,6 +958,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 						response["payload"] = payload
 					}
 					writeErr := c.writeFrame(ctx, r.writeTimeout(), response)
+					if shape == nil && writeErr == nil {
+						finishMemoryRead(payload)
+					}
 					if r.opts.AfterResponse != nil {
 						r.opts.AfterResponse(ctx, frame, shape == nil && writeErr == nil)
 					}
@@ -929,8 +970,10 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			}
 			continue
 		}
+		finishMemoryRead := r.beginMemoryRead(c, reqFrame)
 		payload, shape := r.opts.HandleRequest(reqCtx, reqFrame)
 		if shape != nil {
+			finishMemoryRead(nil)
 			c.bumpUnauthorized(shape)
 			_ = c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": shape})
 			if r.opts.AfterResponse != nil {
@@ -944,6 +987,11 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		}
 		c.resetUnauthorized()
 		writeErr := c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": true, "payload": payload})
+		if writeErr == nil {
+			finishMemoryRead(payload)
+		} else {
+			finishMemoryRead(nil)
+		}
 		if r.opts.AfterResponse != nil {
 			r.opts.AfterResponse(reqCtx, reqFrame, writeErr == nil)
 		}
@@ -973,7 +1021,37 @@ func (r *Runtime) handleInternalRequest(c *client, req protocol.RequestFrame) (b
 				}
 			}
 		}
+		if slices.Contains(normalized, EventMemoryChanged) {
+			if r.opts.MemorySubscription == nil || !r.opts.MemorySubscription(c.principal) {
+				return true, nil, protocol.NewError(protocol.ErrorCodeInvalidRequest, "memory subscription not allowed", nil)
+			}
+			if !c.isSubscribed(EventMemoryChanged) {
+				r.memoryReadMu.RLock()
+				defer r.memoryReadMu.RUnlock()
+				var view *memory.GraphChangeFingerprint
+				if r.opts.MemoryView != nil {
+					baseline, err := r.opts.MemoryView(c.principal)
+					if err != nil {
+						return true, nil, protocol.NewError(protocol.ErrorCodeUnavailable, "memory subscription unavailable", nil)
+					}
+					view = &baseline
+				}
+				c.subMu.Lock()
+				c.memorySubRevision++
+				c.memoryView = view
+				c.subscriptions[EventMemoryChanged] = struct{}{}
+				c.subMu.Unlock()
+			}
+			// A revocation that completed fanout before provisional
+			// registration must not leave the subscription installed.
+			if !r.opts.MemorySubscription(c.principal) {
+				c.removeSubscriptions([]string{EventMemoryChanged})
+				return true, nil, protocol.NewError(protocol.ErrorCodeInvalidRequest, "memory subscription not allowed", nil)
+			}
+			normalized = slices.DeleteFunc(normalized, func(event string) bool { return event == EventMemoryChanged })
+		}
 		c.addSubscriptions(normalized)
+
 		if containsSessionMessageEvent(normalized) {
 			c.setAllSessionMessages(true)
 		}
@@ -1122,6 +1200,32 @@ type ControlPrincipal struct {
 	ScopesEnforced           bool
 	DeviceCredentialID       string `json:"-"`
 	SharedTokenAuthenticated bool   `json:"-"`
+}
+
+// MemoryHistoryEnabled checks the startup capability on a live socket. Direct
+// handler callers still have to pass the handler's authority and access checks.
+func MemoryHistoryEnabled(ctx context.Context) bool {
+	r, _ := ctx.Value(nodeRuntimeKey{}).(*Runtime)
+	return r == nil || r.opts.MemoryHistory
+}
+
+// PayloadLimitFromContext reports the request's runtime frame budget.
+func PayloadLimitFromContext(ctx context.Context) int {
+	if r, _ := ctx.Value(nodeRuntimeKey{}).(*Runtime); r != nil {
+		return int(r.opts.MaxPayloadSize)
+	}
+	return 1 << 20
+}
+
+type responsePayloadBudgetKey struct{}
+
+// ResponsePayloadBudget excludes the encoded response envelope and request ID
+// for handlers that paginate their response to the negotiated frame budget.
+func ResponsePayloadBudget(ctx context.Context) int {
+	if n, ok := ctx.Value(responsePayloadBudgetKey{}).(int); ok {
+		return n
+	}
+	return PayloadLimitFromContext(ctx) - 128
 }
 
 type controlPrincipalContextKey struct{}
@@ -1486,6 +1590,10 @@ func (c *client) runEventWriter(r *Runtime) {
 		case <-c.eventDone:
 			return
 		case frame := <-c.eventQueue:
+			if m, ok := frame.(memoryInvalidationFrame); ok {
+				c.memoryPending.Store(false)
+				frame = m.event
+			}
 			if !r.rolePolicyCurrent(c) {
 				return
 			}
@@ -1945,6 +2053,10 @@ func (c *client) removeSubscriptions(events []string) {
 	defer c.subMu.Unlock()
 	for _, event := range events {
 		delete(c.subscriptions, event)
+		if event == EventMemoryChanged {
+			c.memorySubRevision++
+			c.memoryView, c.memorySeen = nil, nil
+		}
 	}
 }
 

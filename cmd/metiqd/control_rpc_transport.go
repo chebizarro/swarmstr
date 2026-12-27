@@ -231,6 +231,17 @@ func mapGatewayWSError(err error) *gatewayprotocol.ErrorShape {
 	if errors.Is(err, chatsubmit.ErrConflict) {
 		return gatewayprotocol.NewError(gatewayprotocol.ErrorCodeInvalidRequest, err.Error(), map[string]any{"reason": "client_message_id_conflict"})
 	}
+	var memoryError *memoryEditorError
+	if errors.As(err, &memoryError) {
+		if memoryError.code == "" {
+			return gatewayprotocol.NewError(gatewayprotocol.ErrorCodeUnavailable, memoryError.message, nil)
+		}
+		return gatewayprotocol.NewError(gatewayprotocol.ErrorCodeInvalidRequest, memoryError.message, map[string]any{"code": memoryError.code})
+	}
+	var invalidMemory invalidMemoryRequest
+	if errors.As(err, &invalidMemory) {
+		return gatewayprotocol.NewError(gatewayprotocol.ErrorCodeInvalidRequest, invalidMemory.Error(), nil)
+	}
 	var conflict *methods.PreconditionConflictError
 	if errors.As(err, &conflict) {
 		return gatewayprotocol.NewError(gatewayprotocol.ErrorCodeInvalidRequest, err.Error(), map[string]any{

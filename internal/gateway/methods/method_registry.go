@@ -644,6 +644,45 @@ func IsSoulFactoryMethod(method string) bool {
 	return false
 }
 
+// IsMemoryEditorMethod identifies core methods reserved for a ready authority.
+func IsMemoryEditorMethod(name string) bool {
+	switch name {
+	case MethodMemoryList, MethodMemoryPut, MethodMemoryGraphGet, MethodMemoryLinkEvidence, MethodMemoryLinkPut, MethodMemoryLinkRemove, MethodMemoryEntityResolve, MethodMemoryEnrichmentRetry:
+		return true
+	default:
+		return false
+	}
+}
+
+// WithMemoryEditorMethods extends the WebSocket catalog once the memory
+// authority has initialized. Parity/contract tooling uses the full catalog.
+func WithMemoryEditorMethods(names []string) []string {
+	return append(names, MethodMemoryList, MethodMemoryPut, MethodMemoryGraphGet, MethodMemoryLinkEvidence, MethodMemoryLinkPut, MethodMemoryLinkRemove, MethodMemoryEntityResolve, MethodMemoryEnrichmentRetry)
+}
+
+// IsMemorySyncMethod identifies WebSocket methods reserved for an initialized
+// local replication worker, not the signed Nostr or HTTP dispatch groups.
+func IsMemorySyncMethod(name string) bool {
+	return name == MethodMemorySyncStatus || name == MethodMemorySyncRetry
+}
+
+func WithMemorySyncMethods(names []string) []string {
+	return append(names, MethodMemorySyncStatus, MethodMemorySyncRetry)
+}
+
+// Memory pairing is WebSocket-only; it never enters signed or HTTP dispatch.
+func IsMemoryPairingMethod(name string) bool {
+	switch name {
+	case MethodMemorySyncConnectStart, MethodMemorySyncDisconnect, MethodMemorySyncPairStart, MethodMemorySyncPairAccept, MethodMemorySyncPairConfirm, MethodMemorySyncDevicesList:
+		return true
+	default:
+		return false
+	}
+}
+func WithMemoryPairingMethods(names []string) []string {
+	return append(names, MethodMemorySyncConnectStart, MethodMemorySyncDisconnect, MethodMemorySyncPairStart, MethodMemorySyncPairAccept, MethodMemorySyncPairConfirm, MethodMemorySyncDevicesList)
+}
+
 func SupportedMethods() []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0)

@@ -14,6 +14,7 @@
 package memory
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -368,6 +369,7 @@ type PromotionManager struct {
 	cfg     PromotionConfig
 	tracker *RecallTracker
 	mu      sync.Mutex
+	now     func() time.Time
 
 	// Optional callback for generating summaries
 	summarizer func(memories []IndexedMemory) (string, error)
@@ -380,6 +382,7 @@ func NewPromotionManager(backend *SQLiteBackend, cfg PromotionConfig) *Promotion
 		backend: backend,
 		cfg:     cfg,
 		tracker: NewRecallTracker(backend.db, cfg),
+		now:     time.Now,
 	}
 }
 
@@ -408,7 +411,7 @@ func (m *PromotionManager) FindCandidates() ([]PromotionCandidate, error) {
 		  AND rt.recall_count >= ?
 		  AND rt.unique_queries >= ?
 		  AND rt.avg_score >= ?
-		ORDER BY rt.recall_count DESC, rt.avg_score DESC
+		ORDER BY rt.recall_count DESC, rt.avg_score DESC, rt.memory_id ASC
 		LIMIT ?
 	`, m.cfg.MinRecallCount, m.cfg.MinUniqueQueries, m.cfg.MinScore, m.cfg.MaxBatchSize)
 
@@ -418,7 +421,7 @@ func (m *PromotionManager) FindCandidates() ([]PromotionCandidate, error) {
 	defer rows.Close()
 
 	var candidates []PromotionCandidate
-	now := time.Now().Unix()
+	now := m.now().Unix()
 	halfLifeSeconds := int64(m.cfg.RecencyHalfLife * 24 * 60 * 60)
 
 	for rows.Next() {
@@ -465,7 +468,7 @@ func (m *PromotionManager) FindCandidates() ([]PromotionCandidate, error) {
 	}
 
 	// Sort by promotion score descending
-	sort.Slice(candidates, func(i, j int) bool {
+	sort.SliceStable(candidates, func(i, j int) bool {
 		return candidates[i].Score > candidates[j].Score
 	})
 
@@ -483,7 +486,7 @@ func (m *PromotionManager) fetchMemory(memoryID string) (*IndexedMemory, error) 
 		       confidence, source, reviewed_at, reviewed_by, expires_at,
 		       mem_status, superseded_by, invalidated_at, invalidated_by, invalidate_reason,
 		       origin_class, session_kind, external_tool_taint, network_taint, recalled_content
-		FROM chunks
+		FROM memory_recall_chunks
 		WHERE id = ?
 	`, memoryID).Scan(
 		&mem.MemoryID, &mem.SessionID, &mem.Role, &mem.Topic, &mem.Text, &keywords, &mem.Unix,
@@ -565,30 +568,14 @@ func (m *PromotionManager) promoteSweep() (*PromotionResult, error) {
 
 	result.Candidates = len(candidates)
 
-	// Group candidates by topic for batch processing
-	byTopic := make(map[string][]PromotionCandidate)
-	for _, c := range candidates {
-		topic := c.Memory.Topic
-		if topic == "" {
-			topic = m.cfg.PromotedTopic
-		}
-		byTopic[topic] = append(byTopic[topic], c)
-	}
-
-	// Promote each group. Iterate topics in deterministic order so PromotedIDs
-	// is stable across runs (Go map iteration order is randomized).
-	now := time.Now().Unix()
-	topics := make([]string, 0, len(byTopic))
-	for topic := range byTopic {
-		topics = append(topics, topic)
-	}
-	sort.Strings(topics)
-	for _, topic := range topics {
-		group := byTopic[topic]
+	batches, lookupErrors := m.promotionBatches(candidates, false)
+	result.Errors += lookupErrors
+	now := m.now().Unix()
+	for _, batch := range batches {
 		// promoteGroup returns the IDs it actually committed (each revalidated
 		// and claimed atomically), so a group-level file-write error still
 		// contributes its committed promotions.
-		promotedIDs, err := m.promoteGroup(topic, group, now)
+		promotedIDs, err := m.promoteGroup(batch.topic, batch.candidates, now)
 		result.Promoted += len(promotedIDs)
 		result.PromotedIDs = append(result.PromotedIDs, promotedIDs...)
 		if err != nil {
@@ -604,6 +591,53 @@ func (m *PromotionManager) promoteSweep() (*PromotionResult, error) {
 	return result, nil
 }
 
+type promotionBatch struct {
+	topic, partition string
+	candidates       []PromotionCandidate
+}
+
+// promotionBatches groups already-capped candidates using the authoritative
+// partition, not legacy topic/scope labels. Preserve candidate rank within each
+// batch and visit batches in topic/partition order.
+func (m *PromotionManager) promotionBatches(candidates []PromotionCandidate, allowUnbound bool) ([]promotionBatch, int) {
+	type key struct{ topic, partition string }
+	byKey := make(map[key][]PromotionCandidate)
+	lookupErrors := 0
+	for _, candidate := range candidates {
+		topic := candidate.Memory.Topic
+		if topic == "" {
+			topic = m.cfg.PromotedTopic
+		}
+		partition, err := m.promotionPartition(candidate.Memory.MemoryID)
+		if err != nil {
+			lookupErrors++
+			continue
+		}
+		if partition == QuarantinePartitionKey || (partition == "" && !allowUnbound) {
+			continue
+		}
+		k := key{topic, partition}
+		byKey[k] = append(byKey[k], candidate)
+	}
+	batches := make([]promotionBatch, 0, len(byKey))
+	for k, group := range byKey {
+		batches = append(batches, promotionBatch{topic: k.topic, partition: k.partition, candidates: group})
+	}
+	sort.Slice(batches, func(i, j int) bool {
+		if batches[i].topic != batches[j].topic {
+			return batches[i].topic < batches[j].topic
+		}
+		return batches[i].partition < batches[j].partition
+	})
+	return batches, lookupErrors
+}
+
+func (m *PromotionManager) promotionPartition(id string) (string, error) {
+	var partition string
+	err := m.db.QueryRow(`SELECT COALESCE((SELECT partition_key FROM memory_records WHERE id=?),'')`, id).Scan(&partition)
+	return partition, err
+}
+
 // promoteGroup promotes a group atomically. Claims, topic changes, and any
 // consolidated row/projection commit in one SQLite transaction. The caller holds
 // the maintenance gate and PromotionManager.mu; this method acquires b.mu last.
@@ -613,10 +647,34 @@ func (m *PromotionManager) promoteGroup(topic string, candidates []PromotionCand
 		return nil, nil
 	}
 
+	partition := ""
+	for i, c := range candidates {
+		sourcePartition, err := m.promotionPartition(c.Memory.MemoryID)
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			partition = sourcePartition
+		} else if partition != sourcePartition {
+			// Do not expose a mixed group to a summarizer or a flat file.
+			return nil, nil
+		}
+	}
 	if m.cfg.EnableSummary && m.summarizer != nil && len(candidates) > 1 {
-		memories := make([]IndexedMemory, len(candidates))
-		for i, c := range candidates {
-			memories[i] = c.Memory
+		// Admit the entire batch before exposing any input to the summarizer.
+		// The commit rechecks admission under the write lock.
+		tx, err := m.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		_, sources, err := m.loadSummarySources(tx, candidates, timestamp)
+		_ = tx.Rollback()
+		if err != nil || len(sources) == 0 {
+			return nil, err
+		}
+		memories := make([]IndexedMemory, len(sources))
+		for i, source := range sources {
+			memories[i] = indexedMemoryFromDoc(source.ToDoc())
 		}
 		summary, err := m.summarizer(memories)
 		if err == nil && summary != "" {
@@ -624,7 +682,7 @@ func (m *PromotionManager) promoteGroup(topic string, candidates []PromotionCand
 			if err != nil {
 				return nil, err
 			}
-			if len(promotedIDs) > 0 {
+			if len(promotedIDs) > 0 && partition == "" {
 				if err := m.appendPromotionFile(topic, fmt.Sprintf("Consolidated %s", topic), summary, timestamp); err != nil {
 					return promotedIDs, err
 				}
@@ -637,7 +695,7 @@ func (m *PromotionManager) promoteGroup(topic string, candidates []PromotionCand
 	if err != nil {
 		return nil, err
 	}
-	if len(promotedCandidates) > 0 {
+	if len(promotedCandidates) > 0 && partition == "" {
 		body := formatPromotedMemoryFileBody(promotedCandidates)
 		if err := m.appendPromotionFile(topic, fmt.Sprintf("Promoted %s memories", topic), body, timestamp); err != nil {
 			return promotedIDs, err
@@ -662,31 +720,101 @@ func (m *PromotionManager) promoteSummarizedGroup(topic, summary string, candida
 	}
 	defer tx.Rollback()
 
+	e, sources, err := m.loadSummarySources(tx, candidates, timestamp)
+	if err != nil || len(sources) == 0 {
+		return nil, err
+	}
+
 	promotedIDs := make([]string, 0, len(candidates))
-	for _, c := range candidates {
-		claimed, err := markPromotedWithExecutor(tx, c.Memory.MemoryID, consolidatedID, timestamp)
+	for _, source := range sources {
+		claimed, err := markPromotedWithExecutor(tx, source.ID, consolidatedID, timestamp)
 		if err != nil {
 			return nil, err
 		}
-		if claimed {
-			promotedIDs = append(promotedIDs, c.Memory.MemoryID)
+		if !claimed {
+			// The summary was computed over the whole batch. Committing a
+			// subset would leave its other inputs without evidence or guards.
+			return nil, nil
+		}
+		promotedIDs = append(promotedIDs, source.ID)
+	}
+	doc := memoryDocFromIndexed(consolidatedMem)
+	rec := MemoryRecordFromDoc(doc)
+	rec.Scope = sources[0].Scope
+	for _, source := range sources {
+		rec.Taint.ExternalTool = rec.Taint.ExternalTool || source.Taint.ExternalTool
+		rec.Taint.Network = rec.Taint.Network || source.Taint.Network
+	}
+	rec, err = normalizeNewGraphRecord(rec, e.actor)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.createRecord(rec); err != nil {
+		return nil, err
+	}
+	next, err := e.loadRecord(rec.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, source := range sources {
+		if err := e.derivedFrom(next, source, GraphSourcePromotion); err != nil {
+			return nil, err
 		}
 	}
-	if len(promotedIDs) == 0 {
-		return nil, nil
-	}
-	if _, err := m.backend.insertMemoryDocWithExecutor(tx, memoryDocFromIndexed(consolidatedMem)); err != nil {
+	// Project the finalized record, including aggregate taint and its
+	// normalized origin, but retain the legacy chunk type and topic label.
+	projection := next.ToDoc()
+	projection.Type, projection.Topic = doc.Type, doc.Topic
+	if _, err := insertMemoryChunkWithExecutor(tx, projection); err != nil {
 		return nil, err
 	}
-	if err := bumpMemoryWriteCounters(tx, 1); err != nil {
+	if err := e.commit(); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
+
 	m.backend.maintenanceWakeup.Notify()
 	m.backend.clearCacheLocked()
 	return promotedIDs, nil
+}
+
+// loadSummarySources resolves candidate IDs against one authority snapshot. A
+// mixed-partition batch is skipped, as it is at the outer batching boundary.
+func (m *PromotionManager) loadSummarySources(tx *sql.Tx, candidates []PromotionCandidate, timestamp int64) (sqliteGraphExecutor, []MemoryRecord, error) {
+	ctx := context.Background()
+	e := sqliteGraphExecutor{backend: m.backend, ctx: ctx, tx: tx,
+		actor: GraphActor{ID: "system:promotion", Now: time.Unix(timestamp, 0).UTC()}}
+	sources := make([]MemoryRecord, 0, len(candidates))
+	for _, c := range candidates {
+		r, found, err := m.backend.readMemoryRecord(ctx, tx, c.Memory.MemoryID)
+		if err != nil {
+			return e, nil, err
+		}
+		if !found || r.PartitionKey == "" || r.PartitionKey == QuarantinePartitionKey {
+			return e, nil, ErrGraphForbidden
+		}
+		if len(sources) == 0 {
+			e.actor.PartitionKey, e.actor.AgentID, e.actor.SessionID = r.PartitionKey, r.AgentID, r.Source.SessionID
+		} else if r.PartitionKey != e.actor.PartitionKey {
+			return e, nil, nil
+		}
+		sources = append(sources, r)
+	}
+	for _, r := range sources {
+		if !admittedProducerSource(e.actor, r) {
+			return e, nil, ErrGraphForbidden
+		}
+		if _, err := e.record(r.ID, true); err != nil {
+			return e, nil, err
+		}
+		blocked, err := sqliteMemoryBlocked(tx, r.Source.SessionID, r.ID)
+		if err != nil {
+			return e, nil, err
+		}
+		if blocked {
+			return e, nil, ErrGraphForbidden
+		}
+	}
+	return e, sources, nil
 }
 
 func (m *PromotionManager) promoteIndividualGroup(topic string, candidates []PromotionCandidate, timestamp int64) ([]string, []PromotionCandidate, error) {
@@ -700,6 +828,7 @@ func (m *PromotionManager) promoteIndividualGroup(topic string, candidates []Pro
 
 	promotedIDs := make([]string, 0, len(candidates))
 	promotedCandidates := make([]PromotionCandidate, 0, len(candidates))
+	e := sqliteGraphExecutor{backend: m.backend, ctx: context.Background(), tx: tx, actor: GraphActor{ID: "system:promotion", Now: time.Unix(timestamp, 0).UTC()}}
 	for _, c := range candidates {
 		promotedTopic := topic
 		if promotedTopic == "" {
@@ -716,14 +845,24 @@ func (m *PromotionManager) promoteIndividualGroup(topic string, candidates []Pro
 			if _, err := tx.Exec(`UPDATE chunks SET topic = ? WHERE id = ?`, promotedTopic, c.Memory.MemoryID); err != nil {
 				return nil, nil, err
 			}
-			if _, err := tx.Exec(`UPDATE memory_records SET subject = ? WHERE id = ?`, promotedTopic, c.Memory.MemoryID); err != nil {
+			ctx := context.Background()
+			rec, found, err := m.backend.readMemoryRecord(ctx, tx, c.Memory.MemoryID)
+			if err != nil {
 				return nil, nil, err
+			}
+			if found && rec.PartitionKey != "" {
+				e.actor.PartitionKey = rec.PartitionKey
+				if _, err = e.reviseRecord(rec.ID, map[string]any{"subject": promotedTopic}); err != nil {
+					return nil, nil, err
+				}
+			} else {
+				return nil, nil, ErrGraphForbidden
 			}
 		}
 		promotedIDs = append(promotedIDs, c.Memory.MemoryID)
 		promotedCandidates = append(promotedCandidates, c)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := e.commit(); err != nil {
 		return nil, nil, err
 	}
 	if len(promotedIDs) > 0 {

@@ -38,6 +38,7 @@ type MemoryProviderRequest struct {
 	Reference MemoryReference `json:"reference"`
 	From      int             `json:"from"`
 	Lines     int             `json:"lines"`
+	History   bool            `json:"history,omitempty"`
 }
 
 func DecodeMemoryProviderParams(method string, raw json.RawMessage) (MemoryProviderRequest, error) {
@@ -46,12 +47,17 @@ func DecodeMemoryProviderParams(method string, raw json.RawMessage) (MemoryProvi
 		Reference json.RawMessage `json:"reference"`
 		From      *int            `json:"from"`
 		Lines     *int            `json:"lines"`
+		History   *bool           `json:"history"`
 	}
 	var req MemoryProviderRequest
 	if len(raw) == 0 && method == MethodMemoryStatus {
 		raw = json.RawMessage(`{}`)
 	}
-	if err := decodeClosedObject(method, raw, &wire); err != nil {
+	if method == MethodMemoryStatus {
+		if err := decodeClosedObject(method, raw, &wire); err != nil {
+			return req, err
+		}
+	} else if err := decodeMemoryEditorParams(method, raw, &wire, "agentId", "reference", "from", "lines", "history"); err != nil {
 		return req, err
 	}
 	if wire.AgentID != nil {
@@ -61,7 +67,7 @@ func DecodeMemoryProviderParams(method string, raw json.RawMessage) (MemoryProvi
 		}
 	}
 	if method == MethodMemoryStatus {
-		if wire.Reference != nil || wire.From != nil || wire.Lines != nil {
+		if wire.Reference != nil || wire.From != nil || wire.Lines != nil || wire.History != nil {
 			return req, fmt.Errorf("invalid memory.status params")
 		}
 		return req, nil
@@ -72,7 +78,10 @@ func DecodeMemoryProviderParams(method string, raw json.RawMessage) (MemoryProvi
 		Revision   *string `json:"revision"`
 		Fragment   *string `json:"fragment"`
 	}
-	if err := decodeClosedObject(method, wire.Reference, &ref); err != nil {
+	if wire.History != nil {
+		req.History = *wire.History
+	}
+	if err := decodeMemoryEditorParams(method, wire.Reference, &ref, "providerId", "id", "revision", "fragment"); err != nil {
 		return req, err
 	}
 	if strings.TrimSpace(ref.ProviderID) == "" || strings.TrimSpace(ref.ID) == "" {

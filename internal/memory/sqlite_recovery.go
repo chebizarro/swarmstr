@@ -27,14 +27,18 @@ const (
 // weekly backups are retained next to the SQLite database under
 // .metiq/memory-backups when the database lives in .metiq.
 type SQLiteRecoveryOptions struct {
-	BackupEnabled         bool
-	BackupEnabledSet      bool
-	BackupRetentionWeeks  int
-	BackupDir             string
-	RebuildDurableRoots   []string
-	RebuildSessionSources []SessionMemorySource
-	Now                   func() time.Time
-	Logf                  func(format string, args ...any)
+	CurationDisabled       bool // Apply before migrations or recovery can write records.
+	BackupEnabled          bool
+	BackupEnabledSet       bool
+	BackupRetentionWeeks   int
+	BackupDir              string
+	RebuildDurableRoots    []string // Format-1 compatibility for unconfigured callers.
+	DurableRootBindings    []DurableRootBinding
+	RebuildSessionSources  []SessionMemorySource
+	LegacyWriteBindings    LegacyWriteBindings
+	LegacyWriteBindingsSet bool // Authorizes a populated v1 upgrade, even if no legacy ownership can be proven.
+	Now                    func() time.Time
+	Logf                   func(format string, args ...any)
 }
 
 // SQLiteRecoveryReport records the startup recovery path taken for the memory
@@ -277,12 +281,20 @@ func restoreLatestSQLiteBackup(path string, opts SQLiteRecoveryOptions) (string,
 }
 
 func rebuildSQLiteDatabaseFromFiles(ctx context.Context, path string, opts SQLiteRecoveryOptions) error {
-	b, err := openSQLiteBackendWithoutRecovery(path)
+	b, err := openSQLiteBackendWithoutRecovery(path, opts)
 	if err != nil {
 		return err
 	}
 	defer b.Close()
 	total := 0
+	for _, root := range opts.DurableRootBindings {
+		report, err := IngestDurableGraph(ctx, b, root)
+		if err != nil {
+			return fmt.Errorf("recover durable root %s: %w", root.RootDir, err)
+		}
+		total += report.Records
+		opts.Logf("memory sqlite durable graph rebuild root=%q report=%+v", root.RootDir, report)
+	}
 	seenRoots := map[string]bool{}
 	for _, root := range opts.RebuildDurableRoots {
 		root = strings.TrimSpace(root)
@@ -290,7 +302,7 @@ func rebuildSQLiteDatabaseFromFiles(ctx context.Context, path string, opts SQLit
 			continue
 		}
 		seenRoots[root] = true
-		count, err := IngestDurableMemoryFiles(ctx, b, root)
+		count, err := IngestDurableMemoryFiles(WithLegacyWriteBindings(ctx, opts.LegacyWriteBindings), b, root)
 		if err != nil {
 			opts.Logf("memory sqlite durable rebuild warning root=%q err=%v", root, err)
 			continue
@@ -299,7 +311,12 @@ func rebuildSQLiteDatabaseFromFiles(ctx context.Context, path string, opts SQLit
 	}
 
 	for _, source := range opts.RebuildSessionSources {
-		count, err := IngestSessionMemoryFiles(ctx, b, source.WorkspaceDir, source.SessionID)
+		partition, err := (PartitionBinding{SessionID: source.SessionID}).Key(MemoryRecordScopeSession)
+		if err != nil {
+			return err
+		}
+		writeCtx := WithMemoryWriteActor(ctx, GraphActor{ID: "system:session-recovery", AgentID: opts.LegacyWriteBindings.Sessions[source.SessionID].AgentID, PartitionKey: partition, SessionID: source.SessionID})
+		count, err := IngestSessionMemoryFiles(writeCtx, b, source.WorkspaceDir, source.SessionID)
 		if err != nil {
 			return err
 		}

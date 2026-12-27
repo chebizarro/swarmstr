@@ -9,33 +9,73 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 var durableMemoryDirs = []string{"user", "project", "reference", "decisions", "feedback", "tool-lessons"}
 
 type durableMemoryFrontmatter struct {
-	ID                string   `yaml:"id"`
-	Type              string   `yaml:"type"`
-	Scope             string   `yaml:"scope"`
-	Subject           string   `yaml:"subject"`
-	Summary           string   `yaml:"summary,omitempty"`
-	Confidence        float64  `yaml:"confidence"`
-	Salience          float64  `yaml:"salience,omitempty"`
-	CreatedAt         string   `yaml:"created_at"`
-	UpdatedAt         string   `yaml:"updated_at"`
-	Supersedes        []string `yaml:"supersedes"`
-	Tags              []string `yaml:"tags"`
-	Pinned            bool     `yaml:"pinned,omitempty"`
-	OriginClass       string   `yaml:"origin_class,omitempty"`
-	SessionKind       string   `yaml:"session_kind,omitempty"`
-	SourceSessionID   string   `yaml:"source_session_id,omitempty"`
-	ExternalToolTaint bool     `yaml:"external_tool_taint,omitempty"`
-	NetworkTaint      bool     `yaml:"network_taint,omitempty"`
-	RecalledContent   bool     `yaml:"recalled_content,omitempty"`
-	Name              string   `yaml:"name,omitempty"`
-	Description       string   `yaml:"description,omitempty"`
+	RecordFormat      int            `yaml:"record_format,omitempty"`
+	LineageID         string         `yaml:"lineage_id,omitempty"`
+	PartitionKey      string         `yaml:"partition_key,omitempty"`
+	ValidFrom         string         `yaml:"valid_from,omitempty"`
+	ValidUntil        string         `yaml:"valid_until,omitempty"`
+	SupersededBy      string         `yaml:"superseded_by,omitempty"`
+	RecordFields      map[string]any `yaml:"record_fields,omitempty"`
+	ID                string         `yaml:"id"`
+	Type              string         `yaml:"type"`
+	Scope             string         `yaml:"scope"`
+	Subject           string         `yaml:"subject"`
+	Summary           string         `yaml:"summary,omitempty"`
+	Confidence        float64        `yaml:"confidence"`
+	Salience          float64        `yaml:"salience,omitempty"`
+	CreatedAt         string         `yaml:"created_at"`
+	UpdatedAt         string         `yaml:"updated_at"`
+	DeletedAt         string         `yaml:"deleted_at,omitempty"`
+	Supersedes        []string       `yaml:"supersedes"`
+	Tags              []string       `yaml:"tags"`
+	Pinned            bool           `yaml:"pinned,omitempty"`
+	OriginClass       string         `yaml:"origin_class,omitempty"`
+	SessionKind       string         `yaml:"session_kind,omitempty"`
+	SourceSessionID   string         `yaml:"source_session_id,omitempty"`
+	ExternalToolTaint bool           `yaml:"external_tool_taint,omitempty"`
+	NetworkTaint      bool           `yaml:"network_taint,omitempty"`
+	RecalledContent   bool           `yaml:"recalled_content,omitempty"`
+	Name              string         `yaml:"name,omitempty"`
+	Description       string         `yaml:"description,omitempty"`
+}
+
+func durableMemoryPath(rootDir string, rec MemoryRecord) string {
+	category := durableCategory(rec.Type)
+	dir := filepath.Join(rootDir, category)
+	fileName := normalizeSubject(firstNonEmpty(rec.Subject, rec.ID))
+	if fileName == "" || fileName == "general" {
+		fileName = rec.ID
+	}
+	shortID := rec.ID
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+	if !strings.Contains(fileName, shortID) {
+		fileName = fileName + "-" + shortID
+	}
+	return filepath.Join(dir, fileName+".md")
+}
+
+// PlannedDurableMemoryFilePath computes the projection path without touching
+// the filesystem or mutating an already committed revision.
+func PlannedDurableMemoryFilePath(root string, rec MemoryRecord) (string, error) {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return "", nil
+	}
+	rec, err := NormalizeMemoryRecord(rec)
+	if err != nil {
+		return "", err
+	}
+	if !IsMemoryPromotionEligible(rec) {
+		return "", fmt.Errorf("memory record %q provenance is not durable-promotion eligible", rec.ID)
+	}
+	return durableMemoryPath(root, rec), nil
 }
 
 func WriteDurableMemoryFile(rootDir string, rec MemoryRecord) (string, error) {
@@ -50,23 +90,10 @@ func WriteDurableMemoryFile(rootDir string, rec MemoryRecord) (string, error) {
 	if !IsMemoryPromotionEligible(rec) {
 		return "", fmt.Errorf("memory record %q provenance is not durable-promotion eligible", rec.ID)
 	}
-	category := durableCategory(rec.Type)
-	dir := filepath.Join(rootDir, category)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	path := durableMemoryPath(rootDir, rec)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
-	fileName := normalizeSubject(firstNonEmpty(rec.Subject, rec.ID))
-	if fileName == "" || fileName == "general" {
-		fileName = rec.ID
-	}
-	shortID := rec.ID
-	if len(shortID) > 8 {
-		shortID = shortID[:8]
-	}
-	if !strings.Contains(fileName, shortID) {
-		fileName = fileName + "-" + shortID
-	}
-	path := filepath.Join(dir, fileName+".md")
 	fm := durableMemoryFrontmatter{
 		ID:                rec.ID,
 		Type:              rec.Type,
@@ -89,12 +116,10 @@ func WriteDurableMemoryFile(rootDir string, rec MemoryRecord) (string, error) {
 		Name:              rec.Subject,
 		Description:       rec.Summary,
 	}
-	front, err := yaml.Marshal(fm)
+	content, err := renderDurableTopic(path, fm, rec.Text)
 	if err != nil {
 		return "", err
 	}
-	body := strings.TrimSpace(rec.Text)
-	content := "---\n" + string(front) + "---\n\n" + body + "\n"
 	// Preflight the resulting index before mutating either file. A rejected
 	// index write must not leave a new durable topic without a matching index.
 	rec.Source.FilePath = path
@@ -116,7 +141,7 @@ func WriteDurableMemoryFile(rootDir string, rec MemoryRecord) (string, error) {
 	if oldTopicErr != nil && !os.IsNotExist(oldTopicErr) {
 		return "", oldTopicErr
 	}
-	if err := writeFileAtomic(path, []byte(content), 0o600); err != nil {
+	if err := writeFileAtomic(path, content, 0o600); err != nil {
 		return "", err
 	}
 	if err := WriteMemoryEntrypoint(filepath.Join(rootDir, FileMemoryEntrypointName), entrypoint); err != nil {
@@ -131,6 +156,9 @@ func WriteDurableMemoryFile(rootDir string, rec MemoryRecord) (string, error) {
 }
 
 func ParseDurableMemoryFile(path string) (MemoryRecord, bool, error) {
+	if strings.EqualFold(filepath.Base(path), durableGraphFilename) {
+		return MemoryRecord{}, false, nil
+	}
 	raw, err := readLimitedMemoryFile(path)
 	if err != nil {
 		return MemoryRecord{}, false, err
@@ -143,8 +171,19 @@ func ParseDurableMemoryFile(path string) (MemoryRecord, bool, error) {
 		return MemoryRecord{}, false, nil
 	}
 	var fm durableMemoryFrontmatter
-	if err := yaml.Unmarshal(front, &fm); err != nil {
+	node, err := durableMapping(front)
+	if err != nil {
 		return MemoryRecord{}, false, err
+	}
+	if err := node.Decode(&fm); err != nil {
+		return MemoryRecord{}, false, err
+	}
+	if fm.RecordFormat == 2 {
+		r, err := decodeGraphTopic(fm, body)
+		return r, err == nil, err
+	}
+	if fm.RecordFormat != 0 && fm.RecordFormat != 1 {
+		return MemoryRecord{}, false, fmt.Errorf("unknown durable record format %d", fm.RecordFormat)
 	}
 	// Backward compatibility with the older src/OpenClaw-like manifest.
 	if fm.ID == "" && fm.Name != "" {
@@ -190,6 +229,13 @@ func ParseDurableMemoryFile(path string) (MemoryRecord, bool, error) {
 		Supersedes:      fm.Supersedes,
 		Metadata:        map[string]any{"file_path": path},
 	}
+	if fm.DeletedAt != "" {
+		deleted := parseMemoryTime(fm.DeletedAt)
+		if deleted.IsZero() {
+			return MemoryRecord{}, false, fmt.Errorf("invalid durable memory deleted_at")
+		}
+		rec.DeletedAt = &deleted
+	}
 	if rec.Confidence == 0 {
 		rec.Confidence = 0.85
 	}
@@ -212,6 +258,14 @@ func ParseDurableMemoryFile(path string) (MemoryRecord, bool, error) {
 }
 
 func IngestDurableMemoryFiles(ctx context.Context, store Store, rootDir string) (int, error) {
+	if h, ok := store.(*HybridIndex); ok && h.boundDurableMemory {
+		surface := h.boundDurableSurface(rootDir)
+		if surface.Binding == nil {
+			return 0, nil
+		}
+		report, err := IngestDurableGraph(ctx, h, *surface.Binding)
+		return report.Records, err
+	}
 	rootDir = strings.TrimSpace(rootDir)
 	if rootDir == "" || store == nil {
 		return 0, nil
@@ -241,17 +295,28 @@ func IngestDurableMemoryFiles(ctx context.Context, store Store, rootDir string) 
 			return nil
 		}
 		rec, ok, parseErr := ParseDurableMemoryFile(path)
-		if parseErr != nil || !ok {
+		if parseErr != nil || !ok || rec.DeletedAt != nil {
 			return nil
 		}
-		if existing, found, _ := GetMemoryRecord(ctx, store, rec.ID); found {
-			if existing.DeletedAt != nil || existing.SupersededBy != "" {
-				return nil
-			}
+		if rec.PartitionKey != "" {
+			return nil // Format 2 is only admitted with its bound manifest.
 		}
-		if err := WriteMemoryRecord(ctx, store, rec); err == nil {
-			count++
+		if _, found, err := GetMemoryRecord(ctx, store, rec.ID); err != nil || found {
+			return err
 		}
+		var err error
+		if sqlite, ok := store.(*SQLiteBackend); ok && ctx.Value(legacyWriteBindingsKey{}) != nil {
+			err = sqlite.importLegacyMemoryRecord(ctx, rec, nil, "system:durable-recovery")
+		} else {
+			err = WriteMemoryRecord(ctx, store, rec)
+		}
+		if errors.Is(err, ErrSessionForgotten) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		count++
 		return nil
 	})
 	return count, err
@@ -318,6 +383,13 @@ func GenerateMemoryEntrypoint(rootDir string) error {
 	return WriteMemoryEntrypoint(filepath.Join(rootDir, FileMemoryEntrypointName), content)
 }
 
+func durableEntrypointEligible(r MemoryRecord) bool {
+	// Format-2 history can retain versions that are not recall-eligible.
+	// Their bodies and summaries must not bypass the typed recall gate via
+	// the file-backed entrypoint.
+	return r.DeletedAt == nil && r.SupersededBy == "" && (r.PartitionKey == "" || (IsMemoryPromotionEligible(r) && r.Source.Kind != MemorySourceKindNostr && r.Source.NostrEventID == ""))
+}
+
 func scanDurableMemoryRecords(rootDir string) ([]MemoryRecord, error) {
 	var records []MemoryRecord
 	for _, dir := range durableMemoryDirs {
@@ -330,7 +402,7 @@ func scanDurableMemoryRecords(rootDir string) ([]MemoryRecord, error) {
 			if err != nil {
 				return nil, fmt.Errorf("parse durable memory %s: %w", path, err)
 			}
-			if ok {
+			if ok && durableEntrypointEligible(rec) {
 				records = append(records, rec)
 			}
 		}

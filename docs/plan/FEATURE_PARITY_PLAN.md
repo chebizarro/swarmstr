@@ -673,6 +673,12 @@ The near-term target should prioritize the highest-leverage coding tools:
 
 ## Overview
 
+Metiq's native v4 gateway additionally supports the authority-gated
+[`memory.changed` event](../GATEWAY_METHODS.md#memorychanged-v4-push-event).
+It is a value-free, authorization-filtered invalidation, not a durable or
+replayed change stream. Desktop qualification is tracked separately in the
+desktop feature manifest.
+
 Metiq already has strong memory primitives. The next high-value step is a curation layer that improves recall quality over time: promotion, review, backfill, and compiled knowledge.
 
 This matters because long-lived agents degrade when memory remains raw, unreviewed, or purely append-only.

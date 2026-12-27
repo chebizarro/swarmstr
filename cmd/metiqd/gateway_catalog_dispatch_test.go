@@ -194,7 +194,7 @@ func TestAdvertisedMethodsDispatchWithScopes(t *testing.T) {
 		methods.MethodSkillsLibraryUpload:          {fmt.Sprintf(`{"action":"begin","slug":"catalog-upload","sizeBytes":1,"sha256":%q}`, treeDigest), "offset", float64(0)},
 		methods.MethodMemoryGet:                    {`{"reference":{"providerId":"metiq","id":"catalog-record"}}`, "text", "catalog memory"},
 		methods.MethodMemoryForget:                 {`{"agentId":"main","sessionKey":"catalog-forget","sessionId":"catalog-forget-id"}`, "status", "complete"},
-		methods.MethodMemoryStatus:                 {`{}`, "status", "ready"},
+		methods.MethodMemoryStatus:                 {`{}`, "status", "unavailable"},
 	}
 	h := newControlRPCHandler(controlRPCDeps{agentRuntime: companionRuntime, terminalManager: terminalManager, cronJobs: cronJobs, sessionCoordinator: sharing, sessionStore: sessions, chatCancels: runs, memoryIndex: mem, memoryProjection: catalogMemoryProjection{}, userProfiles: profiles, mcpAuth: newMCPAuthController(nil, nil, secrets, nil), configState: configState, docsRepo: repo, transcriptRepo: transcripts, canvasHost: canvas.NewHost()})
 	names := gatewayWSMethods(cfg)

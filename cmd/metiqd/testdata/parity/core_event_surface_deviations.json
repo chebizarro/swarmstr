@@ -1,6 +1,8 @@
 {
   "accepted_missing_events": [],
   "accepted_additional_events": [
+    "memory.sync.pairing",
+    "memory.changed",
     "agent.status",
     "agent.thinking",
     "channel.message",
@@ -46,6 +48,7 @@
     "tool.start",
     "turn.result",
     "voice.wake",
+    "canvas.deleted",
     "canvas.update",
     "terminal.data",
     "terminal.exit",

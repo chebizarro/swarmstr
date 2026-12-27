@@ -20,3 +20,18 @@ Checked against NIPs `5478be7` (upstream through `6de9d24`) and the [kind regist
 | EE | Excluded | No MLS group epoch/key-package/welcome implementation. Existing NIP-17 wrapping, NIP-29 and Concord group transport do not imply MLS conformance. Requires a separately scoped integration and conformance suite. |
 
 NIP-82 kinds 32267, 30063, 3063, 30267, 30509 and 10067 were checked against the kind registry. Publishing remains 8.3; evaluation for plugin/skill distribution remains 4.5. No change to 5.3 or to the future 6.4 rumor kinds.
+
+
+## Memory graph dispositions
+
+See the [changed wire matrix](changed-nip-matrix.md#memory-graph-wire-additions)
+for implementation and fixture references.
+
+| NIP / method | Metiq memory disposition |
+|---|---|
+| NIP-AE | Implemented for single-owner graph replication: kind-30174 heads and `core`, with the Metiq encrypted companion log for application history. |
+| NIP-AB | Implemented for encrypted local key copy with bilateral code confirmation. Not used for managed signer connections or gateway login. |
+| NIP-46 `nip44_derive` | Memory client, key-holder integration and fixture signer only. Production signer support is external; no agent key or conversation key is handed to the client. |
+| NIP-77 | Implemented for authenticated memory reconciliation when available. EOSE-driven fallback and explicit incomplete health are supported; not a guarantee of complete backfill on arbitrary relays. |
+| NIP-70 | Required on graph replication relays; heads and companion operations are protected. The protected tag is not encryption. |
+| NIP-09 | Implemented for graph sync relay deletion requests by event ID, separate from legacy session-projection address deletion. Application revocation and local lifecycle guards, not relay acknowledgments, govern local admission. |

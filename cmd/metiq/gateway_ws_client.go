@@ -59,11 +59,24 @@ func resolveGatewayWSURL(urlFlag, tokenFlag, bootstrapPath string) (string, stri
 // Methods that handle secret values (secrets.store.*) are accepted only on
 // this transport, never over admin HTTP or the Nostr control bus.
 func gatewayWSCall(ctx context.Context, wsURL, token, method string, params any, scopes ...string) (json.RawMessage, error) {
+	client, err := dialGatewayWS(ctx, wsURL, token, scopes...)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return nil, err
+	}
+	return client.Call(ctx, method, raw)
+}
+
+func dialGatewayWS(ctx context.Context, wsURL, token string, scopes ...string) (*metiqclient.Client, error) {
 	minProtocol := protocol.MinProtocolVersion
 	if len(scopes) != 0 {
 		minProtocol = 4 // Scoped CLI commands require gateway v4.
 	}
-	client, err := metiqclient.Dial(ctx, metiqclient.Options{
+	return metiqclient.Dial(ctx, metiqclient.Options{
 		Endpoint:    wsURL,
 		MinProtocol: minProtocol,
 		MaxProtocol: protocol.CurrentProtocolVersion,
@@ -74,13 +87,4 @@ func gatewayWSCall(ctx context.Context, wsURL, token, method string, params any,
 			return metiqclient.Credentials{Token: token}, nil
 		},
 	})
-	if err != nil {
-		return nil, err
-	}
-	defer client.Close()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		return nil, err
-	}
-	return client.Call(ctx, method, raw)
 }

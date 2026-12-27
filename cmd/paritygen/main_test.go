@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,7 +76,7 @@ func TestPreserveGatewayNotesUsesExplicitTriageOverride(t *testing.T) {
 	}
 
 	triage := triageConfig{MethodNotes: map[string]string{"status": "explicit triage note"}}
-	if err := preserveGatewayNotes(path, &triage); err != nil {
+	if _, err := preserveGatewayMetadata(path, &triage); err != nil {
 		t.Fatal(err)
 	}
 	if got := triage.MethodNotes["health"]; got != "curated snapshot note" {
@@ -85,6 +87,24 @@ func TestPreserveGatewayNotesUsesExplicitTriageOverride(t *testing.T) {
 	}
 	if _, ok := triage.MethodNotes["logs.tail"]; ok {
 		t.Fatal("empty snapshot note should not create a triage note")
+	}
+}
+
+func TestMarshalGatewaySnapshotKeepsExtensionBytes(t *testing.T) {
+	for _, extensions := range []json.RawMessage{nil, json.RawMessage(`[{"method":"native.example", "notes":"a < b"}]`)} {
+		raw, err := marshalGatewaySnapshot(gatewaySnapshot{}, extensions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			MetiqExtensions json.RawMessage `json:"metiq_extensions"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got.MetiqExtensions, extensions) {
+			t.Errorf("metiq_extensions = %q, want %q", got.MetiqExtensions, extensions)
+		}
 	}
 }
 
@@ -210,6 +230,47 @@ func TestOpenClawPinnedProjection(t *testing.T) {
 	if len(gateway) != 589 || hidden != 27 {
 		t.Errorf("gateway total/hidden = %d/%d, want 589/27", len(gateway), hidden)
 	}
+}
+
+func TestRefreshPreservesMetiqExtensions(t *testing.T) {
+	root := os.Getenv("OPENCLAW_ROOT")
+	if root == "" {
+		t.Skip("set OPENCLAW_ROOT to the frozen reference checkout")
+	}
+
+	repoRoot := filepath.Join("..", "..")
+	const snapshot = "docs/parity/gateway-method-parity.json"
+	var previous struct {
+		Source          sourceMetadata  `json:"source"`
+		MetiqExtensions json.RawMessage `json:"metiq_extensions"`
+	}
+	if err := readJSON(filepath.Join(repoRoot, snapshot), &previous); err != nil {
+		t.Fatal(err)
+	}
+	if len(previous.MetiqExtensions) == 0 {
+		t.Fatal("committed snapshot is missing metiq_extensions")
+	}
+
+	files, err := generate(repoRoot, root, previous.Source.Revision, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if file.Path != filepath.Join(repoRoot, snapshot) {
+			continue
+		}
+		var refreshed struct {
+			MetiqExtensions json.RawMessage `json:"metiq_extensions"`
+		}
+		if err := json.Unmarshal(file.Data, &refreshed); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(refreshed.MetiqExtensions, previous.MetiqExtensions) {
+			t.Fatal("refresh changed metiq_extensions")
+		}
+		return
+	}
+	t.Fatal("refresh did not generate a gateway snapshot")
 }
 
 func TestRevisionReaderIgnoresWorktreeAndMovingHead(t *testing.T) {

@@ -13,6 +13,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"metiq/internal/gateway/methods"
+	"metiq/internal/gateway/protocol"
 	"metiq/internal/memory"
 	"metiq/internal/migrate"
 )
@@ -26,6 +28,8 @@ func runMemory(args []string) error {
 	switch args[0] {
 	case "search":
 		return runMemorySearchCmd(args[1:])
+	case "graph", "history", "link", "entity":
+		return runMemoryGraphCommand(args[0], args[1:])
 	case "import-openclaw", "import":
 		return runMemoryImportOpenClaw(args[1:])
 	case "stats":
@@ -42,12 +46,16 @@ func runMemory(args []string) error {
 		return runMemoryList(args[1:])
 	case "backends":
 		return runMemoryBackends(args[1:])
+	case "curation":
+		return runMemoryCuration(args[1:])
+	case "enrich":
+		return runMemoryEnrichment(args[1:])
 	case "sync":
 		return runMemorySync(args[1:])
 	case "help", "--help", "-h":
 		return runMemoryHelp()
 	default:
-		return fmt.Errorf("unknown memory sub-command %q (search|import-openclaw|stats|compact|health|repair|eval|list|backends|sync)", args[0])
+		return fmt.Errorf("unknown memory sub-command %q (search|graph|history|link|entity|import-openclaw|stats|compact|health|repair|eval|list|backends|curation|enrich|sync)", args[0])
 	}
 }
 
@@ -56,6 +64,12 @@ func runMemoryHelp() error {
 
 Commands:
   search           Search memories (--q <query> [--limit N])
+  graph            Read the memory graph [--root kind:ID] [--depth N]
+  history          Read version history (--root record:ID or lineage:ID)
+  link put         Create (--source-id ID --target-id ID --type TYPE) or revise (--id ID --expected-revision REV)
+  link remove      Remove a link (--id ID --expected-revision REV)
+  entity resolve   Resolve an entity (--operation merge|split|undo; see --help)
+                   Graph commands output JSON; use --remote for the daemon gateway
   import-openclaw  Import memories from OpenClaw SQLite database
   stats            Show memory backend statistics
   compact          Compact typed memory records (dedupe, expire stale, repair supersession)
@@ -64,7 +78,14 @@ Commands:
   eval             Run synthetic memory eval suite
   list             List recent memories
   backends         List available memory backends
-  sync             Inspect/reset durable memory sync outbox
+  curation import  Offline import of legacy contradiction reviews
+  enrich retry     Retry an invalid enrichment (--version-id ID)
+  sync status      Report graph replication status from the daemon
+  sync retry       Retry transient graph replication failures (--relay optional)
+  sync connect     Connect to a memory signer (--bunker optional)
+  sync disconnect  Leave replication; retain local memory
+  sync pair        Offer a local key copy (or --accept an invitation)
+  sync devices     List the key copies this daemon has offered
 
 Examples:
   metiq memory search --q "project configuration"
@@ -76,7 +97,9 @@ Examples:
   metiq memory health --fix-safe --json
   metiq memory repair --supersession
   metiq memory eval --json
-  metiq memory sync --force-republish`)
+	metiq memory eval --graph --json           # Offline graph fixtures and backend p95
+  metiq memory sync status
+  metiq memory sync retry`)
 	return nil
 }
 
@@ -524,7 +547,11 @@ func runMemoryHealth(args []string) error {
 		backendPath = defaultMemorySQLitePath()
 	}
 	backendPath = expandPath(backendPath)
-	store, err := memory.OpenSQLiteBackend(backendPath)
+	openStore := memory.OpenSQLiteBackendReadOnly
+	if fixSafe || fixAll {
+		openStore = memory.OpenSQLiteBackend
+	}
+	store, err := openStore(backendPath)
 	if err != nil {
 		return fmt.Errorf("open sqlite backend: %w", err)
 	}
@@ -619,6 +646,8 @@ func runMemoryEval(args []string) error {
 	var traceCap int
 	var updateBaseline bool
 	var approveBaselineUpdate bool
+	var graph bool
+	fs.BoolVar(&graph, "graph", false, "run offline graph fixtures and backend latency measurements")
 	fs.StringVar(&backendPath, "path", "", "sqlite memory db path (default: ~/.metiq/memory.sqlite)")
 	fs.BoolVar(&jsonOut, "json", jsonFlagDefault(), "output as JSON")
 	fs.BoolVar(&enableTrace, "trace", false, "capture retrieval traces for this run")
@@ -628,12 +657,18 @@ func runMemoryEval(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if graph {
+		if backendPath != "" || enableTrace {
+			return fmt.Errorf("memory eval --graph uses isolated fixtures and does not accept --path or --trace")
+		}
+		return runGraphMemoryEval(jsonOut, updateBaseline, approveBaselineUpdate)
+	}
 	if backendPath == "" {
 		home, _ := os.UserHomeDir()
 		backendPath = filepath.Join(home, ".metiq", "memory.sqlite")
 	}
 	backendPath = expandPath(backendPath)
-	store, err := memory.OpenSQLiteBackend(backendPath)
+	store, err := memory.OpenSQLiteBackendReadOnly(backendPath)
 	if err != nil {
 		return fmt.Errorf("open sqlite backend: %w", err)
 	}
@@ -787,6 +822,15 @@ func runMemoryBackends(args []string) error {
 // ─── memory sync ──────────────────────────────────────────────────────────────
 
 func runMemorySync(args []string) error {
+	if len(args) != 0 {
+		switch args[0] {
+		case "status", "retry":
+			return runMemoryGraphSync(args[0], args[1:])
+		case "connect", "disconnect", "pair", "devices":
+			return runMemorySyncPairing(args[0], args[1:])
+		}
+	}
+	// Keep the explicitly requested legacy outbox command separate from graph sync.
 	fs := flag.NewFlagSet("memory sync", flag.ContinueOnError)
 	var backendPath string
 	var forceRepublish bool
@@ -804,7 +848,11 @@ func runMemorySync(args []string) error {
 		backendPath = filepath.Join(home, ".metiq", "memory.sqlite")
 	}
 	backendPath = expandPath(backendPath)
-	store, err := memory.OpenSQLiteBackend(backendPath)
+	openStore := memory.OpenSQLiteBackendReadOnly
+	if forceRepublish {
+		openStore = memory.OpenSQLiteBackend
+	}
+	store, err := openStore(backendPath)
 	if err != nil {
 		return fmt.Errorf("open sqlite backend: %w", err)
 	}
@@ -903,4 +951,60 @@ func formatBytes(bytes int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
+}
+
+func runMemoryGraphSync(action string, args []string) error {
+	fs := flag.NewFlagSet("memory sync "+action, flag.ContinueOnError)
+	endpoint := fs.String("url", "", "gateway WebSocket URL")
+	token := fs.String("token", "", "gateway token")
+	bootstrap := fs.String("bootstrap", "", "bootstrap config path")
+	jsonOut := fs.Bool("json", jsonFlagDefault(), "output JSON")
+	req := methods.MemorySyncRetryRequest{}
+	method, scope := methods.MethodMemorySyncStatus, protocol.MethodScopeOperatorRead
+	if action == "retry" {
+		fs.StringVar(&req.Relay, "relay", "", "retry one configured memory relay")
+		method, scope = methods.MethodMemorySyncRetry, protocol.MethodScopeOperatorAdmin
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected memory sync %s arguments", action)
+	}
+	url, cred, err := resolveGatewayWSURL(*endpoint, *token, *bootstrap)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result, err := gatewayWSCall(ctx, url, cred, method, req, scope)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		fmt.Println(string(result))
+		return nil
+	}
+	if action == "retry" {
+		var out struct {
+			Relays int `json:"relays"`
+		}
+		if err := json.Unmarshal(result, &out); err != nil {
+			return err
+		}
+		fmt.Printf("Requested transient retry for %d memory relay(s).\n", out.Relays)
+		return nil
+	}
+	var s methods.MemorySyncStatus
+	if err := json.Unmarshal(result, &s); err != nil {
+		return err
+	}
+	fmt.Printf("Memory sync enabled=%t holder=%s held=%d staged=%d sealed=%d unpublished=%d incomplete=%t\n", s.Enabled, s.KeyHolder, s.Held, s.Staged, s.Sealed, s.Unpublished, s.Incomplete)
+	if s.Reason != "" {
+		fmt.Println(s.Reason)
+	}
+	for _, r := range s.Relays {
+		fmt.Printf("%s connected=%t authenticated=%t negentropy=%t degraded=%t incomplete=%t %s\n", r.URL, r.Connected, r.Authenticated, r.Negentropy, r.Degraded, r.Incomplete, r.Reason)
+	}
+	return nil
 }

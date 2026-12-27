@@ -23,7 +23,7 @@ must all be present, and server authorization always wins.
 | tasks | board-native-data | board.data.read |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75n1 |  |
 | tasks | board-native-grant | board.widget.grant |  | operator: operator.approvals | online | qualified | v0.1.0-alpha.11.w75n1 |  |
 | tasks | board-read | board.get | board.changed | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75 |  |
-| library | canvas-delete-refresh | canvas.get | canvas.deleted | operator: operator.read | online | planned | **blocked** |  |
+| library | canvas-delete-refresh | canvas.get | canvas.deleted | operator: operator.read | online | unqualified | **blocked** |  |
 | library | canvas-read | canvas.get, canvas.list | canvas.update | operator: operator.read | online | unqualified | **blocked** |  |
 | diagnostics | capability-report | diagnostics.capabilities, events.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | channels-control | channels.join, channels.leave, channels.logout, channels.start, channels.stop |  | operator: operator.admin | online | unqualified | **blocked** | W7.2: current-tree live daemon lifecycle not verified. |
@@ -53,11 +53,21 @@ must all be present, and server authorization always wins.
 | capabilities | mcp-edit | mcp.put, mcp.reconnect, mcp.remove, mcp.test | mcp.lifecycle | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: put, test, reconnect and remove against a loopback streamable HTTP MCP server. |
 | capabilities | mcp-oauth | mcp.auth.cancel, mcp.auth.clear, mcp.auth.refresh, mcp.auth.start, mcp.authStatus |  | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: daemon flow receipt, user cancellation, provider denial and callback completion against a fixture; local-daemon browser flows only. |
 | capabilities | mcp-read | mcp.authStatus, mcp.get, mcp.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w73 | W7.3 live: loopback MCP fixture inventory, details and authorization status. |
-| library | memory-browse | memory.list |  | operator | online | planned | **blocked** |  |
+| library | memory-browse | memory.list |  | operator: operator.read | online | unqualified | **blocked** | Authority-gated. Use features.memoryHistory to discover the recent view on daemons that also advertise memory.list. |
+| library | memory-enrichment-retry | memory.enrichment.retry |  | operator: operator.admin | online | unqualified | **blocked** | Admin retry of an invalid current memory enrichment version; does not enable the provider. |
+| library | memory-entity-resolve | memory.entity.resolve |  | operator: operator.admin | online | unqualified | **blocked** | Admin merge, split and undo of mention assignments. Qualification is gated on MG-C. |
 | library | memory-forget | memory.forget |  | operator: operator.admin | online | unqualified | **blocked** |  |
+| library | memory-graph | memory.graph.get, memory.graph.link.evidence |  | operator: operator.read | online | unqualified | **blocked** | Bounded graph and lineage history. Requires a ready authority; qualification is gated on MG-C. |
+| library | memory-link-put | memory.link.put |  | operator: operator.admin | online | unqualified | **blocked** | Admin assertion creation and compare-and-set revisions. Qualification is gated on MG-C. |
+| library | memory-link-remove | memory.link.remove |  | operator: operator.admin | online | unqualified | **blocked** | Admin terminal link revisions. Qualification is gated on MG-C. |
+| library | memory-live-refresh | events.subscribe, memory.list | memory.changed | operator: operator.read | online | unqualified | **blocked** | Requires advertised authority and private-memory admission. The value-free event invalidates a read; reconnect and reread rather than replaying events. |
 | library | memory-search | memory.get, memory.search, memory.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | library | memory-standing-intents | memory.intents.arm, memory.intents.cancel |  | operator: operator.write | online | unqualified | **blocked** |  |
-| library | memory-write | memory.put |  | operator | online | planned | **blocked** |  |
+| library | memory-sync-pairing | memory.sync.connect.start, memory.sync.disconnect, memory.sync.pair.start, memory.sync.pair.accept, memory.sync.pair.confirm, memory.sync.devices.list | memory.sync.pairing | operator: operator.admin | online | unqualified | **blocked** | Connection-local admin ceremony; requires an initialized memory authority and protected key store. |
+| library | memory-sync-retry | memory.sync.retry |  | operator: operator.admin | online | unqualified | **blocked** | Requires operator.admin. Request transient retry only. Permanent relay rejections are preserved. |
+| library | memory-sync-status | memory.sync.status |  | operator: operator.read | online | unqualified | **blocked** | Counts and per-relay replication health; requires an advertised local worker. |
+| library | memory-write | memory.put |  | operator: operator.admin | online | unqualified | **blocked** | Authority-gated. Daemons with features.memoryHistory return RecordDetail; the W9.5 fields remain unchanged. |
+| library | memory.history | memory.get |  | operator: operator.read | online | unqualified | **blocked** | Requires hello-ok features.memoryHistory in addition to the method grant; ordinary memory.get does not depend on that flag. |
 | settings | model-actions | models.authLogout, models.probe |  | operator: operator.admin, operator.read | online | unqualified | **blocked** |  |
 | settings | model-catalog | models.authStatus, models.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | node-management | node.pair.approve, node.pair.list, node.pair.reject, node.pair.remove, node.rename | node.pair.requested, node.pair.resolved | operator: operator.pairing | online | qualified | v0.1.0-alpha.11 | W7.2: TestLiveGatewayClientConformance with METIQ_CONNECTIONS_PAIRING_LIVE=1 verifies live decisions on seeded pending nodes, rename, removal and rejected reconnect. Removal revokes the node credential; no standalone node token RPC. |

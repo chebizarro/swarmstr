@@ -241,9 +241,10 @@ func MMRRerank[T MMRItem](items []T, cfg MMRConfig) []T {
 			maxSim := maxSimilarityToSelected(candidateTokens, selectedTokens)
 			mmrScore := computeMMRScore(normalizedRelevance, maxSim, lambda)
 
-			// Use original score as tiebreaker (higher is better)
+			// Break exact ties by relevance and then by stable ID.
 			if mmrScore > bestMMRScore ||
-				(mmrScore == bestMMRScore && candidate.MMRScore() > bestItem.MMRScore()) {
+				(mmrScore == bestMMRScore && (candidate.MMRScore() > bestItem.MMRScore() ||
+					(candidate.MMRScore() == bestItem.MMRScore() && id < bestID))) {
 				bestMMRScore = mmrScore
 				bestID = id
 				bestItem = candidate

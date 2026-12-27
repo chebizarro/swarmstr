@@ -1085,15 +1085,14 @@ Control memory visibility across sessions:
 
 ### Memory Backend
 
-Configure memory storage backend in `extra.memory`:
+SQLite (`~/.metiq/memory.sqlite`) is the default authority. Select another backend in `extra.memory` only if needed. The built-in non-SQLite choices use `graph_path` as their typed authority; lexical and vector stores are projections.
 
 ```json
 {
   "extra": {
     "memory": {
       "backend": "json-fts",
-      "path": "~/.metiq/memory-index.json",
-      "max_entries": 10000
+      "graph_path": "/absolute/path/memory-graph.json"
     }
   }
 }
@@ -1108,11 +1107,71 @@ For Qdrant vector search:
       "backend": "qdrant",
       "url": "http://localhost:6333",
       "collection": "metiq-memory",
-      "embedding_model": "text-embedding-3-small"
+      "ollama_url": "http://localhost:11434"
     }
   }
 }
 ```
+
+### Memory graph settings
+
+These keys are under `extra.memory`. Configure them before starting the daemon; the pairing methods can also install or remove a memory-only key holder and restart or stop replication.
+
+| Key | Default | Behavior and opt-out |
+|---|---|---|
+| `graph_path` | `~/.metiq/memory-graph.json` | Portable authority file on non-SQLite installs. Omit to use the default path; this is not a graph on/off switch. |
+| `durable_resident` | Sole resident, if known | Select a configured resident for startup binding of owner-scoped durable roots. An ambiguous or unresolved binding refuses those imports. |
+| `graph_model_enabled` | `true` | Model enrichment requires a supported completion provider and a graph authority. Set `false` to disable this worker (not the legacy turn extractor or deterministic curation). |
+| `graph_model_calls_per_hour` | `24` | Per-daemon rolling limit, integer 1–120. Use `graph_model_enabled: false`, not zero, to turn enrichment off. |
+| `graph_prompt_recall` | `true` | Set `false` to omit the automatic graph lane. Explicit graph recall remains available where supported. |
+| `curation.enabled` | `true` | Set `false` to stop the daemon from queueing or running deterministic contradiction curation. Restart the daemon to apply a change. |
+| `teams` | Absent (deny all team membership) | Array of `{team_id, agents, operators}`. Use configured agent IDs and operator public keys. Omit or pass `[]` to deny team access; this does not enable cross-owner replication. |
+| `graph_sync.enabled` | `false` | Opt-in replication. Set `false` to disable it without erasing local memory. Pairing can turn it on. |
+| `graph_sync.relays` | Daemon's configured write relays, or saved memory relays for a named holder of a different agent key | Explicit replication override. Use `wss://` (plain `ws://` is loopback-only). `[]` disables replication without fallback. |
+| `graph_sync.key_holder` | Absent (daemon's own signer) | Optional secret-store name, not a key or URI. Connection or key-copy import installs a named holder. Use `memory.sync.disconnect` to remove the memory-only credential on this device; the default daemon signer is left alone. |
+| `graph_sync.pairing_relays` | Absent (fallback to replication relays) | Optional one to three distinct `wss://` ceremony relays. Omit to use fallback; an empty list is invalid. This does not choose replication relays. |
+
+Deterministic contradiction curation starts automatically on a supported graph authority and uses no model. To turn it off, set `"curation": {"enabled": false}` under `extra.memory`. Existing proposals are unchanged and pending jobs are preserved. When re-enabled, the daemon resumes pending jobs; it does not backfill new jobs for changes made while disabled. `doctor.memory.status` reports `graph.curation.disabled: true`. The switch is independent of model enrichment and prompt recall.
+
+### Memory graph sync over a bunker signer
+
+For a generated device invitation, `extra.memory.graph_sync.pairing_relays`
+optionally names one to three distinct `wss://` relay URLs. An explicit request
+relay list overrides this setting; otherwise Metiq takes up to three memory
+replication relays. If none are configured for fallback, the daemon returns
+`invalid_params` on `relays`. A pasted bunker or pairing URI uses its own relay list.
+NIP-AB uses these endpoints only for the ceremony. NIP-46 keeps its negotiated
+RPC endpoints in the protected named key holder, independent of replication.
+Do not put credentials or passphrases in these URLs or in the configuration.
+
+Enable `extra.memory.graph_sync.enabled` and set `extra.memory.graph_sync.relays`
+if the default write routes are not suitable. A connection for another
+agent can discover that agent's NIP-65 write relays and save them with the
+named holder; ceremony relays are not used for that discovery. Sync
+uses the daemon's existing signer by default, including a bootstrap
+`signer_url` of the form `bunker://…`. The remote signer must authorize
+NIP-44 encrypt/decrypt, signing memory heads, log events, deletions and
+relay AUTH, and `nip44_derive:agent-memory/v1/d-tag` to publish memory.
+Metiq does not host a signer or receive the agent's secret key or its
+memory conversation key in this mode.
+
+If derivation is unsupported, the replica retains heads as unverified and
+does not publish. If the signer stops answering, incoming events remain
+sealed and local writes still commit; sync status reports the last signer
+reply, the next resend, and waiting work. Memory signer work retains one
+outstanding request. New signer work, `memory.sync.retry`, or a signer-relay
+reconnect (after the response subscription reaches EOSE) can wake it. Without
+those signals, resend uses jittered exponential backoff from a 30-second base
+up to 15 minutes. The timer resends the request; it does not mark work complete.
+A correlated authenticated reply lets processing continue.
+
+The serialized head or log body must fit in **40 KiB before encryption**
+and in **65,535 bytes after wrapping as a NIP-46 request or reply**, including
+JSON escaping. This leaves room for NIP-44 padding, base64 and event
+metadata. Large records stay local and appear in sync health. There is
+no batching: initial sync needs a decrypt request for each new event and
+an address derivation for each previously unchecked head address. Its
+duration depends on the signer's per-call latency and the event count.
 
 ---
 

@@ -27,6 +27,9 @@ const (
 	MethodNIP04Decrypt = "nip04_decrypt"
 	MethodNIP44Encrypt = "nip44_encrypt"
 	MethodNIP44Decrypt = "nip44_decrypt"
+	MethodNIP44Derive  = "nip44_derive"
+	MemoryDeriveLabel  = "agent-memory/v1/d-tag"
+	MaxRequestBytes    = 65535
 	MethodSwitchRelays = "switch_relays"
 	MethodLogout       = "logout"
 )
@@ -172,8 +175,9 @@ func normalizeRelayURLs(in []string) ([]string, error) {
 
 // PermissionSet contains method-wide grants and optional sign_event kind grants.
 type PermissionSet struct {
-	methods   map[string]struct{}
-	signKinds map[nostr.Kind]struct{}
+	methods      map[string]struct{}
+	signKinds    map[nostr.Kind]struct{}
+	memoryDerive bool
 }
 
 func ParsePermissions(raw string) (PermissionSet, error) {
@@ -187,6 +191,13 @@ func ParsePermissions(raw string) (PermissionSet, error) {
 		method := parts[0]
 		if !knownMethod(method) || method == MethodConnect || method == MethodLogout {
 			return PermissionSet{}, fmt.Errorf("invalid NIP-46 permission %q", item)
+		}
+		if method == MethodNIP44Derive {
+			if item != MethodNIP44Derive+":"+MemoryDeriveLabel {
+				return PermissionSet{}, fmt.Errorf("invalid NIP-46 derive permission %q", item)
+			}
+			p.memoryDerive = true
+			continue
 		}
 		if len(parts) == 1 {
 			p.methods[method] = struct{}{}
@@ -226,16 +237,21 @@ func (p PermissionSet) String() string {
 	for kind := range p.signKinds {
 		items = append(items, MethodSignEvent+":"+strconv.Itoa(int(kind)))
 	}
+	if p.memoryDerive {
+		items = append(items, MethodNIP44Derive+":"+MemoryDeriveLabel)
+	}
 	sort.Strings(items)
 	return strings.Join(items, ",")
 }
 
-func (p PermissionSet) Empty() bool { return len(p.methods) == 0 && len(p.signKinds) == 0 }
+func (p PermissionSet) Empty() bool {
+	return len(p.methods) == 0 && len(p.signKinds) == 0 && !p.memoryDerive
+}
 
 func knownMethod(method string) bool {
 	switch method {
 	case MethodConnect, MethodSignEvent, MethodPing, MethodGetPublicKey, MethodNIP04Encrypt,
-		MethodNIP04Decrypt, MethodNIP44Encrypt, MethodNIP44Decrypt, MethodSwitchRelays, MethodLogout:
+		MethodNIP04Decrypt, MethodNIP44Encrypt, MethodNIP44Decrypt, MethodNIP44Derive, MethodSwitchRelays, MethodLogout:
 		return true
 	default:
 		return false

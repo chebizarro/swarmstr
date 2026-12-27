@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +18,7 @@ func TestRunMemoryEvalJSON(t *testing.T) {
 		t.Fatalf("OpenSQLiteBackend: %v", err)
 	}
 	defer b.Close()
-	_ = b.WriteMemoryRecord(context.Background(), memory.MemoryRecord{ID: "eval-1", Type: memory.MemoryRecordTypeDecision, Scope: memory.MemoryRecordScopeProject, Subject: "deployment", Text: "Canary before rollout"})
+	writeCLIMemoryFixture(t, b, memory.MemoryRecord{ID: "eval-1", Type: memory.MemoryRecordTypeDecision, Scope: memory.MemoryRecordScopeProject, Subject: "deployment", Text: "Canary before rollout"})
 	out, err := captureStdout(t, func() error { return runMemoryEval([]string{"--json", "--path", dbPath}) })
 	if err != nil {
 		t.Fatalf("runMemoryEval: %v", err)

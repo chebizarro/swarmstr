@@ -66,6 +66,7 @@ import (
 	"metiq/internal/nostr/dvm"
 	"metiq/internal/nostr/nip38"
 	"metiq/internal/nostr/nip51"
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/refresolve"
 	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/nostr/secure"
@@ -442,6 +443,12 @@ func prepopulateACPPeersFromConfig(reg *acppkg.PeerRegistry, cfg state.ConfigDoc
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "workspace-rebind" {
+		if err := rebindMemoryWorkspace(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Printf("metiqd %s (%s)\n", version, commit)
 		return
@@ -561,6 +568,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	if err != nil {
 		fatalf("resolve daemon home: %v", err)
 	}
+	memoryWorkspaceIDs := memory.NewWorkspaceIdentities(daemonservice.StateDir(homeDir))
 	if handoff != nil {
 		if err := useDesktopFileOwner(); err != nil {
 			fatalf("desktop setup file owner: %v", err)
@@ -669,6 +677,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	}
 	if kErr != nil {
 		fatalf("resolve signer: %v", kErr)
+	}
+	if closeSigner, ok := kr.(interface{ Close() }); ok {
+		defer closeSigner.Close()
 	}
 	controlKeyer = kr
 	// Derive pubkey from the signer for identity tools and runtime wiring.
@@ -838,13 +849,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	if err != nil {
 		fatalf("open memory index: %v", err)
 	}
-	defer func() {
-		if err := baseMemoryIndex.Save(); err != nil {
-			log.Printf("memory index save on shutdown failed: %v", err)
-		}
-	}()
 	transcriptRepo.BindMemoryErasure(baseMemoryIndex.IsSessionForgotten, baseMemoryIndex.WithSessionSourceWrite)
-	sessionMemoryRuntime.memoryIndex = baseMemoryIndex
 	controlMemoryProjection = store
 	var memoryIndex memory.Store = baseMemoryIndex
 	var sqliteMemoryBackend *memory.SQLiteBackend
@@ -964,8 +969,15 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	}, toolbuiltin.MemoryDeleteDef)
 
 	// memory_pin / memory_pinned: long-term agent knowledge surfaced in every system prompt.
-	tools.RegisterWithDef("memory_pin", toolbuiltin.MemoryPinTool(memoryIndex), toolbuiltin.MemoryPinDef)
-	tools.RegisterWithDef("memory_pinned", toolbuiltin.MemoryPinnedTool(memoryIndex), toolbuiltin.MemoryPinnedDef)
+	tools.RegisterWithDef("memory_pin", func(ctx context.Context, args map[string]any) (string, error) {
+		return toolbuiltin.MemoryPinTool(memoryIndex)(ctx, args)
+	}, toolbuiltin.MemoryPinDef)
+	tools.RegisterWithDef("memory_pinned", func(ctx context.Context, args map[string]any) (string, error) {
+		if memory.MemorySearchOnly(memoryIndex) {
+			return "", &memory.GraphUnavailableError{Operation: "memory_pinned"}
+		}
+		return toolbuiltin.MemoryPinnedTool(memoryIndex)(ctx, args)
+	}, toolbuiltin.MemoryPinnedDef)
 
 	// read_pdf: extract text from a local PDF file via pdftotext.
 	// Allowed roots come from extra.tools.pdf.allowed_roots and default to
@@ -1530,8 +1542,13 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	}()
 
 	// Resolve memory backend from live config (Extra["memory"]["backend"]).
-	// SQLite is the preferred local retrieval/index layer; the JSON inverted
-	// index remains as a compatibility fallback inside HybridIndex.
+	userProfileLedger, err := userprofilespkg.NewManagerAt(filepath.Join(filepath.Dir(configFilePath), "user-profile-ledger.json"))
+	if err != nil {
+		fatalf("load user profile ledger: %v", err)
+	}
+	controlUserProfiles = userProfileLedger
+
+	// Open exactly one authority; the lexical index is not a write fallback.
 	{
 		memoryBackendName := "sqlite"
 		if mExtra, ok := configState.Get().Extra["memory"].(map[string]any); ok {
@@ -1553,8 +1570,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				memoryBackendPath = qdrantURL + "|" + ollamaURL + "|" + collection
 			}
 		}
-		var be memory.Backend
-		var beErr error
+		var sqliteOpts memory.SQLiteRecoveryOptions
 		if strings.EqualFold(memoryBackendName, "sqlite") {
 			backupEnabled := true
 			if v, ok := memoryExtra["backup_enabled"].(bool); ok {
@@ -1598,43 +1614,57 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 				}
 			}
-			sqliteOpts := memory.SQLiteRecoveryOptions{
-				BackupEnabled:         backupEnabled,
-				BackupEnabledSet:      true,
-				BackupRetentionWeeks:  backupRetentionWeeks,
-				RebuildDurableRoots:   rebuildRoots,
-				RebuildSessionSources: sessionSources,
-				Logf:                  log.Printf,
+			sqliteOpts = memory.SQLiteRecoveryOptions{
+				BackupEnabled:          backupEnabled,
+				BackupEnabledSet:       true,
+				BackupRetentionWeeks:   backupRetentionWeeks,
+				RebuildDurableRoots:    rebuildRoots,
+				RebuildSessionSources:  sessionSources,
+				LegacyWriteBindingsSet: true,
+				Logf:                   log.Printf,
 			}
-			sqliteMemoryBackend, beErr = memory.OpenSQLiteBackendWithRecoveryOptions(memoryBackendPath, sqliteOpts)
-			if sqliteMemoryBackend != nil {
-				setRecoveryStatusField("sqlite", sqliteMemoryBackend.RecoveryReport())
+		}
+		curationEnabled, curationErr := graphCurationConfig(memoryExtra)
+		if curationErr != nil {
+			log.Printf("memory graph curation disabled: %v", curationErr)
+		}
+		sqliteOpts.CurationDisabled = !curationEnabled
+		sqliteOpts.LegacyWriteBindings = legacyMemoryBindings(configState.Get(), sessionStore, memoryWorkspaceIDs, userProfileLedger)
+		durableResident, _ := memoryExtra["durable_resident"].(string)
+		sqliteOpts.DurableRootBindings = daemonDurableMemoryRoots(sqliteOpts.LegacyWriteBindings, durableResident, userProfileLedger)
+		graphPath, _ := memoryExtra["graph_path"].(string)
+		selected, be, beErr := memory.OpenAuthorityStore(ctx, baseMemoryIndex, memoryBackendName, memoryBackendPath, strings.TrimSpace(graphPath), sqliteOpts)
+		memoryIndex = selected
+		sessionMemoryRuntime.memoryIndex = selected
+		sqliteMemoryBackend, _ = be.(*memory.SQLiteBackend)
+		if sqliteMemoryBackend != nil {
+			setRecoveryStatusField("sqlite", sqliteMemoryBackend.RecoveryReport())
+		}
+		defer func() {
+			if err := selected.ClosePortableAuthority(); err != nil {
+				log.Printf("memory authority shutdown: %v", err)
 			}
-			be = sqliteMemoryBackend
-		} else {
-			be, beErr = memory.OpenBackend(memoryBackendName, memoryBackendPath)
+		}()
+		if be != nil && (sqliteMemoryBackend == nil || beErr != nil) {
+			defer func() {
+				if err := be.Close(); err != nil {
+					log.Printf("memory backend shutdown: %v", err)
+				}
+			}()
 		}
 		if beErr != nil {
-			if memory.HasSessionTombstones(baseMemoryIndex) && !strings.EqualFold(memoryBackendName, "json-fts") {
-				fatalf("restore memory tombstones: configured backend unavailable: %v", beErr)
-			}
-			// Read fallback does not authorize a receipt that omits the configured backend.
+			sqliteMemoryBackend = nil
 			controlMemoryProjection = nil
-			log.Printf("memory backend %q not available (%v); using json-fts", memoryBackendName, beErr)
+			log.Printf("memory authority for %q unavailable: %v", memoryBackendName, beErr)
 		} else {
 			log.Printf("memory backend: %s path=%q", memoryBackendName, memoryBackendPath)
-			memoryIndex = memory.NewHybridIndex(baseMemoryIndex, be)
-			if err := memory.RestoreSessionTombstones(memoryIndex); err != nil {
-				fatalf("restore memory tombstones: %v", err)
-			}
-			if migrator, ok := be.(interface{ MigrateFromJSONIndex(string) error }); ok {
+
+			if sqliteMemoryBackend != nil {
 				if jsonPath, pathErr := memory.DefaultIndexPath(); pathErr == nil {
-					if migErr := migrator.MigrateFromJSONIndex(jsonPath); migErr != nil {
+					if migErr := sqliteMemoryBackend.MigrateFromJSONIndexContext(memory.WithLegacyWriteBindings(ctx, sqliteOpts.LegacyWriteBindings), jsonPath); migErr != nil {
 						log.Printf("memory sqlite migration warning: %v", migErr)
 					}
 				}
-			}
-			if sqliteMemoryBackend != nil {
 				// Publish dream-diary outbox payloads encrypted to the node's own
 				// key (NIP-44 self), mirroring the encrypted memory outbox pattern
 				// (swarmstr-qc53.1).
@@ -1651,8 +1681,27 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					}
 				}()
 			}
+			selected.UseBoundDurableMemory()
+			for _, root := range sqliteOpts.DurableRootBindings {
+				report, err := memory.IngestDurableGraph(ctx, selected, root)
+				log.Printf("memory: durable root import path=%q report=%+v err=%v", root.RootDir, report, err)
+			}
+			stopProjections := selected.StartProjectionWorker(ctx)
+			defer stopProjections()
+			stopMarkdown := selected.StartDurableGraphWorker(ctx, sqliteOpts.DurableRootBindings)
+			defer stopMarkdown()
 		}
 	}
+	defer func() {
+		if !memory.MemorySearchOnly(memoryIndex) {
+			if err := memoryIndex.Save(); err != nil {
+				log.Printf("memory index save on shutdown: %v", err)
+			}
+		}
+	}()
+
+	registerMemoryGraphTools(tools, memoryIndex)
+
 	var contextEngineName string
 	// Initialise pluggable context engine from config (Extra["context_engine"]).
 	// The engine ingests and assembles conversation history for every agent session.
@@ -2037,11 +2086,6 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		fatalf("load plugin approval ledger: %v", err)
 	}
 	controlPluginApprovals = pluginApprovalLedger
-	userProfileLedger, err := userprofilespkg.NewManagerAt(filepath.Join(filepath.Dir(configFilePath), "user-profile-ledger.json"))
-	if err != nil {
-		fatalf("load user profile ledger: %v", err)
-	}
-	controlUserProfiles = userProfileLedger
 	// Cooperative daemon suspend coordinator (swarmstr-ngrd). Durable suspension
 	// ledger under the managed dir; a suspension persisted by a prior process
 	// recovers gated (workers paused) until an explicit gateway.suspend.resume.
@@ -2536,7 +2580,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if taskCtx := buildTaskStateContextBlock(sessionStore, sessionID); taskCtx != "" {
 			turnContext = joinPromptSections(turnContext, taskCtx)
 		}
-		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), sessionRouter.Get(sessionID)))
+		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), sessionRouter.Get(sessionID)), turnCtx)
 		var turnHistory []agent.ConversationMessage
 		if controlContextEngine != nil {
 			if assembled, asmErr := controlContextEngine.Assemble(turnCtx, sessionID, maxContextTokensForAgent(configState.Get(), sessionRouter.Get(sessionID))); asmErr == nil {
@@ -3527,6 +3571,9 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	if agent.IsPlaceholderRuntime(agentRegistry.Get("main")) {
 		log.Printf("⚠️  %v — chats will fail until one is configured", agent.ErrNoProviderConfigured)
 	}
+
+	defer memory.StartGraphCuration(ctx, memoryIndex)()
+	defer startMemoryGraphEnrichment(ctx, memoryIndex, configState.Get(), agentRegistry.Get("main"))()
 
 	// Pre-seed session→agent assignments from persisted session meta.
 	// Any session with meta["agent_id"] set is re-routed to that agent.
@@ -4992,7 +5039,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}), scopeCtx)
 		if len(userMemoryDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				persistCtx, cancel := context.WithTimeout(context.Background(), cfgTimeouts.MemoryPersist(configState.Get().Timeouts))
+				persistCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), cfgTimeouts.MemoryPersist(configState.Get().Timeouts))
 				defer cancel()
 				persistMemories(persistCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(userMemoryDocs)
@@ -5015,7 +5062,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if taskCtx := buildTaskStateContextBlock(sessionStore, sessionID); taskCtx != "" {
 			turnContext = joinPromptSections(turnContext, taskCtx)
 		}
-		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID))
+		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID), turnCtx)
 		// Inject Nostr message metadata block (if available).
 		if meta.renderedBlock != "" {
 			turnContext = joinPromptSections(turnContext, meta.renderedBlock)
@@ -5223,7 +5270,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				// Distill structured episodic memory from the partial turn.
 				if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, partial.ToolTraces, partial.HistoryDelta, true), scopeCtx); len(turnStateDocs) > 0 {
 					go func(docs []state.MemoryDoc) {
-						pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+						pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 						defer cancel()
 						persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 					}(turnStateDocs)
@@ -5355,7 +5402,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		// Distill structured episodic memory from the completed turn.
 		if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, turnResult.ToolTraces, turnResult.HistoryDelta, false), scopeCtx); len(turnStateDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 				defer cancel()
 				persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(turnStateDocs)
@@ -5476,7 +5523,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		}), scopeCtx)
 		if len(assistantMemoryDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				persistCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				persistCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 				defer cancel()
 				persistMemories(persistCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(assistantMemoryDocs)
@@ -5949,6 +5996,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		Relay: refresolve.NewRelayResolver(controlHub, nil),
 	}
 	controlServices = &daemonServices{
+		graphPromptRecallDisabled: !graphPromptRecallEnabled(configState.Get()),
 		relay: relayPolicyServices{
 			nip17Bus:            controlNIP17Bus,
 			nip04Bus:            controlNIP04Bus,
@@ -6020,6 +6068,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		docsRepo:         docsRepo,
 		transcriptRepo:   transcriptRepo,
 		chatReceipts:     chatReceipts,
+		memoryWorkspaces: memoryWorkspaceIDs,
 		nostrRefResolver: nostrRefResolver,
 		tasks: taskRuntimeServices{
 			store:         taskStore,
@@ -6658,7 +6707,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			turnContext = joinPromptSections(turnContext, taskCtx)
 		}
 		turnContext = joinPromptSections(buildExternalChannelMetadataContext(configState.Get(), chID, senderID, sessionID), turnContext)
-		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID))
+		staticSystemPrompt := assembleMemorySystemPrompt(memoryIndex, scopeCtx, workspaceDirForAgent(configState.Get(), activeAgentID), turnCtx)
 		var chTurnHistory []agent.ConversationMessage
 		if controlServices.session.contextEngine != nil {
 			if assembled, asmErr := controlServices.session.contextEngine.Assemble(turnCtx, sessionID, maxContextTokensForAgent(configState.Get(), activeAgentID)); asmErr == nil {
@@ -6803,7 +6852,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				// Distill structured episodic memory from the partial channel turn.
 				if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, partial.ToolTraces, partial.HistoryDelta, true), scopeCtx); len(turnStateDocs) > 0 {
 					go func(docs []state.MemoryDoc) {
-						pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+						pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 						defer cancel()
 						persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 					}(turnStateDocs)
@@ -6837,7 +6886,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		// Distill structured episodic memory from the completed channel turn.
 		if turnStateDocs := scopedMemoryDocs(distillTurnState(sessionID, eventID, turnResult.ToolTraces, turnResult.HistoryDelta, false), scopeCtx); len(turnStateDocs) > 0 {
 			go func(docs []state.MemoryDoc) {
-				pCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				pCtx, cancel := context.WithTimeout(context.WithoutCancel(turnCtx), 30*time.Second)
 				defer cancel()
 				persistMemories(pCtx, docsRepo, memoryRepo, memoryIndex, memoryTracker, docs)
 			}(turnStateDocs)
@@ -7306,10 +7355,42 @@ func runMetiqDaemon(parent context.Context, args []string) {
 	controlServices.relay.controlBus = controlBus
 	defer controlBus.Close()
 
+	var memorySyncOwner nostr.PubKey
+	if residents := userProfileLedger.List(); len(residents) == 1 {
+		memorySyncOwner, _ = nostrhex.PubKey(residents[0].ID)
+	}
+	memoryPairVault, _ := secretsStore.OpenProtectedJSONNamespace(memoryPairingNamespace)
+	memoryPairing := &memoryPairing{
+		vault: memoryPairVault,
+		commit: func(op context.Context, build func(state.ConfigDoc) (state.ConfigDoc, error)) error {
+			_, err := commitRuntimeConfigMutation(op, docsRepo, configState, configMutationCommitRequest{BuildNext: build, SkipIfUnchanged: true, DeferRestart: true})
+			return err
+		},
+	}
+	memorySync := startDaemonMemorySync(ctx, memoryIndex, cfg, kr, pk, memorySyncOwner, configState, memoryWorkspaceIDs, memoryPairing)
+	defer memorySync.close()
+	memorySync.mu.RLock()
+	memorySyncAdvertised := memorySync.worker != nil
+	memorySync.mu.RUnlock()
+
 	var wsRuntime *gatewayws.Runtime
 	wsPath := strings.TrimSpace(gatewayWSPath)
 	if gatewayWSAddr != "" {
-		wsMethods := gatewayWSMethods(configState.Get())
+		wsMethods := memoryEditorGatewayMethods(gatewayWSMethods(configState.Get()), memoryIndex)
+		if memorySyncAdvertised {
+			wsMethods = methods.WithMemorySyncMethods(wsMethods)
+		}
+		pairingAdvertised := memoryPairing.ready()
+		if pairingAdvertised {
+			wsMethods = methods.WithMemoryPairingMethods(wsMethods)
+		}
+		memoryHistory := memory.MemoryEditorAuthority(memoryIndex) != nil
+		_, memoryReady := memory.MemoryAuthorityReadiness(memoryIndex)
+		memoryEvents := newControlRPCHandler(controlRPCDeps{
+			memoryIndex: memoryIndex, configState: configState, sessionStore: sessionStore,
+			sessionCoordinator: sessionCoordinator, userProfiles: userProfileLedger, services: controlServices,
+		})
+		memoryRecent := newMemoryRecentCache(time.Now)
 		if meetingArchive != nil {
 			wsMethods = methods.WithMeetingTranscriptMethods(wsMethods)
 		}
@@ -7317,14 +7398,25 @@ func runMetiqDaemon(parent context.Context, args []string) {
 		if wsPath == "" {
 			wsPath = "/ws"
 		}
+		var memoryFeed *memoryChangeFeed
+		if memoryReady {
+			memoryFeed = &memoryChangeFeed{wake: make(chan struct{}, 1)}
+			defer memoryEvents.bindMemoryChangeFeed(memoryFeed)()
+		}
+
 		wsRuntime, err = gatewayws.Start(ctx, gatewayws.RuntimeOptions{
-			Addr:              gatewayWSAddr,
-			Path:              wsPath,
-			Token:             gatewayWSToken,
-			Methods:           wsMethods,
-			Events:            gatewayws.AllPushEvents,
+			Addr:               gatewayWSAddr,
+			Path:               wsPath,
+			Token:              gatewayWSToken,
+			Methods:            wsMethods,
+			Events:             gatewayws.PushEvents(memoryReady, pairingAdvertised),
+			MemorySubscription: memoryEvents.admitMemorySubscription,
+			MemoryView: func(p gatewayws.ControlPrincipal) (memory.GraphChangeFingerprint, error) {
+				return memoryEvents.memorySubscriptionView(ctx, p)
+			},
 			MethodDescriptors: wsDescriptors,
 			ChatHistoryDelta:  true,
+			MemoryHistory:     memoryHistory,
 			InternalMethodDescriptors: []gatewayprotocol.MethodDescriptor{
 				methods.MethodDescriptor(methods.MethodNodeRunnerInventoryUpdate),
 			},
@@ -7368,6 +7460,10 @@ func runMetiqDaemon(parent context.Context, args []string) {
 					in := gatewayControlRPCInbound(principal, gatewayprotocol.RequestFrame{Method: methods.MethodChannelsStatus})
 					return evaluateControlRPCAdmission(in, methods.MethodChannelsStatus, configState.Get()).Allowed
 				}
+				if event == gatewayws.EventCanvasDeleted {
+					in := gatewayControlRPCInbound(principal, gatewayprotocol.RequestFrame{Method: methods.MethodCanvasGet})
+					return evaluateControlRPCAdmission(in, methods.MethodCanvasGet, configState.Get()).Allowed
+				}
 				if sessionCoordinator == nil {
 					return true
 				}
@@ -7381,13 +7477,17 @@ func runMetiqDaemon(parent context.Context, args []string) {
 				boardpkg.HTTPPathPrefix: boardpkg.NewFrameHandler(controlBoardStore),
 				editoracp.OperatorPath:  editorACPHandler(ctx, gatewayWSToken, configState, docsRepo, controlToolRegistry, memoryIndex),
 			},
-			HandleRequest: nativeNodeGateway(nodeInvocations, configState, meetingTranscriptGateway(meetingArchive, gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
+			HandleRequest: nativeNodeGateway(nodeInvocations, configState, memorySyncGateway(memorySync, memorySyncAdvertised, meetingTranscriptGateway(meetingArchive, gatewayWSControlHandler(func(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
+				ctx = context.WithValue(ctx, memoryRecentCacheKey{}, memoryRecent)
 				return handleControlRPCRequest(ctx, in, bus, controlBus, chatCancels, usageState, logBuffer, channelState, docsRepo, transcriptRepo, memoryIndex, configState, tools, pluginMgr, startedAt)
-			}))),
+			})))),
 		})
 		if err != nil {
 			failureCode = "gateway_unavailable"
 			fatalf("start gateway ws runtime: %v", err)
+		}
+		if memoryReady {
+			defer memoryEvents.startMemoryChangeConsumer(ctx, wsRuntime, memoryFeed)()
 		}
 		configState.setOperatorPolicyChangeHook(wsRuntime.RecheckOperatorRoles)
 		log.Printf("gateway websocket listening on %s", wsRuntime.Addr())

@@ -640,11 +640,13 @@ type NostrChannelsConfig map[string]NostrChannelConfig
 // AgentConfig holds per-agent configuration stored in the ConfigDoc.
 // This is distinct from AgentDoc (runtime state); AgentConfig is config-plane only.
 type AgentConfig struct {
-	ID           string `json:"id"`
-	Name         string `json:"name,omitempty"`
-	Model        string `json:"model,omitempty"`
-	WorkspaceDir string `json:"workspace_dir,omitempty"`
-	ToolProfile  string `json:"tool_profile,omitempty"` // minimal|coding|messaging|full
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+	// MemoryProfile is explicitly shareable text for the encrypted memory core.
+	MemoryProfile string `json:"memory_profile,omitempty"`
+	Model         string `json:"model,omitempty"`
+	WorkspaceDir  string `json:"workspace_dir,omitempty"`
+	ToolProfile   string `json:"tool_profile,omitempty"` // minimal|coding|messaging|full
 	// Provider names the providers[] entry to use for this agent (e.g. "anthropic", "ollama").
 	// When set, credentials from ProvidersConfig[Provider] override the default env-based provider.
 	Provider string `json:"provider,omitempty"`

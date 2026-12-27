@@ -338,7 +338,7 @@ func TestDesktopPhase9HandlerCapture(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := ws.ContextWithConnectionID(context.Background(), "phase9-fixture")
-	ctx = ws.ContextWithControlPrincipal(ctx, ws.ControlPrincipal{Authenticated: true, Role: "operator", Subject: "phase9-fixture", PubKey: pub, Scopes: []string{protocol.MethodScopeOperatorAdmin}})
+	ctx = ws.ContextWithControlPrincipal(ctx, ws.ControlPrincipal{Authenticated: true, Role: "operator", Subject: "phase9-fixture", PubKey: pub, Scopes: []string{protocol.MethodScopeOperatorAdmin, protocol.MethodScopeOperatorRead}})
 	cfg := state.ConfigDoc{}
 	type dispatch func(context.Context, rt.ControlRPCInbound, string, state.ConfigDoc) (rt.ControlRPCResult, bool, error)
 	record := func(handler dispatch, method, params string) {

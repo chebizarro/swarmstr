@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:metiq:gateway:v4",
   "title": "Metiq gateway v4 native client wire contract",
+  "$comment": "MG-C memory graph and sync wire baseline: traces/memory-graph.jsonl. Keep released request, reply, and event shapes compatible; validate the baseline in TestFrozenMemoryGraphTraceSchema.",
   "oneOf": [
     {
       "$ref": "#/$defs/Request"
@@ -14,6 +15,475 @@
     }
   ],
   "$defs": {
+    "MemoryGetReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "providerId": {"type": "string", "pattern": "\\S"},
+        "id": {"type": "string", "pattern": "\\S"},
+        "revision": {"type": "string", "pattern": "\\S"},
+        "fragment": {"type": "string", "pattern": "\\S"}
+      },
+      "required": ["providerId", "id"]
+    },
+    "MemoryGetParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {"type": "string", "pattern": "\\S"},
+        "reference": {"$ref": "#/$defs/MemoryGetReference"},
+        "from": {"type": "integer", "minimum": 1},
+        "lines": {"type": "integer", "minimum": 1},
+        "history": {"type": "boolean"}
+      },
+      "required": ["reference"]
+    },
+    "MemoryGetResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {"const": 2},
+        "agentId": {"type": "string", "pattern": "\\S"},
+        "providerId": {"const": "metiq"},
+        "status": {"enum": ["ok", "not_found"]},
+        "reference": {"$ref": "#/$defs/MemoryEditorReference"},
+        "text": {"type": "string"},
+        "from": {"type": "integer", "minimum": 1},
+        "lines": {"type": "integer", "minimum": 0},
+        "truncated": {"type": "boolean"},
+        "nextFrom": {"type": "integer", "minimum": 1}
+      },
+      "required": ["version", "agentId", "providerId", "status"],
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {"required": ["reference", "text", "from", "lines"]}
+    },
+    "MemoryGraphRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"kind": {"enum": ["record", "lineage", "entity"]}, "id": {"type": "string", "pattern": "\\S"}},
+      "required": ["kind", "id"]
+    },
+    "MemoryGraphParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"agentId": {"type": "string", "minLength": 1, "pattern": "\\S"}, "scopes": {"type": "array", "items": {"enum": ["user", "project", "local", "session", "agent", "team"]}}, "types": {"type": "array", "items": {"enum": ["preference", "decision", "constraint", "fact", "episode", "tool_lesson", "summary", "artifact_ref", "feedback", "reference"]}}, "tags": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}, "cursor": {"type": "string", "minLength": 1, "pattern": "\\S"}, "root": {"$ref": "#/$defs/MemoryGraphRef"}, "history": {"type": "boolean"}, "depth": {"type": "integer", "minimum": 1, "maximum": 3}, "linkTypes": {"type": "array", "items": {"enum": ["related_to", "supports", "refines", "part_of", "caused_by", "contradicts", "supersedes", "derived_from", "mentions"]}}, "includeProposed": {"type": "boolean"}},
+      "if": {"required": ["history"], "properties": {"history": {"const": true}}},
+      "then": {"required": ["root"], "properties": {"root": {"properties": {"kind": {"enum": ["record", "lineage"]}}}}, "not": {"anyOf": [{"required": ["depth"]}, {"required": ["scopes"]}, {"required": ["types"]}, {"required": ["tags"]}, {"required": ["linkTypes"]}, {"required": ["includeProposed"]}]}}
+    },
+    "MemoryLinkEvidenceParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {"type": "string", "pattern": "\\S"},
+        "linkId": {"type": "string", "pattern": "\\S"},
+        "includeProposed": {"type": "boolean"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+        "cursor": {"type": "string", "pattern": "\\S"}
+      },
+      "required": ["linkId"]
+    },
+    "MemoryLinkPutParams": {
+      "oneOf": [{"type": "object", "additionalProperties": false, "properties": {"agentId": {"type": "string", "pattern": "\\S"}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "validFrom": {"type": "string", "format": "date-time"}, "validUntil": {"type": "string", "format": "date-time"}, "sourceId": {"type": "string", "pattern": "\\S"}, "targetId": {"type": "string", "pattern": "\\S"}, "type": {"enum": ["related_to", "supports", "refines", "part_of", "caused_by", "contradicts"]}}, "required": ["sourceId", "targetId", "type"]}, {"type": "object", "additionalProperties": false, "properties": {"agentId": {"type": "string", "pattern": "\\S"}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "validFrom": {"type": "string", "format": "date-time"}, "validUntil": {"type": "string", "format": "date-time"}, "id": {"type": "string", "pattern": "\\S"}, "expectedRevision": {"type": "string", "pattern": "\\S"}, "review": {"enum": ["active", "rejected"]}}, "required": ["id", "expectedRevision"]}]
+    },
+    "MemoryLinkRemoveParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"agentId": {"type": "string", "pattern": "\\S"}, "id": {"type": "string", "pattern": "\\S"}, "expectedRevision": {"type": "string", "pattern": "\\S"}},
+      "required": ["id", "expectedRevision"]
+    },
+    "MemoryAssignmentSelector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"mentionId": {"type": "string", "pattern": "\\S"}, "expectedRevision": {"type": "string", "pattern": "\\S"}},
+      "required": ["mentionId", "expectedRevision"]
+    },
+    "MemoryEnrichmentRetryParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"versionId": {"type": "string", "pattern": "^\\S(?:[^\\r\\n\u2028\u2029]*\\S)?$", "maxLength": 256}, "agentId": {"type": "string", "pattern": "^\\S(?:[^\\r\\n\u2028\u2029]*\\S)?$", "maxLength": 256}},
+      "required": ["versionId"]
+    },
+    "MemoryEnrichmentRetryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"requeued": {"type": "boolean"}},
+      "required": ["requeued"]
+    },
+    "MemoryEntityResolveParams": {
+      "oneOf": [{"type": "object", "additionalProperties": false, "properties": {"agentId": {"type": "string", "pattern": "\\S"}, "operation": {"const": "merge"}, "assignments": {"type": "array", "items": {"$ref": "#/$defs/MemoryAssignmentSelector"}, "minItems": 1, "maxItems": 200}, "targetEntityId": {"type": "string", "pattern": "\\S"}}, "required": ["operation", "assignments", "targetEntityId"]}, {"type": "object", "additionalProperties": false, "properties": {"agentId": {"type": "string", "pattern": "\\S"}, "operation": {"const": "split"}, "assignments": {"type": "array", "items": {"$ref": "#/$defs/MemoryAssignmentSelector"}, "minItems": 1, "maxItems": 200}}, "required": ["operation", "assignments"]}, {"type": "object", "additionalProperties": false, "properties": {"agentId": {"type": "string", "pattern": "\\S"}, "operation": {"const": "undo"}, "decisionId": {"type": "string", "pattern": "\\S"}}, "required": ["operation", "decisionId"]}]
+    },
+    "MemoryEdgeProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"kind": {"enum": ["operator", "agent", "lineage", "reflection", "promotion", "curation", "model", "legacy"]}, "actor": {"type": "string", "pattern": "\\S"}, "model": {"type": "string"}, "evidence": {"type": "array", "items": {"type": "string", "pattern": "\\S"}, "maxItems": 32, "uniqueItems": true}, "evidence_count": {"type": "integer", "minimum": 0}, "evidence_truncated": {"type": "boolean"}},
+      "required": ["kind", "actor", "evidence", "evidence_count", "evidence_truncated"]
+    },
+    "MemoryGraphEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"id": {"type": "string", "pattern": "\\S"}, "revision": {"type": "string", "pattern": "\\S"}, "source": {"$ref": "#/$defs/MemoryGraphRef"}, "target": {"$ref": "#/$defs/MemoryGraphRef"}, "type": {"enum": ["related_to", "supports", "refines", "part_of", "caused_by", "contradicts", "supersedes", "derived_from", "mentions"]}, "state": {"enum": ["active", "proposed", "rejected", "removed"]}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "validFrom": {"type": "string", "format": "date-time"}, "validUntil": {"type": "string", "format": "date-time"}, "provenance": {"$ref": "#/$defs/MemoryEdgeProvenance"}},
+      "required": ["id", "revision", "source", "target", "type", "state", "confidence", "provenance"]
+    },
+    "MemoryGraphNode": {
+      "oneOf": [{"$ref": "#/$defs/MemoryGraphRef"}, {"type": "object", "additionalProperties": false, "properties": {"kind": {"const": "lineage"}, "id": {"type": "string", "pattern": "\\S"}, "record": {"anyOf": [{"$ref": "#/$defs/MemoryRecordSummary"}, {"$ref": "#/$defs/MemoryRecordDetail"}]}}, "required": ["kind", "id", "record"]}, {"type": "object", "additionalProperties": false, "properties": {"kind": {"const": "record"}, "id": {"type": "string", "pattern": "\\S"}, "record": {"$ref": "#/$defs/MemoryRecordDetail"}, "history": {"const": true}}, "required": ["kind", "id", "record", "history"]}, {"type": "object", "additionalProperties": false, "properties": {"kind": {"const": "entity"}, "id": {"type": "string", "pattern": "\\S"}, "entityType": {"enum": ["person", "organization", "project", "tool", "place", "concept", "other"]}, "label": {"type": "string"}}, "required": ["kind", "id", "entityType", "label"]}]
+    },
+    "MemoryGraphResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"nodes": {"type": "array", "items": {"$ref": "#/$defs/MemoryGraphNode"}}, "edges": {"type": "array", "items": {"$ref": "#/$defs/MemoryGraphEdge"}}, "nextCursor": {"type": "string", "pattern": "\\S"}, "truncated": {"type": "boolean"}},
+      "required": ["nodes", "edges", "truncated"]
+    },
+    "MemoryLinkEvidenceResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {"type": "array", "maxItems": 200, "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version_id": {"type": "string", "pattern": "\\S"},
+            "record_id": {"type": "string", "pattern": "\\S"},
+            "role": {"enum": ["source", "target", "support"]}
+          },
+          "required": ["version_id", "record_id", "role"]
+        }},
+        "nextCursor": {"type": "string", "pattern": "\\S"}
+      },
+      "required": ["items"]
+    },
+    "MemoryLinkPutResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"edge": {"$ref": "#/$defs/MemoryGraphEdge"}},
+      "required": ["edge"]
+    },
+    "MemoryLinkRemoveResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"id": {"type": "string", "pattern": "\\S"}, "revision": {"type": "string", "pattern": "\\S"}, "removed": {"const": true}},
+      "required": ["id", "revision", "removed"]
+    },
+    "MemoryEntityResolveResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"decisionId": {"type": "string", "pattern": "\\S"}, "changed": {"type": "integer", "minimum": 1, "maximum": 200}, "entityId": {"type": "string", "pattern": "\\S"}},
+      "required": ["decisionId", "changed"]
+    },
+    "MemoryListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "user",
+              "project",
+              "local",
+              "session",
+              "agent",
+              "team"
+            ]
+          }
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "preference",
+              "decision",
+              "constraint",
+              "fact",
+              "episode",
+              "tool_lesson",
+              "summary",
+              "artifact_ref",
+              "feedback",
+              "reference"
+            ]
+          }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "order": {"enum": ["lineage", "recent"]},
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "MemoryPutParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "type": {
+          "enum": [
+            "preference",
+            "decision",
+            "constraint",
+            "fact",
+            "episode",
+            "tool_lesson",
+            "summary",
+            "artifact_ref",
+            "feedback",
+            "reference"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "user",
+            "project",
+            "local",
+            "session",
+            "agent",
+            "team"
+          ]
+        },
+        "subject": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "durable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "MemoryEditorReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "providerId": {
+          "const": "metiq"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "providerId",
+        "id",
+        "revision"
+      ]
+    },
+    "MemoryRecordSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "lineageId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "type": {
+          "enum": [
+            "preference",
+            "decision",
+            "constraint",
+            "fact",
+            "episode",
+            "tool_lesson",
+            "summary",
+            "artifact_ref",
+            "feedback",
+            "reference"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "user",
+            "project",
+            "local",
+            "session",
+            "agent",
+            "team"
+          ]
+        },
+        "subject": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reference": {
+          "$ref": "#/$defs/MemoryEditorReference"
+        }
+      },
+      "required": [
+        "id",
+        "lineageId",
+        "type",
+        "scope",
+        "subject",
+        "summary",
+        "tags",
+        "updatedAt",
+        "reference"
+      ]
+    },
+    "MemoryListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemoryRecordSummary"
+          }
+        },
+        "nextCursor": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "records"
+      ]
+    },
+    "MemoryRecordDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "\\S"},
+        "lineageId": {"type": "string", "pattern": "\\S"},
+        "type": {"enum": ["preference", "decision", "constraint", "fact", "episode", "tool_lesson", "summary", "artifact_ref", "feedback", "reference"]},
+        "scope": {"enum": ["user", "project", "local", "session", "agent", "team"]},
+        "subject": {"type": "string"},
+        "summary": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "updatedAt": {"type": "string", "format": "date-time"},
+        "reference": {"$ref": "#/$defs/MemoryEditorReference"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "pinned": {"type": "boolean"},
+        "durable": {"type": "boolean"},
+        "validFrom": {"type": "string", "format": "date-time"},
+        "validUntil": {"type": "string", "format": "date-time"},
+        "origin": {"type": "string"},
+        "sourceKind": {"type": "string"},
+        "tainted": {"type": "boolean"}
+      },
+      "required": ["id", "lineageId", "type", "scope", "subject", "summary", "tags", "updatedAt", "reference", "confidence", "pinned", "durable", "origin", "sourceKind", "tainted"]
+    },
+    "MemoryPutResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "$ref": "#/$defs/MemoryRecordDetail"
+        },
+        "previousId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "record"
+      ]
+    },
+    "MemoryPutLegacyResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "record": {"$ref": "#/$defs/MemoryRecordSummary"},
+        "previousId": {"type": "string", "pattern": "\\S"}
+      },
+      "required": ["record"]
+    },
+    "MemoryPutCompatibleResult": {
+      "oneOf": [
+        {"$ref": "#/$defs/MemoryPutResult"},
+        {"$ref": "#/$defs/MemoryPutLegacyResult"}
+      ]
+    },
+    "CanvasDeleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
     "SubagentsListParams": {
       "type": "object",
       "additionalProperties": false,
@@ -1866,6 +2336,7 @@
       "type": "object",
       "additionalProperties": false
     },
+    "MemoryChanged": {"type": "object", "additionalProperties": false},
     "Event": {
       "type": "object",
       "properties": {
@@ -1906,6 +2377,18 @@
         "event"
       ],
       "allOf": [
+        {
+          "if": {"properties": {"event": {"const": "memory.sync.pairing"}}},
+          "then": {"required": ["payload"], "properties": {"payload": {"$ref": "#/$defs/MemorySyncPairing"}}}
+        },
+        {
+          "if": {"properties": {"event": {"const": "memory.changed"}}},
+          "then": {"required": ["payload"], "properties": {"payload": {"$ref": "#/$defs/MemoryChanged"}}}
+        },
+        {
+          "if": {"properties": {"event": {"const": "canvas.deleted"}}},
+          "then": {"required": ["payload"], "properties": {"payload": {"$ref": "#/$defs/CanvasDeleted"}}}
+        },
         {
           "if": {
             "properties": {
@@ -2287,6 +2770,9 @@
               }
             },
             "chatHistoryDelta": {
+              "type": "boolean"
+            },
+            "memoryHistory": {
               "type": "boolean"
             }
           },
@@ -2982,6 +3468,70 @@
         }
       }
     },
+    "MemoryPairingExplicitRelays": {"type": "array", "items": {"type": "string", "pattern": "^wss://[^/#?]+"}, "minItems": 1, "maxItems": 3, "uniqueItems": true},
+    "MemorySyncConnectStartParams": {"type": "object", "properties": {"signerUri": {"type": "string", "pattern": "^bunker://", "maxLength": 8192}, "label": {"type": "string", "maxLength": 256}, "relays": {"$ref": "#/$defs/MemoryPairingExplicitRelays"}}, "additionalProperties": false, "not": {"required": ["signerUri", "relays"]}},
+    "MemorySyncDisconnectParams": {"type": "object", "properties": {}, "additionalProperties": false},
+    "MemorySyncPairStartParams": {"type": "object", "properties": {"label": {"type": "string", "maxLength": 256}, "relays": {"$ref": "#/$defs/MemoryPairingExplicitRelays"}}, "additionalProperties": false},
+    "MemorySyncPairAcceptParams": {"type": "object", "properties": {"uri": {"type": "string", "pattern": "^nostrpair://", "maxLength": 2048}, "label": {"type": "string", "maxLength": 256}}, "additionalProperties": false, "required": ["uri"]},
+    "MemorySyncPairConfirmParams": {"type": "object", "properties": {"pairingId": {"type": "string", "minLength": 1, "maxLength": 128}, "matches": {"type": "boolean"}, "passphrase": {"type": "string", "maxLength": 1024}}, "additionalProperties": false, "required": ["pairingId", "matches", "passphrase"], "allOf": [{"if": {"properties": {"matches": {"const": true}}}, "then": {"properties": {"passphrase": {"minLength": 1}}}}]},
+    "MemorySyncDevicesListParams": {"type": "object", "properties": {}, "additionalProperties": false},
+    "MemorySyncConnectStartResult": {"type": "object", "properties": {"connectId": {"type": "string", "minLength": 1, "maxLength": 128}, "uri": {"type": "string", "pattern": "^nostrconnect://"}, "relays": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}}, "additionalProperties": false, "required": ["connectId", "relays"]},
+    "MemorySyncDisconnectResult": {"type": "object", "properties": {"state": {"enum": ["disconnected", "disconnected_logout_unconfirmed"]}}, "additionalProperties": false, "required": ["state"]},
+    "MemorySyncPairStartResult": {"type": "object", "properties": {"pairingId": {"type": "string", "minLength": 1, "maxLength": 128}, "uri": {"type": "string", "pattern": "^nostrpair://"}, "expiresAt": {"type": "string", "format": "date-time"}, "relays": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}}, "additionalProperties": false, "required": ["pairingId", "uri", "expiresAt", "relays"]},
+    "MemorySyncPairAcceptResult": {"type": "object", "properties": {"pairingId": {"type": "string", "minLength": 1, "maxLength": 128}, "relays": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}}, "additionalProperties": false, "required": ["pairingId", "relays"]},
+    "MemorySyncPairConfirmResult": {"type": "object", "properties": {"state": {"enum": ["transferring", "failed", "complete"]}}, "additionalProperties": false, "required": ["state"]},
+    "MemorySyncDevicesListResult": {"type": "object", "properties": {"devices": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 128}, "label": {"type": "string", "maxLength": 256}, "pairedAt": {"type": "string", "format": "date-time"}}, "additionalProperties": false, "required": ["id", "label", "pairedAt"]}}}, "additionalProperties": false, "required": ["devices"]},
+    "MemorySyncPairing": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 128}, "kind": {"enum": ["connect", "pair"]}, "state": {"enum": ["waiting", "authorize", "compare", "transferring", "complete", "failed"]}, "relays": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}, "code": {"type": "string", "pattern": "^[0-9]{6}$"}, "authUrl": {"type": "string", "pattern": "^https?://"}, "reason": {"type": "string", "minLength": 1}, "ignoredOffers": {"type": "integer", "minimum": 0}}, "additionalProperties": false, "required": ["id", "kind", "state", "relays"], "allOf": [{"if": {"properties": {"state": {"const": "authorize"}}}, "then": {"required": ["authUrl"]}, "else": {"not": {"required": ["authUrl"]}}}, {"if": {"properties": {"state": {"const": "compare"}}}, "then": {"required": ["code"]}, "else": {"not": {"required": ["code"]}}}, {"if": {"properties": {"state": {"const": "failed"}}}, "then": {"required": ["reason"]}, "else": {"not": {"required": ["reason"]}}}]},
+    "MemorySyncStatusParams": {"type": "object", "additionalProperties": false},
+    "MemorySyncRetryParams": {
+      "type": "object",
+      "properties": {"relay": {"type": "string", "minLength": 1}},
+      "additionalProperties": false
+    },
+    "MemorySyncRetryResult": {
+      "type": "object",
+      "properties": {"relays": {"type": "integer", "minimum": 0}},
+      "required": ["relays"],
+      "additionalProperties": false
+    },
+    "MemorySyncRelayStatus": {
+      "type": "object",
+      "properties": {
+        "url": {"type": "string"},
+        "connected": {"type": "boolean"},
+        "authenticated": {"type": "boolean"},
+        "negentropy": {"type": "boolean"},
+        "degraded": {"type": "boolean"},
+        "incomplete": {"type": "boolean"},
+        "reason": {"type": "string"}
+      },
+      "required": ["url", "connected", "authenticated", "negentropy", "degraded", "incomplete"],
+      "additionalProperties": false
+    },
+    "MemorySyncStatusResult": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "keyHolder": {"enum": ["none", "local", "remote"]},
+        "canDerive": {"type": "boolean"},
+        "signerReachable": {"type": "boolean"},
+        "signerLastReply": {"type": "string", "format": "date-time"},
+        "signerNextResend": {"type": "string", "format": "date-time"},
+        "unverified": {"type": "integer", "minimum": 0},
+        "signer": {"type": "integer", "minimum": 0},
+        "agent": {"type": "string"},
+        "owner": {"type": "string"},
+        "relays": {"type": "array", "items": {"$ref": "#/$defs/MemorySyncRelayStatus"}},
+        "held": {"type": "integer", "minimum": 0},
+        "staged": {"type": "integer", "minimum": 0},
+        "sealed": {"type": "integer", "minimum": 0},
+        "unpublished": {"type": "integer", "minimum": 0},
+        "incomplete": {"type": "boolean"},
+        "reason": {"type": "string"}
+      },
+      "required": ["enabled", "keyHolder", "canDerive", "agent", "owner", "relays", "held", "staged", "sealed", "unpublished", "incomplete"],
+      "additionalProperties": false
+    },
     "Request": {
       "type": "object",
       "properties": {
@@ -3007,6 +3557,74 @@
       ],
       "additionalProperties": false,
       "allOf": [
+        {
+          "if": {"properties": {"method": {"const": "memory.get"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryGetParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.graph.get"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryGraphParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.graph.link.evidence"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryLinkEvidenceParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.link.put"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryLinkPutParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.link.remove"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryLinkRemoveParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.enrichment.retry"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryEnrichmentRetryParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.entity.resolve"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryEntityResolveParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.list"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryListParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.put"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryPutParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.connect.start"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncConnectStartParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.disconnect"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncDisconnectParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.pair.start"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncPairStartParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.pair.accept"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemorySyncPairAcceptParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.pair.confirm"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemorySyncPairConfirmParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.devices.list"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncDevicesListParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.status"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncStatusParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.sync.retry"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/MemorySyncRetryParams"}}}
+        },
         {
           "if": {"properties": {"method": {"const": "config.desktopSetCredential"}}},
           "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/DesktopSetCredentialParams"}}}

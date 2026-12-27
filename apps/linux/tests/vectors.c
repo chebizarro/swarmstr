@@ -86,6 +86,42 @@ static void codec(void)
     g_assert_null(metiq_client_new(&(MetiqClientOptions){.endpoint = "ws://192.0.2.1/ws"}, NULL, NULL));
 }
 
+static void memory_codec(void)
+{
+    static const struct { const char *method, *params; gboolean ok; } requests[] = {
+        {"memory.enrichment.retry", "{\"versionId\":\"fixture\"}", TRUE},
+        {"memory.enrichment.retry", "{\"versionId\":\"fixture\\u2028line\"}", FALSE},
+        {"memory.link.put", "{\"sourceId\":\"a\",\"targetId\":\"b\",\"type\":\"supports\",\"confidence\":0.75,\"validFrom\":\"2026-12-26T12:00:00Z\"}", TRUE},
+        {"memory.link.put", "{\"sourceId\":\"a\",\"targetId\":\"b\",\"type\":\"supports\",\"confidence\":1.25}", FALSE},
+        {"memory.sync.pair.start", "{\"relays\":[\"wss://relay.example\"]}", TRUE},
+        {"memory.sync.pair.start", "{\"relays\":[\"ws://relay.example\"]}", FALSE},
+        {"memory.sync.pair.start", "{\"relays\":[\"wss://one.example\",\"wss://two.example\",\"wss://three.example\",\"wss://four.example\"]}", FALSE},
+        {"memory.sync.connect.start", "{\"signerUri\":\"bunker://fixture\",\"relays\":[\"wss://relay.example\"]}", FALSE},
+        {"memory.sync.pair.confirm", "{\"pairingId\":\"pair\",\"matches\":true,\"passphrase\":\"\"}", FALSE},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(requests); i++) {
+        g_autoptr(json_t) params = json_loads(requests[i].params, JSON_REJECT_DUPLICATES, NULL);
+        g_assert_nonnull(params);
+        g_autofree gchar *encoded = encode_request("a", requests[i].method, params, NULL);
+        g_assert_cmpint(encoded != NULL, ==, requests[i].ok);
+    }
+    static const struct { const char *state, *fields; gboolean ok; } events[] = {
+        {"compare", ",\"code\":\"012345\"", TRUE},
+        {"compare", "", FALSE},
+        {"compare", ",\"code\":\"012345\\n\"", FALSE},
+        {"authorize", ",\"authUrl\":\"https://signer.example\"", TRUE},
+        {"authorize", ",\"authUrl\":\"file:///fixture\"", FALSE},
+        {"complete", ",\"authUrl\":\"https://signer.example\"", FALSE},
+        {"failed", ",\"reason\":\"code_mismatch\"", TRUE},
+        {"failed", ",\"reason\":\"code_mismatch\",\"code\":\"012345\"", FALSE},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(events); i++) {
+        g_autofree gchar *raw = g_strdup_printf("{\"type\":\"event\",\"event\":\"memory.sync.pairing\",\"payload\":{\"id\":\"pair\",\"kind\":\"pair\",\"state\":\"%s\",\"relays\":[\"wss://relay.example\"]%s}}", events[i].state, events[i].fields);
+        g_autoptr(json_t) frame = decode_frame(raw, strlen(raw), NULL);
+        g_assert_cmpint(frame != NULL, ==, events[i].ok);
+    }
+}
+
 static void persistent_profiles(void)
 {
     g_autoptr(GError) error = NULL;
@@ -212,6 +248,7 @@ int main(int argc, char **argv)
     g_test_add_func("/v4/vectors/device-v3", signing);
     g_test_add_func("/v4/vectors/fips", fips);
     g_test_add_func("/v4/codec", codec);
+    g_test_add_func("/v4/memory-codec", memory_codec);
     g_test_add_func("/v4/session-cache-policy-annotation", session_cache_policy_annotation);
     g_test_add_func("/v4/profile-store/persistent", persistent_profiles);
     g_test_add_func("/v4/profile-store/shared-vectors", native_profiles);

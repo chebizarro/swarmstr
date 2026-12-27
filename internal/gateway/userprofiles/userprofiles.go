@@ -92,9 +92,10 @@ type ledgerDocument struct {
 
 // Manager is the durable lifecycle owner for user profiles.
 type Manager struct {
-	mu          sync.Mutex
-	profiles    map[string]record
-	storagePath string
+	mu               sync.Mutex
+	profiles         map[string]record
+	storagePath      string
+	soleResidentHook func(before, after string)
 	// nowMs is injectable for deterministic tests; defaults to the wall clock.
 	nowMs func() int64
 }
@@ -185,12 +186,16 @@ func (m *Manager) EnsureForIdentity(identity string) (Profile, error) {
 	if rec, ok := m.profiles[identity]; ok {
 		return toProfile(rec), nil
 	}
+	before := m.soleResidentLocked()
 	now := m.nowMs()
 	rec := record{ID: identity, CreatedAt: now, UpdatedAt: now, Emails: []string{}}
 	m.profiles[identity] = rec
 	if err := m.persistLocked(); err != nil {
 		delete(m.profiles, identity)
 		return Profile{}, err
+	}
+	if after := m.soleResidentLocked(); after != before && m.soleResidentHook != nil {
+		m.soleResidentHook(before, after)
 	}
 	return toProfile(rec), nil
 }
@@ -559,4 +564,21 @@ func (m *Manager) AcknowledgeCronFailure(ctx context.Context, profileID, jobID s
 		return 0, err
 	}
 	return failedAt, nil
+}
+
+// SetSoleResidentHook installs a committed admission-transition sink. It
+// must not call back into the profile ledger.
+func (m *Manager) SetSoleResidentHook(hook func(before, after string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.soleResidentHook = hook
+}
+
+func (m *Manager) soleResidentLocked() string {
+	if len(m.profiles) == 1 {
+		for id := range m.profiles {
+			return id
+		}
+	}
+	return ""
 }

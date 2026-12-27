@@ -36,6 +36,12 @@ func ValidateConfigDoc(doc state.ConfigDoc) []error {
 	errs = append(errs, validateFleetTasks(doc.FleetTasks)...)
 	errs = append(errs, validateGRPCConfigDocExtra(doc.Extra)...)
 	errs = append(errs, validateLightningConfigDocExtra(doc.Extra)...)
+	if _, err := MemoryTeamsFromConfig(doc); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := MemoryGraphSyncFromConfig(doc); err != nil {
+		errs = append(errs, err)
+	}
 
 	return errs
 }

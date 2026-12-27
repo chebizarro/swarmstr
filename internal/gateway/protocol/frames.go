@@ -94,6 +94,7 @@ type FeatureSet struct {
 	Events            []string           `json:"events"`
 	MethodDescriptors []MethodDescriptor `json:"methodDescriptors,omitempty"`
 	ChatHistoryDelta  bool               `json:"chatHistoryDelta,omitempty"`
+	MemoryHistory     bool               `json:"memoryHistory,omitempty"`
 }
 
 type StateVersion struct {

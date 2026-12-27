@@ -33,7 +33,7 @@ type contextAwareBackendStub struct {
 	status              BackendStatus
 }
 
-func (b *contextAwareBackendStub) Add(doc state.MemoryDoc) {}
+func (b *contextAwareBackendStub) Add(doc state.MemoryDoc) error { return nil }
 func (b *contextAwareBackendStub) AddWithContext(ctx context.Context, doc state.MemoryDoc) {
 	b.addCalled = true
 	b.addedDocs = append(b.addedDocs, doc)
@@ -138,7 +138,10 @@ func TestHybridIndexStoreDeleteListAndCompactMirrorBackend(t *testing.T) {
 	backend := &contextAwareBackendStub{deleteResult: true}
 	hybrid := NewHybridIndex(idx, backend)
 
-	storedID := hybrid.Store("sess-a", "remember backend parity", []string{"parity"})
+	storedID, err := hybrid.Store(context.Background(), "sess-a", "remember backend parity", []string{"parity"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if storedID == "" {
 		t.Fatal("expected Store to return generated id")
 	}
@@ -453,9 +456,9 @@ func TestQdrantSearchRepairsMissingCollectionAndClearsDegradedState(t *testing.T
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"result": []map[string]any{{
-					"id":      "mem-1",
+					"id":      stringToUUID("mem-1"),
 					"score":   0.99,
-					"payload": map[string]any{"text": "remembered", "session_id": "sess"},
+					"payload": map[string]any{"record_id": "mem-1", "text": "remembered", "session_id": "sess"},
 				}},
 			})
 		default:
@@ -471,7 +474,7 @@ func TestQdrantSearchRepairsMissingCollectionAndClearsDegradedState(t *testing.T
 		client:     server.Client(),
 	}
 	results := backend.SearchWithContext(context.Background(), "remember", 5)
-	if len(results) != 1 || results[0].Text != "remembered" {
+	if len(results) != 1 || results[0].MemoryID != "mem-1" || results[0].Text != "remembered" {
 		t.Fatalf("expected repaired search result, got %#v", results)
 	}
 	if collectionCreates != 1 {
@@ -503,9 +506,9 @@ func TestQdrantSearchBackoffSuppressesImmediateRetryUntilCooldownExpires(t *test
 			searchCalls++
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"result": []map[string]any{{
-					"id":      "mem-1",
+					"id":      stringToUUID("mem-1"),
 					"score":   0.99,
-					"payload": map[string]any{"text": "remembered"},
+					"payload": map[string]any{"record_id": "mem-1", "text": "remembered"},
 				}},
 			})
 		case "/collections/test":
@@ -542,7 +545,7 @@ func TestQdrantSearchBackoffSuppressesImmediateRetryUntilCooldownExpires(t *test
 	backend.nextRetryAt = time.Now().Add(-time.Second)
 	backend.mu.Unlock()
 	results := backend.SearchWithContext(context.Background(), "remember", 5)
-	if len(results) != 1 || results[0].Text != "remembered" {
+	if len(results) != 1 || results[0].MemoryID != "mem-1" || results[0].Text != "remembered" {
 		t.Fatalf("expected successful retry after cooldown, got %#v", results)
 	}
 	if searchCalls != 1 {

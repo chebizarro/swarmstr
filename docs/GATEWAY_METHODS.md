@@ -110,3 +110,23 @@ NIP-86 response profile (`Content-Type` or `Accept`: `application/nostr+json+rpc
 Canonical request/response structs + normalization rules are defined in:
 
 - `internal/gateway/methods/schema.go`
+
+### `memory.changed` (v4 push event)
+
+Advertised in `hello-ok` only when the memory authority is initialized.
+Subscribe with `events.subscribe` before reading. Admission requires an
+authenticated operator with read (or write-implying-read) scope and private
+memory access (admin or the sole resident). The payload is exactly `{}`; the
+event does not identify a record, partition, session, writer, or store revision.
+
+A commit invalidates only connections that could read a changed object on
+either side of the commit under the shared memory gate. Sharing and
+sole-resident transitions independently invalidate affected subscriptions.
+Losing private-memory admission ends the subscription after the final
+invalidation. A queued commit is not reinterpreted using a later session or
+resident grant. When a config change makes the old authorization uncertain,
+the queued commit is suppressed rather than disclosed to a possible new reader.
+
+Pending invalidations coalesce per connection. There is no replay or resume
+cursor for this event. On reconnect (including v4 event backlog overflow),
+subscribe again and reread the current view; do not replay uncertain writes.

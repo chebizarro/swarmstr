@@ -26,7 +26,7 @@ import (
 // given config's thresholds so the memory is a live, not-yet-promoted candidate.
 func seedPromotionCandidate(t *testing.T, backend *SQLiteBackend, id, text, topic string) {
 	t.Helper()
-	addTestMemory(backend, id, text, topic)
+	addTestMemory(t, backend, id, text, topic)
 	now := time.Now().Unix()
 	if _, err := backend.db.Exec(`INSERT INTO recall_tracking
 		(memory_id, recall_count, unique_queries, query_hashes, last_recall_unix, first_recall_unix, avg_score, promoted_at)
@@ -251,8 +251,8 @@ func TestPromoteAtomicClaimSingleWinner(t *testing.T) {
 func TestRepairMemoryHealthNoSelfDeadlock(t *testing.T) {
 	backend, _ := createTestSQLiteBackend(t)
 	defer backend.Close()
-	addTestMemory(backend, "r1", "alpha bravo charlie", "topic-a")
-	addTestMemory(backend, "r2", "delta echo foxtrot", "topic-b")
+	addTestMemory(t, backend, "r1", "alpha bravo charlie", "topic-a")
+	addTestMemory(t, backend, "r2", "delta echo foxtrot", "topic-b")
 
 	done := make(chan error, 1)
 	go func() {

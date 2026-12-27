@@ -215,3 +215,17 @@ func TestGatewaySchemaStrictRequests(t *testing.T) {
 	}
 	accepts(t, loadSchema(t, "Response"), json.RawMessage(`{"type":"res","id":"1","ok":true,"payload":null,"future":true}`))
 }
+
+func TestMemoryChangedPayloadIsClosedAndEmpty(t *testing.T) {
+	schema := loadSchema(t, "")
+	accepts(t, schema, protocol.EventFrame{Type: "event", Event: ws.EventMemoryChanged, Payload: json.RawMessage(`{}`)})
+	for _, raw := range []string{`{"type":"event","event":"memory.changed"}`, `{"type":"event","event":"memory.changed","payload":null}`, `{"type":"event","event":"memory.changed","payload":{"recordId":"private"}}`} {
+		var wire any
+		if err := json.Unmarshal([]byte(raw), &wire); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(wire); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+}

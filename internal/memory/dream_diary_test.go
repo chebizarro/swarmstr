@@ -20,7 +20,7 @@ func (f *fakeMemoryEncryptor) EncryptMemoryPayload(plaintext string) (string, st
 
 func seedPromotableMemory(t *testing.T, b *SQLiteBackend, id, topic, source string, recallUnix int64) {
 	t.Helper()
-	b.Add(memoryDocFromIndexed(IndexedMemory{
+	addSQLiteFixtureDoc(t, b, memoryDocFromIndexed(IndexedMemory{
 		MemoryID:    id,
 		Text:        "memory " + id,
 		Topic:       topic,

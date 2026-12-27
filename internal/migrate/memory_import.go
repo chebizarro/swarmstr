@@ -410,7 +410,15 @@ func (m *MemoryImporter) processChunk(chunk OpenClawChunk, target memory.Backend
 
 	// Import to target
 	if target != nil {
-		target.Add(doc)
+		if sqlite, ok := target.(*memory.SQLiteBackend); ok {
+			// An external OpenClaw database supplies content, not resident or
+			// session authority. The SQLite importer records unbound rows in quarantine.
+			if err := sqlite.ImportLegacyMemoryDoc(context.Background(), doc); err != nil {
+				return err
+			}
+		} else if err := target.Add(doc); err != nil {
+			return err
+		}
 		m.stats.ChunksImported++
 	}
 

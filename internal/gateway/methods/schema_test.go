@@ -1943,3 +1943,15 @@ func TestDecodeExecApprovalRequestParams_CamelCase(t *testing.T) {
 		t.Errorf("two_phase = %v", req.TwoPhase)
 	}
 }
+
+func TestDecodeMemorySearchAgentSelector(t *testing.T) {
+	r, err := DecodeMemorySearchParams(json.RawMessage(`{"agentId":"Build","query":"needle","limit":10}`))
+	if err != nil || r.AgentID != "Build" || r.Query != "needle" || r.Limit != 10 {
+		t.Fatalf("search request: %+v %v", r, err)
+	}
+	for _, raw := range []string{`{"query":"needle","agentId":null}`, `{"query":"needle","agent_id":"Build"}`, `{"query":"needle","agentId":"Build","agentId":"other"}`} {
+		if _, err := DecodeMemorySearchParams(json.RawMessage(raw)); err == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+}

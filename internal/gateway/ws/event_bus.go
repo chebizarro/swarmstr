@@ -37,6 +37,10 @@ const (
 	EventSessionPlacement = "session.placement"
 	// EventSessionsChanged invalidates session catalogs, including group changes.
 	EventSessionsChanged = "sessions.changed"
+	// EventMemoryChanged asks an admitted subscriber to reread memory.
+	EventMemoryChanged = "memory.changed"
+	// EventMemorySyncPairing is a connection-local interactive ceremony.
+	EventMemorySyncPairing = "memory.sync.pairing"
 	// EventChannelsStatusChanged invalidates the channels.status projection.
 	EventChannelsStatusChanged = "channels.status.changed"
 	// EventSessionSharing reports session visibility and membership transitions.
@@ -117,7 +121,8 @@ const (
 	EventThinkingDelta = "thinking.delta"
 
 	// EventCanvasUpdate is emitted when an agent writes to a named canvas.
-	EventCanvasUpdate = "canvas.update"
+	EventCanvasUpdate  = "canvas.update"
+	EventCanvasDeleted = "canvas.deleted"
 
 	// EventTerminalData streams one raw PTY output chunk to the connection
 	// that owns the terminal session. Never broadcast.
@@ -190,6 +195,8 @@ var AllPushEvents = []string{
 	EventChatMessage,
 	EventSessionPlacement,
 	EventSessionsChanged,
+	EventMemoryChanged,
+	EventMemorySyncPairing,
 	EventChannelsStatusChanged,
 	EventSessionSharing,
 	EventSessionSuggestion,
@@ -232,6 +239,7 @@ var AllPushEvents = []string{
 	"connect.challenge",
 	EventThinkingDelta,
 	EventCanvasUpdate,
+	EventCanvasDeleted,
 	EventTerminalData,
 	EventTerminalExit,
 	"talk.session.audio",
@@ -813,6 +821,10 @@ type ThinkingDeltaPayload struct {
 	RunID      string `json:"run_id,omitempty"`
 	TurnID     string `json:"turn_id,omitempty"`
 	Text       string `json:"text"`
+}
+
+type CanvasDeletedPayload struct {
+	ID string `json:"id"`
 }
 
 // CanvasUpdatePayload is the payload for EventCanvasUpdate events.

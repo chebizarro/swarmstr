@@ -21,7 +21,7 @@ type memoryStoreStub struct {
 	pinned  []memory.IndexedMemory
 }
 
-func (m *memoryStoreStub) Add(doc state.MemoryDoc) {}
+func (m *memoryStoreStub) Add(doc state.MemoryDoc) error { return nil }
 func (m *memoryStoreStub) ListSession(sessionID string, limit int) []memory.IndexedMemory {
 	return nil
 }

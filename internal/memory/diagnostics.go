@@ -10,18 +10,20 @@ import (
 )
 
 type MemoryQueryExplanation struct {
-	Query        string                    `json:"query"`
-	SearchQuery  string                    `json:"search_query"`
-	Mode         string                    `json:"mode"`
-	Intent       QueryIntent               `json:"intent"`
-	Filters      map[string]any            `json:"filters,omitempty"`
-	Weights      MemoryRankingWeights      `json:"weights"`
-	ResultCount  int                       `json:"result_count"`
-	TokenCost    int                       `json:"token_cost,omitempty"`
-	TokenBudget  int                       `json:"token_budget,omitempty"`
-	Results      []MemoryCard              `json:"results"`
-	Excluded     []MemoryQueryExclusion    `json:"excluded,omitempty"`
-	CandidateSet MemoryCandidateSetSummary `json:"candidate_set"`
+	graphPromptItems []IndexedMemory
+	Graph            *MemoryGraphRecallExplanation `json:"graph,omitempty"`
+	Query            string                        `json:"query"`
+	SearchQuery      string                        `json:"search_query"`
+	Mode             string                        `json:"mode"`
+	Intent           QueryIntent                   `json:"intent"`
+	Filters          map[string]any                `json:"filters,omitempty"`
+	Weights          MemoryRankingWeights          `json:"weights"`
+	ResultCount      int                           `json:"result_count"`
+	TokenCost        int                           `json:"token_cost,omitempty"`
+	TokenBudget      int                           `json:"token_budget,omitempty"`
+	Results          []MemoryCard                  `json:"results"`
+	Excluded         []MemoryQueryExclusion        `json:"excluded,omitempty"`
+	CandidateSet     MemoryCandidateSetSummary     `json:"candidate_set"`
 }
 
 type MemoryCandidateSetSummary struct {
@@ -103,6 +105,16 @@ type MemoryHealthRepairReport struct {
 }
 
 func (b *SQLiteBackend) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (MemoryQueryExplanation, error) {
+	if normalizeMemoryQuery(q).Mode == MemoryQueryGraph {
+		var vectors recallVectorSource
+		b.vectorMu.RLock()
+		enabled := b.vectorCfg.Enabled
+		b.vectorMu.RUnlock()
+		if enabled {
+			vectors = b.fetchMemoryVectorCandidates
+		}
+		return explainGraphRecall(ctx, b, q, vectors)
+	}
 	if err := b.ensureUnifiedSchema(); err != nil {
 		return MemoryQueryExplanation{}, err
 	}
@@ -114,12 +126,18 @@ func (b *SQLiteBackend) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (
 	}
 	ftsQuery := buildFTSQuery(searchQuery)
 	candidateLimit := memoryCandidateLimit(routed.Limit)
-	records, ranks, fallback, err := b.fetchMemoryQueryCandidates(routed, ftsQuery, candidateLimit)
+	access, restricted := MemoryAccessFromContext(ctx)
+	access = access.ForHistory(routed.Mode == "audit")
+	var accessStore Store = b
+	if store, ok := ctx.Value(admittedQueryStoreKey{}).(Store); ok {
+		accessStore = store
+	}
+	records, ranks, fallback, err := b.fetchMemoryQueryCandidates(ctx, routed, ftsQuery, candidateLimit)
 	if err != nil {
 		return MemoryQueryExplanation{}, err
 	}
 	if len(records) == 0 && ftsQuery != "" {
-		records, ranks, fallback, err = b.fetchMemoryLikeCandidates(routed, searchQuery, candidateLimit)
+		records, ranks, fallback, err = b.fetchMemoryLikeCandidates(ctx, routed, searchQuery, candidateLimit)
 		if err != nil {
 			return MemoryQueryExplanation{}, err
 		}
@@ -137,6 +155,25 @@ func (b *SQLiteBackend) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (
 	}
 	vectorStatsAfter := b.MemoryVectorStats()
 	vectorFallback := vectorStatsAfter.Fallbacks > vectorStatsBefore.Fallbacks
+	if restricted {
+		records, ranks, err = admittedRankInputs(ctx, accessStore, access, records, ranks)
+		if err != nil {
+			return MemoryQueryExplanation{}, err
+		}
+		visible := vectors[:0]
+		for _, v := range vectors {
+			r, ok, err := ReadAdmittedMemory(ctx, accessStore, access, v.Record.ID)
+			if err != nil {
+				return MemoryQueryExplanation{}, err
+			}
+			if ok {
+				v.Record = r
+				visible = append(visible, v)
+			}
+		}
+		vectors = visible
+		vectorFallback, fallback = false, ""
+	}
 	ranked := mergeBM25VectorCandidates(records, ranks, vectors, routed, intent, vectorCfg, time.Now().UTC())
 	sort.SliceStable(ranked, func(i, j int) bool {
 		if ranked[i].Score != ranked[j].Score {
@@ -148,6 +185,16 @@ func (b *SQLiteBackend) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (
 	for i, item := range ranked {
 		if i >= routed.Limit {
 			break
+		}
+		if restricted {
+			fresh, ok, err := ReadAdmittedMemory(ctx, accessStore, access, item.Record.ID)
+			if err != nil {
+				return MemoryQueryExplanation{}, err
+			}
+			if !ok {
+				continue
+			}
+			item.Record = RedactMemoryRecord(fresh)
 		}
 		card := MemoryCardFromRecord(item.Record, item.Score, routed.IncludeSources)
 		if routed.IncludeDebug {
@@ -186,7 +233,7 @@ func (b *SQLiteBackend) ExplainMemoryQuery(ctx context.Context, q MemoryQuery) (
 			ReturnedLimit:    routed.Limit,
 		},
 	}
-	if routed.IncludeDebug {
+	if routed.IncludeDebug && !restricted {
 		explain.Excluded = b.explainMemoryExclusions(routed, ftsQuery, candidateLimit)
 	}
 	return explain, nil
@@ -200,16 +247,22 @@ func (b *SQLiteBackend) MemoryStats(ctx context.Context) (MemoryStatsReport, err
 	now := time.Now().UTC().Unix()
 	report := MemoryStatsReport{Backend: "sqlite", Path: b.path, ByType: map[string]int{}, ByScope: map[string]int{}}
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records`).Scan(&report.TotalRecords)
-	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE deleted_at IS NULL AND (superseded_by IS NULL OR superseded_by = '') AND (valid_until IS NULL OR valid_until = 0 OR valid_until > ?)`, now).Scan(&report.ActiveRecords)
+	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE partition_key<>? AND deleted_at IS NULL AND (superseded_by IS NULL OR superseded_by = '') AND (valid_until IS NULL OR valid_until = 0 OR valid_until > ?)`, QuarantinePartitionKey, now).Scan(&report.ActiveRecords)
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE deleted_at IS NOT NULL AND deleted_at > 0`).Scan(&report.Deleted)
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE superseded_by IS NOT NULL AND superseded_by != ''`).Scan(&report.Superseded)
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE valid_until IS NOT NULL AND valid_until > 0 AND valid_until <= ?`, now).Scan(&report.Expired)
-	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE pinned != 0`).Scan(&report.Pinned)
-	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records WHERE pinned != 0 OR COALESCE(source_file_path, '') != '' OR metadata LIKE '%"durable":true%'`).Scan(&report.Durable)
+	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records r WHERE `+memoryRecordPinSQL+` != 0 AND r.partition_key<>?`, QuarantinePartitionKey).Scan(&report.Pinned)
+	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records r WHERE r.partition_key<>? AND (`+memoryRecordPinSQL+` != 0 OR COALESCE(source_file_path, '') != '' OR metadata LIKE '%"durable":true%')`, QuarantinePartitionKey).Scan(&report.Durable)
 	_ = b.db.QueryRow(`SELECT COUNT(DISTINCT source_session_id) FROM memory_records WHERE COALESCE(source_session_id, '') != ''`).Scan(&report.Sessions)
 	fillGroupCounts(b.db, `SELECT type, COUNT(*) FROM memory_records GROUP BY type`, report.ByType)
 	fillGroupCounts(b.db, `SELECT scope, COUNT(*) FROM memory_records GROUP BY scope`, report.ByScope)
 	return report, nil
+}
+
+func (b *SQLiteBackend) quarantineReasons() map[string]int {
+	out := map[string]int{}
+	fillGroupCounts(b.db, `SELECT CASE WHEN r.partition_key='' THEN 'legacy_sync_unbound' ELSE COALESCE(json_extract(metadata,'$.quarantine_reason'),'unspecified') END, COUNT(*) FROM memory_records r WHERE `+memoryRecordQuarantineSQL+` GROUP BY 1`, out)
+	return out
 }
 
 func (b *SQLiteBackend) MemoryHealth(ctx context.Context) (MemoryHealthReport, error) {
@@ -222,6 +275,25 @@ func (b *SQLiteBackend) MemoryHealth(ctx context.Context) (MemoryHealthReport, e
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_records`).Scan(&report.RecordCount)
 	var ftsCount int
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM memory_fts`).Scan(&ftsCount)
+	graph, err := b.inspectMemoryGraph(ctx)
+	if err != nil {
+		return report, err
+	}
+	report.Index["quarantine_reasons"] = graph.QuarantinedRecords
+	for _, count := range graph.QuarantinedRecords {
+		report.IssueCounts["quarantined_records"] += count
+	}
+	report.Index["quarantined_assertion_reasons"] = graph.QuarantinedAssertions
+	for _, count := range graph.QuarantinedAssertions {
+		report.IssueCounts["quarantined_assertions"] += count
+	}
+	c := graph.Consistency
+	report.Index["graph_consistency"] = c
+	report.IssueCounts["dangling_heads"] = c.DanglingHeads
+	report.IssueCounts["evidence_without_versions"] = c.MissingVersions
+	report.IssueCounts["cross_partition_links"] = c.CrossPartitionLinks
+	report.IssueCounts["unbound_versions"] = c.UnboundVersions
+	report.IssueCounts["dangling_links"] = c.DanglingLinks
 	report.Index["memory_records"] = report.RecordCount
 	report.Index["fts_records"] = ftsCount
 	if ftsCount != report.RecordCount {
@@ -230,7 +302,7 @@ func (b *SQLiteBackend) MemoryHealth(ctx context.Context) (MemoryHealthReport, e
 	}
 	countIssue(b.db, `SELECT COUNT(*) FROM memory_records WHERE deleted_at IS NULL AND (valid_until IS NOT NULL AND valid_until > 0 AND valid_until <= ?)`, `SELECT id FROM memory_records WHERE deleted_at IS NULL AND (valid_until IS NOT NULL AND valid_until > 0 AND valid_until <= ?) LIMIT 5`, []any{now}, &report, "expired_active")
 	countIssue(b.db, `SELECT COUNT(*) FROM memory_records r LEFT JOIN memory_records target ON target.id = r.superseded_by WHERE COALESCE(r.superseded_by, '') != '' AND target.id IS NULL`, `SELECT r.id FROM memory_records r LEFT JOIN memory_records target ON target.id = r.superseded_by WHERE COALESCE(r.superseded_by, '') != '' AND target.id IS NULL LIMIT 5`, nil, &report, "missing_supersession_target")
-	countIssue(b.db, `SELECT COUNT(*) FROM (SELECT hash FROM memory_records WHERE pinned = 0 AND deleted_at IS NULL AND COALESCE(superseded_by, '') = '' GROUP BY hash HAVING COUNT(*) > 1)`, `SELECT hash FROM memory_records WHERE pinned = 0 AND deleted_at IS NULL AND COALESCE(superseded_by, '') = '' GROUP BY hash HAVING COUNT(*) > 1 LIMIT 5`, nil, &report, "duplicate_hash")
+	countIssue(b.db, `SELECT COUNT(*) FROM (SELECT hash FROM memory_records r WHERE r.partition_key<>? AND `+memoryRecordPinSQL+` = 0 AND deleted_at IS NULL AND COALESCE(superseded_by, '') = '' GROUP BY partition_key,hash HAVING COUNT(*) > 1)`, `SELECT hash FROM memory_records r WHERE r.partition_key<>? AND `+memoryRecordPinSQL+` = 0 AND deleted_at IS NULL AND COALESCE(superseded_by, '') = '' GROUP BY partition_key,hash HAVING COUNT(*) > 1 LIMIT 5`, []any{QuarantinePartitionKey}, &report, "duplicate_hash")
 	countIssue(b.db, `SELECT COUNT(*) FROM memory_records WHERE metadata LIKE '%"stale":true%'`, `SELECT id FROM memory_records WHERE metadata LIKE '%"stale":true%' LIMIT 5`, nil, &report, "stale_flagged")
 	countIssue(b.db, `SELECT COUNT(*) FROM memory_records r JOIN memory_records t ON t.id = r.superseded_by WHERE COALESCE(r.superseded_by, '') != '' AND t.superseded_by = r.id`, `SELECT r.id FROM memory_records r JOIN memory_records t ON t.id = r.superseded_by WHERE COALESCE(r.superseded_by, '') != '' AND t.superseded_by = r.id LIMIT 5`, nil, &report, "supersession_cycle")
 	countIssue(b.db, `SELECT COUNT(*) FROM memory_records newer JOIN memory_records older ON instr(COALESCE(newer.supersedes,''), older.id) > 0 WHERE newer.deleted_at IS NULL AND COALESCE(newer.superseded_by,'') = '' AND older.deleted_at IS NULL AND COALESCE(older.superseded_by,'') = ''`, `SELECT older.id FROM memory_records newer JOIN memory_records older ON instr(COALESCE(newer.supersedes,''), older.id) > 0 WHERE newer.deleted_at IS NULL AND COALESCE(newer.superseded_by,'') = '' AND older.deleted_at IS NULL AND COALESCE(older.superseded_by,'') = '' LIMIT 5`, nil, &report, "supersession_conflict_active")
@@ -399,45 +471,48 @@ func ExplainMemoryQuery(ctx context.Context, store Store, q MemoryQuery) (Memory
 	}); ok {
 		return typed.ExplainMemoryQuery(ctx, q)
 	}
+	if normalizeMemoryQuery(q).Mode == MemoryQueryGraph {
+		return MemoryQueryExplanation{}, &GraphUnavailableError{"graph recall"}
+	}
 	q.IncludeDebug = true
 	q, intent := applyQueryIntentRouting(q)
 	cards := queryLegacyStore(ctx, store, q)
 	return MemoryQueryExplanation{Query: q.Query, SearchQuery: intent.SearchQuery, Mode: normalizeMemoryQuery(q).Mode, Intent: intent, Weights: DefaultMemoryRankingWeights(), ResultCount: len(cards), Results: cards, CandidateSet: MemoryCandidateSetSummary{Candidates: len(cards), ReturnedLimit: q.Limit}}, nil
 }
 
-func (b *SQLiteBackend) fetchMemoryQueryCandidates(q MemoryQuery, ftsQuery string, limit int) ([]MemoryRecord, []float64, string, error) {
+func (b *SQLiteBackend) fetchMemoryQueryCandidates(ctx context.Context, q MemoryQuery, ftsQuery string, limit int) ([]MemoryRecord, []float64, string, error) {
 	args := []any{}
 	where := unifiedMetadataWhere(q, &args)
 	if ftsQuery != "" && q.Mode != "recent" {
 		args = append([]any{ftsQuery}, args...)
 		args = append(args, limit)
-		rows, err := b.db.Query(memoryRecordSelectSQL("bm25(memory_fts)")+`
+		rows, err := b.db.QueryContext(ctx, memoryRecordSelectSQL("bm25(memory_fts)")+`
 			FROM memory_fts fts JOIN memory_records r ON r.id = fts.id
 			WHERE memory_fts MATCH ? `+where+`
-			ORDER BY rank, r.pinned DESC, r.updated_at DESC
+			ORDER BY rank, record_pinned DESC, r.updated_at DESC
 			LIMIT ?`, args...)
 		if err != nil {
 			return nil, nil, "", err
 		}
 		defer rows.Close()
 		records, ranks := b.scanMemoryRecordRows(rows)
-		return records, ranks, "", nil
+		return records, ranks, "", rows.Err()
 	}
 	args = append(args, limit)
-	rows, err := b.db.Query(memoryRecordSelectSQL("0.0")+`
+	rows, err := b.db.QueryContext(ctx, memoryRecordSelectSQL("0.0")+`
 		FROM memory_records r
 		WHERE 1=1 `+where+`
-		ORDER BY r.pinned DESC, r.updated_at DESC
+		ORDER BY record_pinned DESC, r.updated_at DESC
 		LIMIT ?`, args...)
 	if err != nil {
 		return nil, nil, "", err
 	}
 	defer rows.Close()
 	records, ranks := b.scanMemoryRecordRows(rows)
-	return records, ranks, "recent_or_unscored", nil
+	return records, ranks, "recent_or_unscored", rows.Err()
 }
 
-func (b *SQLiteBackend) fetchMemoryLikeCandidates(q MemoryQuery, searchQuery string, limit int) ([]MemoryRecord, []float64, string, error) {
+func (b *SQLiteBackend) fetchMemoryLikeCandidates(ctx context.Context, q MemoryQuery, searchQuery string, limit int) ([]MemoryRecord, []float64, string, error) {
 	args := []any{}
 	where := unifiedMetadataWhere(q, &args)
 	for _, token := range tokenizeFTSQuery(searchQuery) {
@@ -446,17 +521,17 @@ func (b *SQLiteBackend) fetchMemoryLikeCandidates(q MemoryQuery, searchQuery str
 		args = append(args, pattern, pattern, pattern, pattern, pattern)
 	}
 	args = append(args, limit)
-	rows, err := b.db.Query(memoryRecordSelectSQL("0.0")+`
+	rows, err := b.db.QueryContext(ctx, memoryRecordSelectSQL("0.0")+`
 		FROM memory_records r
 		WHERE 1=1 `+where+`
-		ORDER BY r.pinned DESC, r.updated_at DESC
+		ORDER BY record_pinned DESC, r.updated_at DESC
 		LIMIT ?`, args...)
 	if err != nil {
 		return nil, nil, "", err
 	}
 	defer rows.Close()
 	records, ranks := b.scanMemoryRecordRows(rows)
-	return records, ranks, "like", nil
+	return records, ranks, "like", rows.Err()
 }
 
 func (b *SQLiteBackend) explainMemoryExclusions(q MemoryQuery, ftsQuery string, limit int) []MemoryQueryExclusion {
@@ -465,7 +540,7 @@ func (b *SQLiteBackend) explainMemoryExclusions(q MemoryQuery, ftsQuery string, 
 	}
 	rows, err := b.db.Query(memoryRecordSelectSQL("bm25(memory_fts)")+`
 		FROM memory_fts fts JOIN memory_records r ON r.id = fts.id
-		WHERE memory_fts MATCH ?
+		WHERE memory_fts MATCH ? AND NOT `+memoryRecordQuarantineSQL+`
 		ORDER BY rank, r.updated_at DESC
 		LIMIT ?`, ftsQuery, limit)
 	if err != nil {
@@ -520,13 +595,13 @@ func memoryRecordSelectSQL(rankExpr string) string {
 		rankExpr = "0.0"
 	}
 	return `
-		SELECT r.id, r.type, r.scope, r.subject, r.text, r.summary, r.keywords, r.tags,
-		       r.confidence, r.salience, r.source_kind, r.source_ref, r.source_session_id,
-		       r.source_event_id, r.source_file_path, r.source_nostr_event_id,
+		SELECT r.id, r.type, r.scope, COALESCE(r.subject,''), r.text, COALESCE(r.summary,''), r.keywords, r.tags,
+		       r.confidence, r.salience, COALESCE(r.source_kind,''), COALESCE(r.source_ref,''), COALESCE(r.source_session_id,''),
+		       COALESCE(r.source_event_id,''), COALESCE(r.source_file_path,''), COALESCE(r.source_nostr_event_id,''),
 		r.origin_class, r.session_kind, r.external_tool_taint, r.network_taint, r.recalled_content,
-		       r.created_at, r.updated_at, r.valid_from, r.valid_until, r.pinned,
-		       r.supersedes, r.superseded_by, r.deleted_at, r.embedding_model,
-		r.embedding_version, r.metadata, ` + rankExpr + ` AS rank`
+		r.created_at, r.updated_at, r.valid_from, r.valid_until, ` + memoryRecordPinSQL + ` AS record_pinned,
+		       r.supersedes, COALESCE(r.superseded_by,''), r.deleted_at, COALESCE(r.embedding_model,''),
+		COALESCE(r.embedding_version,''), r.metadata, r.lineage_id, r.partition_key, r.agent_id, ` + rankExpr + ` AS rank`
 }
 
 func memoryCandidateLimit(limit int) int {
@@ -656,7 +731,7 @@ func memoryHealthScore(recordCount, totalIssues, issueTypes int) float64 {
 }
 
 func (b *SQLiteBackend) recordHealthScore(report MemoryHealthReport) {
-	if b == nil || b.db == nil {
+	if b == nil || b.db == nil || b.readOnly {
 		return
 	}
 	checkedAt, err := time.Parse(time.RFC3339, report.CheckedAt)

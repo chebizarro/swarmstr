@@ -16,11 +16,16 @@ type forgetRelayFixture struct {
 	inventory, deletes int
 	fail               bool
 	at                 int64
+	sessions           []string
 }
 
 func (f *forgetRelayFixture) SessionMemoryAddresses(_ context.Context, sessions []string, _ int64) ([]string, error) {
 	f.inventory++
-	if !reflect.DeepEqual(sessions, []string{"physical", "session"}) {
+	want := f.sessions
+	if want == nil {
+		want = []string{"physical", "session"}
+	}
+	if !reflect.DeepEqual(sessions, want) {
 		return nil, errors.New("unexpected session alias inventory")
 	}
 	return []string{"metiq:mem:erase", "metiq:tx:session:message"}, nil
@@ -59,8 +64,8 @@ func TestSessionForgetRestartAndReplay(t *testing.T) {
 	store, db := open()
 	doc := state.MemoryDoc{MemoryID: "erase", SessionID: "session", Text: "forgetneedle memory"}
 	other := state.MemoryDoc{MemoryID: "keep", SessionID: "another-agent-session", Text: "forgetneedle remains"}
-	store.Add(doc)
-	store.Add(other)
+	addSQLiteFixtureDoc(t, store, doc)
+	addSQLiteFixtureDoc(t, store, other)
 	if err := store.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +88,7 @@ func TestSessionForgetRestartAndReplay(t *testing.T) {
 	if err := writeFileAtomic(summaryPath, []byte(doc.Text), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := IngestSessionMemoryFiles(ctx, store, dir, "session"); err != nil || n != 1 {
+	if n, err := IngestSessionMemoryFiles(sqliteFixtureContext(t, MemoryRecordScopeSession, "session"), store, dir, "session"); err != nil || n != 1 {
 		t.Fatalf("summary %d: %v", n, err)
 	}
 	root := filepath.Join(dir, projectAgentMemoryDirName, "main")
@@ -126,12 +131,17 @@ func TestSessionForgetRestartAndReplay(t *testing.T) {
 		t.Fatal("tombstone did not survive restart")
 	}
 	// Live, duplicate, alias, SQLite migration/backfill and late vector writes.
-	store.Add(doc)
-	store.Add(doc)
+	for i := 0; i < 2; i++ {
+		if err := store.AddWithContext(sqliteFixtureContext(t, MemoryRecordScopeSession, "session"), doc); !errors.Is(err, ErrSessionForgotten) {
+			t.Fatalf("forgotten replay: %v", err)
+		}
+	}
 	alias := doc
 	alias.SessionID = "physical"
 	alias.MemoryID = "new-id"
-	store.Add(alias)
+	if err := store.AddWithContext(sqliteFixtureContext(t, MemoryRecordScopeSession, alias.SessionID), alias); !errors.Is(err, ErrSessionForgotten) {
+		t.Fatalf("forgotten alias: %v", err)
+	}
 	if err := WithSessionSourceWrite(store, "session", func() error { t.Fatal("projected forgotten session"); return nil }); !errors.Is(err, ErrSessionForgotten) {
 		t.Fatal(err)
 	}
@@ -141,7 +151,7 @@ func TestSessionForgetRestartAndReplay(t *testing.T) {
 	if err := writeFileAtomic(summaryPath, []byte(doc.Text), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := IngestSessionMemoryFiles(ctx, store, dir, "session"); err != nil || n != 0 {
+	if n, err := IngestSessionMemoryFiles(sqliteFixtureContext(t, MemoryRecordScopeSession, "session"), store, dir, "session"); err != nil || n != 0 {
 		t.Fatalf("replayed summary %d: %v", n, err)
 	}
 	if n, err := db.BackfillUnifiedFromChunks(ctx); err != nil || n != 0 {

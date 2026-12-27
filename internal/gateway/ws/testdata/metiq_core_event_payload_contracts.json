@@ -41,6 +41,9 @@
   "task": {
     "required_keys": ["action", "kind", "type", "ts", "task"]
   },
+  "canvas.deleted": {
+    "required_keys": ["id"]
+  },
   "canvas.update": {
     "required_keys": ["ts_ms", "canvas_id", "content_type", "data"]
   }

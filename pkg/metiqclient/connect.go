@@ -59,6 +59,7 @@ type FeatureSet struct {
 	Events            []string           `json:"events"`
 	MethodDescriptors []MethodDescriptor `json:"methodDescriptors"`
 	ChatHistoryDelta  bool               `json:"chatHistoryDelta"`
+	MemoryHistory     bool               `json:"memoryHistory"`
 	Role              string
 	Scopes            []string
 }

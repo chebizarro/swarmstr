@@ -59,14 +59,16 @@ func TestMemoryMaintenanceCommitAndNoOp(t *testing.T) {
 	}
 	defer b.Close()
 	doc := state.MemoryDoc{MemoryID: "some-id", SessionID: "session", Text: "some stored text", Unix: 100}
-	b.Add(doc)
+	addSQLiteFixtureDoc(t, b, doc)
 	select {
 	case <-b.MaintenanceWakeups():
 	default:
 		t.Fatal("committed insert did not wake maintenance")
 	}
-	b.Add(doc)
-	b.Add(state.MemoryDoc{MemoryID: "invalid"})
+	addSQLiteFixtureDoc(t, b, doc)
+	if err := b.AddWithContext(sqliteFixtureContext(t, MemoryRecordScopeSession, "session"), state.MemoryDoc{MemoryID: "invalid"}); err == nil {
+		t.Fatal("invalid write succeeded")
+	}
 	select {
 	case <-b.MaintenanceWakeups():
 		t.Fatal("no-op or failed write woke maintenance")

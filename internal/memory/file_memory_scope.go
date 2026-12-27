@@ -25,6 +25,7 @@ const (
 
 type FileMemorySurface struct {
 	RootDir        string
+	Binding        *DurableRootBinding
 	SnapshotDir    string
 	SnapshotNotice string
 }
@@ -86,6 +87,75 @@ func ResolveFileMemorySurface(scope ScopedContext, projectWorkspaceDir string) F
 		}, "\n")
 	}
 	return surface
+}
+
+// UserDurableMemoryRoot is the owner-level root; agent directories are distinct bound roots.
+func UserDurableMemoryRoot() string {
+	if base := defaultFileMemoryBaseDir(); base != "" {
+		return filepath.Join(base, userAgentMemoryDirName)
+	}
+	return ""
+}
+
+func BindDurableRoot(path, scope string, binding PartitionBinding) (DurableRootBinding, error) {
+	key, err := binding.Key(scope)
+	if err != nil {
+		return DurableRootBinding{}, err
+	}
+	if path == "" {
+		return DurableRootBinding{}, fmt.Errorf("durable root path required")
+	}
+	root, err := canonicalDurableRoot(path)
+	if err != nil {
+		return DurableRootBinding{}, err
+	}
+	b := DurableRootBinding{RootDir: root, PartitionKey: key, AgentID: binding.AgentID}
+	return b, b.validate()
+}
+
+// Resolve existing path components without creating directories or accepting
+// dangling symlinks as prospective roots.
+func canonicalDurableRoot(path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	for dir := path; ; dir = filepath.Dir(dir) {
+		resolved, e := filepath.EvalSymlinks(dir)
+		if e == nil {
+			rel, err := filepath.Rel(dir, path)
+			return filepath.Join(resolved, rel), err
+		}
+		if !os.IsNotExist(e) {
+			return "", e
+		}
+		if _, e := os.Lstat(dir); !os.IsNotExist(e) {
+			return "", fmt.Errorf("unresolved durable root component %s", dir)
+		}
+		if filepath.Dir(dir) == dir {
+			return "", e
+		}
+	}
+}
+
+func (h *HybridIndex) boundDurableSurface(path string) FileMemorySurface {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return FileMemorySurface{}
+	}
+	for _, binding := range h.durableRoots {
+		if resolved == binding.RootDir {
+			return FileMemorySurface{RootDir: resolved, Binding: &binding}
+		}
+	}
+	return FileMemorySurface{}
+}
+
+func AgentDurableMemoryRoot(agentID string) string {
+	if root, id := UserDurableMemoryRoot(), sanitizeAgentMemoryPathComponent(agentID); root != "" && id != "" {
+		return filepath.Join(root, id)
+	}
+	return ""
 }
 
 func scopedFileMemoryDir(scope ScopedContext, projectWorkspaceDir string) string {

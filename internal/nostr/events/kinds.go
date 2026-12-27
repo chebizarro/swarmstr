@@ -54,6 +54,20 @@ const (
 	NIP51_TASK_COLLECTION Kind = Kind(cascadia.NIP51_TASK_COLLECTION)
 
 	// ─────────────────────────────────────────────────────────────────────────
+	// Memory replication (NIP-CAS-0012)
+	// ─────────────────────────────────────────────────────────────────────────
+
+	// NIP78_APP_DATA_REGULAR carries the Metiq memory companion log
+	// (regular kind 78, d=metiq-memory-log).
+	NIP78_APP_DATA_REGULAR Kind = Kind(cascadia.NIP78_APP_DATA_REGULAR)
+
+	// NIPAE_AGENT_ENGRAM is the NIP-AE agent engram (addressable kind 30174).
+	NIPAE_AGENT_ENGRAM Kind = Kind(cascadia.NIPAE_AGENT_ENGRAM)
+
+	// NIPAB_DEVICE_PAIRING is the NIP-AB device pairing ceremony kind (24134).
+	NIPAB_DEVICE_PAIRING Kind = Kind(cascadia.NIPAB_DEVICE_PAIRING)
+
+	// ─────────────────────────────────────────────────────────────────────────
 	// NIP-38 User Status
 	// ─────────────────────────────────────────────────────────────────────────
 

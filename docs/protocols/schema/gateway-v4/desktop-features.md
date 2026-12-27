@@ -48,6 +48,27 @@ byte. Commit the generated files with any source changes.
   W1.1's README records evidence and known gaps. The connect handshake is
   transport-level and not part of the dispatchable method table.
 
+### Memory graph record extensions
+
+A daemon with an initialized memory authority sets `hello-ok.features.memoryHistory`
+(the `memory.history` desktop feature). Ordinary `memory.get` is still advertised
+without it, but `history: true` then returns `UNAVAILABLE`. History uses the same
+exact record reference, revision check and line range as a normal read; it does
+not restore erased content or grant access to another partition.
+
+`memory.list` and `memory.put` still require a ready authority at startup. On a
+socket advertising these methods and `memoryHistory`, `memory.list` supports
+`order: "recent"` and `memory.put` adds the RecordDetail fields to its W9.5 record
+summary. Neither discovery nor a history flag replaces the operator grant. The
+manifest records this capability without qualifying a desktop UI build.
+
+Omitted `order` is equivalent to `"lineage"`. Page size is not a selector;
+changing it does not invalidate the cursor. Recent snapshots are newest first
+(ties by ascending lineage ID), expire after 60 seconds and are bounded to four
+per connection and 2,000 visible lineages each. A commit to the authority can
+conservatively invalidate a recent cursor even if it did not change a returned
+record. On `MEMORY_CURSOR_STALE`, discard the cursor and start a fresh read.
+
 To add a feature, reference registered WebSocket methods and push events, or
 explicitly list planned names and keep the feature blocked. Promote only when
 its daemon contract and build are qualified; registration is not qualification.
@@ -305,3 +326,41 @@ snapshot, lists recent sessions and opens a fixture session's history. It
 verifies that the daemon denies an approval read on a read-only connection.
 This is gateway qualification, not interactive OS notification or tray
 evidence. Native fixtures cover navigation payloads and read gates.
+
+### MG3.3 memory graph
+
+Discover `memory.graph.get`, `memory.graph.link.evidence`, `memory.link.put`,
+`memory.link.remove`, and `memory.entity.resolve` from `hello-ok.methods`. These methods share the
+same startup authority gate as `memory.list` and `memory.put`, and are
+unqualified until the desktop's MG-C gate is complete.
+
+A current record root identifies its current lineage node; history identifies
+exact versions and within-lineage supersession edges. In the unrooted view,
+filters select current lineages and their supported entities; link-type filters
+select edges, not entity nodes. The traversal fan-out bound is per BFS frontier
+node, not a paging limit. Paging counts logical entries, not the additional
+`{kind,id}` endpoint stubs. Merge those stubs with full nodes by `(kind,id)`;
+do not replace a full node with a stub.
+
+Cursors bind graph selectors but allow a different page size, since that
+does not change the snapshot. A store mutation or loss of visibility for a
+retained entry invalidates it; newly visible entries wait for the next fresh
+read. Edge provenance shows
+up to 32 distinct authorized version IDs, ordered by ID, with
+`evidence_count` and `evidence_truncated`. No edge is returned if any required
+evidence is inaccessible. An entry that cannot fit in an otherwise empty
+response returns `MEMORY_RESOURCE_LIMIT` rather than a cursor that cannot
+advance.
+
+For a stored link, call `memory.graph.link.evidence` with `{linkId, agentId?,
+includeProposed?, limit?, cursor?}`. It returns `{items, nextCursor?}`. Each
+item has `version_id`, `record_id` (the same immutable record version ID),
+and `role`. Rows are ordered by `(version_id, role)`: a version with multiple
+roles has one row per role, while `evidence_count` counts distinct versions.
+The default limit is 50 (1–200); the frame budget can shorten a page. The
+cursor starts at the first omitted row, shares the four-snapshot/60-second
+connection-local quota, and permits changing the page size. A changed link
+revision or endpoint, lost access, mismatched selector, or another connection
+generation makes a continuation stale. A missing or inaccessible link gives
+an empty initial page, with no cursor. Proposed links require the admin-only
+`includeProposed` option. Projected `mentions` edges are not stored links.
