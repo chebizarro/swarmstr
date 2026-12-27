@@ -1138,6 +1138,26 @@ static json_t *review_hello(const MetiqDesktopFeatureRule *rule, gboolean advert
     return hello;
 }
 
+static void feature_summary_agrees_with_page_gate(void)
+{
+    const MetiqDesktopFeatureRule *rule = app_surface_feature(METIQ_DESKTOP_FEATURE_typed_settings_edit);
+    const char *expected[] = {"Unavailable on this connection", "Not granted on this connection", "Supported by daemon"};
+    g_assert_cmpstr(feature_summary_status(NULL, rule), ==, expected[0]);
+    for (guint variant = 0; variant < G_N_ELEMENTS(expected); variant++) {
+        ReviewPeer peer = {0};
+        AppController *c = app_controller_new_fake(review_call, &peer, review_changed, NULL);
+        g_autoptr(json_t) hello = review_hello(rule, variant != 0, variant == 2);
+        json_t *events = json_array();
+        for (guint i = 0; rule->events[i]; i++) json_array_append_new(events, json_string(rule->events[i]));
+        json_object_set_new(json_object_get(hello, "features"), "events", events);
+        app_controller_fake_ready(c, 1, hello);
+        g_assert_cmpstr(feature_summary_status(c, rule), ==, expected[variant]);
+        g_assert_cmpuint(peer.calls, ==, 0);
+        app_controller_quit(c);
+        app_controller_free(c);
+    }
+}
+
 static void review_gates(void)
 {
     const char *features[] = {METIQ_DESKTOP_FEATURE_worktree_list, METIQ_DESKTOP_FEATURE_worktree_review,
@@ -1842,6 +1862,7 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/ReconnectResumesAfterNetworkEvent", reconnect_resumes_after_network_event);
     g_test_add_func("/workspace/RoutesAndFocus", workspace_routes_and_focus);
     g_test_add_func("/settings/ConfigEventDuringEditWidgets", settings_event_during_edit);
+    g_test_add_func("/workspace/FeatureSummaryAgreesWithPageGate", feature_summary_agrees_with_page_gate);
     g_test_add_func("/workspace/TerminalReplayGapIsMarked", terminal_replay_gap_is_marked);
     g_test_add_func("/workspace/TerminalFloodDoesNotDropChat", TerminalFloodDoesNotDropChat);
     g_test_add_func("/workspace/ReviewPaneHasNoWriteAction", ReviewPaneHasNoWriteAction);
