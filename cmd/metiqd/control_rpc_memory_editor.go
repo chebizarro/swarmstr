@@ -75,6 +75,10 @@ func memoryValue[T any](v *T, fallback T) T {
 }
 
 func (h controlRPCHandler) handleMemoryList(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
+	return h.handleMemoryListWithWorkspace(ctx, in, h.memoryWorkspaceID)
+}
+
+func (h controlRPCHandler) handleMemoryListWithWorkspace(ctx context.Context, in nostruntime.ControlRPCInbound, lookup func(state.ConfigDoc, string) string) (nostruntime.ControlRPCResult, error) {
 	var out nostruntime.ControlRPCResult
 	req, err := methods.DecodeMemoryListParams(in.Params)
 	if err != nil {
@@ -123,11 +127,12 @@ func (h controlRPCHandler) handleMemoryList(ctx context.Context, in nostruntime.
 	if err != nil {
 		return out, errMemoryEditorUnavailable
 	}
-	access := h.gatewayMemoryAccess(ctx, p, agentID)
 	filter := memory.GraphRecordFilter{Scopes: scopes, Types: types, Tags: tags, Limit: 128}
 	if memoryValue(req.Order, "lineage") == "recent" {
-		return h.listRecentMemory(ctx, connID, codec, binding, req.Cursor, limit, filter, access)
+		access, verifyWorkspace := h.bindGatewayMemoryAccess(ctx, p, agentID, lookup, true)
+		return h.listRecentMemory(ctx, connID, codec, binding, req.Cursor, limit, filter, access, verifyWorkspace)
 	}
+	access := h.gatewayMemoryAccess(ctx, p, agentID)
 	admittedHead := func(lineage string) (memory.MemoryRecord, bool, error) {
 		return memory.ReadAdmittedHead(ctx, store, access, lineage)
 	}

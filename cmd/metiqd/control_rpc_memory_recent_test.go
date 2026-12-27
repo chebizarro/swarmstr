@@ -16,6 +16,7 @@ import (
 	"metiq/internal/gateway/sessioncoord"
 	gatewayws "metiq/internal/gateway/ws"
 	"metiq/internal/memory"
+	nostruntime "metiq/internal/nostr/runtime"
 	"metiq/internal/store/state"
 )
 
@@ -30,6 +31,36 @@ func seedEditorRecord(t *testing.T, b *memory.HybridIndex, owner, agent, id stri
 	if err := b.WriteMemoryRecord(memory.WithMemoryWriteActor(t.Context(), actor), r); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestMemoryRecentPinsWorkspaceBeforeLivePageProof(t *testing.T) {
+	graphBackends(t, func(t *testing.T, engine string) {
+		h, store, p := memoryEditorFixture(t, engine)
+		now := time.Now()
+		ctx := gatewayws.ContextWithConnectionID(gatewayws.ContextWithControlPrincipal(t.Context(), p), "recent-workspace")
+		ctx = context.WithValue(ctx, memoryRecentCacheKey{}, newMemoryRecentCache(time.Now))
+		seedEditorRecord(t, store, p.PubKey, "main", "workspace-record", now, nil)
+		row, found, err := store.GetMemoryRecord(ctx, "workspace-record")
+		if err != nil || !found {
+			t.Fatalf("seed record: found=%v err=%v", found, err)
+		}
+		in := nostruntime.ControlRPCInbound{Params: []byte(`{"agentId":"main","order":"recent","limit":1}`)}
+		checks := 0
+		out, err := h.handleMemoryListWithWorkspace(ctx, in, func(cfg state.ConfigDoc, id string) string {
+			checks++
+			if checks == 2 {
+				actor := memory.GraphActor{ID: "operator:fixture", Admin: true, ManualOperator: true, AgentID: id}
+				_, retired, err := memory.ForgetMemoryVersion(ctx, store, h.gatewayMemoryAccess(ctx, p, id), actor, row.ID, row.TextRevision())
+				if err != nil || !retired {
+					t.Fatalf("forget did not retire the head: %v, %v", retired, err)
+				}
+			}
+			return h.memoryWorkspaceID(cfg, id)
+		})
+		if checks != 2 || out.Result != nil || !errors.Is(err, errMemoryCursorStale) {
+			t.Fatalf("stale recent response: checks=%d, payload type=%T, error=%v", checks, out.Result, err)
+		}
+	})
 }
 
 func TestMemoryRecentSnapshot(t *testing.T) {
@@ -221,7 +252,7 @@ func TestMemoryRecentRechecksOutgoingGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := []byte("bound to the test socket and caller")
-	first, err := h.listRecentMemory(ctx, "fixture", codec, key, nil, 1, memory.GraphRecordFilter{}, access)
+	first, err := h.listRecentMemory(ctx, "fixture", codec, key, nil, 1, memory.GraphRecordFilter{}, access, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +261,7 @@ func TestMemoryRecentRechecksOutgoingGrant(t *testing.T) {
 		t.Fatalf("snapshot setup: %+v", p)
 	}
 	revokeOnTail = true
-	if _, err := h.listRecentMemory(ctx, "fixture", codec, key, &p.NextCursor, 1, memory.GraphRecordFilter{}, access); !middleRevoked || !errors.Is(err, errMemoryCursorStale) {
+	if _, err := h.listRecentMemory(ctx, "fixture", codec, key, &p.NextCursor, 1, memory.GraphRecordFilter{}, access, func() bool { return true }); !middleRevoked || !errors.Is(err, errMemoryCursorStale) {
 		t.Fatalf("a later authorization check revoked the outgoing grant: revoked=%v err=%v", middleRevoked, err)
 	}
 }

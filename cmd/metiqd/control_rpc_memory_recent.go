@@ -152,7 +152,7 @@ func collectRecentMemory(ctx context.Context, store memory.Store, filter memory.
 	return encodeErr
 }
 
-func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, codec cipher.AEAD, binding []byte, token *string, limit int, filter memory.GraphRecordFilter, access memory.MemoryAccess) (nostruntime.ControlRPCResult, error) {
+func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, codec cipher.AEAD, binding []byte, token *string, limit int, filter memory.GraphRecordFilter, access memory.MemoryAccess, verifyWorkspace func() bool) (nostruntime.ControlRPCResult, error) {
 	var out nostruntime.ControlRPCResult
 	cache, _ := ctx.Value(memoryRecentCacheKey{}).(*memoryRecentCache)
 	if cache == nil {
@@ -189,6 +189,13 @@ func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, co
 	if token == nil {
 		s.entries, s.truncated, s.view = current.entries, current.truncated, current.view
 	} else if current.view != s.view {
+		cache.remove(conn, s)
+		return out, errMemoryCursorStale
+	}
+
+	// Recheck the pinned filesystem workspace before the live retained-head
+	// and outgoing-page proofs. A forget during this lookup must still win.
+	if !verifyWorkspace() {
 		cache.remove(conn, s)
 		return out, errMemoryCursorStale
 	}
