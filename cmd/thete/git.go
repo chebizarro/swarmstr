@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,28 +13,41 @@ import (
 var refName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]*$`)
 var remoteName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 
+var remoteScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://.+$`)
+
+func validRemoteURL(endpoint string) bool {
+	return !strings.ContainsAny(endpoint, "\r\n\x00") && (filepath.IsAbs(endpoint) || remoteScheme.MatchString(endpoint))
+}
+
 func (s gitSettings) valid() bool {
-	return refName.MatchString(s.Branch) && remoteName.MatchString(s.Remote) &&
+	return remoteName.MatchString(s.Remote) && s.validIdentity()
+}
+
+func (s gitSettings) validIdentity() bool {
+	return refName.MatchString(s.Branch) &&
 		strings.TrimSpace(s.AuthorName) != "" && strings.TrimSpace(s.AuthorEmail) != "" &&
 		!strings.ContainsAny(s.AuthorName+s.AuthorEmail, "\x00\r\n")
 }
 
 type workspaceGit struct {
-	dir      string
-	settings gitSettings
+	dir       string
+	settings  gitSettings
+	remoteURL string
 }
 
-// Git metadata is driver-owned. Do not consult the operator's Git config,
-// inherit Git overrides, invoke hooks, or allow model-controlled options.
+// Preserve deployment credential helpers, agents and transport executables.
+// Never invoke client hooks or include raw transport diagnostics in errors.
 func (g workspaceGit) run(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false", "-c", "push.gpgSign=false",
-		"-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "push.followTags=false",
-		"-c", "core.attributesFile=" + os.DevNull, "-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)...)
+		"-c", "push.followTags=false",
+		"-c", "http.followRedirects=false", "-c", "core.attributesFile=" + os.DevNull, "-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)...)
 	cmd.Dir = g.dir
-	cmd.Env = append(childEnv(g.dir), "GIT_ATTR_NOSYSTEM=1", "GIT_CEILING_DIRECTORIES="+filepath.Dir(g.dir), "GIT_AUTHOR_NAME="+g.settings.AuthorName,
-		"GIT_AUTHOR_EMAIL="+g.settings.AuthorEmail, "GIT_COMMITTER_NAME="+g.settings.AuthorName,
-		"GIT_COMMITTER_EMAIL="+g.settings.AuthorEmail)
+	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "GIT_CEILING_DIRECTORIES="+filepath.Dir(g.dir))
+	if g.settings.AuthorName != "" {
+		cmd.Env = append(cmd.Env, "GIT_AUTHOR_NAME="+g.settings.AuthorName, "GIT_AUTHOR_EMAIL="+g.settings.AuthorEmail,
+			"GIT_COMMITTER_NAME="+g.settings.AuthorName, "GIT_COMMITTER_EMAIL="+g.settings.AuthorEmail)
+	}
 	return commandOutput(cmd)
 }
 
@@ -47,7 +59,9 @@ func (g workspaceGit) checkConfig(ctx context.Context) error {
 	for _, key := range strings.Split(strings.ToLower(keys), "\x00") {
 		if strings.HasPrefix(key, "filter.") || strings.HasPrefix(key, "url.") ||
 			strings.HasPrefix(key, "include.") || strings.HasPrefix(key, "includeif.") ||
-			key == "core.worktree" {
+			key == "core.worktree" || key == "push.pushoption" ||
+			(strings.HasPrefix(key, "remote.") && (strings.HasSuffix(key, ".vcs") ||
+				strings.HasSuffix(key, ".receivepack") || strings.HasSuffix(key, ".uploadpack"))) {
 			return errors.New("unsupported Git configuration")
 		}
 	}
@@ -75,36 +89,48 @@ func (g workspaceGit) mutate(ctx context.Context, push bool, message string) (st
 	if err != nil || current != ref {
 		return "", errors.New("authorized branch must already be checked out")
 	}
-	tracking := "refs/remotes/" + s.Remote + "/"
-	defaultTracking, err := git("symbolic-ref", "--quiet", tracking+"HEAD")
-	if err != nil || !strings.HasPrefix(defaultTracking, tracking) || defaultTracking == tracking+s.Branch {
-		return "", errors.New("default or unknown default branch")
+	if !validRemoteURL(g.remoteURL) {
+		return "", errors.New("remote is not authorized by host policy")
 	}
 	fetchURL, err := git("remote", "get-url", "--all", s.Remote)
 	pushURL, pushErr := git("remote", "get-url", "--push", "--all", s.Remote)
-	if err != nil || pushErr != nil || fetchURL != pushURL || !filepath.IsAbs(fetchURL) || strings.ContainsAny(fetchURL, "\r\n") {
-		return "", errors.New("remote must have one matching absolute local fetch and push path")
+	if err != nil || pushErr != nil || fetchURL != g.remoteURL || pushURL != g.remoteURL {
+		return "", errors.New("configured fetch and push URLs must match host policy")
 	}
-	remote, err := filepath.EvalSymlinks(fetchURL)
-	if err != nil || remote == g.dir {
-		return "", errors.New("invalid local remote")
+	listing, err := git("ls-remote", "--symref", "--exit-code", "--", s.Remote, "HEAD")
+	if err != nil {
+		return "", errors.New("cannot resolve remote HEAD: transport or authentication failed")
 	}
-	target := workspaceGit{dir: remote}
-	if err := target.checkConfig(ctx); err != nil {
-		return "", err
+	var defaultRef string
+	for _, line := range strings.Split(listing, "\n") {
+		value, key, ok := strings.Cut(line, "\t")
+		if !ok || key != "HEAD" || !strings.HasPrefix(value, "ref: ") {
+			continue
+		}
+		if defaultRef != "" {
+			return "", errors.New("ambiguous remote default branch")
+		}
+		defaultRef = strings.TrimPrefix(value, "ref: ")
 	}
-	bare, err := target.run(ctx, "rev-parse", "--is-bare-repository")
-	if err != nil || bare != "true" {
-		return "", errors.New("remote must be bare")
+	if !strings.HasPrefix(defaultRef, "refs/heads/") || defaultRef == ref {
+		return "", errors.New("default or unknown remote branch")
 	}
-	remoteHead, err := target.run(ctx, "symbolic-ref", "--quiet", "HEAD")
-	if err != nil || remoteHead != "refs/heads/"+strings.TrimPrefix(defaultTracking, tracking) || remoteHead == ref {
-		return "", errors.New("remote default branch disagrees with local tracking")
+	if _, err := git("check-ref-format", defaultRef); err != nil {
+		return "", errors.New("invalid remote default branch")
 	}
 	if push {
-		endpoint := (&url.URL{Scheme: "file", Path: remote}).String()
-		_, err := git("-c", "remote."+s.Remote+".mirror=false", "push", "--no-force", "--no-follow-tags", "--recurse-submodules=no", "--receive-pack=git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c maintenance.auto=false -c gc.auto=0 receive-pack", "--", endpoint, ref+":"+ref)
-		return "authorized branch pushed", err
+		args := []string{"-c", "remote." + s.Remote + ".mirror=false", "push",
+			"--no-force", "--no-follow-tags", "--recurse-submodules=no"}
+		// A local filesystem receiver is part of this deployment; suppress its
+		// hooks too. Server-side forge hooks remain under the forge's control.
+		if filepath.IsAbs(g.remoteURL) || strings.HasPrefix(g.remoteURL, "file://") {
+			args = append(args, "--receive-pack=git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c maintenance.auto=false -c gc.auto=0 receive-pack")
+		}
+		args = append(args, "--", s.Remote, ref+":"+ref)
+		if _, err := git(args...); err != nil {
+			return "", errors.New("push failed: remote rejected the update, or transport or authentication failed")
+		}
+		return "authorized branch pushed", nil
 	}
 	if strings.TrimSpace(message) == "" || strings.ContainsRune(message, 0) || len(message) > 8192 {
 		return "", errors.New("a nonempty commit message is required")

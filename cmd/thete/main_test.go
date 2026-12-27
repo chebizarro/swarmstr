@@ -218,11 +218,21 @@ func TestProtocolGit(t *testing.T) {
 	git(root, "init", "--bare", "--initial-branch=main", remote)
 	git(dir, "commit", "--allow-empty", "-m", "base")
 	git(dir, "remote", "add", "origin", remote)
+	git(dir, "remote", "add", "offline", filepath.Join(root, "missing.git"))
+	git(dir, "remote", "add", "auth", "thetefixture://example.invalid/repo")
 	git(dir, "push", "origin", "main")
 	git(dir, "remote", "set-head", "origin", "main")
 	git(dir, "switch", "-c", "work")
 	s := gitSettings{"work", "origin", "Thete Fixture", "thete@example.invalid"}
-	host := hostPolicy{Tools: []string{"git_commit", "git_push"}, Settings: settings{Git: s}}
+	fixed := s
+	fixed.Remote = ""
+	missing := filepath.Join(root, "missing.git")
+	const denied = "thetefixture://example.invalid/repo"
+	host := hostPolicy{Tools: []string{"git_commit", "git_push"}, Settings: settings{Git: fixed},
+		Remotes: map[string]string{"origin": remote, "offline": missing, "auth": denied}}
+	if !host.valid() {
+		t.Fatal("invalid fixture policy")
+	}
 	p := params(dir, "git_commit", "git_push")
 	p.Settings.Git = &s
 	if err := os.WriteFile(filepath.Join(dir, "change"), []byte("fixture"), 0600); err != nil {
@@ -268,9 +278,9 @@ func TestProtocolGit(t *testing.T) {
 		{"wrong branch", func() { git(dir, "switch", "main") }, func() { git(dir, "switch", "work") }, "git_commit", map[string]any{"message": "bad"}},
 		{"detached", func() { git(dir, "switch", "--detach") }, func() { git(dir, "switch", "work") }, "git_push", nil},
 		{"remote default", func() { git(remote, "symbolic-ref", "HEAD", "refs/heads/work") }, func() { git(remote, "symbolic-ref", "HEAD", "refs/heads/main") }, "git_push", nil},
-		{"unknown default", func() { git(dir, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD") }, func() { git(dir, "remote", "set-head", "origin", "main") }, "git_push", nil},
+		{"changed fetch and push URL", func() { git(dir, "remote", "set-url", "origin", missing) }, func() { git(dir, "remote", "set-url", "origin", remote) }, "git_push", nil},
+		{"dangling default", func() { git(remote, "symbolic-ref", "HEAD", "refs/heads/missing") }, func() { git(remote, "symbolic-ref", "HEAD", "refs/heads/main") }, "git_push", nil},
 		{"push URL override", func() { git(dir, "remote", "set-url", "--push", "origin", root) }, func() { git(dir, "config", "--unset", "remote.origin.pushurl") }, "git_push", nil},
-		{"checked out default", func() { git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/work") }, func() { git(dir, "remote", "set-head", "origin", "main") }, "git_commit", map[string]any{"message": "bad"}},
 		{"filter config", func() { git(dir, "config", "filter.example.clean", "false") }, func() { git(dir, "config", "--remove-section", "filter.example") }, "git_commit", map[string]any{"message": "bad"}},
 		{"merge in progress", func() {
 			if err := os.WriteFile(filepath.Join(dir, ".git", "MERGE_HEAD"), []byte(git(dir, "rev-parse", "HEAD")+"\n"), 0600); err != nil {
@@ -324,6 +334,63 @@ func TestProtocolGit(t *testing.T) {
 		t.Fatal("non-fast-forward push modified remote")
 	}
 
+	// Exercise a second listed name via an unreachable local endpoint and a
+	// custom helper through the deployment PATH. No network is contacted.
+	helper := filepath.Join(root, "git-remote-thetefixture")
+	marker := filepath.Join(root, "helper-called")
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("THETE_HELPER_MARKER", marker)
+	t.Setenv("THETE_HELPER_HEAD", git(remote, "rev-parse", "main"))
+	if err := os.WriteFile(helper, []byte(`#!/bin/sh
+[ "$GIT_TERMINAL_PROMPT" = 0 ] || exit 2
+while IFS= read -r line; do
+ case "$line" in
+  capabilities) printf 'push\n\n' ;;
+  list|'list for-push')
+   printf '@refs/heads/main HEAD\n%s refs/heads/main\n\n' "$THETE_HELPER_HEAD" ;;
+  'push refs/heads/work:refs/heads/work')
+   touch "$THETE_HELPER_MARKER"
+   echo "authentication failed for https://fixture-user:fixture-pass@example.invalid/repo" >&2
+   IFS= read -r end
+   printf 'error refs/heads/work authentication failed\n\n'
+   exit 0 ;;
+  '') exit 0 ;;
+
+  *) exit 2 ;;
+ esac
+done
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, remoteName := range []string{"offline", "auth"} {
+		t.Run(remoteName, func(t *testing.T) {
+			p2 := p
+			gitSelection := s
+			gitSelection.Remote = remoteName
+			p2.Settings.Git = &gitSelection
+			n := 0
+			h := pipes(t, host, func(_ context.Context, m []agent.LLMMessage, _ []agent.ToolDefinition) (*agent.LLMResponse, error) {
+				n++
+				if n == 1 {
+					return requestTool(n, "git_push", nil)
+				}
+				// Echo the complete tool response so the test verifies both model input
+				// and the final RPC payload are safe.
+				return &agent.LLMResponse{Content: m[len(m)-1].Content}, nil
+			})
+			h.send(1, "turn.run", p2)
+			r := h.result(1)
+			if len(r.Calls) != 1 || r.Calls[0].Success || !strings.Contains(r.Text, "transport or authentication failed") ||
+				strings.Contains(r.Text, "fixture-user") || strings.Contains(r.Text, "fixture-pass") {
+				t.Fatal("missing or unredacted transport refusal")
+			}
+			if remoteName == "auth" {
+				if _, err := os.Stat(marker); err != nil {
+					t.Fatal("helper did not run with terminal prompts disabled")
+				}
+			}
+		})
+	}
 	for _, s2 := range []gitSettings{{"main", "origin", s.AuthorName, s.AuthorEmail}, {"work", "other", s.AuthorName, s.AuthorEmail}, {"work", "origin", "Other", s.AuthorEmail}} {
 		p.Settings.Git = &s2
 		h.send(2, "turn.run", p)

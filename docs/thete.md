@@ -56,22 +56,33 @@ Example exchange with a policy allowing `read_file`:
 ```json
 {
   "tools": ["read_file", "write_file", "git_status", "git_diff", "test_run", "git_commit", "git_push"],
+  "remotes": {"origin":"ssh://git@forge.example.invalid/team/project.git"},
   "tool_settings": {
-    "git": {"branch":"work/task-42","remote":"origin","author_name":"Thete","author_email":"thete@example.invalid"},
+    "git": {"branch":"work/task-42","author_name":"Thete","author_email":"thete@example.invalid"},
     "test_command": ["/opt/runner/bin/run-workspace-tests", "unit"]
   }
 }
 ```
 
 Omit the policy to deny every tool. The allowlist is intersected with the
-turn's list. To enable a Git write tool for a turn, the driver must also send
-`tool_settings.git` exactly matching the host's fixed Git settings. It must
-prepare the authorized checkout, named remote and local remote-HEAD mapping.
-The current build supports Git mutation against an absolute local bare
-repository only. Both the tracking default and the bare repository's actual
-HEAD must agree, and neither may be the authorized branch. Thete never creates
-or switches branches. It does not amend, force, push tags, rewrite Git config
-or run Git hooks. A push sends only the explicit authorized branch ref.
+turn's list. To enable a Git write tool, the turn's `tool_settings.git`
+must match the host's fixed branch and author and select a name from the host
+`remotes` map (for example, `"remote":"origin"`). The turn cannot supply a
+URL. The checkout must already be on the authorized branch and have exactly
+one effective fetch URL and one effective push URL for that remote, both
+identical to the policy entry. Entries may be absolute local paths or Git
+transport URLs, including HTTPS, SSH and helper schemes such as `nostr://`
+when the deployment has the corresponding helper.
+
+Thete queries the selected remote's live symbolic HEAD before mutating Git.
+It refuses an unresolved HEAD or the default branch. It never creates or
+switches branches, amends, forces, mirrors, pushes tags, or changes Git
+configuration. It pushes one explicit branch refspec and accepts no
+model-provided push options. Client hooks are disabled; a forge controls its own
+server-side hooks. Git inherits deployment authentication and helper settings
+with terminal prompts disabled and the turn deadline enforced. Thete supplies
+no credentials and excludes raw transport diagnostics (including URL userinfo)
+from failures. Configure credentials outside the URL where possible.
 
 `read_file(path)` and `write_file(path, content)` accept relative paths;
 they reject traversal, Git metadata paths, symlinks and hard links.
@@ -81,7 +92,7 @@ they reject traversal, Git metadata paths, symlinks and hard links.
 or general-purpose network tool.
 
 The driver must provide an exclusive workspace with trusted Git metadata and
-a trusted local bare remote; don't share either with concurrent writers.
+host-approved remotes; do not share the checkout with concurrent writers.
 The process is not an OS sandbox. Tests execute workspace code, so enable
 `test_run` only with an operator-owned test runner and appropriate OS-level
 isolation (including network and filesystem restrictions for untrusted

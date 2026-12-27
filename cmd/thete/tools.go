@@ -31,8 +31,14 @@ func (h hostPolicy) valid() bool {
 	if slices.Contains(h.Tools, "test_run") && (len(h.Settings.TestCommand) == 0 || !filepath.IsAbs(h.Settings.TestCommand[0])) {
 		return false
 	}
+	for name, endpoint := range h.Remotes {
+		if !remoteName.MatchString(name) || !validRemoteURL(endpoint) {
+			return false
+		}
+	}
 	if slices.Contains(h.Tools, "git_commit") || slices.Contains(h.Tools, "git_push") {
-		return h.Settings.Git.valid()
+		fixed := h.Settings.Git
+		return len(h.Remotes) > 0 && fixed.Remote == "" && fixed.validIdentity()
 	}
 	return true
 }
@@ -200,7 +206,11 @@ func (w *workspace) tools(h hostPolicy, p turnParams) (*policy.ToolPolicy, *repo
 	}
 	add("read_file", "Read a workspace file.", func(_ context.Context, a map[string]any) (string, error) { return w.file(a, false) }, "path")
 	add("write_file", "Write a workspace file.", func(_ context.Context, a map[string]any) (string, error) { return w.file(a, true) }, "path", "content")
-	git := workspaceGit{dir: w.dir, settings: h.Settings.Git}
+	git := workspaceGit{dir: w.dir}
+	if p.Settings.Git != nil {
+		git.settings = *p.Settings.Git
+		git.remoteURL = h.Remotes[git.settings.Remote]
+	}
 	add("git_status", "Show workspace Git status.", func(ctx context.Context, _ map[string]any) (string, error) {
 		return git.run(ctx, "status", "--porcelain=v1", "--no-renames", "--ignore-submodules=all")
 	})

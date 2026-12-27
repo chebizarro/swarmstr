@@ -23,7 +23,7 @@ const version = "0.1.0"
 
 type gitSettings struct {
 	Branch      string `json:"branch"`
-	Remote      string `json:"remote"`
+	Remote      string `json:"remote,omitempty"`
 	AuthorName  string `json:"author_name"`
 	AuthorEmail string `json:"author_email"`
 }
@@ -32,8 +32,9 @@ type settings struct {
 	TestCommand []string    `json:"test_command,omitempty"`
 }
 type hostPolicy struct {
-	Tools    []string `json:"tools"`
-	Settings settings `json:"tool_settings"`
+	Tools    []string          `json:"tools"`
+	Remotes  map[string]string `json:"remotes"`
+	Settings settings          `json:"tool_settings"`
 }
 type turnParams struct {
 	Instructions string   `json:"instructions"`
@@ -221,8 +222,16 @@ func (p *turnParams) valid(host hostPolicy) bool {
 	if strings.TrimSpace(p.Input) == "" || strings.TrimSpace(p.Model) == "" || p.Workspace == "" {
 		return false
 	}
-	if p.Settings.Git != nil && *p.Settings.Git != host.Settings.Git {
-		return false
+	if p.Settings.Git != nil {
+		git := *p.Settings.Git
+		if _, ok := host.Remotes[git.Remote]; !ok || !git.valid() {
+			return false
+		}
+		// Only the remote can vary. The host still pins branch and author.
+		git.Remote = ""
+		if git != host.Settings.Git {
+			return false
+		}
 	}
 	if p.BaseURL != "" {
 		u, err := url.Parse(p.BaseURL)
