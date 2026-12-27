@@ -17,13 +17,13 @@ already completed.
 
 ## Methods
 
-- `initialize`: no parameters. Returns `version`, `tools` (all tools built
+- `initialize`: no parameters. Returns `version`, `tools` (all workspace tools built
   into the binary, not the deployment allowlist) and `providers` (adapter
   families, not a credential-readiness check).
 - `turn.run`: requires `input`, `workspace`, `model` and a request ID.
   Optional: `instructions`, `provider_base_url`, `allowed_tools`,
-  `tool_settings.git`, and `limits`. Empty or omitted `allowed_tools` allows
-  no tools. Explicit model IDs are required: `gpt-*`, `o1-*`, `o3-*`,
+  `tool_settings.git`, `outcomes`, and `limits`. Empty or omitted `allowed_tools`
+  allows no policy-controlled tools. Explicit model IDs are required: `gpt-*`, `o1-*`, `o3-*`,
   `o4-*`, `claude-*`, or `gemini-*`. The base URL override is supported
   for OpenAI-compatible models only (HTTPS or HTTP loopback). Provider
   credentials are read by Metiq from the environment; only a trusted driver
@@ -32,13 +32,20 @@ already completed.
   sample once after the last allowed round to obtain final text but does not
   execute a further round. `limits.timeout_ms` defaults to 120000 and is
   capped at 3600000.
+  An optional `outcomes` list declares `{"name":"done","description":"Work is complete"}`
+  entries with unique, non-blank names. A nonempty list enables the built-in
+  `finish_turn(outcome, text)` tool regardless of `allowed_tools`. The model
+  can choose only a declared name. A valid call ends the turn immediately,
+  without another model sample or any later calls in the same batch.
 - `turn.cancel`: no parameters. Returns `cancelled` indicating whether
   cancellation was requested for an active turn. A notification also works.
 
 The run result contains `text`, `outcome` (`completed`, `failed`,
-`cancelled`, `limit`), `model`, optional reported `usage`, and
+`cancelled`, `limit`), `declared_outcome` (the selected name, or an empty
+string if none was selected), `model`, optional reported `usage`, and
 `tool_calls` with `name`, `arguments`, `success`, and `duration_ms`.
-Argument values are withheld, not selectively included. `completed` means
+When the model uses `finish_turn`, its `text` argument is the final text.
+Argument values in receipts are withheld, not selectively included. `completed` means
 the model finished, not that all tools succeeded. The driver must check
 tool receipts and verify any required workspace effects independently.
 
@@ -48,7 +55,7 @@ Example exchange with a policy allowing `read_file`:
 -> {"jsonrpc":"2.0","id":1,"method":"initialize"}
 <- {"jsonrpc":"2.0","id":1,"result":{"version":"0.1.0","tools":["read_file","write_file","git_status","git_diff","test_run","git_commit","git_push"],"providers":["openai","anthropic","gemini"]}}
 -> {"jsonrpc":"2.0","id":2,"method":"turn.run","params":{"instructions":"Read note.txt; give its first line.","input":"Summarize the note.","workspace":"/work/checkout","model":"gpt-4o","allowed_tools":["read_file"],"limits":{"max_steps":2,"timeout_ms":20000}}}
-<- {"jsonrpc":"2.0","id":2,"result":{"text":"Release notes","outcome":"completed","model":"gpt-4o","usage":{"input_tokens":114,"output_tokens":11},"tool_calls":[{"name":"read_file","arguments":{"redacted":"[REDACTED]"},"success":true,"duration_ms":1}]}}
+<- {"jsonrpc":"2.0","id":2,"result":{"text":"Release notes","outcome":"completed","declared_outcome":"","model":"gpt-4o","usage":{"input_tokens":114,"output_tokens":11},"tool_calls":[{"name":"read_file","arguments":{"redacted":"[REDACTED]"},"success":true,"duration_ms":1}]}}
 ```
 
 ## Host policy and workspace
@@ -58,7 +65,7 @@ Example exchange with a policy allowing `read_file`:
   "tools": ["read_file", "write_file", "git_status", "git_diff", "test_run", "git_commit", "git_push"],
   "remotes": {"origin":"ssh://git@forge.example.invalid/team/project.git"},
   "tool_settings": {
-    "git": {"branch":"work/task-42","author_name":"Thete","author_email":"thete@example.invalid"},
+    "git": {"branch":"task/*","author_name":"Thete","author_email":"thete@example.invalid"},
     "test_command": ["/opt/runner/bin/run-workspace-tests", "unit"]
   }
 }
@@ -66,10 +73,13 @@ Example exchange with a policy allowing `read_file`:
 
 Omit the policy to deny every tool. The allowlist is intersected with the
 turn's list. To enable a Git write tool, the turn's `tool_settings.git`
-must match the host's fixed branch and author and select a name from the host
+must match the host's branch policy and fixed author, and select a name from the host
 `remotes` map (for example, `"remote":"origin"`). The turn cannot supply a
-URL. The checkout must already be on the authorized branch and have exactly
-one effective fetch URL and one effective push URL for that remote, both
+URL. The host may specify either an exact branch or a single trailing
+`*` as a prefix pattern (e.g. `task/*`). The turn must supply a valid,
+exact branch name, never a pattern. The checkout must already be on the
+authorized branch and have exactly one effective fetch URL and one effective
+push URL for that remote, both
 identical to the policy entry. Entries may be absolute local paths or Git
 transport URLs, including HTTPS, SSH and helper schemes such as `nostr://`
 when the deployment has the corresponding helper.

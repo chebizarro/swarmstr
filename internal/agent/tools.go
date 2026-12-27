@@ -97,6 +97,8 @@ type ToolOrigin struct {
 // Defaults fail closed to match src/Tool.ts TOOL_DEFAULTS:
 // concurrency safe=false, read only=false, destructive=false, interrupt=block.
 type ToolTraits struct {
+	// EndsTurn makes a successful invocation return its output as final text.
+	EndsTurn          bool                  `json:"ends_turn,omitempty"`
 	ConcurrencySafe   bool                  `json:"concurrency_safe,omitempty"`
 	ReadOnly          bool                  `json:"read_only,omitempty"`
 	Destructive       bool                  `json:"destructive,omitempty"`

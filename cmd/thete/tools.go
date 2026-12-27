@@ -20,6 +20,8 @@ import (
 	policy "metiq/internal/policy/toolpolicy"
 )
 
+const finishTurn = "finish_turn"
+
 var toolNames = []string{"read_file", "write_file", "git_status", "git_diff", "test_run", "git_commit", "git_push"}
 
 func (h hostPolicy) valid() bool {
@@ -38,7 +40,7 @@ func (h hostPolicy) valid() bool {
 	}
 	if slices.Contains(h.Tools, "git_commit") || slices.Contains(h.Tools, "git_push") {
 		fixed := h.Settings.Git
-		return len(h.Remotes) > 0 && fixed.Remote == "" && fixed.validIdentity()
+		return len(h.Remotes) > 0 && fixed.Remote == "" && validBranchPolicy(fixed.Branch) && fixed.validAuthor()
 	}
 	return true
 }
@@ -124,9 +126,10 @@ func (w *workspace) file(args map[string]any, write bool) (string, error) {
 
 type reportingExecutor struct {
 	*agent.ToolRegistry
-	policy *policy.ToolPolicy
-	mu     sync.Mutex
-	calls  []callReport
+	policy          *policy.ToolPolicy
+	mu              sync.Mutex
+	calls           []callReport
+	declaredOutcome string
 }
 
 // Central policy can reject an invocation before dispatch reaches Execute.
@@ -138,7 +141,7 @@ func (r *reportingExecutor) event(e agent.ToolLifecycleEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	name := e.ToolName
-	if !slices.Contains(toolNames, name) {
+	if name != finishTurn && !slices.Contains(toolNames, name) {
 		name = "[unknown tool]"
 	}
 	r.calls = append(r.calls, callReport{Name: name, Arguments: map[string]string{"redacted": "[REDACTED]"}})
@@ -156,7 +159,7 @@ func (r *reportingExecutor) Execute(ctx context.Context, call agent.ToolCall) (v
 		args["redacted"] = "[REDACTED]"
 	}
 	name := call.Name
-	if !slices.Contains(toolNames, name) {
+	if name != finishTurn && !slices.Contains(toolNames, name) {
 		name = "[unknown tool]"
 	}
 	r.mu.Lock()
@@ -169,7 +172,7 @@ func (r *reportingExecutor) Execute(ctx context.Context, call agent.ToolCall) (v
 		r.calls[i].DurationMS = time.Since(start).Milliseconds()
 		r.mu.Unlock()
 	}()
-	if r.policy.Evaluate(policy.ToolPolicyRequest{ToolName: call.Name}).Action != policy.ToolPolicyAllow || !slices.Contains(toolNames, call.Name) {
+	if r.policy.Evaluate(policy.ToolPolicyRequest{ToolName: call.Name}).Action != policy.ToolPolicyAllow {
 		return "", errors.New("tool denied by turn policy")
 	}
 	return r.ToolRegistry.Execute(ctx, call)
@@ -228,7 +231,32 @@ func (w *workspace) tools(h hostPolicy, p turnParams) (*policy.ToolPolicy, *repo
 		cmd.Env = childEnv(w.dir)
 		return commandOutput(cmd)
 	})
-	return ceiling, &reportingExecutor{ToolRegistry: registry, policy: ceiling, calls: []callReport{}}
+	report := &reportingExecutor{ToolRegistry: registry, policy: ceiling, calls: []callReport{}}
+	if len(p.Outcomes) > 0 {
+		names := make([]string, 0, len(p.Outcomes))
+		var choices strings.Builder
+		for _, outcome := range p.Outcomes {
+			names = append(names, outcome.Name)
+			fmt.Fprintf(&choices, "\n%q: %s", outcome.Name, outcome.Description)
+		}
+		registry.RegisterWithDescriptor(finishTurn, func(_ context.Context, args map[string]any) (string, error) {
+			name, named := args["outcome"].(string)
+			text, hasText := args["text"].(string)
+			if len(args) != 2 || !named || !hasText || !slices.Contains(names, name) {
+				return "", errors.New("expected a declared outcome and final text")
+			}
+			report.declaredOutcome = name
+			return text, nil
+		}, agent.ToolDescriptor{
+			Name: finishTurn, Description: "End the turn with a declared outcome and final message." + choices.String(),
+			Traits: agent.ToolTraits{EndsTurn: true},
+			Parameters: agent.ToolParameters{Type: "object", Required: []string{"outcome", "text"}, Properties: map[string]agent.ToolParamProp{
+				"outcome": {Type: "string", Enum: names}, "text": {Type: "string"},
+			}},
+		})
+		ceiling.Rules = append(ceiling.Rules, policy.ToolPolicyRule{ToolName: finishTurn, Action: policy.ToolPolicyAllow})
+	}
+	return ceiling, report
 }
 
 func childEnv(dir string) []string {

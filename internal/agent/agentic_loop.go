@@ -118,6 +118,7 @@ type InjectedUserInput struct {
 
 // ToolExecResult holds the outcome of a single tool execution.
 type ToolExecResult struct {
+	FinalText   *string // non-nil when a successful tool ends the turn
 	FileReceipt *ToolFileReceipt
 	ToolCallID  string
 	Content     string
@@ -389,6 +390,12 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 				Content:    r.Content,
 				ToolCallID: r.ToolCallID,
 			})
+			if r.FinalText != nil {
+				historyDelta = appendUnexecutedToolResults(historyDelta, calls[i+1:])
+				historyDelta = append(historyDelta, ConversationMessage{Role: "assistant", Content: *r.FinalText})
+				return &LLMResponse{Content: *r.FinalText, Usage: totalUsage, Accounting: resp.Accounting,
+					HistoryDelta: historyDelta, Outcome: TurnOutcomeCompletedWithTools, StopReason: TurnStopReasonToolCompletion}, nil
+			}
 			if r.LoopBlocked {
 				log.Printf("%s: loop detector blocked tool, breaking agentic loop", cfg.LogPrefix)
 				loopBlocked = true
@@ -535,8 +542,10 @@ func RunAgenticLoop(ctx context.Context, cfg AgenticLoopConfig) (out *LLMRespons
 					Content: summaryResp.Content,
 				})
 			}
-			summaryResp.Outcome = TurnOutcomeForcedSummary
-			summaryResp.StopReason = TurnStopReasonForcedSummary
+			if summaryResp.StopReason != TurnStopReasonToolCompletion {
+				summaryResp.Outcome = TurnOutcomeForcedSummary
+				summaryResp.StopReason = TurnStopReasonForcedSummary
+			}
 			return summaryResp, nil
 		}
 	}
@@ -749,12 +758,20 @@ func toolTraceFromExecResult(executor ToolExecutor, call ToolCall, res ToolExecR
 		Call:        NewToolRedactor().RedactToolCall(call, descriptor),
 		Descriptor:  descriptor,
 	}
-	if strings.HasPrefix(res.Content, "error: ") {
+	if res.FinalText == nil && strings.HasPrefix(res.Content, "error: ") {
 		trace.Error = strings.TrimPrefix(res.Content, "error: ")
 	} else {
 		trace.Result = res.Content
 	}
 	return trace
+}
+
+// Complete the transcript without dispatching calls that followed a terminal tool.
+func appendUnexecutedToolResults(history []ConversationMessage, calls []ToolCall) []ConversationMessage {
+	for _, call := range calls {
+		history = append(history, ConversationMessage{Role: "tool", ToolCallID: call.ID, Content: "Not executed: the turn has ended."})
+	}
+	return history
 }
 
 func restoreTurnCheckpoint(cp *sessioncheckpoint.TurnCheckpoint, resumeSafe bool) (restoredTurnCheckpoint, bool) {
@@ -1061,6 +1078,9 @@ func executeToolBatches(ctx context.Context, executor ToolExecutor, calls []Tool
 			"concurrency_limit": 0,
 		})
 		results = append(results, batchResults...)
+		if len(batchResults) > 0 && batchResults[len(batchResults)-1].FinalText != nil {
+			break
+		}
 	}
 	return results
 }
@@ -1112,7 +1132,7 @@ func partitionToolCalls(executor ToolExecutor, calls []ToolCall) []toolCallBatch
 		isConcurrencySafe := false
 		if resolver != nil {
 			if traits, ok := resolver.EffectiveTraits(call); ok {
-				isConcurrencySafe = traits.ConcurrencySafe
+				isConcurrencySafe = traits.ConcurrencySafe && !traits.EndsTurn
 			}
 		}
 		if isConcurrencySafe && len(batches) > 0 && batches[len(batches)-1].isConcurrencySafe {
@@ -1148,6 +1168,9 @@ func executeToolBatchSerial(ctx context.Context, executor ToolExecutor, calls []
 	results := make([]ToolExecResult, len(calls))
 	for i, call := range calls {
 		results[i] = executeSingleToolCall(ctx, executor, call, sessionID, turnID, sink, trace, hooks)
+		if results[i].FinalText != nil {
+			return results[:i+1]
+		}
 	}
 	return results
 }
@@ -1265,9 +1288,13 @@ func executeSingleToolCall(ctx context.Context, executor ToolExecutor, call Tool
 	}
 	startedAt := time.Now()
 	interruptBehavior := ToolInterruptBehaviorBlock
+	endsTurn := false
 	if resolver, ok := executor.(toolTraitResolver); ok {
-		if traits, traitsOK := resolver.EffectiveTraits(call); traitsOK && traits.InterruptBehavior != "" {
-			interruptBehavior = traits.InterruptBehavior
+		if traits, traitsOK := resolver.EffectiveTraits(call); traitsOK {
+			if traits.InterruptBehavior != "" {
+				interruptBehavior = traits.InterruptBehavior
+			}
+			endsTurn = traits.EndsTurn
 		}
 	}
 	emitToolLifecycleEvent(sink, ToolLifecycleEvent{
@@ -1367,6 +1394,10 @@ func executeSingleToolCall(ctx context.Context, executor ToolExecutor, call Tool
 	if loopAware != nil {
 		loopAware.RecordLoopOutcome(ctx, call, value, "")
 	}
+	if endsTurn {
+		finalText := value
+		result.FinalText = &finalText
+	}
 	if loopEnabled && loopResult.Stuck && loopResult.Level == toolloop.Warning {
 		value = "[LOOP DETECTION] " + loopResult.Message + "\n\n" + value
 	}
@@ -1453,6 +1484,11 @@ func forceSummary(ctx context.Context, cfg AgenticLoopConfig, messages []LLMMess
 				Content:    r.Content,
 				ToolCallID: r.ToolCallID,
 			})
+			if r.FinalText != nil {
+				return &LLMResponse{Content: *r.FinalText, Usage: usage, Outcome: TurnOutcomeCompletedWithTools,
+					StopReason: TurnStopReasonToolCompletion}, appendUnexecutedToolResults(summaryDelta, pendingCalls[i+1:]), nil
+			}
+
 		}
 	}
 
@@ -1634,7 +1670,7 @@ func generateWithAgenticLoopOpts(ctx context.Context, provider ChatProvider, tur
 	}
 
 	result := llmResponseToProviderResult(resp)
-	if result.Text == "" && len(result.ToolCalls) == 0 {
+	if result.Text == "" && len(result.ToolCalls) == 0 && result.StopReason != TurnStopReasonToolCompletion {
 		return ProviderResult{}, fmt.Errorf("%s returned no content", logPrefix)
 	}
 

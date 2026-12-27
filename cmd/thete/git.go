@@ -19,13 +19,41 @@ func validRemoteURL(endpoint string) bool {
 	return !strings.ContainsAny(endpoint, "\r\n\x00") && (filepath.IsAbs(endpoint) || remoteScheme.MatchString(endpoint))
 }
 
-func (s gitSettings) valid() bool {
-	return remoteName.MatchString(s.Remote) && s.validIdentity()
+func validBranch(branch string) bool {
+	if !refName.MatchString(branch) || strings.Contains(branch, "..") || strings.HasSuffix(branch, ".") {
+		return false
+	}
+	for part := range strings.SplitSeq(branch, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
 }
 
-func (s gitSettings) validIdentity() bool {
-	return refName.MatchString(s.Branch) &&
-		strings.TrimSpace(s.AuthorName) != "" && strings.TrimSpace(s.AuthorEmail) != "" &&
+func validBranchPolicy(branch string) bool {
+	if prefix, pattern := strings.CutSuffix(branch, "*"); pattern {
+		return validBranch(prefix + "x")
+	}
+	return validBranch(branch)
+}
+
+func matchesBranch(branch, ceiling string) bool {
+	if !validBranch(branch) || !validBranchPolicy(ceiling) {
+		return false
+	}
+	if prefix, pattern := strings.CutSuffix(ceiling, "*"); pattern {
+		return strings.HasPrefix(branch, prefix)
+	}
+	return branch == ceiling
+}
+
+func (s gitSettings) valid() bool {
+	return remoteName.MatchString(s.Remote) && validBranch(s.Branch) && s.validAuthor()
+}
+
+func (s gitSettings) validAuthor() bool {
+	return strings.TrimSpace(s.AuthorName) != "" && strings.TrimSpace(s.AuthorEmail) != "" &&
 		!strings.ContainsAny(s.AuthorName+s.AuthorEmail, "\x00\r\n")
 }
 

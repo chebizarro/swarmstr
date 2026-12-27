@@ -236,13 +236,14 @@ const (
 type TurnStopReason string
 
 const (
-	TurnStopReasonModelText     TurnStopReason = "model_text"
-	TurnStopReasonToolExecution TurnStopReason = "tool_execution"
-	TurnStopReasonForcedSummary TurnStopReason = "forced_summary"
-	TurnStopReasonLoopBlocked   TurnStopReason = "loop_blocked"
-	TurnStopReasonMaxIterations TurnStopReason = "max_iterations"
-	TurnStopReasonProviderError TurnStopReason = "provider_error"
-	TurnStopReasonCancelled     TurnStopReason = "cancelled"
+	TurnStopReasonModelText      TurnStopReason = "model_text"
+	TurnStopReasonToolCompletion TurnStopReason = "tool_completion"
+	TurnStopReasonToolExecution  TurnStopReason = "tool_execution"
+	TurnStopReasonForcedSummary  TurnStopReason = "forced_summary"
+	TurnStopReasonLoopBlocked    TurnStopReason = "loop_blocked"
+	TurnStopReasonMaxIterations  TurnStopReason = "max_iterations"
+	TurnStopReasonProviderError  TurnStopReason = "provider_error"
+	TurnStopReasonCancelled      TurnStopReason = "cancelled"
 )
 
 // TurnExecutionError wraps a turn failure while carrying any tool work that
@@ -853,6 +854,9 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 			CacheCreationTokens: gen.Usage.CacheCreationTokens,
 		},
 	}
+	if gen.StopReason == TurnStopReasonToolCompletion {
+		result.Text = gen.Text
+	}
 	for _, call := range gen.ToolCalls {
 		if ctx.Err() != nil {
 			break
@@ -870,18 +874,27 @@ func (r *ProviderRuntime) buildResult(ctx context.Context, turn Turn, gen Provid
 		toolCtx := ContextWithToolPolicy(ctx, turn.ToolPolicy, turn.ToolPolicyAgentID)
 		execResult := executeSingleToolCall(toolCtx, tools, call, turn.SessionID, turn.TurnID, turn.ToolEventSink, turn.Trace, turn.HookInvoker)
 		trace.FileReceipt = execResult.FileReceipt
-		if strings.HasPrefix(execResult.Content, "error: ") {
+		if execResult.FinalText == nil && strings.HasPrefix(execResult.Content, "error: ") {
 			trace.Error = strings.TrimPrefix(execResult.Content, "error: ")
 		} else {
 			trace.Result = execResult.Content
 		}
 		result.ToolTraces = append(result.ToolTraces, trace)
+		if execResult.FinalText != nil {
+			result.Text = *execResult.FinalText
+			result.Outcome = TurnOutcomeCompletedWithTools
+			result.StopReason = TurnStopReasonToolCompletion
+			break
+		}
 	}
 
 	if err := ctx.Err(); err != nil {
 		result.Outcome = TurnOutcomeAborted
 		result.StopReason = TurnStopReasonCancelled
 		return result, &TurnExecutionError{Cause: turnCancellationCause(ctx, err), Partial: result}
+	}
+	if result.StopReason == TurnStopReasonToolCompletion {
+		return result, nil
 	}
 	if result.Text == "" && len(result.ToolTraces) == 0 {
 		return result, fmt.Errorf("provider returned empty response")

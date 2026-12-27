@@ -447,3 +447,122 @@ func TestDependencyClosure(t *testing.T) {
 		}
 	}
 }
+
+func TestProtocolGitBranchPolicy(t *testing.T) {
+	dir := t.TempDir()
+	host := hostPolicy{
+		Tools: []string{"git_push"}, Remotes: map[string]string{"origin": dir},
+		Settings: settings{Git: gitSettings{Branch: "task/*", AuthorName: "Fixture", AuthorEmail: "fixture@example.invalid"}},
+	}
+	if !host.valid() {
+		t.Fatal("valid host pattern rejected")
+	}
+	for _, bad := range []string{"task/*/leaf", "task/**", "task/../*"} {
+		invalid := host
+		invalid.Settings.Git.Branch = bad
+		if invalid.valid() {
+			t.Errorf("accepted invalid host branch policy %q", bad)
+		}
+	}
+	h := pipes(t, host, func(context.Context, []agent.LLMMessage, []agent.ToolDefinition) (*agent.LLMResponse, error) {
+		return finish()
+	})
+	for i, tc := range []struct {
+		branch string
+		valid  bool
+	}{
+		{"task/one", true}, {"task/two/subtask", true}, {"other/one", false}, {"task/*", false}, {"task/../one", false},
+	} {
+		t.Run(tc.branch, func(t *testing.T) {
+			p := params(dir)
+			selected := host.Settings.Git
+			selected.Branch = tc.branch
+			selected.Remote = "origin"
+			p.Settings.Git = &selected
+			h.send(i+1, "turn.run", p)
+			r := h.receive()
+			if r.ID != i+1 || (tc.valid && r.Error != nil) || (!tc.valid && (r.Error == nil || r.Error.Code != -32602)) {
+				t.Fatalf("unexpected response to branch selection: %+v", r)
+			}
+		})
+	}
+}
+
+func TestProtocolDeclaredOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		outcomes       []outcomeDefinition
+		selected, text string
+		wantCall       bool
+	}{
+		{name: "declared", outcomes: []outcomeDefinition{{"done", "Work finished"}, {"deferred", "Work deferred"}}, selected: "deferred", text: "  Try again later.\n", wantCall: true},
+		{name: "empty final text", outcomes: []outcomeDefinition{{"done", "Work finished"}}, selected: "done", wantCall: true},
+		{name: "undeclared", outcomes: []outcomeDefinition{{"done", "Work finished"}}, selected: "other", text: "discarded", wantCall: true},
+		{name: "not called", outcomes: []outcomeDefinition{{"done", "Work finished"}}},
+		{name: "absent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			n := 0
+			h := pipes(t, hostPolicy{Tools: []string{"write_file"}}, func(_ context.Context, _ []agent.LLMMessage, defs []agent.ToolDefinition) (*agent.LLMResponse, error) {
+				n++
+				i := slices.IndexFunc(defs, func(def agent.ToolDefinition) bool { return def.Name == finishTurn })
+				if (i >= 0) != (len(tc.outcomes) > 0) {
+					return nil, errors.New("finish_turn exposure differs from declarations")
+				}
+				if i >= 0 {
+					def := defs[i]
+					if len(def.Parameters.Properties["outcome"].Enum) != len(tc.outcomes) || !strings.Contains(def.Description, tc.outcomes[0].Description) {
+						return nil, errors.New("missing outcome definitions")
+					}
+				}
+				if n == 1 && tc.wantCall {
+					response, err := requestTool(n, finishTurn, map[string]any{"outcome": tc.selected, "text": tc.text})
+					if tc.selected != "other" {
+						// Later calls from the same response must not run after completion.
+						response.ToolCalls = append(response.ToolCalls, agent.ToolCall{ID: "later", Name: "write_file", Args: map[string]any{"path": "later", "content": "unexpected"}})
+					}
+					return response, err
+				}
+				return finish()
+			})
+			p := params(dir, "write_file")
+			p.Outcomes = tc.outcomes
+			h.send(1, "turn.run", p)
+			r := h.result(1)
+			wantCalls, wantSamples := 0, 1
+			wantText, wantOutcome := "done", ""
+			if tc.wantCall {
+				wantCalls = 1
+				if tc.selected == "other" {
+					wantSamples = 2
+				} else {
+					wantText, wantOutcome = tc.text, tc.selected
+				}
+			}
+			if r.Outcome != "completed" || r.Text != wantText || r.DeclaredOutcome != wantOutcome || len(r.Calls) != wantCalls || n != wantSamples {
+				t.Fatalf("unexpected completion: %+v, samples=%d", r, n)
+			}
+			if wantCalls > 0 && (r.Calls[0].Name != finishTurn || r.Calls[0].Success != (wantOutcome != "")) {
+				t.Fatalf("unexpected finish_turn receipt: %+v", r.Calls[0])
+			}
+			if _, err := os.Stat(filepath.Join(dir, "later")); !os.IsNotExist(err) {
+				t.Fatal("executed a tool after finish_turn")
+			}
+		})
+	}
+}
+
+func TestProtocolRejectsInvalidOutcomes(t *testing.T) {
+	h := pipes(t, hostPolicy{}, func(context.Context, []agent.LLMMessage, []agent.ToolDefinition) (*agent.LLMResponse, error) {
+		return finish()
+	})
+	p := params(t.TempDir())
+	for i, list := range [][]outcomeDefinition{{{Name: ""}}, {{Name: " "}}, {{Name: "same"}, {Name: "same"}}} {
+		p.Outcomes = list
+		h.send(i+1, "turn.run", p)
+		if r := h.receive(); r.Error == nil || r.Error.Code != -32602 {
+			t.Fatalf("expected invalid params: %+v", r)
+		}
+	}
+}

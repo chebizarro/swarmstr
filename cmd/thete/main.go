@@ -36,13 +36,18 @@ type hostPolicy struct {
 	Remotes  map[string]string `json:"remotes"`
 	Settings settings          `json:"tool_settings"`
 }
+type outcomeDefinition struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
 type turnParams struct {
-	Instructions string   `json:"instructions"`
-	Input        string   `json:"input"`
-	Workspace    string   `json:"workspace"`
-	Model        string   `json:"model"`
-	BaseURL      string   `json:"provider_base_url"`
-	Allowed      []string `json:"allowed_tools"`
+	Outcomes     []outcomeDefinition `json:"outcomes,omitempty"`
+	Instructions string              `json:"instructions"`
+	Input        string              `json:"input"`
+	Workspace    string              `json:"workspace"`
+	Model        string              `json:"model"`
+	BaseURL      string              `json:"provider_base_url"`
+	Allowed      []string            `json:"allowed_tools"`
 	Settings     struct {
 		Git *gitSettings `json:"git"`
 	} `json:"tool_settings"`
@@ -58,11 +63,12 @@ type callReport struct {
 	DurationMS int64             `json:"duration_ms"`
 }
 type result struct {
-	Text    string           `json:"text"`
-	Outcome string           `json:"outcome"`
-	Model   string           `json:"model"`
-	Usage   *agent.TurnUsage `json:"usage,omitempty"`
-	Calls   []callReport     `json:"tool_calls"`
+	DeclaredOutcome string           `json:"declared_outcome"`
+	Text            string           `json:"text"`
+	Outcome         string           `json:"outcome"`
+	Model           string           `json:"model"`
+	Usage           *agent.TurnUsage `json:"usage,omitempty"`
+	Calls           []callReport     `json:"tool_calls"`
 }
 type rpcRequest struct {
 	Version string          `json:"jsonrpc"`
@@ -222,14 +228,18 @@ func (p *turnParams) valid(host hostPolicy) bool {
 	if strings.TrimSpace(p.Input) == "" || strings.TrimSpace(p.Model) == "" || p.Workspace == "" {
 		return false
 	}
-	if p.Settings.Git != nil {
-		git := *p.Settings.Git
-		if _, ok := host.Remotes[git.Remote]; !ok || !git.valid() {
+	seen := make(map[string]bool, len(p.Outcomes))
+	for _, outcome := range p.Outcomes {
+		if strings.TrimSpace(outcome.Name) == "" || seen[outcome.Name] {
 			return false
 		}
-		// Only the remote can vary. The host still pins branch and author.
-		git.Remote = ""
-		if git != host.Settings.Git {
+		seen[outcome.Name] = true
+	}
+	if p.Settings.Git != nil {
+		git := *p.Settings.Git
+		fixed := host.Settings.Git
+		if _, ok := host.Remotes[git.Remote]; !ok || !git.valid() ||
+			!matchesBranch(git.Branch, fixed.Branch) || git.AuthorName != fixed.AuthorName || git.AuthorEmail != fixed.AuthorEmail {
 			return false
 		}
 	}
@@ -274,6 +284,9 @@ func runTurn(ctx context.Context, p turnParams, host hostPolicy, factory provide
 	})
 	res.Text = r.Text
 	res.Calls = report.calls
+	if r.StopReason == agent.TurnStopReasonToolCompletion && err == nil {
+		res.DeclaredOutcome = report.declaredOutcome
+	}
 	if r.Usage != (agent.TurnUsage{}) {
 		res.Usage = &r.Usage
 	}
