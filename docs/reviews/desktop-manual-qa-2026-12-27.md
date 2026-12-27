@@ -193,6 +193,25 @@ Native Windows ARM64 tests and the WinUI Debug build exited `0` (294 tests, no s
 
 Raw timing and live task receipts are in `/tmp/swarmstr-beads/winqa/refine.SuTUcq/`. `cleanup-verified.log` confirms that the disposable Windows and Linux RDP resources and remote build directory were removed, Windows RDP was restored to stopped/denied, and the original console remained disconnected, not logged off.
 
+### Windows ARM64 live graph follow-up
+
+The graph RPC delay reproduced on both direct WS and trusted WSS on the VM. The end-to-end trace isolated it to repeated filesystem workspace-identity resolution inside the record admission callback: 8,001 lookups on open and 5,006 on the two-node filter. The fixed daemon performs two lookups, one on admission and the other before the final live graph/forget proof. The initial and continuation regression failed with the unsafe lookup ordering and passed for SQLite and JSON+FTS with the corrected ordering. There was no change to which clients or records may be admitted.
+
+| 5,000-record fixture | Open, median / worst | Filter, median / worst |
+|---|---:|---:|
+| Final direct WS RPC | **207 / 234 ms** | **90 / 108 ms** |
+| Final trusted WSS RPC | **116 / 119 ms** | **79 / 90 ms** |
+
+All 32 fixed loopback RPC samples met the <300 ms target. The baseline/fixed stage timings, response sizes and standalone keyed/unkeyed ARM64 SQLCipher control are in [G10](../clients/desktop-gates/G10.md#windows-arm64-live-graph-hot-path-follow-up). Receipts: `/tmp/swarmstr-beads/winqa/graph-live.Bk68MvNr/`.
+
+Native Windows-to-Windows key copy completed over a single isolated NIP-42 loopback relay. The target's initial Hello omitted pairing while it had no resident. With the same sole test resident bound on both independent daemons, the target advertised the ceremony, the two WinUI profiles showed matching comparison values and completion, and the target saved its enabled protected-key reference (`native-run-4/`).
+
+The first-frame probe found that opening Graph while recent Records loaded added **11.8 s** of queueing. The Recent handler now verifies workspace identity at the same bounded read boundaries and rechecks retained heads afterward. The final WinUI sample queued **0.8–2.2 ms**. The first frames rendered in **562/614 ms open** and **929/479 ms filter** (two samples each); both new timing targets were **not consistently met in the RDP session**. The daemon recorded **398–610 ms** per RPC there, of which **361–572 ms** was storage wall time. The separate direct-client loopback matrix was under 300 ms. No RDP-vs-headless storage cause was proven.
+
+Native keyboard focus landed on the Link type ComboBox, node and relation. Narrator's own Speech Recap named the graph inspector and **Link type, Any, combo box, collapsed**. It did not independently capture speech for the node or relation.
+
+Windows ARM64 Release suite and WinUI Debug build passed (295 tests, no skips). Host Go build, full non-race suite and five scope-catalog runs exited `0`. The full daemon and gateway WS race packages passed; the combined broad race run hit the four-minute test deadline while running `internal/memory`. The named test passed alone under `-race`, as did the focused memory and final graph/recent daemon race runs. `native-run-6/` contains the final WinUI frame, client decode and Narrator receipts. `cleanup-verified.log` confirms the disposable accounts, profiles, tasks, temporary root trust, remote build and Linux RDP scratch were removed; RDP was restored to stopped/denied and the original console was left disconnected, not logged off.
+
 ## Checks and findings
 
 | Check | Result |

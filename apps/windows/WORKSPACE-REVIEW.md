@@ -36,6 +36,8 @@ Windows 11 Pro build 26300, disposable standard-user RDP sessions from the Linux
 | Trusted interactive WSS | PASS | The disposable user's root store trusted the exact fixture CA, the leaf matched the loopback endpoint, and a separate WSS profile saved and became **Connected**. The proxy observed TLS 1.3 for pairing and reconnect. Minimize/restore/Quit subscription checks were not run. |
 | Signed MSIX / x64 | NOT RUN | MSIX installation belongs to W8.5. No x64 execution in this ARM64 run. |
 
+The [G10 follow-up](../../docs/clients/desktop-gates/G10.md#windows-arm64-live-graph-hot-path-follow-up) verified foreground keyboard focus on **Link type** and captured Narrator Speech Recap naming **Graph inspector pane, Link type, Any, combo box, collapsed**. Two independently paired Windows profiles also completed native key copy. This does not extend the earlier G5 qualification to other pages or controls.
+
 ## W7.2 Connections (swarmstr-5v4ua.39)
 
 WinUI headings, text boxes, buttons, an Image and a ContentDialog use native

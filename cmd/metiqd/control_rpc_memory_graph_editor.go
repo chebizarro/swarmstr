@@ -17,6 +17,8 @@ import (
 	gatewayws "metiq/internal/gateway/ws"
 	"metiq/internal/memory"
 	nostruntime "metiq/internal/nostr/runtime"
+	"metiq/internal/observability/graphtrace"
+	"metiq/internal/store/state"
 )
 
 func memoryGraphError(err error, cursor bool) error {
@@ -56,6 +58,10 @@ func snapshotMemoryGraph(page memory.GraphPage) (*memoryGraphSnapshot, error) {
 }
 
 func (h controlRPCHandler) handleMemoryGraph(ctx context.Context, in nostruntime.ControlRPCInbound) (nostruntime.ControlRPCResult, error) {
+	return h.handleMemoryGraphWithWorkspace(ctx, in, h.memoryWorkspaceID)
+}
+
+func (h controlRPCHandler) handleMemoryGraphWithWorkspace(ctx context.Context, in nostruntime.ControlRPCInbound, lookup func(state.ConfigDoc, string) string) (nostruntime.ControlRPCResult, error) {
 	var out nostruntime.ControlRPCResult
 	req, err := methods.DecodeMemoryGraphParams(in.Params)
 	if err != nil {
@@ -125,8 +131,9 @@ func (h controlRPCHandler) handleMemoryGraph(ctx context.Context, in nostruntime
 		cache.get(conn, "")
 		s = &memoryRecentSnapshot{id: memory.NewMemoryRecordID(), expires: cache.now().Add(memoryRecentTTL)}
 	}
-	access := h.gatewayMemoryAccess(ctx, p, agent)
+	access, workspaceCurrent := h.bindGatewayMemoryAccess(ctx, p, agent, lookup, true)
 	var page memory.GraphPage
+	endRead := graphtrace.Start(ctx, "read_graph")
 	if s.graph == nil {
 		page, err = memory.ReadMemoryGraphCursor(ctx, h.deps.memoryIndex, q, access, nil)
 	} else {
@@ -136,13 +143,16 @@ func (h controlRPCHandler) handleMemoryGraph(ctx context.Context, in nostruntime
 		}
 		page, err = memory.ReadMemoryGraphCursor(ctx, h.deps.memoryIndex, q, access, s.graph.proof)
 	}
+	endRead()
 	if err != nil {
 		if req.Cursor != nil && errors.Is(err, memory.ErrGraphReadChanged) {
 			cache.remove(conn, s)
 		}
 		return out, memoryGraphError(err, req.Cursor != nil)
 	}
+	endProjection := graphtrace.Start(ctx, "project_snapshot")
 	current, err := snapshotMemoryGraph(page)
+	endProjection()
 	if err != nil {
 		return out, err
 	}
@@ -152,11 +162,24 @@ func (h controlRPCHandler) handleMemoryGraph(ctx context.Context, in nostruntime
 		cache.remove(conn, s)
 		return out, errMemoryCursorStale
 	}
+	endPagination := graphtrace.Start(ctx, "paginate")
 	result, err := pageMemoryGraph(s.graph.nodes, s.graph.edges, s.graph.truncated, offset, memoryValue(req.Limit, methods.MemoryGraphDefaultLimit), gatewayws.ResponsePayloadBudget(ctx), codec, binding, s.id)
+	endPagination()
 	if err != nil {
 		return out, err
 	}
-	if err := memory.RevalidateMemoryGraph(ctx, h.deps.memoryIndex, s.graph.proof, access); err != nil {
+	// The filesystem lookup may block. Run it before the final live graph
+	// proof so changes (notably a forget) made during the lookup cannot leak.
+	if !workspaceCurrent() {
+		if req.Cursor != nil {
+			cache.remove(conn, s)
+		}
+		return out, memoryGraphError(memory.ErrGraphReadChanged, req.Cursor != nil)
+	}
+	endRevalidate := graphtrace.Start(ctx, "revalidate")
+	err = memory.RevalidateMemoryGraph(ctx, h.deps.memoryIndex, s.graph.proof, access)
+	endRevalidate()
+	if err != nil {
 		if req.Cursor != nil && errors.Is(err, memory.ErrGraphReadChanged) {
 			cache.remove(conn, s)
 		}

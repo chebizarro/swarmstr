@@ -21,6 +21,43 @@ import (
 	"metiq/internal/store/state"
 )
 
+func TestGraphWorkspaceAdmissionChecksFilesystemOnlyAtBoundaries(t *testing.T) {
+	h, _, p := memoryEditorFixture(t, "sqlite")
+	p.Scopes = []string{protocol.MethodScopeOperatorRead}
+	workspace := "fixture-workspace"
+	checks := 0
+	lookup := func(state.ConfigDoc, string) string {
+		checks++
+		return workspace
+	}
+	partition, err := (memory.PartitionBinding{OwnerPubKey: p.PubKey, WorkspaceID: workspace}).Key(memory.MemoryRecordScopeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, current := h.bindGatewayMemoryAccess(t.Context(), p, "main", lookup, true)
+	for i := range 5000 {
+		row := memory.MemoryRecord{ID: fmt.Sprint(i), AgentID: "main", Scope: memory.MemoryRecordScopeProject, PartitionKey: partition}
+		if !access.Allows(t.Context(), row) {
+			t.Fatalf("record %d should be admitted under the pinned workspace", i)
+		}
+	}
+	if !current() || checks != 2 {
+		t.Fatalf("graph workspace lookup must run at admission and delivery only; got %d checks", checks)
+	}
+	workspace = "replacement-workspace"
+	if current() {
+		t.Fatal("filesystem rebinding must discard an in-flight graph response")
+	}
+	workspace = "fixture-workspace"
+	if _, err := h.deps.userProfiles.EnsureForIdentity(strings.Repeat("b", 64)); err != nil {
+		t.Fatal(err)
+	}
+	row := memory.MemoryRecord{ID: "later", AgentID: "main", Scope: memory.MemoryRecordScopeProject, PartitionKey: partition}
+	if access.Allows(t.Context(), row) || current() {
+		t.Fatal("a new resident must revoke both per-record admission and final delivery")
+	}
+}
+
 func TestMemoryAccessDaemonTransitions(t *testing.T) {
 	for _, engine := range []string{"sqlite", "json-fts"} {
 		t.Run(engine, func(t *testing.T) { testMemoryAccessDaemonTransitions(t, engine) })

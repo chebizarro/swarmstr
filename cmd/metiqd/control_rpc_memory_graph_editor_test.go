@@ -187,6 +187,56 @@ func graphBackends(t *testing.T, fn func(*testing.T, string)) {
 	}
 }
 
+// Simulate a forget committing while the second filesystem lookup is in
+// progress. Neither a first page nor a continuation may deliver that proof.
+func TestMemoryGraphForgetDuringWorkspaceValidation(t *testing.T) {
+	graphBackends(t, func(t *testing.T, engine string) {
+		for _, page := range []string{"initial", "continuation"} {
+			t.Run(page, func(t *testing.T) {
+				f := startGraphDaemon(t, engine, 0)
+				row := f.record("forget-workspace", "main")
+				f.record("other-workspace", "main")
+				p := gatewayws.ControlPrincipal{Authenticated: true, Role: "operator", Subject: f.owner, PubKey: f.owner, Scopes: []string{protocol.MethodScopeOperatorAdmin, protocol.MethodScopeOperatorRead}}
+				ctx := gatewayws.ContextWithControlPrincipal(gatewayws.ContextWithConnectionID(f.ctx, "workspace-proof"), p)
+				ctx = context.WithValue(ctx, memoryRecentCacheKey{}, newMemoryRecentCache(time.Now))
+				params := map[string]any{"agentId": "main", "limit": 1}
+				call := func(lookup func(state.ConfigDoc, string) string) (nostruntime.ControlRPCResult, error) {
+					raw, err := json.Marshal(params)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return f.handler.handleMemoryGraphWithWorkspace(ctx, nostruntime.ControlRPCInbound{Params: raw}, lookup)
+				}
+				if page == "continuation" {
+					first, err := call(f.handler.memoryWorkspaceID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					cursor := first.Result.(methods.MemoryGraphResult).NextCursor
+					if cursor == "" {
+						t.Fatal("expected continuation from first page")
+					}
+					params["cursor"] = cursor
+				}
+				calls := 0
+				out, err := call(func(cfg state.ConfigDoc, id string) string {
+					calls++
+					if calls == 2 {
+						actor := memory.GraphActor{ID: "operator:fixture", Admin: true, ManualOperator: true, AgentID: "main"}
+						if _, retired, err := memory.ForgetMemoryVersion(ctx, f.store, f.handler.gatewayMemoryAccess(ctx, p, "main"), actor, row.ID, row.TextRevision()); err != nil || !retired {
+							t.Fatalf("forget did not retire the head: %v, %v", retired, err)
+						}
+					}
+					return f.handler.memoryWorkspaceID(cfg, id)
+				})
+				if calls != 2 || err == nil || out.Result != nil || (page == "continuation" && !errors.Is(err, errMemoryCursorStale)) {
+					t.Fatalf("stale graph response: workspace checks=%d, payload type=%T, error=%v", calls, out.Result, err)
+				}
+			})
+		}
+	})
+}
+
 func TestMemoryGraphHidesEdgeToInvisibleRecord(t *testing.T) {
 	graphBackends(t, func(t *testing.T, b string) {
 		f := startGraphDaemon(t, b, 0)

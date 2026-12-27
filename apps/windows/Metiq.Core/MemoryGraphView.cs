@@ -1,6 +1,3 @@
-using System.Globalization;
-using System.Text;
-
 namespace Metiq;
 
 // A render snapshot contains no XAML objects. Build it on a worker after the
@@ -19,7 +16,7 @@ internal sealed class MemoryGraphView
     internal MemoryGraph.Node[] Records { get; }
     internal Relation[] Relations { get; }
     internal string[] LinkTypes { get; }
-    internal string PathData { get; }
+    internal Segment[] DrawingSegments { get; }
     internal int Height => ((Nodes.Length + Columns - 1) / Columns) * CellHeight;
     private readonly Dictionary<MemoryGraph.Ref, int> positions;
 
@@ -31,20 +28,20 @@ internal sealed class MemoryGraphView
         Records = Nodes.Where(node => node.Record is not null).ToArray();
         var relations = new List<Relation>();
         var types = new SortedSet<string>(StringComparer.Ordinal);
-        var path = new StringBuilder();
+        var drawing = new List<Segment>();
         foreach (var edge in graph.VisibleEdges)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var segment = Locate(edge);
             var pattern = Pattern(edge.Type);
-            if (pattern.Count == 0) Append(path, segment.Start, segment.End);
-            else AppendPattern(path, segment, pattern);
+            if (pattern.Count == 0) drawing.Add(segment);
+            else AppendPattern(drawing, segment, pattern);
             relations.Add(new($"{graph.Nodes[edge.Source].Name} → {edge.Type} → {graph.Nodes[edge.Target].Name}", edge));
             types.Add(edge.Type);
         }
         Relations = relations.ToArray();
         LinkTypes = types.ToArray();
-        PathData = path.ToString();
+        DrawingSegments = drawing.ToArray();
         cancellationToken.ThrowIfCancellationRequested();
     }
 
@@ -54,12 +51,7 @@ internal sealed class MemoryGraphView
 
     internal Segment Locate(MemoryGraph.Edge edge) => new(Center(positions[edge.Source]), Center(positions[edge.Target]));
 
-    // Generate invariant path commands only from layout coordinates. Labels
-    // and other daemon-supplied strings never enter the geometry markup.
-    private static void Append(StringBuilder path, Point a, Point b) =>
-        path.Append(CultureInfo.InvariantCulture, $"M {a.X:0.##},{a.Y:0.##} L {b.X:0.##},{b.Y:0.##} ");
-
-    private static void AppendPattern(StringBuilder path, Segment segment, IReadOnlyList<double> pattern)
+    private static void AppendPattern(List<Segment> drawing, Segment segment, IReadOnlyList<double> pattern)
     {
         var a = segment.Start;
         double dx = segment.End.X - a.X, dy = segment.End.Y - a.Y;
@@ -70,7 +62,7 @@ internal sealed class MemoryGraphView
         for (int index = 0; offset < distance; index = (index + 1) % pattern.Count)
         {
             double next = Math.Min(distance, offset + pattern[index] * scale);
-            if (index % 2 == 0) Append(path, At(offset), At(next));
+            if (index % 2 == 0) drawing.Add(new(At(offset), At(next)));
             offset = next;
         }
     }

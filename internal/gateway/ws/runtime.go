@@ -26,6 +26,7 @@ import (
 	"metiq/internal/gateway/methods"
 	"metiq/internal/gateway/protocol"
 	"metiq/internal/memory"
+	"metiq/internal/observability/graphtrace"
 	"metiq/internal/policy"
 )
 
@@ -837,6 +838,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 		if err != nil {
 			return
 		}
+		received := graphtrace.Received()
 		var binary []byte
 		if kind == websocket.MessageBinary {
 			data, binary, err = protocol.SplitNodeArtifactFrame(data)
@@ -910,6 +912,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			reqCtx = context.WithValue(reqCtx, nodeArtifactKey{}, binary)
 		}
 		method := strings.TrimSpace(reqFrame.Method)
+		if method == methods.MethodMemoryGraphGet {
+			reqCtx = graphtrace.Attach(reqCtx, received)
+		}
 		if descriptor, ok := r.methodDescriptors[method]; ok && principal.Role == "operator" &&
 			principal.Authenticated && principal.ScopesEnforced {
 			scope := requiredMethodScope(descriptor, reqFrame.Params)
@@ -950,7 +955,9 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 					}
 					finishMemoryRead := r.beginMemoryRead(c, frame)
 					defer finishMemoryRead(nil)
+					endHandler := graphtrace.Start(ctx, "handler")
 					payload, shape := r.opts.HandleRequest(ctx, frame)
+					endHandler()
 					// Free the slot before the client can see the response, so
 					// an observation sent right after it is not refused as
 					// "already pending".
@@ -978,11 +985,13 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		finishMemoryRead := r.beginMemoryRead(c, reqFrame)
+		endHandler := graphtrace.Start(reqCtx, "handler")
 		payload, shape := r.opts.HandleRequest(reqCtx, reqFrame)
+		endHandler()
 		if shape != nil {
 			finishMemoryRead(nil)
 			c.bumpUnauthorized(shape)
-			_ = c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": shape})
+			_ = c.writeFrame(reqCtx, r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": false, "error": shape})
 			if r.opts.AfterResponse != nil {
 				r.opts.AfterResponse(reqCtx, reqFrame, false)
 			}
@@ -993,7 +1002,7 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		c.resetUnauthorized()
-		writeErr := c.writeFrame(req.Context(), r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": true, "payload": payload})
+		writeErr := c.writeFrame(reqCtx, r.writeTimeout(), map[string]any{"type": protocol.FrameTypeResponse, "id": reqFrame.ID, "ok": true, "payload": payload})
 		if writeErr == nil {
 			finishMemoryRead(payload)
 		} else {
@@ -1579,7 +1588,9 @@ func (c *client) writeFrame(ctx context.Context, timeout time.Duration, frame an
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	endQueue := graphtrace.Start(ctx, "write_lock")
 	c.writeMu.Lock()
+	endQueue()
 	defer c.writeMu.Unlock()
 	return writeFrame(writeCtx, c.conn, frame)
 }
@@ -1658,11 +1669,16 @@ func (r *Runtime) dropClient(c *client, reason string) {
 }
 
 func writeFrame(ctx context.Context, conn *websocket.Conn, frame any) error {
+	endEncode := graphtrace.Start(ctx, "encode")
 	body, err := json.Marshal(frame)
-	if err != nil {
-		return err
+	endEncode()
+	if err == nil {
+		endWrite := graphtrace.Start(ctx, "frame_write")
+		err = conn.Write(ctx, websocket.MessageText, body)
+		endWrite()
 	}
-	return conn.Write(ctx, websocket.MessageText, body)
+	graphtrace.Finish(ctx, len(body), err == nil)
+	return err
 }
 
 func decodeStrict(raw []byte, out any) error {
