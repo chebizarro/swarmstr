@@ -7,7 +7,7 @@ if [[ $# != 1 ]]; then
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
-pin=e56af6891c4337e0f78ed6327a5d5f6afefbe2de
+pin=68fea1456c3e3beb22e8ad03aa5ab29afb4eace1
 scratch=$(mktemp -d "$HOME/.metiq-nostrc-probe.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/nostrc"

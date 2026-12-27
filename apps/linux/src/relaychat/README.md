@@ -2,7 +2,7 @@
 
 `-Drelay_chat=enabled` builds `libmetiq-relay-chat.a` and its loopback suite.
 It needs nostrc `nostr`, `nip44`, and `nip59` pkg-config modules (CI pins
-`e56af6891c4337e0f78ed6327a5d5f6afefbe2de`). Use the static pkg-config closure
+`68fea1456c3e3beb22e8ad03aa5ab29afb4eace1`). Use the static pkg-config closure
 when linking an installed consumer. The gateway-only build does not need
 nostrc. The production constructor fails closed until `swarmstr-uzwv` reserves
 the kinds. Only the separate fixture executable exposes the loopback constructor.

@@ -4,7 +4,7 @@ Results and limitations: [decision record](../../../docs/investigations/native-n
 
 ## Selected nostrc fallback (native C diagnostics)
 
-On macOS, run `bash tests/qualification/native-nostr/run-nostrc-macos.sh /path/to/local/nostrc` from this checkout. The local Git object store must contain `e56af6891c4337e0f78ed6327a5d5f6afefbe2de`. The runner archives that exact tree into disposable home-directory scratch (no submodules needed for this headless target set), builds Release with CMake/Ninja and uses the host's C dependencies. It reports each stage's exit code and still runs loopback if a vector fails.
+On macOS, run `bash tests/qualification/native-nostr/run-nostrc-macos.sh /path/to/local/nostrc` from this checkout. The local Git object store must contain `68fea1456c3e3beb22e8ad03aa5ab29afb4eace1`. The runner archives that exact tree into disposable home-directory scratch (no submodules needed for this headless target set), builds Release with CMake/Ninja and uses the host's C dependencies. It reports each stage's exit code and still runs loopback if a vector fails.
 
 The NIP-44 executable is nostrc's own SHA-256-pinned specification suite. Fixed-nonce encryption there exercises its test-only primitive assembly, not a public fixed-nonce API. `metiq-nostrc-vectors` consumes the shared `private_message.json`: exact decrypted bytes, canonical rumor ID, NIP-59 validation/unwrap and direct NIP-17 checks. Experimental chat tags/author constraints are checked by the fixture, not implied by generic `nip59_unwrap`. It prints `PASS`/`FAIL` for every row, including native behavior that disagrees with the shared strict envelope; it does not add app-side validation to turn a mismatch green.
 
