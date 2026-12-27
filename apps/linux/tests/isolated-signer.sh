@@ -7,6 +7,9 @@ export HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$sc
 export XDG_CACHE_HOME="$scratch/cache" XDG_STATE_HOME="$scratch/state" XDG_RUNTIME_DIR="$scratch/run"
 umask 077
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
+# These fixtures only use local files. Do not let GIO mount GVfs under the
+# private runtime directory while the EXIT trap is removing it.
+export GIO_USE_VFS=local
 export METIQ_PRIVATE_SIGNER_TEST=1
 if [ "$3" = dbus ]; then
     # A private, activation-free bus (including on Darwin's launchd-based D-Bus).
