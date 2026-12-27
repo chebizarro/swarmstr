@@ -35,6 +35,8 @@ D8 trust prompt as initial pairing. Local deletion drains the gateway client
 and removes its device key and token; revoke the old daemon registration
 separately.
 
+Desktop memory sync uses libqrencode for QR rendering and ZBar (`libzbar-dev` on Ubuntu, `zbar-devel` on Fedora) for QR image import.
+
 Add `-Drelay_chat=enabled` with libqrencode and the static nostrc SDK from
 `linux-native` (pinned to `68fea1456c3e3beb22e8ad03aa5ab29afb4eace1`).
 The signer adapter consumes `nostr` and `nip46` through pkg-config. The UI
