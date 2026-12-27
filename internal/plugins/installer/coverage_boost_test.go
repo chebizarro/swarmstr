@@ -299,8 +299,8 @@ func TestSafeJoin_ValidPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid join failed: %v", err)
 	}
-	if !strings.HasPrefix(path, base) {
-		t.Errorf("expected path under base, got %q", path)
+	if want := filepath.Join(base, "subdir", "file.txt"); path != want {
+		t.Errorf("safeJoin = %q, want %q", path, want)
 	}
 }
 
@@ -320,8 +320,8 @@ func TestSafeJoin_AbsolutePathSanitized(t *testing.T) {
 	if err != nil {
 		t.Fatalf("safeJoin should sanitize absolute paths: %v", err)
 	}
-	if !strings.HasPrefix(path, base) {
-		t.Errorf("expected path under base, got %q", path)
+	if want := filepath.Join(base, "etc", "passwd"); path != want {
+		t.Errorf("safeJoin = %q, want %q", path, want)
 	}
 }
 

@@ -94,7 +94,7 @@ tasks:
 }
 
 func TestTaskToolRun(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Clean(t.TempDir())
 	path := filepath.Join(dir, "Taskfile.yml")
 	content := `version: '3'
 tasks:

@@ -92,8 +92,8 @@ func TestResolvePath_WorkspaceItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != ws {
-		t.Errorf("workspace path itself should be allowed")
+	if want := filepath.Clean(ws); got != want {
+		t.Errorf("resolvePath(workspace) = %q, want %q", got, want)
 	}
 }
 

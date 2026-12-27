@@ -401,8 +401,8 @@ bins:
 	if skill.SkillKey != "python" {
 		t.Errorf("skillKey: %q", skill.SkillKey)
 	}
-	if skill.BaseDir != dir {
-		t.Errorf("baseDir: %q", skill.BaseDir)
+	if want := filepath.Clean(dir); skill.BaseDir != want {
+		t.Errorf("baseDir = %q, want %q", skill.BaseDir, want)
 	}
 }
 
