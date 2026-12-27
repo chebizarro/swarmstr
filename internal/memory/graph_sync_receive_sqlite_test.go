@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -69,7 +70,10 @@ func TestSQLiteSyncStagingCountTracksDistinctOperations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Simulate an authority created before the additive staging index.
+	// Simulate an authority created before the staging counter, and with
+	// the older two-column index rather than its covering replacement.
+	exec(`DROP INDEX memory_graph_sync_pending_by_operation`)
+	exec(`CREATE INDEX memory_graph_sync_pending_operation ON memory_graph_sync_pending(space,operation_id)`)
 	exec(`DROP TRIGGER memory_graph_sync_pending_added`)
 	exec(`DROP TRIGGER memory_graph_sync_pending_removed`)
 	exec(`DROP TABLE memory_graph_sync_staging`)
@@ -80,6 +84,17 @@ func TestSQLiteSyncStagingCountTracksDistinctOperations(t *testing.T) {
 		}
 		count(2)
 	}
+	var id, parent, aux int
+	var detail string
+	err := b.db.QueryRowContext(ctx, `EXPLAIN QUERY PLAN SELECT 1 FROM memory_graph_sync_pending
+		WHERE space=? AND operation_id=? AND missing_object_id<>?`, space, "one", "a").Scan(&id, &parent, &aux, &detail)
+	if err != nil || !strings.Contains(detail, "COVERING INDEX memory_graph_sync_pending_by_operation (space=? AND operation_id=?)") {
+		t.Fatalf("staging insert trigger must seek by space and operation: %q, %v", detail, err)
+	}
+	exec(`INSERT INTO memory_graph_sync_pending VALUES (?, 'c','one')`, space)
+	count(2)
+	exec(`INSERT INTO memory_graph_sync_pending VALUES (?, 'a','three')`, space)
+	count(3)
 	exec(`DELETE FROM memory_graph_sync_pending WHERE space=? AND missing_object_id='a'`, space)
 	count(1)
 	tx, err := b.db.BeginTx(ctx, nil)

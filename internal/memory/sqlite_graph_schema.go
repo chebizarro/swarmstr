@@ -200,7 +200,11 @@ CREATE INDEX IF NOT EXISTS memory_graph_sync_objects_wire ON memory_graph_sync_o
 CREATE TABLE IF NOT EXISTS memory_graph_sync_pending (
  space TEXT NOT NULL, missing_object_id TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY(space,missing_object_id,operation_id)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS memory_graph_sync_pending_operation ON memory_graph_sync_pending(space,operation_id);
+-- The staging trigger also tests missing_object_id. Without a covering
+-- operation index SQLite can choose the primary key and scan the whole space
+-- once per inserted dependency.
+CREATE INDEX IF NOT EXISTS memory_graph_sync_pending_by_operation ON memory_graph_sync_pending(space,operation_id,missing_object_id);
+DROP INDEX IF EXISTS memory_graph_sync_pending_operation;
 CREATE INDEX IF NOT EXISTS memory_graph_sync_head_lineage ON memory_graph_sync_operations(space,json_extract(envelope_json,'$.head_lineage')) WHERE json_extract(envelope_json,'$.head_lineage') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS memory_graph_sync_head_version ON memory_graph_sync_operations(space,json_extract(envelope_json,'$.head_version')) WHERE object_kind='head';
 CREATE INDEX IF NOT EXISTS memory_graph_sync_mention ON memory_graph_sync_operations(space,json_extract(envelope_json,'$.mention_local_id')) WHERE object_kind='mention';

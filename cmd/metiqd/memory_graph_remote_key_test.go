@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"fiatjaf.com/nostr"
@@ -254,13 +256,14 @@ func graphRemoteTestRecord(t *testing.T, ctx context.Context, store *memory.SQLi
 }
 
 func TestMemorySyncRemoteBunkerPublishesToLocalReplica(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
 	agent, owner := nostr.Generate(), nostr.Generate().Public()
-	client, boot := graphTestBunkerRelay(t, ctx, agent, owner)
 	remoteStore, _, _, _ := syncTestStore(t, agent, owner)
 	_, local, localStore, bind := syncTestStore(t, agent, owner)
 	bind()
+	// Opening the SQLite fixtures is not part of the wire deadline.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client, boot := graphTestBunkerRelay(t, ctx, agent, owner)
 	type stream struct {
 		socket *websocket.Conn
 		id     json.RawMessage
@@ -277,6 +280,31 @@ func TestMemorySyncRemoteBunkerPublishesToLocalReplica(t *testing.T) {
 			return err
 		}
 		if n == 1 {
+			// The receiver opened its live REQ first, but it also starts one
+			// history REQ per filter. Complete those through EOSE and CLOSE
+			// before starting the other peer. Otherwise reconciliation hangs
+			// in the fixture until the publisher happens to shut it down.
+			for _, want := range local.Filters(false) {
+				want.Limit = 100 // The fixture's advertised max_limit.
+				f, err := syncTestFrame(ctx, sock, "REQ")
+				if err != nil {
+					return err
+				}
+				var got nostr.Filter
+				if len(f) != 3 || json.Unmarshal(f[2], &got) != nil || !reflect.DeepEqual(got, want) {
+					return fmt.Errorf("unexpected receiver history REQ %s; want %+v", f, want)
+				}
+				if err := wsjson.Write(ctx, sock, []any{"EOSE", f[1]}); err != nil {
+					return err
+				}
+				closed, err := syncTestFrame(ctx, sock, "CLOSE")
+				if err != nil {
+					return err
+				}
+				if string(closed[1]) != string(f[1]) {
+					return fmt.Errorf("incorrect receiver history CLOSE %s for %s", closed[1], f[1])
+				}
+			}
 			peerReady <- stream{sock, id}
 			select {
 			case <-ctx.Done():
@@ -337,7 +365,14 @@ func TestMemorySyncRemoteBunkerPublishesToLocalReplica(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer receiver.close()
-	peerTarget <- syncWait(t, ctx, peerReady)
+	select {
+	case peer := <-peerReady:
+		peerTarget <- peer
+	case err := <-result:
+		t.Fatalf("relay exited before receiver reconciliation: %v", err)
+	case <-ctx.Done():
+		t.Fatalf("receiver reconciliation: %v", ctx.Err())
+	}
 	cfg := state.ConfigDoc{Extra: map[string]any{"memory": map[string]any{"graph_sync": map[string]any{"enabled": true, "relays": []string{relay}}}}}
 	service := startDaemonMemorySync(ctx, memory.NewHybridIndex(nil, remoteStore), boot, client, agent.Public(), owner, newRuntimeConfigStore(cfg), nil)
 	defer service.close()
@@ -368,6 +403,13 @@ func TestMemorySyncRemoteBunkerPublishesToLocalReplica(t *testing.T) {
 }
 
 func TestMemorySyncRemoteSealedUnverifiedAndRefused(t *testing.T) {
+	// The signer and transport are in-process. Preserve their deadlines and
+	// correlated resend semantics without timing race-instrumented SQLite,
+	// signing, or host scheduling against the protocol clock.
+	synctest.Test(t, testMemorySyncRemoteSealedUnverifiedAndRefused)
+}
+
+func testMemorySyncRemoteSealedUnverifiedAndRefused(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	agent, owner := nostr.Generate(), nostr.Generate().Public()
