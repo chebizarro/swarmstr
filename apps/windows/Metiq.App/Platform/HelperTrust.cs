@@ -5,6 +5,8 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
+using System.Text.Json;
+using Metiq.Core.Release;
 
 namespace Metiq.App;
 
@@ -14,26 +16,32 @@ internal static class HelperTrust
     internal static string Profile => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     private static readonly Guid VerifyV2 = new("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
 
-    // A release must sign the app PE and both helper PEs with the same publisher certificate.
-    // Trust a signer from WinVerifyTrust's verified chain, not an arbitrary certificate in the file.
+    internal static bool DevelopmentMode { get; } =
+#if DEBUG
+        Environment.GetEnvironmentVariable("METIQ_DEV_UNSIGNED_HELPERS") == "1";
+#else
+        false;
+#endif
+    internal static string WindowTitle => DevelopmentMode ? "Metiq — Development (Unsigned Helpers)" : "Metiq";
+
+    // Trust a pinned signer from WinVerifyTrust's verified chain, not an
+    // arbitrary certificate in the file or the signer of the running process.
     internal static IDisposable? OpenVerified(string path)
     {
         FileStream? file = null;
         try
         {
             using var identity = WindowsIdentity.GetCurrent();
-            if (identity.User is not { } owner || !PathTrusted(path, Profile, owner) ||
-                Environment.ProcessPath is not { } appPath) return null;
+            if (Path.GetFileName(path) is not ("metiq.exe" or "metiqd.exe") ||
+                identity.User is not { } owner || !PathTrusted(path, Profile, owner)) return null;
             file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (!AclTrusted(file.GetAccessControl(), owner)) return null;
-            using var app = File.Open(appPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var publisher = TrustedSigner(app);
-            if (publisher is null || TrustedSigner(file) != publisher) return null;
+            if (!DevelopmentMode && !ReleaseSignerMatches(file, ReleaseManifest.PinnedWindowsSigners())) return null;
             var held = file;
             file = null;
             return held; // Deny writes/deletion of the exact verified file through process completion.
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or CryptographicException or ArgumentException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or CryptographicException or ArgumentException or JsonException or InvalidOperationException or KeyNotFoundException)
         {
             return null;
         }
@@ -79,6 +87,9 @@ internal static class HelperTrust
         }
         return true;
     }
+
+    internal static bool ReleaseSignerMatches(FileStream file, IReadOnlyCollection<string> pins) =>
+        pins.Count > 0 && TrustedSigner(file) is { } signer && pins.Contains(signer, StringComparer.OrdinalIgnoreCase);
 
     internal static string? TrustedSigner(FileStream file)
     {

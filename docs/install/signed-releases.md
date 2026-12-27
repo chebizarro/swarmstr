@@ -52,6 +52,12 @@ signed release**. This is the one repository identity and trust-root source.
   (`BEGIN PUBLIC KEY`, at least 2048 bits). Never commit private keys.
 - `sparkle_public_key`: standard padded base64 of the raw 32-byte Ed25519
   public key, not PEM or DER. It must match the Sparkle signing secret.
+- `macos_team_id`: the 10-character Developer ID Application team ID.
+  `macos_helper_identifier_prefix` is the shared code identifier prefix;
+  the helper names are appended to it by the signer and verifier.
+- `windows_signer_sha256`: one or more hex SHA-256 fingerprints of allowed
+  Authenticode leaf certificates (DER bytes). Provision the pins before use;
+  neither desktop trusts the signer of its own running executable as a pin.
 
 Use the GitHub **release-signing** environment, restricted to protected
 `v*` tags and release-owner approval. Set the repository variable

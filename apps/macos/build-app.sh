@@ -35,6 +35,7 @@ install_name_tool -change '@rpath/SQLCipher.framework/Versions/A/SQLCipher' \
 codesign --force --sign - "$output/Contents/MacOS/MetiqApp"
 cp -- "$package/Info.plist" "$output/Contents/Info.plist"
 cp -- "$package/ThirdPartyNotices.txt" "$output/Contents/Resources/ThirdPartyNotices.txt"
+cp -- "$package/../../internal/releasetrust/release-identity.json" "$output/Contents/Resources/release-identity.json"
 # Stage the native-only fallback and its notices together, outside app source.
 wake_build=$(mktemp -d "$(dirname "$output")/wake-spotter-build.XXXXXX")
 trap 'rm -rf -- "$wake_build"' EXIT

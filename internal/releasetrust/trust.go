@@ -28,9 +28,11 @@ import (
 var pinned []byte
 
 type Identity struct {
-	Repository string   `json:"repository"`
-	RSAKeys    []string `json:"rsa_public_keys"`
-	SparkleKey string   `json:"sparkle_public_key"`
+	Repository                  string   `json:"repository"`
+	RSAKeys                     []string `json:"rsa_public_keys"`
+	SparkleKey                  string   `json:"sparkle_public_key"`
+	MacOSTeamID                 string   `json:"macos_team_id"`
+	MacOSHelperIdentifierPrefix string   `json:"macos_helper_identifier_prefix"`
 }
 
 func PinnedIdentity() Identity {

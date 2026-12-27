@@ -1,5 +1,8 @@
 {
   "repository": "chebizarro/swarmstr",
   "rsa_public_keys": [],
-  "sparkle_public_key": ""
+  "sparkle_public_key": "",
+  "macos_team_id": "",
+  "macos_helper_identifier_prefix": "org.metiq.desktop.helpers",
+  "windows_signer_sha256": []
 }

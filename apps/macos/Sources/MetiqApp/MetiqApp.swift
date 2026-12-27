@@ -86,7 +86,7 @@ struct DesktopApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        WindowGroup("Metiq", id: "main") {
+        WindowGroup(HelperTrust.windowTitle, id: "main") {
             if let store = delegate.store { MainWindow(store: store, integration: delegate.integration)
                 .onAppear { delegate.integration.openWindow = { [openWindow] in openWindow(id: "main") } } }
             else { ContentUnavailableView("Cannot Open Profiles", systemImage: "folder.badge.questionmark") }

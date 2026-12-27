@@ -100,11 +100,52 @@ final class ServiceControllerTests: XCTestCase {
         XCTAssertEqual(try f.calls(), "start\nstatus\n")
     }
 
+    func testSignedBytesAndInstallerLinkLayout() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let bin = f.directory.appendingPathComponent("bin")
+        let root = f.directory.appendingPathComponent(".metiq-install")
+        let generation = root.appendingPathComponent("gen-42")
+        let cli = generation.appendingPathComponent("metiq")
+        let launcher = bin.appendingPathComponent("metiq")
+        let daemon = bin.appendingPathComponent("metiqd")
+        let active = root.appendingPathComponent("active")
+        let fm = FileManager.default
+        try fm.createDirectory(at: bin, withIntermediateDirectories: false)
+        try fm.createDirectory(at: generation, withIntermediateDirectories: true)
+        try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: cli)
+        let identifier = "org.metiq.fixture.helpers.metiq"
+        let signer = Process()
+        signer.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        signer.arguments = ["--force", "--sign", "-", "--identifier", identifier, cli.path]
+        try signer.run()
+        signer.waitUntilExit()
+        XCTAssertEqual(signer.terminationStatus, 0)
+        try fm.createSymbolicLink(atPath: active.path, withDestinationPath: "gen-42")
+        try fm.createSymbolicLink(atPath: launcher.path, withDestinationPath: "../.metiq-install/active/metiq")
+        XCTAssertNil(HelperTrust.resolveLauncher(launcher, paired: true))
+        try fm.createSymbolicLink(atPath: daemon.path, withDestinationPath: "../.metiq-install/active/metiqd")
+        XCTAssertEqual(HelperTrust.resolveLauncher(launcher, paired: true)?.path, cli.path)
+        let policy = "identifier \"\(identifier)\""
+        XCTAssertTrue(HelperTrust.signatureSatisfies(cli, policy: policy))
+        XCTAssertFalse(HelperTrust.signatureMatches(cli, identity: .init(macos_team_id: "ABCDEFGHIJ",
+            macos_helper_identifier_prefix: "org.metiq.fixture.helpers")), "ad-hoc signatures are not release signatures")
+        var bytes = try Data(contentsOf: cli)
+        bytes[4096] ^= 1
+        try bytes.write(to: cli, options: .atomic)
+        XCTAssertFalse(HelperTrust.signatureSatisfies(cli, policy: policy))
+        try fm.removeItem(at: active)
+        try fm.createSymbolicLink(atPath: active.path, withDestinationPath: "../gen-42")
+        XCTAssertNil(HelperTrust.resolveLauncher(launcher, paired: false))
+    }
+
     func testRejectsInvalidSignatureAndUnsafeModes() async throws {
         let f = try Fixture()
         defer { f.remove() }
         XCTAssertTrue(HelperTrust.ownership(f.helper))
-        XCTAssertFalse(HelperTrust.signatureMatches(f.helper, team: "ABCDEFGHIJ"))
+        let identity = HelperTrust.ReleaseIdentity(macos_team_id: "ABCDEFGHIJ",
+            macos_helper_identifier_prefix: "org.metiq.fixture.helpers")
+        XCTAssertFalse(HelperTrust.signatureMatches(f.helper, identity: identity))
         let signed = ServiceController(helper: f.helper, verify: { HelperTrust.trusted($0) })
         let unsigned = await signed.call(.status)
         XCTAssertEqual(unsigned, .untrusted)

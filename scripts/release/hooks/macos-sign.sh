@@ -24,8 +24,21 @@ sign() {
   codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$@" "$target"
   codesign --verify --strict "$target"
 }
+read -r team prefix <<< "$(python3 - "$app/Contents/Resources/release-identity.json" <<'PY'
+import json, re, sys
+with open(sys.argv[1]) as source:
+    identity = json.load(source)
+team, prefix = identity['macos_team_id'], identity['macos_helper_identifier_prefix']
+if not re.fullmatch(r'[A-Z0-9]{10}', team) or not re.fullmatch(r'[a-zA-Z0-9.-]+', prefix):
+    sys.exit('Missing or invalid pinned macOS helper signing identity')
+print(team, prefix)
+PY
+)"
 for name in metiq metiqd; do
-  sign "$bin/$name" --identifier "org.metiq.desktop.helpers.$name"
+  identifier="$prefix.$name"
+  sign "$bin/$name" --identifier "$identifier"
+  codesign --verify --strict --all-architectures \
+    -R="identifier \"$identifier\" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\"" "$bin/$name"
   cp -- "$bin/$name" "$app/Contents/Helpers/$name"
 done
 sign "$app/Contents/Frameworks/libmetiq-wake.dylib"

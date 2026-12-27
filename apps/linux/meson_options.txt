@@ -4,3 +4,4 @@ option('relay_chat', type: 'feature', value: 'disabled', description: 'Build pro
 
 option('wake_word', type: 'feature', value: 'auto', description: 'Build the offline wake word model and runtime')
 option('talk_audio', type: 'feature', value: 'auto', description: 'GStreamer and PipeWire desktop talk audio')
+option('service_package_binaries', type: 'string', value: '', description: 'Staging directory for the helper pair shipped in the matching signed-release OS package')

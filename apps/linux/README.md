@@ -35,6 +35,9 @@ D8 trust prompt as initial pairing. Local deletion drains the gateway client
 and removes its device key and token; revoke the old daemon registration
 separately.
 
+The desktop service verifier uses OpenSSL and libarchive (`libssl-dev` and
+`libarchive-dev` on Ubuntu, `openssl-devel` and `libarchive-devel` on Fedora).
+
 Desktop memory sync uses libqrencode for QR rendering and ZBar (`libzbar-dev` on Ubuntu, `zbar-devel` on Fedora) for QR image import.
 
 Add `-Drelay_chat=enabled` with libqrencode and the static nostrc SDK from
