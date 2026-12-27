@@ -41,6 +41,25 @@ The live runner uses a real built daemon with synthetic credentials, an isolated
 
 See [the DD8 evaluation and interactive checks](WORKSPACE-REVIEW.md).
 
+### Nostr signer (facade ABI 1)
+
+**Settings → Nostr signer** is independent of daemon settings. A bunker pair saves its
+transport key and URI in the current-user `nostr-signer/bunker.dpapi` slot, not
+in the gateway credential vault. Forget removes the local slot; it does not
+revoke authorization at the signer. An invite lasts only while settings is open:
+ABI 1 creates the transport key in native code and cannot persist or restore it.
+Relay chat remains unavailable. The gateway never loads the facade.
+
+For an unsigned development build, stage the architecture-matched DLL closure
+from the pinned nostrc source using
+[`build-nostrc-windows.ps1`](../../tests/qualification/native-nostr/build-nostrc-windows.ps1).
+Pass the absolute staged directory as `-p:MetiqNostrcStage=C:\path\to\stage`
+to the app build and tests. It copies those DLLs beside the app and enables the
+facade vector test in the test project. The script checks PE machine types;
+ARM64 and x64 stages must be built separately. Without a stage the app still
+builds, but signer operations report the native component unavailable. This is
+not a signed MSIX or a release dependency lock.
+
 ### Encrypted desktop cache
 
 The app uses `Microsoft.Data.Sqlite.Core` with the SQLitePCLRaw SQLCipher

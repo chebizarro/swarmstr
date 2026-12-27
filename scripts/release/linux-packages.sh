@@ -16,7 +16,7 @@ if [[ ${5:-} != --cli-only ]]; then
     # Immutable, submodule-complete source from the caller's flake lock.
     [[ $nostrc == /nix/store/* && -r $nostrc/third_party/nsync/LICENSE ]]
   else
-    [[ $(git -C "$nostrc" rev-parse HEAD) == e56af6891c4337e0f78ed6327a5d5f6afefbe2de ]]
+    [[ $(git -C "$nostrc" rev-parse HEAD) == 68fea1456c3e3beb22e8ad03aa5ab29afb4eace1 ]]
     [[ -z $(git -C "$nostrc" status --porcelain --ignore-submodules=none) ]]
   fi
   export CFLAGS="-O2 -ffile-prefix-map=$root=. -ffile-prefix-map=$nostrc=nostrc -ffile-prefix-map=$work=build"

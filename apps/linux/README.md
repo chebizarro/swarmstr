@@ -36,7 +36,7 @@ and removes its device key and token; revoke the old daemon registration
 separately.
 
 Add `-Drelay_chat=enabled` with libqrencode and the static nostrc SDK from
-`linux-native` (pinned to `e56af6891c4337e0f78ed6327a5d5f6afefbe2de`).
+`linux-native` (pinned to `68fea1456c3e3beb22e8ad03aa5ab29afb4eace1`).
 The signer adapter consumes `nostr` and `nip46` through pkg-config. The UI
 links `grotto-panels-0` from a checksummed, offline Meson wrap of the same
 commit. No shared nostrc library or Grotto daemon is required at runtime
