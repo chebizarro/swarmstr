@@ -17,6 +17,7 @@ import SwiftUI
     var autostart = false
     private let app: AppStore
     private let metadata: URL
+    private var helper: Process?
     private var input: FileHandle?
     private var output: FileHandle?
     private var work: Task<Void, Never>?
@@ -51,6 +52,7 @@ import SwiftUI
         proc.standardOutput = outs
         proc.standardError = FileHandle.nullDevice
         try proc.run()
+        helper = proc
         input = ins.fileHandleForWriting
         output = outs.fileHandleForReading
     }
@@ -63,7 +65,7 @@ import SwiftUI
         var wire = try JSONEncoder().encode(JSONValue.object(request))
         wire.append(10)
         let data = wire
-        return try await Task.detached {
+        let reply = try await Task.detached { () throws -> Receipt in
             try input.write(contentsOf: data)
             var reply = Data()
             while reply.count < 65_536,
@@ -73,6 +75,8 @@ import SwiftUI
             }
             throw Failure.transport
         }.value
+        try Task.checkCancellation()
+        return reply
     }
 
     private func apply(_ reply: Receipt) {
@@ -95,8 +99,13 @@ import SwiftUI
             do {
                 switch action {
                 case "discover":
-                    cancelPipe()
                     phase = "discovering"
+                    cancelPipe()
+                    if let previous = helper {
+                        await Task.detached { previous.waitUntilExit() }.value
+                        helper = nil
+                    }
+                    try Task.checkCancellation()
                     try await launch()
                     apply(try await request(action))
                 case "pair": try await pair()
@@ -105,7 +114,8 @@ import SwiftUI
                 }
             } catch is CancellationError {
             } catch {
-                if phase == "discovering" { phase = "recoverableFailure" }
+                if Task.isCancelled { return }
+                if phase != "service" { phase = "recoverableFailure" }
                 self.error = phase == "service" ? "Setup is committed. The service was not confirmed. Resume Service Setup to check current status and retry." :
                     "Setup could not proceed. Check the installed helpers and local daemon, then resume."
             }
@@ -182,30 +192,56 @@ struct OnboardingSheet: View {
     @State private var workspace = NSHomeDirectory() + "/.metiq/workspace"
     @State private var provider = "openai"
     @State private var model = ""
+    @State private var baseURL = ""
     @State private var secret = ""
     @State private var edit = false
 
     var body: some View {
         if manual { PairingForm(store: app, initialEndpoint: wizard?.endpoint) }
         else {
-            Form {
-                if let wizard {
-                    Section("Set Up Metiq") {
-                        if let recovery = wizard.recoveryKey {
-                            Text("Back up this private key now. It will not be shown again.")
-                            Text(recovery).textSelection(.enabled)
+            NavigationStack {
+                Form {
+                    if let wizard {
+                        Section(stepTitle(wizard.phase)) {
+                            if let recovery = wizard.recoveryKey {
+                                Text("Back up this private key now. It will not be shown again.")
+                                Text(recovery).textSelection(.enabled)
+                            }
+                            if wizard.busy { ProgressView("Working…") }
+                            else if edit && wizard.phase == "verifying" { configuration(wizard) }
+                            else { step(wizard) }
+                            if let error = wizard.error { Text(error).foregroundStyle(.secondary) }
                         }
-                        if wizard.busy { ProgressView() }
-                        else if edit { configuration(wizard) }
-                        else { step(wizard) }
-                        if let error = wizard.error { Text(error).foregroundStyle(.secondary) }
                     }
-                    Button(wizard.phase == "ready" ? "Close" : "Later") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+                .formStyle(.grouped)
+                .navigationTitle("Set Up Metiq")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(wizard?.phase == "ready" ? "Close" : wizard?.busy == true ? "Cancel" : "Later") {
+                            wizard?.cancel()
+                            dismiss()
+                        }.keyboardShortcut(.cancelAction)
+                    }
                 }
             }
-            .formStyle(.grouped).frame(width: 520)
+            .frame(width: 520, height: 440)
             .onAppear { if wizard == nil, let metadata = app.onboardingMetadata { wizard = OnboardingStore(app: app, metadata: metadata) } }
             .onDisappear { wizard?.cancel() }
+        }
+    }
+
+    private func stepTitle(_ phase: String) -> String {
+        switch phase {
+        case "discovering": "Checking This Computer"
+        case "identity": "1 of 6 · Identity"
+        case "configuration": "2 of 6 · Configuration"
+        case "verifying": edit ? "2 of 6 · Configuration" : "3 of 6 · Provider Check"
+        case "activating": "4 of 6 · Activation"
+        case "pairing": "5 of 6 · Pairing"
+        case "service": "6 of 6 · Service"
+        case "ready": "Setup Complete"
+        default: "Welcome"
         }
     }
 
@@ -258,13 +294,16 @@ struct OnboardingSheet: View {
         TextField("Provider", text: $provider)
         TextField("Model", text: $model)
         SecureField("Provider API Key", text: $secret)
+        TextField("Provider Base URL (Optional)", text: $baseURL)
         Button("Prepare Configuration") {
             func relays(_ value: String) -> JSONValue {
                 .array(value.split(separator: ",").map { .string(String($0).trimmingCharacters(in: .whitespaces)) })
             }
+            var providerConfig: [String: JSONValue] = ["api_key": .string(secret), "model": .string(model)]
+            if !baseURL.isEmpty { providerConfig["base_url"] = .string(baseURL) }
             wizard.run("configure", params: [
                 "read_relays": relays(read), "write_relays": relays(write), "workspace_dir": .string(workspace),
-                "providers": .object([provider: .object(["api_key": .string(secret), "model": .string(model)])])
+                "providers": .object([provider: .object(providerConfig)])
             ])
             edit = false
             secret = ""

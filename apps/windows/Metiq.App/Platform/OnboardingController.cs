@@ -15,7 +15,7 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
     private string? recovery, notice;
     private bool busy, manual, autostart;
     private Task? operation;
-    private readonly Frame frame = new();
+    private readonly ContentControl frame = new();
     private readonly ContentDialog dialog = new() { Title = "Set Up Metiq", CloseButtonText = "Later" };
     private sealed record Reply(string Phase, string? Endpoint, string? Binding, string? RecoveryKey, string? DeviceToken, string? Code);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -29,6 +29,7 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
         Render();
         await dialog.ShowAsync();
         if (operation is not null) await operation;
+        if (helper is not null) await helper.WaitForExitAsync();
         return (manual, saved, endpoint);
     }
 
@@ -172,7 +173,7 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException
             or System.ComponentModel.Win32Exception or CryptographicException or GatewayException)
         {
-            if (phase == "discovering") phase = "recoverableFailure";
+            if (phase != "service") phase = "recoverableFailure";
             notice = phase == "service" ? "Setup is committed. Retry service setup to reconcile its current status." : "Setup could not proceed. Check the verified helpers and local daemon.";
         }
         finally { busy = false; if (!cancel.IsCancellationRequested) Render(); }
@@ -180,7 +181,8 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
 
     private void Render()
     {
-        var page = new StackPanel { Spacing = 10, MinWidth = 320 };
+        var page = new StackPanel { Spacing = 12, MinWidth = 320 };
+        dialog.CloseButtonText = phase == "ready" ? "Close" : busy ? "Cancel" : "Later";
         frame.Content = new ScrollViewer { Content = page, MaxHeight = 520 };
         void Text(string value) => page.Children.Add(new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         void Button(string label, Func<Task> action, bool enabled = true)
@@ -191,16 +193,45 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
         }
         void Manual(string label) => Button(label, () => { manual = true; dialog.Hide(); return Task.CompletedTask; });
         if (recovery is not null) Text("Back up this private key now. It will not be shown again.\n" + recovery);
-        if (notice is not null) Text(notice);
-        if (busy) { page.Children.Add(new ProgressRing { IsActive = true }); return; }
+        var heading = phase switch
+        {
+            "discovering" => "Checking This Computer",
+            "identity" => "1 of 6 · Identity",
+            "configuration" => "2 of 6 · Configuration",
+            "verifying" => "3 of 6 · Provider Check",
+            "activating" => "4 of 6 · Activation",
+            "pairing" => "5 of 6 · Pairing",
+            "service" => "6 of 6 · Service",
+            "ready" => "Setup Complete",
+            _ => "Welcome"
+        };
+        var title = new TextBlock { Text = heading, FontSize = 20, TextWrapping = TextWrapping.Wrap };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHeadingLevel(title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
+        page.Children.Add(title);
+        if (notice is not null)
+            page.Children.Add(new InfoBar { IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Error, Message = notice });
+        if (busy)
+        {
+            var progress = new ProgressRing { IsActive = true };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(progress, "Working");
+            page.Children.Add(progress);
+            return;
+        }
         switch (phase)
         {
             case "welcome":
             case "recoverableFailure":
                 Button(phase == "welcome" ? "Set Up This Computer" : "Resume Setup", async () =>
                 {
-                    ClosePipe(); helper?.Dispose(); helper = null;
-                    phase = "discovering"; await LaunchAsync(); Apply(await AskAsync("discover"));
+                    phase = "discovering";
+                    Render();
+                    ClosePipe();
+                    if (helper is not null)
+                    {
+                        await helper.WaitForExitAsync(cancel.Token);
+                        helper.Dispose(); helper = null;
+                    }
+                    await LaunchAsync(); Apply(await AskAsync("discover"));
                 });
                 Manual("Connect to a Daemon"); break;
             case "existing":
@@ -250,14 +281,17 @@ internal sealed class OnboardingController(DesktopApp app, CancellationToken lif
             var model = Entry("Model");
             var secret = new PasswordBox { Header = "Provider API key" };
             page.Children.Add(secret);
+            var baseUrl = Entry("Provider base URL (optional)");
             Button("Prepare Configuration", async () =>
             {
+                var config = new Dictionary<string, string> { ["api_key"] = secret.Password, ["model"] = model.Text };
+                if (!string.IsNullOrWhiteSpace(baseUrl.Text)) config["base_url"] = baseUrl.Text.Trim();
                 var payload = new
                 {
                     read_relays = read.Text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries),
                     write_relays = write.Text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries),
                     workspace_dir = workspace.Text,
-                    providers = new Dictionary<string, object> { [provider.Text] = new { api_key = secret.Password, model = model.Text } }
+                    providers = new Dictionary<string, object> { [provider.Text] = config }
                 };
                 secret.Password = "";
                 Apply(await AskAsync("configure", payload));
