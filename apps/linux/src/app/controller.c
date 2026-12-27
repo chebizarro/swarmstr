@@ -495,10 +495,10 @@ static void task_edit_worker(GTask *task, gpointer source G_GNUC_UNUSED, gpointe
     case EDIT_SNAPSHOT_READ: case EDIT_SNAPSHOT_SAVE: {
         json_int_t kind = json_integer_value(json_object_get(args, "kind"));
         if (kind < METIQ_CACHE_TASKS || kind > METIQ_CACHE_AGENTS) { rc = SQLITE_MISMATCH; break; }
-        g_autofree char *wire = NULL, *read = NULL;
-        if (job->action == EDIT_SNAPSHOT_SAVE) wire = json_dumps(json_object_get(args, "projection"), JSON_COMPACT);
-        rc = metiq_desktop_store_snapshot(store, &binding, kind, "", FALSE, TRUE, now, wire, &read);
-        if (read) job->result = json_loads(read, JSON_REJECT_DUPLICATES, NULL);
+        if (job->action == EDIT_SNAPSHOT_SAVE)
+            rc = metiq_desktop_store_edit_snapshot(store, &binding, kind, now, json_object_get(args, "projection"), NULL);
+        else
+            rc = metiq_desktop_store_edit_snapshot(store, &binding, kind, now, NULL, &job->result);
         break;
     }
     case EDIT_REVISE: {
