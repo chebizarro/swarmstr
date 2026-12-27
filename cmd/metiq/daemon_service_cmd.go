@@ -23,6 +23,7 @@ type daemonResult struct {
 	OK            bool                  `json:"ok"`
 	Status        *daemonservice.Status `json:"status,omitempty"`
 	Error         string                `json:"error,omitempty"`
+	ErrorCode     string                `json:"error_code,omitempty"`
 }
 
 func runDaemon(args []string) error {
@@ -57,6 +58,9 @@ func runDaemonCommand(args []string, out, diagnostics io.Writer, newBackend, new
 		result.OK = err == nil
 		if err != nil {
 			result.Error = err.Error()
+			if errors.Is(err, daemonservice.ErrUserTaskNeedsLimitedToken) {
+				result.ErrorCode = "user-task-needs-limited-token"
+			}
 		}
 		if encodeErr := json.NewEncoder(out).Encode(result); err == nil {
 			err = encodeErr

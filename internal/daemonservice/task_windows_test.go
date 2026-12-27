@@ -53,6 +53,49 @@ func TestUserTaskRefusesForeignRegistration(t *testing.T) {
 	}
 }
 
+func TestUserTaskLaunchToken(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		elevated bool
+		kind     uint32
+		want     bool
+	}{
+		{"standard user", false, tokenElevationTypeDefault, true},
+		{"unsplit elevated user", true, tokenElevationTypeDefault, false},
+		{"split elevated token", true, 2, true},
+		{"limited token", false, 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := userTaskLaunchTokenAllowed(tc.elevated, tc.kind); got != tc.want {
+				t.Fatalf("allowed = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUserTaskLimitedTokenRefusalDoesNotDispatch(t *testing.T) {
+	b := userTask{home: t.TempDir(), checkLaunch: func() error { return ErrUserTaskNeedsLimitedToken }}
+	spec := Spec{Binary: `C:\Metiq Desktop\metiqd.exe`, Bootstrap: filepath.Join(b.home, "bootstrap.json"), Config: filepath.Join(b.home, "config.json"), Log: filepath.Join(b.home, "metiqd.log")}
+	b.scheduler = func(_ context.Context, req taskRequest) (taskRecord, error) {
+		if req.Op != "inspect" {
+			t.Fatalf("unexpected operation %s", req.Op)
+		}
+		return taskRecord{XML: "owned", Shape: true, Binary: spec.Binary, Directory: filepath.Dir(spec.Binary), Arguments: b.arguments(spec), State: 3}, nil
+	}
+	b.awaitWorker = func(context.Context, string, func() error) error {
+		t.Fatal("refused operation registered a readiness wait")
+		return nil
+	}
+	for _, op := range []func(context.Context) error{b.Start, b.Restart} {
+		if err := op(context.Background()); !errors.Is(err, ErrUserTaskNeedsLimitedToken) {
+			t.Fatalf("got %v, want limited-token refusal", err)
+		}
+	}
+	if state, err := b.Status(context.Background()); err != nil || state.State != Stopped {
+		t.Fatalf("status after refused start = %+v, %v", state, err)
+	}
+}
+
 func TestUserTaskStartRequiresReadyWorker(t *testing.T) {
 	for _, tc := range []struct {
 		name          string

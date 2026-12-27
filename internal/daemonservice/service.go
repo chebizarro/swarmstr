@@ -161,6 +161,9 @@ func StateDir(home string) string { return filepath.Join(home, ".metiq") }
 
 var ErrUserTaskHome = errors.New("user task requires the current Windows profile home")
 
+// ErrUserTaskNeedsLimitedToken reports a pre-dispatch refusal, not an unknown launch outcome.
+var ErrUserTaskNeedsLimitedToken = errors.New("the Windows account has no non-elevated token for an interactive user task; sign in with a standard account or enable UAC")
+
 var ErrStateInUse = errors.New("metiq daemon state is already in use")
 
 // LockState holds an OS-managed lock for the lifetime of a daemon. Leave the

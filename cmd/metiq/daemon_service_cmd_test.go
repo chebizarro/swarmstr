@@ -34,6 +34,21 @@ func (f *fakeDaemonService) Status(context.Context) (daemonservice.Status, error
 	return f.status, f.err
 }
 
+func (f *fakeDaemonService) Start(context.Context) error { return f.err }
+
+func TestDaemonUserTaskLimitedTokenReceipt(t *testing.T) {
+	var out bytes.Buffer
+	backend := &fakeDaemonService{err: daemonservice.ErrUserTaskNeedsLimitedToken}
+	err := runDaemonCommand([]string{"--json", "--user-task", "start"}, &out, io.Discard, nil,
+		func(string) (daemonservice.Backend, error) { return backend, nil })
+	var result daemonResult
+	if jsonErr := json.Unmarshal(out.Bytes(), &result); jsonErr != nil || !errors.Is(err, backend.err) ||
+		result.OK || result.Mode != "user-task" || result.Operation != "start" || result.Status != nil ||
+		result.ErrorCode != "user-task-needs-limited-token" {
+		t.Fatalf("want machine-readable pre-dispatch refusal, got %s, err=%v", out.String(), err)
+	}
+}
+
 func TestDaemonUserTaskCLIJSON(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

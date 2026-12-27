@@ -9,7 +9,7 @@ internal sealed class ServiceController(string helper, Func<string, IDisposable?
     Action<ProcessStartInfo>? fixtureLauncher = null)
 {
     internal enum Operation { Status, Install, Start, Stop, Restart, Uninstall }
-    internal enum Outcome { Observed, Reconciled, LaunchUnconfirmed, Unknown, Untrusted, Busy, Cancelled }
+    internal enum Outcome { Observed, Reconciled, LaunchUnconfirmed, NeedsLimitedToken, Unknown, Untrusted, Busy, Cancelled }
     internal sealed record Result(Outcome Outcome, string? State = null)
     {
         internal string Message => Outcome switch
@@ -17,6 +17,7 @@ internal sealed class ServiceController(string helper, Func<string, IDisposable?
             Outcome.Observed => State!,
             Outcome.Reconciled => $"Action not confirmed; current status: {State}",
             Outcome.LaunchUnconfirmed => $"Start not confirmed; current status: {State}",
+            Outcome.NeedsLimitedToken => "This Windows account cannot start a non-elevated daemon. Sign in with a standard account or enable User Account Control (UAC).",
             Outcome.Untrusted => "Could not verify the installed Metiq helper.",
             Outcome.Busy => "Another service action is in progress.",
             Outcome.Cancelled => "Service action cancelled.",
@@ -110,14 +111,21 @@ internal sealed class ServiceController(string helper, Func<string, IDisposable?
                 return new(Outcome.Unknown);
             }
             var json = await output.ConfigureAwait(false);
-            if (child.ExitCode != 0 || json.Length > 65536) return new(Outcome.Unknown);
+            if (json.Length > 65536) return new(Outcome.Unknown);
             using var doc = JsonDocument.Parse(json);
             var value = doc.RootElement;
-            if (value.ValueKind == JsonValueKind.Object &&
-                value.TryGetProperty("schema_version", out var version) && version.ValueKind == JsonValueKind.Number &&
-                version.TryGetInt32(out var schema) && schema == 1 &&
-                Text(value, "operation") == op.ToString().ToLowerInvariant() && Text(value, "mode") == "user-task" &&
-                value.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True && !value.TryGetProperty("error", out _) &&
+            if (value.ValueKind != JsonValueKind.Object ||
+                !value.TryGetProperty("schema_version", out var version) || version.ValueKind != JsonValueKind.Number ||
+                !version.TryGetInt32(out var schema) || schema != 1 ||
+                Text(value, "operation") != op.ToString().ToLowerInvariant() || Text(value, "mode") != "user-task" ||
+                !value.TryGetProperty("ok", out var ok)) return new(Outcome.Unknown);
+            if (child.ExitCode != 0)
+            {
+                // This refusal is emitted before a mutation. Do not reconcile it into a generic status.
+                return (op is Operation.Start or Operation.Restart) && ok.ValueKind == JsonValueKind.False &&
+                    Text(value, "error_code") == "user-task-needs-limited-token" ? new(Outcome.NeedsLimitedToken) : new(Outcome.Unknown);
+            }
+            if (ok.ValueKind == JsonValueKind.True && !value.TryGetProperty("error", out _) && !value.TryGetProperty("error_code", out _) &&
                 value.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.Object &&
                 Text(status, "state") is ("not-installed" or "stopped" or "starting" or "running" or "failed" or "stopping") and var state)
                 return new(Outcome.Observed, state);
