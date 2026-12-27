@@ -1193,6 +1193,26 @@ static void role_editor_save_and_clear(void)
     }
 }
 
+static void library_leaves_room_for_content(void)
+{
+    Desktop d = {0};
+    WorkspaceWindow *w = open_fixture(&d);
+    GtkStack *pages = GTK_STACK(UI(w, "workspace_pages"));
+    navigate(w, METIQ_DESKTOP_ROUTE_library, TRUE);
+    GtkWidget *page = gtk_stack_get_visible_child(pages);
+    GtkLabel *summary = g_object_get_data(G_OBJECT(page), "summary");
+    const char *expected = metiq_web_component_engine_available() ? "Select a daemon from Daemon Profiles to get started" :
+        "Select a daemon from Daemon Profiles to get started\n\nHTML content is unavailable in this build";
+    g_assert_cmpstr(gtk_label_get_text(summary), ==, expected);
+    g_assert_nonnull(g_object_get_data(G_OBJECT(page), "management"));
+
+    navigate(w, METIQ_DESKTOP_ROUTE_diagnostics, TRUE);
+    page = gtk_stack_get_visible_child(pages);
+    summary = g_object_get_data(G_OBJECT(page), "summary");
+    g_assert_nonnull(strstr(gtk_label_get_text(summary), "Memory graph:"));
+    clear_fixture(&d);
+}
+
 static void feature_summary_agrees_with_page_gate(void)
 {
     const MetiqDesktopFeatureRule *rule = app_surface_feature(METIQ_DESKTOP_FEATURE_typed_settings_edit);
@@ -1918,6 +1938,7 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/RoutesAndFocus", workspace_routes_and_focus);
     g_test_add_func("/settings/ConfigEventDuringEditWidgets", settings_event_during_edit);
     g_test_add_func("/workspace/FeatureSummaryAgreesWithPageGate", feature_summary_agrees_with_page_gate);
+    g_test_add_func("/workspace/LibraryLeavesRoomForContent", library_leaves_room_for_content);
     g_test_add_func("/workspace/RoleEditorSaveAndClear", role_editor_save_and_clear);
     g_test_add_func("/workspace/TerminalReplayGapIsMarked", terminal_replay_gap_is_marked);
     g_test_add_func("/workspace/TerminalFloodDoesNotDropChat", TerminalFloodDoesNotDropChat);
