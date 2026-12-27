@@ -252,7 +252,15 @@ func (h controlRPCHandler) handleMemoryGraphMutation(ctx context.Context, in nos
 	var agentID *string
 	var link memory.GraphLinkEdit
 	var entity memory.GraphEntityEdit
+	var forget methods.MemoryRecordForgetRequest
 	switch method {
+	case methods.MethodMemoryRecordForget:
+		var err error
+		forget, err = methods.DecodeMemoryRecordForgetParams(in.Params)
+		if err != nil {
+			return out, invalidMemoryRequest{err}
+		}
+		agentID = forget.AgentID
 	case methods.MethodMemoryLinkPut:
 		r, err := methods.DecodeMemoryLinkPutParams(in.Params)
 		if err != nil {
@@ -298,7 +306,13 @@ func (h controlRPCHandler) handleMemoryGraphMutation(ctx context.Context, in nos
 	}
 	actor := memory.GraphActor{ID: "operator:" + p.Method + ":" + identity, Admin: true, ManualOperator: true, AgentID: agent}
 	a := h.gatewayMemoryAccess(ctx, p, agent)
-	if method == methods.MethodMemoryEntityResolve {
+	if method == methods.MethodMemoryRecordForget {
+		lineage, retired, err := memory.ForgetMemoryVersion(ctx, h.deps.memoryIndex, a, actor, forget.ID, memoryValue(forget.ExpectedRevision, ""))
+		if err != nil {
+			return out, memoryGraphError(err, false)
+		}
+		out.Result = methods.MemoryRecordForgetResult{ID: forget.ID, LineageID: lineage, LineageForgotten: retired}
+	} else if method == methods.MethodMemoryEntityResolve {
 		d, id, err := memory.EditMemoryEntity(ctx, h.deps.memoryIndex, a, actor, entity)
 		if err != nil {
 			return out, memoryGraphError(err, false)

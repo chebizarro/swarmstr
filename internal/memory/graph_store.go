@@ -272,5 +272,6 @@ type GraphObjectChange struct {
 	Before, After *GraphVisibility
 }
 type GraphReceipt struct {
-	Changed []GraphObjectChange
+	Changed          []GraphObjectChange
+	LineageForgotten bool // This mutation retired the target lineage head.
 }

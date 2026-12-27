@@ -67,6 +67,30 @@ type MemoryPutResult struct {
 	PreviousID string             `json:"previousId,omitempty"`
 }
 
+type MemoryRecordForgetRequest struct {
+	AgentID          *string `json:"agentId,omitempty"`
+	ID               string  `json:"id"`
+	ExpectedRevision *string `json:"expectedRevision,omitempty"`
+}
+
+type MemoryRecordForgetResult struct {
+	ID               string `json:"id"`
+	LineageID        string `json:"lineageId"`
+	LineageForgotten bool   `json:"lineageForgotten"`
+}
+
+func DecodeMemoryRecordForgetParams(raw json.RawMessage) (MemoryRecordForgetRequest, error) {
+	var req MemoryRecordForgetRequest
+	if err := decodeMemoryEditorParams(MethodMemoryRecordForget, raw, &req, "agentId", "id", "expectedRevision"); err != nil {
+		return req, err
+	}
+	if strings.TrimSpace(req.ID) == "" || blankMemorySelector(req.AgentID) || blankMemorySelector(req.ExpectedRevision) {
+		return req, fmt.Errorf("invalid memory.record.forget selector")
+	}
+	req.ID = strings.TrimSpace(req.ID)
+	return req, nil
+}
+
 var memoryEditorTypes = []string{"preference", "decision", "constraint", "fact", "episode", "tool_lesson", "summary", "artifact_ref", "feedback", "reference"}
 var memoryEditorScopes = []string{"user", "project", "local", "session", "agent", "team"}
 

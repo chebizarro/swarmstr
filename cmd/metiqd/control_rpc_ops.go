@@ -176,7 +176,7 @@ func (h controlRPCHandler) handleOpsRPC(ctx context.Context, in nostruntime.Cont
 	case methods.MethodMemoryEnrichmentRetry:
 		out, err := h.handleMemoryEnrichmentRetry(ctx, in)
 		return out, true, err
-	case methods.MethodMemoryLinkPut, methods.MethodMemoryLinkRemove, methods.MethodMemoryEntityResolve:
+	case methods.MethodMemoryRecordForget, methods.MethodMemoryLinkPut, methods.MethodMemoryLinkRemove, methods.MethodMemoryEntityResolve:
 		out, err := h.handleMemoryGraphMutation(ctx, in, method)
 		return out, true, err
 	case methods.MethodMemoryPut:

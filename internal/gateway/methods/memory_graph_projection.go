@@ -1,8 +1,6 @@
 package methods
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -78,7 +76,7 @@ func ProjectMemoryGraph(page memory.GraphPage) MemoryGraphResult {
 }
 
 func MemoryRecordReference(r memory.MemoryRecord) MemoryReference {
-	return MemoryReference{ProviderID: NativeMemoryProvider, ID: r.ID, Revision: fmt.Sprintf("%x", sha256.Sum256([]byte(r.Text)))}
+	return MemoryReference{ProviderID: NativeMemoryProvider, ID: r.ID, Revision: r.TextRevision()}
 }
 
 func ProjectMemorySummary(r memory.MemoryRecord) MemoryRecordSummary {

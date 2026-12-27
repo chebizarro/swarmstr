@@ -73,6 +73,7 @@
     "memory.link.remove",
     "memory.list",
     "memory.put",
+    "memory.record.forget",
     "memory.sync.connect.start",
     "memory.sync.devices.list",
     "memory.sync.disconnect",

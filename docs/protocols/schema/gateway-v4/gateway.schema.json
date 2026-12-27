@@ -97,6 +97,26 @@
       "properties": {"mentionId": {"type": "string", "pattern": "\\S"}, "expectedRevision": {"type": "string", "pattern": "\\S"}},
       "required": ["mentionId", "expectedRevision"]
     },
+    "MemoryRecordForgetParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {"type": "string", "pattern": "\\S"},
+        "id": {"type": "string", "pattern": "\\S"},
+        "expectedRevision": {"type": "string", "pattern": "\\S"}
+      },
+      "required": ["id"]
+    },
+    "MemoryRecordForgetResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "\\S"},
+        "lineageId": {"type": "string", "pattern": "\\S"},
+        "lineageForgotten": {"type": "boolean"}
+      },
+      "required": ["id", "lineageId", "lineageForgotten"]
+    },
     "MemoryEnrichmentRetryParams": {
       "type": "object",
       "additionalProperties": false,
@@ -3576,6 +3596,10 @@
         {
           "if": {"properties": {"method": {"const": "memory.link.remove"}}},
           "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryLinkRemoveParams"}}}
+        },
+        {
+          "if": {"properties": {"method": {"const": "memory.record.forget"}}},
+          "then": {"required": ["params"], "properties": {"params": {"$ref": "#/$defs/MemoryRecordForgetParams"}}}
         },
         {
           "if": {"properties": {"method": {"const": "memory.enrichment.retry"}}},

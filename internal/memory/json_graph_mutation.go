@@ -518,6 +518,7 @@ func (e *jsonGraphExecutor) forgetRecord(id, mode string) error {
 	}
 	l := e.s.Lineages[r.LineageID]
 	if l.HeadRecordID == id && l.RetiredAt == nil {
+		e.receipt.LineageForgotten = true
 		l.RetiredAt = graphOptionalTime(&e.actor.Now)
 		e.s.Lineages[l.ID] = l
 	}

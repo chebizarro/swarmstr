@@ -195,7 +195,7 @@ struct MainWindow: View {
                     ConnectionsSurface(context: context).id(context.fence)
                 }.formStyle(.grouped)
             case .route_routines: Routines(context: context).id(context.fence)
-            case .route_library: ArtifactLibrary(context: context).id(context.fence)
+            case .route_library: DesktopLibrary(context: context).id(context.fence)
             case .route_workspace:
                 TabView {
                     ManagedWorktrees(context: context).id(context.fence).tabItem { Text("Worktrees") }

@@ -2061,6 +2061,19 @@ void app_surface_call(AppController *c, const MetiqDesktopFeatureRule *rule, con
     app_surface_call_cancellable(c, rule, method, params, NULL, reply, data);
 }
 
+static void surface_issue(AppController *, const char *, json_t *, GCancellable *, SurfaceReply, gpointer);
+
+/* For surfaces whose contract is advertised per method without a build floor. */
+void app_surface_call_advertised(AppController *c, const char *method, json_t *params, GCancellable *cancel,
+                                 SurfaceReply reply, gpointer data)
+{
+    if (!c || c->state != APP_READY || !app_controller_allows(c, method)) {
+        reply(SURFACE_UNAVAILABLE, NULL, data);
+        return;
+    }
+    surface_issue(c, method, params, cancel, reply, data);
+}
+
 void app_surface_call_cancellable(AppController *c, const MetiqDesktopFeatureRule *rule, const char *method,
                                   json_t *params, GCancellable *cancel, SurfaceReply reply, gpointer data)
 {
@@ -2070,6 +2083,12 @@ void app_surface_call_cancellable(AppController *c, const MetiqDesktopFeatureRul
         reply(status == SURFACE_OK ? SURFACE_UNAVAILABLE : status, NULL, data);
         return;
     }
+    surface_issue(c, method, params, cancel, reply, data);
+}
+
+static void surface_issue(AppController *c, const char *method, json_t *params, GCancellable *cancel,
+                          SurfaceReply reply, gpointer data)
+{
     gboolean run = !strcmp(method, METIQ_DESKTOP_METHOD_cron_run);
     if (run && c->routine_running) { reply(SURFACE_FAILED, NULL, data); return; }
     if (run) c->routine_running = TRUE;

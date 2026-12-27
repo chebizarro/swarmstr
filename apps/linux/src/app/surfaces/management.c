@@ -1,5 +1,6 @@
 #include "management.h"
 #include "canvas.h"
+#include "memory.h"
 
 typedef struct {
     GtkWidget *box, *refresh, *rows, *notice;
@@ -9,6 +10,7 @@ typedef struct {
 typedef struct {
     GtkWidget *root, *run, *save, *cancel_save, *save_status;
     GCancellable *download;
+    GtkWidget *library_tabs, *library_switcher, *memory;
     const char *route;
     AppController *controller;
     AppFence fence;
@@ -347,6 +349,34 @@ static void page_free(gpointer data)
     g_free(page);
 }
 
+static void library_tab_changed(GtkStack *stack, GParamSpec *unused G_GNUC_UNUSED, Page *page)
+{
+    memory_page_bind(page->memory, page->controller, gtk_stack_get_visible_child(stack) == page->memory);
+}
+
+static void library_memory_tab(Page *page)
+{
+    GtkWidget *artifacts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    for (GtkWidget *child; (child = gtk_widget_get_first_child(page->root));) {
+        g_object_ref(child);
+        gtk_box_remove(GTK_BOX(page->root), child);
+        gtk_box_append(GTK_BOX(artifacts), child);
+        g_object_unref(child);
+    }
+    page->library_tabs = gtk_stack_new();
+    gtk_stack_set_vhomogeneous(GTK_STACK(page->library_tabs), FALSE);
+    page->library_switcher = gtk_stack_switcher_new();
+    gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(page->library_switcher), GTK_STACK(page->library_tabs));
+    gtk_box_append(GTK_BOX(page->root), page->library_switcher);
+    gtk_box_append(GTK_BOX(page->root), page->library_tabs);
+    gtk_stack_add_titled(GTK_STACK(page->library_tabs), artifacts, "artifacts", "Artifacts");
+    page->memory = memory_page();
+    gtk_widget_set_visible(page->memory, FALSE);
+    gtk_widget_set_visible(page->library_switcher, FALSE);
+    gtk_stack_add_titled(GTK_STACK(page->library_tabs), page->memory, "memory", "Memory");
+    g_signal_connect(page->library_tabs, "notify::visible-child", G_CALLBACK(library_tab_changed), page);
+}
+
 GtkWidget *management_page(const char *route)
 {
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
@@ -381,6 +411,7 @@ GtkWidget *management_page(const char *route)
         gtk_box_append(GTK_BOX(root), page->save_status);
         update_save(page);
         panel_new(page, MANAGEMENT_PREVIEW, "Preview", TRUE);
+        library_memory_tab(page);
     } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_overview)) {
         panel_new(page, MANAGEMENT_HEALTH, "Daemon Health", FALSE);
         panel_new(page, MANAGEMENT_STATUS, "Daemon Status", FALSE);
@@ -409,6 +440,13 @@ void management_bind(GtkWidget *root, AppController *controller, AppChange chang
         page->fence.generation != fence.generation || change == APP_STATE) {
         page->fence = fence;
         page->controller = controller;
+        if (page->memory) {
+            gboolean available = memory_page_available(controller);
+            if (!available) gtk_stack_set_visible_child_name(GTK_STACK(page->library_tabs), "artifacts");
+            gtk_widget_set_visible(page->memory, available);
+            gtk_widget_set_visible(page->library_switcher, available);
+            library_tab_changed(GTK_STACK(page->library_tabs), NULL, page);
+        }
         page->epoch++;
         g_clear_pointer(&page->selection, g_free);
         cancel_download(page);

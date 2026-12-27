@@ -94,6 +94,7 @@ void app_controller_save_task(AppController *, json_t *task, json_t *changes, Su
 const MetiqDesktopFeatureRule *app_surface_feature(const char *);
 SurfaceStatus app_surface_hello_gate(const json_t *, const MetiqDesktopFeatureRule *);
 SurfaceStatus app_surface_gate(AppController *, const MetiqDesktopFeatureRule *);
+void app_surface_call_advertised(AppController *, const char *, json_t *, GCancellable *, SurfaceReply, gpointer);
 void app_surface_call(AppController *, const MetiqDesktopFeatureRule *, const char *,
                       json_t *, SurfaceReply, gpointer);
 void app_surface_call_cancellable(AppController *, const MetiqDesktopFeatureRule *, const char *,
