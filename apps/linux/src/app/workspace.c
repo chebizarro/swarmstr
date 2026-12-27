@@ -1123,13 +1123,21 @@ static void section_summary(WorkspaceWindow *w)
             app_controller_state(c) == APP_READY ? "Connected" :
             app_controller_state_detail(c) ? app_controller_state_detail(c) : "Not connected");
     } else g_string_append(text, "Select a daemon from Daemon Profiles to get started");
+    /* Library tabs own their scrolling. Keep the capability report in Diagnostics
+       so it cannot consume the space allocated to the graph and its controls. */
+    if (!strcmp(w->route, METIQ_DESKTOP_ROUTE_library)) {
+        if (!metiq_web_component_engine_available())
+            g_string_append(text, "\n\nHTML content is unavailable in this build");
+        gtk_label_set_text(summary, text->str);
+        return;
+    }
     for (guint i = 0; i < G_N_ELEMENTS(metiq_desktop_features); i++) {
         const MetiqDesktopFeatureRule *rule = &metiq_desktop_features[i];
         if (!strcmp(rule->id, METIQ_DESKTOP_FEATURE_web_component_engine)) {
             if (!strcmp(w->route, METIQ_DESKTOP_ROUTE_diagnostics) ||
                 (!metiq_web_component_engine_available() &&
-                 (!strcmp(w->route, METIQ_DESKTOP_ROUTE_tasks) || !strcmp(w->route, METIQ_DESKTOP_ROUTE_library) ||
-                  !strcmp(w->route, METIQ_DESKTOP_ROUTE_workspace) || !strcmp(w->route, METIQ_DESKTOP_ROUTE_capabilities))))
+                 (!strcmp(w->route, METIQ_DESKTOP_ROUTE_tasks) || !strcmp(w->route, METIQ_DESKTOP_ROUTE_workspace) ||
+                  !strcmp(w->route, METIQ_DESKTOP_ROUTE_capabilities))))
                 g_string_append(text, metiq_web_component_engine_available() ? "\n\nHTML engine: Installed" :
                     "\n\nHTML content is unavailable in this build");
             continue;
