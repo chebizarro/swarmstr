@@ -423,6 +423,8 @@ public sealed class Gateway : IOperatorConnection
     }
 
     private static readonly ChannelWriter<string>? GraphTrace = StartGraphTrace();
+    internal static bool GraphTraceEnabled => GraphTrace is not null;
+    internal static void TraceGraph(string line) => GraphTrace?.TryWrite(line);
 
     private static ChannelWriter<string>? StartGraphTrace()
     {

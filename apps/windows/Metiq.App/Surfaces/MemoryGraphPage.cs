@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
@@ -7,6 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using GatewayClient = Metiq.Gateway;
 using PathShape = Microsoft.UI.Xaml.Shapes.Path;
 using static Metiq.App.Gateway.DesktopContract.Method;
 
@@ -46,7 +48,9 @@ internal sealed partial class MemoryPage
     private Dictionary<string, object>? graphQuery, requestedGraph;
     private MemoryGraph.Edge? evidenceEdge;
     private string? evidenceCursor;
-    private long graphRevision;
+    private long graphRevision, requestedGraphAt;
+    private PivotItem? graphTab;
+    private EventHandler<RenderedEventArgs>? graphFrameProbe;
     private bool graphPending, restoringGraphSelection;
     private ContentDialog? linkConfirmation;
 
@@ -123,7 +127,8 @@ internal sealed partial class MemoryPage
         graphRows.Children.Add(graphMore);
         inspector.Children.Add(graphRows);
         var scroll = Scroll(inspector, "Graph inspector");
-        views.Items.Add(new PivotItem { Header = "Graph", Content = TwoPane(canvas, scroll, 2) });
+        graphTab = new PivotItem { Header = "Graph", Content = TwoPane(canvas, scroll, 2) };
+        views.Items.Add(graphTab);
         ClearGraph();
     }
 
@@ -143,6 +148,7 @@ internal sealed partial class MemoryPage
         // Keep the latest filter when the recently opened Records pane is
         // still loading. Don't silently discard a Show graph action.
         requestedGraph = query;
+        requestedGraphAt = GatewayClient.GraphTraceEnabled ? Stopwatch.GetTimestamp() : 0;
         graphRevision++;
         RefreshGraph();
         return Task.CompletedTask;
@@ -156,6 +162,7 @@ internal sealed partial class MemoryPage
 
     private void ClearGraph()
     {
+        StopGraphFrameProbe();
         graph = new(); graphView = null; ClearEvidence();
         graphSelection.Children.Clear();
         graphNodes.ItemsSource = graphRelations.ItemsSource = graphLabels.ItemsSource = null;
@@ -185,12 +192,14 @@ internal sealed partial class MemoryPage
         var query = requestedGraph ?? (graphPending ? graphQuery : null);
         if (query is null) return;
         graphPending = false;
+        var requestedAt = requestedGraph is not null ? requestedGraphAt : 0;
         requestedGraph = null;
-        _ = Run(token => ReadGraph(query, null, token));
+        _ = Run(token => ReadGraph(query, null, token, requestedAt));
     }
 
-    private async Task ReadGraph(Dictionary<string, object> query, string? cursor, CancellationToken token)
+    private async Task ReadGraph(Dictionary<string, object> query, string? cursor, CancellationToken token, long requestedAt = 0)
     {
+        var startedAt = requestedAt != 0 ? Stopwatch.GetTimestamp() : 0;
         graphQuery = query;
         if (cursor is null)
         {
@@ -205,6 +214,7 @@ internal sealed partial class MemoryPage
         try
         {
             var reply = await Call(Method_memory_graph_get, request, token);
+            var replyAt = requestedAt != 0 ? Stopwatch.GetTimestamp() : 0;
             if (revision != graphRevision || !current()) return;
             var (updated, view) = await Task.Run(() =>
             {
@@ -215,6 +225,7 @@ internal sealed partial class MemoryPage
             if (revision != graphRevision || !current()) return;
             graph = updated;
             RenderGraph(view, cursor is not null);
+            if (requestedAt != 0) TraceGraphFrame(view, revision, requestedAt, startedAt, replyAt);
         }
         catch (GatewayException e) when (cursor is not null && revision == graphRevision && current() && MemoryBrowser.Stale(e))
         {
@@ -230,6 +241,28 @@ internal sealed partial class MemoryPage
             if (revision == graphRevision && current()) ClearGraph();
             throw new GatewayException("protocol");
         }
+    }
+
+    private void TraceGraphFrame(MemoryGraphView view, long revision, long requestedAt, long startedAt, long replyAt)
+    {
+        var publishedAt = Stopwatch.GetTimestamp();
+        StopGraphFrameProbe();
+        graphFrameProbe = (_, _) =>
+        {
+            StopGraphFrameProbe();
+            if (graphRevision != revision || !current() || !ReferenceEquals(views.SelectedItem, graphTab) ||
+                !graphViewport.IsLoaded || graphViewport.ActualWidth <= 0 || graphViewport.ActualHeight <= 0) return;
+            var frameAt = Stopwatch.GetTimestamp();
+            GatewayClient.TraceGraph(FormattableString.Invariant($"memory_graph_ui nodes={view.Nodes.Length} relations={view.Relations.Length} queue_ms={Stopwatch.GetElapsedTime(requestedAt, startedAt).TotalMilliseconds:F3} rpc_ms={Stopwatch.GetElapsedTime(startedAt, replyAt).TotalMilliseconds:F3} project_publish_ms={Stopwatch.GetElapsedTime(replyAt, publishedAt).TotalMilliseconds:F3} frame_ms={Stopwatch.GetElapsedTime(requestedAt, frameAt).TotalMilliseconds:F3}"));
+        };
+        CompositionTarget.Rendered += graphFrameProbe;
+    }
+
+    private void StopGraphFrameProbe()
+    {
+        if (graphFrameProbe is not { } handler) return;
+        CompositionTarget.Rendered -= handler;
+        graphFrameProbe = null;
     }
 
     private static void SetupGraphList(ListView list, string name, Func<object, string?> label)
