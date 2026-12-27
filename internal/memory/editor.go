@@ -88,15 +88,17 @@ func BindMemoryRecordAgent(r *MemoryRecord, agentID string) {
 	r.Keywords = append(extractKeywords(r.Text), memoryScopeAgentKeyword+agentID)
 }
 
-const projectionHeadSQL = ` FROM memory_lineages l JOIN memory_records r
-	ON r.id=l.head_record_id AND r.lineage_id=l.id AND r.partition_key=l.partition_key
-	WHERE l.retired_at IS NULL AND r.deleted_at IS NULL AND COALESCE(r.superseded_by,'')=''
+const headJoinSQL = ` ON r.id=l.head_record_id AND r.lineage_id=l.id AND r.partition_key=l.partition_key`
+
+const projectionHeadWhereSQL = ` WHERE l.retired_at IS NULL AND r.deleted_at IS NULL AND COALESCE(r.superseded_by,'')=''
 	AND NOT ` + memoryRecordQuarantineSQL + `
 	AND NOT EXISTS (SELECT 1 FROM memory_graph_denials WHERE (kind='record' AND id=r.id) OR (kind='lineage' AND id=l.id))
 	AND NOT EXISTS (SELECT 1 FROM forgotten_records WHERE id=r.id)
 	AND NOT EXISTS (SELECT 1 FROM forgotten_sessions WHERE session_id=r.source_session_id)`
 
-const editorHeadSQL = projectionHeadSQL + ` AND COALESCE(r.valid_from,0)<=?1 AND (COALESCE(r.valid_until,0)=0 OR r.valid_until>?1)`
+const editorHeadWhereSQL = projectionHeadWhereSQL + ` AND COALESCE(r.valid_from,0)<=?1 AND (COALESCE(r.valid_until,0)=0 OR r.valid_until>?1)`
+const projectionHeadSQL = ` FROM memory_lineages l JOIN memory_records r` + headJoinSQL + projectionHeadWhereSQL
+const editorHeadSQL = ` FROM memory_lineages l JOIN memory_records r` + headJoinSQL + editorHeadWhereSQL
 
 // MemoryEditorPage returns a bounded batch of current candidate heads. Close
 // the read before consulting authorization services; they may access storage.
@@ -125,10 +127,18 @@ func (b *SQLiteBackend) memoryEditorPage(ctx context.Context, db editorQuerier, 
 			(SELECT 1 FROM json_each(r.tags) stored WHERE stored.value=wanted.value))`
 	args := []any{filter.AfterLineageID, selector(filter.Scopes), selector(filter.Types), selector(filter.Tags), filter.Limit}
 	if filter.recent {
-		return b.queryMemoryEditorHeads(ctx, db, now, selectors+` AND (?2='' OR r.updated_at<?7 OR (r.updated_at=?7 AND l.id>?2))
-			ORDER BY r.updated_at DESC, l.id LIMIT ?6`, append(args, filter.afterUpdatedAt.Unix())...)
+		// Drive the page from the timestamp index, not a scan/sort of all
+		// active records. Seek to the inclusive timestamp, then break ties
+		// on the same lineage key as the result order.
+		const recentHeads = ` FROM memory_records r INDEXED BY idx_memory_records_updated CROSS JOIN memory_lineages l` + headJoinSQL + editorHeadWhereSQL
+		query := recentHeads + selectors
+		if filter.AfterLineageID != "" {
+			query += ` AND r.updated_at<=?7 AND (r.updated_at<?7 OR l.id>?2)`
+			args = append(args, filter.afterUpdatedAt.Unix())
+		}
+		return b.queryMemoryEditorHeads(ctx, db, now, query+` ORDER BY r.updated_at DESC, l.id LIMIT ?6`, args...)
 	}
-	return b.queryMemoryEditorHeads(ctx, db, now, selectors+` AND l.id>?2 ORDER BY l.id LIMIT ?6`, args...)
+	return b.queryMemoryEditorHeads(ctx, db, now, editorHeadSQL+selectors+` AND l.id>?2 ORDER BY l.id LIMIT ?6`, args...)
 }
 
 func queryGraphHeadKeys(ctx context.Context, db editorQuerier, now time.Time, after string, limit int) ([]MemoryRecord, error) {
@@ -161,15 +171,19 @@ func (b *SQLiteBackend) MemoryEditorHead(ctx context.Context, lineage string) (M
 
 func (b *SQLiteBackend) memoryEditorHeadBatch(ctx context.Context, lineages []string) ([]MemoryRecord, error) {
 	ids, _ := json.Marshal(lineages) // A slice of strings always marshals.
-	return b.memoryEditorHeads(ctx, ` AND l.id IN (SELECT value FROM json_each(?2))`, string(ids))
+	// Keep the bounded ID set outermost so each key probes the existing
+	// lineage and head indexes rather than scanning active records.
+	const batchHeads = ` FROM json_each(?2) k CROSS JOIN memory_lineages l ON l.id=k.value
+		CROSS JOIN memory_records r` + headJoinSQL + editorHeadWhereSQL
+	return b.queryMemoryEditorHeads(ctx, b.graphEditorDB(ctx), graphEditorTime(ctx), batchHeads, string(ids))
 }
 
 func (b *SQLiteBackend) memoryEditorHeads(ctx context.Context, suffix string, selectors ...any) ([]MemoryRecord, error) {
-	return b.queryMemoryEditorHeads(ctx, b.graphEditorDB(ctx), graphEditorTime(ctx), suffix, selectors...)
+	return b.queryMemoryEditorHeads(ctx, b.graphEditorDB(ctx), graphEditorTime(ctx), editorHeadSQL+suffix, selectors...)
 }
 
-func (b *SQLiteBackend) queryMemoryEditorHeads(ctx context.Context, db editorQuerier, now time.Time, suffix string, selectors ...any) ([]MemoryRecord, error) {
-	rows, err := db.QueryContext(ctx, memoryRecordSelectSQL("")+editorHeadSQL+suffix, append([]any{now.Unix()}, selectors...)...)
+func (b *SQLiteBackend) queryMemoryEditorHeads(ctx context.Context, db editorQuerier, now time.Time, query string, selectors ...any) ([]MemoryRecord, error) {
+	rows, err := db.QueryContext(ctx, memoryRecordSelectSQL("")+query, append([]any{now.Unix()}, selectors...)...)
 	if err != nil {
 		return nil, fmt.Errorf("memory editor heads: %w", err)
 	}
