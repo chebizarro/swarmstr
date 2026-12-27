@@ -3,22 +3,33 @@
 ## Sparkle upgrade rehearsal
 
 Build a disposable `Metiq.app` with `apps/macos/build-app.sh` and
-`METIQ_HELPER_DIR` set to the release helper pair. Build the upstream
-`sparkle-cli` scheme from the Sparkle revision in
-`apps/macos/Package.resolved`; use its `sparkle.app/Contents/MacOS/sparkle`.
-For local ad-hoc rehearsal, sign that tool bundle ad hoc before running:
+`METIQ_HELPER_DIR` set to the release helper pair if available. Run the
+rehearsal from unprotected writable scratch, for example
+`~/Library/Caches`. Do not run the replacement in Desktop, Documents, or
+Downloads. On the qualification host, the same CLI control passed in
+`~/Library/Caches` and stalled in `renamex_np` in Autoupdate's installer queue
+when the target was inside Documents. Download and signature validation had
+already passed; changing signing identity or adding XPC services was not the
+fix.
 
 ```sh
-python3 scripts/qa/sparkle-upgrade.py /scratch/Metiq.app /scratch/sparkle.app/Contents/MacOS/sparkle \
+python3 scripts/qa/sparkle-upgrade.py /scratch/Metiq.app \
   /scratch/new-sparkle-rehearsal /path/to/openssl-3
 ```
 
-The harness uses a unique bundle identifier, isolated home, loopback-only feed,
-and a throwaway Ed25519 key; it does not launch Metiq or touch a service.
-Success requires Sparkle to replace the disposable v1 bundle with v2 and
-`codesign --verify --deep --strict` to accept the result. This does not qualify
-Developer ID trust, notarization, or the app's interactive update menu.
+The harness copies the bundle, selects a small AppKit probe as its executable,
+and exercises the Sparkle framework and installer helpers shipped in that copy.
+It serves an Ed25519-signed DMG over a loopback-only appcast with a unique bundle
+identifier and isolated home. The probe accepts the update and reports both
+launches; the harness requires the v1 process to quit, v2 to launch with a
+different PID, and strict signature verification to pass on the replaced bundle.
+It does not open the real Metiq app, profiles, Keychain, or daemon. This is not
+Developer ID, notarization, or interactive update-menu qualification.
 Remove the rehearsal directory afterwards.
+
+Metiq's Sparkle feed does not expose an application downgrade or rollback
+operation. `metiq update rollback` restores only the retained, verified CLI and
+daemon generation, not the desktop bundle.
 
 ## Signed Linux helper staging
 
