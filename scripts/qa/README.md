@@ -42,3 +42,21 @@ python3 scripts/qa/stage-linux-helpers.py \
 ```
 
 This reuses the release archive and manifest producer via the existing signed fixture. It stages `bin/{metiq,metiqd}` → `.metiq-install/active` → a numbered generation, signs the exact manifest bytes with a throwaway key and outputs only the public pin. It does not run either binary, install a service, or touch the operator’s home or keys. Use a home and profile that production code cannot reach, a private credential store, a non-default gateway port and a test-unique user-service name. For example, a disposable Linux source copy can bind the service controller’s account-home discovery and the daemon helper's systemd unit name at build time. Keep signature and path checks intact. Use the actual user bus only for the named test unit; keep the desktop credential store on an isolated session bus. Verify removal of the unit and discard the entire staging directory after the run.
+
+## Live native service and Quit
+
+The installer fixture uses a local HTTPS feed, synthetic pins, a private EOSE-capable relay and non-default loopback listeners. Run on an unprivileged test desktop. On Linux, the user manager must not already own a `metiqd.service`; use a clean user without a Metiq environment file. On macOS, fixture binaries compile a unique launchd label and use a synthetic home, not the installed service.
+
+```sh
+# Linux, from the repository root. Optional: the path to the native GTK app.
+METIQ_INSTALL_SYSTEMD_LIVE=1 \
+METIQ_INSTALL_GTK_APP=/absolute/build/src/app/metiq-desktop \
+  go test -v -run '^TestInstallerSystemdLive$' ./cmd/metiqd
+
+# macOS, from the repository root. Optional: the path to a disposable developer bundle.
+METIQ_INSTALL_LAUNCHD_LIVE=1 \
+METIQ_INSTALL_MAC_APP=/absolute/scratch/Metiq.app \
+  go test -v -run '^TestInstallerLaunchdLive$' ./cmd/metiqd
+```
+
+Omit the optional app variables for service-only qualification. The GTK lane uses a private D-Bus and Xvfb; the macOS lane sends an Apple Event only to a re-signed copy with a unique bundle ID. Both exercise an unpaired app and check the managed daemon PID before and after Quit, not a connected app or screen-reader interaction. If macOS denies Automation, record Quit as blocked rather than granting new permissions or using the installed bundle.

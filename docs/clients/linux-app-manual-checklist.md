@@ -79,3 +79,13 @@ Remote NIP-46 pairing is session-only and uses the first relay in a bunker URI.
 The native gateway client does not yet admit FIPS transport. CLI/service
 controls, Linux package-version pinning and previous-daemon skew qualification
 are separate from these identity checks.
+
+## Release qualification (phases 8–10)
+
+Record architecture, signed artifact names and versions, service unit/PID, exits and cleanup in [G8](desktop-gates/G8.md). Use an isolated account and user service, a disposable Secret Service collection and non-default loopback ports.
+
+| Scenario | What to verify |
+|---|---|
+| Install and update | Verify release signatures and exact `.deb` CLI/desktop dependency pairing. Test fresh, then again with a live managed daemon and retained config. Verify the running image, stable pair versions, readiness, and whether same-version reinstall keeps the original PID. Stop the installer at observed staging and activation boundaries in separate runs; verify the retained generation and retry. Roll back with the appropriate package-manager or helper operation; check both versions, service readiness and retained data. |
+| Close versus Quit | During a daemon-owned run, close and reopen the window, then use **Quit** / Ctrl+Q. Verify the app exits while the same daemon PID remains active and the run continues. Check the login portal is opt-in, hotkey collisions do not block normal entry and stale deep links cannot act. |
+| Accessible release surfaces | Use physical keyboard and Orca in onboarding, install/update messages, Settings and background/restore. Listen for progress, permission errors and return focus; repeat with enlarged text and high contrast. Where enabled, verify terminal focus/resize and escape, unavailable WebKit fallback, microphone denial/device change, and memory graph node/edge/filter navigation and two-device pairing/revocation. Record every unsupported capability separately. |
