@@ -118,7 +118,7 @@ func EvaluateControlCall(callerPubKey, method string, authenticated bool, cfg st
 	}
 
 	for _, admin := range policy.Admins {
-		if normalizePubKey(admin.PubKey) != normCaller {
+		if admin.DeviceID != "" || normalizePubKey(admin.PubKey) != normCaller {
 			continue
 		}
 		if len(admin.Methods) == 0 || methodAllowed(method, admin.Methods) {
@@ -127,6 +127,24 @@ func EvaluateControlCall(callerPubKey, method string, authenticated bool, cfg st
 		return ControlDecision{Allowed: false, Authenticated: true, Reason: fmt.Sprintf("method %q not allowed for caller", method)}
 	}
 	return ControlDecision{Allowed: false, Authenticated: true, Reason: "caller is not an admin"}
+}
+
+// EvaluatePairedDeviceControlCall evaluates entries from the paired-device
+// namespace. Callers must establish the device principal and gateway scope first.
+func EvaluatePairedDeviceControlCall(deviceID, method string, cfg state.ConfigDoc) (ControlDecision, bool) {
+	if deviceID == "" {
+		return ControlDecision{}, false
+	}
+	for _, admin := range cfg.Control.Admins {
+		if !strings.EqualFold(admin.DeviceID, deviceID) {
+			continue
+		}
+		if methodAllowed(normalizeControlMethod(method), admin.Methods) {
+			return ControlDecision{Allowed: true, Authenticated: true}, true
+		}
+		return ControlDecision{Authenticated: true, Reason: "method not allowed for paired device"}, true
+	}
+	return ControlDecision{}, false
 }
 
 func IsSensitiveControlMethod(method string) bool {

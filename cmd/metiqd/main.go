@@ -5028,7 +5028,7 @@ func runMetiqDaemon(parent context.Context, args []string) {
 
 		turnMemoryOrigin := memory.MemoryOriginUntrusted
 		for _, admin := range configState.Get().Control.Admins {
-			if strings.EqualFold(strings.TrimSpace(admin.PubKey), strings.TrimSpace(senderID)) {
+			if pubkey := strings.TrimSpace(admin.PubKey); pubkey != "" && strings.EqualFold(pubkey, strings.TrimSpace(senderID)) {
 				turnMemoryOrigin = memory.MemoryOriginOwner
 				break
 			}

@@ -70,7 +70,14 @@ func TestMemoryRecentSnapshot(t *testing.T) {
 			stale(gatewayws.ContextWithConnectionID(ctx, "different"), admin, next)
 			otherCaller := admin
 			otherCaller.DeviceCredentialID = "different"
-			stale(ctx, otherCaller, next)
+			if _, err := memoryEditorCall(ctx, h, otherCaller, methods.MethodMemoryList, next); err == nil || !strings.Contains(err.Error(), "lacks method scope admission") {
+				t.Fatalf("a synthetic device principal must not stand in for live scope admission: %v", err)
+			}
+			// Independently exercise the cursor credential binding after admission.
+			in := gatewayControlRPCInbound(otherCaller, protocol.RequestFrame{Method: methods.MethodMemoryList, Params: []byte(next)})
+			if _, err := h.handleMemoryList(gatewayws.ContextWithControlPrincipal(ctx, otherCaller), in); !errors.Is(err, errMemoryCursorStale) {
+				t.Fatalf("want stale cursor for a different credential, got %v", err)
+			}
 			stale(ctx, admin, strings.Replace(next, `"recent"`, `"lineage"`, 1))
 			stale(ctx, admin, strings.Replace(next, `"main"`, `"other"`, 1))
 			second := list(ctx, admin, next)

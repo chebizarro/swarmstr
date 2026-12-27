@@ -264,7 +264,7 @@ func captureDesktopOperatorInput(t *testing.T, ctx context.Context, capture *des
 	}
 	cfg := minimalOpenCfg()
 	cfg.Control.RequireAuth = true
-	cfg.Control.Admins = []state.ControlAdmin{{PubKey: protocol.DeviceIDFromRawPublicKey(pub), Methods: []string{methods.MethodHealth}}}
+	cfg.Control.Admins = []state.ControlAdmin{{DeviceID: protocol.DeviceIDFromRawPublicKey(pub), Methods: []string{methods.MethodHealth, methods.MethodAgent}}}
 	config, docs := newRuntimeConfigStore(cfg), newParityDocs()
 	h := newControlRPCHandler(controlRPCDeps{configState: config, docsRepo: docs})
 	realHandler := gatewayWSControlHandler(h.Handle)
@@ -325,6 +325,9 @@ func captureDesktopOperatorInput(t *testing.T, ctx context.Context, capture *des
 	}
 	call(methods.MethodOperatorInputList, json.RawMessage(`{}`))
 	call(methods.MethodHealth, json.RawMessage(`{}`))
+	if _, err := c.Call(ctx, methods.MethodAgent, json.RawMessage(`{"session_id":"fixture","message":"must not run"}`)); err == nil || !strings.Contains(err.Error(), "scope") {
+		t.Fatalf("device ACL supplied operator.write without a scope grant: %v", err)
+	}
 	var owner *gatewayws.OperatorInputOwner
 	select {
 	case owner = <-ownerCh:

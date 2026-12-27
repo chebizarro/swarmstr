@@ -1,5 +1,49 @@
 # Metiq desktop manual QA — 2026-12-27
 
+## Round 3 — default first-run Chat on Linux
+
+A fresh Wayland app profile paired with a fresh source-built daemon configured
+from `defaultRuntimeConfigDoc`. The only fixture substitutions were the local
+relay and streaming model wiring; the required-auth owner-only Nostr ACL was
+unchanged. The app was relaunched with its saved device credential and rendered
+both provisional and terminal Chat output without adding a `device_id` entry,
+reloading the daemon, or re-pairing. Receipts: `/tmp/swarmstr-beads/qa/round3.NbulDM/`.
+
+The live gateway checks the advertised method descriptor and records the concrete
+scope admitted for that exact request before dispatch. Only an authenticated,
+scope-enforced paired operator can use this proof instead of the legacy ACL for
+ordinary control RPCs. Paired `chat.send` requires `operator.write`; relay and
+shared-token authorization retain the legacy restriction. Sensitive paired
+methods still need explicit authorization for the device fingerprint. Only a
+structured sensitive ACL denial produces GTK's fingerprint-authorization hint.
+The earlier round's manual ACL edit was part of diagnosis, not a first-run
+requirement. `gui-proof.log` records pairing and Chat exits 0. The final Go
+race suite exited 0 (`race-verified.log`), and the GTK controller and workspace
+suites exited 0 (`vm-focused-final.log`). The VM scratch and disposable vault
+were removed (`cleanup.log`).
+
+## Round 2 — Linux VM, `f4ba5d8b` rebased onto `8a3ee2e0`
+
+Receipts: `/tmp/swarmstr-beads/qa/round2.BW0gPP/`. The native GTK app ran on GNOME Wayland with a private D-Bus, AT-SPI bus, HOME/XDG and disposable Secret Service. The source-built daemon used a private bootstrap, loopback gateway and local scripted provider/relay. The foreground fixture supervisor relaunched the daemon at the same endpoint when config reload scheduled a restart. The macOS and Windows GUI lanes were not run in round 2.
+
+**Root cause:** Device enrollment completed and granted `operator.read`, `operator.write`, `operator.approvals` and `operator.questions`. The independent daemon control ACL refused the paired subject's `sessions.list`, `chat.history` and background reads. Eight unauthorized requests closed the socket with `repeated unauthorized requests`; GTK rendered a generic authentication denial. This was not pending device approval or an ungranted write scope. The setup helper and manual setup both redeem a bounded pairing code; neither adds independent ACL entries. In the baseline VM, SIGHUP rejected the prior workaround because a SHA-256 Ed25519 device fingerprint is not necessarily a valid secp256k1 `control.admins[].pubkey`.
+
+**Fix:** The daemon accepts an explicit `device_id` ACL selector with an explicit method list; it only matches on an authenticated paired operator WebSocket after scope admission. Nostr `pubkey` validation and grants remain separate. GTK explains the denial and points to **Gateway Device Key** and **Reconnect**. The documented first-run sequence now includes daemon-side authorization when the ACL requires it. Named, native profile buttons replace GTK 4.14's unnamed model-menu rows; a scrollable saved-profile section keeps the commands visible.
+
+| Round 2 check | Result | Evidence |
+|---|---|---|
+| Fresh pair to working chat | PASS | `gui-supervised-pair.log`: named Add Daemon action, fresh loopback pairing, and display of the device fingerprint. `acl-supervised.log` and `fixture-supervised.log`: explicit method-scoped `device_id` grant and supervised restart at the same listener. `gui-final-chat.log`: newly paired profile connected without re-pairing; Send rendered provisional and terminal output (exit 0). |
+| Chat ACL missing | PASS | `gui-fixed-denied.log`: observed the specific paired-devices authorization guidance before installing the ACL (exit 0). Baseline `gui-baseline.log` instead showed the generic denial (driver exit 2). |
+| AT-SPI menu labels | PASS | `gui-fixed-pair.log`, `gui-supervised-pair.log`: GTK exposed **Add Daemon…** as a named actionable button. The workspace test asserts all five command labels. |
+| Chat checklist | PARTIAL | Native provisional/final output, 200 turns, and mid-stream reconnect passed; empty replacement, tool activity, scoped Stop Reply, error rendering and session switching were not qualified. |
+| Vault and permission | PASS for the tested denials | `gui-keyboard-vault.log` and `gui-keyboard-ydotoold.log`: locked the isolated Secret Service collection; GTK refused reconnect and displayed its unlock guidance (exit 0). `gui-revoke.log`: revoked the fixture device's operator token in daemon-owned config and reconnected; GTK rejected it and displayed the original fingerprint, not a replacement (exit 0). No separate interactive role-ceiling exercise. |
+| Physical keyboard traversal | BLOCKED | User-local Noble `ydotool`, first in direct mode and then with a task-owned `ydotoold`, returned 0 for Alt+Tab; GTK never reported an active test window, so no Tab/Shift+Tab focus pass was claimed. AT-SPI action activation was verified separately. |
+| Screenshots | BLOCKED | The user-local `gnome-screenshot` tool was available; the driver refused to capture a window that was not confirmed active. No image of another window or simulated capture was substituted. |
+
+The focused GTK controller/workspace suites passed after review (`gtk-postreview.log`) and after preserving cache purge on the newly classified policy close (`container-final-focused-deps.log`, exit 0); the initial workspace fixture assertion lacked a listed profile and was corrected to exercise reconnect on a saved profile. The full Noble arm64 workflow reproduction after rebase passed (18 Meson suites, then source-built live GTK/gateway smoke; `container-rebased.log`, exit 0). Go build and race checks passed, including config parsing, namespace isolation, method denial and scope enforcement. The early post-review Go run exposed a missing test import; the corrected run is in `go-clean-final.log`. The VM scratch, fixture daemons, private keyring, input helper/socket and extracted packages were removed (`vm-cleanup.log`, exit 0). No macOS/Windows GUI, push, workflow dispatch, or Beads changes.
+
+See [G6 manual checks](../clients/desktop-gates/G6.md#manual-checks) for the streaming stress and interruption matrix. The sections below retain the first round's historical results.
+
 Initial source: `c24bf21d`; subsequently rebased onto `7fbf2da4` and `7e387f09` on local `feature/desktop-app`. Wayland interactions used the app builds at `c24bf21d` and `7fbf2da4`; the later rebase changed the workflow pin and Windows code, not the GTK workspace sources. See [G6](../clients/desktop-gates/G6.md) for its separate manual matrix. A partial observation is not a checklist pass. Native tests, headless fixture output, hosted CI and interactive desktop evidence are reported separately.
 
 Evidence root on the Mac: `/tmp/swarmstr-beads/qa/run.HMzuKf/`. Logs referenced below are relative to that root. The macOS test host was Darwin arm64, macOS 27.0.1 (26A434), Xcode 27.0 (27A266a). The Linux VM was Ubuntu 24.04 arm64, GNOME 46/Wayland, GTK 4.14.5 and libadwaita 1.5.0; no theme override and no high-contrast qualification. The GTK GUI used isolated HOME/XDG, a private session/accessibility bus and namespaced GNOME Keyring instance, with a source-built daemon, fixture relay and fixture streaming provider on loopback. No real profiles, daemons, signers or vaults were used.

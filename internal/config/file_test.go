@@ -5,6 +5,17 @@ import (
 	"testing"
 )
 
+func TestParsePairedDeviceControlAdmin(t *testing.T) {
+	const id = "0b75d3e09918120d30a3810f9ccb8f2f445e0c9080656f660659940c53e3c954"
+	doc, err := ParseConfigBytes([]byte(`{"control":{"admins":[{"device_id":"`+id+`","methods":["agent"]}]}}`), ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Control.Admins) != 1 || doc.Control.Admins[0].DeviceID != id || doc.Control.Admins[0].PubKey != "" {
+		t.Fatalf("lost paired-device selector: %+v", doc.Control.Admins)
+	}
+}
+
 func TestParseConfigBytesStorageEncrypt(t *testing.T) {
 	doc, err := ParseConfigBytes([]byte(`{"storage":{"encrypt":false}}`), ".json")
 	if err != nil {

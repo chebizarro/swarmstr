@@ -14,6 +14,7 @@ typedef struct {
     GQueue requests;
     AppState state;
     guint notices;
+    guint acl_notices;
 } Fake;
 
 static void enqueue(gpointer data, guint64 generation, const char *method, json_t *params,
@@ -38,10 +39,8 @@ static Request *take(Fake *f, const char *method)
     g_error("Unobserved fake call: %s", method);
 }
 
-static void reply(Request *r, json_t *payload)
+static void finish_reply(Request *r, json_t *envelope)
 {
-    g_autoptr(json_t) envelope = json_pack("{s:b,s:o}", "ok", payload != NULL,
-                                          "payload", payload ? payload : json_null());
     r->reply(envelope, NULL, r->data);
     g_object_unref(r->cancel);
     json_decref(r->params);
@@ -49,11 +48,21 @@ static void reply(Request *r, json_t *payload)
     g_free(r);
 }
 
-static void observe(AppController *c, AppChange change, const char *notice G_GNUC_UNUSED, gpointer data)
+static void reply(Request *r, json_t *payload)
+{
+    g_autoptr(json_t) envelope = json_pack("{s:b,s:o}", "ok", payload != NULL,
+                                          "payload", payload ? payload : json_null());
+    finish_reply(r, envelope);
+}
+
+static void observe(AppController *c, AppChange change, const char *notice, gpointer data)
 {
     Fake *f = data;
     if (change == APP_STATE) f->state = app_controller_state(c);
-    if (change == APP_NOTICE) f->notices++;
+    if (change == APP_NOTICE) {
+        f->notices++;
+        if (notice && strstr(notice, "Gateway Device Key")) f->acl_notices++;
+    }
 }
 
 static void ready(AppController *c, guint64 gen)
@@ -95,6 +104,23 @@ static json_t *history(const char *session, const char *text)
 {
     return json_pack("{s:s,s:s,s:[{s:s,s:s}],s:s}", "sessionKey", session, "kind", "full",
                      "messages", "role", "assistant", "text", text, "deltaCursor", "cursor");
+}
+
+static void only_sensitive_acl_denial_suggests_authorization(void)
+{
+    Fake f = {0};
+    AppController *c = app_controller_new_fake(enqueue, &f, observe, &f);
+    ready(c, 1);
+    app_controller_select(c, "fixture");
+    const char *codes[] = {"METHOD_SCOPE_REQUIRED", "CONTROL_ADMIN_ACL_REQUIRED"};
+    for (guint i = 0; i < G_N_ELEMENTS(codes); i++) {
+        app_controller_send(c, "fixture", NULL);
+        Request *r = take(&f, "agent");
+        g_autoptr(json_t) envelope = json_pack("{s:b,s:{s:{s:s}}}", "ok", 0, "error", "details", "code", codes[i]);
+        finish_reply(r, envelope);
+        g_assert_cmpuint(f.acl_notices, ==, i);
+    }
+    shutdown_and_free(c, &f);
 }
 
 static void selection_fence(void)
@@ -406,6 +432,7 @@ int main(int argc, char **argv)
     g_test_add_func("/controller/HistoryOlderPagePreservesCheckpoint", HistoryOlderPagePreservesCheckpoint);
     g_test_add_func("/controller/OutboxWaitsForInitialSessions", OutboxWaitsForInitialSessions);
     g_test_add_func("/controller/OutboxOlderDaemonUsesLegacyComposer", OutboxOlderDaemonUsesLegacyComposer);
+    g_test_add_func("/app/only-sensitive-acl-denial-suggests-authorization", only_sensitive_acl_denial_suggests_authorization);
     g_test_add_func("/app/selection-fence", selection_fence);
     g_test_add_func("/app/approval-restart", approval_restart);
     g_test_add_func("/app/questions-restart", questions_restart);

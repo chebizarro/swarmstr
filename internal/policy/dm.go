@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"reflect"
@@ -414,7 +415,20 @@ func validateControlPolicy(control state.ControlPolicy) error {
 			return fmt.Errorf("control allow_unauth_methods[%d] %q is not an explicitly safe unauthenticated method", i, method)
 		}
 	}
+	devices := make(map[string]struct{})
 	for i, admin := range control.Admins {
+		if admin.DeviceID != "" {
+			id, err := hex.DecodeString(admin.DeviceID)
+			if err != nil || len(id) != 32 || strings.TrimSpace(admin.PubKey) != "" || len(admin.Methods) == 0 {
+				return fmt.Errorf("control admins[%d]: device_id requires a 32-byte hex fingerprint, no pubkey, and an explicit method list", i)
+			}
+			key := strings.ToLower(admin.DeviceID)
+			if _, exists := devices[key]; exists {
+				return fmt.Errorf("control admins[%d]: duplicate device_id", i)
+			}
+			devices[key] = struct{}{}
+			continue
+		}
 		if strings.TrimSpace(admin.PubKey) == "" {
 			return fmt.Errorf("control admins[%d].pubkey is required", i)
 		}

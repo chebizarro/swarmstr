@@ -955,6 +955,8 @@ static void error_state(AppController *c, const GError *e)
             "Unlock the credential vault or pair this profile again");
     else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_TRUST))
         state(c, APP_FAILED, "Gateway transport could not be trusted. Check its address and certificate.");
+    else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_REQUESTS_DENIED))
+        state(c, APP_DENIED, "The daemon closed the connection after repeated denied requests.");
     else if (g_error_matches(e, METIQ_ERROR, METIQ_ERROR_SCOPE) ||
              g_error_matches(e, METIQ_ERROR, METIQ_ERROR_AUTH))
         state(c, APP_DENIED, "The daemon did not grant access");
@@ -1010,6 +1012,15 @@ static json_t *prompt_rows(json_t *array)
     return rows;
 }
 
+static gboolean control_acl_required(const json_t *reply)
+{
+    return !g_strcmp0(app_string(json_object_get(json_object_get(reply, "error"), "details"), "code"),
+                     "CONTROL_ADMIN_ACL_REQUIRED");
+}
+
+static const char control_acl_notice[] =
+    "This action needs administrator authorization. Ask the daemon administrator to allow it for the fingerprint under Gateway Device Key.";
+
 static void wire_reply(json_t *reply, const GError *error, gpointer data)
 {
     Ticket *t = data;
@@ -1020,6 +1031,8 @@ static void wire_reply(json_t *reply, const GError *error, gpointer data)
         return;
     }
     json_t *payload = json_is_true(json_object_get(reply, "ok")) ? json_object_get(reply, "payload") : NULL;
+    gboolean acl_denied = !payload && control_acl_required(reply);
+    if (acl_denied) change(c, APP_NOTICE, control_acl_notice);
     if (op == CONNECTION_ACTION) {
         AppReply cb = t->callback;
         t->callback = NULL;
@@ -1098,8 +1111,9 @@ static void wire_reply(json_t *reply, const GError *error, gpointer data)
     } else if (op == SEND || op == ABORT) {
         if (op == SEND) c->submitting = FALSE;
         else c->aborting = FALSE;
-        if (!payload || (op == SEND && !app_string(payload, "run_id")))
-            change(c, APP_NOTICE, "The daemon did not confirm the request; checking history");
+        if (!payload || (op == SEND && !app_string(payload, "run_id"))) {
+            if (!acl_denied) change(c, APP_NOTICE, "The daemon did not confirm the request; checking history");
+        }
         else if (op == SEND) {
             const char *run = app_string(payload, "run_id");
             if (!g_queue_find_custom(&c->terminal_runs, run, (GCompareFunc)g_strcmp0)) {
@@ -1116,7 +1130,7 @@ static void wire_reply(json_t *reply, const GError *error, gpointer data)
     } else {
         Operation read = op == DECIDE ? APPROVALS : QUESTIONS;
         c->deciding[op == ANSWER] = FALSE;
-        if (!payload) change(c, APP_NOTICE, "Decision not confirmed; refreshing pending requests");
+        if (!payload && !acl_denied) change(c, APP_NOTICE, "Decision not confirmed; refreshing pending requests");
         read_model(c, read);
     }
     done(t);
@@ -1564,7 +1578,9 @@ static void closed(MetiqClient *client, guint64 generation, GError *error, AppCo
         state(c, APP_RECONNECTING, "Connection lost. Reconnecting…");
         restore_then_open(c); /* Client owns the backoff source. */
     } else {
-        if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_AUTH)) cache_job(c, CACHE_PURGE, NULL, NULL, NULL);
+        if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_AUTH) ||
+            g_error_matches(error, METIQ_ERROR, METIQ_ERROR_REQUESTS_DENIED))
+            cache_job(c, CACHE_PURGE, NULL, NULL, NULL);
         error_state(c, error);
     }
 }
@@ -1965,7 +1981,10 @@ static void surface_reply(json_t *envelope, const GError *error, gpointer data)
         const json_t *remote = json_object_get(envelope, "error");
         const char *code = app_string(remote, "code");
         const char *reason = app_string(json_object_get(remote, "details"), "code");
-        if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_SCOPE) ||
+        if (control_acl_required(envelope)) {
+            status = SURFACE_DENIED;
+            change(c, APP_NOTICE, control_acl_notice);
+        } else if (g_error_matches(error, METIQ_ERROR, METIQ_ERROR_SCOPE) ||
             g_error_matches(error, METIQ_ERROR, METIQ_ERROR_AUTH) ||
             !g_strcmp0(code, "FORBIDDEN") || !g_strcmp0(code, "UNAUTHORIZED") ||
             !g_strcmp0(code, "NOT_LINKED") || !g_strcmp0(code, "NOT_PAIRED") ||

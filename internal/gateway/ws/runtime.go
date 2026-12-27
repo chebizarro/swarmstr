@@ -910,6 +910,13 @@ func (r *Runtime) handleWS(w http.ResponseWriter, req *http.Request) {
 			reqCtx = context.WithValue(reqCtx, nodeArtifactKey{}, binary)
 		}
 		method := strings.TrimSpace(reqFrame.Method)
+		if descriptor, ok := r.methodDescriptors[method]; ok && principal.Role == "operator" &&
+			principal.Authenticated && principal.ScopesEnforced {
+			scope := requiredMethodScope(descriptor, reqFrame.Params)
+			if scope != protocol.MethodScopeDynamic && scope != protocol.MethodScopeNode {
+				reqCtx = context.WithValue(reqCtx, admittedMethodScopeKey{}, admittedMethodScope{method, scope})
+			}
+		}
 		switch method {
 		case methods.MethodMemoryGet, methods.MethodMemoryList, methods.MethodMemoryPut, methods.MethodMemoryGraphGet, methods.MethodMemoryLinkEvidence, methods.MethodMemoryLinkPut:
 			id, _ := json.Marshal(reqFrame.ID)
@@ -1226,6 +1233,19 @@ func ResponsePayloadBudget(ctx context.Context) int {
 		return n
 	}
 	return PayloadLimitFromContext(ctx) - 128
+}
+
+type admittedMethodScopeKey struct{}
+type admittedMethodScope struct{ method, scope string }
+
+// AdmittedMethodScope returns the required operator scope checked by live WS
+// dispatch for this exact method. Re-dispatch is not covered.
+func AdmittedMethodScope(ctx context.Context, method string) (string, bool) {
+	proof, ok := ctx.Value(admittedMethodScopeKey{}).(admittedMethodScope)
+	if !ok || proof.method != method {
+		return "", false
+	}
+	return proof.scope, true
 }
 
 type controlPrincipalContextKey struct{}
@@ -1739,6 +1759,18 @@ func (r *Runtime) listMethodDescriptors() []protocol.MethodDescriptor {
 	return out
 }
 
+func requiredMethodScope(descriptor protocol.MethodDescriptor, params json.RawMessage) string {
+	if descriptor.Scope == protocol.MethodScopeDynamic {
+		switch descriptor.Name {
+		case methods.MethodSessionsMove:
+			return methods.SessionsMoveScope(params)
+		case methods.MethodSessionsPatchMany:
+			return methods.SessionsPatchManyScope(params)
+		}
+	}
+	return descriptor.Scope
+}
+
 func (r *Runtime) admitMethod(c *client, principal ControlPrincipal, method string, params ...json.RawMessage) *protocol.ErrorShape {
 	if r == nil || len(r.methodDescriptors) == 0 {
 		return nil
@@ -1765,18 +1797,11 @@ func (r *Runtime) admitMethod(c *client, principal ControlPrincipal, method stri
 		if !principal.Authenticated && descriptor.Scope != protocol.MethodScopeOperatorRead {
 			return protocol.NewError(protocol.ErrorCodeInvalidRequest, "authentication required", map[string]any{"code": "METHOD_AUTH_REQUIRED", "method": descriptor.Name})
 		}
-		scope := descriptor.Scope
-		if scope == protocol.MethodScopeDynamic && (descriptor.Name == methods.MethodSessionsMove || descriptor.Name == methods.MethodSessionsPatchMany) {
-			var raw json.RawMessage
-			if len(params) > 0 {
-				raw = params[0]
-			}
-			if descriptor.Name == methods.MethodSessionsPatchMany {
-				scope = methods.SessionsPatchManyScope(raw)
-			} else {
-				scope = methods.SessionsMoveScope(raw)
-			}
+		var raw json.RawMessage
+		if len(params) > 0 {
+			raw = params[0]
 		}
+		scope := requiredMethodScope(descriptor, raw)
 		allowed := scopeAllowed(scope, principal.Scopes)
 		if descriptor.Name == methods.MethodSessionsPatchMany && scope == protocol.MethodScopeOperatorWrite {
 			allowed = allowed || scopeAllowed(protocol.MethodScopeOperatorAdmin, principal.Scopes)

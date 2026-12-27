@@ -352,9 +352,18 @@ locally enabled commands; these declarations do not expand the approved
 allowlist. The local runtime checks consent again for each invocation. Nodes
 may subscribe only to `node.invoke.request` and `node.invoke.cancel`. Subscribe
 to both after verifying the advertised progress, result and upload methods.
-The subscription makes the connection eligible for targeted delivery. Operator
-requests also require the configured control-admin ACL; node replies are bound
-to the paired connection rather than granted operator privileges.
+The subscription makes the connection eligible for targeted delivery. Node
+replies are bound to the paired connection rather than granted operator privileges.
+
+In the common control RPC dispatcher, Nostr relay ingress and shared-token
+operators retain the configured control-admin ACL. A paired WebSocket operator can call ordinary
+methods, including `chat.send`, after the live gateway admits the method's
+scope; its device fingerprint need not be in that ACL. Sensitive methods still
+require ACL authorization as well as the gateway scope. An administrator can
+list the fingerprint as `control.admins[].device_id` with explicit methods;
+this does not grant Nostr authority or expand the device's scopes. A paired
+operator denied by that sensitive-method ACL receives the detail code
+`CONTROL_ADMIN_ACL_REQUIRED`.
 
 | Surface | Parameters or payload |
 |---|---|

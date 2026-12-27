@@ -462,6 +462,39 @@ static gboolean has_visible_label(GtkWidget *tree, const char *text)
     return FALSE;
 }
 
+static void profile_commands_are_named(void)
+{
+    Desktop d = {0};
+    WorkspaceWindow *w = open_fixture(&d);
+    GtkPopover *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(UI(w, "profiles")));
+    const char *labels[] = {"Add Daemon…", "Pair Selected Daemon…", "Reconnect", "Refresh Outbox", "Disconnect"};
+    GtkWidget *row = gtk_widget_get_first_child(gtk_popover_get_child(popover));
+    for (guint i = 0; i < G_N_ELEMENTS(labels); i++, row = gtk_widget_get_next_sibling(row)) {
+        g_assert_true(GTK_IS_BUTTON(row));
+        gtk_test_accessible_assert_property(row, GTK_ACCESSIBLE_PROPERTY_LABEL, labels[i]);
+    }
+    g_assert_null(row);
+    clear_fixture(&d);
+}
+
+static void policy_close_does_not_suggest_acl_changes(void)
+{
+    Desktop d = {0};
+    Peer p = {0};
+    peer_init(&p, "initial");
+    WorkspaceWindow *w = open_fixture(&d);
+    g_ptr_array_add(d.rows, json_incref(p.profile));
+    AppController *c = activate_peer(w, &p);
+    soup_websocket_connection_close(p.socket, SOUP_WEBSOCKET_CLOSE_POLICY_VIOLATION, "repeated unauthorized requests");
+    AWAIT(app_controller_state(c) == APP_DENIED);
+    const char *title = adw_banner_get_title(ADW_BANNER(UI(w, "banner")));
+    g_assert_cmpstr(title, ==, "The daemon closed the connection after repeated denied requests.");
+    g_assert_null(strstr(title, "Gateway Device Key"));
+    g_assert_cmpstr(adw_banner_get_button_label(ADW_BANNER(UI(w, "banner"))), ==, "Reconnect");
+    clear_fixture(&d);
+    peer_clear(&p);
+}
+
 static void workspace_routes_and_focus(void)
 {
     Desktop d = {0};
@@ -1813,6 +1846,8 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/TerminalFloodDoesNotDropChat", TerminalFloodDoesNotDropChat);
     g_test_add_func("/workspace/ReviewPaneHasNoWriteAction", ReviewPaneHasNoWriteAction);
     g_test_add_func("/workspace/ReviewGates", review_gates);
+    g_test_add_func("/workspace/ProfileCommandsAreNamed", profile_commands_are_named);
+    g_test_add_func("/workspace/PolicyCloseDoesNotSuggestACLChanges", policy_close_does_not_suggest_acl_changes);
     g_test_add_func("/workspace/MemoryRecentViewRefreshesOnChange", MemoryRecentViewRefreshesOnChange);
     g_test_add_func("/workspace/MemoryPinTogglesInPlace", MemoryPinTogglesInPlace);
     g_test_add_func("/workspace/MemoryGraphHidesEdgeToInvisibleRecord", MemoryGraphHidesEdgeToInvisibleRecord);

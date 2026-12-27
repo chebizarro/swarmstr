@@ -10,8 +10,8 @@ Use a dedicated test account or VM with a disposable Secret Service
 collection, not an operator's existing vault. Run a built daemon with an
 isolated HOME/XDG, `secret_backend: { "type": "none" }`, a private
 `0600` bootstrap file, a literal loopback WS listener, and only a local
-fixture relay and provider. The daemon's independent control ACL must admit
-the test device; pairing does not grant that ACL. Never use production keys,
+fixture relay and provider. Keep the default owner-only control ACL for the
+first-run Chat check. Never use production keys,
 tokens, providers, relays, or an operator's `~/.metiq`.
 
 Build with `meson setup apps/linux/build -Ddesktop=enabled apps/linux`,
@@ -23,6 +23,15 @@ not use it to qualify Secret Service. For signer QA, stage the pinned nostrc
 build as in `linux-native`, install libqrencode, and add
 `-Drelay_chat=enabled`. Keep the private bus and home in place for the entire
 run. Do not connect to an existing local signer or a public relay.
+
+Pairing (via **Connect to a Daemon** or the setup helper) registers the device
+and issues a scoped credential. On the default daemon, select Chat and send
+without editing the ACL. For a sensitive operation denied by the control ACL,
+open **Gateway Device Key** and give the public fingerprint to the daemon
+administrator. The administrator can add a `control.admins` entry with
+`device_id` (not `pubkey`) and the exact sensitive methods to authorize, then
+reload or restart the daemon as required. The granted scopes and any user-role
+ceiling still apply; a sensitive denial does not require re-pairing.
 
 ## Scenarios
 
