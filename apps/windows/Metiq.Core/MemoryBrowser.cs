@@ -13,7 +13,8 @@ internal static class MemoryBrowser
         "summary", "artifact_ref", "feedback", "reference"];
 
     internal static bool Allows(IOperatorConnection? peer, string method) =>
-        (Controls.Contains(method) || method is Method_memory_get or Method_sessions_list) &&
+        (Controls.Contains(method) || method is Method_memory_get or Method_memory_graph_get or Method_memory_graph_link_evidence
+            or Method_memory_link_put or Method_memory_link_remove or Method_sessions_list) &&
         peer?.ManagementGrant is { Role: "operator" } grant && grant.Methods.Contains(method) && peer.Allows(method);
 
     internal static async Task<JsonElement> Call(IOperatorConnection? peer, string method, object parameters, CancellationToken token)
@@ -23,6 +24,24 @@ internal static class MemoryBrowser
         var reply = await peer.CallAsync(method, parameters, token);
         token.ThrowIfCancellationRequested();
         return reply;
+    }
+
+    internal static Dictionary<string, object> Recent(Dictionary<string, object> filters, string? cursor)
+    {
+        Dictionary<string, object> request = new(filters) { ["order"] = "recent", ["limit"] = 30 };
+        if (cursor is not null) request["cursor"] = cursor;
+        return request;
+    }
+
+    internal static bool Stale(GatewayException error) =>
+        error.RemoteDetails is { } details && details.String("code") == "MEMORY_CURSOR_STALE";
+
+    internal static async Task Pin(IOperatorConnection? peer, string id, string text, bool pinned, CancellationToken token)
+    {
+        var reply = await Call(peer, Method_memory_put, new { id, text, pinned }, token);
+        if (reply.At("record").String("id") != id || reply.At("previousId").ValueKind != JsonValueKind.Undefined ||
+            reply.At("record").At("pinned").ValueKind != (pinned ? JsonValueKind.True : JsonValueKind.False))
+            throw new GatewayException("indeterminate");
     }
 
     internal static IEnumerable<JsonElement> Rows(JsonElement reply, string key) =>

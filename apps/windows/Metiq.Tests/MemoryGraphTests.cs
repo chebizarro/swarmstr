@@ -1,0 +1,84 @@
+using System.Text.Json;
+using System.Threading.Channels;
+using Xunit;
+
+namespace Metiq.Tests;
+
+public sealed class MemoryGraphTests
+{
+    private static object Ref(string id) => new { kind = "lineage", id };
+    private static object Node(string id) => new { kind = "lineage", id, record = new
+        { id = "version-" + id, lineageId = id, reference = new { id = "version-" + id } } };
+    private static object Edge(string target, string revision = "r1") => new
+        { id = "link", revision, type = "related_to", source = Ref("a"), target = Ref(target) };
+    private static JsonElement Page(object[] nodes, object[] edges, string? nextCursor = null) =>
+        JsonSerializer.SerializeToElement(new { nodes, edges, nextCursor, truncated = false });
+
+    [Fact]
+    public void MemoryGraphHidesEdgeToInvisibleRecord()
+    {
+        var graph = new MemoryGraph();
+        graph.Append(Page([Node("a"), Ref("hidden")], [Edge("hidden")]));
+        Assert.Single(graph.Nodes);
+        Assert.Empty(graph.VisibleEdges);
+    }
+
+    [Fact]
+    public void MemoryGraphPagesLargeNeighbourhood()
+    {
+        var graph = new MemoryGraph();
+        graph.Append(Page([Node("a"), .. Enumerable.Range(1, 29).Select(i => Node(i.ToString()))], [], "snapshot"));
+        Assert.Equal("snapshot", graph.Cursor);
+        graph.Append(Page([Ref("a"), Node("b")], [Edge("b")]));
+        Assert.Equal(31, graph.Nodes.Count);
+        Assert.Single(graph.VisibleEdges);
+        Assert.Null(graph.Cursor);
+    }
+
+    [Fact]
+    public async Task MemoryLinkRequiresAdmin()
+    {
+        var peer = new Peer(false);
+        foreach (var method in new[] { "memory.link.put", "memory.link.remove" })
+            await Assert.ThrowsAsync<GatewayException>(() => MemoryGraph.Write(peer, method, [], CancellationToken.None));
+        Assert.Empty(peer.Writes);
+    }
+
+    [Fact]
+    public async Task MemoryLinkEditSupersedesNotRewrites()
+    {
+        var peer = new Peer(true);
+        var before = new MemoryGraph();
+        before.Append(Page([Node("a"), Node("b")], [Edge("b")]));
+        var request = Assert.Single(before.VisibleEdges).Mutation();
+        request["confidence"] = 0.5;
+        await MemoryGraph.Write(peer, "memory.link.put", request, CancellationToken.None);
+        var (_, payload) = Assert.Single(peer.Writes);
+        Assert.Equal("link", payload.String("id"));
+        Assert.Equal("r1", payload.String("expectedRevision"));
+        Assert.Equal(0.5, payload.GetProperty("confidence").GetDouble());
+        Assert.Equal(3, payload.EnumerateObject().Count());
+        var after = new MemoryGraph();
+        after.Append(Page([Node("a"), Node("b")], [Edge("b", "r2")]));
+        Assert.Equal("r2", Assert.Single(after.VisibleEdges).Revision);
+        Assert.Equal("r1", Assert.Single(before.VisibleEdges).Revision);
+    }
+
+    private sealed class Peer(bool admin) : IOperatorConnection
+    {
+        public ManagementGrant ManagementGrant { get; } = new(null, "operator", admin ? ["operator.admin"] : ["operator.read"],
+            ["memory.link.put", "memory.link.remove"]);
+        public List<(string Method, JsonElement Payload)> Writes { get; } = [];
+        public bool Allows(string method) => admin;
+        public bool SupportsEvent(string name) => false;
+        public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
+        {
+            Writes.Add((method, JsonSerializer.SerializeToElement(parameters)));
+            return Task.FromResult(JsonSerializer.SerializeToElement(new { edge = Edge("b", "r2") }));
+        }
+        public Task SubscribeAsync(string[] events, CancellationToken cancel) => throw new NotSupportedException();
+        public ChannelReader<GatewayEvent> Events => throw new NotSupportedException();
+        public Task<string> Completion => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}

@@ -32,7 +32,7 @@ static const char * const surface_event_features[] = {
     METIQ_DESKTOP_FEATURE_plugin_approvals, METIQ_DESKTOP_FEATURE_operator_input,
     METIQ_DESKTOP_FEATURE_mcp_app_read, METIQ_DESKTOP_FEATURE_task_read, METIQ_DESKTOP_FEATURE_plan_read,
     METIQ_DESKTOP_FEATURE_board_read, METIQ_DESKTOP_FEATURE_task_suggestions, METIQ_DESKTOP_FEATURE_subagent_read,
-    METIQ_DESKTOP_FEATURE_canvas_read, METIQ_DESKTOP_FEATURE_canvas_delete_refresh, NULL
+    METIQ_DESKTOP_FEATURE_canvas_read, METIQ_DESKTOP_FEATURE_canvas_delete_refresh, METIQ_DESKTOP_FEATURE_memory_live_refresh, NULL
 };
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
@@ -1374,6 +1374,7 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
     else if (g_str_has_prefix(name, "node.pair.")) invalidate(c, NODES);
     else if (!strcmp(name, METIQ_DESKTOP_EVENT_task) || !strcmp(name, METIQ_DESKTOP_EVENT_task_suggestion) ||
              !strcmp(name, METIQ_DESKTOP_EVENT_board_changed)) change(c, APP_TASKS_CHANGED, name);
+    else if (!strcmp(name, METIQ_DESKTOP_EVENT_memory_changed)) change(c, APP_MEMORY_CHANGED, NULL);
     else if (!strcmp(name, METIQ_DESKTOP_EVENT_canvas_update) || !strcmp(name, METIQ_DESKTOP_EVENT_canvas_deleted))
         change(c, APP_CANVAS_CHANGED, name);
     else if (!strcmp(name, METIQ_DESKTOP_EVENT_config_updated)) change(c, APP_CONFIG_CHANGED, NULL);
@@ -1951,6 +1952,8 @@ static void surface_reply(json_t *envelope, const GError *error, gpointer data)
             !g_strcmp0(reason, "OPERATOR_ROLE_DENIED")) status = SURFACE_DENIED;
         else if (!error && json_is_true(json_object_get(envelope, "ok")) &&
                  (payload = json_object_get(envelope, "payload"))) status = SURFACE_OK;
+        else if (!g_strcmp0(code, "INVALID_REQUEST") && !g_strcmp0(reason, "MEMORY_CURSOR_STALE"))
+            status = SURFACE_CURSOR_STALE;
         else if (!g_strcmp0(code, "INVALID_REQUEST") &&
                  (!g_strcmp0(app_string(json_object_get(remote, "details"), "resource"), "config") ||
                   g_str_has_prefix(app_string(json_object_get(remote, "details"), "resource") ?: "", "task:") ||
