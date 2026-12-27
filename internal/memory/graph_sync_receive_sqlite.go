@@ -9,10 +9,7 @@ import (
 	"strings"
 )
 
-var (
-	errSyncReceiveDeclined = errors.New("sync receive declined at staging capacity")
-	errSyncReceiveWide     = errors.New("sync operation requires the full graph executor")
-)
+var errSyncReceiveDeclined = errors.New("sync receive declined at staging capacity")
 
 // sqliteSyncReceive hydrates only rows read by the reducer, retaining their
 // originals for the delta writer. Both the reads and the delta are within
@@ -27,9 +24,6 @@ type sqliteSyncReceive struct {
 
 func (b *SQLiteBackend) syncReceiveTransaction(ctx context.Context, space MemorySpace, fn func(*syncReplica) error) error {
 	err := b.syncReceiveDelta(ctx, space, fn)
-	if errors.Is(err, errSyncReceiveWide) {
-		return b.syncTransaction(ctx, space, fn)
-	}
 	if errors.Is(err, errSyncReceiveDeclined) {
 		return nil
 	}
@@ -587,12 +581,50 @@ func (l *sqliteSyncReceive) prepare(body syncLogBody, id string) error {
 			l.readMentions(syncSelectWhere(selectGraphMention, `record_id=? AND byte_start=? AND byte_end=? AND kind=?`), record, v.ByteStart, v.ByteEnd, v.Kind)
 		}
 	case *SyncLink:
-		if v.Producer != "" && v.State == LinkRemoved {
-			return errSyncReceiveWide
-		}
 		l.link(id)
 	}
 	return l.err
+}
+
+// Stored portable identities need not match the current endpoints or evidence.
+// Index the revision provenance, not the private producer/key on the link row.
+const sqliteSuppressionProducer = `json_extract(r.provenance_json,'$.source_class')`
+const sqliteSuppressionKey = `json_extract(r.provenance_json,'$.assertion_key')`
+const sqliteSuppressionHeads = `SELECT g.link_id FROM memory_graph_link_revisions AS r
+	CROSS JOIN memory_graph_links AS g ON g.link_id=r.link_id AND g.head_revision_id=r.revision_id
+	WHERE r.state<>'removed' AND g.partition_key=? AND ` + sqliteSuppressionProducer + `=?`
+
+func (l *sqliteSyncReceive) suppressionLinks(part string, v *SyncLink, wireID string) {
+	var ids []string
+	add := func(id string) { ids = append(ids, id) }
+	syncReceiveRows(l, scanSyncString, add, sqliteSuppressionHeads+` AND `+sqliteSuppressionKey+`=?`, part, v.Producer, v.AssertionKey)
+	if syncHex(v.AssertionKey) {
+		if v.AssertionKey == portableLinkAssertionKey(v.Producer, v.Kind, v.SourceLineageID, v.TargetLineageID, wireID, v.Evidence) {
+			// A derived key binds kind and wire endpoints; the existing link
+			// identity index has the corresponding local tuple as a prefix.
+			src, dst := l.next.mapped("lineage", v.SourceLineageID), l.next.mapped("lineage", v.TargetLineageID)
+			if v.Kind == LinkContradicts && src > dst {
+				src, dst = dst, src
+			}
+			syncReceiveRows(l, scanSyncString, add, `SELECT link_id FROM memory_graph_links
+				WHERE partition_key=? AND kind=? AND src_lineage_id=? AND dst_lineage_id=?`, part, v.Kind, src, dst)
+		} else {
+			// Older peers can supply an opaque key without binding it to the
+			// body. Do not narrow legacy matching to those body's endpoints.
+			syncReceiveRows(l, scanSyncString, add, sqliteSuppressionHeads, part, v.Producer)
+		}
+	}
+	for _, id := range ids {
+		l.link(id)
+	}
+}
+
+func (l *sqliteSyncReceive) suppressionMappings(link MemoryLink, rev MemoryLinkRevision) {
+	for _, ref := range localLinkKeyRefs(link, rev) {
+		if l.first("suppression-mapping:"+ref.Kind, ref.ID) {
+			l.readObjects(` AND kind=? AND local_id=?`, ref.Kind, ref.ID)
+		}
+	}
 }
 
 func syncSelectWhere(query, where string) string {

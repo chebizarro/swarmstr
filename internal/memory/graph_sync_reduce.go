@@ -763,14 +763,16 @@ func (r *syncReplica) applyLink(o syncStoredOperation, v *SyncLink, id, part str
 	}
 	r.graph.LinkRevisions[rev.RevisionID] = rev
 	r.setEvidence("link", rev.RevisionID, p)
-	if r.choose(o, "link", o.Op.ObjectID, v.State == LinkRemoved) {
+	chosen := r.choose(o, "link", o.Op.ObjectID, v.State == LinkRemoved)
+	if chosen {
 		l.HeadRevisionID = rev.RevisionID
 		r.graph.Links[id] = l
 	}
 	if v.Producer != "" && v.State == LinkRemoved {
-		r.markSuppressed(part, v.Producer, v.AssertionKey, at)
+		r.markSuppressed(part, v, o.Op.ObjectID, at)
 	}
-	if v.Producer != "" && r.linkSuppressed(part, v.Producer, v.AssertionKey) {
+	if v.Producer != "" && (r.linkSuppressed(part, v.Producer, v.AssertionKey) ||
+		chosen && v.State != LinkRemoved && r.linkPreviouslySuppressed(l, rev)) {
 		r.hideLink(id)
 	}
 	return true
