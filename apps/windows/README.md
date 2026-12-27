@@ -12,7 +12,9 @@ dotnet build apps/windows/Metiq.App -c Release -r win-arm64 --disable-build-serv
 dotnet build apps/windows/Metiq.App -c Release -r win-arm64 --disable-build-servers -m:1 -p:Platform=ARM64 -p:EnableMsixTooling=true -p:GenerateAppxPackageOnBuild=true
 ```
 
-Before producing MSIX, stage the matching offline [WakeSpotter package](Packages/WakeSpotter) using its build script. Use `win-x64` and `-p:Platform=x64` for x64 packaging. The ordinary build is unpackaged and requires the matching Windows App Runtime. The third command uses [single-project MSIX](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/single-project-msix) and emits an **unsigned** internal package under `Metiq.App/AppPackages`. For installation testing, sign the package with an authorized test identity matching the manifest and use a disposable desktop account. Release signatures and helper installation are separate work.
+Before producing MSIX, stage the matching offline [WakeSpotter package](Packages/WakeSpotter) using its build script. Use `win-x64` and `-p:Platform=x64` for x64 packaging. The ordinary build is unpackaged and requires the matching Windows App Runtime. The third command uses [single-project MSIX](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/single-project-msix) and emits an **unsigned** internal package under `Metiq.App/AppPackages`.
+
+Use the architecture-specific `.appinstaller` from a [signed release](../../docs/install/signed-releases.md) for a per-user install with updates. The installed MSIX carries a signed bootstrap and verified CLI archive for offline helper staging into `%USERPROFILE%\.local`. A portable PowerShell 7.4+ zip extracted under the user's profile can run the release's `install.ps1` without administrative rights. Windows PowerShell 5.1 alone cannot run the signed CLI verifier.
 
 There is no C# case in the Unix `scripts/client-conformance.sh`; the Windows job is in `.github/workflows/client-conformance.yml`. The headless suite uses the shared signing and profile vectors and all top-level behavior traces. The nested `desktop-w1.1` handler captures are separate server evidence. Standalone commands:
 

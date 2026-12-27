@@ -56,6 +56,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "MSIX build failed: $LASTEXITCODE" }
     $Package = @(Get-ChildItem "$Work/packages" -File -Recurse -Filter '*.msix')
     if ($Package.Count -ne 1) { throw 'Expected one MSIX' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $Zip = [IO.Compression.ZipFile]::OpenRead($Package[0].FullName)
+    try {
+        foreach ($Required in @('helpers/metiq.exe', "helpers/metiq-$Tag-windows-$GoArch.zip",
+                               'helpers/manifest.json', 'helpers/manifest.json.sig',
+                               'wake-spotter/metiq-wake.dll', 'sqlcipher.dll')) {
+            if (!($Zip.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq $Required })) {
+                throw "MSIX is missing $Required"
+            }
+        }
+    } finally { $Zip.Dispose() }
     New-Item -ItemType Directory -Force $Output | Out-Null
     Copy-Item -LiteralPath $Package[0].FullName -Destination (Join-Path $Output "Metiq-$Tag-windows-$GoArch.msix")
 } finally {

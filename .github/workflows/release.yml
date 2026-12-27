@@ -295,6 +295,9 @@ jobs:
     environment: release-signing
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
     strategy:
       fail-fast: false
       matrix:
@@ -312,7 +315,11 @@ jobs:
         with:
           msystem: ${{ matrix.msys }}
           update: true
-          install: mingw-w64-${{ matrix.mingw }}-clang mingw-w64-${{ matrix.mingw }}-openssl
+          install: >-
+            mingw-w64-${{ matrix.mingw }}-clang
+            mingw-w64-${{ matrix.mingw }}-openssl
+            mingw-w64-${{ matrix.mingw }}-cmake
+            mingw-w64-${{ matrix.mingw }}-ninja
       - uses: actions/download-artifact@v4
         with:
           name: windows-desktop-sqlcipher
@@ -332,9 +339,12 @@ jobs:
           powershell.exe -NoProfile -File "$(cygpath -w apps/windows/build-sqlcipher.ps1)" \
             -Amalgamation "$(cygpath -w "$RUNNER_TEMP/sqlcipher/sqlite3.c")" \
             -MsysPrefix "$(cygpath -w "$MINGW_PREFIX")" -Architecture '${{ matrix.arch }}'
-      - run: |
-          & apps/windows/Packages/WakeSpotter/build.ps1 -Architecture '${{ matrix.platform }}'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build WakeSpotter with the matching Windows compiler
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          powershell.exe -NoProfile -File "$(cygpath -w apps/windows/Packages/WakeSpotter/build.ps1)" \
+            -Architecture '${{ matrix.platform }}' -MsysPrefix "$(cygpath -w "$MINGW_PREFIX")"
       - name: Build MSIX around the signed CLI bootstrap
         run: |
           & scripts/release/build-msix.ps1 -Tag $env:RELEASE_REF -Architecture '${{ matrix.arch }}' `

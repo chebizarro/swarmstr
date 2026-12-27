@@ -110,12 +110,13 @@ gboolean metiq_service_onboarding_install(GCancellable *cancel)
     return child && g_subprocess_wait_check(child, NULL, NULL) && !g_cancellable_is_cancelled(cancel);
 }
 
-GSubprocess *metiq_service_onboarding_launch(const char *metadata)
+GSubprocess *metiq_service_onboarding_launch(const char *metadata, gboolean *needs_helpers)
 {
     MetiqServiceController *self = metiq_service_controller_local();
     g_autofree char *dir = NULL;
     g_autofree char *executable = verified_helper(self, TRUE, &dir);
     g_autofree char *home = account_home();
+    if (needs_helpers) *needs_helpers = home && !executable;
     if (!executable || !home) return NULL;
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDIN_PIPE |
         G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);

@@ -237,6 +237,9 @@ func (o Options) install(ctx context.Context, candidate record, stage func(strin
 			if err = o.verifyGeneration(filepath.Join(o.root(), active), installed); err != nil {
 				return fmt.Errorf("active generation: %w", err)
 			}
+			if packaged && candidate.Tag == installed.Tag {
+				return nil
+			}
 			if packaged && installed.Previous != "" {
 				previous, err := loadRecord(filepath.Join(o.root(), installed.Previous))
 				if err != nil {

@@ -302,6 +302,12 @@ func TestUpgradeRollbackKeepsConfig(t *testing.T) {
 	if got, err := loadRecord(filepath.Join(opts.root(), rolledBack)); err != nil || got.Tag != "v1.0.1" {
 		t.Fatalf("wrong retained generation activated: %+v: %v", got, err)
 	}
+	if err := opts.InstallPackagedArchive(context.Background(), v2, "v1.0.2"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := installlayout.Active(opts.Prefix); err != nil || got != rolledBack {
+		t.Fatalf("relaunching the newer desktop undid explicit rollback: %q: %v", got, err)
+	}
 	if err := os.WriteFile(filepath.Join(opts.Prefix, "bin", "user-added"), []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
 	}

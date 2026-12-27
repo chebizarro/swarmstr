@@ -31,7 +31,7 @@ void metiq_service_install(MetiqServiceController *, gboolean autostart,
                            GCancellable *, GAsyncReadyCallback, gpointer);
 MetiqServiceResult metiq_service_finish(MetiqServiceController *, GAsyncResult *);
 /* Launches only the packaged helper pair; stdin is the wizard's lease. */
-GSubprocess *metiq_service_onboarding_launch(const char *metadata);
+GSubprocess *metiq_service_onboarding_launch(const char *metadata, gboolean *needs_helpers);
 gboolean metiq_service_onboarding_install(GCancellable *cancel);
 
 /* Internal fixture constructor; never populated from profile/user input. */

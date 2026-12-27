@@ -81,8 +81,15 @@ Tagged release builds fail without both pins. Development and unsigned
 workflow rehearsals do not publish and do not use signing secrets. The
 release workflow signs and notarizes platform payloads first, then signs the
 manifest and creates one Sparkle feed per Mac architecture. The
-`sparkle:edSignature` signs the final DMG bytes, not the RSS text. Feeds and
-`SUPublicEDKey` are ready for the 8.4 Sparkle client integration; the app-feed consumer is separate from the CLI and helper generation updater. The signed candidate is reverified
+`sparkle:edSignature` signs the final DMG bytes, not the RSS text. Sparkle on
+macOS verifies the enclosure before extraction. The app and its DMG are
+stapled separately so the app retains its ticket outside the image.
+The Windows producer signs the MSIX with the pinned Authenticode identity and
+publishes an architecture-matched `.appinstaller` feed alongside it. Install
+through the feed to get App Installer updates; a standalone MSIX does not
+register an update source. Keep the certificate subject stable to preserve
+the package family. A signed helper manifest inside the MSIX lets the desktop
+install or refresh the per-user pair offline. The signed candidate is reverified
 after artifact transfer; only a draft whose uploaded assets match all
 verified local bytes is promoted. Prereleases are never marked latest.
 
@@ -99,6 +106,9 @@ prefix is `~/.local`. The installers do not elevate or edit PATH.
 Use `metiq update` on a managed installation. `--tag` selects an exact
 release; `--base-url` requires an exact tag and an HTTPS mirror. The mirror
 cannot replace pins. OS packages instead update through their package manager.
+Use `metiq update rollback` to reverify and restore the retained older helper
+pair, preserving the configuration and service registration. It accepts no
+download tag or mirror. It does not downgrade the desktop application.
 `metiq update status` is advisory and does not install. An authenticated
 gateway admin can run `metiq update hold on` or `metiq update hold off` (add
 gateway flags before the value when needed). The `update.hold` request is

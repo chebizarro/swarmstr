@@ -138,8 +138,9 @@ static void worker(GTask *task, gpointer source, gpointer data, GCancellable *ca
             g_task_return_pointer(task, NULL, NULL);
             return;
         }
-        w->helper = metiq_service_onboarding_launch(metadata);
-        if (!w->helper && !installing) {
+        gboolean needs_helpers = FALSE;
+        w->helper = metiq_service_onboarding_launch(metadata, &needs_helpers);
+        if (needs_helpers && !installing) {
             g_task_return_pointer(task, json_pack("{s:s}", "phase", "installing"), (GDestroyNotify)json_decref);
             return;
         }

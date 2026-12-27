@@ -116,9 +116,14 @@ import SwiftUI
                         helper = nil
                     }
                     try Task.checkCancellation()
-                    let cli = try await Self.discoverHelper(resolve: ServiceController.onboardingHelper,
-                        install: HelperTrust.developmentMode ? nil : ServiceController.local.prepareBundledHelpers,
-                        installing: { phase = "installing" })
+                    let install: (() async -> Bool)?
+                    if HelperTrust.developmentMode {
+                        install = nil
+                    } else {
+                        install = { await ServiceController.local.prepareBundledHelpers() }
+                    }
+                    let cli = try await Self.discoverHelper(resolve: { await ServiceController.onboardingHelper() },
+                        install: install, installing: { self.phase = "installing" })
                     try launch(cli)
                     apply(try await request(action))
                 case "pair": try await pair()
