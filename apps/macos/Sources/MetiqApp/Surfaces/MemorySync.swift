@@ -206,14 +206,18 @@ struct MemorySyncView: View {
                     }.disabled(removing)
                 }
                 if current {
-                    Section(busy ? (ceremony.code == nil ? "2. Pairing Progress" : "3. Compare Codes") : "Pairing Result") {
+                    Section(busy ? (ceremony.code == nil ? "Pairing Progress" : "Compare Codes") : "Pairing Result") {
                     Text(ceremony.message)
                     if let uri = ceremony.uri {
                         if let qr = Self.qrImage(uri) {
                             Image(decorative: qr, scale: 1).interpolation(.none)
-                                .resizable().frame(width: 296, height: 296).accessibilityLabel("Pairing invitation QR code")
+                                .resizable().frame(width: 192, height: 192)
+                                .frame(maxWidth: .infinity).accessibilityLabel("Pairing invitation QR code")
                         }
-                        Text(uri).textSelection(.enabled)
+                        Button("Copy Invitation", systemImage: "doc.on.doc") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(uri, forType: .string)
+                        }
                     }
                         if !ceremony.relays.isEmpty || ceremony.ignored > 0 {
                             DisclosureGroup("Pairing Details") {
@@ -224,11 +228,15 @@ struct MemorySyncView: View {
                         if let code = ceremony.code {
                             Text(code).font(.largeTitle.monospacedDigit()).textSelection(.enabled)
                                 .accessibilityLabel("Comparison code \(code)")
-                            if compareAccepted {
-                                SecureField("4. Passphrase", text: $passphrase)
-                                Button("Confirm Key Copy") { confirm(true) }.disabled(passphrase.isEmpty)
-                            } else { Button("Codes Match") { compareAccepted = true } }
-                            Button("Codes Do Not Match", role: .destructive) { confirm(false) }
+                            if compareAccepted { SecureField("Passphrase", text: $passphrase) }
+                            HStack {
+                                Button("Codes Do Not Match", role: .destructive) { confirm(false) }
+                                Spacer()
+                                if compareAccepted {
+                                    Button("Confirm Key Copy") { confirm(true) }.buttonStyle(.borderedProminent)
+                                        .disabled(passphrase.isEmpty)
+                                } else { Button("Codes Match") { compareAccepted = true }.buttonStyle(.borderedProminent) }
+                            }
                         }
                     }
                 }

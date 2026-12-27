@@ -35,7 +35,7 @@ internal sealed partial class MemoryPage
     private MemoryGraph.Edge? evidenceEdge;
     private string? evidenceCursor;
     private long graphRevision;
-    private bool graphPending;
+    private bool graphPending, restoringGraphSelection;
     private ContentDialog? linkConfirmation;
 
     private void AddGraph()
@@ -78,22 +78,32 @@ internal sealed partial class MemoryPage
         inspector.Children.Add(graphSelection); inspector.Children.Add(graphEvidence);
         AutomationProperties.SetName(graphNodes, "Graph nodes");
         AutomationProperties.SetName(graphRelations, "Graph relations");
-        graphNodes.SelectionChanged += (_, _) =>
+        graphNodes.SelectionChanged += (_, e) =>
         {
-            if (graphNodes.SelectedItem is ListViewItem { Tag: MemoryGraph.Node node }) SelectGraphNode(node);
+            if (restoringGraphSelection || graphNodes.SelectedItem is not ListViewItem { Tag: MemoryGraph.Node node }) return;
+            if (busy) { RestoreGraphSelection(graphNodes, e); return; }
+            SelectGraphNode(node);
         };
-        graphRelations.SelectionChanged += async (_, _) =>
+        graphRelations.SelectionChanged += async (_, e) =>
         {
-            if (graphRelations.SelectedItem is not ListViewItem { Tag: MemoryGraph.Edge edge }) return;
+            if (restoringGraphSelection || graphRelations.SelectedItem is not ListViewItem { Tag: MemoryGraph.Edge edge }) return;
+            if (busy) { RestoreGraphSelection(graphRelations, e); return; }
             graphNodes.SelectedItem = null;
             graphSelection.Children.Clear();
             await Run(token => InspectEdge(edge, token));
         };
-        inspector.Children.Add(Text("Nodes")); inspector.Children.Add(graphNodes);
-        inspector.Children.Add(Text("Relations")); inspector.Children.Add(graphRelations);
+        inspector.Children.Add(Heading("Nodes")); inspector.Children.Add(graphNodes);
+        inspector.Children.Add(Heading("Relations")); inspector.Children.Add(graphRelations);
         inspector.Children.Add(graphRows);
         views.Items.Add(new PivotItem { Header = "Graph", Content = TwoPane(canvas, Scroll(inspector), 2) });
         ClearGraph();
+    }
+
+    private void RestoreGraphSelection(ListView view, SelectionChangedEventArgs e)
+    {
+        restoringGraphSelection = true;
+        view.SelectedItem = e.RemovedItems.FirstOrDefault();
+        restoringGraphSelection = false;
     }
 
     private Task QueryGraph(MemoryGraph.Ref? root)
@@ -236,7 +246,12 @@ internal sealed partial class MemoryPage
             AutomationProperties.SetName(marker, $"Select node {node.Name}");
             marker.Click += (_, _) => graphNodes.SelectedItem = row;
             diagram.Children.Add(marker); graphMarkers.Add(node.Key, marker);
-            if (selected?.Key == node.Key) graphNodes.SelectedItem = row;
+            if (selected?.Key == node.Key)
+            {
+                restoringGraphSelection = true;
+                graphNodes.SelectedItem = row;
+                restoringGraphSelection = false;
+            }
         }
         ShowGraphSelection(selected?.Key);
         SizeGraph(graphViewport.ActualWidth, graphViewport.ActualHeight);
@@ -252,8 +267,10 @@ internal sealed partial class MemoryPage
         var src = new ComboBox { Header = "Source record", ItemsSource = records, DisplayMemberPath = "Name" };
         var dst = new ComboBox { Header = "Target record", ItemsSource = records, DisplayMemberPath = "Name" };
         var kind = new ComboBox { Header = "New link type", ItemsSource = MemoryGraph.WritableTypes, SelectedIndex = 0 };
-        graphRows.Children.Add(src); graphRows.Children.Add(dst); graphRows.Children.Add(kind);
-        graphRows.Children.Add(Action("Add link", () => Run(token =>
+        var fields = new StackPanel { Spacing = 12 };
+        fields.Children.Add(src); fields.Children.Add(dst); fields.Children.Add(kind);
+        graphRows.Children.Add(new Expander { Header = "Add a link", Content = fields });
+        fields.Children.Add(Action("Add link", () => Run(token =>
         {
             if (src.SelectedItem is not MemoryGraph.Node a || dst.SelectedItem is not MemoryGraph.Node b || a.Key == b.Key ||
                 kind.SelectedItem is not string type)

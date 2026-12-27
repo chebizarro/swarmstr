@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Markup;
 using static Metiq.App.Gateway.DesktopContract.Method;
 
 namespace Metiq.App;
@@ -29,7 +30,9 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     private readonly ComboBox sessions = new() { Header = "Session", DisplayMemberPath = "Label" };
     private readonly Button next = new() { Content = "Next page", Visibility = Visibility.Collapsed };
     private Dictionary<string, object> selectors = [];
-    private string? cursor, expected;
+    private string? cursor, expected, selectedRecordId;
+    private bool updatingSelection;
+    private readonly ListView versions = new() { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true, MaxHeight = 260 };
     private MemoryBrowser.ForgetTarget? opened;
     private ContentDialog? confirmation;
     private CancellationTokenSource? viewing;
@@ -59,9 +62,24 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     private static ScrollViewer Scroll(UIElement body) => new()
         { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
+    private static TextBlock Heading(string text, string style = "SubtitleTextBlockStyle")
+    {
+        var header = Text(text);
+        header.Style = (Style)Application.Current.Resources[style];
+        AutomationProperties.SetHeadingLevel(header, AutomationHeadingLevel.Level2);
+        return header;
+    }
+
+    private static AppBarButton Command(string label, Symbol icon, Func<Task> action)
+    {
+        var button = new AppBarButton { Label = label, Icon = new SymbolIcon(icon) };
+        button.Click += async (_, _) => await action();
+        return button;
+    }
+
     private static Grid TwoPane(FrameworkElement first, FrameworkElement second, double firstWeight)
     {
-        var grid = new Grid { ColumnSpacing = 16, RowSpacing = 12 };
+        var grid = new Grid { Padding = new Thickness(24, 12, 24, 12), ColumnSpacing = 24, RowSpacing = 12 };
         grid.Children.Add(first);
         grid.Children.Add(second);
         void Layout(bool stacked)
@@ -98,6 +116,33 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     {
         AutomationProperties.SetName(loading, "Loading memory");
         AutomationProperties.SetName(results, "Memory records");
+        AutomationProperties.SetName(versions, "Version history");
+        results.ItemTemplate = (DataTemplate)XamlReader.Load("""
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <StackPanel Spacing="4" Padding="12,8">
+                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap"
+                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"/>
+                    <TextBlock Text="{Binding Metadata}" Style="{ThemeResource CaptionTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding Summary}" MaxLines="2" TextWrapping="Wrap"
+                        Foreground="{ThemeResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+            </DataTemplate>
+            """);
+        versions.ItemTemplate = (DataTemplate)XamlReader.Load("""
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <StackPanel Padding="12,6" Spacing="2">
+                    <TextBlock Text="{Binding Name}" Foreground="{ThemeResource TextFillColorPrimaryBrush}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding Id}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
+            </DataTemplate>
+            """);
+        versions.ItemClick += async (_, e) =>
+        {
+            if (e.ClickedItem is MemoryBrowser.Record version && lineage is { } root)
+                await OpenVersion(root, version);
+        };
         AutomationProperties.SetLiveSetting(notice, AutomationLiveSetting.Polite);
         var message = Message(notice, InfoBarSeverity.Informational);
         notice.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => message.IsOpen = notice.Text.Length > 0);
@@ -152,7 +197,9 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         master.Children.Add(recordTools); Grid.SetRow(results, 1); master.Children.Add(results);
         results.SelectionChanged += async (_, _) =>
         {
-            if (results.SelectedItem is ListViewItem { Tag: MemoryBrowser.Record row } &&
+            if (updatingSelection) return;
+            if (busy) { SelectRecord(selectedRecordId); return; }
+            if (results.SelectedItem is MemoryBrowser.Record row &&
                 Allows(Method_memory_get) && Allows(Method_memory_graph_get)) await Open(row);
         };
         recordDetails.Children.Add(noDetail);
@@ -166,7 +213,11 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         recordDetails.Children.Add(moreVersions);
         if (Allows(Method_memory_put))
         {
-            recordTools.Children.Insert(0, Action("Add memory", () => { ClearDetail(); Edit(null, ""); return Task.CompletedTask; }));
+            recordTools.Children.Insert(0, Action("Add memory", () =>
+            {
+                if (!busy) { SelectRecord(null); ClearDetail(); Edit(null, ""); }
+                return Task.CompletedTask;
+            }));
             editor.Children.Add(subject); editor.Children.Add(draft);
             editor.Children.Add(Action("Save memory", Save));
             editor.Children.Add(Action("Cancel editing", () => { CloseEditor(); return Task.CompletedTask; }));
@@ -245,14 +296,14 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     {
         if (busy || !current() || viewing is null || viewing.IsCancellationRequested) return;
         var token = viewing.Token;
-        busy = true; notice.Text = ""; views.IsEnabled = false;
+        busy = true; notice.Text = "";
         loading.Visibility = Visibility.Visible;
         try { await action(token); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (GatewayException e) { if (current() && !token.IsCancellationRequested) notice.Text = Management.ErrorText(e); }
         finally
         {
-            busy = false; views.IsEnabled = true;
+            busy = false;
             loading.Visibility = Visibility.Collapsed;
             RefreshRecent();
             RefreshGraph();
@@ -297,15 +348,26 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     private void ClearText() { opened = null; detail.Children.Clear(); CloseEditor(); noDetail.Visibility = Visibility.Visible; }
     private void ClearDetail()
     {
-        ClearText(); history.Children.Clear(); seenVersions.Clear(); lineage = historyCursor = null;
+        ClearText(); history.Children.Clear(); versions.Items.Clear(); seenVersions.Clear(); lineage = historyCursor = null;
         moreVersions.Visibility = Visibility.Collapsed;
     }
     private void ClearList()
     {
-        results.Items.Clear(); noRecords.Visibility = Visibility.Visible; seen.Clear(); cursor = null; truncated = false; truncation.Text = "";
+        updatingSelection = true;
+        results.Items.Clear();
+        updatingSelection = false;
+        noRecords.Visibility = Visibility.Visible; seen.Clear(); cursor = null; truncated = false; truncation.Text = "";
         next.Visibility = Visibility.Collapsed;
     }
-    private void ClearResults() { ClearDetail(); ClearList(); selectors = []; }
+    private void ClearResults() { SelectRecord(null); ClearDetail(); ClearList(); selectors = []; }
+
+    private void SelectRecord(string? id)
+    {
+        selectedRecordId = id;
+        updatingSelection = true;
+        results.SelectedItem = results.Items.OfType<MemoryBrowser.Record>().FirstOrDefault(row => row.Id == id);
+        updatingSelection = false;
+    }
 
     private Task Load(bool search, Dictionary<string, object> parameters, string? page = null) => Run(async token =>
     {
@@ -338,16 +400,9 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         foreach (var row in MemoryBrowser.Rows(reply, search ? "results" : "records").Select(r => MemoryBrowser.Record.Parse(r, search))
                      .OfType<MemoryBrowser.Record>().Where(r => seen.Add(r.Id)))
         {
-            var item = new StackPanel { Spacing = 3, Padding = new Thickness(0, 6, 0, 6) };
-            var name = Text(row.Name); name.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-            var summary = Text(row.Summary); summary.MaxLines = 2; summary.TextTrimming = TextTrimming.CharacterEllipsis;
-            item.Children.Add(name);
-            if (row.Metadata.Length != 0) item.Children.Add(Text(row.Metadata));
-            item.Children.Add(summary);
-            var container = new ListViewItem { Content = item, Tag = row };
-            AutomationProperties.SetName(container, string.Join(" · ", new[] { row.Name, row.Metadata, row.Summary }.Where(s => s.Length > 0)));
-            results.Items.Add(container);
+            results.Items.Add(row);
         }
+        SelectRecord(selectedRecordId);
         cursor = search ? null : reply.String("nextCursor");
         next.Visibility = cursor is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
         noRecords.Visibility = results.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -358,6 +413,7 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     private Task Open(MemoryBrowser.Record row) => Run(async token =>
     {
         views.SelectedItem = recordsTab;
+        SelectRecord(row.Id);
         ClearDetail();
         await ReadHistory("record", row.Id, null, token);
         if (lineage is { } id) await OpenHead(id, token);
@@ -368,7 +424,7 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
     {
         if (page is null)
         {
-            history.Children.Clear(); seenVersions.Clear(); historyCursor = null;
+            history.Children.Clear(); versions.Items.Clear(); seenVersions.Clear(); historyCursor = null;
             moreVersions.Visibility = Visibility.Collapsed;
         }
         Dictionary<string, object> request = new() { ["root"] = new { kind, id }, ["history"] = true, ["limit"] = 30 };
@@ -386,26 +442,29 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         {
             if (page is null)
             {
-                history.Children.Add(Text("Version history"));
+                history.Children.Add(Heading("Version history"));
                 history.Children.Add(Action("Open current version", () => Run(ct => OpenHead(root, ct))));
+                history.Children.Add(versions);
             }
             foreach (var version in nodes.Select(node => MemoryBrowser.Record.Parse(node, false))
                          .OfType<MemoryBrowser.Record>().Where(row => seenVersions.Add(row.Id)))
             {
-                history.Children.Add(Action($"{version.Name} ({version.Id})", () => Run(async ct =>
-                {
-                    ClearText();
-                    var head = await Head(root, ct);
-                    var currentVersion = MemoryBrowser.Record.Parse(head, false);
-                    await ReadText(currentVersion is { } currentRow && currentRow.Id == version.Id ? currentRow : version,
-                        currentVersion?.Id != version.Id, head, ct);
-                })));
+                versions.Items.Add(version);
             }
         }
         historyCursor = reply.String("nextCursor");
         moreVersions.Visibility = historyCursor is null ? Visibility.Collapsed : Visibility.Visible;
         if (reply.At("truncated").ValueKind == JsonValueKind.True && page is null) history.Children.Add(Text("Version history is truncated."));
     }
+
+    private Task OpenVersion(string root, MemoryBrowser.Record version) => Run(async ct =>
+    {
+        ClearText();
+        var head = await Head(root, ct);
+        var currentVersion = MemoryBrowser.Record.Parse(head, false);
+        await ReadText(currentVersion is { } currentRow && currentRow.Id == version.Id ? currentRow : version,
+            currentVersion?.Id != version.Id, head, ct);
+    });
 
     private async Task<JsonElement> Head(string lineageId, CancellationToken token)
     {
@@ -428,28 +487,37 @@ internal sealed partial class MemoryPage(IOperatorConnection? connection, Cancel
         var reply = await Call(Method_memory_get, request, token);
         if (reply.String("status") != "ok" || reply.At("reference").String("id") != row.Id || reply.String("text") is not { } text)
         { notice.Text = "Record unavailable. Browse or search again."; return; }
-        detail.Children.Add(Text(historical ? $"Historical version: {row.Name}" : $"Current record: {row.Name}"));
+        detail.Children.Add(Heading(row.Name, "TitleTextBlockStyle"));
+        var metadata = Text(string.Join(" · ", new[] { historical ? "Historical version" : "Current record", row.Metadata }
+            .Where(part => part.Length > 0)));
+        metadata.Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"];
+        detail.Children.Add(metadata);
+        var commands = new CommandBar { DefaultLabelPosition = CommandBarDefaultLabelPosition.Right };
+        AutomationProperties.SetName(commands, "Record actions");
+        detail.Children.Add(commands);
         detail.Children.Add(Text(text));
         var target = new MemoryBrowser.ForgetTarget(row.Id, row.Name, reply.At("reference").String("revision"), reply.String("agentId"));
         opened = target;
         noDetail.Visibility = Visibility.Collapsed;
-        if (Allows(Method_memory_record_forget)) detail.Children.Add(Action("Forget record…", () => ConfirmForget(target)));
+        if (Allows(Method_memory_record_forget))
+            commands.SecondaryCommands.Add(Command("Forget record…", Symbol.Delete, () => busy ? Task.CompletedTask : ConfirmForget(target)));
         if (reply.At("truncated").ValueKind == JsonValueKind.True || reply.At("nextFrom").ValueKind != JsonValueKind.Undefined)
             detail.Children.Add(Text("Text is truncated; editing is unavailable."));
         else if (!historical && Allows(Method_memory_put))
         {
-            detail.Children.Add(Action("Edit text", () => { Edit(row.Id, text); return Task.CompletedTask; }));
+            commands.PrimaryCommands.Add(Command("Edit", Symbol.Edit, () =>
+            { if (!busy) Edit(row.Id, text); return Task.CompletedTask; }));
             var pin = head.At("pinned").ValueKind;
             if (pin is JsonValueKind.True or JsonValueKind.False)
             {
                 bool pinned = pin == JsonValueKind.True;
-                var toggle = new Button { Content = pinned ? "Unpin" : "Pin" };
+                var toggle = new AppBarButton { Label = pinned ? "Unpin" : "Pin", Icon = new SymbolIcon(Symbol.Pin) };
                 toggle.Click += async (_, _) => await Run(async ct =>
                 {
                     await MemoryBrowser.Pin(connection, row.Id, text, !pinned, ct);
-                    pinned = !pinned; toggle.Content = pinned ? "Unpin" : "Pin";
+                    pinned = !pinned; toggle.Label = pinned ? "Unpin" : "Pin";
                 });
-                detail.Children.Add(toggle);
+                commands.PrimaryCommands.Add(toggle);
             }
         }
     }

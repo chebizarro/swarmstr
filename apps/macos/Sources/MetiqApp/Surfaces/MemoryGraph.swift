@@ -68,6 +68,7 @@ struct MemoryGraphData {
 struct MemoryGraphSection: View {
     let context: DaemonContext
     let fence: DaemonContext.Fence
+    var isVisible = true
     let open: (MemoryData.Record) -> Void
     @State private var graph = MemoryGraphData()
     @State private var selectors: [String: JSONValue]?
@@ -88,6 +89,7 @@ struct MemoryGraphSection: View {
 
     @State private var zoom: CGFloat = 1
     @State private var nodeSelection: MemoryGraphData.Ref?
+    @State private var showAddLink = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -101,7 +103,6 @@ struct MemoryGraphSection: View {
                 ForEach(MemoryData.scopes, id: \.self) { Text(verbatim: $0).tag($0) }
             }
             TextField("Graph Tag", text: $tag)
-            Button("Show Graph") { query(nil) }
             if let selectors, let cursor = graph.cursor {
                 Button("More Graph Results") { run { try await read(selectors, cursor: cursor) } }
             }
@@ -119,11 +120,6 @@ struct MemoryGraphSection: View {
             } else {
                 HSplitView {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom = max(0.75, zoom - 0.25) }
-                            Button("Reset Zoom") { zoom = 1 }
-                            Button("Zoom In", systemImage: "plus.magnifyingglass") { zoom = min(2.5, zoom + 0.25) }
-                        }
                         diagram
                         ScrollView(.horizontal) {
                             HStack(spacing: 12) {
@@ -142,6 +138,30 @@ struct MemoryGraphSection: View {
                 }
             }
             if !notice.isEmpty { Label(notice, systemImage: "info.circle").padding(8) }
+        }
+        .toolbar {
+            if isVisible {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("Show Graph", systemImage: "arrow.clockwise") { query(nil) }
+                        .help("Load the graph using the current filters")
+                    Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom = max(0.75, zoom - 0.25) }
+                        .disabled(graph.nodes.isEmpty || zoom <= 0.75)
+                    Button("Reset Zoom", systemImage: "1.magnifyingglass") { zoom = 1 }
+                        .disabled(graph.nodes.isEmpty || zoom == 1)
+                    Button("Zoom In", systemImage: "plus.magnifyingglass") { zoom = min(2.5, zoom + 0.25) }
+                        .disabled(graph.nodes.isEmpty || zoom >= 2.5)
+                    if context.memoryAllows(.method_memory_link_put) && graph.nodes.filter({ $0.record != nil }).count > 1 {
+                        Button("Add Link…", systemImage: "link.badge.plus") { showAddLink = true }
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showAddLink) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Add Link").font(.title2.bold())
+                Form { addControls }.formStyle(.grouped)
+                HStack { Spacer(); Button("Cancel", role: .cancel) { showAddLink = false } }
+            }.padding(20).frame(width: 450)
         }
         .disabled(task != nil)
         .onChange(of: context.memoryRevision) { _, _ in
@@ -163,14 +183,42 @@ struct MemoryGraphSection: View {
         return StrokeStyle(lineWidth: 2, dash: patterns[MemoryGraphData.types.firstIndex(of: type) ?? 0])
     }
 
+    // Order each component by graph distance, then wrap the layers into the viewport.
+    // The visited set also makes cycles and disconnected nodes deterministic.
+    private func layeredNodes() -> [MemoryGraphData.Ref] {
+        var adjacency: [MemoryGraphData.Ref: [MemoryGraphData.Ref]] = [:]
+        for edge in graph.visibleEdges {
+            adjacency[edge.source, default: []].append(edge.target)
+            adjacency[edge.target, default: []].append(edge.source)
+        }
+        var order: [MemoryGraphData.Ref] = [], seen: Set<MemoryGraphData.Ref> = []
+        for node in graph.nodes where seen.insert(node.id).inserted {
+            let start = order.count
+            order.append(node.id)
+            var index = start
+            while index < order.count {
+                for neighbor in adjacency[order[index], default: []] where seen.insert(neighbor).inserted {
+                    order.append(neighbor)
+                }
+                index += 1
+            }
+        }
+        return order
+    }
+
     private var diagram: some View {
         GeometryReader { viewport in
-            let columns = max(1, Int(viewport.size.width / 174))
+            let order = layeredNodes()
+            let columns = max(1, min(Int(max(viewport.size.width, 174) / 174), Int(ceil(sqrt(Double(order.count))))))
+            let rows = max(1, (order.count + columns - 1) / columns)
             let width = max(viewport.size.width, 174) * zoom
-            let height = max(viewport.size.height, CGFloat((graph.nodes.count + columns - 1) / columns) * 90) * zoom
-            let points = Dictionary(uniqueKeysWithValues: graph.nodes.enumerated().map {
-                ($0.element.id, CGPoint(x: width * (CGFloat($0.offset % columns) + 0.5) / CGFloat(columns),
-                                        y: (CGFloat($0.offset / columns) * 90 + 45) * zoom))
+            let height = max(viewport.size.height, CGFloat(rows) * 95) * zoom
+            let points = Dictionary(uniqueKeysWithValues: order.enumerated().map { index, id in
+                let row = index / columns, col = index % columns
+                let rowCount = min(columns, order.count - row * columns)
+                let offset: CGFloat = rowCount > 1 ? (col.isMultiple(of: 2) ? -0.13 : 0.13) : 0
+                return (id, CGPoint(x: width * (CGFloat(col) + 0.5) / CGFloat(rowCount),
+                                    y: height * (CGFloat(row) + 0.5 + offset) / CGFloat(rows)))
             })
             ScrollView([.horizontal, .vertical]) {
                 ZStack(alignment: .topLeading) {
@@ -185,11 +233,17 @@ struct MemoryGraphSection: View {
                         if let point = points[node.id] {
                             Button { nodeSelection = node.id; clearEvidence() } label: {
                                 Text(verbatim: node.name).lineLimit(2).font(.system(size: 12 * zoom))
-                                    .frame(width: 136 * zoom)
+                                    .padding(.vertical, 9 * zoom)
+                                    .frame(width: 144 * zoom)
+                                    .background(.background, in: RoundedRectangle(cornerRadius: 9))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 9)
+                                            .strokeBorder(nodeSelection == node.id ? Color.accentColor : .secondary,
+                                                          lineWidth: nodeSelection == node.id ? 3 : 1)
+                                    }
                             }
-                            .buttonStyle(.bordered)
-                            .tint(nodeSelection == node.id ? .accentColor : .secondary)
-                            .background(.background)
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(nodeSelection == node.id ? .isSelected : [])
                             .accessibilityLabel("Select node \(node.name)")
                             .position(point)
                         }
@@ -225,7 +279,6 @@ struct MemoryGraphSection: View {
                     }.buttonStyle(.plain)
                 }
             }
-            if context.memoryAllows(.method_memory_link_put) { Section("Add Link") { addControls } }
         }
     }
 
@@ -245,6 +298,7 @@ struct MemoryGraphSection: View {
             }
             Button("Add Link") {
                 if let src, let dst, src != dst {
+                    showAddLink = false
                     run { try await mutate(.method_memory_link_put, ["sourceId": .string(src.id), "targetId": .string(dst.id), "type": .string(kind)]) }
                 }
             }.disabled(src == nil || dst == nil || src == dst ||

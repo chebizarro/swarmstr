@@ -374,13 +374,11 @@ static void display_graph(Page *p, const json_t *reply)
     GtkWidget *heading = label("Nodes");
     gtk_widget_add_css_class(heading, "heading");
     gtk_box_append(GTK_BOX(p->graph_rows), heading);
+    GtkWidget *nodes = boxed_rows(p->graph_rows);
     g_autoptr(GListStore) records = g_list_store_new(GTK_TYPE_STRING_OBJECT);
     json_array_foreach(p->graph_nodes, i, node) {
         const char *name = node_name(node);
-        GtkWidget *choose = button(p->graph_rows, "Select Node", G_CALLBACK(graph_node_clicked), p);
-        gtk_button_set_use_underline(GTK_BUTTON(choose), FALSE);
-        gtk_button_set_label(GTK_BUTTON(choose), name);
-        gtk_label_set_ellipsize(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(choose))), PANGO_ELLIPSIZE_END);
+        GtkWidget *choose = row_button(nodes, name, G_CALLBACK(graph_node_clicked), p);
         g_object_set_data(G_OBJECT(choose), "node-index", GUINT_TO_POINTER(i + 1));
         json_t *record = json_object_get(node, "record");
         if (record) {
@@ -392,16 +390,14 @@ static void display_graph(Page *p, const json_t *reply)
     heading = label("Relations");
     gtk_widget_add_css_class(heading, "heading");
     gtk_box_append(GTK_BOX(p->graph_rows), heading);
+    GtkWidget *relations = boxed_rows(p->graph_rows);
     guint styles = 0;
     json_array_foreach(p->graph_edges, i, edge) {
         guint a = node_index(p, json_object_get(edge, "source")), b = node_index(p, json_object_get(edge, "target"));
         if (!a || !b) continue;
         g_autofree char *title = g_strdup_printf("%s → %s → %s", node_name(json_array_get(p->graph_nodes, a - 1)),
             app_string(edge, "type"), node_name(json_array_get(p->graph_nodes, b - 1)));
-        GtkWidget *w = button(p->graph_rows, "Link", G_CALLBACK(graph_edge_clicked), p);
-        gtk_button_set_use_underline(GTK_BUTTON(w), FALSE);
-        gtk_button_set_label(GTK_BUTTON(w), title);
-        gtk_label_set_ellipsize(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(w))), PANGO_ELLIPSIZE_END);
+        GtkWidget *w = row_button(relations, title, G_CALLBACK(graph_edge_clicked), p);
         g_object_set_data_full(G_OBJECT(w), "graph-edge", json_incref(edge), (GDestroyNotify)json_decref);
         guint style = link_style(app_string(edge, "type"));
         if (!(styles & (1u << style))) {
@@ -421,10 +417,14 @@ static void display_graph(Page *p, const json_t *reply)
             gtk_property_expression_new(GTK_TYPE_STRING_OBJECT, NULL, "string"));
         gtk_drop_down_set_selected(GTK_DROP_DOWN(p->link_target), 1);
         p->link_type = gtk_drop_down_new_from_strings(writable);
-        named(p->graph_rows, p->link_source, "Source _Record");
-        named(p->graph_rows, p->link_target, "_Target Record");
-        named(p->graph_rows, p->link_type, "New Lin_k Type");
-        button(p->graph_rows, "Add _Link", G_CALLBACK(graph_add), p);
+        GtkWidget *add = gtk_expander_new("Add a Link");
+        GtkWidget *fields = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        gtk_box_append(GTK_BOX(p->graph_rows), add);
+        gtk_expander_set_child(GTK_EXPANDER(add), fields);
+        named(fields, p->link_source, "Source _Record");
+        named(fields, p->link_target, "_Target Record");
+        named(fields, p->link_type, "New Lin_k Type");
+        button(fields, "Add _Link", G_CALLBACK(graph_add), p);
     }
     if (p->graph_truncated) gtk_box_append(GTK_BOX(p->graph_rows), label("Graph is truncated. Narrow the filters or focus a record."));
     if (p->graph_cursor) button(p->graph_rows, "More Graph _Results", G_CALLBACK(graph_more), p);
@@ -496,8 +496,18 @@ static void graph_widgets(Page *p)
     p->graph_scope = gtk_drop_down_new_from_strings(scopes);
     named(options, p->graph_scope, "Graph _Scope");
     p->graph_tag = entry(options, "Graph _Tag");
-    GtkWidget *tools = toolbar(canvas);
-    button(tools, "Show _Graph", G_CALLBACK(graph_show), p);
+    GtkWidget *bar = adw_header_bar_new();
+    adw_header_bar_set_show_start_title_buttons(ADW_HEADER_BAR(bar), FALSE);
+    adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(bar), FALSE);
+    adw_header_bar_set_title_widget(ADW_HEADER_BAR(bar), adw_window_title_new("Memory Graph", NULL));
+    GtkWidget *load = gtk_button_new_with_mnemonic("Show _Graph");
+    gtk_widget_set_tooltip_text(load, "Load the graph using the current filters");
+    g_signal_connect(load, "clicked", G_CALLBACK(graph_show), p);
+    adw_header_bar_pack_start(ADW_HEADER_BAR(bar), load);
+    GtkWidget *tools = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(tools, "linked");
+    adw_header_bar_pack_end(ADW_HEADER_BAR(bar), tools);
+    gtk_box_append(GTK_BOX(canvas), bar);
     GtkWidget *out = button(tools, "Zoom _Out", G_CALLBACK(graph_zoom), p);
     g_object_set_data(G_OBJECT(out), "zoom-step", GINT_TO_POINTER(-1));
     button(tools, "_Reset Zoom", G_CALLBACK(graph_zoom), p);

@@ -140,7 +140,7 @@ struct MemoryBrowser: View {
                 .allowsHitTesting(!showingGraph)
                 .disabled(showingGraph)
                 if allows(.method_memory_graph_get) {
-                    MemoryGraphSection(context: context, fence: fence) { row in
+                    MemoryGraphSection(context: context, fence: fence, isVisible: showingGraph) { row in
                         showingGraph = false
                         selection = row.id
                         open(row)
@@ -264,12 +264,13 @@ struct MemoryBrowser: View {
     @ViewBuilder private var detail: some View {
         if let record, let fullText {
             Section(historical ? "Historical Version" : "Current Record") {
-                LabeledContent("Record", value: record.name)
+                Text(verbatim: record.name).font(.title2.bold())
                 Text(verbatim: fullText).textSelection(.enabled)
+                if partial { Label("Text is truncated; editing is unavailable.", systemImage: "exclamationmark.triangle") }
+                HStack {
                 if let opened, allows(.method_memory_record_forget) {
                     Button("Forget Record…", role: .destructive) { forgetTarget = opened }
                 }
-                if partial { Text("Text is truncated; editing is unavailable.") }
                 if !partial, !historical, allows(.method_memory_put) {
                     Button("Edit Text") { draft = fullText; editing = true }
                     if let pinned {
@@ -282,6 +283,7 @@ struct MemoryBrowser: View {
                             }
                         }
                     }
+                }
                 }
             }
         }
