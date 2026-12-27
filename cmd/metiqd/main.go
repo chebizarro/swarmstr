@@ -447,6 +447,12 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) > 1 && os.Args[1] == "role-agent" {
+		if err := roleAgentMain(ctx, os.Args[2:]); err != nil && ctx.Err() == nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if !platformService(ctx, os.Args[1:]) {
 		runMetiqDaemon(ctx, os.Args[1:])
 	}

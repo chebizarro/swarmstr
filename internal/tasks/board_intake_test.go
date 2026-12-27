@@ -236,15 +236,7 @@ func TestBoardIntakeRelayRace(t *testing.T) {
 	if binary == "" {
 		t.Skip("set BOARD_RELAY_BINARY to the board relay binary")
 	}
-	dir, err := os.MkdirTemp(".", ".board-scenario-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	dir, err = filepath.Abs(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	owner := boardTestKey()
@@ -252,12 +244,12 @@ func TestBoardIntakeRelayRace(t *testing.T) {
 	secret := nostr.Generate()
 	grantKey := nostr.GetPublicKey(secret)
 	path := filepath.Join(dir, "relay.key")
-	if err = os.WriteFile(path, []byte(hex.EncodeToString(secret[:])), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(hex.EncodeToString(secret[:])), 0600); err != nil {
 		t.Fatal(err)
 	}
 	// Only the throwaway relay consumes this throwaway key file.
 	metadata := filepath.Join(dir, "metadata.json")
-	if err = os.WriteFile(metadata, []byte(`{"name":"throwaway Metiq board"}`), 0600); err != nil {
+	if err := os.WriteFile(metadata, []byte(`{"name":"throwaway Metiq board"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

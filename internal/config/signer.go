@@ -314,3 +314,39 @@ func agentSignerPermissions() string {
 	}
 	return strings.Join(perms, ",")
 }
+
+// ResolveBunkerFile accepts only a private, regular file containing a bunker
+// invitation. Failed pairing is intentionally not logged with upstream details.
+func ResolveBunkerFile(ctx context.Context, path string) (*internalnip46.Client, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open bunker_file: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return nil, fmt.Errorf("bunker_file must be a regular mode-0600 file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 8193))
+	if err != nil || len(data) > 8192 {
+		return nil, fmt.Errorf("read bunker_file failed")
+	}
+	raw := strings.TrimSpace(string(data))
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "bunker" || u.Host == "" {
+		return nil, fmt.Errorf("bunker_file must contain a bunker invitation")
+	}
+	sk, err := generateEphemeralKey()
+	if err != nil {
+		return nil, err
+	}
+	perms, err := internalnip46.ParsePermissions("sign_event")
+	if err != nil {
+		return nil, err
+	}
+	client, err := internalnip46.ConnectBunker(ctx, sk, raw, internalnip46.NewPoolTransport(nil, sk), perms, internalnip46.ClientMetadata{Name: "Metiq role agent"}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("bunker pairing failed; verify the invitation and Signet authorization")
+	}
+	return client, nil
+}

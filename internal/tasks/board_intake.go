@@ -15,6 +15,7 @@ import (
 
 	"fiatjaf.com/nostr"
 	"git.sharegap.net/cascadia/cascadia-go/board"
+	"metiq/internal/nostr/nostrhex"
 	"metiq/internal/nostr/relaypool"
 	nostruntime "metiq/internal/nostr/runtime"
 )
@@ -563,7 +564,7 @@ func (b *boardIntake) ingest(e nostr.Event, authority, live bool) {
 	} else if grant {
 		ref = board.TagValue(e, "d")
 		_, _, refOK := board.ParseAddress(ref)
-		_, holderErr := nostr.PubKeyFromHex(board.TagValue(e, "p"))
+		_, holderErr := nostrhex.PubKey(board.TagValue(e, "p"))
 		if !refOK || holderErr != nil || e.PubKey != b.GrantAuthor || !board.ValidAddressTags(e) ||
 			board.TagValue(e, "a") != ref || board.Expiration(e) <= 0 {
 			return
