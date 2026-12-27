@@ -1,6 +1,7 @@
 #pragma once
 
 #include <gio/gio.h>
+#include <jansson.h>
 
 typedef struct MetiqDesktopStore MetiqDesktopStore;
 typedef struct {
@@ -26,6 +27,9 @@ int metiq_desktop_store_remove_history(MetiqDesktopStore *, const MetiqCacheBind
 int metiq_desktop_store_snapshot(MetiqDesktopStore *store, const MetiqCacheBinding *binding,
     MetiqSnapshotKind kind, const char *lookup, gboolean incognito, gboolean allowed,
     gint64 now, const char *display_json, char **result);
+/* Edit snapshots use RPC-facing projections; a NULL projection reads them back. */
+int metiq_desktop_store_edit_snapshot(MetiqDesktopStore *, const MetiqCacheBinding *,
+    MetiqSnapshotKind, gint64 now, const json_t *projection, json_t **result);
 typedef struct {
     char *id, *session, *body, *state;
 } MetiqOutboxRow;

@@ -1138,6 +1138,81 @@ static json_t *review_hello(const MetiqDesktopFeatureRule *rule, gboolean advert
     return hello;
 }
 
+typedef struct { gboolean clear; guint writes; } RoleEditPeer;
+
+static void role_edit_peer(gpointer data, guint64 generation G_GNUC_UNUSED, const char *method,
+    json_t *args, GCancellable *cancel G_GNUC_UNUSED, AppReply reply, gpointer ticket)
+{
+    RoleEditPeer *peer = data;
+    g_autoptr(json_t) profile = json_pack("{s:s}", "id", "fixture-user");
+    json_t *payload;
+    if (!strcmp(method, "users.list")) {
+        payload = json_pack("{s:[O]}", "profiles", profile);
+    } else {
+        if (!strcmp(method, "users.setRole")) {
+            g_assert_cmpuint(json_object_size(args), ==, 2);
+            g_assert_cmpstr(app_string(args, "profileId"), ==, "fixture-user");
+            if (peer->clear) g_assert_true(json_is_null(json_object_get(args, "role")));
+            else g_assert_cmpstr(app_string(args, "role"), ==, "fixture-reader");
+            peer->writes++;
+        } else g_assert_cmpstr(method, ==, "users.self");
+        payload = json_pack("{s:O}", "profile", profile);
+    }
+    g_autoptr(json_t) response = json_pack("{s:b,s:o}", "ok", TRUE, "payload", payload);
+    reply(response, NULL, ticket);
+}
+
+static void role_editor_save_and_clear(void)
+{
+    for (guint clear = 0; clear < 2; clear++) {
+        RoleEditPeer peer = {.clear = clear};
+        AppController *c = app_controller_new_fake(role_edit_peer, &peer, review_changed, NULL);
+        g_autoptr(json_t) hello = review_hello(app_surface_feature(METIQ_DESKTOP_FEATURE_user_roles), TRUE, TRUE);
+        json_t *features = json_object_get(hello, "features");
+        json_array_append_new(json_object_get(features, "methods"), json_string("users.self"));
+        json_array_append_new(json_object_get(features, "methodDescriptors"),
+            json_pack("{s:s,s:s}", "name", "users.self", "scope", "operator.read"));
+        app_controller_fake_ready(c, 1, hello);
+        AdwWindow *window = ADW_WINDOW(adw_window_new());
+        GtkWidget *page = tenancy_page_new(NULL, NULL);
+        adw_window_set_content(window, page);
+        gtk_window_present(GTK_WINDOW(window));
+        tenancy_bind(page, c, 1);
+        GtkWidget *edit = settings_control(page, GTK_TYPE_BUTTON, "_Edit Role…");
+        g_assert_nonnull(edit);
+        g_signal_emit_by_name(edit, "clicked");
+        AdwDialog *dialog = adw_window_get_visible_dialog(window);
+        g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
+        GtkWidget *entry = adw_alert_dialog_get_extra_child(ADW_ALERT_DIALOG(dialog));
+        gtk_editable_set_text(GTK_EDITABLE(entry), "fixture-reader");
+        g_signal_emit_by_name(dialog, "response", clear ? "clear" : "save");
+        g_assert_cmpuint(peer.writes, ==, 1);
+        gtk_window_destroy(GTK_WINDOW(window));
+        app_controller_quit(c);
+        app_controller_free(c);
+    }
+}
+
+static void feature_summary_agrees_with_page_gate(void)
+{
+    const MetiqDesktopFeatureRule *rule = app_surface_feature(METIQ_DESKTOP_FEATURE_typed_settings_edit);
+    const char *expected[] = {"Unavailable on this connection", "Not granted on this connection", "Supported by daemon"};
+    g_assert_cmpstr(feature_summary_status(NULL, rule), ==, expected[0]);
+    for (guint variant = 0; variant < G_N_ELEMENTS(expected); variant++) {
+        ReviewPeer peer = {0};
+        AppController *c = app_controller_new_fake(review_call, &peer, review_changed, NULL);
+        g_autoptr(json_t) hello = review_hello(rule, variant != 0, variant == 2);
+        json_t *events = json_array();
+        for (guint i = 0; rule->events[i]; i++) json_array_append_new(events, json_string(rule->events[i]));
+        json_object_set_new(json_object_get(hello, "features"), "events", events);
+        app_controller_fake_ready(c, 1, hello);
+        g_assert_cmpstr(feature_summary_status(c, rule), ==, expected[variant]);
+        g_assert_cmpuint(peer.calls, ==, 0);
+        app_controller_quit(c);
+        app_controller_free(c);
+    }
+}
+
 static void review_gates(void)
 {
     const char *features[] = {METIQ_DESKTOP_FEATURE_worktree_list, METIQ_DESKTOP_FEATURE_worktree_review,
@@ -1842,6 +1917,8 @@ int main(int argc, char **argv)
     g_test_add_func("/workspace/ReconnectResumesAfterNetworkEvent", reconnect_resumes_after_network_event);
     g_test_add_func("/workspace/RoutesAndFocus", workspace_routes_and_focus);
     g_test_add_func("/settings/ConfigEventDuringEditWidgets", settings_event_during_edit);
+    g_test_add_func("/workspace/FeatureSummaryAgreesWithPageGate", feature_summary_agrees_with_page_gate);
+    g_test_add_func("/workspace/RoleEditorSaveAndClear", role_editor_save_and_clear);
     g_test_add_func("/workspace/TerminalReplayGapIsMarked", terminal_replay_gap_is_marked);
     g_test_add_func("/workspace/TerminalFloodDoesNotDropChat", TerminalFloodDoesNotDropChat);
     g_test_add_func("/workspace/ReviewPaneHasNoWriteAction", ReviewPaneHasNoWriteAction);

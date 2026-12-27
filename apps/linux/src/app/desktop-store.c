@@ -348,6 +348,32 @@ int metiq_desktop_store_snapshot(MetiqDesktopStore *s, const MetiqCacheBinding *
 }
 
 
+int metiq_desktop_store_edit_snapshot(MetiqDesktopStore *s, const MetiqCacheBinding *binding,
+    MetiqSnapshotKind kind, gint64 now, const json_t *projection, json_t **result)
+{
+    if (result) *result = NULL;
+    if (kind < METIQ_CACHE_TASKS || kind > METIQ_CACHE_AGENTS || (!projection && !result))
+        return SQLITE_MISMATCH;
+    const char *source = "desktop-edit";
+    if (projection) {
+        json_t *value = kind == METIQ_CACHE_TASKS ? json_object_get(projection, "tasks") : (json_t *)projection;
+        if (kind == METIQ_CACHE_TASKS ? json_object_size(projection) != 1 || !json_is_array(value) : !json_is_object(value))
+            return SQLITE_MISMATCH;
+        json_auto_t *record = json_pack("{s:s,s:O}", "source", source, "projection", value);
+        g_autofree char *wire = record ? json_dumps(record, JSON_COMPACT) : NULL;
+        return wire ? metiq_desktop_store_snapshot(s, binding, kind, "", FALSE, TRUE, now, wire, NULL) : SQLITE_NOMEM;
+    }
+    g_autofree char *wire = NULL;
+    int rc = metiq_desktop_store_snapshot(s, binding, kind, "", FALSE, TRUE, now, NULL, &wire);
+    if (rc || !wire) return rc;
+    json_auto_t *record = json_loads(wire, JSON_REJECT_DUPLICATES, NULL);
+    json_t *value = json_object_get(record, "projection");
+    if (g_strcmp0(json_string_value(json_object_get(record, "source")), source) ||
+        (kind == METIQ_CACHE_TASKS ? !json_is_array(value) : !json_is_object(value))) return SQLITE_MISMATCH;
+    *result = kind == METIQ_CACHE_TASKS ? json_pack("{s:O}", "tasks", value) : json_incref(value);
+    return *result ? SQLITE_OK : SQLITE_NOMEM;
+}
+
 int metiq_desktop_store_pending_db(MetiqDesktopStore *s, const MetiqCacheBinding *binding, sqlite3 **db)
 {
     *db = NULL;

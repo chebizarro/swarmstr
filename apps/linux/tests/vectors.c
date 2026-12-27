@@ -86,6 +86,26 @@ static void codec(void)
     g_assert_null(metiq_client_new(&(MetiqClientOptions){.endpoint = "ws://192.0.2.1/ws"}, NULL, NULL));
 }
 
+static void task_rename_codec(void)
+{
+    g_autoptr(json_t) params = json_pack("{s:s,s:i,s:{s:s}}", "task_id", "fixture", "expected_revision", 7,
+                                        "changes", "title", "Renamed task");
+    g_autofree gchar *wire = encode_request("task-edit", "tasks.update", params, NULL);
+    g_assert_nonnull(wire);
+    g_autoptr(json_t) request = json_loads(wire, JSON_REJECT_DUPLICATES, NULL);
+    g_assert_true(json_equal(get(request, "params"), params));
+
+    json_object_set_new(params, "expected_revision", json_string("7"));
+    g_assert_null(encode_request("task-edit", "tasks.update", params, NULL));
+    json_object_set_new(params, "expected_revision", json_integer(0));
+    g_assert_null(encode_request("task-edit", "tasks.update", params, NULL));
+    json_object_set_new(params, "expected_revision", json_integer(7));
+    json_object_set_new(params, "changes", json_object());
+    g_assert_null(encode_request("task-edit", "tasks.update", params, NULL));
+    json_object_set_new(params, "changes", json_pack("{s:s}", "revision", "7"));
+    g_assert_null(encode_request("task-edit", "tasks.update", params, NULL));
+}
+
 static void memory_codec(void)
 {
     static const struct { const char *method, *params; gboolean ok; } requests[] = {
@@ -249,6 +269,7 @@ int main(int argc, char **argv)
     g_test_add_func("/v4/vectors/fips", fips);
     g_test_add_func("/v4/codec", codec);
     g_test_add_func("/v4/memory-codec", memory_codec);
+    g_test_add_func("/v4/task-rename-codec", task_rename_codec);
     g_test_add_func("/v4/session-cache-policy-annotation", session_cache_policy_annotation);
     g_test_add_func("/v4/profile-store/persistent", persistent_profiles);
     g_test_add_func("/v4/profile-store/shared-vectors", native_profiles);

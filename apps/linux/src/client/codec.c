@@ -137,6 +137,10 @@ static gboolean match(const json_t *defs, const json_t *s, const json_t *v, guin
                 const char *value = json_string_value(item);
                 if (!value || !g_hash_table_add(seen, (gpointer)value)) return FALSE;
             }
+        } else if (!strcmp(k, "minProperties")) {
+            if (!json_is_integer(rule) || json_integer_value(rule) < 0 ||
+                (json_is_object(v) && json_object_size(v) < (guint64)json_integer_value(rule)))
+                return FALSE;
         } else if (!strcmp(k, "minItems") || !strcmp(k, "maxItems")) {
             size_t n = json_array_size(v), bound = (size_t)json_integer_value(rule);
             if (json_is_array(v) && ((!strcmp(k, "minItems") && n < bound) ||

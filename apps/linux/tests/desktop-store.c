@@ -22,6 +22,43 @@ static char *root_new(void)
     return root;
 }
 
+static void EditSnapshotsReopenOffline(void)
+{
+    static const struct { MetiqSnapshotKind kind; const char *wire; } cases[] = {
+        {METIQ_CACHE_TASKS, "{\"tasks\":[{\"task_id\":\"task\",\"revision\":7}]}"},
+        {METIQ_CACHE_CONFIG, "{\"baseHash\":\"fixture\",\"values\":{\"dm.policy\":\"pairing\"}}"},
+        {METIQ_CACHE_CONFIG_SCHEMA, "{\"schemaVersion\":1,\"fields\":[]}"},
+        {METIQ_CACHE_AGENTS, "{\"main\":true}"},
+    };
+    g_autofree char *root = root_new();
+    MetiqDesktopStore *store = NULL;
+    g_assert_cmpint(metiq_desktop_store_open(&store, root, &binding, &binding, TRUE, collection), ==, SQLITE_OK);
+    json_auto_t *missing = NULL;
+    g_assert_cmpint(metiq_desktop_store_edit_snapshot(store, &binding, METIQ_CACHE_CONFIG, 100, NULL, &missing), ==, SQLITE_OK);
+    g_assert_null(missing);
+    MetiqCacheBinding other = binding;
+    other.device = "different-device";
+    g_assert_cmpint(metiq_desktop_store_edit_snapshot(store, &other, METIQ_CACHE_CONFIG, 100, NULL, &missing), ==, SQLITE_AUTH);
+    g_assert_null(missing);
+    json_auto_t *invalid = json_pack("{s:[],s:b}", "tasks", "unexpected", TRUE);
+    g_assert_cmpint(metiq_desktop_store_edit_snapshot(store, &binding, METIQ_CACHE_TASKS, 100, invalid, NULL), ==, SQLITE_MISMATCH);
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        json_auto_t *projection = json_loads(cases[i].wire, JSON_REJECT_DUPLICATES, NULL);
+        g_assert_nonnull(projection);
+        g_assert_cmpint(metiq_desktop_store_edit_snapshot(store, &binding, cases[i].kind, 100, projection, NULL), ==, SQLITE_OK);
+    }
+    metiq_desktop_store_close(&store);
+    g_assert_cmpint(metiq_desktop_store_open(&store, root, &binding, NULL, TRUE, collection), ==, SQLITE_OK);
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        json_auto_t *expected = json_loads(cases[i].wire, JSON_REJECT_DUPLICATES, NULL);
+        json_auto_t *actual = NULL;
+        g_assert_cmpint(metiq_desktop_store_edit_snapshot(store, &binding, cases[i].kind, 200, NULL, &actual), ==, SQLITE_OK);
+        g_assert_true(json_equal(actual, expected));
+    }
+    g_assert_cmpint(metiq_desktop_store_purge(&store), ==, SQLITE_OK);
+    g_assert_cmpint(g_rmdir(root), ==, 0);
+}
+
 static void CacheRetentionCountsDiskFiles(void)
 {
     g_autofree char *root = root_new();
@@ -671,6 +708,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/desktop-store/SavedProjectionOpensBeforeReads", SavedProjectionOpensBeforeReads);
     g_test_add_func("/desktop-store/CacheRetentionCountsDiskFiles", CacheRetentionCountsDiskFiles);
+    g_test_add_func("/desktop-store/EditSnapshotsReopenOffline", EditSnapshotsReopenOffline);
     g_test_add_func("/desktop-store/CacheLockedAndDiskFullPreserveDraft", CacheLockedAndDiskFullPreserveDraft);
     g_test_add_func("/desktop-store/CacheRejectsIncognitoAndOtherPrincipal", CacheRejectsIncognitoAndOtherPrincipal);
     g_test_add_func("/desktop-store/CacheDatabaseAndWALCanaries", CacheDatabaseAndWALCanaries);

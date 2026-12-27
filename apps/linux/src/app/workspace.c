@@ -140,6 +140,17 @@ static gboolean feature_available(AppController *c, const MetiqDesktopFeatureRul
     return TRUE;
 }
 
+static const char *feature_summary_status(AppController *c, const MetiqDesktopFeatureRule *rule)
+{
+    if (!rule->minimum_daemon_build) return "Not yet available";
+    if (!c || app_controller_state(c) != APP_READY) return "Unavailable on this connection";
+    switch (app_surface_gate(c, rule)) {
+    case SURFACE_OK: return "Supported by daemon";
+    case SURFACE_DENIED: return "Not granted on this connection";
+    default: return "Unavailable on this connection";
+    }
+}
+
 static gboolean allows(WorkspaceWindow *w, const char *feature)
 {
     for (guint i = 0; i < G_N_ELEMENTS(metiq_desktop_features); i++)
@@ -1128,8 +1139,7 @@ static void section_summary(WorkspaceWindow *w)
         g_autofree char *name = g_strdup(rule->id);
         g_strdelimit(name, "-", ' ');
         name[0] = g_ascii_toupper(name[0]);
-        const char *status = !rule->minimum_daemon_build ? "Not yet available" :
-            feature_available(c, rule) ? "Supported by daemon" : "Unavailable on this connection";
+        const char *status = feature_summary_status(c, rule);
         g_string_append_printf(text, "\n\n%s: %s", name, status);
     }
     gtk_label_set_text(summary, text->str);
