@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -226,14 +228,47 @@ func TestMemoryRecentRechecksOutgoingGrant(t *testing.T) {
 	}
 }
 
+func seedRecentSQLiteLineages(t *testing.T, path, owner string, start time.Time) {
+	t.Helper()
+	partition, err := (memory.PartitionBinding{OwnerPubKey: owner, AgentID: "main"}).Key(memory.MemoryRecordScopeAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// Populate real current heads in one transaction. The FTS insert trigger
+	// still runs, but setup doesn't flush FTS or rebuild the legacy index per row.
+	const seq = `WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<?1) `
+	if _, err := tx.ExecContext(t.Context(), seq+`INSERT INTO memory_lineages(id, partition_key, head_record_id, created_at)
+		SELECT printf('lineage-%04d',i), ?2, printf('record-%04d',i), (?3+i)*1000 FROM seq`, memoryRecentEntries, partition, start.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(t.Context(), seq+`INSERT INTO memory_records
+		(id, lineage_id, partition_key, agent_id, type, scope, text, created_at, updated_at, valid_from)
+		SELECT printf('record-%04d',i), printf('lineage-%04d',i), ?2, 'main', 'fact', 'agent', ?4, ?3+i, ?3+i, ?3+i FROM seq`,
+		memoryRecentEntries, partition, start.Unix(), "first line\nsecond line"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMemoryRecentTruncatesVisibleLineages(t *testing.T) {
-	h, b, admin := memoryEditorFixture(t, "sqlite")
+	dir := t.TempDir()
+	h, b, admin := memoryEditorFixtureAt(t, "sqlite", dir)
 	cache := newMemoryRecentCache(time.Now)
 	ctx := gatewayws.ContextWithConnectionID(context.WithValue(t.Context(), memoryRecentCacheKey{}, cache), "large")
 	start := time.Now().Add(-time.Hour).Truncate(time.Second)
-	for i := 0; i <= memoryRecentEntries; i++ {
-		seedEditorRecord(t, b, admin.PubKey, "main", fmt.Sprintf("record-%04d", i), start.Add(time.Duration(i)*time.Second), nil)
-	}
+	seedRecentSQLiteLineages(t, filepath.Join(dir, "backend"), admin.PubKey, start)
 	out, err := memoryEditorCall(ctx, h, admin, methods.MethodMemoryList, `{"agentId":"main","order":"recent","limit":2}`)
 	if err != nil {
 		t.Fatal(err)

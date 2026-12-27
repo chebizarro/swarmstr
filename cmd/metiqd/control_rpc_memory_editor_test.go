@@ -24,7 +24,11 @@ import (
 
 func memoryEditorFixture(t *testing.T, name string) (controlRPCHandler, *memory.HybridIndex, gatewayws.ControlPrincipal) {
 	t.Helper()
-	dir := t.TempDir()
+	return memoryEditorFixtureAt(t, name, t.TempDir())
+}
+
+func memoryEditorFixtureAt(t *testing.T, name, dir string) (controlRPCHandler, *memory.HybridIndex, gatewayws.ControlPrincipal) {
+	t.Helper()
 	idx, err := memory.OpenIndex(filepath.Join(dir, "index.json"))
 	if err != nil {
 		t.Fatal(err)

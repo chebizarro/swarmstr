@@ -197,14 +197,19 @@ func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, co
 	bytesLeft := gatewayws.ResponsePayloadBudget(ctx) - 256 // List metadata and fixed-size sealed cursor.
 	// Check all retained entries, including those outside the requested slice:
 	// loss of visibility invalidates the snapshot rather than changing offsets.
+	lineages := make([]string, len(s.entries))
+	for i, entry := range s.entries {
+		lineages[i] = entry.lineage
+	}
+	rows, err := memory.ReadAdmittedHeads(ctx, store, access, lineages)
+	if err != nil {
+		return out, errMemoryEditorUnavailable
+	}
 	for i, entry := range s.entries {
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
-		row, found, err := memory.ReadAdmittedHead(ctx, store, access, entry.lineage)
-		if err != nil {
-			return out, errMemoryEditorUnavailable
-		}
+		row, found := rows[entry.lineage]
 		if err := checkRecentMemoryEntry(row, found, entry); err != nil {
 			if token != nil && err == errMemoryCursorStale {
 				cache.remove(conn, s)
@@ -229,11 +234,12 @@ func (h controlRPCHandler) listRecentMemory(ctx context.Context, conn string, co
 		bytesLeft -= len(encoded) + 1
 	}
 	// Recheck the outgoing page after checks on the rest of the snapshot.
+	rows, err = memory.ReadAdmittedHeads(ctx, store, access, lineages[offset:offset+len(page.Records)])
+	if err != nil {
+		return out, errMemoryEditorUnavailable
+	}
 	for i, summary := range page.Records {
-		row, found, err := memory.ReadAdmittedHead(ctx, store, access, summary.LineageID)
-		if err != nil {
-			return out, errMemoryEditorUnavailable
-		}
+		row, found := rows[summary.LineageID]
 		if err := checkRecentMemoryEntry(row, found, s.entries[offset+i]); err != nil {
 			if token != nil && err == errMemoryCursorStale {
 				cache.remove(conn, s)
