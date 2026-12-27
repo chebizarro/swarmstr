@@ -117,24 +117,44 @@ struct MemoryBrowser: View {
     private func allows(_ method: Method) -> Bool { context.memoryAllows(method) }
     private var session: MemoryData.Session? { sessions.first { $0.key == selected } }
 
+    @State private var showingGraph = false
+    @State private var selection: String?
+
     var body: some View {
-        Form {
-            if allows(.method_memory_status) {
-                Section("Memory Status") {
-                    Text(verbatim: health)
-                    Button("Refresh Status") { perform { try await status() } }
+        VStack(spacing: 0) {
+            if allows(.method_memory_graph_get) {
+                Picker("Memory View", selection: $showingGraph) {
+                    Text("Records").tag(false)
+                    Text("Graph").tag(true)
+                }.pickerStyle(.segmented).fixedSize().padding(8)
+            }
+            ZStack {
+                NavigationSplitView {
+                    recordList
+                        .navigationSplitViewColumnWidth(min: 230, ideal: 285)
+                } detail: {
+                    recordDetail
+                }
+                .opacity(showingGraph ? 0 : 1)
+                .accessibilityHidden(showingGraph)
+                .allowsHitTesting(!showingGraph)
+                .disabled(showingGraph)
+                if allows(.method_memory_graph_get) {
+                    MemoryGraphSection(context: context, fence: fence) { row in
+                        showingGraph = false
+                        selection = row.id
+                        open(row)
+                    }
+                    .opacity(showingGraph ? 1 : 0)
+                    .accessibilityHidden(!showingGraph)
+                    .allowsHitTesting(showingGraph)
+                    .disabled(!showingGraph)
                 }
             }
-            browser
-            if allows(.method_memory_graph_get) {
-                MemoryGraphSection(context: context, fence: fence, open: open)
-            }
-            if allows(.method_memory_put) { editor }
-            if allows(.method_sessions_list) && (allows(.method_memory_intents_arm) || allows(.method_memory_intents_cancel)) { sessionActions }
-            if !notice.isEmpty { Text(verbatim: notice) }
+            if operation != nil { ProgressView("Loading Memory…").controlSize(.small).padding(8) }
+            if !notice.isEmpty { Text(verbatim: notice).padding(8) }
         }
-        .formStyle(.grouped).disabled(operation != nil)
-        .overlay(alignment: .topTrailing) { if operation != nil { ProgressView().controlSize(.small).padding() } }
+        .disabled(operation != nil)
         .onAppear {
             perform {
                 if allows(.method_memory_list) { try await readRecent([:], cursor: nil) }
@@ -147,7 +167,7 @@ struct MemoryBrowser: View {
         }
         .onDisappear {
             operation?.cancel(); operation = nil; refreshPending = false; recent = true; clearResults()
-            sessions = []; selected = nil; forgetTarget = nil
+            sessions = []; selected = nil; forgetTarget = nil; showingGraph = false
             health = ""; notice = ""; query = ""; tag = ""; trigger = ""; reminder = ""; intentID = ""
         }
         .alert("Forget Memory Record?", isPresented: Binding(get: { forgetTarget != nil },
@@ -159,12 +179,41 @@ struct MemoryBrowser: View {
         }
     }
 
-    @ViewBuilder private var browser: some View {
-        if allows(.method_memory_search) || allows(.method_memory_list) {
-            Section("Find Memories") {
+    private var recordDetail: some View {
+        Form {
+            detail
+            if record == nil && !editing {
+                ContentUnavailableView("No Record Selected", systemImage: "doc.text",
+                                       description: Text("Choose a memory to read its text and version history."))
+            }
+            if allows(.method_memory_put) { editor }
+            if allows(.method_memory_status) {
+                Section("Memory Status") {
+                    Text(verbatim: health)
+                    Button("Refresh Status") { perform { try await status() } }
+                }
+            }
+            if allows(.method_sessions_list) && (allows(.method_memory_intents_arm) || allows(.method_memory_intents_cancel)) { sessionActions }
+        }.formStyle(.grouped)
+    }
+
+    @ViewBuilder private var recordList: some View {
+        if allows(.method_memory_search) {
+            browsePane.searchable(text: $query, placement: .sidebar, prompt: "Search Memory")
+                .onSubmit(of: .search, search)
+        } else { browsePane }
+    }
+
+    private func search() {
+        guard !clean(query).isEmpty else { return }
+        load(search: true, params: ["query": .string(clean(query))])
+    }
+
+    private var browsePane: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
                 if allows(.method_memory_search) {
-                    TextField("Search query", text: $query)
-                    Button("Search") { load(search: true, params: ["query": .string(clean(query))]) }.disabled(clean(query).isEmpty)
+                    Button("Search", action: search).disabled(clean(query).isEmpty)
                 }
                 if allows(.method_memory_list) {
                     Picker("Scope", selection: $scope) {
@@ -185,17 +234,34 @@ struct MemoryBrowser: View {
                     }
                     if let next { Button("Next Page") { load(search: false, params: selectors, cursor: next) } }
                 }
-                if listTruncated { Text("Results are truncated. Narrow the filters.") }
-                ForEach(records) { row in
-                    VStack(alignment: .leading) {
-                        if allows(.method_memory_get) && allows(.method_memory_graph_get) { Button(row.name) { open(row) } }
-                        else { Text(verbatim: row.name) }
-                        Text(verbatim: row.metadata).foregroundStyle(.secondary)
-                        Text(verbatim: row.summary).textSelection(.enabled)
-                    }
+                if listTruncated { Label("Results are truncated. Narrow the filters.", systemImage: "exclamationmark.triangle") }
+            }.padding(10)
+            Divider()
+            List(records, selection: Binding(get: { selection }, set: { id in
+                selection = id
+                guard let row = records.first(where: { $0.id == id }),
+                      allows(.method_memory_get), allows(.method_memory_graph_get) else { return }
+                open(row)
+            })) { row in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: row.name).font(.headline)
+                    Text(verbatim: row.metadata).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: row.summary).lineLimit(2)
+                }
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .combine)
+                .tag(row.id)
+            }
+            .overlay {
+                if records.isEmpty && operation == nil {
+                    ContentUnavailableView("No Memories", systemImage: "tray",
+                                           description: Text("Browse recent records or try a different search."))
                 }
             }
         }
+    }
+
+    @ViewBuilder private var detail: some View {
         if let record, let fullText {
             Section(historical ? "Historical Version" : "Current Record") {
                 LabeledContent("Record", value: record.name)
@@ -297,7 +363,7 @@ struct MemoryBrowser: View {
         editing = false; draft = ""; subject = ""
     }
     private func clearResults() {
-        clearDetail(); records = []; next = nil; selectors = [:]; listTruncated = false
+        clearDetail(); selection = nil; records = []; next = nil; selectors = [:]; listTruncated = false
     }
 
     private func refreshRecent() {

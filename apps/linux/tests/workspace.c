@@ -1323,13 +1323,32 @@ static void MemoryRecentViewRefreshesOnChange(void)
     app_controller_free(c);
 }
 
+static GtkWidget *memory_row(GtkWidget *root, const char *title)
+{
+    if (ADW_IS_ACTION_ROW(root) && !g_strcmp0(adw_preferences_row_get_title(ADW_PREFERENCES_ROW(root)), title))
+        return root;
+    for (GtkWidget *child = gtk_widget_get_first_child(root); child; child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *row = memory_row(child, title);
+        if (row) return row;
+    }
+    return NULL;
+}
+
+static void open_fixture_memory(GtkWidget *page)
+{
+    GtkWidget *row = memory_row(page, "Project Notes");
+    g_assert_nonnull(row);
+    g_assert_true(gtk_list_box_row_get_activatable(GTK_LIST_BOX_ROW(row)));
+    g_signal_emit_by_name(gtk_widget_get_parent(row), "row-activated", row);
+}
+
 static void MemoryPinTogglesInPlace(void)
 {
     MemoryPeer peer = {0};
     g_autoptr(GtkWidget) page = g_object_ref_sink(memory_page());
     AppController *c = memory_controller(&peer, &page);
     memory_page_bind(page, c, TRUE);
-    g_signal_emit_by_name(find_button(page, "_Open Record"), "clicked");
+    open_fixture_memory(page);
     g_signal_emit_by_name(find_button(page, "_Pin"), "clicked");
     g_assert_true(peer.pinned);
     g_signal_emit_by_name(find_button(page, "_Unpin"), "clicked");
@@ -1420,6 +1439,17 @@ static void MemoryLinkEditSupersedesNotRewrites(void)
     graph_finish(c, page);
 }
 
+static GtkExpander *find_browse_filters(GtkWidget *root)
+{
+    if (GTK_IS_EXPANDER(root) && !g_strcmp0(gtk_expander_get_label(GTK_EXPANDER(root)), "Browse Filters"))
+        return GTK_EXPANDER(root);
+    for (GtkWidget *child = gtk_widget_get_first_child(root); child; child = gtk_widget_get_next_sibling(child)) {
+        GtkExpander *result = find_browse_filters(child);
+        if (result) return result;
+    }
+    return NULL;
+}
+
 static void MemoryForgetRequiresConfirmation(void)
 {
     MemoryPeer peer = {0};
@@ -1432,10 +1462,13 @@ static void MemoryForgetRequiresConfirmation(void)
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(window), page);
     gtk_window_present(GTK_WINDOW(window));
     memory_page_bind(page, controller, TRUE);
+    GtkExpander *filters = find_browse_filters(page);
+    g_assert_nonnull(filters);
+    gtk_expander_set_expanded(filters, TRUE);
     GtkWidget *browse = find_button(page, "_Browse");
     g_assert_nonnull(browse);
     g_signal_emit_by_name(browse, "clicked");
-    g_signal_emit_by_name(find_button(page, "_Open Record"), "clicked");
+    open_fixture_memory(page);
     g_signal_emit_by_name(find_button(page, "_Forget Record…"), "clicked");
     AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
     g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
@@ -1458,7 +1491,7 @@ static void MemoryForgetRequiresConfirmation(void)
     memory_page_bind(page, controller, TRUE);
     g_assert_null(find_button(page, "_Forget Record…"));
     g_signal_emit_by_name(browse, "clicked");
-    g_signal_emit_by_name(find_button(page, "_Open Record"), "clicked");
+    open_fixture_memory(page);
     g_signal_emit_by_name(find_button(page, "_Forget Record…"), "clicked");
     dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
     g_assert_true(ADW_IS_ALERT_DIALOG(dialog));

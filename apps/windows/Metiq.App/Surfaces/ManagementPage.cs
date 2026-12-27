@@ -22,6 +22,7 @@ internal sealed class ManagementPage : IDisposable
     private readonly Dictionary<ManagementOperation, Panel> panels = [];
     private readonly Button run = new() { Content = "Run now…", IsEnabled = false };
     private ContentDialog? confirmation;
+    internal FrameworkElement? LibraryContent { get; private set; }
     private MemoryPage? memory;
     private MemorySyncPage? memorySync;
     private readonly Window window;
@@ -93,7 +94,11 @@ internal sealed class ManagementPage : IDisposable
     {
         var showMemory = MemoryBrowser.Controls.Any(method => MemoryBrowser.Allows(connection, method));
         var showSync = context is not null && connection?.Allows("memory.sync.status") == true;
-        if (!showMemory && !showSync) return;
+        if (!showMemory && !showSync)
+        {
+            LibraryContent = new ScrollViewer { Content = Content };
+            return;
+        }
         var artifacts = new StackPanel { Spacing = Content.Spacing };
         foreach (var child in Content.Children.ToArray())
         {
@@ -101,7 +106,7 @@ internal sealed class ManagementPage : IDisposable
             artifacts.Children.Add(child);
         }
         var pivot = new Pivot();
-        pivot.Items.Add(new PivotItem { Header = "Artifacts", Content = artifacts });
+        pivot.Items.Add(new PivotItem { Header = "Artifacts", Content = new ScrollViewer { Content = artifacts } });
         if (showMemory)
         {
             var browser = new MemoryPage(connection, lifetime.Token, () => !disposed && Matches(context, Route));
@@ -119,7 +124,7 @@ internal sealed class ManagementPage : IDisposable
         {
             var sync = new MemorySyncPage(context!, connection!, lifetime.Token, () => !disposed && Matches(context, Route), window);
             memorySync = sync;
-            var tab = new PivotItem { Header = "Memory sync", Content = sync.Content };
+            var tab = new PivotItem { Header = "Memory sync", Content = new ScrollViewer { Content = sync.Content } };
             pivot.Items.Add(tab);
             pivot.SelectionChanged += async (_, _) =>
             {
@@ -127,7 +132,7 @@ internal sealed class ManagementPage : IDisposable
                 else sync.ClearInputs();
             };
         }
-        Content.Children.Add(pivot);
+        LibraryContent = pivot;
     }
 
     private static TextBlock Text(string value) =>

@@ -75,7 +75,8 @@ static void pairing(gconstpointer mode)
     GtkWidget *start = find(f.page, GTK_TYPE_BUTTON, "Show _Key Copy QR Code");
     g_assert_nonnull(start);
     g_assert_true(gtk_widget_get_visible(start));
-    GtkWidget *yes = find(f.page, GTK_TYPE_BUTTON, "Codes _Match");
+    GtkWidget *match = find(f.page, GTK_TYPE_BUTTON, "Codes _Match");
+    GtkWidget *yes = find(f.page, GTK_TYPE_BUTTON, "_Confirm Key Copy");
     GtkWidget *no = find(f.page, GTK_TYPE_BUTTON, "Codes Do _Not Match");
     GtkWidget *pass = find(gtk_widget_get_parent(yes), GTK_TYPE_PASSWORD_ENTRY, NULL);
     g_assert_nonnull(pass);
@@ -87,6 +88,12 @@ static void pairing(gconstpointer mode)
     g_assert_null(find(f.page, GTK_TYPE_LABEL, "999999"));
     g_assert_null(find(f.page, GTK_TYPE_LABEL, "777777"));
     g_assert_cmpuint(f.confirms, ==, 0);
+    g_assert_false(gtk_widget_get_visible(pass));
+    if (!f.mismatch) {
+        g_signal_emit_by_name(match, "clicked");
+        g_assert_true(gtk_widget_get_visible(pass));
+        g_assert_cmpuint(f.confirms, ==, 0);
+    }
     gtk_editable_set_text(GTK_EDITABLE(pass), "fixture-secret");
     g_signal_emit_by_name(f.mismatch ? no : yes, "clicked");
     g_assert_cmpuint(f.confirms, ==, 1);

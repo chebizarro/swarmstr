@@ -212,6 +212,9 @@ internal sealed partial class Shell
     private readonly PendingEditsView pendingEdits = new();
     private readonly TextBlock heading = new() { FontSize = 22 };
     private readonly ContentControl management = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private readonly ContentControl libraryManagement = new()
+        { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, Visibility = Visibility.Collapsed };
+    private readonly RowDefinition workspaceHeader = new() { Height = new GridLength(1, GridUnitType.Star) };
     private ManagementPage? managementPage;
     private TasksPage? tasksPage;
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<DaemonContext, TaskVisualOrder> taskOrders = new();
@@ -472,7 +475,14 @@ internal sealed partial class Shell
         chatTabs.SelectionChanged += (_, _) => LoadSessionChanges();
         foreach (var control in new UIElement[] { toolbar, picker, status, wakeIndicator, pendingEdits.Content, heading, detail, tenancyHost, management, inboxHost, sessions, chatTabs, connections.View, wakePreferences, storageSettings })
             panel.Children.Add(control);
-        navigation.Content = new ScrollViewer { Content = panel };
+        var workspaceBody = new Grid();
+        workspaceBody.RowDefinitions.Add(workspaceHeader);
+        workspaceBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        workspaceBody.Children.Add(new ScrollViewer { Content = panel });
+        Grid.SetRow(libraryManagement, 1);
+        libraryManagement.Margin = new Thickness(20, 0, 20, 16);
+        workspaceBody.Children.Add(libraryManagement);
+        navigation.Content = workspaceBody;
         foreach (var id in WorkspaceState.RouteIds)
         {
             var route = Enum.Parse<Route>(id, ignoreCase: true);
@@ -785,12 +795,17 @@ internal sealed partial class Shell
             {
                 ClearManagement();
                 managementPage = new ManagementPage(context, route, Window);
-                management.Content = managementPage.Content;
+                if (route == Route.Library) libraryManagement.Content = managementPage.LibraryContent ?? managementPage.Content;
+                else management.Content = managementPage.Content;
                 managementPage.Start();
             }
             else managementPage.Update();
         }
         else ClearManagement();
+        var library = route == Route.Library;
+        libraryManagement.Visibility = library ? Visibility.Visible : Visibility.Collapsed;
+        workspaceHeader.Height = library ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
+        ((Grid)navigation.Content).RowDefinitions[1].Height = library ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         var showChat = route == Route.Chat && context is not null && (context.Connection is not null || context.SessionsSaved);
         chatTabs.Visibility = route == Route.Chat ? Visibility.Visible : Visibility.Collapsed;
         BindSessionChanges(route == Route.Chat && context?.Status == "ready" ? context.Connection : null);
@@ -1052,6 +1067,7 @@ internal sealed partial class Shell
         tasksPage?.Dispose();
         tasksPage = null;
         management.Content = null;
+        libraryManagement.Content = null;
     }
 
     public async Task DrainPairingAsync()

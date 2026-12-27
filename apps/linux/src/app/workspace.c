@@ -1227,9 +1227,11 @@ static void make_sections(WorkspaceWindow *w)
             gtk_notebook_append_page(GTK_NOTEBOOK(w->workspace_tabs), w->terminal, gtk_label_new("Terminal"));
             gtk_stack_add_named(pages, w->workspace_tabs, route);
         } else {
-            GtkWidget *scroll = gtk_scrolled_window_new();
-            gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+            gboolean library = !strcmp(route, METIQ_DESKTOP_ROUTE_library);
+            GtkWidget *scroll = library ? gtk_box_new(GTK_ORIENTATION_VERTICAL, 0) : gtk_scrolled_window_new();
+            if (!library) gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
             GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+            gtk_widget_set_vexpand(box, TRUE);
             gtk_widget_set_margin_start(box, 18);
             gtk_widget_set_margin_end(box, 18);
             gtk_widget_set_margin_top(box, 16);
@@ -1269,7 +1271,8 @@ static void make_sections(WorkspaceWindow *w)
                 gtk_widget_set_halign(button, GTK_ALIGN_START);
                 gtk_box_prepend(GTK_BOX(box), button);
             }
-            gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+            if (library) gtk_box_append(GTK_BOX(scroll), box);
+            else gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
             gtk_stack_add_named(pages, scroll, route);
         }
     }
