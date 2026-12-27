@@ -1,8 +1,10 @@
 // Package toolbuiltin fleettasks.go — merge-aware fleet task lifecycle tool.
 //
-// fleet_tasks reads kind-30900 task snapshots and sends mutations to the
-// configured Manifest arbiter. In peer mode it publishes complete snapshots
-// after checking the base revision.
+// fleet_tasks is the single agent surface for NIP-CAS-0006 peer-to-peer task
+// coordination (kind-30900 cascadia.task-state.v2 snapshots), mirroring the
+// openclaw-nostr nostr_fleet_tasks contract: one action-based tool whose
+// mutations are optimistic-concurrency checked against the current effective
+// event ID and always publish complete snapshots.
 //
 // The live *tasks.FleetTaskBridge is injected via FleetTaskBridgeFunc so the
 // tool can be registered before the bridge starts (and degrade gracefully on
@@ -41,26 +43,25 @@ var (
 	fleetTaskIDPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	fleetTaskEventIDHex   = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	fleetTaskActionFields = map[string]struct{ required, optional []string }{
-		"list":             {},
-		"inspect":          {required: []string{"task_id"}},
-		"create":           {required: []string{"task_id", "title"}, optional: []string{"description", "priority", "labels", "note", "queue", "epic"}},
-		"claim":            {required: []string{"task_id", "base_event_id", "assignee"}},
-		"checkpoint":       {required: []string{"task_id", "base_event_id", "note"}, optional: []string{"evidence"}},
-		"block":            {required: []string{"task_id", "base_event_id", "note"}, optional: []string{"evidence"}},
-		"handoff":          {required: []string{"task_id", "base_event_id", "note", "assignee"}, optional: []string{"evidence"}},
-		"attempt_complete": {required: []string{"task_id", "base_event_id", "merge_commit"}},
-		"close":            {required: []string{"task_id", "base_event_id", "note", "evidence"}},
+		"list":       {},
+		"inspect":    {required: []string{"task_id"}},
+		"create":     {required: []string{"task_id", "title"}, optional: []string{"description", "priority", "labels", "note", "queue", "epic"}},
+		"claim":      {required: []string{"task_id", "base_event_id", "assignee"}},
+		"checkpoint": {required: []string{"task_id", "base_event_id", "note"}, optional: []string{"evidence"}},
+		"block":      {required: []string{"task_id", "base_event_id", "note"}, optional: []string{"evidence"}},
+		"handoff":    {required: []string{"task_id", "base_event_id", "note", "assignee"}, optional: []string{"evidence"}},
+		"close":      {required: []string{"task_id", "base_event_id", "note", "evidence"}},
 	}
 )
 
 // FleetTasksDef is the ToolDefinition for fleet_tasks.
 var FleetTasksDef = agent.ToolDefinition{
 	Name: "fleet_tasks",
-	Description: "Coordinate fleet work via the configured Manifest arbiter, or via peer task-state events when no arbiter is configured. " +
+	Description: "Coordinate peer-to-peer fleet work via merge-aware NIP-CAS task-state events (kind 30900, cascadia.task-state.v2). " +
 		"Actions: list (all merged tasks), inspect (one task with claim resolution), create (new open task), claim (take an unclaimed task), " +
-		"checkpoint (progress note), block (mark blocked), handoff (lineage-preserving note; reassignment is forbidden), attempt_complete (arbiter only: record the merge commit and finish the execution attempt), close (finish with evidence; with an arbiter, commit:<full merge SHA> also completes your active attempt if one exists). " +
+		"checkpoint (progress note), block (mark blocked), handoff (lineage-preserving note; reassignment is forbidden), close (finish with evidence). " +
 		"Every mutation except create requires base_event_id — the effective_event_id from a fresh list/inspect. If the task changed concurrently " +
-		"inspect the current state before acting. Without an arbiter, verify claim settlement before doing heavy work. " +
+		"the call fails with a conflict; inspect and retry. After claim, inspect again to verify your claim won settlement before doing heavy work. " +
 		"This is the ONLY surface for fleet task coordination — the local task_add/task_list queue is not visible to fleet peers.",
 	Parameters: agent.ToolParameters{
 		Type: "object",
@@ -68,7 +69,7 @@ var FleetTasksDef = agent.ToolDefinition{
 			"action": {
 				Type:        "string",
 				Description: "Lifecycle action to perform.",
-				Enum:        []string{"list", "inspect", "create", "claim", "checkpoint", "block", "handoff", "attempt_complete", "close"},
+				Enum:        []string{"list", "inspect", "create", "claim", "checkpoint", "block", "handoff", "close"},
 			},
 			"task_id": {
 				Type:        "string",
@@ -76,10 +77,7 @@ var FleetTasksDef = agent.ToolDefinition{
 			},
 			"base_event_id": {
 				Type:        "string",
-				Description: "Current effective event id (64-char hex) from list/inspect. Required for claim, checkpoint, block, handoff, attempt_complete, and close.",
-			},
-			"merge_commit": {
-				Type: "string", Description: "Full merge commit SHA (attempt_complete only).",
+				Description: "Current effective event id (64-char hex) from list/inspect. Required for claim, checkpoint, block, handoff, and close.",
 			},
 			"title": {
 				Type:        "string",
@@ -177,7 +175,6 @@ type fleetTasksRequest struct {
 	assignee    string
 	queue       string
 	epic        string
-	mergeCommit string
 }
 
 func parseFleetTasksArgs(args map[string]any) (fleetTasksRequest, error) {
@@ -185,7 +182,7 @@ func parseFleetTasksArgs(args map[string]any) (fleetTasksRequest, error) {
 	action := strings.ToLower(strings.TrimSpace(agent.ArgString(args, "action")))
 	fields, ok := fleetTaskActionFields[action]
 	if !ok {
-		return req, fmt.Errorf("fleet_tasks: 'action' must be one of list, inspect, create, claim, checkpoint, block, handoff, attempt_complete, close")
+		return req, fmt.Errorf("fleet_tasks: 'action' must be one of list, inspect, create, claim, checkpoint, block, handoff, close")
 	}
 	req.action = action
 
@@ -229,7 +226,6 @@ func parseFleetTasksArgs(args map[string]any) (fleetTasksRequest, error) {
 		{"title", &req.title, fleetTaskMaxTitleLen},
 		{"description", &req.description, fleetTaskMaxDescLen},
 		{"note", &req.note, fleetTaskMaxNoteLen},
-		{"merge_commit", &req.mergeCommit, 64},
 		{"assignee", &req.assignee, fleetTaskMaxAssigneeLen},
 		{"queue", &req.queue, fleetTaskMaxIDLen},
 		{"epic", &req.epic, fleetTaskMaxIDLen},
@@ -347,19 +343,15 @@ func FleetTasksTool(getBridge FleetTaskBridgeFunc) agent.ToolFunc {
 			if err != nil {
 				return "", err
 			}
-			if bridge.UsesArbiter() {
-				raw, _ := json.Marshal(view)
-				return string(raw), nil
-			}
 			raw, _ := json.Marshal(map[string]any{
 				"task_view": view,
 				"note":      "claim published; inspect again after the settlement window to verify winning_claim identifies your claim before doing heavy work",
 			})
 			return string(raw), nil
-		case "checkpoint", "block", "handoff", "attempt_complete", "close":
+		case "checkpoint", "block", "handoff", "close":
 			view, err := bridge.AdvanceFleetTask(ctx, tasks.AdvanceFleetTaskInput{
 				Op: req.action, TaskID: req.taskID, BaseEventID: req.baseEventID,
-				Note: req.note, Evidence: req.evidence, Assignee: req.assignee, MergeCommit: req.mergeCommit,
+				Note: req.note, Evidence: req.evidence, Assignee: req.assignee,
 			})
 			if err != nil {
 				return "", err
