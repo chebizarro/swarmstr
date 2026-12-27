@@ -22,6 +22,8 @@ func runUpdate(args []string) error {
 			return runUpdateStatus(args[1:])
 		case "hold":
 			return runUpdateHold(args[1:])
+		case "rollback":
+			return runInstaller("rollback", args[1:])
 		case "wizard":
 			return runUpdateCall("update.wizard", args[1:])
 		case "progress":

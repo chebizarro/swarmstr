@@ -24,9 +24,14 @@ class SignedReleaseTest(unittest.TestCase):
             for name in matrix(tag):
                 if not (stage / name).exists():
                     (stage / name).write_bytes(b'fixture')
+            with self.assertRaisesRegex(ValueError, 'incomplete asset set: .*msix'):
+                manifest(tag, '1' * 40, stage, complete=True, signed=True)
+            for arch in ('amd64', 'arm64'):
+                (stage / f'Metiq-{tag}-windows-{arch}.msix').write_bytes(b'package fixture')
+                (stage / f'Metiq-windows-{arch}.appinstaller').write_bytes(b'feed fixture')
             result = manifest(tag, '1' * 40, stage, complete=True, signed=True)
             self.assertEqual(set(result), {'schema_version', 'tag', 'commit', 'artifacts'})
-            self.assertEqual(len(result['artifacts']), 16)
+            self.assertEqual(len(result['artifacts']), 20)
 
     def test_signer_has_no_default_and_signs_exact_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:

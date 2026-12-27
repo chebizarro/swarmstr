@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import MetiqKit
 import OSLog
+import Sparkle
 
 @main struct MetiqApp {
     @MainActor static func main() async {
@@ -22,6 +23,7 @@ import OSLog
     let store: AppStore?
     let integration = OSIntegration()
     private var terminating = false
+    private(set) var updater: SPUStandardUpdaterController?
 
     override init() {
         do {
@@ -39,7 +41,12 @@ import OSLog
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        ServiceController.local.prepareBundledHelpers()
+        if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") is String,
+           let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
+           Data(base64Encoded: key)?.count == 32 {
+            updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+        }
+        ServiceController.local.refreshInstalledHelpers()
         integration.talkContext = { [weak self] in self?.store?.selectedContext?.talk }
         integration.start()
         store?.integration = integration
@@ -92,6 +99,12 @@ struct DesktopApp: App {
             else { ContentUnavailableView("Cannot Open Profiles", systemImage: "folder.badge.questionmark") }
         }
         .defaultSize(width: 960, height: 640)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { delegate.updater?.checkForUpdates(nil) }
+                    .disabled(delegate.updater == nil)
+            }
+        }
         Settings {
             if let store = delegate.store { ProfileSettings(store: store, integration: delegate.integration).frame(width: 530) }
         }

@@ -23,6 +23,22 @@ import SwiftUI
     private var work: Task<Void, Never>?
     private var binding: UUID?
 
+    static func discoverHelper(resolve: () async -> URL?, install: (() async -> Bool)?,
+                               installing: () -> Void) async throws -> URL {
+        var cli = await resolve()
+        try Task.checkCancellation()
+        if cli == nil, let install {
+            installing()
+            // Allow the staging transaction to settle before proceeding.
+            _ = await install()
+            try Task.checkCancellation()
+            cli = await resolve()
+        }
+        try Task.checkCancellation()
+        guard let cli else { throw Failure.helper }
+        return cli
+    }
+
     init(app: AppStore, metadata: URL) {
         self.app = app; self.metadata = metadata
     }
@@ -35,14 +51,8 @@ import SwiftUI
         recoveryKey = nil
     }
 
-    private func launch() async throws {
-        let dir = Bundle.main.bundleURL.appending(path: "Contents/Helpers")
-        let cli = dir.appending(path: "metiq")
-        let verified = await Task.detached {
-            HelperTrust.trusted(cli) && HelperTrust.trusted(dir.appending(path: "metiqd"))
-        }.value
-        try Task.checkCancellation()
-        guard verified else { throw Failure.helper }
+    private func launch(_ cli: URL) throws {
+        let dir = cli.deletingLastPathComponent()
         let ins = Pipe(), outs = Pipe(), proc = Process()
         proc.executableURL = cli
         proc.currentDirectoryURL = dir
@@ -106,7 +116,15 @@ import SwiftUI
                         helper = nil
                     }
                     try Task.checkCancellation()
-                    try await launch()
+                    let install: (() async -> Bool)?
+                    if HelperTrust.developmentMode {
+                        install = nil
+                    } else {
+                        install = { await ServiceController.local.prepareBundledHelpers() }
+                    }
+                    let cli = try await Self.discoverHelper(resolve: { await ServiceController.onboardingHelper() },
+                        install: install, installing: { self.phase = "installing" })
+                    try launch(cli)
                     apply(try await request(action))
                 case "pair": try await pair()
                 case "service": try await install()
@@ -234,6 +252,7 @@ struct OnboardingSheet: View {
     private func stepTitle(_ phase: String) -> String {
         switch phase {
         case "discovering": "Checking This Computer"
+        case "installing": "Installing Verified Helpers"
         case "identity": "1 of 6 · Identity"
         case "configuration": "2 of 6 · Configuration"
         case "verifying": edit ? "2 of 6 · Configuration" : "3 of 6 · Provider Check"

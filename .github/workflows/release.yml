@@ -100,7 +100,7 @@ jobs:
       - if: startsWith(matrix.target, 'darwin-')
         run: |
           xcodebuild -version
-          swift test --package-path "$PWD/apps/macos" --scratch-path "$PWD/dist/swift-test" \
+          swift test --build-system native --package-path "$PWD/apps/macos" --scratch-path "$PWD/dist/swift-test" \
             --only-use-versions-from-resolved-file --disable-keychain
       - run: bash scripts/release/assemble.sh "$RELEASE_REF"
       - if: startsWith(matrix.target, 'darwin-')
@@ -252,10 +252,114 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: bash scripts/release/verify-macos.sh "$RELEASE_REF" "${TARGET#*-}" "$PWD/dist/signing"
+      - name: Sign the standalone helper manifest for offline MSIX self-install
+        if: startsWith(matrix.target, 'windows-')
+        env:
+          TARGET: ${{ matrix.target }}
+          METIQ_RELEASE_RSA_PRIVATE_KEY: ${{ secrets.METIQ_RELEASE_RSA_PRIVATE_KEY }}
+        run: |
+          mkdir dist/signing/helper
+          cp "dist/signing/assets/metiq-$RELEASE_REF-$TARGET.zip" dist/signing/helper/
+          python3 scripts/release/metadata.py manifest -- "$RELEASE_REF" dist/signing/helper
+          mv dist/signing/helper/manifest.unsigned.json dist/signing/helper/manifest.json
+          bash scripts/release/sign-manifest.sh dist/signing/helper
+      - if: startsWith(matrix.target, 'windows-')
+        uses: actions/upload-artifact@v4
+        with:
+          name: helper-manifest-${{ matrix.target }}
+          path: dist/signing/helper/manifest.json*
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: finalized-${{ matrix.target }}
           path: dist/signing/assets/*
+          if-no-files-found: error
+
+  windows-desktop-sqlcipher:
+    needs: release-tests
+    if: github.event_name == 'push' && github.ref_protected && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash apps/windows/prepare-sqlcipher.sh "$RUNNER_TEMP/sqlite3.c"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-sqlcipher
+          path: ${{ runner.temp }}/sqlite3.c
+          if-no-files-found: error
+
+  windows-desktop:
+    needs: [release-sign, windows-desktop-sqlcipher]
+    if: github.event_name == 'push' && github.ref_protected && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
+    environment: release-signing
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-11-arm, target: windows-arm64, arch: arm64, platform: ARM64, msys: CLANGARM64, mingw: clang-aarch64 }
+          - { runner: windows-2025, target: windows-amd64, arch: x64, platform: x64, msys: CLANG64, mingw: clang-x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msys }}
+          update: true
+          install: >-
+            mingw-w64-${{ matrix.mingw }}-clang
+            mingw-w64-${{ matrix.mingw }}-openssl
+            mingw-w64-${{ matrix.mingw }}-cmake
+            mingw-w64-${{ matrix.mingw }}-ninja
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-desktop-sqlcipher
+          path: ${{ runner.temp }}/sqlcipher
+      - uses: actions/download-artifact@v4
+        with:
+          name: finalized-${{ matrix.target }}
+          path: dist/windows-cli
+      - uses: actions/download-artifact@v4
+        with:
+          name: helper-manifest-${{ matrix.target }}
+          path: dist/windows-helper
+      - name: Build pinned SQLCipher runtime
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          powershell.exe -NoProfile -File "$(cygpath -w apps/windows/build-sqlcipher.ps1)" \
+            -Amalgamation "$(cygpath -w "$RUNNER_TEMP/sqlcipher/sqlite3.c")" \
+            -MsysPrefix "$(cygpath -w "$MINGW_PREFIX")" -Architecture '${{ matrix.arch }}'
+      - name: Build WakeSpotter with the matching Windows compiler
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          powershell.exe -NoProfile -File "$(cygpath -w apps/windows/Packages/WakeSpotter/build.ps1)" \
+            -Architecture '${{ matrix.platform }}' -MsysPrefix "$(cygpath -w "$MINGW_PREFIX")"
+      - name: Build MSIX around the signed CLI bootstrap
+        run: |
+          & scripts/release/build-msix.ps1 -Tag $env:RELEASE_REF -Architecture '${{ matrix.arch }}' `
+            -CliArchive "dist/windows-cli/metiq-$env:RELEASE_REF-${{ matrix.target }}.zip" `
+            -HelperManifestDir dist/windows-helper -Output dist/windows-desktop
+      - name: Sign and verify MSIX
+        env:
+          METIQ_WINDOWS_SIGN_CREDENTIALS: ${{ secrets.METIQ_WINDOWS_SIGN_CREDENTIALS }}
+        run: |
+          & scripts/release/sign-msix.ps1 -Path "dist/windows-desktop/Metiq-$env:RELEASE_REF-${{ matrix.target }}.msix"
+          python scripts/release/appinstaller.py $env:RELEASE_REF '${{ matrix.target == 'windows-arm64' && 'arm64' || 'amd64' }}' dist/windows-desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finalized-${{ matrix.target }}-desktop
+          path: dist/windows-desktop/*
           if-no-files-found: error
 
   release-rehearsal:
@@ -291,7 +395,7 @@ jobs:
           if-no-files-found: error
 
   release-manifest:
-    needs: [release-tests, release-build, release-build-darwin-amd64, release-build-darwin-arm64, linux-rpm, release-sign]
+    needs: [release-tests, release-build, release-build-darwin-amd64, release-build-darwin-arm64, linux-rpm, release-sign, windows-desktop]
     if: github.event_name == 'push' && github.ref_protected && vars.METIQ_RELEASE_SIGNING_ENABLED == 'true'
     environment: release-signing
     runs-on: ubuntu-24.04

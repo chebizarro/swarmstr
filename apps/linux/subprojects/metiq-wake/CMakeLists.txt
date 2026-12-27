@@ -17,6 +17,10 @@ endif()
 add_library(metiq-wake SHARED spotter.c)
 target_link_libraries(metiq-wake PRIVATE pocketsphinx)
 set_target_properties(metiq-wake PROPERTIES C_VISIBILITY_PRESET hidden)
+if(WIN32)
+    # Match the packaged DLL name for both MSVC and the MinGW/Clang ABI.
+    set_target_properties(metiq-wake PROPERTIES PREFIX "")
+endif()
 install(TARGETS metiq-wake RUNTIME DESTINATION . LIBRARY DESTINATION .)
 install(DIRECTORY "${pocketsphinx_SOURCE_DIR}/model/en-us/en-us/"
         DESTINATION acoustic PATTERN README EXCLUDE)

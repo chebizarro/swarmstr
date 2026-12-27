@@ -43,6 +43,14 @@ for name in metiq metiqd; do
 done
 sign "$app/Contents/Frameworks/libmetiq-wake.dylib"
 sign "$app/Contents/Frameworks/SQLCipher.framework"
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
+for service in "$sparkle/Versions/B/XPCServices/"*.xpc; do
+  [[ -e $service ]] || continue
+  sign "$service" --preserve-metadata=entitlements
+done
+sign "$sparkle/Versions/B/Autoupdate"
+sign "$sparkle/Versions/B/Updater.app"
+sign "$sparkle"
 # Keep Talk and on-device wake-word microphone access under Hardened Runtime.
 plutil -create xml1 "$dir/entitlements.plist"
 /usr/libexec/PlistBuddy -c 'Add :com.apple.security.device.audio-input bool true' "$dir/entitlements.plist"

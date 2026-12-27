@@ -6,7 +6,12 @@ case "$output" in
   /*/Metiq.app) ;;
   *) echo 'Output must be an absolute path ending in /Metiq.app' >&2; exit 2 ;;
 esac
-args=(--package-path "$package" --configuration "${METIQ_SWIFT_CONFIGURATION:-debug}")
+args=(--package-path "$package" --configuration "${METIQ_SWIFT_CONFIGURATION:-debug}" --build-system native)
+if [[ -n ${METIQ_HELPER_DIR:-} ]]; then
+  for helper in metiq metiqd; do
+    [[ -f $METIQ_HELPER_DIR/$helper && -x $METIQ_HELPER_DIR/$helper && ! -L $METIQ_HELPER_DIR/$helper ]] || exit 2
+  done
+fi
 if [[ -n "${METIQ_SWIFT_ARCH:-}" ]]; then
   args+=(--arch "$METIQ_SWIFT_ARCH")
 fi
@@ -30,11 +35,22 @@ mkdir -- "$output"
 mkdir -p -- "$output/Contents/MacOS" "$output/Contents/Resources" "$output/Contents/Frameworks"
 cp -- "$bin/MetiqApp" "$output/Contents/MacOS/MetiqApp"
 ditto "$bin/SQLCipher.framework" "$output/Contents/Frameworks/SQLCipher.framework"
+ditto "$bin/Sparkle.framework" "$output/Contents/Frameworks/Sparkle.framework"
+install_name_tool -change '@rpath/Sparkle.framework/Versions/B/Sparkle' \
+  '@executable_path/../Frameworks/Sparkle.framework/Versions/B/Sparkle' "$output/Contents/MacOS/MetiqApp"
+if [[ -n ${METIQ_HELPER_DIR:-} ]]; then
+  mkdir -- "$output/Contents/Helpers"
+  for helper in metiq metiqd; do
+    install -m755 "$METIQ_HELPER_DIR/$helper" "$output/Contents/Helpers/$helper"
+  done
+fi
 install_name_tool -change '@rpath/SQLCipher.framework/Versions/A/SQLCipher' \
   '@executable_path/../Frameworks/SQLCipher.framework/Versions/A/SQLCipher' "$output/Contents/MacOS/MetiqApp"
 codesign --force --sign - "$output/Contents/MacOS/MetiqApp"
 cp -- "$package/Info.plist" "$output/Contents/Info.plist"
 cp -- "$package/ThirdPartyNotices.txt" "$output/Contents/Resources/ThirdPartyNotices.txt"
+cp -- "${METIQ_SWIFT_SCRATCH_PATH:-$package/.build}/artifacts/sparkle/Sparkle/LICENSE" \
+  "$output/Contents/Resources/Sparkle-LICENSE"
 cp -- "$package/../../internal/releasetrust/release-identity.json" "$output/Contents/Resources/release-identity.json"
 # Stage the native-only fallback and its notices together, outside app source.
 wake_build=$(mktemp -d "$(dirname "$output")/wake-spotter-build.XXXXXX")

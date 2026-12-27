@@ -95,7 +95,19 @@ try {
         $desktopPath = Join-Path $Work $desktopAsset
         Fetch "$BaseUrl/$desktopAsset" $desktopPath
         $manifest.VerifyAsset($Work, $desktopAsset, 'windows', $GoArch, 'desktop')
-        Add-AppxPackage -Path $desktopPath
+        $feedAsset = "Metiq-windows-$GoArch.appinstaller"
+        $manifest.RequireAsset($feedAsset, 'windows', $GoArch, 'desktop')
+        $feedPath = Join-Path $Work $feedAsset
+        Fetch "$BaseUrl/$feedAsset" $feedPath
+        $manifest.VerifyAsset($Work, $feedAsset, 'windows', $GoArch, 'desktop')
+        # Appx is an inbox Windows PowerShell module, not a PowerShell 7 dependency.
+        $env:METIQ_VERIFIED_APPINSTALLER = $feedPath
+        try {
+            & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -Command '$ErrorActionPreference = "Stop"; Add-AppxPackage -AppInstallerFile -Path $env:METIQ_VERIFIED_APPINSTALLER'
+            if ($LASTEXITCODE -ne 0) { throw "App Installer failed ($LASTEXITCODE)" }
+        } finally {
+            Remove-Item Env:METIQ_VERIFIED_APPINSTALLER
+        }
     }
 } finally {
     Remove-Item -LiteralPath $Work -Force -Recurse

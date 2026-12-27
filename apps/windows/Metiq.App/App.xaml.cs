@@ -101,6 +101,10 @@ public partial class DesktopApp : Application
                 shell.Restore();
                 return;
             }
+            _ = Task.Run(async () =>
+            {
+                if (HelperTrust.HasVerifiedPair()) await HelperTrust.InstallPackagedPairAsync();
+            });
             InitializeWakeWord();
             integration = new OSIntegration(queue, WinRT.Interop.WindowNative.GetWindowHandle(shell.Window),
                 shell.Restore, OpenNotification, TrayMenu, quickEntry: GlobalQuickEntry, talkToggle: GlobalTalkToggle,

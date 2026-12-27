@@ -71,6 +71,12 @@ func runInstaller(operation string, args []string) error {
 	if operation == "uninstall" {
 		return opts.Uninstall(ctx)
 	}
+	if operation == "rollback" {
+		if release.Tag != "" || release.BaseURL != "" || source != "" {
+			return errors.New("rollback only accepts the locally retained generation")
+		}
+		return opts.Rollback(ctx)
+	}
 	if operation == "self-install" {
 		err := opts.InstallBundle(ctx, "v"+strings.TrimPrefix(version, "v"))
 		if errors.Is(err, installer.ErrHeld) {
@@ -78,6 +84,27 @@ func runInstaller(operation string, args []string) error {
 			return nil
 		}
 		return err
+	}
+	if operation == "desktop-install-helpers" {
+		// The packaged bootstrap pins its own release. Download verifies the
+		// complete pair before activation and won't downgrade an installed pair.
+		tag := "v" + strings.TrimPrefix(version, "v")
+		switch runtime.GOOS {
+		case "windows":
+			if len(args) != 0 {
+				return errors.New("expected a packaged Windows helper")
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			return opts.InstallPackagedArchive(ctx, filepath.Dir(exe), tag)
+		case "linux":
+			if len(args) == 0 {
+				return opts.Download(ctx, installer.Source{Tag: tag})
+			}
+		}
+		return errors.New("expected a packaged desktop helper and no arguments")
 	}
 	if operation == "install-release" {
 		err = opts.InstallArchive(ctx, source, release.Tag)

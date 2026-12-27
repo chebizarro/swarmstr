@@ -27,6 +27,8 @@
     <ProjectReference Include="../Metiq.Core/Metiq.Core.csproj" />
     <ProjectReference Include="../Packages/WakeSpotter/WakeSpotter.csproj" />
     <Content Include="Assets/*.png" />
+    <Content Include="$(MetiqHelperStage)/*" Condition="'$(MetiqHelperStage)' != ''"
+             Link="helpers/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="$(MetiqNostrcStage)/*.dll" Condition="'$(MetiqNostrcStage)' != ''"
              Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../Packages/WakeSpotter/bin/$(PlatformTarget)/wake-spotter/**/*"

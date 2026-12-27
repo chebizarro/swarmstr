@@ -11,6 +11,16 @@ namespace Metiq.Tests;
 public sealed class ServiceControllerTests
 {
     [Fact]
+    public async Task MissingPairShowsInstallingAndMustVerifyAfterStaging()
+    {
+        List<string> events = [];
+        Assert.False(await HelperTrust.EnsurePairAsync(() => { events.Add("verify"); return false; },
+            () => { events.Add("stage"); return Task.FromResult(true); },
+            () => events.Add("installing"), CancellationToken.None));
+        Assert.Equal(["verify", "installing", "stage", "verify"], events);
+    }
+
+    [Fact]
     public async Task OperationsConfirmWindowsLaunchSeparately()
     {
         if (!OperatingSystem.IsWindows()) return;

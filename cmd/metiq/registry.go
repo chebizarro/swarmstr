@@ -143,9 +143,10 @@ func newCommandRegistry(bootstrapPath string) *commandRegistry {
 	addLazy(cliCommand{Name: "doctor", Summary: "system health diagnostics", Group: "Other"}, runDoctor)
 	addLazy(cliCommand{Name: "qr", Summary: "display agent QR code", Group: "Other"}, runQR)
 	addLazy(cliCommand{Name: "completion", Summary: "generate shell completions", Group: "Other"}, runCompletion)
-	addLazy(cliCommand{Name: "update", Summary: "install verified updates (status is advisory)", Group: "Other"}, runUpdate)
+	addLazy(cliCommand{Name: "update", Summary: "install verified updates or restore the retained pair with update rollback", Group: "Other"}, runUpdate)
 	addLazy(cliCommand{Name: "install-release", Hidden: true}, func(args []string) error { return runInstaller("install-release", args) })
 	addLazy(cliCommand{Name: "self-install", Hidden: true}, func(args []string) error { return runInstaller("self-install", args) })
+	addLazy(cliCommand{Name: "desktop-install-helpers", Hidden: true}, func(args []string) error { return runInstaller("desktop-install-helpers", args) })
 	addLazy(cliCommand{Name: "uninstall", Summary: "remove managed binaries and service (keep user data)", Group: "Other"}, func(args []string) error { return runInstaller("uninstall", args) })
 	addLazy(cliCommand{Name: "security", Summary: "run local security posture checks", Group: "Other", Details: []string{
 		"security audit              run local security audit",

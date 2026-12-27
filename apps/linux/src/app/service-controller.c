@@ -74,19 +74,50 @@ MetiqServiceController *metiq_service_controller_local(void)
     return (MetiqServiceController *)local;
 }
 
-static char *verified_helper(MetiqServiceController *self, gboolean paired)
+static char *verified_helper(MetiqServiceController *self, gboolean paired, char **stable_dir)
 {
     if (!self->helper) return NULL;
-    return metiq_helper_verify(self->helper, self->owner, paired, self->cli_pin, self->daemon_pin, self->identity);
+    char *exe = metiq_helper_verify(self->helper, self->owner, paired, self->cli_pin, self->daemon_pin, self->identity);
+    if (exe) {
+        *stable_dir = g_path_get_dirname(self->helper);
+        return exe;
+    }
+    if (!self->cli_pin || !*self->cli_pin || self != metiq_service_controller_local()) return NULL;
+    g_autofree char *home = account_home();
+    if (!home) return NULL;
+    g_autofree char *launcher = g_build_filename(home, ".local", "bin", "metiq", NULL);
+    exe = metiq_helper_verify(launcher, getuid(), paired, NULL, NULL, self->identity);
+    if (exe) *stable_dir = g_path_get_dirname(launcher);
+    return exe;
 }
 
-GSubprocess *metiq_service_onboarding_launch(const char *metadata)
+gboolean metiq_service_onboarding_install(GCancellable *cancel)
 {
     MetiqServiceController *self = metiq_service_controller_local();
-    g_autofree char *executable = verified_helper(self, TRUE);
+    if (!self->cli_pin || !*self->cli_pin) return FALSE;
+    g_autofree char *exe = metiq_helper_verify("/usr/libexec/metiq-bootstrap/metiq",
+        0, FALSE, self->cli_pin, NULL, self->identity);
     g_autofree char *home = account_home();
+    if (!exe || !home || g_cancellable_is_cancelled(cancel)) return FALSE;
+    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
+        G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
+    gchar *empty[] = {NULL};
+    g_subprocess_launcher_set_environ(launcher, empty);
+    g_subprocess_launcher_setenv(launcher, "HOME", home, TRUE);
+    g_subprocess_launcher_setenv(launcher, "PATH", "/usr/bin:/bin", TRUE);
+    g_autoptr(GSubprocess) child = g_subprocess_launcher_spawn(launcher, NULL, exe, "desktop-install-helpers", NULL);
+    /* A dispatched transaction must settle; cancellation only prevents setup. */
+    return child && g_subprocess_wait_check(child, NULL, NULL) && !g_cancellable_is_cancelled(cancel);
+}
+
+GSubprocess *metiq_service_onboarding_launch(const char *metadata, gboolean *needs_helpers)
+{
+    MetiqServiceController *self = metiq_service_controller_local();
+    g_autofree char *dir = NULL;
+    g_autofree char *executable = verified_helper(self, TRUE, &dir);
+    g_autofree char *home = account_home();
+    if (needs_helpers) *needs_helpers = home && !executable;
     if (!executable || !home) return NULL;
-    g_autofree char *dir = g_path_get_dirname(self->helper);
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDIN_PIPE |
         G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
     gchar *empty[] = {NULL};
@@ -123,9 +154,9 @@ static void cancel_io(GCancellable *source G_GNUC_UNUSED, gpointer data)
 
 static MetiqServiceResult invoke(MetiqServiceController *self, MetiqServiceOperation op, gboolean autostart, GCancellable *cancel)
 {
-    g_autofree char *executable = verified_helper(self, op == METIQ_SERVICE_INSTALL);
+    g_autofree char *dir = NULL;
+    g_autofree char *executable = verified_helper(self, op == METIQ_SERVICE_INSTALL, &dir);
     if (!executable) return (MetiqServiceResult){METIQ_SERVICE_UNTRUSTED, NULL};
-    g_autofree char *dir = g_path_get_dirname(self->helper);
     g_autofree char *daemon = g_build_filename(dir, "metiqd", NULL);
 
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(

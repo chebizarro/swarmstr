@@ -52,6 +52,7 @@ if [[ ${5:-} != --cli-only ]]; then
 
   desktop="$work/metiq-desktop"
   install -Dm755 "$exe" "$desktop/usr/bin/metiq-desktop"
+  install -Dm755 "$out/stage/bin/metiq" "$desktop/usr/libexec/metiq-bootstrap/metiq"
   for file in share/applications/org.metiq.Desktop.desktop share/icons/hicolor/scalable/apps/org.metiq.Desktop.svg; do
     install -Dm644 "$work/installed/usr/$file" "$desktop/usr/$file"
   done
@@ -113,7 +114,7 @@ if [[ $format == rpm ]]; then
       if [[ $pkg == metiq ]]; then
         printf '/usr/bin/metiq\n/usr/bin/metiqd\n'
       else
-        printf '/usr/bin/metiq-desktop\n/usr/share/applications/org.metiq.Desktop.desktop\n/usr/share/icons/hicolor/scalable/apps/org.metiq.Desktop.svg\n/usr/libexec/metiq-wake/\n%%license /usr/share/doc/metiq-desktop/*-LICENSE\n'
+        printf '/usr/bin/metiq-desktop\n/usr/share/applications/org.metiq.Desktop.desktop\n/usr/share/icons/hicolor/scalable/apps/org.metiq.Desktop.svg\n/usr/libexec/metiq-wake/\n/usr/libexec/metiq-bootstrap/metiq\n%%license /usr/share/doc/metiq-desktop/*-LICENSE\n'
       fi
     } > "$spec"
     rpmbuild -bb --define "_topdir $work/rpmbuild" --define "_rpmdir $work/rpmbuild/RPMS" \

@@ -76,10 +76,8 @@ if [[ $os == darwin ]]; then
   mkdir -- "$out/stage/image"
   app="$out/stage/image/Metiq.app"
   METIQ_SWIFT_ARCH=$([[ $arch == amd64 ]] && echo x86_64 || echo arm64) \
-    METIQ_SWIFT_CONFIGURATION=release METIQ_SWIFT_SCRATCH_PATH="$out/swift" \
+    METIQ_SWIFT_CONFIGURATION=release METIQ_SWIFT_SCRATCH_PATH="$out/swift" METIQ_HELPER_DIR="$out/stage/bin" \
     bash "$root/apps/macos/build-app.sh" "$app"
-  mkdir -- "$app/Contents/Helpers"
-  cp -- "$out/stage/bin/metiq" "$out/stage/bin/metiqd" "$app/Contents/Helpers/"
   plutil -replace CFBundleShortVersionString -string "$number" "$app/Contents/Info.plist"
   plutil -replace CFBundleVersion -string "$number" "$app/Contents/Info.plist"
   plutil -insert MetiqReleaseTag -string "$tag" "$app/Contents/Info.plist"

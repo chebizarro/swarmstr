@@ -123,7 +123,8 @@ static void worker(GTask *task, gpointer source, gpointer data, GCancellable *ca
     Wizard *w = g_object_get_data(source, "metiq-onboarding");
     json_t *request = data;
     const char *action = app_string(request, "action");
-    if (!g_strcmp0(action, "discover")) {
+    if (!g_strcmp0(action, "discover") || !g_strcmp0(action, "install-helpers")) {
+        gboolean installing = !strcmp(action, "install-helpers");
         close_pipe(w);
         if (w->helper) g_subprocess_wait(w->helper, cancel, NULL);
         if (g_cancellable_is_cancelled(cancel)) {
@@ -133,8 +134,21 @@ static void worker(GTask *task, gpointer source, gpointer data, GCancellable *ca
         g_clear_object(&w->output);
         g_clear_object(&w->helper);
         g_autofree char *metadata = g_build_filename(g_get_user_config_dir(), "metiq-desktop", NULL);
-        w->helper = metiq_service_onboarding_launch(metadata);
+        if (installing && !metiq_service_onboarding_install(cancel)) {
+            g_task_return_pointer(task, NULL, NULL);
+            return;
+        }
+        gboolean needs_helpers = FALSE;
+        w->helper = metiq_service_onboarding_launch(metadata, &needs_helpers);
+        if (needs_helpers && !installing) {
+            g_task_return_pointer(task, json_pack("{s:s}", "phase", "installing"), (GDestroyNotify)json_decref);
+            return;
+        }
         if (w->helper) w->output = g_data_input_stream_new(g_subprocess_get_stdout_pipe(w->helper));
+        if (installing) {
+            action = "discover";
+            json_object_set_new(request, "action", json_string(action));
+        }
     }
     json_t *reply = (!g_strcmp0(action, "pair") || !g_strcmp0(action, "authenticate")) ?
         paired(w, request, cancel, !g_strcmp0(action, "authenticate")) : exchange(w, request, cancel);
@@ -217,6 +231,10 @@ static void received(GObject *source, GAsyncResult *result, gpointer data G_GNUC
         if (binding && *binding) { g_free(w->binding); w->binding = g_strdup(binding); }
         app_wipe_entry_copy(w->backup); g_free(w->backup);
         w->backup = g_strdup(app_string(reply, "recoveryKey"));
+        if (!strcmp(phase, "installing") && !g_strcmp0(app_string(request, "action"), "discover")) {
+            submit(w, "install-helpers", NULL);
+            return;
+        }
         if (code && *code) w->notice = g_strdup(!strcmp(phase, "pairing") ?
             "Setup is committed. Resolve the gateway startup issue and retry pairing." :
             "This step could not be confirmed. Check inputs or reopen setup to resume.");
@@ -328,8 +346,8 @@ static void autostart_changed(AdwSwitchRow *row, GParamSpec *spec G_GNUC_UNUSED,
 
 static const char *page_title(const char *phase)
 {
-    const char *phases[] = {"discovering", "identity", "configuration", "verifying", "activating", "pairing", "service", "ready"};
-    const char *titles[] = {"Checking This Computer", "1 of 6 · Identity", "2 of 6 · Configuration", "3 of 6 · Provider Check",
+    const char *phases[] = {"discovering", "installing", "identity", "configuration", "verifying", "activating", "pairing", "service", "ready"};
+    const char *titles[] = {"Checking This Computer", "Installing Verified Helpers", "1 of 6 · Identity", "2 of 6 · Configuration", "3 of 6 · Provider Check",
         "4 of 6 · Activation", "5 of 6 · Pairing", "6 of 6 · Service", "Setup Complete"};
     for (guint i = 0; i < G_N_ELEMENTS(phases); i++)
         if (!strcmp(phase, phases[i])) return titles[i];

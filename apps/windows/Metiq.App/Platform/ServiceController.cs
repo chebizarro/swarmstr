@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace Metiq.App;
 
 internal sealed class ServiceController(string helper, Func<string, IDisposable?> verify,
-    Action<ProcessStartInfo>? fixtureLauncher = null)
+    Action<ProcessStartInfo>? fixtureLauncher = null, Func<string?>? activeDirectory = null)
 {
     internal enum Operation { Status, Install, Start, Stop, Restart, Uninstall }
     internal enum Outcome { Observed, Reconciled, LaunchUnconfirmed, NeedsLimitedToken, Unknown, Untrusted, Busy, Cancelled }
@@ -26,8 +26,8 @@ internal sealed class ServiceController(string helper, Func<string, IDisposable?
     }
 
     [SupportedOSPlatform("windows")]
-    internal static ServiceController Local { get; } = new(Path.Combine(HelperTrust.Profile, "AppData", "Local",
-        "Metiq", "Helpers", "metiq.exe"), HelperTrust.OpenVerified);
+    internal static ServiceController Local { get; } = new(Path.Combine(HelperTrust.LauncherDirectory, "metiq.exe"),
+        HelperTrust.OpenVerified, activeDirectory: HelperTrust.ActiveDirectory);
 
     private int busy;
     private bool needsStatus;
@@ -59,7 +59,7 @@ internal sealed class ServiceController(string helper, Func<string, IDisposable?
         finally { Volatile.Write(ref busy, 0); }
     }
 
-    private static ProcessStartInfo StartInfo(string helper, Operation op, bool autostart)
+    private static ProcessStartInfo StartInfo(string helper, string stableDaemon, Operation op, bool autostart)
     {
         var dir = Path.GetDirectoryName(helper)!;
         var info = new ProcessStartInfo(helper)
@@ -74,7 +74,7 @@ internal sealed class ServiceController(string helper, Func<string, IDisposable?
         if (op == Operation.Install)
         {
             info.ArgumentList.Add("--bin");
-            info.ArgumentList.Add(Path.Combine(dir, "metiqd.exe"));
+            info.ArgumentList.Add(stableDaemon);
             if (autostart) info.ArgumentList.Add("--autostart");
         }
         return info;
@@ -82,12 +82,18 @@ internal sealed class ServiceController(string helper, Func<string, IDisposable?
 
     private async Task<Result> InvokeAsync(Operation op, CancellationToken cancellation, bool autostart = false)
     {
-        using var cli = verify(helper);
+        var dir = activeDirectory is null ? Path.GetDirectoryName(helper)! : activeDirectory();
+        if (dir is null) return new(Outcome.Untrusted);
+        var executable = activeDirectory is null ? helper : Path.Combine(dir, "metiq.exe");
+        var stableDaemon = Path.Combine(Path.GetDirectoryName(helper)!, "metiqd.exe");
+        using var cli = verify(executable);
         if (cli is null) return new(Outcome.Untrusted);
-        using var daemon = op == Operation.Install ? verify(Path.Combine(Path.GetDirectoryName(helper)!, "metiqd.exe")) : null;
-        if (op == Operation.Install && daemon is null) return new(Outcome.Untrusted);
+        using var daemon = op == Operation.Install ? verify(Path.Combine(dir, "metiqd.exe")) : null;
+        using var launcher = op == Operation.Install && dir != Path.GetDirectoryName(stableDaemon) ? verify(stableDaemon) : null;
+        if (op == Operation.Install && (daemon is null || (dir != Path.GetDirectoryName(stableDaemon) && launcher is null)))
+            return new(Outcome.Untrusted);
         if (cancellation.IsCancellationRequested) return new(Outcome.Cancelled);
-        var start = StartInfo(helper, op, autostart);
+        var start = StartInfo(executable, stableDaemon, op, autostart);
         fixtureLauncher?.Invoke(start);
         using var child = new Process { StartInfo = start };
         try

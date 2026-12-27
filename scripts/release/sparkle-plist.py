@@ -13,4 +13,5 @@ bundle = plistlib.loads(path.read_bytes())
 release = f'download/{tag}' if '-' in tag else 'latest/download'
 bundle['SUFeedURL'] = f'https://github.com/{identity["repository"]}/releases/{release}/appcast-{arch}.xml'
 bundle['SUPublicEDKey'] = identity['sparkle_public_key']
+bundle['SUVerifyUpdateBeforeExtraction'] = True
 path.write_bytes(plistlib.dumps(bundle))
