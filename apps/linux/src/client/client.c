@@ -581,8 +581,12 @@ static void response(MetiqClient *self, json_t *frame)
             g_task_return_pointer(pending->task, json_incref(frame), (GDestroyNotify)json_decref);
         } else if (!ok) {
             g_clear_object(&self->sub);
-            g_task_return_new_error(pending->task, METIQ_ERROR, METIQ_ERROR_AUTH,
-                                    "gateway rejected subscription");
+            const char *code = str(get(frame, "error"), "code");
+            const char *message = str(get(frame, "error"), "message");
+            gboolean memory_denial = (!g_strcmp0(code, "INVALID_REQUEST") && !g_strcmp0(message, "memory subscription not allowed")) ||
+                (!g_strcmp0(code, "UNAVAILABLE") && !g_strcmp0(message, "memory subscription unavailable"));
+            g_task_return_new_error(pending->task, METIQ_ERROR, memory_denial ? METIQ_ERROR_SCOPE : METIQ_ERROR_AUTH,
+                                    "%s", memory_denial ? "gateway rejected optional memory subscription" : "gateway rejected subscription");
         } else if (!subscription_ack(pending->sub, get(payload, "events"))) {
             fail(self, METIQ_ERROR_PROTOCOL, "subscription acknowledgement mismatch; resync required");
             g_task_return_new_error(pending->task, METIQ_ERROR, METIQ_ERROR_INDETERMINATE,

@@ -56,13 +56,14 @@ static GtkWidget *find(GtkWidget *root, GType type, const char *label)
 }
 static void pairing(gconstpointer mode)
 {
-    Fixture f = {.mismatch = GPOINTER_TO_INT(mode)};
+    guint flags = GPOINTER_TO_UINT(mode);
+    Fixture f = {.mismatch = (flags & 1) != 0};
     f.page = g_object_ref_sink(memory_sync_page());
     f.controller = app_controller_new_fake(peer, &f, changed, &f);
     g_autoptr(json_t) names = json_array(), descriptors = json_array();
     for (guint i = 0; i < G_N_ELEMENTS(metiq_desktop_methods); i++) {
         const char *name = metiq_desktop_methods[i].name;
-        if (g_str_has_prefix(name, "memory.sync.")) {
+        if (g_str_has_prefix(name, "memory.sync.") && !((flags & 2) && !strcmp(name, METHOD(status)))) {
             json_array_append_new(names, json_string(name));
             json_array_append_new(descriptors, json_pack("{s:s,s:s}", "name", name, "scope", metiq_desktop_methods[i].scope));
         }
@@ -112,5 +113,6 @@ int main(int argc, char **argv)
     adw_init();
     g_test_add_data_func("/sync/MemoryPairingShowsCodeBeforeTransfer", GINT_TO_POINTER(0), pairing);
     g_test_add_data_func("/sync/MemoryPairingAbortsOnMismatch", GINT_TO_POINTER(1), pairing);
+    g_test_add_data_func("/sync/MemoryPairingBeforeReplicationStatus", GUINT_TO_POINTER(2), pairing);
     return g_test_run();
 }

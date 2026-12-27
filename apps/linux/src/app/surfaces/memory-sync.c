@@ -36,6 +36,9 @@ static gboolean pairing(Page *p)
 {
     return p->controller && app_controller_memory_sync_pairing_allowed(p->controller);
 }
+/* An unconfigured daemon can advertise pairing before replication status.
+   The daemon still enforces that the source key is local. */
+static gboolean can_offer_key(Page *p) { return pairing(p) && (!allows(p, METHOD(status)) || p->local); }
 static void label(GtkWidget *w, const char *value) { gtk_label_set_text(GTK_LABEL(w), value ? value : ""); }
 static GtkWidget *text(GtkWidget *box, const char *value)
 {
@@ -115,7 +118,7 @@ static void render(Page *p, const char *message)
     gtk_widget_set_visible(p->setup, pairing(p) && !p->active);
     gtk_widget_set_visible(p->method_switcher, pairing(p) && !p->active);
     gtk_widget_set_visible(p->methods, pairing(p) && !p->active);
-    gtk_widget_set_visible(p->copy, p->local);
+    gtk_widget_set_visible(p->copy, can_offer_key(p));
     gtk_widget_set_sensitive(p->signer_group, !p->active && !p->removing);
     gtk_widget_set_sensitive(p->pair_group, !p->active && !p->removing);
     gtk_widget_set_visible(p->remove, allows(p, METHOD(disconnect)));
@@ -338,7 +341,7 @@ static void refresh_clicked(GtkButton *unused G_GNUC_UNUSED, Page *p) { refresh(
 static void start(GtkButton *button, Page *p)
 {
     const char *action = g_object_get_data(G_OBJECT(button), "sync-method");
-    if (!pairing(p) || p->active || p->removing || (!strcmp(action, METHOD(pair_start)) && !p->local)) return;
+    if (!pairing(p) || p->active || p->removing || (!strcmp(action, METHOD(pair_start)) && !can_offer_key(p))) return;
     const char *field = g_object_get_data(G_OBJECT(button), "sync-field");
     GtkWidget *entry = g_object_get_data(G_OBJECT(button), "sync-entry");
     g_autofree char *value = entry ? g_strdup(gtk_editable_get_text(GTK_EDITABLE(entry))) : NULL;
