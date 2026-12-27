@@ -1,0 +1,83 @@
+# Metiq desktop manual QA — 2026-12-27
+
+Initial source: `c24bf21d`; subsequently rebased onto `7fbf2da4` and `7e387f09` on local `feature/desktop-app`. Wayland interactions used the app builds at `c24bf21d` and `7fbf2da4`; the later rebase changed the workflow pin and Windows code, not the GTK workspace sources. See [G6](../clients/desktop-gates/G6.md) for its separate manual matrix. A partial observation is not a checklist pass. Native tests, headless fixture output, hosted CI and interactive desktop evidence are reported separately.
+
+Evidence root on the Mac: `/tmp/swarmstr-beads/qa/run.HMzuKf/`. Logs referenced below are relative to that root. The macOS test host was Darwin arm64, macOS 27.0.1 (26A434), Xcode 27.0 (27A266a). The Linux VM was Ubuntu 24.04 arm64, GNOME 46/Wayland, GTK 4.14.5 and libadwaita 1.5.0; no theme override and no high-contrast qualification. The GTK GUI used isolated HOME/XDG, a private session/accessibility bus and namespaced GNOME Keyring instance, with a source-built daemon, fixture relay and fixture streaming provider on loopback. No real profiles, daemons, signers or vaults were used.
+
+## macOS — `swarmstr-4b9z`
+
+`mac-access.log`: System Events timed out (`-1712`, exit 1); a direct `AXIsProcessTrusted()` probe returned `false`. A disposable GUI login with Accessibility authorization was not available. The developer bundle was not launched as the operator to work around these constraints; signed Data Protection Keychain custody, real signer devices and VoiceOver are independently unqualified. A separate in-memory-vault smoke paired, reconnected by device token and streamed provisional/final chat against a dedicated daemon (`mac-smoke.log`, `mac-smoke-rebased.log`, `mac-smoke-final.log`; exit 0 each). It did not open an AppKit window or the login Keychain.
+
+| Checklist | Result | Gap |
+|---|---|---|
+| 1. Trust | BLOCKED | No GUI/Launch Services setup, cancel, invalid endpoint, Diagnostics, profile inspection or restart. |
+| 2. Fail closed | BLOCKED | No GUI bootstrap, setup code, token revocation or error-state check. |
+| 3. Isolation | BLOCKED | No paired profile/session switching exercise. |
+| 4. Conversation | BLOCKED | Headless stream passed; native shortcuts, interim/tool/final UI, empty delta, abort and disconnect were not exercised. |
+| 5. Approvals and questions | BLOCKED | No pending/stale/expired/secret-answer GUI exercise. |
+| 6. Background and Quit | BLOCKED | No window/menu lifecycle or pending-run Quit exercise. |
+| 7. Accessibility and appearance | BLOCKED | No VoiceOver, Full Keyboard Access, light/dark, focus, Settings shortcut or menu-bar reopen. |
+| 8. Device custody and trust | BLOCKED | No entitled signed app/access group or second architecture. |
+| 9. Rotate, delete and re-pair | BLOCKED | No production vault lifecycle or revocation receipt. |
+| 10. Real signer interoperability | BLOCKED | No disposable external signer/QR device or GUI challenge. |
+| 11. Signer reconnect and removal | BLOCKED | No real signer restart, rotation, removal or signer-side revocation. |
+
+Scope-text drift, from source only: the default build still does not open relay-chat profiles, but `METIQ_EXPERIMENTAL_RELAY_CHAT=1` builds a separate experimental window (`build-app.sh` and `MetiqApp.swift`). The blanket statement about missing notification actions is stale: `OSIntegration.swift` registers a native `open-route` category action. This is not delivery or interaction evidence.
+
+## Linux GUI — `swarmstr-guvx`
+
+| Scenario | Result | Evidence / remaining gap |
+|---|---|---|
+| First run | PARTIAL | `linux-ui-onboarding.log`: AT-SPI selected the first Add Daemon menu item, clicked **Connect to a Daemon**, exposed the daemon address and bootstrap fields, and clicked **Cancel**. Returned to the unpaired workspace with no profile JSON (exit 0). Did not independently count vault items or gateway requests. |
+| Local trust | PASS | `linux-ui-pair.log`: entered the exact private bootstrap file and loopback address, clicked **Trust and Pair**, observed **Connected** and a saved profile. `linux-ui-reconnect.log`: relaunched against the same daemon with the bootstrap path moved away and observed **Connected** (both driver exits 0). The pre-rebase daemon was retained for the credential restart across the rebuild. |
+| Invalid local trust | PARTIAL | `linux-ui-symlink.log`: a symlink to the valid bootstrap was rejected with **Could Not Pair Daemon** / **Cannot read a shared token from the selected private bootstrap file**; profile count remained one (exit 0). Other invalid inputs not exercised. |
+| Vault and permission | NOT RUN | No lock, unlock denial, revoked device or restricted ACL exercise. |
+| Profiles | NOT RUN | No two-daemon/late-reply exercise. |
+| Chat | BLOCKED | In `linux-ui-chat.log` and `linux-ui-chat-admitted.log`, the app exposed **Message**, accepted fixture text and invoked Send, but displayed **The daemon did not grant access** (driver exit 2 both times). Adding a method-scoped ACL entry for the displayed fingerprint and signaling the isolated daemon did not clear it. The specific rejection was not isolated to reload, admission or scope; no active-stream claim or product defect assigned. |
+| Reconnect | NOT RUN | Credential restart is not a socket drop during a turn. |
+| Pending decisions | NOT RUN | No second-client, expiry or restart exercise. |
+| Status | PARTIAL | Connected Overview exposed daemon-reported support for approvals/questions and explicit unavailable states. Did not drop the daemon and check the Status projection for stale fields. |
+| Background | NOT RUN | Private bus did not qualify the login portal or window-hide delivery. |
+| Quit | NOT RUN | No Ctrl+Q during a daemon-owned run. Fixture termination is cleanup, not this test. |
+| Version skew | NOT RUN | No separate older daemon. |
+| Local signer | NOT RUN | No disposable Grotto session. |
+| Remote signer | NOT RUN | No interactive bunker/QR fixture exercise. |
+| Switching and cancellation | NOT RUN | No pending signer request across switch or Quit. |
+| Device Nostr key | NOT RUN | No Nostr key reuse/rotation/locked-vault receipt. |
+| Gateway device | PARTIAL | `linux-ui-device.log` exposed the selected device’s public fingerprint (exit 0). No independent daemon-side fingerprint comparison, rotation, deletion or revocation. |
+| Identity HIG | NOT RUN | No narrow/Orca/high-contrast pass of signer/device dialogs. |
+
+The old bead text describing no node runtime is not a current native surface inventory. Capture, signer and relay-chat code presence is not a claim of interactive support. The pinned relay-chat build option supplies signer/relay adapter code and does not by itself enable a GTK relay-chat workspace.
+
+### GNOME HIG
+
+Reviewed the local GNOME HIG skill references and compared the live AT-SPI tree with `apps/linux/data/window.ui` and `apps/linux/src/app/workspace.c`. Orca was installed on the VM, but spoken announcements were not observed from the isolated session.
+
+| Check | Result | Observation |
+|---|---|---|
+| [Sidebar](https://developer.gnome.org/hig/patterns/nav/sidebars.html) and [adaptive layout](https://developer.gnome.org/hig/guidelines/adaptive.html) | PARTIAL | Named **Workspace Sections** and named rows exposed. No 1024×600 or 360×294 measurements or long-string overflow checks. |
+| [Header bars](https://developer.gnome.org/hig/patterns/containers/header-bars.html) | PARTIAL | **Daemon Profiles** and **Main Menu** exposed named toggles; both have source tooltips. Drag area and narrow grouping unverified. |
+| [Keyboard](https://developer.gnome.org/hig/guidelines/keyboard.html) | NOT RUN | AT-SPI activation does not certify physical keyboard traversal, accelerators or no implicit confirmation on Return. |
+| [Accessibility](https://developer.gnome.org/hig/guidelines/accessibility.html#accessible-names) | FAIL (menu names only) | On GTK 4.14.5, the opened Daemon Profiles popover exposed five actionable `menu item` nodes with empty names (`linux-ui-actions.log`); selecting by position opened onboarding. The app supplies nonempty `GMenu` labels in `profile_menu()`; the exact cause of the missing names was not isolated. No claim about Orca, 200% text, contrast, or color-only state. |
+| [Writing style](https://developer.gnome.org/hig/guidelines/writing-style.html) | PARTIAL | **Trust This Daemon?**, **Cancel** and **Trust and Pair** were exposed; the explanatory sentence distinguishes a private bootstrap file from an authorized operator's setup code. No full server-markup/adversarial-text pass. |
+| [Dialogs](https://developer.gnome.org/hig/patterns/feedback/dialogs.html) | PARTIAL | Trust/cancel were explicit and separate; Cancel left no profile. Narrow fit, focus order and approval confirmation not verified. |
+
+No screenshot was accepted: the GTK capture driver observed that its window was not active and did not capture another window; macOS did not have a qualified app window. No synthetic screenshots were substituted.
+
+## Checks and findings
+
+| Check | Result |
+|---|---|
+| `go build ./...`; `go test -race ./cmd/metiqd` | 0; 0 before and after rebases (`go.log`, `go-rebased.log`, `go-final.log`). The final uncached `-count=1` race run also exited 0 (`go-final-uncached.log`). |
+| `bash apps/macos/build-app.sh` | 0 before and after rebases (`mac-build.log`, `mac-rebased.log`, `mac-final.log`), including native wake-spotter CTest. |
+| Swift native suite | 0 under an isolated home with trusted ancestry: 105 Swift Testing cases and 13 XCTest cases (`mac-test-clean-private-home.log`, `mac-rebased.log`, `mac-final.log`). Earlier environment attempts exited 1: helper tests correctly rejected executables below the world-writable temporary directory, and reusing one Swift scratch via both `/tmp` and `/private/tmp` hit duplicate compiler-module identities. No trust checks changed. |
+| Ubuntu VM Meson setup and compile | 0 (`linux-vm-build.log`); post-rebase compile 0 (`linux-vm-rebased-build.log`). |
+| VM Meson test, private D-Bus/Xvfb | 2: 10 passed, WebKit sandbox rejected loopback setup (`bwrap: RTM_NEWADDR: Operation not permitted`), and SQLCipher failed in fixture cleanup after 17 passing assertions (`linux-vm-test.log`). No VM policy change or system package install. |
+| VM focused SQLCipher desktop store with fixture fix | 0 (`linux-vm-store-fixed.log`). The private runtime directory had a GVfs mount racing the shell EXIT trap. `GIO_USE_VFS=local` in the local-file-only signer/store harness prevents that mount; no product behavior or assertions were changed. |
+| Local Noble arm64 container | 0 before and after the last rebase (`linux-container-complete.log`, `linux-container-final.log`): disposable Ubuntu 24.04.5 derivative `swarmstr-terminal-ci:terminal-verify.GrXtKO`, `--privileged`, source mounted read-only and copied, workflow apt list, DSP build, exact pinned nostrc fetch/build, full Meson build, 18/18 suites in both runs, live isolated daemon/GTK smoke. The final run used nostrc `00f57699da3ae067924b71dc1e54d30b29580eba`. The WebKit sandbox remained enabled; the workflow's user-namespace/AppArmor step was retained. First vanilla Ubuntu run omitted the single-line pinned fetch while extracting the workflow and exited 1 before nostrc configure (`linux-container.log`); that was a QA script error, not a product failure. |
+| Hosted GTK | At the last snapshot for [`7e387f09`](https://github.com/chebizarro/swarmstr/actions/runs/52102195575), x86_64 passed and arm64 was in progress. [Native GTK desktop, `7fbf2da4`](https://github.com/chebizarro/swarmstr/actions/runs/52101226963): x86_64 passed; arm64 failed in `relay chat wire and Go interoperability`, 17/18 suites. `TestRemoteChatNativeLoopback` expected a normal WebSocket close, got `use of closed network connection`, and the HTTP fixture reported after subtest exit (`hosted-linux-arm-failure.log`). The failure did not reproduce in the local Noble arm64 run. [Previous run, `c24bf21d`](https://github.com/chebizarro/swarmstr/actions/runs/52100213177): both jobs passed. |
+| Hosted macOS | `macos-native` is a job in Client conformance. The [job at `7e387f09`](https://github.com/chebizarro/swarmstr/actions/runs/52102195578/job/161105518022) was queued; [the earlier job at `c24bf21d`](https://github.com/chebizarro/swarmstr/actions/runs/52100213247/job/161099142497) passed. |
+
+Both fixture daemon supervisors shut down cleanly (exit 0). The disposable containers used `--rm`; the Mac build/home/fixture directories and the VM scratch (including the failed test's stale GVfs directory) were removed. No system service was installed and text receipts were retained.
+
+Neither workflow exposes `workflow_dispatch`; no runs were triggered. Beads were read via `.beads/issues.jsonl` after `bd show --json` returned missing Dolt database (exit 1). No Beads writes, push, merge or Windows VM work.
