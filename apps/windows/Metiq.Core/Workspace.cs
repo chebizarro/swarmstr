@@ -396,6 +396,7 @@ public sealed partial class DaemonContext
     public long TasksRevision { get; private set; }
     private readonly Dictionary<string, string> statusRuns = new(StringComparer.Ordinal);
     public bool HasActiveRuns => statusRuns.Count > 0;
+    public bool IsSessionResponding(string session) => Status == "ready" && statusRuns.ContainsValue(session);
     public event Action<string>? SessionCompleted;
     public bool AllowsDesktopRead(string feature)
     {

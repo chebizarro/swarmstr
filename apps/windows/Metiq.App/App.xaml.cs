@@ -279,11 +279,11 @@ internal sealed partial class Shell
     private long? timelinePresentation;
     private bool followLatest = true;
 
-    private sealed record TimelineRow(string? EntryID, string Text);
     private readonly ConnectionsSurface connections;
     private readonly StackPanel outbox = new() { Spacing = 8 };
     private ContentDialog? outboxDialog;
-    private readonly TextBox draft = new() { Header = "Message", AcceptsReturn = true, MaxHeight = 144 };
+    private readonly TextBox draft = new() { Header = "Message", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+        MinHeight = 72, MaxHeight = 144 };
     private readonly Button send = new() { Content = "Send" };
     private readonly Pivot chatTabs = new() { Visibility = Visibility.Collapsed };
     private readonly PivotItem conversationTab = new() { Header = "Conversation" };
@@ -295,7 +295,7 @@ internal sealed partial class Shell
     private readonly AppBarButton attach = new() { Label = "Attach and send…", Visibility = Visibility.Collapsed };
     private readonly AppBarButton steer = new() { Label = "Steer run", Visibility = Visibility.Collapsed };
     private readonly CommandBar composeCommands = new() { Visibility = Visibility.Collapsed };
-    private readonly StackPanel composer = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly Grid composer = new() { ColumnSpacing = 12, RowSpacing = 4, Visibility = Visibility.Collapsed };
     private readonly ToggleSwitch offline = new() { Header = "Allow Offline Storage" };
     private readonly StackPanel storageSettings = new() { Spacing = ShellStyle.SectionSpacing };
     private bool sending;
@@ -367,11 +367,7 @@ internal sealed partial class Shell
                 <ItemsStackPanel ItemsUpdatingScrollMode="KeepItemsInView"/>
             </ItemsPanelTemplate>
             """);
-        transcript.ItemTemplate = (DataTemplate)XamlReader.Load("""
-            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-                <TextBlock Text="{Binding Text}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-            </DataTemplate>
-            """);
+        WireTranscript();
         transcript.ItemsSource = timelineRows;
         WireVoice();
         transcript.Loaded += (_, _) =>
@@ -386,14 +382,7 @@ internal sealed partial class Shell
         };
         latest.Click += (_, _) => { followLatest = true; JumpToLatest(); };
         AutomationProperties.SetLiveSetting(connectionGlyph, AutomationLiveSetting.Polite);
-        composer.Children.Add(draft);
-        ShellStyle.Primary(send);
-        composeCommands.SecondaryCommands.Add(steer);
-        composeCommands.SecondaryCommands.Add(attach);
-        composeCommands.SecondaryCommands.Add(chatControls);
-        AutomationProperties.SetName(composeCommands, "Message actions");
-        composer.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12,
-            Children = { send, composeCommands } });
+        WireComposer();
         chatControls.Click += async (_, _) =>
         {
             if (sending || stopping || !workspace.CanEditChatControls) return;
@@ -490,25 +479,6 @@ internal sealed partial class Shell
             attach.IsEnabled = steer.IsEnabled = !sending && !string.IsNullOrWhiteSpace(draft.Text);
             send.IsEnabled = !sending && workspace.CanSend && !string.IsNullOrWhiteSpace(draft.Text);
         };
-        send.Click += async (_, _) =>
-        {
-            if (sending || stopping || !workspace.CanSend) return;
-            sending = true;
-            Render();
-            var value = draft.Text;
-            var owner = workspace.Context;
-            var destination = workspace.Destination;
-            try
-            {
-                if (await workspace.SendAsync(value, lifetime.Token) && value == workspace.Draft) workspace.Draft = "";
-            }
-            catch (Exception e) when (e is GatewayException or IOException or UnauthorizedAccessException or
-                InvalidOperationException or OperationCanceledException or Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException)
-            {
-                if (workspace.Context == owner && workspace.Destination == destination) presentationError = "Send could not be confirmed. The draft was kept.";
-            }
-            finally { sending = false; Render(); }
-        };
         var panel = new StackPanel { Padding = new Thickness(ShellStyle.PagePadding, 0, ShellStyle.PagePadding, ShellStyle.PagePadding), Spacing = ShellStyle.SectionSpacing };
         wakeSection = ShellStyle.Section("Wake word", wakePreferences, "Microphone and listening preferences");
         storageSection = ShellStyle.Section("Offline storage", storageSettings, "Encrypted snapshots and pending edits");
@@ -525,7 +495,10 @@ internal sealed partial class Shell
         conversationLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         conversationLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         conversationLayout.Children.Add(new ScrollViewer { Content = conversation });
-        Grid.SetRow(composer, 1);
+        conversationLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(responseInProgress, 1);
+        conversationLayout.Children.Add(responseInProgress);
+        Grid.SetRow(composer, 2);
         conversationLayout.Children.Add(composer);
         conversationTab.Content = conversationLayout;
         changesTab.Content = new ScrollViewer { Content = changesPanel };
@@ -957,6 +930,9 @@ internal sealed partial class Shell
         timelineEmpty.Visibility = sessionSelected && rowsForTimeline.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         transcript.Visibility = sessionSelected && rowsForTimeline.Length != 0 ? Visibility.Visible : Visibility.Collapsed;
         var chatSession = showChat ? workspace.Destination.Resource : null;
+        var responding = chatSession is not null && context!.IsSessionResponding(chatSession);
+        responseSpinner.IsActive = responding;
+        responseInProgress.Visibility = responding ? Visibility.Visible : Visibility.Collapsed;
         var reasoning = chatSession is not null ? context!.ReasoningFor(chatSession) : null;
         if (reasoning?.Run != reasoningRun || toolPresentation != workspace.PresentationRevision) reasoningCard.IsExpanded = false;
         reasoningRun = reasoning?.Run;
@@ -1050,14 +1026,27 @@ internal sealed partial class Shell
         }
     }
 
-    private static TimelineRow? TimelineEntry(JsonElement row)
+    private async Task SendDraftAsync()
     {
-        var role = row.Text("role");
-        var value = role == "tool" && row.TryObjectProperty("meta", out var meta) ? meta.Text("tool_call_id") :
-            role == "tool" ? null : row.Text("text");
-        if (value is not { Length: > 0 } text) return null;
-        var title = role switch { "assistant" => "Assistant", "user" => "You", "tool" => "Tool result", _ => "Message" };
-        return new(row.Text("entry_id"), $"{title}\n{text}");
+        var value = draft.Text;
+        if (sending || stopping || !workspace.CanSend || string.IsNullOrWhiteSpace(value)) return;
+        var owner = workspace.Context;
+        var destination = workspace.Destination;
+        var revision = workspace.PresentationRevision;
+        sending = true;
+        Render();
+        try
+        {
+            if (await workspace.SendAsync(value, lifetime.Token) && revision == workspace.PresentationRevision && value == workspace.Draft)
+                workspace.Draft = "";
+        }
+        catch (Exception e) when (e is GatewayException or IOException or UnauthorizedAccessException or
+            InvalidOperationException or OperationCanceledException or Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException)
+        {
+            if (workspace.Context == owner && workspace.Destination == destination && revision == workspace.PresentationRevision)
+                presentationError = "Send could not be confirmed. The draft was kept.";
+        }
+        finally { sending = false; Render(); }
     }
 
     private static ScrollViewer? FindScrollViewer(DependencyObject element)

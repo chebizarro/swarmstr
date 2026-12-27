@@ -258,10 +258,10 @@ public sealed class LifecycleTests
     [Fact]
     public async Task PaletteDestinationsNeverWrite()
     {
-        using var deadline = Deadline();
-        var fake = new FakeConnection { SessionAgent = "alpha",
+        var releaseClose = Barrier();
+        var fake = new FakeConnection { SessionAgent = "alpha", Release = releaseClose,
             History = _ => Task.FromResult(JsonSerializer.SerializeToElement(new
-                { kind = "full", sessionKey = "bound", messages = Array.Empty<object>() }))
+                { kind = "full", sessionKey = "bound", deltaCursor = "palette-fixture", messages = Array.Empty<object>() }))
         };
         var desktop = new DesktopRegistry(p => new DaemonContext(p, (_, _) => Task.FromResult<IOperatorConnection>(fake)));
         try
@@ -274,10 +274,65 @@ public sealed class LifecycleTests
                 workspace.Navigate(context, destination);
                 Assert.Equal(destination, workspace.Destination);
             }
-            await workspace.LoadHistoryAsync(deadline.Token);
+            await workspace.LoadHistoryAsync(CancellationToken.None);
+            Assert.Equal("palette-fixture", workspace.History.GetProperty("deltaCursor").GetString());
             Assert.Equal(0, fake.EntryWrites);
         }
-        finally { await desktop.QuitAsync().WaitAsync(deadline.Token); }
+        finally
+        {
+            // A startup/read deadline is not a shutdown acknowledgement. In a cold
+            // suite, synchronous schema initialization can spend that whole budget.
+            var quit = desktop.QuitAsync();
+            try
+            {
+                await Task.WhenAny(fake.Closing.Task, quit);
+                Assert.True(fake.Closing.Task.IsCompletedSuccessfully);
+                Assert.False(quit.IsCompleted);
+            }
+            finally
+            {
+                releaseClose.TrySetResult();
+                await quit;
+            }
+        }
+        Assert.True(fake.Closed.Task.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task RespondingIndicatorTracksOnlyTheMatchingSessionUntilTerminal()
+    {
+        var fake = new FakeConnection
+        {
+            ManagementGrant = new("v0.1.0-alpha.11", "operator", ["operator.read"], ["chat.history"])
+        };
+        var context = new DaemonContext(Profile(), (_, _) => Task.FromResult<IOperatorConnection>(fake));
+        var started = Barrier();
+        var otherStarted = Barrier();
+        var finished = Barrier();
+        context.Changed += () =>
+        {
+            if (context.IsSessionResponding("bound")) started.TrySetResult();
+            else if (started.Task.IsCompleted && context.Status == "ready") finished.TrySetResult();
+            if (context.IsSessionResponding("other")) otherStarted.TrySetResult();
+        };
+        context.Start();
+        try
+        {
+            object Edge(string session, string state) => new { sessionKey = session, runId = "run", state };
+            fake.Push("chat", JsonSerializer.SerializeToElement(Edge("bound", "delta")));
+            await started.Task;
+            Assert.False(context.IsSessionResponding("other"));
+            fake.Push("chat", JsonSerializer.SerializeToElement(Edge("other", "final")));
+            fake.Push("chat", JsonSerializer.SerializeToElement(new { sessionKey = "other", runId = "other-run", state = "delta" }));
+            await otherStarted.Task;
+            Assert.True(context.IsSessionResponding("bound"));
+            Assert.False(finished.Task.IsCompleted);
+            fake.Push("chat", JsonSerializer.SerializeToElement(Edge("bound", "final")));
+            await finished.Task;
+            Assert.False(context.IsSessionResponding("bound"));
+            Assert.True(context.IsSessionResponding("other"));
+        }
+        finally { await context.StopAsync(); }
     }
 
     private sealed class FakeConnection : IOperatorConnection
@@ -334,7 +389,7 @@ public sealed class LifecycleTests
             object[] sessions = SessionAgent is null ? [] : [new { key = "bound", agentId = SessionAgent }];
             return Task.FromResult(JsonSerializer.SerializeToElement(new { sessions }));
         }
-        public void Push(string name) => events.Writer.TryWrite(new(name, default));
+        public void Push(string name, JsonElement payload = default) => events.Writer.TryWrite(new(name, payload));
         public void Lose() { completion.TrySetResult("transport"); events.Writer.TryComplete(); }
         public async ValueTask DisposeAsync()
         {
