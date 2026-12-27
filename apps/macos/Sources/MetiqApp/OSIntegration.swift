@@ -280,7 +280,11 @@ enum DesktopIcon: String {
 
     func enableNotifications() async {
         guard Self.allows(.feature_notification_routing), let center else { return }
-        notificationPermission = (try? await center.requestAuthorization(options: [.alert, .sound])) == true
+        notificationPermission = await withCheckedContinuation { continuation in
+            center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+                continuation.resume(returning: granted && error == nil)
+            }
+        }
         settingsMessage = notificationPermission ? nil : "Notifications were not enabled. Check System Settings."
     }
 
