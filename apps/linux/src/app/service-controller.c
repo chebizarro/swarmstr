@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "service-controller.h"
+#include "helper-trust.h"
+#include "helper-release-config.h"
 #include <jansson.h>
 #include <pwd.h>
 #include <sys/stat.h>
@@ -8,6 +10,7 @@
 struct _MetiqServiceController {
     GObject parent_instance;
     char *helper;
+    char *cli_pin, *daemon_pin, *identity;
     uid_t owner;
     gint busy;
     gboolean needs_status;
@@ -20,7 +23,11 @@ static const char *const states[] = {"not-installed", "stopped", "starting", "ru
 
 static void metiq_service_controller_finalize(GObject *object)
 {
-    g_free(METIQ_SERVICE_CONTROLLER(object)->helper);
+    MetiqServiceController *self = METIQ_SERVICE_CONTROLLER(object);
+    g_free(self->helper);
+    g_free(self->cli_pin);
+    g_free(self->daemon_pin);
+    g_free(self->identity);
     G_OBJECT_CLASS(metiq_service_controller_parent_class)->finalize(object);
 }
 
@@ -31,54 +38,63 @@ static void metiq_service_controller_class_init(MetiqServiceControllerClass *kla
 
 static void metiq_service_controller_init(MetiqServiceController *self G_GNUC_UNUSED) {}
 
-MetiqServiceController *metiq_service_controller_new(const char *helper, uid_t owner)
+MetiqServiceController *metiq_service_controller_new(const char *helper, uid_t owner,
+    const char *cli_pin, const char *daemon_pin, const char *identity)
 {
     MetiqServiceController *self = g_object_new(METIQ_TYPE_SERVICE_CONTROLLER, NULL);
     self->helper = g_strdup(helper);
     self->owner = owner;
+    self->cli_pin = g_strdup(cli_pin);
+    self->daemon_pin = g_strdup(daemon_pin);
+    self->identity = g_strdup(identity);
     return self;
+}
+
+static char *account_home(void)
+{
+    char buffer[16384];
+    struct passwd pw, *user;
+    if (getpwuid_r(getuid(), &pw, buffer, sizeof buffer, &user) != 0 || !user ||
+        !g_path_is_absolute(user->pw_dir)) return NULL;
+    return g_strdup(user->pw_dir);
 }
 
 MetiqServiceController *metiq_service_controller_local(void)
 {
     static gsize local;
     if (g_once_init_enter(&local)) {
-        MetiqServiceController *self = metiq_service_controller_new("/usr/bin/metiq", 0);
+        g_autofree char *home = account_home();
+        gboolean packaged = *METIQ_PACKAGE_CLI_PIN != '\0';
+        g_autofree char *helper = packaged ? g_strdup("/usr/bin/metiq") :
+            home ? g_build_filename(home, ".local", "bin", "metiq", NULL) : NULL;
+        MetiqServiceController *self = metiq_service_controller_new(helper, packaged ? 0 : getuid(),
+            METIQ_PACKAGE_CLI_PIN, METIQ_PACKAGE_DAEMON_PIN, METIQ_RELEASE_IDENTITY);
         g_once_init_leave(&local, (gsize)self);
     }
     return (MetiqServiceController *)local;
 }
 
-/* Trust the package-manager installation, not PATH, symlinks or writable directories. */
-static gboolean trusted(const char *path, uid_t owner, gboolean directory)
+static char *verified_helper(MetiqServiceController *self, gboolean paired)
 {
-    if (!g_path_is_absolute(path)) return FALSE;
-    if (strcmp(path, "/")) {
-        g_autofree char *parent = g_path_get_dirname(path);
-        if (!trusted(parent, owner, TRUE)) return FALSE;
-    }
-    struct stat st;
-    if (lstat(path, &st) || (st.st_mode & (S_IWGRP | S_IWOTH))) return FALSE;
-    if (directory) return S_ISDIR(st.st_mode) && (st.st_uid == 0 || st.st_uid == owner);
-    return S_ISREG(st.st_mode) && st.st_uid == owner && !(st.st_mode & (S_ISUID | S_ISGID)) &&
-        (st.st_mode & S_IXUSR) && access(path, X_OK) == 0;
+    if (!self->helper) return NULL;
+    return metiq_helper_verify(self->helper, self->owner, paired, self->cli_pin, self->daemon_pin, self->identity);
 }
 
 GSubprocess *metiq_service_onboarding_launch(const char *metadata)
 {
-    if (!trusted("/usr/bin/metiq", 0, FALSE) || !trusted("/usr/bin/metiqd", 0, FALSE)) return NULL;
-    char pw_buffer[16384];
-    struct passwd pw, *user;
-    if (getpwuid_r(getuid(), &pw, pw_buffer, sizeof pw_buffer, &user) != 0 || !user ||
-        !g_path_is_absolute(user->pw_dir)) return NULL;
+    MetiqServiceController *self = metiq_service_controller_local();
+    g_autofree char *executable = verified_helper(self, TRUE);
+    g_autofree char *home = account_home();
+    if (!executable || !home) return NULL;
+    g_autofree char *dir = g_path_get_dirname(self->helper);
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDIN_PIPE |
         G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
     gchar *empty[] = {NULL};
     g_subprocess_launcher_set_environ(launcher, empty);
-    g_subprocess_launcher_setenv(launcher, "HOME", user->pw_dir, TRUE);
+    g_subprocess_launcher_setenv(launcher, "HOME", home, TRUE);
     g_subprocess_launcher_setenv(launcher, "PATH", "/usr/bin:/bin", TRUE);
-    g_subprocess_launcher_set_cwd(launcher, "/usr/bin");
-    return g_subprocess_launcher_spawn(launcher, NULL, "/usr/bin/metiq", "desktop-onboard", metadata, NULL);
+    g_subprocess_launcher_set_cwd(launcher, dir);
+    return g_subprocess_launcher_spawn(launcher, NULL, executable, "desktop-onboard", metadata, NULL);
 }
 
 typedef struct {
@@ -107,11 +123,10 @@ static void cancel_io(GCancellable *source G_GNUC_UNUSED, gpointer data)
 
 static MetiqServiceResult invoke(MetiqServiceController *self, MetiqServiceOperation op, gboolean autostart, GCancellable *cancel)
 {
+    g_autofree char *executable = verified_helper(self, op == METIQ_SERVICE_INSTALL);
+    if (!executable) return (MetiqServiceResult){METIQ_SERVICE_UNTRUSTED, NULL};
     g_autofree char *dir = g_path_get_dirname(self->helper);
     g_autofree char *daemon = g_build_filename(dir, "metiqd", NULL);
-    if (!trusted(self->helper, self->owner, FALSE) ||
-        (op == METIQ_SERVICE_INSTALL && !trusted(daemon, self->owner, FALSE)))
-        return (MetiqServiceResult){METIQ_SERVICE_UNTRUSTED, NULL};
 
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
         G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
@@ -121,12 +136,10 @@ static MetiqServiceResult invoke(MetiqServiceController *self, MetiqServiceOpera
     for (gsize i = 0; names[i]; i++) {
         if (g_str_has_prefix(names[i], "LD_")) g_subprocess_launcher_unsetenv(launcher, names[i]);
     }
-    char pw_buffer[16384];
-    struct passwd pw, *user;
-    if (getpwuid_r(getuid(), &pw, pw_buffer, sizeof pw_buffer, &user) != 0 || !user || !g_path_is_absolute(user->pw_dir))
-        return (MetiqServiceResult){METIQ_SERVICE_UNTRUSTED, NULL};
-    g_subprocess_launcher_setenv(launcher, "HOME", user->pw_dir, TRUE);
-    const char *args[] = {self->helper, "daemon", "--service", "--json", verbs[op],
+    g_autofree char *home = account_home();
+    if (!home) return (MetiqServiceResult){METIQ_SERVICE_UNTRUSTED, NULL};
+    g_subprocess_launcher_setenv(launcher, "HOME", home, TRUE);
+    const char *args[] = {executable, "daemon", "--service", "--json", verbs[op],
                          op == METIQ_SERVICE_INSTALL ? "--bin" : NULL, daemon,
                          op == METIQ_SERVICE_INSTALL && autostart ? "--autostart" : NULL, NULL};
     if (g_cancellable_is_cancelled(cancel)) return (MetiqServiceResult){METIQ_SERVICE_CANCELLED, NULL};

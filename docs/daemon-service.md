@@ -39,12 +39,18 @@ selected connection, enable login activation, or remove local data.
 
 ### Linux
 
-Connections → **Local Metiq Service** uses the package-managed
-`/usr/bin/metiq` and registers only the verified sibling `/usr/bin/metiqd`.
-The app checks root ownership, executable permissions, and non-writable path
-components (no symlinks and no group/other write) on every CLI invocation;
-Linux release authenticity is established by package installation rather than
-an executable signature format. No binaries are discovered via `PATH`.
+Connections → **Local Metiq Service** uses `/usr/bin/metiq` in OS packages.
+The desktop package, authenticated by the signed release manifest, embeds
+SHA-256 pins from the exact pair staged into its matching `metiq` package.
+The app checks those pins, root ownership, executable mode and protected
+parent directories. The package files have no separate executable signature.
+
+An unpackaged desktop build instead uses the default `~/.local` installer
+prefix. It checks the expected stable links and resolves the active paired
+generation, verifies its retained manifest signature with pinned release
+keys, then checks the archive digest and the installed CLI against its archive
+member. Install and onboarding also verify the daemon. Standalone builds do
+not fall back to unsigned files or `PATH`; install a signed generation first.
 
 **DD8 evaluation (swarmstr-5v4ua.46):** `AdwPreferencesGroup`, `AdwActionRow`,
 `AdwComboRow` and `GtkButton` supply the existing preferences layout, labeled
@@ -53,14 +59,15 @@ composition fits without an external widget or manifest exception.
 
 ### macOS
 
-App Settings → **Local Metiq Service** uses `Contents/Helpers/metiq` in
-Metiq.app. The app checks path ownership, modes and ACLs, and uses Security
-framework code validation against the running app's Apple signing team and
-the exact helper identifiers (`org.metiq.desktop.helpers.metiq` and
-`org.metiq.desktop.helpers.metiqd`). Install also verifies and passes the
-absolute sibling `metiqd` path. An unsigned or ad-hoc development build
-cannot use production helpers; W8.5 supplies the nested pair with these
-signing identifiers.
+App Settings → **Local Metiq Service** uses the verified active generation
+under `~/.local`. On first launch the app verifies both nested helpers before
+requesting self-install. The app checks path ownership, modes and ACLs, then
+validates the exact helper with Security.framework against the Developer ID
+team and helper identifiers from the bundled release identity. Install also
+verifies the paired daemon and registers the stable launcher. Debug builds
+can opt in to unsigned bundled helpers by launching with
+`METIQ_DEV_UNSIGNED_HELPERS=1`; the title marks this mode, ownership checks
+still apply, and it never self-installs that pair. Release builds ignore it.
 
 **DD8 evaluation (swarmstr-5v4ua.46):** SwiftUI `Section`, `LabeledContent`,
 `Picker` and `Button` fit the existing settings form and supply native
@@ -70,10 +77,12 @@ labeling and keyboard navigation. No external widget or manifest exception.
 
 Connections → **Local Metiq Service** invokes the CLI at
 `%USERPROFILE%\AppData\Local\Metiq\Helpers\metiq.exe`. Use a stable, local,
-non-reparse directory with a protected owner/DACL. W8.5 must Authenticode-sign
-the app PE before MSIX packaging and sign both helper PEs with the same
-publisher certificate. The app verifies trust and leaf signer identity, not
-just the presence of a signature. A successful start or restart receipt is
+non-reparse directory with a protected owner/DACL. The app checks
+Authenticode trust and the verified leaf's SHA-256 certificate fingerprint
+against the embedded release identity. The verified file stays open without
+write/delete sharing through the invocation. Debug builds may explicitly use
+`METIQ_DEV_UNSIGNED_HELPERS=1`; the title marks this mode and ACL checks still
+apply. Release builds ignore it. A successful start or restart receipt is
 followed by an independently verified status call; a queued or stopped task
 is not reported as running.
 

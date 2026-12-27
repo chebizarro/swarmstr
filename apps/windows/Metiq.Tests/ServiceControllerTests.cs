@@ -67,7 +67,11 @@ public sealed class ServiceControllerTests
     {
         if (!OperatingSystem.IsWindows()) return;
         using var f = new Fixture();
-        using (var unsigned = File.OpenRead(f.Helper)) Assert.Null(HelperTrust.TrustedSigner(unsigned));
+        using (var unsigned = File.OpenRead(f.Helper))
+        {
+            Assert.Null(HelperTrust.TrustedSigner(unsigned));
+            Assert.False(HelperTrust.ReleaseSignerMatches(unsigned, [new string('a', 64)]));
+        }
         var verified = new ServiceController(f.Helper, HelperTrust.OpenVerified);
         Assert.Equal(new Result(Outcome.Untrusted), await verified.CallAsync(Operation.Status));
         using var identity = WindowsIdentity.GetCurrent();
@@ -80,6 +84,39 @@ public sealed class ServiceControllerTests
         dir.SetAccessControl(acl);
         Assert.False(HelperTrust.PathTrusted(f.Helper, HelperTrust.Profile, identity.User!));
         Assert.Empty(f.Calls());
+    }
+
+    [Fact]
+    public void AuthenticodeRejectsUnpinnedSignerAndTamperedSignedBytes()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        // Use the official SDK's embedded-signed host as a fixture, not a system
+        // catalog signature. Read its cert independently; don't change root trust.
+        var runtime = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+        var source = Path.GetFullPath(Path.Combine(runtime, "..", "..", "..", "dotnet.exe"));
+        using var cert = System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(source);
+        var pin = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(cert.GetRawCertData()));
+        using var fixture = new Fixture();
+        File.Copy(source, fixture.Helper, overwrite: true);
+        using (var signed = File.OpenRead(fixture.Helper))
+        {
+            Assert.True(HelperTrust.ReleaseSignerMatches(signed, [pin]));
+            Assert.False(HelperTrust.ReleaseSignerMatches(signed, [new string('0', 64)]));
+        }
+        using (var edit = File.Open(fixture.Helper, FileMode.Open, FileAccess.ReadWrite))
+        {
+            using var pe = new System.Reflection.PortableExecutable.PEReader(edit,
+                System.Reflection.PortableExecutable.PEStreamOptions.LeaveOpen);
+            var text = pe.PEHeaders.SectionHeaders.First(section => section.Name == ".text");
+            Assert.True(text.SizeOfRawData > 0);
+            edit.Position = text.PointerToRawData;
+            int original = edit.ReadByte();
+            Assert.InRange(original, 0, 255);
+            edit.Position = text.PointerToRawData;
+            edit.WriteByte((byte)(original ^ 1));
+        }
+        using var tampered = File.OpenRead(fixture.Helper);
+        Assert.False(HelperTrust.ReleaseSignerMatches(tampered, [pin]));
     }
 
     private sealed class Fixture : IDisposable

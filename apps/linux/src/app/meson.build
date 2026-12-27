@@ -4,15 +4,30 @@ app_sources = files('controller.c', 'trust.c', 'desktop-snapshots.c')
 management_sources = files('surfaces/management.c', 'surfaces/management-data.c', 'surfaces/tasks.c', 'surfaces/canvas.c', 'surfaces/memory.c', 'surfaces/memory-sync.c', 'surfaces/qr-texture.c')
 capability_sources = files('surfaces/capabilities.c', 'surfaces/mcp-apps.c')
 settings_sources = files('surfaces/settings.c')
-service_sources = files('service-controller.c')
-service_test = executable('metiq-service-controller-test', '../../tests/service-controller.c', service_sources,
-  include_directories: include_directories('.'), dependencies: [client_dep])
-test('Desktop local service controller', service_test)
+service_pkg = get_option('service_package_binaries')
+service_fs = import('fs')
+service_cli_pin = service_pkg == '' ? '' : service_fs.hash(service_pkg / 'metiq', 'sha256')
+service_daemon_pin = service_pkg == '' ? '' : service_fs.hash(service_pkg / 'metiqd', 'sha256')
+service_config = configure_file(input: '../../../../internal/releasetrust/release-identity.json',
+  output: 'helper-release-config.h', capture: true, command: [find_program('python3'), '-c', '''
+import json, pathlib, sys
+print('#define METIQ_RELEASE_IDENTITY', json.dumps(pathlib.Path(sys.argv[1]).read_text()))
+print('#define METIQ_PACKAGE_CLI_PIN', json.dumps(sys.argv[2]))
+print('#define METIQ_PACKAGE_DAEMON_PIN', json.dumps(sys.argv[3]))
+''', '@INPUT@', service_cli_pin, service_daemon_pin])
+service_libs = [client_dep, dependency('libcrypto'), dependency('libarchive')]
+service_lib = static_library('metiq-service-controller', 'service-controller.c', 'helper-trust.c', service_config,
+  dependencies: service_libs)
+service_dep = declare_dependency(link_with: service_lib, dependencies: service_libs)
+service_test = executable('metiq-service-controller-test', '../../tests/service-controller.c',
+  include_directories: include_directories('.'), dependencies: service_dep)
+test('Desktop local service controller', service_test,
+  env: ['METIQ_SERVICE_FIXTURE=' + meson.project_source_root() / 'tests/service-release-fixture.py'])
 voice_test = executable('metiq-voice-test', '../../tests/voice.c',
   include_directories: include_directories('.'), dependencies: [client_dep])
 test('GTK Talk media', voice_test)
 vte = dependency('vte-2.91-gtk4')
-workspace_support = service_sources + files('os-integration.c', 'desktop-entry.c', 'global-shortcut.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/voice.c', 'surfaces/wake-word.c', 'audio.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
+workspace_support = files('os-integration.c', 'desktop-entry.c', 'global-shortcut.c', 'onboarding.c', 'contexts.c', 'surfaces/connections.c', 'surfaces/workspace.c', 'surfaces/voice.c', 'surfaces/wake-word.c', 'audio.c', 'surfaces/review.c', 'surfaces/tenancy.c', 'surfaces/inbox-extras.c') + capability_sources + management_sources + settings_sources
 workspace_sources = workspace_support + files('workspace.c')
 qrencode = dependency('libqrencode')
 zbar = dependency('zbar')
@@ -44,7 +59,7 @@ if not use_system_cipher
   sqlcipher = subproject('sqlcipher').get_variable('sqlcipher_dep')
 endif
 store_sources = files('desktop-store.c', 'desktop-outbox.c', 'desktop-storage-lifecycle.c', 'desktop-pending-edits.c')
-desktop_deps = [client_dep, gtk, adw, sqlcipher, secret, qrencode, zbar, vte]
+desktop_deps = [client_dep, service_dep, gtk, adw, sqlcipher, secret, qrencode, zbar, vte]
 web_component_sources = files('webview-host.c', 'webview-bridge.c')
 webkit = dependency('webkitgtk-6.0', required: get_option('web_component'))
 desktop_args = []
@@ -110,14 +125,14 @@ install_data('../../data/org.metiq.Desktop.desktop', install_dir: get_option('da
 install_data('../../data/org.metiq.Desktop.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 
 executable('metiq-gtk-smoke', 'main.c', workspace_sources, web_component_sources, app_sources, store_sources, app_ui,
-  dependencies: [client_dep, gtk, adw, qrencode, zbar, sqlcipher, secret, vte, gmodule] + talk_deps, c_args: ['-DMETIQ_SMOKE'] + talk_args)
+  dependencies: [client_dep, service_dep, gtk, adw, qrencode, zbar, sqlcipher, secret, vte, gmodule] + talk_deps, c_args: ['-DMETIQ_SMOKE'] + talk_args)
 
 controller_test = executable('metiq-controller-test', '../../tests/controller.c', app_sources, store_sources,
   include_directories: include_directories('.'), dependencies: [client_dep, sqlcipher, secret])
 test('GTK desktop controller', controller_test)
 
 workspace_test = executable('metiq-workspace-test', '../../tests/workspace.c', workspace_support, web_component_sources, app_sources, store_sources, app_ui,
-  dependencies: [client_dep, soup, gtk, adw, qrencode, zbar, sqlcipher, secret, vte, gmodule] + talk_deps, c_args: talk_args)
+  dependencies: [client_dep, service_dep, soup, gtk, adw, qrencode, zbar, sqlcipher, secret, vte, gmodule] + talk_deps, c_args: talk_args)
 dbus_session = find_program('dbus-run-session', required: false)
 xvfb = find_program('xvfb-run', required: false)
 workspace_test_env = ['GTK_A11Y=test',

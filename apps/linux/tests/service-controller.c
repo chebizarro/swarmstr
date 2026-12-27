@@ -8,6 +8,15 @@
 
 static char *dir, *helper, *daemon, *logfile, *bad, *block, *entered, *release;
 static MetiqServiceController *service;
+static char *cli_pin, *daemon_pin;
+
+static char *file_digest(const char *path)
+{
+    g_autofree char *data = NULL;
+    gsize len;
+    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
+    return g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)data, len);
+}
 
 typedef struct { GMainLoop *loop; MetiqServiceResult result; } Call;
 
@@ -78,9 +87,66 @@ static void reject(void)
     g_assert_cmpint(g_chmod(dir, 0777), ==, 0);
     g_assert_cmpint(run(service, METIQ_SERVICE_STOP).outcome, ==, METIQ_SERVICE_UNTRUSTED);
     g_assert_cmpint(g_chmod(dir, 0700), ==, 0);
-    g_autoptr(MetiqServiceController) wrong = metiq_service_controller_new(helper, geteuid() + 1);
+    g_autoptr(MetiqServiceController) wrong = metiq_service_controller_new(helper, geteuid() + 1, cli_pin, daemon_pin, NULL);
     g_assert_cmpint(run(wrong, METIQ_SERVICE_STATUS).outcome, ==, METIQ_SERVICE_UNTRUSTED);
     expect_log("");
+}
+
+static void signed_generation(void)
+{
+    const char *args[] = {"python3", "-B", g_getenv("METIQ_SERVICE_FIXTURE"), dir, NULL};
+    g_assert_nonnull(args[2]);
+    g_autofree char *identity = NULL;
+    g_autoptr(GError) error = NULL;
+    int status;
+    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, &identity, NULL, &status, &error));
+    g_assert_true(g_spawn_check_wait_status(status, &error));
+    g_autofree char *bin = g_build_filename(dir, "bin", NULL);
+    g_autofree char *local = g_build_filename(bin, "metiq", NULL);
+    g_autofree char *stable_daemon = g_build_filename(bin, "metiqd", NULL);
+    g_autofree char *calls = g_build_filename(bin, "calls", NULL);
+    g_autofree char *root = g_build_filename(dir, ".metiq-install", NULL);
+    g_autofree char *gen = g_build_filename(root, "gen-1", NULL);
+    g_autofree char *active = g_build_filename(root, "active", NULL);
+    g_autofree char *cli = g_build_filename(gen, "metiq", NULL);
+    g_autofree char *metiqd = g_build_filename(gen, "metiqd", NULL);
+    g_autofree char *manifest = g_build_filename(gen, "manifest.json", NULL);
+    g_autofree char *signature = g_build_filename(gen, "manifest.json.sig", NULL);
+    g_autofree char *saved = g_build_filename(gen, "saved.sig", NULL);
+    g_autofree char *archive = g_build_filename(gen,
+#if defined(__aarch64__)
+        "metiq-v1.2.3-linux-arm64.tar.gz",
+#else
+        "metiq-v1.2.3-linux-amd64.tar.gz",
+#endif
+        NULL);
+    g_autoptr(MetiqServiceController) signed_service = metiq_service_controller_new(local, geteuid(), NULL, NULL, identity);
+    g_autoptr(MetiqServiceController) unpinned = metiq_service_controller_new(local, geteuid(), NULL, NULL, "{\"rsa_public_keys\":[]}");
+    g_assert_cmpint(run(signed_service, METIQ_SERVICE_STATUS).outcome, ==, METIQ_SERVICE_OBSERVED);
+    g_assert_cmpint(run(signed_service, METIQ_SERVICE_INSTALL).outcome, ==, METIQ_SERVICE_OBSERVED);
+    g_assert_cmpint(run(unpinned, METIQ_SERVICE_STATUS).outcome, ==, METIQ_SERVICE_UNTRUSTED);
+    g_assert_cmpint(g_rename(signature, saved), ==, 0);
+    g_assert_cmpint(run(signed_service, METIQ_SERVICE_STATUS).outcome, ==, METIQ_SERVICE_UNTRUSTED);
+    write_file(signature, "not a signature");
+    g_assert_cmpint(run(signed_service, METIQ_SERVICE_STATUS).outcome, ==, METIQ_SERVICE_UNTRUSTED);
+    g_assert_cmpint(g_rename(saved, signature), ==, 0);
+    g_assert_cmpint(g_chmod(cli, 0775), ==, 0);
+    g_assert_cmpint(run(signed_service, METIQ_SERVICE_STATUS).outcome, ==, METIQ_SERVICE_UNTRUSTED);
+    g_assert_cmpint(g_chmod(cli, 0700), ==, 0);
+    write_file(metiqd, "#!/bin/sh\nexit 0\n");
+    g_assert_cmpint(g_chmod(metiqd, 0700), ==, 0);
+    g_assert_cmpint(run(signed_service, METIQ_SERVICE_INSTALL).outcome, ==, METIQ_SERVICE_UNTRUSTED);
+    write_file(cli, "#!/bin/sh\nexit 0\n");
+    g_assert_cmpint(g_chmod(cli, 0700), ==, 0);
+    g_assert_cmpint(run(signed_service, METIQ_SERVICE_STATUS).outcome, ==, METIQ_SERVICE_UNTRUSTED);
+    g_autofree char *got = NULL;
+    g_assert_true(g_file_get_contents(calls, &got, NULL, NULL));
+    g_assert_cmpstr(got, ==, "status\ninstall\n");
+    const char *paths[] = {calls, local, stable_daemon, active, cli, metiqd, manifest, signature, archive};
+    for (guint i = 0; i < G_N_ELEMENTS(paths); i++) g_assert_cmpint(g_unlink(paths[i]), ==, 0);
+    g_assert_cmpint(g_rmdir(gen), ==, 0);
+    g_assert_cmpint(g_rmdir(root), ==, 0);
+    g_assert_cmpint(g_rmdir(bin), ==, 0);
 }
 
 static void serialized(void)
@@ -146,12 +212,17 @@ int main(int argc, char **argv)
         "printf '{\"schema_version\":1,\"mode\":\"service\",\"operation\":\"%s\",\"ok\":true,\"status\":{\"state\":\"%s\"}}\\n' \"$4\" \"$state\"\n");
     g_assert_cmpint(g_chmod(helper, 0700), ==, 0);
     g_assert_cmpint(g_chmod(daemon, 0700), ==, 0);
-    service = metiq_service_controller_new(helper, owner);
+    cli_pin = file_digest(helper);
+    daemon_pin = file_digest(daemon);
+    service = metiq_service_controller_new(helper, owner, cli_pin, daemon_pin, NULL);
     g_test_add_func("/local-service/operations", operations);
     g_test_add_func("/local-service/unknown", unknown);
     g_test_add_func("/local-service/reject", reject);
     g_test_add_func("/local-service/serialized", serialized);
+    g_test_add_func("/local-service/signed-generation", signed_generation);
     int result = g_test_run();
+    g_free(cli_pin);
+    g_free(daemon_pin);
     g_object_unref(service);
     char *paths[] = {helper, daemon, logfile, bad, block, entered, release};
     for (guint i = 0; i < G_N_ELEMENTS(paths); i++) { g_unlink(paths[i]); g_free(paths[i]); }

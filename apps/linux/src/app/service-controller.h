@@ -34,6 +34,7 @@ MetiqServiceResult metiq_service_finish(MetiqServiceController *, GAsyncResult *
 GSubprocess *metiq_service_onboarding_launch(const char *metadata);
 
 /* Internal fixture constructor; never populated from profile/user input. */
-MetiqServiceController *metiq_service_controller_new(const char *helper, uid_t owner);
+MetiqServiceController *metiq_service_controller_new(const char *helper, uid_t owner,
+    const char *cli_pin, const char *daemon_pin, const char *release_identity);
 
 G_END_DECLS

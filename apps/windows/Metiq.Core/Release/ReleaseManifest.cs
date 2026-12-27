@@ -26,6 +26,21 @@ namespace Metiq.Core.Release
             return Verify(manifest, signature, tag, commit, keys.ToArray());
         }
 
+        public static string[] PinnedWindowsSigners()
+        {
+            using var stream = typeof(ReleaseManifest).Assembly.GetManifestResourceStream("Metiq.ReleaseIdentity")
+                ?? throw new InvalidOperationException("Missing embedded release identity");
+            using var identity = JsonDocument.Parse(stream);
+            var pins = new List<string>();
+            foreach (var pin in identity.RootElement.GetProperty("windows_signer_sha256").EnumerateArray())
+            {
+                var digest = pin.GetString();
+                if (!Matches(digest, "[0-9a-fA-F]{64}")) throw new InvalidDataException("Invalid Authenticode certificate pin");
+                pins.Add(digest!);
+            }
+            return pins.ToArray();
+        }
+
         // The rendered bootstrap passes its embedded pins. Never use mirror-provided keys.
         public static ReleaseManifest Verify(byte[] manifest, byte[] signature, string tag, string? commit, string[] pins)
         {

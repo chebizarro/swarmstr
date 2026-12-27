@@ -26,7 +26,7 @@ jobs:
             gstreamer1.0-plugins-bad gstreamer1.0-pipewire gstreamer1.0-tools \
             libportal-dev libwebkitgtk-6.0-dev at-spi2-core bubblewrap dbus-x11 xvfb xauth gnome-keyring libqrencode-dev libzbar-dev \
             cmake libsecp256k1-dev libwebsockets-dev libssl-dev libcurl4-openssl-dev libnsync-dev libjson-glib-dev \
-            curl xz-utils libabsl-dev
+            curl xz-utils libabsl-dev libarchive-dev
       - name: Build WebRTC DSP plugin omitted by Ubuntu 24.04
         run: |
           bash scripts/ci/build-noble-webrtcdsp.sh "$RUNNER_TEMP/webrtcdsp"

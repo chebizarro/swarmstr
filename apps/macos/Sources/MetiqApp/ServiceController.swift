@@ -37,17 +37,20 @@ final class ServiceController {
         }
     }
 
+    private static let bundledHelper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/metiq")
     static let local = ServiceController(
-        helper: URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin/metiq"),
-        verify: { HelperTrust.trusted($0.resolvingSymlinksInPath()) })
+        helper: HelperTrust.developmentMode ? bundledHelper :
+            URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin/metiq"),
+        installedLayout: !HelperTrust.developmentMode,
+        verify: { HelperTrust.trusted($0) })
 
     private var preparingHelpers: Task<Bool, Never>?
 
     // Bundling the helpers does not register or start a daemon. The installer
     // only restarts a service that was already running from this prefix.
     func prepareBundledHelpers() {
-        guard preparingHelpers == nil else { return }
-        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/metiq")
+        guard preparingHelpers == nil, !HelperTrust.developmentMode else { return }
+        let helper = Self.bundledHelper
         preparingHelpers = Task.detached {
             guard HelperTrust.trusted(helper) && HelperTrust.trusted(helper.deletingLastPathComponent().appendingPathComponent("metiqd")) else { return false }
             let child = Process()
@@ -67,13 +70,15 @@ final class ServiceController {
     }
 
     private let helper: URL
+    private let installedLayout: Bool
     private let verify: @Sendable (URL) -> Bool
     private var needsStatus = false
     private(set) var busy = false
     private(set) var lastResult: Result?
 
-    init(helper: URL, verify: @escaping @Sendable (URL) -> Bool) {
+    init(helper: URL, installedLayout: Bool = false, verify: @escaping @Sendable (URL) -> Bool) {
         self.helper = helper
+        self.installedLayout = installedLayout
         self.verify = verify
     }
 
@@ -84,19 +89,15 @@ final class ServiceController {
         guard operation == .status || !needsStatus else { return .unknown }
         busy = true
         defer { busy = false }
-        if let preparingHelpers, !(await preparingHelpers.value) {
-            // An existing verified generation remains usable after a failed
-            // replacement. Never fall back to an unverified PATH helper.
-            guard verify(helper) else { return .untrusted }
-        }
-        let helper = self.helper, verify = self.verify
+        if let preparingHelpers { _ = await preparingHelpers.value }
+        let helper = self.helper, verify = self.verify, installedLayout = self.installedLayout
         var result = await Task.detached {
-            Self.invoke(helper, operation, autostart: autostart, verify: verify)
+            Self.invoke(helper, operation, autostart: autostart, installedLayout: installedLayout, verify: verify)
         }.value
         if operation != .status, result == .unknown || (Task.isCancelled && result.state != nil) {
             // Process exit is the barrier. Cancellation does not skip reconciliation.
             // Even a nonzero CLI exit can follow a completed mutation.
-            let current = await Task.detached { Self.invoke(helper, .status, verify: verify) }.value
+            let current = await Task.detached { Self.invoke(helper, .status, installedLayout: installedLayout, verify: verify) }.value
             result = current.state.map(Result.reconciled) ?? .unknown
         }
         if result.state != nil { needsStatus = false }
@@ -117,10 +118,13 @@ final class ServiceController {
     }
 
     nonisolated private static func invoke(_ helper: URL, _ operation: Operation, autostart: Bool = false,
-                                            verify: (URL) -> Bool) -> Result {
+                                            installedLayout: Bool, verify: (URL) -> Bool) -> Result {
         let directory = helper.deletingLastPathComponent()
         let daemon = directory.appendingPathComponent("metiqd")
-        guard verify(helper), operation != .install || verify(daemon) else { return .untrusted }
+        let installing = operation == .install
+        guard let executable = installedLayout ? HelperTrust.resolveLauncher(helper, paired: installing) : helper,
+              verify(executable), !installing || verify(executable.deletingLastPathComponent().appendingPathComponent("metiqd"))
+        else { return .untrusted }
         var path = Array((NSTemporaryDirectory() as NSString).appendingPathComponent("metiq-service.XXXXXX").utf8CString)
         let fd = mkstemp(&path)
         guard fd >= 0 else { return .unknown }
@@ -129,7 +133,7 @@ final class ServiceController {
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
 
         let process = Process()
-        process.executableURL = helper
+        process.executableURL = executable
         process.currentDirectoryURL = directory
         process.arguments = ["daemon", "--service", "--json", operation.rawValue] +
             (operation == .install ? ["--bin", daemon.path] + (autostart ? ["--autostart"] : []) : [])
@@ -160,36 +164,82 @@ final class ServiceController {
 }
 
 enum HelperTrust {
-    static func trusted(_ url: URL) -> Bool {
-        guard ownership(url) else { return false }
-        var selfCode: SecCode?
-        var app: SecStaticCode?
-        var info: CFDictionary?
-        guard SecCodeCopySelf([], &selfCode) == errSecSuccess, let selfCode,
-              SecCodeCopyStaticCode(selfCode, [], &app) == errSecSuccess, let app,
-              SecCodeCopySigningInformation(app, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
-              team.utf8.count == 10,
-              team.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) }) else { return false }
-        return signatureMatches(url, team: team)
+    struct ReleaseIdentity: Decodable {
+        let macos_team_id: String
+        let macos_helper_identifier_prefix: String
     }
 
-    static func signatureMatches(_ url: URL, team: String) -> Bool {
-        guard ["metiq", "metiqd"].contains(url.lastPathComponent) else { return false }
+    static let developmentMode: Bool = {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["METIQ_DEV_UNSIGNED_HELPERS"] == "1"
+        #else
+        false
+        #endif
+    }()
+    static let windowTitle = developmentMode ? "Metiq — Development (Unsigned Helpers)" : "Metiq"
+
+    private static let identity: ReleaseIdentity? = {
+        guard let path = Bundle.main.url(forResource: "release-identity", withExtension: "json"),
+              let data = try? Data(contentsOf: path) else { return nil }
+        return try? JSONDecoder().decode(ReleaseIdentity.self, from: data)
+    }()
+
+    static func trusted(_ url: URL) -> Bool {
+        guard ownership(url) else { return false }
+        if developmentMode { return true }
+        guard let identity else { return false }
+        return signatureMatches(url, identity: identity)
+    }
+
+    // Resolve only the installer's known two-link layout, and launch the exact
+    // generation selected for verification rather than re-following active.
+    static func resolveLauncher(_ url: URL, paired: Bool) -> URL? {
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return nil }
+        if st.st_mode & S_IFMT == S_IFREG { return url }
+        let bin = url.deletingLastPathComponent()
+        let root = bin.deletingLastPathComponent().appendingPathComponent(".metiq-install")
+        func link(_ url: URL) -> String? {
+            var st = stat()
+            guard lstat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFLNK,
+                  st.st_uid == getuid() else { return nil }
+            return try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+        }
+        guard directoryOwnership(bin), bin.lastPathComponent == "bin",
+              link(url) == "../.metiq-install/active/metiq",
+              !paired || link(bin.appendingPathComponent("metiqd")) == "../.metiq-install/active/metiqd",
+              let generation = link(root.appendingPathComponent("active")), generation.hasPrefix("gen-"),
+              generation.count > 4, generation.utf8.dropFirst(4).allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return root.appendingPathComponent(generation).appendingPathComponent("metiq")
+    }
+
+    static func signatureMatches(_ url: URL, identity: ReleaseIdentity) -> Bool {
+        let team = identity.macos_team_id, prefix = identity.macos_helper_identifier_prefix
+        guard ["metiq", "metiqd"].contains(url.lastPathComponent), team.utf8.count == 10,
+              team.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) }),
+              !prefix.isEmpty, prefix.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) ||
+                  (48...57).contains($0) || $0 == 45 || $0 == 46 }) else { return false }
+        let identifier = "\(prefix).\(url.lastPathComponent)"
+        let policy = "identifier \"\(identifier)\" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"\(team)\""
+        return signatureSatisfies(url, policy: policy)
+    }
+
+    static func signatureSatisfies(_ url: URL, policy: String) -> Bool {
         var requirement: SecRequirement?
         var code: SecStaticCode?
-        let identifier = "org.metiq.desktop.helpers.\(url.lastPathComponent)"
-        let policy = "identifier \"\(identifier)\" and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
         let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures)
         guard SecRequirementCreateWithString(policy as CFString, [], &requirement) == errSecSuccess, let requirement,
               SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else { return false }
         return SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess
     }
 
-    static func ownership(_ url: URL) -> Bool {
+    static func ownership(_ url: URL) -> Bool { ownership(url, executable: true) }
+    private static func directoryOwnership(_ url: URL) -> Bool { ownership(url, executable: false) }
+
+    private static func ownership(_ url: URL, executable: Bool) -> Bool {
         guard url.isFileURL, url.path.hasPrefix("/"), url.path == url.standardizedFileURL.path else { return false }
         var path = url.path
-        var file = true
+        var file = executable
         while true {
             var st = stat()
             guard lstat(path, &st) == 0, st.st_uid == 0 || st.st_uid == getuid() else { return false }

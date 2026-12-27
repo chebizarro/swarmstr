@@ -142,7 +142,7 @@ func (o Options) readManifest(dir, tag string) (releasetrust.Manifest, error) {
 
 func (o Options) verifyGeneration(dir string, r record) error {
 	if r.Team != "" {
-		return verifyHelpers(dir, r.Team)
+		return verifyHelpers(dir, r.Team, o.Identity)
 	}
 	m, err := o.readManifest(dir, r.Tag)
 	if err != nil {

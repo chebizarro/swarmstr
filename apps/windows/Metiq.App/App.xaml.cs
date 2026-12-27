@@ -267,7 +267,7 @@ internal sealed partial class Shell
     private DesktopNotificationRoute? pendingRoute;
     internal DaemonContext? Context => workspace.Context;
     internal bool Foreground { get; private set; }
-    public Window Window { get; } = new() { Title = "Metiq" };
+    public Window Window { get; } = new() { Title = HelperTrust.WindowTitle };
 
     public Shell(DesktopApp app, string? selected)
     {

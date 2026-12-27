@@ -16,7 +16,7 @@ let
     nativeBuildInputs = with pkgs; [ meson ninja pkg-config python3 tcl wrapGAppsHook4 dbus ] ++ [ go ];
     buildInputs = with pkgs; [
       gtk4 libadwaita vte-gtk4 glib libsoup_3 jansson libsodium libsecret gdk-pixbuf
-      pipewire qrencode openssl nostrcRelay
+      pipewire qrencode openssl libarchive nostrcRelay
     ];
     preConfigure = ''
       ln -s ${vendor} vendor
@@ -43,7 +43,7 @@ let
       extraPackages = [
         "cmake" "meson" "ninja-build" "binutils" "libgtk-4-dev" "libadwaita-1-dev" "libvte-2.91-gtk4-dev"
         "libglib2.0-dev" "libsoup-3.0-dev" "libjansson-dev" "libsodium-dev"
-        "libsecret-1-dev" "libsecp256k1-dev" "libwebsockets-dev" "libssl-dev"
+        "libsecret-1-dev" "libsecp256k1-dev" "libwebsockets-dev" "libssl-dev" "libarchive-dev"
         "libcurl4-openssl-dev" "libportal-dev" "libqrencode-dev" "libgstreamer-plugins-base1.0-dev" "tcl"
       ];
     };
@@ -53,7 +53,7 @@ let
         "cmake" "meson" "ninja-build" "rpm-build" "python3" "binutils"
         "gtk4-devel" "libadwaita-devel" "vte291-gtk4-devel" "glib2-devel" "libsoup3-devel" "jansson-devel"
         "libsodium-devel" "libsecret-devel" "libsecp256k1-devel" "libwebsockets-devel"
-        "openssl-devel" "libcurl-devel" "libportal-devel" "qrencode-devel" "gstreamer1-plugins-base-devel" "tcl"
+        "openssl-devel" "libarchive-devel" "libcurl-devel" "libportal-devel" "qrencode-devel" "gstreamer1-plugins-base-devel" "tcl"
       ];
     };
   };
