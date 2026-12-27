@@ -17,6 +17,7 @@ public sealed class GatewayException(string code) : Exception(code)
     internal string? RemoteMessage { get; init; }
     internal JsonElement? RemoteDetails { get; init; }
     public bool IsPermissionDenial { get; internal init; }
+    public bool RequiresDeviceAuthorization => RemoteDetails is { } details && details.String("code") == "CONTROL_ADMIN_ACL_REQUIRED";
 }
 
 public readonly record struct GatewayEvent(string Name, JsonElement Payload);

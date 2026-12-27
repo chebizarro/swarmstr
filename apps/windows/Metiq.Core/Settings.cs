@@ -28,6 +28,14 @@ public enum SettingsOperation { Schema, Read, Patch, List, Set, Clear, Associate
 
 public static class SettingsContract
 {
+    public static string? DeviceAuthorizationHint(GatewayException error, string? pairedDeviceId)
+    {
+        if (!error.RequiresDeviceAuthorization) return null;
+        return pairedDeviceId is { Length: 64 } && pairedDeviceId.All(char.IsAsciiHexDigit)
+            ? $"Ask the daemon administrator to authorize this action for Gateway Device Key {pairedDeviceId}."
+            : "Ask the daemon administrator to authorize this action for the paired device.";
+    }
+
     private static (string Feature, string Method) Binding(SettingsOperation operation) => operation switch
     {
         SettingsOperation.Schema => (DesktopContract.Feature.Feature_typed_settings_read, DesktopContract.Method.Method_config_desktopSchema),
