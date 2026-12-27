@@ -11,6 +11,41 @@ public sealed class LifecycleTests
     private static TaskCompletionSource Barrier() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static CancellationTokenSource Deadline() => new(TimeSpan.FromSeconds(10));
 
+    [Theory]
+    [InlineData("INVALID_REQUEST", "memory subscription not allowed", true, true)]
+    [InlineData("UNAVAILABLE", "memory subscription unavailable", true, true)]
+    [InlineData("FORBIDDEN", "unexpected memory subscription denial", true, false)]
+    [InlineData("FORBIDDEN", "ordinary subscription denied", false, false)]
+    public async Task OnlyKnownOptionalMemoryDenialsKeepOrdinarySubscriptions(string code, string message, bool rejectMemory, bool connects)
+    {
+        using var deadline = Deadline();
+        var peer = new FakeConnection
+        {
+            ManagementGrant = new("v0.1.0-alpha.11.w76", "operator", ["operator.read"], ["memory.list"]),
+            Subscribe = names => names.Contains("memory.changed") == rejectMemory ? Task.FromException(new GatewayException(code)
+            {
+                IsRpcRejection = true, RemoteMessage = message
+            }) : Task.CompletedTask
+        };
+        var profile = NativeProfile.Create("ws://127.0.0.1:18789/ws", false);
+        var context = new DaemonContext(profile, (_, _) => Task.FromResult<IOperatorConnection>(peer));
+        var settled = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        context.Changed += () =>
+        {
+            if (context.Status is "ready" or "access denied") settled.TrySetResult(context.Status);
+        };
+        try
+        {
+            context.Start();
+            Assert.Equal(connects ? "ready" : "access denied", await settled.Task.WaitAsync(deadline.Token));
+            Assert.Equal(rejectMemory ? 2 : 1, peer.SubscriptionRequests.Count);
+            Assert.Contains("chat", peer.SubscriptionRequests[0]);
+            Assert.DoesNotContain("memory.changed", peer.SubscriptionRequests[0]);
+            if (rejectMemory) Assert.Equal(new[] { "memory.changed" }, peer.SubscriptionRequests[1]);
+        }
+        finally { await context.StopAsync(); }
+    }
+
     [Fact]
     public async Task SnapshotsWaitForSubscriptionAcknowledgement()
     {
@@ -347,6 +382,8 @@ public sealed class LifecycleTests
         public int Subscriptions, EntryWrites, SnapshotReads;
         public ManagementGrant? ManagementGrant { get; init; }
         public string[] SubscribedEvents = [];
+        public List<string[]> SubscriptionRequests = [];
+        public Func<string[], Task>? Subscribe;
         public bool NoEvents;
         private int approvals;
         public Func<CancellationToken, Task<JsonElement>>? History;
@@ -361,8 +398,9 @@ public sealed class LifecycleTests
         {
             Subscriptions++;
             SubscribedEvents = names;
+            SubscriptionRequests.Add(names);
             Subscribed?.SetResult();
-            return SubscriptionAck?.Task.WaitAsync(cancel) ?? Task.CompletedTask;
+            return Subscribe?.Invoke(names) ?? SubscriptionAck?.Task.WaitAsync(cancel) ?? Task.CompletedTask;
         }
         public Task<JsonElement> CallAsync(string method, object? parameters, CancellationToken cancel)
         {
