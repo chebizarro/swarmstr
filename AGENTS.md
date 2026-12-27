@@ -1,91 +1,39 @@
 # Agent Instructions
 
-<!-- BEGIN BEADS INTEGRATION -->
-## Issue Tracking with bd (beads)
+## Task tracking
 
-**IMPORTANT**: This project uses **bd (beads)** for ALL issue tracking. Do NOT use markdown TODOs, task lists, or other tracking methods.
+Fleet work is tracked on the **Manifest board**, on Nostr. The board holds every level of
+work: requests (NIP-34 issues), epics, and step-sized tasks. A native Beads database in this
+repository is not a place for fleet work.
 
-### Why bd?
-
-- Dependency-aware: Track blockers and relationships between issues
-- Git-friendly: issues sync through git, so history travels with the repo
-- Agent-optimized: JSON output, ready work detection, discovered-from links
-- Prevents duplicate tracking systems and confusion
-
-### Quick Start
-
-**Check for ready work:**
+### Quick reference
 
 ```bash
-bd ready --json
+manifest task list --json --assignee <your-pubkey> --status open   # assigned to you
+manifest task ready --json                                         # unassigned work
+manifest task show <task-id> --json                                # the whole task
+manifest task claim --json --task-id <id> --base-event-id <event_id> --branch task/<id>
+manifest task close --json --task-id <id> --base-event-id <event_id> \
+  --acceptance-evidence-id commit:<merge-sha> --reason "merged"
 ```
 
-**Create new issues:**
+`manifest` is installed as `nostrig` on some hosts. Inside an OpenClaw agent, use the
+`nostr_fleet_tasks` tool. The `nostrig-task-lifecycle` skill has the full commands and labels.
 
-```bash
-bd create "Issue title" --description="Detailed context" -t bug|feature|task -p 0-4 --json
-bd create "Issue title" --description="What this issue is about" -p 1 --deps discovered-from:bd-123 --json
-```
+### Rules
 
-**Claim and update:**
-
-```bash
-bd update <id> --claim --json
-bd update bd-42 --priority 1 --json
-```
-
-**Complete work:**
-
-```bash
-bd close bd-42 --reason "Completed" --json
-```
-
-### Issue Types
-
-- `bug` - Something broken
-- `feature` - New functionality
-- `task` - Work item (tests, docs, refactoring)
-- `epic` - Large feature with subtasks
-- `chore` - Maintenance (dependencies, tooling)
-
-### Priorities
-
-- `0` - Critical (security, data loss, broken builds)
-- `1` - High (major features, important bugs)
-- `2` - Medium (default, nice-to-have)
-- `3` - Low (polish, optimization)
-- `4` - Backlog (future ideas)
-
-### Workflow for AI Agents
-
-1. **Check ready work**: `bd ready` shows unblocked issues
-2. **Claim your task atomically**: `bd update <id> --claim`
-3. **Work on it**: Implement, test, document
-4. **Discover new work?** Create linked issue:
-   - `bd create "Found bug" --description="Details about what was found" -p 1 --deps discovered-from:<parent-id>`
-5. **Complete**: `bd close <id> --reason "Done"`
-
-### Auto-Sync
-
-bd automatically keeps issues in sync with git:
-
-- Each write auto-exports to `.beads/issues.jsonl`, which travels with the repo
-- Use the normal `git pull` / `git push` to sync issues with everyone else
-- No manual export/import needed!
-
-### Important Rules
-
-- ✅ Use bd for ALL task tracking
-- ✅ Always use `--json` flag for programmatic use
-- ✅ Link discovered work with `discovered-from` dependencies
-- ✅ Check `bd ready` before asking "what should I work on?"
-- ❌ Do NOT create markdown TODO lists
-- ❌ Do NOT use external issue trackers
-- ❌ Do NOT duplicate tracking systems
-
-For more details, see README.md and docs/QUICKSTART.md.
-
-<!-- END BEADS INTEGRATION -->
+- Use the board for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
+- Do not create or claim fleet work in native Beads (`bd` with a local database). Issues
+  already there may be closed there until they are moved to the board; open no new ones.
+  This overrides any `bd prime` or session-start text that says to use `bd` for all tracking
+- A task is one step. It states the outcome, where it starts, how to check it, what to record
+  and close with on each foreseeable failure, and what is out of scope. An epic is a container
+  that nobody claims
+- Handed more than one step, or no way to tell when it is done? Do not block: escalate with
+  the steps you can see
+- No board identity in this session? Do not fall back to native Beads. Write each follow-up
+  as a task in your final report so it can be filed
+- Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
 
 ⸻
 
