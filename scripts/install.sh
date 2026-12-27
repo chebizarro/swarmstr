@@ -2,18 +2,18 @@
 # Install the latest (or a pinned) metiq release for this machine, verify it,
 # and run first-run onboarding. Linux desktops can use native packages.
 #
-#   curl -fsSL https://raw.githubusercontent.com/chebizarro/swarmstr/master/scripts/install.sh | bash
+#   curl -fsSL https://github.com/chebizarro/swarmstr/releases/latest/download/install.sh | bash
 #   bash install.sh --version v1.2.3 --prefix ~/.local --no-onboard
 #
 # Release contract (scripts/release/README.md): each release publishes
 # metiq-<tag>-<os>-<arch>.tar.gz (flat archive with `metiq` and `metiqd`) and
-# a SHA256SUMS file. Supported: linux/darwin × amd64/arm64. Windows uses
+# a signed release manifest. Supported: linux/darwin × amd64/arm64. Windows uses
 # scripts/install.ps1.
 #
 # See --help for options and environment equivalents.
 set -euo pipefail
 
-REPO="${METIQ_GITHUB_REPO:-chebizarro/swarmstr}"
+REPO="${METIQ_GITHUB_REPO:-chebizarro/swarmstr}" # Rendered release identity.
 VERSION="${METIQ_VERSION:-}"
 PREFIX="${METIQ_PREFIX:-${PREFIX:-$HOME/.local}}"
 BASE_URL="${METIQ_RELEASE_BASE_URL:-}"
@@ -92,18 +92,12 @@ detect_platform() {
 
 need() { command -v "$1" >/dev/null 2>&1 || die "required tool not found: $1"; }
 
-sha256_of() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | cut -d' ' -f1
-  else
-    die "need sha256sum or shasum to verify downloads"
-  fi
-}
+# BEGIN GENERATED UNIX TRUST
+release_trust() { die "no pinned production RSA release keys; use the rendered installer"; }
+# END GENERATED UNIX TRUST
 
 # file:// is accepted so mirrors and CI fixtures can be local directories.
-fetch() { curl -q --proto '=https,file' --tlsv1.2 -fsSL --retry 3 -o "$2" "$1"; }
+fetch() { curl -q --proto '=https,file' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 -o "$2" "$1"; }
 
 # Use github.com, not api.github.com: anonymous API calls share a 60/hour quota per IP.
 resolve_latest() {
@@ -120,7 +114,7 @@ resolve_latest() {
     | sed -n 's|.*href="[^"]*/releases/tag/\([^"]*\)".*|\1|p') \
     || die "could not read $web/releases.atom; pass --version"
   while read -r tag; do
-    if [[ -n $tag ]] && curl -q --proto '=https' --tlsv1.2 -fsI -o /dev/null "$web/releases/download/$tag/SHA256SUMS"; then
+    if [[ -n $tag ]] && curl -q --proto '=https' --tlsv1.2 -fsI -o /dev/null "$web/releases/download/$tag/manifest.json.sig"; then
       printf '%s\n' "$tag"
       return
     fi
@@ -128,22 +122,21 @@ resolve_latest() {
   die "no published release of $REPO found; pass --version"
 }
 
-checksum_entry() {
-  awk -v n="$1" '$2 == n || $2 == "*" n { print $1; exit }' "$WORK/SHA256SUMS"
-}
-
 fetch_verified() {
-  local asset=$1 expected actual
-  expected="$(checksum_entry "$asset")"
-  if [[ -z $expected && $PLATFORM == darwin-* && $VERSION == *-* ]]; then
-    die "Release $VERSION does not include $asset for $PLATFORM; use --version with a release that supports this platform."
-  fi
-  [[ $expected =~ ^[0-9a-f]{64}$ ]] || die "SHA256SUMS has no valid entry for $asset"
+  local asset=$1 component=$2
+  release_trust entry "$WORK" "$VERSION" "" "$asset" "${PLATFORM%-*}" "${PLATFORM#*-}" "$component" || return 1
   say "Downloading $asset"
   fetch "$BASE_URL/$asset" "$WORK/$asset" || die "download failed: $BASE_URL/$asset"
-  actual="$(sha256_of "$WORK/$asset")"
-  [[ $actual == "$expected" ]] || die "checksum mismatch for $asset (expected $expected, got $actual)"
+  release_trust asset "$WORK" "$VERSION" "" "$asset" "${PLATFORM%-*}" "${PLATFORM#*-}" "$component" || return 1
   say "Checksum verified: $asset"
+}
+
+check_installed_version() {
+  local bin=$1 version
+  if [[ ! -e $bin && ! -L $bin ]]; then return; fi
+  version=$("$bin" --version) || die "cannot determine installed version: $bin"
+  [[ $version =~ ^metiqd[[:space:]]v?([^[:space:]]+) ]] || die "cannot determine installed version: $bin"
+  release_trust manifest "$WORK" "$VERSION" "v${BASH_REMATCH[1]}"
 }
 
 plan_desktop() {
@@ -174,12 +167,8 @@ plan_desktop() {
 
 install_desktop() {
   local cli="metiq$PACKAGE_SUFFIX" desktop="metiq-desktop$PACKAGE_SUFFIX"
-  if [[ -z $(checksum_entry "$desktop") ]]; then
-    say "Skipping desktop: no $desktop in SHA256SUMS"
-    return 1
-  fi
-  fetch_verified "$cli"
-  fetch_verified "$desktop"
+  fetch_verified "$cli" cli-daemon || die "CLI package verification failed"
+  fetch_verified "$desktop" desktop || die "desktop package verification failed"
   say "Installing desktop and its matching CLI packages via sudo $PACKAGE_MANAGER"
   if ! sudo "$PACKAGE_MANAGER" install -y "$WORK/$cli" "$WORK/$desktop"; then
     warn "Desktop package installation failed (check sudo and GTK/libadwaita requirements); continuing with CLI only"
@@ -211,6 +200,13 @@ if [[ -n $BASE_URL && -z $VERSION ]]; then
   die "--base-url requires --version (mirrors have no 'latest')"
 fi
 
+if [[ $DRY_RUN != 1 ]]; then
+  release_trust check
+  need openssl
+  need python3
+  [[ $REPO =~ ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ ]] || die "invalid GitHub repository"
+fi
+
 if [[ $DRY_RUN != 1 && -z $VERSION ]]; then
   need curl
   say "Resolving latest release of $REPO"
@@ -230,10 +226,10 @@ if [[ $DRY_RUN == 1 ]]; then
   if [[ -n $DESKTOP_SKIP ]]; then
     echo "  desktop:   skipped ($DESKTOP_SKIP)"
   else
-    echo "  desktop:   verify metiq$PACKAGE_SUFFIX and metiq-desktop$PACKAGE_SUFFIX against SHA256SUMS"
+    echo "  desktop:   verify metiq$PACKAGE_SUFFIX and metiq-desktop$PACKAGE_SUFFIX against the signed manifest"
     echo "             sudo $PACKAGE_MANAGER install -y both packages (CLI in /usr/bin)"
   fi
-  echo "  CLI-only:  metiq-${VERSION:-<tag>}-$PLATFORM.tar.gz (+ SHA256SUMS) -> $BIN_DIR"
+  echo "  CLI-only:  metiq-${VERSION:-<tag>}-$PLATFORM.tar.gz (+ signed manifest) -> $BIN_DIR"
   if [[ $NO_ONBOARD == 1 ]]; then echo "  onboard:   skipped"; else echo "  onboard:   metiq onboard (interactive terminal only)"; fi
   exit 0
 fi
@@ -252,7 +248,7 @@ WORK=$(cd -- "$WORK" && pwd -P)
 
 install_cli() {
   need tar
-  fetch_verified "$ASSET"
+  fetch_verified "$ASSET" cli-daemon
   check_archive "$WORK/$ASSET"
   mkdir "$WORK/x"
   tar -xzf "$WORK/$ASSET" -C "$WORK/x"
@@ -273,7 +269,12 @@ install_cli() {
   say "Installed metiq $VERSION to $BIN_DIR"
 }
 
-fetch "$BASE_URL/SHA256SUMS" "$WORK/SHA256SUMS" || die "download failed: $BASE_URL/SHA256SUMS"
+for metadata in manifest.json manifest.json.sig; do
+  fetch "$BASE_URL/$metadata" "$WORK/$metadata" || die "download failed: $BASE_URL/$metadata"
+done
+release_trust manifest "$WORK" "$VERSION" ""
+check_installed_version "$BIN_DIR/metiqd"
+if [[ -z $DESKTOP_SKIP ]]; then check_installed_version /usr/bin/metiqd; fi
 if [[ -n $DESKTOP_SKIP ]]; then
   say "Skipping desktop: $DESKTOP_SKIP"
   install_cli

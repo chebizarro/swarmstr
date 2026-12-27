@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <EmbeddedResource Include="../../../internal/releasetrust/release-identity.json" LogicalName="Metiq.ReleaseIdentity" />
     <Compile Include="../Metiq.App/Gateway/DesktopFeatures.g.cs" Link="Gateway/DesktopFeatures.g.cs" />
     <EmbeddedResource Include="../../../docs/protocols/schema/gateway-v4/native-profile.schema.json" />
     <EmbeddedResource Include="../../../docs/protocols/schema/gateway-v4/gateway.schema.json" />

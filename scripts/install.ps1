@@ -1,6 +1,6 @@
-# metiq installer for Windows (PowerShell)
-# Usage: iwr -useb https://metiq.dev/install.ps1 | iex
-# Or:    & ([scriptblock]::Create((iwr -useb https://metiq.dev/install.ps1))) -Tag v1.0.0
+# metiq installer for Windows (PowerShell 7.4+)
+# Download the rendered install.ps1 from the official GitHub release.
+# Run: pwsh -File install.ps1 [-Tag v1.0.0]
 
 param(
     [string]$Tag       = "latest",
@@ -32,7 +32,11 @@ function Write-Banner {
 }
 
 # ── Constants ─────────────────────────────────────────────────────────────────
-$GitHubRepo = if ($env:GITHUB_REPO) { $env:GITHUB_REPO } else { "metiq/metiq" }
+$GitHubRepo = if ($env:GITHUB_REPO) { $env:GITHUB_REPO } else { "chebizarro/swarmstr" } # Rendered release identity.
+# BEGIN GENERATED WINDOWS TRUST
+[string[]]$ReleasePins = @()
+$ReleaseVerifier = ''
+# END GENERATED WINDOWS TRUST
 $ConfigDir  = Join-Path $env:USERPROFILE ".metiq"
 $EnvFile    = Join-Path $ConfigDir ".env"
 
@@ -53,51 +57,61 @@ if ([string]::IsNullOrEmpty($Prefix)) {
 }
 $BinDir = Join-Path $Prefix "bin"
 
-# ── Resolve download URL ──────────────────────────────────────────────────────
-function Get-DownloadUrl {
-    param([string]$tag)
-    if ($tag -eq "latest") {
-        $apiUrl  = "https://api.github.com/repos/$GitHubRepo/releases/latest"
-        $headers = @{ "User-Agent" = "metiq-installer" }
-        try {
-            $resp = Invoke-RestMethod -Uri $apiUrl -Headers $headers
-            $tag  = $resp.tag_name
-        } catch {
-            Write-Err "Could not determine latest release: $_"
-            exit 1
-        }
-        Write-Info "Resolved latest tag: $tag"
-    }
-    return "https://github.com/$GitHubRepo/releases/download/$tag/metiqd-windows-$GoArch.exe"
-}
-
-$DownloadUrl = Get-DownloadUrl -tag $Tag
-Write-Info "Download URL: $DownloadUrl"
-
-# ── Download binary ───────────────────────────────────────────────────────────
-$TmpBin = Join-Path $env:TEMP "metiqd-install.exe"
-
-if ($DryRun) {
-    Write-Info "[DRY RUN] Would download: $DownloadUrl -> $BinDir\metiqd.exe"
-} else {
-    Write-Info "Downloading metiqd ..."
-    try {
-        Invoke-WebRequest -Uri $DownloadUrl -OutFile $TmpBin -UseBasicParsing
-        Write-Success "Downloaded"
-    } catch {
-        Write-Err "Download failed: $_"
-        exit 1
-    }
-}
-
-# ── Install binary ────────────────────────────────────────────────────────────
 $Dest = Join-Path $BinDir "metiqd.exe"
 if ($DryRun) {
-    Write-Info "[DRY RUN] Would install to: $Dest"
-} else {
-    if (!(Test-Path $BinDir)) { New-Item -ItemType Directory -Path $BinDir -Force | Out-Null }
-    Move-Item -Force $TmpBin $Dest
-    Write-Success "Installed to $Dest"
+    Write-Info "[DRY RUN] Verify the signed Windows archive for $Tag and install to $BinDir"
+    return
+}
+
+if ($ReleasePins.Length -eq 0) { throw "No pinned production RSA release keys; use the rendered installer" }
+if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw "Signed installs require PowerShell 7.4 or newer" }
+if ($GitHubRepo -cnotmatch '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z') { throw "Invalid GitHub repository" }
+if (-not ('Metiq.Core.Release.ReleaseManifest' -as [type])) {
+    Add-Type -TypeDefinition $ReleaseVerifier
+}
+if ($Tag -ceq "latest") {
+    $Tag = (Invoke-RestMethod -Uri "https://api.github.com/repos/$GitHubRepo/releases/latest").tag_name
+}
+[Metiq.Core.Release.ReleaseManifest]::ValidateTag($Tag)
+$BaseUrl = "https://github.com/$GitHubRepo/releases/download/$Tag"
+$Asset = "metiq-$Tag-windows-$GoArch.zip"
+$Work = [System.IO.Directory]::CreateTempSubdirectory('metiq-install-').FullName
+try {
+    foreach ($name in @('manifest.json', 'manifest.json.sig')) {
+        Invoke-WebRequest -Uri "$BaseUrl/$name" -OutFile (Join-Path $Work $name)
+    }
+    $manifest = [Metiq.Core.Release.ReleaseManifest]::Verify(
+        [IO.File]::ReadAllBytes((Join-Path $Work 'manifest.json')),
+        [IO.File]::ReadAllBytes((Join-Path $Work 'manifest.json.sig')), $Tag, $null, $ReleasePins)
+    if (Test-Path -LiteralPath $Dest) {
+        $installed = & $Dest --version
+        if ($LASTEXITCODE -ne 0 -or $installed -cnotmatch '^metiqd\s+v?([^\s]+)') {
+            throw "Cannot determine the installed version"
+        }
+        $manifest.CheckUpgrade("v$($Matches[1])")
+    }
+    $manifest.RequireAsset($Asset, 'windows', $GoArch, 'cli-daemon')
+    $archivePath = Join-Path $Work $Asset
+    Invoke-WebRequest -Uri "$BaseUrl/$Asset" -OutFile $archivePath
+    $manifest.VerifyAsset($Work, $Asset, 'windows', $GoArch, 'cli-daemon')
+
+    $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
+    try {
+        $names = @($archive.Entries | ForEach-Object { $_.FullName })
+        if ($names.Count -ne 2 -or $names -cnotcontains 'metiq.exe' -or $names -cnotcontains 'metiqd.exe') {
+            throw "Unexpected CLI archive contents"
+        }
+        foreach ($entry in $archive.Entries) {
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $Work $entry.FullName))
+        }
+    } finally { $archive.Dispose() }
+    New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
+    foreach ($name in @('metiq.exe', 'metiqd.exe')) {
+        Move-Item -Force -LiteralPath (Join-Path $Work $name) -Destination (Join-Path $BinDir $name)
+    }
+    Write-Success "Installed to $BinDir"
+} finally {
+    Remove-Item -LiteralPath $Work -Force -Recurse
 }
 
 # ── Create config dir and .env ────────────────────────────────────────────────

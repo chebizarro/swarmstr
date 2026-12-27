@@ -10,12 +10,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"metiq/internal/releasetrust"
 )
 
-const (
-	// DefaultCheckURL is the GitHub releases API endpoint used when no override is configured.
-	DefaultCheckURL = "https://api.github.com/repos/metiq-org/metiq/releases/latest"
+// DefaultCheckURL is the discovery endpoint; tags from it do not authorize updates.
+var DefaultCheckURL = "https://api.github.com/repos/" + releasetrust.PinnedIdentity().Repository + "/releases/latest"
 
+const (
 	// CacheTTL is how long a successful version check result is cached.
 	CacheTTL = time.Hour
 )
