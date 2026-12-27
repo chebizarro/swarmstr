@@ -264,7 +264,7 @@ func (b *userTask) Stop(ctx context.Context) error {
 }
 
 func (b *userTask) stop(ctx context.Context, t taskRecord) error {
-	p, err := b.openWorker(t.Binary)
+	p, err := b.openWorker(ctx, t.Binary)
 	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		if t.State == 2 || t.State == 4 {
 			return errors.New("user task has no ready stop channel; query status before retrying")
@@ -323,7 +323,7 @@ func (b *userTask) Status(ctx context.Context) (Status, error) {
 		return status(NotInstalled, 0), nil
 	}
 	if t.State == 4 {
-		p, err := b.openWorker(t.Binary)
+		p, err := b.openWorker(ctx, t.Binary)
 		if err == nil {
 			defer p.close()
 			return status(Running, int(p.pid)), nil
