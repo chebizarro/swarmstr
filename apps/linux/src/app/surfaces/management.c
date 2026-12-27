@@ -1,4 +1,5 @@
 #include "management.h"
+#include "canvas.h"
 
 typedef struct {
     GtkWidget *box, *refresh, *rows, *notice;
@@ -222,7 +223,8 @@ static void completed(SurfaceStatus status, const json_t *payload, gpointer data
             const char *id = app_string(row, "id"), *value = app_string(row, "text");
             if (!g_strcmp0(id, page->selection)) selected_exists = TRUE;
             g_autofree char *label = g_strdup_printf("%s: %s", id, value);
-            GtkWidget *item = text(label);
+            GtkWidget *item = op == MANAGEMENT_PREVIEW && canvas_html_mime(app_string(json_object_get(payload, "artifact"), "mimeType")) ?
+                canvas_static_html(value) : text(label);
             if (op == MANAGEMENT_JOBS || op == MANAGEMENT_ARTIFACTS) {
                 GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
                 GtkWidget *button = gtk_button_new_with_label(op == MANAGEMENT_JOBS ? "History" : "Open");
@@ -246,7 +248,8 @@ static void completed(SurfaceStatus status, const json_t *payload, gpointer data
         if (op == MANAGEMENT_ARTIFACT && rows) {
             const json_t *artifact = json_object_get(payload, "artifact");
             const json_t *size = json_object_get(artifact, "sizeBytes");
-            gboolean previewable = !g_strcmp0(app_string(artifact, "mimeType"), "text/plain") &&
+            const char *mime = app_string(artifact, "mimeType");
+            gboolean previewable = (!g_strcmp0(mime, "text/plain") || canvas_html_mime(mime)) &&
                 json_is_integer(size) && json_integer_value(size) >= 0 && json_integer_value(size) <= 65536;
             gtk_widget_set_visible(page->panels[MANAGEMENT_PREVIEW].box, previewable);
             if (previewable) read_panel(page, MANAGEMENT_PREVIEW);
@@ -361,6 +364,9 @@ GtkWidget *management_page(const char *route)
         g_object_bind_property(page->panels[MANAGEMENT_HISTORY].box, "visible",
                                page->panels[MANAGEMENT_RUN].box, "visible", G_BINDING_SYNC_CREATE);
     } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_library)) {
+        GtkWidget *canvases = canvas_library_new();
+        g_object_set_data(G_OBJECT(root), "canvases", canvases);
+        gtk_box_append(GTK_BOX(root), canvases);
         panel_new(page, MANAGEMENT_ARTIFACTS, "Artifacts", FALSE);
         panel_new(page, MANAGEMENT_ARTIFACT, "Artifact Details", TRUE);
         GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -374,7 +380,7 @@ GtkWidget *management_page(const char *route)
         gtk_box_append(GTK_BOX(root), actions);
         gtk_box_append(GTK_BOX(root), page->save_status);
         update_save(page);
-        panel_new(page, MANAGEMENT_PREVIEW, "Text Preview", TRUE);
+        panel_new(page, MANAGEMENT_PREVIEW, "Preview", TRUE);
     } else if (!strcmp(route, METIQ_DESKTOP_ROUTE_overview)) {
         panel_new(page, MANAGEMENT_HEALTH, "Daemon Health", FALSE);
         panel_new(page, MANAGEMENT_STATUS, "Daemon Status", FALSE);
@@ -396,6 +402,8 @@ void management_bind(GtkWidget *root, AppController *controller, AppChange chang
     if (!root) return;
     Page *page = g_object_get_data(G_OBJECT(root), "management-page");
     if (controller && app_controller_state(controller) != APP_READY) controller = NULL;
+    GtkWidget *canvases = g_object_get_data(G_OBJECT(root), "canvases");
+    if (canvases) canvas_library_bind(canvases, controller, change);
     AppFence fence = controller ? app_controller_fence(controller) : (AppFence){0};
     if (page->controller != controller || page->fence.owner != fence.owner ||
         page->fence.generation != fence.generation || change == APP_STATE) {

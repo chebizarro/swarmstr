@@ -407,6 +407,9 @@ func (s *Store) PutWidget(params PutParams) (Snapshot, error) {
 		GrantState:       grantState,
 		Revision:         widgetRevision,
 	}
+	if params.Content.Kind == ContentKindCanvasDoc {
+		widget.CanvasDocID = params.Content.CanvasDoc.DocID
+	}
 	if params.Title != "" {
 		widget.Title = params.Title
 	} else if native != nil {
@@ -497,6 +500,7 @@ func (s *Store) PutWidget(params PutParams) (Snapshot, error) {
 			ViewGeneration: instanceID,
 		}
 		delete(appDocuments, params.Name)
+		delete(canvasDocuments, params.Name)
 	case ContentKindMcpApp:
 		descriptor := *params.Content.McpApp
 		appDocuments[params.Name] = &mcpAppDocument{

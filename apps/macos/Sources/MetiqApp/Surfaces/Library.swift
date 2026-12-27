@@ -14,7 +14,7 @@ enum LibraryData {
 
     struct Artifact: Sendable {
         let rows: [SurfaceRow]
-        let previewable: Bool
+        let previewMime: String?
     }
 
     static func downloadBytes(_ payload: JSONValue, id: String) throws -> Data {
@@ -29,15 +29,19 @@ enum LibraryData {
         return bytes
     }
 
-    static func preview(_ payload: JSONValue, id: String) throws -> String {
+    static func preview(_ payload: JSONValue, id: String, mime: String = "text/plain") throws -> String {
         guard payload["artifact"]?["id"]?.string == id,
-              payload["artifact"]?["mimeType"]?.string == "text/plain",
+              previewMime(payload["artifact"]?["mimeType"]?.string) == mime,
               payload["encoding"]?.string == "base64", let encoded = payload["data"]?.string,
               encoded.utf8.count <= 87_384, let bytes = Data(base64Encoded: encoded),
               bytes.count <= 65_536, let text = String(data: bytes, encoding: .utf8) else {
             throw GatewayFailure.protocolViolation
         }
         return text
+    }
+
+    private static func previewMime(_ raw: String?) -> String? {
+        raw?.split(separator: ";", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
     }
 
     static func details(_ payload: JSONValue) throws -> Artifact {
@@ -47,9 +51,10 @@ enum LibraryData {
         var rows = [SurfaceRow(id: "Artifact", detail: artifact["title"]?.string ?? id)]
         if let type = artifact["mimeType"]?.string { rows.append(.init(id: "Type", detail: type)) }
         if let size = artifact["sizeBytes"]?.integer { rows.append(.init(id: "Size", detail: "\(size) bytes")) }
-        let previewable = artifact["mimeType"]?.string == "text/plain" &&
+        let mime = previewMime(artifact["mimeType"]?.string)
+        let previewable = ["text/plain", "text/html"].contains(mime ?? "") &&
             (0...65_536).contains(artifact["sizeBytes"]?.integer ?? -1)
-        return Artifact(rows: rows, previewable: previewable)
+        return Artifact(rows: rows, previewMime: previewable ? mime : nil)
     }
 }
 
@@ -59,6 +64,7 @@ struct ArtifactLibrary: View {
 
     var body: some View {
         Form {
+            Section("Canvases") { CanvasLibrary(context: context) }
             Section("Artifacts") {
                 SurfaceRead(context, LibraryData.list, decode: LibraryData.artifacts) { rows in
                     if rows.isEmpty { Text("No artifacts found.") }
@@ -77,10 +83,11 @@ struct ArtifactLibrary: View {
                 }) { artifact in
                     ForEach(artifact.rows) { LabeledContent($0.id, value: $0.detail) }
                     ArtifactDownload(context: context, artifactID: row.id)
-                    if artifact.previewable {
+                    if let mime = artifact.previewMime {
                         SurfaceRead(context, LibraryData.download, params: ["artifactId": .string(row.id)],
-                                    decode: { try LibraryData.preview($0, id: row.id) }) {
-                            Text(verbatim: $0).textSelection(.enabled).font(.system(.body, design: .monospaced))
+                                    decode: { try LibraryData.preview($0, id: row.id, mime: mime) }) { preview in
+                            if mime == "text/html" { StaticHTMLDocument(html: preview) }
+                            else { Text(verbatim: preview).textSelection(.enabled).font(.system(.body, design: .monospaced)) }
                         }
                     }
                 }

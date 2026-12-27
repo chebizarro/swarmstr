@@ -28,7 +28,8 @@ internal sealed class ManagementPage : IDisposable
     private readonly TextBlock saveStatus = Text("");
     private CancellationTokenSource? download;
     private string? selected;
-    private long cronRevision, healthRevision;
+    private long cronRevision, healthRevision, canvasRevision;
+    private readonly CanvasLibrary? canvases;
     private bool disposed;
     internal StackPanel Content { get; } = new() { Spacing = 12 };
     internal Route Route { get; }
@@ -59,6 +60,9 @@ internal sealed class ManagementPage : IDisposable
                 Add(ManagementOperation.Run, "Manual run", false);
                 break;
             case Route.Library:
+                canvasRevision = context?.CanvasRevision ?? 0;
+                canvases = new CanvasLibrary(connection, lifetime.Token, () => !disposed && Matches(context, Route));
+                canvases.Attach(Content);
                 Add(ManagementOperation.Artifacts, "Artifacts");
                 Add(ManagementOperation.Artifact, "Artifact details", false);
                 save.Click += async (_, _) => await SaveArtifactAsync();
@@ -68,7 +72,7 @@ internal sealed class ManagementPage : IDisposable
                 actions.Children.Add(cancelSave);
                 Content.Children.Add(actions);
                 Content.Children.Add(saveStatus);
-                Add(ManagementOperation.Preview, "Text preview", false);
+                Add(ManagementOperation.Preview, "Preview", false);
                 break;
             case Route.Overview:
                 Add(ManagementOperation.Health, "Daemon health");
@@ -107,6 +111,7 @@ internal sealed class ManagementPage : IDisposable
 
     internal void Start()
     {
+        if (canvases is not null) _ = canvases.RefreshAsync();
         if (Route == Route.Workspace) new WorkspacePage(Content, connection, lifetime.Token, () => !disposed && Matches(context, Route), context?.Profile.Endpoint).Start();
         foreach (var (operation, panel) in panels)
             if (panel.Root.Visibility == Visibility.Visible) _ = LoadAsync(operation);
@@ -115,6 +120,11 @@ internal sealed class ManagementPage : IDisposable
     internal void Update()
     {
         if (!Matches(context, Route) || context is null) return;
+        if (canvases is not null && canvasRevision != context.CanvasRevision)
+        {
+            canvasRevision = context.CanvasRevision;
+            _ = canvases.RefreshAsync();
+        }
         if (Route == Route.Routines && cronRevision != context.CronRevision)
         {
             cronRevision = context.CronRevision;
@@ -282,7 +292,12 @@ internal sealed class ManagementPage : IDisposable
         panel.Status.Text = result.Fields.Count == 0 ? "No results." : "";
         foreach (var row in result.Fields)
         {
-            panel.Rows.Children.Add(Text($"{row.Id}: {row.Text}"));
+            if (operation == ManagementOperation.Preview && result.Html)
+            {
+                var id = selected;
+                panel.Rows.Children.Add(CanvasContent.StaticHtml(row.Text, () => !disposed && Matches(context, Route) && id == selected));
+            }
+            else panel.Rows.Children.Add(Text($"{row.Id}: {row.Text}"));
             if (operation is ManagementOperation.Jobs or ManagementOperation.Artifacts)
             {
                 var verb = operation == ManagementOperation.Jobs ? "History" : "Open";

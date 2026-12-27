@@ -9,7 +9,7 @@ typedef enum {
     APP_DENIED, APP_UNSUPPORTED, APP_LOCKED, APP_UNPAIRED, APP_FAILED, APP_STOPPED
 } AppState;
 typedef enum {
-    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS, APP_ROUTINES_CHANGED, APP_HEALTH_CHANGED, APP_OUTBOX_COMMITTED, APP_OUTBOX_COPY, APP_CONFIG_CHANGED, APP_INBOX_CHANGED, APP_MCP_APPS, APP_TASKS_CHANGED, APP_PENDING_EDITS
+    APP_STATE, APP_SESSIONS, APP_CHAT, APP_HISTORY, APP_APPROVALS, APP_QUESTIONS, APP_STATUS, APP_NOTICE, APP_PAIRED, APP_CONNECTIONS, APP_ROUTINES_CHANGED, APP_HEALTH_CHANGED, APP_OUTBOX_COMMITTED, APP_OUTBOX_COPY, APP_CONFIG_CHANGED, APP_INBOX_CHANGED, APP_MCP_APPS, APP_TASKS_CHANGED, APP_PENDING_EDITS, APP_CANVAS_CHANGED
 } AppChange;
 typedef struct {
     guint64 owner, generation, selection;
@@ -59,6 +59,7 @@ void app_controller_fake_ready(AppController *, guint64, json_t *hello);
 void app_controller_event(AppController *, guint64, const json_t *event);
 
 gboolean app_controller_is_local(AppController *);
+const char *app_controller_endpoint(AppController *);
 AppFence app_controller_fence(AppController *);
 AppState app_controller_state(AppController *);
 const char *app_controller_session(AppController *);

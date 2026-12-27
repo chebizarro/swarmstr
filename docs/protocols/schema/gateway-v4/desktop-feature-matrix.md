@@ -15,16 +15,16 @@ must all be present, and server authorization always wins.
 | settings | app-autostart |  |  | local | local | local | — |  |
 | overview | approvals-decide | exec.approval.resolve |  | operator: operator.approvals | online | baseline | v0.1.0-alpha.11 |  |
 | overview | approvals-read | events.subscribe, exec.approval.list | exec.approval.requested, exec.approval.resolved | operator: operator.approvals, operator.read | online | baseline | v0.1.0-alpha.11 |  |
-| library | artifact-library | artifacts.download, artifacts.get, artifacts.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: workspace fixture list, metadata open, and byte download. |
+| library | artifact-library | artifacts.download, artifacts.get, artifacts.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w76 | W7.6 live: workspace fixture list, metadata open, and byte download. W9.7 HTML previews use the optional web-component-engine. |
 | chat | attachments | agent, diagnostics.capabilities |  | operator: operator.read, operator.write | online | qualified | v0.1.0-alpha.11.w65.3 | Live managed turn receives a normalized inline PNG. Use daemon byte/type limits and the negotiated frame limit. No URLs, PDF, or audio; images are never queued. |
 | tasks | board-edit | board.update | board.changed | operator: operator.write | online | unqualified | **blocked** |  |
-| tasks | board-frame | board.action, board.data.read, board.event, board.prompt.authorize |  | operator: operator.read, operator.write | online | unqualified | **blocked** |  |
+| tasks | board-frame | board.action, board.data.read, board.event, board.prompt.authorize |  | operator: operator.read, operator.write | online | qualified | v0.1.0-alpha.11.w97 |  |
 | tasks | board-native-action | board.action |  | operator: operator.write | online | qualified | v0.1.0-alpha.11.w75n1 |  |
 | tasks | board-native-data | board.data.read |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75n1 |  |
 | tasks | board-native-grant | board.widget.grant |  | operator: operator.approvals | online | qualified | v0.1.0-alpha.11.w75n1 |  |
 | tasks | board-read | board.get | board.changed | operator: operator.read | online | qualified | v0.1.0-alpha.11.w75 |  |
-| library | canvas-delete-refresh | canvas.get | canvas.deleted | operator: operator.read | online | unqualified | **blocked** |  |
-| library | canvas-read | canvas.get, canvas.list | canvas.update | operator: operator.read | online | unqualified | **blocked** |  |
+| library | canvas-delete-refresh | canvas.get | canvas.deleted | operator: operator.read | online | qualified | v0.1.0-alpha.11.w97 |  |
+| library | canvas-read | canvas.get, canvas.list | canvas.update | operator: operator.read | online | qualified | v0.1.0-alpha.11.w97 |  |
 | diagnostics | capability-report | diagnostics.capabilities, events.list |  | operator: operator.read | online | unqualified | **blocked** |  |
 | connections | channels-control | channels.join, channels.leave, channels.logout, channels.start, channels.stop |  | operator: operator.admin | online | unqualified | **blocked** | W7.2: current-tree live daemon lifecycle not verified. |
 | connections | channels-live-status | channels.status, events.subscribe | channels.status.changed | operator: operator.read | online | qualified | v0.1.0-alpha.11 | W7.2: TestLiveGatewayClientConformance with METIQ_CONNECTIONS_STATUS_LIVE=1 verifies logout, event delivery and paired reread. Version is the v4 compatibility floor; alpha.11 lacks the required event and remains ineligible. |
@@ -93,7 +93,7 @@ must all be present, and server authorization always wins.
 | chat | saved-history | chat.history, sessions.list | sessions.changed | operator: operator.read | snapshot | unqualified | **blocked** |  |
 | connections | sender-pairing | channels.pairing.approve, channels.pairing.dismiss, channels.pairing.list | channel.pairing.requested, channel.pairing.resolved | operator: operator.pairing | online | unqualified | **blocked** | W7.2: current-tree live sender approval and dismissal not verified. |
 | chat | session-controls | models.list, sessions.patch |  | operator: operator.admin, operator.read | online | qualified | v0.1.0-alpha.11.w65.3 | Source-built daemon verifies catalog, admin model/thinking override confirmation and non-admin patch denial. Agent picker and session creation retain their separate capability gates. |
-| workspace | session-files | sessions.files.list, sessions.files.get, sessions.files.preview, sessions.files.preview.release |  | operator: operator.read | online | unqualified | **blocked** |  |
+| workspace | session-files | sessions.files.list, sessions.files.get, sessions.files.preview, sessions.files.preview.release |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w97 |  |
 | workspace | session-files-reveal | sessions.files.reveal |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | chat | session-touched-files | sessions.files.list, sessions.files.get |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w99.10 |  |
 | chat | sessions | sessions.list | sessions.changed | operator: operator.read | online | baseline | v0.1.0-alpha.11 |  |
@@ -123,7 +123,7 @@ must all be present, and server authorization always wins.
 | settings | user-badge | users.self |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w74 |  |
 | settings | user-roles | users.list, users.setRole |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w74 | Discover the optional role-ceiling switch control.enforce_user_roles via config.desktopSchema. Scope ceilings are not tenant isolation. |
 | chat | wake-word | wake |  | operator: operator.write | online | qualified | v0.1.0-alpha.11.w911 | The source-built daemon accepts voice wake with fixed text. Detector evaluations (swarmstr-5v4ua.64): apps/{linux,macos,windows}/WAKE-WORD-REVIEW.md. Manual microphone qualification is separate. |
-| diagnostics | web-component-engine |  |  | local | local | local | — | linux: swarmstr-5v4ua.58: optional WebKitGTK 6.0 build; no web content when omitted.; macos: swarmstr-5v4ua.58: requires system WKWebView; scripted content uses per-view Lockdown Mode.; windows: swarmstr-5v4ua.58: requires WebView2 Evergreen; see Windows review for WebRTC egress limits.;  |
+| diagnostics | web-component-engine |  |  | local | local | local | — | linux: swarmstr-5v4ua.58 and swarmstr-5v4ua.59: optional WebKitGTK 6.0 build; HTML canvases, file and artifact previews are script-disabled; board HTML uses the ticketed host. No web content when omitted.; macos: swarmstr-5v4ua.58 and swarmstr-5v4ua.59: system WKWebView; HTML canvases, file and artifact previews are script-disabled; ticketed board HTML uses per-view Lockdown Mode.; windows: swarmstr-5v4ua.58 and swarmstr-5v4ua.59: optional WebView2 Evergreen; HTML canvases, file and artifact previews are script-disabled; board HTML uses the ticketed host. See Windows review for WebRTC egress limits.;  |
 | connections | whatsapp-link | whatsappweb.auth_pair_code, whatsappweb.auth_qr, whatsappweb.auth_status, whatsappweb.logout |  | operator: operator.admin | online | unqualified | **blocked** | W7.2: rejection-only captures; live QR and phone-code linking require a configured bridge and a phone. |
 | workspace | worktree-list | worktrees.list |  | operator: operator.read | online | qualified | v0.1.0-alpha.11.w99 |  |
 | workspace | worktree-manage | worktrees.create, worktrees.remove, worktrees.restore, worktrees.gc |  | operator: operator.admin | online | qualified | v0.1.0-alpha.11.w99.10 |  |

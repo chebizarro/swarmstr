@@ -37,7 +37,11 @@ struct SessionChanges: View {
                             }
                             return file["content"]?.string ?? ""
                         }) { text in
-                            Text(verbatim: text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                            if ["html", "htm"].contains(URL(fileURLWithPath: selected).pathExtension.lowercased()) {
+                                SessionHTMLDocument(context: context, session: session, path: selected, source: text).id(text)
+                            } else {
+                                Text(verbatim: text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                            }
                         }.id(selected)
                     }
                 }

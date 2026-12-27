@@ -21,7 +21,7 @@ internal sealed class TasksPage : IDisposable
     private string? selected;
     private string plan = "", board = "", subagentParent = "";
     private bool busy, dirty, disposed;
-    private long lastRevision = -1, pendingRevision = -1;
+    private long lastRevision = -1, pendingRevision = -1, canvasRevision = -1;
     private IReadOnlyList<DesktopPendingEdits.Edit> pending = [];
     private HashSet<string> savedAgents = [];
     private int selectionEpoch;
@@ -76,9 +76,17 @@ internal sealed class TasksPage : IDisposable
     internal void Update()
     {
         if (!Active) { status.Text = "Connect to a daemon to edit tasks. No offline editor is available."; return; }
-        if (lastRevision == context.TasksRevision && pendingRevision == context.PendingEditRevision) return;
+        bool canvasChanged = canvasRevision != context.CanvasRevision;
+        canvasRevision = context.CanvasRevision;
+        if (lastRevision == context.TasksRevision && pendingRevision == context.PendingEditRevision && !(canvasChanged && tab.SelectedIndex == 3)) return;
         lastRevision = context.TasksRevision;
         pendingRevision = context.PendingEditRevision;
+        if (tab.SelectedIndex == 3)
+        {
+            // Retire the previous network grants before requesting a new snapshot.
+            selectionEpoch++;
+            rows.Children.Clear();
+        }
         Invalidate();
     }
     public void Dispose() { disposed = true; lifetime.Cancel(); dialog?.Hide(); lifetime.Dispose(); }
@@ -250,9 +258,25 @@ internal sealed class TasksPage : IDisposable
                         if (!StillSelected()) return;
                         continue;
                     }
+                    if (kind is "canvas-doc" or "html")
+                    {
+                        long boardRevision = context.TasksRevision;
+                        bool CurrentCard() => StillSelected() && context.TasksRevision == boardRevision;
+                        var card = kind == "html" ? await NativeBoardCard(widget, board, epoch, boardRevision) : new StackPanel { Spacing = 4 };
+                        if (!StillSelected()) return;
+                        if (kind == "canvas-doc")
+                        {
+                            card.Children.Add(Label(widget.Text("title") ?? widget.Text("name") ?? "Widget"));
+                            card.Children.Add(widget.Text("canvasDocId") is { Length: > 0 } id ?
+                                CanvasContent.Document(owner!, id, cancel, CurrentCard) : Label("Canvas reference is unavailable."));
+                        }
+                        else card.Children.Add(CanvasContent.BoardHtml(widget, context.Profile.Endpoint, owner!, cancel, CurrentCard));
+                        result.Children.Add(card);
+                        continue;
+                    }
                     var subtitle = kind switch {
                         "plugin" => widget.Text("pluginKind") ?? "Plugin widget",
-                        "html" or "mcp-app" or "canvas-doc" => $"This {kind} widget requires a later desktop version.",
+                        "mcp-app" => "This MCP app widget requires a later desktop version.",
                         _ => "Unsupported widget."
                     };
                     result.Children.Add(new ContentControl { Content = Label($"{widget.Text("title") ?? widget.Text("name")}\n{subtitle}"), Padding = new Thickness(12) });

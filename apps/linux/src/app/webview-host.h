@@ -22,6 +22,8 @@ typedef void (*MetiqWebFinish)(json_t *reply, void *data);
 typedef void (*MetiqWebDispatchAsync)(MetiqWebVerb, const json_t *, const json_t *, void *, MetiqWebFinish, void *);
 void metiq_web_component_new_mcp(const char *html, MetiqWebAuthorize, MetiqWebDispatchAsync,
     void *data, GDestroyNotify, MetiqWebReady, void *ready_data);
+void metiq_web_component_new_board(const char *uri, const char *const *origins,
+    MetiqWebAuthorize, MetiqWebDispatchAsync, void *, GDestroyNotify, MetiqWebReady, void *);
 void metiq_web_component_new_scripted(const char *mcp_html, const char *ticketed_board_uri,
     const char *const *granted_origins, MetiqWebAuthorize authorize, MetiqWebDispatch dispatch,
     void *dispatch_data, GDestroyNotify release, MetiqWebReady ready, void *ready_data);

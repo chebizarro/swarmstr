@@ -10,6 +10,7 @@ internal sealed class SessionChanges(StackPanel root, IOperatorConnection connec
     private readonly StackPanel rows = new() { Spacing = 4 };
     private readonly TextBlock status = WorkspacePage.Label("");
     private readonly TextBlock preview = WorkspacePage.Label("");
+    private readonly ContentControl htmlPreview = new();
     private int revision;
 
     internal void Start()
@@ -24,13 +25,14 @@ internal sealed class SessionChanges(StackPanel root, IOperatorConnection connec
         root.Children.Add(rows);
         preview.FontFamily = new FontFamily("Consolas");
         root.Children.Add(preview);
+        root.Children.Add(htmlPreview);
         _ = LoadAsync();
     }
 
     private async Task LoadAsync()
     {
         int request = ++revision;
-        rows.Children.Clear(); preview.Text = ""; status.Text = "Loading touched files…";
+        rows.Children.Clear(); preview.Text = ""; htmlPreview.Content = null; status.Text = "Loading touched files…";
         try
         {
             var result = await WorkspaceReview.ReadAsync(connection, ReviewRead.SessionFiles, new { sessionKey = session }, cancel);
@@ -57,7 +59,7 @@ internal sealed class SessionChanges(StackPanel root, IOperatorConnection connec
     private async Task PreviewAsync(string path)
     {
         int request = ++revision;
-        preview.Text = ""; status.Text = "Loading file…";
+        preview.Text = ""; htmlPreview.Content = null; status.Text = "Loading file…";
         try
         {
             var result = await WorkspaceReview.ReadAsync(connection, ReviewRead.SessionFile, new { sessionKey = session, path }, cancel);
@@ -65,7 +67,14 @@ internal sealed class SessionChanges(StackPanel root, IOperatorConnection connec
             var file = WorkspacePage.Field(result, "file");
             if (result.Text("sessionKey") != session || file.Text("path") != path) throw new GatewayException("protocol");
             status.Text = path;
-            preview.Text = file.Text("content") ?? "";
+            var text = file.Text("content") ?? "";
+            if (Path.GetExtension(path).ToLowerInvariant() is not (".html" or ".htm")) { preview.Text = text; return; }
+            const string feature = "session-files";
+            var reply = await TasksContract.Call(connection, feature, "sessions.files.preview", new { sessionKey = session, path, html = text }, cancel);
+            if (reply.Text("status") != "ready" || reply.Text("previewId") is not { Length: > 0 } previewId || reply.Text("html") is not { } html)
+                throw new GatewayException("protocol");
+            await TasksContract.Call(connection, feature, "sessions.files.preview.release", new { sessionKey = session, path, previewId }, CancellationToken.None);
+            if (current() && request == revision) htmlPreview.Content = CanvasContent.StaticHtml(html, () => current() && request == revision);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         catch (GatewayException error) { if (current() && request == revision) status.Text = Management.ErrorText(error); }

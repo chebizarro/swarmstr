@@ -36,6 +36,11 @@ struct ManagementSurfacesTests {
         SurfaceRPC(.feature_worktree_manage, .method_worktrees_gc),
         SurfaceRPC(.feature_session_touched_files, .method_sessions_files_list),
         SurfaceRPC(.feature_session_touched_files, .method_sessions_files_get),
+        SurfaceRPC(.feature_canvas_read, .method_canvas_list), SurfaceRPC(.feature_canvas_read, .method_canvas_get),
+        SurfaceRPC(.feature_canvas_delete_refresh, .method_canvas_get),
+        SurfaceRPC(.feature_board_frame, .method_board_prompt_authorize), SurfaceRPC(.feature_board_frame, .method_board_data_read),
+        SurfaceRPC(.feature_board_frame, .method_board_action), SurfaceRPC(.feature_board_frame, .method_board_event),
+        SurfaceRPC(.feature_session_files, .method_sessions_files_preview), SurfaceRPC(.feature_session_files, .method_sessions_files_preview_release),
         TaskRPC.list, TaskRPC.detail, TaskRPC.create, TaskRPC.cancel, TaskRPC.resume, TaskRPC.update,
         TaskRPC.plan, TaskRPC.board, TaskRPC.boardData, TaskRPC.boardAction, TaskRPC.boardGrant, TaskRPC.suggestions, TaskRPC.accept, TaskRPC.dismiss,
         SubagentRPC.list, SubagentRPC.steer, SubagentRPC.stop])
@@ -129,6 +134,29 @@ struct ManagementSurfacesTests {
         let truncated: JSONValue = .object(["artifact": .object(["id": .string("selected"), "sizeBytes": .integer(2)]),
                                            "encoding": .string("base64"), "data": .string("/w==")])
         #expect(throws: GatewayFailure.protocolViolation) { try LibraryData.downloadBytes(truncated, id: "selected") }
+    }
+
+    @Test func htmlArtifactRequiresMatchingMimeAndIdentity() throws {
+        let html = "<p>Preview fixture</p>"
+        let source = Data(html.utf8)
+        let reply: JSONValue = .object([
+            "artifact": .object(["id": .string("selected"), "sizeBytes": .integer(Int64(source.count)),
+                                 "mimeType": .string("text/html; charset=utf-8")]),
+            "encoding": .string("base64"), "data": .string(source.base64EncodedString())
+        ])
+        #expect(try LibraryData.details(reply).previewMime == "text/html")
+        #expect(try LibraryData.preview(reply, id: "selected", mime: "text/html") == html)
+        #expect(throws: GatewayFailure.protocolViolation) { try LibraryData.preview(reply, id: "selected") }
+        #expect(throws: GatewayFailure.protocolViolation) { try LibraryData.preview(reply, id: "other", mime: "text/html") }
+    }
+
+    @MainActor @Test func boardFrameUsesOnlyThePairedOriginAndTheIssuedTicket() {
+        let endpoint = "wss://daemon.invalid:9443/ws"
+        let frame = "/__metiq__/board/session/widget/index.html?bt=fixture"
+        #expect(BoardHTMLDocument.frame(frame, ticket: "fixture", endpoint: endpoint)?.absoluteString == "https://daemon.invalid:9443" + frame)
+        #expect(BoardHTMLDocument.frame(frame, ticket: "different", endpoint: endpoint) == nil)
+        #expect(BoardHTMLDocument.frame("https://other.invalid" + frame, ticket: "fixture", endpoint: endpoint) == nil)
+        #expect(BoardHTMLDocument.frame("//other.invalid" + frame, ticket: "fixture", endpoint: endpoint) == nil)
     }
 
     @Test func doctorProjectionIncludesRemediation() throws {

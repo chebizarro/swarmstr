@@ -345,6 +345,13 @@ void metiq_web_component_new_scripted(const char *html, const char *board, const
     new_scripted(html, board, origins, authorize, dispatch, NULL, data, release, ready, ready_data);
 }
 
+void metiq_web_component_new_board(const char *uri, const char *const *origins,
+    MetiqWebAuthorize authorize, MetiqWebDispatchAsync dispatch, void *data, GDestroyNotify release,
+    MetiqWebReady ready, void *ready_data)
+{
+    new_scripted(NULL, uri, origins, authorize, NULL, dispatch, data, release, ready, ready_data);
+}
+
 void metiq_web_component_new_mcp(const char *html, MetiqWebAuthorize authorize, MetiqWebDispatchAsync dispatch,
     void *data, GDestroyNotify release, MetiqWebReady ready, void *ready_data)
 {

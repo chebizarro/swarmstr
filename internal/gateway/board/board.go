@@ -136,6 +136,7 @@ type Widget struct {
 	TabID                 string                         `json:"tabId"`
 	Title                 string                         `json:"title,omitempty"`
 	ContentKind           string                         `json:"contentKind"`
+	CanvasDocID           string                         `json:"canvasDocId,omitempty"`
 	NativeDescriptor      *NativeDescriptor              `json:"nativeDescriptor,omitempty"`
 	PluginKind            string                         `json:"pluginKind,omitempty"`
 	Props                 map[string]any                 `json:"props,omitempty"`

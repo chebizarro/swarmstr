@@ -409,6 +409,7 @@ public sealed partial class DaemonContext
             ? rows.EnumerateArray().Select(row => row.String("key")).OfType<string>() : [];
 
     public long CronRevision { get; private set; }
+    public long CanvasRevision { get; private set; }
     public long HealthRevision { get; private set; }
     public long InboxRevision { get; private set; }
     private readonly HashSet<(long, string)> pendingRoutines = [];
@@ -578,6 +579,7 @@ public sealed partial class DaemonContext
                         dirty |= item.Name is "exec.approval.requested" or "exec.approval.resolved";
                         if (item.Name is "task" or "task.suggestion" or "board.changed") { TasksRevision++; changed = true; }
                         if (item.Name == "config.updated") { ConfigRevision++; changed = true; }
+                        if (item.Name is "canvas.update" or "canvas.deleted") { CanvasRevision++; changed = true; }
                         if (item.Name is "cron.tick" or "cron.result") { CronRevision++; changed = true; }
                         if (item.Name is "health" or "shutdown") { HealthRevision++; changed = true; }
                         if (ConnectionActions.InvalidatedRead(connection, item.Name) is { } method) invalidated.Add(method);

@@ -247,6 +247,57 @@ static char *fixture_origin(SoupServer *server)
     return origin;
 }
 
+static void board_fixture(SoupServer *server G_GNUC_UNUSED, SoupServerMessage *message,
+    const char *path G_GNUC_UNUSED, GHashTable *query G_GNUC_UNUSED, gpointer data)
+{
+    (*(unsigned *)data)++;
+    const char *html = "<iframe id='other' title='Foreign sender fixture'></iframe><script>"
+        "const r={source:'metiq-board-widget',type:'request',method:'prompt.authorize',params:{}};"
+        "const other=document.getElementById('other').contentWindow;if(!other||other===window)throw Error('Missing separate frame');"
+        "dispatchEvent(new MessageEvent('message',{source:other,data:{...r,id:'foreign'}}));"
+        "addEventListener('message',e=>{if(e.data.id==='own'&&e.data.source==='metiq-board-host')"
+        "document.title='WebComponent:sender verified';});postMessage({...r,id:'own'},'*');</script>";
+    soup_message_headers_append(soup_server_message_get_response_headers(message), "Content-Security-Policy",
+        "default-src 'none'; script-src 'unsafe-inline'; sandbox allow-scripts");
+    soup_server_message_set_status(message, SOUP_STATUS_OK, NULL);
+    soup_server_message_set_response(message, "text/html; charset=utf-8", SOUP_MEMORY_STATIC, html, strlen(html));
+}
+
+static int authorize_board(const char *feature, void *data G_GNUC_UNUSED)
+{
+    return !g_strcmp0(feature, "board-frame");
+}
+
+static json_t *board_dispatch(MetiqWebVerb verb, const json_t *id, const json_t *params G_GNUC_UNUSED, void *data)
+{
+    ScriptFixture *fixture = data;
+    fixture->dispatches++;
+    g_assert_cmpint(verb, ==, METIQ_WEB_BOARD_AUTHORIZE);
+    g_assert_cmpstr(json_string_value(id), ==, "own");
+    return json_pack("{s:s,s:s,s:O,s:b}", "source", "metiq-board-host", "type", "response", "id", id, "ok", 1);
+}
+
+static void BoardFrameBridgeRejectsForeignFrame(void)
+{
+    unsigned requests = 0;
+    g_autoptr(SoupServer) server = soup_server_new(NULL, NULL);
+    soup_server_add_handler(server, NULL, board_fixture, &requests, NULL);
+    g_autofree char *origin = fixture_origin(server);
+    g_autofree char *frame = g_strconcat(origin, "__metiq__/board/session/widget/index.html?bt=fixture-ticket", NULL);
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    ScriptFixture fixture = { .loop = loop };
+    metiq_web_component_new_scripted(NULL, frame, NULL, authorize_board, board_dispatch,
+        &fixture, NULL, scripted_ready, &fixture);
+    g_main_loop_run(loop);
+    g_assert_nonnull(fixture.widget);
+    WebKitWebView *view = WEBKIT_WEB_VIEW(gtk_widget_get_first_child(fixture.widget));
+    g_assert_cmpstr(webkit_web_view_get_title(view), ==, "WebComponent:sender verified");
+    g_assert_cmpuint(fixture.dispatches, ==, 1);
+    g_assert_cmpuint(requests, ==, 1);
+    g_signal_handlers_disconnect_by_data(view, loop);
+    g_object_unref(fixture.widget);
+}
+
 static void scripted_component(void)
 {
     unsigned allowed_requests = 0, blocked_requests = 0;
@@ -345,6 +396,7 @@ int main(int argc, char **argv)
     }
     gtk_init();
     g_test_add_func("/web-component/scripted-engine", scripted_component);
+    g_test_add_func("/web-component/BoardFrameBridgeRejectsForeignFrame", BoardFrameBridgeRejectsForeignFrame);
     g_test_add_func("/web-component/mcp-async-dispatch", async_component);
     g_test_add_func("/web-component/McpAppReadOnlyViewCannotCallTool", McpAppReadOnlyViewCannotCallTool);
 #endif

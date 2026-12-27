@@ -106,9 +106,20 @@ final class WebComponentHostTests: XCTestCase {
 
     @MainActor
     func testBoardTraceRoundTrip() async throws {
+        try await boardRoundTrip(foreignMessage: false)
+    }
+
+    @MainActor
+    func testBoardFrameBridgeRejectsForeignFrame() async throws {
+        try await boardRoundTrip(foreignMessage: true)
+    }
+
+    @MainActor
+    private func boardRoundTrip(foreignMessage: Bool) async throws {
         let board = try trace("board")
         let path = "/__metiq__/board/test/widget/index.html?bt=fixture-ticket"
         let page = """
+            <iframe id="other" title="Foreign sender fixture"></iframe>
             <script>
             const messages = [\(board[0]),\(board[2]),\(board[4]),\(board[6])];
             let n = 0;
@@ -117,6 +128,11 @@ final class WebComponentHostTests: XCTestCase {
                 if (++n === messages.length) document.title = 'board trace complete';
                 else parent.postMessage(messages[n], '*');
             });
+            if (\(foreignMessage)) {
+                const other = document.getElementById('other').contentWindow;
+                if (!other || other === window) throw Error('Missing separate frame');
+                dispatchEvent(new MessageEvent('message', {data: {...messages[0], id: 'foreign'}, source: other}));
+            }
             parent.postMessage(messages[0], '*');
             </script>
             """
@@ -129,9 +145,9 @@ final class WebComponentHostTests: XCTestCase {
         let component = try await WebComponentHost.makeScripted(.board(url), grantedOrigins: [],
             authorize: { $0 == .feature_board_frame }) { request in
                 let id = try XCTUnwrap(request.id as? String)
+                count += 1
                 let index = try XCTUnwrap(Int(id))
                 guard index < 4 else { return nil }
-                count += 1
                 return try JSONSerialization.jsonObject(with: Data(board[index * 2 + 1].utf8)) as? [String: Any]
             }
         let host = try XCTUnwrap(component)
