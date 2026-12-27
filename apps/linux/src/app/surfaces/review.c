@@ -1,4 +1,5 @@
 #include "review.h"
+#include "canvas.h"
 #include <string.h>
 
 #define LIST METIQ_DESKTOP_FEATURE_worktree_list
@@ -215,6 +216,29 @@ static void load_status(Page *p, const char *id, const char *cursor)
     call(p, REVIEW, request(p, METIQ_DESKTOP_METHOD_worktrees_status, id, cursor, params), status_done);
 }
 
+static void preview_released(SurfaceStatus status G_GNUC_UNUSED, const json_t *out G_GNUC_UNUSED, gpointer data G_GNUC_UNUSED) {}
+
+static void preview_done(SurfaceStatus status, const json_t *out, gpointer data)
+{
+    g_autoptr(Request) r = data;
+    g_autoptr(GtkWidget) root = g_weak_ref_get(&r->root);
+    Page *p = current(r, root, FALSE);
+    if (!p) return;
+    const char *id = app_string(out, "previewId"), *html = app_string(out, "html");
+    if (status == SURFACE_OK && id) {
+        json_auto_t *params = json_pack("{s:s,s:s,s:s}", "sessionKey", p->session, "path", r->id, "previewId", id);
+        app_surface_call(p->controller, app_surface_feature(METIQ_DESKTOP_FEATURE_session_files),
+            METIQ_DESKTOP_METHOD_sessions_files_preview_release, params, preview_released, NULL);
+    }
+    if (!current(r, root, TRUE)) return;
+    if (status != SURFACE_OK || g_strcmp0(app_string(out, "status"), "ready") || !html || !id) {
+        notice(p, "HTML preview is unavailable.");
+        return;
+    }
+    notice(p, "");
+    gtk_box_append(GTK_BOX(p->pane), canvas_static_html(html));
+}
+
 static void file_done(SurfaceStatus status, const json_t *out, gpointer data)
 {
     g_autoptr(Request) r = data;
@@ -228,7 +252,13 @@ static void file_done(SurfaceStatus status, const json_t *out, gpointer data)
     notice(p, "");
     const char *text = app_string(file, "content");
     gtk_box_append(GTK_BOX(p->pane), label(r->id));
-    gtk_box_append(GTK_BOX(p->pane), text_view(text ? text : "", FALSE));
+    const char *extension = strrchr(r->id, '.');
+    if (extension && (!g_ascii_strcasecmp(extension, ".html") || !g_ascii_strcasecmp(extension, ".htm"))) {
+        notice(p, "Loading HTML preview…");
+        json_auto_t *params = json_pack("{s:s,s:s,s:s}", "sessionKey", p->session, "path", r->id, "html", text ? text : "");
+        call(p, METIQ_DESKTOP_FEATURE_session_files,
+             request(p, METIQ_DESKTOP_METHOD_sessions_files_preview, r->id, NULL, params), preview_done);
+    } else gtk_box_append(GTK_BOX(p->pane), text_view(text ? text : "", FALSE));
 }
 
 static void select_row(GtkButton *button, Page *p)

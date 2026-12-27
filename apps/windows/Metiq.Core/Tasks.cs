@@ -14,7 +14,7 @@ internal static class TasksContract
     internal static bool LocalOrder => DesktopContract.Features["task-order"].GrantPredicate == "local";
 
     internal static IEnumerable<string> Events(IOperatorConnection owner) =>
-        new[] { Read, Plans, Boards, Suggestions, Subagents }.Select(id => DesktopContract.Features[id])
+        new[] { Read, Plans, Boards, Suggestions, Subagents, "canvas-read", "canvas-delete-refresh" }.Select(id => DesktopContract.Features[id])
             .Where(rule => rule.Methods.All(method => Capabilities.Availability(owner, rule, method) == ManagementAvailability.Available))
             .SelectMany(rule => rule.Events).Distinct();
 

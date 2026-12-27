@@ -94,6 +94,38 @@ internal static class WebComponentEngineChecks
                 if (!await completed.Task.WaitAsync(TimeSpan.FromSeconds(10)) || denied.Requests != 0 || granted.Requests != 2)
                     throw new InvalidOperationException($"Unexpected HTTP fixture traffic: {denied.Requests}/{granted.Requests}");
             });
+            await Check("BoardFrameBridgeRejectsForeignFrame", async () =>
+            {
+                const string rendered = """
+                    <title>Checking board sender</title><iframe id="other" title="Foreign sender fixture"></iframe><script>
+                    const request = {source:'metiq-board-widget', type:'request', method:'prompt.authorize', params:{}};
+                    const other = document.getElementById('other').contentWindow;
+                    if (!other || other === window) throw Error('Missing separate frame');
+                    dispatchEvent(new MessageEvent('message', {source:other, data:{...request, id:'foreign'}}));
+                    addEventListener('message', event => {
+                        if (event.data.source === 'metiq-board-host' && event.data.id === 'own') document.title = 'sender verified';
+                    });
+                    postMessage({...request, id:'own'}, '*');
+                    </script>
+                    """;
+                await using var frame = new HTTPFixture(rendered, BoardFrameHeaders);
+                var ids = new List<string?>();
+                await using var host = await WebComponentHost.MakeBoardAsync(new Uri(frame.Origin, BoardFramePath), [],
+                    _ => true, request =>
+                    {
+                        ids.Add(request.Id.GetString());
+                        return Task.FromResult<JsonElement?>(JsonSerializer.SerializeToElement(new
+                            { source = "metiq-board-host", type = "response", id = request.Id, ok = true }));
+                    }) ?? throw new InvalidOperationException("Board unavailable");
+                var core = Attach(host).CoreWebView2;
+                var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Observe() { if (core.DocumentTitle == "sender verified") complete.TrySetResult(); }
+                core.DocumentTitleChanged += (_, _) => Observe();
+                Observe();
+                await complete.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                if (!ids.SequenceEqual(new[] { "own" }) || frame.Requests != 1)
+                    throw new InvalidOperationException("Foreign board sender reached native dispatch");
+            });
             await Check("BoardScriptedHostNetworkDenied", async () =>
             {
                 await using var denied = new HTTPFixture();

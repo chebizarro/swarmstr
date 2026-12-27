@@ -6,13 +6,18 @@ namespace Metiq;
 
 public enum ManagementOperation { Jobs, History, Run, Artifacts, Artifact, Preview, Health, Status, Usage, Doctor }
 public sealed record ManagementField(string Id, string Text);
-public sealed record ManagementResult(IReadOnlyList<ManagementField> Fields, bool Previewable = false);
+public sealed record ManagementResult(IReadOnlyList<ManagementField> Fields, bool Previewable = false)
+{
+    public bool Html { get; init; }
+}
 public sealed record ManagementGrant(string? Build, string Role, IReadOnlyList<string> Scopes,
                                      IReadOnlyCollection<string> Methods);
 public enum ManagementAvailability { Available, Unavailable, Denied }
 
 public static class Management
 {
+    private static bool HtmlMime(string? mime) =>
+        string.Equals(mime?.Split(';', 2)[0].Trim(), "text/html", StringComparison.OrdinalIgnoreCase);
     private static (string Feature, string Method) Binding(ManagementOperation operation) => operation switch
     {
         ManagementOperation.Jobs => (DesktopContract.Feature.Feature_routine_read, DesktopContract.Method.Method_cron_list),
@@ -161,7 +166,7 @@ public static class Management
                 if (op == ManagementOperation.Preview)
                 {
                     var base64 = Required(payload.String("data"));
-                    if (mime != "text/plain" || payload.String("encoding") != "base64" || base64.Length > 87384)
+                    if ((mime != "text/plain" && !HtmlMime(mime)) || payload.String("encoding") != "base64" || base64.Length > 87384)
                         throw new GatewayException("protocol");
                     try
                     {
@@ -170,12 +175,12 @@ public static class Management
                         Add("Preview", new UTF8Encoding(false, true).GetString(bytes));
                     }
                     catch (Exception e) when (e is FormatException or DecoderFallbackException) { throw new GatewayException("protocol"); }
-                    break;
+                    return new(rows) { Html = HtmlMime(mime) };
                 }
                 Add("Artifact", artifact.String("title") ?? id);
                 if (mime is not null) Add("Type", mime);
                 Count(artifact, "sizeBytes", "Size", " bytes");
-                return new(rows, mime == "text/plain" && Number(artifact, "sizeBytes") is >= 0 and <= 65536);
+                return new(rows, (mime == "text/plain" || HtmlMime(mime)) && Number(artifact, "sizeBytes") is >= 0 and <= 65536);
             case ManagementOperation.Health:
                 Add("Health", payload.At("ok").ValueKind switch
                 {

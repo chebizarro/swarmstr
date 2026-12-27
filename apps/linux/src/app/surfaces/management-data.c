@@ -1,4 +1,5 @@
 #include "management.h"
+#include "canvas.h"
 
 static const struct { const char *feature, *method; } operations[] = {
     [MANAGEMENT_JOBS] = {METIQ_DESKTOP_FEATURE_routine_read, METIQ_DESKTOP_METHOD_cron_list},
@@ -81,7 +82,7 @@ json_t *management_project(ManagementOperation op, const json_t *payload, const 
         if (!id || g_strcmp0(id, app_string(artifact, "id"))) return NULL;
         if (op == MANAGEMENT_PREVIEW) {
             const char *data = app_string(payload, "data");
-            if (g_strcmp0(mime, "text/plain") || g_strcmp0(app_string(payload, "encoding"), "base64") ||
+            if ((g_strcmp0(mime, "text/plain") && !canvas_html_mime(mime)) || g_strcmp0(app_string(payload, "encoding"), "base64") ||
                 !data || strlen(data) > 87384) return NULL;
             gsize length = 0;
             g_autofree guchar *bytes = g_base64_decode(data, &length);

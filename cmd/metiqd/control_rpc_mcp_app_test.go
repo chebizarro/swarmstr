@@ -164,6 +164,26 @@ func TestBoardMcpAppWidgetLifecycle(t *testing.T) {
 	} else if view, ok := store.ReadWidgetCanvasDoc("sess", "doc"); !ok || view.DocID != "d1" {
 		t.Fatalf("canvas-doc not stored: ok=%v view=%+v", ok, view)
 	}
+	board, err := workspaceSurfaceCall(t, h, methods.MethodBoardGet, `{"sessionKey":"sess"}`)
+	if err != nil {
+		t.Fatalf("board.get: %v", err)
+	}
+	snapshot, ok := board.Result.(boardpkg.Snapshot)
+	if !ok {
+		t.Fatalf("unexpected board.get result: %T", board.Result)
+	}
+	found := false
+	for _, row := range snapshot.Widgets {
+		if row.Name == "doc" {
+			found = true
+			if row.CanvasDocID != "d1" || row.FrameURL != "" || row.ViewTicket != "" {
+				t.Fatalf("canvas-doc snapshot should expose only the pinned reference: %+v", row)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("canvas-doc missing from board.get")
+	}
 	// A canvas-doc without a docId is rejected.
 	if _, err := workspaceSurfaceCall(t, h, methods.MethodBoardWidgetPut, `{"sessionKey":"sess","name":"doc2","content":{"kind":"canvas-doc"}}`); err == nil || !strings.Contains(err.Error(), "docId") {
 		t.Fatalf("expected canvas-doc docId requirement, got %v", err)

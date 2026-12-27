@@ -240,6 +240,11 @@ struct TasksSurface: View {
                             GroupBox(card.title) {
                                 if let widget = card.native {
                                     NativeBoardCard(context: context, session: boardSession, widget: widget)
+                                } else if let id = card.canvasID {
+                                    CanvasDocument(context: context, id: id)
+                                } else if let widget = card.html {
+                                    NativeBoardCard(context: context, session: boardSession, widget: widget)
+                                    BoardHTMLDocument(context: context, widget: widget).id(widget["viewTicket"]?.string)
                                 } else {
                                     Text(card.subtitle).frame(maxWidth: .infinity, alignment: .leading)
                                 }
@@ -318,15 +323,20 @@ private struct BoardCard: Sendable {
     let title: String
     let subtitle: String
     let native: JSONValue?
+    let canvasID: String?
+    let html: JSONValue?
 
     init?(_ widget: JSONValue) {
         guard let id = widget["name"]?.string, let kind = widget["contentKind"]?.string else { return nil }
         self.id = id
         native = kind == "native-descriptor" && widget["nativeDescriptor"]?.object != nil ? widget : nil
+        canvasID = kind == "canvas-doc" ? widget["canvasDocId"]?.string : nil
+        html = kind == "html" ? widget : nil
         title = widget["title"]?.string ?? id
         switch kind {
         case "plugin": subtitle = widget["pluginKind"]?.string ?? "Plugin widget"
-        case "html", "mcp-app", "canvas-doc": subtitle = "This \(kind) widget requires a later desktop version."
+        case "canvas-doc": subtitle = "Canvas reference is unavailable."
+        case "mcp-app": subtitle = "This MCP app widget requires a later desktop version."
         default: subtitle = "Unsupported widget."
         }
     }

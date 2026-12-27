@@ -31,7 +31,8 @@ static const char * const surface_event_features[] = {
     METIQ_DESKTOP_FEATURE_tool_activity, METIQ_DESKTOP_FEATURE_reasoning,
     METIQ_DESKTOP_FEATURE_plugin_approvals, METIQ_DESKTOP_FEATURE_operator_input,
     METIQ_DESKTOP_FEATURE_mcp_app_read, METIQ_DESKTOP_FEATURE_task_read, METIQ_DESKTOP_FEATURE_plan_read,
-    METIQ_DESKTOP_FEATURE_board_read, METIQ_DESKTOP_FEATURE_task_suggestions, METIQ_DESKTOP_FEATURE_subagent_read, NULL
+    METIQ_DESKTOP_FEATURE_board_read, METIQ_DESKTOP_FEATURE_task_suggestions, METIQ_DESKTOP_FEATURE_subagent_read,
+    METIQ_DESKTOP_FEATURE_canvas_read, METIQ_DESKTOP_FEATURE_canvas_delete_refresh, NULL
 };
 static const char * const scopes[] = {"operator.read", "operator.write", "operator.approvals", "operator.questions", NULL};
 static const char * const issuer_scopes[] = {"operator.read", "operator.write", "operator.approvals",
@@ -1373,6 +1374,8 @@ void app_controller_event(AppController *c, guint64 generation, const json_t *ev
     else if (g_str_has_prefix(name, "node.pair.")) invalidate(c, NODES);
     else if (!strcmp(name, METIQ_DESKTOP_EVENT_task) || !strcmp(name, METIQ_DESKTOP_EVENT_task_suggestion) ||
              !strcmp(name, METIQ_DESKTOP_EVENT_board_changed)) change(c, APP_TASKS_CHANGED, name);
+    else if (!strcmp(name, METIQ_DESKTOP_EVENT_canvas_update) || !strcmp(name, METIQ_DESKTOP_EVENT_canvas_deleted))
+        change(c, APP_CANVAS_CHANGED, name);
     else if (!strcmp(name, METIQ_DESKTOP_EVENT_config_updated)) change(c, APP_CONFIG_CHANGED, NULL);
     else if (!strcmp(name, METIQ_DESKTOP_EVENT_cron_tick) || !strcmp(name, METIQ_DESKTOP_EVENT_cron_result))
         change(c, APP_ROUTINES_CHANGED, NULL);
@@ -1786,6 +1789,8 @@ void app_controller_answer(AppController *c, AppFence fence, const char *id, jso
     g_autoptr(json_t) params = json_pack("{s:s,s:{s:O}}", "id", id, "answers", "answers", answers);
     decide(c, ANSWER, QUESTIONS, params);
 }
+
+const char *app_controller_endpoint(AppController *c) { return c ? app_string(c->profile, "endpoint") : NULL; }
 
 gboolean app_controller_is_local(AppController *c)
 {

@@ -1,4 +1,5 @@
 #include "tasks.h"
+#include "canvas.h"
 #include "settings.h"
 
 typedef enum { TASKS, PLANS, SUBAGENTS, BOARDS, SUGGESTIONS } Tab;
@@ -510,7 +511,7 @@ static void render(Page *p, Op op, const json_t *payload)
             const char *kind = app_string(row, "contentKind");
             const char *title = app_string(row, "title") ?: app_string(row, "name");
             const char *subtitle = !g_strcmp0(kind, "plugin") ? app_string(row, "pluginKind") :
-                status_in(kind, (const char *[]){"html","mcp-app","canvas-doc",NULL}) ?
+                status_in(kind, (const char *[]){"mcp-app",NULL}) ?
                 "This widget requires a later desktop version." : "Unsupported widget.";
             AdwPreferencesGroup *card = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
             adw_preferences_group_set_title(card, title ?: "Widget");
@@ -518,6 +519,14 @@ static void render(Page *p, Op op, const json_t *payload)
                 GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
                 adw_preferences_group_add(card, box);
                 render_native_card(p, box, row);
+            } else if (!g_strcmp0(kind, "canvas-doc")) {
+                const char *id = app_string(row, "canvasDocId");
+                adw_preferences_group_add(card, id && *id ? canvas_document_new(p->c, id) : text("Canvas reference is unavailable."));
+            } else if (!g_strcmp0(kind, "html")) {
+                GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+                adw_preferences_group_add(card, box);
+                render_native_card(p, box, row);
+                gtk_box_append(GTK_BOX(box), canvas_board_html(p->c, row));
             } else adw_preferences_group_add(card, text(subtitle));
             gtk_box_append(GTK_BOX(p->list), GTK_WIDGET(card));
         }
@@ -733,7 +742,7 @@ void tasks_page_bind(GtkWidget *root, AppController *c, AppChange what)
         clear(p->list); clear(p->detail); json_object_clear(p->inventory);
         gtk_widget_set_sensitive(root, c && (app_controller_state(c) == APP_READY || app_controller_offline_editor(c)));
         tab_changed(NULL, NULL, p);
-    } else if ((what == APP_TASKS_CHANGED || what == APP_PENDING_EDITS) && p->c == c) {
+    } else if ((what == APP_TASKS_CHANGED || what == APP_PENDING_EDITS || what == APP_CANVAS_CHANGED) && p->c == c) {
         if (active(p) == BOARDS) { p->board_epoch++; clear(p->list); }
         gtk_widget_set_sensitive(root, !p->writing && (app_controller_state(c) == APP_READY || app_controller_offline_editor(c)));
         load(p);

@@ -76,6 +76,24 @@ The optional WhatsApp method catalog is derived from its adapter, but its
 feature remains blocked pending positive evidence. W9.1 adds the `workspace`
 route and phase-9 contracts here rather than adding generator branches.
 
+### W9.7 daemon qualification
+
+`v0.1.0-alpha.11.w97` is a source-built qualification candidate, not a release.
+
+```sh
+METIQ_W97_LIVE=1 METIQ_W97_EXPECT_BUILD=v0.1.0-alpha.11.w97 \
+  GOFLAGS='-ldflags=-X=main.version=v0.1.0-alpha.11.w97' \
+  bash scripts/client-conformance.sh go
+```
+
+The read-scoped connection subscribes before the write, rereads the inventory
+and document after `canvas.update`, and verifies removal after `canvas.deleted`.
+`board.get` exposes `canvasDocId` only for a canvas widget; its document still
+requires a separate authorized `canvas.get`. HTML uses the exact daemon frame
+URL, fetched without authorization headers. Session HTML is returned inline
+and the unused preview lease is released. This qualifies the daemon contract,
+not the platform web engines or accessibility.
+
 ### W9.8 daemon qualification
 
 `v0.1.0-alpha.11.w98` is a source-built qualification candidate, not a release.

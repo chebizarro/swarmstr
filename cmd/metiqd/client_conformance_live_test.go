@@ -396,6 +396,11 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 		return out
 	}
 	issuer := dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, append(slices.Clone(grants), protocol.MethodScopeOperatorAdmin), nil)
+	if os.Getenv("METIQ_W97_LIVE") == "1" {
+		reader := dial(metiqclient.Credentials{Token: "contract-fixture-shared"}, []string{protocol.MethodScopeOperatorRead}, nil)
+		verifyDesktopCanvas(ctx, t, issuer, reader, "http://"+addr, filepath.Join(root, "workspace"))
+		return
+	}
 	if nativeBoardLive {
 		verifyDesktopNativeDescriptor(ctx, t, issuer)
 		return
