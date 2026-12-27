@@ -13,6 +13,7 @@ func TestFrozenMemoryGraphTraceSchema(t *testing.T) {
 	replies := map[string]string{
 		methods.MethodMemoryGet:              "MemoryGetResult",
 		methods.MethodMemoryList:             "MemoryListResult",
+		methods.MethodMemoryRecordForget:     "MemoryRecordForgetResult",
 		methods.MethodMemoryPut:              "MemoryPutResult",
 		methods.MethodMemoryGraphGet:         "MemoryGraphResult",
 		methods.MethodMemoryLinkEvidence:     "MemoryLinkEvidenceResult",

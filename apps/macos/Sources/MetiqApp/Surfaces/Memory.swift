@@ -3,7 +3,7 @@ import MetiqKit
 
 enum MemoryData {
     static let controls: [DesktopContract.Method] = [.method_memory_list, .method_memory_search, .method_memory_status,
-        .method_memory_put, .method_memory_forget, .method_memory_intents_arm, .method_memory_intents_cancel]
+        .method_memory_put, .method_memory_record_forget, .method_memory_intents_arm, .method_memory_intents_cancel]
     static let methods = controls + [.method_memory_get, .method_sessions_list]
     static let scopes = ["agent", "user", "project", "local", "session", "team"]
     static let types = ["fact", "preference", "decision", "constraint", "episode", "tool_lesson", "summary", "artifact_ref", "feedback", "reference"]
@@ -36,9 +36,22 @@ enum MemoryData {
         var label: String { "\(name) (\(key), \(id))" }
         var params: [String: JSONValue] { ["sessionId": .string(id), "sessionKey": .string(key), "agentId": .string(agent)] }
 
+    }
+
+    struct ForgetTarget: Equatable {
+        let id: String
+        let name: String
+        let revision: String?
+        let agent: String?
+
+        var label: String { "\(name) (\(id))" }
+
         @MainActor func forget(confirmed: Bool, current: Bool,
                               send: ([String: JSONValue]) async throws -> JSONValue) async throws -> JSONValue? {
             guard confirmed, current else { return nil }
+            var params: [String: JSONValue] = ["id": .string(id)]
+            if let revision { params["expectedRevision"] = .string(revision) }
+            if let agent { params["agentId"] = .string(agent) }
             return try await send(params)
         }
     }
@@ -65,7 +78,8 @@ struct MemoryBrowser: View {
     @State private var subject = ""
     @State private var sessions: [MemoryData.Session] = []
     @State private var selected: String?
-    @State private var forgetTarget: MemoryData.Session?
+    @State private var opened: MemoryData.ForgetTarget?
+    @State private var forgetTarget: MemoryData.ForgetTarget?
     @State private var intentID = ""
     @State private var trigger = ""
     @State private var reminder = ""
@@ -84,7 +98,7 @@ struct MemoryBrowser: View {
             }
             browser
             if allows(.method_memory_put) { editor }
-            if allows(.method_sessions_list) && (allows(.method_memory_forget) || allows(.method_memory_intents_arm) || allows(.method_memory_intents_cancel)) { sessionActions }
+            if allows(.method_sessions_list) && (allows(.method_memory_intents_arm) || allows(.method_memory_intents_cancel)) { sessionActions }
             if !notice.isEmpty { Text(verbatim: notice) }
         }
         .formStyle(.grouped).disabled(operation != nil)
@@ -95,12 +109,12 @@ struct MemoryBrowser: View {
             sessions = []; selected = nil; forgetTarget = nil
             health = ""; notice = ""; query = ""; tag = ""; trigger = ""; reminder = ""; intentID = ""
         }
-        .alert("Forget Session Memory?", isPresented: Binding(get: { forgetTarget != nil },
+        .alert("Forget Memory Record?", isPresented: Binding(get: { forgetTarget != nil },
                     set: { if !$0 { forgetTarget = nil } }), presenting: forgetTarget) { target in
             Button("Cancel", role: .cancel) { forget(target, confirmed: false) }
-            Button("Forget Session Memory", role: .destructive) { forget(target, confirmed: true) }
+            Button("Forget Record", role: .destructive) { forget(target, confirmed: true) }
         } message: { target in
-            Text("Forget memory and managed artifacts for \(target.label)? This cannot be undone.")
+            Text("Forget the record \(target.label)? Forgetting the current version removes the entire lineage. This cannot be undone.")
         }
     }
 
@@ -144,6 +158,9 @@ struct MemoryBrowser: View {
             Section("Current Record") {
                 LabeledContent("Record", value: record.name)
                 Text(verbatim: fullText).textSelection(.enabled)
+                if let opened, allows(.method_memory_record_forget) {
+                    Button("Forget Record…", role: .destructive) { forgetTarget = opened }
+                }
                 if partial { Text("Text is truncated; editing is unavailable.") }
                 if !partial, allows(.method_memory_put) { Button("Edit Text") { draft = fullText; editing = true } }
             }
@@ -170,9 +187,6 @@ struct MemoryBrowser: View {
             Picker("Session", selection: $selected) {
                 Text("Select a Session").tag(nil as String?)
                 ForEach(sessions, id: \.key) { Text(verbatim: $0.label).tag(Optional($0.key)) }
-            }
-            if allows(.method_memory_forget) {
-                Button("Forget Session Memory…", role: .destructive) { forgetTarget = session }.disabled(session == nil)
             }
             if allows(.method_memory_intents_arm) || allows(.method_memory_intents_cancel) {
                 Text("Standing Intents for Your Nostr DM Session").font(.headline)
@@ -207,7 +221,7 @@ struct MemoryBrowser: View {
         let reply = try await call(.method_memory_status)
         health = [reply["status"]?.string, reply["authority"]?.string].compactMap { $0 }.joined(separator: " · ")
     }
-    private func clearDetail() { record = nil; fullText = nil; partial = false; editing = false; draft = ""; subject = "" }
+    private func clearDetail() { record = nil; opened = nil; fullText = nil; partial = false; editing = false; draft = ""; subject = "" }
     private func clearResults() { clearDetail(); records = []; next = nil; selectors = [:] }
 
     private func load(search: Bool, params: [String: JSONValue], cursor: String? = nil) {
@@ -231,7 +245,10 @@ struct MemoryBrowser: View {
             let reply = try await call(.method_memory_get, ["reference": row.reference])
             guard reply["status"]?.string == "ok", reply["reference"]?["id"]?.string == row.id,
                   let text = reply["text"]?.string else { notice = "The current record is unavailable. Browse or search again."; return }
-            record = row; fullText = text; partial = reply["truncated"]?.bool == true || reply["nextFrom"] != nil
+            record = row; fullText = text
+            opened = MemoryData.ForgetTarget(id: row.id, name: row.name,
+                revision: reply["reference"]?["revision"]?.string, agent: reply["agentId"]?.string)
+            partial = reply["truncated"]?.bool == true || reply["nextFrom"] != nil
         }
     }
     private func save() {
@@ -256,18 +273,17 @@ struct MemoryBrowser: View {
             if sessions.isEmpty { notice = "No addressable sessions found." }
         }
     }
-    private func forget(_ target: MemoryData.Session, confirmed: Bool) {
+    private func forget(_ target: MemoryData.ForgetTarget, confirmed: Bool) {
         forgetTarget = nil
-        // Match the selection and connection again after the destructive dialog.
+        // Match the version, revision and connection again after the dialog.
         perform {
-            guard let reply = try await target.forget(confirmed: confirmed, current: target == session,
-                    send: { try await call(.method_memory_forget, $0) }) else { return }
-            clearResults(); selected = nil; sessions = []
-            switch reply["status"]?.string {
-            case "complete": notice = "Session memory forgotten."
-            case "pending": notice = "Forgetting session memory is pending."
-            default: throw GatewayFailure.indeterminate
+            guard let reply = try await target.forget(confirmed: confirmed, current: target == opened,
+                    send: { try await call(.method_memory_record_forget, $0) }) else { return }
+            guard reply["id"]?.string == target.id, let retired = reply["lineageForgotten"]?.bool else {
+                throw GatewayFailure.indeterminate
             }
+            clearResults()
+            notice = retired ? "Memory lineage forgotten." : "Memory version forgotten."
         }
     }
     private func intent(_ method: Method) {

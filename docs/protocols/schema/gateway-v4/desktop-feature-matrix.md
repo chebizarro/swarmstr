@@ -61,6 +61,7 @@ must all be present, and server authorization always wins.
 | library | memory-link-put | memory.link.put |  | operator: operator.admin | online | unqualified | **blocked** | Admin assertion creation and compare-and-set revisions. Qualification is gated on MG-C. |
 | library | memory-link-remove | memory.link.remove |  | operator: operator.admin | online | unqualified | **blocked** | Admin terminal link revisions. Qualification is gated on MG-C. |
 | library | memory-live-refresh | events.subscribe, memory.list | memory.changed | operator: operator.read | online | unqualified | **blocked** | Requires advertised authority and private-memory admission. The value-free event invalidates a read; reconnect and reread rather than replaying events. |
+| library | memory-record-forget | memory.record.forget |  | operator: operator.admin | online | unqualified | **blocked** |  |
 | library | memory-search | memory.get, memory.search, memory.status |  | operator: operator.read | online | unqualified | **blocked** |  |
 | library | memory-standing-intents | memory.intents.arm, memory.intents.cancel |  | operator: operator.write | online | unqualified | **blocked** |  |
 | library | memory-sync-pairing | memory.sync.connect.start, memory.sync.disconnect, memory.sync.pair.start, memory.sync.pair.accept, memory.sync.pair.confirm, memory.sync.devices.list | memory.sync.pairing | operator: operator.admin | online | unqualified | **blocked** | Connection-local admin ceremony; requires an initialized memory authority and protected key store. |

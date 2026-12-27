@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using static Metiq.App.Gateway.DesktopContract.Method;
 
@@ -19,6 +20,7 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
     private readonly Button next = new() { Content = "Next page", Visibility = Visibility.Collapsed };
     private Dictionary<string, object> selectors = [];
     private string? cursor, expected;
+    private MemoryBrowser.ForgetTarget? opened;
     private ContentDialog? confirmation;
     private CancellationTokenSource? viewing;
     private bool busy;
@@ -79,7 +81,7 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
             editor.Children.Add(Action("Cancel editing", () => { CloseEditor(); return Task.CompletedTask; }));
             Content.Children.Add(editor);
         }
-        if (Allows(Method_sessions_list) && (Allows(Method_memory_forget) || Allows(Method_memory_intents_arm) || Allows(Method_memory_intents_cancel)))
+        if (Allows(Method_sessions_list) && (Allows(Method_memory_intents_arm) || Allows(Method_memory_intents_cancel)))
             AddSessionActions();
     }
 
@@ -111,7 +113,6 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
             if (rows.Length == 0) notice.Text = "No addressable sessions found.";
         })));
         Content.Children.Add(sessions);
-        if (Allows(Method_memory_forget)) Content.Children.Add(Action("Forget session memory…", ConfirmForget));
         if (!Allows(Method_memory_intents_arm) && !Allows(Method_memory_intents_cancel)) return;
         Content.Children.Add(Text("Standing intents for your Nostr DM session"));
         var id = new TextBox { Header = "Intent ID" };
@@ -161,7 +162,7 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
     });
 
     private void CloseEditor() { draft.Text = ""; subject.Text = ""; expected = null; editor.Visibility = Visibility.Collapsed; }
-    private void ClearDetail() { detail.Children.Clear(); CloseEditor(); }
+    private void ClearDetail() { opened = null; detail.Children.Clear(); CloseEditor(); }
     private void ClearResults() { ClearDetail(); results.Children.Clear(); cursor = null; selectors = []; next.Visibility = Visibility.Collapsed; }
 
     private Task Load(bool search, Dictionary<string, object> parameters, string? page = null) => Run(async token =>
@@ -190,6 +191,9 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
         if (reply.String("status") != "ok" || reply.At("reference").String("id") != row.Id || reply.String("text") is not { } text)
         { notice.Text = "The current record is unavailable. Browse or search again."; return; }
         detail.Children.Add(Text(row.Name)); detail.Children.Add(Text(text));
+        var target = new MemoryBrowser.ForgetTarget(row.Id, row.Name, reply.At("reference").String("revision"), reply.String("agentId"));
+        opened = target;
+        if (Allows(Method_memory_record_forget)) detail.Children.Add(Action("Forget record…", () => ConfirmForget(target)));
         if (reply.At("truncated").ValueKind == JsonValueKind.True || reply.At("nextFrom").ValueKind != JsonValueKind.Undefined)
             detail.Children.Add(Text("Text is truncated; editing is unavailable."));
         else if (Allows(Method_memory_put)) detail.Children.Add(Action("Edit text", () => { Edit(row.Id, text); return Task.CompletedTask; }));
@@ -212,16 +216,16 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
         ClearResults(); notice.Text = "Memory saved. Browse or search to see the current record.";
     });
 
-    private async Task ConfirmForget()
+    private async Task ConfirmForget(MemoryBrowser.ForgetTarget target)
     {
         if (busy || confirmation is not null || viewing is null || !current() || Content.XamlRoot is null ||
-            sessions.SelectedItem is not MemoryBrowser.Session target) return;
+            !Equals(target, opened) || !Allows(Method_memory_record_forget)) return;
         var screen = viewing;
         confirmation = new ContentDialog
         {
-            XamlRoot = Content.XamlRoot, Title = "Forget session memory?",
-            Content = Text($"Forget memory and managed artifacts for {target.Label}? This cannot be undone."),
-            PrimaryButtonText = "Forget session memory", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
+            XamlRoot = Content.XamlRoot, Title = "Forget memory record?",
+            Content = Text($"Forget the record {target.Label}? Forgetting the current version removes the entire lineage. This cannot be undone."),
+            PrimaryButtonText = "Forget record", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
         };
         ContentDialogResult choice;
         try { choice = await confirmation.ShowAsync(); }
@@ -229,14 +233,13 @@ internal sealed class MemoryPage(IOperatorConnection? connection, CancellationTo
         if (choice != ContentDialogResult.Primary || !ReferenceEquals(screen, viewing)) return;
         await Run(async token =>
         {
-            var reply = await MemoryBrowser.Forget(connection, target, true, Equals(target, sessions.SelectedItem), token);
+            var reply = await MemoryBrowser.Forget(connection, target, true, Equals(target, opened), token);
             if (reply is not { } value) return;
-            ClearResults(); sessions.ItemsSource = null;
-            notice.Text = value.String("status") switch
-            {
-                "complete" => "Session memory forgotten.", "pending" => "Forgetting session memory is pending.",
-                _ => "Forget was not confirmed. Check the session before trying again."
-            };
+            var retired = value.At("lineageForgotten").ValueKind;
+            if (value.String("id") != target.Id || retired is not (JsonValueKind.True or JsonValueKind.False))
+                throw new GatewayException("indeterminate");
+            ClearResults();
+            notice.Text = retired == JsonValueKind.True ? "Memory lineage forgotten." : "Memory version forgotten.";
         });
     }
 

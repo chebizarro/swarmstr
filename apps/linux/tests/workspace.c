@@ -1173,16 +1173,19 @@ static void memory_peer(gpointer data, guint64 generation G_GNUC_UNUSED, const c
 {
     guint *forgets = data;
     g_autoptr(json_t) response = NULL;
-    if (!strcmp(method, "sessions.list")) {
-        response = json_loads("{\"ok\":true,\"payload\":{\"sessions\":[{\"agentId\":\"main\",\"sessionId\":\"session-1\","
-            "\"key\":\"agent:main:dm\",\"displayName\":\"Project Notes\"}]}}", 0, NULL);
-    } else if (!strcmp(method, "memory.forget")) {
+    if (!strcmp(method, "memory.list")) {
+        response = json_loads("{\"ok\":true,\"payload\":{\"records\":[{\"id\":\"version-1\",\"subject\":\"Project Notes\","
+            "\"reference\":{\"providerId\":\"metiq\",\"id\":\"version-1\",\"revision\":\"rev\"}}]}}", 0, NULL);
+    } else if (!strcmp(method, "memory.get")) {
+        response = json_loads("{\"ok\":true,\"payload\":{\"status\":\"ok\",\"agentId\":\"main\",\"text\":\"fixture\","
+            "\"reference\":{\"providerId\":\"metiq\",\"id\":\"version-1\",\"revision\":\"rev\"}}}", 0, NULL);
+    } else if (!strcmp(method, "memory.record.forget")) {
         ++*forgets;
         g_assert_cmpuint(json_object_size(params), ==, 3);
+        g_assert_cmpstr(app_string(params, "id"), ==, "version-1");
         g_assert_cmpstr(app_string(params, "agentId"), ==, "main");
-        g_assert_cmpstr(app_string(params, "sessionId"), ==, "session-1");
-        g_assert_cmpstr(app_string(params, "sessionKey"), ==, "agent:main:dm");
-        response = json_loads("{\"ok\":true,\"payload\":{\"status\":\"complete\"}}", 0, NULL);
+        g_assert_cmpstr(app_string(params, "expectedRevision"), ==, "rev");
+        response = json_loads("{\"ok\":true,\"payload\":{\"id\":\"version-1\",\"lineageId\":\"lineage-1\",\"lineageForgotten\":true}}", 0, NULL);
     } else response = json_loads("{\"ok\":true,\"payload\":{}}", 0, NULL);
     reply(response, NULL, request);
 }
@@ -1192,8 +1195,9 @@ static void MemoryForgetRequiresConfirmation(void)
     guint forgets = 0;
     AppController *controller = app_controller_new_fake(memory_peer, &forgets, review_changed, NULL);
     g_autoptr(json_t) hello = json_loads("{\"auth\":{\"role\":\"operator\",\"scopes\":[\"operator.admin\"]},"
-        "\"features\":{\"methods\":[\"sessions.list\",\"memory.forget\"],\"methodDescriptors\":["
-        "{\"name\":\"sessions.list\",\"scope\":\"operator.read\"},{\"name\":\"memory.forget\",\"scope\":\"operator.admin\"}]}}", 0, NULL);
+        "\"features\":{\"methods\":[\"memory.list\",\"memory.get\",\"memory.record.forget\"],\"methodDescriptors\":["
+        "{\"name\":\"memory.list\",\"scope\":\"operator.read\"},{\"name\":\"memory.get\",\"scope\":\"operator.read\"},"
+        "{\"name\":\"memory.record.forget\",\"scope\":\"operator.admin\"}]}}", 0, NULL);
     app_controller_fake_ready(controller, 1, hello);
     g_autoptr(AdwApplication) app = adw_application_new("org.metiq.MemoryFixture", G_APPLICATION_NON_UNIQUE);
     g_assert_true(g_application_register(G_APPLICATION(app), NULL, NULL));
@@ -1202,22 +1206,21 @@ static void MemoryForgetRequiresConfirmation(void)
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(window), page);
     gtk_window_present(GTK_WINDOW(window));
     memory_page_bind(page, controller, TRUE);
-    GtkWidget *load = find_button(page, "_Load Sessions"), *forget = find_button(page, "_Forget Session Memory…");
-    GtkWidget *picker = gtk_widget_get_next_sibling(gtk_widget_get_next_sibling(load));
-    g_assert_true(GTK_IS_DROP_DOWN(picker));
-    g_signal_emit_by_name(load, "clicked");
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(picker), 1);
-    g_signal_emit_by_name(forget, "clicked");
+    GtkWidget *browse = find_button(page, "_Browse");
+    g_assert_nonnull(browse);
+    g_signal_emit_by_name(browse, "clicked");
+    g_signal_emit_by_name(find_button(page, "_Open Record"), "clicked");
+    g_signal_emit_by_name(find_button(page, "_Forget Record…"), "clicked");
     AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
     g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
-    g_assert_nonnull(strstr(adw_alert_dialog_get_body(ADW_ALERT_DIALOG(dialog)), "Project Notes (agent:main:dm, session-1)"));
+    g_assert_nonnull(strstr(adw_alert_dialog_get_body(ADW_ALERT_DIALOG(dialog)), "Project Notes (version-1)"));
     g_assert_cmpstr(adw_alert_dialog_get_default_response(ADW_ALERT_DIALOG(dialog)), ==, "cancel");
     g_assert_cmpuint(forgets, ==, 0);
     g_signal_emit_by_name(dialog, "response", "cancel");
     adw_dialog_force_close(dialog);
     g_assert_cmpuint(forgets, ==, 0);
 
-    g_signal_emit_by_name(forget, "clicked");
+    g_signal_emit_by_name(find_button(page, "_Forget Record…"), "clicked");
     dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
     g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
     g_object_ref(dialog);
@@ -1227,10 +1230,10 @@ static void MemoryForgetRequiresConfirmation(void)
     g_assert_cmpuint(forgets, ==, 0);
 
     memory_page_bind(page, controller, TRUE);
-    g_assert_null(gtk_drop_down_get_model(GTK_DROP_DOWN(picker)));
-    g_signal_emit_by_name(load, "clicked");
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(picker), 1);
-    g_signal_emit_by_name(forget, "clicked");
+    g_assert_null(find_button(page, "_Forget Record…"));
+    g_signal_emit_by_name(browse, "clicked");
+    g_signal_emit_by_name(find_button(page, "_Open Record"), "clicked");
+    g_signal_emit_by_name(find_button(page, "_Forget Record…"), "clicked");
     dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(window));
     g_assert_true(ADW_IS_ALERT_DIALOG(dialog));
     g_signal_emit_by_name(dialog, "response", "forget");

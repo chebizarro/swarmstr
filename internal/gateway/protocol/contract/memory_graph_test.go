@@ -13,6 +13,9 @@ import (
 func TestMemoryGraphMethodContract(t *testing.T) {
 	wrapper := func(method string, raw json.RawMessage) error {
 		switch method {
+		case methods.MethodMemoryRecordForget:
+			_, err := methods.DecodeMemoryRecordForgetParams(raw)
+			return err
 		case methods.MethodMemoryGraphGet:
 			_, err := methods.DecodeMemoryGraphParams(raw)
 			return err
@@ -38,6 +41,7 @@ func TestMemoryGraphMethodContract(t *testing.T) {
 		name      string
 		good, bad []string
 	}{
+		{methods.MethodMemoryRecordForget, []string{`{"id":"version"}`, `{"id":"version","agentId":"main","expectedRevision":"r1"}`}, []string{`{}`, `{"id":" "}`, `{"id":"version","expectedRevision":null}`, `{"id":"version","lineageId":"wrong"}`}},
 		{methods.MethodMemoryGraphGet, []string{`{}`, `{"root":{"kind":"record","id":"id"},"history":true,"cursor":"next","limit":1}`, `{"depth":3,"includeProposed":true,"linkTypes":["mentions"]}`}, []string{`{"root":null}`, `{"root":{"kind":"entity","id":"e"},"history":true}`, `{"root":{"kind":"record","id":"id"},"history":true,"tags":[]}`, `{"depth":4}`, `{"limit":201}`, `{"root":{"kind":"record","id":"id","sessionId":"private"}}`}},
 		{methods.MethodMemoryLinkEvidence, []string{`{"linkId":"link"}`, `{"agentId":"main","linkId":"link","includeProposed":true,"cursor":"next","limit":200}`}, []string{`{}`, `{"linkId":" "}`, `{"linkId":null}`, `{"linkId":"link","cursor":null}`, `{"linkId":"link","limit":0}`, `{"linkId":"link","limit":201}`, `{"linkId":"link","actor":"admin"}`}},
 		{methods.MethodMemoryLinkPut, []string{`{"sourceId":"a","targetId":"b","type":"related_to"}`, `{"id":"link","expectedRevision":"old","review":"active"}`}, []string{`{"sourceId":"a","targetId":"b","type":"mentions"}`, `{"id":"link","expectedRevision":null}`, `{"id":"link","expectedRevision":"old","sourceId":"source"}`, `{"sourceId":"a","targetId":"b","type":"supports","review":"active"}`}},

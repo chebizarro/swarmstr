@@ -69,6 +69,7 @@ public enum DesktopContract {
         case feature_memory_link_put = "memory-link-put"
         case feature_memory_link_remove = "memory-link-remove"
         case feature_memory_live_refresh = "memory-live-refresh"
+        case feature_memory_record_forget = "memory-record-forget"
         case feature_memory_search = "memory-search"
         case feature_memory_standing_intents = "memory-standing-intents"
         case feature_memory_sync_pairing = "memory-sync-pairing"
@@ -239,6 +240,7 @@ public enum DesktopContract {
         case method_memory_link_remove = "memory.link.remove"
         case method_memory_list = "memory.list"
         case method_memory_put = "memory.put"
+        case method_memory_record_forget = "memory.record.forget"
         case method_memory_search = "memory.search"
         case method_memory_status = "memory.status"
         case method_memory_sync_connect_start = "memory.sync.connect.start"
@@ -522,6 +524,7 @@ public enum DesktopContract {
         .method_memory_link_remove: .init(registration: "core", scope: "operator.admin", requestDef: "MemoryLinkRemoveParams", resultDef: "MemoryLinkRemoveResult", paramsRequired: true),
         .method_memory_list: .init(registration: "core", scope: "operator.read", requestDef: "MemoryListParams", resultDef: "MemoryListResult", paramsRequired: true),
         .method_memory_put: .init(registration: "core", scope: "operator.admin", requestDef: "MemoryPutParams", resultDef: "MemoryPutCompatibleResult", paramsRequired: true),
+        .method_memory_record_forget: .init(registration: "core", scope: "operator.admin", requestDef: "MemoryRecordForgetParams", resultDef: "MemoryRecordForgetResult", paramsRequired: true),
         .method_memory_search: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_memory_status: .init(registration: "core", scope: "operator.read", requestDef: nil, resultDef: nil, paramsRequired: false),
         .method_memory_sync_connect_start: .init(registration: "core", scope: "operator.admin", requestDef: "MemorySyncConnectStartParams", resultDef: "MemorySyncConnectStartResult", paramsRequired: false),
@@ -749,6 +752,8 @@ public enum DesktopContract {
         "MemoryPutParams": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"text\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]},\"scope\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]},\"subject\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"confidence\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"pinned\":{\"type\":\"boolean\"},\"durable\":{\"type\":\"boolean\"}},\"required\":[\"text\"]}",
         "MemoryPutResult": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"record\":{\"$ref\":\"#/$defs/MemoryRecordDetail\"},\"previousId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"}},\"required\":[\"record\"]}",
         "MemoryRecordDetail": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"lineageId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]},\"scope\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]},\"subject\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"updatedAt\":{\"type\":\"string\",\"format\":\"date-time\"},\"reference\":{\"$ref\":\"#/$defs/MemoryEditorReference\"},\"confidence\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"pinned\":{\"type\":\"boolean\"},\"durable\":{\"type\":\"boolean\"},\"validFrom\":{\"type\":\"string\",\"format\":\"date-time\"},\"validUntil\":{\"type\":\"string\",\"format\":\"date-time\"},\"origin\":{\"type\":\"string\"},\"sourceKind\":{\"type\":\"string\"},\"tainted\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"lineageId\",\"type\",\"scope\",\"subject\",\"summary\",\"tags\",\"updatedAt\",\"reference\",\"confidence\",\"pinned\",\"durable\",\"origin\",\"sourceKind\",\"tainted\"]}",
+        "MemoryRecordForgetParams": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"agentId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"expectedRevision\":{\"type\":\"string\",\"pattern\":\"\\\\S\"}},\"required\":[\"id\"]}",
+        "MemoryRecordForgetResult": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"lineageId\":{\"type\":\"string\",\"pattern\":\"\\\\S\"},\"lineageForgotten\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"lineageId\",\"lineageForgotten\"]}",
         "MemoryRecordSummary": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"lineageId\":{\"type\":\"string\",\"minLength\":1,\"pattern\":\"\\\\S\"},\"type\":{\"enum\":[\"preference\",\"decision\",\"constraint\",\"fact\",\"episode\",\"tool_lesson\",\"summary\",\"artifact_ref\",\"feedback\",\"reference\"]},\"scope\":{\"enum\":[\"user\",\"project\",\"local\",\"session\",\"agent\",\"team\"]},\"subject\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"updatedAt\":{\"type\":\"string\",\"format\":\"date-time\"},\"reference\":{\"$ref\":\"#/$defs/MemoryEditorReference\"}},\"required\":[\"id\",\"lineageId\",\"type\",\"scope\",\"subject\",\"summary\",\"tags\",\"updatedAt\",\"reference\"]}",
         "MemorySyncConnectStartParams": "{\"type\":\"object\",\"properties\":{\"signerUri\":{\"type\":\"string\",\"pattern\":\"^bunker://\",\"maxLength\":8192},\"label\":{\"type\":\"string\",\"maxLength\":256},\"relays\":{\"$ref\":\"#/$defs/MemoryPairingExplicitRelays\"}},\"additionalProperties\":false,\"not\":{\"required\":[\"signerUri\",\"relays\"]}}",
         "MemorySyncConnectStartResult": "{\"type\":\"object\",\"properties\":{\"connectId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"uri\":{\"type\":\"string\",\"pattern\":\"^nostrconnect://\"},\"relays\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"minItems\":1}},\"additionalProperties\":false,\"required\":[\"connectId\",\"relays\"]}",
@@ -954,6 +959,9 @@ public enum DesktopContract {
             platformExceptions: [:]),
         .feature_memory_live_refresh: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_events_subscribe, .method_memory_list, ], events: [.event_memory_changed, ], allScopes: ["operator.read", ],
+            platformExceptions: [:]),
+        .feature_memory_record_forget: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
+            methods: [.method_memory_record_forget, ], events: [], allScopes: ["operator.admin", ],
             platformExceptions: [:]),
         .feature_memory_search: .init(route: .route_library, grantPredicate: "operator", offlineMode: "online", status: "unqualified", minimumDaemonBuild: nil,
             methods: [.method_memory_get, .method_memory_search, .method_memory_status, ], events: [], allScopes: ["operator.read", ],

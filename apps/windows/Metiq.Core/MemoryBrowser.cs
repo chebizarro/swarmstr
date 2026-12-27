@@ -7,7 +7,7 @@ namespace Metiq;
 internal static class MemoryBrowser
 {
     internal static readonly string[] Controls = [Method_memory_list, Method_memory_search, Method_memory_status,
-        Method_memory_put, Method_memory_forget, Method_memory_intents_arm, Method_memory_intents_cancel];
+        Method_memory_put, Method_memory_record_forget, Method_memory_intents_arm, Method_memory_intents_cancel];
     internal static readonly string[] Scopes = ["agent", "user", "project", "local", "session", "team"];
     internal static readonly string[] Types = ["fact", "preference", "decision", "constraint", "episode", "tool_lesson",
         "summary", "artifact_ref", "feedback", "reference"];
@@ -53,7 +53,19 @@ internal static class MemoryBrowser
             row.String("sessionId") is { Length: > 0 } id ? new(agent, key, id, row.String("displayName") ?? key) : null;
     }
 
-    internal static async Task<JsonElement?> Forget(IOperatorConnection? peer, Session target, bool confirmed,
+    internal sealed record ForgetTarget(string Id, string Name, string? Revision, string? Agent)
+    {
+        internal string Label => $"{Name} ({Id})";
+        internal Dictionary<string, object> Parameters()
+        {
+            Dictionary<string, object> request = new() { ["id"] = Id };
+            if (Revision is not null) request["expectedRevision"] = Revision;
+            if (Agent is not null) request["agentId"] = Agent;
+            return request;
+        }
+    }
+
+    internal static async Task<JsonElement?> Forget(IOperatorConnection? peer, ForgetTarget target, bool confirmed,
         bool current, CancellationToken token) => confirmed && current
-        ? await Call(peer, Method_memory_forget, target.Parameters(), token) : null;
+        ? await Call(peer, Method_memory_record_forget, target.Parameters(), token) : null;
 }

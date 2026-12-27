@@ -4882,6 +4882,11 @@
   ],
   "metiq_extensions": [
     {
+      "method": "memory.record.forget",
+      "disposition": "accepted-deviation",
+      "notes": "Admin forget of an admitted memory version; forgetting a head retires its lineage."
+    },
+    {
       "method": "memory.enrichment.retry",
       "disposition": "accepted-deviation",
       "notes": "Admin requeue of invalid enrichment for an eligible current version."

@@ -14,6 +14,9 @@ import (
 	"metiq/internal/store/state"
 )
 
+// TextRevision is the opaque revision carried by a native memory reference.
+func (r MemoryRecord) TextRevision() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(r.Text))) }
+
 const (
 	MemoryRecordTypePreference  = "preference"
 	MemoryRecordTypeDecision    = "decision"

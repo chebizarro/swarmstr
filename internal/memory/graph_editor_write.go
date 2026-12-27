@@ -133,6 +133,34 @@ func (w *editorWalk) editConflict(generation uint64, conflict *GraphEditConflict
 	return conflict
 }
 
+// ForgetMemoryVersion admits the exact version (including historical versions)
+// and fences that admission through the canonical graph mutation.
+func ForgetMemoryVersion(ctx context.Context, s Store, a MemoryAccess, actor GraphActor, id, expected string) (string, bool, error) {
+	if !actor.Admin || a.binding == nil || !a.binding.Operator || !a.binding.Admin {
+		return "", false, ErrGraphForbidden
+	}
+	w, r, generation, err := beginGraphEdit(ctx, s, a)
+	if err != nil {
+		return "", false, err
+	}
+	target, err := w.record(id, true)
+	if err != nil {
+		return "", false, err
+	}
+	if target.ID == "" {
+		return "", false, ErrGraphNotFound
+	}
+	if expected != "" && expected != target.TextRevision() {
+		return "", false, w.editConflict(generation, &GraphEditConflict{Resource: "memory.record", Expected: expected, Current: target.TextRevision()})
+	}
+	actor.PartitionKey, actor.SessionID = target.PartitionKey, target.Source.SessionID
+	receipt, err := w.applyEdit(r, generation, actor, ForgetGraphRecord{RecordID: target.ID})
+	if err != nil {
+		return "", false, err
+	}
+	return target.LineageID, receipt.LineageForgotten, nil
+}
+
 func EditMemoryLink(ctx context.Context, s Store, a MemoryAccess, actor GraphActor, q GraphLinkEdit) (GraphLinkView, error) {
 	if !actor.Admin || a.binding == nil || !a.binding.Operator || !a.binding.Admin {
 		return GraphLinkView{}, ErrGraphForbidden

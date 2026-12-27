@@ -9,14 +9,14 @@ static const char *const types[] = {"Any Type", "fact", "preference", "decision"
 typedef struct {
     GtkWidget *root, *notice, *health, *status_box, *browse, *search, *results, *detail, *editor, *add;
     GtkWidget *scope, *type, *tag, *query, *draft, *subject, *next;
-    GtkWidget *session_box, *sessions, *forget, *intents, *intent, *trigger, *reminder, *arm, *cancel;
+    GtkWidget *session_box, *sessions, *intents, *intent, *trigger, *reminder, *arm, *cancel;
     AppController *controller;
     AppFence fence;
     guint epoch;
     gboolean busy;
     GCancellable *reads;
     AdwDialog *confirmation;
-    json_t *selectors, *targets;
+    json_t *selectors, *targets, *opened;
     char *cursor, *expected;
 } Page;
 
@@ -36,7 +36,7 @@ gboolean memory_page_available(AppController *c)
 {
     return allows(c, METHOD(memory_list)) || allows(c, METHOD(memory_search)) || allows(c, METHOD(memory_status)) ||
         allows(c, METHOD(memory_put)) || (allows(c, METHOD(sessions_list)) &&
-        (allows(c, METHOD(memory_forget)) || allows(c, METHOD(memory_intents_arm)) || allows(c, METHOD(memory_intents_cancel))));
+        (allows(c, METHOD(memory_intents_arm)) || allows(c, METHOD(memory_intents_cancel))));
 }
 
 static GtkWidget *label(const char *text)
@@ -101,7 +101,7 @@ static void close_editor(Page *p)
     g_clear_pointer(&p->expected, g_free);
 }
 
-static void clear_detail(Page *p) { close_editor(p); clear(p->detail); }
+static void clear_detail(Page *p) { close_editor(p); clear(p->detail); g_clear_pointer(&p->opened, json_decref); }
 
 static void clear_results(Page *p)
 {
@@ -187,9 +187,9 @@ static void save_clicked(GtkButton *unused G_GNUC_UNUSED, Page *p)
 static void open_record(GtkButton *w, Page *p)
 {
     clear_detail(p);
-    json_t *reference = g_object_get_data(G_OBJECT(w), "reference");
-    g_autoptr(json_t) params = json_pack("{s:O}", "reference", reference);
-    call(p, METHOD(memory_get), params, reference);
+    json_t *row = g_object_get_data(G_OBJECT(w), "memory-row");
+    g_autoptr(json_t) params = json_pack("{s:O}", "reference", json_object_get(row, "reference"));
+    call(p, METHOD(memory_get), params, row);
 }
 
 static void display_records(Page *p, const json_t *payload, gboolean search)
@@ -226,7 +226,8 @@ static void display_records(Page *p, const json_t *payload, gboolean search)
             GtkWidget *open = button(item, "_Open Record", G_CALLBACK(open_record), p);
             g_autofree char *accessible = g_strdup_printf("Open %s", name);
             gtk_accessible_update_property(GTK_ACCESSIBLE(open), GTK_ACCESSIBLE_PROPERTY_LABEL, accessible, -1);
-            g_object_set_data_full(G_OBJECT(open), "reference", g_steal_pointer(&reference), (GDestroyNotify)json_decref);
+            g_object_set_data_full(G_OBJECT(open), "memory-row",
+                json_pack("{s:o,s:s}", "reference", g_steal_pointer(&reference), "name", name), (GDestroyNotify)json_decref);
         }
     }
     if (!search) p->cursor = g_strdup(app_string(payload, "nextCursor"));
@@ -320,29 +321,30 @@ static void confirm_response(AdwAlertDialog *dialog, const char *response, gpoin
     Page *p = root ? g_object_get_data(G_OBJECT(root), "memory-page") : NULL;
     if (!p || p->confirmation != ADW_DIALOG(dialog)) return;
     p->confirmation = NULL;
-    if (r->epoch != p->epoch || g_strcmp0(response, "forget") || r->target != selected_session(p)) return;
-    g_autoptr(json_t) params = session_params(r->target);
-    if (params) call(p, METHOD(memory_forget), params, NULL);
+    if (r->epoch != p->epoch || g_strcmp0(response, "forget") || r->target != p->opened) return;
+    g_autoptr(json_t) params = json_pack("{s:s}", "id", app_string(r->target, "id"));
+    const char *agent = app_string(r->target, "agentId");
+    if (agent) json_object_set_new(params, "agentId", json_string(agent));
+    const char *revision = app_string(r->target, "revision");
+    if (revision) json_object_set_new(params, "expectedRevision", json_string(revision));
+    call(p, METHOD(memory_record_forget), params, r->target);
 }
 
 static void confirmation_free(gpointer data, GClosure *unused G_GNUC_UNUSED) { request_free(data); }
 
 static void forget_clicked(GtkButton *unused G_GNUC_UNUSED, Page *p)
 {
-    if (p->confirmation || !allows(p->controller, METHOD(memory_forget))) return;
-    json_t *target = (json_t *)selected_session(p);
-    g_autoptr(json_t) params = session_params(target);
-    if (!params) { set_notice(p, "Select a session first."); return; }
-    const char *key = app_string(target, "key"), *name = app_string(target, "displayName");
-    g_autofree char *body = g_strdup_printf("Forget memory and managed artifacts for %s (%s, %s)? This cannot be undone.",
-        name ? name : key, key, app_string(target, "sessionId"));
-    AdwAlertDialog *dialog = ADW_ALERT_DIALOG(adw_alert_dialog_new("Forget Session Memory?", body));
+    if (!p->opened || p->confirmation || !allows(p->controller, METHOD(memory_record_forget))) return;
+    g_autofree char *body = g_strdup_printf(
+        "Forget the record %s (%s)? Forgetting the current version removes the entire lineage. This cannot be undone.",
+        app_string(p->opened, "name"), app_string(p->opened, "id"));
+    AdwAlertDialog *dialog = ADW_ALERT_DIALOG(adw_alert_dialog_new("Forget Memory Record?", body));
     p->confirmation = ADW_DIALOG(dialog);
-    adw_alert_dialog_add_responses(dialog, "cancel", "Cancel", "forget", "Forget Session Memory", NULL);
+    adw_alert_dialog_add_responses(dialog, "cancel", "Cancel", "forget", "Forget Record", NULL);
     adw_alert_dialog_set_default_response(dialog, "cancel");
     adw_alert_dialog_set_close_response(dialog, "cancel");
     adw_alert_dialog_set_response_appearance(dialog, "forget", ADW_RESPONSE_DESTRUCTIVE);
-    g_signal_connect_data(dialog, "response", G_CALLBACK(confirm_response), request_new(p, METHOD(memory_forget), target), confirmation_free, 0);
+    g_signal_connect_data(dialog, "response", G_CALLBACK(confirm_response), request_new(p, METHOD(memory_record_forget), p->opened), confirmation_free, 0);
     adw_dialog_present(p->confirmation, p->root);
 }
 
@@ -376,14 +378,23 @@ static void reply(SurfaceStatus status, const json_t *payload, gpointer data)
     if (!strcmp(r->method, METHOD(memory_list)) || !strcmp(r->method, METHOD(memory_search))) {
         display_records(p, payload, !strcmp(r->method, METHOD(memory_search)));
     } else if (!strcmp(r->method, METHOD(memory_get))) {
-        const char *id = app_string(r->target, "id"), *text = app_string(payload, "text");
+        const char *id = app_string(json_object_get(r->target, "reference"), "id"), *text = app_string(payload, "text");
+        json_t *reference = json_object_get(payload, "reference");
         if (g_strcmp0(app_string(payload, "status"), "ok") ||
-            g_strcmp0(id, app_string(json_object_get(payload, "reference"), "id")) || !text) {
+            g_strcmp0(id, app_string(reference, "id")) || !text) {
             set_notice(p, "The current record is unavailable. Browse or search again."); return;
         }
-        g_autofree char *heading = g_strdup_printf("Current Record: %s", id);
+        const char *name = app_string(r->target, "name");
+        g_autofree char *heading = g_strdup_printf("Current Record: %s", name);
+        p->opened = json_pack("{s:s,s:s}", "id", id, "name", name);
+        const char *agent = app_string(payload, "agentId");
+        if (agent) json_object_set_new(p->opened, "agentId", json_string(agent));
+        const char *revision = app_string(reference, "revision");
+        if (revision) json_object_set_new(p->opened, "revision", json_string(revision));
         gtk_box_append(GTK_BOX(p->detail), label(heading));
         gtk_box_append(GTK_BOX(p->detail), label(text));
+        if (allows(p->controller, METHOD(memory_record_forget)))
+            button(p->detail, "_Forget Record…", G_CALLBACK(forget_clicked), p);
         if (json_is_true(json_object_get(payload, "truncated")) || json_object_get(payload, "nextFrom"))
             gtk_box_append(GTK_BOX(p->detail), label("Text is truncated; editing is unavailable."));
         else if (allows(p->controller, METHOD(memory_put))) {
@@ -401,12 +412,12 @@ static void reply(SurfaceStatus status, const json_t *payload, gpointer data)
         } else set_notice(p, "Save was not confirmed. Check the record before trying again.");
     } else if (!strcmp(r->method, METHOD(sessions_list))) {
         display_sessions(p, payload);
-    } else if (!strcmp(r->method, METHOD(memory_forget))) {
-        clear_results(p); clear_sessions(p);
-        const char *state = app_string(payload, "status");
-        set_notice(p, !g_strcmp0(state, "complete") ? "Session memory forgotten." :
-            !g_strcmp0(state, "pending") ? "Forgetting session memory is pending." :
-            "Forget was not confirmed. Check the session before trying again.");
+    } else if (!strcmp(r->method, METHOD(memory_record_forget))) {
+        json_t *forgot = json_object_get(payload, "lineageForgotten");
+        if (!g_strcmp0(app_string(payload, "id"), app_string(r->target, "id")) && json_is_boolean(forgot)) {
+            clear_results(p);
+            set_notice(p, json_is_true(forgot) ? "Memory lineage forgotten." : "Memory version forgotten.");
+        } else set_notice(p, "Forget was not confirmed. Check the record before trying again.");
     } else {
         const char *id = app_string(payload, "id"), *state = app_string(payload, "status");
         if (id && state && !g_strcmp0(json_string_value(r->target), id)) {
@@ -422,6 +433,7 @@ static void page_free(gpointer data)
     Page *p = data;
     if (p->reads) g_cancellable_cancel(p->reads);
     g_clear_object(&p->reads);
+    json_decref(p->opened);
     json_decref(p->targets);
     json_decref(p->selectors);
     g_free(p->cursor);
@@ -467,7 +479,6 @@ GtkWidget *memory_page(void)
     button(p->session_box, "_Load Sessions", G_CALLBACK(load_sessions), p);
     p->sessions = gtk_drop_down_new(NULL, NULL);
     named(p->session_box, p->sessions, "Sess_ion");
-    p->forget = button(p->session_box, "_Forget Session Memory…", G_CALLBACK(forget_clicked), p);
     p->intents = box(p->session_box);
     gtk_box_append(GTK_BOX(p->intents), label("Standing intents for your Nostr DM session"));
     p->intent = entry(p->intents, "Intent I_D");
@@ -499,14 +510,13 @@ void memory_page_bind(GtkWidget *root, AppController *controller, gboolean activ
     gtk_widget_set_sensitive(root, TRUE);
     set_notice(p, "");
     gtk_label_set_text(GTK_LABEL(p->health), "");
-    gboolean status = allows(controller, METHOD(memory_status)), forget = allows(controller, METHOD(memory_forget)),
+    gboolean status = allows(controller, METHOD(memory_status)),
         arm = allows(controller, METHOD(memory_intents_arm)), cancel = allows(controller, METHOD(memory_intents_cancel));
     gtk_widget_set_visible(p->status_box, status);
     gtk_widget_set_visible(p->browse, allows(controller, METHOD(memory_list)));
     gtk_widget_set_visible(p->search, allows(controller, METHOD(memory_search)));
     gtk_widget_set_visible(p->add, allows(controller, METHOD(memory_put)));
-    gtk_widget_set_visible(p->session_box, allows(controller, METHOD(sessions_list)) && (forget || arm || cancel));
-    gtk_widget_set_visible(p->forget, forget);
+    gtk_widget_set_visible(p->session_box, allows(controller, METHOD(sessions_list)) && (arm || cancel));
     gtk_widget_set_visible(p->intents, arm || cancel);
     gtk_widget_set_visible(gtk_widget_get_parent(p->trigger), arm);
     gtk_widget_set_visible(gtk_widget_get_parent(p->reminder), arm);

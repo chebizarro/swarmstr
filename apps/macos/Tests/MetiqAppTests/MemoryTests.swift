@@ -4,22 +4,19 @@ import MetiqKit
 
 struct MemoryTests {
     @MainActor @Test func MemoryForgetRequiresConfirmation() async throws {
-        let target = try #require(MemoryData.Session(.object([
-            "agentId": .string("main"), "sessionId": .string("session-1"),
-            "key": .string("agent:main:dm"), "displayName": .string("Project Notes")
-        ])))
-        #expect(target.label == "Project Notes (agent:main:dm, session-1)")
+        let target = MemoryData.ForgetTarget(id: "version-1", name: "Project Notes", revision: "rev", agent: "main")
+        #expect(target.label == "Project Notes (version-1)")
         var sent: [[String: JSONValue]] = []
         func send(_ params: [String: JSONValue]) async throws -> JSONValue {
             sent.append(params)
-            return .object(["status": .string("complete")])
+            return .object(["id": .string("version-1"), "lineageForgotten": .bool(true)])
         }
         let cancelled = try await target.forget(confirmed: false, current: true, send: send)
         let stale = try await target.forget(confirmed: true, current: false, send: send)
         #expect(cancelled == nil && stale == nil && sent.isEmpty)
         let confirmed = try await target.forget(confirmed: true, current: true, send: send)
-        #expect(confirmed?["status"]?.string == "complete")
-        #expect(sent == [["agentId": .string("main"), "sessionKey": .string("agent:main:dm"), "sessionId": .string("session-1")]])
+        #expect(confirmed?["lineageForgotten"]?.bool == true)
+        #expect(sent == [["id": .string("version-1"), "expectedRevision": .string("rev"), "agentId": .string("main")]])
     }
 
     @Test func summaryAndSearchUseCurrentReferences() throws {

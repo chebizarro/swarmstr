@@ -47,6 +47,8 @@
 {"side":"server","generation":1,"op":"push","event":"memory.sync.pairing","payload":{"id":"pair-b","kind":"pair","state":"failed","relays":["wss://relay.example"],"reason":"code_mismatch"}}
 {"side":"server","generation":1,"op":"expect","method":"memory.sync.devices.list","id":"r19","params":{}}
 {"side":"server","generation":1,"op":"reply","id":"r19","payload":{"devices":[]}}
+{"side":"server","generation":1,"op":"expect","method":"memory.record.forget","id":"r20","params":{"id":"version-a","expectedRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+{"side":"server","generation":1,"op":"reply","id":"r20","payload":{"id":"version-a","lineageId":"lineage-a","lineageForgotten":true}}
 {"side":"client","op":"dial","scopes":["operator.read","operator.admin"],"role":"operator"}
 {"side":"client","op":"subscribe","events":["memory.changed","memory.sync.pairing"]}
 {"side":"client","op":"call","method":"memory.list","params":{"order":"recent","limit":1},"payload":{"records":[{"id":"version-a","lineageId":"lineage-a","type":"fact","scope":"user","subject":"Fixture","summary":"Rehearse the graph contract","tags":[],"updatedAt":"2026-12-26T12:00:00Z","reference":{"providerId":"metiq","id":"version-a","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}],"nextCursor":"recent-generation-a"}}
@@ -74,4 +76,5 @@
 {"side":"client","op":"call","method":"memory.sync.pair.confirm","params":{"pairingId":"pair-b","matches":false,"passphrase":""},"payload":{"state":"failed"}}
 {"side":"client","op":"event","event":"memory.sync.pairing","payload":{"id":"pair-b","kind":"pair","state":"failed","relays":["wss://relay.example"],"reason":"code_mismatch"}}
 {"side":"client","op":"call","method":"memory.sync.devices.list","params":{},"payload":{"devices":[]}}
+{"side":"client","op":"call","method":"memory.record.forget","params":{"id":"version-a","expectedRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"payload":{"id":"version-a","lineageId":"lineage-a","lineageForgotten":true}}
 {"side":"client","op":"close"}
