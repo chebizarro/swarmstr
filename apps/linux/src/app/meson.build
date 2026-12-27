@@ -187,8 +187,17 @@ endif
 if host_machine.system() == 'linux' and dbus_session.found() and find_program('gnome-keyring-daemon', required: false).found()
   store_test = executable('metiq-desktop-store-test', '../../tests/desktop-store.c', 'desktop-outbox.c', 'desktop-storage-lifecycle.c', 'desktop-pending-edits.c', app_sources,
     dependencies: [client_dep, sqlcipher, secret])
-  test('SQLCipher desktop store', find_program('sh'),
-    args: files('../../tests/isolated-signer.sh') + [dbus_session.full_path(), store_test, 'vault'])
+  sh = find_program('sh')
+  isolated = files('../../tests/isolated-signer.sh')
+  test('SQLCipher desktop store', sh,
+    args: isolated + [dbus_session.full_path(), store_test, 'vault'])
+  pending_review_args = isolated + [dbus_session.full_path(), workspace_test, 'workspace',
+    '-p', '/workspace/PendingReviewAfterAutomaticReconnect']
+  if xvfb.found()
+    test('GTK pending review on reconnect', xvfb, args: ['-a', sh.full_path()] + pending_review_args, env: workspace_test_env)
+  else
+    test('GTK pending review on reconnect', sh, args: pending_review_args, env: workspace_test_env)
+  endif
 endif
 
 management_test = executable('metiq-management-test', '../../tests/management.c', capability_sources, web_component_sources, management_sources, settings_sources, app_sources, store_sources,

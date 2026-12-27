@@ -282,6 +282,7 @@ extension GatewayConnection: OperatorConnection {}
                     owner = connection
                     grant = connection.grant
                     durableComposer = Self.usesOutbox(storageEnabled: cache?.enabled == true, methods: connection.grant.methods)
+                    pendingReviewPrompted = false
                     phase = .connected
                     backoff = .milliseconds(250)
                     observedNetwork = networkRevision
@@ -574,6 +575,19 @@ extension GatewayConnection: OperatorConnection {}
     }
 
     var pendingEditRevision = 0
+    private var pendingReviewPrompted = false
+
+    func claimPendingReview(fence: Fence, hasRows: Bool) -> Bool {
+        guard self.fence == fence, hasRows, !pendingReviewPrompted else { return false }
+        pendingReviewPrompted = true
+        return true
+    }
+
+    var pendingEditsForReview: DesktopPendingEdits? {
+        guard let device = owner?.pairedDeviceID, device == cache?.device,
+              grant?.role == .operator else { return nil }
+        return pendingEdits
+    }
 
     var pendingEdits: DesktopPendingEdits? {
         _ = pendingEditRevision

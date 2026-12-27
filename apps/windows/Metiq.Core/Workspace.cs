@@ -100,6 +100,15 @@ public sealed partial class DaemonContext
     private CancellationTokenSource? backoff;
     private Task? run;
     private bool networkChanged;
+    private long pendingReviewGeneration = -1;
+
+    internal bool ClaimPendingReview(IOperatorConnection owner, long generation, bool hasRows)
+    {
+        if (!hasRows || Status != "ready" || !ReferenceEquals(Connection, owner) || owner.Completion.IsCompleted ||
+            Generation != generation || pendingReviewGeneration == generation) return false;
+        pendingReviewGeneration = generation;
+        return true;
+    }
     private readonly ToolCards tools = new();
     private readonly List<JsonElement> mcpApps = [];
     public IReadOnlyList<JsonElement> McpApps => mcpApps;

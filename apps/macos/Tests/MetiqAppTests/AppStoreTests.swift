@@ -579,6 +579,48 @@ private actor RetryDial {
         #expect(await dial.attempts == 10)
     }
 
+    @Test func pendingReviewIsClaimedOncePerReadyConnection() async throws {
+        let firstGate = AsyncStream<Void>.makeStream()
+        let secondGate = AsyncStream<Void>.makeStream()
+        let first = try FakeConnection(sessionGate: firstGate.stream)
+        let second = try FakeConnection(sessionGate: secondGate.stream)
+        let peers = AsyncStream<FakeConnection>.makeStream()
+        peers.continuation.yield(first)
+        peers.continuation.yield(second)
+        peers.continuation.finish()
+        let delay = AsyncStream<AsyncStream<Void>.Continuation>.makeStream()
+        let context = DaemonContext(profile: try makeProfile(), delay: { _ in
+            let gate = AsyncStream<Void>.makeStream()
+            delay.continuation.yield(gate.continuation)
+            for await _ in gate.stream {}
+        }, connect: { _ in
+            var next = peers.stream.makeAsyncIterator()
+            guard let peer = await next.next() else { throw GatewayFailure.permissionDenied }
+            return peer
+        })
+        context.start()
+        #expect(await first.nextCall() == "sessions-blocked")
+        let original = try #require(context.fence)
+        #expect(!context.claimPendingReview(fence: original, hasRows: false))
+        #expect(context.claimPendingReview(fence: original, hasRows: true))
+        #expect(!context.claimPendingReview(fence: original, hasRows: true))
+        firstGate.continuation.finish()
+        await first.loseTransport()
+        var backoffs = delay.stream.makeAsyncIterator()
+        let retry = try #require(await backoffs.next())
+        #expect(!context.claimPendingReview(fence: original, hasRows: true))
+        retry.finish()
+        #expect(await second.nextCall() == "sessions-blocked")
+        let reconnected = try #require(context.fence)
+        #expect(!context.claimPendingReview(fence: original, hasRows: true))
+        #expect(context.claimPendingReview(fence: reconnected, hasRows: true))
+        #expect(!context.claimPendingReview(fence: reconnected, hasRows: true))
+        secondGate.continuation.finish()
+        _ = await context.stop(quitting: true).value
+        #expect(await first.writes.isEmpty)
+        #expect(await second.writes.isEmpty)
+    }
+
     @Test func generatedRoutesAndBuildGates() throws {
         #expect(DesktopContract.Route.allCases.count == 10)
         let current = try FakeConnection()
