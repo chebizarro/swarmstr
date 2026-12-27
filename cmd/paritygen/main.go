@@ -247,9 +247,8 @@ func generate(repoRoot, openclawRoot, rev string, gatewayOnly bool) ([]outputFil
 		}
 	}
 
-	supported := methods.SupportedMethods()
 	var additional []string
-	for _, method := range supported {
+	for _, method := range parityMethods() {
 		if _, ok := implemented[method]; !ok {
 			additional = append(additional, method)
 		}
@@ -323,6 +322,16 @@ func marshalGatewaySnapshot(gateway gatewaySnapshot, extensions json.RawMessage)
 	return append(raw, "\n}\n"...), nil
 }
 
+// parityMethods mirrors the fully capable surface checked by the daemon parity
+// verifier. It does not change which methods a running daemon advertises.
+func parityMethods() []string {
+	names := methods.SupportedMethods()
+	names = methods.WithMeetingTranscriptMethods(names)
+	names = methods.WithMemoryEditorMethods(names)
+	names = methods.WithMemorySyncMethods(names)
+	return methods.WithMemoryPairingMethods(names)
+}
+
 func buildGatewaySnapshot(descriptors []descriptor, source sourceMetadata, capturedAt string, triage triageConfig) (gatewaySnapshot, map[string]struct{}, error) {
 	validCategories := stringSet(triage.CategoryValues)
 	prefixRule := map[string]triageGroup{}
@@ -341,7 +350,7 @@ func buildGatewaySnapshot(descriptors []descriptor, source sourceMetadata, captu
 		}
 	}
 
-	supported := stringSet(methods.WithMemoryEditorMethods(methods.WithMeetingTranscriptMethods(methods.SupportedMethods())))
+	supported := stringSet(parityMethods())
 	defined := make(map[string]bool, len(descriptors))
 	for _, descriptor := range descriptors {
 		defined[descriptor.Name] = true
