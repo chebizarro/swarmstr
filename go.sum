@@ -10,6 +10,8 @@ git.sharegap.net/cascadia/cascadia-go v1.2.1 h1:Y6eORfMvzWJB6+Aznr2U9jMRaOTOZpEX
 git.sharegap.net/cascadia/cascadia-go v1.2.1/go.mod h1:gv8EroD6JykPs/26C8VEHgJjdtOXnMmWzIamSvb4GeY=
 git.sharegap.net/cascadia/cascadia-go v1.5.1-0.20261227005353-1f558ce737aa h1:ZmeH97gXCaPy6lRP1/oV2wcN3jeWTyYdLXKDmoJrCf8=
 git.sharegap.net/cascadia/cascadia-go v1.5.1-0.20261227005353-1f558ce737aa/go.mod h1:a8iK8jk9CZthhuE/RBieRGmU+rHPa0rXR9Hrj6KaVI8=
+git.sharegap.net/cascadia/cascadia-go v1.5.1-0.20261227012756-3ed62f25c44c h1:4fOR4NXj8LTLY47LKmouEOWcMYA+xhwsOMnzHmbSSQM=
+git.sharegap.net/cascadia/cascadia-go v1.5.1-0.20261227012756-3ed62f25c44c/go.mod h1:a8iK8jk9CZthhuE/RBieRGmU+rHPa0rXR9Hrj6KaVI8=
 github.com/Azure/go-ansiterm v0.0.0-20230124172434-306776ec8161 h1:L/gRVlceqvL25UVaW/CKtUDjefjrs0SPonmDGUVOYP0=
 github.com/Azure/go-ansiterm v0.0.0-20230124172434-306776ec8161/go.mod h1:xomTg63KZ2rFqZQzSB4Vz2SUXa1BpHTVz9L5PTmPC4E=
 github.com/ImVexed/fasturl v0.0.0-20230304231329-4e41488060f3 h1:ClzzXMDDuUbWfNNZqGeYq4PnYOlwlOVIvSyNaIy0ykg=

@@ -380,6 +380,64 @@ healthCheck:
 		t.Fatal("no refused claimant")
 	case <-refusal:
 	}
+	triage, _ := board.NewTask(nostr.Now(), "triage", "Triage task", nil, nil)
+	if err := owner.SignEvent(ctx, &triage); err != nil {
+		t.Fatal(err)
+	}
+	request, _ := board.NewEscalation(nostr.Now(), board.Reference(triage), "Need triage")
+	if err := workers[0].SignEvent(ctx, &request); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []nostr.Event{triage, request} {
+		if err := author.PublishRelayOnce(ctx, url, event).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, skill := range [][]string{{"roles", "foreman", "Foreman instructions"}, {"services", "board", "Board profile"}} {
+		folder := filepath.Join(skills, skill[0], skill[1])
+		if err := os.MkdirAll(folder, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, "SKILL.md"), []byte(skill[2]), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	foremanTurns := make(chan BoardTurn, 2)
+	var foremanClaims atomic.Int32
+	wg.Go(func() {
+		_ = RunBoardIntake(ctx, BoardIntakeOptions{
+			Relay: url, Issuers: []nostr.PubKey{boardPK(owner)}, GrantAuthor: grantKey,
+			Roles: []string{"foreman"}, SkillsDir: skills, StateDir: filepath.Join(dir, "foreman"),
+			Signer: boardTestBarrier{owner, func(context.Context) error { foremanClaims.Add(1); return nil }},
+			RunTurn: func(_ context.Context, turn BoardTurn) BoardTurnResult {
+				foremanTurns <- turn
+				return BoardTurnResult{Reply: "Triaged", Outcome: "reported"}
+			},
+		})
+	})
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("no foreman answer")
+		case e := <-sub.Events:
+			if board.Reference(e) != board.Reference(triage) || e.Content != "Triaged" {
+				continue
+			}
+			if e.PubKey != boardPK(owner) || board.TagValue(e, "role") != "foreman" || board.TagValue(e, "grant") != "" {
+				t.Fatal("answer did not carry claim-free foreman metadata")
+			}
+			state := board.Project([]nostr.Event{list, triage, request, e}, boardPK(owner), grantKey, nostr.Now())
+			if len(state.Escalations) != 0 || len(foremanTurns) != 1 || foremanClaims.Load() != 0 {
+				t.Fatal("foreman answer did not clear escalation without claiming")
+			}
+			turn := <-foremanTurns
+			if turn.Escalation.ID != request.ID || turn.Grant.Kind != 0 || !strings.Contains(turn.Instructions, "Foreman instructions\n\nBoard profile") {
+				t.Fatal("wrong foreman turn inputs")
+			}
+		}
+		break
+	}
+
 	cancel()
 	wg.Wait()
 	if n.Load() != 2 || len(turns) != 1 {

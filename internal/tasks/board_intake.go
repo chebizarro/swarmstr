@@ -33,6 +33,7 @@ type BoardIntakeOptions struct {
 
 type BoardTurn struct {
 	Task, Grant        nostr.Event
+	Escalation         nostr.Event
 	View               board.TaskView
 	Role, Instructions string
 }
@@ -123,7 +124,7 @@ func RunBoardIntake(ctx context.Context, opts BoardIntakeOptions) error {
 		b.mu.Unlock()
 		var expiry nostr.Timestamp
 		now := nostr.Now()
-		if relay != nil && opts.ClaimUnassigned && len(running) < opts.MaxConcurrent {
+		if relay != nil && len(running) < opts.MaxConcurrent {
 			for _, owner := range opts.Issuers {
 				view := board.Project(events, owner, opts.GrantAuthor, now)
 				for _, v := range view.Tasks {
@@ -132,8 +133,61 @@ func RunBoardIntake(ctx context.Context, opts BoardIntakeOptions) error {
 					}
 				}
 				members := board.Snapshot{Owner: owner, Members: board.RoleMembers(owner, lists)}
+				if members.Has(key, "foreman") {
+					for _, ref := range view.Escalations {
+						task := boardTaskHead(events, lists, ref, owner, opts.GrantAuthor)
+						if task.ID == (nostr.ID{}) {
+							continue
+						}
+						for _, escalation := range view.Tasks[ref].OpenEscalations {
+							if len(running) >= opts.MaxConcurrent {
+								break
+							}
+							id := escalation.ID.Hex()
+							if running[id] {
+								continue
+							}
+							marker := boardMarker(opts.StateDir, opts.GrantAuthor, key, escalation.ID)
+							if _, err := os.Stat(marker); !os.IsNotExist(err) {
+								continue
+							}
+							instructions, revision, err := boardSkills(opts.SkillsDir, "foreman", []string{"service:board"})
+							if err != nil {
+								opts.Logf("board escalation skill: %v", err)
+								continue
+							}
+							if ctx.Err() != nil || relay.ctx.Err() != nil {
+								break
+							}
+							f, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+							if err != nil {
+								if !os.IsExist(err) {
+									opts.Logf("board escalation marker: %v", err)
+								}
+								continue
+							}
+							if err := f.Close(); err != nil {
+								opts.Logf("board escalation marker: %v", err)
+								continue
+							}
+							running[id] = true
+							turn := BoardTurn{Task: task, View: *view.Tasks[ref], Role: "foreman", Escalation: escalation,
+								Instructions: instructions + "\n\nAnswer this board escalation in your result. Do not claim the task."}
+							wg.Go(func() {
+								defer func() { done <- id }()
+								result := b.RunTurn(ctx, turn)
+								if err := b.record(ctx, owner, ref, turn, revision, result); err != nil && ctx.Err() == nil {
+									opts.Logf("board escalation %s: %v", ref, err)
+								}
+							})
+						}
+					}
+				}
+				if !opts.ClaimUnassigned {
+					continue
+				}
 				for _, role := range opts.Roles {
-					if !members.Has(key, role) {
+					if role == "foreman" || !members.Has(key, role) {
 						continue
 					}
 					for _, ref := range view.Ready[role] {
@@ -333,16 +387,28 @@ func (b *boardIntake) record(ctx context.Context, owner nostr.PubKey, ref string
 	if result.Model == "" {
 		result.Model = "none"
 	}
-	comment, _ := board.NewComment(nostr.Now(), ref, result.Reply)
-	comment.Tags = append(comment.Tags, nostr.Tag{"role", turn.Role}, nostr.Tag{"task-revision", turn.Task.ID.Hex()},
-		nostr.Tag{"grant", turn.Grant.ID.Hex()}, nostr.Tag{"skill-revision", revision}, nostr.Tag{"model", result.Model}, nostr.Tag{"outcome", result.Outcome})
-	if result.Outcome == "escalated" {
-		comment.Tags = append(comment.Tags, nostr.Tag{"t", "role:foreman"})
+	at := nostr.Now()
+	grantID := ""
+	triage := turn.Escalation.ID != (nostr.ID{})
+	if triage {
+		at = max(at, turn.Escalation.CreatedAt+1)
+		if result.Outcome == "escalated" {
+			result.Outcome = "reported"
+		}
+	} else {
+		grantID = turn.Grant.ID.Hex()
+	}
+	comment, err := board.NewTurnComment(at, ref, result.Reply, board.TurnRecord{
+		Role: turn.Role, TaskRevision: turn.Task.ID.Hex(), GrantID: grantID,
+		SkillRevision: revision, Model: result.Model, Outcome: result.Outcome,
+	})
+	if err != nil {
+		return err
 	}
 	if err := b.publishOrdinary(ctx, comment); err != nil {
 		return fmt.Errorf("result comment: %w", err)
 	}
-	if result.Outcome == "reported" && boardMergeSHA.MatchString(result.MergeCommit) {
+	if !triage && result.Outcome == "reported" && boardMergeSHA.MatchString(result.MergeCommit) {
 		close, _ := board.NewStatus(nostr.Now(), nostr.KindStatusClosed, ref, "Verified merge reported by the task turn.", nostr.Tag{"t", "commit:" + result.MergeCommit})
 		b.mu.Lock()
 		members := board.RoleMembers(owner, b.lists)

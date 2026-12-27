@@ -6018,7 +6018,11 @@ func runMetiqDaemon(parent context.Context, args []string) {
 			if liveCfg.FleetTasks.Intake.Enabled {
 				stopBoard := startFleetBoardIntake(ctx, liveCfg.FleetTasks, controlServices.relay.keyer, daemonservice.StateDir(homeDir),
 					func(ctx context.Context, turn taskspkg.BoardTurn, instructions, text string, complete func(agent.TurnResult, error, []state.UsageAttempt)) {
-						dmRunAgentTurnRef(ctx, "fleet-board:"+turn.Task.ID.Hex(), turn.Task.PubKey.Hex(), text,
+						turnID := turn.Task.ID
+						if turn.Role == "foreman" {
+							turnID = turn.Escalation.ID
+						}
+						dmRunAgentTurnRef(ctx, "fleet-board:"+turnID.Hex(), turn.Task.PubKey.Hex(), text,
 							turn.Grant.ID.Hex(), int64(turn.Grant.CreatedAt), nil, "", turnToolConstraints{},
 							inboundTurnMeta{boardInstructions: instructions, boardResult: complete})
 					})
