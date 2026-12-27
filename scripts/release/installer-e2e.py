@@ -8,8 +8,8 @@ from pathlib import Path
 import platform
 import plistlib
 import select
-import selectors
 import shutil
+import socket
 import signal
 import stat
 import ssl
@@ -59,39 +59,58 @@ def serve(work):
         server.server_close()
 
 
-def kill_during_staging(work, cli, env, release_url, tag, stage, architecture, os_name):
-    """Hold the staged pair's version probe, before the active pointer moves."""
+def interrupt_staging(work, updater, prefix, env, release_url, tag, stage, build_env):
+    """Hold the staged pair's version probe before the active pointer moves."""
+    os_name, architecture = build_env["GOOS"], build_env["GOARCH"]
+    win = os_name == "windows"
     candidate = work / "staging-candidate"
     shutil.copytree(stage, candidate)
-    ready, hold = work / "staging-ready", work / "staging-hold"
-    os.mkfifo(ready, 0o600)
-    os.mkfifo(hold, 0o600)
-    probe = candidate / "metiq"
-    probe.unlink()
-    probe.write_text('#!/bin/sh\nprintf ready > "$METIQ_TEST_STAGE_READY"\nexec /bin/cat "$METIQ_TEST_STAGE_HOLD"\n')
-    probe.chmod(0o755)
+    probe = candidate / ("metiq.exe" if win else "metiq")
+    run("go", "build", "-o", probe, ROOT / "scripts/release/testdata/staging-probe.go", env=build_env)
     folder = work / "served" / "interrupted"
     folder.mkdir()
-    asset = folder / f"metiq-{tag}-{os_name}-{architecture}.tar.gz"
+    suffix = ".zip" if win else ".tar.gz"
+    asset = folder / f"metiq-{tag}-{os_name}-{architecture}{suffix}"
     run(sys.executable, "-B", ROOT / "scripts/release/metadata.py", "archive", candidate, asset, "0")
     run(sys.executable, "-B", ROOT / "scripts/release/fixture.py", work, tag, folder)
-    gated_env = dict(env, METIQ_TEST_STAGE_READY=str(ready), METIQ_TEST_STAGE_HOLD=str(hold))
-    with tempfile.TemporaryFile() as output, selectors.DefaultSelector() as selector:
-        # Open both ends so the readiness read cannot see premature EOF.
-        fd = os.open(ready, os.O_RDWR | os.O_NONBLOCK)
-        try:
-            selector.register(fd, selectors.EVENT_READ)
-            with subprocess.Popen([cli, "update", "--tag", tag, "--base-url", release_url], cwd=ROOT,
-                                  env=gated_env, stdout=output, stderr=output, start_new_session=True) as proc:
+    with socket.create_server(("127.0.0.1", 0)) as listener, tempfile.TemporaryFile() as output:
+        listener.settimeout(90)
+        env = dict(env, METIQ_TEST_STAGE_ADDR=f"127.0.0.1:{listener.getsockname()[1]}")
+        # Use the actual CLI binary with an explicit prefix, not the stable
+        # Windows launcher: ending the launcher would leave its updater alive.
+        with subprocess.Popen([updater, "update", "--prefix", prefix, "--tag", tag, "--base-url", release_url],
+                              cwd=ROOT, env=env, stdout=output, stderr=output) as proc:
+            with contextlib.ExitStack() as cleanup:
                 try:
-                    assert selector.select(timeout=90) and os.read(fd, 5) == b"ready", "staging probe did not run"
+                    conn = cleanup.enter_context(listener.accept()[0])
+                    conn.settimeout(10)
+                    messages = cleanup.enter_context(conn.makefile("rb"))
+                    checkpoint = messages.readline(32).split()
+                    assert len(checkpoint) == 2 and checkpoint[0] == b"staged", "staging checkpoint not reached"
+                    if win:
+                        import _winapi
+
+                        # Wait on the held probe itself, not on a reused PID
+                        # or on socket EOF while its EXE may still be mapped.
+                        probe_pid = int(checkpoint[1])
+                        handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, probe_pid)
+                        cleanup.callback(_winapi.CloseHandle, handle)
+                    proc.kill()
+                    code = proc.wait(timeout=10)
+                    assert code == (1 if win else -signal.SIGKILL), f"unexpected interruption exit: {code}"
+                    conn.shutdown(socket.SHUT_WR)
+                    assert messages.read(1) == b"", "staging probe did not close its connection"
+                    if win:
+                        assert _winapi.WaitForSingleObject(handle, 10_000) == _winapi.WAIT_OBJECT_0, "probe still running"
+                except Exception:
+                    output.seek(0)
+                    print(output.read().decode(errors="replace"), end="", flush=True)
+                    raise
                 finally:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(proc.pid, signal.SIGKILL)
-                assert proc.wait(timeout=10) == -signal.SIGKILL, "updater was not killed in staging"
-        finally:
-            os.close(fd)
-    print("Interrupted staged version probe: SIGKILL (-9)", flush=True)
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=10)
+    print(f"Interrupted staged version probe: updater exit {code}", flush=True)
 
 
 def quit_gtk(env, work):
@@ -283,6 +302,8 @@ def main(work):
     for k in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "TMPDIR", "TMP", "TEMP"):
         env[k] = str(runtime)
     if win:
+        shell_home = runtime / "shell-home"
+        shell_home.mkdir()
         for k in ("APPDATA", "LOCALAPPDATA"):
             path = runtime / k.lower()
             path.mkdir()
@@ -327,15 +348,26 @@ def main(work):
         run(sys.executable, "-B", fixture, work, tag, folder)
     cli, daemon = (prefix / "bin" / (n + ext) for n in ("metiq", "metiqd"))
     script = "install.ps1" if win else "install.sh"
+    pointer = prefix / ".metiq-install" / "active"
+    active = pointer.read_text if win else pointer.readlink
+
+    def assert_pair(tag):
+        for path, command in ((cli, "version"), (daemon, "--version")):
+            version = run(path, command, env=env).split()
+            assert tag in version, f"{path.name} did not report exact version {tag}: {version}"
 
     def install(tag, server, dry=False, fail=False, expected=None, installed_prefix=prefix, rendered=True):
         installer_path = work / script if rendered else ROOT / "scripts" / script
         common = [tag, str(installed_prefix), server]
         if win:
-            options = ["-Tag", common[0], "-Prefix", common[1], "-BaseUrl", common[2], "-NoOnboard"]
-            if dry:
-                options.append("-DryRun")
-            run("pwsh", "-NoProfile", "-File", installer_path, *options, env=env, fail=fail, expected=expected)
+            options = dict(Tag=common[0], Prefix=common[1], BaseUrl=common[2], NoOnboard=True, DryRun=dry)
+            # PowerShell startup can create AppData despite APPDATA and
+            # LOCALAPPDATA overrides. Only the bootstrap sees the install home.
+            shell_env = dict(env, HOME=str(shell_home), USERPROFILE=str(shell_home),
+                             METIQ_TEST_INSTALL_HOME=str(home), METIQ_TEST_INSTALL_SCRIPT=str(installer_path),
+                             METIQ_TEST_INSTALL_OPTIONS=json.dumps(options))
+            run("pwsh", "-NoProfile", "-NonInteractive", "-File",
+                ROOT / "scripts/release/testdata/invoke-installer.ps1", env=shell_env, fail=fail, expected=expected)
         else:
             options = ["--tag", common[0], "--prefix", common[1], "--base-url", common[2], "--no-desktop"]
             if dry:
@@ -350,9 +382,8 @@ def main(work):
         install(first, f"{base}/{first}", rendered=False, fail=True, expected="pinned production RSA")
         assert not prefix.exists()
         install(first, f"{base}/{first}", expected="CLI installed" if win else "No interactive terminal")
-        run(cli, "version", env=env, expected=first)
-        run(daemon, "--version", env=env, expected=first)
-        install(first, f"{base}/{first}", expected="CLI installed")
+        assert_pair(first)
+        print("Fresh install verified both helpers", flush=True)
 
         bad = work / "served" / "bad"
         shutil.copytree(work / "served" / next_tag, bad)
@@ -390,19 +421,19 @@ def main(work):
             retained = {p: p.read_bytes() for p in (state / ".env", state / "config.json", state / "bootstrap.json")
                         if p.exists()}
             assert retained
+            previous = active()
             install(first, f"{base}/{first}", expected="CLI installed")
+            assert active() == previous, "same-version reinstall replaced the active generation"
             assert assert_running() == pid, "same-version reinstall restarted the service"
-            if not win:
-                active = cli.resolve(strict=True)
-                kill_during_staging(work, cli, env, f"{base}/interrupted", next_tag,
-                                    work / ("stage-" + next_tag), architecture, os_name)
-                assert cli.resolve(strict=True) == active, "staging changed the active generation"
-                assert assert_running() == pid, "staging stopped or restarted the existing service"
-                run(cli, "version", env=env, expected=first)
-                run(daemon, "--version", env=env, expected=first)
+            print("Existing install retained the active generation", flush=True)
+            interrupt_staging(work, work / ("stage-" + first) / ("metiq" + ext), prefix, env,
+                              f"{base}/interrupted", next_tag, work / ("stage-" + next_tag), build_env)
+            assert active() == previous, "staging changed the active generation"
+            assert assert_running() == pid, "staging stopped or restarted the existing service"
+            assert_pair(first)
             run(cli, "update", "--tag", next_tag, "--base-url", f"{base}/{next_tag}", env=env)
-            run(cli, "version", env=env, expected=next_tag)
-            run(daemon, "--version", env=env, expected=next_tag)
+            assert active() != previous, "retry did not activate a new generation"
+            assert_pair(next_tag)
             assert_running()
             install(first, f"{base}/{first}", fail=True, expected="downgrade")
             hold = state / "update.hold"
@@ -410,8 +441,7 @@ def main(work):
             run(cli, "update", "--tag", next_tag, "--base-url", f"{base}/{next_tag}", env=env, fail=True, expected="held")
             hold.unlink()
             run(cli, "update", "rollback", env=env)
-            run(cli, "version", env=env, expected=first)
-            run(daemon, "--version", env=env, expected=first)
+            assert_pair(first)
             assert_running()
             for path, content in retained.items():
                 assert path.read_bytes() == content, f"update or rollback modified {path.name}"
