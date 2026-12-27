@@ -752,7 +752,7 @@ internal sealed partial class Shell
             if (settingsPage?.Matches(context) != true)
             {
                 ClearManagement();
-                settingsPage = new SettingsPage(context);
+                settingsPage = new SettingsPage(context, app.OnboardingMetadata);
                 management.Content = settingsPage.Content;
                 settingsPage.Start();
             }

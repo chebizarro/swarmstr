@@ -5,8 +5,9 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Metiq.App;
 
-internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
+internal sealed class SettingsPage(DaemonContext? owner, string desktopRoot) : IDisposable
 {
+    private readonly Nostr.SignerSettings signer = new(desktopRoot);
     private readonly IOperatorConnection? connection = owner?.Status == "ready" ? owner.Connection : null;
     private readonly long generation = owner?.Generation ?? 0;
     private readonly CancellationTokenSource lifetime = new();
@@ -49,6 +50,7 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
 
     internal void Start()
     {
+        panel.Children.Add(signer.View);
         panel.Children.Add(status);
         if (!Offline && !Allows(SettingsOperation.Read))
         {
@@ -351,6 +353,7 @@ internal sealed class SettingsPage(DaemonContext? owner) : IDisposable
     {
         disposed = true;
         dialog?.Hide();
+        signer.Dispose();
         password.Password = "";
         lifetime.Cancel();
         lifetime.Dispose();

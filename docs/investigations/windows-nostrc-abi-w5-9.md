@@ -1,6 +1,8 @@
 # W5.9 — Windows nostrc fallback qualification
 
-`swarmstr-5v4ua.30`: **BLOCKED at the Windows production ABI**, not at ARM64 code generation. The diagnostic build does not qualify the W5.7 fallback for use by WinUI. No adapter, UI, credential store, feature manifest change or protocol replacement was introduced.
+`swarmstr-5v4ua.30`: the original link diagnosis below used the old pin. The [ABI 1 requalification](native-nostr-library-qualification.md#requalification-at-facade-abi-1-2026-12-27) tracks the replacement pin. Windows now has a partial signer settings consumer, with a version check, per-user DPAPI bunker storage, and session-only invites. No Windows relay-chat entry point or gateway feature was enabled.
+
+The signer settings use WinUI `Expander`, `PasswordBox`, `TextBox` and `Button` controls (DD8: platform controls, no new widget, web component, credential bridge or manifest exception). The controls and vault take no gateway connection, bearer, outbox or daemon context. ABI 1 cannot provide a restartable invite binding or a readiness barrier for displaying the invite. For an opted-in relay-chat adapter, it also lacks standalone signed-seal verification and canonical rumor verification after `nf_signer_nip44_decrypt`. NIP-17 local-key unwrap is not an alternative to remote custody or the kind-1450/1451 chat wire. Do not enable the feature using those primitives as a substitute. The Windows ARM64 solution tests (including DPAPI and the staged facade vectors) and the staged app build both exited 0. Native pairing evidence is separate from WinUI evidence. The interactive signer settings smoke and screenshot were not run: the shared VM account already has Metiq state and the normal app startup can auto-connect a saved profile. No interactive task was created. The historical results that follow are not results from the new Windows app.
 
 ## Windows ARM64 evidence
 

@@ -1,10 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants Condition="'$(MetiqNostrcStage)' != ''">$(DefineConstants);METIQ_TEST_NOSTRC</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.0.2" PrivateAssets="all" />
     <ProjectReference Include="../Metiq.Conformance/Metiq.Conformance.csproj" />
     <Compile Include="../Metiq.App/Platform/ServiceController.cs" Link="Platform/ServiceController.cs" />
+    <Compile Include="../Metiq.App/Nostr/Facade.cs" Link="Nostr/Facade.cs" />
+    <Compile Include="../Metiq.App/Nostr/SignerBinding.cs" Link="Nostr/SignerBinding.cs" />
+    <Content Include="$(MetiqNostrcStage)/*.dll" Condition="'$(MetiqNostrcStage)' != ''"
+             Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../Metiq.App/Platform/HelperTrust.cs" Link="Platform/HelperTrust.cs" />
     <Content Include="../../../docs/protocols/desktop-link-vectors.tsv" Link="vectors/desktop-link-vectors.tsv" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../../docs/protocols/schema/gateway-v4/vectors/*.json" Link="vectors/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
