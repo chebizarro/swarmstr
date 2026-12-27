@@ -76,7 +76,7 @@ func startTenancyFixture(t *testing.T, ctx context.Context, bin string, seed byt
 	shared := "fixture-" + label
 	boot := setupParams(t, map[string]any{"private_key": randomSecretKeyHex(t), "relays": []string{relay.URL()}, "admin_listen_addr": "127.0.0.1:0", "gateway_ws_listen_addr": "127.0.0.1:0", "gateway_ws_token": shared, "secret_backend": map[string]string{"type": "none"}})
 	bp, cp := filepath.Join(root, "home/.metiq/bootstrap.json"), filepath.Join(root, "home/.metiq/config.json")
-	cfg := liveHarnessConfigJSONWithApprovals(relay.URL(), "lmstudio/contract-test", filepath.Join(root, "workspace"), true, protocol.DeviceIDFromRawPublicKey(pub), nil, []string{"my_identity"})
+	cfg := liveHarnessDeviceConfigJSON(relay.URL(), "lmstudio/contract-test", filepath.Join(root, "workspace"), protocol.DeviceIDFromRawPublicKey(pub), nil, []string{"my_identity"})
 	cfg = strings.Replace(cfg, "http://localhost:1234/v1", provider.URL+"/v1", 1)
 	cfg = strings.Replace(cfg, `"extra": {"approvals":`, `"extra": {"gateway":{"roles":{"reader":{"scopes":["operator.read"]}}},"approvals":`, 1)
 	for path, data := range map[string][]byte{bp: boot, cp: []byte(cfg)} {

@@ -204,7 +204,7 @@ func TestLiveGatewayClientConformance(t *testing.T) {
 	if err := os.WriteFile(bootPath, boot, 0600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := liveHarnessConfigJSONWithApprovals(relay.URL(), "lmstudio/contract-test", filepath.Join(root, "workspace"), true, deviceID, nil, []string{"my_identity"})
+	cfg := liveHarnessDeviceConfigJSON(relay.URL(), "lmstudio/contract-test", filepath.Join(root, "workspace"), deviceID, nil, []string{"my_identity"})
 	cfg = strings.Replace(cfg, "http://localhost:1234/v1", provider.URL+"/v1", 1)
 	var clockCalls func() int32
 	if mcpAppLive {

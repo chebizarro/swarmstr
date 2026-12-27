@@ -1416,6 +1416,15 @@ func liveHarnessConfigJSON(relayURL, model, workspaceDir string, requireAuth boo
 	return liveHarnessConfigJSONWithApprovals(relayURL, model, workspaceDir, requireAuth, adminPubKey, []string{"bash_exec"}, enabledTools)
 }
 
+// liveHarnessDeviceConfigJSON authorizes the fixture device in both control
+// ACL namespaces: admins[].pubkey covers shared-token connections signed by the
+// device key, and admins[].device_id covers paired device-credential sessions
+// (which do not consult pubkey entries for sensitive methods).
+func liveHarnessDeviceConfigJSON(relayURL, model, workspaceDir string, deviceID string, approvalTools []string, enabledTools []string) string {
+	cfg := liveHarnessConfigJSONWithApprovals(relayURL, model, workspaceDir, true, deviceID, approvalTools, enabledTools)
+	return strings.Replace(cfg, fmt.Sprintf(`"admins": [{"pubkey": %q}]`, deviceID), fmt.Sprintf(`"admins": [{"pubkey": %q}, {"device_id": %q, "methods": ["*"]}]`, deviceID, deviceID), 1)
+}
+
 func liveHarnessConfigJSONWithApprovals(relayURL, model, workspaceDir string, requireAuth bool, adminPubKey string, approvalTools []string, enabledTools []string) string {
 	approvalsJSON := "[]"
 	if len(approvalTools) > 0 {

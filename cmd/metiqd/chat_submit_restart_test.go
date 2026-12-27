@@ -84,7 +84,7 @@ func testChatSubmitDaemonRestart(t *testing.T, bin string, stage chatSubmitStage
 		"admin_listen_addr": "127.0.0.1:0", "gateway_ws_listen_addr": "127.0.0.1:0",
 		"gateway_ws_token": "restart-fixture-token", "secret_backend": map[string]string{"type": "none"},
 	})
-	cfg := liveHarnessConfigJSONWithApprovals(relay.URL(), "lmstudio/contract-test", filepath.Join(root, "workspace"), true, protocol.DeviceIDFromRawPublicKey(pub), nil, nil)
+	cfg := liveHarnessDeviceConfigJSON(relay.URL(), "lmstudio/contract-test", filepath.Join(root, "workspace"), protocol.DeviceIDFromRawPublicKey(pub), nil, nil)
 	cfg = strings.Replace(cfg, "http://localhost:1234/v1", provider.URL+"/v1", 1)
 	for path, contents := range map[string][]byte{bootPath: boot, cfgPath: []byte(cfg)} {
 		if err := os.WriteFile(path, contents, 0600); err != nil {
